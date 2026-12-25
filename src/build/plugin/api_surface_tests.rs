@@ -154,3 +154,57 @@ fn patterns_are_only_for_perl_plugins() {
     let err = super::rhai_host::RhaiPlugin::from_source(&src, engine).err().expect("refused");
     assert!(err.contains("patterns()"), "{err}");
 }
+
+/// Loading a plugin whose `patterns()` is `patterns`.
+fn with_patterns(patterns: &str) -> Result<super::rhai_host::RhaiPlugin, String> {
+    let engine = std::sync::Arc::new(super::rhai_host::make_engine());
+    super::rhai_host::RhaiPlugin::from_source(
+        &format!(
+            "fn id() {{ \"p\" }}\nfn api() {{ {PLUGIN_API} }}\nfn language() {{ \"perl\" }}\n\
+             fn triggers() {{ [] }}\nfn patterns() {{ {patterns} }}\n"
+        ),
+        engine,
+    )
+}
+
+#[test]
+fn a_misspelt_projection_refuses_the_plugin() {
+    let pattern = |view: &str| {
+        format!("[ #{{ name: \"n\", query: \"(scalar) @s\", projections: #{{ s: [\"{view}\"] }} }} ]")
+    };
+    assert!(with_patterns(&pattern("content_span")).is_ok());
+    let err = with_patterns(&pattern("contentspan")).err().expect("refused");
+    assert!(err.contains("patterns() entry 1") && err.contains("contentspan"), "{err}");
+}
+
+#[test]
+fn a_manifest_that_fails_refuses_the_plugin() {
+    let err = with_patterns("no_such_fn()").err().expect("refused");
+    assert!(err.contains("patterns()"), "{err}");
+}
+
+#[test]
+fn a_diagnostic_takes_only_a_known_severity() {
+    let emission = |severity: &str| {
+        serde_json::from_value::<super::EmitAction>(serde_json::json!({ "Diagnostic": {
+            "message": "m", "code": "c", "severity": severity,
+            "span": { "start": { "row": 0, "column": 0 }, "end": { "row": 0, "column": 1 } },
+        }}))
+    };
+    for known in ["error", "warning", "info", "hint"] {
+        assert!(emission(known).is_ok(), "{known}");
+    }
+    assert!(emission("warn").is_err());
+}
+
+/// Every bundled plugin reads whole: a refused one drops its framework from
+/// every file with nothing but a log line to show for it.
+#[test]
+fn every_bundled_plugin_loads() {
+    let engine = std::sync::Arc::new(super::rhai_host::make_engine());
+    for (id, src) in super::rhai_host::bundled_sources() {
+        if let Err(why) = super::rhai_host::RhaiPlugin::from_source(src, engine.clone()) {
+            panic!("bundled plugin `{id}`: {why}");
+        }
+    }
+}

@@ -9,7 +9,7 @@ use crate::lsp::cursor_context;
 use crate::lsp::cursor_slot::Slot;
 use crate::model::file_analysis::{
     CompletionCandidate, CrossFileLookup, FileAnalysis, FoldKind,
-    GuardVerdict, HandlerOwner, InferredType, OutlineSymbol, ParamInfo, ReceiverPolicy, RefKind, Span,
+    GuardVerdict, HandlerOwner, InferredType, LintSeverity, OutlineSymbol, ParamInfo, ReceiverPolicy, RefKind, Span,
     SymKind as FaSymKind, SymbolDetail,
 };
 use crate::index::module_index::{ModuleIndex, SubInfo};

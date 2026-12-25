@@ -270,16 +270,15 @@ fn collect_diagnostics_once(
     let mut diagnostics = Vec::new();
 
     // Plugin-emitted diagnostics (pattern lints) — already decided at
-    // build time; here they only render. Severity vocabulary is the
-    // plugin's; unknown strings degrade to HINT rather than shouting.
+    // build time; here they only render.
     for pd in &analysis.plugin.diagnostics {
         diagnostics.push(Diagnostic {
             range: span_to_range(pd.span),
-            severity: Some(match pd.severity.as_str() {
-                "error" => DiagnosticSeverity::ERROR,
-                "warning" => DiagnosticSeverity::WARNING,
-                "info" => DiagnosticSeverity::INFORMATION,
-                _ => DiagnosticSeverity::HINT,
+            severity: Some(match pd.severity {
+                LintSeverity::Error => DiagnosticSeverity::ERROR,
+                LintSeverity::Warning => DiagnosticSeverity::WARNING,
+                LintSeverity::Info => DiagnosticSeverity::INFORMATION,
+                LintSeverity::Hint => DiagnosticSeverity::HINT,
             }),
             code: Some(NumberOrString::String(pd.code.clone())),
             source: Some(format!("perl-lsp/{}", pd.plugin_id)),

@@ -19,7 +19,7 @@ use tree_sitter::{
 };
 
 use crate::model::file_analysis::{ReceiverIsa, RefBinding, Span, TriggerGate};
-use crate::build::plugin::{self, CaptureData, CaptureValue, MatchContext, PatternSpec};
+use crate::build::plugin::{self, CaptureData, CaptureValue, MatchContext, PatternSpec, Projection};
 
 use super::{node_to_span, Builder};
 use crate::cst::{perl::Kind, NodeExt};
@@ -1177,7 +1177,7 @@ impl<'a> Builder<'a> {
                 continue;
             };
             let name = &name;
-            let projections: &[String] = spec
+            let projections: &[Projection] = spec
                 .projections
                 .get(*name)
                 .map(|v| v.as_slice())
@@ -1221,9 +1221,9 @@ impl<'a> Builder<'a> {
     fn project_capture(
         &mut self,
         node: Node<'a>,
-        projections: &[String],
+        projections: &[Projection],
     ) -> CaptureData {
-        let wants = |k: &str| projections.iter().any(|p| p == k);
+        let wants = |view: Projection| projections.contains(&view);
         let mut data = CaptureData {
             text: node.utf8_text(self.source).unwrap_or("").to_string(),
             span: node_to_span(node),
@@ -1242,45 +1242,45 @@ impl<'a> Builder<'a> {
             ref_sub_name: None,
             call_name: None,
         };
-        if wants("str")
-            || wants("strs")
-            || wants("content_span")
-            || wants("sub_params")
-            || wants("callable_edge")
-            || wants("shape")
-            || wants("ref_sub_name")
+        if wants(Projection::Str)
+            || wants(Projection::Strs)
+            || wants(Projection::ContentSpan)
+            || wants(Projection::SubParams)
+            || wants(Projection::CallableEdge)
+            || wants(Projection::Shape)
+            || wants(Projection::RefSubName)
         {
             let ai = self.arg_info_for(node);
-            if wants("str") {
+            if wants(Projection::Str) {
                 data.string_value = ai.string_value;
             }
-            if wants("strs") {
+            if wants(Projection::Strs) {
                 data.string_values = ai.string_values;
             }
-            if wants("content_span") {
+            if wants(Projection::ContentSpan) {
                 data.content_span = ai.content_span;
             }
-            if wants("sub_params") {
+            if wants(Projection::SubParams) {
                 data.sub_params = ai.sub_params;
             }
-            if wants("callable_edge") {
+            if wants(Projection::CallableEdge) {
                 data.callable_return_edge = ai.callable_return_edge;
             }
-            if wants("shape") {
+            if wants(Projection::Shape) {
                 data.value_shape = Some(ai.value_shape);
             }
-            if wants("ref_sub_name") {
+            if wants(Projection::RefSubName) {
                 data.ref_sub_name = ai.ref_sub_name;
             }
         }
-        if wants("list") {
+        if wants(Projection::List) {
             data.list = self.extract_arg_name_list(node);
         }
-        if wants("args") {
+        if wants(Projection::Args) {
             let flat = self.flat_call_args(vec![node]);
             data.args = flat.iter().map(|n| self.arg_info_for(*n)).collect();
         }
-        if wants("elements")
+        if wants(Projection::Elements)
             && matches!(node.kind_of(), Kind::AnonymousHashExpression | Kind::AnonymousArrayExpression)
         {
             let mut flat = Vec::new();
@@ -1291,7 +1291,7 @@ impl<'a> Builder<'a> {
                 .map(|n| self.arg_info_for(crate::cst::ungrouped(n)))
                 .collect();
         }
-        if wants("call_args")
+        if wants(Projection::CallArgs)
             && matches!(node.kind_of(), Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression)
         {
             data.call_args = crate::cst::call_args(node)
@@ -1299,13 +1299,13 @@ impl<'a> Builder<'a> {
                 .map(|n| self.arg_info_for(crate::cst::ungrouped(n)))
                 .collect();
         }
-        if wants("isa") {
+        if wants(Projection::Isa) {
             data.isa = self.isa_type_in_option_tail(node);
         }
-        if wants("call_name") {
+        if wants(Projection::CallName) {
             data.call_name = self.invocant_call_name(node);
         }
-        if wants("is_package_receiver") {
+        if wants(Projection::IsPackageReceiver) {
             // The emit-hook path's `is_pkg_call` asks the same helper.
             data.is_package_receiver = Some(self.names_current_package(node));
         }

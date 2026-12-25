@@ -261,16 +261,23 @@ impl ScopeKind {
 
 // ---- Package context ----
 
+/// How loud a plugin's diagnostic is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LintSeverity {
+    Error,
+    Warning,
+    Info,
+    Hint,
+}
+
 /// One plugin-emitted diagnostic — the payload of
 /// `EmitAction::Diagnostic`, stamped with the emitting plugin's id.
-/// `severity` is an open string (`"error"` / `"warning"` / `"info"` /
-/// anything else renders as hint) — the vocabulary is the plugin's,
-/// core only maps it to the LSP enum at render time.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PluginDiagnostic {
     pub message: String,
     pub span: Span,
-    pub severity: String,
+    pub severity: LintSeverity,
     /// Diagnostic code shown in the editor (e.g. `"ddp-debug-left"`).
     pub code: String,
     /// Emitting plugin id — surfaced as the diagnostic source.

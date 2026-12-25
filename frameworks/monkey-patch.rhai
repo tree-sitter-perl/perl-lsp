@@ -46,7 +46,7 @@ fn patterns() {
 `,
             bind_args: #{ of: "args", names: ["target"] },
             projections: #{
-                target: ["str", "text"],
+                target: ["str"],
                 args: ["args"],
             },
             expect: [
