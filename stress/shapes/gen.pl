@@ -264,9 +264,14 @@ for my $n (32, 256) {
         . join('', map { "    if (\$self->{on}) { \$k[$_] = Elements->new; }\n    \$k[$_]->bar;\n" } 1 .. $n)
         . "    return 1;\n}\nsub given { my (\$self) = \@_;\n    my \$k;\n    if (\$self->{on}) { \$k = [" . join(', ', (1) x ($n + 1)) . "]; }\n"
         . join('', map { "    \$k->[$_] = Elements->new;\n    \$k->[$_]->bar;\n" } 1 .. $n)
-        . "    return 1;\n}\nsub named { my (\$self, \$z) = \@_;\n    my \$k = \$z;\n    my \$l = \$self->{l};\n"
-        . join('', map { "    \$k->[$_] = Elements->new;\n    \$k->[$_]->bar;\n    \$l->[$_] = Elements->new;\n    \$l->[$_]->bar;\n" } 1 .. $n)
+        . "    return 1;\n}\nsub named { my (\$self, \$z) = \@_;\n    my \$k = \$z;\n"
+        . join('', map { "    \$k->[$_] = Elements->new;\n    \$k->[$_]->bar;\n" } 1 .. $n)
         . "    return 1;\n}\n1;\n");
+    # The same under a slot of the object, which holds what every index write
+    # of the file leaves there.
+    emit("SlotElements$n", "sub bar { return 1 }\nsub all { my (\$self) = \@_;\n    my \$l = \$self->{l};\n"
+        . join('', map { "    \$l->[$_] = SlotElements$n->new;\n    \$l->[$_]->bar;\n" } 1 .. $n)
+        . "    return 1;\n}\n");
     emit_as("ElementsPhp$n.php", "<?php\nclass A {\n    public function bar() { return 1; }\n}\nfunction all() {\n    \$k = [];\n"
         . join('', map { "    \$k[] = new A();\n    \$k[@{[$_ - 1]}]->bar();\n" } 1 .. $n)
         . "    return 1;\n}\n");
