@@ -274,6 +274,16 @@ rule the audit checks, so under the audit the found answer
 is scored against a fresh solve instead of served. The index holds an
 entry per memo entry, charged to the memo's bytes, and goes with it.
 
+Sharing by reads comes after the answer, so it saves nothing while the
+question is still being asked. Methods that each write a key of their class
+from another's ask for that key from inside each other, every time with their
+own call's arguments, and each spelling is an unknown of its own. A question
+about what a class's member holds therefore leaves the call before it is asked
+(`ReducerQuery::leaving_call`): it carries the arguments only where the
+callable they were passed to writes that member itself
+(`WitnessBag::writes_member`), as a setter does. 64 methods in a ring:
+573,906 steps to 76,681 (2026-12-25).
+
 The demand is the exception: an answer is shared only under the demand it
 was asked under, read or not. Two members of one call cycle answer by
 whichever is solved first, which then holds the cycle open while the other

@@ -93,6 +93,11 @@ pub struct WitnessBag {
     /// speaks for nothing, or name one that does (`silencing_gates`).
     #[serde(skip)]
     silencing: std::sync::OnceLock<std::collections::HashSet<WitnessAttachment>>,
+    /// The callables whose bodies write a member's stored value, by the
+    /// member's name, made when a question asked from a call first meets one
+    /// (`writes_member`).
+    #[serde(skip)]
+    member_writers: std::sync::OnceLock<HashMap<String, std::collections::HashSet<crate::model::file_analysis::SymbolId>>>,
     /// Names this bag's content (`BagId`): every mutation draws a fresh one.
     #[serde(skip)]
     id: BagId,
@@ -591,6 +596,7 @@ impl<'de> Deserialize<'de> for WitnessBag {
             spans: Default::default(),
             write_arms: Default::default(),
             silencing: Default::default(),
+            member_writers: Default::default(),
             lanes: Default::default(),
             uses: Default::default(),
             id: BagId::default(),
@@ -628,6 +634,9 @@ impl WitnessBag {
             idx_bytes += std::mem::size_of::<(WitnessAttachment, part_window::WriteArms)>() + arms.heap_bytes();
         }
         idx_bytes += self.silencing.get().map_or(0, |s| s.capacity() * (std::mem::size_of::<WitnessAttachment>() + 1));
+        for (name, bodies) in self.member_writers.get().into_iter().flatten() {
+            idx_bytes += std::mem::size_of_val(&(name, bodies)) + name.capacity() + bodies.capacity() * (std::mem::size_of::<crate::model::file_analysis::SymbolId>() + 1);
+        }
         idx_bytes += self.uses.capacity() * std::mem::size_of::<(WitnessAttachment, Vec<UseKind>)>();
         for kinds in self.uses.values() {
             idx_bytes += kinds.iter().map(UseKind::heap_bytes).sum::<usize>();
@@ -719,6 +728,7 @@ impl WitnessBag {
         self.id = BagId::written();
         self.write_arms = Default::default();
         self.silencing = Default::default();
+        self.member_writers = Default::default();
         let idx = self.witnesses.len();
         let slot = self.index.entry(w.attachment.clone()).or_default();
         if slot.is_empty() {
@@ -856,6 +866,23 @@ impl WitnessBag {
         ixs.iter().map(|&i| &self.witnesses[i]).take_while(move |w| !ordered || here(w)).filter(here)
     }
 
+    /// Whether the body of the callable `sid` writes what a member `name` of
+    /// some class holds, by any object: `scopes` are the bag's file's.
+    pub(super) fn writes_member(&self, scopes: &crate::model::file_analysis::Nested<crate::model::file_analysis::Scope>, sid: crate::model::file_analysis::SymbolId, name: &str) -> bool {
+        let writers = self.member_writers.get_or_init(|| {
+            let mut writers: HashMap<String, std::collections::HashSet<_>> = HashMap::new();
+            for w in &self.witnesses {
+                let name = match &w.attachment {
+                    WitnessAttachment::Member { name, aspect: MemberAspect::Holds, .. } | WitnessAttachment::SlotWrites { name, .. } => name,
+                    _ => continue,
+                };
+                writers.entry(name.clone()).or_default().extend(scopes.around(w.span.start).filter_map(|s| s.owner));
+            }
+            writers
+        });
+        writers.get(name).is_some_and(|bodies| bodies.contains(&sid))
+    }
+
     /// The gates of each path of `join`, its own or one of the ways out it
     /// names, that speaks for nothing once control comes back from them.
     pub(super) fn silencing_gates<'b>(&'b self, join: &'b WitnessAttachment) -> Vec<&'b [WitnessAttachment]> {
@@ -935,6 +962,7 @@ impl WitnessBag {
         self.spans.clear();
         self.write_arms = Default::default();
         self.silencing = Default::default();
+        self.member_writers = Default::default();
         self.lanes.iter_mut().for_each(BagMap::clear);
         self.uses.clear();
         for (i, w) in self.witnesses.iter().enumerate() {
