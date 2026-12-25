@@ -42,7 +42,8 @@ pub(crate) struct CompiledPack {
     /// What follows a label a call passes an argument under
     /// (`#set! label.written`): what label completion writes.
     pub(crate) label_written: Option<String>,
-    /// The pairs the cursor reparse may close (`#recover-pair!`).
+    /// The tokens the cursor reparse may supply (`#recover-pair!`,
+    /// `#recover-end!`).
     pub(crate) recovery: Recovery,
 }
 
@@ -50,6 +51,11 @@ pub(crate) struct CompiledPack {
 /// `(#recover-pair! "(" ")")`, read once at compile and never run as a
 /// match filter.
 pub(crate) const RECOVER_PAIR: &str = "recover-pair!";
+
+/// The directive that declares the token ending a statement,
+/// `(#recover-end! ";")`, for a grammar that carries a statement with no end
+/// on into the line below it.
+pub(crate) const RECOVER_END: &str = "recover-end!";
 
 /// The bracket pairs a document declares for half-typed code. Which token
 /// opens and which closes is a fact about the language's tokens, not about
@@ -59,6 +65,7 @@ pub(crate) const RECOVER_PAIR: &str = "recover-pair!";
 #[derive(Debug, Default)]
 pub struct Recovery {
     pairs: Vec<Pair>,
+    end: Option<String>,
 }
 
 #[derive(Debug)]
@@ -70,9 +77,24 @@ struct Pair {
 
 impl Recovery {
     fn read(query: &Query, language: &Language) -> Result<Recovery, String> {
+        let id = |directive: &str, tok: &str| match language.id_for_node_kind(tok, false) {
+            0 => Err(format!("#{directive}: `{tok}` is not a token of this grammar")),
+            id => Ok(id),
+        };
         let mut pairs: Vec<Pair> = Vec::new();
+        let mut end: Option<String> = None;
         for pattern in 0..query.pattern_count() {
             for p in query.general_predicates(pattern) {
+                if &*p.operator == RECOVER_END {
+                    let [tree_sitter::QueryPredicateArg::String(token)] = &*p.args else {
+                        return Err(format!("#{RECOVER_END} takes one token"));
+                    };
+                    id(RECOVER_END, token)?;
+                    if end.replace(token.to_string()).is_some_and(|before| before != **token) {
+                        return Err(format!("#{RECOVER_END} is declared with two tokens"));
+                    }
+                    continue;
+                }
                 if &*p.operator != RECOVER_PAIR {
                     continue;
                 }
@@ -80,11 +102,7 @@ impl Recovery {
                 else {
                     return Err(format!("#{RECOVER_PAIR} takes an open and a close token"));
                 };
-                let id = |tok: &str| match language.id_for_node_kind(tok, false) {
-                    0 => Err(format!("#{RECOVER_PAIR}: `{tok}` is not a token of this grammar")),
-                    id => Ok(id),
-                };
-                let (open_id, close_id) = (id(open)?, id(close)?);
+                let (open_id, close_id) = (id(RECOVER_PAIR, open)?, id(RECOVER_PAIR, close)?);
                 match pairs.iter().find(|q| q.open == open_id) {
                     Some(q) if q.close == close_id => {}
                     Some(_) => return Err(format!("#{RECOVER_PAIR}: `{open}` is declared with two closers")),
@@ -92,11 +110,16 @@ impl Recovery {
                 }
             }
         }
-        Ok(Recovery { pairs })
+        Ok(Recovery { pairs, end })
     }
 
     pub fn is_empty(&self) -> bool {
-        self.pairs.is_empty()
+        self.pairs.is_empty() && self.end.is_none()
+    }
+
+    /// The token that ends a statement, as written.
+    pub fn end(&self) -> Option<&str> {
+        self.end.as_deref()
     }
 
     /// The closer an open token's kind takes, as a kind id and as written.
@@ -149,7 +172,7 @@ fn compile(language: &Language, pack: &LangPack) -> Result<CompiledPack, String>
     let query = Query::new(language, source).map_err(|e| format!("query: {e}"))?;
     crate::build::query_predicates::check_source(source).map_err(|e| format!("query: {e}"))?;
     let captures = vocab::capture_table(query.capture_names(), &pack.member_spaces).map_err(|e| format!("query: {e}"))?;
-    crate::build::query_predicates::check(&query, language, &[&[RECOVER_PAIR], &vocab::TAG_PREDICATES[..]].concat())
+    crate::build::query_predicates::check(&query, language, &[&[RECOVER_PAIR, RECOVER_END], &vocab::TAG_PREDICATES[..]].concat())
         .map_err(|e| format!("query: {e}"))?;
     let tag_asks = vocab::tag_asks(&query, &captures).map_err(|e| format!("query: {e}"))?;
     vocab::check_settings(&query).map_err(|e| format!("query: {e}"))?;
