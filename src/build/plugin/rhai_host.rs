@@ -12,7 +12,7 @@
 use std::sync::Arc;
 
 use rhai::{
-    serde::{from_dynamic, to_dynamic},
+    serde::to_dynamic,
     Array, Dynamic, Engine, AST,
 };
 
@@ -86,7 +86,7 @@ pub fn make_engine() -> Engine {
     // asks the value for its inner without destructuring the serde shape.
     // Unit for a non-constraint `ty` (or `()`), so the fold declines cleanly.
     engine.register_fn("constrained_inner", |ty: Dynamic| -> Dynamic {
-        let Ok(t) = from_dynamic::<InferredType>(&ty) else { return Dynamic::UNIT; };
+        let Ok(t) = decode::<InferredType>(&ty) else { return Dynamic::UNIT; };
         match t.constrained_inner() {
             Some(inner) => to_dynamic(inner.clone()).unwrap_or(Dynamic::UNIT),
             None => Dynamic::UNIT,
@@ -99,7 +99,7 @@ pub fn make_engine() -> Engine {
     // nesting. Unit in, unit out, so a fold can pipe a declined inner
     // straight through without re-checking it.
     engine.register_fn("type_optional", |inner: Dynamic| -> Dynamic {
-        let Ok(t) = from_dynamic::<InferredType>(&inner) else { return Dynamic::UNIT; };
+        let Ok(t) = decode::<InferredType>(&inner) else { return Dynamic::UNIT; };
         let lifted = match t {
             InferredType::Optional(_) => t,
             InferredType::Hopefully(inner) => InferredType::Optional(inner),
@@ -111,13 +111,13 @@ pub fn make_engine() -> Engine {
     // A slot that may be absent (`Optional[Int]` in a `Dict` or `Tuple`):
     // `Hopefully<T>`, which a `Maybe` (present, maybe undef) is not.
     engine.register_fn("type_hoped", |inner: Dynamic| -> Dynamic {
-        let Ok(t) = from_dynamic::<InferredType>(&inner) else { return Dynamic::UNIT; };
+        let Ok(t) = decode::<InferredType>(&inner) else { return Dynamic::UNIT; };
         to_dynamic(InferredType::hoped(t)).unwrap_or(Dynamic::UNIT)
     });
 
     // The containers a constraint states. An element no fold could read
     // (unit) is anything: `ArrayRef[Any]` is a list of anything.
-    let ty_or_unknown = |d: &Dynamic| from_dynamic::<InferredType>(d).unwrap_or(InferredType::Unknown);
+    let ty_or_unknown = |d: &Dynamic| decode::<InferredType>(d).unwrap_or(InferredType::Unknown);
     engine.register_fn("type_list", move |elem: Dynamic| -> Dynamic {
         to_dynamic(InferredType::list_of(ty_or_unknown(&elem), ListForm::Ref)).unwrap_or(Dynamic::UNIT)
     });
@@ -178,7 +178,7 @@ pub fn make_engine() -> Engine {
     // nothing I can name". Collapsing them is what makes a registered type
     // look like a user class.
     engine.register_fn("type_constraint", |inner: Dynamic| -> Dynamic {
-        let boxed = from_dynamic::<InferredType>(&inner).ok().map(Box::new);
+        let boxed = decode::<InferredType>(&inner).ok().map(Box::new);
         to_dynamic(InferredType::TypeConstraintOf(boxed)).unwrap_or(Dynamic::UNIT)
     });
 
@@ -224,7 +224,7 @@ pub fn make_engine() -> Engine {
     engine.register_fn(
         "subspan_cols",
         |base: Dynamic, col_start_delta: i64, col_end_delta: i64| -> Dynamic {
-            let Ok(span) = from_dynamic::<Span>(&base) else { return Dynamic::UNIT; };
+            let Ok(span) = decode::<Span>(&base) else { return Dynamic::UNIT; };
             let start = Point::new(
                 span.start.row,
                 (span.start.column as i64 + col_start_delta).max(0) as usize,
@@ -295,6 +295,24 @@ pub fn make_engine() -> Engine {
     engine
 }
 
+/// Decode what a script handed over: the one door every manifest entry,
+/// emission and answer comes in by. A key nothing reads is an error naming it,
+/// because `selction_span` leaves the field it meant at its default and the
+/// plugin quietly does less. Asked of the decode itself, so a new type or
+/// field needs no attribute to be covered. What serde buffers before decoding
+/// (`OverrideReturn`'s untagged types) reads as consumed whole.
+pub(super) fn decode<T: serde::de::DeserializeOwned>(value: &Dynamic) -> Result<T, String> {
+    use serde::de::IntoDeserializer;
+    let mut unknown = Vec::new();
+    let decoded = serde_ignored::deserialize(value.into_deserializer(), |path| unknown.push(path.to_string()))
+        .map_err(|e: Box<rhai::EvalAltResult>| e.to_string())?;
+    match unknown.as_slice() {
+        [] => Ok(decoded),
+        [key] => Err(format!("unknown key `{key}`")),
+        keys => Err(format!("unknown keys `{}`", keys.join("`, `"))),
+    }
+}
+
 /// Read an optional list-shaped manifest hook: a missing fn is empty, a
 /// failed call or a bad element refuses the plugin, naming the entry: a
 /// misspelt word in one would otherwise leave the rule off and say so only
@@ -319,7 +337,7 @@ fn read_manifest_list<T: serde::de::DeserializeOwned>(
         .iter()
         .enumerate()
         .map(|(i, d)| {
-            from_dynamic::<T>(d).map_err(|e| format!("plugin `{id}` {fn_name}() entry {}: {e}", i + 1))
+            decode::<T>(d).map_err(|e| format!("plugin `{id}` {fn_name}() entry {}: {e}", i + 1))
         })
         .collect()
 }
@@ -447,7 +465,7 @@ impl RhaiPlugin {
 
         let mut triggers = Vec::with_capacity(trig_dyn.len());
         for d in trig_dyn {
-            let t: Trigger = from_dynamic(&d)
+            let t: Trigger = decode(&d)
                 .map_err(|e| format!("bad trigger from `{}`: {}", id, e))?;
             triggers.push(t);
         }
@@ -531,7 +549,7 @@ impl RhaiPlugin {
                 let map = engine
                     .call_fn::<Dynamic>(&mut rhai::Scope::new(), &ast, "topic_route_dsl", ())
                     .map_err(|e| format!("plugin `{id}` topic_route_dsl(): {e}"))?;
-                Some(from_dynamic(&map).map_err(|e| format!("plugin `{id}` topic_route_dsl(): {e}"))?)
+                Some(decode(&map).map_err(|e| format!("plugin `{id}` topic_route_dsl(): {e}"))?)
             } else {
                 None
             };
@@ -590,7 +608,7 @@ impl RhaiPlugin {
             }
         };
         if v.is_unit() { return None; }
-        match from_dynamic::<T>(&v) {
+        match decode::<T>(&v) {
             Ok(parsed) => Some(parsed),
             Err(e) => {
                 log::error!("plugin `{}`::{} bad return: {}", self.id, fn_name, e);
@@ -617,7 +635,7 @@ impl RhaiPlugin {
         };
         arr.into_iter()
             .filter_map(|d| {
-                from_dynamic::<EmitAction>(&d)
+                decode::<EmitAction>(&d)
                     .map_err(|e| {
                         log::error!(
                             "plugin `{}`::{} bad emission: {}",
@@ -755,7 +773,7 @@ impl FrameworkPlugin for RhaiPlugin {
         if v.is_unit() {
             return None;
         }
-        match from_dynamic::<InferredType>(&v) {
+        match decode::<InferredType>(&v) {
             Ok(t) => Some(t),
             Err(e) => {
                 log::error!(
