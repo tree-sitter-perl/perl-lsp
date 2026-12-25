@@ -13,6 +13,7 @@ modifiers	--check	materialize.witnesses_read
 attrs	--check	hop.
 attrs	--heatmap	hop.
 call-chain	--check	hop.
+bound-calls	--check	work.steps
 call-web	--check	hop.
 callback-table	--check	lazy_rhs.forced
 clique	--check	hop.

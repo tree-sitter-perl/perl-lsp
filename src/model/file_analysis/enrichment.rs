@@ -561,14 +561,12 @@ impl FileAnalysis {
 
         // Push call-binding TCs for imports whose return type the
         // cross-file scan resolved. A local sub's value reaches the
-        // variable through its flow edge to the call instead.
+        // variable through its flow edge to the call instead. Asked by name:
+        // the sub's type is worked out for the question, and a file binds the
+        // call of one sub to many variables.
+        imported_returns.retain(|func, _| self.sub_return_type_local(func).is_none() && crate::model::builtins::builtin_returns(func).is_none());
         let mut to_push: Vec<TypeConstraint> = Vec::new();
         for (variable, func, binding) in self.variable_function_calls(module_index) {
-            if self.sub_return_type_local(func).is_some()
-                || crate::model::builtins::builtin_returns(func).is_some()
-            {
-                continue;
-            }
             if let Some(rt) = imported_returns.get(func) {
                 to_push.push(TypeConstraint {
                     variable: variable.to_string(),
