@@ -4992,7 +4992,7 @@ fn the_finished_buffer_is_analyzed_only_where_the_written_one_failed_to_parse() 
             driver.analyze(patched)
         };
         let sp = crate::build::cursor_sentinel::sentinel_parse(&mut parser, &php_pack(), src, &tree, cursor).unwrap();
-        let ctx = crate::build::cursor_sentinel::member_completion_ctx(&sp, &php_pack(), &fa, None, &completed).unwrap();
+        let ctx = crate::build::cursor_sentinel::member_completion_ctx(&sp, &php_pack(), &fa, None, &completed, None).unwrap();
         (ctx.receiver_type.and_then(|t| t.class_name().map(str::to_string)), analyzed.get())
     };
     let error = "<?php\nclass Foo { const X = 1; }\nfunction f() {\n  Foo::\n}\n";
@@ -6102,9 +6102,9 @@ fn a_label_reads_the_finished_buffer_only_where_the_written_one_has_no_call() {
 #[test]
 fn an_unclosed_call_holds_its_callee_across_keystrokes() {
     let driver = crate::build::language_driver::LanguageRegistry::compiled().for_path(std::path::Path::new("t.php")).unwrap();
-    let held = crate::build::cursor_sentinel::HeldCallee::default();
+    let held = crate::build::cursor_sentinel::DocCursor::default();
     let decl = "<?php\nfunction connect(string $host, int $timeout = 30) {}\nfunction pick(int $n) {}\n";
-    let ask = |body: &str, held: Option<&crate::build::cursor_sentinel::HeldCallee>| {
+    let ask = |body: &str, held: Option<&crate::build::cursor_sentinel::DocCursor>| {
         let marked = format!("{decl}{body}");
         let cursor = marked.find('|').unwrap();
         let src = marked.replacen('|', "", 1);

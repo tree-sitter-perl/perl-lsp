@@ -227,7 +227,7 @@ pub fn detect_slot(
     language: &str,
     path: Option<&std::path::Path>,
     module_index: Option<&dyn CrossFileLookup>,
-    held: Option<&crate::build::cursor_sentinel::HeldCallee>,
+    doc: Option<&crate::build::cursor_sentinel::DocCursor>,
 ) -> DetectedSlot {
     let reg = crate::build::language_driver::LanguageRegistry::compiled();
     let cursor = crate::build::cursor_sentinel::point_to_byte(source, point);
@@ -245,11 +245,14 @@ pub fn detect_slot(
         return bare_identifier();
     };
     let mut parser = driver.make_parser();
-    let completed = |patched: &str| driver.analyze_with_path(patched, path);
+    // A keystroke never waits for a cold include gather; the document's own
+    // rebuild makes the same bargain (`spawn_debounced_rebuild`).
+    let completed =
+        |patched: &str| crate::build::cpp_reparse::gathering_cached_only(|| driver.analyze_with_path(patched, path));
     // One sentinel reparse serves every arm that reads the finished buffer.
     let sp = crate::build::cursor_sentinel::sentinel_parse(&mut parser, &lang_pack, source, tree, cursor);
     if let Some(ctx) = sp.as_ref().and_then(|sp| {
-        crate::build::cursor_sentinel::member_completion_ctx(sp, &lang_pack, analysis, module_index, &completed)
+        crate::build::cursor_sentinel::member_completion_ctx(sp, &lang_pack, analysis, module_index, &completed, doc)
     }) {
         return DetectedSlot {
             slot: Slot::Member {
@@ -290,7 +293,7 @@ pub fn detect_slot(
     // identifier universe still answers, the callee's named inputs join it.
     if let Some(labels) = sp
         .as_ref()
-        .and_then(|sp| crate::build::cursor_sentinel::call_labels(sp, &lang_pack, analysis, module_index, &completed, held))
+        .and_then(|sp| crate::build::cursor_sentinel::call_labels(sp, &lang_pack, analysis, module_index, &completed, doc))
     {
         return DetectedSlot {
             slot: Slot::Label { prefix: identifier_prefix(source, cursor).to_string(), labels },
