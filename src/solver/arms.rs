@@ -4,12 +4,13 @@
 //! A cell's rank counts on that form (`graph::Core::rank`): a value holding
 //! `String` beside a string `String` takes in loses the second at the next
 //! join, so it grows and ranks lower. The list is private and an arm goes in
-//! only through [`Arms::join_in`] or [`Arms::place`], so no evaluation can build the other kind.
+//! only through [`Underway`], so no evaluation can build the other kind.
 
 use std::ops::Deref;
 
-use super::graph::{Arm, Slot};
-use super::mix::Underway;
+use super::graph::{Arm, Name, Slot};
+use super::mix::Passing;
+use super::{HashMap, HashSet};
 
 /// Says a list's layout came from [`Arm::seq`]: only this module makes one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -34,24 +35,21 @@ impl Arms {
         Arms(vec![arm])
     }
 
-    /// Joins `arm` in. `join` answers the one arm two arms make, or `None`
-    /// where they stand side by side; what it makes meets the rest in turn.
-    pub(super) fn join_in(&mut self, _: &Underway, mut arm: Arm, mut join: impl FnMut(&Arm, &Arm) -> Option<Arm>) {
-        while let Some((i, joined)) = self.0.iter().enumerate().find_map(|(i, held)| Some((i, join(held, &arm)?))) {
-            // in order, so the place `arm` goes is a search away
-            self.0.remove(i);
-            arm = joined;
-        }
-        let at = self.0.partition_point(|a| a.key_cmp(&arm).is_lt());
-        self.0.insert(at, arm);
+    /// Where `arm` stands, or would.
+    fn at(&self, arm: &Arm) -> Result<usize, usize> {
+        self.0.binary_search_by(|a| a.key_cmp(arm))
     }
 
-    /// Puts in an arm no other can join (`Core::stands_alone`): it is
-    /// here already, or it goes in beside the rest.
-    pub(super) fn place(&mut self, arm: Arm) {
-        let at = self.0.partition_point(|a| a.key_cmp(&arm).is_lt());
-        if self.0.get(at) != Some(&arm) {
-            self.0.insert(at, arm);
+    fn put(&mut self, arm: Arm) {
+        match self.at(&arm) {
+            Ok(i) | Err(i) => self.0.insert(i, arm),
+        }
+    }
+
+    fn take_out(&mut self, gone: impl Iterator<Item = Arm>) {
+        for a in gone {
+            let i = self.at(&a).expect("an arm found by its name is here");
+            self.0.remove(i);
         }
     }
 
@@ -81,6 +79,144 @@ impl Arms {
             Arm::Atom(_) | Arm::Class(_) | Arm::Loc { .. } => 0,
         };
         self.0.capacity() * std::mem::size_of::<Arm>() + self.0.iter().map(own).sum::<usize>()
+    }
+}
+
+/// What an arm that stands for a class or a string joins, looked up by
+/// name: a union may hold hundreds of them.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) enum Named {
+    /// An object of the class.
+    Object(Name),
+    /// A string that says what it names, with the class it spells where a
+    /// class's name is that class.
+    Tag(Option<Name>),
+    /// `String`.
+    String,
+}
+
+/// The arms of a join of many under way (`Core::joining`): arms join arms
+/// only here, and only while a [`Passing`] names the slots that meet.
+pub(super) struct Underway {
+    arms: Arms,
+    /// The objects and the tags among `arms`, by class; `None` until one is
+    /// joined in.
+    named: Option<ByClass>,
+}
+
+#[derive(Default)]
+struct ByClass {
+    objects: HashMap<Name, Vec<Arm>>,
+    tags: HashMap<Option<Name>, Vec<Arm>>,
+}
+
+impl ByClass {
+    fn put(&mut self, by: Named, arm: Arm) {
+        match by {
+            Named::Object(c) => self.objects.entry(c).or_default().push(arm),
+            Named::Tag(c) => self.tags.entry(c).or_default().push(arm),
+            Named::String => {}
+        }
+    }
+}
+
+impl Underway {
+    pub(super) fn over(arms: Arms, _: &Passing) -> Underway {
+        Underway { arms, named: None }
+    }
+
+    /// What the join made, in no more room than it takes: a cell keeps it as
+    /// long as the store lives, and room to grow is charged and held too.
+    pub(super) fn done(mut self) -> Arms {
+        self.arms.0.shrink_to_fit();
+        self.arms
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.arms.is_empty()
+    }
+
+    /// Whether `arm` itself is in.
+    pub(super) fn holds(&self, arm: &Arm) -> bool {
+        // one key may be several shapes', which the order leaves side by side
+        self.arms.at(arm).is_ok_and(|i| self.arms.0[i] == *arm)
+    }
+
+    /// The arms of a value whole, into a join that holds none.
+    pub(super) fn take(&mut self, arms: Arms) {
+        assert!(self.arms.is_empty(), "a value goes in whole only where nothing meets it");
+        *self = Underway { arms, named: None };
+    }
+
+    /// Everything in goes: the top took it.
+    pub(super) fn clear(&mut self) {
+        *self = Underway { arms: Arms::default(), named: None };
+    }
+
+    /// Joins a shape in. `join` answers the one shape two shapes make, or
+    /// `None` where they stand side by side, as a shape and any other arm
+    /// do; what it makes meets the rest in turn.
+    pub(super) fn join_in(&mut self, mut arm: Arm, mut join: impl FnMut(&Arm, &Arm) -> Option<Arm>) {
+        while let Some((i, joined)) = self.arms.0.iter().enumerate().find_map(|(i, held)| Some((i, join(held, &arm)?))) {
+            // in order, so the place `arm` goes is a search away
+            self.arms.0.remove(i);
+            arm = joined;
+        }
+        self.arms.put(arm);
+    }
+
+    /// Puts in an arm no other can join (`Core::stands_alone`).
+    pub(super) fn place(&mut self, arm: Arm) {
+        self.arms.put(arm);
+    }
+
+    /// Puts in an arm by its name, once `named` can say the names of those
+    /// here: it joins none of them.
+    pub(super) fn place_named(&mut self, by: Named, arm: Arm, named: impl Fn(&Arm) -> Option<Named>) {
+        self.by_class(named).put(by, arm.clone());
+        self.arms.put(arm);
+    }
+
+    fn by_class(&mut self, named: impl Fn(&Arm) -> Option<Named>) -> &mut ByClass {
+        self.named.get_or_insert_with(|| {
+            let mut by = ByClass::default();
+            for a in &self.arms {
+                if let Some(n) = named(a) {
+                    by.put(n, a.clone());
+                }
+            }
+            by
+        })
+    }
+
+    /// Whether an object of `class` is here.
+    pub(super) fn has_object(&mut self, class: &Name, named: impl Fn(&Arm) -> Option<Named>) -> bool {
+        self.by_class(named).objects.contains_key(class)
+    }
+
+    /// Which of `classes` an object or a string here names. The fewer of the
+    /// two are gone through, so a class with many below it costs what is here.
+    pub(super) fn named_here(&mut self, classes: &HashSet<Name>, named: impl Fn(&Arm) -> Option<Named>) -> Vec<Name> {
+        let by = self.by_class(named);
+        if classes.len() <= by.objects.len() + by.tags.len() {
+            return classes.iter().filter(|c| by.objects.contains_key(*c) || by.tags.contains_key(&Some((*c).clone()))).cloned().collect();
+        }
+        let here: HashSet<&Name> = by.objects.keys().chain(by.tags.keys().flatten()).collect();
+        here.into_iter().filter(|c| classes.contains(*c)).cloned().collect()
+    }
+
+    /// Takes out the objects of `class` and the strings that name it: what
+    /// joins in takes them in.
+    pub(super) fn absorb(&mut self, class: &Name) {
+        let Some(by) = &mut self.named else { return };
+        let gone = by.objects.remove(class).into_iter().chain(by.tags.remove(&Some(class.clone())));
+        self.arms.take_out(gone.flatten());
+    }
+
+    /// Takes out every string that says what it names.
+    pub(super) fn absorb_tags(&mut self, named: impl Fn(&Arm) -> Option<Named>) {
+        let gone = std::mem::take(&mut self.by_class(named).tags);
+        self.arms.take_out(gone.into_values().flatten());
     }
 }
 
@@ -130,12 +266,19 @@ mod tests {
             _ => None,
         };
         for order in [["A", "B", "C", "AA"], ["AA", "C", "B", "A"], ["B", "AA", "A", "C"], ["C", "A", "AA", "B"]] {
-            let mut arms = Arms::default();
+            let mut arms = Underway::over(Arms::default(), &Passing::begin(0, 1));
             for x in order {
-                arms.join_in(&super::super::mix::Passing::begin(0, None).1, atom(x), rule);
+                arms.join_in(atom(x), rule);
             }
-            assert_eq!(arms, Arms::one(atom("Z")), "{order:?}");
+            assert_eq!(arms.done(), Arms::one(atom("Z")), "{order:?}");
         }
+    }
+
+    #[test]
+    fn what_a_join_makes_holds_no_room_it_does_not_use() {
+        let mut one = Underway::over(Arms::default(), &Passing::begin(0, 1));
+        one.place(atom("A"));
+        assert_eq!(one.done().heap_bytes(), std::mem::size_of::<Arm>());
     }
 
     /// What a value's arms hold grows with every key and slot of every arm:

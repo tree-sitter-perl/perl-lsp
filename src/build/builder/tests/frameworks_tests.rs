@@ -364,24 +364,24 @@ has app;               # no default; getter has no return type
 ",
     );
 
-    // arity=1 → fluent writer must return the package class for chaining.
+    // The object and a value → fluent writer must return the package class for chaining.
     // Pre-fix this returned String (the getter's type) — that's the bug.
     assert_eq!(
-        fa.sub_return_type_at_arity("level", Some(1)),
+        fa.sub_return_type_at_arity("level", Some(2)),
         Some(InferredType::ClassName("MyLog".into())),
-        "Mojo::Base writer at arity=1 must return the invocant class for fluent chaining"
+        "Mojo::Base writer handed a value must return the invocant class for fluent chaining"
     );
     assert_eq!(
-        fa.sub_return_type_at_arity("app", Some(1)),
+        fa.sub_return_type_at_arity("app", Some(2)),
         Some(InferredType::ClassName("MyLog".into())),
         "Mojo::Base writer with no default still returns the invocant class"
     );
 
-    // arity=0 → getter returns its scalar accessor type.
+    // The object alone → getter returns its scalar accessor type.
     assert_eq!(
-        fa.sub_return_type_at_arity("level", Some(0)),
+        fa.sub_return_type_at_arity("level", Some(1)),
         Some(InferredType::Open(Box::new(InferredType::String))),
-        "Mojo::Base getter at arity=0 returns the default-value type"
+        "Mojo::Base getter on the object alone returns the default-value type"
     );
 
     // Both sister symbols carry per-symbol witnesses now (was 0 across
@@ -489,21 +489,21 @@ sub attr {
     );
     // arity 0 → the whole hashref (structural shape, not the fluent class).
     assert!(
-        fa.sub_return_type_at_arity("attr", Some(0))
+        fa.sub_return_type_at_arity("attr", Some(1))
             .is_some_and(|t| t.is_hash_shaped()),
         "0-arg attr returns the attrs hashref, got {:?}",
-        fa.sub_return_type_at_arity("attr", Some(0))
+        fa.sub_return_type_at_arity("attr", Some(1))
     );
     // arity 1 → the hash VALUE (get), never the fluent invocant class. An
     // honest None is acceptable; ClassName(My::DOM) is the regression.
     assert_ne!(
-        fa.sub_return_type_at_arity("attr", Some(1)),
+        fa.sub_return_type_at_arity("attr", Some(2)),
         Some(InferredType::ClassName("My::DOM".into())),
         "1-arg attr is the getter branch, not the fluent $self branch"
     );
     // arity ≥ 2 → the fluent invocant (set).
     assert_eq!(
-        fa.sub_return_type_at_arity("attr", Some(2)),
+        fa.sub_return_type_at_arity("attr", Some(3)),
         Some(InferredType::ClassName("My::DOM".into())),
         "2-arg attr returns the invocant class for fluent chaining"
     );
@@ -528,11 +528,11 @@ sub unless_two { my $self = shift; unless (@_ > 0) { return $self->{a} } $self->
     let class = Some(InferredType::ClassName("My::C".into()));
     // `unless (@_ > 0) { … }` is the getter at arity 0: the block's own
     // keyword decides, as the postfix form's does.
-    assert_ne!(fa.sub_return_type_at_arity("unless_two", Some(0)), class);
-    assert_eq!(fa.sub_return_type_at_arity("unless_two", Some(1)), class);
+    assert_ne!(fa.sub_return_type_at_arity("unless_two", Some(1)), class);
+    assert_eq!(fa.sub_return_type_at_arity("unless_two", Some(2)), class);
     for sub in ["if_arm", "unless_not", "postfix"] {
-        assert_ne!(fa.sub_return_type_at_arity(sub, Some(0)), class, "{sub}: the getter is not the class");
-        assert_eq!(fa.sub_return_type_at_arity(sub, Some(1)), class, "{sub}: the setter is fluent");
+        assert_ne!(fa.sub_return_type_at_arity(sub, Some(1)), class, "{sub}: the getter is not the class");
+        assert_eq!(fa.sub_return_type_at_arity(sub, Some(2)), class, "{sub}: the setter is fluent");
     }
 }
 

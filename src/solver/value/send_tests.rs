@@ -4,7 +4,7 @@
 use super::{Lower, SolveConfig, ValueStore};
 use crate::model::file_analysis::{EngineKinds, InferredType as T, ListForm, RefTagFn, Span};
 use crate::solver::graph::{Guard, LangRules, N};
-use crate::solver::order::{Subsumption, TypeOrder};
+use crate::solver::order::{Ancestry, Subsumption, TypeOrder};
 use crate::solver::value::Kinds;
 use crate::solver::value::lower::{dispatched_in, opaque_text, Dispatched};
 
@@ -12,11 +12,8 @@ use crate::solver::value::lower::{dispatched_in, opaque_text, Dispatched};
 struct Order;
 
 impl TypeOrder for Order {
-    fn isa(&self, class: &str, ancestor: &str) -> bool {
-        class == ancestor || (class == "Leaf" && ancestor == "Base")
-    }
-    fn common_class(&self, _: &[&str]) -> Option<String> {
-        None
+    fn ancestry(&self, class: &str) -> Ancestry {
+        Ancestry::of(class, (class == "Leaf").then(|| "Base".to_string()))
     }
     fn holds(&self, r: Subsumption) -> bool {
         matches!(r, Subsumption::BoolIntoNumeric | Subsumption::ClassNameIsClass)
@@ -45,7 +42,7 @@ fn ref_string(row: usize, names: Option<&str>) -> T {
 /// (`docs/adr/union-types.md`), whatever a call answers.
 fn store(schedule: Option<u64>) -> ValueStore<EngineKinds> {
     let mut vs = ValueStore::new(SolveConfig { rules: LangRules::of(&Order), chaos: schedule, width_cap: usize::MAX, ..SolveConfig::new(EngineKinds::engine()) });
-    assert!(vs.store.order_classes(&["Leaf".into(), "Base".into()], &mut |x, y| Order.isa(x, y)));
+    assert!(vs.store.order_classes(["Leaf", "Base"].map(|c| Order.ancestry(c)).to_vec()));
     vs
 }
 

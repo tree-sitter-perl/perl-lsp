@@ -605,7 +605,8 @@ impl ModuleIndex {
     ) -> SurfaceDirty {
         let canon = crate::util::canonical_path::CanonicalPath::resolve(path);
         let depth = self.core.surface_depth_of(&canon);
-        self.record_and_dirty_value(canon.as_path(), crate::model::surface::Surface::project_at(fa, depth), write)
+        let surface = crate::model::surface::Surface::project_at(fa, depth);
+        self.record_and_dirty_value(canon.as_path(), surface, || Some(crate::model::surface::edge_digest(fa)), write)
     }
 
     /// `record_and_dirty` for an ALREADY-projected surface — the open-doc
@@ -615,10 +616,11 @@ impl ModuleIndex {
         &self,
         path: &std::path::Path,
         surface: crate::model::surface::Surface,
+        answers: impl FnOnce() -> Option<u64>,
         write: SurfaceWrite,
     ) -> SurfaceDirty {
         let canon = crate::util::canonical_path::CanonicalPath::resolve(path).into_path_buf();
-        let verdict = self.record_surface_write(&canon, surface, write);
+        let verdict = self.record_surface_write(&canon, surface, answers, write);
         let dirty = match verdict {
             crate::model::surface::SurfaceVerdict::Changed => self.dirty_consumers(&canon),
             _ => Default::default(),
@@ -640,12 +642,14 @@ impl ModuleIndex {
     ) -> crate::model::surface::SurfaceVerdict {
         let canon = crate::util::canonical_path::CanonicalPath::resolve(path);
         let depth = self.core.surface_depth_of(&canon);
-        self.record_surface_value(canon.as_path(), crate::model::surface::Surface::project_at(fa, depth))
+        let surface = crate::model::surface::Surface::project_at(fa, depth);
+        self.record_surface_write(canon.as_path(), surface, || Some(crate::model::surface::edge_digest(fa)), SurfaceWrite::Background)
     }
 
     /// Record an ALREADY-projected surface (the warm-stub path decodes the
     /// persisted projection; the fresh worker projects once and shares it
-    /// with the stub encoder).
+    /// with the stub encoder). There is no whole analysis to compare the
+    /// answers of, so equations that moved read as a change.
     pub fn record_surface_value(
         &self,
         path: &std::path::Path,
@@ -655,16 +659,53 @@ impl ModuleIndex {
         // lands on one key — a fresh/canon split would make every edit
         // look FirstSeen and the gate never fires.
         let canon = crate::util::canonical_path::CanonicalPath::resolve(path).into_path_buf();
-        self.record_surface_write(&canon, surface, SurfaceWrite::Background)
+        self.record_surface_write(&canon, surface, || None, SurfaceWrite::Background)
     }
 
+    /// The freshness write, with both sides' answers worked out where they
+    /// alone can tell whether an edit is one other files see. A first index
+    /// has nothing to compare and solves nothing; the build it recorded is
+    /// solved here, off the copy still registered, so a caller records
+    /// before it replaces that copy or its row.
     fn record_surface_write(
         &self,
         canon: &std::path::Path,
         surface: crate::model::surface::Surface,
+        answers: impl FnOnce() -> Option<u64>,
         write: SurfaceWrite,
     ) -> crate::model::surface::SurfaceVerdict {
-        self.core.record_surface_write(canon, surface, write)
+        use crate::model::surface::SurfaceMark;
+        let mark = SurfaceMark::of(&surface, None);
+        let held = self.core.compared_with(canon, write);
+        let turns = held.is_some_and(|h| h.turns_on_answers(&mark));
+        let known = held.filter(|_| turns).and_then(|h| {
+            h.answers.or_else(|| {
+                let answers = self.registered_answers(canon, h.equations);
+                self.core.learn_answers(canon, &SurfaceMark { answers, ..h });
+                answers
+            })
+        });
+        // A buffer is registered nowhere, so its answers are kept as it is
+        // recorded: the next edit has no copy to work them out from.
+        let answers = (known.is_some() || write == SurfaceWrite::OpenDoc).then(answers).flatten();
+        self.core.record_surface_write(canon, &surface, answers, write)
+    }
+
+    /// What the registered build of `canon` answers, if that is the one
+    /// `equations` stamps and its whole copy can still be had. Another
+    /// process may have written the row since: then nobody can say.
+    fn registered_answers(&self, canon: &std::path::Path, equations: u64) -> Option<u64> {
+        let canon = crate::util::canonical_path::CanonicalPath::resolve(canon);
+        let cached = self.core.all_files.get(&canon).map(|e| Arc::clone(e.value()))?;
+        let whole = match cached.analysis.is_fully_resident() {
+            true => Arc::clone(&cached.analysis),
+            false => self.bag_cache_ref()?.load_unretained(&cached.path, true).ok()?,
+        };
+        let is_it = !whole.bag_is_evicted() && crate::model::surface::equations_of(&whole) == equations;
+        if !is_it {
+            crate::util::ghost_stats::count("surface.held_build_gone");
+        }
+        is_it.then(|| crate::model::surface::edge_digest(&whole))
     }
 
     /// didOpen: the open-doc path owns `path`'s surface record until
@@ -674,7 +715,7 @@ impl ModuleIndex {
         // Open, but the open-doc lane has recorded nothing yet, so a
         // Background write still lands. A re-open legitimately resets this —
         // `did_close` re-recorded the disk state on the way out.
-        let registered = self.core.freshness.fingerprint_of(&canon);
+        let registered = self.core.freshness.mark_of(&canon);
         self.core.open_doc_paths.insert(canon, super::index_core::OpenDocRecord { recorded: false, registered });
     }
 

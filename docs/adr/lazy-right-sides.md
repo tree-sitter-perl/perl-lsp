@@ -39,8 +39,11 @@ first. An escape that *ends* on one (`$h{k} = f(); g($h{k})`) looks into
 nothing: the term stays, marked `opened`, and the value is opened when a read
 types it.
 
-A slot right side that answers nothing writes the top, laid lazily or not: a
-value nothing names is the top, as the solver reads it.
+A slot right side that answers nothing, or never finishes (`$x->{k} =
+$n->{k}` on a number), writes the top, laid lazily or not (`slot_value`): a
+value nothing names is the top, as the solver reads it. `Never` in the slot
+would take the container with it, and only where it is typed as laid, so an
+answer would turn on whether the container was still being solved.
 
 ## Forcing
 
@@ -55,6 +58,13 @@ value nothing names is the top, as the solver reads it.
 - **A solver system.** The solver spells only its own types, so before a
   system solves (`solve_frame_system`) its body, every aux unknown's base and
   written value and every frame set aside in it are forced.
+
+- **A crowded slot.** A slot that holds more terms than a union holds kinds
+  (`$h{$k} = …` many times over) is typed as the writes are folded
+  (`force_crowds`): each write adds its term, and every read after it would
+  carry them all. The fold may run in the middle of another question, where a
+  right side can read a frame still open and answer short, so what it gives is
+  kept only where it was cut at none; otherwise the terms stay.
 
 A force runs in its own opaque frame. A forced value is renormalised where
 forcing can leave a spelling the join would not make (`rejoin_forced`). One

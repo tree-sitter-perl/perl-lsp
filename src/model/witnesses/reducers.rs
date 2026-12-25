@@ -824,12 +824,8 @@ impl crate::model::file_analysis::DecideFacts for BagContext<'_> {
 /// parents plus the cross-file graph) and its language's rules. Read in
 /// place, so a join asks it without building anything.
 impl crate::model::file_analysis::TypeOrder for BagContext<'_> {
-    fn isa(&self, child: &str, ancestor: &str) -> bool {
-        crate::model::file_analysis::class_isa(child, ancestor, self.package_parents, self.index.lookup())
-    }
-
-    fn common_class(&self, classes: &[&str]) -> Option<String> {
-        crate::model::file_analysis::least_common_class(classes, self.package_parents, self.index.lookup())
+    fn ancestry(&self, class: &str) -> crate::model::file_analysis::Ancestry {
+        crate::model::file_analysis::ancestry(class, self.package_parents, self.index.lookup())
     }
 
     fn holds(&self, rule: crate::model::file_analysis::Subsumption) -> bool {
@@ -1996,28 +1992,7 @@ pub(crate) fn arms_genuinely_agree(
     types: &[InferredType],
     order: &dyn crate::model::file_analysis::TypeOrder,
 ) -> Option<InferredType> {
-    use crate::model::file_analysis::{Subsumption, TypeOrder};
-    /// `order`, less the merge that is not agreement: widening many
-    /// classes to a common one.
-    struct Agreement<'a>(&'a dyn TypeOrder);
-    impl TypeOrder for Agreement<'_> {
-        fn isa(&self, child: &str, ancestor: &str) -> bool {
-            self.0.isa(child, ancestor)
-        }
-        fn common_class(&self, _: &[&str]) -> Option<String> {
-            None
-        }
-        fn holds(&self, rule: Subsumption) -> bool {
-            self.0.holds(rule)
-        }
-        fn withholds(&self) -> bool {
-            self.0.withholds()
-        }
-        fn note_early_cut(&self) {
-            self.0.note_early_cut()
-        }
-    }
-    match crate::model::file_analysis::join_all(types, &Agreement(order))? {
+    match crate::model::file_analysis::join_all(types, order)? {
         // Several values, or a value only some arms return: no agreement.
         InferredType::Union(_) | InferredType::Optional(_) | InferredType::Unknown => None,
         t => Some(t),
@@ -2132,7 +2107,7 @@ pub(super) fn eval_return_expr(re: &ReturnExpr, q: &ReducerQuery) -> Option<Infe
             // A call past an unmeasured list may take the branch of any count
             // it may have, so what each returns joins. One nothing types
             // leaves the answer open beside the rest, never out of it.
-            match q.arity_hint().picked(branches.iter().map(|(g, _)| *g))[..] {
+            match q.arity_hint().with_object(q.receiver().is_some()).picked(branches.iter().map(|(g, _)| *g))[..] {
                 [] => {}
                 [picked] => return band(picked),
                 ref several => {
@@ -2145,7 +2120,7 @@ pub(super) fn eval_return_expr(re: &ReturnExpr, q: &ReducerQuery) -> Option<Infe
             }
             // No call asks (introspection / class-keyed lookup with no
             // call site): prefer the `Any` arm (the union's catch-all),
-            // else fall back to `Empty` (the typical primary for Mojo
+            // else fall back to the bare call's (the typical primary for Mojo
             // `has` getter+writer pairs and DBIC accessors). Keeps
             // per-call-site dispatch strict while answering introspection.
             // TODO(no-arity-case-terms): a hint-less read is a dependent
@@ -2158,8 +2133,12 @@ pub(super) fn eval_return_expr(re: &ReturnExpr, q: &ReducerQuery) -> Option<Infe
                     return eval_return_expr(sub, q);
                 }
             }
+            // A sub with one arm is asked for that arm (a Mojo writer).
+            if let [(_, only)] = &branches[..] {
+                return eval_return_expr(only, q);
+            }
             for (guard, sub) in branches {
-                if matches!(guard, ArgGuard::Empty) {
+                if guard.takes_a_bare_call() {
                     return eval_return_expr(sub, q);
                 }
             }

@@ -28,10 +28,9 @@ Surface {
         methods: [ { name, kind, arity_shape, hash_keys, input_keys,
                      ends } ],
     } ],
-    answers,                 // asked key → digest of its answer's equation
-                              // system (`docs/adr/stored-equations.md`)
-    equations,               // the bag's fingerprint, where `answers`
-                              // cannot say all
+    equations,               // stamp of the file's equations; an edit that
+                              // moves it is compared by what both builds
+                              // answer (`docs/adr/stored-equations.md`)
     imports, exports, reexports,
     export_tags,             // tag → members: `:tag` grouping is
                               // cross-file semantics even when the flat
@@ -55,7 +54,8 @@ with a stated not-cross-file-visible reason):
 - **No spans, no `Point`s, no byte offsets, no `ScopeId`/`SymbolId`/
   `RefIdx`, anywhere.** Equality of two Surfaces must mean "no
   cross-file-visible change". A body edit, a reformat, a comment, a
-  private-local rename yields an **equal** Surface — that equality is the
+  private-local rename reads **equal** (`SurfaceMark::shows_the_same`: equal
+  but for the stamp, and equal answers) — that equality is the
   early-cutoff firewall (rust-analyzer's "typing in a body never
   invalidates global data"). One smuggled span collapses the firewall
   silently; the equality-net tests (reformat/body-edit → equal;
@@ -110,7 +110,7 @@ for each B in A's imports ∪ parent chain ∪ bridges. Recording a fresh
 build's Surface against the prior one yields a `SurfaceVerdict`
 (Unchanged/Changed); a Changed verdict walks `dirty_consumers`
 transitively (seen-set guarded) and re-enriches exactly that closure.
-`FreshnessIndex` retains fingerprint + provided names per file, never full
+`FreshnessIndex` retains fingerprints + provided names per file, never full
 Surfaces resident — macro bodies resident at tens of thousands of files
 would rebuild the stripped-payload wall this design exists to avoid.
 

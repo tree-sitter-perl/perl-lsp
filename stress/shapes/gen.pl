@@ -216,6 +216,13 @@ for my $n (40, 160) {
     emit("StoredCalls$n", "sub r { my \$s = shift; my (\$h) = \@_;\n" . join('', map { "    \$h->{r$_} = StoredCalls::Ext::fmt(\$h->{k$_}, \$h->{k@{[$_ * 7 % $n]}});\n" } 0 .. $n - 1) . "    return \$h; }\n");
 }
 
+# A hash of N objects, each of a class of its own, read in a loop: the join
+# of all their classes, which must ask what stands above each once and never
+# about two at a time.
+for my $n (64, 512) {
+    emit("JoinedClasses$n", "sub run { my (\$self) = \@_;\n    my \$h = {\n" . join('', map { "        k$_ => JoinedClasses::Kid$_->new,\n" } 1 .. $n) . "    };\n    for my \$o (values %\$h) { \$o->go }\n    return \$h;\n}\n");
+}
+
 # One table of N entries as a file's own literal, the way a generated API
 # description is written. A reader that keeps something per entry about the
 # literal the entry is in holds N times N.

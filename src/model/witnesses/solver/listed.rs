@@ -59,6 +59,23 @@ impl Calls {
         self.0.as_ref().map_or_else(Listed::default, |l| l.told)
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.0.is_none()
+    }
+
+    /// The call, where it is one.
+    pub fn only(&self) -> Option<u32> {
+        self.last().filter(|(before, _)| before.is_empty()).map(|(_, c)| c)
+    }
+
+    /// These and those of `more` past them: the longer list goes on being
+    /// shared.
+    pub fn and(self, more: &Calls) -> Calls {
+        let (mut all, other) = if self.told().len < more.told().len { (more.clone(), self) } else { (self, more.clone()) };
+        Vec::from(other).into_iter().for_each(|c| all.push(c));
+        all
+    }
+
     /// The last call and those before it.
     pub fn last(&self) -> Option<(&Calls, u32)> {
         self.0.as_ref().map(|l| (&l.before, l.call))

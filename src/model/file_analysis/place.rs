@@ -227,6 +227,11 @@ impl<K: std::hash::Hash + Eq> HeldRegions<K> {
         before.is_some_and(|(_, end)| region.end <= *end)
     }
 
+    /// Where each region `fact` is stated over starts.
+    pub fn starts(&self, fact: &K) -> impl Iterator<Item = Point> + '_ {
+        self.held.get(fact).into_iter().flat_map(|regions| regions.keys().copied())
+    }
+
     /// States `fact` over `region`. `false` where a region already stated
     /// for it covers this one.
     pub fn hold(&mut self, fact: K, region: Span) -> bool {
