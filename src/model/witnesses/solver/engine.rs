@@ -868,6 +868,12 @@ pub fn waits_for(name: u32, frame: u32) {
 /// its questions are answered (`set_aside_closed`), and kept standing it would
 /// be worked out again in every run it was handed to.
 pub fn stand(name: u32, body: &InferredType) -> bool {
+    // Asked of the body alone first: nearly every frame set aside is set
+    // aside for one open above, met a few names in, and its system is as
+    // large as all that was set aside before it.
+    if holds_frame_open_above(name, body) {
+        return false;
+    }
     let mut inside = system(name, body);
     inside.push(name);
     let own: HashSet<u32> = inside.iter().copied().collect();
