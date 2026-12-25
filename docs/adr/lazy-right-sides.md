@@ -58,6 +58,11 @@ answer would turn on whether the container was still being solved.
 - **A solver system.** The solver spells only its own types, so before a
   system solves (`solve_frame_system`) its body, every aux unknown's base and
   written value and every frame set aside in it are forced.
+- **A slot holding more terms than a union keeps kinds.** `$h{$k} = {…}` a
+  thousand times leaves one slot with a term from each, and every later write
+  would copy them all. Past `UNION_WIDTH_CAP` the slot's terms are typed where
+  the write is laid (`force_crowds`), so it holds a few kinds however many
+  writes there are. `NodeMark::Crowded` says which values hold such a slot.
 
 - **A crowded slot.** A slot that holds more terms than a union holds kinds
   (`$h{$k} = …` many times over) is typed as the writes are folded
@@ -114,7 +119,5 @@ read and the lazy one equals the expression asked by itself.
 
 ## Not built
 
-- The union and list caps count a term as an arm, so a value holding terms
-  can widen a step early. Sound, rarely met.
 - A whole-value consumer still forces everything it is handed: hovering `$x`
   or projecting the Surface types every slot.
