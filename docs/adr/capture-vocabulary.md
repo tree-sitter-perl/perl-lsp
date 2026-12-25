@@ -184,7 +184,9 @@ marks as the one its parent keyword names (php's `extends`, not an
 `@expr.wrapper` sits on a node whose value is its one content's
 (`@expr.wrapper.inner`, parentheses in every pack): its `Expr` is an edge
 to the content's, so a source or a receiver written in parentheses reads
-what it wraps. A value merely inside a source (an argument, an operand) is
+what it wraps. An assignment used as a value is one too: its content is the
+value assigned (php, python, R), or in C++ what it wrote to. As a statement
+of its own it is read by nothing and mints no edge. A value merely inside a source (an argument, an operand) is
 never the source's.
 
 ## Decision: a function-scoped variable is declared by its first write

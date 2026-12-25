@@ -417,6 +417,11 @@
 ; Parentheses hold the value they wrap.
 ((parenthesized_expression (_) @expr.wrapper.inner) @expr.wrapper
  (#not-is-kind? @expr.wrapper.inner comment))
+; `a = b = f()` gives every target the one value, and `(m := f())` is the
+; value it binds.
+((assignment right: (_) @expr.wrapper.inner) @expr.wrapper
+ (#not-has-parent? @expr.wrapper expression_statement))
+(named_expression value: (_) @expr.wrapper.inner) @expr.wrapper
 (string) @expr.lit.string
 (integer) @expr.lit.number
 (float) @expr.lit.number

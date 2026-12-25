@@ -67,6 +67,9 @@
 ; Parentheses hold the value they wrap.
 ((parenthesized_expression (_) @expr.wrapper.inner) @expr.wrapper
  (#not-is-kind? @expr.wrapper.inner comment))
+; `a <- b <- f()`: an assignment read as a value is the value it assigns.
+((binary_operator ["<-" "="] rhs: (_) @expr.wrapper.inner) @expr.wrapper
+ (#not-has-parent? @expr.wrapper program))
 (string) @expr.lit.string
 (float) @expr.lit.number
 (integer) @expr.lit.number
