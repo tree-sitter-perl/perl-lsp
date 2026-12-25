@@ -136,7 +136,7 @@ fn patterns() {
             bind_args: #{ of: "args", names: #{ task: #{ from_start: 0 }, callback: #{ from_start: 1 } } },
             projections: #{
                 task: ["str"],
-                callback: ["sub_params", "callable_edge"],
+                callback: ["sub_params"],
             },
             expect: [
                 #{ src: "$minion->add_task(send_email => sub { my ($job) = @_; });", matches: 1,
@@ -210,7 +210,7 @@ fn on_match(pattern, m) {
                     "foreground",
                 ],
                 params: params,
-                callable: if cb == () { () } else { cb.callable_edge },
+                callable: if cb == () { () } else { cb.span },
                 // Extent covers the whole `add_task(name => sub {…})` so the
                 // outline node encloses the task body — editor sticky-scroll /
                 // breadcrumb pin the task while the cursor is inside it.

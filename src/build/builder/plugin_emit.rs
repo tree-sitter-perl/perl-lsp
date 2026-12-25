@@ -345,11 +345,10 @@ impl<'a> Builder<'a> {
                 outline_label,
                 verb,
                 attr,
+                returns_value,
                 return_via_edge,
-                return_via_call,
                 callable,
             } => {
-                let return_type_for_bag = return_type.clone();
                 let detail = SymbolDetail::Sub {
                     params: params.into_iter().map(Into::into).collect(),
                     is_method,
@@ -392,7 +391,8 @@ impl<'a> Builder<'a> {
                     self.add_symbol_ns(name, SymKind::Method, span, selection_span, detail, ns)
                 };
                 let input = HashKeyOwner::named_input(target_pkg.clone(), self.symbols[sid.0 as usize].name.clone());
-                self.register_callable(callable.as_ref(), input);
+                let written = callable.and_then(|at| self.callable_at(at));
+                self.register_callable(written.as_ref(), input);
                 // The ctor/column key the same plugin token minted first,
                 // if any — the pair is a fact of the token, recorded here.
                 let twin = self.symbols.iter().find(|s| {
@@ -424,46 +424,28 @@ impl<'a> Builder<'a> {
                 // so the per-class slot is populated for class-scoped
                 // synth too. Bridges remain the dispatch mechanism for
                 // plugin namespaces (CLAUDE.md rule #8).
-                if let Some(rt) = return_type_for_bag {
-                    use crate::model::witnesses::{
-                        Witness, WitnessAttachment, WitnessPayload, WitnessSource,
-                    };
-                    self.push_witness(Witness {
-                        attachment: WitnessAttachment::Symbol(sid),
-                        source: WitnessSource::Plugin(plugin_id.clone()),
-                        payload: WitnessPayload::InferredType(rt),
-                        span,
-                    });
+                use crate::model::witnesses::{Callee, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+                let payload = if let Some(rt) = return_type {
+                    Some(WitnessPayload::InferredType(rt))
+                } else if let Some(at) = returns_value {
+                    Some(WitnessPayload::Edge(WitnessAttachment::Expr(at)))
                 } else if let Some(target) = return_via_edge {
-                    // Lazy return type: emit `Symbol(sid) →
-                    // Edge(target)`. `target` is whichever
-                    // attachment the source callable carries
-                    // (`Expr(span)` for anon-sub bodies, or
-                    // `Member{owner, name}` for `\&foo` /
-                    // `\&Foo::bar` references — the bag's existing
-                    // edge-chase covers both, including the
-                    // cross-file `module_index` recursion for
-                    // Member). Writeback projects this
-                    // single Symbol-attached emission to
-                    // `Member{owner, name}` for class-
-                    // scoped methods at the post-walk pass.
-                    use crate::model::witnesses::{
-                        Witness, WitnessAttachment, WitnessPayload, WitnessSource,
-                    };
-                    self.push_witness(Witness {
-                        attachment: WitnessAttachment::Symbol(sid),
-                        source: WitnessSource::Plugin(plugin_id),
-                        payload: WitnessPayload::Edge(target),
-                        span,
-                    });
-                } else if let Some(value) = return_via_call {
+                    Some(WitnessPayload::Edge(target))
+                } else {
                     // The value is read at query time: whatever callable it
                     // holds there, the method returns what calling it does.
-                    use crate::model::witnesses::{Callee, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+                    callable.map(|at| WitnessPayload::Invoke {
+                        callee: Callee::Value(WitnessAttachment::Expr(at)),
+                        receiver: None,
+                        args: None,
+                        demand: None,
+                    })
+                };
+                if let Some(payload) = payload {
                     self.push_witness(Witness {
                         attachment: WitnessAttachment::Symbol(sid),
                         source: WitnessSource::Plugin(plugin_id),
-                        payload: WitnessPayload::Invoke { callee: Callee::Value(value), receiver: None, args: None, demand: None },
+                        payload,
                         span,
                     });
                 }
@@ -520,6 +502,7 @@ impl<'a> Builder<'a> {
                 if already {
                     return;
                 }
+                let callable = callable.and_then(|at| self.callable_at(at));
                 self.register_callable(callable.as_ref(), HashKeyOwner::Handler { owner: Box::new(owner.clone()), name: name.as_str().into(), slot: Default::default() });
                 let runs = self.named_callable_input(callable.as_ref());
                 let detail = SymbolDetail::Handler {
@@ -797,8 +780,8 @@ impl<'a> Builder<'a> {
     /// the handler signature for later sig-help lookup.
     ///
     /// `&mut self` because it emits the arg's `Expr(span)` witness, which
-    /// mints an anonymous sub's symbol and gives `return_via_call` a value
-    /// to read.
+    /// mints an anonymous sub's symbol and gives an emission's `callable` a
+    /// value to read.
     pub(super) fn arg_info_for(&mut self, arg: Node<'a>) -> plugin::ArgInfo {
         let text = arg.utf8_text(self.source).unwrap_or("").to_string();
         let (string_value, content_span) = self.arg_string_value(arg);
@@ -817,13 +800,12 @@ impl<'a> Builder<'a> {
         // `\&name` here, or the one a scalar holds by constant fold
         // (`my $h = sub {...}; get '/x' => $h`). Its anonymous sub's symbol
         // was minted when the sub was walked. Any other value is read at
-        // query time (`return_via_call`), never typed here.
+        // query time, never typed here.
         let callable = self.passed_callable(arg);
         let sub_params = match callable {
             Some(c) if c.is(Kind::AnonymousSubroutineExpression) => self.extract_anonymous_sub_params(c),
             _ => Vec::new(),
         };
-        let callable_return_edge = callable.and_then(|c| self.coderef_return_edge_for(c));
         // `\&name` refgen — the named sub a registration plugin may want to
         // type the first param of. Bare names stay bare so the deferred
         // resolver scopes them to the current package.
@@ -840,9 +822,24 @@ impl<'a> Builder<'a> {
             content_span,
             value_shape,
             sub_params,
-            callable_return_edge,
+            is_callable: callable.is_some(),
             ref_sub_name,
         }
+    }
+
+    /// The expression written at `at`, a span a plugin was handed.
+    pub(super) fn value_at(&self, at: Span) -> Option<Node<'a>> {
+        let node = self.syntax.covering(at.start, at.end)?;
+        std::iter::once(node)
+            .chain(node.ancestors())
+            .map(|n| n.ts())
+            .take_while(|n| node_to_span(*n) == at)
+            .find(|n| n.is_named())
+    }
+
+    /// The callable the value at `at` is, as written.
+    fn callable_at(&self, at: Span) -> Option<crate::model::witnesses::WitnessAttachment> {
+        self.coderef_return_edge_for(self.passed_callable(self.value_at(at)?)?)
     }
 
     /// Extract params from an anonymous sub. Delegates to the builder's

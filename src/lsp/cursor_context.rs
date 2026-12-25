@@ -1402,7 +1402,7 @@ pub fn build_plugin_query_context(
                 content_span: None,
                 value_shape: crate::build::plugin::ValueShape::Str(s.clone()),
                 sub_params: Vec::new(),
-                callable_return_edge: None,
+                is_callable: false,
                 ref_sub_name: None,
             }],
             None => Vec::new(),

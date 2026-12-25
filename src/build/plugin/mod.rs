@@ -174,24 +174,14 @@ pub struct ArgInfo {
     /// HashKeyDef so signature help can surface it at call sites.
     #[serde(default)]
     pub sub_params: Vec<EmittedParam>,
-    /// The callable this slot passes AS WRITTEN: an anonymous sub's
-    /// `Symbol(sub_id)`, a `\&name` reference's `Member{owner, name}`,
-    /// written here or in the one write a scalar's constant fold reaches.
-    /// `None` for any other value (a call, a copy, a branch): what such a
-    /// value holds is read at query time, so a plugin that wants the
-    /// return of whatever the value holds names the value with
-    /// `return_via_call`. `sub_params` and `ref_sub_name` read the same
-    /// callable.
-    ///
-    /// ```perl
-    /// $app->helper(name => sub { ... });          # Symbol(anon sub)
-    /// $app->helper(name => \&Foo::bar);           # Member{Foo, bar}
-    /// my $sub = sub { ... };
-    /// $app->helper(name => $sub);                 # Symbol(anon sub)
-    /// $app->helper(name => make_sub());           # None
-    /// ```
+    /// Whether this argument is a callable as written: `sub {...}` or
+    /// `\&name`, here or in the one write a scalar's constant fold reaches
+    /// (`my $h = sub {...}; get '/x' => $h`). `false` for any other value (a
+    /// call, a copy, a branch): what such a value holds is read at query
+    /// time, when an emission names it as its `callable`. `sub_params` and
+    /// `ref_sub_name` read the same callable.
     #[serde(default)]
-    pub callable_return_edge: Option<crate::model::witnesses::WitnessAttachment>,
+    pub is_callable: bool,
     /// If this arg is a refgen of a named sub (`\&foo`, `\&Foo::bar`,
     /// `\&$const_folded`), the referenced sub name (qualified or bare,
     /// exactly as `extract_names_from_refgen` yields). Lets a
@@ -468,31 +458,15 @@ pub enum EmitAction {
         /// Listing views show `verb identifier`; see `Presentation::verb`.
         #[serde(default)]
         verb: Option<String>,
-        /// Lazy return type via `Edge` to a witness-bag attachment
-        /// — the synthesized Method's return type IS that
-        /// attachment's type, resolved at query time. The target
-        /// can be:
-        ///
-        ///   - `Expr(span)` for anon-sub bodies (the bag walks
-        ///     the body's last-expression witnesses).
-        ///   - `Member{owner, name}` for named-sub
-        ///     references (the bag's MRO + cross-file machinery
-        ///     resolves it).
-        ///
-        /// Mutually exclusive with `return_type` in spirit — if
-        /// both are set, `return_type` wins (the plugin overrode
-        /// explicitly). Builder pushes `Symbol(sid) → Edge(target)`;
-        /// the bag's edge-chase resolver follows it at query time.
+        /// The method returns the value written at this span, read at query
+        /// time. `return_type` wins over it.
+        #[serde(default)]
+        returns_value: Option<Span>,
+        /// The method returns what this bag attachment answers: Moo's
+        /// `handles` names the remote method, which no span in the file
+        /// spells. `return_type` wins over it.
         #[serde(default)]
         return_via_edge: Option<crate::model::witnesses::WitnessAttachment>,
-        /// The method returns what CALLING the value at this attachment
-        /// returns (a helper's callback, written in place or held by a
-        /// variable: `#{ Expr: cb.span }`). The value is read at query
-        /// time, so `my $cb = sub {…}; helper(name => $cb)` lifts the same
-        /// return as the literal. `return_type` and `return_via_edge` win
-        /// over it.
-        #[serde(default)]
-        return_via_call: Option<crate::model::witnesses::WitnessAttachment>,
         /// The attr this accessor PROJECTS (Moo `predicate`/`clearer`/
         /// custom `reader`/`writer` names derived from `has 'attr'`).
         /// Setting it enrolls the method in the attr's projection group:
@@ -502,11 +476,13 @@ pub enum EmitAction {
         /// whole group DX for plugins.
         #[serde(default)]
         attr: Option<String>,
-        /// The callable this method runs (a helper's callback, its
-        /// `callable_edge`): an anonymous callback's keys are the method's
-        /// named inputs, so a call of the method reaches them.
+        /// The value this method calls when it runs (a helper's callback,
+        /// `cb.span`), written in place or held by a variable. The method
+        /// returns what calling it returns, unless one of the fields above
+        /// says otherwise, and an anonymous callback's keys are the
+        /// method's named inputs.
         #[serde(default)]
-        callable: Option<crate::model::witnesses::WitnessAttachment>,
+        callable: Option<Span>,
     },
     /// Synthesize a `HashKeyDef` for a constructor/stash/etc. key.
     HashKeyDef {
@@ -579,10 +555,10 @@ pub enum EmitAction {
         /// `add_task`). See `Presentation::verb`.
         #[serde(default)]
         verb: Option<String>,
-        /// The callable the handler runs (the callback's `callable_edge`):
-        /// an anonymous callback's keys are the handler's named inputs.
+        /// The value the handler calls when it runs (`cb.span`): an
+        /// anonymous callback's keys are the handler's named inputs.
         #[serde(default)]
-        callable: Option<crate::model::witnesses::WitnessAttachment>,
+        callable: Option<Span>,
         /// The rest of the handler's identity, read at query time off the
         /// plugin's own mark on a value (`HandlerQualifier`).
         #[serde(default)]
@@ -838,6 +814,37 @@ pub enum EmitAction {
     },
 }
 
+impl EmitAction {
+    /// The spans of the values the action names, which something reads
+    /// later: each carries its value witness whatever else reads it.
+    pub(crate) fn named_values(&self) -> Vec<Span> {
+        match self {
+            EmitAction::SetRouteBase { at, .. } | EmitAction::Brand { at, .. } => vec![*at],
+            EmitAction::Method { returns_value, callable, .. } => returns_value.iter().chain(callable).copied().collect(),
+            EmitAction::Handler { callable, .. } => callable.iter().copied().collect(),
+            EmitAction::PluginLoad { config_span, .. } => config_span.iter().copied().collect(),
+            EmitAction::MethodCallRef { receiver, .. } => match receiver {
+                CallReceiver::At(at) | CallReceiver::Mark { at, .. } => vec![*at],
+                CallReceiver::Class(_) | CallReceiver::Bridged { .. } => Vec::new(),
+            },
+            EmitAction::VarHolds { value, .. } => vec![*value],
+            EmitAction::HashKeyDef { .. }
+            | EmitAction::HashKeyAccess { .. }
+            | EmitAction::ImportRef { .. }
+            | EmitAction::PackageParent { .. }
+            | EmitAction::DispatchCall { .. }
+            | EmitAction::Diagnostic { .. }
+            | EmitAction::Symbol { .. }
+            | EmitAction::PluginNamespace { .. }
+            | EmitAction::Import { .. }
+            | EmitAction::PackageVariable { .. }
+            | EmitAction::RequireDeclaration { .. }
+            | EmitAction::Hint { .. }
+            | EmitAction::SyntheticUse { .. } => Vec::new(),
+        }
+    }
+}
+
 // ---- Query-declared capture (patterns) ----
 //
 // A plugin declares the shapes
@@ -901,7 +908,6 @@ pub enum Projection {
     ContentSpan,
     Shape,
     SubParams,
-    CallableEdge,
     List,
     IsPackageReceiver,
     Args,
@@ -962,10 +968,6 @@ pub struct CaptureData {
     /// Projection `sub_params` — anon-sub param list.
     #[serde(default)]
     pub sub_params: Vec<EmittedParam>,
-    /// Projection `callable_edge` — the callable written in this slot
-    /// (`ArgInfo::callable_return_edge`).
-    #[serde(rename = "callable_edge", default)]
-    pub callable_return_edge: Option<crate::model::witnesses::WitnessAttachment>,
     /// Projection `list` — the node's flat `(name, span)` string list
     /// (string-literal content, barewords, autoquoted keys, `qw` words,
     /// foldable constants; hashrefs/coderefs carry no name). A list-DSL
@@ -2475,7 +2477,7 @@ mod tests {
             outline_label: None,
             verb: None,
             return_via_edge: None,
-            return_via_call: None,
+            returns_value: None,
             attr: None,
             callable: None,
         };

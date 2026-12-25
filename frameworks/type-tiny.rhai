@@ -137,7 +137,7 @@ fn declared_constraint(pkg, name, span, parent) {
             hide_in_outline: false,
             opaque_return: false,
             outline_label: (),
-            return_via_edge: #{ Expr: parent },
+            returns_value: parent,
             attr: (),
         }
     }]

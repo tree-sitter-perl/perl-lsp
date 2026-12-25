@@ -120,7 +120,7 @@ fn on_match(pattern, m) {
                     hide_in_outline: false,
                     opaque_return: false,
                     outline_label: (),
-                    return_via_call: #{ Expr: pair.value_span },
+                    callable: pair.value_span,
                     attr: (),
                 }
             };
