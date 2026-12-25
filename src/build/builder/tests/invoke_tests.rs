@@ -371,3 +371,34 @@ fn an_edit_of_the_argument_array_is_a_write_like_any_other() {
         assert_eq!(said, want, "{edit}");
     }
 }
+
+/// A method's own object is the object it was called on, wherever it ends
+/// up: handed to another object's method and back, held in a hash another
+/// class's method fills, or read out of a slot a call that comes back round
+/// to itself fills.
+#[test]
+fn an_object_keeps_its_class_through_a_method_of_another() {
+    use crate::model::file_analysis::format_type_shape;
+    let classes = "package A;
+sub new { my $c = shift; return bless {}, $c }
+sub back { my ($s, $x) = @_; return $x }
+sub info { my ($s) = @_; my $h = {}; $h->{me} = $s; return $h }
+sub first { return $_[0] }
+";
+    let cycle = "sub mk { my ($s) = @_; for my $i (1..3) { $s->{n} = $s->{t} } return $s }
+sub turn { my ($s) = @_; return $s->{k} }
+sub deep { my ($s) = @_; return $s->{t} = B->new->turn }
+sub fill { my $s = A->new; $s->{k} = $s->mk }
+";
+    for (more, method, on, want) in [
+        ("", "my ($s) = @_; return B->new->back($s)", "C", "C"),
+        ("", "my ($s) = @_; my $b = B->new; return $b->info->{me}", "C", "B"),
+        ("", "my ($s) = @_; return $s->first", "C", "C"),
+        (cycle, "my ($s) = @_; return $s->deep", "A", "A|…"),
+    ] {
+        let src = format!("{classes}{more}sub m {{ {method} }}\npackage B; use parent -norequire, 'A';\npackage C; use parent -norequire, 'A';\npackage main;\nsub top {{ return {on}->new->m }}\n");
+        let fa = build_fa(&src);
+        let said = fa.sub_return_type_at_arity("top", None).as_ref().map_or_else(|| "-".into(), format_type_shape);
+        assert_eq!(said, want, "{method}");
+    }
+}

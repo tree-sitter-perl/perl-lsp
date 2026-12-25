@@ -425,7 +425,7 @@ fn count_hops(bag: &WitnessBag, q: &ReducerQuery) {
     let expr = matches!(q.attachment, WitnessAttachment::Expr(_));
     for w in read {
         let (hop, expr_hop) = match &w.payload {
-            WitnessPayload::InferredType(_) => ("hop.inferred_type", "expr_hop.inferred_type"),
+            WitnessPayload::InferredType(_) | WitnessPayload::OverInvocant(_) => ("hop.inferred_type", "expr_hop.inferred_type"),
             WitnessPayload::Edge(_) => ("hop.edge", "expr_hop.edge"),
             WitnessPayload::Invoke { .. } => ("hop.invoke", "expr_hop.invoke"),
             WitnessPayload::ReturnExpr(_) => ("hop.return_expr", "expr_hop.return_expr"),
@@ -4345,7 +4345,7 @@ fn window_length(bag: &WitnessBag, q: &ReducerQuery, site: Point, read: &Witness
 
 /// A value `w`'s place holds from its site on, whatever it held before.
 fn stands_as_value(w: &Witness) -> bool {
-    matches!(w.payload, WitnessPayload::InferredType(_) | WitnessPayload::Reset | WitnessPayload::Edge(_))
+    matches!(w.payload, WitnessPayload::InferredType(_) | WitnessPayload::OverInvocant(_) | WitnessPayload::Reset | WitnessPayload::Edge(_))
 }
 
 fn receiver_key(r: &Option<InferredType>) -> Option<String> {
@@ -4384,10 +4384,29 @@ fn self_receiver(recv: Option<InferredType>) -> Option<InferredType> {
     }
 }
 
-/// An answer solved under `self_receiver(receiver)`, the Self it names
-/// settled to the caller's own `receiver`.
+/// An answer as the call that asked for it hands it on: the Self its body
+/// ran under is the call's `receiver` again. Only that one: a body is asked
+/// under `self_receiver`, so its Self is spelled by the receiver's class, and
+/// an invocant of any other class is some other call's (an argument the
+/// caller passed its own object as). So an invocant this misses (inside a
+/// value still being solved, or a right side nobody typed yet) names its
+/// class all the same, and no later reader takes it for its own.
 fn settle_self(t: InferredType, receiver: &Option<InferredType>, order: &dyn crate::model::file_analysis::TypeOrder) -> InferredType {
-    settle_invocant(t, receiver, order)
+    match receiver {
+        Some(r) => t.settle_self(order, r),
+        None => t.name_invocants(order),
+    }
+}
+
+/// A type its sub states over the object it is called on
+/// (`WitnessPayload::OverInvocant`), read under a call: that object is the
+/// call's `receiver`.
+fn bind_invocant(t: InferredType, receiver: Option<&InferredType>, order: &dyn crate::model::file_analysis::TypeOrder) -> InferredType {
+    if receiver.is_none() {
+        return t;
+    }
+    let receiver = receiver.cloned();
+    t.settle_invocant(order, &mut |package| fresh_dispatch_receiver(&receiver, package))
 }
 
 /// Receiver to substitute when a chase reaches a *fresh* method dispatch
@@ -4402,37 +4421,26 @@ fn settle_self(t: InferredType, receiver: &Option<InferredType>, order: &dyn cra
 /// `Operator(RowOf(Receiver))` (DBIC `find`) needs to project the row
 /// class. Same class, strictly more information; the value answers the
 /// projection (rule #10), the chase never inspects the shape.
-/// `t` with each invocant it holds settled to the object `receiver` names
-/// for a method of that invocant's package.
-pub(super) fn settle_invocant(t: InferredType, receiver: &Option<InferredType>, order: &dyn crate::model::file_analysis::TypeOrder) -> InferredType {
-    if !t.names_invocant() {
-        return t;
-    }
-    t.settle_invocant(order, &mut |package| {
-        fresh_dispatch_receiver(receiver, package).unwrap_or_else(|| InferredType::ClassName(package.to_string()))
-    })
-}
-
-pub(super) fn fresh_dispatch_receiver(
+fn fresh_dispatch_receiver(
     incoming: &Option<InferredType>,
     class: &str,
-) -> Option<InferredType> {
+) -> InferredType {
     if let Some(t) = incoming {
         // A receiver the solver holds by name, whole or as an arm (a stored
         // system's free receiver copied through `my $class = ref $i || $i`),
         // says its class once the system is solved: naming none yet is not
         // naming none.
         if t.holds_solver_name() {
-            return Some(t.clone());
+            return t.clone();
         }
         // The invocant is whatever the call passed (`$obj->Maker::build`
         // on an Invoker is an Invoker); only a receiver naming no class
         // falls back to the class the method was found in.
         if t.receiver_arms().iter().any(|a| a.class_name().is_some()) {
-            return Some(t.clone());
+            return t.clone();
         }
     }
-    Some(InferredType::ClassName(class.to_string()))
+    InferredType::ClassName(class.to_string())
 }
 
 /// Is `child` a (transitive) subclass of `ancestor`? Bounded BFS over `parents_of`.
@@ -4743,7 +4751,7 @@ impl ReducerRegistry {
         // An invocant is a value of the chase and of the stored systems.
         // A reader outside gets the object its query named, or the class.
         match self.query_value(bag, q, reads) {
-            ReducedValue::Type(t) => ReducedValue::Type(settle_invocant(t, q.receiver(), class_order(q))),
+            ReducedValue::Type(t) => ReducedValue::Type(t.name_invocants(class_order(q))),
             v => v,
         }
     }
@@ -5688,7 +5696,7 @@ impl ReducerRegistry {
     /// The type a bound states, its alias edge chased.
     fn bound_type(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, ty: &BoundType) -> Option<InferredType> {
         match ty {
-            BoundType::Type(BagType(t)) => Some(t.clone()),
+            BoundType::Type(BagType(t)) => Some(bind_invocant(t.clone(), q.supplied_receiver(), class_order(q))),
             BoundType::Edge(att) => {
                 let sub_q = ReducerQuery::new(att, q.context);
                 match &*self.query_rec(bag, &sub_q, state) {
@@ -7480,7 +7488,7 @@ impl ReducerRegistry {
                     {
                         Some(match unrelated(package) {
                             true => Some(InferredType::ClassName(package.to_string())),
-                            false => fresh_dispatch_receiver(q.receiver(), package),
+                            false => Some(fresh_dispatch_receiver(q.receiver(), package)),
                         })
                     }
                     _ => None,
@@ -8335,6 +8343,10 @@ impl ReducerRegistry {
                         span: w.span,
                     });
                 }
+                WitnessPayload::OverInvocant(BagType(t)) => {
+                    let bound = bind_invocant(t.clone(), q.supplied_receiver(), class_order(q));
+                    out.push(Witness { payload: WitnessPayload::InferredType(BagType(bound)), ..w.clone() })
+                }
                 _ => out.push(w.clone()),
             }
         }
@@ -8849,7 +8861,7 @@ impl ReducerRegistry {
                 .with_receiver(self_receiver(on.clone()))
                 .with_args(CallArgs::passed_args(arg_types.clone(), arity));
             match &*self.query_rec(bag, &sub_q, state) {
-                ReducedValue::Type(t) => Some(t.clone()),
+                ReducedValue::Type(t) => Some(settle_self(t.clone(), on, class_order(q))),
                 ReducedValue::Effects(_) | ReducedValue::None => None,
             }
         });
@@ -8889,8 +8901,6 @@ impl ReducerRegistry {
         };
         let found = found.or_else(|| recv.as_ref()?.as_parametric()?.method_returns(&flavor_method?));
         let constructs = matches!(callee, Callee::Method { constructs: true, .. });
-        // An invocant leaves its method as the object this call passed.
-        let found = found.map(|t| settle_invocant(t, &recv, class_order(q)));
         // A constructor no class here answers for still blesses into the
         // class it dispatched on. One that runs and says nothing of what it
         // returns (`return $class->_new(@_)`, where `_new` is XS or in a
@@ -10828,7 +10838,7 @@ impl ReducerRegistry {
                                     ReducedValue::Type(t) => Some(t.clone()),
                                     ReducedValue::Effects(_) | ReducedValue::None => None,
                                 };
-                                if returns { read.map(|t| settle_invocant(t, &recv, class_order(q))) } else { read }
+                                if returns { read.map(|t| settle_self(t, &recv, class_order(q))) } else { read }
                             }
                         };
                         // The index answering nothing leaves the file's own
@@ -10918,7 +10928,7 @@ impl ReducerRegistry {
             };
             if open_above {
                 crate::util::ghost_stats::count("stored.answer_held_open");
-                return Ok(Some(settle_invocant(t, &receiver, class_order(q))));
+                return Ok(Some(settle_self(t, &receiver, class_order(q))));
             }
             let (_, auxes) = eng::solve_frame(inst, &t, super::reducers::class_order(q), eng::Untyped::Anything, &|_| None).map_err(|e| match e {
                 eng::Unspelled::Copy => "solve_copy",
@@ -10939,7 +10949,7 @@ impl ReducerRegistry {
             };
             t = t.rewrite_marked(NodeMark::Pass, class_order(q), &mut |_| None, &mut sub).unwrap_or(t);
         }
-        Ok(Some(settle_invocant(self.force_all(bag, q.context, state, t), &receiver, class_order(q))))
+        Ok(Some(settle_self(self.force_all(bag, q.context, state, t), &receiver, class_order(q))))
     }
 
     pub(super) fn read_step(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, base_raw: InferredType, step: &ProjectionStep) -> Option<InferredType> {

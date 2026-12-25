@@ -907,8 +907,7 @@ pub trait WitnessReducer: Send + Sync {
 /// Folds a value's writes and class assertions into a type:
 ///
 /// 1. `ClassName(Foo)` dominates.
-/// 2. `FirstParam { package }` (the invocant) answers the call's receiver,
-///    or stays the invocant when the question supplies none.
+/// 2. `FirstParam { package }` (an invocant) is the object it names.
 /// 3. Otherwise the latest write live at the read.
 ///
 /// What a use says of the value (a deref, a scalar context) is no witness
@@ -1179,18 +1178,13 @@ impl WitnessReducer for FrameworkAwareTypeFold {
                 _ => class,
             });
         }
-        // A method's invocant IS the call's receiver: with one in hand (a
-        // chase through `$o->m`) it answers that receiver, so `return $self`
-        // on a subclass instance types the subclass.
+        // The sub's own invocant came in bound to its call's receiver
+        // (`WitnessPayload::OverInvocant`), or stays the object some caller
+        // will supply: naming the class here would state the method's class
+        // as if every caller passed exactly it. Any other invocant is a value
+        // of some other call's, so neither is bound here.
         if let Some(package) = first_param_class {
-            // Asked with no call in hand, the invocant stays what it is: the
-            // object some caller will supply. Naming the class here would
-            // state the method's class as if every caller passed exactly it.
-            let invocant = match q.supplied_receiver() {
-                None => InferredType::FirstParam { package },
-                Some(r) => super::registry::fresh_dispatch_receiver(&Some(r.clone()), &package)
-                    .unwrap_or(InferredType::ClassName(package)),
-            };
+            let invocant = InferredType::FirstParam { package };
             // As on the class axis: an undef beside it is absence, not a rep.
             return ReducedValue::Type(match plain_type {
                 Some(t) if t.is_undef() || t.optional_inner().is_some_and(InferredType::names_invocant) => {

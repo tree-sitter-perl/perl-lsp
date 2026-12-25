@@ -126,7 +126,12 @@ class, an edge into a class's method, an iteration protocol's methods, a
 member's slot or parameter read on a value), a receiver whose value is its
 class and nothing more is handed over as that class's symbolic Self
 (`FirstParam{C}`, `self_receiver`), and the caller settles the answer back
-to its own value (`settle_invocant`). A call from outside on a `C` and the
+to its own value (`settle_self`). The Self names that class and no other, so
+an answer that still holds one where the caller could not reach it (a value
+still being solved, a right side nobody typed yet) names the right class all
+the same: only the invocant a sub states over itself
+(`WitnessPayload::OverInvocant`) is bound to the receiver a call brings, never
+one that came in as a value. A call from outside on a `C` and the
 body's own call through `$self` are then one key, so a recursion entered
 from outside closes at its first recurrence instead of unrolling once more
 under `ClassName(C)` before it meets itself under `FirstParam{C}`, and a

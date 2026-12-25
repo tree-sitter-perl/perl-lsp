@@ -191,7 +191,7 @@ pub trait EngineRules: Sync {
     /// string, an object, or anything.
     fn kind(&self, v: &super::ty::OpaqueValue) -> WholeKind;
     /// The class a method invocant (`FirstParam`) settles to when no
-    /// receiver is asking (`registry::settle_invocant`).
+    /// receiver is asking (`Value::name_invocants`).
     fn invocant_class(&self, v: &super::ty::OpaqueValue) -> Option<String>;
     /// Whether the value is a right side nobody has typed yet.
     fn is_lazy(&self, v: &super::ty::OpaqueValue) -> bool;

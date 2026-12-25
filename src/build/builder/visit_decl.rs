@@ -1533,7 +1533,7 @@ impl<'a> Builder<'a> {
             .binding_site
             .map(|p| Span { start: p, end: p })
             .unwrap_or(span);
-        let value = WitnessPayload::from(head.clone());
+        let value = WitnessPayload::over_invocant(head.clone());
         self.push_value_witness(invocant.name.clone(), scope, at.start, super::infra::guessed(value, None, guess));
         self.push_witness(Witness {
             attachment: WitnessAttachment::Variable { name: invocant.name.clone(), scope },

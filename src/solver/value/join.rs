@@ -1395,18 +1395,38 @@ impl<K: Kinds> Value<K> {
         self.holds_mark(NodeMark::Invocant)
     }
 
-    /// The value with each invocant it holds replaced by what `f` says a
-    /// method of that package was called on.
+    /// The value with each invocant it holds the object `f` says a method of
+    /// that package was called on.
     pub fn settle_invocant(self, order: &dyn TypeOrder, f: &mut dyn FnMut(&str) -> Value<K>) -> Value<K> {
+        if !self.names_invocant() {
+            return self;
+        }
         let settled = self.rewrite(
             order,
             &mut |t| match t {
-                Value::FirstParam { package } => Some(f(package)),
+                Value::FirstParam { package } => Some(f(package)).filter(|object| object != t),
                 _ => None,
             },
             &mut |_| None,
         );
         settled.unwrap_or(self)
+    }
+
+    /// The value with each invocant it holds an object of its class.
+    pub fn name_invocants(self, order: &dyn TypeOrder) -> Value<K> {
+        self.settle_invocant(order, &mut |package| Value::ClassName(package.to_string()))
+    }
+
+    /// An answer solved for the Self of `receiver`'s class, that Self the
+    /// receiver again. An invocant of another class stands: it is some other
+    /// call's. So does every one under a receiver that says more than its
+    /// class, which is no Self (`registry::self_receiver`).
+    pub fn settle_self(self, order: &dyn TypeOrder, receiver: &Value<K>) -> Value<K> {
+        let Value::ClassName(own) = receiver else { return self };
+        self.settle_invocant(order, &mut |package| match package == own {
+            true => receiver.clone(),
+            false => Value::FirstParam { package: package.to_string() },
+        })
     }
 
     /// This value as the receiver a method called on it runs with: a
