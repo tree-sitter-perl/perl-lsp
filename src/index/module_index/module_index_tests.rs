@@ -1409,8 +1409,8 @@ fn the_first_edit_after_an_index_is_compared_with_the_stored_build() {
 
 /// Cost: an edit is compared with the build before it by working out both, so
 /// each sub more of the file costs the same however many it has, though each
-/// calls the one before it and writes a slot the next one reads. 78 questions
-/// a sub, 39 for each build.
+/// calls the one before it and writes a slot the next one reads. 84 questions
+/// a sub, 42 for each build.
 #[test]
 fn comparing_an_edit_costs_each_sub_the_same() {
     let work = |subs: usize| {
@@ -1430,7 +1430,7 @@ fn comparing_an_edit_costs_each_sub_the_same() {
         crate::model::witnesses::query_rec_bodies() - before
     };
     let (few, some, many) = (work(4), work(8), work(16));
-    assert_eq!((some - few, many - some), (4 * 78, 8 * 78));
+    assert_eq!((some - few, many - some), (4 * 84, 8 * 84));
 }
 
 /// didClose reconcile: consumers flip back to the indexed disk copy, so

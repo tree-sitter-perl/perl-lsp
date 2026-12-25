@@ -1827,10 +1827,18 @@ fn never_written(q: &ReducerQuery, v: &ReducedValue) -> bool {
 
 /// A `SlotWrites` bucket's writes by the class of the object each writes.
 struct SlotOwnerIndex {
-    by_class: super::QueryMap<String, Vec<Witness>>,
+    by_class: super::QueryMap<String, Vec<SortedWrite>>,
     /// Writes whose object the solver still holds by name, each with that
     /// object: whose slot it writes is settled where the object is.
     unsettled: Vec<(InferredType, Witness)>,
+}
+
+/// A slot's write, and whether the object it writes is the one its method is
+/// called on (`$self->{me} = $self`): the object the slot is read on is then
+/// that method's own object, and otherwise says nothing of it.
+struct SortedWrite {
+    write: Witness,
+    on_own: bool,
 }
 
 /// A sorted bucket that holds while the frame at `at` is open: what its walk
@@ -3193,7 +3201,7 @@ impl QueryState {
                     grew = true;
                     let send = &mut filling.sends[i];
                     let asked = match &send.op {
-                        eng::AuxOp::Send(call) => call.callee.asked_on(receiver.class_name()).map(|att| (att, receiver_key(&self_receiver(Some(receiver.clone()))))),
+                        eng::AuxOp::Send(call) => call.callee.asked_on(receiver.class_name()).map(|att| (att, receiver_key(&self_receiver_beside(Some(receiver.clone()), call.args.iter())))),
                         _ => None,
                     };
                     let round = self.dispatches.round_of(send.name, &send.op, &key, asked.as_ref());
@@ -4297,6 +4305,28 @@ fn passed_window(
     ReturnExpr::Concrete(BagType(InferredType::Sequence(past)))
 }
 
+/// Whether the call `q` entered the callable of its place through, one that
+/// names no object, passes a first argument something types. A question with
+/// no call behind it reads nothing here, so it stays the one every asker
+/// shares.
+fn passes_first(bag: &WitnessBag, q: &ReducerQuery) -> bool {
+    use crate::model::file_analysis::Binding;
+    if q.supplied_receiver().is_some() || q.keyed().args.is_empty() {
+        return false;
+    }
+    let (WitnessAttachment::Place(place), Some(ctx)) = (q.attachment, q.context) else { return false };
+    let scope = match place.root {
+        Binding::Arguments(scope) => scope,
+        Binding::Lexical(sid) | Binding::Receiver(sid) => match ctx.symbols.get(sid.0 as usize) {
+            Some(s) => s.scope,
+            None => return false,
+        },
+        Binding::Package(..) => return false,
+    };
+    let owner = ctx.scopes.get(scope.0 as usize).and_then(|s| s.owner);
+    owner.is_some_and(|owner| q.args().binds(bag, owner)) && passed_list(q).slot(0, class_order(q)).is_some_and(|t| t.is_known())
+}
+
 /// The list of values the call `q` entered its callable through passes, its
 /// receiver first.
 fn passed_list(q: &ReducerQuery) -> InferredType {
@@ -4384,17 +4414,28 @@ fn self_receiver(recv: Option<InferredType>) -> Option<InferredType> {
     }
 }
 
-/// An answer as the call that asked for it hands it on: the Self its body
-/// ran under is the call's `receiver` again. Only that one: a body is asked
-/// under `self_receiver`, so its Self is spelled by the receiver's class, and
-/// an invocant of any other class is some other call's (an argument the
-/// caller passed its own object as). So an invocant this misses (inside a
-/// value still being solved, or a right side nobody typed yet) names its
-/// class all the same, and no later reader takes it for its own.
-fn settle_self(t: InferredType, receiver: &Option<InferredType>, order: &dyn crate::model::file_analysis::TypeOrder) -> InferredType {
-    match receiver {
-        Some(r) => t.settle_self(order, r),
-        None => t.name_invocants(order),
+/// `self_receiver` for a call that passes `args`. A body whose Self would be
+/// spelled as an object the caller passed (its own, of the same class) runs
+/// under the receiver itself: the two would come back as one.
+fn self_receiver_beside<'a>(recv: Option<InferredType>, mut args: impl Iterator<Item = &'a InferredType>) -> Option<InferredType> {
+    let own = recv.as_ref().and_then(|r| r.class_name());
+    match own.is_some_and(|own| args.any(|t| t.names_invocant_of(own))) {
+        true => recv,
+        false => self_receiver(recv),
+    }
+}
+
+/// An answer solved under `under`, as the call on `receiver` hands it on:
+/// where the body ran under the receiver's Self, that Self is the receiver
+/// again. Only that one: an invocant of any other class is some other call's
+/// (an argument the caller passed its own object as). So an invocant this
+/// misses (inside a value still being solved, or a right side nobody typed
+/// yet) names its class all the same, and no later reader takes it for its
+/// own.
+fn settle_self(t: InferredType, under: &Option<InferredType>, receiver: &Option<InferredType>, order: &dyn crate::model::file_analysis::TypeOrder) -> InferredType {
+    match (under, receiver) {
+        (Some(under), Some(r)) if under != r => t.settle_self(order, r),
+        _ => t,
     }
 }
 
@@ -5556,8 +5597,9 @@ impl ReducerRegistry {
             }
             (false, Extent::Lifetime | Extent::Entry) => {
                 // Only what the declaration holds counts: a fact made before
-                // it is another binding's.
-                let holds = |w: &Witness| w.span.start >= stated && !proofs.contains(&w.span);
+                // it is another binding's. A guess is stated at the name it is
+                // of, past the write that binds it.
+                let holds = |w: &Witness| (evidence.stands_in_only() || w.span.start >= stated) && !proofs.contains(&w.span);
                 match materialized.iter().all(holds) {
                     true => v,
                     false => {
@@ -5634,9 +5676,11 @@ impl ReducerRegistry {
             chain.iter().try_fold(t.clone(), |receiver, method| {
                 state.first_answering(looks_in(q, &receiver), |state, on| {
                     let att = WitnessAttachment::returns_of(on.class, method.clone());
-                    let sub_q = q.derive(&att).with_arity(ArgCount::NoCall).with_demand(None).with_receiver(self_receiver(Some(on.receiver)));
+                    let on = Some(on.receiver);
+                    let under = self_receiver(on.clone());
+                    let sub_q = q.derive(&att).with_arity(ArgCount::NoCall).with_demand(None).with_receiver(under.clone());
                     match &*self.query_rec(bag, &sub_q, state) {
-                        ReducedValue::Type(t) if t.is_known() => Some(settle_self(t.clone(), &Some(receiver.clone()), class_order(q))),
+                        ReducedValue::Type(t) if t.is_known() => Some(settle_self(t.clone(), &under, &on, class_order(q))),
                         ReducedValue::Type(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
                     }
                 })
@@ -6387,7 +6431,20 @@ impl ReducerRegistry {
     /// depend on which question entered the cycle.
     fn owned_slot_writes(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState) -> Vec<Witness> {
         let Some((owner, index)) = self.slot_owners(bag, q, state) else { return Vec::new() };
-        let mut out: Vec<Witness> = index.by_class.get(owner).into_iter().flatten().map(|w| Witness { attachment: q.attachment.clone(), ..w.clone() }).collect();
+        let writes = index.by_class.get(owner).map_or(&[][..], |ws| ws);
+        let sole = writes.len() == 1 && index.unsettled.is_empty() && bag.for_attachment(q.attachment).is_empty();
+        let mut out: Vec<Witness> = Vec::with_capacity(writes.len());
+        for SortedWrite { write, on_own } in writes {
+            let mut w = Witness { attachment: q.attachment.clone(), ..write.clone() };
+            match &mut w.payload {
+                _ if *on_own || q.keyed().receiver.is_none() => out.push(w),
+                WitnessPayload::Extend(x) => {
+                    x.value = x.value.take().map(|v| super::WrittenValue::ByAnother(Box::new(v)));
+                    out.push(w);
+                }
+                _ => out.extend(self.materialize_raw(bag, &q.derive(q.attachment).with_receiver(None), state, vec![&w], sole)),
+            }
+        }
         for (object, w) in index.unsettled.iter().filter(|(object, _)| !may_be(object, owner)) {
             if let Some(t) = self.written_when(bag, q, state, object, owner, w) {
                 out.push(Witness { attachment: q.attachment.clone(), source: w.source.clone(), payload: WitnessPayload::InferredType(BagType(t)), span: w.span });
@@ -6543,8 +6600,9 @@ impl ReducerRegistry {
             let mut classes: Vec<&str> = types.iter().flat_map(|t| t.receiver_arms()).filter_map(|arm| arm.class_name()).collect();
             classes.sort_unstable();
             classes.dedup();
+            let on_own = types.iter().any(|t| t.names_invocant());
             for class in classes {
-                index.by_class.entry(class.to_string()).or_default().push(write.clone());
+                index.by_class.entry(class.to_string()).or_default().push(SortedWrite { write: write.clone(), on_own });
             }
             let held = types.into_iter().filter(|t| super::solver::engine::may_be_unsolved(t));
             index.unsettled.extend(held.map(|t| (t.clone(), write.clone())));
@@ -6991,6 +7049,7 @@ impl ReducerRegistry {
         use super::WrittenValue;
         let value = |att: &WitnessAttachment, state: &mut QueryState| self.operand_type(bag, q, state, Point::default(), att);
         match v {
+            WrittenValue::ByAnother(v) => return self.written_value(bag, &q.derive(q.attachment).with_receiver(None), state, v),
             WrittenValue::Of(v) => value(v, state),
             WrittenValue::Slot { list, slot } => {
                 let t = value(list, state)?;
@@ -7021,6 +7080,9 @@ impl ReducerRegistry {
         v: &super::WrittenValue,
     ) -> Option<InferredType> {
         use crate::model::file_analysis::WriteKey;
+        if let super::WrittenValue::ByAnother(v) = v {
+            return self.laid_value(bag, &q.derive(q.attachment).with_receiver(None), state, hops, base, v);
+        }
         let slot_leaf = matches!(hops.last(), Some(WriteKey::Hash(_) | WriteKey::Index(_) | WriteKey::AnyKey));
         let solved = || {
             base.is_some_and(InferredType::names_a_pass)
@@ -7493,9 +7555,14 @@ impl ReducerRegistry {
                     }
                     _ => None,
                 };
+                // The call's own arguments go down the edge with it.
+                let dispatched = dispatched.map(|recv| {
+                    let under = self_receiver_beside(recv.clone(), q.args().iter());
+                    (recv, under)
+                });
                 let sub_q = q.derive(target).whole_as(q);
                 let sub_q = match &dispatched {
-                    Some(recv) => sub_q.with_receiver(self_receiver(recv.clone())),
+                    Some((_, under)) => sub_q.with_receiver(under.clone()),
                     None => sub_q,
                 };
                 // A join's arm holds what the place holds where
@@ -7518,7 +7585,7 @@ impl ReducerRegistry {
                 let chase = |state: &mut QueryState| {
                     match &*self.query_rec(bag, &sub_q, state) {
                         ReducedValue::Type(t) => Some(match &dispatched {
-                            Some(recv) => settle_self(t.clone(), recv, class_order(q)),
+                            Some((recv, under)) => settle_self(t.clone(), under, recv, class_order(q)),
                             None => t.clone(),
                         }),
                         ReducedValue::Effects(_)
@@ -8343,6 +8410,9 @@ impl ReducerRegistry {
                         span: w.span,
                     });
                 }
+                // A call that names no object passes one all the same
+                // (`f($node)`): what it passes first stands, not the guess.
+                WitnessPayload::OverInvocant(_) if passes_first(bag, q) => {}
                 WitnessPayload::OverInvocant(BagType(t)) => {
                     let bound = bind_invocant(t.clone(), q.supplied_receiver(), class_order(q));
                     out.push(Witness { payload: WitnessPayload::InferredType(BagType(bound)), ..w.clone() })
@@ -8722,13 +8792,15 @@ impl ReducerRegistry {
         // the name, with the class itself as the receiver.
         if let Callee::Function { name, member_of: Some(class), .. } = callee {
             let att = WitnessAttachment::returns_of(class.clone(), name.clone());
+            let on = Some(InferredType::ClassName(class.clone()));
+            let under = self_receiver_beside(on.clone(), arg_types.iter());
             let sub_q = q.derive(&att)
                 .with_arity(count)
                 .handed(demand)
-                .with_receiver(self_receiver(Some(InferredType::ClassName(class.clone()))))
+                .with_receiver(under.clone())
                 .with_args(CallArgs::passed_args(arg_types.clone(), count));
             let member = match &*self.query_rec(bag, &sub_q, state) {
-                ReducedValue::Type(t) => Some(settle_self(t.clone(), &Some(InferredType::ClassName(class.clone())), class_order(q))),
+                ReducedValue::Type(t) => Some(settle_self(t.clone(), &under, &on, class_order(q))),
                 ReducedValue::Effects(_) | ReducedValue::None => None,
             };
             if member.is_some() {
@@ -8855,13 +8927,14 @@ impl ReducerRegistry {
         // SUPER walks the writer's parents in MRO order: the first that
         // answers is the method Perl would run.
         let found = state.first_answering(&lookups, |state, (att, on)| {
+            let under = self_receiver_beside(on.clone(), arg_types.iter());
             let sub_q = q.derive(att)
                 .with_arity(arity)
                 .handed(demand)
-                .with_receiver(self_receiver(on.clone()))
+                .with_receiver(under.clone())
                 .with_args(CallArgs::passed_args(arg_types.clone(), arity));
             match &*self.query_rec(bag, &sub_q, state) {
-                ReducedValue::Type(t) => Some(settle_self(t.clone(), on, class_order(q))),
+                ReducedValue::Type(t) => Some(settle_self(t.clone(), &under, on, class_order(q))),
                 ReducedValue::Effects(_) | ReducedValue::None => None,
             }
         });
@@ -10832,13 +10905,13 @@ impl ReducerRegistry {
                                 // so a read of the slot being read is the
                                 // same question and closes its loop.
                                 let returns = matches!(att, WitnessAttachment::Member { aspect: MemberAspect::Returns, .. });
-                                let under = if returns { self_receiver(recv.clone()) } else { recv.clone() };
-                                let rq = ask.asked(q.derive(att)).with_receiver(under);
+                                let under = if returns { self_receiver_beside(recv.clone(), ask.args.iter()) } else { recv.clone() };
+                                let rq = ask.asked(q.derive(att)).with_receiver(under.clone());
                                 let read = match &*self.query_rec(bag, &rq, state) {
                                     ReducedValue::Type(t) => Some(t.clone()),
                                     ReducedValue::Effects(_) | ReducedValue::None => None,
                                 };
-                                if returns { read.map(|t| settle_self(t, &recv, class_order(q))) } else { read }
+                                read.map(|t| settle_self(t, &under, &recv, class_order(q)))
                             }
                         };
                         // The index answering nothing leaves the file's own
@@ -10928,7 +11001,7 @@ impl ReducerRegistry {
             };
             if open_above {
                 crate::util::ghost_stats::count("stored.answer_held_open");
-                return Ok(Some(settle_self(t, &receiver, class_order(q))));
+                return Ok(Some(t));
             }
             let (_, auxes) = eng::solve_frame(inst, &t, super::reducers::class_order(q), eng::Untyped::Anything, &|_| None).map_err(|e| match e {
                 eng::Unspelled::Copy => "solve_copy",
@@ -10949,7 +11022,7 @@ impl ReducerRegistry {
             };
             t = t.rewrite_marked(NodeMark::Pass, class_order(q), &mut |_| None, &mut sub).unwrap_or(t);
         }
-        Ok(Some(settle_self(self.force_all(bag, q.context, state, t), &receiver, class_order(q))))
+        Ok(Some(self.force_all(bag, q.context, state, t)))
     }
 
     pub(super) fn read_step(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, base_raw: InferredType, step: &ProjectionStep) -> Option<InferredType> {
@@ -11091,12 +11164,14 @@ impl ReducerRegistry {
                                     name: member.clone(),
                                     index: *index,
                                 };
+                                let on = Some(on.receiver);
+                                let under = self_receiver(on.clone());
                                 let sub_q = q.derive(&att)
                                     .with_arity(ArgCount::NoCall).with_demand(None)
-                                    .with_receiver(self_receiver(Some(on.receiver)));
+                                    .with_receiver(under.clone());
                                 {
                                     match &*self.query_rec(bag, &sub_q, state) {
-                                        ReducedValue::Type(u) => Some(settle_self(u.clone(), &Some(t.clone()), class_order(q))),
+                                        ReducedValue::Type(u) => Some(settle_self(u.clone(), &under, &on, class_order(q))),
                                         ReducedValue::Effects(_)
                                         | ReducedValue::None => None,
                                     }
@@ -11123,12 +11198,14 @@ impl ReducerRegistry {
                             let places = spaces.in_order().into_iter().flat_map(|space| targets.iter().map(move |on| (space, on)));
                             state.first_answering(places, |state, (space, on)| {
                                 let att = WitnessAttachment::holds_of(on.class.clone(), space, member.clone());
+                                let on = Some(on.receiver.clone());
+                                let under = self_receiver(on.clone());
                                 let sub_q = q.derive(&att)
                                     .with_arity(ArgCount::NoCall).with_demand(None)
-                                    .with_receiver(self_receiver(Some(on.receiver.clone())));
+                                    .with_receiver(under.clone());
                                 {
                                     match &*self.query_rec(bag, &sub_q, state) {
-                                        ReducedValue::Type(u) => Some(settle_self(u.clone(), &Some(t.clone()), class_order(q))),
+                                        ReducedValue::Type(u) => Some(settle_self(u.clone(), &under, &on, class_order(q))),
                                         ReducedValue::Effects(_)
                                         | ReducedValue::None => None,
                                     }

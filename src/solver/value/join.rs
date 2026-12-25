@@ -1395,6 +1395,22 @@ impl<K: Kinds> Value<K> {
         self.holds_mark(NodeMark::Invocant)
     }
 
+    /// Whether the value is, or holds, an invocant of `class`.
+    pub fn names_invocant_of(&self, class: &str) -> bool {
+        let mut named = false;
+        if self.names_invocant() {
+            self.rewrite(
+                &Unordered,
+                &mut |t| {
+                    named |= matches!(t, Value::FirstParam { package } if package == class);
+                    None
+                },
+                &mut |_| None,
+            );
+        }
+        named
+    }
+
     /// The value with each invocant it holds the object `f` says a method of
     /// that package was called on.
     pub fn settle_invocant(self, order: &dyn TypeOrder, f: &mut dyn FnMut(&str) -> Value<K>) -> Value<K> {
