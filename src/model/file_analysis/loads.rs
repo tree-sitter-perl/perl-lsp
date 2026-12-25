@@ -31,6 +31,11 @@ impl StringPattern {
         StringPattern(vec![Piece::Gap])
     }
 
+    /// Whether some part of the string is fixed.
+    pub fn has_text(&self) -> bool {
+        self.0.iter().any(|p| matches!(p, Piece::Text(_)))
+    }
+
     pub fn pieces(&self) -> &[Piece] {
         &self.0
     }

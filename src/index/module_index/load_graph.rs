@@ -496,6 +496,10 @@ impl crate::model::file_analysis::Program for ProgramOf {
         self.graph.run_together(&self.file, path)
     }
 
+    fn is_loaded(&self) -> bool {
+        self.graph.is_loaded(&self.file)
+    }
+
     fn tied(&self, files: &[CanonicalPath]) -> HashSet<CanonicalPath> {
         self.graph.tied(&self.file, files)
     }

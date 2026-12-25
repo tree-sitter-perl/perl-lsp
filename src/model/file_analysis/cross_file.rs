@@ -1445,6 +1445,8 @@ pub(crate) fn imported_by_installed(index: &dyn CrossFileLookup, package: &str, 
 /// in another; a package with a name of its own is one package everywhere.
 pub trait Program: Send + Sync {
     fn runs(&self, path: &crate::util::canonical_path::CanonicalPath) -> bool;
+    /// Whether a project file loads this one.
+    fn is_loaded(&self) -> bool;
     /// Those of `files` tied to this one: a program runs both, or runs this
     /// one with another of `files` that is tied to it.
     fn tied(&self, files: &[crate::util::canonical_path::CanonicalPath]) -> std::collections::HashSet<crate::util::canonical_path::CanonicalPath>;
@@ -1738,6 +1740,13 @@ impl<'a> ScopedLookup<'a> {
     /// The files that share the asker's `main`.
     pub fn program(&self) -> Option<std::sync::Arc<dyn Program>> {
         self.program.clone()
+    }
+
+    /// Whether the asker is a module nothing in the project loads: which
+    /// program its `main` belongs to can't be told. A script is its own.
+    pub fn is_unloaded_module(&self) -> bool {
+        let module = self.self_path.as_deref().is_some_and(crate::model::conventions::is_perl_module_file);
+        module && self.program.as_ref().is_some_and(|p| !p.is_loaded())
     }
 
     /// `files`, which fill `package`, narrowed to those whose `package` is

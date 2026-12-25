@@ -150,6 +150,8 @@ pub struct Surface {
     /// sorted. A load joins two files' packages, so adding or dropping one
     /// changes what a bare name means in both.
     pub file_loads: Vec<(crate::model::file_analysis::StringPattern, String)>,
+    /// Which export lists hold names that can't be read.
+    pub unread_exports: crate::model::file_analysis::UnreadExports,
     /// Subs installed under computed names, by the package they may fill: a
     /// missing name of that package is not known to be missing.
     pub computed_subs: Vec<(String, crate::model::file_analysis::StringPattern, crate::model::file_analysis::NamedBy)>,
@@ -547,6 +549,7 @@ impl Surface {
             imports,
             file_loads,
             computed_subs,
+            unread_exports: *feed.unread_exports,
             brought,
             exports: sorted(feed.export),
             exports_ok: sorted(feed.export_ok),

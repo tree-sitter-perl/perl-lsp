@@ -22,6 +22,7 @@ pub struct SurfaceFeed<'a> {
     pub imports: &'a ImportTable,
     pub file_loads: &'a [FileLoad],
     pub computed_subs: &'a [ComputedSub],
+    pub unread_exports: &'a UnreadExports,
     pub plugin_loads: &'a [PluginLoadFact],
     pub export: &'a [String],
     pub export_ok: &'a [String],
@@ -58,6 +59,7 @@ impl FileAnalysis {
             export_tags,
             file_loads,
             computed_subs,
+            unread_exports,
             reexport_modules,
             dbic_source_name,
 
@@ -158,6 +160,7 @@ impl FileAnalysis {
             export_tags,
             file_loads,
             computed_subs,
+            unread_exports,
             reexport_modules,
             plugin_namespaces,
             app_surface_consumers,

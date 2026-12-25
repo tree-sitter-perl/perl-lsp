@@ -96,6 +96,76 @@ fn a_computed_method_may_meet_a_role() {
 fn an_open_package_states_why() {
     let analysis = parse_analysis("package P;\nuse parent -norequire, 'Q';\nfor my $f (@ARGV) { *{\"get_$f\"} = sub { 1 } }\npackage Q;\nsub AUTOLOAD { 1 }\n1;\n");
     let index = crate::index::module_index::ModuleIndex::new_for_test();
-    let causes: Vec<String> = analysis.open_causes("P", Some(&index as &dyn CrossFileLookup)).iter().map(|c| c.to_string()).collect();
-    assert_eq!(causes, ["P has an AUTOLOAD", "P installs subs named get_…"]);
+    let causes = |fa: &crate::model::file_analysis::FileAnalysis| -> Vec<String> {
+        fa.open_causes("P", Some(&index as &dyn CrossFileLookup)).iter().map(|c| c.to_string()).collect()
+    };
+    assert_eq!(causes(&analysis), ["P has an AUTOLOAD", "P installs subs named get_…"]);
+    index.insert_workspace_for_test("/p/lib/M.pm".into(), parse_analysis("package M;\nour @EXPORT = names();\n1;\n"));
+    assert_eq!(causes(&parse_analysis("package P;\nuse M;\n1;\n")), ["M exports names that can't be read"]);
+}
+
+/// The names unknown in a file that says `line`, beside a module `M` whose
+/// text is `module`.
+fn unknown_beside(line: &str, module: &str) -> Vec<String> {
+    let user = format!("package P;\n{line}\nget_x();\nput_x();\n1;\n");
+    unknown_in(&[("/p/lib/P.pm", &user), ("/p/lib/M.pm", module)])
+}
+
+/// A list with a part that can't be read says nothing about a missing name,
+/// but only to the `use` that asks for that list.
+#[test]
+fn an_export_list_that_cannot_be_read_quiets_who_asks_for_it() {
+    let both = vec!["get_x", "put_x"];
+    let none: Vec<&str> = vec![];
+    let module = |lists: &str| format!("package M;\nuse Exporter 'import';\n{lists}\nsub put_y {{ 1 }}\n1;\n");
+    for (line, lists, left) in [
+        ("use M;", "our @EXPORT = grep { defined &$_ } keys %M::;", &none),
+        ("use M;", "our @EXPORT = ('put_y', names());", &none),
+        ("use M;", "our @EXPORT = ('put_y');", &both),
+        ("use M;", "our @EXPORT = ();", &both),
+        ("use M;", "our @EXPORT = our @EXPORT_OK = qw(put_y);", &both),
+        ("use M ();", "our @EXPORT = names();", &both),
+        ("use M 'put_y';", "our @EXPORT_OK = ('put_y', names());", &both),
+        ("use M ':all';", "our %EXPORT_TAGS = (all => \\@names);", &none),
+        ("use M ':all';", "our %EXPORT_TAGS = (all => make());", &none),
+        // A call's arguments are not the names it gives.
+        ("use M ':all';", "my @subs = Package::Stash->new('M')->list_all_symbols('CODE'); our %EXPORT_TAGS = (all => \\@subs);", &none),
+        ("use M;", "our @EXPORT = names('put_y');", &none),
+        ("use M ':all';", "our %EXPORT_TAGS = (all => ['put_y']);", &both),
+        ("use M ':all';", "our @EXPORT_OK = ('put_y'); our %EXPORT_TAGS = (all => \\@EXPORT_OK);", &both),
+        ("use M;", "our @EXPORT = names(); our %EXPORT_TAGS = (all => ['put_y']);", &none),
+        ("use M ':all';", "our @EXPORT = names(); our %EXPORT_TAGS = (all => ['put_y']);", &both),
+        ("use M;", "our @EXPORT = ('put_y', @Gone::EXPORT);", &none),
+    ] {
+        assert_eq!(&unknown_beside(line, &module(lists)), left, "{line} of {lists}");
+    }
+}
+
+/// A module's own `import` may put subs in whoever asks.
+#[test]
+fn an_import_that_installs_computed_names_quiets_its_callers() {
+    let maker = "package M;\nsub import { my $to = caller; for my $f (@list) { *{\"${to}::get_$f\"} = sub { 1 } } }\n1;\n";
+    assert_eq!(unknown_beside("use M;", maker), ["put_x"]);
+    assert_eq!(unknown_beside("use M ();", maker), ["get_x", "put_x"]);
+    assert_eq!(unknown_beside("", maker), ["get_x", "put_x"]);
+    let any = "package M;\nsub import { my $to = caller; shift; *{\"${to}::$_\"} = \\&$_ for @_ }\n1;\n";
+    assert_eq!(unknown_beside("use M 'thing';", any), ["get_x", "put_x"]);
+}
+
+#[test]
+fn a_module_nobody_has_does_not_quiet_a_function() {
+    let both = ["get_x", "put_x"];
+    assert_eq!(unknown_beside("use Gone;", ""), both);
+    assert_eq!(unknown_beside("use Gone 'thing';", ""), both);
+}
+
+/// A `.pm` file in `main` that nothing loads runs in a program nobody can
+/// name. A script is its own program, and a package is the same in all.
+#[test]
+fn a_module_in_main_that_nothing_loads_is_quiet() {
+    let code = "get_x();\n1;\n";
+    assert_eq!(unknown_in(&[("/p/FHEM/Dev.pm", code)]), Vec::<String>::new());
+    assert_eq!(unknown_in(&[("/p/dev.pl", code)]), ["get_x"]);
+    assert_eq!(unknown_in(&[("/p/FHEM/Dev.pm", code), ("/p/run.pl", "require './FHEM/Dev.pm';\n")]), ["get_x"]);
+    assert_eq!(unknown_in(&[("/p/lib/P.pm", "package P;\nget_x();\n1;\n")]), ["get_x"]);
 }

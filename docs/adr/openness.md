@@ -14,9 +14,10 @@ stated cause (`OpenCause`, `model/file_analysis/openness.rs`).
 
 ## One question
 
-`function_may_exist(package, name)` and `method_may_exist(class, name)` answer
-with the cause, or `None` where the name is really missing. The method form
-walks the class's MRO, because an ancestor's computed sub is inherited like
+`function_may_exist(scope, name)` and `method_may_exist(class, name)` answer
+with the cause, or `None` where the name is really missing. The function form
+takes the file and package the call is in, because what an import brings is
+the file's own. The method form walks the class's MRO, because an ancestor's computed sub is inherited like
 any other. Three readers ask, and none of them knows a cause:
 
 - the unknown-function hint;
@@ -36,6 +37,9 @@ any other. Three readers ask, and none of them knows a cause:
 | `Computed` by a glob | the names the glob's spelling may be: `*{"get_$f"}` covers `get_x`, not `put_x` |
 | `Computed` by an eval | a sub declared in a string `eval`, whole (`eval 'sub x {}'`) or with gaps (`eval "sub get_$f {}"`) |
 | `UnseenParent` | any method: a parent is in no file, or is computed |
+| `MissingImport` | any variable, in a file that takes the defaults or a tag from a module no file provides |
+| `UnreadImport` | any function, in a file that asks for a part of an export list the analysis can't read |
+| `UnloadedModule` | any function, in the `main` of a `.pm` no program loads |
 
 A computed sub is a fact of its own (`ComputedSub`), not a symbol: there is no
 declaration to jump to, and a rename that took an eval's `sub x` for a
@@ -55,6 +59,42 @@ make no sub and are not recorded; a value that could be either
 
 `eval $code` with nothing readable in it opens nothing. It would silence every
 package with a plugin loader, and says nothing about any name.
+
+## What an import may bring
+
+An export list is read as far as it can be, and what is left over is a fact on
+the exporting module (`UnreadExports`): its default list, its optional list,
+or some of its tags. The list is open only for a `use` that asks for that part:
+
+```perl
+our @EXPORT_OK   = qw(plain);
+our %EXPORT_TAGS = (all => \@{ names() });
+
+use M qw(plain);     # both names known: closed
+use M qw(:all);      # asks for the unread tag: open
+use M ();            # brings nothing: closed
+```
+
+The verdict stays with the file that has the `use` line. Another file of the
+same package keeps its warnings: a package is quiet where its cause is
+written, and spreading it would silence a whole program for one `use`. For
+the same reason a module that computes the package it installs into
+(`*{caller() . "::$name"} = ...`) opens the files that `use` it, for the names
+its spelling fits. A spelling with no fixed part (`*{"${to}::$name"}`) opens
+nothing there: it is how `constant`, `vars` and Exporter install what the
+`use` line or an export list names, so it says nothing about a missing one.
+
+A module no file provides quiets the undeclared-variable check for a `use`
+that takes its defaults or a tag. Functions are still reported there: in a
+project whose modules aren't installed nearly every file has such a `use`, so
+one cause would silence the whole project, its real mistakes with it.
+
+## A module nothing loads
+
+A `.pm` whose code sits in `main` is written to be loaded into some script's
+`main`. With no load edge to it, the script is unknown and so is every sub it
+would share. A `.pl` or a file with a shebang is a program of its own and
+stays closed.
 
 ## Where it is kept
 

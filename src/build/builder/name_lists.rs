@@ -21,21 +21,24 @@ const TABLE_NAMES: usize = 256;
 
 /// Lists being read together: what they may still read, and who asks.
 struct Reads {
-    /// The names each reference read so far gives, by its node. An entry
+    /// The names each reference read so far gives, by its node, and whether
+    /// some of them can't be read. An entry
     /// built from the others, again and again, would else double what the
     /// next one reads.
-    held: std::cell::RefCell<std::collections::HashMap<usize, std::rc::Rc<[String]>>>,
+    held: std::cell::RefCell<std::collections::HashMap<usize, (std::rc::Rc<[String]>, bool)>>,
     entries_left: std::cell::Cell<u32>,
     /// An export list says which names it may hold, so a filtered list
     /// counts whole and its length is no concern.
     exporting: bool,
     /// What an `import` is handed: `use base Foo;` names `Foo`.
     importing: bool,
+    /// Whether something read so far gave no names.
+    unread: std::cell::Cell<bool>,
 }
 
 impl Reads {
     fn any_list() -> Self {
-        Self { held: Default::default(), entries_left: std::cell::Cell::new(ENTRY_READS), exporting: false, importing: false }
+        Self { held: Default::default(), entries_left: std::cell::Cell::new(ENTRY_READS), exporting: false, importing: false, unread: Default::default() }
     }
 
     fn export_list() -> Self {
@@ -46,11 +49,16 @@ impl Reads {
         Self { importing: true, ..Self::any_list() }
     }
 
+    fn note_unread(&self, unread: bool) {
+        self.unread.set(self.unread.get() || unread);
+    }
+
     /// Whether one more entry may be read.
     fn take(&self) -> bool {
         crate::util::ghost_stats::count("names.table_entries_read");
         let left = self.entries_left.get();
         self.entries_left.set(left.saturating_sub(1));
+        self.note_unread(left == 0);
         left > 0
     }
 }
@@ -110,9 +118,11 @@ impl ExportList {
 }
 
 /// The names an export list gives, as `Exporter` reads them: `&foo` is `foo`,
-/// a variable keeps its sigil, and a selector (`:tag`, `!name`) is no name.
+/// a variable keeps its sigil, and a selector (`:tag`, `!name`) or a list
+/// standing for its names is no name.
 fn as_exported(names: impl IntoIterator<Item = String>) -> Vec<String> {
-    names.into_iter().filter_map(|name| crate::model::conventions::exported_name(&name).map(str::to_string)).collect()
+    let names = names.into_iter().filter(|name| ExportList::named(name).is_none());
+    names.filter_map(|name| crate::model::conventions::exported_name(&name).map(str::to_string)).collect()
 }
 
 impl<'a> Builder<'a> {
@@ -131,6 +141,11 @@ impl<'a> Builder<'a> {
         self.names_read(node, &Reads::import_list())
     }
 
+    /// The strings a call or a whole `use` line hands over.
+    pub(super) fn argument_words(&self, call: Node<'a>) -> Vec<(String, Span)> {
+        crate::cst::argument_list(call).map(|list| self.import_words(list)).unwrap_or_default()
+    }
+
     /// The names an `import` call is handed, or `None` when some of what it is
     /// handed can't be read.
     pub(super) fn import_arguments(&self, node: Node<'a>) -> Option<Vec<(String, Span)>> {
@@ -144,7 +159,7 @@ impl<'a> Builder<'a> {
 
     /// `names_read`, and whether some element could not be read.
     fn names_and_residue(&self, node: Node<'a>, reads: &Reads) -> (Vec<(String, Span)>, bool) {
-        crate::cst::string_list_with_residue(node, self.source, &mut |n| {
+        let (names, unread) = crate::cst::string_list_with_residue(node, self.source, &mut |n| {
             let span = node_to_span(n);
             let whole = |names: Vec<String>| names.into_iter().map(|name| (name, span)).collect();
             let from_table = |names: Vec<String>| whole(if reads.exporting || names.len() <= TABLE_NAMES { names } else { vec![] });
@@ -168,6 +183,11 @@ impl<'a> Builder<'a> {
                 _ => {
                     let Ok(text) = n.utf8_text(self.source) else { return vec![] };
                     let values = self.resolve_constant_strings(text, n).unwrap_or_default();
+                    // An export list is taken as it stands once its file has
+                    // run (`close_export_tag_lists`), or is another module's.
+                    if values.is_empty() && reads.exporting && ExportList::named(text).is_some() {
+                        return vec![(text.to_string(), span)];
+                    }
                     // A word no constant stands behind is the string it spells.
                     if values.is_empty() && reads.importing && n.is(Kind::Bareword) {
                         return vec![(text.to_string(), span)];
@@ -175,7 +195,9 @@ impl<'a> Builder<'a> {
                     whole(values)
                 }
             }
-        })
+        });
+        reads.note_unread(unread);
+        (names, unread)
     }
 
     /// Whether `map` gives each element's own list: `map { @$_ } LIST`.
@@ -231,18 +253,24 @@ impl<'a> Builder<'a> {
                     .flat_map(|e| self.names_of_entry(e.value, reads))
                     .collect()
             }
-            _ => vec![],
+            _ => {
+                reads.note_unread(true);
+                vec![]
+            }
         }
     }
 
     fn names_of_entry(&self, value: EntryValue<'a>, reads: &Reads) -> Vec<String> {
         let (EntryValue::Is(node) | EntryValue::Gains(node)) = value else { return vec![] };
-        if let Some(held) = reads.held.borrow().get(&node.id()) {
-            return held.to_vec();
+        if let Some((names, unread)) = reads.held.borrow().get(&node.id()) {
+            reads.note_unread(*unread);
+            return names.to_vec();
         }
+        let before = reads.unread.replace(false);
         let mut seen = std::collections::HashSet::new();
         let names: Vec<String> = self.names_written(value, reads).into_iter().filter(|name| seen.insert(name.clone())).collect();
-        reads.held.borrow_mut().insert(node.id(), names.as_slice().into());
+        reads.held.borrow_mut().insert(node.id(), (names.as_slice().into(), reads.unread.get()));
+        reads.note_unread(before);
         names
     }
 
@@ -303,6 +331,7 @@ impl<'a> Builder<'a> {
             if let EntryValue::Is(node) | EntryValue::Gains(node) = entry.value {
                 self.record_export_member_sites(node);
             }
+            reads.note_unread(entry.keys.is_empty());
             for tag in entry.keys {
                 // A leading `:` or `-` is how an importer asks for it.
                 let tag = tag.trim_start_matches([':', '-']);
@@ -345,9 +374,19 @@ impl<'a> Builder<'a> {
         let last = self.current_package.take();
         for (package, write) in std::mem::take(&mut self.export_writes) {
             self.current_package = package;
+            reads.unread.set(false);
             match write {
-                ExportWrite::List(to, list) => self.add_exports(to, list, &reads),
-                ExportWrite::Tags(write) => self.fold_export_tags_write(write, &reads),
+                ExportWrite::List(to, list) => {
+                    self.add_exports(to, list, &reads);
+                    match to {
+                        ExportList::Default => self.unread_exports.default |= reads.unread.get(),
+                        ExportList::Optional => self.unread_exports.optional |= reads.unread.get(),
+                    }
+                }
+                ExportWrite::Tags(write) => {
+                    self.fold_export_tags_write(write, &reads);
+                    self.unread_exports.tags |= reads.unread.get();
+                }
             }
         }
         self.current_package = last;
@@ -405,6 +444,7 @@ impl<'a> Builder<'a> {
             // Something that gives any number of pairs (a `map`, a call):
             // the pairs after it still start with a key.
             if keys.is_empty() && !item.is(Kind::Scalar) && crate::cst::literal_shape(item).is_none() {
+                reads.note_unread(true);
                 continue;
             }
             out.push(TableEntry { keys, value: items.next().map_or(EntryValue::Unread, EntryValue::Is) });
