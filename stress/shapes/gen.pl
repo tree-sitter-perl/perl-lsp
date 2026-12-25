@@ -254,7 +254,8 @@ for my $n (1000, 4000) {
 # holds, and read again; and N pushed onto a list of known length, each read
 # after its push. Every read is of one element, whatever stands beside it.
 # Then the same writes past N elements all taken out first, and writes to a
-# list of N given only where a test holds, held by reference.
+# list of N given only where a test holds, held by reference, and to lists
+# with a second name.
 for my $n (32, 256) {
     emit_as("Elements$n.pm", "package Elements;\nuse strict;\nuse warnings;\nsub new { my \$c = shift; return bless {}, \$c }\nsub bar { return 1 }\nsub all { my (\$self, \@k) = \@_;\n    my \@l;\n"
         . join('', map { "    \$self->bar(\$k[$_]);\n    if (\$self->{on}) { \$k[$_] = Elements->new; }\n    \$k[$_]->bar;\n    push \@l, Elements->new;\n    \$l[@{[$_ - 1]}]->bar;\n" } 1 .. $n)
@@ -263,6 +264,8 @@ for my $n (32, 256) {
         . join('', map { "    if (\$self->{on}) { \$k[$_] = Elements->new; }\n    \$k[$_]->bar;\n" } 1 .. $n)
         . "    return 1;\n}\nsub given { my (\$self) = \@_;\n    my \$k;\n    if (\$self->{on}) { \$k = [" . join(', ', (1) x ($n + 1)) . "]; }\n"
         . join('', map { "    \$k->[$_] = Elements->new;\n    \$k->[$_]->bar;\n" } 1 .. $n)
+        . "    return 1;\n}\nsub named { my (\$self, \$z) = \@_;\n    my \$k = \$z;\n    my \$l = \$self->{l};\n"
+        . join('', map { "    \$k->[$_] = Elements->new;\n    \$k->[$_]->bar;\n    \$l->[$_] = Elements->new;\n    \$l->[$_]->bar;\n" } 1 .. $n)
         . "    return 1;\n}\n1;\n");
     emit_as("ElementsPhp$n.php", "<?php\nclass A {\n    public function bar() { return 1; }\n}\nfunction all() {\n    \$k = [];\n"
         . join('', map { "    \$k[] = new A();\n    \$k[@{[$_ - 1]}]->bar();\n" } 1 .. $n)

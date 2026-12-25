@@ -987,7 +987,7 @@ enum MemoKey {
     /// A place's write fold as far as its last read took it: the query's
     /// own key with no read point.
     /// One of the folds a place keeps (`WRITE_FOLDS_KEPT`).
-    WriteFold((FoldMemoKey, Vec<Use>), usize),
+    WriteFold(WriteFoldKey, usize),
     /// The names of a bag's file every callable comes back from
     /// (`names_that_come_back`).
     ComesBack(super::BagId),
@@ -1272,7 +1272,7 @@ fn fold_memo_entry_bytes(key: &MemoKey, answer: &MemoAnswer, effect: &ChaseTrace
     };
     fn args(key: &MemoKey) -> usize {
         match key {
-            MemoKey::Fold(fk) | MemoKey::WriteFold((fk, _), _) => fk.1.as_ref().map_or(0, super::reducers::CallArgsKey::heap_bytes),
+            MemoKey::Fold(fk) | MemoKey::WriteFold((fk, ..), _) => fk.1.as_ref().map_or(0, super::reducers::CallArgsKey::heap_bytes),
             MemoKey::KeyOwners(_) | MemoKey::ComesBack(_) => 0,
         }
     }
@@ -1754,9 +1754,10 @@ fn write_fold_seen(raw: &[&Witness], places: &[Option<usize>], last: Point) -> L
         .collect()
 }
 
-/// A place's write folds by the place read and the uses its writes' bases
-/// are met with.
-type WriteFoldKey = (FoldMemoKey, Vec<Use>);
+/// A place's write folds by the place read, what the values under its writes
+/// are asked for where that is not what the writes are read as, and the uses
+/// its writes' bases are met with.
+type WriteFoldKey = (FoldMemoKey, Vec<Part>, Vec<Use>);
 
 /// Who keeps a read's write fold: the open memo, or, where a run that holds
 /// its exits shares with no other (`fold_memo_stamp`), the run itself.
@@ -1768,23 +1769,39 @@ enum FoldHome {
 
 /// Where `q`'s place keeps its write folds, when anything may.
 ///
-/// A part only escapes name reads the writes as any part no write names does,
-/// where what stands under them does too: the escapes are opened after. Only
-/// a value read off another place, or a body that runs later, may be asked for
-/// the part itself.
+/// A part only escapes name reads the writes as any part no write names does
+/// (`WitnessBag::part_laid`): the escapes are opened after. So reads of such
+/// parts share a fold where what stands under the writes is asked for the
+/// same. Only a value read off another place, or a body that runs later, may
+/// be asked for the part itself.
 fn write_fold_key(bag: &WitnessBag, q: &ReducerQuery, uses: &[Use], raw: &[&Witness]) -> Option<(FoldHome, WriteFoldKey)> {
     let laid = bag.part_laid(q.attachment, q.part());
-    let alike = laid != *q.part()
-        && bag.may_be(q.attachment).next().is_none()
-        && raw.iter().all(|w| match &w.payload {
-            WitnessPayload::Edge(on) => {
-                let asked = |part: &Part| bag.part_met(on, &bag.part_named(on, part), None);
-                asked(q.part()) == asked(&laid)
+    // `None`: something under the writes is asked for the part itself.
+    let under = || {
+        if laid == *q.part() || bag.may_be(q.attachment).next().is_some() {
+            return None;
+        }
+        let mut under: Vec<Part> = Vec::new();
+        for w in raw {
+            match &w.payload {
+                WitnessPayload::Edge(on) => {
+                    let asked = |part: &Part| bag.part_met(on, &bag.part_named(on, part), None);
+                    let part = asked(q.part());
+                    if part != asked(&laid) && !under.contains(&part) {
+                        under.push(part);
+                    }
+                }
+                WitnessPayload::Projected { step, .. } if Part::key(step).is_some() => return None,
+                _ => {}
             }
-            WitnessPayload::Projected { step, .. } => Part::key(step).is_none(),
-            _ => true,
-        });
-    let filed = q.derive(q.attachment).for_part(if alike { laid } else { q.part().clone() });
+        }
+        Some(under)
+    };
+    let (part, under) = match under() {
+        Some(under) => (laid.clone(), under),
+        None => (q.part().clone(), Vec::new()),
+    };
+    let filed = q.derive(q.attachment).for_part(part);
     let q = &filed;
     let home = match q.context.is_some_and(|ctx| ctx.index.holds_exits()) {
         true => FoldHome::Run,
@@ -1792,7 +1809,7 @@ fn write_fold_key(bag: &WitnessBag, q: &ReducerQuery, uses: &[Use], raw: &[&Witn
     };
     let mut key = visited_key(bag, q);
     key.4 = None;
-    Some((home, (fold_memo_key(key, q), uses.to_vec())))
+    Some((home, (fold_memo_key(key, q), under, uses.to_vec())))
 }
 
 /// The slot a place keeps the fold of its first `n` writes in. Reads come in
