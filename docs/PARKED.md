@@ -116,7 +116,7 @@ marked otherwise; the drain re-derived each rationale against current code.
   KEEP IN CORE, rationale rewritten 2026-07-17 (the old blocker — no
   parent-edge EmitAction — is obsolete: `EmitAction::PackageParent` exists
   and is wired). The standing reason: `load_components` is generic mixin
-  machinery (Catalyst too) and the dbic plugin is `ClassIsa`-gated, so
+  machinery (Catalyst too) and the dbic plugin is `ClassUnder`-gated, so
   moving registration there would drop non-DBIC callers; only the bare-name
   `DBIx::Class` prefix string is DBIC-specific. If ever promoted (est M):
   plugin emits fully-qualified parents via `PackageParent`, core keeps a
