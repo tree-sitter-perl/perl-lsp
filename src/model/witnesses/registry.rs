@@ -10841,7 +10841,9 @@ impl ReducerRegistry {
                     InferredType::Union(arms) if arms.iter().any(is_nothing) => {
                         let rest: Vec<InferredType> = arms.iter().filter(|a| !is_nothing(a)).cloned().collect();
                         Some(match crate::model::file_analysis::join_all(&rest, order) {
-                            Some(j) => j,
+                            // The arm that has no answer still runs, and may give
+                            // any value.
+                            Some(j) => crate::model::file_analysis::join(&j, &InferredType::Unknown, order),
                             None => arms.iter().find(|a| is_nothing(a)).cloned().unwrap_or(InferredType::Never),
                         })
                     }

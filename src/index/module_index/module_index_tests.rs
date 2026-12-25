@@ -3474,6 +3474,29 @@ fn index_keeping_rows_in(rows: Arc<std::sync::Mutex<RowsInMemory>>) -> ModuleInd
     idx
 }
 
+/// A call nothing answers may give any value: the arm it stands in stays
+/// open, in the sub's own file and read from another's stored answer.
+#[test]
+fn an_arm_that_calls_a_sub_nobody_has_stays_open() {
+    let analyzed = |src: &str| {
+        let tree = crate::build::builder::create_parser().parse(src, None).expect("parse");
+        crate::build::builder::build(&tree, src.as_bytes())
+    };
+    let made = "package T;\nsub made { my ($x) = @_; return $x ? nosuch($x) : 1 }\n\
+        sub start { my $e = shift; return made($e) }\n1;\n";
+    let user = "package U;\nuse T;\nsub start { my $e = shift; return T::made($e) }\n1;\n";
+    let idx = index_keeping_rows_in_memory();
+    for (path, src) in [("/w/T.pm", made), ("/w/U.pm", user)] {
+        idx.insert_workspace_for_test(path.into(), analyzed(src));
+    }
+    let start = |src: &str| {
+        let answer = analyzed(src).sub_return_type_at_arity_ctx("start", crate::model::witnesses::ArgCount::Exactly(1), Some(&idx));
+        answer.map(|t| crate::model::file_analysis::format_type_shape(&t))
+    };
+    assert_eq!(start(made).as_deref(), Some("Numeric|…"));
+    assert_eq!(start(user).as_deref(), Some("Numeric|…"));
+}
+
 /// Methods that call each other round, each wrapping the arguments it was
 /// given in one more hash, through `n` subclasses, each in a file of its own: the
 /// calls of one file are filled inside the fill of another's, and one met
