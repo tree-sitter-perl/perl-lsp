@@ -664,6 +664,9 @@ pub trait CrossFileLookup {
     /// says whose `main` it shares. `None` where this lookup has no load
     /// graph, or the file is not the project's.
     fn program_of(&self, _origin: &FileAnalysis, _path: &crate::util::canonical_path::CanonicalPath) -> Option<std::sync::Arc<dyn Program>>;
+    /// What `name` is in `package` by a `use` another file of the package
+    /// writes. Only a lookup scoped to a file knows which files those are.
+    fn imported_elsewhere(&self, package: &str, name: &str) -> Option<super::SharedImport>;
     /// The two-key form of `candidate_defining_sub`: candidates come from
     /// `module_key`'s registration (a bridging/typeglob-installing module
     /// whose NAME differs from the class), package attribution is tested
@@ -1111,6 +1114,11 @@ macro_rules! lookup_defaults {
             None
         }
     };
+    (@one imported_elsewhere) => {
+        fn imported_elsewhere(&self, _package: &str, _name: &str) -> Option<$crate::model::file_analysis::SharedImport> {
+            None
+        }
+    };
     (@one candidate_defining_sub) => {
         fn candidate_defining_sub(
             &self,
@@ -1398,6 +1406,8 @@ pub trait Program: Send + Sync {
     /// Those of `files` tied to this one: a program runs both, or runs this
     /// one with another of `files` that is tied to it.
     fn tied(&self, files: &[crate::util::canonical_path::CanonicalPath]) -> std::collections::HashSet<crate::util::canonical_path::CanonicalPath>;
+    /// What `name` is in `package` by a `use` in another file.
+    fn imported_elsewhere(&self, package: &str, name: &str, index: &dyn CrossFileLookup) -> Option<super::SharedImport>;
 }
 
 /// A `CrossFileLookup` decorator scoped to ONE querying file's include-closure
@@ -1950,6 +1960,9 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
     }
     fn program_of(&self, origin: &FileAnalysis, path: &crate::util::canonical_path::CanonicalPath) -> Option<std::sync::Arc<dyn Program>> {
         self.inner.program_of(origin, path)
+    }
+    fn imported_elsewhere(&self, package: &str, name: &str) -> Option<super::SharedImport> {
+        self.program.as_ref()?.imported_elsewhere(package, name, self)
     }
     fn leaf_def_candidates(&self, leaf: &str) -> Vec<std::sync::Arc<CachedModule>> {
         self.inner.leaf_def_candidates(leaf)

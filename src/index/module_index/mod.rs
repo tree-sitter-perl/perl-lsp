@@ -217,6 +217,7 @@ pub(crate) use index_core::strip_import_copy_one;
 
 mod file_records;
 mod package_fill;
+mod shared_imports;
 pub(crate) mod load_graph;
 pub(crate) use file_records::{FileRecords, PlacedAs};
 mod gated_views;

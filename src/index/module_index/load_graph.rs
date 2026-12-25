@@ -8,7 +8,7 @@
 //! their own, whatever they are called.
 //!
 //! Derived from the files' own facts and never stored. `HeldFiles` drops it
-//! when a project file comes, goes, or changes what it loads.
+//! when a project file comes, goes, or changes what it loads or imports.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -17,7 +17,7 @@ use std::sync::{Arc, OnceLock};
 use dashmap::DashMap;
 
 use crate::model::conventions::perl_module_rel_path;
-use crate::model::file_analysis::{CachedModule, FileAnalysis, FileRole, Piece, StringPattern};
+use crate::model::file_analysis::{CachedModule, CrossFileLookup, FileAnalysis, FileRole, Piece, SharedImport, StringPattern};
 use crate::util::canonical_path::CanonicalPath;
 
 /// Every held file by canonical path, and the load graph over the project's
@@ -90,11 +90,13 @@ impl HeldFiles {
     }
 }
 
-/// Whether two analyses of one file load the same things.
+/// Whether two analyses of one file load the same things and import the same
+/// names.
 fn same_loads(a: &FileAnalysis, b: &FileAnalysis) -> bool {
     a.lib_roots == b.lib_roots
         && a.file_loads.iter().map(|l| (&l.path, &l.package)).eq(b.file_loads.iter().map(|l| (&l.path, &l.package)))
         && modules_loaded(a) == modules_loaded(b)
+        && a.imports.iter().map(|i| (&i.package, i.empty_import, i.brings())).eq(b.imports.iter().map(|i| (&i.package, i.empty_import, i.brings())))
 }
 
 /// The modules a file loads by name: what it imports, and the parents its
@@ -215,6 +217,7 @@ pub(crate) struct LoadGraph {
     by_name: HashMap<String, Vec<u32>>,
     loads: Vec<Vec<u32>>,
     programs: Programs,
+    imports: Arc<super::shared_imports::SharedImports>,
 }
 
 /// The graph's loops collapsed: files that load each other in a circle start
@@ -242,6 +245,7 @@ impl LoadGraph {
             by_name: HashMap::new(),
             loads: Vec::new(),
             programs: Programs::default(),
+            imports: Arc::new(super::shared_imports::SharedImports::of(&files)),
         };
         for file in &files {
             graph.add(&file.path);
@@ -419,6 +423,14 @@ impl crate::model::file_analysis::Program for ProgramOf {
 
     fn tied(&self, files: &[CanonicalPath]) -> HashSet<CanonicalPath> {
         self.graph.tied(&self.file, files)
+    }
+
+    fn imported_elsewhere(&self, package: &str, name: &str, index: &dyn CrossFileLookup) -> Option<SharedImport> {
+        let main = package == crate::model::conventions::PERL_ROOT_PACKAGE;
+        self.graph.imports.bring(package, name, index, |id| {
+            let path = &self.graph.files[id as usize];
+            *path != self.file && (!main || self.runs(path))
+        })
     }
 }
 

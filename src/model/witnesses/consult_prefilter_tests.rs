@@ -30,6 +30,7 @@ impl CrossFileLookup for RowsSay {
         declaring_files,
         exports_of,
         program_of,
+        imported_elsewhere,
         stored_rows,
         identity,
         resolution_epoch,
