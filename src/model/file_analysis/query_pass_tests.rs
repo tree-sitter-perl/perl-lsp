@@ -365,6 +365,44 @@ fn reads_from_the_last_back_go_on_from_a_shorter_one() {
     assert!(laid <= 64 * 6, "{laid} writes laid for {} reads", reads.len());
 }
 
+/// `$k` and `$z` name one list, so a write through `$k` is one of `$z` too.
+/// Where `$k` was given `$z` none of them is made yet: each read of an
+/// element asks the same of `$z`, and goes on from the read before it.
+#[test]
+fn reads_of_a_list_with_two_names_go_on_from_each_other() {
+    let laid = |n: usize| {
+        let lines: String = (0..n).map(|i| format!("$k->[{i}] = A->new;\n$k->[{i}]->bar;\n")).collect();
+        let fa = analyze(&format!("package A;\nsub new {{ return bless {{}}, shift }}\nsub f {{ my ($s, $z) = @_;\nmy $k = $z;\n{lines}return 1 }}\n1;\n"));
+        let calls: Vec<_> = fa.refs().iter().filter_map(|r| match &r.kind {
+            RefKind::MethodCall { invocant_span, .. } if r.target_name == "bar" => *invocant_span,
+            _ => None,
+        }).collect();
+        assert_eq!(calls.len(), n);
+        let _scope = crate::model::witnesses::FoldMemoScope::enter();
+        let before = crate::model::witnesses::writes_laid();
+        for at in calls {
+            assert_eq!(fa.expr_type_at_span(at, None).map(|t| crate::model::file_analysis::format_type_shape(&t)).as_deref(), Some("A|…"));
+        }
+        crate::model::witnesses::writes_laid() - before
+    };
+    let (few, some, many) = (laid(16), laid(32), laid(64));
+    // Two a line, however many lines came before.
+    assert_eq!((some - few, many - some), (2 * 16, 2 * 32));
+}
+
+/// What `$z` held of an element before `$k` was given it is read through
+/// `$k`, and what is written after through either.
+#[test]
+fn an_element_written_before_a_list_got_its_second_name_is_read_through_it() {
+    let src = "package A; sub new { return bless {}, shift }\npackage B; sub new { return bless {}, shift }\n\
+        package R;\nsub f { my ($s, $z) = @_;\n$z->[0] = B->new;\nmy $k = $z;\n$k->[1] = A->new;\n$z->[2] = B->new;\nreturn [$k->[0], $k->[1], $k->[2]] }\n\
+        sub g { my ($s, $z) = @_;\nfor my $i (1 .. 3) {\nmy $k = $z;\n$s->{was} = $k->[1];\n$k->[1] = A->new;\n}\nreturn $s->{was} }\n1;\n";
+    let fa = analyze(src);
+    let answer = |sub: &str| fa.sub_return_type_at_arity(sub, None).map(|t| crate::model::file_analysis::format_type_shape(&t));
+    assert_eq!(answer("f").as_deref(), Some("Sequence<A|B|…, A|B|…, A|B|…>"));
+    assert_eq!(answer("g").as_deref(), Some("A|…"));
+}
+
 /// What `$s->{m}{v}` says of `$s` holds up to where a branch ends: the read
 /// in the first branch may use it, and the one in the second, past a reset,
 /// may not. Each keeps the fold it laid apart from the other's.
