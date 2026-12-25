@@ -568,7 +568,7 @@ type CallableAt = (crate::model::file_analysis::SymbolId, super::BagId);
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) struct CallArgsKey {
     types: ArgTypes,
-    bound: Option<CallableAt>,
+    bound: Option<(CallableAt, bool)>,
 }
 
 impl CallArgsKey {
@@ -595,8 +595,10 @@ enum Frame {
     None,
     /// Passed by a call, on the way to its callee.
     Passed(ArgTypes),
-    /// Bound to the callee the call reached.
-    Bound(ArgTypes, CallableAt),
+    /// Bound to the callee the call reached, and whether the call named an
+    /// object: a slot read in that body is asked on the slot's object, which
+    /// no longer says.
+    Bound(ArgTypes, CallableAt, bool),
 }
 
 impl CallArgs {
@@ -629,7 +631,7 @@ impl CallArgs {
         CallArgs(match &self.0 {
             Frame::None => Frame::None,
             Frame::Passed(t) => Frame::Passed(map(t, &mut f)),
-            Frame::Bound(t, at) => Frame::Bound(map(t, &mut f), *at),
+            Frame::Bound(t, at, on) => Frame::Bound(map(t, &mut f), *at, *on),
         })
     }
 
@@ -645,7 +647,7 @@ impl CallArgs {
         Some(CallArgs(match &self.0 {
             Frame::None => return None,
             Frame::Passed(t) => Frame::Passed(counted(t)?),
-            Frame::Bound(t, at) => Frame::Bound(counted(t)?, *at),
+            Frame::Bound(t, at, on) => Frame::Bound(counted(t)?, *at, *on),
         }))
     }
 
@@ -673,21 +675,29 @@ impl CallArgs {
         match &self.0 {
             Frame::None => None,
             Frame::Passed(types) if types.states_nothing() && !has_receiver => Some(CallArgs::default()),
-            Frame::Passed(types) => Some(CallArgs(Frame::Bound(types.clone(), at))),
-            Frame::Bound(_, bound) if *bound == at => None,
+            Frame::Passed(types) => Some(CallArgs(Frame::Bound(types.clone(), at, has_receiver))),
+            Frame::Bound(_, bound, _) if *bound == at => None,
             Frame::Bound(..) => Some(CallArgs::default()),
         }
     }
 
     /// Were these passed to the callable `sid` of `bag`?
     pub(super) fn binds(&self, bag: &WitnessBag, sid: crate::model::file_analysis::SymbolId) -> bool {
-        matches!(&self.0, Frame::Bound(_, at) if *at == (sid, bag.id()))
+        matches!(&self.0, Frame::Bound(_, at, _) if *at == (sid, bag.id()))
+    }
+
+    /// The callable of `bag` these were passed to by a call on an object.
+    pub(super) fn method_entered(&self, bag: &WitnessBag) -> Option<crate::model::file_analysis::SymbolId> {
+        match &self.0 {
+            Frame::Bound(_, (sid, file), true) if *file == bag.id() => Some(*sid),
+            _ => None,
+        }
     }
 
     fn types(&self) -> Option<&ArgTypes> {
         match &self.0 {
             Frame::None => None,
-            Frame::Passed(t) | Frame::Bound(t, _) => Some(t),
+            Frame::Passed(t) | Frame::Bound(t, ..) => Some(t),
         }
     }
 
@@ -696,7 +706,7 @@ impl CallArgs {
     /// question about what the body states never answers such a call.
     pub(super) fn key(&self, has_receiver: bool) -> Option<CallArgsKey> {
         let bound = match &self.0 {
-            Frame::Bound(_, at) => Some(*at),
+            Frame::Bound(_, at, on) => Some((*at, *on)),
             _ => None,
         };
         let types = self.types_key(has_receiver)?;
@@ -710,7 +720,7 @@ impl CallArgs {
         match &self.0 {
             Frame::None => None,
             Frame::Passed(t) if t.states_nothing() && !has_receiver => None,
-            Frame::Passed(t) | Frame::Bound(t, _) => Some(t.clone()),
+            Frame::Passed(t) | Frame::Bound(t, ..) => Some(t.clone()),
         }
     }
 }

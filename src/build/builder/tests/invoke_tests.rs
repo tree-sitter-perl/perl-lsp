@@ -389,6 +389,7 @@ sub first { return $_[0] }
 sub own { my ($s) = @_; return $s }
 ";
     let link = "sub link { my ($s) = @_; my $b = B->new; $b->{up} = $s; return 1 }\n";
+    let lend = "sub lend { my ($s) = @_; my $b = B->new; $b->{to} = $s; return $b->{to} }\n";
     let hook = "sub hook { return 1 }\n";
     let cycle = "sub mk { my ($s) = @_; for my $i (1..3) { $s->{n} = $s->{t} } return $s }
 sub turn { my ($s) = @_; return $s->{k} }
@@ -401,6 +402,7 @@ sub fill { my $s = A->new; $s->{k} = $s->mk }
         ("", "my ($s) = @_; return $s->first", "C", "top", "C"),
         (cycle, "my ($s) = @_; return $s->deep", "A", "top", "A|…"),
         (link, "my ($s) = @_; return $s->{up}", "B", "top", "A|…"),
+        (lend, "my ($s) = @_; return $s->lend(B->new)", "C", "top", "A|…"),
         ("", "return own(bless {}, 'X')", "A", "top", "X"),
         (hook, "my ($s) = @_; return A->new->back($s)->hook", "A", "m", "Numeric|Sequence<>"),
     ] {

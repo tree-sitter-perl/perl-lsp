@@ -1584,8 +1584,8 @@ pub enum WrittenValue {
     /// The value a method writes on an object that is not its own
     /// (`$kid->{list}{up} = $self`), as the writes of a slot are sorted by
     /// object: the object the slot is read on is not the one that method was
-    /// called on, so it is read with none.
-    ByAnother(Box<WrittenValue>),
+    /// called on, so it is read on `on`, or on none.
+    ByAnother { value: Box<WrittenValue>, on: Option<BagType> },
 }
 
 impl WrittenValue {
@@ -1594,7 +1594,7 @@ impl WrittenValue {
         match self {
             WrittenValue::Of(v) | WrittenValue::Slot { list: v, .. } => f(v),
             WrittenValue::List(entries) => entries.iter_mut().for_each(|e| f(&mut e.value)),
-            WrittenValue::ByAnother(v) => v.for_each_attachment_mut(f),
+            WrittenValue::ByAnother { value, .. } => value.for_each_attachment_mut(f),
         }
     }
 }
