@@ -133,6 +133,22 @@ impl<'a> Builder<'a> {
             .filter(|(_, body)| !body.has_error())
             .flat_map(|(sid, body)| plan.effect_arms(sid, node_to_span(body)))
             .collect();
+        // Whoever a variable is handed to (`f(\%h)`) may write it at any
+        // time from then on, so a later-running body meets that as a part
+        // write. One in a block of the variable's own callable is a part
+        // site already. A part copied out inside a body is no write of the
+        // whole, and is left to the body's own reads.
+        let noted: HashSet<usize> = parts.iter().flat_map(|p| p.writes.clone()).collect();
+        let handed_on: Vec<BoundWrite> = self
+            .key_writes
+            .iter()
+            .enumerate()
+            .filter(|(i, w)| w.key == WriteKey::Unknown && w.path.is_empty() && w.rhs.is_none() && !noted.contains(i))
+            .filter_map(|(_, w)| match self.binding_of(&w.var_text, w.span.start, w.scope).0 {
+                Binding::Lexical(sym) => Some(BoundWrite { sym, at: w.span.end, scope: w.scope, target: None, reassigns: false, value: None, part: true }),
+                _ => None,
+            })
+            .collect();
         let writes: Vec<BoundWrite> = self
             .flow_edges
             .iter()
@@ -160,6 +176,7 @@ impl<'a> Builder<'a> {
         // does.
         let writes: Vec<BoundWrite> = writes
             .into_iter()
+            .chain(handed_on)
             .chain(call_writes.iter().map(|(n, _, b)| (*n, b)).chain(name_writes.iter().map(|w| (w.site, &w.binding))).filter_map(|(call, binding)| {
                 let at = node_to_span(call).end;
                 let scope = self.scope_of(call);

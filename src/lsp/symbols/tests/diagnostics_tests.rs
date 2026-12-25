@@ -1055,6 +1055,21 @@ fn a_store_that_ends_the_call_it_is_handed_to_leaves_its_value() {
     }
 }
 
+/// A hash handed on by reference is filled by whoever holds it, and a sub
+/// runs after that wherever it is written. From Astro::Coord::ECI.
+#[test]
+fn a_hash_handed_on_below_the_sub_that_reads_it_is_filled_there() {
+    for (hash, read, after) in [
+        ("my %s;", "$s{sun} and $s{sun}->clone;", "fill(\\%s);"),
+        ("my %s = (a => 1);", "ref $s{sun} and $s{sun}->clone;", "sub get { my ($r) = @_; fill(\\%s); }"),
+        ("my %s = (a => 1);", "if (ref $s{sun}) { $s{sun}->clone; }", "sub get { my $r = \\%s; $r->{sun} = shift; }"),
+        ("my $s = {};", "$s->{sun} and $s->{sun}->clone;", "fill($s);"),
+    ] {
+        let src = format!("{hash}\nsub n {{ {read} }}\n{after}\n1;\n");
+        assert_eq!(never_runs_lines(&src), Vec::<u32>::new(), "{src}");
+    }
+}
+
 /// The first argument is guessed to be an object of the class. A test of its
 /// kind that leaves or goes on tests what was passed, as an `if` does: read
 /// against the guess, nothing passed it. From Mason::Request.
