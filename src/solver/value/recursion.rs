@@ -177,7 +177,7 @@ impl<K: Kinds> Value<K> {
                     .collect();
                 seq.with_slots(slots.into())
             }
-            T::Union(arms) => T::Union(v::UnionArms::of(arms.iter().map(|a| a.opened(pass, part, copies)).collect())),
+            T::Union(arms) => T::union_of(arms.iter().map(|a| a.opened(pass, part, copies)).collect()),
             T::Optional(t) => T::Optional(Box::new(t.opened(pass, part, copies))),
             T::Open(t) => T::Open(Box::new(t.opened(pass, part, copies))),
             T::Hopefully(t) => T::Hopefully(Box::new(t.opened(pass, part, copies))),
@@ -299,7 +299,7 @@ impl<K: Kinds> Value<K> {
                     seq.with_slots(elems.iter().zip(new).map(|(s, n)| n.unwrap_or_else(|| s.clone())).collect())
                 })
             }
-            T::Union(arms) => all(arms, f).map(|arms| T::Union(v::UnionArms::of(arms))),
+            T::Union(arms) => all(arms, f).map(|arms| T::union_of(arms)),
             T::Optional(t) => t.map_slots(f).map(|t| T::Optional(Box::new(t))),
             T::Hopefully(t) => t.map_slots(f).map(|t| T::Hopefully(Box::new(t))),
             T::Open(t) => t.map_slots(f).map(|t| T::Open(Box::new(t))),
@@ -325,11 +325,6 @@ impl<K: Kinds> Value<K> {
     /// The join that puts its answer in its place counts that answer.
     pub fn is_to_come(&self) -> bool {
         matches!(self, Value::Pending { .. } | Value::Lazy(_))
-    }
-
-    /// `NodeMark::Crowded`, of this node.
-    pub(crate) fn is_crowded(&self) -> bool {
-        super::focus::is_crowded(self)
     }
 
     /// Does any part of this value name a pass (`Pending`)? No answer that
@@ -424,7 +419,7 @@ impl<K: Kinds> Value<K> {
                 match passes.len() {
                     0 => None,
                     1 => passes.pop(),
-                    _ => Some(Value::Union(v::UnionArms::of(passes))),
+                    _ => Some(Value::union_of(passes)),
                 }
             }
             t => named(t),
@@ -482,7 +477,7 @@ impl<K: Kinds> Value<K> {
                 match rest.len() {
                     0 => None,
                     1 => rest.pop(),
-                    _ => Some(Value::Union(v::UnionArms::of(rest))),
+                    _ => Some(Value::union_of(rest)),
                 }
             }
             Value::Optional(inner) => Some(
@@ -523,7 +518,7 @@ impl<K: Kinds> Value<K> {
                 let mut arms: Vec<Value<K>> = arms.0.into_iter().map(Value::held).collect();
                 arms.sort();
                 arms.dedup();
-                Value::Union(v::UnionArms::of(arms))
+                Value::union_of(arms)
             }
             Value::Optional(t) => Value::Optional(Box::new(t.held())),
             Value::Open(t) => Value::Open(Box::new(t.held())),
@@ -1231,7 +1226,7 @@ impl<'o, 't, K: Kinds> Graph<'o, 't, K> {
                 match rest.len() {
                     0 => None,
                     1 => rest.pop(),
-                    _ => Some(T::Union(v::UnionArms::of(rest))),
+                    _ => Some(T::union_of(rest)),
                 }
             }
             T::Optional(t) => Some(
@@ -1479,7 +1474,7 @@ impl<'o, 't, K: Kinds> Graph<'o, 't, K> {
                     Some(p) if p & PAIR == PAIR => placeholder_value(f(p)),
                     _ => v.clone(),
                 },
-                T::Union(arms) => T::Union(v::UnionArms::of(arms.iter().map(|a| at_head(a, f)).collect())),
+                T::Union(arms) => T::union_of(arms.iter().map(|a| at_head(a, f)).collect()),
                 T::Optional(t) => T::Optional(Box::new(at_head(t, f))),
                 T::Open(t) => T::Open(Box::new(at_head(t, f))),
                 T::Hopefully(t) => T::Hopefully(Box::new(at_head(t, f))),
@@ -1812,7 +1807,7 @@ fn tidy<K: Kinds>(t: Value<K>) -> Value<K> {
             arms.dedup();
             match arms.len() {
                 1 => arms.remove(0),
-                _ => T::Union(v::UnionArms::of(arms)),
+                _ => T::union_of(arms),
             }
         }
         T::Optional(t) => T::Optional(Box::new(tidy(*t))),

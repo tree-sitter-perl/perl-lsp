@@ -999,11 +999,7 @@ impl<K: Kinds> Value<K> {
     /// one and `Unknown` alike, so neither `…` nor `Optional` swallows it.
     pub fn hoped(t: Value<K>) -> Value<K> {
         match t {
-            // TODO(hoped-hold): a hold of a frame keeps no mark of its own
-            // yet; `close_pass` reads `Hopefully(Pending)` as no hold. The
-            // mark belongs on the hold (Lean review of the solver port, item 8).
-            // Owner: the solver port.
-            Value::Never | Value::Hopefully(_) | Value::Pending { .. } => t,
+            Value::Never | Value::Hopefully(_) => t,
             t => Value::Hopefully(Box::new(t)),
         }
     }
@@ -1873,6 +1869,19 @@ impl Drop for Exact {
     }
 }
 
+/// [`join`] of two parts of a join still to be finished, never widened: its
+/// caller widens the whole ([`joined_whole`]). For parts kept apart, where
+/// [`as_one_join`] has no one call to run them all in.
+pub fn join_step<K: Kinds>(a: &Value<K>, b: &Value<K>, order: &dyn TypeOrder) -> Value<K> {
+    let _exact = Exact::enter();
+    join(a, b, order)
+}
+
+/// What [`join_step`]s came to, widened as a join's answer is.
+pub fn joined_whole<K: Kinds>(v: Value<K>, order: &dyn TypeOrder) -> Value<K> {
+    v.widened(order, &mut |_| {})
+}
+
 /// `f` as one join: every join it makes is exact, at every depth, and what
 /// it answers is widened once, when the outermost returns
 /// ([`InferredType::widened`]). The cap is no part of the join: a union
@@ -2347,7 +2356,7 @@ fn from_arms<K: Kinds>(
     let value = match out.len() {
         0 => None,
         1 => out.pop(),
-        _ => Some(Value::Union(v::UnionArms::of(out))),
+        _ => Some(Value::union_of(out)),
     };
     match (value, absent) {
         (Some(t), Absence::MaybeUndef) => Value::Optional(Box::new(t)),
@@ -2404,7 +2413,7 @@ fn capped<K: Kinds>(
     }
     match out.len() {
         1 => out.pop().expect("one arm"),
-        _ => Value::Union(v::UnionArms::of(out)),
+        _ => Value::union_of(out),
     }
 }
 
@@ -3140,7 +3149,6 @@ impl<K: Kinds> Value<K> {
             NodeMark::Never => self.is_never(),
             NodeMark::Back => matches!(self, Value::RecVar(_)),
             NodeMark::Wide => super::focus::is_wide(self),
-            NodeMark::Crowded => super::focus::is_crowded(self),
             NodeMark::PassPart => matches!(self, Value::Pending { so_far, part, .. } if so_far.is_some() || !part.is_empty()),
             NodeMark::Sure | NodeMark::Loops => unreachable!("asked of a container's own parts alone"),
         }
@@ -3224,7 +3232,7 @@ fn gathered_arms<K: Kinds>(arms: Vec<Value<K>>) -> Value<K> {
     match out.len() {
         0 => Value::Unknown,
         1 => out.pop().expect("one arm"),
-        _ => Value::Union(v::UnionArms::of(out)),
+        _ => Value::union_of(out),
     }
 }
 
