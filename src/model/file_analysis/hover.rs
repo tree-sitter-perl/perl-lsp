@@ -2,6 +2,7 @@
 //! member hover, handler hover, and the symbol-hover primitives —
 //! over the resolution and type queries.
 
+use super::shown::{TypeDetail, TypeLabel, TypeWords};
 use super::*;
 
 /// A type or name as Markdown prose. Outside a code span a client reads
@@ -15,19 +16,10 @@ pub(crate) fn markdown_prose(text: &str) -> std::borrow::Cow<'_, str> {
     text.replace('&', "&amp;").replace('<', "&lt;").into()
 }
 
-/// What a callable's hover says under its declaration, in the order every
-/// language shows it: where it lives (`*class Foo*`), what it returns and
-/// how that relates to the receiver, its documentation.
-/// Hover's line for a type's formal spelling (`render_type_formal`), or
-/// nothing.
-pub(crate) fn formal_line(formal: Option<&str>) -> String {
-    formal.map(|f| format!("\n\n*recursive: {}*", markdown_prose(f))).unwrap_or_default()
-}
-
 /// A language's words for a rendering (`TypeWords`), from its conventions.
 struct LanguageWords(&'static crate::model::conventions::LanguageConventions);
 
-impl super::completion::TypeWords for LanguageWords {
+impl TypeWords for LanguageWords {
     fn tag(&self, tag: &str) -> Option<String> {
         self.0.type_label(tag).map(str::to_string)
     }
@@ -45,7 +37,7 @@ impl super::completion::TypeWords for LanguageWords {
 /// hover sets beside a label that names its recursions.
 struct FormalWords(&'static crate::model::conventions::LanguageConventions);
 
-impl super::completion::TypeWords for FormalWords {
+impl TypeWords for FormalWords {
     fn tag(&self, tag: &str) -> Option<String> {
         self.0.type_label(tag).map(str::to_string)
     }
@@ -53,32 +45,6 @@ impl super::completion::TypeWords for FormalWords {
     fn carrier(&self, kind: crate::model::conventions::CarrierKind) -> Option<crate::model::conventions::CarrierSpelling> {
         self.0.carrier_spelling(kind)
     }
-}
-
-pub(crate) fn callable_hover_tail(
-    owner: Option<(&str, &str)>,
-    returns: Option<&str>,
-    formal: Option<&str>,
-    relation: Option<&ReturnRelation>,
-    doc: Option<&str>,
-) -> String {
-    let mut out = String::new();
-    if let Some((word, name)) = owner {
-        out.push_str(&format!("\n\n*{} {}*", word, markdown_prose(name)));
-    }
-    if let Some(rt) = returns {
-        let relation = match relation {
-            Some(ReturnRelation::Receiver(name)) => format!(", its receiver `{name}`"),
-            Some(ReturnRelation::ReceiversClass) => ", the receiver's class (`Self`)".to_string(),
-            None => String::new(),
-        };
-        out.push_str(&format!("\n\n*returns: {}{}*", markdown_prose(rt), relation));
-    }
-    out.push_str(&formal_line(formal));
-    if let Some(d) = doc {
-        out.push_str(&format!("\n\n{}", d));
-    }
-    out
 }
 
 impl FileAnalysis {
@@ -91,12 +57,48 @@ impl FileAnalysis {
         LanguageWords(crate::model::conventions::conventions_of(&self.language))
     }
 
+    /// What a callable's hover says under its declaration, in the order every
+    /// language shows it: where it lives (`*class Foo*`), what it returns and
+    /// how that relates to the receiver, its documentation.
+    pub(crate) fn callable_hover_tail(
+        &self,
+        owner: Option<(&str, &str)>,
+        returns: Option<&Shown>,
+        relation: Option<&ReturnRelation>,
+        doc: Option<&str>,
+    ) -> String {
+        let mut out = String::new();
+        if let Some((word, name)) = owner {
+            out.push_str(&format!("\n\n*{} {}*", word, markdown_prose(name)));
+        }
+        if let Some(rt) = returns {
+            let relation = match relation {
+                Some(ReturnRelation::Receiver(name)) => format!(", its receiver `{name}`"),
+                Some(ReturnRelation::ReceiversClass) => ", the receiver's class (`Self`)".to_string(),
+                None => String::new(),
+            };
+            out.push_str(&format!("\n\n*returns: {}{}*", markdown_prose(&self.render_type(rt)), relation));
+            out.push_str(&self.formal_line(rt));
+        }
+        if let Some(d) = doc {
+            out.push_str(&format!("\n\n{}", d));
+        }
+        out
+    }
+
+    /// Hover's line for a type's formal spelling
+    /// ([`Self::render_type_formal`]), or nothing.
+    pub(crate) fn formal_line(&self, ty: &Shown) -> String {
+        self.render_type_formal(ty).map(|f| format!("\n\n*recursive: {}*", markdown_prose(&f))).unwrap_or_default()
+    }
+
     /// The formal spelling of a type whose label writes a recursion's
     /// back-references by name (`μT1. { head: Numeric, tail: T1 }` beside
     /// `{ head: Numeric, tail: $n }`): what hover adds on a line of its own,
     /// so the binder is one look away. `None` where the label is formal.
-    pub fn render_type_formal(&self, ty: &InferredType) -> Option<String> {
-        if !ty.any_node(&mut |t| matches!(t, InferredType::Rec(_))) {
+    pub fn render_type_formal(&self, ty: impl Into<Shown>) -> Option<String> {
+        let ty = &ty.into();
+        if !ty.is_recursive() {
             return None;
         }
         let formal = format_type_with(ty, &FormalWords(crate::model::conventions::conventions_of(&self.language)));
@@ -106,50 +108,26 @@ impl FileAnalysis {
     /// THE type-label projection for human surfaces — hover, inlay hints,
     /// signatures, completion detail all route here so a language's
     /// vocabulary can't leak on one surface and not another.
-    pub fn render_type(&self, ty: &InferredType) -> String {
+    pub fn render_type(&self, ty: impl Into<Shown>) -> String {
         format_type_with(ty, &self.type_vocab())
     }
 
     /// The type an inlay hint writes: shapes as their keys alone
     /// (`TypeDetail::Brief`), since an editor cuts a hint at a few dozen
     /// characters and hover carries the rest.
-    pub fn render_type_brief(&self, ty: &InferredType) -> super::completion::TypeLabel {
-        super::completion::type_label_in(ty, &self.type_vocab(), super::completion::TypeDetail::Brief)
+    pub fn render_type_brief(&self, ty: impl Into<Shown>) -> TypeLabel {
+        type_label_in(ty, &self.type_vocab(), TypeDetail::Brief)
     }
 
     /// `display_type_of` at `TypeDetail::Brief`, for an inlay hint.
-    pub fn display_type_brief_of(&self, sym: &Symbol, ty: &InferredType) -> super::completion::TypeLabel {
-        sym.display_type_in(ty, &self.type_vocab(), super::completion::TypeDetail::Brief)
+    pub fn display_type_brief_of(&self, sym: &Symbol, ty: impl Into<Shown>) -> TypeLabel {
+        sym.display_type_in(ty, &self.type_vocab(), TypeDetail::Brief)
     }
 
     /// `Symbol::display_type` (class/deref-aware) through the same
     /// vocabulary.
-    pub fn display_type_of(&self, sym: &Symbol, ty: &InferredType) -> String {
+    pub fn display_type_of(&self, sym: &Symbol, ty: impl Into<Shown>) -> String {
         sym.display_type_with(ty, &self.type_vocab())
-    }
-
-    /// The NATIVE spelling a declaration would be written with for an
-    /// inferred type — `None` when the pack has no native spelling for it
-    /// (an ambiguous engine type, a class not visible by its leaf here, a
-    /// composite). What a quick-fix may write into the source at `site`;
-    /// display vocabulary (`LanguageConventions::type_label`) is a different
-    /// question.
-    pub fn native_type_spelling(&self, ty: &InferredType, site: Point) -> Option<String> {
-        if let InferredType::ClassName(n) = ty {
-            let (ns, leaf) = split_qualified(n, self.names());
-            // the leaf must mean THIS class where it would be written
-            let seen = self
-                .leaf_namespace(leaf)
-                .or_else(|| self.use_map_at(site).and_then(|m| m.own_namespace).map(str::to_string));
-            return (ns.is_none() || seen.is_none() || ns.map(str::to_string) == seen)
-                .then(|| leaf.to_string());
-        }
-        let root = format_type_root(ty);
-        self.pack
-            .native_type_spellings
-            .iter()
-            .find(|(k, _)| *k == root)
-            .map(|(_, v)| v.clone())
     }
 
     /// Hover for `mname` dispatched on `cn`; `via` names the dynamic method
@@ -173,18 +151,15 @@ impl FileAnalysis {
             Some(MethodResolution::Local { sym_id, class: ref defining_class, .. }) => {
                 let sym = self.symbol(sym_id);
                 let line = source_line_at(source, sym.selection_span.start.row);
-                let returns_ty = self.find_method_return_type(cn, mname, module_index, None).filter(InferredType::is_known);
-                let returns = returns_ty.as_ref().map(|rt| self.render_type(rt));
-                let formal = returns_ty.as_ref().and_then(|rt| self.render_type_formal(rt));
+                let returns = self.find_method_return_type(cn, mname, module_index, None).and_then(Shown::known);
                 let doc = matches!(sym.detail, SymbolDetail::Sub { .. }).then(|| sym.doc()).flatten();
                 let relation = returns.as_ref().and_then(|_| self.return_relation(sym, module_index));
                 Some(format!(
                     "```perl\n{}\n```{}",
                     line.trim(),
-                    callable_hover_tail(
+                    self.callable_hover_tail(
                         Some(("class", &class_label(defining_class))),
-                        returns.as_deref(),
-                        formal.as_deref(),
+                        returns.as_ref(),
                         relation.as_ref(),
                         doc,
                     )
@@ -205,12 +180,10 @@ impl FileAnalysis {
                 // php's `static`) names it; a member that ask cannot reach (a
                 // helper bridged in from another module) answers with its
                 // declaration's own return.
-                let returns_ty = self
+                let returns = self
                     .find_method_return_type(cn, mname, module_index, None)
                     .or_else(|| sub_info.return_type(Some(idx)))
-                    .filter(InferredType::is_known);
-                let returns = returns_ty.as_ref().map(|rt| self.render_type(rt));
-                let formal = returns_ty.as_ref().and_then(|rt| self.render_type_formal(rt));
+                    .and_then(Shown::known);
                 // The receiver check reads the defining file's refs as well
                 // as its bag, so it asks for the whole copy, and only when
                 // there is a return to qualify.
@@ -222,10 +195,9 @@ impl FileAnalysis {
                 Some(format!(
                     "```perl\n{}\n```{}",
                     sig,
-                    callable_hover_tail(
+                    self.callable_hover_tail(
                         Some(("class", &class_label(class))),
-                        returns.as_deref(),
-                        formal.as_deref(),
+                        returns.as_ref(),
                         relation.as_ref(),
                         sub_info.doc(),
                     )
@@ -250,7 +222,7 @@ impl FileAnalysis {
                     // return the tail method's POD. The dynamic-dispatch method
                     // token IS this variable, so the point lands in
                     // `method_name_span` only for the genuine case.
-                    let method_hover = self.refs.iter()
+                    let method_hover = self.refs.around(point)
                         .find(|mr| matches!(&mr.kind, RefKind::MethodCall { method_name_span, .. }
                                 if contains_point(method_name_span, point))
                             && mr.target_name != r.target_name);
@@ -322,10 +294,8 @@ impl FileAnalysis {
                             let idx = module_index?;
                             idx.visible_def_candidates(class, Acquire::Land).into_iter().find_map(|cached| {
                                 let whole = idx.whole_present(&cached);
-                                let sym = whole.symbols().iter().find(|s| {
+                                let sym = whole.symbols().named_in(member, Some(class.as_str())).find(|s| {
                                     !matches!(s.kind, SymKind::Sub | SymKind::Method)
-                                        && s.name == member
-                                        && s.package.as_deref() == Some(class.as_str())
                                         && whole.symbol_is_class_content(s)
                                 })?;
                                 Some(whole.format_symbol_hover(sym, "", Some(idx)))
@@ -343,12 +313,9 @@ impl FileAnalysis {
                 RefKind::HashKeyAccess { .. } => {
                     // The defs of the first owner that declares the key.
                     let owners = self.key_owner(r, module_index);
-                    let first = owners.declaring(|o| self.hash_key_defs_for_owner(o).iter().any(|d| d.name == r.target_name)).next().cloned();
+                    let first = owners.declaring(|o| self.key_defs_named(&r.target_name, o).next().is_some()).next().cloned();
                     if let Some(owner) = first {
-                        let defs = self.hash_key_defs_for_owner(&owner);
-                        let matching: Vec<_> = defs.iter()
-                            .filter(|d| d.name == r.target_name)
-                            .collect();
+                        let matching: Vec<_> = self.key_defs_named(&r.target_name, &owner).collect();
                         if !matching.is_empty() {
                             let lines: Vec<String> = matching.iter()
                                 .map(|d| {
@@ -399,7 +366,7 @@ impl FileAnalysis {
         module_index: Option<&dyn CrossFileLookup>,
     ) -> Option<String> {
         let render = |analysis: &FileAnalysis, sym: &Symbol| {
-            let base = match analysis.inferred_type_via_bag_ctx(field, crate::model::witnesses::ReadPoint::position(sym.span.end), module_index)
+            let base = match analysis.variable_type_whole(field, crate::model::witnesses::ReadPoint::position(sym.span.end), module_index)
             {
                 Some(ty) => format!("{}: {}", field, self.display_type_of(sym, &ty)),
                 None => field.to_string(),
@@ -423,10 +390,8 @@ impl FileAnalysis {
                 // scan needs symbols too; take the whole view.
                 idx.visible_def_candidates(&class, Acquire::Land).iter().find_map(|cached| {
                     let full = idx.whole_present(cached);
-                    let sym = full.symbols.iter().find(|s| {
+                    let sym = full.symbols.named_in(field, Some(class.as_str())).find(|s| {
                         matches!(s.kind, SymKind::Variable | SymKind::Field)
-                            && s.name == field
-                            && s.package.as_deref() == Some(class.as_str())
                             && full.symbol_is_class_content(s)
                     })?;
                     Some(render(&full, sym))
@@ -458,7 +423,7 @@ impl FileAnalysis {
         // is `(line_number, display_params)` rather than a `&Symbol`
         // reference so cross-file handlers (owned by other
         // FileAnalyses) flow through the same formatting path.
-        let here: Vec<&Symbol> = self.symbols.iter().filter(|s| self.handler_answers(s, key, module_index)).collect();
+        let here: Vec<&Symbol> = self.handlers_for(key, module_index).collect();
         let mut registrations: Vec<(usize, Vec<String>)> = here.iter()
             .filter_map(|s| match &s.detail {
                 SymbolDetail::Handler { params, .. } => Some((s.selection_span.start.row + 1, display_handler_params(params))),
@@ -599,15 +564,14 @@ impl FileAnalysis {
         // a role-contract param type (`$c` in a Catalyst action) resolve
         // through cross-file ancestry via the `ReceiverGated` gate.
         if matches!(sym.kind, SymKind::Variable | SymKind::Field) {
-            let read = self.inferred_type_via_bag_ctx(&sym.name, at, module_index);
+            let read = self.variable_type_whole(&sym.name, at, module_index);
             let read = match demanded {
                 Some(by) => Some(read.unwrap_or(InferredType::Unknown).used(by, &super::Unordered)),
                 None => read,
             };
-            if let Some(it) = read.filter(InferredType::is_known)
-            {
+            if let Some(it) = read.and_then(Shown::known) {
                 text.push_str(&format!("\n\n*type: {}*", markdown_prose(&self.render_type(&it))));
-                text.push_str(&formal_line(self.render_type_formal(&it).as_deref()));
+                text.push_str(&self.formal_line(&it));
             }
         }
 
@@ -618,17 +582,14 @@ impl FileAnalysis {
             // different packages both render identical hover text
             // and the user can't tell which one the LSP resolved to.
             let is_sub = matches!(sym.detail, SymbolDetail::Sub { .. });
-            let returns_ty = is_sub
+            let returns = is_sub
                 .then(|| self.symbol_return_type_via_bag_ctx(sym.id, None, module_index))
                 .flatten()
-                .filter(InferredType::is_known);
-            let returns = returns_ty.as_ref().map(|rt| self.render_type(rt));
-            let formal = returns_ty.as_ref().and_then(|rt| self.render_type_formal(rt));
+                .and_then(Shown::known);
             let relation = returns.as_ref().and_then(|_| self.return_relation(sym, module_index));
-            text.push_str(&callable_hover_tail(
+            text.push_str(&self.callable_hover_tail(
                 sym.package.as_deref().map(|p| ("package", p)),
-                returns.as_deref(),
-                formal.as_deref(),
+                returns.as_ref(),
                 relation.as_ref(),
                 is_sub.then(|| sym.doc()).flatten(),
             ));

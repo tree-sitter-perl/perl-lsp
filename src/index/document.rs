@@ -43,7 +43,7 @@ pub struct Document {
     /// Retained per open doc (bounded by editor tabs) so the record never
     /// depends on when enrichment ran. Perl-only; pack freshness is the
     /// invalidator's disk-side gate.
-    pub baseline_surface: Option<crate::model::surface::Surface>,
+    pub baseline_surface: Option<Arc<BuiltSurface>>,
     /// The file's path, for cross-file analysis (C++ resolves #include'd
     /// macros relative to it). `None` for Perl / unrouted docs.
     pub path: Option<std::path::PathBuf>,
@@ -54,6 +54,49 @@ pub struct Document {
     /// for the same reason as `analysis`: a handler clones it out of the
     /// store guard.
     pub held_callee: Arc<crate::build::cursor_sentinel::HeldCallee>,
+}
+
+/// What a build shows to other files, projected when the freshness record
+/// first asks: the document's own verbs never read it, so an edit answers
+/// them before this is paid, and a build the next keystroke replaces never
+/// pays it.
+pub struct BuiltSurface(std::sync::Mutex<Projection>);
+
+enum Projection {
+    /// The pristine analysis, let go once projected.
+    Built(Arc<FileAnalysis>),
+    /// The surface and what the build answers (`edge_digest`), which the next
+    /// edit is compared with.
+    Projected(crate::model::surface::Surface, u64),
+}
+
+impl BuiltSurface {
+    fn of(built: &Arc<FileAnalysis>) -> Option<Arc<Self>> {
+        Some(Arc::new(BuiltSurface(std::sync::Mutex::new(Projection::Built(Arc::clone(built))))))
+    }
+
+    #[cfg(test)]
+    pub fn is_projected(&self) -> bool {
+        matches!(&*self.0.lock().unwrap(), Projection::Projected(..))
+    }
+
+    /// The surface and its answers. The first ask solves what the file answers: take it off
+    /// the store's lock, on a thread that may block.
+    pub fn read(&self) -> (crate::model::surface::Surface, u64) {
+        // A projection that panicked left the build in place.
+        let mut held = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Projection::Built(built) = &*held {
+            // One memo for both: they ask the same questions of the file.
+            let _answer_memo = crate::model::witnesses::FoldMemoScope::enter_unless_open();
+            let surface = crate::model::surface::Surface::project(built.as_ref());
+            let answers = crate::model::surface::edge_digest(built.as_ref());
+            *held = Projection::Projected(surface, answers);
+        }
+        match &*held {
+            Projection::Projected(surface, answers) => (surface.clone(), *answers),
+            Projection::Built(_) => unreachable!("projected above"),
+        }
+    }
 }
 
 impl Document {
@@ -101,11 +144,12 @@ impl Document {
         let analysis = crate::util::timings::phase("build()", || builder::build_as_read(&tree, text.as_bytes()));
         let stable_outline =
             crate::util::timings::phase("stable_outline", || StableOutline::from_analysis(&analysis));
-        let baseline_surface = Some(crate::model::surface::Surface::project(&analysis));
+        let analysis = Arc::new(analysis);
+        let baseline_surface = BuiltSurface::of(&analysis);
         Some(Document {
             text,
             tree,
-            analysis: Arc::new(analysis),
+            analysis,
             stable_outline,
             language: "perl",
             baseline_surface,
@@ -141,12 +185,13 @@ impl Document {
     /// Write back an analysis built off-lock (from a text snapshot) +
     /// refresh the outline. Pairs with a `spawn_blocking` rebuild.
     pub fn apply_rebuilt(&mut self, analysis: crate::model::file_analysis::FileAnalysis) {
+        let analysis = Arc::new(analysis);
         // The build-time Surface record is the hub freshness lane's input;
         // other languages' freshness is the invalidator's disk-side gate.
         if crate::build::language_driver::LanguageRegistry::caps(self.language).hub_enrichment {
-            self.baseline_surface = Some(crate::model::surface::Surface::project(&analysis));
+            self.baseline_surface = BuiltSurface::of(&analysis);
         }
-        self.analysis = Arc::new(analysis);
+        self.analysis = analysis;
         self.stable_outline.update(&self.analysis, &self.text);
     }
 
@@ -219,9 +264,8 @@ impl Document {
             log::warn!("Slow parse (update): {:?} for {} bytes", elapsed, new_text.len());
         }
         self.text = new_text;
-        let analysis = builder::build_as_read(&self.tree, self.text.as_bytes());
-        self.baseline_surface = Some(crate::model::surface::Surface::project(&analysis));
-        self.analysis = Arc::new(analysis);
+        self.analysis = Arc::new(builder::build_as_read(&self.tree, self.text.as_bytes()));
+        self.baseline_surface = BuiltSurface::of(&self.analysis);
         self.stable_outline.update(&self.analysis, &self.text);
     }
 }
@@ -229,7 +273,7 @@ impl Document {
 impl StableOutline {
     pub(crate) fn from_analysis(analysis: &FileAnalysis) -> Self {
         let mut outline = StableOutline::default();
-        for sym in analysis.symbols() {
+        for sym in analysis.symbols().every() {
             match sym.kind {
                 SymKind::Package | SymKind::Class => {
                     outline.packages.push((sym.name.clone(), sym.selection_span.start.row));

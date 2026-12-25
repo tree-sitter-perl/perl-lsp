@@ -78,14 +78,14 @@ pub fn class_definitions(
     // A `Module` symbol is a `use` line: it names the class, never defines it.
     let wanted = |k: &SymKind| matches!(k, SymKind::Class | SymKind::Package);
     let mut out: Vec<RefLocation> = Vec::new();
-    for s in origin.symbols().iter().filter(|s| s.name == class && wanted(&s.kind)) {
+    for s in origin.symbols().named(class).filter(|s| wanted(&s.kind)) {
         out.push(RefLocation::at(origin_key.clone(), s.selection_span, AccessKind::Declaration));
     }
     if let Some(idx) = idx {
         for cached in idx.visible_def_candidates(class, Acquire::Land) {
             // A name scan over symbols: the symbols axis is all it reads.
             let present = idx.symbols_present(&cached);
-            for s in present.symbols().iter().filter(|s| s.name == class && wanted(&s.kind)) {
+            for s in present.symbols().named(class).filter(|s| wanted(&s.kind)) {
                 out.push(RefLocation::at(FileKey::Path(cached.path.clone()), s.selection_span, AccessKind::Declaration));
             }
         }
@@ -111,36 +111,38 @@ impl<'a> CandidateSet<'a> {
     /// answer is empty (a name-only fallback would re-introduce the
     /// constructor-flood class of wrong answers goto-def already retired).
     pub fn type_definitions(&self) -> Vec<RefLocation> {
-        let Some(t) = self.cursor_value_type() else {
-            return Vec::new();
-        };
-        let Some(class) = self.origin.dispatch_class_of(&t, self.idx()) else {
+        let Some(class) = self.cursor_value_class() else {
             return Vec::new();
         };
         self.type_defs_of(&class)
     }
 
-    /// The type the expression under the cursor produces, via the two
+    /// The class of the value the expression under the cursor produces, via the two
     /// canonical query entries (variables through the bag's scope walk,
     /// everything else through the span-attached `Expr` witnesses).
-    fn cursor_value_type(&self) -> Option<crate::model::file_analysis::InferredType> {
+    fn cursor_value_class(&self) -> Option<String> {
+        let table = self.origin.classes_in_reach(self.idx());
         if let Some(r) = self.origin.ref_at(self.point) {
             return match &r.kind {
                 RefKind::Variable => {
                     self.origin
-                        .inferred_type_via_bag_ctx(&r.target_name, r.read_point(), self.idx())
+                        .variable_top(&r.target_name, r.read_point(), self.idx())
+                        .and_then(|t| t.dispatch_class(&table))
                 }
                 // A value read: the receiver's type, then the stored
                 // member's value on it; the bare span's own witnesses when
                 // the receiver does not type.
                 RefKind::FieldAccess { invocant_span, .. } => invocant_span
-                    .and_then(|inv| self.origin.expr_type_at_span(inv, self.idx()))
+                    .and_then(|inv| self.origin.expr_type_whole(inv, self.idx()))
                     .and_then(|t| {
                         let member = r.unqualified_target_name(self.origin.names());
                         self.origin.field_value_type(&t, member, self.idx(), MemberKind::of_ref(&r.kind)?)
                     })
-                    .or_else(|| self.origin.expr_type_at_span(r.span, self.idx())),
-                _ => self.origin.expr_type_at_span(r.span, self.idx()),
+                    .map_or_else(
+                        || self.origin.expr_top(r.span, self.idx()).and_then(|t| t.dispatch_class(&table)),
+                        |t| t.dispatch_class(&table),
+                    ),
+                _ => self.origin.expr_top(r.span, self.idx()).and_then(|t| t.dispatch_class(&table)),
             };
         }
         // A variable DECLARATION site (`my $obj = ...` with the cursor on
@@ -150,7 +152,8 @@ impl<'a> CandidateSet<'a> {
         if matches!(sym.kind, SymKind::Variable) {
             return self
                 .origin
-                .inferred_type_via_bag_ctx(&sym.name, crate::model::witnesses::ReadPoint::position(sym.span.end), self.idx());
+                .variable_top(&sym.name, crate::model::witnesses::ReadPoint::position(sym.span.end), self.idx())
+                .and_then(|t| t.dispatch_class(&table));
         }
         None
     }
@@ -175,8 +178,7 @@ impl<'a> CandidateSet<'a> {
                 return Some(r.target_name.clone());
             }
         }
-        let t = self.cursor_value_type()?;
-        self.origin.dispatch_class_of(&t, self.idx())
+        self.cursor_value_class()
     }
 
     /// typeHierarchy/prepare: the class item at the cursor, or nothing —
@@ -240,16 +242,16 @@ impl<'a> CandidateSet<'a> {
             k if file_key_eq(k, &self.origin_key) => self
                 .origin
                 .symbols()
-                .iter()
-                .find(|s| s.name == class && contains_point_of(s, location.span.start))
+                .named(class)
+                .find(|s| contains_point_of(s, location.span.start))
                 .map(|s| s.kind),
             FileKey::Path(p) => self.idx().and_then(|idx| {
                 let cm = idx.cached_by_path(p)?;
                 let whole = idx.whole_present(&cm);
                 whole
                     .symbols()
-                    .iter()
-                    .find(|s| s.name == class && contains_point_of(s, location.span.start))
+                    .named(class)
+                    .find(|s| contains_point_of(s, location.span.start))
                     .map(|s| s.kind)
             }),
             _ => None,
@@ -391,7 +393,7 @@ impl<'a> CandidateSet<'a> {
         let mut edges: Vec<CallEdge> = Vec::new();
         let mut by_callee: std::collections::HashMap<(std::path::PathBuf, Span), usize> =
             std::collections::HashMap::new();
-        for r in self.origin.refs() {
+        for r in self.origin.refs().every() {
             // `site` is the span a client highlights (the name token, not the
             // whole chain expression); `token` is where the forward
             // resolution anchors.

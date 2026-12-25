@@ -79,7 +79,7 @@ fn cpp_include_guard_define_is_hidden_from_outline_but_resolvable() {
     // A non-guard object-like macro stays visible.
     let src2 = "#define MAXLEN 100\nint real_thing;\n";
     let fa2 = cpp_driver().analyze(src2);
-    if let Some(m) = fa2.symbols().iter().find(|s| s.name == "MAXLEN") {
+    if let Some(m) = fa2.symbols().named("MAXLEN").next() {
         assert!(!m.hidden_in_outline(), "a plain object-like macro is NOT hidden");
     }
 }
@@ -1115,4 +1115,166 @@ fn this_is_an_instance_of_the_methods_class() {
         .map(|r| fa.receiver_classes(r, None, crate::model::file_analysis::ReceiverPolicy::Navigate).single().map(str::to_string))
         .collect();
     assert_eq!(classes, [Some("C".to_string()), Some("C".to_string())]);
+}
+
+/// All of a macro's code stands at its one token, so the test of an `if` a
+/// macro spells, the `if` itself, and an `if` in its body can end together.
+/// A walk from one into another still ends.
+#[cfg(feature = "cpp")]
+#[test]
+fn a_walk_over_the_branches_of_a_macro_ends() {
+    let after = |macros: &str, open: &str| {
+        let src = format!("{macros}\nstruct Guard {{ Guard(int m); operator bool(); }};\nint f(int x) {{\n    auto out = 1;\n    {open}\n        out = \"two\";\n    }}\n    return out;\n}}\n");
+        let fa = cpp_driver().analyze(&src);
+        fa.inferred_type_via_bag("out", tree_sitter::Point { row: 7, column: 4 }).as_ref().map(crate::model::file_analysis::format_inferred_type)
+    };
+    // The body may run or not, so `out` is the 1 or the string.
+    for (macros, open) in [("#define TRY if (true)", "TRY {"), ("#define TRY(m) if (Guard g = Guard(m))", "TRY(x) {")] {
+        assert_eq!(after(macros, open).as_deref(), Some("Numeric|String"), "{macros}");
+    }
+    // TODO(macro-control-spans): these are `Numeric|String` too. With a second
+    // branch at the token, the branch around the body reads as an arm of it,
+    // and one of the two values is lost. Move a row up when it reads right.
+    for (macros, open, reads) in [
+        ("#define TRY if (g() && h())", "TRY {", "Numeric"),
+        ("#define TRY(m) if (m && (h() || m))", "TRY(x) {", "Numeric"),
+        ("#define TRY if (g()) if (h())", "TRY {", "Numeric"),
+        ("#define TRY(m) if (m) {} else if (h() && m)", "TRY(x) {", "Numeric"),
+        ("#define TRY while (g() && h())", "TRY {", "String"),
+        ("#define TRY(m) for (int i = 0; i < m && h(); i++) if (g())", "TRY(x) {", "Numeric"),
+    ] {
+        assert_eq!(after(macros, open).as_deref(), Some(reads), "{macros}");
+    }
+}
+
+/// Every string `fa` stores that runs over a line end: expression text,
+/// where the source writes each name on one line.
+#[cfg(any(feature = "cpp", feature = "php", feature = "python"))]
+fn stored_text_over_lines(fa: &crate::model::file_analysis::FileAnalysis) -> Vec<String> {
+    fn walk(v: &serde_json::Value, out: &mut Vec<String>) {
+        match v {
+            serde_json::Value::String(s) if s.contains('\n') => out.push(s.clone()),
+            serde_json::Value::Array(a) => a.iter().for_each(|v| walk(v, out)),
+            serde_json::Value::Object(o) => o.iter().for_each(|(_, v)| walk(v, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    walk(&serde_json::to_value(fa).unwrap(), &mut out);
+    out
+}
+
+/// An analysis keeps names and spans, never an expression's text: nested
+/// expressions each hold the ones inside, so their texts add up to the
+/// square of the nesting. One expression of each kind, broken over lines. A
+/// guarded part of a variable (`$q->{conn}->{db}`) keeps its spelling for the
+/// message, no longer than the path it holds, so each stands on one line.
+#[cfg(all(feature = "cpp", feature = "php", feature = "python"))]
+#[test]
+fn an_analysis_stores_no_expression_text() {
+    let perl = "
+package A;
+our (%h, @a);
+sub f {
+    my ($q) = @_;
+    $q->{conn}->{db} = B->new(
+            1);
+    if (defined $q->{conn}->{db}) {
+        $q->{conn}->{db}
+            ->ping(
+                1)
+            ->pong;
+    }
+    my $v = $h{ g(
+        $q) }[ g(
+        $q) ];
+    foo(sub {
+        $q->on(e => sub {
+            1 });
+    });
+    push @{ $q
+        ->items }, { k => [
+        1 ] };
+    return $q
+        ? $q . g(
+            1)
+        : @{ $q
+            ->rows };
+}
+1;
+";
+    let php = "<?php
+class A {
+    function f(B $q) {
+        $this->conn = new B(
+            1);
+        if ($this->conn->db !== null) {
+            $this->conn->db
+                ->ping(
+                    1)
+                ->pong();
+        }
+        $v = $q[g(
+            $q)]
+            ->x;
+        g(function () use ($q) {
+            return $q->on('e', fn() =>
+                1);
+        });
+        return $q
+            ? ['k' => [
+                1]]
+            : B::make(
+                1)
+                ->go();
+    }
+}
+";
+    let python = "
+class A:
+    def f(self, q):
+        self.conn = B(
+            1)
+        if (self.conn.db is not None):
+            (self.conn.db
+                .ping(
+                    1)
+                .pong())
+        v = q[g(
+            q)].x
+        g(lambda: q.on('e', lambda:
+            1))
+        return {'k': [
+            1]} if q else B(
+            1).go()
+";
+    let cpp = "
+struct B { B* db; B* ping(int); int pong(); };
+struct A {
+    B* conn;
+    int f(B* q, B** a) {
+        conn->db = q->ping(
+            1);
+        if (conn->db) {
+            conn->db
+                ->ping(
+                    1)
+                ->pong();
+        }
+        auto v = a[q->ping(
+            1)->pong()]
+            ->db;
+        auto l = [&]() { return q->ping(
+            1); };
+        return (*
+            q).pong();
+    }
+};
+";
+    for (language, source) in [("perl", perl), ("php", php), ("python", python), ("cpp", cpp)] {
+        let registry = LanguageRegistry::compiled();
+        let fa = registry.for_id(language).unwrap().analyze(source);
+        assert!(fa.refs().iter().any(|r| r.target_name == "pong"), "{language}: the chain was read");
+        assert_eq!(stored_text_over_lines(&fa), [""; 0], "{language}");
+    }
 }

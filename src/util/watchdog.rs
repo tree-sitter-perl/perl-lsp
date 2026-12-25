@@ -41,6 +41,7 @@ static TERM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(
 /// The only thing a signal handler here does. Setting an `AtomicBool` is
 /// async-signal-safe; writing files, taking locks, or allocating is not, and
 /// the poller 250ms later is a fine place to do the unsafe parts.
+#[cfg(not(target_os = "wasi"))]
 extern "C" fn on_term(_sig: i32) {
     TERM.store(true, std::sync::atomic::Ordering::SeqCst);
 }
@@ -60,9 +61,18 @@ fn install_term_handler() {
 }
 
 fn rss_kb() -> Option<u64> {
+    status_kb("VmRSS:")
+}
+
+/// The most memory the process has held at once.
+pub(super) fn peak_rss_kb() -> Option<u64> {
+    status_kb("VmHWM:")
+}
+
+fn status_kb(field: &str) -> Option<u64> {
     let s = std::fs::read_to_string("/proc/self/status").ok()?;
     s.lines()
-        .find_map(|l| l.strip_prefix("VmRSS:"))
+        .find_map(|l| l.strip_prefix(field))
         .and_then(|v| v.split_whitespace().next()?.parse().ok())
 }
 
@@ -71,12 +81,9 @@ fn rss_kb() -> Option<u64> {
 /// No-op when neither is set, so a normal run pays one env read and nothing
 /// else. Idempotent in effect: arming twice just costs a second poller.
 pub fn arm() {
-    let max_rss_mb: Option<u64> = std::env::var("PERL_LSP_MAX_RSS_MB")
-        .ok()
-        .and_then(|v| v.parse().ok());
-    let max_secs: Option<u64> = std::env::var("PERL_LSP_MAX_SECONDS")
-        .ok()
-        .and_then(|v| v.parse().ok());
+    use super::settings::Budget;
+    let max_rss_mb: Option<u64> = Budget::MaxRss.number();
+    let max_secs: Option<u64> = Budget::MaxSeconds.number();
 
     // The SIGTERM path arms unconditionally: an external stop should always
     // flush what was learned, whether or not a self-cap was asked for.

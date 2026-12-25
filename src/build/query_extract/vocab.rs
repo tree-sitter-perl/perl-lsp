@@ -6,6 +6,13 @@
 
 use std::fmt;
 use crate::model::file_analysis::{CaptureBy, CaptureFrom};
+use crate::model::witnesses::{StatedReturn, StatedType};
+
+/// Every word of a vocabulary, for a test that checks the whole of it.
+#[cfg(test)]
+pub trait Words: Sized + 'static {
+    const ALL: &'static [Self];
+}
 
 /// A closed enum whose variants each carry their query spelling: `parse`
 /// and `spelling` are generated from the one table, so they cannot drift.
@@ -15,17 +22,16 @@ macro_rules! spelled {
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         pub enum $name { $($(#[$vm])* $var),* }
         impl $name {
-            /// Every word, for a test that checks the whole vocabulary; an
-            /// enum no such test reads leaves it unused.
-            #[cfg(test)]
-            #[allow(dead_code)]
-            pub const ALL: &'static [Self] = &[$($name::$var),*];
             pub fn spelling(self) -> &'static str {
                 match self { $($name::$var => $s),* }
             }
             fn parse(s: &str) -> Option<Self> {
                 match s { $($s => Some($name::$var),)* _ => None }
             }
+        }
+        #[cfg(test)]
+        impl Words for $name {
+            const ALL: &'static [Self] = &[$($name::$var),*];
         }
         impl fmt::Display for $name {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -74,6 +80,21 @@ spelled! {
         Union = "union",
         /// An anonymous inline union's member container.
         UnionField = "unionfield",
+    }
+}
+
+spelled! {
+    /// What one pattern says of a node for another to ask with
+    /// `#tagged?` / `#not-tagged?`. A fact written among a node's repeated
+    /// children (which decorators a `def` has) is said once per child by a
+    /// pattern of its own; a pattern that pairs the repeated child with a
+    /// later one instead is matched once per child and pays for them all
+    /// each time.
+    pub enum TagCap {
+        /// A class whose constructor is built from its annotated fields.
+        Dataclass = "dataclass",
+        /// A method that takes no receiver.
+        NoReceiver = "no_receiver",
     }
 }
 
@@ -363,6 +384,9 @@ spelled! {
         Var = "var",
         /// The type an `is` atom names.
         Type = "type",
+        /// What the atom tests, where that is more than the subject's name:
+        /// what an assignment in it just wrote there (`f()` of `if ($x = f())`).
+        Value = "value",
         /// The subject is the class `@narrow.type` names where the atom
         /// holds, or with none, what its declared type holds engaged (the
         /// pack's `narrow_guard`); its failure proves nothing.
@@ -393,12 +417,19 @@ spelled! {
     pub enum CtlCap {
         /// A construct whose arms are alternatives (`if`, `switch`, `?:`).
         Branch = "branch",
+        /// A clause a grammar puts beside the ones before it (`elif`,
+        /// `else`), captured alone: it runs where every clause before it
+        /// failed. A pattern never pairs two clauses, which would match
+        /// each with every later one; the extractor nests the chain
+        /// (`narrowing::Chains`).
+        BranchLater = "branch.later",
         /// The condition a match's arms are taken on.
         Cond = "cond",
         /// What runs where the condition holds.
         Then = "then",
         /// What runs where the condition fails.
         Else = "else",
+        ElseUnset = "else.unset",
         /// A position match's construct that tests its condition again
         /// after each run of its arm (a loop): a `@ctl.leave.break` or
         /// `@ctl.leave.continue` in the arm goes to the loop, so the arm leaves only where none is in it.
@@ -410,6 +441,9 @@ spelled! {
         LoopThrough = "loop.through",
         /// What a loop runs each time its test holds.
         LoopBody = "loop.body",
+        /// The word that makes a loop run its body while its test fails
+        /// (Perl's `until`).
+        LoopUntil = "loop.until",
         /// What a loop iterates (a `foreach` list): run once, ahead of its
         /// first test, wherever the loop spells it.
         LoopList = "loop.list",
@@ -427,6 +461,9 @@ spelled! {
         /// (Perl's bare block, a loop that runs once; php's `switch`).
         Block = "block",
         BlockNext = "block.next",
+        /// A block that runs once and that a `return` in it leaves, landing
+        /// past it; no other jump does (Perl's `eval {}`).
+        BlockReturn = "block.return",
         /// A block that runs once and that no jump leaves (Perl's `do {}`).
         BlockThrough = "block.through",
         /// A construct that runs its body and, where the body unwinds, a
@@ -466,6 +503,8 @@ spelled! {
         LeaveBreak = "leave.break",
         /// … to the next test of the loop around it.
         LeaveContinue = "leave.continue",
+        /// … to the start of the body it is in, past any test (`redo`).
+        LeaveRedo = "leave.redo",
         /// … to a target the statement names (`goto`).
         LeaveJump = "leave.jump",
         /// A callable's body: its statements run in sequence, and how it
@@ -492,6 +531,7 @@ impl CtlCap {
             self,
             CtlCap::Then
                 | CtlCap::Else
+                | CtlCap::ElseUnset
                 | CtlCap::LoopBody
                 | CtlCap::LoopStep
                 | CtlCap::TryBody
@@ -509,6 +549,7 @@ impl CtlCap {
                 | CtlCap::LeaveExit
                 | CtlCap::LeaveBreak
                 | CtlCap::LeaveContinue
+                | CtlCap::LeaveRedo
                 | CtlCap::LeaveJump
         )
     }
@@ -667,11 +708,7 @@ spelled! {
 impl ReceiverCap {
     /// The token's value, given the class it resolves to.
     pub fn value(self, class: String) -> crate::model::witnesses::WitnessPayload {
-        use crate::model::witnesses::{ReturnExpr, WitnessPayload};
-        match class_by_site(class, self == ReceiverCap::Called) {
-            ReturnExpr::Concrete(t) => WitnessPayload::InferredType(t),
-            late => WitnessPayload::ReturnExpr(late),
-        }
+        class_by_site(class, self == ReceiverCap::Called).value()
     }
 }
 
@@ -692,21 +729,20 @@ spelled! {
 impl RelativeClass {
     /// What a callable declaring this return returns, given the class the
     /// mark resolves to.
-    pub fn returns(self, class: String) -> crate::model::witnesses::ReturnExpr {
+    pub fn returns(self, class: String) -> StatedReturn {
         class_by_site(class, self == RelativeClass::Called)
     }
 }
 
 /// A class named by where it is written: that class, or, late-bound, the
-/// receiver of the call that runs the code (`ReceiverOr`, as Perl's
+/// receiver of the call that runs the code (`StatedReturn::Receiver`, as Perl's
 /// `$self` and a receiver `bless` are), that class where no call supplies
 /// one.
-fn class_by_site(class: String, late_bound: bool) -> crate::model::witnesses::ReturnExpr {
-    use crate::model::witnesses::ReturnExpr;
-    let named = crate::model::file_analysis::InferredType::ClassName(class);
+fn class_by_site(class: String, late_bound: bool) -> StatedReturn {
+    let named = StatedType::class(class);
     match late_bound {
-        true => ReturnExpr::ReceiverOr(named),
-        false => ReturnExpr::Concrete(named),
+        true => StatedReturn::Receiver(named),
+        false => StatedReturn::Type(named),
     }
 }
 
@@ -726,9 +762,10 @@ spelled! {
         Variadic = "variadic",
         /// How a call reaches the parameter (`ParamPass`), stated on it: by
         /// place or by name (the default a language's parameters take), by
-        /// name only, by place only. A separator that narrows the default
-        /// (python's bare `*` and `/`) states the narrower mode on the
-        /// parameters it governs, and the narrower one wins.
+        /// name only, by place only. A separator narrows the default
+        /// (python's bare `*` and `/`) and is captured for itself, never
+        /// beside the parameters it governs: `ByName` says the parameters
+        /// after it, `ByPlace` the ones before it.
         Either = "either",
         ByName = "by_name",
         ByPlace = "by_place",
@@ -773,7 +810,8 @@ spelled! {
     /// `list` it edits and each `value` it adds or merges in (one match per
     /// value). The call is the edit's capture: `append` / `prepend` a value
     /// at an end, `shift` / `pop` one off, `extend` by a list's values,
-    /// `insert` at a computed position (with or without a value), `clear`
+    /// `insert` past the front (with or without a value; `at` is the
+    /// position it is written at), `clear`
     /// every entry, `merge` a map's keys, `reorder` the values, `default`
     /// the literal `key` to the value where the key is missing, `remove`
     /// the literal `key` (python's `d.pop('k')`).
@@ -792,6 +830,7 @@ spelled! {
         List = "list",
         Value = "value",
         Key = "key",
+        At = "at",
     }
 }
 
@@ -958,6 +997,9 @@ pub enum Capture {
     NamedReceiver(ReceiverCap),
     /// A fact the document states about the declaration at this name token.
     Mark(MarkCap),
+    /// A fact other patterns ask of this node (`TagCap`). Read while the
+    /// document runs; no event carries it.
+    Tag(TagCap),
     Arity(ArityCap),
     Domain(DomainCap),
     Shape(ShapeCap),
@@ -1126,6 +1168,7 @@ impl Capture {
             ["param", "region"] => C::ParamRegion,
             ["receiver"] => C::Receiver,
             ["mark", k] => C::Mark(MarkCap::parse(k)?),
+            ["tag", k] => C::Tag(TagCap::parse(k)?),
             ["receiver", k] => C::NamedReceiver(ReceiverCap::parse(k)?),
             ["member", "op", k] => C::MemberOp(MemberOpCap::parse(k)?),
             ["member", rest @ ..] => C::Member(MemberCap::parse(&rest.join("."))?),
@@ -1213,6 +1256,7 @@ impl fmt::Display for Capture {
             C::MemberOp(k) => write!(f, "member.op.{k}"),
             C::Receiver => f.write_str("receiver"),
             C::Mark(k) => write!(f, "mark.{k}"),
+            C::Tag(k) => write!(f, "tag.{k}"),
             C::NamedReceiver(k) => write!(f, "receiver.{k}"),
             C::Arity(k) => write!(f, "arity.{k}"),
             C::Domain(k) => write!(f, "domain.{k}"),
@@ -1315,6 +1359,79 @@ pub(super) fn check_links(query: &tree_sitter::Query, captures: &[Option<Capture
     Ok(())
 }
 
+/// A pattern's questions about tags: the capture asked, the tag, and
+/// whether the node must carry it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TagAsk {
+    capture: u32,
+    tag: TagCap,
+    wanted: bool,
+}
+
+/// `#tagged? @node "tag"` and `#not-tagged? @node "tag"`.
+pub(super) const TAG_PREDICATES: [&str; 2] = ["tagged?", "not-tagged?"];
+
+/// Each pattern's tag questions. Every tag asked must be one the document
+/// states, and a pattern that asks may not say a tag, a link or a member
+/// access: those are read while the document still runs, or one match at a
+/// time at the cursor, before every tag is in.
+pub(super) fn tag_asks(query: &tree_sitter::Query, captures: &[Option<Capture>]) -> Result<Vec<Vec<TagAsk>>, String> {
+    use tree_sitter::{CaptureQuantifier as Q, QueryPredicateArg as Arg};
+    let mut patterns = Vec::with_capacity(query.pattern_count());
+    for p in 0..query.pattern_count() {
+        let mut asks = Vec::new();
+        for pred in query.general_predicates(p) {
+            let Some(which) = TAG_PREDICATES.iter().position(|op| *op == &*pred.operator) else { continue };
+            let [Arg::Capture(capture), Arg::String(word)] = &*pred.args else {
+                return Err(format!("#{} takes one capture and one tag", pred.operator));
+            };
+            let tag = TagCap::parse(word).filter(|t| captures.contains(&Some(Capture::Tag(*t))));
+            let tag = tag.ok_or_else(|| format!("#{}: the document states no @tag.{word}", pred.operator))?;
+            asks.push(TagAsk { capture: *capture, tag, wanted: which == 0 });
+        }
+        let early = |c: &Capture| {
+            matches!(
+                c,
+                Capture::Tag(_) | Capture::Link(_) | Capture::LinkFrom(_) | Capture::Deref(_) | Capture::DerefLeaf(_) | Capture::Member(_)
+            )
+        };
+        let mut present = captures.iter().zip(query.capture_quantifiers(p)).filter(|(_, q)| **q != Q::Zero);
+        if let Some(c) = present.find_map(|(c, _)| c.filter(|c| !asks.is_empty() && early(c))) {
+            return Err(format!("a pattern that asks for a tag captures @{c}, which is read before every tag is in"));
+        }
+        patterns.push(asks);
+    }
+    Ok(patterns)
+}
+
+/// The tags a document has said of its tree's nodes, and the matches that
+/// ask for one.
+#[derive(Default)]
+pub(super) struct Tags {
+    said: std::collections::HashSet<(usize, TagCap)>,
+    asked: Vec<(usize, usize, TagAsk)>,
+}
+
+impl Tags {
+    pub(super) fn say(&mut self, node: tree_sitter::Node<'_>, tag: TagCap) {
+        self.said.insert((node.id(), tag));
+    }
+
+    /// Match `match_id` stands only where `m`'s nodes answer `asks`.
+    pub(super) fn ask(&mut self, match_id: usize, m: &tree_sitter::QueryMatch<'_, '_>, asks: &[TagAsk]) {
+        for ask in asks {
+            let of = m.captures.iter().filter(|c| c.index == ask.capture);
+            self.asked.extend(of.map(|c| (match_id, c.node.id(), *ask)));
+        }
+    }
+
+    /// The matches whose question the document answered the other way.
+    pub(super) fn refused(self) -> std::collections::HashSet<usize> {
+        let Tags { said, asked } = self;
+        asked.into_iter().filter(|(_, node, ask)| said.contains(&(*node, ask.tag)) != ask.wanted).map(|(id, ..)| id).collect()
+    }
+}
+
 impl DefCap {
     /// The symbol kind a def of this kind projects to. A `UnionField` stays
     /// a Variable: its `union` marker drives the outline nesting.
@@ -1383,15 +1500,14 @@ impl MarkCap {
 }
 
 impl LitKind {
-    pub fn value_type(self) -> crate::model::file_analysis::InferredType {
-        use crate::model::file_analysis::InferredType;
+    pub fn value_type(self) -> StatedType {
         match self {
-            LitKind::String => InferredType::String,
-            LitKind::Number => InferredType::Numeric,
-            LitKind::Bool => InferredType::Bool,
-            LitKind::ArrayRef => InferredType::ArrayRef,
-            LitKind::HashRef => InferredType::HashRef,
-            LitKind::Null => InferredType::Undef,
+            LitKind::String => StatedType::string(),
+            LitKind::Number => StatedType::number(),
+            LitKind::Bool => StatedType::boolean(),
+            LitKind::ArrayRef => StatedType::any_list(),
+            LitKind::HashRef => StatedType::any_map(),
+            LitKind::Null => StatedType::null(),
         }
     }
 }

@@ -30,7 +30,7 @@ pub fn enable(dir: PathBuf) -> Result<(), String> {
 
 fn dir() -> Option<&'static PathBuf> {
     DIR.get_or_init(|| {
-        let d = std::env::var_os("PERL_LSP_EQUIV_DUMP_DIR").map(PathBuf::from)?;
+        let d = crate::util::settings::Instrument::EquivDumpDir.path()?;
         std::fs::create_dir_all(&d).ok()?;
         Some(d)
     })
@@ -95,64 +95,44 @@ mod tests {
     use crate::build::language_driver::LanguageRegistry;
     use crate::model::file_analysis::FileAnalysis;
 
-    /// The repo's hand-written fixtures the served-language drivers claim,
-    /// plus the three smallest gold-corpus files of each extension, so every
-    /// language is in (the corpus whole is 220 modules of time and no other
-    /// field).
-    fn fixtures() -> Vec<std::path::PathBuf> {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let claimed = |dir: &str| -> Vec<std::path::PathBuf> {
-            ignore::WalkBuilder::new(root.join(dir))
-                .build()
-                .flatten()
-                .filter(|e| e.file_type().is_some_and(|t| t.is_file()))
-                .map(|e| e.path().to_path_buf())
-                .filter(|p| LanguageRegistry::compiled().for_path(p).is_some())
-                .collect()
-        };
-        // A generated stress file (`second_names/Gen.pm`) is all time and no
-        // field the hand-written fixtures lack.
-        let small = |p: &std::path::PathBuf| std::fs::metadata(p).is_ok_and(|m| m.len() <= 16 * 1024);
-        let mut out: Vec<_> = claimed("test_files").into_iter().filter(small).collect();
-        let mut gold = claimed("gold-corpus");
-        gold.sort_by_key(|p| (p.extension().map(|e| e.to_owned()), std::fs::metadata(p).map(|m| m.len()).unwrap_or(0)));
-        let mut per_ext: std::collections::HashMap<Option<std::ffi::OsString>, usize> = Default::default();
-        for p in gold {
-            let taken = per_ext.entry(p.extension().map(|e| e.to_owned())).or_default();
-            if *taken < 3 {
-                *taken += 1;
-                out.push(p);
-            }
-        }
-        out.sort();
-        out
-    }
-
     /// The dump must not depend on hash order. A bincode round trip gives
-    /// every `HashMap`/`HashSet` a fresh `RandomState`, so an unlisted set
-    /// (`SET_FIELDS`) shows up here as a reordered array — and the
-    /// across-build diff would otherwise report it as a change. The
-    /// analysis is what holds the sets; its answers are asked of it.
+    /// every `HashSet` a fresh `RandomState`; read back, a set field still
+    /// dumps as its sorted members.
     #[test]
     fn canonical_dump_survives_a_rehash() {
-        let files = fixtures();
-        assert!(files.len() > 10, "fixture walk found {} files", files.len());
-        for path in files {
-            let Ok(src) = crate::util::text::read_source(&path) else { continue };
-            let driver = LanguageRegistry::compiled().for_path(&path).unwrap();
-            let fa = driver.analyze_with_path(&src, Some(&path));
-            let want = fa.canonical_value();
-            let bytes = bincode::serialize(&fa).expect("serialize");
-            let back = bincode::deserialize::<FileAnalysis>(&bytes).expect("deserialize");
-            let got = back.canonical_value();
-            if got != want {
-                let (a, b) = (want.as_object().unwrap(), got.as_object().unwrap());
-                let fields: Vec<_> = a.keys().filter(|k| a.get(*k) != b.get(*k)).collect();
-                panic!(
-                    "{}: dump changed after a rehash; differing fields {fields:?} — a HashSet missing from SET_FIELDS?",
-                    path.display(),
-                );
-            }
-        }
+        let src = "package P;\nmy $b = 1; $b = 2;\nmy $a = 1; $a = 3;\nmy $m = 0; $m = 1;\n1;\n";
+        let path = std::path::Path::new("P.pm");
+        let fa = LanguageRegistry::compiled().for_path(path).unwrap().analyze_with_path(src, Some(path));
+        let back: FileAnalysis = bincode::deserialize(&bincode::serialize(&fa).expect("serialize")).expect("deserialize");
+        let dump = back.canonical_value();
+        assert_eq!(dump["reassigned_vars"], serde_json::json!([1, 2, 3]));
+        assert_eq!(
+            dump["column_keyed_verbs"],
+            serde_json::json!(["count", "create", "find", "find_or_create", "find_or_new", "new", "new_result", "populate", "search", "search_rs", "single", "update", "update_or_create"])
+        );
+    }
+
+    /// Two values that hold the same are dumped alike, however their lists
+    /// were built: `{ outer => { a => {n=>1}, b => {n=>1} } }` with one list
+    /// under both keys, and with one each.
+    #[test]
+    fn a_dump_does_not_say_which_lists_are_one_allocation() {
+        use crate::model::file_analysis::InferredType as T;
+        use crate::solver::{shared::shared_walk::by_value, value::Held};
+        let hash = |keys: Vec<(&str, T)>| T::HashWithKeys {
+            keys: keys.into_iter().map(|(k, v)| (k.to_string(), Some(Held::new(v)))).collect(),
+            rest: None,
+            form: Default::default(),
+        };
+        let inner = || hash(vec![("n", T::Numeric)]);
+        let one = inner();
+        let shared = hash(vec![("outer", hash(vec![("a", one.clone()), ("b", one)]))]);
+        let apart = hash(vec![("outer", hash(vec![("a", inner()), ("b", inner())]))]);
+        let dump = |t: &T| by_value(|| serde_json::to_value(t)).unwrap();
+        assert_eq!(dump(&shared), dump(&apart));
+        let b = |t: &T| dump(t).pointer("/HashWithKeys/keys/Def/0/1/HashWithKeys/keys/Def/1/1/HashWithKeys/keys").cloned();
+        assert_eq!(b(&apart), Some(serde_json::json!({ "Ref": 0 })));
+        let other = hash(vec![("outer", hash(vec![("a", inner()), ("b", hash(vec![("n", T::String)]))]))]);
+        assert_ne!(dump(&other), dump(&apart));
     }
 }

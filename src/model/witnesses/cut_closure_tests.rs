@@ -24,7 +24,7 @@ fn witness(row: usize, col: usize, payload: WitnessPayload) -> Witness {
 /// lands before its value. `read(0)` is the `A`.
 fn self_cycling_chain(links: usize) -> WitnessBag {
     let mut bag = WitnessBag::new();
-    bag.push(witness(0, 0, WitnessPayload::InferredType(InferredType::ClassName("A".into()))));
+    bag.push(witness(0, 0, WitnessPayload::InferredType(BagType(InferredType::ClassName("A".into())))));
     for i in 1..=links {
         bag.push(witness(i, 0, WitnessPayload::Edge(expr(i, 4))));
         bag.push(witness(i, 4, WitnessPayload::Edge(expr(i, 0))));
@@ -63,7 +63,7 @@ fn a_chain_of_self_closing_reads_reduces_each_link_a_bounded_number_of_times() {
 }
 
 fn fan_out(name: &str) -> FanOutKey {
-    (FanOut::Free { names: vec![name.into()], ask: FreeAsk::Returns { constructs: None } }, None, None, None)
+    (FanOut::Free { names: vec![name.into()], ask: FreeAsk::Returns { constructs: None } }, None, crate::model::witnesses::ArgCount::NoCall, None)
 }
 
 /// A frame's taint, with `inner` run as its subtree.
@@ -139,4 +139,30 @@ fn a_memoized_fan_out_replays_its_frames_cut() {
         None
     });
     assert_eq!(replayed, Some(Taint::PATH));
+}
+
+/// Frame `k` holds frame `k - 1`, so closing name 0 closes frame 1, which
+/// closes frame 2, and on: a chain of systems as long as the code that wrote
+/// it, on whatever stack the thread has.
+#[test]
+fn a_chain_of_set_aside_systems_closes_without_growing_the_stack() {
+    use crate::model::witnesses::solver::engine as eng;
+    const LINKS: u32 = 800;
+    let mut state = QueryState::new();
+    for k in 1..=LINKS {
+        eng::defer_frame(k, InferredType::pending(k - 1, None));
+    }
+    let closing = Closing { order: &crate::model::file_analysis::Unordered, index: None };
+    state.close_aux_over(vec![(0, Some(InferredType::Numeric))], &closing);
+    assert!((1..=LINKS).all(|k| !eng::is_deferred(k)), "every frame of the chain is closed");
+    assert_eq!(state.settled.get(&LINKS), Some(&Some(InferredType::Numeric)));
+}
+
+/// A panic is caught per file: the thread that caught it reads the next one
+/// with its declared bounds.
+#[test]
+fn a_panic_with_bounds_set_aside_brings_them_back() {
+    let ended = std::panic::catch_unwind(|| with_bounds_unfilled(|| panic!("a file's analysis panicked")));
+    assert!(ended.is_err());
+    assert!(!bounds_unfilled());
 }

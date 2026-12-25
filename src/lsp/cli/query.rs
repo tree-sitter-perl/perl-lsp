@@ -2,6 +2,7 @@
 //! `run_one` — shared verbatim by the single-mode wrappers and `--batch`.
 
 use crate::model::file_analysis::Acquire;
+use crate::model::witnesses::ArgCount;
 use super::*;
 use crate::util::canonical_path::CanonicalPath;
 
@@ -114,7 +115,7 @@ pub(crate) fn cli_outline(root: &str, file: &str) {
         line: 0,
         col: 0,
         query: None,
-        newname: None, text: None,
+        newname: None, text: None, override_scope: resolve::OverrideScope::default(),
     };
     print_run_one(&ws, &idx, &req, CoordFmt::ZeroBasedByte);
 }
@@ -161,7 +162,7 @@ pub(crate) fn cli_cursor(q: &str, root: &str, rest: &[String]) {
         line: target.point.row,
         col: target.point.column,
         query: None,
-        newname: None, text: None,
+        newname: None, text: None, override_scope: resolve::OverrideScope::default(),
     };
     print_run_one(&ws, &idx, &req, target.fmt);
 }
@@ -178,7 +179,7 @@ pub(crate) fn cli_document_link(root: &str, file: &str) {
         line: 0,
         col: 0,
         query: None,
-        newname: None, text: None,
+        newname: None, text: None, override_scope: resolve::OverrideScope::default(),
     };
     print_run_one(&ws, &idx, &req, CoordFmt::EditorOneBasedChar);
 }
@@ -194,7 +195,7 @@ pub(crate) fn cli_semantic_tokens(root: &str, file: &str) {
         line: 0,
         col: 0,
         query: None,
-        newname: None, text: None,
+        newname: None, text: None, override_scope: resolve::OverrideScope::default(),
     };
     // semantic-tokens output is independent of the coordinate seam; the batch
     // dialect keeps it unchanged.
@@ -233,6 +234,10 @@ struct BatchReq {
     /// The file's buffer as an editor holds it, in place of what is on
     /// disk (a half-typed call the disk never saw).
     #[serde(default)] text: Option<String>,
+    /// How the queries that follow an override family scope it (rename,
+    /// references, highlight, linked editing), spelled as the editor's
+    /// `rename.overrideScope`.
+    #[serde(default, rename = "overrideScope")] override_scope: resolve::OverrideScope,
 }
 
 /// Single source of truth for every cursor/query CLI capability. Both the
@@ -384,7 +389,7 @@ fn run_one(
             let (_staged, origin, origin_key) = ScopedOpenDoc::stage(ws, &file_path, std::sync::Arc::new(analysis));
             let cs = resolve::resolve(
                 ws, &origin, origin_key, point,
-                Some(base_idx), override_scope_from_env(),
+                Some(base_idx), req.override_scope,
             );
             for loc in cs.references() {
                 let path = match &loc.key {
@@ -484,7 +489,7 @@ fn run_one(
                 Some(idx), resolve::OverrideScope::default(),
             );
             let mut sources = SourceCache::new(fmt);
-            let mut item_json = |sources: &mut SourceCache, it: &resolve::HierarchyItem| {
+            let item_json = |sources: &mut SourceCache, it: &resolve::HierarchyItem| {
                 let path = key_display(&it.location.key);
                 let (line, col) =
                     sources.display(&path, it.location.span.start.row, it.location.span.start.column);
@@ -504,7 +509,7 @@ fn run_one(
                     "subtypes": subtypes,
                 })
             } else {
-                let mut edge_json = |sources: &mut SourceCache,
+                let edge_json = |sources: &mut SourceCache,
                                      e: &resolve::CallEdge,
                                      sites_path: &str| {
                     let mut j = item_json(sources, &e.item);
@@ -573,12 +578,12 @@ fn run_one(
             let (_s, _t, analysis) = parse_file(file)?;
             resolve_imports_blocking(idx, &analysis);
             if let Some(r) = analysis.ref_at(point) {
-                if let Some(ty) = analysis.inferred_type_via_bag_ctx(&r.target_name, r.read_point(), Some(idx)) {
+                if let Some(ty) = analysis.variable_type_whole(&r.target_name, r.read_point(), Some(idx)) {
                     return Ok(file_analysis::format_inferred_type(&ty));
                 }
             }
             if let Some(sym) = analysis.symbol_at(point) {
-                if let Some(ty) = analysis.inferred_type_via_bag_ctx(&sym.name, crate::model::witnesses::ReadPoint::position(point), Some(idx)) {
+                if let Some(ty) = analysis.variable_type_whole(&sym.name, crate::model::witnesses::ReadPoint::position(point), Some(idx)) {
                     return Ok(file_analysis::format_inferred_type(&ty));
                 }
             }
@@ -593,12 +598,14 @@ fn run_one(
                 let canon = doc.path.as_ref().map(CanonicalPath::resolve);
                 tphase!("completion_items", backend::pack_completion(
                     ws, &doc.analysis, &doc.text, &doc.tree, point, doc.language,
-                    canon.as_ref(), idx, Some(&doc.held_callee)))
+                    canon.as_ref(), idx, Some(&doc.held_callee),
+                    symbols::MethodTypes::InList))
             } else {
                 tphase!("completion_items", symbols::completion_items(
                     ws, &open_docs::FileKey::Path(CanonicalPath::resolve(file)),
                     &doc.analysis, &doc.tree, &doc.text, pos, idx,
-                    Some(doc.stable_outline.package_lines())))
+                    Some(doc.stable_outline.package_lines()),
+                    symbols::MethodTypes::InList))
             };
             let mut out = String::new();
             for it in &items {
@@ -656,7 +663,7 @@ fn run_one(
                 ScopedOpenDoc::stage(ws, &abs, std::sync::Arc::clone(&doc.analysis));
             let cs = resolve::resolve(
                 ws, &origin, origin_key, point,
-                Some(idx), override_scope_from_env(),
+                Some(idx), req.override_scope,
             );
             let highlights = symbols::document_highlights(&cs);
             let mut sources = SourceCache::new(fmt);
@@ -683,7 +690,7 @@ fn run_one(
                 ScopedOpenDoc::stage(ws, &abs, std::sync::Arc::clone(&doc.analysis));
             let cs = resolve::resolve(
                 ws, &origin, origin_key, point,
-                Some(idx), override_scope_from_env(),
+                Some(idx), req.override_scope,
             );
             match symbols::linked_editing_ranges(&cs) {
                 Some(ranges) => {
@@ -773,7 +780,7 @@ fn run_one(
                 if !analysis.symbols_are_evicted() {
                     covered.insert(path.to_path_buf());
                 }
-                for sym in analysis.symbols().iter().chain(&idx.shown_gated_symbols(cached, &q)) {
+                for sym in analysis.symbols().every().chain(&idx.shown_gated_symbols(cached, &q)) {
                     if sym.hidden_in_outline() {
                         continue;
                     }
@@ -804,7 +811,7 @@ fn run_one(
             // in engine coordinates (0-based / byte) — the historical shape the
             // gold fixtures encode. The single-mode `--rename` wrapper calls
             // `run_rename` directly and passes the input dialect instead.
-            run_rename(ws, idx, file, point, &new_name, CoordFmt::ZeroBasedByte)
+            run_rename(ws, idx, file, point, &new_name, req.override_scope, CoordFmt::ZeroBasedByte)
         }
         "diagnostics" => Ok(batch_diagnostics(idx)),
         other => Err(format!("unknown query: {}", other)),
@@ -828,7 +835,7 @@ fn outline_json(analysis: &file_analysis::FileAnalysis, idx: &module_index::Modu
     let mut results = Vec::new();
     let mut seen: std::collections::HashSet<(String, String, usize, usize)> =
         std::collections::HashSet::new();
-    for sym in analysis.symbols() {
+    for sym in analysis.symbols().every() {
         match sym.kind {
             file_analysis::SymKind::Sub | file_analysis::SymKind::Method
             | file_analysis::SymKind::Package | file_analysis::SymKind::Class
@@ -860,10 +867,11 @@ fn outline_json(analysis: &file_analysis::FileAnalysis, idx: &module_index::Modu
         if let Some(container) = analysis.union_container_of(sym) {
             entry["container"] = serde_json::json!(container.name);
         }
-        if let file_analysis::SymbolDetail::Sub { ref params, is_method, .. } = sym.detail {
-            if params.iter().any(|p| !p.is_invocant) {
+        if let file_analysis::SymbolDetail::Sub { is_method, .. } = sym.detail {
+            let params = analysis.params_of(sym);
+            if params.iter().any(|p| !p.is_invocant()) {
                 let param_names: Vec<&str> = params.iter()
-                    .filter(|p| !p.is_invocant)
+                    .filter(|p| !p.is_invocant())
                     .map(|p| p.name.as_str())
                     .collect();
                 entry["params"] = serde_json::json!(param_names);
@@ -880,7 +888,7 @@ fn outline_json(analysis: &file_analysis::FileAnalysis, idx: &module_index::Modu
         }
         if let file_analysis::SymbolDetail::Handler { ref params, ref dispatchers, .. } = sym.detail {
             let param_names: Vec<&str> = params.iter()
-                .filter(|p| !p.is_invocant)
+                .filter(|p| !p.is_invocant())
                 .map(|p| p.name.as_str())
                 .collect();
             entry["params"] = serde_json::json!(param_names);
@@ -901,17 +909,6 @@ fn outline_json(analysis: &file_analysis::FileAnalysis, idx: &module_index::Modu
     serde_json::to_string_pretty(&results).unwrap()
 }
 
-/// The override-fan-out scope for CLI references/rename, from
-/// `PERL_LSP_RENAME_SCOPE` (`hierarchy` | `dispatch`). Mirrors the LSP
-/// `initializationOptions.rename.overrideScope`; absent = the `hierarchy`
-/// default. Lets the gold harness exercise both modes per row.
-pub(super) fn override_scope_from_env() -> resolve::OverrideScope {
-    std::env::var("PERL_LSP_RENAME_SCOPE")
-        .ok()
-        .map(|s| resolve::OverrideScope::from_option(&s))
-        .unwrap_or_default()
-}
-
 /// Cross-file rename edit-set as the pretty-JSON object string (shared by
 /// `cli_rename` and `run_one`). `file` is the originating file; `point` the cursor.
 fn run_rename(
@@ -920,6 +917,7 @@ fn run_rename(
     file: &str,
     point: tree_sitter::Point,
     new_name: &str,
+    scope: resolve::OverrideScope,
     fmt: CoordFmt,
 ) -> Result<String, String> {
     use std::collections::HashMap;
@@ -936,7 +934,7 @@ fn run_rename(
     let (_staged, origin, origin_key) = ScopedOpenDoc::stage(ws, &file_path, std::sync::Arc::new(analysis));
     let cs = resolve::resolve(
         ws, &origin, origin_key, point,
-        Some(idx), override_scope_from_env(),
+        Some(idx), scope,
     );
     if cs.resolution().is_none() {
         return Err(format!("Nothing renameable at {}:{}", point.row, point.column));
@@ -978,13 +976,9 @@ fn enriched_tree_diagnostics(
 /// parallel drivers cannot drift — the thread-locals it touches (the stall
 /// watchdog's current file, the sweep memo, `enriched_snapshot`'s cycle guard
 /// and depth counter) are per-worker by construction, which is what makes the
-/// The sweep's in-flight source-byte budget, or `None` when disabled.
-fn sweep_admission_budget() -> Option<u64> {
-    let mb = std::env::var("PERL_LSP_SWEEP_INFLIGHT_SOURCE_MB")
-        .ok()
-        .and_then(|v| v.parse::<u64>().ok())
-        .unwrap_or(8);
-    (mb != 0).then_some(mb * 1024 * 1024)
+/// The sweep's in-flight source-byte budget.
+fn sweep_admission_budget() -> u64 {
+    crate::util::settings::Cap::SweepInflightSource.bytes_or_stock(8) as u64
 }
 
 /// A byte-weighted admission gate (see the call site's rationale). A single
@@ -1168,7 +1162,7 @@ fn for_each_enriched_diagnostic(
     // on the estimator probe; no decode needed to know it), so small-file
     // corpora never approach the budget and the gate provably no-ops there,
     // while giants queue among themselves and ordinary files flow around
-    // them. `PERL_LSP_SWEEP_INFLIGHT_SOURCE_MB` overrides; 0 disables.
+    // them. `PERL_LSP_SWEEP_INFLIGHT_SOURCE_MB` overrides.
     // Heap composition of the resident set the sweep starts from (see
     // HeapJson's contract: stripped residents on a default run, whole under
     // NO_EVICT). Before the sweep scope because it consumes `entries`.
@@ -1179,7 +1173,7 @@ fn for_each_enriched_diagnostic(
         }
         hj.finish();
     }
-    let admission = sweep_admission_budget().map(SweepAdmission::new);
+    let admission = SweepAdmission::new(sweep_admission_budget());
     // Channel attribution: the unbounded mpsc holds diagnostics until the
     // single consumer drains them — a sweep-proportional holder candidate for
     // the FHEM RSS knee. Measured, not fit: sends, bytes, and PEAK BACKLOG
@@ -1199,9 +1193,7 @@ fn for_each_enriched_diagnostic(
             // the resolver parses ahead in a pool of its own.
             entries.par_iter().for_each_with(tx.clone(), |tx, (path, fa)| {
                 let src_bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(1);
-                let _permit = admission_ref
-                    .as_ref()
-                    .map(|a| a.acquire(src_bytes.max(1)));
+                let _permit = admission_ref.acquire(src_bytes.max(1));
                 for (file, d) in sweep_one_file(idx, options, path, fa, hub) {
                     crate::util::ghost_stats::count("diag.sent");
                     crate::util::ghost_stats::add_n(
@@ -1304,12 +1296,37 @@ pub(crate) fn cli_batch(root: &str) {
     }
 }
 
+/// Take `--override-scope <scope>` (or `=<scope>`) out of `args`.
+fn take_override_scope(args: &mut Vec<String>) -> Result<resolve::OverrideScope, String> {
+    const FLAG: &str = "--override-scope";
+    let joined = |a: &String| a.strip_prefix(FLAG).and_then(|v| v.strip_prefix('=')).map(str::to_string);
+    let Some(at) = args.iter().position(|a| a == FLAG || joined(a).is_some()) else {
+        return Ok(Default::default());
+    };
+    let value = match joined(&args.remove(at)) {
+        Some(v) => v,
+        None if at < args.len() => args.remove(at),
+        None => return Err(format!("`{FLAG}` needs `hierarchy` or `dispatch`")),
+    };
+    value.parse().map_err(|e| format!("`{FLAG}`: {e}"))
+}
+
 /// --rename <root> <file> <line> <col> <new> (positional, 0-based/byte) or
 /// --rename <root> --at <file>:<line>:<col> <new> (editor, 1-based/char).
-/// `cursor` is the args between `<root>` and `<new>`. Output edit coordinates
-/// match the input dialect.
-pub(crate) fn cli_rename(root: &str, cursor: &[String], new_name: &str) {
-    let target = parse_cursor_target(cursor, root).unwrap_or_else(|| {
+/// Either takes `--override-scope hierarchy|dispatch`, the editor's
+/// `rename.overrideScope`. `args` is what follows `--rename`. Output edit
+/// coordinates match the input dialect.
+pub(crate) fn cli_rename(args: &[String]) {
+    let mut args = args.to_vec();
+    let scope = take_override_scope(&mut args).unwrap_or_else(|e| {
+        eprintln!("perl-lsp --rename: {e}");
+        super::exit_with(2, "exit");
+    });
+    let parsed = match args.as_slice() {
+        [root, cursor @ .., new_name] => parse_cursor_target(cursor, root).map(|t| (root, new_name, t)),
+        _ => None,
+    };
+    let (root, new_name, target) = parsed.unwrap_or_else(|| {
         eprintln!(
             "perl-lsp --rename: expected `<root> <file> <line> <col> <new>` or `<root> --at <file>:<line>:<col> <new>`"
         );
@@ -1320,7 +1337,7 @@ pub(crate) fn cli_rename(root: &str, cursor: &[String], new_name: &str) {
     // Full startup so workspace files are built with the same plugins, type
     // inference, and enrichment that the LSP backend would use.
     let (ws, idx) = cli_full_startup(root);
-    match run_rename(&ws, &idx, &target.file, target.point, new_name, target.fmt) {
+    match run_rename(&ws, &idx, &target.file, target.point, new_name, scope, target.fmt) {
         Ok(s) => println!("{}", s),
         Err(e) => {
             eprintln!("{}", e);
@@ -1372,10 +1389,7 @@ pub(crate) fn cli_dump_package(root: &str, package_name: &str) {
     let mut matches: Vec<(String, Arc<file_analysis::CachedModule>)> = Vec::new();
     module_index.for_each_registered_file(&mut |cm| {
         let analysis = file_analysis::CrossFileLookup::whole_present(&module_index, cm);
-        let has_package = analysis.symbols().iter().any(|s| {
-            matches!(s.kind, SymKind::Package | SymKind::Class)
-                && s.name == package_name
-        });
+        let has_package = analysis.symbols().types_named(package_name).next().is_some();
         if has_package {
             matches.push((cm.path.display().to_string(), Arc::clone(cm)));
         }
@@ -1426,7 +1440,7 @@ pub(crate) fn cli_dump_package(root: &str, package_name: &str) {
     // Collect subs/methods declared inside this package.
     let mut subs: Vec<&file_analysis::Symbol> = analysis
         .symbols()
-        .iter()
+        .every()
         .filter(|s| {
             matches!(s.kind, SymKind::Sub | SymKind::Method)
                 && s.package.as_deref() == Some(package_name)
@@ -1439,7 +1453,6 @@ pub(crate) fn cli_dump_package(root: &str, package_name: &str) {
     let mut sub_entries = Vec::with_capacity(subs.len());
     for sym in &subs {
         let SymbolDetail::Sub {
-            ref params,
             is_method,
             opaque_return,
             ref doc,
@@ -1454,22 +1467,23 @@ pub(crate) fn cli_dump_package(root: &str, package_name: &str) {
         // (`my $c = shift`, a plugin's claim anchored on that token) is in
         // the temporal window.
         let probe = sym.span.end;
+        let params = analysis.params_of(sym);
 
         let bag_default = analysis
-            .sub_return_type_at_arity_ctx(&sym.name, None, Some(&module_index))
+            .sub_return_type_at_arity_ctx(&sym.name, ArgCount::NoCall, Some(&module_index))
             .as_ref()
             .map(file_analysis::format_inferred_type);
         // The label reads every keyed shape as `HashRef`; the shape is the
         // keys, the binder of a value that holds itself, and each list the
         // value holds twice by a name.
         let bag_shape = analysis
-            .sub_return_type_at_arity_ctx(&sym.name, None, Some(&module_index))
+            .sub_return_type_at_arity_ctx(&sym.name, ArgCount::NoCall, Some(&module_index))
             .filter(|t| t.any_node(&mut |t| t.is_shape()))
             .as_ref()
             .map(file_analysis::format_type_shape);
         let mut by_arity = serde_json::Map::new();
         for arity in 0u32..=2 {
-            if let Some(t) = analysis.sub_return_type_at_arity_ctx(&sym.name, Some(arity), Some(&module_index)) {
+            if let Some(t) = analysis.sub_return_type_at_arity_ctx(&sym.name, ArgCount::Exactly(arity), Some(&module_index)) {
                 by_arity.insert(arity.to_string(), serde_json::json!(file_analysis::format_inferred_type(&t)));
             }
         }
@@ -1478,12 +1492,12 @@ pub(crate) fn cli_dump_package(root: &str, package_name: &str) {
             .iter()
             .map(|p| {
                 let inferred = analysis
-                    .inferred_type_via_bag_ctx(&p.name, crate::model::witnesses::ReadPoint::position(probe), Some(&module_index))
+                    .variable_type_whole(&p.name, crate::model::witnesses::ReadPoint::position(probe), Some(&module_index))
                     .as_ref()
                     .map(file_analysis::format_inferred_type);
                 serde_json::json!({
                     "name": p.name,
-                    "is_invocant": p.is_invocant,
+                    "is_invocant": p.is_invocant(),
                     "is_slurpy": p.pass.is_rest(),
                     "default": p.default,
                     "inferred_type": inferred,
@@ -1573,7 +1587,7 @@ pub(crate) fn cli_dump_package(root: &str, package_name: &str) {
                 ) {
                     continue;
                 }
-                let Some(t) = analysis.inferred_type_via_bag_ctx(name, crate::model::witnesses::ReadPoint::position(w.span.start), Some(&module_index)) else { continue };
+                let Some(t) = analysis.variable_type_whole(name, crate::model::witnesses::ReadPoint::position(w.span.start), Some(&module_index)) else { continue };
                 vars_in_scope.push(serde_json::json!({
                     "var": name,
                     "type": file_analysis::format_inferred_type(&t),
@@ -1583,42 +1597,19 @@ pub(crate) fn cli_dump_package(root: &str, package_name: &str) {
             }
         }
 
-        // Widening the return-arm join took, re-derived from the arms (the
-        // join is a pure function of them), never read from storage.
-        let widening: Vec<serde_json::Value> = {
-            use crate::model::witnesses::{WitnessAttachment, WitnessPayload};
-            let arms: Vec<file_analysis::InferredType> = analysis
-                .witnesses
-                .for_attachment(&WitnessAttachment::SymbolReturnArm(sym.id))
-                .iter()
-                .filter_map(|w| match w.payload.written() {
-                    WitnessPayload::InferredType(t) => Some(t.clone()),
-                    WitnessPayload::Edge(WitnessAttachment::Expr(span)) => {
-                        analysis.expr_type_at_span(*span, Some(&module_index))
-                    }
-                    _ => None,
-                })
-                .collect();
-            let order = analysis.type_order(Some(&module_index));
-            let fmt = |ms: &[file_analysis::InferredType]| {
-                ms.iter().map(file_analysis::format_inferred_type).collect::<Vec<_>>()
-            };
-            file_analysis::join_all_traced(&arms, &order)
-                .map(|(_, steps)| steps)
-                .unwrap_or_default()
-                .iter()
-                .map(|w| match w {
-                    file_analysis::Widening::Top { members } => {
-                        serde_json::json!({ "kind": "Top", "members": fmt(members) })
-                    }
-                    file_analysis::Widening::Sequences { members, to } => serde_json::json!({
-                        "kind": "Sequences",
-                        "members": fmt(members),
-                        "to": file_analysis::format_inferred_type(to),
-                    }),
-                })
-                .collect()
-        };
+        let fmt = |ms: &[file_analysis::Shown]| ms.iter().map(file_analysis::format_inferred_type).collect::<Vec<_>>();
+        let widening: Vec<serde_json::Value> = analysis
+            .return_widening(sym.id, Some(&module_index))
+            .iter()
+            .map(|w| match w {
+                file_analysis::ShownWidening::Top { members } => serde_json::json!({ "kind": "Top", "members": fmt(members) }),
+                file_analysis::ShownWidening::Merged { members, to } => serde_json::json!({
+                    "kind": "Merged",
+                    "members": fmt(members),
+                    "to": file_analysis::format_inferred_type(to),
+                }),
+            })
+            .collect();
 
         let mut entry = serde_json::json!({
             "name": sym.name,
@@ -1705,7 +1696,7 @@ pub(crate) fn cli_workspace_symbol(root: &str, query: &str) {
     let req = BatchReq {
         id: String::new(), q: "workspace-symbol".into(),
         file: String::new(), line: 0, col: 0,
-        query: Some(query.to_string()), newname: None, text: None,
+        query: Some(query.to_string()), newname: None, text: None, override_scope: resolve::OverrideScope::default(),
     };
     // workspace-symbol emits engine-coordinated spans (0-based/byte) directly,
     // independent of the location seam; the dialect here is nominal.
@@ -1755,5 +1746,62 @@ mod declaring_file_tests {
             other_way.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(),
             "the order must come from the paths, not from the input's order"
         );
+    }
+}
+
+#[cfg(test)]
+mod override_scope_tests {
+    use super::*;
+    use crate::index::resolve::OverrideScope;
+
+    fn take(args: &[&str]) -> Result<(OverrideScope, Vec<String>), String> {
+        let mut args = args.iter().map(|a| a.to_string()).collect();
+        take_override_scope(&mut args).map(|scope| (scope, args))
+    }
+
+    /// The option is taken from either position and spelling, and leaves the
+    /// arguments the verb reads.
+    #[test]
+    fn the_option_is_taken_out_of_the_arguments() {
+        let rest = vec!["root".to_string(), "go".to_string()];
+        assert_eq!(take(&["root", "go"]), Ok((OverrideScope::Hierarchy, rest.clone())));
+        assert_eq!(take(&["--override-scope", "hierarchy", "root", "go"]), Ok((OverrideScope::Hierarchy, rest.clone())));
+        assert_eq!(take(&["--override-scope", "dispatch", "root", "go"]), Ok((OverrideScope::Dispatch, rest.clone())));
+        assert_eq!(take(&["root", "go", "--override-scope=dispatch"]), Ok((OverrideScope::Dispatch, rest)));
+    }
+
+    #[test]
+    fn a_scope_that_is_neither_word_is_refused() {
+        let wide = take(&["root", "go", "--override-scope", "wide"]).unwrap_err();
+        assert!(wide.contains("`wide`"), "{wide}");
+        assert_eq!(take(&["root", "go", "--override-scope"]).unwrap_err(), "`--override-scope` needs `hierarchy` or `dispatch`");
+    }
+
+    /// Each `--batch` request carries its own scope: the whole override family
+    /// by default, and with `dispatch` the definition asked about and its call.
+    #[test]
+    fn a_batch_rename_follows_the_scope_its_request_names() {
+        let file = std::env::temp_dir().join(format!("perl-lsp-batch-scope-{}.pl", std::process::id()));
+        std::fs::write(
+            &file,
+            "package Base;\nsub run { 1 }\npackage Kid;\nour @ISA = ('Base');\nsub run { 2 }\npackage main;\nBase->run;\nKid->run;\n",
+        )
+        .unwrap();
+        let (ws, idx) = (open_docs::OpenDocs::new(), module_index::ModuleIndex::new_for_test());
+        let renamed = |scope: serde_json::Value| -> Vec<u64> {
+            let mut ask = serde_json::json!({
+                "id": "1", "q": "rename", "file": file.to_str().unwrap(), "line": 1, "col": 4, "newname": "go",
+            });
+            ask.as_object_mut().unwrap().extend(scope.as_object().unwrap().clone());
+            let req: BatchReq = serde_json::from_value(ask).unwrap();
+            let edits: serde_json::Value = serde_json::from_str(&run_one(&ws, &idx, &req, CoordFmt::ZeroBasedByte).unwrap()).unwrap();
+            let mut rows: Vec<u64> =
+                edits.as_object().unwrap().values().flat_map(|f| f.as_array().unwrap()).map(|e| e["line"].as_u64().unwrap()).collect();
+            rows.sort();
+            rows
+        };
+        assert_eq!(renamed(serde_json::json!({})), [1, 4, 6, 7], "both definitions and both calls");
+        assert_eq!(renamed(serde_json::json!({"overrideScope": "dispatch"})), [1, 6], "Base's definition and its call");
+        let _ = std::fs::remove_file(&file);
     }
 }

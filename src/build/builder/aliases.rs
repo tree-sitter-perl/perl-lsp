@@ -14,6 +14,7 @@
 //! on its place, so whole reads, deep reads and iteration see them), and
 //! the guards and joins on its parts are cut by them as by its own.
 
+use super::extract::HeldBefore;
 use super::Builder;
 use crate::cst::{NodeExt, Field, Kind};
 use crate::model::file_analysis::{owning_callable, Binding, SymbolId};
@@ -30,8 +31,6 @@ pub(super) struct PlaceCopy<'a> {
     pub var_text: String,
     /// The place's keys below the root, outward; each a literal key or index.
     pub hops: Vec<WriteKey>,
-    /// The copy-out escape the read recorded (`key_writes` index), if any.
-    pub escape: Option<usize>,
 }
 
 /// What a write at `hops` on a group's root does to the value the group
@@ -59,13 +58,116 @@ fn below_place(place: &[WriteKey], hops: &[WriteKey], replaces: bool) -> Option<
     (!replaces).then(Vec::new)
 }
 
+/// The places under one root that groups copied out, by their keys, each
+/// with its group: a write reaches only the ones on its path, so a file
+/// copying thousands of keys out of one hash costs each write a step per
+/// key it names.
+#[derive(Default)]
+struct CopiedPlaces {
+    group: Option<usize>,
+    below: std::collections::HashMap<WriteKey, CopiedPlaces>,
+}
+
+impl CopiedPlaces {
+    fn file(&mut self, place: &[WriteKey], group: usize) {
+        match place.split_first() {
+            Some((key, rest)) => self.below.entry(key.clone()).or_default().file(rest, group),
+            None => self.group = Some(group),
+        }
+    }
+
+    /// The groups whose place a write at `hops` may reach (`below_place`
+    /// decides), in group order.
+    fn reached(&self, hops: &[WriteKey]) -> Vec<usize> {
+        let mut out = Vec::new();
+        let mut node = self;
+        for key in hops {
+            if matches!(key, WriteKey::Unknown | WriteKey::AnyKey | WriteKey::AnyIndex) {
+                break;
+            }
+            out.extend(node.group);
+            match node.below.get(key) {
+                Some(next) => node = next,
+                None => return out,
+            }
+        }
+        out.extend(node.all());
+        out.sort_unstable();
+        out
+    }
+
+    /// Every group at or below this place, in group order.
+    fn all(&self) -> Vec<usize> {
+        let mut out: Vec<usize> = self.group.into_iter().chain(self.below.values().flat_map(CopiedPlaces::all)).collect();
+        out.sort_unstable();
+        out
+    }
+}
+
 /// `my $r = $h` / `$r = $h`: the value of `$h` held by a second name.
 pub(super) struct LexicalCopy<'a> {
     /// The name written (its variable node).
     pub to: Node<'a>,
     pub from: Binding,
-    /// The escape the read recorded (`key_writes` index), if it was the first.
-    pub escape: Option<usize>,
+}
+
+/// A write a second name makes of a scalar.
+pub(super) struct NameWrite<'a> {
+    pub site: Node<'a>,
+    pub var_text: String,
+    pub binding: Binding,
+    /// Past `site` the scalar may hold anything (`Written::opens`).
+    pub opens: bool,
+}
+
+/// A site past which the file cannot say what a stored place holds.
+struct Untraced<'a> {
+    site: Node<'a>,
+    sets: Sets,
+    when: When,
+}
+
+/// When an [`Untraced`] site sets what it sets.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum When {
+    /// As a block opens, before anything in it runs.
+    Opening,
+    Done,
+}
+
+impl Untraced<'_> {
+    /// From where the place is still as it stood to where it is set.
+    fn span(&self) -> crate::model::file_analysis::Span {
+        let site = crate::cst::node_to_span(self.site);
+        match self.when {
+            When::Opening => crate::model::file_analysis::Span { start: site.start, end: opened(self.site) },
+            When::Done => site,
+        }
+    }
+}
+
+/// Past the brace that opens `block`: a write as it opens is read before the
+/// brace and lands here, since a read where it lands would read the write.
+fn opened(block: Node<'_>) -> tree_sitter::Point {
+    block.child(0).map_or(block.start_position(), |brace| brace.end_position())
+}
+
+/// The places an [`Untraced`] site may set.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sets {
+    /// Any the code it runs can name.
+    Anything,
+    /// The status variables Perl sets there.
+    Status(crate::model::conventions::StatusSetter),
+}
+
+impl Sets {
+    fn reaches(self, name: &str) -> bool {
+        match self {
+            Sets::Anything => true,
+            Sets::Status(by) => crate::model::conventions::status_set_by(name) == Some(by),
+        }
+    }
 }
 
 impl<'a> Builder<'a> {
@@ -132,7 +234,7 @@ impl<'a> Builder<'a> {
             root
         }
         let mut open: std::collections::HashSet<SymbolId> = std::collections::HashSet::new();
-        let mut edges: Vec<(SymbolId, Option<usize>)> = Vec::new();
+        let mut edges: Vec<(SymbolId, &[usize])> = Vec::new();
         for c in &copies {
             let Ok(text) = c.to.utf8_text(self.source) else { continue };
             let to = self.binding_key_here(text, c.to.end_position());
@@ -140,7 +242,7 @@ impl<'a> Builder<'a> {
                 (Binding::Lexical(a), Binding::Lexical(b)) => {
                     let (ra, rb) = (find(&mut parent, a), find(&mut parent, b));
                     parent.insert(ra, rb);
-                    edges.push((a, c.escape));
+                    edges.push((a, self.escapes_of(c.to)));
                 }
                 // A copy into or out of a package variable hands the value
                 // to every file that names it.
@@ -158,17 +260,7 @@ impl<'a> Builder<'a> {
                 open.insert(*s);
             }
         }
-        // A closure naming a member may write through it whenever it runs.
-        for r in self.refs.iter() {
-            let Some(sid) = r.resolved_symbol() else { continue };
-            if !parent.contains_key(&sid) {
-                continue;
-            }
-            let home = owning_callable(&self.scopes, Some(self.symbols[sid.0 as usize].scope));
-            if owning_callable(&self.scopes, Some(r.scope)) != home {
-                open.insert(sid);
-            }
-        }
+        open.extend(self.captured_among(parent.keys().copied().collect()));
         let members: Vec<SymbolId> = parent.keys().copied().collect();
         let mut groups: std::collections::HashMap<SymbolId, Vec<SymbolId>> = std::collections::HashMap::new();
         for m in members {
@@ -192,7 +284,7 @@ impl<'a> Builder<'a> {
             return;
         }
         // A copy within a closed group hands the container to no one else.
-        dropped.extend(edges.iter().filter(|(a, _)| closed.contains_key(a)).filter_map(|(_, e)| *e));
+        dropped.extend(edges.iter().filter(|(a, _)| closed.contains_key(a)).flat_map(|(_, e)| e.iter().copied()));
         // A write lands on the other members that exist when it runs: one
         // declared later copies the container with the write in it.
         let declared = |b: &Self, m: SymbolId| b.symbols[m.0 as usize].selection_span.start;
@@ -209,16 +301,32 @@ impl<'a> Builder<'a> {
         }
         self.alias_writes.extend(laid);
         let mut parts = Vec::new();
-        for (n, var) in &self.part_writes {
-            let at = n.start_position();
-            let Binding::Lexical(sid) = self.binding_key_in(var, at, self.scope_at_point(at)) else { continue };
+        for p in &self.part_writes {
+            let at = p.node.start_position();
+            let Binding::Lexical(sid) = self.binding_key_in(&p.var_text, at, self.scope_at_point(at)) else { continue };
             let Some(g) = closed.get(&sid) else { continue };
             for &m in g.iter().filter(|&&m| m != sid && declared(self, m) <= at) {
-                parts.push((*n, self.symbols[m.0 as usize].name.clone(), Binding::Lexical(m)));
+                parts.push((p.node, self.symbols[m.0 as usize].name.clone(), Binding::Lexical(m)));
             }
         }
         self.alias_part_writes.extend(parts);
         self.alias_groups = closed;
+    }
+
+    fn escapes_of(&self, copied_to: Node<'a>) -> &[usize] {
+        self.copy_escapes.get(&copied_to.id()).map_or(&[], Vec::as_slice)
+    }
+
+    /// The lexicals of `among` a closure names: it may write through one
+    /// whenever it runs.
+    fn captured_among(&self, among: std::collections::HashSet<SymbolId>) -> std::collections::HashSet<SymbolId> {
+        let callable = |scope| owning_callable(&self.scopes, Some(scope));
+        self.refs
+            .every()
+            .filter_map(|r| Some((r.resolved_symbol().filter(|sid| among.contains(sid))?, r.scope)))
+            .filter(|(sid, scope)| callable(*scope) != callable(self.symbols[sid.0 as usize].scope))
+            .map(|(sid, _)| sid)
+            .collect()
     }
 
     /// Place groups (Lean, 2026-12-17: field-sensitive unification): a
@@ -238,15 +346,17 @@ impl<'a> Builder<'a> {
         if copies.is_empty() {
             return;
         }
-        type Group = (Binding, String, Vec<WriteKey>, Vec<(SymbolId, Option<usize>)>);
+        type Group = (Binding, String, Vec<WriteKey>, Vec<(SymbolId, Vec<usize>)>);
         let mut groups: Vec<Group> = Vec::new();
+        let mut group_of: std::collections::HashMap<(Binding, Vec<WriteKey>), usize> = std::collections::HashMap::new();
         for c in &copies {
             let Ok(text) = c.to.utf8_text(self.source) else { continue };
             let Binding::Lexical(to) = self.binding_key_here(text, c.to.end_position()) else { continue };
-            match groups.iter_mut().find(|g| g.0 == c.root && g.2 == c.hops) {
-                Some(g) => g.3.push((to, c.escape)),
-                None => groups.push((c.root.clone(), c.var_text.clone(), c.hops.clone(), vec![(to, c.escape)])),
-            }
+            let group = *group_of.entry((c.root.clone(), c.hops.clone())).or_insert_with(|| {
+                groups.push((c.root.clone(), c.var_text.clone(), c.hops.clone(), Vec::new()));
+                groups.len() - 1
+            });
+            groups[group].3.push((to, self.escapes_of(c.to).to_vec()));
         }
         // One name copying out of two places holds either: it stays open.
         let mut seen_twice: std::collections::HashMap<SymbolId, usize> = std::collections::HashMap::new();
@@ -255,10 +365,8 @@ impl<'a> Builder<'a> {
                 *seen_twice.entry(*m).or_default() += 1;
             }
         }
-        let captured = |b: &Self, sid: SymbolId| {
-            let home = owning_callable(&b.scopes, Some(b.symbols[sid.0 as usize].scope));
-            b.refs.iter().any(|r| r.resolved_symbol() == Some(sid) && owning_callable(&b.scopes, Some(r.scope)) != home)
-        };
+        let named_here = seen_twice.keys().copied().chain(groups.iter().filter_map(|g| g.0.lexical()));
+        let captured = self.captured_among(named_here.collect());
         // A name given another value holds the group's value only on some
         // paths to a write: kept open rather than cut by order.
         let reassigned: std::collections::HashSet<SymbolId> =
@@ -272,7 +380,7 @@ impl<'a> Builder<'a> {
                 !self.whole_escapes.contains(root)
                     && !reassigned.contains(r)
                     && !named.contains(r)
-                    && !captured(self, *r)
+                    && !captured.contains(r)
                     && !self.other_copy_outs.contains(&(root.clone(), hops.clone()))
                     && !self.other_copy_outs.contains(&(root.clone(), escaped_place))
                     && members.iter().all(|(m, _)| {
@@ -281,7 +389,7 @@ impl<'a> Builder<'a> {
                             && !named.contains(m)
                             && !reassigned.contains(m)
                             && !self.whole_escapes.contains(&Binding::Lexical(*m))
-                            && !captured(self, *m)
+                            && !captured.contains(m)
                     })
             })
             .collect();
@@ -290,7 +398,7 @@ impl<'a> Builder<'a> {
         if closed.is_empty() {
             return;
         }
-        dropped.extend(closed.iter().flat_map(|g| g.3.iter().filter_map(|(_, e)| *e)));
+        dropped.extend(closed.iter().flat_map(|g| g.3.iter().flat_map(|(_, e)| e.iter().copied())));
         let declared = |b: &Self, m: SymbolId| b.symbols[m.0 as usize].selection_span.start;
         let name = |b: &Self, m: SymbolId| b.symbols[m.0 as usize].name.clone();
         let lay = |w: &KeyWrite, var_text: String, hops: Vec<WriteKey>| -> Option<KeyWrite> {
@@ -298,48 +406,50 @@ impl<'a> Builder<'a> {
             let key = hops.next()?;
             Some(KeyWrite { var_text, key, path: hops.collect(), replaces: false, ..w.clone() })
         };
-        let mut laid = Vec::new();
-        for w in self.key_writes.iter().enumerate().filter(|(i, _)| !dropped.contains(i)).map(|(_, w)| w) {
+        let mut copied: std::collections::HashMap<&Binding, CopiedPlaces> = std::collections::HashMap::new();
+        let mut holds: std::collections::HashMap<SymbolId, usize> = std::collections::HashMap::new();
+        for (i, (root, _, place, members)) in closed.iter().enumerate() {
+            copied.entry(root).or_default().file(place, i);
+            holds.extend(members.iter().map(|(m, _)| (*m, i)));
+        }
+        let mut laid: Vec<(KeyWrite, Binding)> = Vec::new();
+        // Where in `laid` what each write lays starts.
+        let mut laid_by = Vec::with_capacity(self.key_writes.len() + 1);
+        for (i, w) in self.key_writes.iter().enumerate() {
+            laid_by.push(laid.len());
+            if dropped.contains(&i) {
+                continue;
+            }
             let written = self.binding_of(&w.var_text, w.span.start, w.scope).0;
             let mut hops = vec![w.key.clone()];
             hops.extend(w.path.iter().cloned());
-            for (root, root_text, place, members) in &closed {
-                let live = |b: &Self, m: SymbolId| declared(b, m) <= w.span.start;
-                if &written == root {
-                    let Some(rest) = below_place(place, &hops, w.replaces) else { continue };
-                    let rest = if rest.is_empty() { vec![WriteKey::Unknown] } else { rest };
-                    for &(m, _) in members.iter().filter(|(m, _)| live(self, *m)) {
-                        laid.extend(lay(w, name(self, m), rest.clone()).map(|w| (w, Binding::Lexical(m))));
-                    }
-                } else if let Binding::Lexical(from) = written {
-                    if !members.iter().any(|(m, _)| *m == from) {
-                        continue;
-                    }
-                    let mut under = place.clone();
-                    under.extend(hops.iter().cloned());
-                    laid.extend(lay(w, root_text.clone(), under).map(|w| (w, root.clone())));
-                    for &(m, _) in members.iter().filter(|(m, _)| *m != from && live(self, *m)) {
-                        laid.extend(lay(w, name(self, m), hops.clone()).map(|w| (w, Binding::Lexical(m))));
-                    }
+            let live = |b: &Self, m: SymbolId| declared(b, m) <= w.span.start;
+            if let Some((root, root_text, place, members)) = written.lexical().and_then(|from| holds.get(&from)).map(|&i| &closed[i]) {
+                let mut under = place.clone();
+                under.extend(hops.iter().cloned());
+                laid.extend(lay(w, root_text.clone(), under).map(|w| (w, root.clone())));
+                for m in members.iter().map(|(m, _)| *m).filter(|&m| Some(m) != written.lexical() && live(self, m)) {
+                    laid.extend(lay(w, name(self, m), hops.clone()).map(|w| (w, Binding::Lexical(m))));
+                }
+            }
+            for i in copied.get(&written).map_or(Vec::new(), |places| places.reached(&hops)) {
+                let (_, _, place, members) = &closed[i];
+                let Some(rest) = below_place(place, &hops, w.replaces) else { continue };
+                let rest = if rest.is_empty() { vec![WriteKey::Unknown] } else { rest };
+                for m in members.iter().map(|(m, _)| *m).filter(|&m| live(self, m)) {
+                    laid.extend(lay(w, name(self, m), rest.clone()).map(|w| (w, Binding::Lexical(m))));
                 }
             }
         }
+        laid_by.push(laid.len());
+        // A write joins on each name it was laid on, and on no other: most
+        // of a hash's writes reach none of the places copied out of it.
         let mut parts = Vec::new();
-        for (n, var) in &self.part_writes {
-            let at = n.start_position();
-            let written = self.binding_key_in(var, at, self.scope_at_point(at));
-            for (root, root_text, _, members) in &closed {
-                if &written == root {
-                    for &(m, _) in members.iter().filter(|(m, _)| declared(self, *m) <= at) {
-                        parts.push((*n, name(self, m), Binding::Lexical(m)));
-                    }
-                } else if let Binding::Lexical(from) = written {
-                    if members.iter().any(|(m, _)| *m == from) {
-                        parts.push((*n, root_text.clone(), root.clone()));
-                        for &(m, _) in members.iter().filter(|(m, _)| *m != from && declared(self, *m) <= at) {
-                            parts.push((*n, name(self, m), Binding::Lexical(m)));
-                        }
-                    }
+        for p in &self.part_writes {
+            let mut on: std::collections::HashSet<&Binding> = std::collections::HashSet::new();
+            for (w, binding) in p.writes.clone().flat_map(|i| &laid[laid_by[i]..laid_by[i + 1]]) {
+                if on.insert(binding) {
+                    parts.push((p.node, w.var_text.clone(), binding.clone()));
                 }
             }
         }
@@ -352,10 +462,11 @@ impl<'a> Builder<'a> {
 /// variable (an element, every element of an array, every value of a hash).
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) enum NamedPlace {
-    /// The scalar as written, and where: a name declared in place
-    /// (`\my $v`) binds from its own token on.
-    Whole(String, tree_sitter::Point),
-    Part { var_text: String, key: WriteKey, path: Vec<WriteKey> },
+    /// The scalar as written, and the assignment to it where the list hands
+    /// that on (`\(my $x = 1)`): it holds what that stored.
+    Whole { var_text: String, binding: Binding, stored: Option<crate::model::file_analysis::Span> },
+    /// A part below the variable written `var_text`.
+    Part { var_text: String, binding: Binding, key: WriteKey, path: Vec<WriteKey> },
 }
 
 /// A second name of the places `operand` hands on that the file stops
@@ -381,14 +492,28 @@ impl<'a> Builder<'a> {
     pub(super) fn named_places(&self, list: Node<'a>) -> Vec<NamedPlace> {
         let mut out = Vec::new();
         let mut stack = vec![list];
+        // A name declared in place (`\my $v`, `tie my %h, …`) binds from its
+        // own token on.
+        let bound = |var_text: &str, n: Node<'a>| self.binding_key_in(var_text, n.start_position(), self.scope_at_point(n.start_position()));
         while let Some(n) = stack.pop() {
             match n.kind_of() {
                 _ if crate::cst::is_list_literal(n) => stack.extend(crate::cst::list_elements(n)),
                 // `\my $x`, `\my ($a, $b)`.
                 Kind::VariableDeclaration => stack.extend(n.field(Field::Variable).into_iter().chain(n.fields(Field::Variables))),
+                Kind::LocalizationExpression => stack.extend(n.elements()),
                 Kind::HashElementExpression | Kind::ArrayElementExpression => {
                     if let super::extract::ElementPlace::Variable { var_text, key, path, typed: true } = self.element_place(n) {
-                        out.push(NamedPlace::Part { var_text, key, path });
+                        out.push(NamedPlace::Part { binding: bound(&var_text, n), var_text, key, path });
+                    }
+                }
+                // `@h{qw(a b)}`, `@$r[0, 1]`: each element it names.
+                Kind::SliceExpression | Kind::KeyvalExpression => {
+                    let Some((var_text, above)) = self.sliced_place(n) else { continue };
+                    let binding = bound(&var_text, n);
+                    for key in self.slice_keys(n) {
+                        let mut hops = above.iter().cloned().chain([key]);
+                        let Some(key) = hops.next() else { continue };
+                        out.push(NamedPlace::Part { binding: binding.clone(), var_text: var_text.clone(), key, path: hops.collect() });
                     }
                 }
                 Kind::Scalar | Kind::Array | Kind::Hash => {
@@ -405,13 +530,13 @@ impl<'a> Builder<'a> {
                             match operand.kind_of() {
                                 Kind::Scalar => {
                                     if let Ok(t) = operand.utf8_text(self.source) {
-                                        out.push(NamedPlace::Part { var_text: t.to_string(), key: each, path: Vec::new() });
+                                        out.push(NamedPlace::Part { binding: bound(t, n), var_text: t.to_string(), key: each, path: Vec::new() });
                                     }
                                 }
                                 Kind::HashElementExpression | Kind::ArrayElementExpression => {
                                     if let super::extract::ElementPlace::Variable { var_text, key, mut path, typed: true } = self.element_place(operand) {
                                         path.push(each);
-                                        out.push(NamedPlace::Part { var_text, key, path });
+                                        out.push(NamedPlace::Part { binding: bound(&var_text, n), var_text, key, path });
                                     }
                                 }
                                 _ => {}
@@ -422,16 +547,28 @@ impl<'a> Builder<'a> {
                             if crate::model::conventions::is_argument_array(t) {
                                 continue;
                             }
-                            match crate::cst::deref_sigil(self.syntax, n).and_then(every) {
-                                Some(each) => out.push(NamedPlace::Part { var_text: t.to_string(), key: each, path: Vec::new() }),
-                                None => out.push(NamedPlace::Whole(t.to_string(), n.start_position())),
-                            }
+                            let (var_text, binding) = (t.to_string(), bound(t, n));
+                            out.push(match crate::cst::deref_sigil(self.syntax, n).and_then(every) {
+                                Some(key) => NamedPlace::Part { var_text, binding, key, path: Vec::new() },
+                                None => NamedPlace::Whole { var_text, binding, stored: None },
+                            });
                         }
                     }
                 }
+                // An assignment is the scalar it stores into, handed on.
+                Kind::AssignmentExpression => {
+                    let Some(target) = crate::cst::scalar_assign_target(n) else { continue };
+                    out.extend(self.named_places(target).into_iter().map(|place| match place {
+                        NamedPlace::Whole { var_text, binding, .. } => NamedPlace::Whole { var_text, binding, stored: Some(crate::cst::node_to_span(n)) },
+                        part => part,
+                    }));
+                }
                 // `values %h` hands on the values themselves.
-                Kind::Func1opCallExpression if n.child(0).and_then(|k| k.utf8_text(self.source).ok()) == Some("values") => {
-                    stack.extend(crate::cst::nth_element(n, 0));
+                _
+                    if crate::cst::callee_word(n, self.source).and_then(crate::model::builtins::builtin_list_op)
+                        == Some(crate::model::file_analysis::ListOp::Values) =>
+                {
+                    stack.extend(crate::cst::call_args(n));
                 }
                 _ => {}
             }
@@ -452,26 +589,31 @@ impl<'a> Builder<'a> {
         written_by: Option<crate::model::witnesses::WitnessAttachment>,
     ) {
         let at = site.start_position();
-        let scope = self.scope_at_point(at);
         match place {
-            NamedPlace::Whole(var_text, named) => {
-                let binding = self.binding_key_in(&var_text, named, self.scope_at_point(named));
+            NamedPlace::Whole { var_text, binding, stored } => {
                 let span = crate::cst::node_to_span(site);
                 let written = match written_by {
                     Some(call) => crate::model::witnesses::WitnessPayload::ArgWritten { call, arm: Box::new(written.clone()) },
                     None => written.clone(),
                 };
-                self.lay_weak_write(binding.clone(), site, at, span.end, &written);
-                self.name_writes.push((site, var_text, binding));
+                self.lay_weak_write(binding.clone(), site, stored.map_or(HeldBefore::Read(at), HeldBefore::Stored), span.end, &written);
+                let opens = written == crate::model::witnesses::StatedType::unknown().into();
+                self.name_writes.push(NameWrite { site, var_text, binding, opens });
             }
-            NamedPlace::Part { var_text, key, path } => {
+            NamedPlace::Part { var_text, binding, key, path } => {
                 use crate::model::witnesses::{JoinRole, Witness, WitnessAttachment, WitnessSource};
-                let (binding, _) = self.binding_of(&var_text, at, scope);
+                let scope = self.scope_at_point(at);
                 let lands = site.end_position();
                 let span = crate::model::file_analysis::Span { start: lands, end: lands };
-                // What the second name stored, read where the write folds.
+                // What the second name stored in the part, read where the
+                // write folds: the part's own fact, since a call handed the
+                // variable too (`f($h, $h->{k})`) writes the whole here.
+                let part = crate::model::file_analysis::Place {
+                    root: binding.clone(),
+                    path: std::iter::once(&key).chain(&path).map(WriteKey::step).collect(),
+                };
                 let stored = WitnessAttachment::Join {
-                    place: Box::new(crate::model::file_analysis::Place::variable(binding.clone())),
+                    place: Box::new(part),
                     of: crate::cst::node_to_span(site),
                     role: JoinRole::Writes,
                 };
@@ -487,8 +629,7 @@ impl<'a> Builder<'a> {
                     path,
                     scope,
                     span,
-                    rhs: Some(stored),
-                    rhs_slot: None,
+                    rhs: Some(crate::model::witnesses::WrittenValue::Of(stored)),
                     replaces: true,
                     written_by,
                 };
@@ -515,15 +656,16 @@ impl<'a> Builder<'a> {
         // what it held or anything.
         let mut sites: std::collections::HashMap<Binding, Vec<(Node<'a>, bool)>> = std::collections::HashMap::new();
         for (node, var) in self.variable_write_sites() {
-            let at = crate::cst::assignment_write_point(node);
+            let at = crate::cst::assignment_write_point(self.syntax, node);
             let binding = self.binding_key_in(&var, at, self.scope_at_point(node.start_position()));
             sites.entry(binding).or_default().push((node, true));
         }
-        for (node, _, binding) in self.call_writes.iter().chain(self.name_writes.iter()) {
-            sites.entry(binding.clone()).or_default().push((*node, false));
+        let named = self.name_writes.iter().map(|w| (w.site, &w.binding));
+        for (node, binding) in self.call_writes.iter().map(|(n, _, b)| (*n, b)).chain(named) {
+            sites.entry(binding.clone()).or_default().push((node, false));
         }
         let topic_edits = self.topic_edit_sites();
-        let top = WitnessPayload::InferredType(crate::model::file_analysis::InferredType::Unknown);
+        let top = WitnessPayload::from(crate::model::witnesses::StatedType::unknown());
         for alias in aliases {
             let at = alias.region.start_position();
             let binding = self.binding_key_in(&alias.name, at, self.scope_at_point(at));
@@ -557,7 +699,7 @@ impl<'a> Builder<'a> {
     /// (`record_call_out_write`). A reference is `lay_reference_writes`'.
     pub(super) fn lay_call_argument_part_writes(&mut self) {
         use crate::model::witnesses::{WitnessAttachment, WitnessPayload};
-        let top = WitnessPayload::InferredType(crate::model::file_analysis::InferredType::Unknown);
+        let top = WitnessPayload::from(crate::model::witnesses::StatedType::unknown());
         for call in self.syntax.file_nodes_of_kind(&crate::cst::ARGUMENT_TAKERS) {
             let call = call.ts();
             let args = crate::cst::call_args(call);
@@ -569,21 +711,27 @@ impl<'a> Builder<'a> {
                     continue;
                 }
                 let name = self.argument_of(arg).and_then(|(_, _, name, _)| name);
-                let flattened = matches!(arg.kind_of(), Kind::Array | Kind::Hash);
+                // `tie my %h, …` hands over the container it declares.
+                let handed = arg.field(Field::Variable).filter(|_| arg.is(Kind::VariableDeclaration)).unwrap_or(arg);
+                let flattened = matches!(handed.kind_of(), Kind::Array | Kind::Hash | Kind::SliceExpression | Kind::KeyvalExpression);
+                let mut written = top.clone();
                 let written_by = match name.filter(|n| crate::model::builtins::is_builtin(n)) {
                     Some(n) if flattened => match crate::model::builtins::assigns_a_flattened_argument(n, pos) {
                         true => None,
                         false => continue,
                     },
-                    Some(n) => match crate::model::builtins::assigns_argument(Some(n), pos) {
-                        true => None,
-                        false => continue,
+                    Some(n) => match self.builtin_writes(call, n, pos) {
+                        Some(w) => {
+                            written = w.into();
+                            None
+                        }
+                        None => continue,
                     },
                     None => Some(WitnessAttachment::Expr(crate::cst::node_to_span(call))),
                 };
                 for place in self.named_places(arg) {
                     if matches!(place, NamedPlace::Part { .. }) {
-                        self.lay_second_name_write(place, call, &top, written_by.clone());
+                        self.lay_second_name_write(place, call, &written, written_by.clone());
                     }
                 }
             }
@@ -594,7 +742,7 @@ impl<'a> Builder<'a> {
     /// it the place holds what it held or anything. A container's own
     /// (`\@a`, `\%h`) opens what it holds instead.
     pub(super) fn lay_reference_writes(&mut self) {
-        let top = crate::model::witnesses::WitnessPayload::InferredType(crate::model::file_analysis::InferredType::Unknown);
+        let top = crate::model::witnesses::WitnessPayload::from(crate::model::witnesses::StatedType::unknown());
         for node in std::mem::take(&mut self.references) {
             let Some(operand) = node.elements().next() else { continue };
             if matches!(operand.kind_of(), Kind::Array | Kind::Hash) && crate::cst::deref_operand_expr(operand).is_none() {
@@ -617,10 +765,11 @@ impl<'a> Builder<'a> {
     /// these laid past it opens the place again.
     pub(super) fn lay_untraced_writes(&mut self) {
         use crate::model::witnesses::WitnessPayload;
-        let sites = self.untraced_write_sites();
+        let untraced = self.untraced_write_sites();
+        let sites: Vec<Node<'a>> = untraced.iter().filter(|u| u.sets == Sets::Anything).map(|u| u.site).collect();
         let rights = self.assigned_rights();
         let replaced = |binding: &Binding, u: Node<'a>| rights.get(binding).is_some_and(|r| r.iter().any(|&(s, e)| s <= u.start_byte() && u.end_byte() <= e));
-        self.lay_package_untraced_writes(&sites, &replaced);
+        self.lay_package_untraced_writes(&untraced, &replaced);
         let mut escapes = std::mem::take(&mut self.escapes);
         if escapes.is_empty() {
             return;
@@ -640,27 +789,27 @@ impl<'a> Builder<'a> {
             .map(|n| n.ts())
             .collect();
         let holds = |outer: Node<'a>, inner: Node<'a>| outer.start_byte() <= inner.start_byte() && inner.end_byte() <= outer.end_byte();
-        let top = WitnessPayload::InferredType(crate::model::file_analysis::InferredType::Unknown);
+        let top = WitnessPayload::from(crate::model::witnesses::StatedType::unknown());
         let mut laid: std::collections::HashSet<(NamedPlace, usize, usize)> = std::collections::HashSet::new();
         for escape in escapes {
             for place in self.named_places(escape.operand) {
-                let (home, named, whole) = match &place {
-                    NamedPlace::Whole(var_text, named) => {
-                        let binding = self.binding_key_in(var_text, *named, self.scope_at_point(*named));
-                        (self.home_of(&binding, self.scope_at_point(*named)), *named, Some(binding))
-                    }
-                    NamedPlace::Part { var_text, .. } => {
-                        let at = escape.site.start_position();
-                        (self.binding_of(var_text, at, self.scope_at_point(at)).1, at, None)
-                    }
+                // A later write finds what the place holds by then.
+                let place = match place {
+                    NamedPlace::Whole { var_text, binding, .. } => NamedPlace::Whole { var_text, binding, stored: None },
+                    part => part,
                 };
-                let home_span = self.scopes[home.0 as usize].span;
+                let (binding, whole) = match &place {
+                    NamedPlace::Whole { binding, .. } => (binding, Some(binding)),
+                    NamedPlace::Part { binding, .. } => (binding, None),
+                };
+                let named = escape.site.start_position();
+                let home_span = self.scopes[self.home_of(binding, self.scope_at_point(named)).0 as usize].span;
                 let callable = self.enclosing_callable(named);
                 let in_loop = |u: Node<'a>| loops.iter().any(|l| holds(*l, u) && holds(*l, escape.site) && home_span.start <= l.start_position() && l.end_position() <= home_span.end);
                 for &u in &sites {
                     let later = u.end_byte() > escape.site.end_byte() || in_loop(u);
                     let reaches = home_span.start <= u.start_position() && u.end_position() <= home_span.end && self.enclosing_callable(u.start_position()) == callable;
-                    let stored_over = whole.as_ref().is_some_and(|b| replaced(b, u));
+                    let stored_over = whole.is_some_and(|b| replaced(b, u));
                     if !later || !reaches || stored_over || !laid.insert((place.clone(), u.start_byte(), u.end_byte())) {
                         continue;
                     }
@@ -679,13 +828,32 @@ impl<'a> Builder<'a> {
             let n = n.ts();
             let (Some(left), Some(right)) = (n.field(Field::Left), n.field(Field::Right)) else { continue };
             for place in self.named_places(left) {
-                if let NamedPlace::Whole(var_text, named) = place {
-                    let binding = self.binding_key_in(&var_text, named, self.scope_at_point(named));
+                if let NamedPlace::Whole { binding, .. } = place {
                     out.entry(binding).or_default().push((right.start_byte(), right.end_byte()));
                 }
             }
         }
         out
+    }
+
+    /// Whether an assignment around `node` stores the whole of `binding` at
+    /// `lands`, where a write made by `node` would land too.
+    pub(super) fn stored_over_at(&self, binding: &Binding, node: Node<'a>, lands: tree_sitter::Point) -> bool {
+        self.syntax
+            .around(node, crate::cst::GrammarKind::id(Kind::AssignmentExpression))
+            .map(|p| (p, crate::cst::assignment_write_point(self.syntax, p)))
+            // One further out ends no earlier; only a declaration stores where
+            // it starts.
+            .take_while(|(p, at)| *at <= lands || p.field(Field::Left).is_some_and(|l| l.is(Kind::VariableDeclaration)))
+            .filter(|(_, at)| *at == lands)
+            .map(|(p, _)| p)
+            .filter_map(|p| p.field(Field::Left))
+            .any(|left| {
+                self.named_places(left).into_iter().any(|place| match place {
+                    NamedPlace::Whole { binding: b, .. } => b == *binding,
+                    NamedPlace::Part { .. } => false,
+                })
+            })
     }
 
     /// A package variable is a place every file names: escaped from the
@@ -699,18 +867,18 @@ impl<'a> Builder<'a> {
     // TODO(closed-stored-reads): a package variable stays closed past these
     // points once the whole program vouches for every file naming it.
     // Owner: the whole-program epic.
-    fn lay_package_untraced_writes(&mut self, sites: &[Node<'a>], replaced: &dyn Fn(&Binding, Node<'a>) -> bool) {
+    fn lay_package_untraced_writes(&mut self, untraced: &[Untraced<'a>], replaced: &dyn Fn(&Binding, Node<'a>) -> bool) {
         use crate::model::file_analysis::{AccessKind, RefKind, Span};
         use tree_sitter::Point;
         use std::collections::{HashMap, HashSet};
-        let top = crate::model::witnesses::WitnessPayload::InferredType(crate::model::file_analysis::InferredType::Unknown);
+        let top = crate::model::witnesses::WitnessPayload::from(crate::model::witnesses::StatedType::unknown());
         // Each package place: a spelling that names it, and per callable
         // that reads it, where the callable writes it.
         let mut places: Vec<(Binding, String, Point)> = Vec::new();
         let mut index: HashMap<Binding, usize> = HashMap::new();
         let mut reads: HashSet<(usize, Option<SymbolId>)> = HashSet::new();
         let mut writes: HashMap<(usize, Option<SymbolId>), Vec<Point>> = HashMap::new();
-        for r in self.refs.iter() {
+        for r in self.refs.every() {
             if !matches!(r.kind, RefKind::Variable | RefKind::ContainerAccess) {
                 continue;
             }
@@ -724,7 +892,7 @@ impl<'a> Builder<'a> {
             });
             let callable = self.enclosing_callable(r.span.start);
             match r.access {
-                AccessKind::Read => {
+                AccessKind::Read | AccessKind::Test => {
                     reads.insert((i, callable));
                 }
                 _ => writes.entry((i, callable)).or_default().push(r.span.start),
@@ -733,49 +901,117 @@ impl<'a> Builder<'a> {
         if reads.is_empty() {
             return;
         }
-        let mut sites: Vec<(Node<'a>, Option<SymbolId>)> = sites.iter().map(|u| (*u, self.enclosing_callable(u.start_position()))).collect();
-        sites.sort_by_key(|(u, _)| u.start_byte());
+        let mut sites: HashMap<Option<SymbolId>, Vec<(&Untraced<'a>, Span)>> = HashMap::new();
+        for u in untraced {
+            sites.entry(self.enclosing_callable(u.site.start_position())).or_default().push((u, self.untraced_holds_over(u)));
+        }
         let mut reads: Vec<(usize, Option<SymbolId>)> = reads.into_iter().collect();
         reads.sort_by_key(|(i, c)| (*i, c.map(|s| s.0)));
         for (i, callable) in reads {
             let (binding, var_text, named) = places[i].clone();
+            let own_name = self.imported_variable(&var_text, named).unwrap_or_else(|| var_text.clone());
             let written = writes.get(&(i, callable)).cloned().unwrap_or_default();
             let body = callable.and_then(|c| self.owner_scope.get(&c)).and_then(|(_, decl)| decl.field(Field::Body));
-            let own: Vec<Node<'a>> = sites.iter().filter(|&&(u, c)| c == callable && !replaced(&binding, u)).map(|&(u, _)| u).collect();
-            let spans: Vec<(Span, Span)> =
-                own.iter().map(|&u| (crate::cst::node_to_span(u), self.scopes[self.scope_at_point(u.start_position()).0 as usize].span)).collect();
+            let own: Vec<(&Untraced<'a>, Span)> =
+                sites.get(&callable).into_iter().flatten().copied().filter(|(u, _)| u.sets.reaches(&own_name) && !replaced(&binding, u.site)).collect();
+            let spans: Vec<(Span, Span)> = own.iter().map(|&(u, holds)| (u.span(), holds)).collect();
+            let opening = |b: &mut Self, block: Node<'a>| {
+                b.lay_weak_write(binding.clone(), block, HeldBefore::Read(block.start_position()), opened(block), &top);
+                b.name_writes.push(NameWrite { site: block, var_text: var_text.clone(), binding: binding.clone(), opens: false });
+            };
             for at in crate::model::file_analysis::untraced_points(body.map(crate::cst::node_to_span), &spans, &written) {
                 match at {
                     crate::model::file_analysis::UntracedAt::Entry => {
-                        let body = body.expect("an entry is laid only for a body");
-                        // Read before the brace, landed past it: a read where
-                        // the write lands would read the write itself.
-                        let at = body.start_position();
-                        let lands = body.child(0).map_or(at, |brace| brace.end_position());
-                        self.lay_weak_write(binding.clone(), body, at, lands, &top);
-                        self.name_writes.push((body, var_text.clone(), binding.clone()));
+                        opening(self, body.expect("an entry is laid only for a body"));
                     }
-                    crate::model::file_analysis::UntracedAt::Site(k) => {
-                        self.lay_second_name_write(NamedPlace::Whole(var_text.clone(), named), own[k], &top, None);
-                    }
+                    crate::model::file_analysis::UntracedAt::Site(k) => match own[k].0.when {
+                        When::Opening => opening(self, own[k].0.site),
+                        When::Done => self.lay_second_name_write(NamedPlace::Whole { var_text: var_text.clone(), binding: binding.clone(), stored: None }, own[k].0.site, &top, None),
+                    },
                 }
             }
         }
     }
 
+    /// The variable `name` is another name of at `at`, where an import binds
+    /// it to one (`use English`: `$EVAL_ERROR` is `$@`), itself or through
+    /// its glob.
+    // TODO(imported-variable-binding): the two names still bind apart, so a
+    // write through one is not seen through the other (`$@ = Foo->new;
+    // $EVAL_ERROR->m`). Rule: `binding_key_in` and `variable_binding_of`
+    // both bind an imported name to the variable the row names. Owner: the
+    // whole-program epic, with imported `our` variables of other files.
+    fn imported_variable(&self, name: &str, at: tree_sitter::Point) -> Option<String> {
+        let scope = self.import_scope_at(at);
+        let named = |n: &str| self.imports.binding(scope, n).and_then(|(_, sym)| sym.remote_name.clone());
+        named(name).or_else(|| {
+            let glob = named(&crate::model::conventions::glob_of_variable(name))?;
+            Some(crate::model::conventions::variable_of_glob(name, &glob))
+        })
+    }
+
+    /// The code after `u` that sees what it set: the rest of the scope it is
+    /// in, or of the `eval` block, whose end is reached from any call in it
+    /// that dies, before `u` as well as after.
+    fn untraced_holds_over(&self, u: &Untraced<'a>) -> crate::model::file_analysis::Span {
+        let block = match u.when {
+            When::Opening => Some(u.site),
+            When::Done => self.syntax.around(u.site, crate::cst::GrammarKind::id(Kind::EvalExpression)).next().and_then(|n| n.elements().next()),
+        };
+        let scope = self.scopes[self.scope_at_point(u.site.start_position()).0 as usize].span;
+        match block.map(crate::cst::node_to_span) {
+            // A scope inside the block (a `sub` in it) is the nearer end.
+            Some(b) if scope.start <= b.start && b.end <= scope.end => b,
+            _ => scope,
+        }
+    }
+
     /// Every write the file cannot trace to a place: a call into code that
-    /// is not a builtin's, and a write through a scalar reference.
-    fn untraced_write_sites(&self) -> Vec<Node<'a>> {
+    /// is not a builtin's (a `sort` by a named sub among them), a file or text
+    /// run as code, and a write through a scalar reference; and what sets a
+    /// status variable, which no code spells.
+    fn untraced_write_sites(&self) -> Vec<Untraced<'a>> {
+        use crate::model::conventions::StatusSetter;
         let mut out = Vec::new();
+        let text_runs: std::collections::HashSet<usize> = self.text_runs.iter().map(|n| n.id()).collect();
+        let mut lay = |site: Node<'a>, sets: Sets, when: When| out.push(Untraced { site, sets, when });
+        let mut push = |site: Node<'a>, sets: Sets| lay(site, sets, When::Done);
+        for &run in &self.text_runs {
+            push(run, Sets::Anything);
+        }
         for call in self.syntax.file_nodes_of_kind(&crate::cst::ARGUMENT_TAKERS) {
             let call = call.ts();
-            let builtin = crate::cst::callee_word(call, self.source).is_some_and(crate::model::builtins::is_builtin);
-            // A callee whose contract a library declares writes nothing.
-            if builtin || super::narrowing::recognize_type_check(self, call).is_some() || self.ref_tag_call(call).is_some() {
-                continue;
+            let word = crate::cst::callee_word(call, self.source).filter(|w| crate::model::builtins::is_builtin(w));
+            match word {
+                _ if text_runs.contains(&call.id()) => {}
+                Some(w) if crate::model::builtins::asks_of_operand(w).is_none() => push(call, Sets::Status(StatusSetter::Operation)),
+                Some(_) => {}
+                // A callee whose contract a library declares writes nothing.
+                None if super::narrowing::recognize_type_check(self, call).is_some() || self.ref_tag_call(call).is_some() => {}
+                None => push(call, Sets::Anything),
             }
-            out.push(call);
         }
+        for op in
+            self.syntax.file_nodes_of_kind(&[Kind::Func0opCallExpression, Kind::CommandString, Kind::ReadlineExpression, Kind::FileglobExpression])
+        {
+            push(op.ts(), Sets::Status(StatusSetter::Operation));
+        }
+        for file in self.syntax.file_nodes_of_kind(&[Kind::RequireExpression]) {
+            push(file.ts(), Sets::Anything);
+        }
+        for sort in self.syntax.file_nodes_of_kind(&[Kind::SortExpression]) {
+            // A block's own statements are the file's to follow.
+            if sort.ts().field(Field::Callback).is_some_and(|by| !by.is(Kind::Block)) {
+                push(sort.ts(), Sets::Anything);
+            }
+        }
+        for eval in self.syntax.file_nodes_of_kind(&[Kind::EvalExpression]) {
+            if let Some(block) = eval.ts().elements().next().filter(|o| o.is(Kind::Block)) {
+                lay(block, Sets::Status(StatusSetter::Eval), When::Opening);
+                lay(eval.ts(), Sets::Status(StatusSetter::Eval), When::Done);
+            }
+        }
+        let mut push = |site: Node<'a>, sets: Sets| lay(site, sets, When::Done);
         let through_reference = |n: Node<'a>| n.is(Kind::ScalarDerefExpression) || n.is(Kind::Scalar) && crate::cst::deref_operand_expr(n).is_some();
         for write in self.syntax.file_nodes_of_kind(&[Kind::AssignmentExpression, Kind::PostincExpression, Kind::PreincExpression]) {
             let write = write.ts();
@@ -785,7 +1021,7 @@ impl<'a> Builder<'a> {
                 if crate::cst::is_list_literal(t) {
                     stack.extend(crate::cst::list_elements(t));
                 } else if through_reference(t) {
-                    out.push(write);
+                    push(write, Sets::Anything);
                     break;
                 }
             }
@@ -837,7 +1073,7 @@ impl<'a> Builder<'a> {
                         Kind::Func1opCallExpression => n.child(0),
                         _ => n.field(Field::Function),
                     };
-                    matches!(name.and_then(|k| k.utf8_text(self.source).ok()), Some("chomp" | "chop"))
+                    name.and_then(|k| k.utf8_text(self.source).ok()).is_some_and(crate::model::builtins::assigns_every_argument)
                         && n.field(Field::Arguments).is_none()
                         && crate::cst::nth_element(*n, 0).is_none()
                 }

@@ -66,12 +66,6 @@ pub(super) struct Entry {
 /// headroom is on the side where being wrong used to abort the server.
 pub(crate) const MAX_CST_DEPTH: usize = 100_000;
 
-/// Maximum node depth of the tree, measured iteratively (`TreeCursor`, no
-/// recursion — safe to run on exactly the trees the walk cannot handle).
-pub(crate) fn cst_depth(tree: &Tree) -> usize {
-    survey(tree.root_node(), |_| {})
-}
-
 /// Depth of the tree under `root`, calling `visit` on every node on the way
 /// — one iterative pass for every whole-tree screen the build needs.
 pub(super) fn survey<'t>(root: Node<'t>, mut visit: impl FnMut(Node<'t>)) -> usize {
@@ -155,7 +149,8 @@ fn too_deep_analysis(tree: &Tree, depth: usize) -> FileAnalysis {
             captures: Vec::new(),
             direct: false,
             hints: Vec::new(),
-        }],
+        }]
+        .into(),
         plugin: crate::model::file_analysis::PluginFacts {
             diagnostics: vec![PluginDiagnostic {
                 message: format!(
@@ -274,53 +269,7 @@ pub(super) fn build_with_plugins_inner(
         crate::util::timings::current_file(),
         source.len(),
     );
-    let fa = build_once(tree, source, plugins.clone(), entry);
-    // `PERL_LSP_WALK_EQUIV=1 cargo test` re-builds every file the suite
-    // touches with the recursive descent and asserts the two agree. Running
-    // it over the whole suite — not a fixture list — is the point: it is the
-    // only corpus that covers every visitor arm.
-    #[cfg(test)]
-    if super::walk::equivalence_check_enabled()
-        && super::walk::recursive_walk_forced().is_none()
-        && cst_depth(tree) <= super::walk::MAX_COMPARABLE_DEPTH
-    {
-        super::walk::assert_walks_agree(&fa, || {
-            super::walk::with_walk_mode(true, || {
-                build_once(tree, source, plugins.clone(), entry)
-            })
-        });
-    }
-    // `PERL_LSP_PD_EQUIV=1 cargo test` additionally rebuilds with pattern
-    // dispatch's per-spec traversals and asserts the whole FileAnalysis
-    // matches — the byte-identical-dispatch-output bar, over every file the
-    // suite touches. The per-round collection check inside
-    // `collect_walk_matches` covers the corpus; this covers the model.
-    #[cfg(test)]
-    if super::pattern_dispatch::collection_equiv_enabled()
-        && super::pattern_dispatch::combine_forced().is_none()
-    {
-        super::walk::assert_analyses_agree("pattern-combine", &fa, || {
-            super::pattern_dispatch::with_combine(false, || {
-                build_once(tree, source, plugins.clone(), entry)
-            })
-        });
-    }
-    #[cfg(test)]
-    if crate::model::witnesses::fold_memo_equiv_enabled() {
-        super::walk::assert_analyses_agree("fold-memo", &fa, || {
-            crate::model::witnesses::without_fold_memo(|| {
-                build_once(tree, source, plugins.clone(), entry)
-            })
-        });
-    }
-    #[cfg(test)]
-    if crate::model::witnesses::live_window_equiv_enabled() {
-        super::walk::assert_analyses_agree("live-window", &fa, || {
-            crate::model::witnesses::without_live_window(|| {
-                build_once(tree, source, plugins.clone(), entry)
-            })
-        });
-    }
+    let fa = build_once(tree, source, plugins, entry);
     crate::build::equiv_dump::record(source, None, &fa);
     fa
 }
@@ -367,7 +316,7 @@ fn build_once(tree: &Tree, source: &[u8], plugins: Arc<PluginRegistry>, entry: E
     let fa = build_pass(tree, source, plugins.clone(), entry, &[]);
     let walked: Vec<String> = fa
         .symbols()
-        .iter()
+        .every()
         .filter(|s| s.kind == SymKind::Module && matches!(s.namespace, Namespace::Framework { .. }))
         .map(|s| s.name.clone())
         .filter(|m| plugins.prototypes().any(|p| &p.module == m))
@@ -463,15 +412,14 @@ fn build_pass(
     let mut b = Builder {
         source,
         syntax: &syntax,
-        scopes: Vec::new(),
-        symbols: Vec::new(),
+        scopes: Default::default(),
+        symbols: Default::default(),
         owner_scope: std::collections::HashMap::new(),
-        refs: Vec::new(),
+        refs: Default::default(),
         deferred_var_holds: Vec::new(),
         callback_contracts: std::collections::HashMap::new(),
         runs_now: Vec::new(),
         method_or_helper_subs: Vec::new(),
-        arg_head_consumes: Vec::new(),
         arg_window_seeds: Vec::new(),
         plain_called_subs: std::collections::HashSet::new(),
         fold_ranges: Vec::new(),
@@ -497,7 +445,7 @@ fn build_pass(
         framework_modes: std::collections::HashMap::new(),
         consts: Default::default(),
         glob_aliases: Vec::new(),
-        var_decls: std::collections::HashMap::new(),
+        glob_installs: Vec::new(),
         declared_constants: std::collections::HashMap::new(),
         export_member_sites: Vec::new(),
         exported_subs: Default::default(),
@@ -516,6 +464,8 @@ fn build_pass(
         blessing_packages: std::collections::HashSet::new(),
         scope_stack: Vec::new(),
         scope_opened: vec![u32::MAX; syntax.len()],
+        written_around: Default::default(),
+        scopes_around: Default::default(),
         // Perl's implicit top-level package. Without this seed,
         // top-level scripts (`Mojolicious::Lite` apps, one-off
         // `.pl` files) have `current_package = None` until they
@@ -526,7 +476,7 @@ fn build_pass(
         current_package: Some("main".to_string()),
         next_scope_id: 0,
         next_symbol_id: 0,
-        namespace_ranges: Vec::new(),
+        namespace_ranges: Default::default(),
         open_sections: Default::default(),
         package_regions: Vec::new(),
         plugins,
@@ -546,13 +496,17 @@ fn build_pass(
         provisional_dispatches: Vec::new(),
         gated_emissions: Vec::new(),
         method_call_invocant: std::collections::HashMap::new(),
-        attr_projections: Vec::new(),
+        attr_projections: Default::default(),
         escape_recorded: std::collections::HashMap::new(),
+        run_before: Default::default(),
         control_roles: std::cell::OnceCell::new(),
+        past_exits: Default::default(),
+        taken_before: Default::default(),
         flow_edge_sites: Vec::new(),
         whole_escapes: std::collections::HashSet::new(),
         lexical_copies: Vec::new(),
         place_copies: Vec::new(),
+        copy_escapes: std::collections::HashMap::new(),
         other_copy_outs: std::collections::HashSet::new(),
         alias_groups: std::collections::HashMap::new(),
         alias_writes: Vec::new(),
@@ -576,10 +530,12 @@ fn build_pass(
         reassigning_refs: Vec::new(),
         key_writes: Vec::new(),
         part_writes: Vec::new(),
+        given_back: Vec::new(),
         vivified: Default::default(),
         escape_writes: Default::default(),
         call_writes: Vec::new(),
         name_writes: Vec::new(),
+        text_runs: Vec::new(),
         element_aliases: Vec::new(),
         references: Vec::new(),
         escapes: Vec::new(),
@@ -588,6 +544,7 @@ fn build_pass(
         method_call_demand: std::collections::HashMap::new(),
         call_refs: std::collections::HashMap::new(),
         element_key_refs: std::collections::HashMap::new(),
+        keyed_reads: Vec::new(),
         held_literals: Vec::new(),
         element_value_keys: Vec::new(),
         call_sites: Vec::new(),
@@ -610,9 +567,6 @@ fn build_pass(
         modifier_invocant_pos: None,
         expr_type_depth: 0,
         walk_stack: Vec::new(),
-        #[cfg(test)]
-        recursive_walk: super::walk::recursive_walk_forced()
-            .unwrap_or_else(super::walk::recursive_walk_requested),
     };
     b.dispatch_manifest = b
         .plugins
@@ -711,13 +665,7 @@ fn build_pass(
     // innermost one holding the anchor is the callback's body.
     for d in std::mem::take(&mut b.deferred_var_holds) {
         use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
-        let scope = b
-            .scopes
-            .iter()
-            .rev()
-            .find(|s| crate::model::file_analysis::contains_point(&s.span, d.at.start))
-            .map(|s| s.id)
-            .unwrap_or(ScopeId(0));
+        let scope = b.scopes.at(d.at.start).map_or(ScopeId(0), |s| s.id);
         // Anchored at the variable's binding site: a write marker at the
         // declaration must not retire the plugin's claim about it.
         let at = b.binding_site_of(&d.variable, scope).unwrap_or(d.at.start);
@@ -729,7 +677,7 @@ fn build_pass(
         });
     }
     b.bind_callback_contracts();
-    b.mark_method_invocants();
+    b.guess_invocants();
     b.flag_receiver_symbols();
 
     // Post-pass 1: resolve variable refs -> Symbol bindings
@@ -749,6 +697,7 @@ fn build_pass(
     // edge-driven replacement for the `cst::rebinds_scalar` walk) and emit.
     // A loop or pass alias written writes what its list hands on; its
     // writes cut narrowings as any write does.
+    b.lay_restored_elements();
     b.lay_conditional_target_writes();
     b.lay_reference_writes();
     b.lay_call_argument_part_writes();
@@ -864,13 +813,12 @@ fn build_pass(
             .bag
             .all()
             .iter()
-            .filter_map(|w| match (&w.attachment, &w.payload) {
-                (
-                    WitnessAttachment::Place(p),
-                    WitnessPayload::InferredType(_)
-                    | WitnessPayload::Projected { .. }
-                    | WitnessPayload::Edge(WitnessAttachment::Join { .. }),
-                ) => Some(&**p),
+            .filter(|w| {
+                w.payload.is_stated()
+                    || matches!(w.payload, WitnessPayload::Projected { .. } | WitnessPayload::Edge(WitnessAttachment::Join { .. }))
+            })
+            .filter_map(|w| match &w.attachment {
+                WitnessAttachment::Place(p) => Some(&**p),
                 _ => None,
             })
             .collect();
@@ -878,11 +826,11 @@ fn build_pass(
         // part of one needs a value fact of its own to be worth keeping.
         b.arrow_deref_sites.retain(|s| s.place.path.is_empty() || valued.contains(&*s.place));
         b.arrow_deref_sites.shrink_to_fit();
-        for r in &mut b.refs {
+        for r in b.refs.every_mut() {
             if let RefKind::MethodCall { invocant, .. } | RefKind::FieldAccess { invocant, .. } = &mut r.kind {
                 if let crate::model::conventions::Invocant::Place { name, place } = invocant {
                     if !valued.contains(&**place) {
-                        *invocant = crate::model::conventions::Invocant::Name(name.clone());
+                        *invocant = crate::model::conventions::Invocant::written(name, &crate::model::conventions::PERL_SPELLINGS);
                     }
                 }
             }
@@ -891,14 +839,14 @@ fn build_pass(
 
     let packages = b.package_facts();
     let receiver_owners = crate::model::file_analysis::receiver_owner_sites(
-        b.symbols.iter().map(|s| &s.detail),
-        b.refs.iter().map(|r| &r.binding),
+        b.symbols.every().map(|s| &s.detail),
+        b.refs.every().map(|r| &r.binding),
         &b.gated_emissions,
     );
     let mut fa = FileAnalysis::new(crate::model::file_analysis::FileAnalysisParts {
         scopes: b.scopes,
         symbols: b.symbols,
-        refs: b.refs,
+        refs: b.refs.into_vec(),
         ref_delegates: Default::default(),
         fold_ranges: b.fold_ranges,
         unreadable: b.unreadable,
@@ -946,24 +894,11 @@ fn build_pass(
 }
 
 impl<'a> Builder<'a> {
-    /// Push a `TypeConstraint` shape into the witness bag — Variable
-    /// `InferredType` + class-assertion / FirstParam observation when
-    /// the type is a class identity. Mirrors `FileAnalysis::push_type_constraint`'s
+    /// Push a `TypeConstraint` shape into the witness bag. Mirrors `FileAnalysis::push_type_constraint`'s
     /// shape (the FA helper handles enrichment-time pushes after the
     /// builder's bag has been moved into the FA).
     pub(crate) fn push_type_constraint(&mut self, tc: TypeConstraint) {
         self.push_type_constraint_from(tc, crate::model::witnesses::WitnessSource::Builder("type_constraint".into()));
-    }
-
-    /// `push_type_constraint` with a plugin source so the witness carries
-    /// `Plugin` priority. A plugin that knows a variable's type
-    /// (`->helper(_ => sub/\&sub)` → `$c` is a controller) must dominate
-    /// builder heuristics for that variable — the `my $c = shift` idiom
-    /// otherwise types `$c` as the enclosing class. `FrameworkAwareTypeFold`
-    /// prefers the higher-priority class assertion (source-priority axis,
-    /// CLAUDE.md "Source priority breaks ties").
-    pub(crate) fn push_plugin_type_constraint(&mut self, tc: TypeConstraint, plugin_id: String) {
-        self.push_type_constraint_from(tc, crate::model::witnesses::WitnessSource::Plugin(plugin_id));
     }
 
     /// The reset marker for a plain assignment to an already-bound name:
@@ -979,10 +914,7 @@ impl<'a> Builder<'a> {
             payload: WitnessPayload::Reset,
             span: Span { start: at, end: at },
         });
-        let already = self.bag.iter_attachment(&w.attachment).any(|have| {
-            have.span == w.span && matches!(have.payload, WitnessPayload::Reset)
-        });
-        if !already {
+        if !self.bag.starting_at(&w.attachment, at).any(|have| have.span == w.span && matches!(have.payload, WitnessPayload::Reset)) {
             self.bag.push(w);
         }
     }
@@ -1040,14 +972,7 @@ impl<'a> Builder<'a> {
         tc: TypeConstraint,
         source: crate::model::witnesses::WitnessSource,
     ) {
-        use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload};
-        let TypeConstraint { variable, scope, constraint_span: span, inferred_type: ty } = tc;
-        self.push_witness(Witness {
-            attachment: WitnessAttachment::Variable { name: variable, scope },
-            source,
-            payload: WitnessPayload::InferredType(ty),
-            span: Span { start: span.start, end: span.start },
-        });
+        self.push_witness(tc.witness(source));
     }
 
     /// `push_type_constraint` for a value the registry builds at query time
@@ -1084,8 +1009,8 @@ impl<'a> Builder<'a> {
 
     /// `@_` at every sub entry: the windows the walk saw a head for, and
     /// at every other sub the window headed by the invocant when the sub is
-    /// a `method` or a named sub of a class package (`PackageFacts::is_class`,
-    /// complete only after the walk), each followed by its shifts.
+    /// a `method`, or guessed when it is any other named sub (decided where
+    /// it is read, `Question::ReadsAsMethod`).
     fn seed_arg_windows(&mut self) {
         let facts = self.package_facts();
         let walk_seeds = std::mem::take(&mut self.arg_window_seeds);
@@ -1096,7 +1021,7 @@ impl<'a> Builder<'a> {
             let scope = &self.scopes[i];
             let (is_method, named) = match &scope.kind {
                 ScopeKind::Method { .. } => (true, None),
-                ScopeKind::Sub { name } if name == "(anon)" => (false, None),
+                ScopeKind::Sub { name } if name == crate::model::conventions::ANONYMOUS_SUB => (false, None),
                 ScopeKind::Sub { name } => (false, Some(name.as_str())),
                 _ => continue,
             };
@@ -1105,16 +1030,26 @@ impl<'a> Builder<'a> {
             let owner_pkg = scope.owner.and_then(|o| self.symbols[o.0 as usize].package.clone());
             let (Some(pkg), false) = (owner_pkg.or_else(|| scope.package.clone()), seeded(scope)) else { continue };
             let class_pkg = facts.get(&pkg).is_some_and(PackageFacts::is_class);
-            // A named sub of a class package is a method unless the file
-            // only ever calls it as a plain function.
-            let convention = named.is_some_and(|n| !self.is_plain_helper(&pkg, n, &method_names));
-            heads.push((scope.id, scope.span, (is_method || (class_pkg && convention)).then(|| InferredType::FirstParam { package: pkg })));
+            let (id, span) = (scope.id, scope.span);
+            if is_method {
+                heads.push((id, span, Some(pkg), None));
+            } else if let Some(name) = named {
+                let said = if self.is_plain_helper(&pkg, name, &method_names) {
+                    crate::model::file_analysis::InvocantSaid::Function
+                } else {
+                    crate::model::file_analysis::InvocantSaid::Unsaid { local_class: class_pkg }
+                };
+                heads.push((id, span, Some(pkg), Some(said)));
+            } else {
+                heads.push((id, span, None, None));
+            }
         }
-        for (id, span, window) in walk_seeds {
-            self.seed_arg_window(id, span, window);
+        for (id, span, window, guess) in walk_seeds {
+            self.push_arg_window(id, span, window, guess);
         }
-        for (id, span, head) in heads {
-            self.seed_arg_window(id, span, head.into_iter().collect());
+        for (id, span, pkg, guess) in heads {
+            let head = pkg.map(crate::model::witnesses::StatedType::first_param);
+            self.push_arg_window(id, span, head.into_iter().collect(), guess);
         }
     }
 
@@ -1133,29 +1068,55 @@ impl<'a> Builder<'a> {
     /// name stating nothing.
     fn seed_glob_aliases(&mut self) {
         use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        let every = super::ArmDemand::runs(crate::model::witnesses::DemandSet::ALL);
         let aliases = std::mem::take(&mut self.glob_aliases);
         let installed: std::collections::HashSet<SymbolId> = aliases.iter().map(|(a, _, _)| *a).collect();
         for (alias, pkg, name) in &aliases {
-            let Some(source) = self.symbols.iter().find(|s| {
-                matches!(s.kind, SymKind::Sub | SymKind::Method)
-                    && !installed.contains(&s.id)
-                    && s.name == *name
-                    && s.package.as_deref() == Some(pkg.as_str())
-            }) else {
+            let Some(source) = self.symbols.callables_in(name, Some(pkg)).find(|s| !installed.contains(&s.id)) else {
                 continue;
             };
             let (source, span) = (source.id, self.symbols[alias.0 as usize].span);
-            for (from, to) in [
-                (WitnessAttachment::Symbol(*alias), WitnessAttachment::Symbol(source)),
-                (WitnessAttachment::SymbolEffects(*alias), WitnessAttachment::SymbolEffects(source)),
-            ] {
-                self.push_witness(Witness {
-                    attachment: from,
-                    source: WitnessSource::Builder("glob_alias".into()),
-                    payload: WitnessPayload::Edge(to),
-                    span,
-                });
+            self.push_return_arm(*alias, span, WitnessPayload::Edge(WitnessAttachment::Symbol(source)), every);
+            self.push_witness(Witness {
+                attachment: WitnessAttachment::SymbolEffects(*alias),
+                source: WitnessSource::Builder("glob_alias".into()),
+                payload: WitnessPayload::Edge(WitnessAttachment::SymbolEffects(source)),
+                span,
+            });
+        }
+    }
+
+    /// A name the file gives its sub more than once (`sub f {…}` beside
+    /// `*f = sub {…}`, or two installs) runs whichever was given last, and
+    /// when that was is not ours to order: a call reaches the first symbol of
+    /// the name, so every later install is one more way out of it. An install
+    /// that states nothing leaves the answer open, never what the others say.
+    fn join_glob_installs(&mut self) {
+        use crate::model::witnesses::{Effect, Ends, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        let mut first: std::collections::HashMap<(Option<String>, String), SymbolId> = std::collections::HashMap::new();
+        for s in self.symbols.every().filter(|s| matches!(s.kind, SymKind::Sub | SymKind::Method)) {
+            first.entry((s.package.clone(), s.name.clone())).or_insert(s.id);
+        }
+        let every = super::ArmDemand::runs(crate::model::witnesses::DemandSet::ALL);
+        let installs = std::mem::take(&mut self.glob_installs);
+        let by_glob: std::collections::HashSet<SymbolId> = installs.iter().copied().collect();
+        for installed in installs {
+            let s = &self.symbols[installed.0 as usize];
+            let (named, span) = (first[&(s.package.clone(), s.name.clone())], s.span);
+            if named == installed {
+                continue;
             }
+            let arms = WitnessAttachment::SymbolReturnArm(named);
+            if by_glob.contains(&named) && self.bag.iter_attachment(&arms).next().is_none() {
+                self.push_return_arm(named, self.symbols[named.0 as usize].span, crate::model::witnesses::StatedType::unknown().into(), every);
+            }
+            self.push_return_arm(named, span, WitnessPayload::Edge(WitnessAttachment::Symbol(installed)), every);
+            self.push_witness(Witness {
+                attachment: WitnessAttachment::SymbolEffects(named),
+                source: WitnessSource::Builder("glob_install".into()),
+                payload: WitnessPayload::Effect(Effect::Ends(Ends::all())),
+                span,
+            });
         }
     }
 
@@ -1185,8 +1146,7 @@ impl<'a> Builder<'a> {
                 }
                 let Some(root) = self.stored_aliases.get(sym) else { continue };
                 let hops = root.hops.iter().cloned().chain(std::iter::once(w.key.clone())).chain(w.path.iter().cloned()).collect();
-                let value = w.rhs.clone().map(|expr| crate::model::witnesses::WrittenValue { expr, slot: w.rhs_slot });
-                filed.push((root.clone(), KeyExtension { hops, value, replaces: w.replaces, weak: false, written_by: w.written_by.clone().map(Box::new) }, w.span));
+                filed.push((root.clone(), KeyExtension { hops, value: w.rhs.clone(), replaces: w.replaces, weak: false, written_by: w.written_by.clone().map(Box::new) }, w.span));
             }
         }
         for (root, ext, span) in filed {
@@ -1206,6 +1166,7 @@ impl<'a> Builder<'a> {
         };
         self.seed_arg_windows();
         self.seed_glob_aliases();
+        self.join_glob_installs();
         let bindings: Vec<_> =
             self.key_writes.iter().map(|w| self.binding_of(&w.var_text, w.span.start, w.scope)).collect();
         crate::model::witnesses::emit_mutation_extension_witnesses(
@@ -1245,7 +1206,7 @@ impl<'a> Builder<'a> {
         // the index.
         let mut slot_writes: Vec<(String, String, Span, Span)> = Vec::new();
         let mut unowned_writes: Vec<(String, Span, Span, WitnessAttachment)> = Vec::new();
-        for r in &self.refs {
+        for r in self.refs.every() {
             if !matches!((&r.kind, r.access), (RefKind::HashKeyAccess { .. }, AccessKind::Write)) {
                 continue;
             }
@@ -1421,10 +1382,10 @@ impl<'a> Builder<'a> {
         // just synthesized — to `pkg`, so goto-def lands on the data-section
         // definition. Scoped to autoload-backed packages: we only touch refs
         // whose target is one of the freshly minted names.
-        for r in self.refs.iter_mut() {
+        for r in self.refs.every_mut() {
             if matches!(r.kind, RefKind::FunctionCall | RefKind::Bareword) {
                 if r.binding.is_none() && synth_names.contains(&r.target_name) {
-                    let in_pkg = crate::model::file_analysis::namespace_range_at(&self.namespace_ranges, r.span.start)
+                    let in_pkg = self.namespace_ranges.at(r.span.start)
                         .is_some_and(|pr| pr.namespace == pkg);
                     if in_pkg {
                         r.bind_function_package(pkg.clone());

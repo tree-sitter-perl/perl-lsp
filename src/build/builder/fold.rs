@@ -13,40 +13,15 @@ pub(super) fn our_gate(sym: &Symbol) -> Option<&str> {
     }
 }
 
-/// Whether a use in package `use_pkg` sees a declaration gated to `gate`.
-/// A package-less script puts both the `our` decl and bare uses in the
-/// default `main`, but has no package range, so an absent package reads
-/// as `main`.
-pub(super) fn our_gate_admits(gate: Option<&str>, use_pkg: Option<&str>) -> bool {
-    match gate {
-        Some(decl_pkg) => use_pkg.unwrap_or("main") == decl_pkg,
-        None => true,
-    }
-}
-
 impl<'a> Builder<'a> {
     // ---- Post-passes ----
 
     pub(super) fn resolve_variable_refs(&mut self) {
-        // The declarations each scope holds (`Symbol::variable_decl`). An
-        // `our` is gated: a package-global with a lexical alias, reached as
-        // bare `$version` only inside its own package; `my` / `state` /
-        // `field` are pure-lexical.
-        let mut scope_symbols: std::collections::HashMap<
-            ScopeId,
-            Vec<(&str, crate::model::file_analysis::VariableDecl<'_, SymbolId>)>,
-        > = std::collections::HashMap::new();
-        for sym in &self.symbols {
-            if let Some(d) = sym.variable_decl() {
-                scope_symbols.entry(sym.scope).or_default().push((sym.name.as_str(), d));
-            }
-        }
-
         // A declared package global (`our`, `use vars`) is the global its
         // `(package, name)` names, wherever the use is spelled.
         let mut globals: std::collections::HashMap<(String, String), SymbolId> =
             std::collections::HashMap::new();
-        for sym in &self.symbols {
+        for sym in self.symbols.every() {
             if matches!(sym.detail, SymbolDetail::Variable { decl_kind, .. } if decl_kind.is_package_global()) {
                 let pkg = sym.package.clone().unwrap_or_else(|| "main".to_string());
                 globals.entry((pkg, sym.name.clone())).or_insert(sym.id);
@@ -70,9 +45,8 @@ impl<'a> Builder<'a> {
                 chain,
                 use_pkg,
                 &crate::model::conventions::PERL_SPELLINGS,
-                |scope| {
-                    scope_symbols.get(&scope).into_iter().flatten().filter_map(|(name, d)| (*name == r.target_name).then_some(*d))
-                },
+                &self.symbols,
+                crate::model::file_analysis::FieldsSeen::AsDeclared,
             );
             match outcome {
                 crate::model::file_analysis::VariableUse::Declared(id) => self.refs[idx].bind_symbol(id),
@@ -99,10 +73,11 @@ impl<'a> Builder<'a> {
             let span = self.refs[idx].span;
             let id = match globals.get(&key) {
                 Some(&id) => {
-                    let sym = &mut self.symbols[id.0 as usize];
-                    if span.start < sym.span.start {
-                        sym.span = span;
-                        sym.selection_span = span;
+                    if span.start < self.symbols[id.0 as usize].span.start {
+                        self.symbols.edit(id, |s| {
+                            *s.span = span;
+                            *s.selection_span = span;
+                        });
                     }
                     id
                 }
@@ -265,7 +240,7 @@ impl<'a> Builder<'a> {
         self.bag.remove_by_source_tag("method_call_return");
 
         let mut edges: Vec<Witness> = Vec::new();
-        for (i, r) in self.refs.iter().enumerate() {
+        for (i, r) in self.refs.every().enumerate() {
             if !matches!(r.kind, RefKind::MethodCall { .. }) {
                 continue;
             }
@@ -316,7 +291,13 @@ impl<'a> Builder<'a> {
         let r = &self.refs[i];
         let token = MethodToken::parse(&r.target_name);
         let walked = self.method_call_args.get(&i);
+        let next = match crate::model::conventions::is_next_method_token(&r.target_name) {
+            true => Some(self.named_sub_around(r.scope)?),
+            false => None,
+        };
+        let name = next.as_ref().map_or(token.name(), |(_, name)| name).to_string();
         let lookup = match token {
+            _ if next.is_some() => Lookup::Next { writer: next?.0 },
             MethodToken::Super(_) => Lookup::Super { writer: self.package_at_pos(r.span.start)?.to_string() },
             MethodToken::Bare(_) if walked.is_some() => Lookup::Receiver,
             MethodToken::Bare(_) => Lookup::Named(self.method_call_invocant.get(&i)?.clone()),
@@ -328,14 +309,24 @@ impl<'a> Builder<'a> {
         };
         Some(WitnessPayload::Invoke {
             callee: Callee::Method {
-                name: token.name().to_string(),
+                constructs: crate::model::conventions::is_constructor_name(&name),
+                name,
                 lookup,
-                constructs: crate::model::conventions::is_constructor_name(token.name()),
             },
             receiver,
             args: walked.cloned(),
             demand: self.method_call_demand.get(&i).copied(),
         })
+    }
+
+    /// The named sub `scope` runs in: the package it is installed in and its
+    /// name. An anonymous sub has no name to dispatch on, and `next::method`
+    /// looks past it.
+    fn named_sub_around(&self, scope: ScopeId) -> Option<(String, String)> {
+        let named = |s: SymbolId| self.symbols[s.0 as usize].name != crate::model::conventions::ANONYMOUS_SUB;
+        let sub = crate::model::file_analysis::owning_callable_where(&self.scopes, Some(scope), named)?;
+        let sub = &self.symbols[sub.0 as usize];
+        Some((sub.package.clone()?, sub.name.clone()))
     }
 
     /// Step 2: emit a `UnionOnArgs` `ReturnExpr` per arity-
@@ -376,7 +367,7 @@ impl<'a> Builder<'a> {
             std::collections::HashSet::new();
         // An arm that returns `undef` is that value, not an `Expr` read.
         let arm = |span: Span, undef: bool| match undef {
-            true => ReturnExpr::Concrete(InferredType::Undef),
+            true => StatedType::null().into(),
             false => ReturnExpr::Of(WitnessAttachment::Expr(span)),
         };
         for ri in &self.return_infos {
@@ -406,9 +397,9 @@ impl<'a> Builder<'a> {
         let mut authoritative_syms: Vec<SymbolId> = Vec::new();
         for scope in &discriminated {
             let Some(arms) = by_scope.get(scope) else { continue };
-            // A band every lower arity of which a point arm takes first
+            // A band every lower arity of which another arm takes first
             // (`return X unless @_; return Y` leaves `AtLeast(1)` below the
-            // exit) is what the point arms leave: the fall-through.
+            // exit) is what those arms leave: the fall-through.
             let points: std::collections::HashSet<u32> = arms
                 .iter()
                 .filter_map(|(b, ..)| match b {
@@ -417,10 +408,11 @@ impl<'a> Builder<'a> {
                     _ => None,
                 })
                 .collect();
+            let below = arms.iter().filter_map(|(b, ..)| if let ArityBranch::AtMost(n) = b { Some(*n) } else { None }).max();
             let arms: Vec<(ArityBranch, Span, bool, bool)> = arms
                 .iter()
                 .map(|&(b, s, u, p)| match b {
-                    ArityBranch::AtLeast(k) if (0..k).all(|i| points.contains(&i)) => (ArityBranch::Default, s, u, p),
+                    ArityBranch::AtLeast(k) if (below.map_or(0, |n| n.saturating_add(1))..k).all(|i| points.contains(&i)) => (ArityBranch::Default, s, u, p),
                     b => (b, s, u, p),
                 })
                 .collect();
@@ -435,7 +427,7 @@ impl<'a> Builder<'a> {
             // rather than ceding it to the fluent fall-through.
             // Pass 1a: exact-match guards (Empty / Exact) — most specific,
             // must precede the magnitude bands so a point arity claims its own
-            // arm first (`unless @_` before `unless @_ > 1` at arity 0).
+            // arm first (`unless @_` before `unless @_ > 1` for an empty `@_`).
             for &(branch, body_span, undef, _) in arms {
                 match branch {
                     ArityBranch::Zero => {
@@ -464,33 +456,13 @@ impl<'a> Builder<'a> {
             // — multiple Default arms with disagreeing types lose
             // their disagreement signal here; the per-arm fold
             // (`SymbolReturnArmFold`) is what surfaces ambiguity.
-            //
-            // The fall-through fires only when NO earlier `unless`-guarded
-            // arm returned. When an `AtMost(N)` early-return arm precedes it
-            // (the Mojo `attr` getter guard), the fall-through can't fire at
-            // arity ≤ N — so its guard is `AtLeast(N+1)`, not `Any`. This is
-            // what keeps the fluent `return $self` from wrongly claiming the
-            // low-arity getter slot: if the `AtMost` arm's own type didn't
-            // resolve (dynamic key), that arity honestly answers None rather
-            // than the fluent class. Without an AtMost peel, `Any` stands.
-            let atmost_ceiling = arms
-                .iter()
-                .filter_map(|(b, ..)| match b {
-                    ArityBranch::AtMost(n) => Some(*n),
-                    _ => None,
-                })
-                .max();
             let default_arm: Option<(Span, bool)> = arms
                 .iter()
                 .filter(|(branch, ..)| matches!(branch, ArityBranch::Default))
                 .map(|&(_, body_span, undef, _)| (body_span, undef))
                 .last();
             if let Some((body_span, undef)) = default_arm {
-                let guard = match atmost_ceiling {
-                    Some(n) => ArgGuard::AtLeast(n.saturating_add(1)),
-                    None => ArgGuard::Any,
-                };
-                sorted.push((guard, arm(body_span, undef)));
+                sorted.push((ArgGuard::Any, arm(body_span, undef)));
             }
             if sorted.is_empty() {
                 continue;
@@ -558,8 +530,10 @@ impl<'a> Builder<'a> {
 
     /// Step 7: writeback. Mirror per-sym answers onto
     /// `Member{owner, name}` for the primary sym of each
-    /// `(class, name)` pair, plus plugin-namespace bridges and
-    /// inheritance edges. The primary mirror is published as
+    /// `(class, name)` pair, plus plugin-namespace bridges. What a class
+    /// inherits is asked up its parents at the read
+    /// (`ReducerRegistry::class_ancestry`): which of two parents answers
+    /// first can turn on another file. The primary mirror is published as
     /// `Edge(Symbol(sid))` — pure edge, no value duplication. The
     /// registry's materialization routes class-keyed queries through
     /// to the sym's own bag answer (UnionOnArgs, plugin override,
@@ -582,14 +556,13 @@ impl<'a> Builder<'a> {
     /// `--dump-package` shows.
     ///
     /// Idempotent across re-runs: `bag.remove_by_source_tag("local_return")`
-    /// (and `"plugin_bridge"` / `"inheritance"`) at the start of every
+    /// (and `"plugin_bridge"`) at the start of every
     /// call drops the prior pass's witnesses before re-emitting.
     pub(super) fn write_back_sub_return_types(&mut self) {
         use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
 
         self.bag.remove_by_source_tag("local_return");
         self.bag.remove_by_source_tag("plugin_bridge");
-        self.bag.remove_by_source_tag("inheritance");
 
         // Publish `Member{owner, name} → Edge(Symbol(sid))`
         // for the primary sym of each (class, name) pair. The edge
@@ -614,7 +587,7 @@ impl<'a> Builder<'a> {
         let mut writeback_witnesses: Vec<Witness> = Vec::new();
         let mut method_on_class_seen: std::collections::HashSet<(String, String)> =
             std::collections::HashSet::new();
-        for sym in &self.symbols {
+        for sym in self.symbols.every() {
             if !matches!(sym.kind, SymKind::Sub | SymKind::Method) {
                 continue;
             }
@@ -666,74 +639,6 @@ impl<'a> Builder<'a> {
                         attachment: WitnessAttachment::returns_of(class.clone(), sym.name.clone()),
                         source: WitnessSource::Builder("plugin_bridge".into()),
                         payload: WitnessPayload::Edge(WitnessAttachment::Symbol(*sym_id)),
-                        span: zero,
-                    });
-                }
-            }
-        }
-        // Inheritance edges: for every (child, parent) entry in
-        // `package_parents`, emit `Member(child, m) →
-        // Edge(Member(parent, m))` for each method `m` known
-        // on the parent (locally-declared or framework-synthesized).
-        // The registry's edge-chase walks these the same way it
-        // walks any other Edge — no procedural ancestor walker
-        // needed in `query_rec`. Cross-file parents inherit via
-        // the registry's existing cached-bag recursion in
-        // `query_rec`'s `Member` arm: an edge into
-        // `Member(P_cross, m)` re-enters `query` with the
-        // same attachment shape, and the shared visited set closes
-        // any mutual loops.
-        //
-        // Methods on the parent are enumerated locally — for parents
-        // that are themselves cross-file the recursion delivers
-        // their methods via the cached bag. Each local method-name
-        // emission is enough: when child's `Member(C, m)`
-        // bag has no local witness, the inheritance Edge points at
-        // `Member(P, m)` and the registry follows it.
-        // Sorted by child: `package_parents` is a `HashMap`, so iterating it
-        // raw lands these witnesses in hash order — which differs between two
-        // builds of the same file, making the bag (and the cache blob minted
-        // from it) nondeterministic. Parent order within a child is `@ISA`
-        // order and is left alone; that one IS semantic.
-        let mut parents_snapshot: Vec<(String, Vec<String>)> = self
-            .package_parents
-            .iter()
-            .map(|(c, ps)| (c.clone(), ps.clone()))
-            .collect();
-        parents_snapshot.sort_by(|a, b| a.0.cmp(&b.0));
-        for (child, parents) in &parents_snapshot {
-            // Per-child: track which methods already got an
-            // inheritance edge, so the FIRST parent in `@ISA` order
-            // wins (Perl's default DFS-MRO is left-to-right). Without
-            // this dedup, two parents both defining `m` would push
-            // two edges on `Member(child, m)` and the
-            // materializer's latest-wins reducer would silently pick
-            // the second-emitted parent.
-            // Seeded with the child's OWN method names: an override must
-            // never receive a parent edge, because Perl dispatch goes to the
-            // local sub and the parent's answer would silently stand in for
-            // it (a base's `sub file { undef }` typing an overriding
-            // subclass's `file` as undef is the canonical miscarriage).
-            let mut emitted_for_child: std::collections::HashSet<String> =
-                crate::model::file_analysis::own_method_names(&self.symbols, child).collect();
-            for parent in parents {
-                if parent == child {
-                    continue;
-                }
-                for sym in &self.symbols {
-                    if sym.package.as_deref() != Some(parent.as_str()) {
-                        continue;
-                    }
-                    if !matches!(sym.kind, SymKind::Sub | SymKind::Method) {
-                        continue;
-                    }
-                    if !emitted_for_child.insert(sym.name.clone()) {
-                        continue;
-                    }
-                    writeback_witnesses.push(Witness {
-                        attachment: WitnessAttachment::returns_of(child.clone(), sym.name.clone()),
-                        source: WitnessSource::Builder("inheritance".into()),
-                        payload: WitnessPayload::Edge(WitnessAttachment::returns_of(parent.clone(), sym.name.clone())),
                         span: zero,
                     });
                 }
@@ -820,22 +725,16 @@ impl<'a> Builder<'a> {
             // Collect target SymbolIds in a snapshot so we can mutate
             // self.bag + self.type_provenance below without holding
             // an aliasing borrow on self.symbols.
-            let mut targets: Vec<SymbolId> = Vec::new();
-            for sym in &self.symbols {
-                if !matches!(sym.kind, SymKind::Sub | SymKind::Method) { continue; }
-                let target_matches = match &ov.target {
-                    plugin::OverrideTarget::Method { class, name } => {
-                        sym.name == *name && sym.package.as_deref() == Some(class.as_str())
-                    }
-                    plugin::OverrideTarget::Sub { package, name } => {
-                        sym.name == *name && sym.package == *package
-                    }
-                };
-                if !target_matches { continue; }
-                if matches!(sym.detail, SymbolDetail::Sub { .. }) {
-                    targets.push(sym.id);
-                }
-            }
+            let (package, name) = match &ov.target {
+                plugin::OverrideTarget::Method { class, name } => (Some(class.as_str()), name),
+                plugin::OverrideTarget::Sub { package, name } => (package.as_deref(), name),
+            };
+            let targets: Vec<SymbolId> = self
+                .symbols
+                .callables_in(name, package)
+                .filter(|s| matches!(s.detail, SymbolDetail::Sub { .. }))
+                .map(|s| s.id)
+                .collect();
             for sym_id in targets {
                 // Zero-extent span — core-synthesized witness, no
                 // user-visible "because: …" anchor needed beyond the
@@ -902,12 +801,7 @@ impl<'a> Builder<'a> {
             // The declared callable states the same arms, as any `Method`
             // override's return lands on its symbol too: a question asked of
             // the symbol (the Surface's) reads the contract, not the body.
-            for sym in self.symbols.iter().filter(|s| {
-                matches!(s.kind, SymKind::Sub | SymKind::Method)
-                    && matches!(s.detail, SymbolDetail::Sub { .. })
-                    && s.name == arm.name
-                    && s.package.as_deref() == Some(arm.class.as_str())
-            }) {
+            for sym in self.symbols.callables_in(&arm.name, Some(&arm.class)).filter(|s| matches!(s.detail, SymbolDetail::Sub { .. })) {
                 pending.push(Witness {
                     attachment: WitnessAttachment::Symbol(sym.id),
                     source: source.clone(),
@@ -935,22 +829,7 @@ impl<'a> Builder<'a> {
     /// a `has`). Then the local table is authoritative for the call's keys.
     fn declares_input(&self, owner: &HashKeyOwner) -> bool {
         let HashKeyOwner::Input { package, name, .. } = owner else { return false };
-        let ix = self.input_keys();
-        let declares = ix.declares_keys_of(owner)
-            || ix.callables_named(name).iter().any(|id| self.symbols[id.0 as usize].package.as_deref() == package.as_deref());
-        // The index is the symbol table's own answer: the suite checks it
-        // against the scan it stands for.
-        #[cfg(test)]
-        assert_eq!(
-            declares,
-            self.symbols.iter().any(|s| match (&s.kind, &s.detail) {
-                (SymKind::Sub | SymKind::Method, _) => *s.name == **name && s.package.as_deref() == package.as_deref(),
-                (SymKind::HashKeyDef, SymbolDetail::HashKeyDef { owner: o, .. }) => self.as_registered(o) == *owner,
-                _ => false,
-            }),
-            "input index disagrees with the symbol table on {owner:?}",
-        );
-        declares
+        self.input_keys().declares_keys_of(owner) || !self.callables_declared(package.as_deref(), name).is_empty()
     }
 
     /// The keys a plugin says a method reads from the hash in a slot
@@ -973,9 +852,7 @@ impl<'a> Builder<'a> {
                 }
                 OverrideTarget::Sub { package, name } => (package.as_deref(), name.as_str(), None),
             };
-            let declared = self.symbols.iter().find(|s| {
-                matches!(s.kind, SymKind::Sub | SymKind::Method) && s.name == name && s.package.as_deref() == package
-            });
+            let declared = self.symbols.callables_in(name, package).next();
             let (owner, at, scope, pkg) = match declared {
                 Some(sub) => {
                     let SymbolDetail::Sub { params, .. } = &sub.detail else { continue };
@@ -996,7 +873,7 @@ impl<'a> Builder<'a> {
                     else {
                         continue;
                     };
-                    let Some(line) = self.symbols.iter().find(|s| s.kind == SymKind::Package && *s.name == **module) else {
+                    let Some(line) = self.symbols.types_named(module).find(|s| s.kind == SymKind::Package) else {
                         continue;
                     };
                     let owner = HashKeyOwner::named_input(Some(module.clone()), name);
@@ -1009,7 +886,7 @@ impl<'a> Builder<'a> {
                 }
                 let detail = SymbolDetail::HashKeyDef { owner: owner.clone(), is_dynamic: false };
                 let id = self.add_symbol_in_scope(scope, key.name, SymKind::HashKeyDef, at, at, detail, Namespace::Language, pkg.clone());
-                self.symbols[id.0 as usize].presentation.doc = key.doc;
+                self.symbols.edit(id, |s| s.presentation.doc = key.doc);
             }
         }
     }
@@ -1023,7 +900,7 @@ impl<'a> Builder<'a> {
     ///
     /// A sub whose every returned value is a hash literal, or a lexical only
     /// hash literals write, is marked `returns_own_keys`: the answer the key
-    /// chase would walk its bag for (`FileAnalysis::returned_keys_owner`).
+    /// chase would walk its bag for (`FileAnalysis::sub_returned_keys_owner`).
     pub(super) fn bind_returned_keys(&mut self) {
         use crate::model::witnesses::{Composite, WitnessAttachment, WitnessPayload};
         let mut returned: std::collections::HashMap<HashKeyOwner, HashKeyOwner> = std::collections::HashMap::new();
@@ -1089,9 +966,11 @@ impl<'a> Builder<'a> {
             *e = *e && mine;
         }
         for (sub, mine) in own {
-            if let SymbolDetail::Sub { returns_own_keys, .. } = &mut self.symbols[sub.0 as usize].detail {
+            self.symbols.edit(sub, |s| {
+                if let SymbolDetail::Sub { returns_own_keys, .. } = s.detail {
                 *returns_own_keys = mine;
-            }
+                }
+            });
         }
         if returned.is_empty() {
             return;
@@ -1106,7 +985,7 @@ impl<'a> Builder<'a> {
         }
         let mut minted: Vec<(String, Span, ScopeId, HashKeyOwner)> = Vec::new();
         let mut declared: std::collections::HashSet<(HashKeyOwner, String)> = std::collections::HashSet::new();
-        for r in self.refs.iter() {
+        for r in self.refs.every() {
             if !matches!(r.kind, RefKind::HashKeyAccess { .. }) {
                 continue;
             }
@@ -1129,9 +1008,11 @@ impl<'a> Builder<'a> {
 
     /// Give a lexical's key group a role the syntax names for it.
     fn give_group_role(&mut self, var: SymbolId, set: impl FnOnce(&mut crate::model::file_analysis::KeysOf)) {
-        if let SymbolDetail::Variable { keys_of, .. } = &mut self.symbols[var.0 as usize].detail {
+        self.symbols.edit(var, |s| {
+            if let SymbolDetail::Variable { keys_of, .. } = s.detail {
             set(keys_of.get_or_insert_with(Default::default));
-        }
+            }
+        });
     }
 
     pub(super) fn bind_collected_keys(&mut self) {
@@ -1139,7 +1020,7 @@ impl<'a> Builder<'a> {
         let mut declared: std::collections::HashSet<(HashKeyOwner, String)> = std::collections::HashSet::new();
         let mut minted: Vec<(String, Span, ScopeId, HashKeyOwner)> = Vec::new();
         let mut groups: std::collections::HashMap<(String, ScopeId), HashKeyOwner> = std::collections::HashMap::new();
-        for r in self.refs.iter() {
+        for r in self.refs.every() {
             if !matches!(r.kind, RefKind::HashKeyAccess { .. }) {
                 continue;
             }
@@ -1148,10 +1029,11 @@ impl<'a> Builder<'a> {
             let Some(callable) = scope.owner.map(|id| &self.symbols[id.0 as usize]) else { continue };
             let SymbolDetail::Sub { params, .. } = &callable.detail else { continue };
             // `%args` collects the names a call passes; `$o` (`$o->{key}`)
-            // holds the hash the argument at its place is.
+            // holds the hash the argument at its place is. A guessed head
+            // is the read's to settle, so the build keys no input off it.
             let slot = match params.iter().enumerate().find(|(_, p)| p.name == *name) {
                 Some((_, p)) if p.pass == ParamPass::RestNamed => InputSlot::Named,
-                Some((j, p)) if matches!(p.pass, ParamPass::Positional | ParamPass::Either) && !p.is_invocant => {
+                Some((j, p)) if matches!(p.pass, ParamPass::Positional | ParamPass::Either) && p.invocant == crate::model::file_analysis::Invocant::No => {
                     InputSlot::At(j as u16)
                 }
                 _ => continue,
@@ -1163,7 +1045,7 @@ impl<'a> Builder<'a> {
             groups.entry((name.clone(), *def_scope)).or_insert(owner);
         }
         for ((name, scope), owner) in groups {
-            let var = self.symbols.iter().find(|s| s.scope == scope && s.name == name && matches!(s.kind, SymKind::Variable)).map(|s| s.id);
+            let var = self.symbols.variables_named_in(&name, scope).find(|s| s.kind == SymKind::Variable).map(|s| s.id);
             if let Some(var) = var {
                 self.give_group_role(var, |k| k.input = Some(owner));
             }
@@ -1207,7 +1089,9 @@ impl<'a> Builder<'a> {
                 || (keyword.is_some() && stated.is_none())
                 || self.framework_read.contains(&args.id());
             let owner = HashKeyOwner::named_input(package, name);
-            let elsewhere = !framework && !self.declares_input(&owner);
+            // Where the callee's names begin past a guessed head is the
+            // read's to say.
+            let elsewhere = !framework && (!self.declares_input(&owner) || self.local_params_of(&owner).is_none());
             let gate = if elsewhere {
                 Gate::StrictOrDefer(owner, crate::model::witnesses::RefIdx(call as u32))
             } else {
@@ -1231,19 +1115,7 @@ impl<'a> Builder<'a> {
             Default::default()
         };
 
-        // Build variable def lookup
-        let mut var_defs: std::collections::HashMap<String, Vec<(ScopeId, SymbolId)>> =
-            std::collections::HashMap::new();
-        for sym in &self.symbols {
-            if matches!(sym.kind, SymKind::Variable | SymKind::Field) {
-                var_defs
-                    .entry(sym.name.clone())
-                    .or_default()
-                    .push((sym.scope, sym.id));
-            }
-        }
-
-        for r in self.refs.iter_mut() {
+        for r in self.refs.every_mut() {
             if let RefKind::HashKeyAccess { ref var_text, .. } = r.kind {
                 if r.hash_key_owner().is_some() { continue; }
 
@@ -1252,17 +1124,11 @@ impl<'a> Builder<'a> {
                 // The lexical the key's hash is. Whose keys they are — the
                 // class its type names — is read at query time, with the
                 // index (`FileAnalysis::key_owner`).
-                if let Some(defs) = var_defs.get(&vt) {
-                    // Find the innermost declaration before this ref
-                    for sid in crate::model::file_analysis::lookup_chain(&self.scopes, r.scope).scopes() {
-                        if let Some((def_scope, _sym_id)) = defs.iter().find(|(s, _)| *s == sid) {
-                            r.bind_hash_key_owner(HashKeyOwner::Variable {
-                                name: vt.clone(),
-                                def_scope: *def_scope,
-                            });
-                            break;
-                        }
-                    }
+                let declaring = crate::model::file_analysis::lookup_chain(&self.scopes, r.scope)
+                    .scopes()
+                    .find(|&scope| self.symbols.variables_named_in(&vt, scope).next().is_some());
+                if let Some(def_scope) = declaring {
+                    r.bind_hash_key_owner(HashKeyOwner::Variable { name: vt.clone(), def_scope });
                 }
 
                 // MEASUREMENT: a ref that reaches here with no owner is the
@@ -1272,7 +1138,7 @@ impl<'a> Builder<'a> {
                 // (nothing in this file could have attributed it).
                 if crate::util::ghost_stats::enabled() && r.hash_key_owner().is_none() {
                     let known_tc = typed_names.contains(&vt);
-                    let known_def = var_defs.contains_key(&vt);
+                    let known_def = self.symbols.named(&vt).any(|s| matches!(s.kind, SymKind::Variable | SymKind::Field));
                     crate::util::ghost_stats::count("unowned.total");
                     if crate::model::conventions::is_conventional_invocant_name(&vt) {
                         crate::util::ghost_stats::count("unowned.self_like");

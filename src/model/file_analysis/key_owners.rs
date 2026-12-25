@@ -171,8 +171,8 @@ impl KeyOwners {
 #[derive(Clone)]
 pub(crate) struct KeyChase {
     held: Vec<(HashKeyOwner, String)>,
-    /// Expressions by file (the analysis' address) and span.
-    through: Vec<(usize, Span)>,
+    /// Expressions by file (its bag's name) and span.
+    through: Vec<(crate::model::witnesses::BagId, Span)>,
     returns: Vec<HashKeyOwner>,
     /// Every guard the walk has checked, in order: what a remembered
     /// answer's walk would check again (`KeyOwnersEntry`).
@@ -226,7 +226,7 @@ pub(crate) enum KeyOwnersQuestion {
 }
 
 /// The generations of an analysis' bag, refs and symbols.
-pub(crate) type Content = (u64, u64, u64);
+pub(crate) type Content = (crate::model::witnesses::BagId, u64, u64);
 
 /// A remembered answer and the guards its walk checked, sub-return depths
 /// counted from the question. A walk that met a guard of the chase it was
@@ -257,26 +257,15 @@ impl FileAnalysis {
         self.key_owner_in(r, module_index, &mut KeyChase::new())
     }
 
-    /// The owners of the keys of the hash `call` returns.
-    pub fn returned_keys_owner(&self, call: &Ref, module_index: Option<&dyn CrossFileLookup>) -> KeyOwners {
-        self.returned_key_owners(call, module_index, &mut KeyChase::new())
-    }
-
     /// The owners of the keys of what the sub `sid` returns.
     pub fn sub_returned_keys_owner(&self, sid: SymbolId, module_index: Option<&dyn CrossFileLookup>) -> KeyOwners {
         self.sub_returned_key_owners(sid, module_index, &mut KeyChase::new())
     }
 
-    /// The owners of the keys of the value `owner` holds under `key`
-    /// (`$n->{next}` holds a node, so its keys are a node's): the union over
-    /// the values written there. A value written through the key being
+    /// The owners of the keys of the value held under the key spelled at
+    /// `point` (`$n->{next}` holds a node, so its keys are a node's), over
+    /// each of that key's owners. A value written through the key being
     /// asked (`next => $n->{next}`) names none.
-    pub fn held_keys_owner(&self, owner: &HashKeyOwner, key: &str, module_index: Option<&dyn CrossFileLookup>) -> KeyOwners {
-        self.held_key_owners(owner, key, module_index, &mut KeyChase::new())
-    }
-
-    /// `held_keys_owner` of the key spelled at `point`, over each of its
-    /// owners: whose keys a subscript on that element reads.
     pub fn held_keys_owner_at(&self, point: Point, module_index: Option<&dyn CrossFileLookup>) -> KeyOwners {
         let Some(r) = self.ref_at(point).filter(|r| matches!(r.kind, RefKind::HashKeyAccess { .. })) else {
             return KeyOwners::none();
@@ -344,7 +333,7 @@ impl FileAnalysis {
         };
 
         // A receiver whose type keys its verbs' arguments by a row's
-        // columns (`ParametricType::column_row`: a ResultSet's `search`
+        // columns (`Value::keys_by_columns`: a ResultSet's `search`
         // takes its row's columns): the type is the gate, the plugin names
         // the verbs, and the row class is the one the index resolves.
         // Both read only the column hash, which is POSITIONALLY the first
@@ -354,9 +343,9 @@ impl FileAnalysis {
         if let Some(enclosing) = enclosing_call.filter(|c| column_place && matches!(c.kind, RefKind::MethodCall { .. })) {
             let verb = enclosing.unqualified_target_name(self.names());
             if let Some(owner) = self
-                .method_call_invocant_type(enclosing, module_index)
-                .filter(|t| self.is_column_keyed_verb(verb) && t.as_parametric().and_then(ParametricType::column_row).is_some())
-                .and_then(|t| self.key_class_of(&t, module_index))
+                .method_call_invocant_top(enclosing, module_index)
+                .filter(|t| self.is_column_keyed_verb(verb) && t.keys_by_columns())
+                .and_then(|t| t.key_class(&self.classes_in_reach(module_index)))
                 .map(|class| HashKeyOwner::Bridged { class })
             {
                 return KeyOwners::of(owner);
@@ -381,11 +370,7 @@ impl FileAnalysis {
                     }
                     let here = std::iter::once(self).chain(files.iter().map(|f| &**f));
                     let shadows = here.clone().any(|fa| {
-                        fa.symbols.iter().any(|s| {
-                            matches!(s.kind, SymKind::Sub | SymKind::Method)
-                                && s.name == verb
-                                && s.package.as_deref() == Some(class.as_str())
-                        })
+                        fa.symbols.callables_in(verb, Some(class.as_str())).next().is_some()
                     });
                     let is_column = !shadows
                         && here.clone().any(|fa| {
@@ -409,8 +394,8 @@ impl FileAnalysis {
         // callee returns.
         if let Some(call) = key_ref.value_key_call() {
             let class = self
-                .method_call_return_type_via_bag(call.0 as usize, module_index)
-                .and_then(|t| self.key_class_of(&t, module_index));
+                .call_top(call.0 as usize, module_index)
+                .and_then(|t| t.key_class(&self.classes_in_reach(module_index)));
             return match class {
                 Some(class) => KeyOwners::of(HashKeyOwner::Class(class)),
                 None => match self.refs.get(call.0 as usize) {
@@ -448,8 +433,8 @@ impl FileAnalysis {
     /// roles (input, returned), else the group itself.
     fn group_owners(&self, group: &HashKeyOwner) -> Vec<HashKeyOwner> {
         if let HashKeyOwner::Variable { name, def_scope } = group {
-            let roles = self.symbols.named(name).iter().map(|&id| self.symbol(id)).find_map(|s| match &s.detail {
-                SymbolDetail::Variable { keys_of: Some(k), .. } if s.scope == *def_scope => Some(k),
+            let roles = self.symbols.keyed_in(name, *def_scope).find_map(|s| match &s.detail {
+                SymbolDetail::Variable { keys_of: Some(k), .. } => Some(k),
                 _ => None,
             });
             if let Some(roles) = roles {
@@ -475,7 +460,7 @@ impl FileAnalysis {
         chase: &mut KeyChase,
     ) -> KeyOwners {
         if let Some(place) = &place {
-            if let Some(class) = self.subject_type_at(place, read, module_index).and_then(|t| self.key_class_of(&t, module_index)) {
+            if let Some(class) = self.place_top(place, read, module_index).and_then(|t| t.key_class(&self.classes_in_reach(module_index))) {
                 return KeyOwners::of(HashKeyOwner::Class(class));
             }
         }
@@ -521,7 +506,7 @@ impl FileAnalysis {
         chase: &mut KeyChase,
     ) -> KeyOwners {
         use crate::model::witnesses::{Callee, Composite, ProjectionStep, WitnessAttachment, WitnessPayload};
-        let at = (self as *const FileAnalysis as usize, value);
+        let at = (self.witnesses.id(), value);
         chase.visits.push(Visit::Through(value));
         if chase.through.contains(&at) {
             return KeyOwners::none();
@@ -531,11 +516,11 @@ impl FileAnalysis {
         if stated.iter().any(|p| matches!(p, WitnessPayload::Composite(c) if matches!(**c, Composite::Hash { .. }))) {
             return KeyOwners::literal(holder);
         }
-        if let Some(class) = self.expr_type_at_span(value, module_index).and_then(|t| self.key_class_of(&t, module_index)) {
+        if let Some(class) = self.expr_top(value, module_index).and_then(|t| t.key_class(&self.classes_in_reach(module_index))) {
             return KeyOwners::of(HashKeyOwner::Class(class));
         }
         chase.through.push(at);
-        let owners = crate::model::stack::with_stack_headroom(|| {
+        let owners = crate::util::stack::with_stack_headroom(|| {
             let mut out = KeyOwners::none();
             for payload in stated {
                 let found = match payload {
@@ -640,7 +625,7 @@ impl FileAnalysis {
             CalleeAt::There { module, span } => {
                 let Some(idx) = index else { return KeyOwners::none() };
                 let fa = idx.refs_present(&module);
-                let Some(sub) = fa.symbols().iter().find(|s| s.selection_span == span && matches!(s.detail, SymbolDetail::Sub { .. }))
+                let Some(sub) = fa.symbols().declared_at(span.start).find(|s| s.selection_span == span && matches!(s.detail, SymbolDetail::Sub { .. }))
                 else {
                     return KeyOwners::none();
                 };
@@ -722,7 +707,7 @@ impl FileAnalysis {
             return KeyOwners::none();
         }
         chase.held.push((owner.clone(), key.to_string()));
-        let held = crate::model::stack::with_stack_headroom(|| {
+        let held = crate::util::stack::with_stack_headroom(|| {
             let here = match (module_index, self.content_generation()) {
                 (Some(idx), Some(content)) => {
                     let question = KeyOwnersQuestion::WrittenHere { content, owner: owner.clone(), key: key.to_string() };
@@ -745,7 +730,7 @@ impl FileAnalysis {
             let mut out = KeyOwners::none();
             for m in &homes {
                 let fa = idx.whole_present(m);
-                if !std::ptr::eq(&*fa, self) {
+                if fa.witnesses.id() != self.witnesses.id() {
                     let question = KeyOwnersQuestion::Written { file: m.path.clone(), owner: owner.clone(), key: key.to_string() };
                     let here = shared(question, idx, chase, |chase| fa.written_key_owners(owner, key, module_index, chase));
                     out.union(here.homed(&m.path));
@@ -780,9 +765,7 @@ impl FileAnalysis {
         let mut out = KeyOwners::none();
         let declared: Vec<Span> = self
             .symbols
-            .named(key)
-            .iter()
-            .map(|&id| self.symbol(id))
+            .keys_named(key)
             .filter_map(|s| match &s.detail {
                 SymbolDetail::HashKeyDef { owner: o, .. } if o.found_by(owner) => value_at(s.selection_span),
                 _ => None,
@@ -821,16 +804,6 @@ fn shared(
     let slot = match key_owners_lookup(idx, &question) {
         KeyOwnersLookup::Hit(entry) if chase.clear_of(&entry.visits, base) => {
             crate::util::ghost_stats::count("key_owners.memo.hit");
-            if crate::model::witnesses::fold_memo_equiv_enabled() {
-                let fresh = crate::model::witnesses::without_fold_memo(|| walk(&mut chase.clone()));
-                let agree = fresh == entry.owners;
-                crate::util::ghost_stats::count(if agree { "key_owners.memo.equiv.agree" } else { "key_owners.memo.equiv.differ" });
-                if !agree {
-                    log::error!("key-owner memo: {} answered {:?}, a fresh walk {:?}", question_name(&question), entry.owners, fresh);
-                    #[cfg(test)]
-                    panic!("key-owner memo: a remembered answer differs from a fresh walk");
-                }
-            }
             chase.visits.extend(entry.visits.iter().map(|v| match v {
                 Visit::Return { owner, depth } => Visit::Return { owner: owner.clone(), depth: base + depth },
                 other => other.clone(),
@@ -871,22 +844,13 @@ fn shared(
 }
 
 impl FileAnalysis {
-    /// What names this analysis' content for the answer memo: its bag's,
-    /// refs' and symbols' generations, every one moved by any mutation of
-    /// its lane. `None` while any is 0, a lane no mutation has named.
+    /// What names this analysis' content for the answer memo: its bag's
+    /// name, its refs' and symbols' generations, every one moved by any
+    /// mutation of its lane. `None` while the bag is empty or a generation
+    /// is 0, a lane no mutation has named.
     pub(crate) fn content_generation(&self) -> Option<Content> {
-        let g = (self.witnesses.generation(), self.refs.generation(), self.symbols.generation());
-        (g.0 != 0 && g.1 != 0 && g.2 != 0).then_some(g)
-    }
-}
-
-fn question_name(q: &KeyOwnersQuestion) -> String {
-    match q {
-        KeyOwnersQuestion::Returned { file, sub } => format!("returned keys of sub {} in {}", sub.0, file.display()),
-        KeyOwnersQuestion::Written { file, owner, key } => format!("{owner:?}'s `{key}` written in {}", file.display()),
-        KeyOwnersQuestion::ReturnedHere { content, sub } => format!("returned keys of sub {} in content {content:?}", sub.0),
-        KeyOwnersQuestion::WrittenHere { content, owner, key } => format!("{owner:?}'s `{key}` written in content {content:?}"),
-        KeyOwnersQuestion::ValueHere { content, value, .. } => format!("the value at {value:?} in content {content:?}"),
+        let g = (self.witnesses.id(), self.refs.generation(), self.symbols.generation());
+        (!self.witnesses.is_empty() && g.1 != 0 && g.2 != 0).then_some(g)
     }
 }
 

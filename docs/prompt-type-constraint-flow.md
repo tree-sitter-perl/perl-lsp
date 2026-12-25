@@ -300,8 +300,8 @@ guard is a property of the callee symbol**: the mint for `is_X` carries
 carries `asserts: true`, and `recognize_guards`' function-call arm does
 `find_callee_symbol(name)` and asks the symbol. Storage: a `Fact { family:
 "type_guard", .. }` witness on `Symbol(sid)` pushed by `plugin_emit`
-(the bag already carries per-symbol facts and `ReducedValue::FactMap`
-reads them), or a field beside `is_constant` on `SymbolDetail::Sub` —
+(the bag already carries per-symbol facts; reading one back needs a
+`ReducedValue` variant for it), or a field beside `is_constant` on `SymbolDetail::Sub` —
 pick whichever the recognizer can read cheapest at walk time; the fact
 form needs no `FileAnalysis` field and no `surface_feed` decision.
 

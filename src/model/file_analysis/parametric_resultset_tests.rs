@@ -109,7 +109,7 @@ $schema->resultset('Schema::Result::Users');
         .expect("resultset MethodCall ref");
 
     let ty = fa
-        .method_call_return_type_via_bag(rs_idx, None)
+        .call_value_type(rs_idx, None)
         .expect("resultset's return type is bag-resolvable");
 
     match ty {
@@ -466,7 +466,7 @@ my $name = $schema->resultset('Schema::Result::Users')->find(1)->name;
         .refs
         .iter()
         .find(|r| matches!(&r.kind, RefKind::MethodCall { invocant, .. }
-            if invocant.text().ends_with("->find(1)"))
+            if *invocant == crate::model::conventions::Invocant::Expr)
             && r.target_name == "name")
         .expect("trailing ->name MethodCall ref");
     assert!(
@@ -1433,12 +1433,14 @@ my $n = $by_moniker->first->name;
 /// which would otherwise read `<Product>` as an HTML tag and drop it.
 #[test]
 fn a_parameterised_type_is_markdown_prose_in_hover() {
-    use crate::model::file_analysis::{callable_hover_tail, markdown_prose};
+    use crate::model::file_analysis::{markdown_prose, Shown};
+    let row = Shown::from(InferredType::Parametric(ParametricType::Row { moniker: "Product".into(), schema: None }));
+    let fa = parse("1;\n");
     assert_eq!(markdown_prose("Shop::Cart"), "Shop::Cart");
     assert_eq!(markdown_prose("Row<Product>"), "Row&lt;Product>");
     assert_eq!(markdown_prose("Box<int&>"), "Box&lt;int&amp;>");
     assert_eq!(
-        callable_hover_tail(Some(("class", "Box<int>")), Some("Row<Product>"), None, None, None),
+        fa.callable_hover_tail(Some(("class", "Box<int>")), Some(&row), None, None),
         "\n\n*class Box&lt;int>*\n\n*returns: Row&lt;Product>*"
     );
 }

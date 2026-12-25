@@ -52,7 +52,7 @@ struct CandidateKey {
     path: u32,
     attachment: WitnessAttachment,
     receiver: Option<String>,
-    arity: Option<u32>,
+    arity: ArgCount,
     /// A callable's arms can turn on the caller's demand, so two demands
     /// are two answers.
     demand: Option<super::CallDemand>,
@@ -72,7 +72,7 @@ struct CandidateKey {
 pub struct ConsultVerdictKey {
     pub attachment: WitnessAttachment,
     pub receiver: Option<String>,
-    pub arity: Option<u32>,
+    pub arity: ArgCount,
     pub demand: Option<super::CallDemand>,
     /// `CallArgs::types_key`.
     pub args: Option<super::reducers::ArgTypes>,
@@ -94,6 +94,7 @@ impl ConsultVerdictKey {
 }
 
 struct SessionState {
+    id: SessionId,
     /// Data address of the lookup this session was opened on. Entries are
     /// only valid under it (see the visibility-scope gate above).
     index_id: usize,
@@ -141,9 +142,12 @@ pub struct SessionStats {
     pub consults: u64,
     /// Candidate evaluations answered from the memo.
     pub hits: u64,
+    /// Consults refused once the budget was gone.
+    pub refusals: u64,
 }
 
 thread_local! {
+    static NEXT_SESSION: std::cell::Cell<SessionId> = const { std::cell::Cell::new(SessionId::MIN) };
     static SESSION: RefCell<Option<SessionState>> = const { RefCell::new(None) };
     /// Degradation verdict of the walk that just CLOSED on this thread.
     /// `references` returns `Location[]` — the protocol has no
@@ -159,19 +163,15 @@ thread_local! {
 /// this is ~two orders of margin over a healthy query and still bounds
 /// the pathological one. `PERL_LSP_RESOLVE_FUEL=0` disables the budget.
 fn default_fuel() -> u64 {
-    std::env::var("PERL_LSP_RESOLVE_FUEL")
-        .ok()
-        .and_then(|v| v.parse::<u64>().ok())
+    crate::util::settings::Budget::ResolveFuel
+        .number()
         .map(|v| if v == 0 { u64::MAX } else { v })
         .unwrap_or(5_000_000)
 }
 
 /// Wall-clock half of the budget. `0` = unbounded.
 fn default_budget_ms() -> u64 {
-    std::env::var("PERL_LSP_RESOLVE_BUDGET_MILLISECONDS")
-        .ok()
-        .and_then(|v| v.parse::<u64>().ok())
-        .unwrap_or(30_000)
+    crate::util::settings::Budget::ResolveMilliseconds.number().unwrap_or(30_000)
 }
 
 /// RAII handle. Only the OUTERMOST guard owns the session — a nested
@@ -179,20 +179,6 @@ fn default_budget_ms() -> u64 {
 /// than resetting the memo mid-walk.
 pub struct ResolutionSession {
     owns: bool,
-}
-
-/// Run `f` with no session open, the enclosing one set aside and restored
-/// on drop: the fold memo's control arm, whose answers must not come back out
-/// of a session the shared arm filled.
-pub(crate) fn without_session<R>(f: impl FnOnce() -> R) -> R {
-    struct Restore(Option<SessionState>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            SESSION.with(|s| *s.borrow_mut() = self.0.take());
-        }
-    }
-    let _restore = Restore(SESSION.with(|s| s.borrow_mut().take()));
-    f()
 }
 
 impl ResolutionSession {
@@ -219,6 +205,7 @@ impl ResolutionSession {
                 return ResolutionSession { owns: false };
             }
             *slot = Some(SessionState {
+                id: NEXT_SESSION.with(|n| n.replace(n.get().saturating_add(1))),
                 index_id: id,
                 epoch,
                 paths: HashMap::new(),
@@ -415,7 +402,7 @@ pub(super) fn visible_def_candidates(
 /// one served without it are two effects for one question, and the read
 /// audit then sees a binder difference that is only this memo's.
 /// `None`: no walk made it (a baked answer, a pre-filter skip, a sweep
-/// verdict), or the read-keyed layer is off (`registry::read_keyed_on`).
+/// verdict).
 #[derive(Clone)]
 pub(super) struct CandidateAnswer {
     pub value: Arc<ReducedValue>,
@@ -534,15 +521,17 @@ pub(super) fn budget_available(idx: &dyn CrossFileLookup) -> bool {
     .unwrap_or(true)
 }
 
-/// Has this walk run out of consult budget? `budget_available` without its
-/// side effects, for a caller deciding whether an answer is whole.
-/// No walk open (or one on another lookup) has no budget to spend.
-pub(super) fn budget_spent(idx: &dyn CrossFileLookup) -> bool {
-    let id = idx.identity();
+/// One session on this thread, told apart from every other it has opened.
+pub(super) type SessionId = std::num::NonZeroU64;
+
+/// The open session, once its budget is gone: from then until it closes it
+/// refuses every consult asked of it.
+pub(super) fn refusing() -> Option<SessionId> {
     SESSION.with(|s| {
-        s.borrow().as_ref().filter(|st| st.index_id == id).is_some_and(|st| {
-            st.exhausted || st.fuel == 0 || st.deadline.is_some_and(|d| std::time::Instant::now() >= d)
-        })
+        s.borrow()
+            .as_ref()
+            .filter(|st| st.fuel == 0 || st.deadline.is_some_and(|d| std::time::Instant::now() >= d))
+            .map(|st| st.id)
     })
 }
 
@@ -557,6 +546,7 @@ fn note_exhausted(st: &mut SessionState, out_of_time: bool) {
             if out_of_time { "time" } else { "consults" },
         );
     }
+    st.stats.refusals += 1;
     crate::util::ghost_stats::count("session.budget_exhausted");
     // Per-file companion: exhaustion degrades this FILE's answers to an
     // under-approximation, silently. The aggregate says it happened; only
@@ -614,12 +604,10 @@ thread_local! {
 pub struct SweepReceivers(());
 
 impl SweepReceivers {
-    /// Open the memo. `PERL_LSP_NO_SWEEP_RECEIVERS=1` leaves it shut (A/B).
+    /// Open the memo.
     pub fn open() -> Self {
-        if std::env::var("PERL_LSP_NO_SWEEP_RECEIVERS").as_deref() != Ok("1") {
-            if let Ok(mut slot) = SWEEP_RECEIVERS.write() {
-                *slot = Some(SweepReceiverMemo::default());
-            }
+        if let Ok(mut slot) = SWEEP_RECEIVERS.write() {
+            *slot = Some(SweepReceiverMemo::default());
         }
         SweepReceivers(())
     }
@@ -663,14 +651,7 @@ impl SweepReceivers {
         };
         once.get_or_init(|| {
             crate::util::ghost_stats::count("sweep.receiver_file_pass");
-            FILE_PASS_RUNNING.with(|r| r.set(true));
-            struct Reset;
-            impl Drop for Reset {
-                fn drop(&mut self) {
-                    FILE_PASS_RUNNING.with(|r| r.set(false));
-                }
-            }
-            let _reset = Reset;
+            let _running = crate::util::hold::hold(&FILE_PASS_RUNNING, true);
             pass();
         });
     }

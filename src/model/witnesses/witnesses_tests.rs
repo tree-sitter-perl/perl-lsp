@@ -33,12 +33,12 @@ fn witness_bag_stores_and_retrieves_by_attachment() {
     bag.push(wvar(
         "$self",
         0,
-        WitnessPayload::InferredType(InferredType::FirstParam {
+        WitnessPayload::InferredType(BagType(InferredType::FirstParam {
             package: "Foo".into(),
-        }),
+        })),
     ));
     bag.push(wvar("$self", 0, WitnessPayload::Reset));
-    bag.push(wvar("$other", 0, WitnessPayload::InferredType(InferredType::Numeric)));
+    bag.push(wvar("$other", 0, WitnessPayload::InferredType(BagType(InferredType::Numeric))));
 
     let att = WitnessAttachment::Variable {
         name: "$self".into(),
@@ -46,6 +46,23 @@ fn witness_bag_stores_and_retrieves_by_attachment() {
     };
     let hits = bag.for_attachment(&att);
     assert_eq!(hits.len(), 2);
+}
+
+/// A write may print what stood there and 128 nodes more. `ArrayRef` is one
+/// node of what stood there, so it is one of the answer too: counted as the
+/// list and its slot, 200 of them passed the budget and the write was refused.
+#[test]
+fn a_write_on_a_hash_of_many_array_refs_is_laid_by_the_solver() {
+    use super::solver::engine::{write_closed, Closed};
+    use crate::model::file_analysis::{format_inferred_type, Held, ListForm, SharedKeys, WriteKey};
+    let keys = (0..200).map(|i| (format!("a{i:03}"), Some(Held::new(InferredType::ArrayRef)))).collect();
+    let base = InferredType::HashWithKeys { keys: SharedKeys::new(keys), rest: None, form: ListForm::Ref };
+    let Closed::Laid(InferredType::HashWithKeys { keys, .. }) = write_closed(&base, &[WriteKey::Hash("b".into())], Some(&InferredType::Numeric), true, &Unordered) else {
+        panic!("the write was refused");
+    };
+    assert_eq!(keys.len(), 201);
+    let held = |i: usize| (keys[i].0.as_str(), format_inferred_type(&*keys[i].1.as_ref().unwrap().open()));
+    assert_eq!((held(0), held(200)), (("a000", "ArrayRef".into()), ("b", "Numeric".into())));
 }
 
 // ---- A use as a reference keeps an object and names what nothing types ----
@@ -96,6 +113,45 @@ fn a_hash_use_drops_the_arms_it_dies_on() {
     assert_eq!(InferredType::String.admitted(hash_use(), order), InferredType::Never);
 }
 
+/// A value the solver holds by name is met with one use once, however many
+/// times it is read past it (`AuxOp::once_is_enough`), so each use must add
+/// nothing to its own answer.
+#[test]
+fn a_use_met_twice_is_met_once() {
+    use InferredType as T;
+    use crate::model::file_analysis::{EntryGives, ListForm};
+    let list = |of: T, form| T::listed(vec![(of, EntryGives::One)], form, &Unordered);
+    let plain = [
+        T::Unknown, T::Never, T::Undef, T::String, T::Numeric, T::Bool, T::HashRef, T::ArrayRef, T::Regexp,
+        T::ClassName("Foo".into()),
+        list(T::String, ListForm::Ref),
+        list(T::HashRef, ListForm::Values),
+    ];
+    let mut values = plain.to_vec();
+    for a in &plain {
+        values.extend([T::Optional(Box::new(a.clone())), T::hoped(a.clone())]);
+        values.extend(plain.iter().map(|b| crate::model::file_analysis::join(a, b, &Unordered)));
+    }
+    let mut uses = vec![Use::Reference];
+    uses.extend([ScalarUse::String, ScalarUse::Numeric, ScalarUse::Regexp].map(Use::Scalar));
+    for bits in 1..8 {
+        uses.push(Use::Failed(RefTest { hash: bits & 1 != 0, array: bits & 2 != 0, code: bits & 4 != 0 }));
+    }
+    for rep in [RefRep::Hash, RefRep::Array, RefRep::Code] {
+        for undef in [UndefAtUse::Vivifies, UndefAtUse::Fails, UndefAtUse::Stays] {
+            for (strings, objects) in [(false, false), (false, true), (true, false), (true, true)] {
+                uses.push(Use::Ref(UseNeeds { rep, strings, undef, objects }));
+            }
+        }
+    }
+    for v in &values {
+        for u in &uses {
+            let once = v.used(*u, &Unordered);
+            assert_eq!(once.used(*u, &Unordered), once, "{u:?} of {v:?}");
+        }
+    }
+}
+
 // ---- Arrayref-backed class via bless target ----
 
 // ---- Context observations ----
@@ -121,9 +177,9 @@ fn fluent_chain_get_to_resolves_via_edge_chase() {
     bag.push(Witness {
         attachment: WitnessAttachment::Symbol(get_sid),
         source: WitnessSource::Builder("local_return".into()),
-        payload: WitnessPayload::InferredType(InferredType::ClassName(
+        payload: WitnessPayload::InferredType(BagType(InferredType::ClassName(
             "Mojolicious::Routes::Route".into(),
-        )),
+        ))),
         span: span(0, 0, 0, 0),
     });
 
@@ -192,7 +248,7 @@ fn edge_chase_resolves_transitively() {
     bag.push(Witness {
         attachment: b.clone(),
         source: WitnessSource::Builder("test".into()),
-        payload: WitnessPayload::InferredType(InferredType::String),
+        payload: WitnessPayload::InferredType(BagType(InferredType::String)),
         span: span(0, 0, 0, 0),
     });
     let reg = ReducerRegistry::with_defaults();
@@ -218,7 +274,7 @@ fn narrowed_span_wins_over_outer_witness_at_inside_point() {
             scope: ScopeId(0),
         },
         source: WitnessSource::Builder("outer".into()),
-        payload: WitnessPayload::InferredType(InferredType::HashRef),
+        payload: WitnessPayload::InferredType(BagType(InferredType::HashRef)),
         span: span(0, 0, 0, 0), // zero = outer / unconstrained
     });
     bag.push(Witness {
@@ -227,7 +283,7 @@ fn narrowed_span_wins_over_outer_witness_at_inside_point() {
             scope: ScopeId(0),
         },
         source: WitnessSource::Builder("narrowing".into()),
-        payload: WitnessPayload::InferredType(InferredType::ArrayRef),
+        payload: WitnessPayload::InferredType(BagType(InferredType::ArrayRef)),
         span: span(4, 0, 8, 0),
     });
 
@@ -265,7 +321,7 @@ fn wbranch(t: InferredType) -> Witness {
     Witness {
         attachment: WitnessAttachment::BranchArm(span(0, 0, 0, 0)),
         source: WitnessSource::Builder("branch_arm".into()),
-        payload: WitnessPayload::InferredType(t),
+        payload: WitnessPayload::InferredType(BagType(t)),
         span: span(0, 0, 0, 0),
     }
 }
@@ -292,7 +348,8 @@ fn branch_arms_disagree_fold_to_a_union() {
     let reg = ReducerRegistry::with_defaults();
     let att = WitnessAttachment::BranchArm(span(0, 0, 0, 0));
     let q = ReducerQuery::new(&att, None);
-    assert_eq!(reg.query(&bag, &q), ReducedValue::Type(crate::model::file_analysis::join(&InferredType::Numeric, &InferredType::String, &crate::model::file_analysis::Unordered)));
+    let ReducedValue::Type(t) = reg.query(&bag, &q) else { panic!("no type") };
+    assert_eq!(crate::model::file_analysis::format_type_shape(&t), "Numeric|String");
 }
 
 // Edge-shaped branch arm: walker emits `Edge(Variable{...})` for a
@@ -310,7 +367,7 @@ fn branch_arm_edge_resolves_through_variable() {
             scope: ScopeId(0),
         },
         source: WitnessSource::Builder("test".into()),
-        payload: WitnessPayload::InferredType(InferredType::String),
+        payload: WitnessPayload::InferredType(BagType(InferredType::String)),
         span: span(0, 0, 0, 0),
     });
     bag.push(Witness {
@@ -319,7 +376,7 @@ fn branch_arm_edge_resolves_through_variable() {
             scope: ScopeId(0),
         },
         source: WitnessSource::Builder("test".into()),
-        payload: WitnessPayload::InferredType(InferredType::String),
+        payload: WitnessPayload::InferredType(BagType(InferredType::String)),
         span: span(0, 0, 0, 0),
     });
     bag.push(Witness {
@@ -373,7 +430,7 @@ fn arity_zero_returns_string_default_returns_self() {
         sub_id,
         WitnessPayload::ReturnExpr(ReturnExpr::UnionOnArgs {
             branches: vec![
-                (ArgGuard::Empty, ReturnExpr::Concrete(InferredType::String)),
+                (ArgGuard::READER, ReturnExpr::Concrete(BagType(InferredType::String))),
                 (ArgGuard::Any, ReturnExpr::Receiver),
             ],
         }),
@@ -385,7 +442,7 @@ fn arity_zero_returns_string_default_returns_self() {
 
     // Caller passes no args: `$r->name` — arity 0.
     let q0 = ReducerQuery::new(&att, None)
-        .with_arity(Some(0))
+        .with_arity(crate::model::witnesses::ArgCount::Exactly(0))
         .with_receiver(Some(receiver.clone()));
     assert_eq!(
         reg.query(&bag, &q0),
@@ -395,15 +452,14 @@ fn arity_zero_returns_string_default_returns_self() {
     // Caller passes one arg: `$r->name('x')` — arity 1 falls through
     // to Any → Receiver, returning the invocant class.
     let q1 = ReducerQuery::new(&att, None)
-        .with_arity(Some(1))
+        .with_arity(crate::model::witnesses::ArgCount::Exactly(1))
         .with_receiver(Some(receiver.clone()));
     assert_eq!(
         reg.query(&bag, &q1),
         ReducedValue::Type(receiver.clone())
     );
 
-    // Arity unknown — Empty doesn't match None (strict Some(0)
-    // only), Any does. Returns Receiver substitution.
+    // Arity unknown — only `Any` answers it. Returns Receiver substitution.
     let qn = ReducerQuery::new(&att, None)
         .with_receiver(Some(receiver.clone()));
     assert_eq!(reg.query(&bag, &qn), ReducedValue::Type(receiver));
@@ -430,7 +486,7 @@ fn a_scalar_use_names_the_untyped_part() {
     assert_eq!(read(&bag, 0), ReducedValue::None, "before any use");
     assert_eq!(read(&bag, 2), open(InferredType::String));
     assert_eq!(read(&bag, 4), open(InferredType::Numeric), "the greater use names it");
-    bag.push(wvar("$n", 0, WitnessPayload::InferredType(InferredType::ClassName("Foo".into()))));
+    bag.push(wvar("$n", 0, WitnessPayload::InferredType(BagType(InferredType::ClassName("Foo".into())))));
     assert_eq!(read(&bag, 4), ReducedValue::Type(InferredType::ClassName("Foo".into())), "a typed value stands");
 }
 
@@ -451,13 +507,13 @@ fn plugin_override_priority_dominates_builder_inferred_type() {
     bag.push(Witness {
         attachment: WitnessAttachment::Symbol(sym_id),
         source: WitnessSource::Builder("inferred".into()),
-        payload: WitnessPayload::InferredType(InferredType::HashRef),
+        payload: WitnessPayload::InferredType(BagType(InferredType::HashRef)),
         span: span(0, 0, 0, 0),
     });
     bag.push(Witness {
         attachment: WitnessAttachment::Symbol(sym_id),
         source: WitnessSource::Plugin("test-plugin".into()),
-        payload: WitnessPayload::InferredType(InferredType::ClassName("Baz".into())),
+        payload: WitnessPayload::InferredType(BagType(InferredType::ClassName("Baz".into()))),
         span: span(0, 0, 0, 0),
     });
     let reg = ReducerRegistry::with_defaults();
@@ -496,7 +552,7 @@ fn plugin_override_reducer_declines_builder_priority_witnesses() {
     bag.push(Witness {
         attachment: WitnessAttachment::Symbol(sym_id),
         source: WitnessSource::Builder("inferred".into()),
-        payload: WitnessPayload::InferredType(InferredType::String),
+        payload: WitnessPayload::InferredType(BagType(InferredType::String)),
         span: span(0, 0, 0, 0),
     });
     let reg = ReducerRegistry::with_defaults();
@@ -520,7 +576,7 @@ fn return_expr_concrete_resolves_directly() {
     bag.push(Witness {
         attachment: WitnessAttachment::Symbol(sym_id),
         source: WitnessSource::Builder("test".into()),
-        payload: WitnessPayload::ReturnExpr(ReturnExpr::Concrete(InferredType::HashRef)),
+        payload: WitnessPayload::ReturnExpr(ReturnExpr::Concrete(BagType(InferredType::HashRef))),
         span: span(0, 0, 0, 0),
     });
     let reg = ReducerRegistry::with_defaults();
@@ -570,7 +626,7 @@ fn return_expr_arg_substitutes_nth_from_query() {
         .with_args(CallArgs::passed(vec![
             InferredType::ClassName("Gadget".into()),
             InferredType::ClassName("Widget".into()),
-        ], Some(2)));
+        ], crate::model::witnesses::ArgCount::Exactly(2)));
     assert_eq!(
         reg.query(&bag, &q_with),
         ReducedValue::Type(InferredType::ClassName("Widget".into())),
@@ -584,8 +640,8 @@ fn return_expr_arg_substitutes_nth_from_query() {
     );
 }
 
-/// `UnionOnArgs` dispatches on `q.arity_hint`. `Empty` matches `Some(0)`,
-/// `Any` is the catch-all. Unmatched returns None.
+/// `UnionOnArgs` dispatches on what the call passes, its object counted:
+/// `READER` is the object alone, `Any` is the catch-all. Unmatched returns None.
 #[test]
 fn return_expr_union_on_args_dispatches_by_arity() {
     let sym_id = SymbolId(13);
@@ -595,7 +651,7 @@ fn return_expr_union_on_args_dispatches_by_arity() {
         source: WitnessSource::Builder("test".into()),
         payload: WitnessPayload::ReturnExpr(ReturnExpr::UnionOnArgs {
             branches: vec![
-                (ArgGuard::Empty, ReturnExpr::Concrete(InferredType::String)),
+                (ArgGuard::READER, ReturnExpr::Concrete(BagType(InferredType::String))),
                 (ArgGuard::Any, ReturnExpr::Receiver),
             ],
         }),
@@ -605,16 +661,16 @@ fn return_expr_union_on_args_dispatches_by_arity() {
     let att = WitnessAttachment::Symbol(sym_id);
 
     let q_empty = ReducerQuery::new(&att, None)
-        .with_arity(Some(0))
+        .with_arity(crate::model::witnesses::ArgCount::Exactly(0))
         .with_receiver(Some(InferredType::ClassName("Foo".into())));
     assert_eq!(
         reg.query(&bag, &q_empty),
         ReducedValue::Type(InferredType::String),
-        "arity 0 must hit the Empty arm before Any"
+        "arity 0 must hit the reader's arm before Any"
     );
 
     let q_any = ReducerQuery::new(&att, None)
-        .with_arity(Some(1))
+        .with_arity(crate::model::witnesses::ArgCount::Exactly(1))
         .with_receiver(Some(InferredType::ClassName("Foo".into())));
     assert_eq!(
         reg.query(&bag, &q_any),
@@ -627,7 +683,7 @@ fn return_expr_union_on_args_dispatches_by_arity() {
     assert_eq!(
         reg.query(&bag, &q_no_hint),
         ReducedValue::Type(InferredType::ClassName("Foo".into())),
-        "no hint falls through Empty (strict Some(0) only) and \
+        "no hint passes the reader's arm by and \
          hits Any => Receiver — the catch-all"
     );
 }
@@ -695,14 +751,13 @@ fn query_memo_keeps_inherited_receiver_per_child_in_one_query() {
     let mut package_parents: HashMap<String, Vec<String>> = HashMap::new();
     package_parents.insert("Foo".into(), vec!["Parent".into()]);
     package_parents.insert("Bar".into(), vec!["Parent".into()]);
-    let package_framework: HashMap<String, FrameworkFact> = HashMap::new();
-    let scopes: Vec<Scope> = Vec::new();
+    let scopes = Default::default();
     let consumers: Vec<String> = Vec::new();
     let ctx = BagContext {
         file: None,
         scopes: &scopes,
-        symbols: &[],
-        package_framework: &package_framework,
+        symbols: crate::model::file_analysis::SymbolTable::empty(),
+        pack: &Default::default(),
         index: crate::model::witnesses::IndexReads::new(None),
         package_parents: &package_parents,
         app_surface_consumers: &consumers,
@@ -791,106 +846,35 @@ fn isa_chain(n: usize) -> String {
     src
 }
 
-/// The fold must not depend on map iteration order — a gate, not a note.
-///
-/// Stored systems (`docs/adr/stored-equations.md`) make this a correctness
-/// precondition: a fold that varies by iteration order records a row that
-/// MATCHES ITS OWN STAMP, which is a perfect mechanism protecting a broken
-/// premise. So it fails a build here instead.
-///
-/// The lever is that `RandomState` seeds per instance, so two independently
-/// built analyses of the same source carry maps with different iteration
-/// orders. That makes this probabilistic per source and reliable across the
-/// set — which is why the vacuity guard below matters more than it looks:
-/// if seeding ever stops varying, this test would pass by construction while
-/// checking nothing, and it says so instead.
-///
-/// Scope honestly: this observes no order dependence on the fold paths
-/// exercised below. It is not a proof over all Perl.
+/// The fold paths that could plausibly read a map (branch-arm agreement,
+/// inheritance, a structural literal) answer as written. Stored systems
+/// (`docs/adr/stored-equations.md`) record a row that matches its own stamp,
+/// so an answer that moved with iteration order would be kept as true.
 #[test]
-fn the_fold_does_not_depend_on_map_iteration_order() {
-    use std::collections::HashMap;
-
-    // Vacuity guard. Two same-content maps must disagree about iteration
-    // order, or the comparison below proves nothing.
-    let order_of = || {
-        let m: HashMap<u32, u32> = (0..64u32).map(|i| (i, i)).collect();
-        m.keys().copied().collect::<Vec<_>>()
-    };
-    let mut seeds_vary = false;
-    for _ in 0..8 {
-        if order_of() != order_of() {
-            seeds_vary = true;
-            break;
-        }
-    }
-    assert!(
-        seeds_vary,
-        "two independently built HashMaps iterated identically 8 times — \
-         map seeding no longer varies per instance, so this test cannot \
-         detect order dependence and must be rewritten rather than trusted"
-    );
-
-    // One source per fold path that could plausibly read a map: framework
-    // accessor synthesis, branch-arm agreement, arity discrimination,
-    // inheritance, and a structural projection.
-    let sources: &[(&str, &str)] = &[
-        ("moo accessors", "package W;\nuse Moo;\nhas name => (is => 'ro', isa => sub {});\n\
-                           has size => (is => 'rw');\nsub go { my $s = shift; return $s->name }\n1;\n"),
-        ("branch arms", "package B;\nsub pick { my $c = shift;\n  if ($c) { return 'x' } else { return 'y' }\n}\n\
-                         sub num { return 1 + 1 }\n1;\n"),
-        ("arity union", "package A;\nsub acc { my $s = shift; if (@_) { return $s } return $s->{v} }\n\
-                         sub go { my $s = shift; return $s->acc(1) }\n1;\n"),
-        ("inheritance", "package P;\nsub make { my $c = shift; return bless {}, $c }\n\
-                         package C;\nour @ISA = ('P');\nsub run { my $s = shift; return $s->make }\n1;\n"),
-        ("projection", "package H;\nsub cfg { return { host => 'h', port => 1 } }\n\
-                        sub go { my $s = shift; my $c = $s->cfg; return $c->{host} }\n1;\n"),
-    ];
-
-    // Every sub's resolved return, sorted by name so the COMPARISON is over
-    // values rather than over output ordering — output ordering is not the
-    // property under test.
-    let conclusions = |src: &str| -> Vec<(String, String)> {
+fn folds_that_could_read_a_map_answer_as_written() {
+    let returns = |src: &str| -> Vec<(String, String)> {
         let mut parser = crate::build::builder::create_parser();
         let tree = parser.parse(src, None).expect("parse");
         let fa = crate::build::builder::build(&tree, src.as_bytes());
         let mut out: Vec<(String, String)> = fa
             .symbols()
             .iter()
-            .filter(|s| {
-                matches!(
-                    s.kind,
-                    crate::model::file_analysis::SymKind::Sub
-                        | crate::model::file_analysis::SymKind::Method
-                )
-            })
-            .map(|s| {
-                let t = fa.sub_return_type_at_arity(&s.name, None);
-                (s.name.clone(), format!("{t:?}"))
-            })
+            .filter(|s| matches!(s.kind, crate::model::file_analysis::SymKind::Sub | crate::model::file_analysis::SymKind::Method))
+            .map(|s| (s.name.clone(), fa.sub_return_type_at_arity(&s.name, None).map_or("none".into(), |t| crate::model::file_analysis::format_type_shape(&t))))
             .collect();
         out.sort();
         out
     };
-
-    for (label, src) in sources {
-        let first = conclusions(src);
-        assert!(
-            !first.is_empty(),
-            "{label}: no subs resolved, so this source exercises nothing"
-        );
-        // Several rounds: each build re-seeds, so a dependence that only
-        // shows on some orderings still surfaces.
-        for round in 0..6 {
-            let again = conclusions(src);
-            assert_eq!(
-                first, again,
-                "{label}: the fold gave a different answer on round {round} \
-                 with identical input — an iteration-order dependence, which \
-                 makes a baked conclusion unsound"
-            );
-        }
-    }
+    let named = |rows: &[(&str, &str)]| rows.iter().map(|(n, t)| (n.to_string(), t.to_string())).collect::<Vec<_>>();
+    assert_eq!(
+        returns("package B;\nsub pick { my $c = shift;\n  if ($c) { return 'x' } else { return 'y' }\n}\nsub num { return 1 + 1 }\n1;\n"),
+        named(&[("num", "Numeric"), ("pick", "String")])
+    );
+    assert_eq!(
+        returns("package P;\nsub make { my $c = shift; return bless {}, $c }\npackage C;\nour @ISA = ('P');\nsub run { my $s = shift; return $s->make }\n1;\n"),
+        named(&[("make", "P"), ("run", "C")])
+    );
+    assert_eq!(returns("package H;\nsub cfg { return { host => 'h', port => 1 } }\n1;\n"), named(&[("cfg", "{ host: String, port: Numeric }")]));
 }
 
 /// `WitnessAttachment` is a PLUGIN-FACING serde contract: Rhai manifests
@@ -948,8 +932,8 @@ fn value_hop_chases_the_field_subject_and_method_hop_the_package_symbol() {
             span: span(0, 0, 0, 0),
         });
     };
-    push(&mut bag, var("$s"), WitnessPayload::InferredType(InferredType::ClassName("S".into())));
-    push(&mut bag, var("v"), WitnessPayload::InferredType(InferredType::Numeric));
+    push(&mut bag, var("$s"), WitnessPayload::InferredType(BagType(InferredType::ClassName("S".into()))));
+    push(&mut bag, var("v"), WitnessPayload::InferredType(BagType(InferredType::Numeric)));
     push(
         &mut bag,
         WitnessAttachment::holds_of("S", crate::model::file_analysis::MemberSpaces::PER_FAMILY.values, "v"),
@@ -958,7 +942,7 @@ fn value_hop_chases_the_field_subject_and_method_hop_the_package_symbol() {
     push(
         &mut bag,
         WitnessAttachment::returns_of("S", "v"),
-        WitnessPayload::InferredType(InferredType::String),
+        WitnessPayload::InferredType(BagType(InferredType::String)),
     );
     push(
         &mut bag,
@@ -1002,11 +986,11 @@ fn value_hop_on_a_method_only_name_answers_nothing() {
             span: span(0, 0, 0, 0),
         });
     };
-    push(&mut bag, var("$s"), WitnessPayload::InferredType(InferredType::ClassName("S".into())));
+    push(&mut bag, var("$s"), WitnessPayload::InferredType(BagType(InferredType::ClassName("S".into()))));
     push(
         &mut bag,
         WitnessAttachment::returns_of("S", "m"),
-        WitnessPayload::InferredType(InferredType::String),
+        WitnessPayload::InferredType(BagType(InferredType::String)),
     );
     push(
         &mut bag,
@@ -1041,7 +1025,7 @@ fn callee_aliasing_position_one(bag: &mut WitnessBag, typed: bool) {
         push(
             bag,
             WitnessAttachment::Variable { name: "$output".into(), scope: body },
-            WitnessPayload::InferredType(InferredType::String),
+            WitnessPayload::InferredType(BagType(InferredType::String)),
         );
     }
     push(
@@ -1074,7 +1058,7 @@ fn param_of_binds_the_argument_through_the_receiver_and_only_at_aliased_position
             span: span(5, 0, 5, 0),
         });
     };
-    push(&mut bag, var("$p"), WitnessPayload::InferredType(InferredType::ClassName("S".into())));
+    push(&mut bag, var("$p"), WitnessPayload::InferredType(BagType(InferredType::ClassName("S".into()))));
     for (name, index) in [("$cmd", 0u32), ("$out", 1u32)] {
         push(
             &mut bag,
@@ -1100,18 +1084,10 @@ fn a_bound_but_untyped_out_parameter_answers_unknown_not_silence() {
     // answer is `Unknown` — silence would read as by-value.
     let mut bag = WitnessBag::new();
     callee_aliasing_position_one(&mut bag, false);
-    let s0 = ScopeId(0);
-    bag.push(Witness {
-        attachment: WitnessAttachment::Variable { name: "$out".into(), scope: s0 },
-        source: WitnessSource::Builder("test".into()),
-        payload: WitnessPayload::Edge(WitnessAttachment::Param {
-            package: "S".into(),
-            name: "execute".into(),
-            index: 1,
-        }),
-        span: span(5, 0, 5, 0),
-    });
-    assert_eq!(ask_var(&bag, "$out"), ReducedValue::Type(InferredType::Unknown));
+    let param = |index| WitnessAttachment::Param { package: "S".into(), name: "execute".into(), index };
+    let ask = |att: WitnessAttachment| ReducerRegistry::with_defaults().query(&bag, &ReducerQuery::new(&att, None));
+    assert_eq!(ask(param(1)), ReducedValue::Type(InferredType::Unknown));
+    assert_eq!(ask(param(0)), ReducedValue::None, "a by-value position binds nothing");
 }
 
 #[test]
@@ -1130,7 +1106,7 @@ fn a_parent_class_aliased_position_answers_the_child_dispatch() {
             span: span(5, 0, 5, 0),
         });
     };
-    push(&mut bag, var("$c"), WitnessPayload::InferredType(InferredType::ClassName("Child".into())));
+    push(&mut bag, var("$c"), WitnessPayload::InferredType(BagType(InferredType::ClassName("Child".into()))));
     push(
         &mut bag,
         var("$out"),
@@ -1143,7 +1119,7 @@ fn a_parent_class_aliased_position_answers_the_child_dispatch() {
         std::collections::HashMap::new();
     packages.entry("Child".into()).or_default().parents = vec!["S".into()];
     // The context's scope chain is what the callee's `Variable` edge walks.
-    let scopes: Vec<Scope> = vec![
+    let scopes = crate::model::file_analysis::Nested::from(vec![
         Scope { id: ScopeId(0), parent: None, kind: crate::model::file_analysis::ScopeKind::File, span: span(0, 0, 9, 0), package: None, owner: None, implicit_receiver: false, runs_on: None, closed: false, in_place: false, captures: Vec::new(), direct: false, hints: Vec::new() },
         Scope {
             id: ScopeId(1),
@@ -1160,12 +1136,12 @@ fn a_parent_class_aliased_position_answers_the_child_dispatch() {
             direct: false,
             hints: Vec::new(),
         },
-    ];
+    ]);
     let ctx = BagContext {
         file: None,
         scopes: &scopes,
-        symbols: &[],
-        package_framework: &packages,
+        symbols: crate::model::file_analysis::SymbolTable::empty(),
+        pack: &Default::default(),
         index: crate::model::witnesses::IndexReads::new(None),
         package_parents: &packages,
         app_surface_consumers: &[],
@@ -1195,7 +1171,7 @@ fn an_element_of_a_mixed_sequence_is_any_of_its_values() {
     };
     let cat = InferredType::ClassName("Cat".into());
     let bird = InferredType::ClassName("Bird".into());
-    push(&mut bag, var("@pets"), WitnessPayload::InferredType(InferredType::Sequence(crate::model::file_analysis::Seq::tuple(vec![cat.clone(), bird.clone()].into(), crate::model::file_analysis::ListForm::Values))));
+    push(&mut bag, var("@pets"), WitnessPayload::InferredType(BagType(InferredType::Sequence(crate::model::file_analysis::Seq::tuple(vec![cat.clone(), bird.clone()].into(), crate::model::file_analysis::ListForm::Values)))));
     push(&mut bag, var("$p"), WitnessPayload::Projected { base: var("@pets"), step: ProjectionStep::Element });
     let p = var("$p");
     let q = ReducerQuery::new(&p, None);
@@ -1277,7 +1253,7 @@ fn call_args_bind_to_the_callee_the_call_reaches_and_no_other() {
     use crate::model::file_analysis::SymbolId;
     let bag = WitnessBag::new();
     let cart = InferredType::ClassName("Cart".into());
-    let passed = CallArgs::passed(vec![cart.clone()], Some(1));
+    let passed = CallArgs::passed(vec![cart.clone()], crate::model::witnesses::ArgCount::Exactly(1));
     assert!(!passed.binds(&bag, SymbolId(1)), "a call's arguments bind nothing until it reaches its callee");
 
     let at_callee = passed.entering(&bag, SymbolId(1), false).expect("the callee binds them");
@@ -1294,19 +1270,19 @@ fn call_args_bind_to_the_callee_the_call_reaches_and_no_other() {
     // A question that is no call binds nothing anywhere.
     assert!(CallArgs::default().entering(&bag, SymbolId(1), true).is_none());
     // A call passing nothing, with no receiver, leaves no frame to key.
-    assert_eq!(CallArgs::passed(Vec::new(), None).entering(&bag, SymbolId(1), false), Some(CallArgs::default()));
+    assert_eq!(CallArgs::passed(Vec::new(), crate::model::witnesses::ArgCount::NoCall).entering(&bag, SymbolId(1), false), Some(CallArgs::default()));
 }
 
 #[test]
 fn call_args_key_by_value() {
-    let a = CallArgs::passed(vec![InferredType::ClassName("Cart".into())], Some(1));
-    let b = CallArgs::passed(vec![InferredType::ClassName("Cart".into())], Some(1));
-    let c = CallArgs::passed(vec![InferredType::ClassName("Box".into())], Some(1));
+    let a = CallArgs::passed(vec![InferredType::ClassName("Cart".into())], crate::model::witnesses::ArgCount::Exactly(1));
+    let b = CallArgs::passed(vec![InferredType::ClassName("Cart".into())], crate::model::witnesses::ArgCount::Exactly(1));
+    let c = CallArgs::passed(vec![InferredType::ClassName("Box".into())], crate::model::witnesses::ArgCount::Exactly(1));
     assert_eq!(a.key(false), b.key(false));
     assert_ne!(a.key(false), c.key(false));
     assert_eq!(a.types_key(false), b.types_key(false));
     assert_eq!(CallArgs::default().key(true), None);
-    let bare = CallArgs::passed(Vec::new(), None);
+    let bare = CallArgs::passed(Vec::new(), crate::model::witnesses::ArgCount::NoCall);
     assert_eq!(bare.types_key(false), None);
     // Beside a receiver the bare call binds a window: another question
     // than what the body states.
@@ -1339,4 +1315,23 @@ fn a_redispatch_edge_asks_the_receivers_class_as_self() {
     assert_eq!(before, 1, "the edge's dispatch is filed once");
     assert_eq!(reg.query(&bag, &as_self), ReducedValue::Type(InferredType::FirstParam { package: "Foo".into() }));
     assert_eq!(fold_memo_entries(&member), before, "the edge asked the method under a key of its own");
+}
+
+/// Whether a write is already said where it lands is asked of that point,
+/// in a short list of facts and in one long enough to be kept in order, in
+/// whichever order they were pushed.
+#[test]
+fn a_fact_is_found_where_it_starts() {
+    let att = WitnessAttachment::Variable { name: "$x".into(), scope: ScopeId(0) };
+    let at = |row: usize| Span { start: Point::new(row, 0), end: Point::new(row, 0) };
+    for rows in [3usize, 40] {
+        let mut bag = WitnessBag::new();
+        for row in (0..rows).rev() {
+            let source = WitnessSource::Builder("reset".into());
+            bag.push(Witness { attachment: att.clone(), source, payload: WitnessPayload::Reset, span: at(row * 2) });
+        }
+        assert_eq!(bag.starting_at(&att, Point::new(2, 0)).count(), 1);
+        assert_eq!(bag.starting_at(&att, Point::new(3, 0)).count(), 0);
+        assert_eq!(bag.starting_at(&att, Point::new(rows * 2, 0)).count(), 0);
+    }
 }

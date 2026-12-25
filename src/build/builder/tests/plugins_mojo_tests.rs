@@ -1448,8 +1448,8 @@ $app->routes->post('/users')->to(controller => 'Users', action => 'create');
 
     // Cross-resolution via the public API: refs_to_symbol(helper)
     // must NOT include the route's ref.
-    let refs_to_helper = fa.refs_to(helper_create.id);
-    for r in &refs_to_helper {
+    let refs_to_helper = fa.refs_to_symbol(helper_create.id);
+    for r in refs_to_helper.iter().map(|&i| &fa.refs()[i]) {
         assert_ne!(
             (r.span.start.row, r.span.start.column),
             (route_ref.span.start.row, route_ref.span.start.column),
@@ -2025,7 +2025,7 @@ $minion->add_task(send_email => sub {
     let names: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
     assert_eq!(names, vec!["$job", "$to", "$subject"]);
     assert!(
-        params[0].is_invocant,
+        params[0].is_invocant(),
         "Minion::Job is the callback's invocant"
     );
 

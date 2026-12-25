@@ -830,6 +830,71 @@ fn an_override_never_inherits_the_parents_return_type() {
     );
 }
 
+/// The first class that defines a method is the one the call runs, whatever
+/// its body returns: one that types nothing never hands the question on to a
+/// parent it hides.
+#[test]
+fn an_override_that_types_nothing_still_hides_the_parents() {
+    let par = "package Par;\nsub new { return bless {}, shift }\nsub conf { return 'path' }\n";
+    let bodies = [
+        ("an unresolved call", "sub conf { return Settings->load }"),
+        ("an empty body", "sub conf { }"),
+        ("a call that dies", "sub bye { die 'x' }\nsub conf { my $s = shift; return $s->bye }"),
+        ("a call of itself", "sub conf { my $s = shift; return $s->conf }"),
+        ("two that call each other", "sub back { my $s = shift; return $s->conf }\nsub conf { my $s = shift; return $s->back }"),
+    ];
+    for (shape, body) in bodies {
+        let fa = build_fa(&format!(
+            "{par}package Kid;\nour @ISA = ('Par');\n{body}\n\
+             package Below;\nour @ISA = ('Kid', 'Par');\npackage Plain;\nour @ISA = ('Par');\n1;\n"
+        ));
+        let shown = |class: &str| fa.find_method_return_type(class, "conf", None, Some(0)).filter(|t| t.is_known());
+        assert_eq!(shown("Kid"), None, "{shape}: the class that defines it");
+        assert_eq!(shown("Below"), None, "{shape}: a class below it, whose next parent types it");
+        assert_eq!(shown("Plain"), Some(InferredType::String), "{shape}: a class that inherits");
+    }
+}
+
+/// `next::method` calls the method the enclosing sub is, on the class after
+/// it: an override that ends in one hands on what its parent returns.
+#[test]
+fn a_next_method_call_returns_what_the_next_class_does() {
+    let bodies = [
+        ("next::method", "sub find { my $s = shift; return $s->next::method(@_) }"),
+        ("maybe::next::method", "sub find { my $s = shift; return $s->maybe::next::method(@_) }"),
+        ("shift as the object", "sub find { return shift->next::method(@_) }"),
+        ("inside a closure", "sub find { my $s = shift; my $f = sub { $s->next::method(@_) }; return $f->() }"),
+        ("a sub named into the package", "package Other;\nsub Kid::find { my $s = shift; return $s->next::method(@_) }"),
+    ];
+    for (shape, body) in bodies {
+        let fa = build_fa(&format!(
+            "package Row;\nsub new {{ return bless {{}}, shift }}\npackage Par;\nsub find {{ return Row->new }}\nsub other {{ return 'x' }}\n\
+             package Kid;\nour @ISA = ('Par');\n{body}\n1;\n"
+        ));
+        let shown = fa.find_method_return_type("Kid", "find", None, None);
+        assert_eq!(shown, Some(InferredType::ClassName("Row".into())), "{shape}");
+    }
+    // A constructor that hands on builds the class it was called on.
+    let fa = build_fa(
+        "package Par;\nsub new { my $c = shift; return bless {}, $c }\npackage Kid;\nour @ISA = ('Par');\n\
+         sub new { my $c = shift; my $self = $c->next::method(@_); return $self }\npackage main;\nmy $k = Kid->new;\n$k;\n1;\n",
+    );
+    assert_eq!(fa.inferred_type_via_bag("$k", Point::new(7, 0)), Some(InferredType::ClassName("Kid".into())));
+    // No parent has one: nothing to say.
+    let fa = build_fa("package Kid;\nsub find { my $s = shift; return $s->next::method(@_) }\n1;\n");
+    assert_eq!(fa.find_method_return_type("Kid", "find", None, None).filter(|t| t.is_known()), None);
+}
+
+/// The class below a constructor that types nothing is still what the
+/// constructor builds.
+#[test]
+fn an_inherited_constructor_that_types_nothing_builds_the_class_asked() {
+    let fa = build_fa(
+        "package Par;\nsub new { return Settings->load }\npackage Kid;\nour @ISA = ('Par');\npackage main;\nmy $k = Kid->new;\n$k;\n1;\n",
+    );
+    assert_eq!(fa.inferred_type_via_bag("$k", Point::new(6, 0)), Some(InferredType::ClassName("Kid".into())));
+}
+
 fn parents_of(fa: &FileAnalysis, pkg: &str) -> Vec<String> {
     fa.declared_parents(pkg).to_vec()
 }
@@ -914,13 +979,13 @@ fn only_the_package_isa_names_parents() {
 fn a_qualified_sub_belongs_to_the_package_its_name_spells() {
     let src = "package Ext;\nsub Foo::bar { my ($self) = @_; return $self }\nsub UNIVERSAL::dump { 1 }\nsub ::top { 1 }\n";
     let fa = build_fa(src);
-    let bar = fa.symbols_named("bar").iter().map(|&id| fa.symbol(id)).next().expect("bar is minted under its leaf");
+    let bar = fa.symbols_named("bar").next().expect("bar is minted under its leaf");
     assert_eq!(bar.package.as_deref(), Some("Foo"));
     assert_eq!((bar.selection_span.start.column, bar.selection_span.end.column), (9, 12));
-    assert!(fa.symbols_named("Foo::bar").is_empty());
-    let dump = fa.symbols_named("dump").iter().map(|&id| fa.symbol(id)).next().expect("dump");
+    assert!(!fa.symbols().declares("Foo::bar"));
+    let dump = fa.symbols_named("dump").next().expect("dump");
     assert_eq!(dump.package.as_deref(), Some("UNIVERSAL"));
-    let top = fa.symbols_named("top").iter().map(|&id| fa.symbol(id)).next().expect("top");
+    let top = fa.symbols_named("top").next().expect("top");
     assert_eq!(top.package.as_deref(), Some("main"));
     assert!(matches!(
         fa.resolve_method_in_ancestors("Foo", "bar", None),

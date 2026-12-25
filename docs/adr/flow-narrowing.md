@@ -295,17 +295,37 @@ guard dominates either asserts the guard TRUE or FALSE;
 `op_for_region(holds)` returns the fact's op when polarity matches, else
 `op.negated()`. `To(_).negated()` is `None` ("not Foo" has no positive
 lookup target → emit nothing, stay wide); `Defined.negated()` is
-`To(Undef)`; `ImpliesDefined.negated()` is `None`. `undef` is false whatever an
+`To(Undef)`. `undef` is false whatever an
 overload says, so a true subject is defined (the same strip as `defined`),
-but a false one may be `0` or `''` (an unblessed ref, for `blessed`), so a
-failed test proves nothing, and D3/D4 never judge one. So the `defined`-family negatives (`else` of `if (defined
+but a false one may be `0` or `''`, so a failed truth test says nothing of
+definedness, and D3/D4 never judge one.
+
+A test of the reference itself has a complement, `Refuses { read, test }`: a
+meet that drops the arms the test always passes (`Use::Failed(RefTest)`,
+`RefTest` being the set of kinds it passes). `ref $x eq 'ARRAY'` failed drops
+the array references, `ref $x` every unblessed reference. A false `$x` is no
+reference either, but alone it lays nothing: `else` arms of truth tests are
+everywhere and reading a reference there is not.
+It names nothing: what is untyped stays untyped, and undef and absence stay,
+since no reference test passes them. It never drops a class: the type `Foo`
+holds an object of `Foo` and the name `'Foo'` alike (`my $class = ref($self) ||
+$self`), so a failed `ref` or `blessed` may have seen the name. `ne`
+is `eq` at the other polarity. Of tests that ran one after another, in one
+condition (`return if A || B`) or down an `elsif` chain, the last to name a
+subject speaks for it (`last_speaks`): it read what the ones before it left;
+where only one of two is known to have failed (`A && B` false) it refuses what
+both pass, so `ref $x && ref $x eq 'HASH'` failed still means no hash, and so
+does `$x && ref $x eq 'HASH'` (`refusals`). A tag kept in a variable (`my $r = ref $x; … if $r eq
+'HASH'`) narrows only where it matches; its failure says nothing yet.
+
+ So the `defined`-family negatives (`else` of `if (defined
 $x)`, `return if defined $x`, `unless (defined $x)`) narrow to the bottom
 `Undef`, lighting up the early-exit rows **for free** through the
 existing polarity plumbing. `narrow_block_guard` walks the whole
 `if`/`elsif`*/`else` chain: each arm narrows by its own condition plus the
 cumulative negation of every preceding condition, so an elsif-chain `else`
-(and the intervening elsif blocks) light up the `defined`-family negatives
-too — non-representable negations (`isa`) contribute nothing, making the
+(and the intervening elsif blocks, and the conditions between them) light up
+the `defined`-family and `ref` negatives too — non-representable negations (`isa`) contribute nothing, making the
 cross-condition intersection automatic. General negation stays parked
 (see `optional-types.md`).
 
@@ -314,11 +334,17 @@ A condition is read through its connectives before any atom is
 and chain calls). `!X` / `not X` read X at the flipped polarity. `A && B`
 (or `and`) proves both sides only where it holds, and `A || B` (or `or`)
 proves both sides false only where it fails; the other outcome of each
-proves nothing about either side alone, so `return if (defined($x) && $y)`
+proves of a subject only what both sides would, so `return if (defined($x) && $y)`
 leaves `$x` as it was rather than `Undef`. D3/D4 judge each guard literal
 (an atom with the negations applied directly to it) at its own span and
 polarity, since a verdict on one conjunct is not a verdict on the
 condition.
+
+A test may write its subject and test it again (`if (!$x || !($x = nx()))`).
+The later test is what holds past the construct: a proof made before the
+write ends at it. An assignment is its target as a subject (`if ($x = f())`,
+`defined($x = f())`, PHP's `($x = f()) !== null`), judged once it has
+written.
 
 A statement modifier is a one-arm region: `STMT if G` narrows STMT by G
 TRUE, `STMT unless G` by G FALSE, exit or not. A ternary's branches and a
@@ -383,7 +409,7 @@ the Perl rule above uses decides from there which arms leave. Each test
 records, per construct it decides, the arms it narrows and what it proves
 on a path no arm runs; assembly roots the subject as a place (a member
 through `PackPlaces`, a variable through its binding at the test) and
-mints the same region joins as Perl (`JoinPlan::guard_joins`), each held
+mints the same region joins as Perl (`GuardTest::joins`), each held
 no further than the end of the node the construct runs in, so a test in
 a loop's body or a `try` says nothing past it. A comment is no statement, so where it sits does not matter. A
 call that never returns by its callee's nature (`sys.exit()`,
@@ -488,10 +514,14 @@ reads its own narrowing. The pack tier states the same strip the same way.
 `Defined` answers only over a base known to be possibly undef (`Optional`,
 `Undef`). Over anything else, a class or an `Unknown`, it is no evidence,
 so the region never outranks what the read already knows: a deref's rep
-inside `if (defined $c)` still reads, and an `isa` beside the guard still
-holds. A conjunction that proves a type for a subject drops its `defined`
-of that subject (`conjoin`): the type is already defined, and two regions
-on one span would otherwise tie.
+inside `if (defined $c)` still reads. Where less
+else speaks for the place the step says so (`Unstripped`): a join's arm is all
+there is and answers the base itself, and a test that ran after another of its
+subject answers a base something types. In `if (!defined $n) {…} elsif (!$n)
+{…} else { $n }` the second test reads an `$n` the first proved set, and
+would otherwise leave the `else` with the `$n` from before the chain. Two
+tests that each state a type (`$x->isa('A') && $x->isa('B')`) both stand and
+join: neither read the other.
 
 ## Evaluation order: a modifier runs before its statement
 
@@ -520,7 +550,7 @@ one per role (rule #14):
 - **On the ref**, for what it resolves: every ref and deref site minted
   inside a head carries `evaluated_before`, and `Ref::read_point()` is the
   read point a consumer asks. The query entries that type a value at a
-  point (`inferred_type_via_bag_ctx`, `place_type_at`, `subject_type_at`)
+  point (`variable_type_whole`, `place_type_whole` and their `_top` forms)
   take a `ReadPoint`, never a bare `Point`: a consumer with a ref passes
   its read point, and one with only a position (a cursor, a scope's end, a
   declaration) says so with `ReadPoint::position`. So the undef/Optional
@@ -542,6 +572,19 @@ statement's end), so the binding a read names is still asked at `at`.
 written and carries no order fact. A `while`/`until` modifier's condition
 skips the statement as a prefix loop's condition skips its body: no loop
 join yet (`docs/prompt-cfg-tier.md`).
+
+**A store lands past everything its statement evaluates.** `$h->{v} = EXPR`,
+`push @a, LIST` and `%$r = LIST` change the place last, so their deltas stand
+at the end of the assignment or call (`extract::past_node`), and a read inside
+EXPR stands at its own place, before them. A construct in EXPR joins what its
+arms did at its own end when each arm ends before it does (`do { … }`, `if
+{ … }`), and past its span when an arm's last token is its own (`$c ? A : B`,
+`A && B`) (`control::landing`). Where a join and a store share a site the join
+is first. A reference handed on as the value stored is read past the store
+(`EvaluatedAfter`), because whoever follows it finds the store done: `$n->{t}
+= $n` holds itself. Left out: a store whose value ends in a `?:` or `&&` with
+a part write of the same place in an arm (`$h->{v} = $c && push @{$h->{v}},
+1`); the join past it hides the store.
 
 What the shape cannot say:
 
@@ -592,9 +635,32 @@ which the window dropped, so that read is read whole
 (`QueryState::silenced`). A frame is charged the window it reads, not the
 variable's whole life (`frame_window`), so the read after N guarded writes,
 hash or scalar, costs linear work (`stress/shapes` `guarded-hash`,
-`guarded-scalar`). `PERL_LSP_NO_LIVE_WINDOW=1` reads every witness, the A/B
-control, and `PERL_LSP_LIVE_WINDOW_EQUIV=1 cargo test` builds every file
-both ways and compares the analyses.
+`guarded-scalar`).
+
+**A read of one key takes the steps that touch it.** `$h{k}` past N writes of
+other keys, guarded or not, would otherwise walk N writes and N joins, and N
+such reads N². `PartOrder` files a place's writes by the keys they go down
+(on the bag, so `metadata`, `merge` and enrichment keep it as they keep the
+span order), and `part_window` hands the read its own steps: the writes to
+its key, to a key nothing names, and to the whole place, and the joins of
+the constructs one of those is in. A join it passes over is stood for by what
+stood before it. In a loop, a write further down the page reaches the read
+round the loop, and so does one in an arm the read is not in. The answer is
+the whole read's with the other keys left out, never a different rule: a
+join that holds a write to the key is read as it always was.
+
+**A read continues from the read before it.** The writes a read laid over a
+place's value are kept with the value (the registry's write folds) under the
+place, the part asked for and the last write laid, so the next read lays only
+the writes since. A fold is kept at doubling distances back as well as at the
+last write, so a read in any order finds one close beneath it, under a
+branch's join too; only an open loop head keeps none, since what it lays reads
+the head's passes. The uses a read may rest on (`$h->{k}` says `$h` is a hash)
+hold under the writes past its last reset and not before it, so a fold laid
+under uses is taken up only by a read that may use them for the same writes
+(`WriteFold::bare`). Past four unknowns an answer becomes one unknown
+(`named_past_few`): a value that lists every unknown behind it is a copy of
+the chain, whatever its type is.
 
 A chain of self-reads (`$x = $x->next` × N) still costs a fold per write:
 the value at write N depends on write N-1's, and the chase's memo dies with

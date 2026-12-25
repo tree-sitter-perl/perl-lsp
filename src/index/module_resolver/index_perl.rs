@@ -138,12 +138,10 @@ pub fn index_workspace_with_index(
             module_cache::derivation_fingerprint(),
         );
     }
-    // Persistence and eviction are independent: blobs + rows are written
-    // whenever a DB exists (the parity harness runs under PERL_LSP_NO_EVICT
-    // and still needs the relational side populated); only the resident
-    // STRIP obeys the eviction switch.
+    // A copy strips once its blob and rows can rehydrate it: whenever a DB
+    // exists.
     let persist = conn.is_some();
-    let strip = persist && eviction_enabled();
+    let strip = persist;
 
     // The walk's canonical membership set: warm rows are admitted only for
     // files the CURRENT walk still includes — a path newly gitignored (or
@@ -175,6 +173,12 @@ pub fn index_workspace_with_index(
                     return;
                 }
                 let path_str = path.to_string_lossy();
+                // What the bag says of the file is read off the surface the
+                // cold lane stored: this copy comes without its bag. A row
+                // that can't say is stale, and the file is parsed again below.
+                let Some(surface) = module_cache::workspace_surface(conn, &path_str) else {
+                    return;
+                };
                 // Refs strip ONLY when their rows are known present — an
                 // evicted copy without rows is invisible to the backward
                 // walk (rows name candidates; the blob rehydrates).
@@ -191,20 +195,12 @@ pub fn index_workspace_with_index(
                 // stripped arc is stored (feeds must never see an emptied
                 // `symbols`).
                 // The ladder that used to be `strip_rows = strip_bag && rows_ok`.
-                let level = crate::model::file_analysis::Residency::for_strip(
-                    eviction_enabled(),
-                    rows_ok,
-                );
+                let level = crate::model::file_analysis::Residency::for_strip(rows_ok);
                 idx.register_workspace_stripping(
                     path.clone(),
                     fa,
                     level,
-                    // The cold lane's projection, when the store holds one
-                    // at this projection version. Without it the warm lane
-                    // records a bag-less twin and every cross-boundary
-                    // comparison asks a different question than the cold
-                    // run answered.
-                    module_cache::load_surface(conn, &path_str),
+                    surface,
                 );
                 count.fetch_add(1, Ordering::Relaxed);
                 warmed.insert(path);
@@ -356,7 +352,7 @@ pub fn index_workspace_with_index(
                 // read/parse and a changed-under-us stamp — the watcher (or
                 // next warm) owns the fresher truth either way.
                 Ok(Some((analysis, stamp))) => {
-                    // The bake and both Surface projections ask the finished
+                    // The bake and the Surface projection ask the finished
                     // analysis, index withheld, the same questions; one memo
                     // answers each once. Keyed by the bag's generation, so it
                     // survives the analysis moving into its parts.
@@ -367,7 +363,7 @@ pub fn index_workspace_with_index(
                         idx.record_workspace_projections(&canon, &analysis)
                     });
                     let payload = if persist {
-                        crate::util::ghost_stats::timed("walk.encode", || module_cache::encode_analysis(&analysis)).map(|blob| {
+                        crate::util::ghost_stats::timed("walk.encode", || module_cache::encode_analysis_projected(&analysis, crate::model::surface::SurfaceDepth::Solved)).map(|(blob, surface)| {
                             // One tag over both seed shreds so the sample
                             // count stays one-per-file and the average reads
                             // as "seed cost per file".
@@ -396,18 +392,21 @@ pub fn index_workspace_with_index(
                                 crate::util::qual_dump::append(&buf);
                             }
                             let closure = analysis.pack.include_closure.clone();
-                            (blob, seeds, closure)
+                            ((blob, seeds, closure), surface)
                         })
                     } else {
                         None
                     };
+                    // The row's own surface is the one registered.
+                    let (payload, surface) = payload.unzip();
+                    let surface = surface.unwrap_or_else(|| crate::model::surface::Surface::project(&analysis));
                     if strip && payload.is_some() {
                         // Stripped copy: feed half now (whole analysis),
                         // residency in the writer AFTER its chunk commits.
                         // Until then the file reads as "not yet indexed" —
                         // never wrong-empty.
                         let mut parts = crate::util::ghost_stats::timed("walk.prepare_parts", || {
-                            idx.prepare_workspace_parts(&canon, analysis, crate::model::file_analysis::Residency::Skeleton)
+                            idx.workspace_parts(&canon, analysis, crate::model::file_analysis::Residency::Skeleton, surface)
                         });
                         // Takes the surface out rather than cloning it: the
                         // writer's registration half discards it, so it would
@@ -427,7 +426,7 @@ pub fn index_workspace_with_index(
                         // register immediately (no strip — the whole-copy door);
                         // still persist when a blob exists.
                         let mut parts =
-                            idx.prepare_workspace_parts(&canon, analysis, crate::model::file_analysis::Residency::Whole);
+                            idx.workspace_parts(&canon, analysis, crate::model::file_analysis::Residency::Whole, surface);
                         // Record here too. Whether a file's surface is
                         // recorded must not depend on which residency
                         // lane it took — that would make the freshness
@@ -490,21 +489,12 @@ pub fn index_workspace_with_index(
     });
 
     // Workspace-tier residency tripwire, mirroring the pack indexer's:
-    // gated off under NO_EVICT (everything is deliberately whole there).
     // Timed alongside the drain: it sweeps every registered file, so it is a
     // second O(corpus) term between the walk and the readiness gate, and the
     // window is only the drain's if the other terms are measured too.
-    {
-        if eviction_enabled() {
-            crate::util::timings::phase("index.residency_tripwire", || {
-                residency_tripwire(
-                    "workspace",
-                    idx.count_fully_resident(),
-                    expected_whole.load(Ordering::Relaxed),
-                );
-            });
-        }
-    }
+    crate::util::timings::phase("index.residency_tripwire", || {
+        residency_tripwire("workspace", idx.count_fully_resident(), expected_whole.load(Ordering::Relaxed));
+    });
 
     count.load(Ordering::Relaxed)
 }

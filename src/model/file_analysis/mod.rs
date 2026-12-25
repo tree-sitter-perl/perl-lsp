@@ -16,6 +16,12 @@ mod use_map;
 pub use use_map::*;
 mod core_types;
 pub use core_types::*;
+mod nested;
+pub use nested::*;
+mod attrs;
+pub use attrs::*;
+mod rows;
+pub use rows::*;
 mod ref_table;
 pub use ref_table::*;
 mod symbol_table;
@@ -24,12 +30,27 @@ mod pack_facts;
 pub use pack_facts::*;
 mod plugin_facts;
 pub use plugin_facts::*;
+mod top;
+#[cfg(test)]
+mod top_tests;
 mod types;
 mod list_reads;
 pub use list_reads::{ListOp, COMPUTED_SLOTS};
 mod recursion;
-pub use recursion::{asked_unsolved, asked_unsolved_at, close_pass, close_passes, pass_ends, round_begins, round_opaque, DeclSite, DefIndex, DefName, Naming, RecName, Recursion};
+mod solver_lower;
+mod solver_rules;
+pub use solver_rules::SOLVER_RULES;
+pub use solver_lower::{projection_step, write_hop as solver_write_hop};
+pub use crate::solver::value::lower::{opaque_text, printed_size, Const as SolverConst, Unlowered};
+pub type KTerm = crate::solver::value::lower::KTerm<EngineKinds>;
+pub type Keyer<'a> = crate::solver::value::lower::Keyer<'a, EngineKinds>;
+pub type Lower<'s> = crate::solver::value::lower::Lower<'s, EngineKinds>;
+pub type DefNameOf<'a> = crate::solver::value::readback::DefNameOf<'a, EngineKinds>;
+pub use recursion::{asked_unsolved, asked_unsolved_at, close_pass, close_passes, pass_ends, round_begins, round_opaque, DeclSite, DefName, Naming, RecName, Recursion};
+pub use top::Top;
 pub use types::*;
+pub use crate::solver::order::{Ancestry, Subsumption, TypeOrder, Unordered};
+pub use crate::solver::value::questions::receivers::{object_of, ClassTable, ReceiverClasses};
 mod dispatch;
 pub use dispatch::*;
 mod imports;
@@ -46,27 +67,36 @@ mod deferral;
 pub use deferral::*;
 mod place;
 pub use place::*;
-mod control;
+pub(crate) mod control;
 pub use control::*;
+mod ways;
+pub use ways::{Mentions, Touches, WayPart};
+mod laid;
+pub use laid::Laid;
 mod queries;
 pub use queries::{hint_in, vivify_dies_in};
+mod child_contracts;
+pub use child_contracts::*;
 mod enrichment;
 mod class_queries;
+mod edge_systems;
 mod cursor_queries;
 mod invocants;
-pub(crate) use invocants::dbic_row_class;
+pub use invocants::DispatchTarget;
 mod hover;
 mod type_hints;
 pub use type_hints::ReturnRelation;
-pub(crate) use hover::{callable_hover_tail, formal_line, markdown_prose};
+pub(crate) use hover::markdown_prose;
 mod sym_index;
 mod completion;
 mod callee;
 pub use callee::*;
 mod key_owners;
 pub use key_owners::KeyOwners;
-pub(crate) use key_owners::{KeyOwnersEntry, KeyOwnersQuestion};
+pub(crate) use key_owners::{Content, KeyOwnersEntry, KeyOwnersQuestion};
 pub use completion::*;
+mod shown;
+pub use shown::*;
 mod equiv_dump;
 
 // ---- FileAnalysis ----
@@ -77,7 +107,7 @@ mod equiv_dump;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FileAnalysis {
     // Core tables
-    pub scopes: Vec<Scope>,
+    pub scopes: Nested<Scope>,
     /// The symbol axis: every declaration, the name/scope indices over
     /// them, their eviction flag and their enrichment baseline. Read
     /// through `symbols()` and the delegating query methods.
@@ -102,7 +132,7 @@ pub struct FileAnalysis {
     /// class its code belongs to; whether `package_at` reads it is the
     /// language's `NameSpellings::enclosing_class`.
     #[serde(default)]
-    pub namespace_ranges: Vec<NamespaceRange>,
+    pub namespace_ranges: Nested<NamespaceRange>,
 
     /// Everything a pack driver recorded that Perl has no analog for —
     /// macros, the include graph, template parameters, move tracking.
@@ -243,7 +273,7 @@ pub struct FileAnalysis {
     pub arrow_deref_sites: Vec<ArrowDerefSite>,
 
     #[serde(default)]
-    pub attr_projections: Vec<AttrProjection>,
+    pub attr_projections: AttrProjections,
 
     /// Variables (by declaring symbol) reassigned after declaration
     /// (`$v = …` with the
@@ -491,7 +521,7 @@ impl FileAnalysis {
     fn mint_referenced_identities(&self) -> Vec<String> {
         let mut out: Vec<String> = self
             .refs()
-            .iter()
+            .every()
             .filter(|r| matches!(r.kind, RefKind::PackageRef))
             .map(|r| self.spelled_identity(r))
             .collect();
@@ -499,15 +529,7 @@ impl FileAnalysis {
         // chains walk through, whether or not any token spells it
         // (`->resultset('X')` is a `DBIx::Class::ResultSet`).
         for w in self.witnesses.all() {
-            match &w.payload {
-                crate::model::witnesses::WitnessPayload::InferredType(t) => {
-                    t.for_each_class_name(&mut |c| out.push(c.to_string()))
-                }
-                crate::model::witnesses::WitnessPayload::ReturnExpr(re) => {
-                    re.for_each_class_name(&mut |c| out.push(c.to_string()))
-                }
-                _ => {}
-            }
+            w.payload.for_each_class_name(&mut |c| out.push(c.to_string()));
         }
         out.retain(|id| !id.is_empty() && !self.packages.contains_key(id) && self.find_type_decl(id).is_none());
         out.sort();
@@ -610,10 +632,6 @@ impl PackageParents {
         self.parents.contains_key(package)
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = (&String, &Vec<String>)> {
-        self.parents.iter()
-    }
-
     pub fn to_map(&self) -> HashMap<String, Vec<String>> {
         self.parents.clone()
     }
@@ -662,24 +680,6 @@ impl LocalParents for PackageParents {
     }
 }
 
-/// The framework twin of [`LocalParents`]: read a package's detected
-/// framework from either side's store.
-pub trait PackageFrameworks {
-    fn framework_of(&self, package: &str) -> Option<crate::model::witnesses::FrameworkFact>;
-}
-
-impl PackageFrameworks for HashMap<String, crate::model::witnesses::FrameworkFact> {
-    fn framework_of(&self, package: &str) -> Option<crate::model::witnesses::FrameworkFact> {
-        self.get(package).copied()
-    }
-}
-
-impl PackageFrameworks for HashMap<String, PackageFacts> {
-    fn framework_of(&self, package: &str) -> Option<crate::model::witnesses::FrameworkFact> {
-        self.get(package).and_then(|f| f.framework)
-    }
-}
-
 /// Everything the builder hands over to construct a `FileAnalysis`.
 /// Field-named so a swapped pair of same-typed tables can't compile
 /// silently the way positional args could, and hand-crafted test FAs
@@ -692,8 +692,8 @@ impl PackageFrameworks for HashMap<String, PackageFacts> {
 /// `SymbolTable`/`RefTable` adopt the finished vec.
 #[derive(Default)]
 pub struct FileAnalysisParts {
-    pub scopes: Vec<Scope>,
-    pub symbols: Vec<Symbol>,
+    pub scopes: Nested<Scope>,
+    pub symbols: SymbolTable,
     pub refs: Vec<Ref>,
     /// The build's per-site macro delegation column over `refs`.
     pub ref_delegates: RefDelegates,
@@ -710,12 +710,12 @@ pub struct FileAnalysisParts {
     pub reexport_modules: Vec<String>,
     pub lib_roots: Vec<String>,
     pub type_provenance: HashMap<SymbolId, TypeProvenance>,
-    pub namespace_ranges: Vec<NamespaceRange>,
+    pub namespace_ranges: Nested<NamespaceRange>,
     pub witnesses: crate::model::witnesses::WitnessBag,
     pub provisional_dispatches: Vec<ProvisionalDispatch>,
     pub guard_sites: Vec<GuardSite>,
     pub arrow_deref_sites: Vec<ArrowDerefSite>,
-    pub attr_projections: Vec<AttrProjection>,
+    pub attr_projections: AttrProjections,
     pub reassigned_vars: HashSet<SymbolId>,
     pub dbic_source_name: Option<String>,
     pub column_keyed_verbs: HashSet<String>,
@@ -796,7 +796,7 @@ pub struct LoaderConfigParam {
     pub variable: String,
     pub scope: ScopeId,
     pub in_role: String,
-    pub fallback: InferredType,
+    pub fallback: crate::model::witnesses::BagType,
 }
 
 /// One projection of a field/attr decl — the entity that encodes group
@@ -918,90 +918,10 @@ struct FieldGroup {
     reader_kind: MemberKind,
 }
 
-/// Occurs-check + memo node for the `expr_type_at_span` ⇄
-/// `method_call_return_type_via_bag` mutual recursion. The pair hops
-/// across FileAnalysis instances (a chained cross-file return-type query
-/// re-enters the receiver's file) and mints a fresh `ReducerRegistry`
-/// query per hop, so the registry's own bag-keyed visited set never sees
-/// the repeat — only this outer guard can. Keyed by (FileAnalysis
-/// identity, span/ref) just as the registry keys on the bag pointer.
-#[derive(PartialEq, Eq, Hash, Clone, Copy)]
-enum ResolveNode {
-    /// `expr_type_at_span(span)` on a given FileAnalysis instance.
-    Expr(usize, Span, crate::model::witnesses::Reads),
-    /// `method_call_return_type_via_bag(ref_idx)` on a given instance.
-    MethodCall(usize, usize, crate::model::witnesses::Reads),
-}
-
-thread_local! {
-    /// Per-thread active-resolution stack (the occurs check). Rayon build
-    /// workers each own one; never a shared field (these are `&self`
-    /// methods).
-    static RESOLVE_STACK: std::cell::RefCell<Vec<ResolveNode>> =
-        const { std::cell::RefCell::new(Vec::new()) };
-    /// Per-thread memo, alive only for the duration of one outermost
-    /// resolution (cleared when the stack drains). Collapses the
-    /// exponential re-computation of a node reached through many parents
-    /// in a dense cross-file return-type graph — the cycle guard bounds
-    /// *depth*, this bounds *work*. Within one outermost resolution the
-    /// FileAnalyses are immutable, so a node's answer is stable and safe
-    /// to reuse; on-path (cycle-blocked) answers are never memoized.
-    static RESOLVE_MEMO: std::cell::RefCell<HashMap<ResolveNode, (Option<InferredType>, bool)>> =
-        std::cell::RefCell::new(HashMap::new());
-    /// Times `enter` refused a node (on the path, or past the depth cap).
-    /// An answer whose subtree saw a refusal depends on the path it was
-    /// asked from, so it is never shared beyond that path's resolution.
-    static RESOLVE_REFUSALS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-    /// Open `ResolvePass` scopes on this thread.
-    static RESOLVE_PASSES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
-}
-
-/// Shortest fluent chain for which a `ResolvePass` pays off. Gated on cost,
-/// measured 2026-10-13 (cold `--check` A/B, single-threaded): on real
-/// projects, whose chains are short, keeping and sifting the memo made the
-/// stamp pass 7-8% slower (ensembl, Znuny). Below this length every chase is
-/// short anyway, so only a file with a long chain pays the bookkeeping.
-pub(crate) const PASS_MIN_CHAIN: usize = 32;
-
-/// Keeps path-independent resolve answers across top-level resolutions for
-/// as long as it lives. Only sound while every FileAnalysis the resolutions
-/// can reach is immutable and alive, so it borrows the one analysis it
-/// serves and refuses to open when an index could reach others.
-pub(crate) struct ResolvePass<'a>(std::marker::PhantomData<&'a FileAnalysis>);
-
-impl<'a> ResolvePass<'a> {
-    /// `None` when `module_index` is present, when the file has no chain
-    /// long enough to pay for the bookkeeping (`PASS_MIN_CHAIN`), or when the
-    /// build memos are off (`build_memos_disabled`): every top-level
-    /// resolution then starts from an empty memo.
-    pub(crate) fn open(
-        analysis: &'a FileAnalysis,
-        module_index: Option<&dyn CrossFileLookup>,
-    ) -> Option<Self> {
-        if module_index.is_some()
-            || analysis.refs.longest_call_chain() < PASS_MIN_CHAIN
-            || crate::model::witnesses::build_memos_disabled()
-        {
-            return None;
-        }
-        RESOLVE_PASSES.with(|p| p.set(p.get() + 1));
-        Some(ResolvePass(std::marker::PhantomData))
-    }
-}
-
-impl Drop for ResolvePass<'_> {
-    fn drop(&mut self) {
-        let left = RESOLVE_PASSES.with(|p| {
-            p.set(p.get() - 1);
-            p.get()
-        });
-        if left == 0 && RESOLVE_STACK.with(|s| s.borrow().is_empty()) {
-            // Replaced, not cleared: the map is thread-local on a long-lived
-            // worker, and `clear` would keep a whole pass's capacity forever.
-            let held = RESOLVE_MEMO.with(|m| std::mem::take(&mut *m.borrow_mut()).len());
-            crate::util::ghost_stats::count_by("resolve_pass.entries_at_close", held as u64);
-        }
-    }
+/// See `FileAnalysis::sweep_pass`.
+pub(crate) struct SweepPass<'a> {
+    _session: crate::model::witnesses::ResolutionSession,
+    _answers: crate::model::witnesses::FoldMemoScope<'a>,
 }
 
 impl FileAnalysis {
@@ -1017,91 +937,15 @@ impl FileAnalysis {
     ) -> crate::model::witnesses::FoldMemoScope<'a> {
         crate::model::witnesses::FoldMemoScope::for_pass(&self.witnesses, module_index)
     }
-}
 
-/// Depth budget for a genuinely (non-cyclic) deep chain — the occurs check
-/// is the primary termination guarantee. Not a stack guard: both resolvers
-/// enter through `with_stack_headroom`, so the stack grows past any cap.
-/// A fluent chain of N calls nests 2N deep (call ⇄ receiver expression).
-const RESOLVE_DEPTH_CAP: usize = 256;
-
-/// Entry cap on the stack-scoped memo. A dense workspace's reachable
-/// return-type graph is bounded by its ref count; this only fires on a
-/// pathological blow-up, degrading to recompute (still terminating via
-/// the occurs check) rather than growing unbounded.
-const RESOLVE_MEMO_CAP: usize = 50_000;
-
-/// RAII stack frame. `enter` returns `None` when `node` is already on
-/// the active stack (a return-type cycle → answer `None` instead of
-/// re-entering) or the depth cap is hit; otherwise pushes and pops on
-/// unwind. When the stack drains back to empty the memo is cleared, so
-/// it never outlives the outermost resolution.
-struct ResolveGuard {
-    node: ResolveNode,
-    refusals_before: u64,
-    truncations_before: u64,
-}
-
-impl ResolveGuard {
-    fn enter(node: ResolveNode) -> Option<Self> {
-        RESOLVE_STACK.with(|s| {
-            let mut st = s.borrow_mut();
-            if st.len() >= RESOLVE_DEPTH_CAP || st.contains(&node) {
-                RESOLVE_REFUSALS.with(|c| c.set(c.get() + 1));
-                None
-            } else {
-                st.push(node);
-                Some(ResolveGuard {
-                    node,
-                    refusals_before: RESOLVE_REFUSALS.with(|c| c.get()),
-                    truncations_before: crate::model::witnesses::query_rec_truncations(),
-                })
-            }
-        })
-    }
-
-    /// Memo lookup for `node` — hits only survive within one outermost
-    /// resolution (the guard clears the map on drain), or for the life of a
-    /// `ResolvePass` when the answer was path-independent.
-    fn memo_get(node: &ResolveNode) -> Option<Option<InferredType>> {
-        let (ty, shareable) = RESOLVE_MEMO.with(|m| m.borrow().get(node).cloned())?;
-        crate::util::ghost_stats::count("resolve_memo.hit");
-        if !shareable {
-            // Reading a path-dependent answer makes the reader path-dependent.
-            RESOLVE_REFUSALS.with(|c| c.set(c.get() + 1));
+    /// `query_pass` for a reader that asks one question per symbol or ref of
+    /// this analysis while a cursor waits: whose keys each access reads, what
+    /// each method returns. The questions share receivers as well as answers.
+    pub(crate) fn sweep_pass<'a>(&'a self, module_index: Option<&'a dyn CrossFileLookup>) -> SweepPass<'a> {
+        SweepPass {
+            _session: crate::model::witnesses::ResolutionSession::enter(module_index),
+            _answers: self.query_pass(module_index),
         }
-        Some(ty)
-    }
-
-    /// Record this frame's answer. It is path-independent when nothing in
-    /// its subtree was refused by the occurs check or either depth cap.
-    fn store(self, ty: Option<InferredType>) {
-        let shareable = RESOLVE_REFUSALS.with(|c| c.get()) == self.refusals_before
-            && crate::model::witnesses::query_rec_truncations() == self.truncations_before;
-        RESOLVE_MEMO.with(|m| {
-            let mut mm = m.borrow_mut();
-            if mm.len() < RESOLVE_MEMO_CAP {
-                mm.insert(self.node, (ty, shareable));
-            }
-        });
-    }
-}
-
-impl Drop for ResolveGuard {
-    fn drop(&mut self) {
-        RESOLVE_STACK.with(|s| {
-            let mut st = s.borrow_mut();
-            st.pop();
-            if st.is_empty() {
-                RESOLVE_MEMO.with(|m| {
-                    if RESOLVE_PASSES.with(|p| p.get()) > 0 {
-                        m.borrow_mut().retain(|_, (_, shareable)| *shareable);
-                    } else {
-                        m.borrow_mut().clear();
-                    }
-                });
-            }
-        });
     }
 }
 
@@ -1111,16 +955,22 @@ impl Drop for ResolveGuard {
 mod tests;
 
 #[cfg(test)]
-#[path = "call_ref_index_tests.rs"]
-mod call_ref_index_tests;
+#[path = "chain_receiver_tests.rs"]
+mod chain_receiver_tests;
+#[cfg(test)]
+mod lookup_tests;
 #[cfg(test)]
 mod use_map_tests;
+#[cfg(test)]
+mod ask_order_tests;
 #[cfg(test)]
 mod query_pass_tests;
 #[cfg(test)]
 mod shape_stress_tests;
 #[cfg(test)]
 mod safe_cuts_tests;
+#[cfg(test)]
+mod store_afresh_tests;
 #[cfg(test)]
 mod join_law_tests;
 #[cfg(test)]
@@ -1141,3 +991,7 @@ mod scalar_context_tests;
 #[cfg(test)]
 #[path = "return_expr_tests.rs"]
 mod return_expr_tests;
+
+#[cfg(test)]
+#[path = "loop_write_tests.rs"]
+mod loop_write_tests;

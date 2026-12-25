@@ -117,7 +117,7 @@ Every entry has the same bullets, in the same order.
 ### Namespace lane
 
 - **Decides:** which namespace section is in force at a point.
-- **Owner:** writes: `core_types.rs::OpenSections`; reads: `namespace_range_at`.
+- **Owner:** writes: `core_types.rs::OpenSections`; reads: `Nested::at`.
 - **Tripwires:** `namespace_lane_is_written_through_open_sections` (with #367).
 - **Nets:** gold, L1.
 - **Second-copy signature:** a `NamespaceRange { … }` literal or a `namespace_ranges.push(`.
@@ -155,7 +155,7 @@ Every entry has the same bullets, in the same order.
 ### Witness bag and reducers
 
 - **Decides:** every type.
-- **Owner:** `model/witnesses/` (`ReducerRegistry::with_defaults`, `query.rs::query_variable_type` / `query_sub_return_type`).
+- **Owner:** `model/witnesses/` (`ReducerRegistry::with_defaults`, `query.rs::query_place_type` / `query_sub_return_type`).
 - **Tripwires:** `inferred_type_has_no_production_caller`, `every_reduced_value_match_names_its_variants`.
 - **Nets:** gold (`type-at`, `hover`, `longdist-*`), L1 (registry answers), e2e (`types.lua`).
 - **Second-copy signature:** a new `ReducerRegistry::with_defaults()` at a query site; a direct `InferredType` write that bypasses the bag; a materialized type re-pushed on an edge-reachable attachment.
@@ -251,10 +251,10 @@ Every entry has the same bullets, in the same order.
 ### Edge index writes
 
 - **Decides:** the reverse maps (names, bridges, children, specs, includers).
-- **Owner:** `index/module_index/parts.rs::ModuleEdgeIndexes::feed` / `publish_spec` / `publish_child` (plus `publish_includer`, with #359).
+- **Owner:** `index/module_index/parts.rs::ModuleEdgeIndexes::feed` / `file_pack_class`, taken back by `retract` (plus `publish_includer` / `publish_member`, which nothing takes back).
 - **Tripwires:** none.
 - **Nets:** `cargo test` (`module_index_tests`), gold (cross-file fixtures).
-- **Second-copy signature:** a `.insert` into an `edges.*` map outside `parts.rs`.
+- **Second-copy signature:** a `.add` into an `edges.*` map outside `parts.rs`.
 - **Known debt:** `rebuild_reverse_index` clears and re-feeds only the name-keyed winners, which can drop pack `children` / `specs` edges on the CLI (found in #359).
 
 ### Name-keyed winner slot
@@ -269,7 +269,7 @@ Every entry has the same bullets, in the same order.
 ### Residency and strip
 
 - **Decides:** which axes a resident copy has evicted.
-- **Owner:** `lifecycle.rs::FileAnalysis::evict_to(Residency)`; `registration.rs::prepare_pack_parts` / `prepare_workspace_parts` for the read-whole-before-evict order.
+- **Owner:** `lifecycle.rs::FileAnalysis::evict_to(Residency)`; `registration.rs::prepare_pack_parts` / `workspace_parts` for the read-whole-before-evict order.
 - **Tripwires:** `whole_copy_registration_sites_are_allowlisted`; the post-bulk `persist.rs::residency_tripwire`; private `evict_*` setters (with #367).
 - **Nets:** gold (warm pass; `warm-FAIL` is the signal), bench (RSS).
 - **Second-copy signature:** a call to an `evict_*` setter; a registration path that strips before projecting the feed or the Surface.

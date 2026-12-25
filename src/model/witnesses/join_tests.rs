@@ -27,10 +27,10 @@ fn bag_with_join(taken_arm: Option<InferredType>) -> WitnessBag {
     let mut bag = WitnessBag::new();
     let p = WitnessAttachment::Place(Box::new(place()));
     push(&mut bag, p.clone(), WitnessPayload::Reset, at(1, 0));
-    push(&mut bag, p.clone(), WitnessPayload::InferredType(InferredType::ClassName("Foo".into())), at(1, 0));
+    push(&mut bag, p.clone(), WitnessPayload::InferredType(BagType(InferredType::ClassName("Foo".into()))), at(1, 0));
     push(&mut bag, p.clone(), WitnessPayload::Reset, at(3, 0));
     if let Some(t) = taken_arm {
-        push(&mut bag, p.clone(), WitnessPayload::InferredType(t), at(3, 0));
+        push(&mut bag, p.clone(), WitnessPayload::InferredType(BagType(t)), at(3, 0));
     }
     let join = WitnessAttachment::Join {
         place: Box::new(place()),
@@ -45,7 +45,7 @@ fn bag_with_join(taken_arm: Option<InferredType>) -> WitnessBag {
 }
 
 fn read(bag: &WitnessBag, point: Point) -> ReducedValue {
-    let scopes = vec![Scope {
+    let scopes = crate::model::file_analysis::Nested::from(vec![Scope {
         id: ScopeId(0),
         parent: None,
         kind: ScopeKind::File,
@@ -59,13 +59,13 @@ fn read(bag: &WitnessBag, point: Point) -> ReducedValue {
         captures: Vec::new(),
         direct: false,
         hints: Vec::new(),
-    }];
+    }]);
     let packages: std::collections::HashMap<String, PackageFacts> = Default::default();
     let ctx = BagContext {
         file: None,
         scopes: &scopes,
-        symbols: &[],
-        package_framework: &packages,
+        symbols: crate::model::file_analysis::SymbolTable::empty(),
+        pack: &Default::default(),
         index: crate::model::witnesses::IndexReads::new(None),
         package_parents: &packages,
         app_surface_consumers: &[],
@@ -82,11 +82,9 @@ fn read(bag: &WitnessBag, point: Point) -> ReducedValue {
 #[test]
 fn a_read_past_a_join_is_either_arm() {
     let bag = bag_with_join(Some(InferredType::ClassName("Bar".into())));
-    let foo = InferredType::ClassName("Foo".into());
-    let bar = InferredType::ClassName("Bar".into());
-    let either = crate::model::file_analysis::join(&bar, &foo, &crate::model::file_analysis::Unordered);
+    let ReducedValue::Type(either) = read(&bag, at(5, 0)) else { panic!("no type") };
     assert!(matches!(either, InferredType::Union(_)), "{either:?}");
-    assert_eq!(read(&bag, at(5, 0)), ReducedValue::Type(either));
+    assert_eq!(crate::model::file_analysis::format_type_shape(&either), "Bar|Foo");
 }
 
 #[test]

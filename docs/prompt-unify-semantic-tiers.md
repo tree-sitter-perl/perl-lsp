@@ -53,13 +53,13 @@ strings won't.
   `SymbolReturnArm`, `Expr`, `BranchArm`, `Variable{name,scope}`,
   `Expression(refidx)`, `TypeName`, `PackageSymbol{package,name}`,
   `Member{owner, name, Holds}`), `ReducerRegistry::with_defaults()`, the
-  reducers, `query_variable_type` / `query_sub_return_type`, the
+  reducers, `query_place_type` / `query_sub_return_type`, the
   cross-file fallback hops in `query_rec` (PackageSymbol primary +
   parents + bridged entities; Field primary + parents; TypeName
   terminal), `QueryState` pins/memo.
 - `src/model/file_analysis/` — the bag rides `FileAnalysis`
   (`#[serde(default)]`, cached in the blob); `inferred_type_via_bag`,
-  `sub_return_type_at_arity`, `expr_type_at_span`,
+  `sub_return_type_at_arity`, `expr_type_whole`,
   `symbol_return_type_stated`.
 
 **Perl emission (the dense driver):**

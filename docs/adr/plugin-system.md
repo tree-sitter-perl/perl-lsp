@@ -102,11 +102,6 @@ application and surfaces as the LSP diagnostic source
 blob like any other plugin fact, so workspace `--check` sees plugin lints
 on cached files with no publish-path special-casing.
 
-`PERL_LSP_PD_NO_COMBINE=1` forces per-spec traversals (the A/B control) and
-`PERL_LSP_PD_EQUIV=1` asserts the combined and per-spec paths agree — a
-per-round match-stream comparison from the CLI over a real corpus, and a
-whole-`FileAnalysis` comparison under `cargo test`.
-
 ### Presentation: the outline name leads with the registering verb
 
 A plugin-made symbol is listed as `verb name` — `helper current_user`,

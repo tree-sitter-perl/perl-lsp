@@ -28,10 +28,7 @@ Two projections, deliberately split:
   `Undef`. The fold's return-type math depends on this: a sub returning
   `Optional<Foo>` must keep *typing* as `Optional<Foo>` (else
   `{Optional<Foo>, Foo}` arm joins would collapse and lose the
-  optionality). `subsumes_narrowing`: a concrete `self` subsumes an
-  incoming `Optional` narrowing (narrowing already happened); the reverse
-  is `false` so a `defined` guard's `Optional<T> → T` wins. `Undef` rides
-  the discriminant fallback (`(Undef, Undef) → true`, else `false`).
+  optionality).
 
 - **`class_name_lenient()` peels `Optional`** — the consumer-side
   receiver projection that `method_call_invocant_classes` (and thus

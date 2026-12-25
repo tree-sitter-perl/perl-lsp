@@ -4,7 +4,7 @@ A cyclic group of type questions (a loop's variables, mutually recursive
 subs, a slot written from its own read) has to be answered without the
 answer depending on which question was asked first. Asking order showed up
 as different answers for the same file in a shared and an unshared dump.
-The solver (`model/witnesses/solver/`) computes the **least fixed point** of
+The solver (`src/solver/`, a layer of its own below the model) computes the **least fixed point** of
 the group's equations by **synchronous rounds**. Within a round every cell
 reads only the values the previous round committed, so the order a round
 evaluates its cells in cannot change what it commits. The Lean development
@@ -26,15 +26,20 @@ value has one spelling. The rules are L1-L8:
 - L3: past 4 kinds a value is top. Top absorbs every arm, but never absence
   it does not say.
 - L4: an exact list joins an open one through the open side's layout.
-- L5: an open list is a prefix plus a repeated group, with no suffix.
+- L5: an open list is a prefix plus a repeated group, with no suffix. A
+  suffix folds into a group of gcd(group, suffix) slots, each position a lap
+  apart (`Core::folded`): `reverse` of pairs is pairs, and folding to one slot
+  would say less at a position than a wider list with no suffix does.
 - L6: a read off undef is undef.
 - L7: the least list join is prefix = min, group = gcd.
 - L8: list forms count once toward the cap of 4.
 
 Reads follow one rule: **a part read off a value whose parts nothing names
-may be absent**. That covers open, a class, `HashRef`, and top. `HashRef`
-and a class read as the hash of anything they stand above. `ArrayRef` is the
-list of anything and is read as that list. This keeps every read monotone
+may be absent**. That covers open, a class, and top; a class reads as the
+hash of anything it stands above. `HashRef` and `ArrayRef` are the hash and
+the list of anything under a shorter name: every join, read, write and
+comparison takes them as what they spell (`Core::spelled_out`), so no answer
+depends on which spelling came first. This keeps every read monotone
 in the meaning order (`Store::le`), which the join order refines.
 
 ## Where it sits
@@ -50,6 +55,21 @@ settle (`settle_invocant`), so a frame keyed by its receiver's class hands it
 on unsettled. The solver's bottom (a frame that never ends) comes back as no
 answer, the wider reading; the engine's "no answer" never enters as bottom.
 
+Nor does what the solver itself can't open. A part read off an object
+(`Core::is_object`: a class, the invocant or a parametric type held
+whole) is anything, however the object is spelled, and a call on a
+receiver no case names (`Guard::Uncased`: open, a string that may name a
+class, a bare reference that may be blessed) may answer anything. Bottom is a
+proof that no value arrives, and it spreads: a write of it, the object
+written into and every caller's result are bottom with it, so one unopened
+read makes a constructor in another file never come back.
+
+A call's case holds where some arm of the receiver is the case's receiver or
+took it in (`Core::stands_over`). The join drops an arm for one above it (a
+string `ref` gave for `String`), so a case read by its own arm alone would
+hold or not by which arm came first. Which arm takes in which is one function
+(`Core::name_under`), read by the join, the comparison and the cases.
+
 ## The switch
 
 A cyclic group is answered by the solver alone; there are no rounds.
@@ -64,8 +84,8 @@ A cyclic group is answered by the solver alone; there are no rounds.
   an auxiliary unknown (`extend`), a part read through a join a `project`, a
   method call on a held receiver a case term over every class the system can
   reach, closed under what the calls answer (`send`; past 64 classes the
-  group bails). A list entry holding a held name is taken for one value and
-  checked once solved: a solution that is a list of values bails the group.
+  group bails). A list with an entry holding a held name is a term too
+  (`entries`): it splices or counts one as the entry's solution says.
 - **Groups.** A frame whose body names a frame still open above it defers
   its equation into that frame's system, so nested loop heads and mutually
   recursive subs are one system, solved when the outermost frame closes. An
@@ -109,6 +129,81 @@ None. `SolveConfig::default()` is the production solve. Its other fields
 so tests can compare a solve with a variant of itself. They are never read
 from the environment.
 
+## A store that outlives a question
+
+A `ValueStore` (`src/solver/value/store.rs`) keeps the closed values one
+memo scope lowers, writes and joins, and starts afresh past
+`VALUE_STORE_BYTES`. It is a memo: what it answered before never changes
+what it answers now. Lean states the condition (`Solver/Afresh.lean`:
+`afresh`), and it holds because
+
+- a kept read is served only under a budget its own walk needed, not one
+  its printed size fits;
+- a recursion's display name is the question's own. The lowering memo keeps
+  the names each entry laid, and a read is served only to a question that
+  gives those cells those names;
+- a join folds its members exactly and is widened once, at its end
+  (`Widening` in `union-types.md`), so the order cells were made in, which
+  is what a used store changes, reaches no answer;
+- the class order holds every class the values name, one a `ref` string
+  names included, before the join starts.
+
+What a reset does change is which equal lists one answer shares, so two
+answers may be equal and serialise differently.
+`store_afresh_tests.rs` asks a used store and an empty one the same random
+questions and compares the wires.
+
+## A question carries only what it touches
+
+`$h{a} = …; $h{b} = …;` has N values, each with every key before it. Three
+things keep a step's cost the step's own:
+
+- **A hash is a tree of short lists** (`solver/keyed.rs`). A step makes the
+  lists on the way to its key and shares the rest; the tree is a function of
+  the keys alone, so equal hashes are the same tree and two hashes are told
+  apart by walking down to what differs.
+- **A question names the parts it does not go into**
+  (`solver/value/focus.rs`). The keys no hop goes down stand behind two
+  stand-in keys, one there and one maybe missing, and a container no hop goes
+  into behind one stand-in for the whole of it. The answer is told with the
+  parts put back. Where a stand-in comes back holding or beside anything it
+  should not, the question said something of every part and is asked whole.
+- **A call goes to its receiver through the registry alone**, so a chain of N
+  calls is N questions, each over the answer before it.
+
+Lean: `OneKey.lean` (`write_named`, `join_same`, `path_read`) for a write
+through named keys, a join of two steps of one value and a read down a path.
+
+## Joins held as one member
+
+`$x = $x->m if ...` on N lines is N joins, each of the one before and a
+value more. Spelled out as leaves they list N squared members, and every
+round reads them. `Core::seal` therefore holds more than `MOST_SPELLED`
+members as one `Op::Part`, and a join that takes the join in takes its part.
+
+- **A part is not cut.** `K1..K5` alone is anything (more than four kinds),
+  but beside `Base`, over `K1` and `K2`, it is `Base|K3|K4|K5`. The join the
+  program reads is cut; its part, which only joins name, is not.
+- **A part is no equation of the rounds.** It is brought up to date with its
+  members, members first, before a round reads it
+  (`Store::bring_parts_current`). Left to the rounds it would tell of them
+  late, and a join that heard of others first may have been cut for good.
+- **A part is valued in the settle it belongs to** (`Readers::values`).
+  Brought up to date with a member that settles before it, it would name
+  joins that settle forgets.
+- **A join is found by the members it holds**, so sealing one that takes a
+  part forgets the spelled set it was made under (`Store::seal`). A slot
+  that gained its last member would else become the join of one part, and
+  the rank, which counts members, would fall.
+- **A step over a join goes to each member** (`part_by_member`): a stored
+  read or an escape of a part is the part of that step of its members.
+
+With these a join over parts answers round for round what the spelled-out
+one does, loops included, and the rounds end (Lean: Solver/PartCells.lean,
+`round_same`, `part_current`, `ends`; `lag_wrong` is the late case). That a
+part's value may be as wide as its members is the cost that is left: N
+values of N different classes, never more than the leaves held.
+
 ## Costs
 
 A store holds one cell per term node plus the cells its reads and writes
@@ -116,3 +211,17 @@ make (bounded by `SolveConfig::max_cells`, which no measured input reaches),
 and it is dropped with the group's solve. The minimise step before printing
 (a bisimulation refinement) is the hot part, measured in the lab at about
 half of a solve.
+
+## The layer
+
+`src/solver/` names nothing above it but `util`
+(`layering_tests::solver_layer_names_only_util`). The engine's side lives in
+`model/witnesses/solver/`: `engine` (the systems the registry sets aside),
+`stored` (stored equations) and the readback. A value the solver has no
+shape for rides as an opaque atom carrying the engine's value
+(`ty::Opaque`), and what the solver needs to know of one (what `new` builds
+on it, the string `ref` makes of it, which uses may hold it, whether it is
+a lazy right side) it asks the `graph::EngineRules` that every solve is
+handed (`SolveConfig::new`); the model's are `file_analysis::SOLVER_RULES`.
+There is no default: a solve names whose values it holds, and a law or lab
+run that holds none says `graph::NoRules`.

@@ -588,7 +588,6 @@ sub fire {
 /// handler name.
 #[test]
 fn completion_dispatch_textedit_handles_non_keyword_labels() {
-    use crate::index::module_index::ModuleIndex;
     use tower_lsp::lsp_types::CompletionTextEdit;
 
     // Route declarations: one URL path (leading `/`), one

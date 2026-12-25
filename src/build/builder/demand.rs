@@ -5,106 +5,213 @@
 //! construct that holds it, an arm's from the conditions the document's
 //! control structure (`queries/perl/ctl.scm`) has in force at it.
 
+use super::control::ReturnsFrom;
+use super::visit_calls::ArgsTaken;
 use super::*;
+use crate::model::witnesses::tags::UndefArm;
 use crate::model::witnesses::{CallDemand, DemandSet, ScalarReads, SiteDemand};
 
 /// A condition in force at a node: the test, and whether it held on the
 /// way there.
 #[derive(Clone, Copy)]
-pub(super) struct InForce<'t> {
-    pub cond: Node<'t>,
-    pub holds: bool,
+struct Condition<'t> {
+    cond: Node<'t>,
+    holds: bool,
     /// The node sits in an arm of the branch `cond` tests; else `cond` is an
     /// earlier exit's test, which control has already passed.
-    pub arm: bool,
+    arm: bool,
+}
+
+/// What the conditions in force at a node prove together, folded as each is
+/// met: a function of N early exits asks at each of them, so no asker may go
+/// over them again.
+#[derive(Clone, Copy, Default)]
+pub(super) struct InForce<'t> {
+    arity: ArityTest<'t>,
+    /// The demands every condition that tests the demand leaves.
+    demands: Option<DemandSet>,
+}
+
+/// What the conditions met so far say of the argument count.
+#[derive(Clone, Copy, Default)]
+enum ArityTest<'t> {
+    /// None tests it, and none is an arm of another test.
+    #[default]
+    Exit,
+    /// None tests it; the node sits in an arm of another test.
+    Other,
+    /// The innermost that does.
+    Tests(ArityGuard<'t>),
+}
+
+impl<'t> InForce<'t> {
+    /// `self` with `inner` in force inside it.
+    fn within(self, inner: InForce<'t>) -> InForce<'t> {
+        let arity = match (inner.arity, self.arity) {
+            (ArityTest::Tests(g), _) => ArityTest::Tests(g),
+            (ArityTest::Exit, outer) => outer,
+            (ArityTest::Other, ArityTest::Tests(g)) => ArityTest::Tests(ArityGuard { tested_inside: true, ..g }),
+            (ArityTest::Other, _) => ArityTest::Other,
+        };
+        let demands = match (self.demands, inner.demands) {
+            (Some(a), Some(b)) => Some(a.and(b)),
+            (a, b) => a.or(b),
+        };
+        InForce { arity, demands }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ArityGuard<'t> {
+    branch: ArityBranch,
+    guard: Node<'t>,
+    in_arm: bool,
+    /// An arm of another test sits between the node and the guard.
+    tested_inside: bool,
+}
+
+/// The conditions a block's early exits leave holding, nearest last, each at
+/// how many of the block's elements come before it.
+pub(super) type Exits<'t> = std::rc::Rc<[(usize, InForce<'t>)]>;
+
+/// One way a choice or a block ends: with a value, or with undef.
+#[derive(Clone, Copy)]
+pub(super) enum Way<'a> {
+    Value(Node<'a>),
+    /// Undef, as `UndefArm` spells it, on the path at the node.
+    Undef(Node<'a>, UndefArm),
+}
+
+impl<'a> Way<'a> {
+    /// `expr` as a way: `undef` and the empty list `()` (a
+    /// `stub_expression`, undef in scalar context) end with undef.
+    pub(super) fn of(expr: Node<'a>) -> Self {
+        match expr.kind_of() {
+            Kind::UndefExpression => Way::Undef(expr, UndefArm::Scalar),
+            Kind::StubExpression => Way::Undef(expr, UndefArm::EmptyList),
+            _ => Way::Value(expr),
+        }
+    }
+
+    fn node(self) -> Node<'a> {
+        match self {
+            Way::Value(n) | Way::Undef(n, _) => n,
+        }
+    }
 }
 
 impl<'a> Builder<'a> {
     /// The demand the code around `call` puts on its value. `None` where
     /// the construct holding it states none this reader knows.
     pub(super) fn call_demand(&self, call: Node<'a>) -> Option<SiteDemand> {
+        let at = self.syntax.lift(call)?;
+        self.control_roles().kept.demands.from(
+            at,
+            |p| crate::cst::is_callable_boundary(p.kind_of()),
+            |n, above| self.demand_under(n.ts(), n.up()?.ts(), above.flatten()),
+        )
+    }
+
+    /// The demand `parent` puts on `node`, where the code around `parent`
+    /// puts `above` on it.
+    fn demand_under(&self, node: Node<'a>, parent: Node<'a>, above: Option<SiteDemand>) -> Option<SiteDemand> {
         let list = Some(SiteDemand::Is(CallDemand::List));
         let scalar = Some(SiteDemand::Is(CallDemand::Scalar));
-        let mut node = call;
-        loop {
-            let parent = self.syntax.parent(node)?;
-            let field_is = |f: Field| parent.field(f) == Some(node);
-            match parent.kind_of() {
-                Kind::ReturnExpression => return Some(SiteDemand::Caller),
-                // A deref's block (`@{ f() }`, `${ f() }`) gives the
-                // reference it derefs: its last statement is read as one value.
-                Kind::ExpressionStatement if self.ends_deref_block(parent) => return scalar,
-                // A block whose value is its last statement's hands that
-                // statement its own demand: a `do` / `eval` the demand on
-                // it, a `map` callback a list, a `grep` / `sort` one a value.
-                Kind::ExpressionStatement => {
-                    if let Some(holder) = self.block_value_holder(parent) {
-                        return match holder.kind_of() {
-                            Kind::MapGrepExpression if self.builtin_call_name(holder).as_deref() == Some("map") => list,
-                            Kind::MapGrepExpression | Kind::SortExpression => scalar,
-                            _ => self.call_demand(holder),
-                        };
-                    }
-                    return Some(match self.is_tail_statement(parent) {
-                        true => SiteDemand::Caller,
-                        false => SiteDemand::Is(CallDemand::Void),
-                    })
+        let field_is = |f: Field| parent.field(f) == Some(node);
+        match parent.kind_of() {
+            // A signature's default fills its scalar.
+            _ if field_is(Field::Default) => scalar,
+            // A returned value goes where what the `return` ends hands it.
+            _ if crate::cst::handed_back(parent).is_some() => match self.returns_from(parent) {
+                Some(ReturnsFrom::Block(ended)) => self.call_demand(ended),
+                _ => Some(SiteDemand::Caller),
+            },
+            // A deref's block (`@{ f() }`, `${ f() }`) gives the
+            // reference it derefs: its last statement is read as one value.
+            Kind::ExpressionStatement if self.ends_deref_block(parent) => scalar,
+            // A block whose value is its last statement's hands that
+            // statement its own demand: a `do` / `eval` the demand on
+            // it, a `map` callback a list, a `grep` / `sort` one a value.
+            Kind::ExpressionStatement => {
+                if let Some(holder) = self.block_value_holder(parent) {
+                    return match holder.kind_of() {
+                        Kind::MapGrepExpression if self.builtin_call_name(holder).as_deref() == Some("map") => list,
+                        Kind::MapGrepExpression | Kind::SortExpression => scalar,
+                        _ => self.call_demand(holder),
+                    };
                 }
-                Kind::AssignmentExpression if field_is(Field::Right) => {
-                    return if crate::cst::assigns_list(parent) { list } else { scalar };
-                }
-                Kind::AssignmentExpression => return None,
-                // A comma list hands its own demand to its last value; in
-                // scalar demand the others are evaluated and dropped.
-                Kind::ListExpression | Kind::ParenthesizedExpression => {
-                    let last = self.syntax.is_last_element(parent, node);
-                    match self.call_demand(parent)? {
-                        SiteDemand::Is(CallDemand::List) => return list,
-                        d if last => return Some(d),
-                        SiteDemand::Is(_) => return Some(SiteDemand::Is(CallDemand::Void)),
-                        SiteDemand::Caller => return None,
-                    }
-                }
-                Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression | Kind::MethodCallExpression
-                    if field_is(Field::Arguments) =>
-                {
-                    return list
-                }
-                Kind::AnonymousArrayExpression
-                | Kind::AnonymousHashExpression
-                | Kind::SortExpression
-                | Kind::RefgenExpression => return list,
-                Kind::ForStatement | Kind::PostfixForExpression | Kind::MapGrepExpression if field_is(Field::List) => {
-                    return list
-                }
-                // The arms of a choice take the choice's demand; what it
-                // tests is read as one value.
-                Kind::ConditionalExpression | Kind::PostfixConditionalExpression if !field_is(Field::Condition) => {
-                    node = parent
-                }
-                Kind::LowprecLogicalExpression | Kind::BinaryExpression
-                    if field_is(Field::Right) && self.syntax_branches(parent) =>
-                {
-                    node = parent
-                }
-                Kind::ConditionalExpression
-                | Kind::PostfixConditionalExpression
-                | Kind::ConditionalStatement
-                | Kind::LoopStatement
-                | Kind::LowprecLogicalExpression
-                | Kind::BinaryExpression
-                | Kind::EqualityExpression
-                | Kind::RelationalExpression
-                | Kind::UnaryExpression
-                | Kind::LogicalNotExpression
-                | Kind::Func1opCallExpression
-                | Kind::ArrayElementExpression
-                | Kind::HashElementExpression
-                | Kind::InterpolatedStringLiteral => return scalar,
-                Kind::MethodCallExpression if field_is(Field::Invocant) => return scalar,
-                _ => return None,
+                Some(match self.is_tail_statement(parent) {
+                    true => SiteDemand::Caller,
+                    false => SiteDemand::Is(CallDemand::Void),
+                })
             }
+            Kind::AssignmentExpression if field_is(Field::Right) => {
+                if crate::cst::assigns_list(parent) { list } else { scalar }
+            }
+            Kind::AssignmentExpression => None,
+            // A comma list hands its own demand to its last value; in
+            // scalar demand the others are evaluated and dropped.
+            Kind::ListExpression | Kind::ParenthesizedExpression => {
+                let last = self.syntax.is_last_element(parent, node);
+                match above? {
+                    SiteDemand::Is(CallDemand::List) => list,
+                    d if last => Some(d),
+                    SiteDemand::Is(_) => Some(SiteDemand::Is(CallDemand::Void)),
+                    SiteDemand::Caller => None,
+                }
+            }
+            Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression | Kind::MethodCallExpression
+                if field_is(Field::Arguments) =>
+            {
+                let one = crate::cst::callee_word(parent, self.source).is_some_and(crate::model::builtins::gives_operand_as_one_value);
+                if one { scalar } else { list }
+            }
+            Kind::AnonymousArrayExpression
+            | Kind::AnonymousHashExpression
+            | Kind::SortExpression
+            | Kind::RefgenExpression => list,
+            Kind::ForStatement | Kind::PostfixForExpression | Kind::MapGrepExpression if field_is(Field::List) => {
+                list
+            }
+            // The arms of a choice take the choice's demand; what it
+            // tests is read as one value.
+            Kind::ConditionalExpression | Kind::PostfixConditionalExpression if !field_is(Field::Condition) => above,
+            Kind::LowprecLogicalExpression | Kind::BinaryExpression
+                if field_is(Field::Right) && self.syntax_branches(parent) =>
+            {
+                above
+            }
+            Kind::ConditionalExpression
+            | Kind::PostfixConditionalExpression
+            | Kind::ConditionalStatement
+            | Kind::LoopStatement
+            | Kind::LowprecLogicalExpression
+            | Kind::BinaryExpression
+            | Kind::EqualityExpression
+            | Kind::RelationalExpression
+            | Kind::UnaryExpression
+            | Kind::LogicalNotExpression
+            | Kind::Func1opCallExpression
+            | Kind::ArrayElementExpression
+            | Kind::HashElementExpression
+            | Kind::InterpolatedStringLiteral => scalar,
+            Kind::MethodCallExpression if field_is(Field::Invocant) => scalar,
+            _ => None,
         }
+    }
+
+    /// What a `return` at `node` ends ([`super::control::returns_from`]).
+    pub(super) fn returns_from(&self, node: Node<'a>) -> Option<ReturnsFrom<'a>> {
+        super::control::returns_from(self.syntax, self.control_roles(), node)
+    }
+
+    /// The `return`s that end the block of `ended`, an `eval`, in source order.
+    pub(super) fn returns_ending(&self, ended: Node<'a>) -> Vec<Node<'a>> {
+        let Some(at) = self.syntax.lift(ended) else { return Vec::new() };
+        at.descendants_of_kind(&[Kind::ReturnExpression])
+            .map(|r| r.ts())
+            .filter(|&r| self.returns_from(r) == Some(ReturnsFrom::Block(ended)))
+            .collect()
     }
 
     /// The construct whose value is the value of `stmt`, the last statement
@@ -126,6 +233,38 @@ impl<'a> Builder<'a> {
         let block = crate::cst::NodeExt::elements(&holder).find(|b| b.is(Kind::Block))?;
         let last = crate::cst::last_element(block).filter(|s| s.is(Kind::ExpressionStatement))?;
         crate::cst::nth_element(last, 0)
+    }
+
+    /// Whether something keeps `expr`'s value once it is made: a variable, a
+    /// list, a call or the caller, not a test, an operator, or nothing.
+    pub(super) fn value_is_held(&self, expr: Node<'a>) -> bool {
+        match self.call_demand(expr) {
+            Some(SiteDemand::Is(CallDemand::Void)) => return false,
+            Some(SiteDemand::Is(CallDemand::Scalar)) => {}
+            _ => return true,
+        }
+        let Some(at) = self.syntax.lift(expr) else { return false };
+        self.control_roles().kept.held.from(
+            at,
+            |p| crate::cst::is_callable_boundary(p.kind_of()),
+            |n, above| {
+                let Some(parent) = n.up().map(|p| p.ts()) else { return false };
+                let above = above.unwrap_or(false);
+                let field_is = |f: Field| parent.field(f) == Some(n.ts());
+                match parent.kind_of() {
+                    Kind::AssignmentExpression => field_is(Field::Right),
+                    Kind::MethodCallExpression => field_is(Field::Invocant),
+                    // A choice hands on the arm it takes.
+                    Kind::ConditionalExpression if !field_is(Field::Condition) => above,
+                    Kind::LowprecLogicalExpression | Kind::BinaryExpression
+                        if field_is(Field::Right) && self.syntax_branches(parent) => above,
+                    // A `do` or `eval` block hands on its last statement's value.
+                    Kind::ExpressionStatement if self.block_value_holder(parent).is_some() => above,
+                    Kind::Block | Kind::DoExpression | Kind::EvalExpression => above,
+                    _ => false,
+                }
+            },
+        )
     }
 
     /// `expr`'s value as the slot holding it reads it: through the scalar
@@ -167,74 +306,98 @@ impl<'a> Builder<'a> {
     /// Whether `expr`'s right operand runs only on one outcome of its left
     /// (`a || b`, `a and b`): a branch the control document declares.
     fn syntax_branches(&self, expr: Node<'a>) -> bool {
-        super::control::branch_chain(self.syntax, self.control_roles(), expr).first().is_some_and(|arm| arm.cond.is_some())
+        super::control::branch_at(self.syntax, self.control_roles(), expr).is_some_and(|(cond, arms)| cond.is_some() && !arms.is_empty())
     }
 
     /// Whether `stmt`'s value is the value of the callable it ends: the
     /// last statement of a sub's body, or of an arm of a branch that is.
     pub(super) fn is_tail_statement(&self, stmt: Node<'a>) -> bool {
-        let mut stmt = stmt;
-        loop {
-            let Some(block) = self.syntax.parent(stmt) else { return false };
-            if !block.is(Kind::Block) || !self.syntax.is_last_element(block, stmt) {
-                return false;
-            }
-            let Some(holder) = self.syntax.parent(block) else { return false };
-            match holder.kind_of() {
-                kind if crate::cst::is_callable_boundary(kind) => return true,
-                Kind::ConditionalStatement => stmt = holder,
-                // An `elsif` / `else` arm nests inside its chain's statement.
-                Kind::Elsif | Kind::Else => {
-                    match self.syntax.ancestors(holder).find(|a| !matches!(a.kind_of(), Kind::Elsif | Kind::Else)) {
-                        Some(chain) if chain.is(Kind::ConditionalStatement) => stmt = chain,
-                        _ => return false,
-                    }
+        let Some(at) = self.syntax.lift(stmt).filter(|s| s.up().is_some_and(|b| b.kind_of::<Kind>() == Kind::Block)) else { return false };
+        self.control_roles().kept.tails.from(
+            at,
+            |p| crate::cst::is_callable_boundary(p.kind_of()),
+            |n, above| {
+                let Some(p) = n.up() else { return false };
+                let above = above.unwrap_or(false);
+                match (n.kind_of(), p.kind_of()) {
+                    (_, Kind::Block) => above && self.syntax.is_last_element(p.ts(), n.ts()),
+                    (Kind::Block, holder) if crate::cst::is_callable_boundary(holder) => true,
+                    // An `elsif` / `else` arm nests inside the arm before it.
+                    (Kind::Block | Kind::Elsif | Kind::Else, Kind::ConditionalStatement | Kind::Elsif | Kind::Else) => above,
+                    _ => false,
                 }
-                _ => return false,
-            }
-        }
+            },
+        )
     }
 
-    /// The conditions the control document has in force at `node`, innermost
-    /// first, up to the callable holding it: each arm the climb passes
-    /// through, every arm of its chain before it not taken, and each early
-    /// exit earlier in an enclosing block (`return X unless C;` leaves C
-    /// holding below it).
-    pub(super) fn conditions_in_force(&self, node: Node<'a>) -> Vec<InForce<'a>> {
-        let mut out = Vec::new();
-        let mut path: Vec<Node<'a>> = vec![node];
-        for p in self.syntax.ancestors(node) {
-            let kind: Kind = p.kind_of();
-            if crate::cst::is_callable_boundary(kind) || kind == Kind::SourceFile {
-                break;
-            }
-            if let Some((Some(cond), arms)) = super::control::branch_at(self.syntax, self.control_roles(), p) {
-                if let Some(&(holds, _)) = arms.iter().find(|(_, arm)| path.contains(arm)) {
-                    out.push(InForce { cond, holds, arm: true });
+    /// What the conditions the control document has in force at `node` prove,
+    /// up to the callable holding it: each arm the climb passes through,
+    /// every arm of its chain before it not taken, and each early exit
+    /// earlier in an enclosing block (`return X unless C;` leaves C holding
+    /// below it).
+    fn conditions_in_force(&self, node: Node<'a>) -> InForce<'a> {
+        let Some(at) = self.syntax.lift(node) else { return InForce::default() };
+        let roles = self.control_roles();
+        self.control_roles().kept.in_force.from(
+            at,
+            |p| crate::cst::is_callable_boundary(p.kind_of()) || p.kind_of::<Kind>() == Kind::SourceFile,
+            |n, above| {
+                let mut found = above.unwrap_or_default();
+                let Some(p) = n.up() else { return found };
+                if p.kind_of::<Kind>() == Kind::Block && above.is_some() {
+                    let exits = self.exits_of(p);
+                    let before = self.syntax.element_index(p.ts(), n.ts()).unwrap_or(0);
+                    if let Some((_, exit)) = exits[..exits.partition_point(|(i, _)| *i < before)].last() {
+                        found = found.within(*exit);
+                    }
                 }
-            }
-            if kind == Kind::Block {
-                let below = path.last().copied();
-                let exits: Vec<InForce<'a>> = crate::cst::NodeExt::elements(&p)
-                    .take_while(|&stmt| Some(stmt) != below)
-                    .filter_map(|stmt| self.early_exit(stmt))
-                    .collect();
-                // Nearest first: the exit just above `node` is the innermost.
-                out.extend(exits.into_iter().rev());
-            }
-            path.push(p);
+                // Of two constructs that name it as an arm, the inner tests last.
+                let mut arms: Vec<_> = roles.branch_arms(self.syntax, n);
+                arms.sort_by_key(|(by, _)| *by);
+                for (_, (cond, holds)) in arms {
+                    found = found.within(self.proves(Condition { cond, holds, arm: true }));
+                }
+                found
+            },
+        )
+    }
+
+    /// What the early exits of `block` leave holding, each with those before
+    /// it.
+    fn exits_of(&self, block: crate::cst::SyntaxNode<'_, 'a>) -> Exits<'a> {
+        if let Some(known) = self.past_exits.borrow().get(&block.id()) {
+            return known.clone();
         }
+        let mut out: Vec<(usize, InForce<'a>)> = Vec::new();
+        for (i, stmt) in crate::cst::NodeExt::elements(&block.ts()).enumerate() {
+            if let Some(exit) = self.early_exit(stmt) {
+                let before = out.last().map_or_else(InForce::default, |(_, f)| *f);
+                out.push((i, before.within(self.proves(exit))));
+            }
+        }
+        let out: Exits<'a> = out.into();
+        self.past_exits.borrow_mut().insert(block.id(), out.clone());
         out
+    }
+
+    fn proves(&self, c: Condition<'a>) -> InForce<'a> {
+        let keyword = if c.holds { "if" } else { "unless" };
+        let arity = match super::arity::classify_arity_condition(c.cond, self.source, keyword) {
+            Some(branch) => ArityTest::Tests(ArityGuard { branch, guard: c.cond, in_arm: c.arm, tested_inside: false }),
+            None if c.arm => ArityTest::Other,
+            None => ArityTest::Exit,
+        };
+        InForce { arity, demands: self.demands_where(c.cond, c.holds) }
     }
 
     /// The arity guard a `return` runs under: the innermost condition in
     /// force that tests the argument count, else none (`Default`).
     ///
-    /// A guard tests what is left of `@_`; a branch counts the arguments
-    /// past the invocant. So each pull off `@_` ahead of the guard beyond
-    /// the first (the invocant's) moves the branch up by one:
-    /// `my ($self, $name) = (shift, shift); return … unless @_` is the
-    /// one-argument arm.
+    /// A guard tests what is left of `@_`; a branch counts what the call put
+    /// there, a method's object included. So each value taken off `@_` ahead
+    /// of the guard moves the branch up by one, and each value added moves it
+    /// down: `my $self = shift; return … unless @_` is the arm of a call that
+    /// passes its object alone, or nothing at all.
     ///
     /// Also whether a call in the guard's band may pass the `return` and
     /// return past the guarded arm: an arm of another test sits between them
@@ -244,81 +407,111 @@ impl<'a> Builder<'a> {
     /// enough. Past an early exit the guard holds to the callable's end, so
     /// the band's later returns are its own.
     pub(super) fn arity_branch_at(&self, ret: Node<'a>) -> (ArityBranch, bool) {
-        let mut tested_inside = false;
-        let Some((branch, guard, in_arm)) = self.conditions_in_force(ret).into_iter().find_map(|c| {
-            let keyword = if c.holds { "if" } else { "unless" };
-            let found = super::arity::classify_arity_condition(c.cond, self.source, keyword).map(|b| (b, c.cond, c.arm));
-            tested_inside |= found.is_none() && c.arm;
-            found
-        }) else {
+        let ArityTest::Tests(ArityGuard { branch, guard, in_arm, tested_inside }) = self.conditions_in_force(ret).arity else {
             return (ArityBranch::Default, false);
         };
         // Counted where the guard tests `@_`, not at the arm it leaves.
-        // TODO(function-arity-offset, array-types stack): the first shift is
-        // taken for the invocant, which a call's arity does not count; a sub
-        // called as a plain function (`_stash(name => @_)`) counts it. Rule:
-        // offset by every shift, less one only where the window is headed
-        // by the invocant (`seed_arg_windows`' method judgement), which needs
-        // the band read after the walk.
-        let pulled = self.args_pulled_before(guard).saturating_sub(1);
-        let branch = match (branch, pulled) {
-            (b, 0) => b,
-            (ArityBranch::Zero, k) => ArityBranch::Exact(k),
-            (ArityBranch::Exact(n), k) => ArityBranch::Exact(n + k),
-            (ArityBranch::AtMost(n), k) => ArityBranch::AtMost(n + k),
-            (ArityBranch::AtLeast(n), k) => ArityBranch::AtLeast(n + k),
-            (ArityBranch::Default, _) => ArityBranch::Default,
+        let Some(taken) = self.args_taken_before(guard) else {
+            return (ArityBranch::Default, false);
+        };
+        let ahead = taken.front + taken.back;
+        let passed = |n: u32| u32::try_from(i64::from(n) + ahead).ok();
+        let shifted = match branch {
+            b if ahead == 0 => Some(b),
+            // Taking from an empty `@_` leaves it empty.
+            ArityBranch::Zero | ArityBranch::Exact(0) => passed(0).map(ArityBranch::AtMost),
+            ArityBranch::Exact(n) => passed(n).map(ArityBranch::Exact),
+            ArityBranch::AtMost(n) => passed(n).map(ArityBranch::AtMost),
+            // At or below zero, every call passes the test.
+            ArityBranch::AtLeast(0) => Some(ArityBranch::AtLeast(0)),
+            ArityBranch::AtLeast(n) => Some(ArityBranch::AtLeast(passed(n).unwrap_or(0))),
+            ArityBranch::Default => None,
+        };
+        let Some(branch) = shifted else {
+            return (ArityBranch::Default, false);
         };
         let conjunction = guard.is(Kind::BinaryExpression);
         (branch, (tested_inside && in_arm) || conjunction)
     }
 
-    /// The `shift`s of `@_` that run on every path before the statement of
-    /// its callable's body holding `node`: none under a branch, a loop, a
-    /// statement modifier, the right of a short-circuit or a nested
-    /// callable, which may not run.
-    fn args_pulled_before(&self, node: Node<'a>) -> u32 {
-        let mut stmt = node;
-        let mut body = None;
-        for p in self.syntax.ancestors(node) {
-            if crate::cst::is_callable_boundary(p.kind_of()) {
-                break;
+    /// How many arguments the edits of `@_` that run on every path before
+    /// the statement of its callable's body holding `node` leave it short by,
+    /// `None` past one whose count is not written. One under a branch
+    /// statement, a loop, a statement modifier, one arm alone of a choice or
+    /// short-circuit or a nested callable may not run, and is not counted.
+    fn args_taken_before(&self, node: Node<'a>) -> Option<ArgsTaken> {
+        let none = Some(ArgsTaken::default());
+        let Some(at) = self.syntax.lift(node) else { return none };
+        let found = self.control_roles().kept.body_statements.from(
+            at,
+            |p| crate::cst::is_callable_boundary(p.kind_of()),
+            |n, above| {
+                let p = n.up()?;
+                let is_body = p.kind_of::<Kind>() == Kind::Block && p.up().is_some_and(|h| crate::cst::is_callable_boundary(h.kind_of()));
+                if is_body { Some((n.ts(), p.ts())) } else { above.flatten() }
+            },
+        );
+        let Some((stmt, body)) = found else { return none };
+        let Some(id) = self.syntax.lift(body).map(|b| b.id()) else { return none };
+        if !self.taken_before.borrow().contains_key(&id) {
+            let mut taken = none;
+            let mut before = std::collections::HashMap::new();
+            for stmt in crate::cst::NodeExt::elements(&body) {
+                before.insert(stmt.id(), taken);
+                taken = taken.and_then(|t| self.args_taken_by(stmt, t));
             }
-            if p.is(Kind::Block) && self.syntax.parent(p).is_some_and(|h| crate::cst::is_callable_boundary(h.kind_of())) {
-                body = Some(p);
-                break;
-            }
-            stmt = p;
+            self.taken_before.borrow_mut().insert(id, before);
         }
-        let Some(body) = body else { return 0 };
-        let mut pulled = 0;
-        for before in crate::cst::NodeExt::elements(&body).take_while(|&e| e != stmt) {
-            if !before.is(Kind::ExpressionStatement) {
+        self.taken_before.borrow()[&id].get(&stmt.id()).copied().unwrap_or(none)
+    }
+
+    /// `taken` with what the edits of `@_` in `stmt` take, `None` past one
+    /// whose count is not written.
+    fn args_taken_by(&self, stmt: Node<'a>, taken: ArgsTaken) -> Option<ArgsTaken> {
+        if !stmt.is(Kind::ExpressionStatement) {
+            return Some(taken);
+        }
+        self.args_taken_in(stmt, taken)
+    }
+
+    /// `args_taken_by` for one expression. A choice takes what both its
+    /// outcomes do: `ref $_[0] ? ref shift : shift` takes one, whichever
+    /// runs, and `$f ? shift : 1` is one that may not run.
+    fn args_taken_in(&self, expr: Node<'a>, mut taken: ArgsTaken) -> Option<ArgsTaken> {
+        let mut stack = vec![expr];
+        while let Some(n) = stack.pop() {
+            if let Some(count) = self.args_taken(n) {
+                let count = count?;
+                taken.front += count.front;
+                taken.back += count.back;
                 continue;
             }
-            let mut stack = vec![before];
-            while let Some(n) = stack.pop() {
-                if crate::cst::shifts_arg_array(n, self.source) {
-                    pulled += 1;
-                    continue;
-                }
-                let kind: Kind = n.kind_of();
-                if crate::cst::is_callable_boundary(kind) || crate::cst::MODIFIER_KINDS.contains(&kind) || kind == Kind::ConditionalExpression {
-                    continue;
-                }
-                if kind == Kind::BinaryExpression && matches!(super::arity::raw_mid_op(n, self.source).as_str(), "||" | "&&" | "//" | "or" | "and") {
-                    stack.extend(n.field(Field::Left));
-                    continue;
-                }
-                stack.extend(crate::cst::NodeExt::elements(&n));
+            let kind: Kind = n.kind_of();
+            if crate::cst::is_callable_boundary(kind) || crate::cst::MODIFIER_KINDS.contains(&kind) {
+                continue;
             }
+            if let Some((cond, arms)) = super::control::branch_at(self.syntax, self.control_roles(), n) {
+                if let Some(cond) = cond {
+                    taken = crate::util::stack::with_stack_headroom(|| self.args_taken_in(cond, taken))?;
+                }
+                let after = |holds: bool| match arms.iter().find(|(h, _)| *h == holds) {
+                    Some((_, arm)) => crate::util::stack::with_stack_headroom(|| self.args_taken_in(*arm, taken)),
+                    None => Some(taken),
+                };
+                let (then, other) = (after(true)?, after(false)?);
+                if then == other {
+                    taken = then;
+                }
+                continue;
+            }
+            stack.extend(crate::cst::NodeExt::elements(&n));
         }
-        pulled
+        Some(taken)
     }
 
     /// The condition that holds below `stmt` because `stmt` leaves on its
     /// other outcome: a branch with one arm, that arm a `return`.
-    fn early_exit(&self, stmt: Node<'a>) -> Option<InForce<'a>> {
+    fn early_exit(&self, stmt: Node<'a>) -> Option<Condition<'a>> {
         let construct = match stmt.kind_of() {
             Kind::ExpressionStatement => crate::cst::nth_element(stmt, 0)?,
             _ => stmt,
@@ -326,11 +519,10 @@ impl<'a> Builder<'a> {
         let (Some(cond), arms) = super::control::branch_at(self.syntax, self.control_roles(), construct)? else { return None };
         let [(holds, arm)] = arms.as_slice() else { return None };
         let leaves = match arm.kind_of() {
-            Kind::ReturnExpression => true,
-            Kind::Block => crate::cst::last_element(*arm).and_then(|s| crate::cst::nth_element(s, 0)).is_some_and(|e| e.is(Kind::ReturnExpression)),
-            _ => false,
+            Kind::Block => crate::cst::last_element(*arm).and_then(|s| crate::cst::nth_element(s, 0)).is_some_and(|e| crate::cst::handed_back(e).is_some()),
+            _ => crate::cst::handed_back(*arm).is_some(),
         };
-        leaves.then_some(InForce { cond, holds: !holds, arm: false })
+        leaves.then_some(Condition { cond, holds: !holds, arm: false })
     }
 
     /// The demands under which `cond` takes the outcome `holds`, where it
@@ -345,10 +537,10 @@ impl<'a> Builder<'a> {
             {
                 list
             }
-            Kind::Func1opCallExpression => {
-                let op = cond.child(0)?.utf8_text(self.source).ok()?;
-                let arg = crate::cst::nth_element(cond, 0)?;
-                if op != "defined" || !self.names_demand_test(arg) {
+            Kind::Func1opCallExpression | Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression => {
+                let arg = crate::cst::call_arg(cond, 0)?;
+                let asked = crate::cst::callee_word(cond, self.source).and_then(crate::model::builtins::asks_of_operand);
+                if asked != Some(crate::model::builtins::Asked::Defined) || !self.names_demand_test(arg) {
                     return None;
                 }
                 some
@@ -375,38 +567,78 @@ impl<'a> Builder<'a> {
     /// The demands `node` runs under: those every condition in force that
     /// tests the demand leaves.
     pub(super) fn demands_at(&self, node: Node<'a>) -> DemandSet {
-        self.conditions_in_force(node)
-            .into_iter()
-            .filter_map(|c| self.demands_where(c.cond, c.holds))
-            .fold(DemandSet::ALL, DemandSet::and)
+        self.conditions_in_force(node).demands.unwrap_or(DemandSet::ALL)
     }
 
     /// The ways out a returned `expr` takes, each with the demands it runs
-    /// under: a choice is two where one of its arms runs only under some
-    /// demands or reads otherwise than as one value (`wantarray ? @rows :
-    /// \@rows`); anything else is one.
-    pub(super) fn ways_out(&self, expr: Node<'a>, runs: DemandSet) -> Vec<(Node<'a>, DemandSet)> {
+    /// under and what it gives where one value is asked: one per arm of the
+    /// choices, `do`s and `eval`s it is made of where an arm runs only under
+    /// some demands or reads otherwise than as itself (`wantarray ? @rows :
+    /// \@rows`, `eval { return $err if $bad; @rows }`); anything else is one.
+    pub(super) fn ways_out(&self, expr: Node<'a>, runs: DemandSet) -> Vec<(Way<'a>, ArmDemand)> {
         let mut out = Vec::new();
-        let mut pending = vec![(expr, runs)];
-        while let Some((e, runs)) = pending.pop() {
-            let split = (e.is(Kind::ConditionalExpression))
-                .then(|| Some((e.field(Field::Condition)?, e.field(Field::Consequent)?, e.field(Field::Alternative)?)))
-                .flatten()
-                .filter(|&(cond, then, other)| {
-                    self.demands_where(cond, true).is_some()
-                        || self.scalar_reads(then) != ScalarReads::Value
-                        || self.scalar_reads(other) != ScalarReads::Value
-                });
-            match split {
-                Some((cond, then, other)) => {
-                    let on = |holds| runs.and(self.demands_where(cond, holds).unwrap_or(DemandSet::ALL));
-                    pending.push((other, on(false)));
-                    pending.push((then, on(true)));
+        let mut apart = false;
+        // A worklist, not recursion: choices nest as deep as the source.
+        let mut pending = vec![(Way::of(expr), runs)];
+        while let Some((way, runs)) = pending.pop() {
+            let Way::Value(e) = way else {
+                out.push((way, ArmDemand::runs(runs)));
+                continue;
+            };
+            let at = pending.len();
+            match e.kind_of() {
+                Kind::ConditionalExpression => {
+                    if let (Some(cond), Some(then), Some(other)) = (e.field(Field::Condition), e.field(Field::Consequent), e.field(Field::Alternative)) {
+                        for (arm, holds) in [(other, false), (then, true)] {
+                            let tested = self.demands_where(cond, holds);
+                            apart |= tested.is_some();
+                            pending.push((Way::of(arm), runs.and(tested.unwrap_or(DemandSet::ALL))));
+                        }
+                    }
                 }
-                None => out.push((e, runs)),
+                Kind::DoExpression => pending.extend(self.block_value(e).map(|last| (Way::of(last), runs))),
+                Kind::EvalExpression => {
+                    pending.extend(self.eval_ways(e).into_iter().rev().map(|w| (w, runs.and(self.demands_at(w.node())))))
+                }
+                _ => {}
+            }
+            if pending.len() == at {
+                let reads = self.scalar_reads(e);
+                apart |= reads != ScalarReads::Value;
+                out.push((way, ArmDemand { runs, reads }));
             }
         }
-        out
+        if apart {
+            out
+        } else {
+            vec![(Way::of(expr), ArmDemand::runs(runs))]
+        }
+    }
+
+    /// What `eval`'s block leaves as its value: what each `return` out of it
+    /// hands over, its last statement's value, and what a die inside it
+    /// leaves: undef, the empty list where a list is asked. None for a block
+    /// that states no value, or no block.
+    pub(super) fn eval_ways(&self, eval: Node<'a>) -> Vec<Way<'a>> {
+        let Some(last) = crate::cst::NodeExt::elements(&eval).find(|b| b.is(Kind::Block)).and_then(crate::cst::last_element) else {
+            return Vec::new();
+        };
+        let mut ways: Vec<_> = self
+            .returns_ending(eval)
+            .into_iter()
+            .map(|ret| crate::cst::nth_element(ret, 0).map_or(Way::Undef(ret, UndefArm::EmptyList), Way::of))
+            .collect();
+        match self.block_value(eval) {
+            Some(end) if end.is(Kind::ReturnExpression) => {}
+            Some(end) => ways.push(Way::of(end)),
+            // The end of a block no `return` leaves is its one value, which a
+            // statement that is no expression (`if`, `for`) doesn't state.
+            None if ways.is_empty() => return ways,
+            // Beside a `return`, an arm nothing types: any value.
+            None => ways.push(Way::Value(last)),
+        }
+        ways.push(Way::Undef(eval, UndefArm::EmptyList));
+        ways
     }
 
     /// What `expr` gives where one value is asked of it: the scalar
@@ -428,9 +660,7 @@ impl<'a> Builder<'a> {
             Kind::AssignmentExpression if crate::cst::assigns_list(expr) => ScalarReads::Count,
             // The operator moves inside: the block's last value is read as
             // one, and its own value is an edge to that.
-            Kind::DoExpression | Kind::EvalExpression => {
-                self.block_value(expr).map_or(ScalarReads::Value, |last| self.scalar_reads(last))
-            }
+            Kind::DoExpression => self.block_value(expr).map_or(ScalarReads::Value, |last| self.scalar_reads(last)),
             Kind::MapGrepExpression | Kind::SortExpression | Kind::Func1opCallExpression => self
                 .builtin_call_name(expr)
                 .and_then(|n| crate::model::builtins::builtin_scalar_reads(&n))
