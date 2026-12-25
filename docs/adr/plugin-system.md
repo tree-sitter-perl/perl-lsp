@@ -217,7 +217,9 @@ Members today:
   (`ReducerRegistry::received`): the argument's value holds this callable
   (`sub {...}`, `\&name`, a variable, through any number of copies), and a
   member call's receiver is an instance of the target's class, both asked
-  with the reader's index; a receiver with no type binds nothing. A free
+  with the reader's index; a receiver with no type binds nothing. `passes`
+  gives a type by position, or `"Receiver"` for the object the call is on
+  (an emitter hands itself to its handlers), read at the call. A free
   call is the target's where the build binds its name to the target's
   package: a qualifier, this file's sub, or the `use` that names it. `slot.place` is `from_start` / `from_end` as an
   `ArgPlace` counts, or `any` for a callee that takes its callback wherever

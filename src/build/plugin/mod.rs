@@ -289,24 +289,7 @@ impl From<EmittedParam> for ParamInfo {
     }
 }
 
-/// What a plugin's `on_use` / `on_match` hooks can contribute to the builder.
-///
-/// Two classes of action live in this enum; the distinction matters
-/// when adding a new variant.
-///
-/// **Data emissions** (`Method`, `HashKeyDef`, `HashKeyAccess`,
-/// `Handler`, `DispatchCall`, `MethodCallRef`, `Symbol`, `PackageParent`,
-/// `PluginNamespace`) contribute to the serialized `FileAnalysis` graph.
-/// They round-trip through bincode and survive the module boundary.
-/// Adding one of these is purely additive — no builder coupling.
-///
-/// **Builder side-effects** (`VarHolds`) reach INTO the builder's
-/// in-progress state (`deferred_var_holds`). They're pragmatic: the
-/// Perl-semantic data they carry doesn't fit the plain Symbol/Ref
-/// vocabulary (the callback body's scope doesn't exist yet when
-/// `VarHolds` is emitted), but they ARE the exceptions — prefer a data
-/// emission when you can express the same thing that way. New
-/// side-effect variants need explicit sign-off.
+/// A topic-scoped route DSL's names.
 /// See [`FrameworkPlugin::topic_route_dsl`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TopicRouteDsl {
@@ -366,6 +349,7 @@ impl QualifierRead {
     }
 }
 
+/// What a plugin's `on_use` / `on_match` hooks contribute to the builder.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum EmitAction {
     // ==== Data emissions ====
@@ -761,20 +745,6 @@ pub enum EmitAction {
     /// categories (`frameworks/autovivification.rhai`). `RequireDeclaration`
     /// is the same switch for `strict 'vars'`.
     Hint { hint: crate::model::file_analysis::LexicalHint, on: bool, span: Span },
-
-    /// `variable`, in the innermost scope holding `at`, holds the value
-    /// of the expression at `value`: an edge, so the variable has whatever
-    /// type that expression has where it is asked, with the index in hand.
-    /// What a callee passes its callback is a `callback_contracts()` entry,
-    /// never this: `at` names a scope only for a callback written in place.
-    /// Mojo's emitter passes itself to every handler:
-    /// `$app->minion->on(worker => sub ($minion, $worker) {…})` makes
-    /// `$minion` hold `$app->minion`.
-    VarHolds {
-        variable: String,
-        at: Span,
-        value: Span,
-    },
 
     /// Inject a `use` statement as if it appeared in source at `span`.
     /// Equivalent in every respect to the user having written
@@ -1447,10 +1417,9 @@ pub struct InputKeys {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CallbackContract {
     pub slot: Slot,
-    /// The type at each position of the callback's parameters, 0 the first
-    /// value it receives; `()` for a position the callee passes no known
-    /// type at.
-    pub passes: Vec<Option<InferredType>>,
+    /// What each position of the callback's parameters receives, 0 the first
+    /// value; `()` for a position the callee passes no known type at.
+    pub passes: Vec<Option<ContractPasses>>,
     /// The contract holds only for a call that writes this literal at this
     /// place (`hook(before_dispatch => …)`).
     #[serde(default)]
@@ -1464,6 +1433,18 @@ pub struct CallbackContract {
     /// unwinding through the call.
     #[serde(default)]
     pub catches: bool,
+}
+
+/// What a contract's callee passes at one position. The type is untagged, so
+/// a manifest spells it bare; no type is named `Receiver`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ContractPasses {
+    /// The object the call is on, as it is typed there: an emitter hands
+    /// itself to its handlers. A `Sub` target's call has none, so nothing is
+    /// known at the position.
+    Receiver,
+    #[serde(untagged)]
+    Type(InferredType),
 }
 
 /// How many times a callee runs the callable it is handed, and when.

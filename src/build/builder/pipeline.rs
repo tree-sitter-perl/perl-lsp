@@ -416,7 +416,6 @@ fn build_pass(
         symbols: Default::default(),
         owner_scope: std::collections::HashMap::new(),
         refs: Default::default(),
-        deferred_var_holds: Vec::new(),
         callback_contracts: std::collections::HashMap::new(),
         runs_now: Vec::new(),
         method_or_helper_subs: Vec::new(),
@@ -648,9 +647,7 @@ fn build_pass(
     // Query-declared plugin capture (SPIKE): dispatch plugin patterns
     // against the finished tree. Post-walk so package ranges, uses,
     // and constant folds are complete; still inside the file scope
-    // (emissions need an open scope stack) and BEFORE the `VarHolds`
-    // flush below so pattern emissions ride the same machinery as
-    // walk-interleaved hook emissions.
+    // (emissions need an open scope stack).
     bphase!("pattern_dispatch", b.dispatch_pattern_plugins());
     b.link_topic_route_bases();
     // After every walk- and pattern-time parent, so the framework base
@@ -661,21 +658,6 @@ fn build_pass(
     let _ = file_scope;
     b.bind_walk_witnesses();
 
-    // Plugin `VarHolds` edges, now that every scope has been pushed: the
-    // innermost one holding the anchor is the callback's body.
-    for d in std::mem::take(&mut b.deferred_var_holds) {
-        use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
-        let scope = b.scopes.at(d.at.start).map_or(ScopeId(0), |s| s.id);
-        // Anchored at the variable's binding site: a write marker at the
-        // declaration must not retire the plugin's claim about it.
-        let at = b.binding_site_of(&d.variable, scope).unwrap_or(d.at.start);
-        b.push_witness(Witness {
-            attachment: WitnessAttachment::Variable { name: d.variable, scope },
-            source: WitnessSource::Plugin(d.plugin_id),
-            payload: WitnessPayload::Edge(WitnessAttachment::Expr(d.value)),
-            span: Span { start: at, end: at },
-        });
-    }
     b.bind_callback_contracts();
     b.guess_invocants();
     b.flag_receiver_symbols();

@@ -224,11 +224,6 @@ span: Span,
 PackageVariable { name: String, span: Span },
 RequireDeclaration { required: bool, span: Span },
 Hint { hint: crate::model::file_analysis::LexicalHint, on: bool, span: Span },
-VarHolds {
-variable: String,
-at: Span,
-value: Span,
-},
 SyntheticUse {
 module: String,
 #[serde(default)]
@@ -448,13 +443,19 @@ pub keys: Vec<InputKey>,
 
 pub struct CallbackContract {
 pub slot: Slot,
-pub passes: Vec<Option<InferredType>>,
+pub passes: Vec<Option<ContractPasses>>,
 #[serde(default)]
 pub when: Option<SlotLiteral>,
 #[serde(default)]
 pub runs: Runs,
 #[serde(default)]
 pub catches: bool,
+}
+
+pub enum ContractPasses {
+Receiver,
+#[serde(untagged)]
+Type(InferredType),
 }
 
 pub enum Runs {

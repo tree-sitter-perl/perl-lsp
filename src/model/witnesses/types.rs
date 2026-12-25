@@ -731,7 +731,10 @@ impl WitnessPayload {
                 if let Some((receiver, _)) = &mut p.receiver {
                     f(receiver);
                 }
-                p.passes.iter_mut().flatten().for_each(|t| t.for_each_attachment_mut(f));
+                p.passes.iter_mut().flatten().for_each(|passes| match passes {
+                    Passes::Type(t) => t.for_each_attachment_mut(f),
+                    Passes::Value(at) => f(at),
+                });
             }
             WitnessPayload::Receives { .. }
             | WitnessPayload::Fact { .. }
@@ -1298,7 +1301,16 @@ pub struct PassedIn {
     pub slot: crate::model::file_analysis::SlotPlace,
     pub place: crate::model::file_analysis::ArgPlace,
     /// What the callee passes, by the callable's parameter position.
-    pub passes: Vec<Option<InferredType>>,
+    pub passes: Vec<Option<Passes>>,
+}
+
+/// What a callee passes at one position of the callback it is handed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Passes {
+    /// A value of this type.
+    Type(InferredType),
+    /// The value of an expression at the call (its receiver).
+    Value(WitnessAttachment),
 }
 
 /// The closed rules a `WitnessPayload::Composite` builds a value by.

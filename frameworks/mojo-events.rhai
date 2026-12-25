@@ -75,6 +75,14 @@ fn patterns() {
 // Returns () when the call isn't eligible (dynamic name). The owner is
 // the class of the call's receiver, which core reads with the index in
 // hand: the emitter is often another file's (`$app->minion`).
+// An emitter hands itself to its handlers, ahead of what `emit` was given.
+fn callback_contracts() {
+    ["on", "once"].map(|verb| #{
+        slot: #{ target: #{ Method: #{ class: "Mojo::EventEmitter", name: verb } }, place: #{ from_start: 1 } },
+        passes: ["Receiver"],
+    })
+}
+
 fn resolve_event(m) {
     let ev = m.captures.event;
     if ev == () { return (); }
@@ -126,8 +134,8 @@ fn on_match(pattern, m) {
         let params = [];
         let cb = m.captures.callback;
         if cb != () {
-            // Mojo::EventEmitter passes the emitter as the callback's
-            // first positional. The param list is otherwise verbatim
+            // The callback's first positional is the emitter
+            // (`callback_contracts`). The param list is otherwise verbatim
             // from the handler sub; `as_invocant_params` flags just
             // position 0 so sig help drops it at display time.
             params = as_invocant_params(cb.sub_params);
@@ -149,17 +157,6 @@ fn on_match(pattern, m) {
             }
         };
 
-        // Mojo::EventEmitter passes the emitter as the callback's first
-        // positional: it holds the receiver's value, typed where asked.
-        if params.len() >= 1 && cb != () {
-            out += #{
-                VarHolds: #{
-                    variable: params[0].name,
-                    at: cb.span,
-                    value: m.captures.recv.span,
-                }
-            };
-        }
     }
 
     out

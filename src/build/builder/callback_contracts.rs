@@ -7,9 +7,9 @@
 //! index in hand (`ReducerRegistry::received`).
 
 use super::*;
-use crate::build::plugin::OverrideTarget;
+use crate::build::plugin::{ContractPasses, OverrideTarget};
 use crate::cst::NodeExt;
-use crate::model::witnesses::{PassedIn, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+use crate::model::witnesses::{PassedIn, Passes, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
 
 impl<'a> Builder<'a> {
     pub(super) fn bind_callback_contracts(&mut self) {
@@ -83,7 +83,14 @@ impl<'a> Builder<'a> {
                         receiver: receiver.clone(),
                         slot,
                         place: place.clone(),
-                        passes: contract.passes.clone(),
+                        passes: contract
+                            .passes
+                            .iter()
+                            .map(|p| match p.as_ref()? {
+                                ContractPasses::Type(t) => Some(Passes::Type(t.clone())),
+                                ContractPasses::Receiver => receiver.clone().map(|(at, _)| Passes::Value(at)),
+                            })
+                            .collect(),
                     },
                 ));
             }

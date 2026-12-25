@@ -7,9 +7,8 @@
 //! actual matches only, and dispatches `on_match`. Emissions flow
 //! through the same `apply_emit_action` path as the emit hooks.
 //!
-//! Runs post-walk (scopes, package ranges, constant folds complete) but
-//! BEFORE the deferred `VarHolds` flush, so pattern
-//! emissions land in the same downstream machinery as hook emissions.
+//! Runs post-walk (scopes, package ranges, constant folds complete), and
+//! its emissions land in the same downstream machinery as hook emissions.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};

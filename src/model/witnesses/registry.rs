@@ -7605,20 +7605,26 @@ impl ReducerRegistry {
         for bucket in [Some(callable), None] {
             for site in bag.for_attachment(&WitnessAttachment::CallableArgs { callable: bucket }) {
                 let WitnessPayload::PassedIn(passed) = &site.payload else { continue };
-                let Some(Some(ty)) = passed.passes.get(index as usize) else { continue };
+                let Some(Some(passes)) = passed.passes.get(index as usize) else { continue };
                 // Whether a call's argument holds the callable is a question
                 // about that argument's value where the call is made: none
                 // of the parameter reader's binders (its receiver, its
                 // arguments, its point) is one of its binders, and asking
                 // under them keys one copy of the answer per reader.
                 let site_q = ReducerQuery::new(q.attachment, q.context).for_identity();
-                let passes = state.asking(&site_q, |state| self.passes_to(bag, &site_q, state, site, passed, callable));
-                if !passes {
-                    continue;
-                }
+                let value = state.asking(&site_q, |state| {
+                    if !self.passes_to(bag, &site_q, state, site, passed, callable) {
+                        return None;
+                    }
+                    match passes {
+                        super::types::Passes::Type(t) => Some(t.clone()),
+                        super::types::Passes::Value(v) => self.operand_type(bag, &site_q, state, site.span.start, v),
+                    }
+                });
+                let Some(ty) = value else { continue };
                 found = Some(match found {
-                    None => (ty.clone(), site.source.clone()),
-                    Some((have, source)) => (crate::model::file_analysis::join(&have, ty, class_order(q)), source),
+                    None => (ty, site.source.clone()),
+                    Some((have, source)) => (crate::model::file_analysis::join(&have, &ty, class_order(q)), source),
                 });
             }
         }

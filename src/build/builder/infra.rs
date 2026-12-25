@@ -211,17 +211,6 @@ impl<'a> Builder<'a> {
         self.add_symbol_ns(name, kind, span, selection_span, detail, Namespace::Language)
     }
 
-    /// Where parameter `var` of the callable owning `scope` is bound — the
-    /// site its `ParamInfo` carries. `None` when the scope owns no callable
-    /// or the callable declares no such parameter (a `$_[0]` read).
-    pub(super) fn binding_site_of(&self, var: &str, scope: ScopeId) -> Option<Point> {
-        let owner = self.scopes.get(scope.0 as usize)?.owner?;
-        match &self.symbols[owner.0 as usize].detail {
-            SymbolDetail::Sub { params, .. } => params.iter().find(|p| p.name == var)?.binding_site,
-            _ => None,
-        }
-    }
-
     /// The callable whose body holds `at`, a named sub or an anonymous one.
     pub(super) fn enclosing_callable(&self, at: Point) -> Option<SymbolId> {
         crate::model::file_analysis::owning_callable(&self.scopes, Some(self.scope_at_point(at)))
