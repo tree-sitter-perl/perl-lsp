@@ -502,6 +502,16 @@ fn r_list_entries_carry_values_and_subscripts_drill() {
     assert_eq!(fa.inferred_type_via_bag("w", end), Some(InferredType::String));
 }
 
+/// `a <- b <- v` gives both names the one value.
+#[test]
+fn r_an_assignment_read_as_a_value_is_what_it_assigns() {
+    let (fa, _, _) = r_fa("a <- b <- list(k = \"s\")\nx <- a$k\ny <- b$k\nlater <- 1\n");
+    let end = tree_sitter::Point { row: 3, column: 0 };
+    use crate::model::file_analysis::InferredType;
+    assert_eq!(fa.inferred_type_via_bag("x", end), Some(InferredType::String));
+    assert_eq!(fa.inferred_type_via_bag("y", end), Some(InferredType::String));
+}
+
 /// `x$k <- v` and `x[["k"]] <- v` write the part they name, in order.
 #[test]
 fn r_part_writes_grow_the_list() {
@@ -3790,6 +3800,15 @@ fn a_wrapped_receiver_is_read_through_its_wrapper() {
     let call = fa.refs().iter().find(|r| r.target_name == "spin" && r.member_site().is_some()).expect("spin");
     assert_eq!(call.member_site().unwrap().invocant_span.unwrap().start, Point::new(5, 0), "the wrapper is the receiver");
     assert_eq!(fa.method_call_invocant_type(call, None), Some(InferredType::ClassName("W".into())));
+}
+
+// An assignment used as a value gives what it wrote to: the declared type of
+// its left side, not the type of its right (`base = kid` is a `Base`).
+#[test]
+fn cpp_an_assignment_gives_what_it_wrote_to() {
+    let fa = cpp_fa("struct B { void spin(); };\nstruct K : B {};\nvoid g(B* b, K* k) { (b = k)->spin(); }\n");
+    let call = fa.refs().iter().find(|r| r.target_name == "spin" && r.member_site().is_some()).expect("spin");
+    assert_eq!(fa.method_call_invocant_type(call, None), Some(InferredType::ClassName("B".into())));
 }
 
 // `this` is the object of the class whose body it is in, not a class named

@@ -547,6 +547,11 @@
 ; Parentheses hold the value they wrap.
 ((parenthesized_expression (_) @expr.wrapper.inner) @expr.wrapper
  (#not-is-kind? @expr.wrapper.inner comment))
+; An assignment written where a value is read gives the value it assigns
+; (`$this->db = $db = new Db`).
+([(assignment_expression right: (_) @expr.wrapper.inner)
+  (reference_assignment_expression right: (_) @expr.wrapper.inner)] @expr.wrapper
+ (#not-has-parent? @expr.wrapper expression_statement))
 
 ; ---- writes ----
 ; A variable belongs to its function: the first write declares it, and
