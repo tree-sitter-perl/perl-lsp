@@ -8960,6 +8960,13 @@ impl ReducerRegistry {
             }
         }
         let found = match callee {
+            // The classes below are the index's to say, so under one that
+            // holds its exits the call is asked of it again, and what this
+            // file answers stands where it says nothing.
+            Callee::Method { lookup: Lookup::Receiver, .. } if recv.as_ref().is_some_and(|r| r.is_invocant()) && q.context.is_some_and(|c| c.index.holds_exits()) => {
+                let question = super::solver::engine::Question::Call(callee.clone());
+                return Some(hold_exit(q, question, recv, arg_types, arity, demand, found));
+            }
             Callee::Method { name, lookup: Lookup::Receiver, .. } => self.with_overrides(bag, q, state, found, name, &recv, arity, demand, &arg_types),
             _ => found,
         };
