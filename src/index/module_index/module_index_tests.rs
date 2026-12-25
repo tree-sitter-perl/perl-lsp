@@ -4532,3 +4532,49 @@ fn a_member_list_shows_what_a_method_added_by_another_file_returns() {
     let row = |method: &str| crate::model::file_analysis::MethodRow { class: "Kid".into(), method: method.into(), from: None };
     assert_eq!(open.typed_rows(&[row("lit"), row("also")], Some(&idx)), ["Kid → String", "Kid → Kid"]);
 }
+
+/// `$app->helper(schema => sub { schema(…) })` declares a method on the
+/// controller class; the bare `schema` inside it is still the sub the `use`
+/// binds, not the helper, which would make the helper its own answer.
+#[test]
+fn a_helper_named_as_the_imported_sub_it_calls_returns_what_that_sub_does() {
+    let db = parse_source_to_cached(
+        "package My::DB;\nuse Exporter 'import';\nour @EXPORT_OK = qw(schema);\nsub schema { return My::Schema->new }\n1;\n",
+        "My::DB",
+    );
+    let app = parse_source_to_cached(
+        "package My::App;\nuse Mojo::Base 'Mojolicious', -signatures;\nuse My::DB qw/schema/;\nsub startup ($self) {\n  my $app = $self;\n  $app->helper(schema => sub ($c, $t = '') { return schema($t || 'x') });\n}\n1;\n",
+        "My::App",
+    );
+    let (got, _) = read_through_rows(
+        &[&db, &app],
+        "package My::C;\nuse Mojo::Base 'Mojolicious::Controller', -signatures;\nsub show ($c) {\n  my $s = $c->schema;\n  $s\n}\n1;\n",
+        "$s",
+        tree_sitter::Point::new(4, 2),
+    );
+    assert_eq!(got.and_then(|t| t.class_name().map(|c| c.to_string())).as_deref(), Some("My::Schema"));
+}
+
+/// A bare call runs the sub its own package has, so a same-named one of
+/// another package in the file answers none of its readers: its value, a call
+/// on it, the keys it takes, or the parameters shown while typing it.
+#[test]
+fn a_bare_call_reads_the_imported_sub_past_another_packages_namesake() {
+    let db = parse_source_to_cached(
+        "package My::DB;\nuse Exporter 'import';\nour @EXPORT_OK = qw(schema);\nsub schema { my ($real) = @_; return My::Schema->new }\n1;\n",
+        "My::DB",
+    );
+    let idx = ModuleIndex::new_for_test();
+    idx.register_workspace_module(db.path.to_path_buf(), Arc::clone(&db.analysis));
+    let src = "package Other;\nsub schema { my ($wrong) = @_; return Other->new }\npackage main;\nuse My::DB qw/schema/;\nmy $s = schema(1);\n$s;\n";
+    let fa = parse_source_to_cached(src, "main").analysis.clone();
+    let class = |t: Option<InferredType>| t.and_then(|t| t.class_name().map(|c| c.to_string()));
+    let (at, end) = (tree_sitter::Point::new(4, 8), tree_sitter::Point::new(5, 2));
+
+    assert_eq!(class(fa.inferred_type_via_bag_ctx("$s", crate::model::witnesses::ReadPoint::position(end), Some(&idx))).as_deref(), Some("My::Schema"));
+    assert_eq!(class(fa.invocant_text_type("schema", end, Some(&idx))).as_deref(), Some("My::Schema"));
+    let callee = fa.callee_at(at, Some(&idx)).expect("the call names a sub");
+    assert_eq!(callee.input, crate::model::file_analysis::HashKeyOwner::named_input(Some("My::DB".into()), "schema"));
+    let shown = fa.signatures_for_call("schema", false, None, at, Some(&idx));
+    assert_eq!(shown[0].params[0].name, "$real");
+}

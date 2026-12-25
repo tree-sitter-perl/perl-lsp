@@ -850,9 +850,12 @@ impl FileAnalysis {
     /// TODO(qualified-call-invocant): a qualified word naming another file's
     /// sub (`Foo::bar->x`) reads as the class it spells. Asking the index
     /// would land a module for the qualifier of every class name written.
-    fn bareword_call(&self, word: &str, idx: Option<&dyn CrossFileLookup>) -> Option<InferredType> {
+    fn bareword_call(&self, word: &str, point: Point, idx: Option<&dyn CrossFileLookup>) -> Option<InferredType> {
         let returned = match split_qualified(word, self.names()) {
-            (None, name) => self.sub_return_type_at_arity_ctx(name, ArgCount::Exactly(0), idx),
+            (None, name) => match self.imported_past_namesake(name, point, idx) {
+                Some((module, remote)) => self.find_method_return_type(&module, &remote, idx, Some(0)),
+                None => self.sub_return_type_at_arity_ctx(name, ArgCount::Exactly(0), idx),
+            },
             (Some(package), name) => self
                 .has_sub_in_package(name, package)
                 .then(|| self.find_method_return_type(package, name, idx, Some(0)))
@@ -864,7 +867,7 @@ impl FileAnalysis {
     /// The value of a bareword invocant: what it calls, else the class it
     /// spells.
     fn bareword_invocant(&self, word: &str, point: Point, idx: Option<&dyn CrossFileLookup>) -> InferredType {
-        self.bareword_call(word, idx).unwrap_or_else(|| object_of(self.class_spelling_identity(word, point)))
+        self.bareword_call(word, point, idx).unwrap_or_else(|| object_of(self.class_spelling_identity(word, point)))
     }
 
     /// Whether the invocant written as `text` at `point` is a class itself,
@@ -880,7 +883,7 @@ impl FileAnalysis {
             InvocantText::PositionalReceiver => in_class_method() && self.invocant_text_type(text, point, idx).is_some(),
             InvocantText::Scalar(_) => self.is_receiver_at(text, point) && in_class_method(),
             InvocantText::NonScalar(_) => false,
-            InvocantText::Bareword(b) => self.bareword_call(b, idx).is_none(),
+            InvocantText::Bareword(b) => self.bareword_call(b, point, idx).is_none(),
         }
     }
 
