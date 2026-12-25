@@ -529,5 +529,5 @@ fn a_write_below_a_slot_costs_the_same_past_any_number_of_writes() {
         ((some - few) as f64 / 16.0, (many - some) as f64 / 32.0)
     };
     assert_eq!(each(|i| format!("  $s->{{d}}{{k{i}}} = {i};\n")), (17.0, 17.0));
-    assert_eq!(each(|i| format!("  push @{{ $s->{{d}}{{k{i}}} }}, {i};\n")), (301.0, 301.0));
+    assert_eq!(each(|i| format!("  push @{{ $s->{{d}}{{k{i}}} }}, {i};\n")), (322.0, 322.0));
 }

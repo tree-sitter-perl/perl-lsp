@@ -795,11 +795,7 @@ impl AnothersOwn {
         }
         let mut walked = OpenAbove(std::mem::take(&mut self.waits));
         let waits = walked.reached_from(k);
-        // One that waits for none may come to: a later step may write it.
         self.waits = walked.0;
-        if !waits {
-            self.waits.retain(|_, waits| *waits);
-        }
         waits
     }
 
@@ -813,6 +809,9 @@ impl AnothersOwn {
             }
             false => Walk::Past,
         });
+        // One that waits for none may come to: a step taken after this walk
+        // may write it.
+        self.waits.retain(|_, waits| *waits);
         out
     }
 }
