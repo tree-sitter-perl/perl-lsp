@@ -689,3 +689,18 @@ fn a_slot_with_many_writes_leaves_out_a_key_only_read() {
     let read = fa.expr_type_at_span(Span { start, end }, None).map(|t| fa.render_type(&t));
     assert_eq!(read.as_deref(), Some("{ a: Hopefully<unknown>, b: Hopefully<unknown>, … }|…"));
 }
+
+/// `ref $self` in a method names the class the method runs on, spelled as every
+/// answer that leaves the registry spells it: never the method's own invocant,
+/// which only a question still open holds.
+#[test]
+fn the_string_ref_makes_names_a_class_and_no_invocant() {
+    let src = "package Foo;\nsub kind { my $self = shift; return ref($self) }\n1;\n";
+    let fa = analyze(src);
+    let start = at(src, "ref($self)");
+    let read = Span { start, end: Point::new(start.row, start.column + "ref($self)".len()) };
+    let asked = serde_json::json!(crate::model::witnesses::WitnessAttachment::Expr(read));
+    let answers = fa.registry_answers(false);
+    let read = answers.iter().find(|a| a[0] == asked).expect("`ref($self)` is asked");
+    assert_eq!(read[1]["type"]["RefTagOf"]["names"], serde_json::json!(an("Foo")));
+}

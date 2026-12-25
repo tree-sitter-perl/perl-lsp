@@ -2925,6 +2925,12 @@ impl Core {
                 n = b;
                 continue;
             }
+            // The top stored is the top, and one node: a write asks a rest
+            // whether it gives anything by its node (`write_key`).
+            if b == self.unknown && matches!(st, Step::P(PStep::Stored | PStep::Present)) {
+                n = b;
+                continue;
+            }
             // Storing a join stores each of its members (`stored` is additive,
             // as is dropping what is absent), so a loop that copies what it
             // joins with its last copy makes no new cell each round.

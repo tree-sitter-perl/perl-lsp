@@ -7185,37 +7185,26 @@ impl ReducerRegistry {
     /// slot): those at its top, through the wrappers a slot read adds, and
     /// none held inside a container.
     fn force_top(&self, bag: &WitnessBag, ctx: Option<&BagContext>, state: &mut QueryState, t: InferredType) -> InferredType {
-        force_top_with(t, order_in(ctx), &mut |l| self.force_lazy(bag, ctx, state, l))
+        let t = force_top_with(t, order_in(ctx), &mut |l| self.force_lazy(bag, ctx, state, l));
+        self.force_crowds(bag, ctx, state, t)
     }
 
     /// `t` with the right sides of a slot that holds more of them than a join
     /// leaves kinds typed: each write that may land in one slot adds its own,
-    /// and every read after it would carry them all. Asked in the middle of
-    /// another question, a right side may read a frame still open and answer
-    /// short of what it answers alone, so what it gave is kept only where it
-    /// was cut at none (docs/adr/lazy-right-sides.md).
+    /// and every read after it would carry them all.
     fn force_crowds(&self, bag: &WitnessBag, ctx: Option<&BagContext>, state: &mut QueryState, t: InferredType) -> InferredType {
         if !t.holds_mark(NodeMark::Crowded) {
             return t;
         }
         crate::util::ghost_stats::count("lazy_rhs.crowd");
         let order = order_in(ctx);
-        let outer_low = std::mem::replace(&mut state.low_cut, Taint::CLEAN);
-        let outer_cuts = std::mem::take(&mut state.open_effect().effect.cuts);
-        let truncations = query_rec_truncations();
-        let typed = t.rewrite_marked(
+        t.rewrite_marked(
             NodeMark::Crowded,
             order,
             &mut |n| n.is_crowded().then(|| force_top_with(n.clone(), order, &mut |l| self.force_lazy(bag, ctx, state, l))),
             &mut rejoin_forced,
-        );
-        let cuts = std::mem::replace(&mut state.open_effect().effect.cuts, outer_cuts);
-        let low = std::mem::replace(&mut state.low_cut, outer_low);
-        let alone = cuts.is_empty() && low == Taint::CLEAN && query_rec_truncations() == truncations;
-        if !alone {
-            crate::util::ghost_stats::count("lazy_rhs.crowd_left");
-        }
-        typed.filter(|_| alone).unwrap_or(t)
+        )
+        .unwrap_or(t)
     }
 
     /// Each grown shape as the witness standing at its delta, on the place

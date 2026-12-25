@@ -60,11 +60,14 @@ answer would turn on whether the container was still being solved.
   written value and every frame set aside in it are forced.
 
 - **A crowded slot.** A slot that holds more terms than a union holds kinds
-  (`$h{$k} = …` many times over) is typed as the writes are folded
-  (`force_crowds`): each write adds its term, and every read after it would
-  carry them all. The fold may run in the middle of another question, where a
-  right side can read a frame still open and answer short, so what it gives is
-  kept only where it was cut at none; otherwise the terms stay.
+  (`$h{$k} = …` many times over) is typed as the writes are folded, and again
+  wherever a read leaves one (`force_crowds`): each write adds its term, and
+  every read after it would carry them all. The fold may run in the middle of
+  another question, where a right side reads a frame still open. What it gives
+  then names that frame, and is solved with it, so typing early says the same
+  as typing late. That needs one spelling for one value: the top read through
+  a store is the top (`Core::read`), and a class the string `ref $x` names is
+  settled with the invocant it came from (`rewrite_node_parts`).
 
 A force runs in its own opaque frame. A forced value is renormalised where
 forcing can leave a spelling the join would not make (`rejoin_forced`). One

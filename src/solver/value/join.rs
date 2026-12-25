@@ -3049,6 +3049,12 @@ impl<K: Kinds> Value<K> {
                 base: Box::new(base),
                 marks: marks.clone(),
             }),
+            // The string names what the rewrite made of each object it is
+            // the class of, spelled as `ref` of that object spells it.
+            T::RefTagOf { subject, site, via, of, names: Some(c) } => c.rewrite_in(rw).map(|c| match c.ref_tag(*via, *site, subject.clone(), rw.order) {
+                T::RefTagOf { names, .. } => T::RefTagOf { subject: subject.clone(), site: *site, via: *via, of: of.clone(), names },
+                none => none,
+            }),
             T::Pending {
                 pass,
                 so_far: Some(t),
@@ -3072,7 +3078,7 @@ impl<K: Kinds> Value<K> {
             | T::Undef
             | T::Bool
             | T::Unknown
-            | T::RefTagOf { .. }
+            | T::RefTagOf { names: None, .. }
             | T::Never
             | T::Rec(_)
             | T::RecVar(_)
@@ -3133,6 +3139,7 @@ impl<K: Kinds> Value<K> {
             T::Union(arms) => arms.iter().any(|t| t.holds_mark(m)),
             T::Optional(t) | T::Open(t) | T::Hopefully(t) | T::TypeConstraintOf(Some(t)) | T::Pending { so_far: Some(t), .. } => t.holds_mark(m),
             T::Branded { base, .. } => base.holds_mark(m),
+            T::RefTagOf { names: Some(c), .. } => c.holds_mark(m),
             // A reference back is the recursion's own; a hold in one is there
             // for whoever reads it (a slot's lazy right side answers later,
             // and may answer a name).
@@ -3195,6 +3202,7 @@ impl<K: Kinds> Value<K> {
                 so_far: Some(t), ..
             } => t.any_node_in(f, seen),
             T::Branded { base, .. } => base.any_node_in(f, seen),
+            T::RefTagOf { names: Some(c), .. } => c.any_node_in(f, seen),
             _ => false,
         })
     }
