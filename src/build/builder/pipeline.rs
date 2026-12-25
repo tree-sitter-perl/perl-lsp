@@ -510,6 +510,7 @@ fn build_pass(
         file_loads: Vec::new(),
         computed_subs: Vec::new(),
         unread_exports: Default::default(),
+        name_guards: Vec::new(),
         plugin_namespaces: Vec::new(),
         type_provenance: std::collections::HashMap::new(),
         bag: crate::model::witnesses::WitnessBag::new(),
@@ -913,6 +914,7 @@ fn build_pass(
         file_loads: b.file_loads,
         computed_subs: b.computed_subs,
         unread_exports: b.unread_exports,
+        name_guards: b.name_guards,
         plugin: crate::model::file_analysis::PluginFacts {
             namespaces: b.plugin_namespaces,
             loads: b.plugin_loads,

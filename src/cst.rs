@@ -1905,6 +1905,22 @@ pub(crate) fn declaration_in_force_from<'t>(syn: &SyntaxForest<'t>, decl: Node<'
     decl.end_position()
 }
 
+/// The sub `defined &f` / `exists &f` asks about.
+pub(crate) struct AskedSub<'t, 's> {
+    pub(crate) node: Node<'t>,
+    pub(crate) name: &'s str,
+}
+
+pub(crate) fn asked_sub<'t, 's>(call: Node<'t>, src: &'s [u8]) -> Option<AskedSub<'t, 's>> {
+    if !matches!(call.child(0)?.utf8_text(src).ok()?, "defined" | "exists") {
+        return None;
+    }
+    let node = peel_groups(call.elements().next()?);
+    let function = node.field(Field::Function).filter(|_| node.is(Kind::FunctionCallExpression) && node.field(Field::Arguments).is_none())?;
+    let name = function.elements().next().filter(|n| n.is(Kind::Varname))?;
+    Some(AskedSub { node, name: name.utf8_text(src).ok()? })
+}
+
 /// The block (or file) `node` runs in: the extent a fact observed at
 /// `node` can hold over when no conditional arm bounds it.
 pub(crate) fn enclosing_block<'t>(syn: &SyntaxForest<'t>, node: Node<'t>) -> Option<Node<'t>> {

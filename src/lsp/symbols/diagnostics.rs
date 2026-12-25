@@ -345,6 +345,11 @@ fn collect_diagnostics_once(
         // produced ~684 FPs (Moose::Util::TypeConstraints &c.). Traditional
         // opt-in `@EXPORT_OK` on a bare use is suppressed too — accepted.
         let range = span_to_range(r.span);
+        let scope = analysis.import_scope_at(r.span.start);
+        if let Some(cause) = analysis.guarded_name(name, scope.package(), None, r.span, &scoped) {
+            crate::util::ghost_stats::count_by(&format!("diag.open_function.{}", cause.key()), 1);
+            continue;
+        }
         match analysis.import_of(name, r.span.start, module_index) {
             Some((_, _, ImportResolution::Brought)) => continue,
             Some((import, _, ImportResolution::ExportedNotBrought)) => {
@@ -370,7 +375,7 @@ fn collect_diagnostics_once(
             // Another file's `use` brings it, a keyword included.
             None if imported_elsewhere(r, name) => continue,
             None => {
-                if let Some(cause) = analysis.function_may_exist(analysis.import_scope_at(r.span.start), name, &scoped) {
+                if let Some(cause) = analysis.function_may_exist(scope, name, &scoped) {
                     crate::util::ghost_stats::count_by(&format!("diag.open_function.{}", cause.key()), 1);
                     continue;
                 }
@@ -557,6 +562,10 @@ fn collect_diagnostics_once(
         // call dies at runtime for exactly those values.
         let missing: Vec<&str> = classes.iter().filter(|cn| class_lacks_method(cn, method_name)).collect();
         if missing.is_empty() {
+            continue;
+        }
+        if let Some(cause) = missing.iter().find_map(|cn| analysis.guarded_name(method_name, cn, Some(invocant), r.span, &scoped)) {
+            crate::util::ghost_stats::count_by(&format!("diag.open_method.{}", cause.key()), 1);
             continue;
         }
         let in_classes = missing.join(" or ");

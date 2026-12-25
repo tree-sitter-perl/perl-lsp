@@ -175,6 +175,10 @@ pub struct FileAnalysis {
     #[serde(default)]
     pub unread_exports: UnreadExports,
 
+    /// Where a test says a sub or method exists.
+    #[serde(default)]
+    pub name_guards: Vec<NameGuard>,
+
     /// The file this is the analysis of, when it was built from one
     /// (`set_origin`): what a recursion closed in this file's bag names its
     /// declarations in (`DeclSite`). A query never reads it to decide
@@ -728,6 +732,7 @@ pub struct FileAnalysisParts {
     pub file_loads: Vec<FileLoad>,
     pub computed_subs: Vec<ComputedSub>,
     pub unread_exports: UnreadExports,
+    pub name_guards: Vec<NameGuard>,
     pub type_provenance: HashMap<SymbolId, TypeProvenance>,
     pub namespace_ranges: Vec<NamespaceRange>,
     pub witnesses: crate::model::witnesses::WitnessBag,
