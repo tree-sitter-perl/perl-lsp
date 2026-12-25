@@ -338,12 +338,13 @@ fn types_common_numeric_exports() {
 
 // Type::Library generates each constraint as `sub X (;$)`: a parenless
 // `ArrayRef[Str], default => …` stops at its one argument, and the options
-// after it stay the caller's.
+// after it stay the caller's. Type::Utils' `where { @$_ }` holds a block.
 fn prototypes() {
     [
         #{ "module": "Types::Standard", prototype: ";$", names: types_standard_bases() },
         #{ "module": "Types::Common::String", prototype: ";$", names: types_common_string_bases() },
         #{ "module": "Types::Common::Numeric", prototype: ";$", names: types_common_numeric_bases() },
+        #{ "module": "Type::Utils", prototype: "&;@", names: ["where", "message", "inline_as", "via"] },
     ]
 }
 

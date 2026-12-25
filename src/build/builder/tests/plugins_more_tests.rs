@@ -1224,3 +1224,18 @@ fn mojo_base_has_undef_default_makes_no_getter_claim() {
         "a real default still types the getter",
     );
 }
+
+/// What `$c` holds after a `where { @$_ }` declared with `uses`.
+fn after_a_where_block(uses: &str) -> Option<String> {
+    let fa = build_fa(&format!("package T;\nuse {uses};\nfoo('Pair', where {{ @$_ }});\nmy $c = $_->{{city}};\n$c;\n"));
+    fa.inferred_type_via_bag("$c", Point::new(4, 0)).as_ref().map(crate::model::file_analysis::format_inferred_type)
+}
+
+#[test]
+fn a_type_declarations_block_reads_its_own_topic() {
+    // Read as a hash, the braces ran in place, so `$_` was an array after
+    // them and no key could be read from it.
+    for module in ["Type::Utils -all", "Moose::Util::TypeConstraints", "Mouse::Util::TypeConstraints", "MooseX::Types -declare => ['P']"] {
+        assert_eq!(after_a_where_block(module).as_deref(), Some("unknown"), "{module}");
+    }
+}

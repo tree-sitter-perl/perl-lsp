@@ -226,6 +226,16 @@ fn overrides() {
 // Derived from the maker manifest, so the plugin's accessor-option
 // vocabulary can never fire for a module core doesn't grant `has`
 // semantics (or vice versa) — one declaration feeds both gates.
+// The blocks a type declaration is written with (`where { @$_ }`).
+fn prototypes() {
+    let blocks = ["where", "message", "via"];
+    [
+        #{ "module": "Moose::Util::TypeConstraints", prototype: "&", names: blocks + ["inline_as"] },
+        #{ "module": "Mouse::Util::TypeConstraints", prototype: "&", names: blocks + ["optimize_as"] },
+        #{ "module": "MooseX::Types", prototype: "&", names: blocks + ["inline_as"] },
+    ]
+}
+
 fn triggers() {
     let out = [];
     for m in framework_mode_makers() {
