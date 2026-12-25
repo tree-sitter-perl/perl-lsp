@@ -2284,6 +2284,26 @@ fn file_roles_are_read_from_the_record() {
     assert!(drift.is_empty(), "{}", drift.join("\n"));
 }
 
+/// Whether two analyses are of one file is `CachedModule::is_file_of`'s: a
+/// file has several copies at once, each with a bag of its own, and a chase
+/// that compares bags to skip its own file asks that file again through every
+/// other copy. A bag is compared only to tell the copies themselves apart.
+#[test]
+fn a_file_is_told_by_its_path_never_by_its_bag() {
+    let files = layer_files(&[Layer::Solver, Layer::Model, Layer::Index, Layer::Lsp]);
+    let seen = count_lines(&files, &|l| (l.contains("witnesses.id()") || l.contains("bag.id()")) && (l.contains("==") || l.contains("!=")));
+    let allow: &[(&str, usize, &str)] = &[
+        ("model/file_analysis/cross_file.rs", 1, "`is_file_of`, for an analysis nobody named a file for"),
+        ("model/file_analysis/enrichment.rs", 1, "whether the overlay handed back another copy than the whole one"),
+        ("model/witnesses/registry.rs", 5, "whether the enriched copy is another than the one just asked (twice), \
+          which copy a lazy right side was read from (twice), and whether a memo's pass is over this bag"),
+        ("model/witnesses/reducers.rs", 2, "a symbol id is read in the bag that holds it"),
+        ("model/witnesses/solver/engine.rs", 1, "which copy a call of a bag's own runs in"),
+    ];
+    let drift = allowlist_drift("bags compared", &seen, allow);
+    assert!(drift.is_empty(), "{}", drift.join("\n"));
+}
+
 /// A chase reaches the index only through `IndexReads`, which records each
 /// question as an exit: `BagContext` carries the handle, never the index.
 /// A raw `CrossFileLookup` in the witnesses module is a way around it, so
