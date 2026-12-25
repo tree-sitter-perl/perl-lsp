@@ -288,93 +288,6 @@ fn collect_diagnostics_once(
         });
     }
 
-    // Snapshot each `use` once: its bound set (local→remote) and, when the
-    // producer is cached, the names on its (transitive) export surface. The
-    // resolvability verdict for a given call name is then a map lookup against
-    // this snapshot — the same logic as `classify_import`, but the surface walk
-    // and `imported_names` allocation happen once per import instead of once per
-    // (unresolved-ref × import) on every diagnostics publish (every keystroke).
-    // Diagnostics need only the import + verdict, not the producer path or the
-    // remote name `classify_import` also returns — so neither is computed here.
-    // A `use` binds in its own package only, so the snapshot is taken per
-    // package, the first time a ref in that package asks.
-    struct ImportBinding<'a> {
-        import: crate::model::file_analysis::ScopedImport<'a>,
-        /// local → remote for everything this `use` brings into scope.
-        bound: HashMap<String, String>,
-        /// Names on the producer's export surface; `None` when not yet cached.
-        exported: Option<std::collections::HashSet<String>>,
-    }
-    // The tail is ~87% unattributed after decode and hit-path overhead. These
-    // four regions are the whole body of `collect_diagnostics` below the plugin
-    // render, so their sum bounds the per-file cost from the inside rather than
-    // by subtraction — which is the step that produced two wrong per-item costs
-    // today.
-    let snapshot = |scope| -> Vec<ImportBinding> {
-        let _g_imports = crate::util::ghost_stats::ScopedNs::start("diag.1_import_bindings");
-        analysis
-            .imports
-            .in_scope(scope)
-            .map(|import| {
-                // Union the export surface across EVERY candidate file of the
-                // producer — a split exporter's surface (and thus a false
-                // "not exported" verdict) must not hinge on the name-slot winner.
-                let cands = module_index.visible_def_candidates(&import.module_name, Acquire::Land);
-                let (bound, exported) = if !cands.is_empty() {
-                    let mut bound: HashMap<String, String> = HashMap::new();
-                    let mut all: std::collections::HashSet<String> = Default::default();
-                    for c in &cands {
-                        let surface = c.analysis.export_surface_with_index(&import.module_name, module_index);
-                        bound.extend(crate::model::file_analysis::imported_names(import, &surface));
-                        all.extend(surface.all_names());
-                    }
-                    (bound, Some(all))
-                } else {
-                    // Producer not cached yet: only an explicitly-named import can be
-                    // judged `Brought` (tags / bare-use defaults need the surface).
-                    let bound = import
-                        .explicit_symbols()
-                        .iter()
-                        .map(|s| (s.local_name.clone(), s.remote().to_string()))
-                        .collect();
-                    (bound, None)
-                };
-                ImportBinding { import, bound, exported }
-            })
-            .collect()
-    };
-    let by_package: std::cell::RefCell<HashMap<&str, std::rc::Rc<Vec<ImportBinding>>>> =
-        Default::default();
-    let bindings_at = |at: tree_sitter::Point| -> std::rc::Rc<Vec<ImportBinding>> {
-        let scope = analysis.import_scope_at(at);
-        by_package
-            .borrow_mut()
-            .entry(scope.package())
-            .or_insert_with(|| std::rc::Rc::new(snapshot(scope)))
-            .clone()
-    };
-
-    // Best resolution of a call name across the imports in force at `at`:
-    // `Brought` dominates `ExportedNotBrought`. Mirrors
-    // `resolve_imported_function_classified` over the precomputed snapshot.
-    let resolve_name = |name: &str, at: tree_sitter::Point| -> Option<(String, ImportResolution)> {
-        let mut best: Option<(String, ImportResolution)> = None;
-        for b in bindings_at(at).iter() {
-            let res = if b.bound.contains_key(name) {
-                ImportResolution::Brought
-            } else if b.exported.as_ref().is_some_and(|e| e.contains(name)) {
-                ImportResolution::ExportedNotBrought
-            } else {
-                continue;
-            };
-            if matches!(best, Some((_, ImportResolution::Brought))) {
-                continue;
-            }
-            best = Some((b.import.module_name.clone(), res));
-        }
-        best
-    };
-
     // The file's own view of the index: which other files share its `main`
     // is a question only the asker's scope answers.
     let path = analysis.origin().map(crate::util::canonical_path::CanonicalPath::resolve);
@@ -427,10 +340,10 @@ fn collect_diagnostics_once(
         // produced ~684 FPs (Moose::Util::TypeConstraints &c.). Traditional
         // opt-in `@EXPORT_OK` on a bare use is suppressed too — accepted.
         let range = span_to_range(r.span);
-        let resolution = resolve_name(name, r.span.start);
-        match resolution {
-            Some((_, ImportResolution::Brought)) => continue,
-            Some((module, ImportResolution::ExportedNotBrought)) => {
+        match analysis.import_of(name, r.span.start, module_index) {
+            Some((_, _, ImportResolution::Brought)) => continue,
+            Some((import, _, ImportResolution::ExportedNotBrought)) => {
+                let module = import.module_name();
                 diagnostics.push(Diagnostic {
                     range,
                     severity: Some(DiagnosticSeverity::HINT),
@@ -506,14 +419,15 @@ fn collect_diagnostics_once(
     // package stays silent until it resolves (resolution re-publishes).
     if !options.disable_missing_declaration {
         for r in analysis.undeclared_variable_uses(Some(&scoped)) {
-            let surface_unknown = bindings_at(r.span.start)
-                .iter()
-                .any(|b| b.exported.is_none() && b.import.needs_surface());
+            let surface_unknown = analysis
+                .imports
+                .in_scope(analysis.import_scope_at(r.span.start))
+                .any(|import| import.needs_surface() && module_index.exports_of(&import.module_name).is_none());
             if surface_unknown {
                 continue;
             }
             let glob = crate::model::conventions::glob_of_variable(&r.target_name);
-            let brought = |n: &str| matches!(resolve_name(n, r.span.start), Some((_, ImportResolution::Brought)));
+            let brought = |n: &str| matches!(analysis.import_of(n, r.span.start, module_index), Some((_, _, ImportResolution::Brought)));
             if brought(&r.target_name) || brought(&glob) {
                 continue;
             }

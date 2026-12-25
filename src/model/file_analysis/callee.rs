@@ -470,7 +470,7 @@ impl FileAnalysis {
 
     /// The module a bare call of `name` at `at` imports it from, and the
     /// name it is declared under there: the package's own `use`s, later
-    /// wins, each binding what `imported_names` says it binds (a bare
+    /// wins, each binding what `ScopedImport::binds` says (a bare
     /// `use M` its exports, a `-as` rename its local name to the remote
     /// one). A split exporter's surface lives across its candidates. A
     /// keyword the `use` installed is declared nowhere, so it answers none.
@@ -481,6 +481,23 @@ impl FileAnalysis {
             }
             import.binds_through(name, index).map(|remote| (import.module_name.clone(), remote))
         })
+    }
+
+    /// The `use` at `at` that explains `name`: the last one that brings it,
+    /// as Perl lets a later import replace an earlier, else one whose module
+    /// exports it and that leaves it out. With it, the name the module
+    /// declares it under.
+    pub fn import_of(&self, name: &str, at: Point, index: &dyn CrossFileLookup) -> Option<(ScopedImport<'_>, String, ImportResolution)> {
+        let mut listed = None;
+        for import in self.imports.in_scope(self.import_scope_at(at)).rev() {
+            let exports = index.exports_of(&import.module_name);
+            match import.resolve(name, exports.as_deref()) {
+                Some((ImportResolution::Brought, remote)) => return Some((import, remote.to_string(), ImportResolution::Brought)),
+                Some((verdict, remote)) => listed = Some((import, remote.to_string(), verdict)),
+                None => {}
+            }
+        }
+        listed
     }
 
     /// The kind `r` is read as where calls are asked for: a bare word that

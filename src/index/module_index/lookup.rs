@@ -775,6 +775,10 @@ impl CrossFileLookup for ModuleIndex {
         alternatives
     }
 
+    fn exports_of(&self, module: &str) -> Option<Arc<crate::model::file_analysis::ModuleExports>> {
+        self.exports_memoized(module)
+    }
+
     fn declaring_files(&self, package: &str, name: &str) -> Vec<Arc<CachedModule>> {
         let mut out = Vec::new();
         for path in self.core.edges.declaring(package, name) {

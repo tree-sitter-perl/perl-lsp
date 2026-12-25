@@ -13,7 +13,7 @@ use crate::model::file_analysis::{
     SymKind as FaSymKind, SymbolDetail,
 };
 use crate::index::module_index::{ModuleIndex, SubInfo};
-use crate::index::resolve::ImportResolution;
+use crate::model::file_analysis::ImportResolution;
 #[cfg(test)]
 use crate::index::resolve::resolve_imported_function;
 
