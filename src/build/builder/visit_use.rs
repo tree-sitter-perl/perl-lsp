@@ -1367,17 +1367,13 @@ impl<'a> Builder<'a> {
         let appended = (crate::cst::assign_op(node) == Some(crate::cst::AssignOp::Append))
             .then(|| {
                 let right = node.field(Field::Right)?;
-                let tails = self.enumerate_string_values(right);
+                let patterns = |values: Vec<String>| values.into_iter().map(StringPattern::text).collect::<Vec<_>>();
+                let tails = patterns(self.enumerate_string_values(right));
                 if tails.is_empty() {
                     return None;
                 }
-                let heads = self.resolve_constant_strings(var, node)?;
-                Some(
-                    heads
-                        .iter()
-                        .flat_map(|h| tails.iter().map(move |t| format!("{h}{t}")))
-                        .collect::<Vec<_>>(),
-                )
+                let heads = patterns(self.resolve_constant_strings(var, node)?);
+                super::consts::complete_strings(&super::consts::each_combination([heads, tails]))
             })
             .flatten();
         self.write_constant(var, node, appended);
@@ -1401,10 +1397,15 @@ impl<'a> Builder<'a> {
                 None => ConstFold::Values(None),
             },
             Some(right) if crate::cst::is_written_callable(right) => ConstFold::Callable(right),
-            Some(right) if right.is(Kind::InterpolatedStringLiteral) || crate::cst::is_concat(right) => {
+            Some(right)
+                if right.is(Kind::InterpolatedStringLiteral)
+                    || crate::cst::is_concat(right)
+                    || crate::cst::chosen_operands(right).is_some() =>
+            {
                 let patterns = self.string_patterns(right);
                 match complete_strings(&patterns) {
                     Some(values) => ConstFold::Values(Some(values)),
+                    None if patterns.iter().all(|p| p.spelled_len() == 0) => ConstFold::Values(None),
                     None => ConstFold::Partial(patterns),
                 }
             }

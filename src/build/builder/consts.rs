@@ -192,8 +192,9 @@ impl<'a> Builder<'a> {
 
     /// The strings `expr` may spell, each as far as the source fixes it.
     /// THE reader of a string expression: literals, interpolation,
-    /// `.`-concatenation, and names the fold knows. One value per
-    /// combination of its parts' values; anything else is a gap.
+    /// `.`-concatenation, a choice between two strings, and names the fold
+    /// knows. One value per combination of its parts' values; anything else
+    /// is a gap.
     pub(super) fn string_patterns(&self, expr: Node<'a>) -> Vec<StringPattern> {
         let expr = crate::cst::peel_groups(expr);
         match expr.kind_of() {
@@ -211,7 +212,15 @@ impl<'a> Builder<'a> {
                 None => vec![StringPattern::gap()],
             },
             Kind::Bareword => self.resolve_string_patterns(expr.utf8_text(self.source).unwrap_or_default(), expr),
-            _ => vec![StringPattern::gap()],
+            _ => match crate::cst::chosen_operands(expr) {
+                Some(either) => {
+                    let mut values: Vec<_> = either.into_iter().flat_map(|side| self.string_patterns(side)).collect();
+                    values.sort_unstable();
+                    values.dedup();
+                    if values.len() > SPELLINGS { vec![StringPattern::gap()] } else { values }
+                }
+                None => vec![StringPattern::gap()],
+            },
         }
     }
 
@@ -368,9 +377,20 @@ impl<'a> Builder<'a> {
     }
 }
 
-/// The strings `parts` spell in order, one per combination of their values.
-fn each_combination(parts: impl IntoIterator<Item = Vec<StringPattern>>) -> Vec<StringPattern> {
+/// How many spellings one string is read as, and how many bytes one may take.
+/// Twenty choices in one string are a million spellings, and a string appended
+/// to itself forty times is a terabyte.
+const SPELLINGS: usize = 1024;
+const SPELLING_BYTES: usize = 4096;
+
+/// The strings `parts` spell in order, one per combination of their values. A
+/// part that would take them past the limits is a gap.
+pub(super) fn each_combination(parts: impl IntoIterator<Item = Vec<StringPattern>>) -> Vec<StringPattern> {
+    let longest = |of: &[StringPattern]| of.iter().map(StringPattern::spelled_len).max().unwrap_or(0);
     parts.into_iter().fold(vec![StringPattern::default()], |heads, tails| {
+        let fits = (heads.len() == 1 || tails.len() == 1 || heads.len() * tails.len() <= SPELLINGS)
+            && longest(&heads) + longest(&tails) <= SPELLING_BYTES;
+        let tails = if fits { tails } else { vec![StringPattern::gap()] };
         heads.iter().flat_map(|head| tails.iter().map(move |tail| head.then(tail))).collect()
     })
 }

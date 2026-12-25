@@ -79,3 +79,29 @@ fn do_file_writes_no_lexical() {
     assert_eq!(typed("my $n = 1;\ndo $file;\n$n;\n"), kept);
     assert_ne!(typed("my $n = 1;\neval $code;\n$n;\n"), kept);
 }
+
+/// `C ? A : B` is one of two strings, and `A || B` one of two values.
+#[test]
+fn a_choice_between_paths_loads_each() {
+    let lib = "my $f = -r '../lib.pl' ? '../lib.pl' : 'lib.pl'; do $f;";
+    assert_eq!(paths(lib), ["../lib.pl", "lib.pl"]);
+    assert_eq!(paths("do($ENV{LIB} || 'lib.pl');"), ["lib.pl"]);
+    assert_eq!(paths("my $d = $c ? 'a' : 'b'; require \"./$d/x.pl\";"), ["./a/x.pl", "./b/x.pl"]);
+}
+
+/// Each choice doubles the spellings of a string that holds it, and each
+/// append of a string to itself its length. The part that would pass a limit
+/// (1,024 spellings, 4,096 bytes) is unknown and the rest is still read; an
+/// append past it leaves the variable unknown.
+#[test]
+fn a_string_of_many_choices_is_read_as_far_as_the_limit() {
+    let spelled = paths(&format!("my $c = $x ? 'a' : 'b'; do \"{}.pl\";", "$c".repeat(11)));
+    assert_eq!(spelled.len(), 1024);
+    assert_eq!((spelled[0].as_str(), spelled[1023].as_str()), ("aaaaaaaaaa….pl", "bbbbbbbbbb….pl"));
+    let appended = |times| paths(&format!("my $s = './'; {} do $s;", "$s .= $x ? 'a' : 'b'; ".repeat(times)));
+    assert_eq!((appended(10).len(), appended(10)[0].as_str()), (1024, "./aaaaaaaaaa"));
+    assert_eq!(appended(11), [""; 0]);
+    // Doubled twelve times it fills the limit, so the thirteenth adds nothing.
+    let doubled = paths(&format!("my $d = 'x'; {} do $d;", "$d = \"$d$d\"; ".repeat(13)));
+    assert_eq!(doubled, [format!("{}…", "x".repeat(4096))]);
+}

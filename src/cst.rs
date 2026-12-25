@@ -470,7 +470,7 @@ pub(crate) fn assign_op(node: Node) -> Option<AssignOp> {
     if !node.is(Kind::AssignmentExpression) {
         return None;
     }
-    Some(match node.field(Field::Operator)?.kind() {
+    Some(match operator_token(node)? {
         "=" => AssignOp::Plain,
         "||=" | "//=" => AssignOp::Fallback,
         "&&=" => AssignOp::AndThen,
@@ -482,9 +482,25 @@ pub(crate) fn assign_op(node: Node) -> Option<AssignOp> {
     })
 }
 
+/// The operator between two operands, as written.
+fn operator_token(node: Node) -> Option<&'static str> {
+    node.field(Field::Operator).map(|op| op.kind())
+}
+
 /// `LEFT . RIGHT`.
 pub(crate) fn is_concat(node: Node) -> bool {
-    node.is(Kind::BinaryExpression) && node.field(Field::Operator).is_some_and(|op| op.kind() == ".")
+    node.is(Kind::BinaryExpression) && operator_token(node) == Some(".")
+}
+
+/// The operands one of which is the value of `node`: both arms of `C ? A : B`,
+/// both sides of `A || B` and `A // B`.
+pub(crate) fn chosen_operands(node: Node) -> Option<[Node; 2]> {
+    let sides = match node.kind_of() {
+        Kind::ConditionalExpression => [Field::Consequent, Field::Alternative],
+        Kind::BinaryExpression if matches!(operator_token(node), Some("||" | "//")) => [Field::Left, Field::Right],
+        _ => return None,
+    };
+    Some([node.field(sides[0])?, node.field(sides[1])?])
 }
 
 /// The path of a `do FILE`, which the grammar gives the kind of an `eval`.
@@ -2262,7 +2278,7 @@ pub(crate) fn entry_gives<'a>(node: Node<'a>, builtin_one: &dyn Fn(Node<'a>) -> 
             Some(operand) if is_list_literal(operand) => List,
             _ => One,
         },
-        Kind::BinaryExpression | Kind::LowprecLogicalExpression => match node.field(Field::Operator).map(|o| o.kind()) {
+        Kind::BinaryExpression | Kind::LowprecLogicalExpression => match operator_token(node) {
             // The right side is read where the whole is, so it gives what
             // the whole gives when the left side does not decide.
             Some("||" | "//" | "&&" | "or" | "and") => {
