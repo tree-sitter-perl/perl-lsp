@@ -77,6 +77,11 @@ fn moves(hops: &[WriteKey]) -> bool {
     }
 }
 
+/// `key` as one no write names.
+fn unnamed(key: &WriteKey) -> WriteKey {
+    if matches!(key, WriteKey::Index(_) | WriteKey::AnyIndex) { WriteKey::AnyIndex } else { WriteKey::AnyKey }
+}
+
 impl PartOrder {
     /// Hand `f` each list the write `w` belongs in.
     pub(super) fn file(&mut self, w: &Witness, mut f: impl FnMut(&mut Vec<usize>)) {
@@ -225,7 +230,7 @@ impl PartOrder {
                 Named::Node(below) if !laid || self.nodes[below].laid => n = below,
                 Named::All => return (named, true),
                 Named::Node(_) | Named::Unnamed => {
-                    named.push(if matches!(key, WriteKey::Index(_) | WriteKey::AnyIndex) { WriteKey::AnyIndex } else { WriteKey::AnyKey });
+                    named.push(unnamed(key));
                     return (named, false);
                 }
             }
@@ -250,13 +255,12 @@ impl PartOrder {
 
     /// `keys` down to the first whose earliest write is none `met` takes, that
     /// one named as one no write goes down; `None` where it takes each.
-    fn named_by(&self, keys: &[WriteKey], met: &dyn Fn(usize) -> bool) -> Option<Part> {
+    fn named_by(&self, keys: &[WriteKey], met: &dyn Fn(usize) -> bool) -> Option<Vec<WriteKey>> {
         let mut n = 0;
         for (at, key) in keys.iter().enumerate() {
             let Named::Node(below) = self.name(n, key, false) else { return None };
             if !self.nodes[below].through.first().is_some_and(|&first| met(first)) {
-                let unnamed = if matches!(key, WriteKey::Index(_)) { WriteKey::AnyIndex } else { WriteKey::AnyKey };
-                return Some(Part::Under(keys[..at].iter().cloned().chain([unnamed]).collect()));
+                return Some(keys[..at].iter().cloned().chain([unnamed(key)]).collect());
             }
             n = below;
         }
@@ -584,8 +588,8 @@ impl WitnessBag {
         self.part_by(att, part, true)
     }
 
-    /// `part` of the place `at` reads, a join or the place itself at `point`,
-    /// as the writes a read there can meet name it. One later writes name is
+    /// `part` of the place `at` reads, a join, an expression that reads one or
+    /// the place itself at `point`, as the writes a read there can meet name it. One later writes name is
     /// none to it, so the reads of N parts that go back past the first write
     /// to each are one question from there on, and not N.
     ///
@@ -595,9 +599,10 @@ impl WitnessBag {
     pub(super) fn part_met(&self, at: &WitnessAttachment, part: &Part, point: Option<ReadPoint>) -> Part {
         let met = || {
             let Part::Under(keys) = part else { return None };
-            let (place, end) = match at {
-                WitnessAttachment::Join { place, .. } => (WitnessAttachment::Place(place.clone()), self.join_over(at)??.end),
-                WitnessAttachment::Place(_) => (at.clone(), point?.at),
+            let (place, above, end) = match at {
+                WitnessAttachment::Join { place, .. } => (WitnessAttachment::Place(place.clone()), Vec::new(), self.join_over(at)??.end),
+                WitnessAttachment::Place(_) => (at.clone(), Vec::new(), point?.at),
+                WitnessAttachment::Expr(_) => self.read_by(at)?,
                 _ => return None,
             };
             if let (WitnessAttachment::Join { .. }, Some(writes)) = (at, self.part_order(&place)) {
@@ -613,7 +618,13 @@ impl WitnessBag {
             let landed = order.landed.get_or_init(|| Landed::of(self, order, writes));
             // A loop hands on what is written after the read in it.
             let until = landed.over_until(&self.witnesses, None, end);
-            writes.parts.named_by(keys, &|first| self.witnesses[first].span.start <= until)
+            let down: Vec<WriteKey> = above.iter().chain(keys.iter()).cloned().collect();
+            let met = writes.parts.named_by(&down, &|first| self.witnesses[first].span.start <= until)?;
+            // What `at` reads is not written itself: its keys all read alike.
+            Some(match met.get(above.len()..).filter(|below| !below.is_empty()) {
+                Some(below) => Part::Under(below.into()),
+                None => Part::Under([unnamed(keys.first()?)].into()),
+            })
         };
         met().unwrap_or_else(|| part.clone())
     }
@@ -649,6 +660,31 @@ impl WitnessBag {
         }
         keys.reverse();
         Some((at, keys))
+    }
+
+    /// The place the expression `at` hands on, the keys down it, and where it
+    /// reads it. `None` where anything else says what `at` holds.
+    fn read_by(&self, at: &WitnessAttachment) -> Option<(WitnessAttachment, Vec<WriteKey>, Point)> {
+        let (mut at, mut keys, mut reads) = (at, Vec::new(), None);
+        loop {
+            match at {
+                WitnessAttachment::Place(_) => break,
+                WitnessAttachment::Expr(span) => reads = Some(span.start),
+                _ => return None,
+            }
+            let mut says = self.iter_attachment(at);
+            let (w, None) = (says.next()?, says.next()) else { return None };
+            at = match &w.payload {
+                WitnessPayload::Edge(on) => on,
+                WitnessPayload::Projected { base, step } => {
+                    keys.push(super::reducers::Part::key(step)?);
+                    base
+                }
+                _ => return None,
+            };
+        }
+        keys.reverse();
+        Some((at.clone(), keys, reads?))
     }
 
     pub(super) fn part_order(&self, place: &WitnessAttachment) -> Option<&SpanOrder> {
