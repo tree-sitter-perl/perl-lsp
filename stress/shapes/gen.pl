@@ -147,8 +147,8 @@ for my $n (2, 3, 60) {
     emit('ManyUses', "sub run { my (\$h) = \@_;\n" . join('', map { "    ManyUses::Ext::log_it(\$h, $_);\n    my \$v$_ = \$h->{k$_};\n" } 1 .. $n) . "    return \$h;\n}\n");
 }
 
-# A case of several files is a directory of its own.
-sub emit_files { my ($name, $files) = @_; mkdir "$lib/$name" or die $!; for my $file (sort keys %$files) { open my $fh, '>', "$lib/$name/$file" or die $!; print $fh $files->{$file}; close $fh } }
+# A case of several files is a directory of its own, a file one level down at most.
+sub emit_files { my ($name, $files) = @_; mkdir "$lib/$name" or die $!; for my $file (sort keys %$files) { mkdir "$lib/$name/$1" if $file =~ m{^(\w+)/}; open my $fh, '>', "$lib/$name/$file" or die $!; print $fh $files->{$file}; close $fh } }
 
 # One file that declares N packages (Camelcade's `_Deparsed_XSubs.pm`
 # declares about a thousand): filing it must not write every name it
@@ -172,4 +172,16 @@ sub emit_files { my ($name, $files) = @_; mkdir "$lib/$name" or die $!; for my $
         $files{"m$i.pm"} = "package main;\n" . join('', map { "sub m${i}_$_ { m${next}_$_() }\n" } 1 .. 10) . "1;\n";
     }
     emit_files('OnePackage', \%files);
+}
+
+# N modules in a directory that N scripts name with `use lib`: the directory
+# becomes known once, and its modules are looked at again once, not per script.
+{
+    my $n = 250;
+    my %files;
+    for my $i (1 .. $n) {
+        $files{"old/M$i.pm"} = "package M$i;\nsub f { $i }\n1;\n";
+        $files{"s$i.pl"} = "use lib 'lib/old';\nuse M$i;\nM${i}::f();\n";
+    }
+    emit_files('LibRoot', \%files);
 }

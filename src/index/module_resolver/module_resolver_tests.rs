@@ -378,6 +378,7 @@ fn a_workspace_file_still_shadows_an_inc_provider_of_the_same_name() {
     std::fs::write(&ws_pm, ws_src).unwrap();
 
     let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    idx.set_search_roots_for_test(&[ws.clone(), inc.clone()]);
     let mut parser = create_parser();
     let mut build = |src: &str| {
         let tree = parser.parse(src, None).unwrap();

@@ -1907,8 +1907,8 @@ fn file_roles_are_read_from_the_record() {
         ("model/file_analysis/cross_file.rs", 2, "`ScopedLookup` delegates to the index it scopes; an installed \
           module's own imports, which no program holds"),
         ("model/witnesses/index_reads.rs", 1, "`IndexReads` delegates to the index it reads through"),
-        ("index/module_index/index_core.rs", 4, "the name slot ranks a workspace candidate first (`derive_slot`, \
-          a landing's shadow check), the tier never lands a file the project registered (`tier_providers`), and \
+        ("index/module_index/index_core.rs", 5, "the name slot ranks a workspace candidate first (`derive_slot`, \
+          a landing's shadow check), an installed file's root needs no naming (`loadable`), the tier never lands a file the project registered (`tier_providers`), and \
           a dependency's surface keeps its equations (`surface_depth_of`)"),
         ("index/module_index/registration.rs", 2, "`for_each_registered_file` is the workspace sweep; \
           `mark_doc_closed` re-records only the front door's copy"),

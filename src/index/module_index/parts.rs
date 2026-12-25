@@ -45,9 +45,10 @@ impl DefCandidates {
         self.files.clone()
     }
 
-    /// Whether a load of the name finds some of these files and not others.
-    pub fn has_additions(&self) -> bool {
-        self.loading != 0 && self.loading != self.files.len()
+    /// Whether a load of the name may find some of these files and not
+    /// others, whichever roots are known.
+    pub fn may_have_additions(&self) -> bool {
+        self.loading != 0 && self.files.len() > 1
     }
 }
 
