@@ -761,6 +761,7 @@ fn query_memo_keeps_inherited_receiver_per_child_in_one_query() {
         index: crate::model::witnesses::IndexReads::new(None),
         package_parents: &package_parents,
         app_surface_consumers: &consumers,
+        equations: None,
         lattice: &crate::model::conventions::PERL_CONVENTIONS.lattice,
 
         member_spaces: &crate::model::file_analysis::MemberSpaces::PER_FAMILY,
@@ -1145,6 +1146,7 @@ fn a_parent_class_aliased_position_answers_the_child_dispatch() {
         index: crate::model::witnesses::IndexReads::new(None),
         package_parents: &packages,
         app_surface_consumers: &[],
+        equations: None,
         lattice: &crate::model::conventions::PERL_CONVENTIONS.lattice,
 
         member_spaces: &crate::model::file_analysis::MemberSpaces::PER_FAMILY,

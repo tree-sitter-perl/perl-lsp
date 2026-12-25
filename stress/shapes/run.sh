@@ -210,8 +210,9 @@ for f in "$here"/lib/*.* "$here"/curves/*.pm "$work"/gen/*.*; do
     name=$(basename "$f"); name=${name%.*}
     [ -n "${RAN[$name]:-}" ] && continue
     case $name in
-        floor | CrossB) ;;
+        floor | CrossB | GrowUser) ;;
         CrossA) run_case Cross Cross "$here/lib/CrossA.pm" "$here/lib/CrossB.pm" ;;
+        Grow) run_case Grow Grow "$here/lib/Grow.pm" "$here/lib/GrowUser.pm" ;;
         *) run_case "$name" "$name" "$f" ;;
     esac
 done

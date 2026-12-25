@@ -135,6 +135,7 @@ fn slot_type(fa: &FileAnalysis, class: &str, key: &str) -> Option<InferredType> 
         index: crate::model::witnesses::IndexReads::new(None),
         package_parents: &fa.packages,
         app_surface_consumers: &fa.plugin.app_surface_consumers,
+        equations: None,
         lattice: crate::model::conventions::lattice_for(&fa.language),
 
         member_spaces: crate::model::conventions::member_spaces_for(&fa.language),

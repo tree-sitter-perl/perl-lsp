@@ -38,6 +38,7 @@ ChainKeys	--check	value_store.read_miss
 StoredCalls	--check	value_store.read_miss
 ChainLit	--check	hop.
 ManyUses	--check	hop.
+CallRing	--check	hop.
 and-chain	--check	work.steps
 and-chain	--check	work.bytes
 write-chain	--check	work.steps
@@ -140,6 +141,8 @@ OnePackage	--check	edges.names_fed
 OnePackage	--check	work.steps
 OnePackage	--check	work.bytes
 LongChainPhp	--check	memory.peak_kb
+CallRing	--check	work.steps
+CallRing	--check	work.bytes
 Elements	--check	focus.asked_size
 Elements	--check	work.steps
 SlotElements	--check	focus.asked_size
