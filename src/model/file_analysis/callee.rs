@@ -234,7 +234,7 @@ impl FileAnalysis {
         if let (true, Some(package)) = (qualified, call.resolved_package()) {
             return Some(self.packaged_callee(package, name, index));
         }
-        if let Some(sym) = self.symbols.callables_named(name).next() {
+        if let Some(sym) = self.bare_callables(name, call.span.start).next() {
             return Some(self.callee_here(sym));
         }
         if let Some((module, remote)) = index.and_then(|idx| self.imported_callable(name, call.span.start, idx)) {

@@ -1226,17 +1226,25 @@ fn autoquoted_text(node: Node, src: &[u8]) -> Option<String> {
     node.is(Kind::AutoquotedBareword).then(|| node.utf8_text(src).ok().map(str::to_string)).flatten()
 }
 
-/// First constructor call in a re-parsed constraint tree.
-fn find_constraint_call<'a>(node: Node<'a>) -> Option<Node<'a>> {
-    if matches!(node.kind_of(), Kind::AmbiguousFunctionCallExpression | Kind::FunctionCallExpression) {
-        return Some(node);
-    }
-    for i in 0..node.named_child_count() {
-        if let Some(found) = node.named_child(i).and_then(find_constraint_call) {
-            return Some(found);
+/// The constructor a re-parsed constraint string is: `Name[…]` and nothing
+/// beside it. A union (`HashRef[X]|ArrayRef[X]`) parses as one call whose
+/// argument is the rest of the string, and is no one constructor's.
+fn constraint_call(root: Node<'_>) -> Option<Node<'_>> {
+    let mut n = root;
+    loop {
+        match n.kind_of() {
+            Kind::AmbiguousFunctionCallExpression | Kind::FunctionCallExpression => {
+                return n.field(Field::Arguments).is_some_and(|a| a.is(Kind::AnonymousArrayExpression)).then_some(n);
+            }
+            _ => {
+                let mut inner = n.elements();
+                n = inner.next()?;
+                if inner.next().is_some() {
+                    return None;
+                }
+            }
         }
     }
-    None
 }
 
 /// Where a constraint spelling came from.
@@ -1340,7 +1348,7 @@ impl<'a> Builder<'a> {
             return self.plugins.type_constraint_inner(&name, &[]).map(StatedType::from_plugin);
         }
         let call = match from {
-            Spelled::InString => find_constraint_call(node)?,
+            Spelled::InString => constraint_call(node)?,
             Spelled::Written => Some(node)
                 .filter(|n| matches!(n.kind_of(), Kind::AmbiguousFunctionCallExpression | Kind::FunctionCallExpression))?,
         };

@@ -1042,6 +1042,24 @@ impl FileAnalysis {
         ImportScope::in_package(package)
     }
 
+    /// The subs of this file a bare call of `name` at `at` may run: those of
+    /// the package in force. A language with no root package links names flat,
+    /// so there every sub of that name is one.
+    pub(crate) fn bare_callables(&self, name: &str, at: Point) -> super::FoundSymbols<'_> {
+        match self.names().root_package {
+            Some(_) => self.symbols.qualified_callables(name, self.import_scope_at(at).package()),
+            None => self.symbols.callables_named(name),
+        }
+    }
+
+    /// The module, and the name there, an import binds a bare `name` at `at`
+    /// to, where a same-named sub of another package here would be read for
+    /// it by name.
+    pub(crate) fn imported_past_namesake(&self, name: &str, at: Point, index: Option<&dyn CrossFileLookup>) -> Option<(String, String)> {
+        let namesake = self.bare_callables(name, at).next().is_none() && self.symbols.callables_named(name).next().is_some();
+        self.imported_callable(name, at, index.filter(|_| namesake)?)
+    }
+
     /// Trigger-matching view for plugin query hooks at `point`: the
     /// modules `use`d inside the enclosing package plus the transitive
     /// parent chain. Mirrors what the builder assembles at emit time so
