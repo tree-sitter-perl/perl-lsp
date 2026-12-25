@@ -508,7 +508,7 @@ fn force_under(t: InferredType, keys: &[crate::model::file_analysis::WriteKey], 
                 InferredType::Lazy(l) => asked.iter().position(|a| *a == **l).map(|i| typed[i].clone()),
                 _ => None,
             },
-            &mut rejoin_forced,
+            &mut |_| None,
         );
         t = next.unwrap_or(InferredType::Unknown);
     }
@@ -522,22 +522,6 @@ fn force_under(t: InferredType, keys: &[crate::model::file_analysis::WriteKey], 
 /// decided what it is before any slot was typed.
 pub(super) fn slot_value(t: Option<InferredType>) -> InferredType {
     t.filter(|t| !t.is_never()).unwrap_or(InferredType::Unknown)
-}
-
-/// A wrapper around a forced right side, joined again: a term that forced
-/// to the top leaves `Open(Unknown)` or `Optional(Unknown)` where the eager
-/// join made the top, and `Open(Open(x))` where it made `Open(x)`.
-fn rejoin_forced(n: &InferredType) -> Option<InferredType> {
-    let top = |t: &InferredType| matches!(t, InferredType::Unknown | InferredType::Open(_));
-    match n {
-        InferredType::Open(inner) if top(inner) => {
-            Some(crate::model::file_analysis::join(inner, &InferredType::Unknown, &crate::model::file_analysis::Unordered))
-        }
-        InferredType::Optional(inner) if top(inner) || matches!(**inner, InferredType::Undef | InferredType::Optional(_)) => {
-            Some(crate::model::file_analysis::join(inner, &InferredType::Undef, &crate::model::file_analysis::Unordered))
-        }
-        _ => None,
-    }
 }
 
 /// The class order of `ctx` (`class_order`), for a reader handed no query.
@@ -561,7 +545,7 @@ pub(super) fn force_each_with(t: InferredType, order: &dyn crate::model::file_an
             InferredType::Lazy(l) => Some(force(l)),
             _ => None,
         },
-        &mut rejoin_forced,
+        &mut |_| None,
     );
     match forced {
         Some(f) if !f.holds_lazy() => f,
@@ -593,7 +577,7 @@ pub(super) fn force_top_with(t: InferredType, order: &dyn crate::model::file_ana
             // A container's slots stay lazy.
             other => Some(other.clone()),
         },
-        &mut rejoin_forced,
+        &mut |_| None,
     );
     forced.unwrap_or(InferredType::Unknown)
 }
@@ -611,7 +595,7 @@ pub(super) fn drop_slot_lazies(t: InferredType, order: &dyn crate::model::file_a
             InferredType::Lazy(_) => Some(InferredType::Unknown),
             _ => None,
         },
-        &mut rejoin_forced,
+        &mut |_| None,
     )
     .unwrap_or(InferredType::Unknown)
 }
@@ -7224,7 +7208,7 @@ impl ReducerRegistry {
             NodeMark::Crowded,
             order,
             &mut |n| n.is_crowded().then(|| force_top_with(n.clone(), order, &mut |l| self.force_lazy(bag, ctx, state, l))),
-            &mut rejoin_forced,
+            &mut |_| None,
         );
         let cuts = std::mem::replace(&mut state.open_effect().effect.cuts, outer_cuts);
         let low = std::mem::replace(&mut state.low_cut, outer_low);
