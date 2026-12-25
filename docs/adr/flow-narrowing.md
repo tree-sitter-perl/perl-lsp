@@ -637,6 +637,12 @@ variable's whole life (`frame_window`), so the read after N guarded writes,
 hash or scalar, costs linear work (`stress/shapes` `guarded-hash`,
 `guarded-scalar`).
 
+N statements in one block all write to the same end. A read in that block is
+told of the latest and of none before it, and a read past the block is told
+once that it ended: the window keeps one region for each end that lies
+between the write it stands on and the read, never one for each write
+(`WitnessBag::floor_window`, `stress/shapes` `loop-keys`).
+
 **A read of one key takes the steps that touch it.** `$h{k}` past N writes of
 other keys, guarded or not, would otherwise walk N writes and N joins, and N
 such reads N². `PartOrder` files a place's writes by the keys they go down

@@ -292,10 +292,10 @@ struct SpanOrder {
     by_start: Vec<usize>,
     /// The write markers (`Reset`, `Unbind`) by the same order.
     markers: Vec<usize>,
-    /// The windowed witnesses that span more than a
-    /// point, by the same order: the ones a floor may leave standing
-    /// behind it (`WitnessBag::floor_window`).
-    regions: Vec<usize>,
+    /// The windowed witnesses that span more than a point, by where they
+    /// end, each end's by the same order: a floor leaves one of an end
+    /// standing behind it (`WitnessBag::floor_window`).
+    ending: std::collections::BTreeMap<Point, Vec<usize>>,
     /// Windowed witnesses by `(span.start, bag index)`.
     windowed: Vec<usize>,
     /// The write markers, by the same order. A write made in a block nested
@@ -339,16 +339,23 @@ impl LiveFloor {
     /// Is the witness at bag index `idx` retired for the read, whatever is
     /// laid over the place's value between the latest write and the read?
     /// A windowed fact before the latest write, unless it is the earlier
-    /// marker or a region still open there: past the write, every value
-    /// read is read from the write on, and a region closing there is where
-    /// the value moved (`SpanIndex::boundary`). A windowed fact made past
-    /// the read, or by a statement the read runs before, is not there yet.
+    /// marker or a region that closes between the write and the read: past
+    /// the write, every value read is read from the write on, and a region
+    /// closing there is where the value moved (`SpanIndex::boundary`). One
+    /// still open at the read says nothing the write did not end. A windowed
+    /// fact made past the read, or by a statement the read runs before, is
+    /// not there yet.
     pub(crate) fn retires(&self, idx: usize, w: &Witness) -> bool {
         read_by_its_lane(w)
             || (idx != self.before
                 && w.payload.is_windowed()
                 && (!self.read.reaches(w.span.start)
-                    || (w.span.start < self.latest && (w.span.start == w.span.end || w.span.end < self.latest))))
+                    || (w.span.start < self.latest && !self.closes_past(w))))
+    }
+
+    /// Whether `w` is a region that ends from the latest write to the read.
+    fn closes_past(&self, w: &Witness) -> bool {
+        w.span.start != w.span.end && (self.latest..=self.read.at).contains(&w.span.end)
     }
 }
 
@@ -366,7 +373,7 @@ impl SpanOrder {
             self.markers.push(idx);
         }
         if w.span.start < w.span.end && w.payload.is_windowed() {
-            self.regions.push(idx);
+            self.ending.entry(w.span.end).or_default().push(idx);
         }
         if matches!(w.payload, WitnessPayload::Extend(_)) {
             self.opaque = true;
@@ -402,7 +409,10 @@ impl SpanOrder {
                 i -= 1;
             }
         };
-        for v in [&mut self.by_start, &mut self.markers, &mut self.regions, &mut self.windowed] {
+        for v in [&mut self.by_start, &mut self.markers, &mut self.windowed] {
+            settle(v);
+        }
+        if let Some(v) = self.ending.get_mut(&ws[idx].span.end) {
             settle(v);
         }
         self.parts.file(&ws[idx], settle);
@@ -421,7 +431,7 @@ impl SpanOrder {
         for &i in members {
             order.note(&ws[i], i);
         }
-        for v in [&mut order.by_start, &mut order.markers, &mut order.regions, &mut order.windowed] {
+        for v in [&mut order.by_start, &mut order.markers, &mut order.windowed].into_iter().chain(order.ending.values_mut()) {
             v.sort_by_key(|&i| (ws[i].span.start, i));
         }
         for v in order.parts.lists_mut() {
@@ -489,7 +499,7 @@ impl SpanOrder {
     fn heap_bytes(&self) -> usize {
         let made = self.landed.get().map_or(0, part_window::Landed::heap_bytes) + self.later_bodies.get().map_or(0, later_bodies::LaterBodies::heap_bytes);
         let chained: usize = [&self.resets, &self.tested].iter().map(|r| r.members.capacity() + r.up.capacity()).sum();
-        (self.by_start.capacity() + self.markers.capacity() + self.regions.capacity() + self.windowed.capacity() + self.kept.capacity() + chained) * std::mem::size_of::<usize>() + self.parts.heap_bytes() + made
+        (self.by_start.capacity() + self.markers.capacity() + self.ending.values().map(Vec::capacity).sum::<usize>() + self.windowed.capacity() + self.kept.capacity() + chained) * std::mem::size_of::<usize>() + self.parts.heap_bytes() + made
     }
 }
 
@@ -1014,8 +1024,10 @@ impl WitnessBag {
     /// The witnesses a read of temporal `att` keeps past its floor `f` (those
     /// `LiveFloor::retires` leaves standing), in bag order, read from the
     /// attachment's order: the ones placed from the floor to the read, the
-    /// regions begun before the floor that still hold at it, the earlier
-    /// marker, and every payload no window decides.
+    /// regions begun before the floor that end from it to the read, one for
+    /// each end, the earlier marker, and every payload no window decides.
+    /// Statements in one block all write to the block's end, and what counts
+    /// of a region that ends is where it does.
     pub(crate) fn floor_window(&self, att: &WitnessAttachment, f: LiveFloor) -> Vec<&Witness> {
         let ws = &self.witnesses;
         let Some(order) = self.temporal_order(att) else {
@@ -1024,15 +1036,20 @@ impl WitnessBag {
         let start = |i: usize| ws[i].span.start;
         let mut kept: Vec<usize> = SpanOrder::made(ws, &order.windowed, Some(f.latest), f.read).collect();
         kept.extend(order.kept.iter().copied());
-        let before = order.regions.partition_point(|&i| start(i) < f.latest);
-        kept.extend(order.regions[..before].iter().copied().filter(|&i| ws[i].span.end >= f.latest && !f.read.skips_site(start(i))));
+        let closed = f.latest <= f.read.at;
+        kept.extend(closed.then(|| order.ending.range(f.latest..=f.read.at)).into_iter().flatten().filter_map(|(_, ends)| {
+            ends.iter().copied().take_while(|&i| start(i) < f.latest).find(|&i| !f.read.skips_site(start(i)))
+        }));
         kept.push(f.before);
         kept.sort_unstable();
         kept.dedup();
         if cfg!(any(test, debug_assertions)) {
+            let shut = |i: usize| (start(i) < f.latest && i != f.before && f.closes_past(&ws[i])).then(|| ws[i].span.end);
+            let shut_at: std::collections::HashSet<Point> = kept.iter().filter_map(|&i| shut(i)).collect();
+            assert!(kept.iter().all(|&i| !f.retires(i, &ws[i])), "floor_window keeps a retired witness on {att:?}");
             assert!(
-                kept.iter().copied().eq(self.iter_attachment_indexed(att).filter(|&(i, w)| !f.retires(i, w)).map(|(i, _)| i)),
-                "floor_window differs from the scan it stands for on {att:?}"
+                self.iter_attachment_indexed(att).filter(|&(i, w)| !f.retires(i, w)).all(|(i, _)| shut(i).map_or(kept.contains(&i), |end| shut_at.contains(&end))),
+                "floor_window misses a witness on {att:?}"
             );
         }
         kept.into_iter().map(|i| &ws[i]).collect()
