@@ -4333,16 +4333,6 @@ fn passes_first(bag: &WitnessBag, q: &ReducerQuery) -> bool {
     list.names_a_pass() || list.slot(0, class_order(q)).is_some_and(|t| t.is_known())
 }
 
-/// The object the method that wrote at `write` was called on, where the slot
-/// `q` asks of is read in that very call, on some other object: the method's
-/// own, by its class. Its other arguments are counted after it.
-fn writers_own(bag: &WitnessBag, q: &ReducerQuery, write: crate::model::file_analysis::Span) -> Option<BagType> {
-    q.keyed().args.method_entered(bag)?;
-    let sub = q.context?.symbols.get(q.args().method_entered(bag)?.0 as usize)?;
-    let within = sub.span.start <= write.start && write.end <= sub.span.end;
-    within.then(|| sub.package.clone()).flatten().map(|package| BagType(InferredType::FirstParam { package }))
-}
-
 /// The list of values the call `q` entered its callable through passes, its
 /// receiver first.
 fn passed_list(q: &ReducerQuery) -> InferredType {
@@ -6444,14 +6434,10 @@ impl ReducerRegistry {
             match &mut w.payload {
                 _ if *on_own || q.keyed().receiver.is_none() => out.push(w),
                 WitnessPayload::Extend(x) => {
-                    let on = writers_own(bag, q, write.span);
-                    x.value = x.value.take().map(|v| super::WrittenValue::ByAnother { value: Box::new(v), on });
+                    x.value = x.value.take().map(|v| super::WrittenValue::ByAnother(Box::new(v)));
                     out.push(w);
                 }
-                _ => {
-                    let asked = q.derive(q.attachment).with_receiver(writers_own(bag, q, write.span).map(|t| t.0));
-                    out.extend(self.materialize_raw(bag, &asked, state, vec![&w], sole));
-                }
+                _ => out.extend(self.materialize_raw(bag, &q.uncalled(), state, vec![&w], sole)),
             }
         }
         for (object, w) in index.unsettled.iter().filter(|(object, _)| !may_be(object, owner)) {
@@ -7058,7 +7044,7 @@ impl ReducerRegistry {
         use super::WrittenValue;
         let value = |att: &WitnessAttachment, state: &mut QueryState| self.operand_type(bag, q, state, Point::default(), att);
         match v {
-            WrittenValue::ByAnother { value, on } => return self.written_value(bag, &q.derive(q.attachment).with_receiver(on.clone().map(|t| t.0)), state, value),
+            WrittenValue::ByAnother(v) => return self.written_value(bag, &q.uncalled(), state, v),
             WrittenValue::Of(v) => value(v, state),
             WrittenValue::Slot { list, slot } => {
                 let t = value(list, state)?;
@@ -7089,8 +7075,8 @@ impl ReducerRegistry {
         v: &super::WrittenValue,
     ) -> Option<InferredType> {
         use crate::model::file_analysis::WriteKey;
-        if let super::WrittenValue::ByAnother { value, on } = v {
-            return self.laid_value(bag, &q.derive(q.attachment).with_receiver(on.clone().map(|t| t.0)), state, hops, base, value);
+        if let super::WrittenValue::ByAnother(v) = v {
+            return self.laid_value(bag, &q.uncalled(), state, hops, base, v);
         }
         let slot_leaf = matches!(hops.last(), Some(WriteKey::Hash(_) | WriteKey::Index(_) | WriteKey::AnyKey));
         let solved = || {
