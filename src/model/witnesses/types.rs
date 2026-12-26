@@ -693,7 +693,7 @@ impl WitnessPayload {
             WitnessPayload::Extend(x) => x.for_each_attachment_mut(f),
             WitnessPayload::Invoke { callee, receiver, args, .. } => {
                 match callee {
-                    Callee::Value(t) => f(t),
+                    Callee::Value(t) | Callee::Runs(t) => f(t),
                     Callee::Method { .. } | Callee::Function { .. } | Callee::Construct { .. } | Callee::Package { .. } => {}
                 }
                 if let Some(t) = receiver {
@@ -1679,13 +1679,18 @@ pub enum Callee {
     /// `name`, called with the arguments as written and no receiver. Kept at
     /// the END for bincode variant-index stability.
     Package { package: String, name: String },
+    /// The callable this attachment holds, which the method asked about IS
+    /// (a plugin's `callable`): it runs with the call the method got, its
+    /// receiver and arguments as passed. Kept at the END for bincode
+    /// variant-index stability.
+    Runs(WitnessAttachment),
 }
 
 impl Callee {
     /// Does the call name its callee the same in every file (by name, by
     /// class), so a reader without the calling file's bag can dispatch it?
     pub fn is_portable(&self) -> bool {
-        !matches!(self, Callee::Value(_) | Callee::Function { local: Some(_), .. })
+        !matches!(self, Callee::Value(_) | Callee::Runs(_) | Callee::Function { local: Some(_), .. })
     }
 
     /// The question a call of the method on a receiver of `class` puts to

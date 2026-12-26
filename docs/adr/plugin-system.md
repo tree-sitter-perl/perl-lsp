@@ -287,10 +287,11 @@ Plugins synthesize callables (`mojo-helpers` for `$app->helper(name => sub
 { ... })`, similar shapes elsewhere) whose return type lives inside the
 callback. The plugin names the callback VALUE by its span
 (`callable: cb.span`) and the builder pushes
-`Symbol(sid) → Invoke{ callee: Value(Expr(span)) }`: at query time the
+`Symbol(sid) → Invoke{ callee: Runs(Expr(span)) }`: at query time the
 registry reads what the value holds — an anonymous sub written in place, a
 variable bound to one, a `\&Foo::bar` reference — and the method returns
-what calling it returns. Nothing about the value is typed at build. The same
+what it returns for the call the method got, receiver and arguments as
+passed. Nothing about the value is typed at build. The same
 span says whose keys the method's named inputs are: where the value is an
 anonymous sub as written, its keys become the method's.
 

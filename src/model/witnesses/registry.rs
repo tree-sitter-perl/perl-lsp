@@ -8641,6 +8641,16 @@ impl ReducerRegistry {
         if self.invoke_ends(bag, q, state, site, callee, receiver, EndsAsk::Ends).is_some_and(|e| !e.completes()) {
             return Some(InferredType::Never);
         }
+        if let Callee::Runs(att) = callee {
+            let runs = self.operand_type(bag, q, state, site, att)?.callable_return_edge()?.clone();
+            // The call is still on its way: it entered a name for the
+            // callable, and the callable is what reads the arguments.
+            let sub_q = q.derive(&runs).with_args(CallArgs::passed_args(q.args().passed_values(), q.arity_hint()));
+            return match &*self.query_rec(bag, &sub_q, state) {
+                ReducedValue::Type(t) => Some(t.clone()),
+                ReducedValue::Effects(_) | ReducedValue::None => None,
+            };
+        }
         let recv = receiver.and_then(|r| self.operand_type(bag, q, state, site, r));
         // The class of an invocant nobody supplied picks the method here:
         // a subclass caller may reach another one.
@@ -8904,6 +8914,7 @@ impl ReducerRegistry {
                 }
                 vec![(own, recv.clone())]
             }
+            Callee::Runs(_) => unreachable!("answered before a lookup"),
             Callee::Value(att) => {
                 let target = self.operand_type(bag, q, state, site, att)?.callable_return_edge()?.clone();
                 // Invoking a method through a coderef passes its invocant as
@@ -9504,7 +9515,7 @@ impl ReducerRegistry {
                     _ => None,
                 }
             }
-            Callee::Construct { .. } | Callee::Value(_) => None,
+            Callee::Construct { .. } | Callee::Value(_) | Callee::Runs(_) => None,
         }
     }
 
@@ -11526,7 +11537,7 @@ fn waits_on(bag: &WitnessBag, ctx: &BagContext, reads: &super::EdgeReads, call: 
                 _ => continue,
             };
             match callee {
-                Callee::Value(_) | Callee::Construct { .. } => return None,
+                Callee::Value(_) | Callee::Runs(_) | Callee::Construct { .. } => return None,
                 Callee::Function { local: Some(sid), member_of: None, .. } => {
                     let own = WitnessAttachment::SymbolEffects(*sid);
                     if bag.iter_attachment(&own).any(|w| matches!(w.payload, WitnessPayload::Gated { .. })) && want == EndsAsk::Ends {
