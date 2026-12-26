@@ -79,9 +79,9 @@ fn what_a_use_brings_is_part_of_the_surface() {
     let brought = |src: &str| -> Vec<String> {
         let rows = crate::model::surface::Surface::project(&build_fa(src)).brought;
         rows.iter()
-            .map(|(package, module, empty, names)| {
-                let names: Vec<_> = names.iter().map(|n| n.local_name.as_str()).collect();
-                format!("{package}: {module} [{}]{}", names.join(" "), if *empty { " none" } else { "" })
+            .map(|row| {
+                let names: Vec<_> = row.names.iter().map(|n| n.local_name.as_str()).collect();
+                format!("{}: {} [{}]{}", row.package, row.module, names.join(" "), if row.empty_import { " none" } else { "" })
             })
             .collect()
     };
