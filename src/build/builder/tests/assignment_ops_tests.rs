@@ -374,6 +374,8 @@ fn a_key_handed_to_a_sub_is_written_only_by_a_sub_that_writes_its_arguments() {
 fn a_write_through_a_loop_alias_lands_what_it_wrote() {
     let src = "my $x = Bar->new; for my $a ($x) { $a = Baz->new } return $x;";
     assert_eq!(returns(src), Some(either("Bar", "Baz")), "{src}");
+    let step = "my $x = Bar->new; for my $a ($x) { hi() } continue { $a = Baz->new } return $x;";
+    assert_eq!(returns(step), Some(either("Bar", "Baz")), "{step}");
     let topic = "my $x = Bar->new; $_ = Baz->new for $x; return $x;";
     assert_eq!(returns(topic), Some(either("Bar", "Baz")), "{topic}");
 }
@@ -787,11 +789,11 @@ sub word_three { return by_word(1, 2, 3) }
     assert_ne!(of("rest_two"), of("rest_three"));
 }
 
-/// `*f = sub {…}` gives `f` another sub: a call may run either, so what it
-/// returns and how it ends is both. A sub that replaces itself and then calls
-/// its own name comes back.
+/// `*f = …` gives `f` another sub: one the file always runs takes the name
+/// over, one it may not run or runs only in a call leaves a call either. A
+/// sub that replaces itself and then calls its own name comes back.
 #[test]
-fn a_call_joins_every_sub_the_file_gives_its_name() {
+fn a_call_joins_every_sub_that_may_hold_its_name() {
     let src = "sub by_word { *by_word = sub { 1 }; return by_word(@_) }
 sub by_goto { *by_goto = sub { 1 }; goto &by_goto }
 sub calls_word { my $x = by_word(); if ($x) { print 'after' } return $x }
@@ -819,10 +821,10 @@ sub calls_alone { my $x = alone(); return $x }
     for sub in ["calls_word", "calls_goto"] {
         assert!(!matches!(held(sub), None | Some(InferredType::Never)), "{sub}");
     }
-    assert_eq!(of("pet"), of("either"));
-    assert_eq!(of("pet"), "String|Sequence<>");
-    assert_eq!(of("first_open"), "String|…");
-    assert_eq!(of("last_open"), "String|…");
+    assert_eq!(of("pet"), "Sequence<>");
+    assert_eq!(of("either"), "String|Sequence<>");
+    assert_eq!(of("first_open"), "Numeric|String");
+    assert_eq!(of("last_open"), "Numeric|String");
 }
 
 /// A paren round the stored value moves no store: the construct whose last
