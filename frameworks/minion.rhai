@@ -273,14 +273,9 @@ fn is_minion_dispatch_call(callframe) {
     if callframe == () { return false; }
     if !callframe.is_method { return false; }
     if !is_enqueue_dispatcher(callframe.name) { return false; }
-    let rt = callframe.receiver_type;
-    if rt != () && rt.contains("ClassName") {
-        let rcn = rt.ClassName;
-        return rcn == "Minion" || rcn.starts_with("Minion::");
-    }
     // Untyped receiver is OK — the method-name + trigger filter
     // already narrowed us to Minion-shaped calls.
-    true
+    callframe.receiver_isa.len() == 0 || "Minion" in callframe.receiver_isa
 }
 
 // Sig help at dispatcher cursor positions we claim.

@@ -265,7 +265,6 @@ Elements,
 CallArgs,
 RefSubName,
 CallName,
-Isa,
 }
 
 pub struct ArgBinding {
@@ -300,8 +299,6 @@ pub call_args: Vec<ArgInfo>,
 pub ref_sub_name: Option<String>,
 #[serde(default)]
 pub call_name: Option<String>,
-#[serde(default)]
-pub isa: Option<InferredType>,
 }
 
 #[serde(untagged)]
@@ -394,8 +391,6 @@ Exits,
 pub enum OverrideReturn {
 ByDemand(DemandArms),
 #[serde(untagged)]
-Type(InferredType),
-#[serde(untagged)]
 Expr(crate::model::witnesses::ReturnExpr),
 }
 
@@ -429,7 +424,7 @@ pub struct ConstraintParam {
 #[serde(default)]
 pub string: Option<KnownText>,
 #[serde(default)]
-pub ty: Option<InferredType>,
+pub ty: Option<StatedType>,
 }
 
 pub struct ParamType {
@@ -512,7 +507,7 @@ pub struct CallFrame {
 pub is_method: bool,
 pub name: String,
 pub receiver_text: Option<String>,
-pub receiver_type: Option<InferredType>,
+pub receiver_isa: Vec<String>,
 pub args: Vec<ArgInfo>,
 pub cursor_arg_index: usize,
 }

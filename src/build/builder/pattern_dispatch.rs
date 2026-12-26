@@ -1118,7 +1118,6 @@ impl<'a> Builder<'a> {
             args: Default::default(),
             elements: Vec::new(),
             call_args: Default::default(),
-            isa: None,
             ref_sub_name: None,
             call_name: None,
         };
@@ -1174,9 +1173,6 @@ impl<'a> Builder<'a> {
                 .into_iter()
                 .map(|n| self.arg_info_for(crate::cst::ungrouped(n)))
                 .collect();
-        }
-        if wants(Projection::Isa) {
-            data.isa = self.isa_type_in_option_tail(node).map(crate::model::witnesses::StatedType::for_plugin);
         }
         if wants(Projection::CallName) {
             data.call_name = self.invocant_call_name(node);

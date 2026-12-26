@@ -17,7 +17,8 @@ use rhai::{
 };
 
 use crate::model::conventions::PERL_LANGUAGE;
-use crate::model::file_analysis::{HashKeyOwner, InferredType, ListForm, Span};
+use crate::model::file_analysis::{HashKeyOwner, ListForm, Span};
+use crate::model::witnesses::StatedType;
 use tree_sitter::Point;
 
 use super::{
@@ -68,110 +69,64 @@ pub fn make_engine() -> Engine {
         .register_get("current_package", |ctx: &mut UseContext| given(&ctx.current_package))
         .register_get("span", |ctx: &mut UseContext| given(ctx.span));
 
-    // `InferredType` convenience constructors — scripts can say
-    // `type_class("Foo")` instead of nesting enum variants manually.
-    engine.register_fn("type_string", || to_dynamic(InferredType::String).unwrap());
-    engine.register_fn("type_numeric", || to_dynamic(InferredType::Numeric).unwrap());
-    engine.register_fn("type_hashref", || to_dynamic(InferredType::HashRef).unwrap());
-    engine.register_fn("type_arrayref", || to_dynamic(InferredType::ArrayRef).unwrap());
-    engine.register_fn("type_coderef", || {
-        to_dynamic(InferredType::CodeRef { return_edge: None }).unwrap()
-    });
-    engine.register_fn("type_regexp", || to_dynamic(InferredType::Regexp).unwrap());
-    engine.register_fn("type_class", |class: String| {
-        to_dynamic(InferredType::ClassName(class)).unwrap_or(Dynamic::UNIT)
-    });
+    // The types a plugin states, each an opaque value (`StatedType`) a
+    // script holds, nests and hands back. Unit where a script has none to
+    // give is anything at all: `ArrayRef[Any]` is a list of anything.
+    let held = |d: &Dynamic| decode::<StatedType>(d).ok();
+    let any = move |d: &Dynamic| held(d).unwrap_or_else(StatedType::unknown);
+    engine.register_fn("type_string", || given(StatedType::string()));
+    engine.register_fn("type_numeric", || given(StatedType::number()));
+    engine.register_fn("type_bool", || given(StatedType::boolean()));
+    engine.register_fn("type_undef", || given(StatedType::null()));
+    engine.register_fn("type_hashref", || given(StatedType::any_map()));
+    engine.register_fn("type_arrayref", || given(StatedType::any_list()));
+    engine.register_fn("type_coderef", || given(StatedType::callable(None)));
+    engine.register_fn("type_regexp", || given(StatedType::regexp()));
+    engine.register_fn("type_class", |class: String| given(StatedType::class(class)));
 
-    // Project a constraint type to what it constrains — the rhai mirror of
-    // `InferredType::constrained_inner`. A nested constructor param
-    // (`Maybe[InstanceOf['Foo']]`) arrives as a `ConstraintParam.ty` typed
-    // `TypeConstraintOf(inner)`; a passthrough fold (`Maybe[T]` → T's inner)
-    // asks the value for its inner without destructuring the serde shape.
-    // Unit for a non-constraint `ty` (or `()`), so the fold declines cleanly.
-    engine.register_fn("constrained_inner", |ty: Dynamic| -> Dynamic {
-        let Ok(t) = decode::<InferredType>(&ty) else { return Dynamic::UNIT; };
-        match t.constrained_inner() {
-            Some(inner) => to_dynamic(inner.clone()).unwrap_or(Dynamic::UNIT),
-            None => Dynamic::UNIT,
-        }
-    });
+    // What a constraint constrains: a nested constructor param
+    // (`Maybe[InstanceOf['Foo']]`) arrives as the constraint `ty`, and a
+    // passthrough fold asks it for its inner. Unit for a `ty` that is no
+    // constraint (or `()`), so the fold declines cleanly.
+    engine.register_fn("constrained_inner", move |ty: Dynamic| given(held(&ty).and_then(|t| t.constrained_inner())));
 
-    // Lift a type to `Optional<T>` — `Maybe[T]` is undef-or-T, and a plugin
-    // that resolved T needs to say so without knowing the enum's shape.
-    // Idempotent: an already-Optional value passes through rather than
-    // nesting. Unit in, unit out, so a fold can pipe a declined inner
-    // straight through without re-checking it.
-    engine.register_fn("type_optional", |inner: Dynamic| -> Dynamic {
-        let Ok(t) = decode::<InferredType>(&inner) else { return Dynamic::UNIT; };
-        let lifted = match t {
-            InferredType::Optional(_) => t,
-            InferredType::Hopefully(inner) => InferredType::Optional(inner),
-            other => InferredType::Optional(Box::new(other)),
-        };
-        to_dynamic(lifted).unwrap_or(Dynamic::UNIT)
-    });
+    // `Maybe[T]` is undef or T. Unit in, unit out, so a fold can pipe a
+    // declined inner straight through without re-checking it.
+    engine.register_fn("type_optional", move |inner: Dynamic| given(held(&inner).map(StatedType::maybe_undef)));
 
-    // A slot that may be absent (`Optional[Int]` in a `Dict` or `Tuple`):
-    // `Hopefully<T>`, which a `Maybe` (present, maybe undef) is not.
-    engine.register_fn("type_hoped", |inner: Dynamic| -> Dynamic {
-        let Ok(t) = decode::<InferredType>(&inner) else { return Dynamic::UNIT; };
-        to_dynamic(InferredType::hoped(t)).unwrap_or(Dynamic::UNIT)
-    });
+    // A slot that may be absent (`Optional[Int]` in a `Dict` or `Tuple`),
+    // which a `Maybe` (present, maybe undef) is not.
+    engine.register_fn("type_hoped", move |inner: Dynamic| given(held(&inner).map(StatedType::maybe_absent)));
 
-    // The containers a constraint states. An element no fold could read
-    // (unit) is anything: `ArrayRef[Any]` is a list of anything.
-    let ty_or_unknown = |d: &Dynamic| decode::<InferredType>(d).unwrap_or(InferredType::Unknown);
-    engine.register_fn("type_list", move |elem: Dynamic| -> Dynamic {
-        to_dynamic(InferredType::list_of(ty_or_unknown(&elem), ListForm::Ref)).unwrap_or(Dynamic::UNIT)
-    });
-    engine.register_fn("type_map", move |key: Dynamic, value: Dynamic| -> Dynamic {
-        to_dynamic(InferredType::map_of(ty_or_unknown(&key), ty_or_unknown(&value), ListForm::Ref)).unwrap_or(Dynamic::UNIT)
+    // The containers a constraint states.
+    engine.register_fn("type_list", move |elem: Dynamic| given(StatedType::list_of(any(&elem), ListForm::Ref)));
+    engine.register_fn("type_map", move |key: Dynamic, value: Dynamic| {
+        given(StatedType::map_of(any(&key), any(&value), ListForm::Ref))
     });
     // A tuple entry by entry; a list of values (`type_values`) splices in.
-    engine.register_fn("type_tuple", move |entries: Array| -> Dynamic {
-        let entries = entries.iter().map(ty_or_unknown).collect();
-        to_dynamic(InferredType::declared_tuple(entries, ListForm::Ref)).unwrap_or(Dynamic::UNIT)
+    engine.register_fn("type_tuple", move |entries: Array| {
+        given(StatedType::declared_tuple(entries.iter().map(any).collect(), ListForm::Ref))
     });
     // A shape: each entry a `[key, type]` pair, or a map of values
     // (`type_values`) whose value every other key holds.
-    engine.register_fn("type_shape", move |entries: Array| -> Dynamic {
+    engine.register_fn("type_shape", move |entries: Array| {
         let mut keys = Vec::new();
-        let mut rest: Option<(InferredType, InferredType)> = None;
+        let mut rest = None;
         for e in entries {
-            if let Some(pair) = e.clone().try_cast::<Array>() {
-                if let [k, v] = pair.as_slice() {
-                    if let Some(k) = k.clone().try_cast::<String>() {
-                        keys.push((k, ty_or_unknown(v)));
-                    }
-                }
+            let Some(pair) = e.clone().try_cast::<Array>() else {
+                rest = any(&e).values_of_pairs().or(rest);
                 continue;
-            }
-            if let InferredType::HashWithKeys { rest: Some(r), form: ListForm::Values, .. } = ty_or_unknown(&e) {
-                rest = Some((r.key.open().into_owned(), r.value.open().into_owned()));
+            };
+            if let [k, v] = pair.as_slice() {
+                if let Some(k) = k.clone().try_cast::<String>() {
+                    keys.push((k, any(v)));
+                }
             }
         }
-        to_dynamic(InferredType::shape_of(keys, rest, ListForm::Ref)).unwrap_or(Dynamic::UNIT)
+        given(StatedType::shape_of(keys, rest, ListForm::Ref))
     });
-    // A container as its values (`Slurpy[ArrayRef[Str]]`): where a list is
-    // read it gives its elements, not one reference.
-    engine.register_fn("type_values", move |t: Dynamic| -> Dynamic {
-        let t = match ty_or_unknown(&t) {
-            InferredType::Sequence(mut s) => {
-                s.form = ListForm::Values;
-                InferredType::Sequence(s)
-            }
-            InferredType::HashWithKeys { keys, rest, .. } => InferredType::HashWithKeys { keys, rest, form: ListForm::Values },
-            InferredType::ArrayRef => InferredType::list_of(InferredType::Unknown, ListForm::Values),
-            InferredType::HashRef => InferredType::map_of(InferredType::String, InferredType::Unknown, ListForm::Values),
-            _ => return Dynamic::UNIT,
-        };
-        to_dynamic(t).unwrap_or(Dynamic::UNIT)
-    });
-
-    // Boolean rep, for `isa => Bool`.
-    engine.register_fn("type_bool", || {
-        to_dynamic(InferredType::Bool).unwrap_or(Dynamic::UNIT)
-    });
+    // A container as its values (`Slurpy[ArrayRef[Str]]`).
+    engine.register_fn("type_values", move |t: Dynamic| given(any(&t).as_values()));
 
     // Wrap a resolved inner as the constraint VALUE, or — passed unit — as a
     // constraint whose inner is not expressible (`Object`, `Any`, a bare
@@ -180,15 +135,7 @@ pub fn make_engine() -> Engine {
     // while a constraint with no inner means "mine, and it constrains
     // nothing I can name". Collapsing them is what makes a registered type
     // look like a user class.
-    engine.register_fn("type_constraint", |inner: Dynamic| -> Dynamic {
-        let boxed = decode::<InferredType>(&inner).ok().map(Box::new);
-        to_dynamic(InferredType::TypeConstraintOf(boxed)).unwrap_or(Dynamic::UNIT)
-    });
-
-    // The definitive bottom. `isa => Undef` is a real Type::Tiny constraint.
-    engine.register_fn("type_undef", || {
-        to_dynamic(InferredType::Undef).unwrap_or(Dynamic::UNIT)
-    });
+    engine.register_fn("type_constraint", move |inner: Dynamic| given(StatedType::constraint(held(&inner))));
 
     // Mark a param-list's first element as the implicit invocant.
     // Framework callbacks typically receive the receiver as their
@@ -815,7 +762,7 @@ impl FrameworkPlugin for RhaiPlugin {
         &self,
         name: &str,
         params: &[ConstraintParam],
-    ) -> Option<InferredType> {
+    ) -> Option<StatedType> {
         if !self.has_type_constraint_inner {
             return None;
         }
@@ -836,7 +783,7 @@ impl FrameworkPlugin for RhaiPlugin {
         if v.is_unit() {
             return None;
         }
-        match decode::<InferredType>(&v) {
+        match decode::<StatedType>(&v) {
             Ok(t) => Some(t),
             Err(e) => {
                 log::error!(
@@ -1185,7 +1132,6 @@ mod tests {
             args: Default::default(),
             elements: Vec::new(),
             call_args: Default::default(),
-            isa: None,
             ref_sub_name: None,
             call_name: None,
         }
@@ -1606,7 +1552,7 @@ mod tests {
                 [
                     #{
                         target: #{ Method: #{ class: "Foo", name: "bar" } },
-                        return_type: #{ ClassName: "Foo" },
+                        return_type: #{ Concrete: #{ ClassName: "Foo" } },
                         reason: "test",
                     }
                 ]
@@ -1625,9 +1571,17 @@ mod tests {
         }
         assert_eq!(
             ovs[0].return_type,
-            Some(crate::build::plugin::OverrideReturn::Type(InferredType::ClassName("Foo".into())))
+            Some(crate::build::plugin::OverrideReturn::Expr(crate::model::witnesses::ReturnExpr::from(StatedType::class("Foo"))))
         );
         assert_eq!(ovs[0].reason, "test");
+    }
+
+    #[test]
+    fn a_script_nests_a_type_and_cannot_read_into_it() {
+        let engine = make_engine();
+        let list: Dynamic = engine.eval(r#"type_list(type_class("Foo"))"#).expect("nests");
+        assert_eq!(decode::<StatedType>(&list).ok(), Some(StatedType::list_of(StatedType::class("Foo"), ListForm::Ref)));
+        assert!(engine.eval::<Dynamic>(r#"type_class("Foo").ClassName"#).is_err());
     }
 
     #[test]

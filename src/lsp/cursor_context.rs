@@ -1426,15 +1426,17 @@ pub fn build_plugin_query_context(
             is_method: c.is_method,
             name: c.name.clone(),
             receiver_text: c.invocant.clone(),
-            // Every class the receiver may be, joined: a union receiver
-            // reaches the hook as the union it is.
-            receiver_type: {
-                let classes: Vec<_> = analysis
-                    .invocant_text_classes(c.invocant.as_deref(), c.invocant_point(point), module_index)
-                    .into_iter()
-                    .map(object_of)
-                    .collect();
-                crate::model::file_analysis::join_all(&classes, &analysis.type_order(None))
+            receiver_isa: {
+                let mut isa: Vec<String> = Vec::new();
+                for class in analysis.invocant_text_classes(c.invocant.as_deref(), c.invocant_point(point), module_index) {
+                    analysis.for_each_ancestor_class(&class, module_index, |above| {
+                        if !isa.iter().any(|c| c == above) {
+                            isa.push(above.to_string());
+                        }
+                        std::ops::ControlFlow::Continue(())
+                    });
+                }
+                isa
             },
             args,
             cursor_arg_index: c.active_param,

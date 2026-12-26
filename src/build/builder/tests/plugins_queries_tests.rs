@@ -855,6 +855,24 @@ fn enqueue_sighelp_line_118_of_demo() {
     }
 }
 
+/// A subclass of Minion under a name of its own is a Minion: the options of
+/// its `enqueue` are no place for the task's parameters.
+#[test]
+fn a_minion_is_known_by_what_it_inherits() {
+    let src = "package Queue;\nuse parent 'Minion';\npackage main;\nuse Minion;\nmy $q = Queue->new;\n$q->add_task(mail => sub { my ($job, $to) = @_ });\n$q->enqueue(mail => ['bob'], { d });\n";
+    let mut parser = tree_sitter::Parser::new();
+    parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
+    let tree = parser.parse(src, None).unwrap();
+    let fa = build_fa(src);
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    let label = |character| {
+        let at = tower_lsp::lsp_types::Position { line: 6, character };
+        crate::lsp::symbols::signature_help(&fa, &tree, src, at, &idx).map(|s| s.signatures[0].label.clone())
+    };
+    assert_eq!(label(24).as_deref(), Some("enqueue('mail', $to)"));
+    assert_eq!(label(32), None);
+}
+
 /// Pinned invariant for the real-nvim Minion sig-help bug:
 ///
 ///   * Fat commas and literal commas must produce the SAME
