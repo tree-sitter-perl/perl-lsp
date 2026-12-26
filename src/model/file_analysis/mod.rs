@@ -84,6 +84,8 @@ mod cursor_queries;
 mod invocants;
 pub use invocants::DispatchTarget;
 mod hover;
+mod ignores;
+pub use ignores::*;
 mod type_hints;
 pub use type_hints::ReturnRelation;
 pub(crate) use hover::markdown_prose;
@@ -123,8 +125,10 @@ pub struct FileAnalysis {
     /// (`unreadable_at`, `docs/adr/error-recovery.md`).
     #[serde(default)]
     pub unreadable: Vec<Span>,
+    /// The file's `perl-lsp: ignore(...)` comments, in source order.
+    #[serde(default)]
+    pub ignores: Vec<IgnoreComment>,
     pub imports: ImportTable,
-    pub call_bindings: Vec<CallBinding>,
 
     /// The namespace lane: which namespace is in force over each range of
     /// the file (`namespace_at`) — Perl's packages, PHP's namespace
@@ -706,8 +710,8 @@ pub struct FileAnalysisParts {
     pub ref_delegates: RefDelegates,
     pub fold_ranges: Vec<FoldRange>,
     pub unreadable: Vec<Span>,
+    pub ignores: Vec<IgnoreComment>,
     pub imports: ImportTable,
-    pub call_bindings: Vec<CallBinding>,
     pub packages: HashMap<String, PackageFacts>,
     pub pack: PackFacts,
     pub plugin: PluginFacts,

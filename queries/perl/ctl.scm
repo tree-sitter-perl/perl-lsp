@@ -16,7 +16,9 @@
 ;   @ctl.try / @ctl.try.quiet a body and what runs where it dies
 ;   @ctl.try.body / .catch / .finally   its arms
 ;   @ctl.raise    where a tried body may die
-;   @ctl.label                the name a construct carries, or a jump aims at
+;   @ctl.label                the name a construct or a statement carries, or a
+;                             jump aims at
+;   @ctl.landing              a statement a `goto` lands on
 ;   @ctl.leave.<kind>         a statement that leaves its block
 ;
 ; Every arm pattern carries its construct, so arms group by construct node.
@@ -85,6 +87,7 @@
 (for_statement variable: (_) @ctl.cond) @ctl.loop
 (for_statement variables: (_) @ctl.cond) @ctl.loop
 (for_statement list: (_) @ctl.loop.list) @ctl.loop
+(for_statement continue: (_) @ctl.loop.step) @ctl.loop
 (postfix_loop_expression (do_expression) @ctl.loop.body condition: (_) @ctl.cond) @ctl.loop.once
 (postfix_loop_expression . (_) @ctl.loop.body condition: (_) @ctl.cond) @ctl.loop
 (postfix_loop_expression (do_expression) "until" @ctl.loop.until) @ctl.loop.once
@@ -139,4 +142,17 @@
 (loopex_expression "last" (label)? @ctl.label) @ctl.leave.break
 (loopex_expression "next" (label)? @ctl.label) @ctl.leave.continue
 (loopex_expression "redo" (label)? @ctl.label) @ctl.leave.redo
-(goto_expression) @ctl.leave.jump
+; A `goto` lands on the statement its label names, spelled bare or as a
+; string; one that computes the name may land on any label of its sub.
+; `goto &f` hands the call over to `f` and never comes back, as a `return` of
+; `f`'s value does.
+(statement_label label: (_) @ctl.label) @ctl.landing
+(goto_expression
+  [(label) @ctl.label
+   (string_literal content: (string_content) @ctl.label)
+   (interpolated_string_literal content: (string_content) @ctl.label)]) @ctl.leave.jump
+(goto_expression
+  [(interpolated_string_literal content: (string_content (_))) (scalar) (array_element_expression)
+   (hash_element_expression) (anonymous_slice_expression) (conditional_expression)
+   (binary_expression) (parenthesized_expression)]) @ctl.leave.jump
+(goto_expression [(function_call_expression) (method_call_expression)]) @ctl.leave.return
