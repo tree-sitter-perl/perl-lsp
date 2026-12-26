@@ -489,6 +489,7 @@ impl<K: Kinds> Parts<K> {
                 | PStep::RefTag(_)
                 | PStep::List(_)
                 | PStep::Entries(..)
+                | PStep::Every(_)
                 | PStep::Named
                 | PStep::Other(_),
             )

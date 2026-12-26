@@ -11062,6 +11062,7 @@ impl ReducerRegistry {
                         // Built whole by `InferredType::listed`; read here
                         // only as a system's term is filled in.
                         ProjectionStep::Entries { form, .. } => Some(entries_listed(t, step, *form, class_order(q))),
+                        ProjectionStep::Every(_) => Some(super::solver::engine::read_closed(t, step, class_order(q)).unwrap_or_else(|| t.clone())),
                         ProjectionStep::Element => t
                             .any_element(class_order(q))
                             .or_else(|| self.iterated(bag, q, state, t, IteratedPart::Element)),
@@ -11131,7 +11132,7 @@ impl ReducerRegistry {
                 // that unknown's system: read here arm by arm, what the
                 // solver's read adds for the whole value (an open list's any
                 // element) would turn on which arms are settled by now.
-                let part_step = step.reads_a_part() || matches!(step, ProjectionStep::List(_) | ProjectionStep::Entries { .. });
+                let part_step = step.reads_a_part() || matches!(step, ProjectionStep::List(_) | ProjectionStep::Entries { .. } | ProjectionStep::Every(_));
                 if step.solver_reads() && part_step && super::solver::engine::holds_unsolved(&base_ty) {
                     return Some(super::solver::engine::mint_aux(base_ty.clone(), super::solver::engine::AuxOp::read(step.clone())));
                 }
@@ -11201,6 +11202,7 @@ impl ReducerRegistry {
                     // does.
                     ProjectionStep::List(op) => Some(list_made(&base_ty, *op, class_order(q))),
                     ProjectionStep::Entries { form, .. } => Some(entries_listed(&base_ty, step, *form, class_order(q))),
+                    ProjectionStep::Every(_) => Some(super::solver::engine::read_closed(&base_ty, step, class_order(q)).unwrap_or_else(|| base_ty.clone())),
                     // A string names a container out of sight; every other
                     // arm is itself.
                     ProjectionStep::Named => Some(base_ty.named_container(class_order(q)).unwrap_or(base_raw)),
