@@ -1151,6 +1151,18 @@ pub(crate) fn pairs<'a>(container: Node<'a>, src: &[u8]) -> Vec<(Element<'a>, El
         .collect()
 }
 
+/// [`pairs`] with each flattening element (`%$defaults`) kept as one unit, so
+/// what follows it stays aligned, and a trailing key kept. The container may
+/// also be a `qw` list, whose words pair up.
+pub(crate) fn pair_units<'a>(container: Node<'a>, src: &[u8]) -> Vec<PairItem<'a>> {
+    let mut children = Vec::new();
+    match container.is(Kind::QuotedWordList) {
+        true => children.push(container),
+        false => flatten_list(literal_body(container), &mut children),
+    }
+    pair_items(&children, Spreads::AsUnits, src)
+}
+
 /// The `varname` child of a variable node (`scalar` / `array` / `hash` /
 /// `container_variable`). For nontrivial derefs (`${$h{k}}`) the child is a
 /// `block`, not a `varname` — this returns `None` there, so a `Some` is
@@ -1966,7 +1978,7 @@ fn map_callback_template<'a>(cb: Node<'a>, src: &[u8]) -> Option<Node<'a>> {
 /// bare string literals — with per-word spans, INCLUDING the case
 /// where `node` itself is the leaf (a parenless call's `arguments` IS
 /// the qw/string node). What isn't a whole literal (bareword constants,
-/// `@list` variables, an interpolation) goes through `fold`: syntax lives here, constant
+/// `@list` variables, `keys %h`, an interpolation) goes through `fold`: syntax lives here, constant
 /// resolution stays with the caller that has the state for it.
 /// `map "PREFIX$_", LIST` — the string-template map over a literal
 /// list is statically foldable: each produced string is the template
@@ -2012,6 +2024,21 @@ pub(crate) fn string_list<'t>(
     string_list_with_residue(node, src, fold).0
 }
 
+/// The list items `string_list` hands to its caller's `fold`: names, and the
+/// operators that make a list of what they are handed (`sort keys %h`).
+fn is_folded_by_the_caller(kind: Kind) -> bool {
+    matches!(
+        kind,
+        Kind::Bareword
+            | Kind::AutoquotedBareword
+            | Kind::Array
+            | Kind::SortExpression
+            | Kind::Func1opCallExpression
+            | Kind::FunctionCallExpression
+            | Kind::AmbiguousFunctionCallExpression
+    )
+}
+
 /// `string_list`, additionally reporting RESIDUE: `true` when at least
 /// one list item did not fold to literal strings — a runtime-generated
 /// element (`with ReportProxy(type => ...)`, an unresolvable bareword
@@ -2037,7 +2064,7 @@ pub(crate) fn string_list_with_residue<'t>(
         }
         Some(_) => {}
         None => match node.kind_of() {
-            Kind::Bareword | Kind::AutoquotedBareword | Kind::Array => {
+            kind if is_folded_by_the_caller(kind) => {
                 let v = fold(node);
                 let residue = v.is_empty();
                 return (v, residue);
@@ -2067,7 +2094,7 @@ pub(crate) fn string_list_with_residue<'t>(
                 residue |= r;
             }
             Some(LiteralShape::HashRef) | None => match child.kind_of() {
-                Kind::Bareword | Kind::AutoquotedBareword | Kind::Array => {
+                kind if is_folded_by_the_caller(kind) => {
                     let v = fold(child);
                     residue |= v.is_empty();
                     results.extend(v);

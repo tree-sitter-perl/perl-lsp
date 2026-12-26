@@ -48,7 +48,7 @@ impl<'a> Builder<'a> {
             Some(a) => a,
             None => return,
         };
-        let (named, residue) = crate::cst::string_list_with_residue(args, self.source, &mut |n| self.fold_listed(n));
+        let (named, residue) = crate::cst::string_list_with_residue(args, self.source, &mut |n| self.fold_list_item(n));
         // A parent we couldn't fold (`with ReportProxy(type => ...)` —
         // a runtime-generated role) makes this package's ancestry
         // incomplete: record the fact so `class_has_unresolved_ancestor`
@@ -59,7 +59,7 @@ impl<'a> Builder<'a> {
         let parents: Vec<String> = named.into_iter().map(|(s, _)| s.into()).collect();
         if !parents.is_empty() {
             let parent_set: std::collections::HashSet<&str> = parents.iter().map(|s| s.as_str()).collect();
-            self.emit_refs_for_strings(node, &parent_set, RefKind::PackageRef, None);
+            self.emit_refs_for_strings(args, &parent_set, RefKind::PackageRef, None);
             self.package_parents.extend(pkg.to_string(), parents);
         }
     }
