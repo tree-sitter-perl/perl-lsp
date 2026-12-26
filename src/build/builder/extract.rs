@@ -259,14 +259,17 @@ impl<'a> Builder<'a> {
     /// callable, holds to the block's end: the joins past every construct
     /// holding it carry it out. Anywhere else it stands from its site on
     /// (`emit_mutation_extension_witnesses`). Its write is the last recorded.
-    fn escape_joins(&mut self, node: Node<'a>, var_text: String) {
+    /// Whether joins carry it.
+    fn escape_joins(&mut self, node: Node<'a>, var_text: String) -> bool {
         let scope = self.escape_scope(node);
         let (_, home) = self.binding_of(&var_text, node.start_position(), scope);
         let owner = |s| crate::model::file_analysis::owning_callable(&self.scopes, Some(s));
-        if scope != home && owner(scope) == owner(home) {
+        let joins = scope != home && owner(scope) == owner(home);
+        if joins {
             self.escape_writes.insert(node.id());
             self.note_part_write(node, var_text, self.key_writes.len() - 1);
         }
+        joins
     }
 
     /// A read that copies a value out of a container (`my $x = $h->{inner}`,
@@ -1023,9 +1026,13 @@ impl<'a> Builder<'a> {
         crate::cst::is_written_through(self.syntax, n) || self.argument_of(n).is_some()
     }
 
+    /// A reference to the array or hash `var_text` itself, taken at `node`:
+    /// its holder may write the variable from there on.
     pub(super) fn record_escape_write(&mut self, var_text: String, node: Node<'a>) {
         self.push_escape_write(var_text.clone(), vec![crate::model::file_analysis::WriteKey::Unknown], node, node_to_span(node));
-        self.escape_joins(node, var_text);
+        if !self.escape_joins(node, var_text.clone()) {
+            self.handed_on.push((node, var_text));
+        }
     }
 
     /// The write an escape of the place at `hops` is, each ending in

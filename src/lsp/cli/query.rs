@@ -1583,7 +1583,7 @@ pub(crate) fn cli_dump_package(root: &str, package_name: &str) {
               for w in analysis.witnesses.iter_attachment(&WitnessAttachment::Place(Box::new(place.clone()))) {
                 if !matches!(
                     w.payload,
-                    WitnessPayload::InferredType(_) | WitnessPayload::Edge(_) | WitnessPayload::Projected { .. }
+                    WitnessPayload::InferredType(_) | WitnessPayload::OverInvocant(_) | WitnessPayload::Edge(_) | WitnessPayload::Projected { .. }
                 ) {
                     continue;
                 }
