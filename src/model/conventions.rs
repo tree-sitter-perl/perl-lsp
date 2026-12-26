@@ -67,6 +67,9 @@ pub struct LanguageConventions {
     /// The functions the runtime defines under a namespace no file declares,
     /// by the namespace's name: what a qualified path into it completes to.
     runtime_functions: fn(&str) -> Vec<&'static str>,
+    /// The words that fill a position only the runtime's own closed
+    /// vocabulary does.
+    runtime_words: fn(&RuntimeVocabulary) -> &'static [&'static str],
     /// The language's own word for an engine type tag (`Bool` → php
     /// `bool`); `None` keeps the engine's.
     type_display: fn(&str) -> Option<&'static str>,
@@ -90,6 +93,18 @@ pub struct LanguageConventions {
     pub file_identity: FileIdentity,
     /// What one pass of a loop over a class value binds.
     pub iteration: IterationProtocol,
+}
+
+/// A closed set of words the runtime reads somewhere a name cannot stand, so
+/// that no declaration spells them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RuntimeVocabulary {
+    /// What the pragma named takes in its import list (`use feature 'say'`).
+    PragmaWords(String),
+    /// The versions of the language a file can ask for (`use v5.36`).
+    Versions,
+    /// What starts a paragraph of the language's documentation (`=head1`).
+    DocCommands,
 }
 
 /// What one pass of a loop over a class value binds, read from the
@@ -229,6 +244,7 @@ impl LanguageConventions {
             special_variable: no_special_variable,
             runtime_variables: &[],
             runtime_functions: no_runtime_functions,
+            runtime_words: no_runtime_words,
             type_display,
             carrier_display,
             back_reference: named_as_written,
@@ -256,6 +272,12 @@ impl LanguageConventions {
     /// `builtin::true`); empty for a namespace the runtime does not own.
     pub fn runtime_functions(&self, namespace: &str) -> Vec<&'static str> {
         (self.runtime_functions)(namespace)
+    }
+
+    /// The words of the runtime's vocabulary `of`; empty for one the runtime
+    /// does not close.
+    pub fn runtime_words(&self, of: &RuntimeVocabulary) -> &'static [&'static str] {
+        (self.runtime_words)(of)
     }
 
     /// How a human surface spells the engine type tag `tag` in this
@@ -294,6 +316,10 @@ fn no_special_variable(_: &str) -> bool {
 
 fn no_runtime_functions(_: &str) -> Vec<&'static str> {
     Vec::new()
+}
+
+fn no_runtime_words(_: &RuntimeVocabulary) -> &'static [&'static str] {
+    &[]
 }
 
 /// The engine's tags are Perl's own words.
@@ -358,6 +384,7 @@ pub static PERL_CONVENTIONS: LanguageConventions = LanguageConventions {
     special_variable: is_special_variable,
     runtime_variables: crate::model::builtins::PERL_VARIABLES,
     runtime_functions: perl_runtime_functions,
+    runtime_words: perl_runtime_words,
     type_display: engine_type_words,
     carrier_display: perl_carriers,
     back_reference: named_as_written,
@@ -408,6 +435,7 @@ static UNREGISTERED: LanguageConventions =
         special_variable: no_special_variable,
         runtime_variables: &[],
         runtime_functions: no_runtime_functions,
+        runtime_words: no_runtime_words,
         type_display: engine_type_words,
         carrier_display: engine_carriers,
         back_reference: named_as_written,
@@ -667,6 +695,24 @@ pub fn status_set_by(name: &str) -> Option<StatusSetter> {
 /// that may be one of Perl's own.
 pub fn declares_new_lexical(keyword: &str) -> bool {
     matches!(keyword, "my" | "state" | "field")
+}
+
+/// Which labels a jump can name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JumpReach {
+    /// A loop or bare block it is written in: `next`, `last`, `redo`.
+    Around,
+    /// Any statement of a block it is written in: `goto`.
+    Beside,
+}
+
+/// The labels the jump `keyword` can name; `None` for any other word.
+pub fn jump_reach(keyword: &str) -> Option<JumpReach> {
+    match keyword {
+        "next" | "last" | "redo" => Some(JumpReach::Around),
+        "goto" => Some(JumpReach::Beside),
+        _ => None,
+    }
 }
 
 /// Whether `use VERSION` turns `strict` on: every version from 5.11 does.
@@ -967,6 +1013,14 @@ fn perl_runtime_functions(namespace: &str) -> Vec<&'static str> {
         crate::model::builtins::BUILTIN_NAMESPACE_FUNCTIONS.to_vec()
     } else {
         Vec::new()
+    }
+}
+
+fn perl_runtime_words(of: &RuntimeVocabulary) -> &'static [&'static str] {
+    match of {
+        RuntimeVocabulary::PragmaWords(module) => crate::model::builtins::pragma_words(module),
+        RuntimeVocabulary::Versions => crate::model::builtins::PERL_VERSIONS,
+        RuntimeVocabulary::DocCommands => crate::model::builtins::POD_COMMANDS,
     }
 }
 

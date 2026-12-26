@@ -385,6 +385,30 @@ impl FileAnalysis {
         candidates
     }
 
+    /// The versions of this language a file can ask for that `prefix` starts,
+    /// offered where a module's name is (`use |`): after the modules at hand,
+    /// before those merely installed.
+    pub fn complete_versions(&self, prefix: &str) -> Vec<CompletionCandidate> {
+        use crate::model::conventions::{conventions_of, RuntimeVocabulary};
+        conventions_of(&self.language)
+            .runtime_words(&RuntimeVocabulary::Versions)
+            .iter()
+            .filter(|version| version.starts_with(prefix))
+            .map(|version| CompletionCandidate {
+                label: version.to_string(),
+                kind: SymKind::Module,
+                is_static: false,
+                detail: Some("version".into()),
+                insert_text: None,
+                sort_priority: PRIORITY_BUILTIN,
+                additional_edits: vec![],
+                import_fact: None,
+                display_override: None,
+                member_rank: None,
+            })
+            .collect()
+    }
+
     /// Complete methods for an invocant (variable or class name) at a point.
     pub fn complete_methods(
         &self,
