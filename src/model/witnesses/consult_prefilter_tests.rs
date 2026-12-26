@@ -31,6 +31,7 @@ impl CrossFileLookup for RowsSay {
         program_of,
         stored_rows,
         identity,
+        ancestry_identity,
         resolution_epoch,
         callable_ends,
         callable_never_completes,
@@ -105,7 +106,7 @@ impl CrossFileLookup for RowsSay {
         ) -> std::ops::ControlFlow<()>,
     ) {
     }
-    fn direct_children_of(&self, _p: &str) -> Vec<(String, String)> {
+    fn direct_children_of(&self, _p: &str) -> Vec<String> {
         Vec::new()
     }
     fn for_each_loader_shape(

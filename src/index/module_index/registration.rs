@@ -1699,7 +1699,7 @@ impl ModuleIndex {
     ) -> (Vec<(String, bool)>, Vec<(String, String)>) {
         let feed = collect_linkage_feed(fa);
         let specs: Vec<(String, String)> =
-            fa.pack.specializes.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+            fa.pack.specializes.every().map(|(k, v)| (k.clone(), v.clone())).collect();
         (feed, specs)
     }
 

@@ -325,8 +325,8 @@ has 'name' => (is => 'ro');
 ///
 /// The chain through `$users[0]`:
 ///   1. mojo-helpers plugin synthesizes `make_user` on
-///      `Mojolicious::Controller` with `return_via_edge` pointing
-///      at the anon-sub's body.
+///      `Mojolicious::Controller` that returns what
+///      calling the anonymous sub does.
 ///   2. Coderef-return edge resolves the body's last expression
 ///      (`Some::User->new(...)`) → `ClassName("Some::User")`.
 ///   3. `push @users, $c->make_user(...)` contributes
@@ -841,7 +841,7 @@ mod param_types_manifest {
                 vec![ParamType {
                     method: Some("run_upgrade".into()),
                     in_role: "My::Upgrade::Role".into(),
-                    param: 1,
+                    param: crate::model::file_analysis::SlotPlace::FromStart(1),
                     type_class: "Mojolicious".into(),
                     requires_action_attr: false,
                     implicit_action_names: vec![],
@@ -916,7 +916,7 @@ mod param_types_manifest {
     /// Landed via the `GatedEmission` seam: the build defers the
     /// syntactically-matched emission (its `ClassIsa` trigger can't see the
     /// cross-file parent, rule #1), and `enrich_imported_types_with_keys`
-    /// re-fires it once `class_isa_prefix` confirms the ancestry against the
+    /// re-fires it once `class_descends_from` confirms the ancestry against the
     /// module index. See `docs/adr/receiver-gated-dispatch.md` (Phase 2).
     #[test]
     fn probe_class_isa_trigger_through_cross_file_parent() {
@@ -1005,9 +1005,9 @@ mod param_types_manifest {
     /// extends `Mid` (file 2) which extends `Base` + `DBIx::Class::Core`
     /// (file 3 chain) — the `DBICTest::Schema::Artist → DBICTest::BaseResult
     /// → DBIx::Class::Core` idiom. `Leaf`'s `add_columns` / `has_many` are
-    /// syntactically matched at build but the `ClassIsa("DBIx::Class")`
+    /// syntactically matched at build but the `ClassUnder("DBIx::Class")`
     /// trigger can't see the cross-file ancestry (rule #1), so the emission
-    /// is DEFERRED. Enrichment re-fires it once `class_isa_prefix` walks
+    /// is DEFERRED. Enrichment re-fires it once `class_descends_from` walks
     /// `Leaf → Mid → DBIx::Class::Core` (prefix hit) through the module
     /// index. The 1-hop case (direct `use base 'DBIx::Class::Core'`) already
     /// fired at build; this proves the multi-hop path converges to the same
@@ -1164,7 +1164,7 @@ mod param_types_manifest {
                 vec![ParamType {
                     method: None, // wildcard: every ACTION method in the class
                     in_role: "Catalyst::Controller".into(),
-                    param: 1,
+                    param: crate::model::file_analysis::SlotPlace::FromStart(1),
                     type_class: "Catalyst".into(),
                     // Mirror the real catalyst.rhai: only attribute-carrying
                     // actions get $c, not plain helper subs — plus the
@@ -1393,7 +1393,7 @@ mod param_types_manifest {
                 vec![ParamType {
                     method: None,
                     in_role: "Other::Framework::Handler".into(),
-                    param: 1,
+                    param: crate::model::file_analysis::SlotPlace::FromStart(1),
                     type_class: "Other::Framework".into(),
                     requires_action_attr: true,
                     implicit_action_names: vec![],
