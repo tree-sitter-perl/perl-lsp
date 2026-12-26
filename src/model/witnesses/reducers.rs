@@ -1667,12 +1667,16 @@ impl WitnessReducer for ExprReturn {
     }
 
     fn reduce(&self, ws: &[&Witness], _q: &ReducerQuery) -> ReducedValue {
-        for w in ws.iter().rev() {
-            if let WitnessPayload::InferredType(BagType(t)) = &w.payload {
-                return ReducedValue::Type(t.clone());
-            }
-        }
-        ReducedValue::None
+        let mut said = ws.iter().rev().filter_map(|w| match &w.payload {
+            WitnessPayload::InferredType(BagType(t)) => Some(t),
+            _ => None,
+        });
+        let Some(last) = said.next() else { return ReducedValue::None };
+        // The last to answer wins, and a call left to the reader's index has
+        // not answered yet: what was said before it stands if it never does
+        // (`Foo->new`, where `Foo` may be an imported sub).
+        let settled = said.find(|t| *t != last).and_then(|before| super::solver::engine::or_else(last, before));
+        ReducedValue::Type(settled.unwrap_or_else(|| last.clone()))
     }
 }
 

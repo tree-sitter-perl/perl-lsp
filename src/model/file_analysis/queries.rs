@@ -525,13 +525,12 @@ impl FileAnalysis {
 
     /// The top of the value of the call at `ref_idx`: what `expr_top` answers
     /// at the call's own span.
-    pub fn call_top(&self, ref_idx: usize, module_index: Option<&dyn CrossFileLookup>) -> Option<Top> {
-        self.expr_top(self.refs.get(ref_idx)?.span, module_index)
-    }
-
-    /// Test-only: `call_top` with every slot typed.
     #[cfg(test)]
-    pub fn call_value_type(&self, ref_idx: usize, module_index: Option<&dyn CrossFileLookup>) -> Option<InferredType> {
+    pub fn call_value_type(
+        &self,
+        ref_idx: usize,
+        module_index: Option<&dyn CrossFileLookup>,
+    ) -> Option<InferredType> {
         self.expr_type_whole(self.refs.get(ref_idx)?.span, module_index)
     }
 
