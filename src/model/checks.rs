@@ -46,6 +46,7 @@ checks! {
     ContradictoryGuard = "contradictory-guard",
     MisspelledClass = "misspelled-class",
     RoleRequiresUnfulfilled = "role-requires-unfulfilled",
+    ImportHidesMethod = "import-hides-method",
     HelperNotLoaded = "helper-not-loaded",
     UnresolvedDispatch = "unresolved-dispatch",
     UnknownHashKey = "unknown-hash-key",
