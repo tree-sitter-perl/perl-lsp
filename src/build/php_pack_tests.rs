@@ -6682,7 +6682,7 @@ fn php_stored_variables_open_past_entry_and_each_call() {
     let unknown = Some(crate::model::file_analysis::InferredType::Unknown);
     assert_eq!(ret("<?php\nclass C { static $g = null; function f() { return self::$g; } }\n"), unknown, "a static property");
     assert_eq!(ret("<?php\n$g = null;\nfunction f() { global $g; return $g; }\n"), unknown, "a global");
-    assert_eq!(ret("<?php\nfunction f() { static $n = null; return $n; }\n"), unknown, "a static local keeps the last call's value");
+    assert_eq!(ret("<?php\nfunction f() { static $n = null; $m = $n; $r = &$n; $r = 1; return $m; }\n"), unknown, "a static local another name writes keeps the last call's value");
     let written = "<?php\nclass Bar {}\n$g = null;\nfunction f() { global $g; $g = new Bar(); return $g; }\n";
     assert_eq!(ret(written), Some(bar()), "a write the body follows replaces what came before");
     let called = "<?php\nclass Bar {}\n$g = null;\nfunction f() { global $g; $g = new Bar(); hi(); return $g; }\n";
@@ -6900,6 +6900,95 @@ fn a_rebind_in_one_arm_leaves_the_later_arms_their_fact() {
     let at = |row: usize| fa.inferred_type_via_bag("x", tree_sitter::Point::new(row, 10));
     assert_eq!(at(6), Some(crate::model::file_analysis::InferredType::String), "rebound in this arm");
     assert_eq!(at(8), Some(crate::model::file_analysis::InferredType::Undef), "neither write ran");
+}
+
+/// What `function t()` with this body returns, as shown.
+#[cfg(feature = "php")]
+fn returned(body: &str) -> Option<String> {
+    let fa = php(&format!("<?php\nclass B {{}}\nclass C {{}}\nfunction t($n) {{ {body} }}\n"));
+    fa.sub_return_type_at_arity("t", None).map(|t| fa.render_type(&t))
+}
+
+#[cfg(feature = "php")]
+#[test]
+fn a_php_goto_back_carries_what_was_written_past_the_label() {
+    assert_eq!(returned("$h = null; $x = null; AG: $x = $h; $h = new B; if ($n) goto AG; return $x;").as_deref(), Some("B|null"));
+}
+
+#[cfg(feature = "php")]
+#[test]
+fn a_continue_carries_what_the_finally_it_runs_wrote() {
+    let body = "$h = null; $x = null; foreach ([1, 2] as $i) { try { $x = $h; continue; } finally { $h = new B; } } return $x;";
+    assert_eq!(returned(body).as_deref(), Some("B|null"));
+}
+
+#[cfg(feature = "php")]
+#[test]
+fn a_break_carries_what_the_outermost_finally_it_runs_wrote() {
+    let body = "$h = null; foreach ([1, 2] as $i) { try { try { break; } finally { $h = new C; } } finally { $h = new B; } } return $h;";
+    assert_eq!(returned(body).as_deref(), Some("B|null"));
+}
+
+/// The `finally` writes nothing, so the loop is left with what the body wrote.
+#[cfg(feature = "php")]
+#[test]
+fn a_break_carries_its_own_write_through_a_finally() {
+    let body = "$h = null; foreach ([1, 2] as $i) { try { $h = new B; break; } finally { $z = 1; } } return $h;";
+    assert_eq!(returned(body).as_deref(), Some("B|null"));
+}
+
+/// Open, as code a reference to it is handed to may write it too.
+#[cfg(feature = "php")]
+#[test]
+fn a_php_static_local_holds_a_key_the_last_call_wrote() {
+    let body = "static $s = ['z' => null]; $x = $s['z']; $s['z'] = new B; return $x;";
+    assert_eq!(returned(body).as_deref(), Some("B|…"));
+}
+
+#[cfg(feature = "php")]
+#[test]
+fn a_php_static_local_held_by_reference_in_an_array_reads_open() {
+    let body = "static $s = null; $x = $s; $a = [&$s]; $a[0] = 1; return $x;";
+    assert_eq!(returned(body).as_deref(), Some("unknown"));
+}
+
+#[cfg(feature = "php")]
+#[test]
+fn a_finally_reads_what_was_written_before_a_return() {
+    let body = "$h = null; try { if ($n) { $h = new B; return 1; } } finally { return $h; }";
+    assert_eq!(returned(body).as_deref(), Some("int|float|B|null"));
+}
+
+#[cfg(feature = "php")]
+#[test]
+fn code_past_a_finally_reads_nothing_a_return_carried_off() {
+    let body = "$h = null; try { if ($n) { $h = new B; return 1; } } finally { $z = 1; } return $h;";
+    assert_eq!(returned(body).as_deref(), Some("int|float|null"));
+}
+
+/// The closure returns from itself, so what it may read is no path into the
+/// `finally`.
+#[cfg(feature = "php")]
+#[test]
+fn a_return_in_a_closure_runs_no_finally_around_it() {
+    let body = "$h = null; $x = 1; try { $h = 5; $f = function () use (&$h) { return $h; }; $h = 6; } finally { $x = $h; } $h = new B; return $x;";
+    assert_eq!(returned(body).as_deref(), Some("int|float|null"));
+}
+
+/// `global $g` in the first function that names it declares the file's `$g`,
+/// not a local of that function: another caller may have set it.
+#[cfg(feature = "php")]
+#[test]
+fn a_global_the_function_itself_first_names_reads_open_on_entry() {
+    let body = "global $g; $x = $g; $g = new B; return $x;";
+    assert_eq!(returned(body).as_deref(), Some("unknown"));
+}
+
+/// The callee may take the variable by reference and write it.
+#[cfg(feature = "php")]
+#[test]
+fn a_php_static_local_handed_to_a_call_reads_open() {
+    assert_eq!(returned("static $s = null; $x = $s; g($s); return $x;").as_deref(), Some("unknown"));
 }
 
 /// A numbered key of a list is a place in it, whatever stands beside it, till

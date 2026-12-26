@@ -82,7 +82,8 @@ pub(crate) enum Part {
     Identity,
     /// What it holds down these keys and indexes, outermost first; `AnyKey`
     /// or `AnyIndex` last for one no write names, which every such one reads
-    /// alike. The answer
+    /// alike; `Remove` last for whether anything is there (`Reads::Under`).
+    /// The answer
     /// is the value as far as they go: it may lack any other key, so only a
     /// read down them looks at it.
     Under(std::sync::Arc<[crate::model::file_analysis::WriteKey]>),
