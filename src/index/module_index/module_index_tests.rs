@@ -3455,6 +3455,12 @@ fn a_gather_names_what_it_read_before_it_landed() {
     assert!(missing.is_none());
     assert!(pending.is_empty(), "a name the map places nowhere is missing, not partial");
 
+    // A reader that waits, and whose time is up, goes without in the same way.
+    std::fs::write(base.join("lib").join("Late.pm"), "package Late;\n1;\n").unwrap();
+    let late = |limit| idx.waiting_for(limit, || idx.get_cached("Late", Acquire::Land).is_some());
+    assert_eq!(late(std::time::Duration::ZERO), (false, vec!["Late".to_string()]));
+    assert_eq!(late(std::time::Duration::from_secs(60)), (true, vec![]));
+
     let _ = std::fs::remove_dir_all(&base);
 }
 

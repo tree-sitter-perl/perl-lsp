@@ -191,6 +191,7 @@ impl Backend {
             diag_options,
             rename_options: Arc::new(std::sync::Mutex::new(crate::index::resolve::RenameOptions::default())),
             index_ready,
+            index_progress: Arc::default(),
             cold_wait_ms: Arc::new(std::sync::atomic::AtomicU64::new(DEFAULT_COLD_WAIT_MS)),
             method_types_per_row: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             max_cache_mb: Arc::new(std::sync::atomic::AtomicUsize::new(max_cache_mb_default())),
