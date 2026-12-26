@@ -3426,29 +3426,24 @@ fn a_gather_names_what_it_read_before_it_landed() {
     std::fs::create_dir_all(base.join("proj")).unwrap();
     let base = CanonicalPath::resolve(base).into_path_buf();
     std::fs::write(base.join("lib").join("Parent.pm"), "package Parent;\nsub p { 1 }\n1;\n").unwrap();
+    std::fs::write(base.join("lib").join("Late.pm"), "package Late;\n1;\n").unwrap();
 
     let idx = ModuleIndex::new_for_test();
     idx.set_search_roots_for_test(&[base.join("lib")]);
-    idx.set_workspace_root(Some(&crate::util::canonical_path::WorkspaceRoot::resolve(base.join("proj"))));
-    idx.wait_idle();
-
-    let (found, pending) = idx.collect_pending(|| idx.get_cached("Parent", Acquire::Land).is_some());
-    assert!(!found);
-    assert_eq!(pending, vec!["Parent".to_string()], "the miss waits on the resolver");
-    idx.wait_idle();
-    let (found, pending) = idx.collect_pending(|| idx.get_cached("Parent", Acquire::Land).is_some());
-    assert!(found, "the gather asked for it, so it landed");
-    assert!(pending.is_empty());
-
-    let (missing, pending) = idx.collect_pending(|| idx.get_cached("Not::Installed", Acquire::Land));
-    assert!(missing.is_none());
-    assert!(pending.is_empty(), "a name the map places nowhere is missing, not partial");
-
+    let gather = |name: &str| idx.collect_pending(|| idx.get_cached(name, Acquire::Land).is_some());
     // A reader that waits, and whose time is up, goes without in the same way.
-    std::fs::write(base.join("lib").join("Late.pm"), "package Late;\n1;\n").unwrap();
     let late = |limit| idx.waiting_for(limit, || idx.get_cached("Late", Acquire::Land).is_some());
+
+    // The resolver lands nothing until it is told the workspace root, so
+    // these reads come before any landing whichever thread runs first.
+    assert_eq!(gather("Parent"), (false, vec!["Parent".to_string()]), "the miss waits on the resolver");
     assert_eq!(late(std::time::Duration::ZERO), (false, vec!["Late".to_string()]));
+
+    idx.set_workspace_root(Some(&crate::util::canonical_path::WorkspaceRoot::resolve(base.join("proj"))));
     assert_eq!(late(std::time::Duration::from_secs(60)), (true, vec![]));
+    idx.wait_idle();
+    assert_eq!(gather("Parent"), (true, vec![]), "the gather asked for it, so it landed");
+    assert_eq!(gather("Not::Installed"), (false, vec![]), "a name the map places nowhere is missing, not partial");
 
     let _ = std::fs::remove_dir_all(&base);
 }
