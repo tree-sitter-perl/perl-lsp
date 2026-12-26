@@ -50,10 +50,10 @@ pub struct Document {
     /// The file's canonical spelling, stamped by `OpenDocs` as the document
     /// enters the store, so a query reads it instead of resolving the URL.
     pub canonical_path: crate::util::canonical_path::CanonicalPath,
-    /// What the cursor tier holds across this document's keystrokes. `Arc`
-    /// for the same reason as `analysis`: a handler clones it out of the
-    /// store guard.
-    pub held_callee: Arc<crate::build::cursor_sentinel::HeldCallee>,
+    /// What the cursor tier asks this document besides its text, tree and
+    /// analysis. A handler clones it out of the store guard with those, so
+    /// all four are of one moment.
+    pub cursor: crate::build::cursor_sentinel::DocCursor,
 }
 
 /// What a build shows to other files, projected when the freshness record
@@ -121,7 +121,7 @@ impl Document {
             baseline_surface: None,
             path,
             canonical_path: Default::default(),
-            held_callee: Default::default(),
+            cursor: Default::default(),
         })
     }
 
@@ -155,7 +155,7 @@ impl Document {
             baseline_surface,
             path: None,
             canonical_path: Default::default(),
-            held_callee: Default::default(),
+            cursor: Default::default(),
         })
     }
 
@@ -178,13 +178,15 @@ impl Document {
             if let Some(tree) = parser.parse(&new_text, None) {
                 self.tree = tree;
             }
+            self.cursor.analysis_behind |= self.text != new_text;
             self.text = new_text;
         }
     }
 
-    /// Write back an analysis built off-lock (from a text snapshot) +
+    /// Write back the analysis built off-lock from `text`, a snapshot, +
     /// refresh the outline. Pairs with a `spawn_blocking` rebuild.
-    pub fn apply_rebuilt(&mut self, analysis: crate::model::file_analysis::FileAnalysis) {
+    pub fn apply_rebuilt(&mut self, text: &str, analysis: crate::model::file_analysis::FileAnalysis) {
+        self.cursor.analysis_behind = self.text != text;
         let analysis = Arc::new(analysis);
         // The build-time Surface record is the hub freshness lane's input;
         // other languages' freshness is the invalidator's disk-side gate.
@@ -209,6 +211,7 @@ impl Document {
             let reg = crate::build::language_driver::LanguageRegistry::compiled();
             if let Some(driver) = reg.for_id(self.language) {
                 self.analysis = Arc::new(driver.analyze_with_path(&self.text, self.path.as_deref()));
+                self.cursor.analysis_behind = false;
                 self.stable_outline.update(&self.analysis, &self.text);
             }
             return;
