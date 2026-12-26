@@ -1403,7 +1403,9 @@ fn remap_spans(
         | WitnessAttachment::Uses(_)
         | WitnessAttachment::ComesOut(_)
         | WitnessAttachment::CallableArgs { .. }
-        | WitnessAttachment::SlotWrites { .. } => {}
+        | WitnessAttachment::SlotWrites { .. }
+        // Made by a query, never by a build.
+        | WitnessAttachment::RightSides(_) => {}
     };
     for (_, token, _, _) in decl_facts.iter_mut() {
         *token = r(*token);

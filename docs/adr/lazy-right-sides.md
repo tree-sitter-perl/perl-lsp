@@ -9,7 +9,7 @@ BigFloat 151 s eager vs 34 s lazy, BigInt 21 s lazy).
 
 ## The term
 
-`InferredType::Lazy(LazyRhs)` (`model/witnesses/lazy.rs`): the write's
+`LazyRhs` (`model/witnesses/lazy.rs`) is the write's
 expression, the element of it the slot takes, and the binders of the query
 that laid it (point, receiver, arguments). Forcing it asks that expression
 under those binders, the same question the eager lay asks, so a forced term
@@ -25,6 +25,41 @@ which is why every value crossing a bag is forced first.
 
 A term never leaves the registry: it does not serialize, and every boundary
 below forces it.
+
+## One slot, many writes
+
+`$h->{k} = f($n - 1) if $n == 1;` on N lines leaves N right sides the slot may
+hold. They are one value, `InferredType::Lazy(RightSides)`
+(`model/witnesses/right_sides.rs`): a set kept as a trie over the terms'
+digests, so one set is one tree whatever order the writes were met in, and a
+write adds one path of the tree and shares the rest. Two lazy arms cannot stand
+side by side in a union, since every union is made by `Value::union_of`, which
+folds them.
+
+Typing a set of two or more is a question of its own
+(`WitnessAttachment::RightSides`), the join of its two halves, each a question
+too. Where the halves part follows the terms' digests, line numbers and all, so
+a half is a step of the join and is not widened (`join_step`): five classes in
+one half and the parent they share in the other are that parent. The whole is
+widened once, where the slot is read (`force_lazy`). So however many reads open
+the slot, each write is typed once, and the sets two reads share are answered
+once. Where the right sides come back to the slot (`f` above reads its own
+answer), the question is open when they ask it again: they name it, and the
+slot is solved as one unknown. The set a recursive call reads carries that
+call's arguments, so an open set is met by where its terms stand
+(`RightSides::sites`), as every other question of a body is (`VisitedKey`).
+A right side can also type as a value that holds it again (`$h->{k} = [f()]`):
+the second time a solve meets one, it is an unknown of the system, not a copy
+of its value (`TypedLazies`). Asked a term at a
+time, each term reached the slot again with every term but itself still to
+type, N levels deep, and each read did all of it anew (128 lines ran past
+40 s; they take 5,121 steps, and 16 lines take 641; 2026-12-25).
+
+Nothing types a right side before a read opens its slot. Typing the fullest
+slots as the writes were laid kept the sets small, and was wrong: laid in the
+middle of the sub's own question, a term answers what that question has so
+far, so the slot held one value or another by what was asked first (Lean:
+`Solver/Early.lean`, `strict_wrong`, `guard_wrong`).
 
 ## Laying
 
@@ -59,16 +94,7 @@ answer would turn on whether the container was still being solved.
   system solves (`solve_frame_system`) its body, every aux unknown's base and
   written value and every frame set aside in it are forced.
 
-- **A crowded slot.** A slot that holds more terms than a union holds kinds
-  (`$h{$k} = …` many times over) is typed as the writes are folded
-  (`force_crowds`): each write adds its term, and every read after it would
-  carry them all. The fold may run in the middle of another question, where a
-  right side can read a frame still open and answer short, so what it gives is
-  kept only where it was cut at none; otherwise the terms stay.
-
-A force runs in its own opaque frame. A forced value is renormalised where
-forcing can leave a spelling the join would not make (`rejoin_forced`). One
-shared container forced twice in a query forces once (`QueryState::forced`,
+A force runs in its own opaque frame. One shared container forced twice in a query forces once (`QueryState::forced`,
 held for the query, only for answers that name no pass): a callable's answer
 read at two call sites stays one shared value.
 
@@ -114,7 +140,5 @@ read and the lazy one equals the expression asked by itself.
 
 ## Not built
 
-- The union and list caps count a term as an arm, so a value holding terms
-  can widen a step early. Sound, rarely met.
 - A whole-value consumer still forces everything it is handed: hovering `$x`
   or projecting the Surface types every slot.
