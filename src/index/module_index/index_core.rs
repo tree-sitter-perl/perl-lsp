@@ -154,12 +154,33 @@ pub(crate) struct IndexCore {
     /// after a surface CHANGE, and an Unchanged verdict is the early-cutoff.
     /// It is the core's because the resolver thread lands dependencies.
     pub(crate) freshness: crate::model::surface::FreshnessIndex,
-    /// Open documents, and whether the OPEN-DOC lane has actually recorded a
-    /// surface for each yet (`SurfaceWrite` — background writes yield). The
-    /// flag is what `Background` suppression tests: yielding to "a doc is
-    /// open here" yields to a writer that may not exist. Marked by the
-    /// backend on didOpen, cleared + reconciled on didClose.
-    pub(crate) open_doc_paths: DashMap<std::path::PathBuf, OpenRecord>,
+    /// Open documents (`SurfaceWrite`). Marked by the backend on didOpen,
+    /// cleared + reconciled on didClose.
+    pub(crate) open_doc_paths: DashMap<std::path::PathBuf, OpenDocRecord>,
+}
+
+/// What the freshness gate knows of an open document beside its record.
+#[derive(Default)]
+pub(crate) struct OpenDocRecord {
+    /// Whether the OPEN-DOC lane has recorded a surface yet: a `Background`
+    /// write yields to that record, never to a doc that is merely open,
+    /// whose writer may not exist.
+    pub(crate) recorded: bool,
+    /// The build REGISTERED last. Other files' types are read off that copy,
+    /// which only a save moves.
+    pub(crate) registered: Option<crate::model::surface::SurfaceMark>,
+}
+
+/// The kinds of answer to a name, best first.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum SlotRank {
+    /// A project file a load of the name finds: it hides an installed one.
+    Loaded,
+    Installed,
+    /// A project file at the module's path under a root nobody names: likelier
+    /// what a load meant than one that only reopens the package.
+    Placed,
+    Reopening,
 }
 
 impl IndexCore {
@@ -520,7 +541,7 @@ impl IndexCore {
             self.record_landed_surface(m, surfaces.remove(&m.path));
             match door {
                 FrontDoor::Hub => {
-                    self.edges.feed(module_name, &m.path, &m.analysis);
+                    self.edges.feed(module_name, &m.path, &m.analysis, FiledUnder::OneName);
                     self.record_load_contributor(&m.path, &m.analysis);
                 }
                 FrontDoor::Pack => {
@@ -562,7 +583,7 @@ impl IndexCore {
     /// projects it alike.
     pub(crate) fn surface_depth_of(&self, path: &crate::util::canonical_path::CanonicalPath) -> crate::model::surface::SurfaceDepth {
         match self.records.role_of(path) {
-            Some(crate::model::file_analysis::FileRole::Dependency) => crate::model::surface::SurfaceDepth::of_dependency(),
+            Some(crate::model::file_analysis::FileRole::Dependency) => crate::model::surface::SurfaceDepth::Equations,
             _ => crate::model::surface::SurfaceDepth::Solved,
         }
     }
@@ -572,34 +593,38 @@ impl IndexCore {
             Some(s) => s,
             None if !m.analysis.bag_is_evicted() => {
                 crate::util::ghost_stats::count("dependency.surface_projected");
-                crate::model::surface::Surface::project_at(&m.analysis, crate::model::surface::SurfaceDepth::of_dependency())
+                crate::model::surface::Surface::project_at(&m.analysis, crate::model::surface::SurfaceDepth::Equations)
             }
             None => {
                 crate::util::ghost_stats::count("dependency.surface_unrecorded");
                 return;
             }
         };
-        self.record_surface_write(m.path.as_path(), surface, SurfaceWrite::Background);
+        self.record_surface_write(m.path.as_path(), &surface, None, SurfaceWrite::Background);
     }
 
     /// A pack file's edges: its specializations (`specs`, `(spec, primary)`
     /// read off the whole analysis before any strip), its parents (parent →
     /// child, the cross-file leg `direct_children_of` walks) and its
     /// includes (header → includer), both of which survive every strip.
-    /// Each entry is a by-name key that self-heals at read, so a
-    /// re-registration only adds.
+    /// A class the file no longer declares keeps its edges: each is a by-name
+    /// key its reader checks again.
     pub(crate) fn publish_pack_edges(
         &self,
         path: &crate::util::canonical_path::CanonicalPath,
         analysis: &FileAnalysis,
         specs: &[(String, String)],
     ) {
-        for (spec, primary) in specs {
-            self.edges.publish_spec(primary, spec);
+        let mut classes: std::collections::BTreeMap<&str, (&[String], Vec<&str>)> = std::collections::BTreeMap::new();
+        for (class, parents) in analysis.package_parent_edges() {
+            classes.entry(class).or_default().0 = parents;
         }
-        for (child, parents) in analysis.package_parent_edges() {
-            for parent in parents {
-                self.edges.publish_child(parent, child);
+        for (spec, primary) in specs {
+            classes.entry(spec).or_default().1.push(primary);
+        }
+        for (class, (parents, primaries)) in classes {
+            if !parents.is_empty() || !primaries.is_empty() {
+                self.edges.file_pack_class(class, path.as_path(), parents, &primaries);
             }
         }
         let includer = path.to_string_lossy();
@@ -692,37 +717,40 @@ impl IndexCore {
         (!providers.is_empty()).then_some(providers)
     }
 
-    /// Re-derive `name`'s slot from its candidates: a workspace file a load
-    /// of `name` finds shadows an installed one, and an installed one stands
-    /// ahead of every other workspace file. Of those, one at the module's
-    /// path under a root nobody names is still likelier what a load meant
-    /// than a file that only reopens the package. Among
+    /// Which kind of answer to `name` the candidate `c` is; the least takes
+    /// the slot.
+    fn slot_rank(&self, c: &CachedModule, name: &str) -> SlotRank {
+        if self.records.role_of(&c.path) != Some(crate::model::file_analysis::FileRole::Workspace) {
+            SlotRank::Installed
+        } else if self.loadable(c, name) {
+            SlotRank::Loaded
+        } else if c.loads_as(name) {
+            SlotRank::Placed
+        } else {
+            SlotRank::Reopening
+        }
+    }
+
+    /// Re-derive `name`'s slot from its candidates, by [`SlotRank`]. Among
     /// workspace files the class-rank/path tie-break decides; among
     /// dependencies the map's precedence does (what `require` would load).
     /// No candidate leaves the slot alone — a remembered miss, or a name
     /// nothing landed.
     pub(crate) fn derive_slot(&self, name: &str) {
-        use crate::model::file_analysis::FileRole;
         let Some(cands) = self.all_defs.get(name).map(|v| v.to_vec()) else {
             return;
         };
-        let (workspace, deps): (Vec<&Arc<CachedModule>>, Vec<&Arc<CachedModule>>) = cands
-            .iter()
-            .filter(|c| self.placed_now(&c.path, name))
-            .partition(|c| self.records.role_of(&c.path) == Some(FileRole::Workspace));
-        let (loaded, reopening): (Vec<&Arc<CachedModule>>, Vec<&Arc<CachedModule>>) =
-            workspace.into_iter().partition(|c| self.loadable(c, name));
-        let (placed, reopening): (Vec<&Arc<CachedModule>>, Vec<&Arc<CachedModule>>) =
-            reopening.into_iter().partition(|c| c.loads_as(name));
-        let best = |files: &[&Arc<CachedModule>]| best_candidate(files, name, &|m, n| self.defines_class(m, n));
-        let winner = best(&loaded)
-            .or_else(|| {
-                deps.into_iter()
-                    .min_by_key(|c| (self.records.precedence(&c.path, name).unwrap_or(usize::MAX), c.path.clone()))
-                    .cloned()
-            })
-            .or_else(|| best(&placed))
-            .or_else(|| best(&reopening));
+        let mut ranked: std::collections::BTreeMap<SlotRank, Vec<&Arc<CachedModule>>> = Default::default();
+        for c in cands.iter().filter(|c| self.placed_now(&c.path, name)) {
+            ranked.entry(self.slot_rank(c, name)).or_default().push(c);
+        }
+        let winner = ranked.pop_first().and_then(|(rank, files)| match rank {
+            SlotRank::Installed => files
+                .into_iter()
+                .min_by_key(|c| (self.records.precedence(&c.path, name).unwrap_or(usize::MAX), c.path.clone()))
+                .cloned(),
+            _ => best_candidate(&files, name, &|m, n| self.defines_class(m, n)),
+        });
         if let Some(w) = winner {
             let held = matches!(self.cache.get(name).as_deref(), Some(Some(c)) if Arc::ptr_eq(c, &w));
             if !held {
@@ -731,10 +759,46 @@ impl IndexCore {
         }
     }
 
+    /// Every name the file at `path` is a candidate under now.
+    pub(crate) fn candidate_names(&self, path: &crate::util::canonical_path::CanonicalPath) -> Vec<String> {
+        let mut names = self.records.candidate_names(path);
+        names.retain(|n| self.placed_now(path, n));
+        names
+    }
+
+    /// Whether `name`'s slot holds the copy at `path`.
+    pub(crate) fn slot_is_at(&self, name: &str, path: &crate::util::canonical_path::CanonicalPath) -> bool {
+        matches!(self.cache.get(name).as_deref(), Some(Some(c)) if c.path == *path)
+    }
+
+    /// `cand`, a workspace file, is now a candidate under `name`. The held
+    /// winner beats every other candidate already, so only the two are
+    /// compared, by `derive_slot`'s rank: ranking the whole set for each file
+    /// that joins a package of N files is N squared. The whole set is ranked
+    /// when the slot is empty or holds `cand`'s own earlier copy.
+    pub(crate) fn settle_slot(&self, name: &str, cand: &Arc<CachedModule>) {
+        let held = self.cache.get(name).and_then(|slot| (*slot).clone());
+        let Some(held) = held.filter(|h| h.path != cand.path && self.placed_now(&h.path, name)) else {
+            return self.derive_slot(name);
+        };
+        let takes = match self.slot_rank(cand, name).cmp(&self.slot_rank(&held, name)) {
+            std::cmp::Ordering::Less => true,
+            std::cmp::Ordering::Greater => false,
+            std::cmp::Ordering::Equal => {
+                best_candidate(&[&held, cand], name, &|m, n| self.defines_class(m, n)).is_some_and(|w| Arc::ptr_eq(&w, cand))
+            }
+        };
+        if takes {
+            self.set_slot(name, Some(cand.clone()));
+        }
+    }
+
     /// The ONE freshness write (`canon` pre-canonicalized): applies the
-    /// `SurfaceWrite` provenance rule — a write from disk leaves the record of
-    /// a path the OPEN-DOC lane has already recorded alone. A `Saved` one
-    /// still says whether the copy other files read moved.
+    /// `SurfaceWrite` provenance rule — a `Background` write never takes the
+    /// record of a path the OPEN-DOC lane has already recorded: the buffer is
+    /// what the next edit is compared with. It still answers whether the
+    /// registered copy moved. Consumers read their types off that copy, so
+    /// a save is what they see, though the buffer said the same before it.
     ///
     /// Keyed on "an open-doc write has landed", NOT on "a doc is open here".
     /// The protection only means something once there is an open-doc baseline
@@ -748,28 +812,34 @@ impl IndexCore {
     pub(crate) fn record_surface_write(
         &self,
         canon: &std::path::Path,
-        surface: crate::model::surface::Surface,
+        surface: &crate::model::surface::Surface,
+        answers: Option<u64>,
         write: SurfaceWrite,
     ) -> crate::model::surface::SurfaceVerdict {
-        if write != SurfaceWrite::OpenDoc {
-            if let Some(mut open) = self.open_doc_paths.get_mut(canon) {
-                let saved = Some(crate::model::surface::surface_fingerprint(&surface));
-                let before = std::mem::replace(&mut open.read, saved);
-                if open.written {
-                    return if write == SurfaceWrite::Saved && before != saved {
-                        crate::model::surface::SurfaceVerdict::Changed
-                    } else {
-                        crate::model::surface::SurfaceVerdict::Unchanged
-                    };
+        let mark = crate::model::surface::SurfaceMark::of(surface, answers);
+        // Held over the record below, so a close waits for this write and its
+        // own record of the disk copy lands last.
+        let mut open = self.open_doc_paths.get_mut(canon);
+        if let Some(open) = open.as_deref_mut() {
+            match write {
+                SurfaceWrite::OpenDoc => open.recorded = true,
+                SurfaceWrite::Background => {
+                    let before = open.registered;
+                    open.registered = Some(before.map_or(mark, |b| mark.keeping(&b)));
+                    if open.recorded {
+                        return match before.is_some_and(|b| b.shows_the_same(&mark)) {
+                            true => crate::model::surface::SurfaceVerdict::Unchanged,
+                            false => crate::model::surface::SurfaceVerdict::Changed,
+                        };
+                    }
                 }
             }
+        } else if write == SurfaceWrite::OpenDoc {
+            // The buffer closed while its surface was being worked out: the
+            // record is the disk copy's again.
+            return crate::model::surface::SurfaceVerdict::Unchanged;
         }
-        if write == SurfaceWrite::OpenDoc {
-            if let Some(mut e) = self.open_doc_paths.get_mut(canon) {
-                e.written = true;
-            }
-        }
-        let verdict = self.freshness.record(canon, surface);
+        let verdict = self.freshness.record(canon, surface, mark);
         match verdict {
             crate::model::surface::SurfaceVerdict::FirstSeen => {
                 crate::util::ghost_stats::count("epoch.freshness.record_first_seen")
@@ -780,6 +850,22 @@ impl IndexCore {
             crate::model::surface::SurfaceVerdict::Unchanged => {}
         }
         verdict
+    }
+
+    /// The build a `write` of `canon` is compared with.
+    pub(crate) fn compared_with(&self, canon: &std::path::Path, write: SurfaceWrite) -> Option<crate::model::surface::SurfaceMark> {
+        match (self.open_doc_paths.get(canon), write) {
+            (Some(open), SurfaceWrite::Background) if open.recorded => open.registered,
+            _ => self.freshness.mark_of(canon),
+        }
+    }
+
+    /// `mark.answers`, worked out late, is what `canon`'s held build answers.
+    pub(crate) fn learn_answers(&self, canon: &std::path::Path, mark: &crate::model::surface::SurfaceMark) {
+        if let Some(mut open) = self.open_doc_paths.get_mut(canon) {
+            open.registered = open.registered.map(|r| r.keeping(mark));
+        }
+        self.freshness.learn_answers(canon, mark);
     }
 
     /// Undo a dependency landing of `path`: its record and path home, its
@@ -809,24 +895,18 @@ impl IndexCore {
         }
     }
 
-    /// `path` is no longer a candidate under `name`: re-feed the name's
-    /// edges from the survivors and re-derive its slot.
-    fn drop_candidate(&self, name: &str, path: &crate::util::canonical_path::CanonicalPath) {
+    /// `path` is no longer a candidate under `name`: take its edges there
+    /// back and re-derive the name's slot from the survivors.
+    pub(crate) fn drop_candidate(&self, name: &str, path: &crate::util::canonical_path::CanonicalPath) {
         if let Some(mut v) = self.all_defs.get_mut(name) {
             v.remove_path(name, path);
         }
         self.all_defs.remove_if(name, |_, v| v.is_empty());
-        self.edges.purge_module(name);
-        let survivors: Vec<Arc<CachedModule>> = self.all_defs.get(name).map(|v| v.to_vec()).unwrap_or_default();
-        for c in &survivors {
-            self.edges.feed(name, &c.path, &c.analysis);
-        }
-        if survivors.is_empty() {
-            if matches!(self.cache.get(name).as_deref(), Some(Some(c)) if c.path == *path) {
-                self.clear_slot(name);
-            }
-        } else {
+        self.edges.retract(name, path.as_path());
+        if self.all_defs.contains_key(name) {
             self.derive_slot(name);
+        } else if self.slot_is_at(name, path) {
+            self.clear_slot(name);
         }
     }
 
@@ -1016,8 +1096,8 @@ impl IndexCore {
         }
         m.analysis
             .symbols()
-            .iter()
-            .any(|s| matches!(s.kind, crate::model::file_analysis::SymKind::Class) && s.name == name)
+            .named(name)
+            .any(|s| matches!(s.kind, crate::model::file_analysis::SymKind::Class))
     }
 
     /// Record whether `path` loads plugins. Every write moves the shape

@@ -22,7 +22,8 @@ The **relation** is landed (`b32814a0`): `IndexCore.all_defs` holds
 every file per declared name, `best_candidate` derives the name-keyed
 cache slot from that set (class-over-value, then smallest canonical
 path — derived, never inserted, which is what killed the order
-dependence), `rebuild_name_registration` is the one mutation seam, and
+dependence), `adopt_workspace_candidate` / `drop_workspace_candidate` are
+the one mutation seam, and
 gold rows `pkgid-01..05` pin it on `gold-corpus/pkgsplit-fixture`.
 
 What did **not** land is the consumer conversion. **30 non-test
@@ -53,7 +54,7 @@ only where it is genuinely bookkeeping.
 | --- | --- | --- |
 | The landed relation | `index/module_index/index_core.rs` | `grep -n 'all_defs' src/index/module_index/*.rs` |
 | The derived winner | `index/module_index/` | `grep -n 'fn best_candidate' src/index/module_index/` |
-| The one mutation seam | `index/module_index/registration.rs` | `grep -n 'rebuild_name_registration' src/index/` |
+| The one mutation seam | `index/module_index/registration.rs` | `grep -n '_workspace_candidate' src/index/` |
 | The shared candidate accessor | `model/file_analysis/cross_file.rs` | `grep -n 'visible_def_candidates' src/` |
 | The residual call sites | everywhere | `grep -rn 'get_cached' src/ --include=*.rs \| grep -v tests \| wc -l` — triage this list; it is the epic's worklist |
 | The visibility rule per language | `model/file_analysis/cross_file.rs` | `grep -n 'VisibilityAxis\|IncludeClosure\|SearchPath' src/` |
@@ -237,7 +238,7 @@ applied — that is the configuration the doc tells users to run.
 
 ## Invariants that MUST survive
 
-- `rebuild_name_registration` stays the ONE mutation seam for name
+- `adopt_workspace_candidate` / `drop_workspace_candidate` stay the ONE mutation seam for name
   registration; sibling edges survive by construction, not by
   diligence.
 - `parents_of` stays the single ancestor-enumeration seam.

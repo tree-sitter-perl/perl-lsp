@@ -126,7 +126,7 @@ impl<'a> Builder<'a> {
             let name = split_qualified(method, spellings).1;
             return Some((name.to_string(), ContractCallee::Member(member.invocant()?)));
         }
-        let called = self.forward_callee_name(call)?;
+        let called = self.called_sub_name(call)?;
         let (qualifier, leaf) = split_qualified(&called, spellings);
         if let Some(package) = qualifier {
             return Some((leaf.to_string(), ContractCallee::Free(Some(package.to_string()))));
@@ -138,7 +138,7 @@ impl<'a> Builder<'a> {
         if !addressed {
             return None;
         }
-        if let Some(sid) = self.find_callee_symbol(&called) {
+        if let Some(sid) = self.find_callee_symbol(&called, call.start_position()) {
             return Some((leaf.to_string(), ContractCallee::Free(self.symbols[sid.0 as usize].package.clone())));
         }
         if let Some((package, remote)) = imported {

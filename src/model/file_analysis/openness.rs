@@ -67,8 +67,8 @@ pub struct NameGuard {
 pub enum GuardedOn {
     /// `defined &P::f`, `P->can('f')`.
     Package(String),
-    /// `$o->can('m')`, by the invocant as written.
-    Invocant(String),
+    /// `$o->can('m')`: the calls of `m` on a receiver written the same.
+    Calls(Vec<Span>),
 }
 
 /// Why a package may hold a name nothing lists.
@@ -149,13 +149,13 @@ impl FileAnalysis {
             .or_else(|| (package == PERL_ROOT_PACKAGE && index.is_unloaded_module()).then_some(OpenCause::UnloadedModule))
     }
 
-    /// Whether a test says that `name` exists where the code at `at` runs, on `package` or
-    /// on the invocant written `invocant`.
-    pub fn guarded_name(&self, name: &str, package: &str, invocant: Option<&str>, at: Span, index: &dyn CrossFileLookup) -> Option<OpenCause> {
+    /// Whether a test says that `name` exists where the code at `at` runs, on `package`
+    /// or on that call's own receiver.
+    pub fn guarded_name(&self, name: &str, package: &str, at: Span, index: &dyn CrossFileLookup) -> Option<OpenCause> {
         let mut guards = self.name_guards.iter().filter(|g| {
             let on = match &g.on {
                 GuardedOn::Package(p) => p == package,
-                GuardedOn::Invocant(i) => invocant == Some(i.as_str()),
+                GuardedOn::Calls(calls) => calls.contains(&at),
             };
             on && g.name == name && g.region.contains(&at)
         });

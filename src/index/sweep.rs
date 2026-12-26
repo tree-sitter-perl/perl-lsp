@@ -7,7 +7,7 @@ use crate::index::resolve::RetrievalMemoGuard;
 use crate::model::file_analysis::{CrossFileLookup, FileAnalysis};
 use crate::util::canonical_path::CanonicalPath;
 
-/// One whole-index batch sweep (`--heatmap`, `--refs-parity`). Opening it
+/// One whole-index batch sweep (`--heatmap`). Opening it
 /// sizes the rehydration cache to the corpus and opens the sweep memos
 /// (retrieval, probes, receivers); the
 /// corpus itself is only reachable through it, so no sweep can decode a file
