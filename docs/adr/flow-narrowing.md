@@ -300,12 +300,38 @@ overload says, so a true subject is defined (the same strip as `defined`),
 but a false one may be `0` or `''`, so a failed truth test says nothing of
 definedness, and D3/D4 never judge one.
 
+A `grep` used as a count speaks for every value of the list it counted
+(`every_value_facts`): where it counted none, each value failed its test, and
+where it counted as many as the list holds, each passed. The subject is the
+list (`@l`), or the variable holding it (`@$r`), and the fact is `Every {
+read, passed }`: the list as the test read it, each slot read through what its
+value passed (`ProjectionStep::Every`), so its length and which value stands
+where are kept. A test of the values' type states a list of that type. Only a
+callback that is its test alone counts, since a longer block may change what
+it tests. Proved in Lean (`Solver/Each.lean`): sound, monotone, and a
+repeated part none of whose values could pass runs no times.
+
+A variable that holds a test's outcome proves what the test did where the
+variable is read (`my $ok = defined $x; … if ($ok)`, `my @bad = grep …; …
+unless (@bad)`; `Proven::held`). The constant table names the test, but takes
+the latest write in the source and sees no branches, so `held_test` asks for
+more: the assignment is a statement of its own in a block around the read, in
+the same body, so it always ran. From it to the read (and to the end of a loop
+that comes back to the read) nothing may write the variable or the subject,
+and for a `grep`, no value of the list (`held_stands`). The subject is read
+again where the outcome is, so what was learnt of it or written into it since
+the test stands. A test kept in a variable and kept again in another is not
+followed further. Neither is one kept in a hash element or returned by a sub.
+This rule is tested, not proved: the proof of each test is the one it has
+where it is written, and that nothing wrote either side is what the write
+indexes say.
+
 A test of the reference itself has a complement, `Refuses { read, test }`: a
 meet that drops the arms the test always passes (`Use::Failed(RefTest)`,
 `RefTest` being the set of kinds it passes). `ref $x eq 'ARRAY'` failed drops
-the array references, `ref $x` every unblessed reference. A false `$x` is no
-reference either, but alone it lays nothing: `else` arms of truth tests are
-everywhere and reading a reference there is not.
+the array references, `ref $x` and a false `$x` every unblessed reference. So
+`$o = f() if $o; return $o` gives back what `f` returns, or a value that was
+false, never the reference `$o` held.
 It names nothing: what is untyped stays untyped, and undef and absence stay,
 since no reference test passes them. It never drops a class: the type `Foo`
 holds an object of `Foo` and the name `'Foo'` alike (`my $class = ref($self) ||
@@ -637,6 +663,12 @@ variable's whole life (`frame_window`), so the read after N guarded writes,
 hash or scalar, costs linear work (`stress/shapes` `guarded-hash`,
 `guarded-scalar`).
 
+N statements in one block all write to the same end. A read in that block is
+told of the latest and of none before it, and a read past the block is told
+once that it ended: the window keeps one region for each end that lies
+between the write it stands on and the read, never one for each write
+(`WitnessBag::floor_window`, `stress/shapes` `loop-keys`).
+
 **A read of one key takes the steps that touch it.** `$h{k}` past N writes of
 other keys, guarded or not, would otherwise walk N writes and N joins, and N
 such reads N². `PartOrder` files a place's writes by the keys they go down
@@ -648,6 +680,14 @@ stood before it. In a loop, a write further down the page reaches the read
 round the loop, and so does one in an arm the read is not in. The answer is
 the whole read's with the other keys left out, never a different rule: a
 join that holds a write to the key is read as it always was.
+
+An index names an element the same way, for what hands the element on
+(`g($l->[0])`), until something moves the list's elements (a `shift`, a
+`splice`). A write by index that lays a value may make the list longer, so it
+says something of every element and a read by index takes it. A key whose
+first write comes after all a read can meet is none to that read
+(`WitnessBag::part_met`): it is asked as any key no write names, so N such
+reads are one question from there back.
 
 **A read continues from the read before it.** The writes a read laid over a
 place's value are kept with the value (the registry's write folds) under the

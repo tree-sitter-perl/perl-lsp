@@ -49,7 +49,7 @@ impl<K: Kinds> Value<K> {
             Ty::Optional(t) => Value::Optional(Box::new(Value::from_solver(t, names)?)),
             Ty::Hopefully(t) => Value::Hopefully(Box::new(Value::from_solver(t, names)?)),
             Ty::Open(t) => Value::Open(Box::new(Value::from_solver(t, names)?)),
-            Ty::Union(arms) => Value::Union(UnionArms::of(arms.iter().map(|a| Value::from_solver(a, names)).collect::<Option<Vec<_>>>()?)),
+            Ty::Union(arms) => Value::union_of(arms.iter().map(|a| Value::from_solver(a, names)).collect::<Option<Vec<_>>>()?),
             Ty::Rec { defs, root, of } => {
                 let named: Vec<Option<DefName<K>>> = match names {
                     Some(name) => (0..defs.len())
@@ -160,7 +160,7 @@ impl<'w, 'a, 'n, K: Kinds> Reader<'w, 'a, 'n, K> {
         let inner = match arms.len() {
             0 => None,
             1 => arms.pop(),
-            _ => Some(Value::Union(UnionArms::of(arms))),
+            _ => Some(Value::union_of(arms)),
         };
         // undef first, absence around it (`Writer::head`); the top is the
         // engine's `Unknown` (`Ty::engine_top`)
