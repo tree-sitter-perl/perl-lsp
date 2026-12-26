@@ -747,6 +747,9 @@ pub enum Guard {
     /// one rule with the engine (`Value::dispatches_open`): an open value,
     /// and any arm that does not say its class.
     Uncased,
+    /// The value may be one that is no object: absent or undef, or as
+    /// `Uncased`. An operator on it gives the operator's own value.
+    NoObject,
 }
 
 /// Which arm of a value a position is in. A value holds at most one arm of
@@ -3679,6 +3682,7 @@ impl Core {
             Guard::Object(c) => v.arms.iter().any(|a| self.class_of(a).is_some_and(|x| x == *c || self.isa.contains(&(c.as_str().into(), x)))),
             Guard::Atom(c) => self.stands_over(v, &Arm::Atom(c.as_str().into())),
             Guard::Open => v.open,
+            Guard::NoObject => v.abs != Abs::Proven || self.guard_may_hold(v, &Guard::Uncased),
             Guard::Uncased => {
                 v.open
                     || v.arms.iter().any(|a| match a {

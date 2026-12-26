@@ -54,6 +54,7 @@ mod try_arms_tests;
 mod args_count_tests;
 mod args_front_tests;
 mod arity_guards_tests;
+mod overload_tests;
 
 #[path = "../narrowing_tests.rs"]
 mod narrowing;

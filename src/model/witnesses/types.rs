@@ -693,8 +693,8 @@ impl WitnessPayload {
             WitnessPayload::Extend(x) => x.for_each_attachment_mut(f),
             WitnessPayload::Invoke { callee, receiver, args, .. } => {
                 match callee {
-                    Callee::Value(t) => f(t),
-                    Callee::Method { .. } | Callee::Function { .. } | Callee::Construct { .. } | Callee::Package { .. } => {}
+                    Callee::Value(t) | Callee::Runs(t) => f(t),
+                    Callee::Method { .. } | Callee::Function { .. } | Callee::Construct { .. } | Callee::Package { .. } | Callee::Overload { .. } => {}
                 }
                 if let Some(t) = receiver {
                     f(t);
@@ -1333,7 +1333,7 @@ pub enum Composite {
     // bundle) these are always numeric and `|.=` & co. are the string ops.
     // The feature is known before the code it governs, so this can read a
     // per-scope feature set once the builder records one.
-    Bitwise { left: WitnessAttachment, right: WitnessAttachment },
+    Bitwise { op: Box<str>, left: WitnessAttachment, right: WitnessAttachment },
     /// `\@a` / `\%h`: a reference to the container `of` reads, the same
     /// list or keyed shape held by reference; a container nothing types is
     /// the bare `ArrayRef` / `HashRef`. Kept at the END for bincode
@@ -1353,6 +1353,12 @@ pub enum Composite {
     /// value that is no collection counting as one. Kept at the END for
     /// bincode variant-index stability (bump `EXTRACT_VERSION`).
     Concat(Vec<WitnessAttachment>),
+    /// An operator's value: what the class of an operand answers where it
+    /// overloads `op`, `plain` where neither does. An operand whose syntax
+    /// is a plain value (a literal) is `None`: no class is asked of it. Kept
+    /// at the END for bincode variant-index stability (bump
+    /// `EXTRACT_VERSION`).
+    Operator { op: Box<str>, left: Option<WitnessAttachment>, right: Option<WitnessAttachment>, plain: BagType },
 }
 
 /// One entry of a list written out: where its value is, and how many
@@ -1403,10 +1409,11 @@ impl Composite {
                     f(&mut pass.value);
                 }
             }
-            Composite::Bitwise { left, right } => {
+            Composite::Bitwise { left, right, .. } => {
                 f(left);
                 f(right);
             }
+            Composite::Operator { left, right, .. } => left.iter_mut().chain(right).for_each(f),
         }
     }
 }
@@ -1679,13 +1686,23 @@ pub enum Callee {
     /// `name`, called with the arguments as written and no receiver. Kept at
     /// the END for bincode variant-index stability.
     Package { package: String, name: String },
+    /// The method an object's class overloads the operator `op` with
+    /// (`conventions::overload_methods`), run with the other operand and
+    /// whether the two are swapped. No answer: the class overloads it
+    /// nowhere. Kept at the END for bincode variant-index stability.
+    Overload { op: Box<str> },
+    /// The callable this attachment holds, which the method asked about IS
+    /// (a plugin's `callable`): it runs with the call the method got, its
+    /// receiver and arguments as passed. Kept at the END for bincode
+    /// variant-index stability.
+    Runs(WitnessAttachment),
 }
 
 impl Callee {
     /// Does the call name its callee the same in every file (by name, by
     /// class), so a reader without the calling file's bag can dispatch it?
     pub fn is_portable(&self) -> bool {
-        !matches!(self, Callee::Value(_) | Callee::Function { local: Some(_), .. })
+        !matches!(self, Callee::Value(_) | Callee::Runs(_) | Callee::Function { local: Some(_), .. })
     }
 
     /// The question a call of the method on a receiver of `class` puts to

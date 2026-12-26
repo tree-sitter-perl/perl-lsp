@@ -28,7 +28,7 @@ post-walk pipeline phase that re-resolves queued forward-referenced
 expression nodes once the symbol table is final, under the same
 source tag and span so reducers can't tell the two emission sites
 apart. The build reads no type: a value built from other values (a
-literal over its elements, a bitwise operator over its operands) is a
+literal over its elements, an operator over its operands) is a
 `Composite` payload the registry assembles at the read.
 
 ### Edges, not values

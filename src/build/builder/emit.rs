@@ -410,7 +410,7 @@ impl<'a> Builder<'a> {
             | Kind::Func0opCallExpression
             | Kind::Func1opCallExpression => self
                 .infer_expression_result_type(node)
-                .map(WitnessPayload::from),
+                .map(|plain| self.operator_payload(node, plain)),
 
             // Variable — Edge to its Variable attachment. Registry
             // materialization routes through `query_variable_type`
@@ -586,17 +586,14 @@ impl<'a> Builder<'a> {
                     self.emit_expr_witness(rhs);
                     Some(self.slot_value(rhs))
                 }
-                crate::cst::AssignOp::Append | crate::cst::AssignOp::Repeat => {
-                    Some(StatedType::string().into())
-                }
-                crate::cst::AssignOp::Numeric => {
-                    Some(StatedType::number().into())
-                }
+                crate::cst::AssignOp::Append | crate::cst::AssignOp::Repeat => Some(self.operator_payload(node, StatedType::string())),
+                crate::cst::AssignOp::Numeric => Some(self.operator_payload(node, StatedType::number())),
                 crate::cst::AssignOp::Bitwise => {
                     let (left, right) = (node.field(Field::Left)?, node.field(Field::Right)?);
                     self.emit_expr_witness(left);
                     self.emit_expr_witness(right);
                     Some(WitnessPayload::Composite(Box::new(crate::model::witnesses::Composite::Bitwise {
+                        op: self.get_operator_text(node)?.into(),
                         left: WitnessAttachment::Expr(node_to_span(left)),
                         right: WitnessAttachment::Expr(node_to_span(right)),
                     })))
@@ -612,6 +609,35 @@ impl<'a> Builder<'a> {
             ))),
 
             _ => None,
+        }
+    }
+
+    /// What `node` gives: `plain`, or what an operand's class answers where
+    /// it overloads the operator `node` applies.
+    fn operator_payload(&mut self, node: Node<'a>, plain: StatedType) -> crate::model::witnesses::WitnessPayload {
+        use crate::model::witnesses::{Composite, WitnessAttachment, WitnessPayload};
+        let sides = match node.kind_of() {
+            Kind::PostincExpression | Kind::PreincExpression => [node.field(Field::Operand), None],
+            Kind::BinaryExpression | Kind::EqualityExpression | Kind::RelationalExpression | Kind::AssignmentExpression => {
+                [node.field(Field::Left), node.field(Field::Right)]
+            }
+            // TODO(overloaded-builtins): `abs`, `int`, `sqrt` and the like run
+            // an operand's overload too and are typed as the number. Read as
+            // the operators are, `int` alone takes a file that loads
+            // Math::BigInt::Calc from 8 s to 19 s. Rule: they are the
+            // operator payload with one operand. Owner: the solver port, once
+            // the BigInt speedup is in.
+            _ => [None, None],
+        };
+        let Some(op) = self.get_operator_text(node) else { return plain.into() };
+        let sides = sides.map(|side| {
+            let side = side.filter(|side| !matches!(side.kind_of(), Kind::Number | Kind::StringLiteral | Kind::InterpolatedStringLiteral))?;
+            self.emit_expr_witness(side);
+            Some(WitnessAttachment::Expr(node_to_span(side)))
+        });
+        match sides {
+            [None, None] => plain.into(),
+            [left, right] => WitnessPayload::Composite(Box::new(Composite::operator(&op, left, right, plain))),
         }
     }
 

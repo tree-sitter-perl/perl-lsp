@@ -34,6 +34,33 @@ pub const PERL_ROOT_PACKAGE: &str = "main";
 /// The sub `use Module LIST` calls, found up `Module`'s MRO.
 pub const IMPORT_SUB: &str = "import";
 
+/// The methods `use overload` declares that the operator `op` runs, the one
+/// Perl tries first leading: `-=` runs the class's `-=`, else its `-`.
+/// Perl keeps an overload as a method named `(` and the operator.
+pub fn overload_methods(op: &str) -> impl Iterator<Item = String> + '_ {
+    let plain = match op {
+        "++" => Some("+"),
+        "--" => Some("-"),
+        _ => op.strip_suffix('=').filter(|op| !matches!(*op, "" | "=" | "!" | "<" | ">")),
+    };
+    std::iter::once(op).chain(plain).chain(["nomethod"]).map(overload_method)
+}
+
+/// The method `use overload` declares for the key `op`.
+pub fn overload_method(op: &str) -> String {
+    format!("{OVERLOAD_MARK}{op}")
+}
+
+/// Leads the name of a method `use overload` declares; no name a program
+/// can spell in a call starts with it.
+pub const OVERLOAD_MARK: char = '(';
+
+/// Whether the overload for `op` changes the object it runs on and its
+/// return is thrown away.
+pub fn overload_mutates(op: &str) -> bool {
+    matches!(op, "++" | "--")
+}
+
 /// How a call writes a named argument after its key: Perl's fat comma.
 pub const NAMED_ARG_WRITTEN: &str = " => ";
 
