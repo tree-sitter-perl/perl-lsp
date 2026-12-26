@@ -291,6 +291,14 @@ pub(super) struct HeldTest<'a> {
     of_values: bool,
 }
 
+/// A construct that may run what is in it again: a loop, or a body of code
+/// run when it is called.
+pub(super) struct Rerun<'a> {
+    node: Node<'a>,
+    is_loop: bool,
+    outer: Option<std::rc::Rc<Rerun<'a>>>,
+}
+
 /// A pending tag guard (`$ref eq 'ARRAY'`): re-derived each fold iteration,
 /// since what `var` holds is a fold answer.
 #[derive(Clone)]
@@ -1073,24 +1081,39 @@ impl<'a> Builder<'a> {
         }
         let statement = self.syntax.parent(write).filter(|s| s.is(Kind::ExpressionStatement))?;
         let block = self.syntax.parent(statement)?;
+        if !block.byte_range().contains(&read.start_byte()) {
+            return None;
+        }
         // A loop around the read alone comes back to it, so what the loop
         // runs after the read runs before the next one.
         let mut end = read.end_position();
-        let mut up = self.syntax.parent(read)?;
-        while up != block {
-            if crate::cst::is_callable_boundary(up.kind_of()) {
+        let mut around = self.reruns_of(read);
+        while let Some(r) = around.filter(|r| r.node != block && block.byte_range().contains(&r.node.start_byte())) {
+            if !r.is_loop {
                 return None;
             }
-            if crate::cst::LOOP_KINDS.contains(&up.kind_of()) {
-                end = up.end_position();
-            }
-            up = self.syntax.parent(up)?;
+            end = r.node.end_position();
+            around = r.outer.clone();
         }
         // Past where the write itself is filed (`add_rebind`).
         let end_of_write = statement.end_position();
         let start = Point { row: end_of_write.row, column: end_of_write.column + 1 };
         let holder = Place::variable(self.binding_key_here(&name, read.start_position()));
         Some((test, HeldTest { read, holder, of_values: crate::cst::is_grep(test), until_read: Span { start, end } }))
+    }
+
+    /// The loops and bodies around `node`, innermost first.
+    fn reruns_of(&self, node: Node<'a>) -> Option<std::rc::Rc<Rerun<'a>>> {
+        let at = self.syntax.lift(node)?;
+        self.reruns.from(at, |_| false, |n, above| {
+            let outer = above.flatten();
+            let is_loop = crate::cst::LOOP_KINDS.contains(&n.kind_of());
+            // The code of an `s///e` is a parse of its own, run at each match.
+            if is_loop || crate::cst::is_callable_boundary(n.kind_of()) || n.up().is_none() {
+                return Some(std::rc::Rc::new(Rerun { node: n.ts(), is_loop, outer }));
+            }
+            outer
+        })
     }
 
     fn narrow_subject_of(&self, node: Node<'a>) -> Option<NarrowSubject> {

@@ -537,6 +537,8 @@ struct Builder<'a> {
     written_around: crate::cst::Climbed<Option<std::rc::Rc<PartWrite>>>,
     /// The scope around each node asked about.
     scopes_around: crate::cst::Climbed<ScopeId>,
+    /// The loops and bodies around each node asked about (`reruns_of`).
+    reruns: crate::cst::Climbed<Option<std::rc::Rc<narrowing::Rerun<'a>>>>,
     current_package: Option<String>,
     next_scope_id: u32,
     next_symbol_id: u32,
