@@ -2163,19 +2163,19 @@ sub name {
         "#,
     );
 
-    let t0 = fa.sub_return_type_at_arity("name", Some(0));
-    let t1 = fa.sub_return_type_at_arity("name", Some(1));
+    let t0 = fa.sub_return_type_at_arity("name", Some(1));
+    let t1 = fa.sub_return_type_at_arity("name", Some(2));
     let td = fa.sub_return_type_at_arity("name", None);
 
     assert_eq!(
         t0,
         Some(InferredType::String),
-        "arity=0 fires the `unless @_` branch (String return)"
+        "the object alone fires the `unless @_` branch (String return)"
     );
     assert_eq!(
         t1,
         Some(InferredType::Numeric),
-        "arity=1 falls through to default branch (Numeric return)"
+        "one argument falls through to default branch (Numeric return)"
     );
     assert_eq!(
         td,
