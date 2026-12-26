@@ -111,6 +111,12 @@ The persist path (a workspace file's and a dependency's alike) opens one
 memo around the bake and the projections: they ask the same questions of
 the finished analysis, index withheld.
 
+A file has several analyses at once: as built, with its imports typed, as
+last saved and as edited. Each has a bag of its own, so a question that goes
+on to other files skips its own by path (`CachedModule::is_file_of`). Told by
+bag, an enriched copy consults the file it was made from as if it were
+another, and pays for the whole chase a second time under a second key.
+
 ## What an entry carries
 
 An answer is not only its value. A chase also records what it rests on:
