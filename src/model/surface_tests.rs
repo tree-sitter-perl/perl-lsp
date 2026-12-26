@@ -83,6 +83,14 @@ fn surface_changing_edits_are_unequal() {
     );
     assert_ne!(s0, surface(&add_import), "import change must change the surface");
 
+    // Which names a class imports, and whether they are cleaned away, decide
+    // what a method call on it runs; where the lines sit does not.
+    let named = "package K;\nuse Txt qw(size);\nuse namespace::clean;\nsub new { bless {}, shift }\n1;\n";
+    let k = surface(named);
+    assert_ne!(k, surface(&named.replace("size", "size trim")), "an imported name must change the surface");
+    assert_ne!(k, surface(&named.replace("use namespace::clean;", "use namespace::clean -except => 'size';")), "what is cleaned must change the surface");
+    assert_eq!(k, surface(&named.replace("use Txt", "\n\nuse Txt")), "a moved line must not");
+
     // How a call ends: a sub that dies turned into one that comes back.
     let dies = "package Acme::W;\nsub fatal { die 'x' }\n1;\n";
     assert_ne!(surface(dies), surface(&dies.replace("die 'x'", "warn 'x'")), "an effect change must change the surface");

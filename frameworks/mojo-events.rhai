@@ -21,6 +21,7 @@
 fn id() { "mojo-events" }
 
 fn api() { 2 }
+fn language() { "perl" }
 
 fn triggers() {
     [
@@ -32,7 +33,7 @@ fn triggers() {
         // receiver's class, read where the file is read; a receiver nothing
         // types owns its handlers under no class, so a stray `$x->on('e',
         // sub)` matches no `emit`.
-        #{ ClassIsa: "Mojolicious::Plugin" },
+        #{ ClassUnder: "Mojolicious::Plugin" },
     ]
 }
 
@@ -55,11 +56,11 @@ fn patterns() {
   arguments: (_) @args
 ) @call
 `,
-            bind_args: #{ of: "args", names: ["event", "callback"] },
+            bind_args: #{ of: "args", names: #{ event: #{ from_start: 0 }, callback: #{ from_start: 1 } } },
             receiver: "recv",
             projections: #{
                 event: ["str", "content_span"],
-                callback: ["sub_params", "callable_edge"],
+                callback: ["sub_params"],
             },
             expect: [
                 #{ src: "$e->on('ready', sub { my ($s) = @_; });", matches: 1 },
@@ -139,7 +140,7 @@ fn on_match(pattern, m) {
                 owner: ev.owner,
                 dispatchers: ["emit"],
                 params: params,
-                callable: if cb == () { () } else { cb.callable_edge },
+                callable: if cb == () { () } else { cb.span },
                 // Extent covers the whole `on(name => sub {…})` so the outline
                 // node encloses the handler body — editor sticky-scroll /
                 // breadcrumb pin the event while the cursor is inside it.
