@@ -438,3 +438,46 @@ fn a_guard_that_leaves_nothing_known_says_so() {
         assert_eq!(returns(&src, "f"), "unknown", "{body}");
     }
 }
+
+#[test]
+fn a_grep_that_counts_none_proves_every_value() {
+    let src = "\
+sub isa { my @xs = (P->new, Q->new, 'x'); die if grep { !$_->isa('Q') } @xs; return @xs }
+sub refs { my @xs = (P->new, $_[0] ? Q->new : 'x'); die if grep { !ref $_ } @xs; return @xs }
+sub plain { my @xs = ($_[0] ? [1] : 'y', 'x'); return if grep { ref $_ } @xs; return @xs }
+sub set { my @xs = (P->new, $_[0] ? undef : 'x'); die if scalar(grep { !defined $_ } @xs); return @xs }
+sub expr { my @xs = (P->new, $_[0] ? undef : 'x'); die if grep(!defined($_), @xs); return @xs }
+sub zero { my @xs = (P->new, $_[0] ? undef : 'x'); die unless 0 == grep { !defined $_ } @xs; return @xs }
+sub all { my @xs = (P->new, $_[0] ? undef : 'x'); die unless @xs == grep { defined $_ } @xs; return @xs }
+sub both { my @xs = (P->new, $_[0] ? undef : 'x'); if ($_[1] and !grep { !defined $_ } @xs) { return @xs } die }
+sub by_ref { my $r = [P->new, $_[0] ? undef : 'x']; die if grep { !defined $_ } @$r; return $r }
+sub untyped { my ($r) = @_; die if grep { !$_->isa('Q') } @$r; return $r }
+sub none_left { my @xs = grep { length $_ } ('x', 'y'); die if grep { !ref $_ } @xs; my @ys = (1, @xs); return @ys }";
+    assert_eq!(returns(src, "isa"), "ArrayRef[Q]");
+    assert_eq!(returns(src, "refs"), "Sequence<P, Q>");
+    assert_eq!(returns(src, "plain"), "Maybe<Sequence<String, String>>");
+    for name in ["set", "expr", "zero", "all", "both", "by_ref"] {
+        assert_eq!(returns(src, name), "Sequence<P, String>", "{name}");
+    }
+    assert_eq!(returns(src, "untyped"), "ArrayRef[Q]");
+    assert_eq!(returns(src, "none_left"), "Sequence<Numeric>");
+}
+
+#[test]
+fn a_count_proves_nothing_of_a_value_it_did_not_see() {
+    let src = "\
+sub some { my @xs = (P->new, $_[0] ? undef : 'x'); die unless grep { defined $_ } @xs; return @xs }
+sub pushed { my @xs = ('x'); die if grep { ref $_ } @xs; push @xs, P->new; return @xs }
+sub written { my @xs = ('x'); die if grep { !defined $_ } @xs; @xs = (undef); return @xs }
+sub looped { my @xs = ('x'); die if grep { ref $_ } @xs; $_ = P->new for @xs; return @xs }
+sub block { my @xs = (undef); die if grep { my $was = defined $_; $_ = undef; !$was } @xs; return @xs }
+sub other { my @xs = (undef, 'x'); my $y = $_[0]; die if grep { !defined $y } @xs; return @xs }
+sub renamed { my $r = [$_[0] ? 'x' : 'y']; my $s = $r; die if grep { ref $_ } @$r; push @$s, P->new; return $r }";
+    assert_eq!(returns(src, "some"), "Sequence<P, Maybe<String>>");
+    assert_eq!(returns(src, "pushed"), "Sequence<String, P>");
+    assert_eq!(returns(src, "written"), "Sequence<Undef>");
+    assert_eq!(returns(src, "looped"), "Sequence<String|P, P…>");
+    assert_eq!(returns(src, "block"), "Sequence<Undef, Undef…>");
+    assert_eq!(returns(src, "other"), "Sequence<Undef, String>");
+    assert_eq!(returns(src, "renamed"), "Sequence<String>|Sequence<String, P>");
+}

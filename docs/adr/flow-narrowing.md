@@ -300,6 +300,17 @@ overload says, so a true subject is defined (the same strip as `defined`),
 but a false one may be `0` or `''`, so a failed truth test says nothing of
 definedness, and D3/D4 never judge one.
 
+A `grep` used as a count speaks for every value of the list it counted
+(`every_value_facts`): where it counted none, each value failed its test, and
+where it counted as many as the list holds, each passed. The subject is the
+list (`@l`), or the variable holding it (`@$r`), and the fact is `Every {
+read, passed }`: the list as the test read it, each slot read through what its
+value passed (`ProjectionStep::Every`), so its length and which value stands
+where are kept. A test of the values' type states a list of that type. Only a
+callback that is its test alone counts, since a longer block may change what
+it tests. Proved in Lean (`Solver/Each.lean`): sound, monotone, and a
+repeated part none of whose values could pass runs no times.
+
 A test of the reference itself has a complement, `Refuses { read, test }`: a
 meet that drops the arms the test always passes (`Use::Failed(RefTest)`,
 `RefTest` being the set of kinds it passes). `ref $x eq 'ARRAY'` failed drops

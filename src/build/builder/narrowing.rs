@@ -153,6 +153,9 @@ pub(super) enum NarrowOp {
     /// The test failed on the subject: its value at `read` keeps every arm
     /// but the ones that always pass.
     Refuses { read: Span, test: crate::model::witnesses::RefTest },
+    /// Each value of the list the subject is, or refers to, passed: of its
+    /// value at `read`, each slot holds only that.
+    Every { read: Span, passed: crate::model::witnesses::Passed },
 }
 
 impl NarrowOp {
@@ -163,7 +166,7 @@ impl NarrowOp {
     /// wins). See `docs/adr/flow-narrowing.md` negative-polarity rows.
     fn negated(&self) -> Option<NarrowOp> {
         match self {
-            NarrowOp::To(_) | NarrowOp::Exactly(_) | NarrowOp::TagEq(_) | NarrowOp::Constrained { .. } | NarrowOp::Refuses { .. } => None,
+            NarrowOp::To(_) | NarrowOp::Exactly(_) | NarrowOp::TagEq(_) | NarrowOp::Constrained { .. } | NarrowOp::Refuses { .. } | NarrowOp::Every { .. } => None,
             NarrowOp::ImpliesDefined { read, test, .. } => (*test != crate::model::witnesses::RefTest::NONE).then_some(NarrowOp::Refuses { read: *read, test: *test }),
             NarrowOp::Defined { .. } => Some(NarrowOp::To(StatedType::null())),
             NarrowOp::Admits { read, needs } => Some(NarrowOp::Refuses { read: *read, test: crate::model::witnesses::RefTest::kind(needs.rep) }),
@@ -180,7 +183,7 @@ impl NarrowOp {
     /// The region holds a projection of the guard's read, so the read
     /// carries a witness.
     fn reads_its_subject(&self) -> bool {
-        matches!(self, NarrowOp::Defined { .. } | NarrowOp::ImpliesDefined { .. } | NarrowOp::Admits { .. } | NarrowOp::Refers { .. } | NarrowOp::Refuses { .. })
+        matches!(self, NarrowOp::Defined { .. } | NarrowOp::ImpliesDefined { .. } | NarrowOp::Admits { .. } | NarrowOp::Refers { .. } | NarrowOp::Refuses { .. } | NarrowOp::Every { .. })
     }
 
     /// The op where `to` says how much else speaks for the subject.
@@ -216,6 +219,10 @@ impl NarrowOp {
             NarrowOp::Refuses { read, test } => Some(WitnessPayload::Projected {
                 base: WitnessAttachment::Expr(read),
                 step: ProjectionStep::Admits(crate::model::witnesses::Use::Failed(test)),
+            }),
+            NarrowOp::Every { read, passed } => Some(WitnessPayload::Projected {
+                base: WitnessAttachment::Expr(read),
+                step: ProjectionStep::Every(passed),
             }),
             NarrowOp::TagEq(_) => None,
         }
@@ -520,10 +527,101 @@ fn collect_facts<'a>(builder: &Builder<'a>, cond: Node<'a>, holds: bool, out: &m
         Some(Logical::And(..) | Logical::Or(..)) => out.extend(refusals(builder, cond, holds).into_iter().map(|(subject, test, read)| {
             Proven { subject, op: NarrowOp::Refuses { read: node_to_span(read), test }, read, since: Vec::new() }
         })),
-        None => out.extend(recognize_atom(builder, cond).and_then(|f| {
-            f.op_for_region(holds).map(|op| Proven { subject: f.subject, op, read: f.read, since: Vec::new() })
-        })),
+        None => {
+            out.extend(recognize_atom(builder, cond).and_then(|f| {
+                f.op_for_region(holds).map(|op| Proven { subject: f.subject, op, read: f.read, since: Vec::new() })
+            }));
+            out.extend(every_value_facts(builder, cond, holds));
+        }
     }
+}
+
+/// What a `grep` used as a count proves of each list it counted, where `cond`
+/// evaluates to `holds`: with none counted every value failed the test
+/// (`die if grep { !ref $_ } @l`), with as many as the list has every value
+/// passed (`@l == grep { ref $_ } @l`).
+fn every_value_facts<'a>(builder: &Builder<'a>, cond: Node<'a>, holds: bool) -> Vec<Proven<'a>> {
+    use crate::model::file_analysis::ListForm;
+    let Some((grep, passes)) = counted_grep(builder, cond, holds) else { return Vec::new() };
+    let (Some(callback), Some(list)) = (grep.field(Field::Callback), grep.field(Field::List)) else { return Vec::new() };
+    let Some(test) = crate::cst::lone_test(callback) else { return Vec::new() };
+    let Some(proof) = value_proof(builder, facts_for_region(builder, test, passes)) else { return Vec::new() };
+    let mut out = Vec::new();
+    for list in crate::cst::list_elements_or_self(list) {
+        // Of `@$r` the subject is `$r`, whose list the values are.
+        let (holder, form) = match crate::cst::deref_operand_expr(list) {
+            Some(holder) => (holder, ListForm::Ref),
+            None => (list, ListForm::Values),
+        };
+        if !list.is(Kind::Array) || !(holder == list || is_subject_node_kind(holder.kind_of())) {
+            continue;
+        }
+        let Some(subject) = builder.narrow_subject_of(holder) else { continue };
+        let op = match &proof {
+            ValueProof::Is(ty) => NarrowOp::To(StatedType::list_of(ty.clone(), form)),
+            ValueProof::Passed(passed) => NarrowOp::Every { read: node_to_span(holder), passed: *passed },
+        };
+        out.push(Proven { subject, op, read: holder, since: vec![node_to_span(callback)] });
+    }
+    out
+}
+
+/// What one test proved of the value it was given.
+enum ValueProof {
+    /// Its type.
+    Is(StatedType),
+    Passed(crate::model::witnesses::Passed),
+}
+
+/// What `facts` say of the topic itself, the value a `grep` tests; `None`
+/// where they say nothing a list's values can carry.
+fn value_proof<'a>(builder: &Builder<'a>, facts: Vec<Proven<'a>>) -> Option<ValueProof> {
+    let mut passed = crate::model::witnesses::Passed::default();
+    let mut any = false;
+    for f in facts {
+        let topic = Place::variable(builder.binding_key_here(crate::model::conventions::TOPIC_VARIABLE, f.read.start_position()));
+        if !matches!(&f.subject, NarrowSubject::Place { place, .. } if *place == topic) {
+            continue;
+        }
+        any = true;
+        match f.op {
+            NarrowOp::To(ty) | NarrowOp::Exactly(ty) => return Some(ValueProof::Is(ty)),
+            NarrowOp::Defined { .. } | NarrowOp::ImpliesDefined { .. } => passed.defined = true,
+            NarrowOp::Refers { .. } => passed.refers = true,
+            NarrowOp::Admits { needs, .. } => passed.admits = Some(needs),
+            NarrowOp::Refuses { test, .. } => passed.refuses = Some(passed.refuses.map_or(test, |t| t.or(test))),
+            NarrowOp::TagEq(_) | NarrowOp::Constrained { .. } | NarrowOp::Every { .. } => any = false,
+        }
+    }
+    any.then_some(ValueProof::Passed(passed))
+}
+
+/// The `grep` whose count `cond` tests, and whether every value of its list
+/// passed its test (`true`) or failed it, where `cond` evaluates to `holds`.
+/// `None` where the count leaves some of each.
+fn counted_grep<'a>(builder: &Builder<'a>, cond: Node<'a>, holds: bool) -> Option<(Node<'a>, bool)> {
+    let count = |n: Node<'a>| {
+        let n = crate::cst::peel_groups(n);
+        let n = crate::cst::callee_word(n, builder.source)
+            .filter(|f| crate::model::builtins::gives_operand_as_one_value(f))
+            .and_then(|_| crate::cst::call_arg(n, 0))
+            .map_or(n, crate::cst::peel_groups);
+        crate::cst::is_grep(n).then_some(n)
+    };
+    if !cond.is(Kind::EqualityExpression) {
+        return count(cond).filter(|_| !holds).map(|grep| (grep, false));
+    }
+    let equal = match raw_mid_op(cond, builder.source).as_str() {
+        "==" => true,
+        "!=" => false,
+        _ => return None,
+    };
+    let (left, right) = (cond.field(Field::Left)?, cond.field(Field::Right)?);
+    let (grep, other) = count(left).map(|g| (g, right)).or_else(|| count(right).map(|g| (g, left)))?;
+    let other = crate::cst::peel_groups(other);
+    let text = other.utf8_text(builder.source).ok()?;
+    let whole = other.is(Kind::Array) && grep.field(Field::List)?.utf8_text(builder.source).ok()? == text;
+    (equal == holds && (whole || text == "0")).then_some((grep, whole))
 }
 
 /// Facts that hold together over one region, in the order their tests ran:
@@ -578,7 +676,7 @@ fn refusals<'a>(builder: &Builder<'a>, cond: Node<'a>, holds: bool) -> Vec<Refus
                     NarrowOp::Admits { needs, .. } => RefTest::kind(needs.rep),
                     NarrowOp::ImpliesDefined { test, .. } => test,
                     NarrowOp::Defined { .. } | NarrowOp::Refers { .. } => RefTest::ANY,
-                    NarrowOp::To(_) | NarrowOp::Exactly(_) | NarrowOp::TagEq(_) | NarrowOp::Constrained { .. } | NarrowOp::Refuses { .. } => return None,
+                    NarrowOp::To(_) | NarrowOp::Exactly(_) | NarrowOp::TagEq(_) | NarrowOp::Constrained { .. } | NarrowOp::Refuses { .. } | NarrowOp::Every { .. } => return None,
                 };
                 Some((f.subject, test, f.read))
             })
@@ -1023,7 +1121,7 @@ impl<'a> Builder<'a> {
                 NarrowOp::TagEq(_) | NarrowOp::Constrained { .. } => continue,
                 // A truth or `blessed` test is no definedness test: `if
                 // ($n)` on a number always defined still decides something.
-                NarrowOp::ImpliesDefined { .. } | NarrowOp::Refers { .. } | NarrowOp::Refuses { .. } => continue,
+                NarrowOp::ImpliesDefined { .. } | NarrowOp::Refers { .. } | NarrowOp::Refuses { .. } | NarrowOp::Every { .. } => continue,
                 // A container token's guard: the reftype it tests.
                 NarrowOp::Admits { needs, .. } => {
                     let container = match needs.rep {
