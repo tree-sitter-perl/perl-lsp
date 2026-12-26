@@ -544,6 +544,7 @@ fn build_pass(
         call_refs: std::collections::HashMap::new(),
         receiver_words: std::collections::HashSet::new(),
         element_key_refs: std::collections::HashMap::new(),
+        keyed_reads: Vec::new(),
         held_literals: Vec::new(),
         element_value_keys: Vec::new(),
         call_sites: Vec::new(),

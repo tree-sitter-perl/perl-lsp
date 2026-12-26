@@ -111,4 +111,28 @@ mod tests {
             serde_json::json!(["count", "create", "find", "find_or_create", "find_or_new", "new", "new_result", "populate", "search", "search_rs", "single", "update", "update_or_create"])
         );
     }
+
+    /// Two values that hold the same are dumped alike, however their lists
+    /// were built: `{ outer => { a => {n=>1}, b => {n=>1} } }` with one list
+    /// under both keys, and with one each.
+    #[test]
+    fn a_dump_does_not_say_which_lists_are_one_allocation() {
+        use crate::model::file_analysis::InferredType as T;
+        use crate::solver::{shared::shared_walk::by_value, value::Held};
+        let hash = |keys: Vec<(&str, T)>| T::HashWithKeys {
+            keys: keys.into_iter().map(|(k, v)| (k.to_string(), Some(Held::new(v)))).collect(),
+            rest: None,
+            form: Default::default(),
+        };
+        let inner = || hash(vec![("n", T::Numeric)]);
+        let one = inner();
+        let shared = hash(vec![("outer", hash(vec![("a", one.clone()), ("b", one)]))]);
+        let apart = hash(vec![("outer", hash(vec![("a", inner()), ("b", inner())]))]);
+        let dump = |t: &T| by_value(|| serde_json::to_value(t)).unwrap();
+        assert_eq!(dump(&shared), dump(&apart));
+        let b = |t: &T| dump(t).pointer("/HashWithKeys/keys/Def/0/1/HashWithKeys/keys/Def/1/1/HashWithKeys/keys").cloned();
+        assert_eq!(b(&apart), Some(serde_json::json!({ "Ref": 0 })));
+        let other = hash(vec![("outer", hash(vec![("a", inner()), ("b", hash(vec![("n", T::String)]))]))]);
+        assert_ne!(dump(&other), dump(&apart));
+    }
 }
