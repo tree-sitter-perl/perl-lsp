@@ -562,6 +562,19 @@ fn cpp_splice_remaps_member_op_span() {
     );
 }
 
+#[cfg(feature = "cpp")]
+#[test]
+fn cpp_splice_remaps_ignore_comments() {
+    let src = "#define LOG emit_log_record_with_a_long_name(1, 2, 3)\nint main() {\n  LOG; g(); // perl-lsp: ignore(use-after-move)\n}\n";
+    let fa = cpp_driver().analyze(src);
+    let [ignore] = &fa.ignores[..] else { panic!("one ignore: {:?}", fa.ignores) };
+    let columns = |s: crate::model::file_analysis::Span| (s.start.row, s.start.column..s.end.column);
+    assert_eq!(columns(ignore.comment), (2, 12..47));
+    assert_eq!(columns(ignore.names[0].span), (2, 32..46));
+    let crate::model::file_analysis::IgnoreCover::Spans(covered) = &ignore.covers else { panic!("{ignore:?}") };
+    assert_eq!(covered.iter().map(|s| columns(*s)).collect::<Vec<_>>(), [(2, 7..11)]);
+}
+
 /// Synthetic single-splice map + skeleton: pin each remaining field family
 /// (`import_sites`, `domain_sites`) through `remap_spans` directly, so a
 /// same-line shift is exercised even where real syntax can't put one (an
