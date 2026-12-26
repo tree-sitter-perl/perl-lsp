@@ -1349,6 +1349,10 @@ impl<'a> Builder<'a> {
         let at_package = self.import_scope_at(assign_node.start_position()).package().to_string();
         let sel_span = node_to_span(glob_node);
         let def_span = node_to_span(assign_node);
+        let written = self.passed_callable(right).filter(|c| c.is(Kind::AnonymousSubroutineExpression)).map(|sub| {
+            let params = self.extract_params(sub);
+            self.ensure_anon_sub_symbol(sub, &params)
+        });
         for name in names {
             let source = pairs.iter().find(|(installed, _)| *installed == name).map(|(_, source)| source.clone());
             // Glob into another package (`*Other::foo = ...`) installs `foo`;
@@ -1384,14 +1388,16 @@ impl<'a> Builder<'a> {
                 Namespace::Language,
                 target_pkg,
             );
-            self.glob_installs.push(alias);
+            self.glob_installs.insert(alias);
             if let Some(source) = source {
                 let spellings = &crate::model::conventions::PERL_SPELLINGS;
                 let (pkg, sub) = match crate::model::file_analysis::split_qualified(&source, spellings) {
                     (Some(prefix), tail) if !prefix.is_empty() => (prefix.to_string(), tail.to_string()),
                     _ => (at_package.clone(), source),
                 };
-                self.glob_aliases.push((alias, pkg, sub));
+                self.glob_aliases.push((alias, super::GlobSource::Named(pkg, sub)));
+            } else if let Some(written) = written {
+                self.glob_aliases.push((alias, super::GlobSource::Written(written)));
             }
         }
     }
@@ -1457,7 +1463,7 @@ impl<'a> Builder<'a> {
                         Namespace::Language,
                         Some(dst_pkg),
                     );
-                    self.glob_installs.push(alias);
+                    self.glob_installs.insert(alias);
                 }
             }
         }
