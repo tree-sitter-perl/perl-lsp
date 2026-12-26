@@ -69,6 +69,11 @@ pub struct MethodSurface {
     /// The names this callable takes as named arguments
     /// (`HashKeyOwner::Input`) — the call-argument completion surface.
     pub input_keys: Vec<String>,
+    /// Each name a call may pass an argument by, with the place that same
+    /// parameter fills when it is passed by place. The rows of what the file
+    /// answers tell a call's arguments by place, so this says what a call by
+    /// name answers.
+    pub names: Vec<(String, Option<u32>)>,
     /// How a call to this ends, as far as this file alone can tell, and
     /// whether it writes the arguments it is handed (`local_ends`). `None`:
     /// nothing the file states, as for a plugin's gated candidate.
@@ -208,6 +213,12 @@ pub enum SurfaceDepth {
     /// Structure only (names, kinds, arity, keys, imports); a member's ends
     /// are left to the reader that asks.
     Equations,
+}
+
+/// `MethodSurface::names` of a callable.
+fn names_of(sym: &crate::model::file_analysis::Symbol) -> Vec<(String, Option<u32>)> {
+    let crate::model::file_analysis::SymbolDetail::Sub { params, .. } = &sym.detail else { return Vec::new() };
+    crate::model::file_analysis::arguments_of(params).filter_map(|(p, place)| Some((p.label()?.to_string(), place))).collect()
 }
 
 /// The stamp a surface of `fa` carries for its equations.
@@ -435,6 +446,7 @@ impl Surface {
                             .map(|a| (a.total, a.required, a.variadic)),
                         hash_keys,
                         input_keys,
+                        names: names_of(sym),
                         ends: solved.then(|| feed.analysis.local_ends(sym.id)),
                     };
                     match sym.package.clone() {
@@ -551,6 +563,7 @@ impl Surface {
                     arity: None,
                     hash_keys: Vec::new(),
                     input_keys: Vec::new(),
+                    names: Vec::new(),
                     ends: None,
                 },
                 returns: mint.witnesses.iter().find_map(|w| match (&w.attachment, &w.payload) {
