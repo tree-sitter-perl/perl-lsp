@@ -9,6 +9,7 @@
 fn id() { "env" }
 
 fn api() { 2 }
+fn language() { "perl" }
 
 fn triggers() { [ #{ UsesModule: "Env" } ] }
 

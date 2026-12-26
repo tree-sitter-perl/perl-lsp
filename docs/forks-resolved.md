@@ -70,7 +70,7 @@ when, why), not the contract.
   (DBIC `has_many`/`add_columns` synthesis) can't fire at build for a result
   class whose `isa DBIx::Class` route runs through a cross-file intermediate
   base (rule #1: index-free builder). The build records the emission as a
-  `GatedEmission` and enrichment re-fires it (`class_isa_prefix` +
+  `GatedEmission` and enrichment re-fires it (`class_descends_from` +
   `apply_gated_emissions`). That makes the OPEN focus file + `--dump-package`
   (enriched overlay) correct. The residual: cross-file goto-def / references
   read the TARGET class's *cached* copy via `whole_present`, which doesn't

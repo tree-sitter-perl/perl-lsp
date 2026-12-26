@@ -20,17 +20,17 @@
 fn id() { "mojo-helpers" }
 
 fn api() { 2 }
+fn language() { "perl" }
 
 fn triggers() {
     [
         #{ UsesModule: "Mojolicious::Lite" },
         #{ UsesModule: "Mojolicious" },
-        #{ ClassIsa: "Mojolicious" },
-        // Mojo plugins are the canonical place to register helpers
-        // (`sub register ($self, $app, $conf) { $app->helper(...) }`),
+        // Apps and plugins. A plugin is the canonical place to register
+        // helpers (`sub register ($self, $app, $conf) { $app->helper(...) }`),
         // and a plugin package is rarely a Mojolicious subclass itself.
-        // Without this, every helper defined in a plugin stays dark.
-        #{ ClassIsa: "Mojolicious::Plugin" },
+        // Without them, every helper defined in a plugin stays dark.
+        #{ ClassUnder: "Mojolicious" },
     ]
 }
 
@@ -87,10 +87,10 @@ fn patterns() {
 ]
 (#eq? @verb "helper"))
 `,
-            bind_args: #{ of: "args", names: ["name", "callback"] },
+            bind_args: #{ of: "args", names: #{ name: #{ from_start: 0 }, callback: #{ from_start: 1 } } },
             projections: #{
                 name: ["str", "strs"],
-                callback: ["sub_params", "callable_edge"],
+                callback: ["sub_params"],
             },
             expect: [
                 #{ src: "$app->helper(current_user => sub { my ($c) = @_; });", matches: 1,
@@ -174,8 +174,8 @@ fn helper_emissions(m, name, params, name_span, cb) {
 
     if segments.len() == 1 {
         // Simple helper: ONE Method on the canonical entry class.
-        // `return_via_call` lifts the helper's return from calling
-        // the callback value, read at query time — a literal in the
+        // The helper IS its callback (`callable`): it returns what
+        // calling the value returns, read at query time — a literal in the
         // arg slot (`helper(name => sub { ... })`), a rebound scalar
         // (`my $sub = sub { ... }; helper(name => $sub)`) or `\&name`.
         // Lets `$c->name->method` chain on a helper that returns a
@@ -194,10 +194,7 @@ fn helper_emissions(m, name, params, name_span, cb) {
                 params: params,
                 is_method: true,
                 return_type: (),
-                return_via_call: #{ Expr: cb.span },
-                // The helper IS its callback: a call of the helper passes
-                // the callback's keys.
-                callable: cb.callable_edge,
+                callable: cb.span,
                 doc: (),
                 on_class: app_surface,
                 display: "Helper",
@@ -225,9 +222,8 @@ fn helper_emissions(m, name, params, name_span, cb) {
         out += #{
             MethodCallRef: #{
                 method_name: name,
-                invocant: app_surface,
+                receiver: #{ Class: app_surface },
                 span: name_span,
-                invocant_span: (),
             }
         };
         return out;
@@ -313,7 +309,7 @@ fn helper_emissions(m, name, params, name_span, cb) {
             verb: m.captures.verb.text,
             hide_in_outline: false,
             outline_label: name,
-            callable: cb.callable_edge,
+            callable: cb.span,
         }
     };
 
@@ -372,9 +368,8 @@ fn helper_emissions(m, name, params, name_span, cb) {
     out += #{
         MethodCallRef: #{
             method_name: leaf,
-            invocant: owner_class,
+            receiver: #{ Class: owner_class },
             span: name_span,
-            invocant_span: (),
         }
     };
 
