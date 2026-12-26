@@ -615,10 +615,8 @@ impl<'a> Builder<'a> {
     /// own declaration span), and a flattening element (`@list`, `%$h`) is
     /// skipped as one unit, so the pairs after it stay aligned.
     pub(super) fn accumulate_constant_block(&mut self, hash: Node<'a>) {
-        let mut children = Vec::new();
-        crate::cst::flatten_list(crate::cst::literal_body(hash), &mut children);
         let mut decls: Vec<(String, Span, Vec<String>)> = Vec::new();
-        for item in crate::cst::pair_items(&children, crate::cst::Spreads::AsUnits, self.source) {
+        for item in crate::cst::pair_units(hash, self.source) {
             let (key, value) = match item {
                 crate::cst::PairItem::Pair(k, v) => (k, Some(v)),
                 crate::cst::PairItem::Dangling(k) => (k, None),
@@ -763,12 +761,59 @@ impl<'a> Builder<'a> {
     /// `cst::string_list`; this wrapper supplies the constant-folding
     /// hook for bareword / `@list` elements, which needs builder state.
     pub(super) fn extract_string_list(&self, node: Node<'a>) -> Vec<(String, Span)> {
-        crate::cst::string_list(node, self.source, &mut |n| {
-            let Ok(text) = n.utf8_text(self.source) else { return vec![] };
-            let Some(values) = self.resolve_constant_strings(text, n) else { return vec![] };
-            let span = node_to_span(n);
-            values.into_iter().map(|v| (v, span)).collect()
-        })
+        crate::cst::string_list(node, self.source, &mut |n| self.fold_list_item(n))
+    }
+
+    /// The strings a list item that is no literal stands for: a constant's or
+    /// an array's, a literal hash's keys or values, or a list's in another
+    /// order. Each is spanned by the item itself.
+    pub(super) fn fold_list_item(&self, item: Node<'a>) -> Vec<(String, Span)> {
+        use crate::model::file_analysis::ListOp;
+        let list_op = match item.kind_of() {
+            Kind::SortExpression => item.field(Field::List).map(|list| (ListOp::Sort, list)),
+            Kind::Bareword | Kind::AutoquotedBareword | Kind::Array => None,
+            _ => self.list_op_call(item),
+        };
+        let values = match list_op {
+            Some((ListOp::Sort, list)) => self.extract_string_names(list),
+            Some((ListOp::Reverse, list)) => self.extract_string_names(list).into_iter().rev().collect(),
+            Some((op @ (ListOp::Keys | ListOp::Values), hash)) => self.fold_hash_view(op, hash),
+            Some(_) => Vec::new(),
+            None => item
+                .utf8_text(self.source)
+                .ok()
+                .and_then(|text| self.resolve_constant_strings(text, item))
+                .unwrap_or_default(),
+        };
+        let span = node_to_span(item);
+        values.into_iter().map(|v| (v, span)).collect()
+    }
+
+    /// The keys or the values of a hash written out as a literal, read
+    /// through the variable holding it (`keys %h`, `keys %$h`). A key or a
+    /// value that is computed names nothing and is left out.
+    fn fold_hash_view(&self, op: crate::model::file_analysis::ListOp, hash: Node<'a>) -> Vec<String> {
+        use crate::model::file_analysis::ListOp;
+        use crate::cst::{Element, PairItem};
+        let holder = crate::cst::deref_operand_expr(hash).unwrap_or(hash);
+        let literal = holder.utf8_text(self.source).ok().and_then(|name| self.resolve_constant_hash(name, hash));
+        let Some(literal) = literal else { return Vec::new() };
+        let mut out = Vec::new();
+        for item in crate::cst::pair_units(literal, self.source) {
+            let (key, value) = match item {
+                PairItem::Pair(k, v) => (k, Some(v)),
+                PairItem::Dangling(k) => (k, None),
+                PairItem::Spread(_) => continue,
+            };
+            let named = if op == ListOp::Keys { Some(key) } else { value };
+            match named {
+                Some(Element::Word { text, .. }) => out.push(text),
+                Some(Element::Node(n)) if n.is(Kind::AutoquotedBareword) => out.extend(self.extract_node_string(n)),
+                Some(Element::Node(n)) => out.extend(self.enumerate_string_values(n)),
+                None => {}
+            }
+        }
+        out
     }
 
     /// Flatten a DSL call's args to `(name, span)` for the `list` projection.
@@ -785,11 +830,7 @@ impl<'a> Builder<'a> {
                     Err(_) => vec![],
                 };
             }
-            // plain bareword / @array: a genuine value — fold via constants.
-            let Ok(text) = n.utf8_text(self.source) else { return vec![] };
-            let Some(values) = self.resolve_constant_strings(text, n) else { return vec![] };
-            let span = node_to_span(n);
-            values.into_iter().map(|v| (v, span)).collect()
+            self.fold_list_item(n)
         })
     }
 
@@ -1185,12 +1226,7 @@ impl<'a> Builder<'a> {
                 residue = true;
                 continue;
             }
-            let (v, r) = crate::cst::string_list_with_residue(value, self.source, &mut |n| {
-                let Ok(text) = n.utf8_text(self.source) else { return vec![] };
-                let Some(values) = self.resolve_constant_strings(text, n) else { return vec![] };
-                let span = node_to_span(n);
-                values.into_iter().map(|v| (v, span)).collect()
-            });
+            let (v, r) = crate::cst::string_list_with_residue(value, self.source, &mut |n| self.fold_list_item(n));
             residue |= r;
             named.extend(v.into_iter().map(|(s, _)| s));
         }
@@ -1359,6 +1395,7 @@ impl<'a> Builder<'a> {
                 match fold {
                     ConstFold::Literal(text, span) => self.write_constant_literal(&var, at, text, span),
                     ConstFold::Values(values) => self.write_constant(&var, at, values),
+                    ConstFold::Hash(literal) => self.write_constant_hash(&var, at, literal),
                     ConstFold::Callable(callable) => self.write_constant_callable(&var, at, callable),
                 }
             }
@@ -1443,7 +1480,7 @@ impl<'a> Builder<'a> {
 
     /// The fold a plain `VAR = RHS` binds: a scalar takes one string literal
     /// (keeping its span for rename) or a fully foldable interpolation, an
-    /// array the RHS's string list. Anything else is `Values(None)`, a write
+    /// array the RHS's string list, a hash its literal pairs. Anything else is `Values(None)`, a write
     /// the fold can't name.
     fn plain_write_fold(&self, var: &str, node: Node<'a>) -> ConstFold<'a> {
         let rhs = self.assignment_rhs(node);
@@ -1451,9 +1488,13 @@ impl<'a> Builder<'a> {
             return ConstFold::Values(rhs.map(|r| self.extract_string_names(r)));
         }
         if !var.starts_with('$') {
-            return ConstFold::Values(None);
+            return match rhs {
+                Some(right) if crate::cst::is_list_literal(right) || right.is(Kind::QuotedWordList) => ConstFold::Hash(right),
+                _ => ConstFold::Values(None),
+            };
         }
         match rhs {
+            Some(right) if right.is(Kind::AnonymousHashExpression) => ConstFold::Hash(right),
             Some(right) if right.is(Kind::InterpolatedStringLiteral) => {
                 ConstFold::Values(Some(self.try_fold_interpolated_string(right)))
             }
@@ -1802,6 +1843,8 @@ enum ConstFold<'a> {
     Literal(String, Span),
     Values(Option<Vec<String>>),
     Callable(Node<'a>),
+    /// A hash written out as a literal: its pair list or `{…}`.
+    Hash(Node<'a>),
 }
 
 /// The kinds a sub or method declaration carries.

@@ -121,3 +121,30 @@ fn qualified_and_our_spellings_are_one_package_variable() {
     );
     assert_eq!(call_rows(&fa, "x"), vec![2]);
 }
+
+/// The named methods `Lib` has after `body`, sorted.
+fn installed(body: &str) -> Vec<String> {
+    let fa = build_fa(&format!("package Lib;\nmy %h = (get => 1, 'put', 2);\nmy $r = {{ get => 'got', put => 'set' }};\n{body}\n"));
+    let mut names: Vec<String> =
+        fa.symbols().iter().filter(|s| matches!(s.kind, SymKind::Sub | SymKind::Method) && s.name != "(anon)").map(|s| s.name.clone()).collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_loop_over_a_literal_hash_installs_each_name() {
+    let both = ["get", "put"];
+    assert_eq!(installed("for my $m (keys %h) { *$m = sub { 1 } }"), both);
+    assert_eq!(installed("for my $m (reverse sort { $a cmp $b } keys(%h)) { *{\"Lib::$m\"} = sub { 1 } }"), both);
+    assert_eq!(installed("*$_ = sub { 1 } for keys %$r;"), both);
+    assert_eq!(installed("my @names = keys %h; for my $m (@names) { *$m = sub { 1 } }"), both);
+    assert_eq!(installed("for my $m (values %{$r}) { *$m = sub { 1 } }"), ["got", "set"]);
+    assert_eq!(installed("my %w = qw(a 1 b 2); for my $m (keys %w) { *$m = sub { 1 } }"), ["a", "b"]);
+}
+
+#[test]
+fn a_computed_key_and_a_hash_written_again_name_nothing() {
+    assert_eq!(installed("my %c = (name() => 1, %h, last => 2); for my $m (keys %c) { *$m = sub { 1 } }"), ["last"]);
+    assert!(installed("%h = load(); for my $m (keys %h) { *$m = sub { 1 } }").is_empty());
+    assert!(installed("for my $m (scalar keys %h) { *$m = sub { 1 } }").is_empty());
+}
