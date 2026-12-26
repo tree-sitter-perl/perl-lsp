@@ -70,3 +70,38 @@ fn a_walk_over_php_files_works_out_a_shared_receiver_once() {
     let stats = ResolutionSession::stats().expect("the session is open");
     assert_eq!((stats.consults, stats.hits), (1, 2), "`Maker::make` consulted once, read twice more");
 }
+
+/// A call whose receiver is typed by a dependency nobody loaded yet is a
+/// reference like any other: a walk that waits asks for the dependency and
+/// lists the call, where one that does not wait can only leave it out.
+#[test]
+fn a_waiting_walk_lists_a_call_typed_by_a_dependency_not_loaded_yet() {
+    use crate::index::open_docs::{FileKey, OpenDocs};
+    use crate::index::resolve::{resolve, OverrideScope};
+    use crate::util::canonical_path::{CanonicalPath, WorkspaceRoot};
+    let base = std::env::temp_dir().join(format!("pl-walk-waits-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(base.join("lib")).unwrap();
+    std::fs::create_dir_all(base.join("proj")).unwrap();
+    let base = CanonicalPath::resolve(base).into_path_buf();
+    std::fs::write(base.join("lib/Maker.pm"), "package Maker;\nsub make { return Mine->new }\n1;\n").unwrap();
+
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    idx.set_search_roots_for_test(&[base.join("lib")]);
+    idx.set_workspace_root(Some(&WorkspaceRoot::resolve(base.join("proj"))));
+    idx.wait_idle();
+    let mine = parse("package Mine;\nsub new { bless {}, shift }\nsub go { 1 }\n1;\n");
+    let user = parse("package User;\nMaker->make->go;\n1;\n");
+    idx.register_workspace_module(base.join("proj/Mine.pm"), std::sync::Arc::new(mine.clone()));
+    idx.register_workspace_module(base.join("proj/User.pm"), std::sync::Arc::new(user));
+
+    let docs = OpenDocs::new();
+    let origin = FileKey::Path(CanonicalPath::resolve(base.join("proj/Mine.pm")));
+    let rows = || {
+        let set = resolve(&docs, &mine, origin.clone(), tree_sitter::Point::new(2, 5), Some(&idx), OverrideScope::default());
+        set.references().iter().map(|l| l.span.start.row).collect::<Vec<_>>()
+    };
+    assert_eq!(rows(), [2], "only the declaration: `Maker` has not landed");
+    assert_eq!(idx.waiting(rows), [2, 1], "the walk asked for `Maker` and waited");
+    let _ = std::fs::remove_dir_all(&base);
+}

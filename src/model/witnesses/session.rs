@@ -272,6 +272,20 @@ impl ResolutionSession {
         })
     }
 
+    /// Run `wait` without spending the open session's time: the budget
+    /// bounds what the walk works out, not how long a dependency takes to
+    /// land.
+    pub fn off_the_clock<R>(wait: impl FnOnce() -> R) -> R {
+        let from = std::time::Instant::now();
+        let out = wait();
+        SESSION.with(|s| {
+            if let Some(deadline) = s.borrow_mut().as_mut().and_then(|st| st.walk.deadline.as_mut()) {
+                *deadline += from.elapsed();
+            }
+        });
+        out
+    }
+
     /// `enter`, with the receiver memo switched on for the session — the
     /// open one when this nests. For a walk that stamps a file and then
     /// reads its receivers again (enrich, then lint).

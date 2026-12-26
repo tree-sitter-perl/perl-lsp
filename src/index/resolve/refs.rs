@@ -779,7 +779,7 @@ fn walk_refs(
     let mut covered_paths: std::collections::HashSet<CanonicalPath> = std::collections::HashSet::new();
     // An open doc reached through a symlinked root must shadow its own
     // persisted generation, so it claims the spelling candidate rows carry.
-    let mut cover = |url: &Url, doc: &crate::index::document::Document| {
+    let mut cover = |url: &Url, doc: &crate::index::open_docs::OpenView| {
         if url.to_file_path().is_ok() {
             covered_paths.insert(doc.canonical_path.clone());
         }
