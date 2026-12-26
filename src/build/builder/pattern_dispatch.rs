@@ -15,7 +15,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 
 use tree_sitter::{
-    CaptureQuantifier, Node, Query, QueryCursor, QueryPredicateArg, StreamingIterator,
+    CaptureQuantifier, Node, Query, QueryPredicateArg,
 };
 
 use crate::model::file_analysis::{ReceiverIsa, RefBinding, Span, TriggerGate};
@@ -25,6 +25,7 @@ use super::{node_to_span, Builder};
 use crate::cst::{perl::Kind, NodeExt};
 use crate::build::query_extract::Capture;
 use crate::build::query_predicates::admits;
+use crate::build::query_run::{each_match, From};
 
 /// A `#receiver-isa?` deferred predicate on a pattern: NOT a match-time
 /// filter (receiver isa is a cross-file, query-time question — see
@@ -238,11 +239,9 @@ pub(crate) fn verify_pattern_expects(spec: &PatternSpec) -> Result<(), String> {
         let mut texts: HashMap<String, String> = HashMap::new();
         let syntax = std::cell::OnceCell::new();
         {
-            let mut cursor = QueryCursor::new();
-            let mut it = cursor.matches(query, tree.root_node(), ex.src.as_bytes());
-            while let Some(m) = it.next() {
+            each_match(query, tree.root_node(), ex.src.as_bytes(), From::Tree, |m| {
                 if !admits(query, m, || syntax.get_or_init(|| crate::cst::SyntaxForest::new(tree.root_node()))) {
-                    continue;
+                    return;
                 }
                 count += 1;
                 let text = |n: Node<'_>| n.utf8_text(ex.src.as_bytes()).unwrap_or("").to_string();
@@ -255,7 +254,7 @@ pub(crate) fn verify_pattern_expects(spec: &PatternSpec) -> Result<(), String> {
                         }
                     }
                 }
-            }
+            });
         }
         if count != ex.matches {
             return Err(format!(
@@ -309,15 +308,6 @@ fn union_span(caps: &[(u32, Node<'_>)]) -> Span {
 // the whole translation. `receiver_gate_for` reads
 // `general_predicates(pattern_index)` on the same pair.
 // ---------------------------------------------------------------------------
-
-/// `PERL_LSP_PD_NO_COMBINE=1` forces the per-spec traversals. The permanent
-/// escape hatch: if a future pattern turns out not to compose, this restores
-/// the old behaviour without a revert, and it is what the equivalence harness
-/// runs as its control arm.
-fn combine_disabled() -> bool {
-    static OFF: OnceLock<bool> = OnceLock::new();
-    *OFF.get_or_init(|| std::env::var("PERL_LSP_PD_NO_COMBINE").as_deref() == Ok("1"))
-}
 
 /// Eligible walk-phase specs, in registry order, paired with their compiled
 /// query. A spec whose own query fails to compile is DROPPED here and logged —
@@ -422,35 +412,6 @@ impl CombinedWalk<'_> {
     }
 }
 
-thread_local! {
-    /// Combine mode pinned for the current build, overriding the env gate.
-    /// Mirrors `walk::with_walk_mode` — it is what lets an equivalence check
-    /// build the same file both ways inside one process.
-    static COMBINE_FORCED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
-}
-
-pub(crate) fn combine_forced() -> Option<bool> {
-    COMBINE_FORCED.with(|c| c.get())
-}
-
-/// Run `f` with combine mode pinned. Restores the previous setting after.
-#[cfg(test)]
-pub(crate) fn with_combine<R>(combined: bool, f: impl FnOnce() -> R) -> R {
-    let prev = COMBINE_FORCED.with(|c| c.replace(Some(combined)));
-    let out = f();
-    COMBINE_FORCED.with(|c| c.set(prev));
-    out
-}
-
-/// `PERL_LSP_PD_EQUIV=1` — check both collection paths agree on every round of
-/// every file. Unlike the whole-analysis net this one runs in release builds,
-/// because the bar is equivalence over the CORPUS and the corpus is only
-/// reachable from the CLI.
-pub(crate) fn collection_equiv_enabled() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("PERL_LSP_PD_EQUIV").as_deref() == Ok("1"))
-}
-
 /// The registry's combined query, derived once and cached ON the registry.
 ///
 /// Deriving it means joining every spec source and hashing the result to look
@@ -462,9 +423,6 @@ pub(crate) fn collection_equiv_enabled() -> bool {
 ///
 /// `None` = use the per-spec path.
 fn combined_walk<'r>(registry: &'r crate::build::plugin::PluginRegistry, walk: &[WalkQuery]) -> Option<CombinedWalk<'r>> {
-    if !combine_forced().unwrap_or(!combine_disabled()) {
-        return None;
-    }
     // Owned, so the derivation can run on another thread: the source text
     // plus each spec's pattern count is everything the concatenation needs.
     let parts: Vec<(String, usize)> = walk.iter().map(|w| (w.source.to_string(), w.query.pattern_count())).collect();
@@ -510,7 +468,6 @@ fn flow_matches_of<'t>(
 /// `@flow` document, which rides the same traversal (always last, so the
 /// plugin specs keep their ordinals).
 struct WalkQuery<'p> {
-    name: &'p str,
     source: &'p str,
     query: &'static Query,
 }
@@ -520,8 +477,8 @@ fn walk_queries<'p>(specs: &[(&dyn plugin::FrameworkPlugin, &'p PatternSpec, &'s
     let (flow, _) = super::flow_query();
     specs
         .iter()
-        .map(|(_, spec, q)| WalkQuery { name: spec.name.as_str(), source: spec.query.as_str(), query: *q })
-        .chain(std::iter::once(WalkQuery { name: "flow.scm", source: super::flow_source(), query: flow }))
+        .map(|(_, spec, q)| WalkQuery { source: spec.query.as_str(), query: *q })
+        .chain(std::iter::once(WalkQuery { source: super::flow_source(), query: flow }))
         .collect()
 }
 
@@ -550,25 +507,20 @@ impl<'a> Builder<'a> {
         let replaced = |caps: &[(u32, Node<'a>)]| caps.iter().any(|(_, n)| self.syntax.is_replaced(*n));
         let mut run = |root: Node<'a>, check: bool| {
             let mut out: Vec<FileMatch<'a>> = Vec::new();
-            let mut cursor = QueryCursor::new();
-            {
-                let mut it = cursor.matches(query, root, self.source);
-                while let Some(m) = it.next() {
-                    if !keep(m) {
-                        continue;
-                    }
-                    let caps: Vec<(u32, Node<'a>)> =
-                        m.captures
-                            .iter()
-                            .map(|cap| (cap.index, crate::cst::captured_value(self.syntax.parent_raw(cap.node), cap.node)))
-                            .collect();
-                    if caps.is_empty() || (check && replaced(&caps)) {
-                        continue;
-                    }
-                    out.push((m.pattern_index, caps));
+            exceeded |= each_match(query, root, self.source, From::Tree, |m| {
+                if !keep(m) {
+                    return;
                 }
-            }
-            exceeded |= cursor.did_exceed_match_limit();
+                let caps: Vec<(u32, Node<'a>)> = m
+                    .captures
+                    .iter()
+                    .map(|cap| (cap.index, crate::cst::captured_value(self.syntax.parent_raw(cap.node), cap.node)))
+                    .collect();
+                if caps.is_empty() || (check && replaced(&caps)) {
+                    return;
+                }
+                out.push((m.pattern_index, caps));
+            });
             out
         };
         let mut injections = self.syntax.injections().peekable();
@@ -617,12 +569,7 @@ impl<'a> Builder<'a> {
                 for m in all {
                     buckets[c.owner_of(m.0)].push(m);
                 }
-                let out: Vec<SpecMatches<'a>> =
-                    buckets.into_iter().map(|b| (c.query, b)).collect();
-                if collection_equiv_enabled() {
-                    self.assert_collections_agree(walk, c, &out);
-                }
-                return out;
+                return buckets.into_iter().map(|b| (c.query, b)).collect();
             }
             log::error!(
                 "combined walk-pattern cursor exceeded its match limit;                  falling back to per-spec traversal for this round"
@@ -644,79 +591,6 @@ impl<'a> Builder<'a> {
                 (q, out)
             })
             .collect()
-    }
-
-    /// `PERL_LSP_PD_EQUIV=1` — assert the combined traversal reproduces the
-    /// per-spec traversals exactly, on every round of every file.
-    ///
-    /// Element-wise rather than set-wise, and this is the whole point: the
-    /// dispatch loop below is a pure function of (spec order, per-spec match
-    /// list, builder state). If the match lists agree element for element at
-    /// the start of every round, the dispatch is identical by construction —
-    /// same emissions, same order, same state evolution, inductively across
-    /// rounds. A set comparison would agree while the order differed, and
-    /// emission order is exactly what this change could break.
-    ///
-    /// Three things are checked per match, and they are the three that the
-    /// combined query renumbers:
-    ///   - the pattern index, RELATIVE to the spec's start offset,
-    ///   - each capture's NAME (indices are global to the combined query),
-    ///   - each capture's quantifier, which decides `Many` vs `One` in
-    ///     `build_match_context`.
-    fn assert_collections_agree(
-        &self,
-        walk: &[WalkQuery],
-        combined: &CombinedWalk,
-        got: &[SpecMatches<'a>],
-    ) {
-        let want = self.collect_walk_matches(walk, None, None);
-        let names = combined.query.capture_names();
-        for (i, (w, ((_, a), (_, b)))) in walk.iter().zip(got.iter().zip(want.iter())).enumerate() {
-            let q = w.query;
-            let local_names = q.capture_names();
-            let bad = |what: &str| {
-                crate::util::ghost_stats::count("pd.equiv.mismatch");
-                panic!(
-                    "pattern-combine divergence in `{}`: {what}\n\
-                     combined: {:?}\n per-spec: {:?}",
-                    w.name,
-                    a.iter().map(|(pi, c)| (*pi, c.len())).collect::<Vec<_>>(),
-                    b.iter().map(|(pi, c)| (*pi, c.len())).collect::<Vec<_>>(),
-                );
-            };
-            if a.len() != b.len() {
-                bad(&format!("{} matches vs {}", a.len(), b.len()));
-            }
-            for ((gpi, gcaps), (lpi, lcaps)) in a.iter().zip(b.iter()) {
-                if gpi - combined.starts[i] != *lpi {
-                    bad(&format!(
-                        "pattern index {gpi} - offset {} != {lpi}",
-                        combined.starts[i]
-                    ));
-                }
-                if gcaps.len() != lcaps.len() {
-                    bad(&format!("{} captures vs {}", gcaps.len(), lcaps.len()));
-                }
-                let gq = combined.query.capture_quantifiers(*gpi);
-                let lq = q.capture_quantifiers(*lpi);
-                for ((gix, gnode), (lix, lnode)) in gcaps.iter().zip(lcaps.iter()) {
-                    if gnode.id() != lnode.id() {
-                        bad("captured a different node");
-                    }
-                    if names.get(*gix as usize) != local_names.get(*lix as usize) {
-                        bad(&format!(
-                            "capture name {:?} vs {:?}",
-                            names.get(*gix as usize),
-                            local_names.get(*lix as usize)
-                        ));
-                    }
-                    if gq.get(*gix as usize) != lq.get(*lix as usize) {
-                        bad("capture quantifier differs");
-                    }
-                }
-            }
-        }
-        crate::util::ghost_stats::count("pd.equiv.file_round_ok");
     }
 
     /// Run every plugin's declared patterns over the tree and dispatch
@@ -1307,7 +1181,7 @@ impl<'a> Builder<'a> {
                 .collect();
         }
         if wants("isa") {
-            data.isa = self.isa_type_in_option_tail(node);
+            data.isa = self.isa_type_in_option_tail(node).map(crate::model::witnesses::StatedType::for_plugin);
         }
         if wants("call_name") {
             data.call_name = self.invocant_call_name(node);

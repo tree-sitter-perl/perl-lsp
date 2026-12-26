@@ -206,17 +206,17 @@ fn diff_emissions(baseline: &FileAnalysis, with_plugin: &FileAnalysis, plugin_id
     // Symbols — namespace-tagged, so filter by id.
     let symbols: Vec<Value> = with_plugin
         .symbols()
-        .iter()
+        .every()
         .filter(|s| matches!(&s.namespace, Namespace::Framework { id } if id == plugin_id))
-        .map(symbol_to_snapshot)
+        .map(|s| symbol_to_snapshot(with_plugin, s))
         .collect();
 
     // Refs — diff by (kind, span, target_name).
     let baseline_ref_keys: std::collections::HashSet<String> =
-        baseline.refs().iter().map(ref_key).collect();
+        baseline.refs().every().map(ref_key).collect();
     let refs: Vec<Value> = with_plugin
         .refs()
-        .iter()
+        .every()
         .filter(|r| !baseline_ref_keys.contains(&ref_key(r)))
         .map(ref_to_snapshot)
         .collect();
@@ -320,7 +320,7 @@ fn diff_emissions(baseline: &FileAnalysis, with_plugin: &FileAnalysis, plugin_id
     })
 }
 
-fn symbol_to_snapshot(s: &Symbol) -> Value {
+fn symbol_to_snapshot(analysis: &FileAnalysis, s: &Symbol) -> Value {
     let mut entry = json!({
         "name": s.name,
         "kind": format!("{:?}", s.kind),
@@ -336,16 +336,16 @@ fn symbol_to_snapshot(s: &Symbol) -> Value {
     }
     use crate::model::file_analysis::SymbolDetail;
     match &s.detail {
-        SymbolDetail::Sub { params, is_method, opaque_return, .. } => {
+        SymbolDetail::Sub { is_method, opaque_return, .. } => {
             // `return_type` was a `SymbolDetail` field; D1 of the
             // bag-residual refactor moved it to the bag. The snapshot
             // omits it from the symbol-shape dump — callers that
             // need return-type info can read the bag separately.
             entry["detail"] = json!({
                 "kind": "Sub",
-                "params": params.iter().map(|p| json!({
+                "params": analysis.params_of(s).iter().map(|p| json!({
                     "name": p.name,
-                    "is_invocant": p.is_invocant,
+                    "is_invocant": p.is_invocant(),
                     "is_slurpy": p.pass.is_rest(),
                     "default": p.default,
                 })).collect::<Vec<_>>(),
@@ -362,7 +362,7 @@ fn symbol_to_snapshot(s: &Symbol) -> Value {
                 "dispatchers": dispatchers,
                 "params": params.iter().map(|p| json!({
                     "name": p.name,
-                    "is_invocant": p.is_invocant,
+                    "is_invocant": p.is_invocant(),
                     "is_slurpy": p.pass.is_rest(),
                 })).collect::<Vec<_>>(),
                 "display": format!("{:?}", s.presentation.display.unwrap_or_default()),
