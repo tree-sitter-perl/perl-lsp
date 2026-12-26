@@ -88,23 +88,23 @@ fn dispatch_verbs() {
 fn triggers() {
     [
         // Fire wherever Minion is in play. `use Minion;` covers
-        // standalone scripts; `ClassIsa: "Minion"` handles subclasses.
+        // standalone scripts; `ClassUnder: "Minion"` handles subclasses
+        // and jobs (`Minion::Job`).
         // Mojolicious plugin loads (`$app->plugin('Minion', ...)`)
         // generally don't `use Minion`, but the receiver type will
         // still be Minion once typed, and the per-method receiver
         // check below gates us on that.
         #{ UsesModule: "Minion" },
-        #{ ClassIsa: "Minion" },
+        #{ ClassUnder: "Minion" },
         // Lite apps commonly load Minion via the plugin system — fire
         // there too and rely on method-name + receiver checks.
         #{ UsesModule: "Mojolicious::Lite" },
         #{ UsesModule: "Mojolicious" },
-        #{ ClassIsa: "Mojolicious" },
-        // Tasks are most often registered in a Mojo plugin's `register`
+        // Apps, and plugins: tasks are most often registered in a Mojo plugin's `register`
         // (`$app->minion->add_task(...)`), whose package isn't a Minion
         // or Mojolicious subclass. The receiver-type gate below still
         // confirms it's a Minion call.
-        #{ ClassIsa: "Mojolicious::Plugin" },
+        #{ ClassUnder: "Mojolicious" },
     ]
 }
 

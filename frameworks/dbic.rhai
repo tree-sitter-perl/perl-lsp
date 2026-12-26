@@ -14,7 +14,7 @@
 // The declarator verbs live in the pattern's #any-of?; the flat arg
 // names arrive via the `list` projection on the @args capture (the
 // pattern-era `arg_names`). This plugin owns the verb vocabulary.
-// `ClassIsa("DBIx::Class")` scopes synthesis to result classes at
+// `ClassUnder("DBIx::Class")` scopes synthesis to result classes at
 // any depth. `load_components` parent registration stays core (generic mixin
 // machinery). `overrides` state what the resultset's verbs return under
 // each demand, so `$rs->search->find->col` and `my ($a) = $rs->all` compose;
@@ -26,7 +26,7 @@ fn api() { 2 }
 fn language() { "perl" }
 
 fn triggers() {
-    [ #{ ClassIsa: "DBIx::Class" } ]
+    [ #{ ClassUnder: "DBIx::Class" } ]
 }
 
 fn patterns() {

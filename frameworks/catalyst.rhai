@@ -3,7 +3,7 @@
 // Two detection contexts covered:
 //   * Catalyst app class    — `use Catalyst qw(...)` or `use Catalyst;`
 //   * Catalyst controllers  — `use parent 'Catalyst::Controller'` /
-//     `use base 'Catalyst::Controller'` / ClassIsa: Catalyst::Controller
+//     `use base 'Catalyst::Controller'` / ClassUnder: Catalyst
 //
 // PRIMARY GOAL: typing of Catalyst's context object `$c` and its
 // accessor family inside action methods.
@@ -69,14 +69,10 @@ fn triggers() {
     [
         // App classes: `use Catalyst` or `use Catalyst::Plugin::*`
         #{ UsesModule: "Catalyst" },
-        // Controller subclasses — the most common context for `$c`
-        #{ ClassIsa: "Catalyst::Controller" },
-        // Catalyst::Model / View subclasses also carry `$c` in
-        // any actions they define, and inherit the component accessor family.
-        #{ ClassIsa: "Catalyst::Model" },
-        #{ ClassIsa: "Catalyst::View" },
-        #{ ClassIsa: "Catalyst::Action" },
-        #{ ClassIsa: "Catalyst" },
+        // Controller subclasses, the most common context for `$c`. Models,
+        // views and actions also carry `$c` in any actions they define, and
+        // inherit the component accessor family.
+        #{ ClassUnder: "Catalyst" },
         // Direct `use` of the common controller base classes.
         #{ UsesModule: "Catalyst::Controller" },
         #{ UsesModule: "Catalyst::Controller::REST" },

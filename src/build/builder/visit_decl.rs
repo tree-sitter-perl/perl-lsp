@@ -1485,7 +1485,10 @@ impl<'a> Builder<'a> {
                 attachment: crate::model::witnesses::WitnessAttachment::Variable { name: variable, scope },
                 source: crate::model::witnesses::WitnessSource::Builder("param_types".into()),
                 payload: crate::model::witnesses::WitnessPayload::Where {
-                    question: Box::new(crate::model::file_analysis::Question::Isa { class: package, ancestor: in_role }),
+                    question: Box::new(crate::model::file_analysis::Question::Descends {
+                        class: package,
+                        tests: vec![crate::model::file_analysis::AncestorTest::Is(in_role)],
+                    }),
                     then: Box::new(StatedType::class(class).into()),
                     otherwise: None,
                 },

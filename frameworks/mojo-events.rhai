@@ -33,7 +33,7 @@ fn triggers() {
         // receiver's class, read where the file is read; a receiver nothing
         // types owns its handlers under no class, so a stray `$x->on('e',
         // sub)` matches no `emit`.
-        #{ ClassIsa: "Mojolicious::Plugin" },
+        #{ ClassUnder: "Mojolicious::Plugin" },
     ]
 }
 
