@@ -399,12 +399,15 @@ impl Declared {
 
 impl CallSite {
     fn in_scope(&self, target: &TargetRef, scope: Option<&str>) -> bool {
+        // A free name lands in a namespace. One that lands on a method's local
+        // carries the method's class, and is no use of a member of it.
+        if let Some(landed) = &self.landed {
+            let member = matches!(target.kind, TargetKind::Method { .. }) || target.method_classes.contains(landed);
+            return !member && landed == scope.unwrap_or_default();
+        }
         // Under Hierarchy a call into ANY family class matches; Dispatch
         // keeps the strict single scope.
         let in_family = |c: &str| target.scope == OverrideScope::Hierarchy && target.method_classes.contains(c);
-        if let Some(landed) = &self.landed {
-            return landed == scope.unwrap_or_default() || in_family(landed);
-        }
         // Relative lookup is for namespace-scoped subs only: a Method
         // target's scope is a CLASS, which an unqualified call can't look
         // into from outside.
