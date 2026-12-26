@@ -77,7 +77,10 @@ fn dispatch_verbs() {
                  "perform_jobs_in_foreground", "foreground"];
     let out = [];
     for v in verbs {
-        out += #{ verb: v, target_class: "Minion", owner_class: "Minion", place: #{ from_start: 0 } };
+        out += #{
+            slot: #{ target: #{ Method: #{ class: "Minion", name: v } }, place: #{ from_start: 0 } },
+            owner: "Minion",
+        };
     }
     out
 }

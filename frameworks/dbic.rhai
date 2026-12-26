@@ -67,13 +67,21 @@ fn patterns() {
 // Resultset/row verbs whose FIRST hashref arg is keyed by COLUMN names — the
 // `\%cond` of `search(\%cond, \%attrs)`, the `\%cols` of `create`/`update`.
 // Core links those keys to the class's columns (so renaming a column rewrites
-// them) and, crucially, walks ONLY the first hashref: the trailing `\%attrs`
+// them) and, crucially, ONLY at the place named: the trailing `\%attrs`
 // hash (`order_by`/`rows`/`group_by`/…) is NOT column-keyed and stays out.
 // Owning the verb list here (not in core) keeps core from hardcoding DBIC's API.
 fn column_keyed_verbs() {
-    ["search", "search_rs", "find", "find_or_create", "find_or_new",
-     "update", "update_or_create", "create", "new", "new_result", "populate",
-     "count", "single"]
+    let verbs = ["search", "search_rs", "find", "find_or_create", "find_or_new",
+                 "update", "update_or_create", "create", "new", "new_result", "populate",
+                 "count", "single"];
+    let out = [];
+    // A result class answers its resultset's verbs too (`User->search(...)`).
+    for class in ["DBIx::Class::ResultSet", "DBIx::Class::Core"] {
+        for verb in verbs {
+            out += #{ target: #{ Method: #{ class: class, name: verb } }, place: #{ from_start: 0 } };
+        }
+    }
+    out
 }
 
 // Methods every DBIC class answers by inheriting `DBIx::Class::Core` and

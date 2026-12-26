@@ -581,16 +581,8 @@ fn build_pass(
         expr_type_depth: 0,
         walk_stack: Vec::new(),
     };
-    b.dispatch_manifest = b
-        .plugins
-        .dispatch_verbs()
-        .map(|d| (d.verb.clone(), d.clone()))
-        .collect();
-    b.load_manifest = b
-        .plugins
-        .load_verbs()
-        .map(|d| (d.verb.clone(), d.clone()))
-        .collect();
+    b.dispatch_manifest = by_method(b.plugins.dispatch_verbs(), |v| &v.slot);
+    b.load_manifest = by_method(b.plugins.load_verbs(), |v| &v.slot);
     b.type_constraint_names = b
         .plugins
         .type_constraint_names()
@@ -894,7 +886,7 @@ fn build_pass(
         reassigned_vars,
         dynamic_dispatch_sites: b.dynamic_dispatch_sites,
         dbic_source_name: b.dbic_source_name,
-        column_keyed_verbs: b.plugins.column_keyed_verbs().map(|s| s.to_string()).collect(),
+        column_keyed_verbs: b.plugins.column_keyed_verbs(),
         loader_config_params: b.loader_config_params,
         flow_edges: b.flow_edges,
     });
@@ -1430,4 +1422,19 @@ impl<'a> Builder<'a> {
                 .get(pkg)
                 .map_or(false, |ps| ps.iter().any(|p| is_loader(p)))
     }
+}
+
+/// A verb manifest by the method name each entry's slot is on: two classes
+/// may each have a verb of one name.
+fn by_method<'v, V: Clone + 'v>(
+    verbs: impl Iterator<Item = &'v V>,
+    slot: impl Fn(&V) -> &crate::build::plugin::Slot,
+) -> std::collections::HashMap<String, Vec<V>> {
+    let mut out: std::collections::HashMap<String, Vec<V>> = Default::default();
+    for v in verbs {
+        if let Some((_, name)) = slot(v).method() {
+            out.entry(name.to_string()).or_default().push(v.clone());
+        }
+    }
+    out
 }
