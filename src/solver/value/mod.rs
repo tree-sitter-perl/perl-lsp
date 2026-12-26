@@ -58,6 +58,7 @@ impl<K: Kinds> Held<K> {
     }
 }
 
+pub mod fit;
 pub mod focus;
 pub mod questions;
 pub mod join;
