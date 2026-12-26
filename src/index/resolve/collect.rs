@@ -437,7 +437,7 @@ pub(super) fn pack_def_paths(
     idx: Option<&dyn CrossFileLookup>,
 ) -> Vec<String> {
     let Some(idx) = idx else { return Vec::new() };
-    let Some((self_path, visible)) = idx.visibility_scope() else {
+    let Some((self_path, visible)) = idx.include_scope() else {
         return Vec::new();
     };
     let self_str = self_path.to_string_lossy().into_owned();

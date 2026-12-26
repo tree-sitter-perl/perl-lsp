@@ -254,15 +254,15 @@ impl<K: Kinds> ValueStore<K> {
     /// Orders the classes `values` name as `order` says; `false` where the
     /// store already holds joins of another order.
     fn orders(&mut self, values: &[&Value<K>], order: &dyn crate::solver::order::TypeOrder) -> bool {
-        let mut classes: Vec<String> = Vec::new();
+        let mut classes = std::collections::BTreeSet::new();
         for v in values {
             v.for_each_class_name(&mut |c| {
-                if !classes.iter().any(|x| x == c) {
-                    classes.push(c.to_string());
+                if !classes.contains(c) {
+                    classes.insert(c.to_string());
                 }
             });
         }
-        classes.len() <= 1 || self.store.order_classes(&classes, &mut |x, y| order.takes_in(y, x))
+        classes.len() <= 1 || self.store.order_classes(classes.iter().map(|c| order.ancestry(c)).collect())
     }
 }
 
@@ -297,15 +297,8 @@ impl<K: Kinds> ValueStore<K> {
         budget: usize,
     ) -> Closed<K> {
         use crate::solver::solve::{solve_system, Solver, System};
-        let mut classes: Vec<String> = Vec::new();
-        for v in passes.iter().filter_map(|p| p.1).chain(holders.iter().copied()) {
-            v.for_each_class_name(&mut |c| {
-                if !classes.iter().any(|x| x == c) {
-                    classes.push(c.to_string());
-                }
-            });
-        }
-        if classes.len() > 1 && !self.store.order_classes(&classes, &mut |x, y| order.takes_in(y, x)) {
+        let named: Vec<&Value<K>> = passes.iter().filter_map(|p| p.1).chain(holders.iter().copied()).collect();
+        if !self.orders(&named, order) {
             return Closed::Reordered;
         }
         let unknowns: HashMap<u32, u32> = passes.iter().enumerate().map(|(i, (p, _))| (*p, i as u32)).collect();

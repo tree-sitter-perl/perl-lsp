@@ -512,13 +512,14 @@
 ; aliased, stored or returned. A returned local is moved (its frame ends,
 ; nothing is left to write it), but a returned global or closure name is a
 ; copy: TODO(pack-returned-moves), the escape stays until the extractor can
-; tell the two apart. ----
+; tell the two apart. TODO(python-container-escape): a name written in a list,
+; tuple or set is shared too, but an escape opens the value at the name, so
+; `return (n, 2)` would hand back an open `n`. ----
 (argument_list (identifier) @flow.escape)
 (keyword_argument value: (identifier) @flow.escape)
 (assignment right: (identifier) @flow.escape)
 (return_statement (identifier) @flow.escape)
 (yield (identifier) @flow.escape)
-[(list (identifier) @flow.escape) (tuple (identifier) @flow.escape) (set (identifier) @flow.escape)]
 (pair value: (identifier) @flow.escape)
 
 ; Guard narrowing. An atom states what a test proves of its subject, a

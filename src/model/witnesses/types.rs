@@ -201,6 +201,11 @@ pub enum WitnessAttachment {
     /// and a read of the attachment never folds them. Kept at the END for
     /// bincode variant-index stability.
     Uses(Box<WitnessAttachment>),
+    /// Whether control comes out by any of some of a file's ways out of its
+    /// constructs: how the calls on them end, for every place that reads one
+    /// value on all of them (`docs/adr/cfg-tier.md` §Ways out). Kept at the
+    /// END for bincode variant-index stability.
+    ComesOut(crate::model::file_analysis::WayPart),
 }
 
 impl WitnessAttachment {
@@ -225,6 +230,7 @@ impl WitnessAttachment {
             WitnessAttachment::KeyValue(_) => "KeyValue",
             WitnessAttachment::CallableArgs { .. } => "CallableArgs",
             WitnessAttachment::Uses(_) => "Uses",
+            WitnessAttachment::ComesOut(_) => "ComesOut",
         }
     }
 }
@@ -475,7 +481,7 @@ impl WitnessAttachment {
     pub fn asks_effects(&self) -> bool {
         matches!(
             self,
-            WitnessAttachment::SymbolEffects(_) | WitnessAttachment::Member { aspect: MemberAspect::Effects, .. }
+            WitnessAttachment::SymbolEffects(_) | WitnessAttachment::ComesOut(_) | WitnessAttachment::Member { aspect: MemberAspect::Effects, .. }
         )
     }
 
@@ -2336,6 +2342,17 @@ impl ArgCount {
         }
     }
 
+    /// How many values the callee finds in its arguments: a method's object is
+    /// one of them, ahead of what the call passes.
+    pub(crate) fn with_object(self, on_object: bool) -> ArgCount {
+        let object = u32::from(on_object);
+        match self {
+            ArgCount::NoCall => ArgCount::NoCall,
+            ArgCount::Exactly(n) => ArgCount::Exactly(n.saturating_add(object)),
+            ArgCount::AtLeast(n) => ArgCount::AtLeast(n.saturating_add(object)),
+        }
+    }
+
     /// The first of `guards` to admit each count the call may have, in the
     /// order of the counts; `None` for a count none of them admits.
     pub(crate) fn picked(self, guards: impl Iterator<Item = ArgGuard> + Clone) -> Vec<Option<ArgGuard>> {
@@ -2362,8 +2379,9 @@ impl ArgCount {
     }
 }
 
-/// Guard for `ReturnExpr::UnionOnArgs` branches, matched against the count
-/// of the call that asks (`ArgCount::picked`).
+/// Guard for `ReturnExpr::UnionOnArgs` branches, matched against what the
+/// callee finds in its arguments, a method's object included
+/// (`ArgCount::with_object`, `ArgCount::picked`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ArgGuard {
     Empty,
@@ -2382,6 +2400,17 @@ pub enum ArgGuard {
 }
 
 impl ArgGuard {
+    /// An accessor asked for its value: its object alone.
+    pub const READER: ArgGuard = ArgGuard::Exact(1);
+    /// An accessor handed a value to store.
+    pub const WRITER: ArgGuard = ArgGuard::AtLeast(2);
+
+    /// Whether this is the arm of the call that passes nothing, or its
+    /// object alone, and of no call that passes more.
+    pub(crate) fn takes_a_bare_call(self) -> bool {
+        matches!(self, ArgGuard::Empty | ArgGuard::Exact(0 | 1) | ArgGuard::AtMost(0 | 1))
+    }
+
     /// Whether a call that passes `count` values takes this branch.
     pub fn admits(self, count: u32) -> bool {
         match self {
