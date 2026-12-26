@@ -51,7 +51,7 @@ first type parameter*." Two halves:
   Fields substitute value-side through `substitute_type_params` in
   `FileAnalysis::member_value_type` — the one receiver-typed member entry the
   sentinel completion, member hover, and the tree-free pack member-chain arm of
-  `expr_type_at_span` all route through. Chains compose: `b.get().spin()` /
+  `expr_type_whole` all route through. Chains compose: `b.get().spin()` /
   `b.v_.spin()` resolve.
 
 Instantiation witnesses (a `template_type` in a declared type, a

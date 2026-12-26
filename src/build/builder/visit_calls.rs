@@ -5,6 +5,15 @@ use super::*;
 use crate::cst::LiteralShape;
 use super::consts::complete_strings;
 
+/// What a write of a whole array or hash puts in it.
+pub(super) enum Assigned<'a> {
+    Nothing,
+    /// The list `Expr` of this node gives, as the target's sigil reads it.
+    Values(Node<'a>),
+    /// Values the file does not follow.
+    Unseen,
+}
+
 impl<'a> Builder<'a> {
     pub(super) fn visit_var_ref(&mut self, node: Node<'a>) {
         // Skip if parent is a variable_declaration (handled by visit_variable_decl)
@@ -121,7 +130,7 @@ impl<'a> Builder<'a> {
             {
                 let mut hops = tail.into_iter();
                 if let Some(key) = hops.next() {
-                    self.record_copy_out(text.to_string(), key, hops.collect(), node);
+                    self.record_copy_out(text.to_string(), key, hops.collect(), super::extract::Handed::read(node));
                 }
             }
             // A returned owned lexical is moved, not shared (`moves_out`).
@@ -130,21 +139,7 @@ impl<'a> Builder<'a> {
                 && !crate::cst::is_element_access_base(self.syntax, node)
                 && !derefs_in_place
             {
-                let binding = self.binding_key_here(text, node.start_position());
-                if !self.moves_out(&binding, node) {
-                    let copy = self.lexical_copy_target(node);
-                    let at = self.key_writes.len();
-                    let recorded = self.first_escape_of(binding.clone(), node);
-                    if recorded {
-                        self.record_escape_write(text.to_string(), node);
-                    }
-                    match copy {
-                        Some(to) => self.lexical_copies.push(super::aliases::LexicalCopy { to, from: binding, escape: recorded.then_some(at) }),
-                        None => {
-                            self.whole_escapes.insert(binding);
-                        }
-                    }
-                }
+                self.hand_on_scalar(text, super::extract::Handed::read(node));
             }
             // Write with the variable itself as assignment target =
             // reassignment. An element write (`$v->{k} = …`, where this
@@ -170,7 +165,7 @@ impl<'a> Builder<'a> {
                     true => crate::model::file_analysis::WriteKey::AnyIndex,
                     false => crate::model::file_analysis::WriteKey::AnyKey,
                 };
-                self.record_copy_out(text.to_string(), each, vec![crate::model::file_analysis::WriteKey::Unknown], node);
+                self.record_copy_out(text.to_string(), each, vec![crate::model::file_analysis::WriteKey::Unknown], super::extract::Handed::read(node));
             }
             if (text.starts_with('%') || text.starts_with('@'))
                 && self.syntax.parent(node).is_some_and(|p| p.is(Kind::RefgenExpression))
@@ -192,7 +187,7 @@ impl<'a> Builder<'a> {
                     self.add_qualifier_ref(node, raw);
                 }
             }
-            self.record_call_out_write(text, node, |b| b.binding_key_here(text, node.start_position()));
+            self.record_call_out_write(text, super::extract::Handed::read(node), |b| b.binding_key_here(text, node.start_position()));
             if reassigns {
                 self.reassigning_refs.push(self.refs.len());
             }
@@ -396,10 +391,7 @@ impl<'a> Builder<'a> {
                 // name (`&{...}` derefs and `&$var` are handled / skipped
                 // above — only a static `&name` reaches here). `raw` keeps the
                 // node-aligned text for span math.
-                let name = raw
-                    .strip_prefix('&')
-                    .filter(|n| n.chars().all(|c| c.is_alphanumeric() || c == '_' || c == ':'))
-                    .unwrap_or(raw);
+                let name = crate::cst::sub_by_sigil(node, self.source).unwrap_or(raw);
                 let qualifier = qualifier_of(name);
                 if let Some(pkg) = qualifier.clone().or_else(|| self.current_package.clone()) {
                     self.plain_called_subs.insert((pkg, bare_name(name).to_string()));
@@ -431,15 +423,16 @@ impl<'a> Builder<'a> {
                     let here = self.current_package.clone();
                     self.pending_call_arg_keys.push((args, self.refs.len() - 1, bare_name(name).to_string(), here));
                 }
-                // Push type constraints on arguments of known builtins
-                if let Some(obs) = crate::model::builtins::builtin_first_arg_use(name) {
+                // A builtin's row is asked with `raw`: `&push(...)` and `&eval;`
+                // call the file's own sub of that name, never the builtin.
+                if let Some(obs) = crate::model::builtins::builtin_first_arg_use(raw) {
                     if let Some(first_arg) = self.first_call_arg(node) {
                         self.observe(first_arg, node, obs);
                     }
                 }
                 // `bless $self, $class` promotes $self to ClassName($class)
                 // so post-bless `$self->method` resolves (H4).
-                if name == "bless" {
+                if crate::model::conventions::core_function(raw) == "bless" {
                     self.visit_bless_call(node);
                 }
                 // Framework accessor synthesis: `has` calls in Moo/Moose/Mojo::Base packages
@@ -494,8 +487,8 @@ impl<'a> Builder<'a> {
                 }
                 // push @EXPORT, 'foo', 'bar' / push @EXPORT_OK, 'foo';
                 // push / unshift / splice @ISA, ...
-                if matches!(name, "push" | "unshift" | "splice") {
-                    self.visit_array_edit_call(node, name);
+                if let Some(edit) = crate::model::builtins::list_end_edit(raw) {
+                    self.visit_array_edit_call(node, edit);
                 }
 
                 self.note_call_wrapped_write(node);
@@ -641,38 +634,35 @@ impl<'a> Builder<'a> {
     /// Handle `push` / `unshift` / `splice` on an array: `@ISA` edits
     /// extend the package's parents; `push @EXPORT, 'foo', 'bar'` appends
     /// to the export lists.
-    pub(super) fn visit_array_edit_call(&mut self, node: Node<'a>, verb: &str) {
-        let args = match node.field(Field::Arguments) {
-            Some(a) => a,
-            None => return,
-        };
-        // First arg should be the array, rest are values
-        // `push (@a), (x, y)` is `push @a, x, y`: groups splice.
+    pub(super) fn visit_array_edit_call(&mut self, node: Node<'a>, edit: WriteKey) {
+        // The array, then the values: `push (@a), (x, y)` is
+        // `push @a, x, y`, groups splice.
+        let Some(args) = crate::cst::argument_list(node) else { return };
         let children: Vec<Node> = if crate::cst::is_list_literal(args) {
             crate::cst::list_elements(args)
         } else {
-            return;
+            vec![args]
         };
-        if children.is_empty() { return; }
-        let first = children[0];
-        if let Some(edit) = crate::model::builtins::list_end_edit(verb) {
-            self.record_list_edit(node, first, edit, &children[1..]);
-        }
+        let Some(&first) = children.first() else { return };
+        self.record_list_edit(node, first, edit.clone(), &children[1..]);
         if !first.is(Kind::Array) { return; }
         let arr_name = match first.utf8_text(self.source) {
             Ok(t) => t,
             Err(_) => return,
         };
         let rest = &children[1..];
-        let edit = match verb {
-            "push" => super::visit_use::IsaEdit::Append,
-            "unshift" => super::visit_use::IsaEdit::Prepend,
-            _ => {
+        let adds_only = matches!(edit, WriteKey::Append | WriteKey::Prepend);
+        let edit = match edit {
+            WriteKey::Append => super::visit_use::IsaEdit::Append,
+            WriteKey::Prepend => super::visit_use::IsaEdit::Prepend,
+            WriteKey::Insert(_) => {
                 let operand = |i: usize| {
                     rest.get(i).map(|n| n.utf8_text(self.source).ok().and_then(|t| t.trim().parse::<i64>().ok()))
                 };
                 super::visit_use::IsaEdit::Splice { offset: operand(0), length: operand(1) }
             }
+            // An end taken off adds no parent and no export.
+            _ => return,
         };
         let values = match edit {
             super::visit_use::IsaEdit::Splice { .. } => rest.get(2..).unwrap_or_default(),
@@ -684,7 +674,7 @@ impl<'a> Builder<'a> {
                 self.note_export_write(super::name_lists::ExportWrite::List(list, *value));
             }
         }
-        if verb != "splice" {
+        if adds_only {
             self.note_table_push(first, node, values);
         }
     }
@@ -736,7 +726,7 @@ impl<'a> Builder<'a> {
             Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression
         ) {
             if let Some(func) = node.field(Field::Function) {
-                if func.utf8_text(self.source) == Ok("push") {
+                if func.utf8_text(self.source).ok().and_then(crate::model::builtins::list_end_edit) == Some(WriteKey::Append) {
                     if let Some(args) = node.field(Field::Arguments) {
                         if self.push_args_reexport_export(args, loop_var_bare) {
                             return true;
@@ -949,11 +939,7 @@ impl<'a> Builder<'a> {
     pub(super) fn emit_export_member_refs(&mut self) {
         let sites = std::mem::take(&mut self.export_member_sites);
         for (name, span, pkg) in sites {
-            let is_local_sub = self.symbols.iter().any(|s| {
-                s.name == name
-                    && matches!(s.kind, SymKind::Sub | SymKind::Method)
-                    && s.package == pkg
-            });
+            let is_local_sub = self.symbols.callables_in(&name, pkg.as_deref()).next().is_some();
             if !is_local_sub {
                 continue;
             }
@@ -1133,77 +1119,183 @@ impl<'a> Builder<'a> {
 
     /// An edit of an end of an array (`push @q, v`, `shift @q`, `pop @q`) is
     /// a write to a part of it: one delta per pushed value, in order, each
-    /// value read where the list is read. The array is a named one, the
+    /// value read where the list is read, or where one of them may give a
+    /// list (`push @q, f(), 3`), one delta of the list they are written as.
+    /// A `splice` at the front is the shifts and the `unshift` it stands for
+    /// (its offset 0, its length a literal). The array is a named one, the
     /// array a scalar refers to (`@$r`, `@{$r}`), or the one an element holds
     /// (`@{ $h->{k} }`, `$h->{k}->@*`), which the edit writes below.
     pub(super) fn record_list_edit(&mut self, call: Node<'a>, array: Node<'a>, key: crate::model::file_analysis::WriteKey, values: &[Node<'a>]) {
-        use crate::model::file_analysis::{KeyWrite, WriteKey};
-        let scope = self.current_scope();
-        // One delta per value, in the order the values stand once added:
-        // `unshift @a, 1, 2` puts 2 in front first. `splice`'s values follow
-        // its offset and length.
-        let one_each: Vec<Option<Node<'a>>> = match key {
-            WriteKey::Append => values.iter().copied().map(Some).collect(),
-            WriteKey::Prepend => values.iter().rev().copied().map(Some).collect(),
-            WriteKey::Insert => match values.get(2..) {
-                Some(added) if !added.is_empty() => added.iter().copied().map(Some).collect(),
-                _ => vec![None],
-            },
-            _ => vec![None],
-        };
+        use crate::model::file_analysis::{EntryGives, WriteKey};
+        use crate::model::witnesses::WrittenValue;
         for v in values {
             self.emit_expr_witness(*v);
         }
-        let held = match array.kind_of() {
-            Kind::ArrayDerefExpression => array.elements().next(),
-            _ => crate::cst::deref_operand_expr(array),
-        };
-        if let Some(elem) = held.filter(|h| matches!(h.kind_of(), Kind::HashElementExpression | Kind::ArrayElementExpression)) {
-            for v in one_each {
-                self.record_key_write_through(elem, v, None, false, scope, Some(key.clone()), Some(call));
+        let (mut edits, key, added) = match key {
+            // Its values follow its offset and length.
+            WriteKey::Insert(_) => {
+                let added = values.get(2..).unwrap_or_default();
+                match self.splice_written(values) {
+                    (Some(0), Taken::Count(n)) if n <= super::visit_decl::MAX_UNPACKED_PLACES => (vec![(WriteKey::Shift, None); n], WriteKey::Prepend, added),
+                    (Some(0), Taken::Rest) => (vec![(WriteKey::Clear, None)], WriteKey::Prepend, added),
+                    (offset, _) => {
+                        let key = WriteKey::Insert(offset.and_then(|n| u32::try_from(n).ok()).unwrap_or(0));
+                        (if added.is_empty() { vec![(key.clone(), None)] } else { Vec::new() }, key, added)
+                    }
+                }
             }
-            return;
+            WriteKey::Append | WriteKey::Prepend if !values.is_empty() => (Vec::new(), key, values),
+            key => (vec![(key.clone(), None)], key, &[][..]),
+        };
+        let entries: Vec<_> = added.iter().map(|v| self.list_entry(*v)).collect();
+        // One delta per value, in the order the values stand once added:
+        // `unshift @a, 1, 2` puts 2 in front first.
+        if entries.iter().all(|e| e.gives == EntryGives::One) {
+            let mut ones: Vec<_> = entries.into_iter().map(|e| (key.clone(), Some(WrittenValue::Of(e.value)))).collect();
+            if key == WriteKey::Prepend {
+                ones.reverse();
+            }
+            edits.extend(ones);
+        } else {
+            edits.push((key, Some(WrittenValue::List(entries))));
         }
-        let var = match held {
-            Some(r) if r.is(Kind::Scalar) => r,
+        self.record_container_edits(call, array, self.current_scope(), edits);
+    }
+
+    /// Where a `splice` whose operands after the array are `operands` starts
+    /// and what it takes, `None` and `Computed` where that is computed: an
+    /// offset left out is 0, a length left out takes the rest.
+    fn splice_written(&self, operands: &[Node<'a>]) -> (Option<usize>, Taken) {
+        let literal = |n: &Node<'a>| n.utf8_text(self.source).ok().and_then(|t| t.trim().parse::<usize>().ok());
+        let offset = operands.first().map_or(Some(0), literal);
+        let taken = operands.get(1).map_or(Taken::Rest, |n| literal(n).map_or(Taken::Computed, Taken::Count));
+        (offset, taken)
+    }
+
+    /// How many values the call `node` leaves `@_` short by, where it edits
+    /// it: `Some(None)` where the count is not written.
+    pub(super) fn args_taken(&self, node: Node<'a>) -> Option<Option<ArgsTaken>> {
+        let front = |n: i64| ArgsTaken { front: n, back: 0 };
+        let back = |n: i64| ArgsTaken { front: 0, back: n };
+        if let Some(end) = crate::cst::bare_list_end_taken(node, self.source) {
+            return Some(Some(if end == 0 { front(1) } else { back(1) }));
+        }
+        let edit = crate::cst::callee_word(node, self.source).and_then(crate::model::builtins::list_end_edit)?;
+        let args = crate::cst::call_args(node);
+        let (array, operands) = args.split_first()?;
+        if !crate::cst::names_arg_array(*array, self.source) {
+            return None;
+        }
+        let count = |values: &[Node<'a>]| {
+            values.iter().all(|v| self.entry_gives(*v) == crate::model::file_analysis::EntryGives::One).then_some(values.len() as i64)
+        };
+        Some(match edit {
+            WriteKey::Shift => Some(front(1)),
+            WriteKey::Pop => Some(back(1)),
+            WriteKey::Prepend => count(operands).map(|n| front(-n)),
+            WriteKey::Append => count(operands).map(|n| back(-n)),
+            WriteKey::Insert(_) => match self.splice_written(operands) {
+                (Some(offset), Taken::Count(n)) => {
+                    count(&operands[2..]).map(|added| n as i64 - added).map(|n| if offset == 0 { front(n) } else { back(n) })
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+    }
+
+    /// Record edits of a whole array or hash as writes to a part of what
+    /// names it, each with the value it stores: a named one, the one a
+    /// scalar refers to (`@$r`, `$r->%*`), one an element holds, or one an
+    /// accessor hands out. `write` makes them, and all land as it ends, in
+    /// this order.
+    pub(super) fn record_container_edits(
+        &mut self,
+        write: Node<'a>,
+        container: Node<'a>,
+        scope: crate::model::file_analysis::ScopeId,
+        edits: Vec<(crate::model::file_analysis::WriteKey, Option<crate::model::witnesses::WrittenValue>)>,
+    ) {
+        let lands = super::extract::past_node(self.syntax, write);
+        let name = match crate::cst::container_reference(container) {
+            Some(elem) if matches!(elem.kind_of(), Kind::HashElementExpression | Kind::ArrayElementExpression) => {
+                for (key, value) in edits {
+                    self.record_key_write_through(elem, value, false, scope, Some(super::extract::ContainerEdit { key, write }));
+                }
+                return;
+            }
+            Some(r) if crate::cst::is_plain_scalar(r) => r.utf8_text(self.source).ok().map(str::to_string),
             // An accessor's result (`push @{ $self->items }, $x`): the
             // values land in the slot it reads.
             Some(r) => {
                 if let Some(root) = self.stored_root(r) {
-                    for v in one_each {
-                        let span = v.map_or_else(|| node_to_span(call), node_to_span);
-                        self.record_stored_write(root.clone(), vec![key.clone()], v, None, false, span);
+                    for (key, value) in edits {
+                        self.record_stored_write(root.clone(), vec![key], value, false, lands);
                     }
                 }
                 return;
             }
-            None if array.is(Kind::Array) => array,
-            None => return,
+            None => match container.kind_of() {
+                Kind::Array | Kind::Hash => container.utf8_text(self.source).ok().map(str::to_string),
+                Kind::SliceExpression | Kind::KeyvalExpression => container
+                    .field(Field::Hash)
+                    .or_else(|| container.field(Field::Array))
+                    .and_then(|c| crate::cst::canonical_container_name(self.syntax, c, self.source)),
+                _ => crate::cst::canonical_container_name(self.syntax, container, self.source),
+            },
         };
-        let Ok(var_text) = var.utf8_text(self.source) else { return };
-        // `@_` is the argument window's (`consume_arg_head`).
-        if var_text == "@_" {
-            return;
-        }
-        // Deltas apply in the order of where they land, so the values a
-        // `unshift` puts in front land in source order but carry the values
-        // last to first.
-        let mut lands: Vec<Span> = one_each.iter().map(|v| v.map_or_else(|| node_to_span(call), node_to_span)).collect();
-        lands.sort_by_key(|s| s.start);
-        for (v, span) in one_each.into_iter().zip(lands) {
+        let Some(var_text) = name else { return };
+        self.record_named_edits(write, var_text, scope, edits);
+    }
+
+    /// `record_container_edits` of the array or hash `var_text` names.
+    pub(super) fn record_named_edits(
+        &mut self,
+        write: Node<'a>,
+        var_text: String,
+        scope: crate::model::file_analysis::ScopeId,
+        edits: Vec<(crate::model::file_analysis::WriteKey, Option<crate::model::witnesses::WrittenValue>)>,
+    ) {
+        use crate::model::file_analysis::KeyWrite;
+        let lands = super::extract::past_node(self.syntax, write);
+        let in_place = edits.iter().any(|(key, _)| *key == crate::model::file_analysis::WriteKey::Clear);
+        let since = self.key_writes.len();
+        for (key, rhs) in edits {
             self.key_writes.push(KeyWrite {
-                var_text: var_text.to_string(),
-                key: key.clone(),
+                var_text: var_text.clone(),
+                key,
                 path: Vec::new(),
                 scope,
-                span,
-                rhs: v.map(|v| crate::model::witnesses::WitnessAttachment::Expr(node_to_span(v))),
-                rhs_slot: None,
+                span: lands,
+                rhs,
                 replaces: false,
                 written_by: None,
             });
         }
-        self.part_writes.push((call, var_text.to_string()));
+        self.place_rewritten(&var_text, &[], in_place, write, lands.start);
+        self.note_part_write(write, var_text, since);
+    }
+
+    /// What a whole array or hash behind a reference holds once `write`
+    /// assigns it: nothing it held, then what is assigned.
+    pub(super) fn record_referent_write(&mut self, write: Node<'a>, target: Node<'a>, assigned: Assigned<'a>, scope: crate::model::file_analysis::ScopeId) {
+        use crate::model::conventions::Sigil;
+        use crate::model::file_analysis::{EntryGives, WriteKey};
+        use crate::model::witnesses::{ListEntry, WitnessAttachment, WrittenValue};
+        let Some(sigil) = crate::cst::whole_referent(target) else { return };
+        let mut edits = vec![(WriteKey::Clear, None)];
+        match assigned {
+            Assigned::Nothing => {}
+            Assigned::Values(list) => {
+                let value = WitnessAttachment::Expr(node_to_span(list));
+                edits.push(match sigil {
+                    Sigil::Hash => (WriteKey::Merge, Some(WrittenValue::Of(value))),
+                    _ => (WriteKey::Append, Some(WrittenValue::List(vec![ListEntry { value, gives: EntryGives::List }]))),
+                });
+            }
+            Assigned::Unseen => edits.push((WriteKey::Unknown, None)),
+        }
+        self.record_container_edits(write, target, scope, edits);
     }
 
     /// Extract exported function name(s) from a glob assignment in `sub import`.
@@ -1296,6 +1388,7 @@ impl<'a> Builder<'a> {
                 Namespace::Language,
                 target_pkg,
             );
+            self.glob_installs.push(alias);
             if let Some(source) = source {
                 let spellings = &crate::model::conventions::PERL_SPELLINGS;
                 let (pkg, sub) = match crate::model::file_analysis::split_qualified(&source, spellings) {
@@ -1330,9 +1423,7 @@ impl<'a> Builder<'a> {
             .binding(ImportScope::in_package(&src_pkg).parsed_before(at), &src_local)
             .map(|(imp, sym)| (imp.module_name.clone(), sym.remote().to_string()));
         let declared = imported.is_none()
-            && self.symbols.iter().any(|s| {
-                s.kind == SymKind::Sub && s.name == src_local && s.package.as_deref() == Some(&*src_pkg)
-            });
+            && self.symbols.callables_in(&src_local, Some(&src_pkg)).any(|s| s.kind == SymKind::Sub);
         if imported.is_none() && !declared {
             return;
         }
@@ -1353,7 +1444,7 @@ impl<'a> Builder<'a> {
                     dst_pkg,
                 )),
                 None => {
-                    self.add_symbol_in_package(
+                    let alias = self.add_symbol_in_package(
                         local,
                         SymKind::Sub,
                         def_span,
@@ -1370,6 +1461,7 @@ impl<'a> Builder<'a> {
                         Namespace::Language,
                         Some(dst_pkg),
                     );
+                    self.glob_installs.push(alias);
                 }
             }
         }
@@ -1614,4 +1706,20 @@ impl<'a> Builder<'a> {
             Err(_) => vec![],
         }
     }
+}
+
+/// How many values edits of `@_` leave it short by at each end: `shift` one
+/// at the front, `pop` one at the back, `unshift @_, $x` one fewer.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(super) struct ArgsTaken {
+    pub(super) front: i64,
+    pub(super) back: i64,
+}
+
+/// How many values a `splice` is written to take out.
+enum Taken {
+    Count(usize),
+    /// Everything from its offset on: no length is written.
+    Rest,
+    Computed,
 }
