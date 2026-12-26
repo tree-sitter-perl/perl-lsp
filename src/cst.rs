@@ -128,18 +128,6 @@ pub(crate) fn node_to_span(node: Node) -> Span {
     }
 }
 
-/// The called name of a call node: the `method` field of a method call,
-/// the `function` field of either function-call shape.
-pub(crate) fn extract_call_name(node: Node, source: &[u8]) -> Option<String> {
-    match node.kind_of() {
-        Kind::MethodCallExpression => node.field_text(Field::Method, source).map(str::to_string),
-        Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression => {
-            node.field_text(Field::Function, source).map(str::to_string)
-        }
-        _ => None,
-    }
-}
-
 /// Narrow `node`'s span to the bare tail after the last `::` in `text` (rule
 /// #7): for a qualified name (`Foo::Bar::baz`) the renamable / highlightable
 /// token is `baz`, not the whole path — so rename rewrites only the tail and
@@ -775,6 +763,19 @@ pub(crate) fn map_pass_value(call: Node) -> Option<Node> {
     last.elements().next()
 }
 
+/// The test a `grep BLOCK LIST` keeps an element by: the block's last
+/// expression. `None` for a `map`, and for `grep EXPR, LIST`, whose
+/// expression opens no scope to bind `$_` in.
+/// TODO(expression-callback-topic), owner: the false-warnings thread. `$_` in
+/// `map EXPR, LIST` and `grep EXPR, LIST` reads the `$_` around the call,
+/// where Perl reads the list's element: the expression needs a scope of its
+/// own, as the block has.
+pub(crate) fn grep_test(call: Node) -> Option<Node> {
+    let grep = call.is(Kind::MapGrepExpression) && call.child(0).is_some_and(|word| word.kind() == "grep");
+    let block = call.field(Field::Callback).filter(|c| grep && c.is(Kind::Block));
+    block.and(map_pass_value(call))
+}
+
 /// `\my @z` names the declared variable, not the declaration.
 pub(crate) fn refgen_operand(refgen: Node) -> Option<RefgenOperand> {
     let operand = refgen.elements().next()?;
@@ -1293,6 +1294,16 @@ pub(crate) fn canonical_var_name<'a>(node: Node<'a>, src: &'a [u8]) -> Option<St
         return None;
     }
     Some(format!("{}{}", sigil, vn.text(src)?))
+}
+
+/// The receiver at `node`: a variable by its canonical name (`${sner}` is
+/// `$sner`, the variable's key in the bag), anything else as written.
+pub(crate) fn written_invocant(node: Node, src: &[u8]) -> Option<crate::model::conventions::Invocant> {
+    use crate::model::conventions::{Invocant, PERL_SPELLINGS};
+    match canonical_var_name(node, src) {
+        Some(var) => Some(Invocant::assume_canonical(var)),
+        None => node.text(src).map(|text| Invocant::written(text, &PERL_SPELLINGS)),
+    }
 }
 
 /// Canonical variable name for a container access: `$foo[0]` reads `@foo`,

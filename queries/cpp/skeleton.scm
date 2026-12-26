@@ -902,6 +902,9 @@
 ((parenthesized_expression (_) @expr.wrapper.inner) @expr.wrapper
  (#not-is-kind? @expr.wrapper.inner comment))
 (pointer_expression argument: (_) @expr.wrapper.inner) @expr.wrapper
+; An assignment gives what it wrote to (`(p = make())->go()`).
+((assignment_expression left: (_) @expr.wrapper.inner) @expr.wrapper
+ (#not-has-parent? @expr.wrapper expression_statement))
 (number_literal) @expr.lit.number
 (string_literal) @expr.lit.string
 (true) @expr.lit.bool
