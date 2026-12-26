@@ -497,8 +497,8 @@ impl Ty {
         }
     }
 
-    /// The answer a bare query hands out (`registry::settle_invocant` with no
-    /// receiver): each method invocant `FirstParam { package }` is the class
+    /// The answer a bare query hands out (`Value::name_invocants`, no
+    /// receiver asking): each invocant `FirstParam { package }` is the class
     /// `package`, and a union whose arms that makes equal holds one of them.
     pub fn settled(self, rules: &dyn super::graph::EngineRules) -> Ty {
         let fp = |s: &Opaque| -> Option<String> {

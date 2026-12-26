@@ -84,7 +84,7 @@ mod tests {
     fn only_the_thread_solving_a_key_is_refused_it() {
         let rows = StoredRows::new(|_, _| None, |_, _, _, _| true);
         let path = Path::new("/t/Big.pm");
-        let key = StoredKey { key: ConclusionKey::returns_of("Big", "new"), receiver: true, nargs: 0, gives: Vec::new(), arity: ArgCount::NoCall, demand: None };
+        let key = StoredKey { key: ConclusionKey::returns_of("Big", "new"), receiver: true, nargs: 0, passed_as: Vec::new(), arity: ArgCount::NoCall, demand: None };
         assert!(rows.reserve(path, &key, 1));
         assert!(!rows.reserve(path, &key, 1), "asked beneath its own solve");
         assert!(std::thread::scope(|s| s.spawn(|| rows.reserve(path, &key, 1)).join().unwrap()), "asked by another thread");
