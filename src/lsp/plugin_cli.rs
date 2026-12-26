@@ -29,7 +29,8 @@ use crate::build::builder::build_with_plugins;
 use crate::model::file_analysis::{FileAnalysis, Namespace, Symbol};
 use crate::index::module_resolver;
 use crate::build::plugin::rhai_host::{make_engine, RhaiPlugin};
-use crate::build::plugin::{FrameworkPlugin, PluginRegistry};
+use crate::build::language_driver::LanguageRegistry;
+use crate::build::plugin::{plugin_registry, FrameworkPlugin, PluginRegistry};
 
 // ---- Public entry points ----
 
@@ -503,6 +504,11 @@ fn check_plugin_file(path: &Path) -> CheckReport {
             report.language = Some(p.language().to_string());
             if let Err(e) = p.language_is_served() {
                 report.errors.push(e);
+            }
+            if let Some(served) = LanguageRegistry::compiled().for_id(p.language()) {
+                if let Err(e) = plugin_registry(served.id()).checks_are_its_own(&p) {
+                    report.errors.push(e);
+                }
             }
             report.triggers = p.triggers().iter().map(|t| format!("{:?}", t)).collect();
             report.overrides_count = p.overrides().len();
