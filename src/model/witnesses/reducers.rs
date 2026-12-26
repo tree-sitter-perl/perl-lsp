@@ -921,7 +921,8 @@ pub struct BagContext<'a> {
     /// The bag's file's templates and spellings: where a member access on
     /// an instance looks (`ClassTable`).
     pub pack: &'a crate::model::file_analysis::PackFacts,
-    /// The bag's file's `use` lines: what a bare call written in it names.
+    /// The bag's file's `use` lines: what a bare call written in it names, and
+    /// the import a class runs before the method it inherits.
     pub imports: &'a crate::model::file_analysis::ImportTable,
     /// The index, reachable only through a handle that records each
     /// question as an exit (`IndexReads`).
