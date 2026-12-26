@@ -64,3 +64,29 @@ sub deep { my $s = shift; return $s->{deep} }
     assert_eq!(object, "{ a: Hopefully<R|{ x: Sequence<Numeric, Numeric…>, … }|…>, … }|…");
     assert_eq!(deep, "{ a: Hopefully<{ x: Sequence<Numeric, Numeric…>, … }|…>, … }|…");
 }
+
+/// Writes at places of a list run or not, in any order, so the list is of
+/// unknown length and any of its places may hold what any of them wrote. One
+/// from the end makes no list, and a map keeps no part of a list write.
+#[test]
+fn a_slot_holds_one_list_of_what_its_index_writes_leave() {
+    let [places, below, grid, mixed] = returned(
+        r#"package R;
+sub new { my ($c, $k) = @_; my $s = bless {}, $c;
+  $s->{places}[0] = 1; $s->{places}[3] = 'x'; $s->{places}[7] = $c->new;
+  $s->{below}[0]{a} = 1; $s->{below}[0]{b} = 'x'; $s->{below}[2]{a} = 'y';
+  $s->{grid}[1][2] = 1; $s->{grid}[2][5] = 'x';
+  $s->{mixed}{k} = 1; $s->{mixed}[1] = 'x'; $s->{mixed}[2] = 'y'; $s->{mixed}[-1] = 2;
+  return $s }
+sub places { my $s = shift; return $s->{places} }
+sub below { my $s = shift; return $s->{below} }
+sub grid { my $s = shift; return $s->{grid} }
+sub mixed { my $s = shift; return $s->{mixed} }
+"#,
+        ["places", "below", "grid", "mixed"],
+    );
+    assert_eq!(places, "ArrayRef[Numeric|String|R|…]|…");
+    assert_eq!(below, "ArrayRef[{ a: Hopefully<Numeric|String|…>, b: Hopefully<String|…>, … }|…]|…");
+    assert_eq!(grid, "ArrayRef[ArrayRef[Maybe<Numeric|String>]|…]|…");
+    assert_eq!(mixed, "{ k: Hopefully<Numeric|…>, … }|ArrayRef[Numeric|String|…]|…");
+}
