@@ -742,12 +742,12 @@ pub fn prototype_is_unary(proto: &str) -> bool {
     matches!(prototype_slots(proto)[..], [slot] if slot != PrototypeSlot::Rest) && !block_or_glob
 }
 
-/// Whether a prototype takes a block first (`&`, `&;$`, `&@`): a parenless
+/// Whether a prototype takes a block first (`&`, `&;$`, `;&`): a parenless
 /// call's first argument written `{ … }` is then an anonymous sub, and what
 /// follows it is the rest of the arguments with no comma between
 /// (`try_ok { … } 'name'`). `proto` is the text between the parentheses.
 pub fn prototype_takes_block(proto: &str) -> bool {
-    proto.trim_start().starts_with('&')
+    proto.chars().find(|c| !c.is_whitespace() && *c != ';') == Some('&')
 }
 
 /// `use strict 'vars'` exempts these from declaration on top of the special

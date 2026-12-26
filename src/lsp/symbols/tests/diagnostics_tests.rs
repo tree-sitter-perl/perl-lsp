@@ -993,6 +993,24 @@ fn never_runs_lines(source: &str) -> Vec<u32> {
         .collect()
 }
 
+/// A block a prototype reads as a sub runs when its callee calls it, so it
+/// sees what the code past the call wrote, as `cv sub { … }` does. Read as
+/// opening where the sub is made, it saw `@res` as it stood there, empty,
+/// and its loop never ran. From AnyEvent::Socket.
+#[test]
+fn a_block_first_argument_sees_what_is_written_after_the_call() {
+    let run = "my @res;\nmy $done = CALL { for my $r (@res) { print $r->[0] } };\npush @res, [1];\n$done->();\n";
+    for (declared, call) in [
+        ("sub cv(&) { $_[0] }", "cv"),
+        ("sub cv(;&) { $_[0] }", "cv"),
+        ("sub cv { $_[0] }", "cv sub"),
+        ("use AnyEvent;", "AE::cv"),
+    ] {
+        let src = format!("{declared}\n{}", run.replace("CALL", call));
+        assert_eq!(never_runs_lines(&src), Vec::<u32>::new(), "{declared} {call}");
+    }
+}
+
 /// The `continue` block fills `$prev` for the next pass.
 #[test]
 fn a_variable_filled_in_a_continue_block_is_filled_on_the_next_pass() {
