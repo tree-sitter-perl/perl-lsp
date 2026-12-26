@@ -335,11 +335,79 @@ impl<'a> ScopedImport<'a> {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ImportTable {
     rows: Vec<Import>,
+    cleans: Vec<ImportClean>,
+}
+
+/// A `use` that removes a package's imported names once the file is compiled
+/// (`use namespace::autoclean`): a plain call was bound while the name was
+/// there, and a method call finds it gone.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ImportClean {
+    pub package: String,
+    pub reach: CleanReach,
+    pub names: CleanedNames,
+    pub span: Span,
+}
+
+/// Which of its package's imports a cleaning `use` reaches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CleanReach {
+    /// Every one the file writes (`namespace::autoclean`).
+    All,
+    /// The ones written above it (`namespace::clean`).
+    Above,
+}
+
+/// Which names a cleaning `use` removes of those it reaches.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum CleanedNames {
+    AllBut(Vec<String>),
+    Only(Vec<String>),
+}
+
+impl CleanedNames {
+    fn holds(&self, name: &str) -> bool {
+        match self {
+            CleanedNames::AllBut(kept) => !kept.iter().any(|k| k == name),
+            CleanedNames::Only(gone) => gone.iter().any(|g| g == name),
+        }
+    }
+}
+
+impl ImportClean {
+    fn reaches(&self, import: &Import) -> bool {
+        import.package == self.package
+            && match self.reach {
+                CleanReach::All => true,
+                CleanReach::Above => import.span.start < self.span.start,
+            }
+    }
 }
 
 impl ImportTable {
     pub fn push(&mut self, import: Import) {
         self.rows.push(import);
+    }
+
+    /// `use namespace::clean ();` loads the module and cleans nothing.
+    pub fn clean(&mut self, clean: ImportClean) {
+        if !self.rows.iter().any(|i| i.span == clean.span && i.empty_import) {
+            self.cleans.push(clean);
+        }
+    }
+
+    /// What is cleaned of the names `import` brought.
+    pub fn cleaned_of<'s>(&'s self, import: &'s Import) -> impl Iterator<Item = &'s CleanedNames> + 's {
+        self.cleans.iter().filter(|c| c.reaches(import)).map(|c| &c.names)
+    }
+
+    /// The statements that leave `name` in the package `cls` for a method
+    /// call to find, the later one first.
+    fn left_as_method<'s>(&'s self, cls: &'s str, name: &'s str) -> impl Iterator<Item = ScopedImport<'s>> + 's {
+        self.in_scope(ImportScope::in_package(cls))
+            .rev()
+            .filter(move |i| !self.cleaned_of(i.0).any(|names| names.holds(name)))
     }
 
     /// The keyword a `use` installed into `scope`'s package as `name`, with
@@ -604,31 +672,168 @@ impl ModuleExports {
     }
 }
 
-/// The module the package `cls` imported the sub `name` from, and its name
-/// there, read off the `use`s of `files`, the later one first. A keyword a
-/// `use` installed is declared nowhere, so it answers none.
-pub(crate) fn imported_sub<'a>(
-    files: impl Iterator<Item = &'a FileAnalysis>,
+/// The sub a package has under a name because a `use` brought it in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportedMethod {
+    pub module: String,
+    /// Its name in `module`.
+    pub remote: String,
+    /// The `use` that brought it.
+    pub span: Span,
+}
+
+/// What it takes for a name to count as imported.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImportEvidence {
+    /// The module's export lists say the `use` binds the name.
+    Listed,
+    /// Or the `use` names it, or a list the module may export by default
+    /// holds it (`imported_names`): a word can be an option of the module's
+    /// `import`, and a module nobody indexed lists nothing.
+    Likely,
+}
+
+/// The import a method call of `name` on `cls` runs ahead of what the class
+/// inherits, over every file that writes the package: Perl looks a method up
+/// in the package, where an import lands beside its own subs, so the caller
+/// asks once the package itself declares no `name`. `own` and `roles` are
+/// the asking file's. A role's imports stay its own: a class composing it
+/// gets the subs the role declares.
+pub(crate) fn import_run_as_method(
+    own: &ImportTable,
+    roles: &dyn LocalParents,
     cls: &str,
     name: &str,
     index: &dyn CrossFileLookup,
-) -> Option<(String, String)> {
+) -> Option<ImportedMethod> {
+    let candidates = index.visible_def_candidates(cls, Acquire::Land);
+    let tables = std::iter::once(own).chain(candidates.iter().map(|c| &c.analysis.imports));
+    let found = imported_method(tables, cls, name, ImportEvidence::Listed, index)?;
+    let role = roles.is_role(cls) || candidates.iter().any(|c| c.analysis.is_role_package(cls));
+    (!role).then_some(found)
+}
+
+/// The sub a method call of `name` finds in the package `cls` because a
+/// `use` of `files` imported it and nothing cleaned it away; the later `use`
+/// wins. A keyword a `use` installed is declared nowhere, so it answers none.
+pub(crate) fn imported_method<'a>(
+    files: impl Iterator<Item = &'a ImportTable>,
+    cls: &str,
+    name: &str,
+    evidence: ImportEvidence,
+    index: &dyn CrossFileLookup,
+) -> Option<ImportedMethod> {
     // Many files of one package `use` the same modules bare (FHEM's `main`):
     // each module's exports are asked for once.
     let mut asked: HashSet<&str> = HashSet::new();
-    for file in files {
-        for import in file.imports.in_scope(ImportScope::in_package(cls)).rev() {
+    for table in files {
+        for import in table.left_as_method(cls, name) {
             let module = import.module_name();
-            let remote = match import.explicit(name) {
-                Some(s) if s.keyword => continue,
-                Some(s) => Some(s.remote().to_string()),
-                None if import.needs_surface() && (!import.explicit_symbols().is_empty() || asked.insert(module)) => import.binds_through(name, index),
-                None => None,
+            let named = import.explicit(name);
+            if named.is_some_and(|s| s.keyword) {
+                continue;
+            }
+            let bare = import.explicit_symbols().is_empty();
+            let remote = match (named, evidence) {
+                (Some(s), ImportEvidence::Likely) => Some(s.remote().to_string()),
+                (Some(s), ImportEvidence::Listed) => surface_of(module, index, |x| x.exports(s.remote())).then(|| s.remote().to_string()),
+                (None, _) if !import.needs_surface() || (bare && !asked.insert(module)) => None,
+                (None, ImportEvidence::Likely) => import.binds_through(name, index),
+                (None, ImportEvidence::Listed) => surface_of(module, index, |x| match bare {
+                    true => x.default_set().iter().any(|n| n == name),
+                    false => import
+                        .explicit_symbols()
+                        .iter()
+                        .filter_map(|s| s.local_name.strip_prefix([':', '-']))
+                        .any(|tag| x.tag_members(tag).is_some_and(|m| m.contains(&name))),
+                })
+                .then(|| name.to_string()),
             };
             if let Some(remote) = remote {
-                return Some((module.to_string(), remote));
+                return Some(ImportedMethod { module: module.to_string(), remote, span: import.span });
             }
         }
     }
     None
+}
+
+/// Whether what some file declaring `module` exports satisfies `says`.
+fn surface_of(module: &str, index: &dyn CrossFileLookup, says: impl Fn(&ExportSurface) -> bool) -> bool {
+    index
+        .visible_def_candidates(module, Acquire::Land)
+        .iter()
+        .any(|c| says(&c.analysis.export_surface_with_index(module, index)))
+}
+
+/// A name a class imported that one of its ancestors declares as a method.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HidingImport {
+    pub package: String,
+    pub name: String,
+    /// The module whose sub now answers a method call of the name.
+    pub module: String,
+    /// The ancestor whose method it no longer reaches.
+    pub hidden_on: String,
+    /// The `use`.
+    pub span: Span,
+}
+
+impl FileAnalysis {
+    /// The imports of this file's classes that run in place of a method the
+    /// class inherits: `use Util 'escape'` in a child of a class declaring
+    /// `escape`, so `$child->escape` calls the utility.
+    pub fn imports_hiding_methods(&self, index: &dyn CrossFileLookup) -> Vec<HidingImport> {
+        let mut out = Vec::new();
+        let mut classes: Vec<&String> = self.package_parent_edges().filter(|(_, parents)| !parents.is_empty()).map(|(p, _)| p).collect();
+        classes.sort();
+        for class in classes {
+            let mut above: Vec<String> = Vec::new();
+            self.for_each_ancestor_class(class, Some(index), |c| {
+                if c != class {
+                    above.push(c.to_string());
+                }
+                std::ops::ControlFlow::<()>::Continue(())
+            });
+            let mut asked: HashSet<String> = HashSet::new();
+            for import in self.imports.in_scope(ImportScope::in_package(class)) {
+                for name in listed_names(import, index) {
+                    let declared_above = |c: &String| {
+                        index.module_has_symbol(&name, c)
+                            || self.symbols().callables_named(&name).any(|s| s.package.as_deref() == Some(c))
+                    };
+                    if !above.iter().any(declared_above) || !asked.insert(name.clone()) {
+                        continue;
+                    }
+                    let own = self.method_resolution_on_class(class, MemberKey::Named(&name), Some(index), MemberKind::CALLABLE);
+                    let Some(runs) = own.is_none().then(|| import_run_as_method(&self.imports, &self.packages, class, &name, index)).flatten() else { continue };
+                    // The first ancestor that has the name: an import of its
+                    // own there is a function too, and hides nothing.
+                    let hidden = self.declared_parents(class).iter().find_map(|p| {
+                        self.resolve_method_declared_up_from(p, &name, index)
+                    });
+                    if let Some(hidden_on) = hidden.filter(|c| *c != runs.module) {
+                        out.push(HidingImport { package: class.clone(), name, module: runs.module, hidden_on, span: runs.span });
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+/// The names `import` binds by its module's own lists: what it names of
+/// them, or the defaults of a bare `use`.
+fn listed_names(import: ScopedImport<'_>, index: &dyn CrossFileLookup) -> Vec<String> {
+    let named = import.explicit_symbols();
+    let mut out: Vec<String> = named.iter().filter(|s| !s.keyword).map(|s| s.local_name.clone()).collect();
+    if import.needs_surface() {
+        for c in index.visible_def_candidates(import.module_name(), Acquire::Land).iter() {
+            let surface = c.analysis.export_surface_with_index(import.module_name(), index);
+            match named {
+                [] => out.extend(surface.default_set().iter().cloned()),
+                _ => out.extend(named.iter().filter_map(|s| surface.tag_members(s.local_name.strip_prefix([':', '-'])?)).flatten().map(str::to_string)),
+            }
+        }
+    }
+    out
 }

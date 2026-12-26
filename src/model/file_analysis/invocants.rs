@@ -499,7 +499,7 @@ impl FileAnalysis {
         let mut candidates: Vec<String> = self
             .symbols
             .types_with_leaf(&leaf, self.names())
-            .filter(|s| matches(&s.name))
+            .filter(|s| s.kind != SymKind::Module && matches(&s.name))
             .map(|s| s.name.clone())
             .collect();
         if let Some(idx) = module_index {
@@ -958,11 +958,17 @@ impl FileAnalysis {
         self.packages.get(pkg).is_some_and(|f| f.is_role)
     }
 
-    /// Does `verb` take a column-keyed first hashref arg (DBIC `search`/`create`
-    /// /…)? Plugin-declared (`column_keyed_verbs()`), baked at build time — the
-    /// gate that links call-arg keys to the receiver class's columns.
-    pub fn is_column_keyed_verb(&self, verb: &str) -> bool {
-        self.column_keyed_verbs.contains(verb)
+    /// The classes on which `verb` takes a hash keyed by the receiver's
+    /// columns as the argument the key at `place` sits in (`None`: a key
+    /// passed by name). Plugin-declared, baked at build time.
+    pub fn column_keyed_on<'s>(&'s self, verb: &'s str, place: Option<u32>) -> impl Iterator<Item = &'s str> + 's {
+        self.column_keyed_verbs
+            .iter()
+            .filter(move |v| {
+                let at = ArgPlace { from_start: Some(place.unwrap_or(0)), from_end: None, as_one: Box::default() };
+                v.place.admits(&at) && v.verbs.iter().any(|name| name == verb)
+            })
+            .map(|v| v.class.as_str())
     }
 
     /// The composer-mismatch check (docs/adr/role-contracts.md): for
@@ -1020,7 +1026,7 @@ impl FileAnalysis {
         };
 
         let mut out: Vec<UnfulfilledRequire> = Vec::new();
-        let mut composers: Vec<&String> = self.packages.keys().collect();
+        let mut composers: Vec<&String> = self.packages.every().map(|(p, _)| p).collect();
         composers.sort();
         for pkg in composers {
             if self.is_role_package(pkg) {
@@ -1605,7 +1611,7 @@ impl ClassTable for crate::model::witnesses::BagContext<'_> {
                 }
             }
         };
-        for (spec, _) in self.pack.specializes.iter().filter(|(_, primary)| *primary == base) {
+        for spec in self.pack.specializes.of(base) {
             add(spec.clone(), self.pack.template_params.get(spec).cloned());
         }
         if let Some(idx) = self.index.lookup() {

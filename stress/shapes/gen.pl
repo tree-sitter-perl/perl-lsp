@@ -146,6 +146,13 @@ for my $n (200, 800) {
         "class C$i:\n    def __init__(self, a):\n        self.p$i = a\n    def m(self, x):\n        y = x\n        o = C$j(y)\n        o.m(y)\n        return self.p$i\n" }));
     emit_as("ManyCppClasses$n.cpp", $each->(sub { my ($i) = @_; my $j = $i ? $i - 1 : 0;
         "class C$i { union { int u$i; char c$i; }; int p$i; public: int m$i(int x) { int y = x; C$j* o = nullptr; o->m$j(y); return p$i + u$i; } };\nint f$i(int a) { int b = a; return f$j(b); }\n" }));
+    # One name declared in N packages, or used in N places: "find references"
+    # at each declaration must share one read of the name's uses.
+    emit("OneBase$n", "package Base; sub new { bless {}, shift } sub run { 1 }\n" . $each->(sub { "package K$_[0]; our \@ISA = ('Base'); sub run { my \$s = shift; K$_[0]->new->run; return $_[0] }\n" }));
+    emit("SameName$n", $each->(sub { "package K$_[0]; sub new { bless {}, shift } sub run { my \$s = shift; K$_[0]->new->run; return $_[0] }\n" }));
+    emit("SameFunc$n", $each->(sub { "package K$_[0]; sub run { return $_[0] } sub go { return run(1) + K$_[0]\::run(2) }\n" }));
+    emit("NoType$n", $each->(sub { "package K$_[0]; sub run { my (\$s, \$x) = \@_; \$x->run; return $_[0] }\n" }));
+    emit("SameUse$n", $each->(sub { "package K$_[0]; use List::Util qw(max); sub f$_[0] { max(1, 2) }\n" }));
 }
 
 # One list or one chain N long, of each kind a language has: which of its

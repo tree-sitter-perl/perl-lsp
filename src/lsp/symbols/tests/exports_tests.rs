@@ -1732,6 +1732,69 @@ fn goto_def_on_an_imported_method_lands_on_the_sub_that_runs() {
     assert_eq!(lands("use My::Util escape => { -as => 'esc' };", "esc"), util);
     assert_eq!(lands("use parent 'Importing';", "escape"), util);
     assert_eq!(lands("use My::Util qw(shout);", "shout"), ("perl_lsp_re_My_Deep.pm".to_string(), 2));
-    // What a parent declares answers before an import (`TODO(import-over-inherited)`).
-    assert_eq!(lands("use parent 'Declaring';\nuse My::Util qw(escape);".replace('\n', " ").as_str(), "escape"), ("perl_lsp_re_Declaring.pm".to_string(), 1));
+    // The class's import runs before the method it inherits, and is gone
+    // from the class once something cleans it.
+    let base = ("perl_lsp_re_Declaring.pm".to_string(), 1);
+    for (header, answer) in [
+        ("use parent 'Declaring'; use My::Util qw(escape);", &util),
+        ("use parent 'Declaring'; use My::Util qw(:all);", &util),
+        ("use parent 'Declaring'; use My::Util;", &base),
+        ("use parent 'Importing', 'Declaring';", &util),
+        ("use parent 'Declaring'; use namespace::autoclean; use My::Util qw(escape);", &base),
+        ("use parent 'Declaring'; use namespace::autoclean (); use My::Util qw(escape);", &util),
+        ("use parent 'Declaring'; use namespace::autoclean -except => 'escape'; use My::Util qw(escape);", &util),
+        ("use parent 'Declaring'; use namespace::autoclean -except => [qw(other escape)]; use My::Util qw(escape);", &util),
+        ("use parent 'Declaring'; use namespace::clean; use My::Util qw(escape);", &util),
+        ("use parent 'Declaring'; use My::Util qw(escape); use namespace::clean;", &base),
+        ("use parent 'Declaring'; use My::Util qw(escape dflt); use namespace::clean qw(dflt);", &util),
+        ("use parent 'Declaring'; use My::Util qw(escape); no My::Util;", &util),
+        // A word the module's lists don't hold may be an option of its `import`.
+        ("use parent 'Declaring'; use My::Deep qw(escape);", &base),
+    ] {
+        assert_eq!(&lands(header, "escape"), answer, "{header}");
+    }
+}
+
+#[test]
+fn an_import_that_hides_an_inherited_method_is_flagged_at_its_word() {
+    let idx = imported_methods_index();
+    let flagged = |header: &str| {
+        let src = format!("package K;\n{header}\nsub new {{ bless {{}}, shift }}\n1;\n");
+        collect_diagnostics(&parse_analysis(&src), &idx, Default::default())
+            .into_iter()
+            .filter(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == "import-hides-method"))
+            .map(|d| (src.lines().nth(1).unwrap()[d.range.start.character as usize..d.range.end.character as usize].to_string(), d.message))
+            .collect::<Vec<_>>()
+    };
+    let says = "'escape' imported from My::Util hides the method Declaring::escape: calling it on K runs the import".to_string();
+    assert_eq!(flagged("use parent 'Declaring'; use My::Util qw(dflt escape);"), [("escape".to_string(), says.clone())]);
+    assert_eq!(flagged("use parent 'Declaring'; use My::Util qw(:all);"), [("use My::Util qw(:all);".to_string(), says)]);
+    register_module(&idx, "My::Asked", "package My::Asked;\nsub escape { 1 }\nsub import {\n  my $to = caller;\n  if ($_[1]) { *{\"$to\\::escape\"} = \\&escape }\n}\n1;\n");
+    for quiet in [
+        "use My::Util qw(escape);",
+        // Installed only when the `use` asks for it.
+        "use parent 'Declaring'; use My::Asked;",
+        "use parent 'Declaring'; use My::Util qw(dflt);",
+        "use parent 'Declaring'; use namespace::autoclean; use My::Util qw(escape);",
+        "use parent 'Declaring'; use My::Util qw(escape); sub escape { 2 }",
+        // The parent's is an import too: a function in both, no method.
+        "use parent 'Importing'; use My::Util qw(escape);",
+    ] {
+        assert_eq!(flagged(quiet), [], "{quiet}");
+    }
+}
+
+#[test]
+fn a_call_of_an_imported_method_has_the_type_of_the_sub_that_runs() {
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    register_module(&idx, "Txt", "package Txt;\nour @EXPORT_OK = qw(size);\nsub size { return { of => 'txt' } }\n1;\n");
+    register_module(&idx, "Base", "package Base;\nsub size { return [1] }\n1;\n");
+    register_module(&idx, "Kid", "package Kid;\nuse parent 'Base';\nuse Txt qw(size);\nsub new { bless {}, shift }\n1;\n");
+    register_module(&idx, "Tidy", "package Tidy;\nuse parent 'Base';\nuse Txt qw(size);\nuse namespace::autoclean;\nsub new { bless {}, shift }\n1;\n");
+    let ty = |class: &str| {
+        let src = format!("package main;\nmy $x = {class}->new->size;\n$x;\n");
+        let fa = parse_analysis(&src);
+        crate::model::file_analysis::format_inferred_type(&fa.inferred_type_via_bag_ctx("$x", crate::model::witnesses::ReadPoint::position(tree_sitter::Point { row: 2, column: 0 }), Some(&idx)).unwrap())
+    };
+    assert_eq!([ty("Kid"), ty("Tidy"), ty("Base")], ["{ of: Hopefully<String|…>, … }", "Sequence<Numeric|…, unknown…>", "Sequence<Numeric|…, unknown…>"]);
 }

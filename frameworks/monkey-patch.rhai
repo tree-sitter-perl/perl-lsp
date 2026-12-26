@@ -19,6 +19,7 @@
 fn id() { "monkey-patch" }
 
 fn api() { 2 }
+fn language() { "perl" }
 
 // `monkey_patch` is Mojo::Util's export, so the importing file is the scope.
 fn triggers() {
@@ -43,9 +44,9 @@ fn patterns() {
 ]
 (#eq? @verb "monkey_patch"))
 `,
-            bind_args: #{ of: "args", names: ["target"] },
+            bind_args: #{ of: "args", names: #{ target: #{ from_start: 0 } } },
             projections: #{
-                target: ["str", "text"],
+                target: ["str"],
                 args: ["args"],
             },
             expect: [
@@ -119,7 +120,7 @@ fn on_match(pattern, m) {
                     hide_in_outline: false,
                     opaque_return: false,
                     outline_label: (),
-                    return_via_call: #{ Expr: pair.value_span },
+                    callable: pair.value_span,
                     attr: (),
                 }
             };
