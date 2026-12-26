@@ -572,7 +572,8 @@ impl<'a> Builder<'a> {
         // materialization handles every shape uniformly. No value
         // copying — the edge IS the mirror.
         //
-        // Primary-dedup: the FIRST sym for `(class, name)` claims
+        // Primary-dedup: the first sym of the declaration that holds
+        // `(class, name)` (`SymbolTable::settle_declarations`) claims
         // the slot. Secondary syms (Mojo getter+writer sharing
         // `(class, name)`) participate via the cross-symbol
         // `ReturnExpr::UnionOnArgs` declaration pushed by
@@ -588,7 +589,7 @@ impl<'a> Builder<'a> {
         let mut method_on_class_seen: std::collections::HashSet<(String, String)> =
             std::collections::HashSet::new();
         for sym in self.symbols.every() {
-            if !matches!(sym.kind, SymKind::Sub | SymKind::Method) {
+            if !matches!(sym.kind, SymKind::Sub | SymKind::Method) || sym.flags.stands_behind() {
                 continue;
             }
             let Some(class) = sym.package.clone() else { continue };

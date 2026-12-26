@@ -1101,7 +1101,7 @@ impl FileAnalysis {
 
         // Local methods in this class
         for sym in self.symbols.every() {
-            if matches!(sym.kind, SymKind::Sub | SymKind::Method) {
+            if matches!(sym.kind, SymKind::Sub | SymKind::Method) && !sym.flags.stands_behind() {
                 if self.symbol_in_class(sym.id, class_name)
                     && !seen_names.contains(&sym.name)
                     && visible(sym)
@@ -1216,7 +1216,7 @@ impl FileAnalysis {
             for cached in idx.visible_def_candidates(class_name, Acquire::Land) {
                 let present = idx.symbols_present(&cached);
                 for sym in present.symbols().every() {
-                    if !matches!(sym.kind, SymKind::Sub | SymKind::Method) { continue; }
+                    if !matches!(sym.kind, SymKind::Sub | SymKind::Method) || sym.flags.stands_behind() { continue; }
                     if sym.package.as_deref() != Some(class_name) { continue; }
                     if seen_names.contains(&sym.name) { continue; }
                     if !visible(sym) { continue; }

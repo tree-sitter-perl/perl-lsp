@@ -99,6 +99,10 @@ struct Named {
 enum NamedAs {
     Type,
     Callable,
+    /// A callable that may hold the name instead (`SymbolFlags::ALTERNATE`).
+    Alternate,
+    /// A callable a later declaration replaced.
+    Replaced,
     Key,
     /// A key its class owns, filed by that class beside its `Key` entry.
     Slot,
@@ -109,12 +113,34 @@ enum NamedAs {
     Other,
 }
 
-const EVERY: [NamedAs; 5] =
-    [NamedAs::Type, NamedAs::Callable, NamedAs::Key, NamedAs::Variable, NamedAs::Other];
+const EVERY: [NamedAs; 7] = [
+    NamedAs::Type,
+    NamedAs::Callable,
+    NamedAs::Alternate,
+    NamedAs::Replaced,
+    NamedAs::Key,
+    NamedAs::Variable,
+    NamedAs::Other,
+];
+
+/// The callables under a name, the one that answers for it first.
+const CALLABLES: [NamedAs; 3] = [NamedAs::Callable, NamedAs::Alternate, NamedAs::Replaced];
+
+/// How far behind the declaration that answers for its name a callable
+/// stands.
+fn behind(as_a: NamedAs) -> u8 {
+    match as_a {
+        NamedAs::Alternate => 1,
+        NamedAs::Replaced => 2,
+        _ => 0,
+    }
+}
 
 fn named_as(s: &Symbol) -> NamedAs {
     match s.kind {
         SymKind::Package | SymKind::Class => NamedAs::Type,
+        SymKind::Sub | SymKind::Method if s.flags.contains(SymbolFlags::REPLACED) => NamedAs::Replaced,
+        SymKind::Sub | SymKind::Method if s.flags.contains(SymbolFlags::ALTERNATE) => NamedAs::Alternate,
         SymKind::Sub | SymKind::Method => NamedAs::Callable,
         SymKind::HashKeyDef => NamedAs::Key,
         SymKind::Variable => NamedAs::Variable,
@@ -176,9 +202,58 @@ fn gate(s: &Symbol) -> Option<&str> {
     s.package.as_deref().filter(|_| is_package_variable(s))
 }
 
+/// A declaration of a callable's name, as `settle_declarations` orders it.
+struct Declaration {
+    id: SymbolId,
+    at: Span,
+    rank: InstalledAt,
+    /// Whether some path through the code around it declares nothing.
+    sometimes: bool,
+    /// The body whose run installs it; none for the file's own.
+    within: Option<ScopeId>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum InstalledAt {
+    /// Only where nothing else is: a role's `requires`, an AutoLoader stub.
+    Never,
+    CompileTime,
+    RunTime,
+}
+
+impl Declaration {
+    fn of(s: &Symbol, scopes: &[Scope]) -> Option<Self> {
+        let named = matches!(s.kind, SymKind::Sub | SymKind::Method)
+            && !s.flags.contains(SymbolFlags::ANONYMOUS)
+            && !matches!(s.detail, SymbolDetail::Sub { lexical: true, .. });
+        if !named {
+            return None;
+        }
+        let rank = if s.flags.intersects(SymbolFlags::CONTRACT | SymbolFlags::FALLBACK) {
+            InstalledAt::Never
+        } else if s.flags.contains(SymbolFlags::INSTALLED_AT_RUN_TIME) {
+            InstalledAt::RunTime
+        } else {
+            InstalledAt::CompileTime
+        };
+        let within = (rank == InstalledAt::RunTime)
+            .then(|| super::callable_reach(scopes, s.scope).last().filter(|id| scopes[id.0 as usize].kind.is_callable()))
+            .flatten();
+        Some(Declaration { id: s.id, at: s.span, rank, sometimes: s.flags.contains(SymbolFlags::ON_SOME_PATHS), within })
+    }
+
+    /// Whether `earlier` never answers for the name once this one is made.
+    fn replaces(&self, earlier: &Declaration) -> bool {
+        self.at != earlier.at
+            && (earlier.rank == InstalledAt::Never
+                || (!self.sometimes && (self.within.is_none() || self.within == earlier.within)))
+    }
+}
+
 /// What the index files a symbol under that `SymbolTable::edit` may move.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct FiledUnder {
+    named_as: NamedAs,
     at: Point,
     place: InForce,
     gate: Option<String>,
@@ -191,6 +266,7 @@ struct FiledUnder {
 impl FiledUnder {
     fn of(s: &Symbol) -> Self {
         FiledUnder {
+            named_as: named_as(s),
             at: s.selection_span.start,
             place: in_force(s),
             gate: gate(s).map(str::to_string),
@@ -291,7 +367,8 @@ pub enum ScopeHolds {
 }
 
 /// The symbols one name is declared as, in the order the file declares
-/// them: the index's runs of them, read in step.
+/// them, a callable another declaration answers for after the rest
+/// (`SymbolTable::settle_declarations`): the index's runs, read in step.
 #[derive(Clone)]
 pub struct FoundSymbols<'a> {
     symbols: &'a [Symbol],
@@ -303,7 +380,7 @@ impl<'a> Iterator for FoundSymbols<'a> {
     type Item = &'a Symbol;
 
     fn next(&mut self) -> Option<&'a Symbol> {
-        let first = self.runs.iter_mut().filter(|r| !r.is_empty()).min_by_key(|r| r[0].1)?;
+        let first = self.runs.iter_mut().filter(|r| !r.is_empty()).min_by_key(|r| (behind(r[0].0), r[0].1))?;
         let id = first[0].1;
         *first = &first[1..];
         self.reads.one();
@@ -412,6 +489,58 @@ impl SymbolTable {
         self.symbols.get(i)
     }
 
+    /// Settle which declaration of each callable's name answers for it, by
+    /// Perl's rule: the last to install the name holds it. What the compiler
+    /// installs comes first, in source order, then what the file installs as
+    /// it runs. One that may not run, or runs only when the sub around it is
+    /// called, replaces nothing certain: it stands beside the declaration it
+    /// may take over from (`SymbolFlags::ALTERNATE`). What one declaration
+    /// mints under one name (a `has`'s getter and writer) stands together.
+    ///
+    /// Answers the names more than one declaration may hold: the callable
+    /// that answers for each, then its alternates. A language whose
+    /// same-named callables are overloads never asks.
+    pub fn settle_declarations(&mut self, scopes: &[Scope]) -> Vec<(SymbolId, Vec<SymbolId>)> {
+        self.touched();
+        let mut names: HashMap<(Option<&str>, &str), Vec<Declaration>> = HashMap::new();
+        for s in self.every() {
+            if let Some(d) = Declaration::of(s, scopes) {
+                names.entry((s.package.as_deref(), s.name.as_str())).or_default().push(d);
+            }
+        }
+        let mut standing: Vec<(SymbolId, SymbolFlags)> = Vec::new();
+        let mut shared: Vec<(SymbolId, Vec<SymbolId>)> = Vec::new();
+        for mut found in names.into_values() {
+            found.sort_by_key(|d| (d.rank, d.at.start, d.id));
+            let holds = |i: usize| !found[i + 1..].iter().any(|later| later.replaces(&found[i]));
+            let held: Vec<usize> = (0..found.len()).filter(|&i| holds(i)).collect();
+            let first = held[0];
+            let mut alternates = Vec::new();
+            for (i, d) in found.iter().enumerate() {
+                let flags = if !held.contains(&i) {
+                    SymbolFlags::REPLACED
+                } else if d.at != found[first].at {
+                    alternates.push(d.id);
+                    SymbolFlags::ALTERNATE
+                } else {
+                    SymbolFlags::empty()
+                };
+                standing.push((d.id, flags));
+            }
+            if !alternates.is_empty() {
+                shared.push((found[first].id, alternates));
+            }
+        }
+        const STANDS: SymbolFlags = SymbolFlags::REPLACED.union(SymbolFlags::ALTERNATE);
+        for (id, now) in standing {
+            if self.symbols[id.0 as usize].flags & STANDS != now {
+                self.edit(id, |s| *s.flags = (*s.flags - STANDS) | now);
+            }
+        }
+        shared.sort_unstable_by_key(|(id, _)| *id);
+        shared
+    }
+
     /// Append a symbol and index it.
     pub fn push(&mut self, s: Symbol) {
         self.touched();
@@ -426,13 +555,6 @@ impl SymbolTable {
         if !self.by_name.contains_key(&s.name) {
             self.by_name.insert(s.name.clone(), Named::default());
         }
-        if let Some(named) = self.by_name.get_mut(&s.name) {
-            file_by(&mut named.declared, (named_as(s), id), |filed| filed);
-            file_by(&mut named.filed, (named_as(s), id), |(a, id)| {
-                let s = &self.symbols[id.0 as usize];
-                (a, home(a, s), id)
-            });
-        }
         self.file(id);
     }
 
@@ -443,6 +565,8 @@ impl SymbolTable {
         let s = sym(id);
         file_by(&mut self.by_place, id, |id| (sym(id).selection_span.start, id));
         let Some(named) = self.by_name.get_mut(&s.name) else { return };
+        file_by(&mut named.declared, (named_as(s), id), |filed| filed);
+        file_by(&mut named.filed, (named_as(s), id), |(a, id)| (a, home(a, sym(id)), id));
         if let Some(class) = handling_class(s) {
             if !self.handlers.contains_key(class) {
                 self.handlers.insert(class.to_string(), Vec::new());
@@ -460,7 +584,7 @@ impl SymbolTable {
             file_by(&mut named.filed, (NamedAs::Slot, id), |(a, id)| (a, home(a, sym(id)), id));
         }
         if s.is_constructor() {
-            file_by(&mut self.constructors, id, |id| (sym(id).package.as_deref(), id));
+            file_by(&mut self.constructors, id, |id| (sym(id).package.as_deref(), behind(named_as(sym(id))), id));
         }
         if is_keyed(s) {
             file_by(&mut named.filed, (NamedAs::Keyed, id), |(a, id)| (a, home(a, sym(id)), id));
@@ -487,6 +611,8 @@ impl SymbolTable {
         let s = sym(id);
         take(&mut self.by_place, id, |i| (sym(i).selection_span.start, i) < (was.at, id));
         let Some(named) = self.by_name.get_mut(&s.name) else { return };
+        take(&mut named.declared, (was.named_as, id), |filed| filed < (was.named_as, id));
+        take(&mut named.filed, (was.named_as, id), |(a, i)| (a, home(a, sym(i)), i) < (was.named_as, home(was.named_as, s), id));
         if let Some(handlers) = was.handler_of.as_deref().and_then(|class| self.handlers.get_mut(class)) {
             take(handlers, id, |i| i < id);
         }
@@ -496,7 +622,11 @@ impl SymbolTable {
             }
         }
         if was.constructs {
-            take(&mut self.constructors, id, |i| (sym(i).package.as_deref(), i) < (s.package.as_deref(), id));
+            // Its neighbours are sorted by where they stand now, `id` by
+            // where it stood.
+            take(&mut self.constructors, id, |i| {
+                (sym(i).package.as_deref(), behind(named_as(sym(i))), i) < (s.package.as_deref(), behind(was.named_as), id)
+            });
         }
         if let Some(HashKeyOwner::Class(class)) = &was.key_of {
             take(&mut named.filed, (NamedAs::Slot, id), |(a, i)| {
@@ -525,7 +655,7 @@ impl SymbolTable {
     }
 
     fn filed_as(&self, name: &str, as_a: NamedAs) -> FoundSymbols<'_> {
-        self.look_up(name, |n| [run_of(&n.declared, as_a, |(a, _)| a), &[], &[], &[], &[]])
+        self.look_up(name, |n| [run_of(&n.declared, as_a, |(a, _)| a), &[], &[], &[], &[], &[], &[]])
     }
 
     fn run_in<'n>(&self, named: &'n Named, as_a: NamedAs, at_home: Home<'_>) -> &'n [(NamedAs, SymbolId)] {
@@ -533,7 +663,7 @@ impl SymbolTable {
     }
 
     fn filed_in(&self, name: &str, as_a: NamedAs, at_home: Home<'_>) -> FoundSymbols<'_> {
-        self.look_up(name, |n| [self.run_in(n, as_a, at_home), &[], &[], &[], &[]])
+        self.look_up(name, |n| [self.run_in(n, as_a, at_home), &[], &[], &[], &[], &[], &[]])
     }
 
     /// Whether anything is declared under `name`.
@@ -560,12 +690,18 @@ impl SymbolTable {
 
     /// The subs and methods declared as `name`, in every package.
     pub fn callables_named(&self, name: &str) -> FoundSymbols<'_> {
-        self.filed_as(name, NamedAs::Callable)
+        self.look_up(name, |n| {
+            let [held, others, replaced] = CALLABLES.map(|a| run_of(&n.declared, a, |(a, _)| a));
+            [held, others, replaced, &[], &[], &[], &[]]
+        })
     }
 
     /// The subs and methods `package` declares as `name`.
     pub fn callables_in(&self, name: &str, package: Option<&str>) -> FoundSymbols<'_> {
-        self.filed_in(name, NamedAs::Callable, Home::Package(package))
+        self.look_up(name, |n| {
+            let [held, others, replaced] = CALLABLES.map(|a| self.run_in(n, a, Home::Package(package)));
+            [held, others, replaced, &[], &[], &[], &[]]
+        })
     }
 
     /// The hash keys `package` declares as `name`.
@@ -591,18 +727,23 @@ impl SymbolTable {
     /// The subs and methods `package::name` may be: one with no package is
     /// `main`'s.
     pub fn qualified_callables(&self, name: &str, package: &str) -> FoundSymbols<'_> {
-        self.qualified(name, NamedAs::Callable, package)
+        self.qualified(name, &CALLABLES, package)
     }
 
     /// The variables the package global `package::name` may be, likewise.
     pub fn globals(&self, name: &str, package: &str) -> FoundSymbols<'_> {
-        self.qualified(name, NamedAs::Variable, package)
+        self.qualified(name, &[NamedAs::Variable], package)
     }
 
-    fn qualified(&self, name: &str, as_a: NamedAs, package: &str) -> FoundSymbols<'_> {
+    fn qualified(&self, name: &str, as_any: &[NamedAs], package: &str) -> FoundSymbols<'_> {
         self.look_up(name, |n| {
-            let packageless = if package == "main" { self.run_in(n, as_a, Home::Package(None)) } else { &[] };
-            [packageless, self.run_in(n, as_a, Home::Package(Some(package))), &[], &[], &[]]
+            let mut runs: [&[(NamedAs, SymbolId)]; EVERY.len()] = [&[]; EVERY.len()];
+            let homes = std::iter::once(Some(package)).chain((package == "main").then_some(None));
+            let asked = homes.flat_map(|p| as_any.iter().map(move |&a| (a, Home::Package(p))));
+            for (run, (as_a, at_home)) in runs.iter_mut().zip(asked) {
+                *run = self.run_in(n, as_a, at_home);
+            }
+            runs
         })
     }
 

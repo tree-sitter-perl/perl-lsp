@@ -238,15 +238,42 @@ impl FileAnalysis {
     }
 
     fn apply_gated_emissions(&mut self, verdicts: &[GateVerdict]) {
+        use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        if self.plugin.gated_emissions.is_empty() {
+            return;
+        }
+        let built = self.symbols.len();
         let mint = self.mint_gated(|i| verdicts.get(i).copied().unwrap_or(GateVerdict::Held));
         for sym in mint.symbols {
             self.symbols.push(sym);
         }
+        // Where a minted callable takes its name over from one the build
+        // declared, the name's member answers with it. Settled whether or
+        // not anything fired: an earlier enrichment may have settled this
+        // copy with other gates open.
+        self.symbols.settle_declarations(&self.scopes);
+        let mut answers: Vec<Witness> = Vec::new();
+        for sym in self.symbols.since(built) {
+            let callable = matches!(sym.kind, SymKind::Method | SymKind::Sub) && !sym.flags.stands_behind();
+            let Some(class) = sym.package.as_deref().filter(|_| callable) else { continue };
+            if self.symbols.callables_in(&sym.name, Some(class)).nth(1).is_some() {
+                answers.push(Witness {
+                    attachment: WitnessAttachment::returns_of(class.to_string(), sym.name.clone()),
+                    source: WitnessSource::Builder("gated_declaration".into()),
+                    payload: WitnessPayload::Edge(WitnessAttachment::Symbol(sym.id)),
+                    span: sym.span,
+                });
+            }
+        }
         for r in mint.refs {
             self.refs.push(r);
         }
-        for w in mint.witnesses {
-            self.witnesses.push(w);
+        for w in mint.witnesses.into_iter().chain(answers) {
+            let behind = matches!((&w.attachment, &w.payload), (WitnessAttachment::Member { .. }, WitnessPayload::Edge(WitnessAttachment::Symbol(id)))
+                if self.symbol(*id).flags.stands_behind());
+            if !behind {
+                self.witnesses.push(w);
+            }
         }
     }
 
@@ -257,7 +284,7 @@ impl FileAnalysis {
     fn mint_gated(&self, verdict: impl Fn(usize) -> GateVerdict) -> GatedMint {
         use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
         let mut mint = GatedMint::default();
-        let mut minted: HashSet<(&str, SymKind, Option<String>, &str)> = HashSet::new();
+        let mut minted: HashSet<(&str, SymKind, Option<String>, &str, Option<Span>)> = HashSet::new();
         for (i, em) in self.plugin.gated_emissions.iter().enumerate() {
             let verdict = verdict(i);
             if !verdict.fires() {
@@ -268,8 +295,14 @@ impl FileAnalysis {
             let ns = Namespace::framework(em.plugin_id.clone());
             for gs in symbols {
                 let pkg = gs.on_class.clone().or_else(|| Some(em.package.clone()));
-                let held = self.symbols.named_in(&gs.name, pkg.as_deref()).any(|s| s.kind == gs.kind && s.namespace == ns);
-                if held || !minted.insert((&gs.name, gs.kind, pkg.clone(), &em.plugin_id)) {
+                // A callable's name may be declared again, and the last one
+                // holds it: only the same site's is a copy.
+                let site = matches!(gs.kind, SymKind::Method | SymKind::Sub).then_some(gs.span);
+                let held = self
+                    .symbols
+                    .named_in(&gs.name, pkg.as_deref())
+                    .any(|s| s.kind == gs.kind && s.namespace == ns && site.is_none_or(|at| s.span == at));
+                if held || !minted.insert((&gs.name, gs.kind, pkg.clone(), &em.plugin_id, site)) {
                     continue;
                 }
                 let id = SymbolId((self.symbols.len() + mint.symbols.len()) as u32);
@@ -287,7 +320,7 @@ impl FileAnalysis {
                     attributes: Vec::new(),
                     // A plugin names what it emits as Perl names it, so the
                     // name says what the builder's mint says it does.
-                    flags: crate::model::conventions::sub_flags(gs.kind, &gs.name, &gs.detail),
+                    flags: crate::model::conventions::sub_flags(gs.kind, &gs.name, &gs.detail) | gs.installed,
                     member_space: None,
                     declared_with: None,
                     deref_stack: Vec::new(),

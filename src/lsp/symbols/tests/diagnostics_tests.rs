@@ -2387,3 +2387,23 @@ fn roles_and_diamonds_bind_through_the_class_that_puts_them_together() {
         ["Both: Left::go uses what kind returns as a hash (`$k`), but in Both it comes from Right, where it is String"],
     );
 }
+
+/// Each sub that never runs is named at its own definition, with the line
+/// that takes its name over next.
+#[test]
+fn a_sub_defined_again_warns_at_the_one_that_never_runs() {
+    let analysis = parse_analysis("sub x { 1 }\nsub x { 2 }\nsub y { 1 }\nsub x { 3 }\n");
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    let found = |options| -> Vec<(u32, String)> {
+        collect_diagnostics(&analysis, &idx, options)
+            .into_iter()
+            .filter(|d| d.severity == Some(DiagnosticSeverity::WARNING))
+            .map(|d| (d.range.start.line, d.message))
+            .collect()
+    };
+    assert_eq!(
+        found(DiagnosticOptions::default()),
+        [(0, "this 'x' never runs: line 2 defines it again".to_string()), (1, "this 'x' never runs: line 4 defines it again".to_string())]
+    );
+    assert!(found(DiagnosticOptions { disable_sub_defined_again: true, ..Default::default() }).is_empty());
+}

@@ -303,6 +303,14 @@ struct PartWrite {
     outer: Option<std::rc::Rc<PartWrite>>,
 }
 
+/// The sub a glob assignment installs under another name.
+enum GlobSource {
+    /// `*a = \&Pkg::b`, as `(package, name)`.
+    Named(String, String),
+    /// `*a = sub {…}`.
+    Written(SymbolId),
+}
+
 struct Builder<'a> {
     source: &'a [u8],
     /// Every parse this build reads (the main tree and each `s///e`
@@ -435,13 +443,19 @@ struct Builder<'a> {
     /// Known compile-time string values, accumulated during the walk and
     /// keyed by what each name resolves to (`consts.rs`).
     consts: consts::ConstTable<'a>,
-    /// Subs a glob installs from a named sub (`*a = \&b`): the installed
-    /// symbol and the `(package, name)` it reads, joined post-walk because
-    /// the sub it names may be declared later in the file.
-    glob_aliases: Vec<(SymbolId, String, String)>,
-    /// Every sub a glob installs, joined post-walk with the other subs of its
-    /// name (`join_glob_installs`).
-    glob_installs: Vec<SymbolId>,
+    /// The subs a glob installs, each with the one it hands on, joined
+    /// post-walk because a sub it names may be declared later in the file.
+    glob_aliases: Vec<(SymbolId, GlobSource)>,
+    /// Every sub a glob installs (`join_alternates`).
+    glob_installs: std::collections::HashSet<SymbolId>,
+    /// The names more than one declaration may hold, each as the callable
+    /// that answers for it and the rest (`SymbolTable::settle_declarations`).
+    alternates: Vec<(SymbolId, Vec<SymbolId>)>,
+    /// Whether `settle_declarations` ran: which sub a name runs is known.
+    declarations_settled: bool,
+    /// What each `has` accessor pair says of its class's member, by the
+    /// getter: published once its declaration is known to hold the name.
+    accessor_unions: Vec<(SymbolId, Vec<(crate::model::witnesses::ArgGuard, crate::model::witnesses::ReturnExpr)>)>,
     /// Names declared via `use constant` (NAME and block forms), per the
     /// enclosing package. A standalone bareword whose text is in this set is
     /// a usage of the constant sub, so it earns a `FunctionCall` ref back to

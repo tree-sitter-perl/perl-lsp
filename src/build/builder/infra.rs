@@ -256,6 +256,31 @@ impl<'a> Builder<'a> {
         self.add_symbol_in_package(name, kind, span, selection_span, detail, namespace, pkg)
     }
 
+    /// When the declaration written at `span` installs its callable, as
+    /// `SymbolTable::settle_declarations` orders a name's declarations: a
+    /// `sub`, a `use` line, a field and what a `BEGIN` block does install
+    /// theirs as the file is compiled, every other statement as it runs.
+    pub(super) fn installed_when(&self, span: Span) -> crate::model::file_analysis::SymbolFlags {
+        use crate::model::file_analysis::SymbolFlags;
+        let Some(at) = self.syntax.covering(span.start, span.end) else { return SymbolFlags::empty() };
+        let mut when = SymbolFlags::empty();
+        let compiled = std::iter::successors(Some(at), |n| n.up())
+            .take_while(|n| n.id() == at.id() || !crate::cst::is_callable_boundary(n.kind_of()))
+            .find_map(|n| match n.kind_of() {
+                // The subs an ERROR holds are read off its text.
+                Kind::SubroutineDeclarationStatement | Kind::MethodDeclarationStatement | Kind::UseStatement | Kind::Error => Some(None),
+                Kind::PhaserStatement if n.ts().child(0).is_some_and(|word| word.utf8_text(self.source) == Ok("BEGIN")) => Some(Some(n)),
+                _ => None,
+            });
+        match compiled {
+            Some(None) => return when,
+            Some(Some(_)) => {}
+            None => when |= SymbolFlags::INSTALLED_AT_RUN_TIME,
+        }
+        when.set(SymbolFlags::ON_SOME_PATHS, !super::control::always_runs(self.syntax, self.control_roles(), at.ts()));
+        when
+    }
+
     /// `add_symbol` with an explicit package override. Cross-package
     /// glob installs (`*{'DateTime::'.$sub} = …`) name a target package
     /// in the glob string that differs from `current_package` (the file
