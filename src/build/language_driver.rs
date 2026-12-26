@@ -1251,7 +1251,8 @@ fn remap_spans(
             body: _,
         } = s;
         for p in params.iter_mut().flatten() {
-            p.binding_site = p.binding_site.map(r);
+            p.info.binding_site = p.info.binding_site.map(r);
+            p.default = p.default.map(&rspan);
         }
         *start = r(*start);
         *end = r(*end);
@@ -1403,7 +1404,9 @@ fn remap_spans(
         | WitnessAttachment::Uses(_)
         | WitnessAttachment::ComesOut(_)
         | WitnessAttachment::CallableArgs { .. }
-        | WitnessAttachment::SlotWrites { .. } => {}
+        | WitnessAttachment::SlotWrites { .. }
+        // Made by a query, never by a build.
+        | WitnessAttachment::RightSides(_) => {}
     };
     for (_, token, _, _) in decl_facts.iter_mut() {
         *token = r(*token);
