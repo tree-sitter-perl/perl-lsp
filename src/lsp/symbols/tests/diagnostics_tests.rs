@@ -1,3 +1,4 @@
+use crate::model::checks::Check;
 use super::*;
 use crate::build::builder;
 
@@ -1678,7 +1679,7 @@ fn pragma_index() -> crate::index::module_index::ModuleIndex {
 fn missing_declarations(diags: &[Diagnostic]) -> Vec<(u32, String)> {
     diags
         .iter()
-        .filter(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == codes::MISSING_DECLARATION))
+        .filter(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == Check::MissingDeclaration.name()))
         .map(|d| (d.range.start.line, d.message.clone()))
         .collect()
 }
@@ -1698,7 +1699,7 @@ fn missing_declaration_flags_each_undeclared_use() {
     assert!(found[0].1.contains("'$abel'"), "{found:?}");
     let d = diags
         .iter()
-        .find(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == codes::MISSING_DECLARATION))
+        .find(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == Check::MissingDeclaration.name()))
         .unwrap();
     assert_eq!(d.severity, Some(DiagnosticSeverity::WARNING));
 }
