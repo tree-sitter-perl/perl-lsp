@@ -32,6 +32,7 @@ fn an_arm_holding_a_leave_is_no_arm_of_the_join() {
     let then = sp((0, 8), (0, 20));
     let els = sp((0, 26), (0, 30));
     let view = ControlView {
+        landings: Vec::new(),
         constructs: vec![branch(sp((0, 0), (0, 30)), sp((0, 4), (0, 5)), &[(then, true), (els, false)])],
         labels: Vec::new(),
         leaves: vec![Leave { span: sp((0, 10), (0, 16)), kind: LeaveKind::Return, target: LeaveTarget::Nearest }],
@@ -42,7 +43,7 @@ fn an_arm_holding_a_leave_is_no_arm_of_the_join() {
     };
     let plan = JoinPlan::new(&view);
     assert!(plan.drops_a_path(&view.constructs[0]));
-    assert_eq!(after(&plan, &view.constructs[0]), vec![JoinArm { at: els.end, arm: Some(els), untaken: None, from: None, gates: Vec::new(), mute: false, jumps: None }]);
+    assert_eq!(after(&plan, &view.constructs[0]), vec![JoinArm { at: els.end, arm: Some(els), untaken: None, from: None, gates: Vec::new(), mute: false, jumps: None, carried: None }]);
 }
 
 /// A leave under a nested branch's arm leaves that arm, not the outer one,
@@ -53,6 +54,7 @@ fn a_nested_branch_leaves_its_arm_only_when_every_way_leaves() {
     let inner = sp((0, 10), (0, 58));
     let (it, ie) = (sp((0, 20), (0, 30)), sp((0, 40), (0, 50)));
     let mk = |leaves: Vec<Leave>| ControlView {
+        landings: Vec::new(),
         constructs: vec![
             branch(sp((0, 0), (0, 60)), sp((0, 4), (0, 5)), &[(outer_then, true)]),
             branch(inner, sp((0, 14), (0, 15)), &[(it, true), (ie, false)]),
@@ -96,6 +98,7 @@ fn a_jump_leaves_the_construct_it_can_leave() {
     let switch = Construct { span: sp((0, 10), (0, 40)), tail: sp((0, 10), (0, 40)).end, kind: ControlKind::Block { catches: Catches::Break }, cond: None, cond_tail: None, until: false, iterates: None, arms: Vec::new(), label: None };
     let jump = |at: usize, kind| Leave { span: sp((0, at), (0, at + 6)), kind, target: LeaveTarget::Nearest };
     let view = ControlView {
+        landings: Vec::new(),
         constructs: vec![lp, switch],
         leaves: vec![jump(20, LeaveKind::Break), jump(30, LeaveKind::Continue), jump(50, LeaveKind::Break)],
         labels: Vec::new(),
@@ -118,6 +121,7 @@ fn a_named_or_counted_jump_leaves_the_loop_it_names() {
     let inner = looped(sp((0, 20), (0, 90)), None, sp((0, 30), (0, 90)), None);
     let jump = |at: usize, target| Leave { span: sp((0, at), (0, at + 6)), kind: LeaveKind::Break, target };
     let view = ControlView {
+        landings: Vec::new(),
         constructs: vec![outer, inner],
         leaves: vec![jump(40, LeaveTarget::Label(0)), jump(60, LeaveTarget::Levels(2)), jump(70, LeaveTarget::Label(1))],
         labels: vec!["OUTER".into(), "NONE".into()],
@@ -144,6 +148,7 @@ fn a_write_past_the_branch_that_ends_a_body_ends_the_pass() {
     let end = Point::new(0, 38);
     let lp = Construct { span: sp((0, 0), (0, 40)), tail: end, kind: ControlKind::Loop { once: false, catches: Catches::Both }, cond: None, cond_tail: None, until: false, iterates: None, arms: vec![Arm { span: body, role: ArmRole::Body, tail: end }], label: None };
     let view = |inner: Construct, leaves: Vec<Leave>| ControlView {
+        landings: Vec::new(),
         constructs: vec![lp.clone(), inner],
         leaves,
         labels: Vec::new(),
@@ -185,6 +190,7 @@ fn a_join_names_the_ways_of_the_test_before_it() {
     let upto = |i: usize| sp((0, 0), (0, 10 * i + 5));
     let paths = |terms: usize| {
         let view = ControlView {
+            landings: Vec::new(),
             constructs: (1..terms).map(|i| branch(upto(i), upto(i - 1), &[(term(i), true)])).collect(),
             labels: Vec::new(),
             leaves: Vec::new(),
@@ -219,7 +225,7 @@ fn the_rungs_that_never_touch_a_place_are_one_path() {
             }
         })
         .collect();
-    let view = ControlView { constructs, labels: Vec::new(), leaves: Vec::new(), gates: Vec::new(), bodies: Vec::new(), returns: Vec::new(), raises: Vec::new() };
+    let view = ControlView { constructs, landings: Vec::new(), labels: Vec::new(), leaves: Vec::new(), gates: Vec::new(), bodies: Vec::new(), returns: Vec::new(), raises: Vec::new() };
     let plan = JoinPlan::new(&view);
     let tokens = sp((5, 2), (5, 4));
     let at = WrittenAt::from(vec![Written { at: tokens.end, tokens, opens: false, escapes: false }]);
@@ -239,6 +245,7 @@ fn the_calls_of_an_arm_are_one_gate() {
     let (f, g) = (sp((1, 0), (1, 3)), sp((2, 0), (2, 3)));
     let body = sp((0, 9), (4, 0));
     let view = ControlView {
+        landings: Vec::new(),
         constructs: vec![branch(sp((0, 0), (4, 1)), sp((0, 3), (0, 5)), &[(body, true)])],
         labels: Vec::new(),
         leaves: Vec::new(),
@@ -261,6 +268,7 @@ fn the_calls_of_an_arm_are_one_gate() {
 fn a_loops_jumps_are_told_apart_only_where_the_place_changes() {
     let next = |row: usize| Leave { span: sp((row, 0), (row, 4)), kind: LeaveKind::Continue, target: LeaveTarget::Nearest };
     let view = ControlView {
+        landings: Vec::new(),
         constructs: vec![looped(sp((0, 0), (9, 1)), Some(sp((0, 5), (0, 9))), sp((0, 11), (9, 0)), None)],
         labels: Vec::new(),
         leaves: [1, 2, 4, 5].map(next).to_vec(),
@@ -292,6 +300,7 @@ fn an_escape_is_read_past_the_branch_it_is_in_from_any_depth() {
         ..branch(sp((open, 0), (close, 1)), sp((open, 3), (open, 5)), &[])
     };
     let view = ControlView {
+        landings: Vec::new(),
         constructs: vec![around(0, 4), around(1, 3), ternary],
         labels: Vec::new(),
         leaves: Vec::new(),

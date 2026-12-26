@@ -135,6 +135,8 @@ pub trait LanguageDriver: Send + Sync {
     /// `completionProvider` slot, so the client auto-fires completion (e.g.
     /// on `.`/`->`).
     fn trigger_chars(&self) -> &[&'static str];
+    /// The language's `comments.scm` (`build::ignore_comments`).
+    fn comments_document(&self) -> &'static str;
     /// The language's `LangPack` — the ONE per-language config (grammar facts
     /// the query engine AND the cursor-completion path both read). `None` for
     /// the native Perl path (it uses `cursor_context`, not the pack). Lets a
@@ -279,6 +281,9 @@ impl LanguageDriver for PerlDriver {
             file_cap: 1_000_000,
             ..Default::default()
         }
+    }
+    fn comments_document(&self) -> &'static str {
+        crate::build::builder::COMMENTS_SCM
     }
     fn trigger_chars(&self) -> &[&'static str] {
         // Sigils open variable completion; `>`/`:`/`{` open
@@ -482,6 +487,9 @@ impl LanguageDriver for PackDriver {
     }
     fn trigger_chars(&self) -> &[&'static str] {
         (self.pack)().trigger_chars
+    }
+    fn comments_document(&self) -> &'static str {
+        (self.pack)().comments_source
     }
     fn analysis_input_fingerprint(&self) -> u64 {
         self.input_fingerprint.map(|f| f()).unwrap_or(0)
@@ -1178,6 +1186,7 @@ fn remap_spans(
         use_rows,
         namespace_ranges,
         unreadable,
+        ignores,
         scope_count: _,
         scopes,
         witnesses,
@@ -1373,6 +1382,9 @@ fn remap_spans(
     namespace_ranges.edit_each(|section| section.span = rspan(section.span));
     for region in unreadable.iter_mut() {
         *region = rspan(*region);
+    }
+    for ignore in ignores.iter_mut() {
+        ignore.map_spans(&rspan);
     }
     // Witness spans (the type tier). A length-changing splice (`PBF op_type` →
     // `unsigned op_type`) shifts every span AFTER it, so a declared-type

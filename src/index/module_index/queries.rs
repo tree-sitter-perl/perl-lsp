@@ -178,7 +178,7 @@ impl ModuleIndex {
     pub fn wait_idle(&self) {
         use std::sync::atomic::Ordering::Acquire;
         if self.core.queue.served.load(Acquire) {
-            self.wait_on_resolver(|| self.resolver_idle());
+            self.wait_on_resolver(None, || self.resolver_idle());
         }
     }
 
@@ -279,14 +279,21 @@ impl ModuleIndex {
     /// a server's diagnostics, which publish once and would otherwise show
     /// hints a landing then takes back. Hover and completion answer now.
     pub fn waiting<R>(&self, read: impl FnOnce() -> R) -> R {
-        let _waiting = crate::util::hold::hold(&WAIT_HERE, true);
+        let _waiting = crate::util::hold::hold(&WAIT_HERE, Waits::ForAsLongAsItTakes);
         read()
+    }
+
+    /// `waiting`, for `limit` in all: a miss after that is a miss, and the
+    /// names the answer went without come back with it (`collect_pending`).
+    pub fn waiting_for<R>(&self, limit: std::time::Duration, read: impl FnOnce() -> R) -> (R, Vec<String>) {
+        let _waiting = crate::util::hold::hold(&WAIT_HERE, Waits::Until(std::time::Instant::now() + limit));
+        self.collect_pending(read)
     }
 
     /// When reads wait, ask for `name` and block until the resolver has
     /// answered it at the current map generation; `true` once it has. A
     /// name the map places nowhere, or one already answered, is not waited
-    /// for.
+    /// for, and no name is once the reader's time is up.
     ///
     /// The waiter must hold no guard on the index's maps: the resolver
     /// writes them as it lands, so a held shard guard is a deadlock. The
@@ -295,7 +302,13 @@ impl ModuleIndex {
         use std::sync::atomic::Ordering::Acquire;
         let q = &self.core.queue;
         let one_shot = self.core.reads_wait.load(Acquire);
-        if !(one_shot || WAIT_HERE.with(|w| w.get())) || !q.served.load(Acquire) {
+        let until = match WAIT_HERE.get() {
+            Waits::Until(at) => Some(at),
+            Waits::ForAsLongAsItTakes => None,
+            Waits::No if one_shot => None,
+            Waits::No => return false,
+        };
+        if !q.served.load(Acquire) {
             return false;
         }
         let ask = crate::build::dependency_map::Ask::Name(name.to_string());
@@ -307,16 +320,16 @@ impl ModuleIndex {
             "the resolver thread lands what readers wait for; it must not wait itself"
         );
         // Placeability is judged against the map the thread read.
-        self.wait_on_resolver(|| q.started.load(Acquire));
-        if !self.core.places(name) {
+        if !self.wait_on_resolver(until, || q.started.load(Acquire)) || !self.core.places(name) {
             return false;
         }
         crate::util::ghost_stats::count("demand.wait");
         crate::util::ghost_stats::timed("demand.waited", || {
             self.core.ask([ask.clone()]);
-            self.wait_on_resolver(|| self.read_may_resume(&ask, one_shot));
-        });
-        true
+            crate::model::witnesses::ResolutionSession::off_the_clock(|| {
+                self.wait_on_resolver(until, || self.read_may_resume(&ask, one_shot))
+            })
+        })
     }
 
     /// Whether a read that asked for `ask` has what it waits for: its answer
@@ -328,11 +341,14 @@ impl ModuleIndex {
         self.core.asked_now(ask) && (!one_shot || self.resolver_idle())
     }
 
-    /// Block until `done` holds; the resolver notifies after every answer
-    /// and state change.
-    fn wait_on_resolver(&self, done: impl Fn() -> bool) {
+    /// Block until `done` holds, `true`, or `until` has passed, `false`; the
+    /// resolver notifies after every answer and state change.
+    fn wait_on_resolver(&self, until: Option<std::time::Instant>, done: impl Fn() -> bool) -> bool {
         let mut guard = self.core.resolved.mu.lock().unwrap();
         while !done() {
+            if until.is_some_and(|at| std::time::Instant::now() >= at) {
+                return false;
+            }
             // The timeout only bounds a wake the thread's notify could race.
             guard = self
                 .core
@@ -342,6 +358,7 @@ impl ModuleIndex {
                 .unwrap()
                 .0;
         }
+        true
     }
 
     /// Run `gather`, returning with its answer every name it looked up and
@@ -779,9 +796,17 @@ impl ModuleIndex {
 
 }
 
+/// Whether a read waits in place for a name the resolver has not answered.
+#[derive(Clone, Copy)]
+enum Waits {
+    No,
+    Until(std::time::Instant),
+    ForAsLongAsItTakes,
+}
+
 thread_local! {
-    /// Reads on this thread wait in place (`ModuleIndex::waiting`).
-    static WAIT_HERE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// How reads on this thread wait (`ModuleIndex::waiting`).
+    static WAIT_HERE: std::cell::Cell<Waits> = const { std::cell::Cell::new(Waits::No) };
     /// The names the open `collect_pending` gather on this thread missed.
     static PENDING: std::cell::RefCell<Option<std::collections::BTreeSet<String>>> = const { std::cell::RefCell::new(None) };
 }
