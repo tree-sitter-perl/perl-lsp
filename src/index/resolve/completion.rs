@@ -381,7 +381,7 @@ impl<'a> CandidateSet<'a> {
             gather(self.origin, None, &mut seen, &mut out);
         }
         if mask.intersects(RoleMask::WORKSPACE | RoleMask::DEPENDENCY) {
-            if let Some((self_path, visible)) = module_index.visibility_scope() {
+            if let Some((self_path, visible)) = module_index.include_scope() {
                 let self_str = self_path.to_string_lossy().into_owned();
                 module_index.for_each_cached_file(&mut |cached| {
                     if !mask.contains(super::refs::index_role(module_index, &cached.path)) {
