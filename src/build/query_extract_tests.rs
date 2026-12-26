@@ -2823,7 +2823,7 @@ fn call_invokes(fa: &crate::model::file_analysis::FileAnalysis) -> Vec<(String, 
             WitnessPayload::Invoke { callee: Callee::Function { name, local, .. }, args, .. } => Some((
                 name.clone(),
                 local.is_some(),
-                args.as_ref().map(|a| a.iter().map(|a| matches!(a, CallArg::Spread(_))).collect()),
+                args.as_ref().map(|a| a.iter().map(|a| matches!(a, CallArg::Unpack { .. })).collect()),
             )),
             _ => None,
         })
@@ -2938,7 +2938,7 @@ fn python_member_call_is_an_invoke_on_its_receiver() {
             WitnessPayload::Invoke { callee: Callee::Method { name, .. }, receiver, args, .. } => Some((
                 name.clone(),
                 receiver.is_some(),
-                args.as_ref().map(|a| a.iter().map(|a| matches!(a, CallArg::Spread(_))).collect::<Vec<_>>()),
+                args.as_ref().map(|a| a.iter().map(|a| matches!(a, CallArg::Unpack { .. })).collect::<Vec<_>>()),
             )),
             _ => None,
         })

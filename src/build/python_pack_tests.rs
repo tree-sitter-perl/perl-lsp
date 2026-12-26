@@ -3165,6 +3165,70 @@ fn list_and_dict_edits_say_what_they_leave() {
     }
 }
 
+/// A parameter holds what the call that entered its function passes it: by
+/// place, by name, unpacked, or gathered by `*xs` and `**ks`. Its default
+/// stands where the call passes it nothing, and the receiver is no argument.
+#[test]
+fn a_parameter_holds_what_the_call_passes() {
+    let src = "\
+class A:
+    pass
+class B:
+    pass
+class T:
+    def id(self, x):
+        return x
+def same(x):
+    return x
+def second(a, b=A()):
+    return b
+def first(*xs):
+    return xs[0]
+def keyed(**ks):
+    return ks['q']
+def only(*, k):
+    return k
+def hand(*a, **k):
+    return second(*a, **k)
+def again(x, n):
+    if n:
+        return again(x, n - 1)
+    return x
+t = T()
+place = same(A())
+method = t.id(A())
+default = second(1)
+passed = second(1, B())
+named = second(b=B(), a=1)
+rest = first(A(), 1)
+from_keys = keyed(q=B())
+by_name_only = only(k=B())
+handed = hand(1, B())
+handed_named = hand(1, b=B())
+starred = second(*(1, B()))
+recursive = again(B(), 3)
+end = 0
+";
+    let fa = py_in(src, None);
+    let end = Point::new(src.lines().count() - 1, 0);
+    for (var, holds) in [
+        ("place", "A"),
+        ("method", "A"),
+        ("default", "A"),
+        ("passed", "B"),
+        ("named", "B"),
+        ("rest", "A"),
+        ("from_keys", "B"),
+        ("by_name_only", "B"),
+        ("handed", "B"),
+        ("handed_named", "B"),
+        ("starred", "B"),
+        ("recursive", "B"),
+    ] {
+        assert_eq!(fa.inferred_type_via_bag(var, end), Some(InferredType::ClassName(holds.into())), "{var}");
+    }
+}
+
 /// `@staticmethod` says there is no receiver wherever it stands among the
 /// decorators.
 #[cfg(feature = "python")]

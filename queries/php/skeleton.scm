@@ -434,25 +434,29 @@
  (#eq? @receiver.called "$this"))
 
 ; A literal is a value of its own kind, stated only where that value flows
-; on: into a write, a return, an argument, a declared initializer or an
-; operator. A literal nothing reads that way (an array element or key, a
-; `case` label, a parameter's default) would cost a fact no query asks for.
+; on: into a write, a return, an argument, a declared initializer, a
+; parameter's default or an operator. A literal nothing reads that way (an
+; array element or key, a `case` label) would cost a fact no query asks for.
 ([(integer) (float)] @expr.lit.number
  (#has-parent? @expr.lit.number assignment_expression augmented_assignment_expression
    return_statement argument const_element property_element
-   static_variable_declaration binary_expression unary_op_expression))
+   static_variable_declaration binary_expression unary_op_expression
+   simple_parameter property_promotion_parameter))
 ([(string) (encapsed_string)] @expr.lit.string
  (#has-parent? @expr.lit.string assignment_expression augmented_assignment_expression
    return_statement argument const_element property_element
-   static_variable_declaration binary_expression unary_op_expression))
+   static_variable_declaration binary_expression unary_op_expression
+   simple_parameter property_promotion_parameter))
 ((boolean) @expr.lit.bool
  (#has-parent? @expr.lit.bool assignment_expression augmented_assignment_expression
    return_statement argument const_element property_element
-   static_variable_declaration binary_expression unary_op_expression))
+   static_variable_declaration binary_expression unary_op_expression
+   simple_parameter property_promotion_parameter))
 ((null) @expr.lit.null
  (#has-parent? @expr.lit.null assignment_expression augmented_assignment_expression
    return_statement argument const_element property_element
-   static_variable_declaration binary_expression unary_op_expression))
+   static_variable_declaration binary_expression unary_op_expression
+   simple_parameter property_promotion_parameter))
 ; An array entry's value is read by the literal's shape; its key is text.
 (array_element_initializer [(integer) (float)] @expr.lit.number .)
 (array_element_initializer [(string) (encapsed_string)] @expr.lit.string .)
@@ -846,7 +850,12 @@
 (function_call_expression
   function: (variable_name (name) @expr.read.var.name) @expr.read.var
   arguments: (arguments ((_) @arity.arg ","?)*) @arity.args)
-(arguments (argument (variadic_unpacking)) @arity.spread)
+; An unpacked array gives its entries, by name where they have one, and an
+; argument passed by name or unpacked holds the value written in it.
+(arguments (argument (variadic_unpacking)) @arity.spread @arity.spread_names)
+(argument (variadic_unpacking (_) @expr.wrapper.inner) @expr.wrapper)
+((argument name: (name) (_) @expr.wrapper.inner .) @expr.wrapper
+ (#not-is-kind? @expr.wrapper.inner comment))
 ((argument name: (name) @arity.label) (#set! label.written ": "))
 
 ; ---- constants ----

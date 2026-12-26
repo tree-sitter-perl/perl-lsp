@@ -467,17 +467,31 @@ pub struct Handed {
 /// places that may give a list are few and rare, so they cost every other
 /// key one word.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ArgTypes(std::sync::Arc<[InferredType]>, bool, std::sync::Arc<[EntryGives]>, Option<u32>);
+pub struct ArgTypes(std::sync::Arc<[InferredType]>, bool, std::sync::Arc<[PassedAs]>, Option<u32>);
 
-/// The values a call passes, one per place as the call counted them, and
-/// what each place's syntax gives where its value does not say
-/// (`InferredType::gives`): the argument window lists them by it
-/// (`InferredType::listed`). `gives` ends at the last place that is not
-/// `One`, so a call whose every place is one value holds none.
+/// How a call passes one of its values.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum PassedAs {
+    /// By place, with what the place's syntax gives where its value does not
+    /// say (`InferredType::gives`).
+    Place(EntryGives),
+    /// By name (`f(b: 2)`): it fills no place.
+    Name(String),
+}
+
+impl PassedAs {
+    const ONE: PassedAs = PassedAs::Place(EntryGives::One);
+}
+
+/// The values a call passes, one per place as the call counted them, then
+/// those it passes by name in the order of the names, and how it passes each
+/// (`PassedAs`): the argument window lists the places by it
+/// (`InferredType::listed`). `passed_as` ends at the last value that is not
+/// one value by place, so a call whose every place is one value holds none.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct PassedArgs {
     values: Vec<InferredType>,
-    gives: Vec<EntryGives>,
+    passed_as: Vec<PassedAs>,
     /// The name of the round call (`RoundCall`) whose unknowns the values
     /// are, standing for what every call that comes back round passes. Its
     /// own, not an unknown's: a round call may pass no counted place.
@@ -487,12 +501,35 @@ pub struct PassedArgs {
 impl PassedArgs {
     /// Places that each hold one value, or the list their type says.
     pub fn new(values: Vec<InferredType>) -> Self {
-        PassedArgs { values, gives: Vec::new(), round: None }
+        PassedArgs { values, passed_as: Vec::new(), round: None }
     }
 
-    /// Places as counted before (`PassedArgs::gives`), holding `values`.
-    pub fn from_places(values: Vec<InferredType>, gives: &[EntryGives]) -> Self {
-        PassedArgs { values, gives: gives.to_vec(), round: None }
+    /// Values passed as before (`PassedArgs::passed_as`), now `values`.
+    pub fn passed_like(values: Vec<InferredType>, passed_as: &[PassedAs]) -> Self {
+        PassedArgs { values, passed_as: passed_as.to_vec(), round: None }
+    }
+
+    /// `values` by place, then each of `names`' by name.
+    pub fn with_names(values: Vec<InferredType>, names: impl IntoIterator<Item = (String, InferredType)>) -> Self {
+        let mut args = PassedArgs::new(values);
+        args.name(names.into_iter().collect());
+        args
+    }
+
+    /// Pass `names` too, past the places.
+    pub fn name(&mut self, names: Vec<(String, InferredType)>) {
+        // One order for one set of names: two calls that write them in
+        // another order pass the same.
+        for (name, t) in names.into_iter().collect::<std::collections::BTreeMap<_, _>>() {
+            self.passed_as.resize(self.values.len(), PassedAs::ONE);
+            self.passed_as.push(PassedAs::Name(name));
+            self.values.push(t);
+        }
+    }
+
+    /// How many of the values are passed by place.
+    pub fn places(&self) -> usize {
+        places_of(&self.values, &self.passed_as)
     }
 
     pub fn push_one(&mut self, t: InferredType) {
@@ -507,32 +544,38 @@ impl PassedArgs {
     pub fn push_entry(&mut self, t: InferredType, gives: EntryGives) {
         let gives = t.gives(gives);
         if gives != EntryGives::One {
-            self.gives.resize(self.values.len(), EntryGives::One);
-            self.gives.push(gives);
+            self.passed_as.resize(self.values.len(), PassedAs::ONE);
+            self.passed_as.push(PassedAs::Place(gives));
         }
         self.values.push(t);
     }
 
     /// The same places, holding the unknowns `names` of the call `round`.
     pub(super) fn held(&self, names: &[u32], round: u32) -> PassedArgs {
-        PassedArgs { values: names.iter().map(|&n| InferredType::pending(n, None)).collect(), gives: self.gives.clone(), round: Some(round) }
+        PassedArgs { values: names.iter().map(|&n| InferredType::pending(n, None)).collect(), passed_as: self.passed_as.clone(), round: Some(round) }
     }
 
     /// The first place, taken off as a receiver (`$cb->($obj, …)`).
     pub fn take_first(&mut self) -> Option<InferredType> {
-        if self.values.is_empty() {
+        if self.places() == 0 {
             return None;
         }
-        if !self.gives.is_empty() {
-            self.gives.remove(0);
+        if !self.passed_as.is_empty() {
+            self.passed_as.remove(0);
         }
         Some(self.values.remove(0))
     }
 
-    /// What each place gives, up to the last that is not one value.
-    pub fn gives(&self) -> &[EntryGives] {
-        &self.gives
+    /// How each value is passed, up to the last that is not one value by
+    /// place.
+    pub fn passed_as(&self) -> &[PassedAs] {
+        &self.passed_as
     }
+}
+
+/// How many of `values` are passed by place: those by name are last.
+fn places_of(values: &[InferredType], passed_as: &[PassedAs]) -> usize {
+    values.len() - passed_as.iter().rev().take_while(|p| matches!(p, PassedAs::Name(_))).count()
 }
 
 impl std::ops::Deref for PassedArgs {
@@ -549,9 +592,10 @@ impl std::ops::DerefMut for PassedArgs {
 }
 
 impl ArgTypes {
-    /// No value, and no round call that asks with none.
+    /// No value, no round call that asks with none, and no word that the call
+    /// passes none.
     fn states_nothing(&self) -> bool {
-        self.0.is_empty() && self.3.is_none()
+        self.0.is_empty() && !self.1 && self.3.is_none()
     }
 
     /// The bytes a memo entry holding these accounts for.
@@ -609,18 +653,60 @@ impl CallArgs {
 
     /// `passed`, each place as the call counted it (`PassedArgs`).
     pub fn passed_args(args: PassedArgs, arity: ArgCount) -> Self {
-        let whole = arity == ArgCount::Exactly(args.values.len() as u32);
-        CallArgs(Frame::Passed(ArgTypes(args.values.into(), whole, args.gives.into(), args.round)))
+        let whole = arity == ArgCount::Exactly(args.places() as u32);
+        CallArgs(Frame::Passed(ArgTypes(args.values.into(), whole, args.passed_as.into(), args.round)))
     }
 
     /// The values passed, each place as the call counted it.
     pub(super) fn passed_values(&self) -> PassedArgs {
-        PassedArgs { values: self.types().map_or_else(Vec::new, |t| t.0.to_vec()), gives: self.gives().to_vec(), round: self.round() }
+        PassedArgs { values: self.types().map_or_else(Vec::new, |t| t.0.to_vec()), passed_as: self.passed_as().to_vec(), round: self.round() }
     }
 
-    /// What each place gives (`PassedArgs::gives`).
-    pub(super) fn gives(&self) -> &[EntryGives] {
+    /// How each value is passed (`PassedArgs::passed_as`).
+    pub(super) fn passed_as(&self) -> &[PassedAs] {
         self.types().map_or(&[], |t| &t.2)
+    }
+
+    /// The values passed by place, in order.
+    pub(super) fn by_place(&self) -> &[InferredType] {
+        &self[..places_of(self, self.passed_as())]
+    }
+
+    /// The values passed by name, each with it.
+    fn by_name(&self) -> impl Iterator<Item = (&str, &InferredType)> {
+        self.passed_as().iter().zip(self.iter()).filter_map(|(p, t)| match p {
+            PassedAs::Name(name) => Some((name.as_str(), t)),
+            PassedAs::Place(_) => None,
+        })
+    }
+
+    /// What these arguments give a parameter that takes `takes`.
+    pub(super) fn given(&self, takes: &super::Takes) -> Given {
+        use crate::model::file_analysis::{Held, KeyRest, ListForm, Seq, SharedKeys};
+        use super::Takes;
+        // A spread nothing measured may give any place or name no value
+        // here fills.
+        let missing = || if self.whole() { Given::Nothing } else { Given::Untold };
+        let places = self.by_place();
+        match takes {
+            Takes::One { place, name } => {
+                let named = name.as_ref().and_then(|n| self.by_name().find(|(k, _)| k == n)).map(|(_, t)| t);
+                named.or_else(|| places.get((*place)? as usize)).map_or_else(missing, |t| Given::Value(t.clone()))
+            }
+            Takes::Places { from, beside } => {
+                if beside.as_ref().is_some_and(|taken| self.by_name().any(|(k, _)| !taken.iter().any(|t| t == k))) {
+                    return Given::Untold;
+                }
+                let slots = places.iter().skip(*from as usize).cloned().map(Held::new).collect();
+                let rest = if self.whole() { Vec::new() } else { vec![Held::new(InferredType::Unknown)] };
+                Given::Value(Seq::new(slots, rest, Vec::new(), ListForm::Ref).into_value())
+            }
+            Takes::Names { but } => {
+                let keys = self.by_name().filter(|(k, _)| !but.iter().any(|b| b == k)).map(|(k, t)| (k.to_string(), Some(Held::new(t.clone())))).collect();
+                let open = || KeyRest { key: Held::new(InferredType::Unknown), value: Held::new(InferredType::Unknown) };
+                Given::Value(InferredType::HashWithKeys { keys: SharedKeys::new(keys), rest: (!self.whole()).then(open), form: ListForm::Ref })
+            }
+        }
     }
 
     /// These arguments, each value as `f` reads it, in the same frame.
@@ -637,9 +723,9 @@ impl CallArgs {
     /// none is.
     fn counted_as_written(&self) -> Option<CallArgs> {
         let counted = |t: &ArgTypes| {
-            t.2.contains(&EntryGives::Call).then(|| {
-                let gives = t.2.iter().map(|g| if *g == EntryGives::Call { EntryGives::One } else { *g }).collect();
-                ArgTypes(t.0.clone(), t.1, gives, t.3)
+            t.2.contains(&PassedAs::Place(EntryGives::Call)).then(|| {
+                let one = |p: &PassedAs| if *p == PassedAs::Place(EntryGives::Call) { PassedAs::ONE } else { p.clone() };
+                ArgTypes(t.0.clone(), t.1, t.2.iter().map(one).collect(), t.3)
             })
         };
         Some(CallArgs(match &self.0 {
@@ -713,6 +799,15 @@ impl CallArgs {
             Frame::Passed(t) | Frame::Bound(t, _) => Some(t.clone()),
         }
     }
+}
+
+/// What a call gives a parameter (`CallArgs::given`).
+pub(super) enum Given {
+    Value(InferredType),
+    /// The call passes nothing there: the parameter holds its default.
+    Nothing,
+    /// The call may pass something there; what is not known.
+    Untold,
 }
 
 impl KeyedBinders<'_> {
@@ -2009,7 +2104,7 @@ pub(super) fn eval_return_expr(re: &ReturnExpr, q: &ReducerQuery) -> Option<Infe
     match re {
         ReturnExpr::Concrete(BagType(t)) => Some(t.clone()),
         ReturnExpr::Receiver => q.receiver().clone(),
-        ReturnExpr::Arg(i) => q.args().get(*i as usize).cloned(),
+        ReturnExpr::Arg(i) => q.args().by_place().get(*i as usize).cloned(),
         // The registry resolves `Of` before reducing; one left here had no answer.
         ReturnExpr::Of(_) => None,
         // Resolved by the registry against the call it binds; one left here
