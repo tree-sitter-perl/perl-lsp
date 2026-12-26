@@ -403,8 +403,9 @@ impl<'a> Builder<'a> {
                     .collect();
                 if !parents.is_empty() {
                     if let Some(node) = node {
-                        let parent_set: std::collections::HashSet<&str> = parents.iter().map(|s| s.as_str()).collect();
-                        self.emit_refs_for_strings(node, &parent_set, RefKind::PackageRef, None);
+                        for (class, span) in self.extract_class_list(node).into_iter().filter(|(c, _)| parents.contains(c)) {
+                            self.add_ref(RefKind::PackageRef, span, class, AccessKind::Read);
+                        }
                     }
                     self.package_parents.extend(pkg, parents);
                 }
@@ -775,6 +776,18 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// The classes a list names, where each entry can only be one: a bareword
+    /// that is no constant is the class it spells (`use base Shop::Item;`,
+    /// which Perl takes outside `strict subs`).
+    fn extract_class_list(&self, node: Node<'a>) -> Vec<(String, Span)> {
+        crate::cst::string_list(node, self.source, &mut |n| {
+            let Ok(text) = n.utf8_text(self.source) else { return vec![] };
+            let bare = || n.is(Kind::Bareword).then(|| vec![text.to_string()]);
+            let values = self.resolve_constant_strings(text, n).or_else(bare).unwrap_or_default();
+            values.into_iter().map(|v| (v, node_to_span(n))).collect()
+        })
+    }
+
     /// Flatten a DSL call's args to `(name, span)` for the `list` projection.
     /// Like `cst::string_list` but with a DSL-arg fold: an `autoquoted_bareword`
     /// is a grammar-certified fat-comma key (its value IS its text, never a
@@ -1017,7 +1030,8 @@ impl<'a> Builder<'a> {
     /// Extract the import list from a use statement: each word with its
     /// span, and the qw close-paren position.
     pub(super) fn extract_use_import_list(&self, node: Node<'a>) -> (Vec<(String, Span)>, Option<Point>) {
-        let words = self.extract_string_list(node);
+        let names_parents = node.field_text(Field::Module, self.source).is_some_and(|m| m == "parent" || m == "base");
+        let words = if names_parents { self.extract_class_list(node) } else { self.extract_string_list(node) };
         if words.is_empty() {
             return (vec![], None);
         }
