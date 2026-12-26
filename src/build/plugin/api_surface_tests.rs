@@ -1,51 +1,99 @@
 //! The plugin API's tripwire: every serde type in `plugin/mod.rs` is what a
-//! plugin reads (a hook context) or writes (an emission, a manifest entry).
-//! A change to any of them fails here until `api_surface.snap` is updated,
-//! and the update is where `PLUGIN_API` gets decided: bump it when an old
-//! plugin would read or write the new shape wrongly without an error.
+//! plugin reads (a hook context) or writes (an emission, a manifest entry),
+//! and so is every model type one of them holds. A change to any of them fails
+//! here until `api_surface.snap` is updated, and the update is where
+//! `PLUGIN_API` gets decided: bump it when an old plugin would read or write
+//! the new shape wrongly without an error.
 
 use super::PLUGIN_API;
 
 const SOURCE: &str = include_str!("mod.rs");
 const SNAPSHOT_PATH: &str = "src/build/plugin/api_surface.snap";
 
-/// The `pub struct` / `pub enum` items under a serde derive, comments and
-/// blank lines dropped, so only a shape change moves the text.
-fn api_surface() -> String {
-    let lines: Vec<&str> = SOURCE.lines().collect();
-    let mut out = String::new();
-    let mut i = 0;
-    while i < lines.len() {
-        let line = lines[i];
-        let starts_item = line.starts_with("pub struct ") || line.starts_with("pub enum ");
-        if starts_item && serde_derived(&lines[..i]) {
-            let mut j = i;
-            loop {
-                let l = lines[j].trim();
-                if !l.is_empty() && !l.starts_with("//") {
-                    out.push_str(l);
-                    out.push('\n');
-                }
-                if lines[j] == "}" || (j == i && line.ends_with(';')) {
-                    break;
-                }
-                j += 1;
-            }
-            out.push('\n');
-            i = j;
+/// Model types a plugin still passes whole and the snapshot does not open: the
+/// type language, which is the engine's own and moves with it.
+const ENGINE_TYPES: &[&str] = &["InferredType", "ReturnExpr", "WitnessAttachment"];
+
+/// The `pub struct` / `pub enum` items of `source` under a serde derive, by
+/// name: serde's own attributes and the body, comments and blank lines
+/// dropped, so only a shape change moves the text.
+fn serde_items(source: &str) -> Vec<(String, String)> {
+    let lines: Vec<&str> = source.lines().collect();
+    let mut out = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        let Some(rest) = line.strip_prefix("pub struct ").or_else(|| line.strip_prefix("pub enum ")) else { continue };
+        let above: Vec<&str> =
+            lines[..i].iter().rev().copied().take_while(|l| l.starts_with("#[") || l.starts_with("///")).collect();
+        if !above.iter().any(|l| l.starts_with("#[derive(") && (l.contains("Serialize") || l.contains("Deserialize"))) {
+            continue;
         }
-        i += 1;
+        let mut text: String = above.iter().rev().filter(|l| l.starts_with("#[serde(")).map(|l| format!("{l}\n")).collect();
+        for (j, l) in lines.iter().enumerate().skip(i) {
+            let l_trimmed = l.trim();
+            if !l_trimmed.is_empty() && !l_trimmed.starts_with("//") {
+                text.push_str(l_trimmed);
+                text.push('\n');
+            }
+            if *l == "}" || (j == i && (l.ends_with(';') || l.ends_with('}'))) {
+                break;
+            }
+        }
+        let name = rest.split(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap_or("");
+        out.push((name.to_string(), text));
     }
     out
 }
 
-/// Whether the attribute run just above an item derives a serde trait.
-fn serde_derived(above: &[&str]) -> bool {
-    above
-        .iter()
-        .rev()
-        .take_while(|l| l.starts_with("#[") || l.starts_with("///"))
-        .any(|l| l.starts_with("#[derive(") && (l.contains("Serialize") || l.contains("Deserialize")))
+/// The API's own types in written order, then every model type they reach, by
+/// name. Two model files may each declare a type of one name: the holder means
+/// its own file's.
+fn api_surface() -> String {
+    let own = serde_items(SOURCE);
+    let model: Vec<(String, String, String)> = model_sources()
+        .into_iter()
+        .flat_map(|(file, source)| serde_items(&source).into_iter().map(move |(name, text)| (file.clone(), name, text)))
+        .collect();
+    let mut reached = std::collections::BTreeMap::new();
+    let mut open: Vec<(&str, &str)> = own.iter().map(|(_, text)| ("", text.as_str())).collect();
+    while let Some((holder, text)) = open.pop() {
+        // A line opens with the field or variant it declares; the types follow.
+        let types = text.lines().flat_map(|l| {
+            let mut words = l.trim_start_matches("pub ").split(|c: char| !(c.is_alphanumeric() || c == '_'));
+            words.next();
+            words
+        });
+        for word in types {
+            if ENGINE_TYPES.contains(&word) || own.iter().any(|(name, _)| name == word) {
+                continue;
+            }
+            let named: Vec<_> = model.iter().filter(|(_, name, _)| name == word).collect();
+            let meant = named.iter().find(|(file, ..)| file == holder).or(named.first());
+            let Some((file, name, item)) = meant else { continue };
+            assert!(file == holder || named.len() == 1, "`{word}` is a type of several model files, none of them {holder:?}'s");
+            if reached.insert((name.as_str(), file.as_str()), item.as_str()).is_none() {
+                open.push((file, item));
+            }
+        }
+    }
+    let own = own.iter().map(|(_, text)| text.as_str());
+    own.chain(reached.into_values()).map(|text| format!("{text}\n")).collect()
+}
+
+/// Every file of the model layer, its path and its text.
+fn model_sources() -> Vec<(String, String)> {
+    fn walk(dir: &std::path::Path, out: &mut Vec<(String, String)>) {
+        for entry in std::fs::read_dir(dir).expect("the model layer is there").flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                out.push((path.display().to_string(), std::fs::read_to_string(&path).expect("readable source")));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/model"), &mut out);
+    out
 }
 
 fn rendered() -> String {
@@ -62,11 +110,22 @@ fn plugin_api_surface_matches_its_snapshot() {
     let snap = std::fs::read_to_string(SNAPSHOT_PATH).unwrap_or_default();
     assert!(
         snap == now,
-        "the plugin API surface changed (types in src/build/plugin/mod.rs). Decide whether an old \
+        "the plugin API surface changed (types in src/build/plugin/mod.rs, or a model type they hold). Decide whether an old \
          plugin would now be quietly wrong; if so bump PLUGIN_API and note it in \
          docs/PLUGIN_AUTHORING.md § API versions. Then rerun with PERL_LSP_UPDATE_API_SURFACE=1 \
          to record the new snapshot."
     );
+}
+
+/// Words a plugin writes that live in the model are in the snapshot.
+#[test]
+fn the_surface_opens_the_model_types_it_holds() {
+    let now = api_surface();
+    for word in ["FromStart(u32)", "pub enum LintSeverity", "pub enum BridgedMatch", "pub enum HandlerOwner"] {
+        assert!(now.contains(word), "{word}");
+    }
+    // A parameter's `Invocant`, not the one a method call's receiver is.
+    assert!(now.contains("pub enum Invocant {\n#[default]\nNo,\nStated,\nGuessed,\n}"));
 }
 
 #[test]
