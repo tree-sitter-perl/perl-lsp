@@ -60,26 +60,34 @@ fn a_load_carries_the_package_that_runs_it() {
     );
 }
 
+/// What a file loads, and from which package, is what other files see of it.
 #[test]
 fn a_load_is_part_of_the_surface() {
-    use crate::model::surface::Surface;
-    let with = Surface::project(&build_fa("do 'a.pl';\nsub f { 1 }\n"));
-    assert_eq!(with, Surface::project(&build_fa("\n\ndo 'a.pl';\nsub f { 1 }\n")), "moving a load changes nothing");
-    assert_ne!(with, Surface::project(&build_fa("sub f { 1 }\n")));
-    assert_ne!(with, Surface::project(&build_fa("package P;\ndo 'a.pl';\nsub f { 1 }\n")));
+    let seen = |src: &str| -> Vec<(String, String)> {
+        let loads = crate::model::surface::Surface::project(&build_fa(src)).file_loads;
+        loads.iter().map(|(path, package)| (path.to_string(), package.clone())).collect()
+    };
+    let of = |path: &str, package: &str| vec![(path.to_string(), package.to_string())];
+    assert_eq!(seen("\n\ndo 'a.pl';\nsub f { 1 }\n"), of("a.pl", "main"));
+    assert_eq!(seen("package P;\ndo 'a.pl';\nsub f { 1 }\n"), of("a.pl", "P"));
+    assert_eq!(seen("sub f { 1 }\n"), []);
 }
 
 /// A package's `use` lines are every file of the package's to call.
 #[test]
 fn what_a_use_brings_is_part_of_the_surface() {
-    use crate::model::surface::Surface;
-    let surface = |src: &str| Surface::project(&build_fa(src));
-    let with = surface("package P;\nuse A 'f';\nuse B;\n1;\n");
-    assert_eq!(with, surface("package P;\n\nuse A 'f';\nuse B;\n1;\n"), "moving a line changes nothing");
-    assert_ne!(with, surface("package P;\nuse A 'g';\nuse B;\n1;\n"));
-    assert_ne!(with, surface("package P;\nuse A 'f';\nuse B ();\n1;\n"));
-    assert_ne!(with, surface("package Q;\nuse A 'f';\nuse B;\n1;\n"));
-    assert_ne!(with, surface("package P;\nuse B;\nuse A 'f';\n1;\n"), "the later of two lines wins a name");
+    let brought = |src: &str| -> Vec<String> {
+        let rows = crate::model::surface::Surface::project(&build_fa(src)).brought;
+        rows.iter()
+            .map(|(package, module, empty, names)| {
+                let names: Vec<_> = names.iter().map(|n| n.local_name.as_str()).collect();
+                format!("{package}: {module} [{}]{}", names.join(" "), if *empty { " none" } else { "" })
+            })
+            .collect()
+    };
+    assert_eq!(brought("package P;\n\nuse B;\nuse A 'f';\n1;\n"), ["P: B []", "P: A [f]"], "in the order written: the later wins a name");
+    assert_eq!(brought("package Q;\nuse A 'g';\nuse B ();\n1;\n"), ["Q: A [g]", "Q: B [] none"]);
+    assert_eq!(brought("package Z;\nuse A 'f';\npackage P;\nuse B;\n1;\n"), ["P: B []", "Z: A [f]"]);
 }
 
 /// A file run by `do` sees none of the lexicals in force, where a string

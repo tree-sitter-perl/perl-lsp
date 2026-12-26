@@ -11,13 +11,13 @@ pub(super) fn flatten_spelled<'t>(
     cap: Capture,
     links: &super::links::Links<'t>,
     pack: &LangPack,
-    source: &[u8],
+    source: &'t [u8],
     match_id: usize,
 ) -> Flattened<'t> {
     let Some((leaf, scopes)) = links.spelled_leaf(node, source) else {
-        return Event::at(node, cap, node.utf8_text(source).unwrap_or("").to_string(), match_id);
+        return Event::at(node, cap, node.utf8_text(source).unwrap_or(""), match_id);
     };
-    let event = Event::at(leaf, cap, leaf.utf8_text(source).unwrap_or("").to_string(), match_id);
+    let event = Event::at(leaf, cap, leaf.utf8_text(source).unwrap_or(""), match_id);
     match scopes {
         Some(scopes) => {
             let qualifier = scopes.join(pack.names.sep().unwrap_or_default());
@@ -45,13 +45,13 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
     }
     let ad = st.adorned;
     let recv = ad.in_match(e.match_id, Capture::Member(MemberCap::Recv));
-    let invocant = recv.and_then(|r| match r.payload.as_deref() {
-        Some(Payload::Recv(i)) => Some((r.span(), i.clone(), expr_on(ad, &mut st.minted, &mut st.out, r))),
+    let receiver = recv.and_then(|r| match r.payload.as_deref() {
+        Some(Payload::Recv(i)) => Some(ad.receiver(r, i.clone(), expr_on(ad, &mut st.minted, &mut st.out, r))),
         _ => None,
     });
     // op-DX applies only to a written-name receiver (its deref_stack
     // resolves by name); a wrapper/chain doesn't.
-    let simple = matches!(invocant, Some((_, crate::model::conventions::Invocant::Name(_), _)));
+    let simple = matches!(&receiver, Some(r) if matches!(r.invocant, crate::model::conventions::Invocant::Name(_)));
     let member_op = simple.then(|| super::members::op_of(ad, e.match_id)).flatten();
     let arg_count = super::members::call_args(ad, e.match_id).map(|a| super::members::places(&a));
     let qualifier = match e.payload.as_deref() {
@@ -68,7 +68,7 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
         start: e.start,
         end: e.end,
         scope: st.cur_scope,
-        invocant,
+        receiver,
         member_op,
         arg_count,
         constructs: false,
@@ -102,7 +102,7 @@ pub(super) fn drop_declarations(st: &mut ExtractState) {
 }
 
 /// The namespaces the `@space.*` captures on a member token state.
-pub(super) fn space_ask<'a>(on: impl Iterator<Item = &'a Event>) -> Option<crate::model::file_analysis::SpaceAsk> {
+pub(super) fn space_ask<'a, 's: 'a>(on: impl Iterator<Item = &'a Event<'s>>) -> Option<crate::model::file_analysis::SpaceAsk> {
     use crate::model::file_analysis::SpaceAsk;
     on.fold(None, |acc: Option<SpaceAsk>, t| match t.cap {
         Capture::Space { id, mark } => {

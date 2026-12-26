@@ -13,11 +13,11 @@ use super::*;
 /// Everything `Surface::project` reads, borrowed from one `FileAnalysis`.
 /// Field reads go through the named borrows. The `analysis` handle exists
 /// ONLY for the derived queries whose conclusions land in projected values
-/// (`symbol_return_type_stated`, `is_linkage_visible`,
+/// (`is_linkage_visible`,
 /// `symbol_is_class_content`, `gated_candidates`, `bridge_classes`) — never for direct field access, which would
 /// bypass the classification gate.
 pub struct SurfaceFeed<'a> {
-    pub symbols: &'a [Symbol],
+    pub symbols: &'a SymbolTable,
     pub packages: &'a HashMap<String, PackageFacts>,
     pub imports: &'a ImportTable,
     pub file_loads: &'a [FileLoad],
@@ -27,7 +27,6 @@ pub struct SurfaceFeed<'a> {
     pub export_ok: &'a [String],
     pub export_tags: &'a HashMap<String, Vec<String>>,
     pub reexport_modules: &'a [String],
-    pub plugin_namespaces: &'a [PluginNamespace],
     pub app_surface_consumers: &'a [String],
     pub macro_defs: &'a [MacroDef],
     pub include_directives: &'a [IncludeDirective],
@@ -92,7 +91,7 @@ impl FileAnalysis {
                 },
             plugin:
                 PluginFacts {
-                    namespaces: plugin_namespaces,
+                    namespaces: _plugin_namespaces, // projected as the classes they bridge to (`bridge_classes`)
                     loads: plugin_loads,
                     app_surface_consumers,
                     diagnostics: _plugin_diagnostics, // own-file diagnostics presentation
@@ -149,7 +148,7 @@ impl FileAnalysis {
             export_lookup: _export_lookup,
         } = self;
         SurfaceFeed {
-            symbols: symbols.as_slice(),
+            symbols,
             packages,
             imports,
             plugin_loads,
@@ -159,7 +158,6 @@ impl FileAnalysis {
             file_loads,
             computed_subs,
             reexport_modules,
-            plugin_namespaces,
             app_surface_consumers,
             macro_defs,
             include_directives,
