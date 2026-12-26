@@ -182,3 +182,27 @@ sub objectify {
     let ReducedValue::Type(InferredType::Sequence(list)) = ask("objectify(1, @_)") else { panic!("a list") };
     assert!(list.slots().iter().all(|t| *t == InferredType::Unknown), "a list of anything: {list:?}");
 }
+
+/// What a class's key holds is asked without the reader's arguments, unless
+/// the reader's own body writes them there: a setter gives back what it was
+/// handed, and a getter handed something else says only what the key holds.
+#[test]
+fn a_method_answers_a_key_with_its_arguments_where_it_writes_them() {
+    let [set, set_if, get] = at_the_end(
+        r#"package E;
+sub new { return bless {}, shift }
+sub set { my ($self, $value) = @_; $self->{k} = $value; return $self->{k} }
+sub set_if { my ($self, $value) = @_; $self->{j} = $value if @_ == 2; return $self->{j} }
+sub fill { my ($self) = @_; $self->{i} = [] }
+sub get { my ($self, $other) = @_; return $self->{i} }
+my $set = E->new->set(1);
+my $set_if = E->new->set_if('a');
+my $get = E->new->get(1);
+"#,
+        ["$set", "$set_if", "$get"],
+    );
+    let open = |t: InferredType| InferredType::Open(Box::new(t));
+    assert_eq!(set, open(InferredType::Numeric));
+    assert_eq!(set_if, open(InferredType::String));
+    assert_eq!(get, open(InferredType::ArrayRef));
+}

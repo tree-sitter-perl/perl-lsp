@@ -118,7 +118,10 @@ impl<'a> Builder<'a> {
                     self.push_scope(ScopeKind::Block, node, None);
                     self.bind_callback_topics(node);
                     self.declare_caught(node);
-                    self.walk_block_package_scoped_then(node, |b| { b.pop_scope(); });
+                    self.walk_block_package_scoped_then(node, move |b| {
+                        b.keep_passed_element(node);
+                        b.pop_scope();
+                    });
                     return;
                 }
                 self.add_fold_range(node);
@@ -389,6 +392,7 @@ impl<'a> Builder<'a> {
                 // which no node carries. Those are recovered from the region's
                 // source text, after its nodes. See docs/parser-shortcomings.md
                 // (G7). KLUDGE: removable once upstream fixes G7.
+                self.emit_unfinished_accesses(node);
                 let steps: Vec<Box<dyn FnOnce(&mut Builder<'a>) + 'a>> = vec![
                     Box::new(move |b: &mut Builder<'a>| b.queue_children(node)),
                     Box::new(move |b: &mut Builder<'a>| b.recover_subs_from_error_text(node)),
@@ -397,6 +401,31 @@ impl<'a> Builder<'a> {
             }
 
             _ => self.queue_children(node),
+        }
+    }
+
+    /// The value of each expression in unreadable text with an arrow or a
+    /// subscript opened on it (`f($x)->`, `$h{a}{`): the access it starts has
+    /// no node of its own, and what is typed next reads that value.
+    fn emit_unfinished_accesses(&mut self, error: Node<'a>) {
+        let mut before: Option<Node<'a>> = None;
+        for i in 0..error.child_count() {
+            let Some(child) = error.child(i) else { continue };
+            if child.is_extra() {
+                continue;
+            }
+            let opens = match child.kind() {
+                "->" => true,
+                // `foo {` opens a block, not a subscript.
+                "{" | "[" => before.is_some_and(|b| !b.is(Kind::Bareword)),
+                _ => false,
+            };
+            if opens {
+                if let Some(value) = before.take() {
+                    self.emit_invocant_witness(value);
+                }
+            }
+            before = child.is_named().then_some(child);
         }
     }
 
@@ -1536,7 +1565,7 @@ impl<'a> Builder<'a> {
             .binding_site
             .map(|p| Span { start: p, end: p })
             .unwrap_or(span);
-        let value = WitnessPayload::from(head.clone());
+        let value = WitnessPayload::over_invocant(head.clone());
         self.push_value_witness(invocant.name.clone(), scope, at.start, super::infra::guessed(value, None, guess));
         self.push_witness(Witness {
             attachment: WitnessAttachment::Variable { name: invocant.name.clone(), scope },
