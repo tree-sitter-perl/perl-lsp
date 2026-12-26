@@ -45,40 +45,30 @@ impl<'a> Builder<'a> {
             return;
         }
         let class = match args.get(1) {
-            Some(class_node) => match self.bless_class_spelled(*class_node) {
-                Some(c) => c,
-                None => {
-                    // `bless $obj, $class` makes `$obj` the new object of
-                    // the class `$class` names from here on.
-                    let Ok(text) = obj.utf8_text(self.source) else { return };
-                    if !obj.is(Kind::Scalar) {
-                        return;
-                    }
-                    let landing = super::extract::past_node(self.syntax, node);
-                    self.push_reset_marker(text.to_string(), self.current_scope(), landing.start);
-                    let payload = self.bless_class_value(*class_node);
-                    self.push_witness(crate::model::witnesses::Witness {
-                        attachment: crate::model::witnesses::WitnessAttachment::Variable {
-                            name: text.to_string(),
-                            scope: self.current_scope(),
-                        },
-                        source: crate::model::witnesses::WitnessSource::Builder("bless_class".into()),
-                        payload,
-                        span: landing,
-                    });
-                    return;
-                }
-            },
+            Some(class_node) => self.bless_class_spelled(*class_node),
             // One-arg `bless {}` blesses into the current package.
-            None => match self.current_package.clone() {
-                Some(p) => p,
-                None => return,
-            },
+            None => self.current_package.clone(),
         };
-        if let (true, Ok(name)) = (obj.is(Kind::Scalar), obj.utf8_text(self.source)) {
-            let landing = super::extract::past_node(self.syntax, node);
-            let stated = crate::model::witnesses::StatedType::class(class);
-            self.push_type_constraint(TypeConstraint::stated(name.to_string(), self.current_scope(), landing, stated));
+        let (true, Ok(name)) = (obj.is(Kind::Scalar), obj.utf8_text(self.source)) else { return };
+        let (name, scope) = (name.to_string(), self.current_scope());
+        let landing = super::extract::past_node(self.syntax, node);
+        self.blesses_of_variables.push((node, name.clone()));
+        match (class, args.get(1)) {
+            (Some(class), _) => {
+                let stated = crate::model::witnesses::StatedType::class(class);
+                self.push_type_constraint(TypeConstraint::stated(name, scope, landing, stated));
+            }
+            (None, Some(class_node)) => {
+                self.push_reset_marker(name.clone(), scope, landing.start);
+                let payload = self.bless_class_value(*class_node);
+                self.push_witness(crate::model::witnesses::Witness {
+                    attachment: crate::model::witnesses::WitnessAttachment::Variable { name, scope },
+                    source: crate::model::witnesses::WitnessSource::Builder("bless_class".into()),
+                    payload,
+                    span: landing,
+                });
+            }
+            (None, None) => {}
         }
     }
 

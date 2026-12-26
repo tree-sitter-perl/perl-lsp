@@ -706,6 +706,10 @@ struct Builder<'a> {
     /// and never what it is, so no test of the variable sees them.
     escape_writes: std::collections::HashSet<usize>,
 
+    /// Each `bless` of a variable, with the variable: it holds a new object
+    /// past the call.
+    blesses_of_variables: Vec<(Node<'a>, String)>,
+
     /// Each call that may write a scalar it is handed, with the variable
     /// and what it binds to: `assemble_joins` joins it as it joins a rebind.
     call_writes: Vec<(Node<'a>, String, crate::model::file_analysis::Binding)>,

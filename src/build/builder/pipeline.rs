@@ -533,6 +533,7 @@ fn build_pass(
         given_back: Vec::new(),
         vivified: Default::default(),
         escape_writes: Default::default(),
+        blesses_of_variables: Vec::new(),
         call_writes: Vec::new(),
         name_writes: Vec::new(),
         text_runs: Vec::new(),
