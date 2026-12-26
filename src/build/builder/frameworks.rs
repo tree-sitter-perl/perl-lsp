@@ -59,7 +59,7 @@ impl<'a> Builder<'a> {
         let parents: Vec<String> = named.into_iter().map(|(s, _)| s).collect();
         if !parents.is_empty() {
             let parent_set: std::collections::HashSet<&str> = parents.iter().map(|s| s.as_str()).collect();
-            self.emit_refs_for_strings(node, &parent_set, RefKind::PackageRef, None);
+            self.emit_refs_for_strings(args, &parent_set, RefKind::PackageRef, None);
             self.package_parents.extend(pkg.to_string(), parents);
         }
     }

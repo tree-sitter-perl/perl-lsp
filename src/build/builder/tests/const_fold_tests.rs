@@ -148,3 +148,19 @@ fn a_computed_key_and_a_hash_written_again_name_nothing() {
     assert!(installed("%h = load(); for my $m (keys %h) { *$m = sub { 1 } }").is_empty());
     assert!(installed("for my $m (scalar keys %h) { *$m = sub { 1 } }").is_empty());
 }
+
+/// Each role is linked where it is written, whatever builds the list.
+#[test]
+fn a_role_named_through_a_list_is_linked_at_its_own_word() {
+    for (with, spans) in [
+        ("with 'Role::A';", vec![("Role::A", 6)]),
+        ("with map { \"Role::$_\" } qw(A B);", vec![("Role::A", 27), ("Role::B", 29)]),
+        ("with(reverse 'Role::A', 'Role::B');", vec![("Role::A", 14), ("Role::B", 25)]),
+    ] {
+        let fa = build_fa(&format!("package C;\nuse Moo;\n{with}\n"));
+        let mut linked: Vec<(&str, usize)> =
+            fa.refs().every().filter(|r| r.span.start.row == 2 && matches!(r.kind, RefKind::PackageRef)).map(|r| (r.target_name.as_str(), r.span.start.column)).collect();
+        linked.sort();
+        assert_eq!(linked, spans, "{with}");
+    }
+}

@@ -766,7 +766,8 @@ impl<'a> Builder<'a> {
 
     /// The strings a list item that is no literal stands for: a constant's or
     /// an array's, a literal hash's keys or values, or a list's in another
-    /// order. Each is spanned by the item itself.
+    /// order. Each is spanned by the item itself, but a word the item reorders by
+    /// that word.
     pub(super) fn fold_list_item(&self, item: Node<'a>) -> Vec<(String, Span)> {
         use crate::model::file_analysis::ListOp;
         let list_op = match item.kind_of() {
@@ -775,8 +776,8 @@ impl<'a> Builder<'a> {
             _ => self.list_op_call(item),
         };
         let values = match list_op {
-            Some((ListOp::Sort, list)) => self.extract_string_names(list),
-            Some((ListOp::Reverse, list)) => self.extract_string_names(list).into_iter().rev().collect(),
+            Some((ListOp::Sort, list)) => return self.extract_string_list(list),
+            Some((ListOp::Reverse, list)) => return self.extract_string_list(list).into_iter().rev().collect(),
             Some((op @ (ListOp::Keys | ListOp::Values), hash)) => self.fold_hash_view(op, hash),
             Some(_) => Vec::new(),
             None => item
