@@ -162,8 +162,8 @@ fn a_paren_around_the_argument_array_binds_the_same_params() {
     let params = |src: &str| {
         let fa = build_fa(src);
         let f = fa.symbols().iter().find(|s| s.name == "f").expect("f");
-        let SymbolDetail::Sub { params, .. } = &f.detail else { panic!("f is a sub") };
-        params.iter().map(|p| (p.name.clone(), p.is_invocant)).collect::<Vec<_>>()
+        assert!(matches!(f.detail, SymbolDetail::Sub { .. }), "f is a sub");
+        fa.params_of(f).iter().map(|p| (p.name.clone(), p.is_invocant())).collect::<Vec<_>>()
     };
     let plain = params("package A;\nsub f { my ($self, $x) = @_; $x }\n1;\n");
     assert_eq!(plain.len(), 2);

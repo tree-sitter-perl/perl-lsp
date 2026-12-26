@@ -1,6 +1,7 @@
 //! The PHP pack: namespaces, class declarations and the file's use-map.
 
-use crate::model::file_analysis::Acquire;
+#[cfg(feature = "php")]
+use crate::model::file_analysis::{Acquire, InferredType};
 use super::*;
 use crate::build::packs::php_pack;
 use crate::model::file_analysis::{FileAnalysis, SymKind};
@@ -813,9 +814,10 @@ fn a_parameters_declared_type_is_its_value_in_the_body() {
         .witnesses
         .for_attachment(&WA::Place(Box::new(fa.declared_place(at.id))))
         .into_iter()
+        .filter(|w| matches!(w.payload, crate::model::witnesses::WitnessPayload::Bound { .. }))
         .map(|w| w.span.start)
         .collect();
-    assert_eq!(declared, [at.selection_span.start], "the witness stands at the binding site");
+    assert_eq!(declared, [at.selection_span.start], "the bound stands at the binding site");
     // the read's value is the parameter's
     let read = crate::model::file_analysis::Span {
         start: tree_sitter::Point { row: 6, column: 11 },
@@ -1182,7 +1184,7 @@ fn member_calls_and_reads_name_their_member_on_the_receiver() {
                         other => panic!("unexpected call shape {other:?}"),
                     }
                 },
-                args.iter().flatten().map(|a| matches!(a, CallArg::Spread(_))).collect(),
+                args.iter().flatten().map(|a| matches!(a, CallArg::Unpack { .. })).collect(),
             )),
             _ => None,
         })
@@ -1385,7 +1387,7 @@ fn call_invokes(fa: &FileAnalysis) -> Vec<(String, Option<String>, bool, Option<
                 name.clone(),
                 fallback.as_deref().map(str::to_string),
                 local.is_some(),
-                args.as_ref().map(|a| a.iter().map(|a| matches!(a, CallArg::Spread(_))).collect()),
+                args.as_ref().map(|a| a.iter().map(|a| matches!(a, CallArg::Unpack { .. })).collect()),
             )),
             _ => None,
         })
@@ -1947,7 +1949,9 @@ class Box {
     assert_eq!(access("c"), [(10, AccessKind::Write), (12, AccessKind::Read)]);
     assert_eq!(access("n"), [(11, AccessKind::Write)]);
     let tick = fa.refs().iter().find(|r| matches!(r.kind, RefKind::MethodCall { .. }) && r.target_name == "tick").unwrap();
-    assert_eq!(fa.receiver_classes(tick, None, crate::model::file_analysis::ReceiverPolicy::Navigate).single().map(str::to_string).as_deref(), Some("App\\Clock"));
+    // `$c` is public and declares no type, so another file may store
+    // anything there; the write in sight is the class it is known to hold.
+    assert_eq!(fa.receiver_classes(tick, None, crate::model::file_analysis::ReceiverPolicy::Navigate).hoped(), Some("App\\Clock"));
 }
 
 /// A function sees no variable of the file around it: the script's
@@ -3426,6 +3430,52 @@ function f($x, $y) {
     assert_eq!(fa.inferred_type_via_bag("y", at(src, "return", 0)), None, "not the exit's own arm");
 }
 
+/// A test of an assignment tests what it wrote, and each later clause of an
+/// `if` starts from the last test that ran, with what that test wrote.
+#[cfg(feature = "php")]
+#[test]
+fn a_test_that_assigns_proves_what_it_wrote() {
+    let read = |body: &str| {
+        let src = format!(
+            "<?php\nclass Foo {{}}\nclass Bar {{}}\nfunction nx(): ?Foo {{ return r() ? new Foo() : null; }}\nfunction f() {{\n    $x = new Bar();\n    {body}\n}}\n"
+        );
+        php(&src).inferred_type_via_bag("x", at(&src, "$x->run", 0)).as_ref().map(crate::model::file_analysis::format_inferred_type)
+    };
+    for body in [
+        "if ($x = nx()) { $x->run(); }",
+        "if (!$x = nx()) { return; } $x->run();",
+        "if (($x = nx()) === null) { return; } $x->run();",
+        "if (null !== ($x = nx())) { $x->run(); }",
+        "if (is_null($x = nx())) { return; } $x->run();",
+        "if (r() && $x = nx()) { $x->run(); }",
+        "if (r() || !($x = nx())) { return; } $x->run();",
+        "$x = nx(); if (!$x || !($x = nx())) { return; } $x->run();",
+        "if (r()) { } elseif (!($x = nx())) { } else { $x->run(); }",
+        "for (; r() && ($x = new Foo()); r()) { $x->run(); }",
+    ] {
+        assert_eq!(read(body).as_deref(), Some("Foo"), "{body}");
+    }
+    assert_eq!(read("if (r()) { } elseif ($x = null) { } elseif (r()) { } else { $x->run(); }").as_deref(), Some("Undef"));
+    assert_eq!(read("if (r() && ($x = new Foo())) { } else if (r()) { $x = null; } else { $x->run(); }").as_deref(), Some("Bar|Foo"));
+}
+
+/// A write that runs after a test, in the rest of its condition, leaves a
+/// value the test never saw.
+#[cfg(feature = "php")]
+#[test]
+fn a_write_after_a_test_ends_what_it_proved() {
+    let read = |body: &str, var: &str| {
+        let src = format!("<?php\nclass Foo {{}}\nclass Bar {{}}\nfunction f($x, $y) {{\n    {body}\n}}\n");
+        php(&src).inferred_type_via_bag(var, at(&src, "$x->run", 0))
+    };
+    let class = |c: &str| Some(InferredType::ClassName(c.into()));
+    assert_eq!(read("if ($x instanceof Foo && ($x = new Bar())) { $x->run(); }", "x"), class("Bar"));
+    assert_eq!(read("while ((($y && ($x = new Bar())))) { $x->run(); }", "x"), class("Bar"), "parentheses change nothing");
+    assert_eq!(read("if ($x instanceof Foo && ($x = new Bar())) { } else { return; } $x->run();", "x"), class("Bar"));
+    assert_eq!(read("if (($x = $y) && $x instanceof Foo) { $x->run(); }", "x"), class("Foo"));
+    assert_eq!(read("if ($x instanceof Foo && ($y = 1)) { $x->run(); }", "x"), class("Foo"));
+}
+
 /// An `if` with no later clause whose body leaves the block leaves the
 /// rest of the block to run where its condition fails: `die` in either
 /// spelling, `exit`, and an exit after work or a comment, or before more
@@ -4012,6 +4062,109 @@ fn a_static_property_is_reached_through_its_own_side_and_illegally_through_the_o
     assert_eq!(illegal, [(18, "count"), (19, "X")]);
 }
 
+const SCOPE_VALUES: &str = "<?php
+class Thing { public function go(): int { return 1; } }
+class Maker {
+    const K = 1;
+    public static Thing $inst;
+    public Maker $next;
+    public static function boot(): Maker { return new Maker(); }
+    public static function make(): Thing { return new Thing(); }
+}
+class Other {
+    const K = 2;
+    public static int $inst;
+    public static function make(): Other { return new Other(); }
+}
+function mk(): Maker { return new Maker(); }
+$m = Maker::boot();
+$m::make()->go('stored');
+Maker::boot()::make()->go('static call');
+mk()::make()->go('call');
+(new Maker())::make()->go('new');
+$m->next::make()->go('property');
+$m->boot()::make()->go('method call');
+$m::$inst->go('stored static');
+mk()::$inst->go('call static');
+mk()::K;
+$m::K;
+$k = Thing::class;
+(new $k())->go('stored class');
+(new (Thing::class)())->go('class');
+$kinds = ['t' => Thing::class];
+(new $kinds['t']())->go('element');
+";
+
+/// Any expression can stand before `::` or after `new`, and the class it
+/// gives is the one looked in, whether or not a variable held it first.
+#[cfg(feature = "php")]
+#[test]
+fn any_expression_can_stand_where_a_class_does() {
+    let ws = Workspace::new(&[("scope.php", SCOPE_VALUES)]);
+    let go = [site("scope.php", 1, 30)];
+    for (line, col) in [
+        ("$m::make()->go('stored')", 12),
+        ("Maker::boot()::make()->go('static call')", 23),
+        ("mk()::make()->go('call')", 14),
+        ("(new Maker())::make()->go('new')", 23),
+        ("$m->next::make()->go('property')", 18),
+        ("$m->boot()::make()->go('method call')", 20),
+        ("$m::$inst->go('stored static')", 11),
+        ("mk()::$inst->go('call static')", 13),
+        ("(new $k())->go('stored class')", 12),
+        ("(new (Thing::class)())->go('class')", 24),
+        ("(new $kinds['t']())->go('element')", 21),
+    ] {
+        assert_eq!(ws.defs("scope.php", line, col), go, "{line}");
+    }
+    let make = [site("scope.php", 7, 27)];
+    assert_eq!(ws.defs("scope.php", "mk()::make()", 6), make);
+    assert_eq!(ws.defs("scope.php", "Maker::boot()::make()", 15), make);
+    let inst = [site("scope.php", 4, 25)];
+    assert_eq!(ws.defs("scope.php", "$m::$inst", 5), inst);
+    assert_eq!(ws.defs("scope.php", "mk()::$inst", 7), inst);
+    let k = [site("scope.php", 3, 10)];
+    assert_eq!(ws.defs("scope.php", "mk()::K;", 6), k);
+    assert_eq!(ws.defs("scope.php", "$m::K;", 4), k);
+}
+
+const CHAINED_WRITES: &str = "<?php
+class Db { public function go(): int { return 1; } }
+class Repo {
+    private $db;
+    private $kept;
+    public function __construct() { $this->db = $db = new Db; $this->kept = ($k = new Db); }
+    public function run() {
+        $this->db->go('member');
+        $this->kept->go('parentheses');
+    }
+}
+$a = $b = new Db();
+$a->go('outer');
+$b->go('inner');
+($c = new Db())->go('receiver');
+$list = ['k' => $z = new Db()];
+$list['k']->go('element');
+";
+
+/// An assignment written where a value is read is the value it assigns.
+#[cfg(feature = "php")]
+#[test]
+fn an_assignment_read_as_a_value_is_what_it_assigns() {
+    let ws = Workspace::new(&[("writes.php", CHAINED_WRITES)]);
+    let go = [site("writes.php", 1, 27)];
+    for (line, col) in [
+        ("$this->db->go('member')", 11),
+        ("$this->kept->go('parentheses')", 13),
+        ("$a->go('outer')", 4),
+        ("$b->go('inner')", 4),
+        ("($c = new Db())->go('receiver')", 17),
+        ("$list['k']->go('element')", 12),
+    ] {
+        assert_eq!(ws.defs("writes.php", line, col), go, "{line}");
+    }
+}
+
 const MEMBER_VALUES: &str = "<?php
 class Widget {}
 class Gadget {}
@@ -4134,8 +4287,8 @@ fn a_literal_types_and_an_initializer_flows_into_its_property() {
     assert_eq!(ty("a"), Some(T::Numeric));
     assert_eq!(ty("b"), Some(T::String));
     assert_eq!(ty("c"), Some(T::Bool));
-    assert_eq!(ty("d"), Some(T::String), "the initializer of an untyped property");
-    assert_eq!(ty("e"), Some(T::Numeric));
+    assert_eq!(ty("d"), Some(T::Open(Box::new(T::String))), "the initializer of an untyped property, or what another file writes");
+    assert_eq!(ty("e"), Some(T::Open(Box::new(T::Numeric))));
 }
 
 const FLOWING_LITERALS: &str = "<?php
@@ -4157,9 +4310,9 @@ class K {
 ";
 
 /// A literal states its kind only where its value flows on: a write, a
-/// return, an argument, a declared initializer, an operand, an array
-/// entry's value (the literal's shape reads it). One nothing reads that way
-/// (an array key, a `case` label, a parameter's default) states nothing.
+/// return, an argument, a declared initializer, a parameter's default, an
+/// operand, an array entry's value (the literal's shape reads it). One
+/// nothing reads that way (an array key, a `case` label) states nothing.
 #[cfg(feature = "php")]
 #[test]
 fn a_literal_states_its_kind_only_where_its_value_flows() {
@@ -4170,10 +4323,10 @@ fn a_literal_states_its_kind_only_where_its_value_flows() {
         let end = tree_sitter::Point { column: start.column + needle.len(), ..start };
         fa.expr_type_at_span(Span { start, end }, None)
     };
-    for flowing in ["11", "12", "14", "15", "16", "17", "18", "19", "21", "23"] {
+    for flowing in ["11", "12", "13", "14", "15", "16", "17", "18", "19", "21", "23"] {
         assert_eq!(lit(flowing), Some(T::Numeric), "`{flowing}` flows on");
     }
-    for idle in ["13", "20", "22"] {
+    for idle in ["20", "22"] {
         assert_eq!(lit(idle), None, "`{idle}` flows nowhere");
     }
 }
@@ -4450,7 +4603,14 @@ fn static_calls_in_an_inherited_method_dispatch_on_the_subclass() {
     let fa = php(STATIC_CALL);
     let receivers: Vec<(String, Option<String>)> =
         call_receivers(&fa).into_iter().filter(|(m, _)| !matches!(m.as_str(), "build" | "create" | "pinned")).collect();
-    assert_eq!(receivers, calls_on(&[("special", "Special"), ("thing", "Thing"), ("thing", "Thing")]));
+    assert_eq!(
+        receivers,
+        [("special".to_string(), Some("Special".to_string())), ("thing".into(), None), ("thing".into(), Some("Thing".into()))]
+    );
+    // `Base::create()` calls `build` on `Base` or a class under it, so it
+    // gives what either `build` gives, stored or used where it is called.
+    let on_base = fa.refs().iter().find(|r| r.target_name == "thing").unwrap();
+    assert_eq!(fa.method_call_invocant_type(on_base, None).map(|t| fa.render_type(&t)).as_deref(), Some("Special|Thing"));
     // in the body itself, with no call site, `static::` is the class the
     // method is written in
     let build: Vec<(String, Option<String>)> = call_receivers(&fa).into_iter().filter(|(m, _)| m == "build").collect();
@@ -4582,7 +4742,7 @@ fn completion_items_in(path: &str, lang: &str, src: &str) -> Vec<tower_lsp::lsp_
     let tree = driver.for_path(&path).unwrap().make_parser().parse(&src, None).unwrap();
     let store = crate::index::open_docs::OpenDocs::new();
     let canon = crate::util::canonical_path::CanonicalPath::fixture(path);
-    let (items, _) = crate::lsp::backend::pack_completion(&store, &fa, &src, &tree, point, lang, Some(&canon), &idx, None);
+    let (items, _) = crate::lsp::backend::pack_completion(&store, &fa, &src, &tree, point, lang, Some(&canon), &idx, None, crate::lsp::symbols::MethodTypes::InList);
     items
 }
 
@@ -4644,6 +4804,7 @@ fn member_completion_offers_what_the_operator_reaches() {
     assert_eq!(at("self::|"), ["$count", "LIMIT", "class", "greet", "make", "run"], "the enclosing class");
     assert_eq!(at("static::|"), ["$count", "LIMIT", "class", "greet", "make", "run"], "the called class");
     assert_eq!(at("Base::make()->|"), instance, "a call on the class");
+    assert_eq!(at("Base::make()::|"), statics, "the class of what a call gives");
     assert_eq!(at("$b->gr|eet();"), instance, "completing in place of a member");
 }
 
@@ -4669,11 +4830,11 @@ fn a_spelled_namespace_lists_its_methods_as_declared() {
     let driver = crate::build::language_driver::LanguageRegistry::compiled().for_path(std::path::Path::new("x.php")).unwrap();
     let declared = |src: &str, path: &str| {
         let mut fa = driver.analyze_with_path(src, Some(std::path::Path::new(path)));
-        for sym in fa.symbols_mut() {
+        fa.edit_symbols(|sym| {
             if matches!(sym.kind, SymKind::Method) {
                 sym.presentation.set_label(Some(format!("{}()", sym.name)));
             }
-        }
+        });
         fa
     };
     let idx = crate::index::module_index::ModuleIndex::new_for_test();
@@ -5607,6 +5768,47 @@ function m(Logger $q) { if ($q instanceof FileLogger) { return $q; } return $q; 
     assert_eq!(at("q", 11, 64), Some(T::ClassName("FileLogger".into())), "a guard narrows within the bound");
 }
 
+/// A property's default says what one write left, so it never takes from the
+/// declaration: `null` in a nullable one, or a value of one arm of a union,
+/// leaves every arm declared. A write sharpens the arm it lands on alone. A
+/// static one is opened besides, for the writes out of sight.
+#[cfg(feature = "php")]
+#[test]
+fn a_property_default_leaves_every_declared_arm() {
+    for (member, read, holds) in [
+        ("public ?Usr $p = null;", "$this->p", "Usr|null"),
+        ("public Usr|null $p = null;", "$this->p", "Usr|null"),
+        ("public static ?Usr $p = null;", "self::$p", "Usr|…"),
+        ("public ?Usr $p; function w() { $this->p = null; }", "$this->p", "Usr|null"),
+        ("public int|Usr $p = 3;", "$this->p", "int|float|Usr"),
+        ("public int|Usr|null $p = null;", "$this->p", "int|float|Usr|null"),
+        ("public int|Usr $p = 3; function w() { $this->p = new Admin(); }", "$this->p", "int|float|Admin|…"),
+    ] {
+        let src = format!("<?php\nclass Usr {{}}\nclass Admin extends Usr {{}}\nclass H {{ {member} function f() {{ return {read}; }} }}\n");
+        let fa = php(&src);
+        let held = fa.sub_return_type_at_arity("f", Some(0)).expect(member);
+        assert_eq!(fa.render_type(&held), holds, "{member}");
+    }
+}
+
+/// Goto-def on a method called through such a property lands on the declared
+/// class, by an object, by the class and through a subclass alike.
+#[cfg(feature = "php")]
+#[test]
+fn a_call_through_a_null_default_property_finds_its_method() {
+    let src = "<?php
+class Usr { function last() {} }
+class H { public static ?Usr $n = null; public ?Usr $inst = null; function g() { $this->inst->last(); } }
+class K extends H { function g() { static::$n->last(); } }
+function f() { H::$n->last(); }
+function i(H $h) { $h->inst->last(); }
+";
+    let ws = Workspace::new(&[("/fake/a.php", src)]);
+    for call in ["$this->inst->last", "static::$n->last", "H::$n->last", "$h->inst->last"] {
+        assert_eq!(ws.defs("a.php", call, call.len() - 1), [("a.php".to_string(), 1, 21)], "{call}");
+    }
+}
+
 /// What a parameter takes is its declaration, asked where the call binds it:
 /// a rebinding in the body moves what the body holds, not what callers pass.
 /// The pack mints no `ParamInfo` yet (`TODO(pack-params)`), so the test
@@ -5622,7 +5824,7 @@ function load(string $p) { $p = realpath($p); return file($p); }
     let token = at(src, "$p)", 1);
     let decl = fa.symbols().iter().find(|s| s.kind == SymKind::Variable && s.selection_span.start == token);
     assert!(decl.is_some(), "the parameter's declaration sits at its token");
-    let param = ParamInfo { name: "p".into(), default: None, pass: crate::model::file_analysis::ParamPass::Positional, key: None, is_invocant: false, binding_site: Some(token) };
+    let param = ParamInfo { name: "p".into(), default: None, pass: crate::model::file_analysis::ParamPass::Positional, key: None, invocant: crate::model::file_analysis::Invocant::No, binding_site: Some(token) };
     assert_eq!(fa.param_declared_type(&param, None), Some(T::String));
     assert_ne!(fa.inferred_type_via_bag("p", at(src, "return", 0)), Some(T::String), "the body holds the rebinding");
 }
@@ -6115,6 +6317,34 @@ fn a_declared_array_is_a_map() {
     assert_eq!(shown("c"), "array");
 }
 
+/// A loop over an array with named keys binds each of its values, whether the
+/// array is written there, built in a loop or returned.
+#[cfg(feature = "php")]
+#[test]
+fn a_loop_over_a_map_binds_its_values() {
+    let fa = php("<?php
+function a() { $m = ['k' => 1]; foreach ($m as $x) { return $x; } }
+function b(array $ys) { $r = []; foreach ($ys as $y) { $r['k'] = 's'; } foreach ($r as $x) { return $x; } }
+function g($c) { if ($c) { return [2]; } return ['k' => 's']; }
+function e($c) { foreach (g($c) as $x) { return $x; } }
+function n($c) { foreach ([['k' => 1]] as $m) { foreach ($m as $x) { return $x; } } }
+");
+    let ret = |name: &str| fa.sub_return_type_at_arity(name, None).map(|t| fa.render_type(&t)).unwrap_or_default();
+    assert_eq!(["a", "b", "e", "n"].map(ret), ["int|float", "string", "int|float|string", "int|float"]);
+}
+
+/// A letter of a string is a string.
+#[cfg(feature = "php")]
+#[test]
+fn a_letter_of_a_string_is_a_string() {
+    let fa = php("<?php
+function a() { $s = 'abc'; return $s[0]; }
+function b(string $s) { return $s[2]; }
+");
+    let ret = |name: &str| fa.sub_return_type_at_arity(name, None).map(|t| fa.render_type(&t)).unwrap_or_default();
+    assert_eq!(["a", "b"].map(ret), ["string"; 2]);
+}
+
 /// A `foreach` value holds an element of what it iterates, its key a key.
 #[cfg(feature = "php")]
 #[test]
@@ -6221,7 +6451,7 @@ class Item {}
         fa.inferred_type_via_bag(v, tree_sitter::Point { row: 18, column: 4 }).map(|t| fa.render_type(&t)).unwrap_or_default()
     };
     let got: Vec<String> = ["c", "l", "q", "m", "n", "r", "t"].iter().map(|v| shown(v)).collect();
-    assert_eq!(got, ["array{host: Item|string, port: int|float}", "array{int|float, string}", "list<Item>", "array{a: int|float|string, …}", "array{int|float, string}", "array{a: Hopefully<int|float|…>, …}", "array{a: array{b: int|float, c: string}}"]);
+    assert_eq!(got, ["array{host: string|Item, port: int|float}", "array{int|float, string}", "list<Item>", "array{a: int|float|string, …}", "array{int|float, string}", "array{a: Hopefully<int|float|…>, …}", "array{a: array{b: int|float, c: string}}"]);
 }
 
 #[cfg(feature = "php")]
@@ -6262,7 +6492,30 @@ function f($xs) {
         fa.inferred_type_via_bag(v, tree_sitter::Point { row: 8, column: 4 }).map(|t| fa.render_type(&t)).unwrap_or_default()
     };
     let got: Vec<String> = ["u", "s", "o"].iter().map(|v| shown(v)).collect();
-    assert_eq!(got, ["array{string, int|float}", "list<int|float|string>", "array{int|float|string, int|float|string}"]);
+    assert_eq!(got, ["array{string, int|float}", "Sequence<int|float, int|float|string…>", "array{int|float|string, int|float|string}"]);
+}
+
+/// What stands before the offset stays; a computed one may be the front.
+#[cfg(feature = "php")]
+#[test]
+fn array_splice_keeps_what_stands_before_its_offset() {
+    let src = "<?php
+function f($n) {
+    $a = ['a', 1];
+    array_splice($a, 1);
+    $b = ['a', 1];
+    array_splice($b, 1, 1);
+    $c = ['a', 1];
+    array_splice($c, $n, 1);
+    $z = 0;
+}
+";
+    let fa = php(src);
+    let shown = |v: &str| {
+        fa.inferred_type_via_bag(v, tree_sitter::Point { row: 8, column: 4 }).map(|t| fa.render_type(&t)).unwrap_or_default()
+    };
+    let got: Vec<String> = ["a", "b", "c"].iter().map(|v| shown(v)).collect();
+    assert_eq!(got, ["Sequence<string, int|float…>", "Sequence<string, int|float…>", "list<int|float|string>"]);
 }
 
 /// `unset` takes the element out, as php does (php 8, run offline:
@@ -6318,11 +6571,35 @@ class F {
     // No code writes a constant: what it declares is all it holds.
     let closed: Vec<String> = ["x", "o", "fr", "d"].iter().map(|v| shown(v)).collect();
     assert_eq!(closed, ["array{string, string}"; 4]);
-    // A property is written by code this file need not hold, and its open
+    // The parts of a property's value are open, static or not, and an open
     // tuple ends as an open shape does; a static one is the class's, set
     // past whatever ran before, so the whole value is open too.
     let open: Vec<String> = ["s", "b", "m"].iter().map(|v| shown(v)).collect();
     assert_eq!(open, ["array{string|…, string|…, …}|…", "array{string|…, string|…, …}", "array{k: Hopefully<int|float|…>, …}"]);
+}
+
+/// A property's default is one write among those other files may make, so a
+/// read is what the writes seen leave or anything; a declared type holds
+/// whoever writes, and no code writes a constant.
+#[cfg(feature = "php")]
+#[test]
+fn a_property_default_is_one_write_among_others() {
+    use crate::model::file_analysis::InferredType as T;
+    let ret = |member: &str, read: &str| {
+        php(&format!("<?php\nclass C {{ {member}\nfunction f() {{ return {read}; }} }}\n")).sub_return_type_at_arity("f", Some(0))
+    };
+    let open = |t: T| Some(T::Open(Box::new(t)));
+    assert_eq!(ret("public $p = null;", "$this->p"), Some(T::Unknown), "null, or anything");
+    assert_eq!(ret("public $p = '';", "$this->p"), open(T::String));
+    assert_eq!(ret("public $p = 1;", "$this->p"), ret("public static $p = 1;", "self::$p"), "an instance property reads as a static one");
+    assert_eq!(ret("function w() { $this->q = 1; }", "$this->q"), open(T::Numeric), "a property no declaration names");
+    assert_eq!(ret("public int $p = 1;", "$this->p"), Some(T::Numeric), "a declared type");
+    assert_eq!(ret("private $p = 1;", "$this->p"), Some(T::Numeric), "a private property, written by its own class");
+    assert_eq!(ret("protected $p = 1;", "$this->p"), open(T::Numeric), "a subclass writes a protected one");
+    assert_eq!(ret("const P = 1;", "self::P"), Some(T::Numeric), "a constant");
+    let looped = php("<?php\nclass C { public $p = null;\nfunction f() { foreach ($this->p as $x) { return $x; } return 1; } }\n");
+    assert_ne!(looped.sub_return_type_at_arity("f", Some(0)), Some(T::Never));
+    assert_ne!(looped.inferred_type_via_bag("x", tree_sitter::Point { row: 2, column: 52 }), Some(T::Never), "the loop may run");
 }
 
 /// A static property, a global and a function's static local are places
@@ -6341,6 +6618,47 @@ fn php_stored_variables_open_past_entry_and_each_call() {
     assert_eq!(ret(written), Some(bar()), "a write the body follows replaces what came before");
     let called = "<?php\nclass Bar {}\n$g = null;\nfunction f() { global $g; $g = new Bar(); hi(); return $g; }\n";
     assert_eq!(ret(called), Some(crate::model::file_analysis::InferredType::Open(Box::new(bar()))), "a call may set it");
+}
+
+/// A list that becomes a map inside a loop settles, whichever way it does:
+/// by a key written, by a key taken out, or on one path of a branch.
+#[cfg(feature = "php")]
+#[test]
+fn a_list_a_loop_turns_into_a_map_settles() {
+    let ret = |body: &str| {
+        let fa = php(&format!("<?php\nfunction f($k) {{\n    $h = [];\n    while (1) {{ {body} }}\n    return $h;\n}}\n"));
+        fa.sub_return_type_at_arity("f", None).map(|t| fa.render_type(&t)).unwrap_or_default()
+    };
+    // One rest holds the values under numbers and under other keys, so `a`,
+    // missing where the loop never ran, may hold any of them.
+    assert_eq!(ret("$h[$k] = 1; $h['a'] = 1;"), "array{a: Hopefully<int|float>, …}", "a computed key, then a named one");
+    assert_eq!(ret("unset($h['a']);"), "array", "a key taken out");
+    assert_eq!(ret("$h[$k] = 1; if ($k) { $h['a'] = 1; }"), "array{a: Hopefully<int|float>, …}", "a named key on one path");
+}
+
+/// What the file holds beside a sub changes nothing it returns: two lists and
+/// a map join to one type whichever the solver met first.
+#[cfg(feature = "php")]
+#[test]
+fn a_list_and_a_map_join_the_same_beside_another_function() {
+    let f = "
+    public function f(int $x, array $ys) {
+        if ($x == 1) { return [1]; }
+        if ($x == 2) { $r = []; foreach ($ys as $y) { $r[] = 's'; } return $r; }
+        return ['k' => 1];
+    }
+    public function at($x, array $ys) { $v = $this->f($x, $ys); return $v[0]; }
+}
+";
+    let e = "    public function e(int $x) { if ($x) { return ['k' => 1]; } return 5; }";
+    let returns = |src: String, name: &str| {
+        let fa = php(&src);
+        fa.sub_return_type_at_arity(name, None).map(|t| fa.render_type(&t)).unwrap_or_default()
+    };
+    for (name, says) in [("f", "array{k: Hopefully<int|float>, …}"), ("at", "Hopefully<int|float|string>")] {
+        assert_eq!(returns(format!("<?php\nclass A {{{f}"), name), says, "{name}");
+        assert_eq!(returns(format!("<?php\nclass A {{\n{e}{f}"), name), says, "{name}, beside `e`");
+    }
 }
 
 /// A list is a map keyed by position (`Subsumption::ListIntoMap`): a key
@@ -6377,4 +6695,140 @@ function f($c, $i) {
             "array{a: int|float, …}",
         ]
     );
+}
+/// What a loop over nothing binds has no type: PHP's own functions fill an
+/// array they take by reference, which no fact here says, so an empty value
+/// is no proof that the loop never runs. What does fill it still binds.
+#[cfg(feature = "php")]
+#[test]
+fn a_loop_over_nothing_in_sight_gives_no_answer() {
+    for (before, looped, want) in [
+        ("$c = []; preg_match_all('/./', $q, $c);", "$c[0]", None),
+        ("$c = []; preg_match_all('/./', $q, $c);", "$c", None),
+        ("$c = null; preg_match('/./', $q, $c);", "$c", None),
+        ("$c = ['a' => 1];", "$c['b']", None),
+        ("if ($q) { $c = null; } else { $c = [1]; }", "$c", Some(InferredType::Numeric)),
+    ] {
+        let src = format!("<?php\nfunction f($q) {{ {before} foreach ({looped} as $x) {{ $y = $x; return 1; }} }}\n");
+        let at = crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(1, src.lines().nth(1).unwrap().find("return").unwrap()));
+        let fa = php(&src);
+        assert_eq!(fa.inferred_type_via_bag_ctx("x", at, None), want, "{src}");
+        assert_eq!(fa.inferred_type_via_bag_ctx("y", at, None), want, "{src}");
+    }
+}
+
+/// A parameter holds what the call that entered its function passes it: by
+/// place, by name, unpacked from an array, or gathered by `...$rest`. Its
+/// default stands where the call passes it nothing.
+#[cfg(feature = "php")]
+#[test]
+fn a_parameter_holds_what_the_call_passes() {
+    use crate::model::file_analysis::format_inferred_type;
+    let src = "<?php
+class A { function go() {} }
+class B {}
+class T {
+    public function id($x) { return $x; }
+    public static function sid($x) { return $x; }
+    public static function via($x) { return self::sid($x); }
+}
+function same($x) { return $x; }
+function second($a, $b = new A()) { return $b; }
+function alone($x = new B(), $n = 'n') { return $x; }
+function word($x, $n = 'n') { return $n; }
+function first(...$xs) { return $xs[0]; }
+function tail($a, ...$xs) { return $xs; }
+function hand(...$xs) { return second(...$xs); }
+function reset_it($x) { $x = new B(); return $x; }
+$t = new T();
+$place = same(new A());
+$method = $t->id(new A());
+$static = T::sid(new A());
+$twice = T::via(new A());
+$other = same(new B());
+$default = second(1);
+$nothing = alone();
+$by_name_alone = alone(n: 1);
+$literal = word(1);
+$passed = second(1, new B());
+$named = second(b: new B(), a: 1);
+$left_out = second(a: 1);
+$rest = first(new A(), 1);
+$rest_tail = tail(1, new A(), new B());
+$handed = hand(1, new B());
+$list = [1, new B()];
+$from_list = second(...$list);
+$keyed = ['b' => new B(), 'a' => 1];
+$from_keys = second(...$keyed);
+$written = reset_it(new A());
+end();
+";
+    let fa = php(src);
+    let end = at(src, "end();", 0);
+    for (var, holds) in [
+        ("place", "A"),
+        ("method", "A"),
+        ("static", "A"),
+        ("twice", "A"),
+        ("other", "B"),
+        ("default", "A"),
+        ("nothing", "B"),
+        ("by_name_alone", "B"),
+        ("literal", "String"),
+        ("passed", "B"),
+        ("named", "B"),
+        ("left_out", "A"),
+        ("rest", "A"),
+        ("rest_tail", "Sequence<A, B>"),
+        ("handed", "B"),
+        ("from_list", "B"),
+        ("from_keys", "B"),
+        ("written", "B"),
+    ] {
+        let t = fa.inferred_type_via_bag(var, end);
+        assert_eq!(t.as_ref().map(format_inferred_type).as_deref(), Some(holds), "${var}");
+    }
+}
+
+/// An array nobody has measured may fill any place and any name, so a
+/// parameter it may reach holds neither its default nor a guess.
+#[cfg(feature = "php")]
+#[test]
+fn an_unmeasured_array_leaves_the_parameters_it_may_fill_untold() {
+    let src = "<?php
+class A {}
+function second($a, $b = new A()) { return $b; }
+$r = second(1, ...load());
+end();
+";
+    assert_eq!(php(src).inferred_type_via_bag("r", at(src, "end();", 0)).filter(|t| t.class_name().is_some()), None);
+}
+
+/// The call and the function it reaches may be in two files.
+#[cfg(feature = "php")]
+#[test]
+fn a_parameter_holds_what_a_call_in_another_file_passes() {
+    let lib = "<?php
+function second($a, $b = null) { return $b; }
+";
+    let user = "<?php
+class A { function go() {} }
+class B { function go() {} }
+second(1, new A())->go();
+second(b: new B(), a: 1)->go();
+";
+    let ws = Workspace::new(&[("/fake/lib.php", lib), ("/fake/user.php", user)]);
+    assert_eq!(ws.defs("user.php", "new A())->go", 11), [site("user.php", 1, 19)]);
+    assert_eq!(ws.defs("user.php", "a: 1)->go", 8), [site("user.php", 2, 19)]);
+}
+
+/// A write in one arm ends what the test said of the variable there and
+/// nowhere else: the next arm runs only when the first did not.
+#[cfg(feature = "php")]
+#[test]
+fn a_rebind_in_one_arm_leaves_the_later_arms_their_fact() {
+    let fa = php("<?php\nfunction f($x, $c) {\n    if ($x !== null) {\n        $x = 1;\n    } elseif ($c) {\n        $x = 'a';\n        g($x);\n    } else {\n        g($x);\n    }\n}\n");
+    let at = |row: usize| fa.inferred_type_via_bag("x", tree_sitter::Point::new(row, 10));
+    assert_eq!(at(6), Some(crate::model::file_analysis::InferredType::String), "rebound in this arm");
+    assert_eq!(at(8), Some(crate::model::file_analysis::InferredType::Undef), "neither write ran");
 }

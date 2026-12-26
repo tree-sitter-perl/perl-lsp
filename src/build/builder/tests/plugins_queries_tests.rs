@@ -282,15 +282,7 @@ $app->helper('admin.users.purge' => sub { my ($c, $force) = @_; });
     // `_Helper::admin::users` proxy class name — the plugin
     // declared the return type opaque.
     let users_cand = candidates.iter().find(|c| c.label == "users").unwrap();
-    assert!(
-        !users_cand
-            .detail
-            .as_deref()
-            .unwrap_or("")
-            .contains("_Helper"),
-        "opaque_return must hide the proxy class from detail: {:?}",
-        users_cand.detail,
-    );
+    assert_eq!(users_cand.detail, Some("".into()), "opaque_return must hide the proxy class from detail");
 
     // 3. Two levels in — `$app->admin->users` → the innermost proxy.
     let users_proxy = fa
@@ -760,7 +752,7 @@ sub to { my $self = shift; return $self; }
     // This is the single most important observable — without it,
     // every `$r->...` downstream loses intelligence (precisely
     // the user's report). `inferred_type` is the same query
-    // invocant_classes_in_scope uses for method resolution, so if
+    // `receiver_value` uses for method resolution, so if
     // this says None, nothing on line 71 can work.
     let r_point = probe(row_r_get_to, col_of(line_r_get_to, "$r"));
     let r_type = fa.inferred_type_via_bag_ctx("$r", crate::model::witnesses::ReadPoint::position(r_point), Some(&idx));
