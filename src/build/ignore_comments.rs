@@ -11,6 +11,9 @@
 //!                `case X:`; a body's own children need no capture
 //!   @preamble    what may stand above the first statement
 //!
+//! and `(#set! line_comment "...")`, what starts a comment that runs to the
+//! end of its line.
+//!
 //! The rest is read off the tree the same way everywhere: a node with commas
 //! between its children is a list, and what stands between two commas is an
 //! item.
@@ -187,6 +190,7 @@ fn compile(language: &Language, document: &str) -> Result<Query, String> {
     let query = Query::new(language, document).map_err(|e| e.to_string())?;
     match query.capture_names().iter().find(|n| !["comment", "body", "value", "statement", "preamble"].contains(n)) {
         Some(other) => Err(format!("@{other} is not a capture of this document")),
+        None if opener(&query).is_none() => Err("no (#set! line_comment ...)".into()),
         None => Ok(query),
     }
 }
@@ -398,6 +402,78 @@ impl<'t> Site<'_, 't> {
         out.retain(|s| s.start < s.end);
         out
     }
+}
+
+// ---- where a new one goes ----
+
+/// Where an ignore for a finding is written: a line of its own.
+#[derive(Debug, PartialEq, Eq)]
+pub struct IgnoreLine {
+    /// The line it is put above.
+    pub row: usize,
+    pub indent: String,
+    /// What starts a comment that runs to the end of its line.
+    pub opener: String,
+}
+
+/// The line above the statement that `at` is reported in, over any comment
+/// already there: another tool's may speak of "the next line". `None` where
+/// no statement around `at` starts its line, as in a template's `<?= f() ?>`.
+pub fn line_above(root: Node, source: &[u8], document: &'static str, at: Point) -> Option<IgnoreLine> {
+    let roles = Roles::read(root, source, document);
+    let lines: Vec<&[u8]> = source.split(|b| *b == b'\n').collect();
+    let indent = |n: Node| {
+        let p = n.start_position();
+        let before = lines.get(p.row)?.get(..p.column)?;
+        before.iter().all(u8::is_ascii_whitespace).then(|| String::from_utf8_lossy(before).into_owned())
+    };
+    let (mut around, mut siblings) = (root, Vec::new());
+    let mut found = None;
+    loop {
+        let mut walk = around.walk();
+        siblings.clear();
+        siblings.extend(around.children(&mut walk));
+        let Some(&next) = siblings.iter().find(|n| n.start_position() <= at && at < n.end_position()) else { break };
+        if roles.is_statement(next, around) {
+            if let Some(indent) = indent(next) {
+                found = Some((next, siblings.clone(), indent));
+            }
+        }
+        around = next;
+    }
+    let (statement, siblings, indent_of): (Node, Vec<Node>, String) = found?;
+    // Around a body, the statement's own ignore would leave `at` out.
+    let site = Site { roles: &roles, source, path: &[], siblings: &siblings, at: 0 };
+    if !site.outside_bodies(&[statement]).iter().any(|s| s.start <= at && at < s.end) {
+        return None;
+    }
+    let mut row = statement.start_position().row;
+    let before = siblings.iter().take_while(|n| n.id() != statement.id()).collect::<Vec<_>>();
+    for c in before.into_iter().rev() {
+        let first = c.start_position().row;
+        // A `#!` line and Python's encoding line are read only from the
+        // file's first two lines.
+        if !roles.comments.contains(&c.id()) || last_row(*c) + 1 != row || indent(*c).is_none() || first < 2 {
+            break;
+        }
+        row = first;
+    }
+    Some(IgnoreLine { row, indent: indent_of, opener: opener(compiled(&root.language(), document))? })
+}
+
+/// The row a comment's text ends on, whether or not its node holds the
+/// newline.
+fn last_row(n: Node) -> usize {
+    let end = n.end_position();
+    if end.column == 0 && end.row > n.start_position().row { end.row - 1 } else { end.row }
+}
+
+/// The document's `(#set! line_comment "...")`.
+fn opener(query: &Query) -> Option<String> {
+    (0..query.pattern_count())
+        .flat_map(|p| query.property_settings(p))
+        .find(|s| &*s.key == "line_comment")
+        .and_then(|s| s.value.as_deref().map(str::to_string))
 }
 
 #[cfg(test)]

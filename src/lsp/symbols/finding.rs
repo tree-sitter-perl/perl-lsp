@@ -6,6 +6,9 @@ use crate::model::checks::Check;
 use crate::model::file_analysis::{IgnoreCover, PluginDiagnostic};
 use std::collections::HashSet;
 
+/// Who a diagnostic says made it; a plugin's says `perl-lsp/<plugin>`.
+const SOURCE: &str = "perl-lsp";
+
 /// One finding. Its diagnostic is private: a finding is made only from a
 /// [`Check`] or a plugin's own diagnostic, and becomes a protocol diagnostic
 /// only through `reported`, so no check can skip either.
@@ -18,7 +21,7 @@ impl Finding {
             range: span_to_range(span),
             severity: Some(severity),
             code: Some(NumberOrString::String(check.name().into())),
-            source: Some("perl-lsp".into()),
+            source: Some(SOURCE.into()),
             message: message.into(),
             ..Default::default()
         })
@@ -36,7 +39,7 @@ impl Finding {
                 _ => DiagnosticSeverity::HINT,
             }),
             code: Some(NumberOrString::String(pd.code.clone())),
-            source: Some(format!("perl-lsp/{}", pd.plugin_id)),
+            source: Some(format!("{SOURCE}/{}", pd.plugin_id)),
             message: pd.message.clone(),
             ..Default::default()
         })
@@ -80,12 +83,19 @@ impl std::ops::Deref for Finding {
     }
 }
 
-/// The core check a diagnostic came from; `None` for a plugin's.
-pub(super) fn check_of(diagnostic: &Diagnostic) -> Option<Check> {
+/// The name of a finding of ours, core's or a plugin's; `None` for a
+/// diagnostic another server made.
+pub(super) fn finding_name(diagnostic: &Diagnostic) -> Option<&str> {
+    let ours = diagnostic.source.as_deref()?.strip_prefix(SOURCE)?;
     match &diagnostic.code {
-        Some(NumberOrString::String(name)) => Check::named(name),
+        Some(NumberOrString::String(name)) if ours.is_empty() || ours.starts_with('/') => Some(name),
         _ => None,
     }
+}
+
+/// The core check a diagnostic came from; `None` for a plugin's.
+pub(super) fn check_of(diagnostic: &Diagnostic) -> Option<Check> {
+    finding_name(diagnostic).and_then(Check::named)
 }
 
 /// The findings a person is shown, for every language: the last step of
