@@ -17,6 +17,7 @@ impl ModuleIndex {
                 "enriched-overlay".into(),
             ),
             enrichment_key_memo: Arc::new(DashMap::new()),
+            key_shares: Arc::new(DashMap::new()),
             ref_rows_opener: std::sync::RwLock::new(None),
             ref_rows_conn: crate::index::module_cache::RetainedReader::new(),
             workspace_modules: Arc::new(DashMap::new()),
@@ -98,11 +99,7 @@ impl ModuleIndex {
         };
         // Measurement-only override for ghost-stats cap experiments
         // (`PERL_LSP_BAG_CACHE_MB`); unset ⇒ the stock 128 MiB.
-        let cap_bytes = std::env::var("PERL_LSP_BAG_CACHE_MB")
-            .ok()
-            .and_then(|v| v.parse::<usize>().ok())
-            .map(|mb| mb * 1024 * 1024)
-            .unwrap_or(128 * 1024 * 1024);
+        let cap_bytes = crate::util::settings::Cap::BagCache.bytes_or_stock(128);
         self.set_bag_cache(Arc::new(crate::index::pack_bag_cache::PackBagCache::new_labeled(
             cap_bytes,
             "perl-hub",
@@ -179,35 +176,22 @@ impl ModuleIndex {
     /// resolver serves this index.
     pub fn wait_idle(&self) {
         use std::sync::atomic::Ordering::Acquire;
+        if self.core.queue.served.load(Acquire) {
+            self.wait_on_resolver(|| self.resolver_idle());
+        }
+    }
+
+    fn resolver_idle(&self) -> bool {
+        use std::sync::atomic::Ordering::Acquire;
         let q = &self.core.queue;
-        if !q.served.load(Acquire) {
-            return;
-        }
-        let mut guard = self.core.resolved.mu.lock().unwrap();
-        loop {
-            // Read under `pending`: the drain takes a batch and marks the
-            // queue busy under that lock, so no batch is between the two.
-            let idle = {
-                let pending = q.pending.lock().unwrap();
-                q.started.load(Acquire)
-                    && pending.is_empty()
-                    && !q.map_moved.load(Acquire)
-                    && !q.map_inputs_moved.load(Acquire)
-                    && !q.busy.load(Acquire)
-            };
-            if idle {
-                return;
-            }
-            // The timeout only bounds a wake the thread's notify could
-            // race; every state change above is followed by one.
-            guard = self
-                .core
-                .resolved
-                .cv
-                .wait_timeout(guard, std::time::Duration::from_millis(50))
-                .unwrap()
-                .0;
-        }
+        // Read under `pending`: the drain takes a batch and marks the queue
+        // busy under that lock, so no batch is between the two.
+        let pending = q.pending.lock().unwrap();
+        q.started.load(Acquire)
+            && pending.is_empty()
+            && !q.map_moved.load(Acquire)
+            && !q.map_inputs_moved.load(Acquire)
+            && !q.busy.load(Acquire)
     }
 
     /// A watched file moved: when it is a manifest the dependency map was
@@ -283,13 +267,7 @@ impl ModuleIndex {
     /// a server's diagnostics, which publish once and would otherwise show
     /// hints a landing then takes back. Hover and completion answer now.
     pub fn waiting<R>(&self, read: impl FnOnce() -> R) -> R {
-        struct Restore(bool);
-        impl Drop for Restore {
-            fn drop(&mut self) {
-                WAIT_HERE.with(|w| w.set(self.0));
-            }
-        }
-        let _restore = Restore(WAIT_HERE.with(|w| w.replace(true)));
+        let _waiting = crate::util::hold::hold(&WAIT_HERE, true);
         read()
     }
 
@@ -304,8 +282,8 @@ impl ModuleIndex {
     fn await_answer(&self, name: &str) -> bool {
         use std::sync::atomic::Ordering::Acquire;
         let q = &self.core.queue;
-        let waits = self.core.reads_wait.load(Acquire) || WAIT_HERE.with(|w| w.get());
-        if !waits || !q.served.load(Acquire) {
+        let one_shot = self.core.reads_wait.load(Acquire);
+        if !(one_shot || WAIT_HERE.with(|w| w.get())) || !q.served.load(Acquire) {
             return false;
         }
         let ask = crate::build::dependency_map::Ask::Name(name.to_string());
@@ -324,9 +302,18 @@ impl ModuleIndex {
         crate::util::ghost_stats::count("demand.wait");
         crate::util::ghost_stats::timed("demand.waited", || {
             self.core.ask([ask.clone()]);
-            self.wait_on_resolver(|| self.core.asked_now(&ask));
+            self.wait_on_resolver(|| self.read_may_resume(&ask, one_shot));
         });
         true
+    }
+
+    /// Whether a read that asked for `ask` has what it waits for: its answer
+    /// and, in a one-shot run, what the landed file asked for in turn. Each
+    /// landing moves the epoch the memos are kept under, so one that lands
+    /// behind the reader empties them wherever it happens to be, and two
+    /// runs do different work.
+    pub(super) fn read_may_resume(&self, ask: &crate::build::dependency_map::Ask, one_shot: bool) -> bool {
+        self.core.asked_now(ask) && (!one_shot || self.resolver_idle())
     }
 
     /// Block until `done` holds; the resolver notifies after every answer
@@ -580,7 +567,7 @@ impl ModuleIndex {
     pub fn get_return_type_cached(&self, func_name: &str) -> Option<InferredType> {
         use crate::model::file_analysis::CrossFileLookup;
         let modules = self.core.edges.names.get(func_name)?;
-        for module_name in modules.value() {
+        for module_name in modules.iter() {
             if let Some(cached) = self.get_cached(module_name, Acquire::Land) {
                 // `sub_return_type_local` walks symbols AND resolves through
                 // the bag — two evictable axes, take the whole view.
@@ -608,18 +595,22 @@ impl ModuleIndex {
                 .iter()
                 .any(|c| c.analysis.export_surface_with_index(m, self).exports(func_name))
         };
-        // A bucket member exporting the name through an inherited `import`
-        // is reached from the lender below, so its own lists answer here.
-        let lists = |m: &str| {
-            self.def_candidates(m, Acquire::Land)
-                .iter()
-                .any(|c| c.analysis.listed_export_surface_with_index(self).exports(func_name))
-        };
-        let mut result: Vec<String> = Vec::new();
+        // A file lists its exports for every package it declares and is filed
+        // once, so each file of the bucket answers for all its names. One
+        // exporting the name through an inherited `import` is reached from
+        // the lender below, so its own lists answer here.
+        let mut read: std::collections::HashSet<*const CachedModule> = Default::default();
+        let mut listing: std::collections::BTreeSet<String> = Default::default();
         for m in self.modules_with_symbol(func_name) {
-            if !lists(&m) {
-                continue;
+            for c in self.def_candidates(&m, Acquire::Land) {
+                if read.insert(Arc::as_ptr(&c)) && c.analysis.listed_export_surface_with_index(self).exports(func_name) {
+                    listing.insert(m.clone());
+                    listing.extend(self.core.candidate_names(&c.path));
+                }
             }
+        }
+        let mut result: Vec<String> = Vec::new();
+        for m in listing {
             // A descendant lends `m`'s lists only through an `import` `m`
             // declares itself; one lending an ancestor's lists is found from
             // that ancestor, which lists the name and so is in this bucket.
@@ -655,12 +646,7 @@ impl ModuleIndex {
     /// picking which specific symbols matter to them.
     pub fn modules_with_symbol(&self, name: &str) -> Vec<String> {
         match self.core.edges.names.get(name) {
-            Some(bucket) => {
-                // Unique by construction; sort only, for a stable order.
-                let mut result = bucket.as_slice().to_vec();
-                result.sort();
-                result
-            }
+            Some(bucket) => bucket.to_vec(),
             None => Vec::new(),
         }
     }
@@ -745,19 +731,6 @@ impl ModuleIndex {
         }
         self.core.long_lived
             .store(true, std::sync::atomic::Ordering::Relaxed);
-    }
-
-    /// `PERL_LSP_LONG_LIVED=1` forces the long-lived behaviors in one-shot
-    /// CLI processes — the harness lane that keeps the server-only paths
-    /// (enriched retries) under a regression net.
-    pub fn is_long_lived(&self) -> bool {
-        self.core.long_lived.load(std::sync::atomic::Ordering::Relaxed)
-    }
-
-    pub fn mark_long_lived_from_env(&self) {
-        if std::env::var("PERL_LSP_LONG_LIVED").as_deref() == Ok("1") {
-            self.mark_long_lived();
-        }
     }
 
     // ---- Test-only methods ----

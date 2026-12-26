@@ -54,15 +54,19 @@ the reducer loop. The reducers fold the value as if no bound were there
 2. The value it caps:
    - a guard's proof holding the point → the fold's value, read by
      `read_proven`;
-   - a slot → the join of its writes and initializer, opened: a member's
-     writes are arms of one class-wide value no single write decides, and a
-     write in another file, a subclass or an out-of-line method is not seen
-     from here. Where that join fits the declaration and says more than it,
-     the slot reads it as at least those (`X|…`, never proof to a
-     diagnostic); a join that says no more, misfits, or cannot be placed
-     reads the declaration (`private ?Logger $l = null` reads `?Logger`).
-     The same in every language, with no visibility table; whole-program
-     analysis closes the type once every write is known;
+   - a slot → the declaration, sharpened by its writes and initializer
+     (`written_under`): a member's writes are arms of one class-wide value no
+     single write decides, and a write in another file, a subclass or an
+     out-of-line method is not seen from here. Where their join fits the
+     declaration, each arm of the declaration they land on reads as at least
+     what they put there (`X|…`, never proof to a diagnostic), and every other
+     arm stays as declared: `private ?Logger $l = null` reads `?Logger`,
+     `int|Logger $l = 3` reads `int|Logger`, and a write of a `FileLogger`
+     makes either's class arm `FileLogger|…`. An arm that types its contents
+     keeps typing them (`list[User] = []` reads `list[User]`). A join that
+     misfits, or cannot be placed, reads the declaration. The same in every
+     language, with no visibility table; whole-program analysis closes the
+     type once every write is known;
    - a local → what the facts from its declaration on fold to (its
      initializer and the writes after it), read by `read_written`. A fact
      made before the declaration is another binding's, and a proof and its
@@ -181,7 +185,7 @@ language up instead would be the per-language branch rule #10 forbids.
 | C++ | data member `T m;` / `T* m;`, member-block macro members | on the member's place | Slot | Converted / Checked |
 | Perl | `my $x` | none: Perl declares no type | — | — |
 | Perl | a sub's invocant (`my ($self) = @_`, the class convention, a modifier's or plugin's invocant position) | `FirstParam` of its package, on the parameter | Entry | Assumed |
-| Perl | `@_` at a sub's entry and after each `shift` | the window the sub states (the invocant, then anything), on `@_` | Entry | Assumed |
+| Perl | `@_` at a sub's entry | the window the sub states (the invocant, then anything), on `@_` | Entry | Assumed |
 
 A container spelling states its elements (`list[int]`, `dict[str, int]`,
 `tuple[int, str]`, `tuple[int, ...]`); PHP's `array` and `iterable` bound
@@ -196,24 +200,64 @@ write (`@flow.assign`): a `Lifetime` bound outlives its marker.
 
 `Evidence::Assumed` is a bound nothing states: a convention standing in for
 a value no caller has supplied. Perl's guessed invocant is what it stands
-in for: a sub in a class package is called as a method, so its first
-parameter is the class. Every place that guess types carries it: the named
-parameter (`push_invocant_type`) and `@_`'s window (`push_arg_window`). Every read rule is `Advisory`'s (a write
-or a guard's proof reads as itself), and one more holds because the bound
-only stands in (`Evidence::stands_in_only`): a guard's operand that holds
-just the bound tests no value (`ReducerRegistry::bound_stood_in`). So
+in for: a named sub called as a method takes its invocant first. Every
+place that guess types carries it: the named parameter
+(`push_invocant_type`) and `@_`'s window (`push_arg_window`), the value
+and the bound alike under the question below, so where the guess does not
+hold neither is there. Where it holds, every read rule is `Advisory`'s (a
+write or a guard's proof reads as itself), and one more holds because the
+bound only stands in (`Evidence::stands_in_only`): a guard's operand that
+holds just the bound tests no value (`ReducerRegistry::bound_stood_in`). A part of an assumed value is
+assumed: a guard on `$_[0]` reads the part of `@_`'s window bound its path
+names (`ReducerRegistry::part_stood_in`).
+
+A call never guesses: it fills `@_` with what it passes, invocant
+included. Only a read with no caller in hand (hover in the body, the
+sub's own diagnostics, a return asked without arguments) takes the guess,
+and that read decides it (`Question::ReadsAsMethod`, under a
+`WitnessPayload::Where`):
+
+- what the file says of how the sub is called comes first
+  (`InvocantSaid`): a parameter named `$self` or `$class` is the
+  invocant; a sub the file only calls as a function, or its package
+  exports, is not;
+- otherwise the sub is a method only in a class, as its own file shows
+  the package (`PackageFacts::is_class`). Another file declaring the
+  package does not count: in a tree of `package main` scripts one `bless`
+  would turn every helper into a method.
+
+A guard in the body does not decide it. `ref $e eq 'ARRAY'` says what one
+branch takes, not how the sub is called: the guard's proof types its own
+side, where the class is gone, and every read outside that side keeps the
+guess, so goto-def, references and rename still find the calls there.
+
+A test the guess passes leaves it standing: `reftype $e eq 'HASH'` asks
+what the value is made of, and a blessed hash answers it as a plain one
+does, so there `$e` is still a `T`. A call on the guarded side of a `ref`
+test has no class: the enclosing class answers for a sub's receiver only
+where its type says nothing (`Value::leaves_class_unsaid`), never over what
+a guard proved.
 
 ```perl
-package T; sub new { bless {}, shift }
-sub f { my ($e) = @_; if (ref $e eq 'ARRAY') { $e->[0] } }
+package T; sub new { bless {}, shift } sub tmpl { 1 }
+sub f { my ($e) = @_; if (ref $e eq 'ARRAY') { $e->[0] } else { $e->tmpl } }
 ```
 
-reads `$e` as `ArrayRef` in the branch, where a meet with the guessed `T`
-left nothing. A declared bound is what the value is meant to be, so a guard
-under one still meets it. A part of an assumed value is assumed: a guard on
-`$_[0]` reads the part of `@_`'s window bound its path names
-(`ReducerRegistry::part_stood_in`), so `if (ref $_[0] eq 'ARRAY')` tests
-what a caller passed too.
+reads `$e` as an array under the guard and as a `T` in the `else`, where a
+meet with the guessed `T` left nothing under the guard. A declared bound is
+what the value is meant to be, so a guard under one still meets it.
+
+Whether the first parameter is the invocant is the same question wherever
+it is asked. The parameter carries `Invocant::Guessed`, and a reader with
+no call in hand takes it as the invocant: signature help, completion, the
+outline and the dump through `FileAnalysis::params_of`, inlay hints and
+semantic tokens through `FileAnalysis::is_receiver` (a stated receiver
+keeps `SymbolFlags::RECEIVER`), arity through `FileAnalysis::param_arity`,
+and a call binding its arguments through `Callee::params`, so a plain call
+skips a guessed head just as it skips a stated one. The build does not
+conclude it: it places a call's keys past a guessed head only at the read
+(the callee is left unnamed, as for one another file declares), and keys no
+input off one.
 
 ## What a parameter takes
 

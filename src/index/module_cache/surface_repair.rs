@@ -23,7 +23,7 @@ pub fn paths_needing_surface_repair(conn: &Connection) -> Vec<String> {
             return Vec::new();
         }
     };
-    let rows = stmt.query_map(params![super::extract_version(), super::surface_version()], |r| {
+    let rows = stmt.query_map(params![super::EXTRACT_VERSION, super::surface_version()], |r| {
         r.get::<_, String>(0)
     });
     match rows {
@@ -35,13 +35,24 @@ pub fn paths_needing_surface_repair(conn: &Connection) -> Vec<String> {
     }
 }
 
+/// The surface of the workspace file stored at `path`: the one the cold lane
+/// persisted, else projected afresh from the row with its bag. `None` when
+/// the row can say neither, so the file has to be read again.
+pub fn workspace_surface(conn: &Connection, path: &str) -> Option<crate::model::surface::Surface> {
+    super::load_surface(conn, path).or_else(|| {
+        crate::util::ghost_stats::count("surface.projected_from_row");
+        let fa = super::load_one_diag(conn, path, true).ok()?;
+        Some(crate::model::surface::Surface::project(&fa))
+    })
+}
+
 /// The depth a stored row is solved at: its tier's, a workspace row winning
 /// as it does in `load_one_diag`.
 fn row_depth(conn: &Connection, path: &str) -> crate::model::surface::SurfaceDepth {
     let only_dependency = conn
         .query_row(
             sql::MODULE_ONLY_DEPENDENCY.registered(),
-            params![path, super::extract_version()],
+            params![path, super::EXTRACT_VERSION],
             |r| r.get::<_, bool>(0),
         )
         .unwrap_or(false);
@@ -70,7 +81,6 @@ pub fn repair_surfaces_slice(conn: &Connection, paths: &[String]) -> usize {
             // decode would project a smaller file than the one on disk.
             let fa = super::load_one_diag(conn, path, true).ok()?;
             let depth = row_depth(conn, path);
-            let _answer_memo = crate::model::witnesses::FoldMemoScope::enter();
             let surface = crate::model::surface::Surface::project_at(&fa, depth);
             match super::encode_surface(&surface) {
                 Some(bytes) if !bytes.is_empty() => Some((path, bytes)),

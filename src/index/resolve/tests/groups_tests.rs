@@ -1,6 +1,7 @@
 //! resolve_symbol identity, field-projection attr groups, and the
 //! implementations verb (incl. the cpp pack_symmetry lanes).
 
+#[cfg(feature = "cpp")]
 use crate::model::file_analysis::Acquire;
 use super::*;
 
@@ -153,6 +154,28 @@ my $val = $p->x;
         "consumer reader call `->x` included; user-file hits: {:?}",
         in_user,
     );
+}
+
+/// References from an accessor's declaration include its calls in other
+/// files: Perl includes no files, so no closure gates them.
+#[test]
+fn accessor_references_reach_the_calls_in_other_files() {
+    let store = OpenDocs::new();
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    let class_path = PathBuf::from("/tmp/accessor_refs_point.pm");
+    let user_path = PathBuf::from("/tmp/accessor_refs_user.pl");
+    idx.insert_workspace_for_test(class_path.clone(), parse("package Point;\nuse Moo;\nhas x => (is => 'ro');\n1;\n"));
+    idx.insert_workspace_for_test(user_path.clone(), parse("use Point;\nmy $p = Point->new(x => 3);\nmy $v = $p->x;\n"));
+    let path = |p: &PathBuf| crate::util::canonical_path::CanonicalPath::resolve(p);
+    let class = idx.workspace_file_for_test(&class_path).unwrap();
+
+    // Cursor on `x` in `has x`.
+    let set = resolve(&store, &class, FileKey::Path(path(&class_path)), tree_sitter::Point { row: 2, column: 4 }, Some(&idx), OverrideScope::default());
+    let mut found: Vec<_> = set.references().into_iter().map(|l| (l.key.canonical_path() == Some(&path(&user_path)), l.span.start.row, l.span.start.column)).collect();
+    found.sort();
+
+    // The declaration; then, in the other file, the constructor key and the call.
+    assert_eq!(found, vec![(false, 2, 4), (true, 1, 19), (true, 2, 12)]);
 }
 
 /// Consumer-side cursor, class elsewhere: from the ctor key (or accessor
