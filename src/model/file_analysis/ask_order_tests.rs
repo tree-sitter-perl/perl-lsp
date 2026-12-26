@@ -706,5 +706,59 @@ fn a_slot_typed_inside_the_hash_it_holds_is_that_hash() {
 }
 1;
 ";
-    assert_eq!(returned(src, "f"), "{ k: Hopefully<f()>, … }|…");
+    assert_eq!(returned(src, "f"), "{ k: Hopefully<μT1. Hopefully<{ k: Hopefully<T1>, … }|…>>, … }|…");
+}
+
+/// Sub classes of one parent, each written to the key on a path of its own
+/// beside a recursive call, and the parent last: more kinds than a type
+/// names, until the parent covers them. The lines the writes stand on say how
+/// the set of them parts, and on these the parent is not with the five.
+#[test]
+fn the_right_sides_of_a_slot_are_widened_as_one_join() {
+    let write = |i: usize, class: &str| format!("    $h->{{k}} = ($n > 9 ? {class}->new : pick($n - 1)) if $n == {i};\n");
+    let subs: String = (1..=5).map(|i| format!("package A{i}; our @ISA = ('Base');\n")).collect();
+    let writes: String = (1..=5).map(|i| write(i, &format!("A{i}"))).chain([write(6, "Base")]).collect();
+    let lines = "\n".repeat(9);
+    let src = format!("package Base; sub new {{ return bless {{}}, shift }}\n{subs}package Lean;{lines}\nsub pick {{\n    my ($n) = @_;\n    my $h = {{}};\n{writes}    return $h->{{k}};\n}}\n1;\n");
+    assert_eq!(returned(&src, "pick"), "Hopefully<Maybe<Base>>");
+}
+
+/// The call the key is written from may leave the key unwritten.
+#[test]
+fn a_key_written_from_a_recursive_call_may_hold_undef() {
+    let src = "package Base; sub new { return bless {}, shift }
+package Lean;
+sub pick {
+    my ($n) = @_;
+    my $h = {};
+    $h->{k} = pick($n - 1) if $n == 4;
+    $h->{k} = Base->new if $n == 5;
+    return $h->{k};
+}
+1;
+";
+    assert_eq!(returned(src, "pick"), "Hopefully<Maybe<Base>>");
+}
+
+/// A right side whose value holds the slot it is written to, met while
+/// another sub's answer is solved.
+#[test]
+fn a_right_side_that_holds_its_own_slot_is_solved() {
+    let src = "sub f {
+    my ($n) = @_;
+    my $h = {};
+    $h->{k} = f($n - 1) if $n == 4;
+    $h->{k} = [f($n)] if $n == 8;
+    $h->{k}{m} = { k => 1 } if $n;
+    return $h->{k};
+}
+sub g {
+    my ($n) = @_;
+    my $h = {};
+    $h->{k} = [f($n)] if $n == 3;
+    return $h->{k};
+}
+1;
+";
+    assert_eq!(returned(src, "g"), "Hopefully<Sequence<μT1. Maybe<{ m: { k: Numeric } }|Sequence<T1>>>>");
 }
