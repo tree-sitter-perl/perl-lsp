@@ -701,7 +701,7 @@ sub action {
     let def = fa.find_definition(pt, None);
     assert!(
         def.is_some(),
-        "in-file helper composition (helper synth + return_via_edge \
+        "in-file helper composition (helper synth + `callable` \
          + Parametric body inference + parent-chain dispatch + row-\
          class hash-key narrowing) must let `$$c->sner_r->search\
          ({{ name }})` resolve to Sner's column. got: {:?}",
@@ -715,7 +715,7 @@ sub action {
 /// scalar first (`my $body = sub { … }; $app->helper(name =>
 /// $body)`). The bag's `CodeRef.return_edge` has
 /// to carry through the rebinding: the helper returns what calling
-/// `$body`'s value returns (`return_via_call`), read at query time.
+/// `$body`'s value returns (`callable`), read at query time.
 #[test]
 fn mojo_helper_returning_resultset_via_rebound_coderef_composes() {
     let src = "
@@ -756,6 +756,38 @@ sub action {
         def,
     );
     assert_eq!(def.unwrap().start.row, 4);
+}
+
+/// A dotted helper runs its callback like a plain one, so its last segment
+/// returns what the callback does.
+#[test]
+fn a_dotted_mojo_helper_returns_what_its_callback_does() {
+    let src = "
+package Schema::Result::Sner;
+use base 'DBIx::Class::Core';
+__PACKAGE__->add_columns(
+    name => { data_type => 'varchar' },
+);
+
+package MyApp;
+use Mojo::Base 'Mojolicious';
+my $schema;
+my $app;
+$app->helper('db.sners' => sub {
+    return $schema->resultset('Schema::Result::Sner');
+});
+
+package MyApp::Controller::X;
+use Mojo::Base 'Mojolicious::Controller';
+sub action {
+    my $c = shift;
+    $c->db->sners->search({ name => 'foo' });
+}
+1;
+";
+    let (fa, _tree) = parse_with_tree(src);
+    let def = fa.find_definition(point_at(src, "name => 'foo'"), None).expect("the column");
+    assert_eq!(def.start.row, 4);
 }
 
 /// **Composition: same as the in-file test, split across two

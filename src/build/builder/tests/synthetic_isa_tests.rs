@@ -325,8 +325,8 @@ has 'name' => (is => 'ro');
 ///
 /// The chain through `$users[0]`:
 ///   1. mojo-helpers plugin synthesizes `make_user` on
-///      `Mojolicious::Controller` with `return_via_edge` pointing
-///      at the anon-sub's body.
+///      `Mojolicious::Controller` that returns what
+///      calling the anonymous sub does.
 ///   2. Coderef-return edge resolves the body's last expression
 ///      (`Some::User->new(...)`) → `ClassName("Some::User")`.
 ///   3. `push @users, $c->make_user(...)` contributes

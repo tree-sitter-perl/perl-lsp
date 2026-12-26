@@ -353,7 +353,7 @@ fn route_decl_emissions(m) {
     let args = m.captures.args;
     if args != () {
         for a in args.args {
-            if handler == () && a.callable_return_edge != () { handler = a; }
+            if handler == () && a.is_callable { handler = a; }
         }
     }
     let params = [];
