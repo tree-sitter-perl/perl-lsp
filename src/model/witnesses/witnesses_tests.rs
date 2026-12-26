@@ -773,7 +773,7 @@ fn query_memo_keeps_inherited_receiver_per_child_in_one_query() {
     // One top-level query → one shared QueryState (memo) across both
     // child reaches. The inheritance fallback recurses
     // Member{Parent, m} carrying each child's receiver.
-    let mut state = QueryState::new();
+    let mut state = QueryState::new(None);
 
     let foo_att = WitnessAttachment::returns_of("Foo", "m");
     let foo_q = ReducerQuery::new(&foo_att, Some(&ctx))
