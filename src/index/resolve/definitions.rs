@@ -962,9 +962,11 @@ impl<'a> CandidateSet<'a> {
                                 return vec![self.origin_decl(sym.selection_span)];
                             }
                         }
-                        if let Some(MethodResolution::CrossFile { ref class, ref def_module, .. }) =
+                        if let Some(MethodResolution::CrossFile { ref class, ref def_module, member: ref method, .. }) =
                             resolution
                         {
+                            // An import may rename (`-as`): the name it is
+                            // declared under is the one to look for.
                             // One path for both: a real inherited method lives in
                             // `class`'s own module; a plugin-bridged helper lives
                             // in `def_module` (the bridging file). Same lookup

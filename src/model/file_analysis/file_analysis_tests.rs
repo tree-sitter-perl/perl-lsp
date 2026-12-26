@@ -863,8 +863,7 @@ fn test_qualified_call_does_not_cross_package() {
 
 /// Dynamic method dispatch: `my $m = 'get_config'; __PACKAGE__->$m()`.
 /// Constant folding recovers the method name "get_config" from the
-/// string assignment, so the MethodCallBinding fires and $c picks up
-/// the return type. The access $c->{host} then links to the HashKeyDef.
+/// string assignment, so $c picks up the return type. The access $c->{host} then links to the HashKeyDef.
 /// This path already worked for method-call types in the old builder;
 /// the phase 5 tests pin it so we don't regress when we refactor the
 /// fixup.
@@ -1093,8 +1092,33 @@ fn an_enrichment_time_delta_does_not_outrank_a_later_write() {
     assert!(typos.is_empty(), "{:?}", typos);
 }
 
+/// What an imported sub gives can turn on what the call passes it: an open
+/// document's variable holds what the call gives, never what the sub gives
+/// a caller that passes nothing.
 #[test]
-fn enrichment_scan_is_call_binding_keyed_uncalled_imports_contribute_nothing() {
+fn a_stored_imported_call_reads_its_arguments() {
+    use crate::index::module_index::ModuleIndex;
+    let idx = ModuleIndex::new_for_test();
+    let lib = "package Lib; use Exporter 'import'; our @EXPORT_OK = ('pick');
+sub pick { my ($n, $x) = @_; return $n ? $x : undef }
+1;
+";
+    idx.register_workspace_module(std::path::PathBuf::from("/tmp/Lib.pm"), std::sync::Arc::new(build_fa_from_source(lib)));
+    let mut fa = build_fa_from_source(
+        "package A; sub new { bless {}, shift }
+package main;
+use Lib 'pick';
+my $v = pick(1, A->new);
+$v;
+",
+    );
+    fa.enrich_imported_types_with_keys(Some(&idx));
+    let held = fa.inferred_type_via_bag_ctx("$v", crate::model::witnesses::ReadPoint::position(Point::new(4, 0)), Some(&idx));
+    assert_eq!(held, Some(InferredType::Optional(Box::new(InferredType::ClassName("A".into())))));
+}
+
+#[test]
+fn an_import_the_file_never_calls_adds_nothing() {
     use crate::index::module_index::ModuleIndex;
     use std::sync::Arc;
 
@@ -1117,7 +1141,7 @@ sub get_other  { return { secret => 's', token => 't' }; }
     );
     fa.enrich_imported_types_with_keys(Some(&idx));
 
-    // The CALLED import still enriches: owner stamp on the access...
+    // The called import's keys are its producer's...
     let hka = fa
         .refs
         .iter()
@@ -1144,9 +1168,7 @@ sub get_other  { return { secret => 's', token => 't' }; }
         keys,
     );
 
-    // The NEVER-called import contributes nothing — exactly as before the
-    // narrowing (its map entries were dead weight: every consumer of the
-    // scan's output is keyed by `call_bindings`).
+    // The import never called adds nothing.
     assert!(
         !fa.symbols.iter().any(|s| s.name == "secret" || s.name == "token"),
         "no artifacts for an imported sub the file never calls",
@@ -1872,9 +1894,8 @@ $r->get('/x')->to('Y#z');
     let _ = find_to_node; // silence unused warning in case we refactor
 }
 
-/// End-to-end wiring check: the public path
-/// `invocant_classes_in_scope` now goes through the witness bag, so
-/// the Mojo `$self->{k}` access inside a Mojo::Base method no
+/// A receiver read from its text goes through the witness bag, so the
+/// Mojo `$self->{k}` access inside a Mojo::Base method no
 /// longer flips `$self` to HashRef — method chains downstream
 /// still see the class.
 #[test]
@@ -1896,21 +1917,11 @@ sub name {
     // At a point inside the method body after `$self` has been
     // assigned via `shift`, the flat `inferred_type` returns
     // HashRef (because the access flipped it). The witness-based
-    // path — which is what `invocant_classes_in_scope` now calls —
-    // should return the class.
+    // path should return the class.
     let point = Point { row: 6, column: 15 };
 
-    // Walk up the scope chain to find the sub's scope.
-    let scope = fa.scope_at(point).expect("scope");
-
-    let resolved = fa.resolve_invocant_class_test("$self", scope, point);
-    assert_eq!(
-        resolved.as_deref(),
-        Some("Mojolicious::Routes::Route"),
-        "invocant_classes_in_scope (public path) should see $self as the class, \
-             not HashRef — got {:?}",
-        resolved
-    );
+    let classes = fa.written_receiver_classes(Some(&WrittenReceiver::name("$self", point)), None);
+    assert_eq!(classes.single(), Some("Mojolicious::Routes::Route"));
 }
 
 /// Ternary RETURN: `sub f { return $c ? $self : $self }` —
@@ -3810,8 +3821,8 @@ shop->buy;
         "#,
     );
     let point = Point { row: 7, column: 6 };
-    assert_eq!(fa.invocant_text_classes(Some("shop"), point, None).single(), Some("Shop"));
-    assert_eq!(fa.invocant_text_type("shop", point, None), Some(InferredType::ClassName("Shop".into())));
+    assert_eq!(fa.written_receiver_classes(Some(&WrittenReceiver::name("shop", point)), None).single(), Some("Shop"));
+    assert_eq!(fa.written_receiver_type(&WrittenReceiver::name("shop", point), None), Some(InferredType::ClassName("Shop".into())));
 }
 
 /// The sub's value may be several classes, or undef on some path: the word
@@ -3834,13 +3845,13 @@ pet->x; maybe->x; count->x;
         "#,
     );
     let point = Point { row: 10, column: 5 };
-    let classes = |word| fa.invocant_text_classes(Some(word), point, None).into_iter().collect::<Vec<_>>();
+    let classes = |word| fa.written_receiver_classes(Some(&WrittenReceiver::name(word, point)), None).into_iter().collect::<Vec<_>>();
     assert_eq!(classes("pet"), ["Cat", "Dog"]);
     assert_eq!(classes("maybe"), ["Cat"]);
     assert_eq!(classes("count"), ["count"]);
-    assert!(!fa.invocant_names_class("pet", point, None));
-    assert!(!fa.invocant_names_class("maybe", point, None));
-    assert!(fa.invocant_names_class("count", point, None));
+    assert!(!fa.written_receiver_names_class(&WrittenReceiver::name("pet", point), None));
+    assert!(!fa.written_receiver_names_class(&WrittenReceiver::name("maybe", point), None));
+    assert!(fa.written_receiver_names_class(&WrittenReceiver::name("count", point), None));
 }
 
 /// A qualified word is a call only of its own package's sub.
@@ -3858,8 +3869,8 @@ Foo::pet->x; Foo::Bar->x;
         "#,
     );
     let point = Point { row: 7, column: 6 };
-    assert_eq!(fa.invocant_text_classes(Some("Foo::pet"), point, None).single(), Some("Cat"));
-    assert_eq!(fa.invocant_text_classes(Some("Foo::Bar"), point, None).single(), Some("Foo::Bar"));
+    assert_eq!(fa.written_receiver_classes(Some(&WrittenReceiver::name("Foo::pet", point)), None).single(), Some("Cat"));
+    assert_eq!(fa.written_receiver_classes(Some(&WrittenReceiver::name("Foo::Bar", point)), None).single(), Some("Foo::Bar"));
 }
 
 /// A receiver reassigned in its method dispatches on its new value: the
@@ -3881,7 +3892,7 @@ sub m {
         "#,
     );
     let point = Point { row: 9, column: 10 };
-    assert_eq!(fa.invocant_text_classes(Some("$self"), point, None).single(), Some("Other"));
+    assert_eq!(fa.written_receiver_classes(Some(&WrittenReceiver::name("$self", point)), None).single(), Some("Other"));
 }
 
 /// Demand is what a file uses: its imports, its parents, and every package
@@ -4373,7 +4384,7 @@ fn a_scope_asks_its_index_for_facts_the_same_whoever_asks() {
         key: crate::model::witnesses::ConclusionKey::returns_of("Shop::Cart", "total"),
         receiver: true,
         nargs: 0,
-        gives: Vec::new(),
+        passed_as: Vec::new(),
         arity: crate::model::witnesses::ArgCount::NoCall,
         demand: None,
     };
