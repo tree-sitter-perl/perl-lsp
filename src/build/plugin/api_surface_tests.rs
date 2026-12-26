@@ -178,6 +178,50 @@ fn a_misspelt_projection_refuses_the_plugin() {
 }
 
 #[test]
+fn an_unknown_manifest_key_refuses_the_plugin() {
+    let err = with_patterns(
+        "[ #{ name: \"n\", query: \"(scalar) @s\" }, #{ name: \"m\", query: \"(scalar) @s\", projction: #{} } ]",
+    )
+    .err()
+    .expect("refused");
+    assert!(err.contains("patterns() entry 2") && err.contains("`projction`"), "{err}");
+    // One inside an entry's own maps is named by its path.
+    let err = with_patterns(
+        "[ #{ name: \"n\", query: \"(scalar) @s\", bind_args: #{ of: \"s\", names: #{}, nmaes: #{} } } ]",
+    )
+    .err()
+    .expect("refused");
+    assert!(err.contains("nmaes"), "{err}");
+}
+
+/// An emission is decoded by the same door: a model type nested in it is
+/// covered with no attribute of its own.
+#[test]
+fn an_unknown_emission_key_is_refused() {
+    let emission = |extra: &str| {
+        let engine = super::rhai_host::make_engine();
+        let value: rhai::Dynamic = engine
+            .eval(&format!(
+                "#{{ Diagnostic: #{{ message: \"m\", code: \"c\", span: #{{ \
+                 start: #{{ row: 0, column: 0 }}, end: #{{ row: 0, column: 1{extra} }} }} }} }}"
+            ))
+            .expect("evaluates");
+        super::rhai_host::decode::<super::EmitAction>(&value)
+    };
+    assert!(emission("").is_ok());
+    let err = emission(", colum: 2").err().expect("refused");
+    assert!(err.contains("colum"), "{err}");
+}
+
+/// `decode` is what refuses an unknown key, so nothing reads a script's value
+/// around it.
+#[test]
+fn script_values_are_read_through_decode() {
+    let host = include_str!("rhai_host.rs");
+    assert!(!host.contains("from_dynamic"), "read a script's value with `decode`");
+}
+
+#[test]
 fn a_manifest_that_fails_refuses_the_plugin() {
     let err = with_patterns("no_such_fn()").err().expect("refused");
     assert!(err.contains("patterns()"), "{err}");
