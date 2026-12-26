@@ -507,7 +507,7 @@ impl RhaiPlugin {
         let param_types: Vec<ParamType> =
             read_manifest_list(&engine, &ast, &signatures, &id, "param_types")?;
         if let Some(p) = param_types.iter().find(|p| !matches!(p.param, crate::model::file_analysis::SlotPlace::FromStart(_))) {
-            return Err(format!("plugin `{id}` param_types(): `param` of `{}` counts `from_start`", p.type_class));
+            return Err(format!("plugin `{id}` param_types(): `param` of `{}` counts `from_start`", p.ty.text()));
         }
         let type_constraint_names: Vec<String> =
             read_manifest_list(&engine, &ast, &signatures, &id, "type_constraint_names")?;
@@ -1669,28 +1669,28 @@ mod tests {
         let has_req = ovs.iter().any(|o| {
             matches!(&o.target, crate::build::plugin::OverrideTarget::Method { class, name }
                 if class == "Catalyst" && name == "req")
-                && o.return_type == Some(crate::build::plugin::OverrideReturn::Type(InferredType::ClassName("Catalyst::Request".into())))
+                && o.returns.as_ref().map(|c| c.text()) == Some("Catalyst::Request->new")
         });
         assert!(has_req, "missing req → Catalyst::Request override");
 
         let has_res = ovs.iter().any(|o| {
             matches!(&o.target, crate::build::plugin::OverrideTarget::Method { class, name }
                 if class == "Catalyst" && name == "res")
-                && o.return_type == Some(crate::build::plugin::OverrideReturn::Type(InferredType::ClassName("Catalyst::Response".into())))
+                && o.returns.as_ref().map(|c| c.text()) == Some("Catalyst::Response->new")
         });
         assert!(has_res, "missing res → Catalyst::Response override");
 
         let has_stash = ovs.iter().any(|o| {
             matches!(&o.target, crate::build::plugin::OverrideTarget::Method { class, name }
                 if class == "Catalyst" && name == "stash")
-                && o.return_type == Some(crate::build::plugin::OverrideReturn::Type(InferredType::HashRef))
+                && o.returns.as_ref().map(|c| c.text()) == Some("\\%Catalyst::stash")
         });
         assert!(has_stash, "missing stash → HashRef override");
 
         let has_log = ovs.iter().any(|o| {
             matches!(&o.target, crate::build::plugin::OverrideTarget::Method { class, name }
                 if class == "Catalyst" && name == "log")
-                && o.return_type == Some(crate::build::plugin::OverrideReturn::Type(InferredType::ClassName("Catalyst::Log".into())))
+                && o.returns.as_ref().map(|c| c.text()) == Some("Catalyst::Log->new")
         });
         assert!(has_log, "missing log → Catalyst::Log override");
     }

@@ -1442,10 +1442,10 @@ pub struct GatedSymbol {
     /// Explicit owning class (`EmitAction::Method.on_class`); when `None` the
     /// symbol is keyed under the emission's match-site package.
     pub on_class: Option<String>,
-    /// Return type → a `Symbol(sid) → InferredType` Plugin-priority bag
+    /// What a call answers → a `Symbol(sid) → Code` Plugin-priority bag
     /// witness pushed at apply (plus a `Member{package,name}` mirror for
     /// class-scoped methods, so cross-file return-type queries reach it).
-    pub return_type: Option<InferredType>,
+    pub return_type: Option<crate::model::witnesses::Code>,
 }
 
 /// One ref inside a [`GatedEmission`]. Scope is resolved at apply from the

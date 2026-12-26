@@ -1415,9 +1415,9 @@ impl<'a> Builder<'a> {
                 .field(Field::Attributes)
                 .map_or(false, |a| a.named_child_count() > 0);
 
-        // Collect (variable, gate-class, type-class, from_loader) before
+        // Collect (variable, gate-class, value, from_loader) before
         // mutating self — can't hold the manifest borrow while pushing.
-        let mut to_gate: Vec<(String, String, String, bool)> = Vec::new();
+        let mut to_gate: Vec<(String, String, plugin::Code, bool)> = Vec::new();
 
         // Named rules: only those keyed to exactly this method name.
         if let Some(rules) = self.param_type_manifest.get(method) {
@@ -1430,7 +1430,8 @@ impl<'a> Builder<'a> {
         self.param_type_wildcards = wildcards;
 
         let scope = self.current_scope();
-        for (variable, in_role, class, from_loader) in to_gate {
+        for (variable, in_role, ty, from_loader) in to_gate {
+            let value = self.plugin_code.value(&ty, None);
             // Anchored at the parameter's binding token, like every other
             // parameter assertion: the declaration's own write marker
             // retires only what lies strictly before it.
@@ -1445,7 +1446,7 @@ impl<'a> Builder<'a> {
                 // PluginLoad facts, which then also decide whether the
                 // static type is needed at all: a bag holding both would
                 // let the class claim outvote the gathered shape.
-                self.loader_config_params.push(crate::model::file_analysis::LoaderConfigParam::stated(variable, scope, in_role, StatedType::class(class)));
+                self.loader_config_params.push(crate::model::file_analysis::LoaderConfigParam { variable, scope, in_role, fallback: value });
                 continue;
             }
             let Some(package) = self.current_package.clone() else { continue };
@@ -1457,7 +1458,7 @@ impl<'a> Builder<'a> {
                         class: package,
                         tests: vec![crate::model::file_analysis::AncestorTest::Is(in_role)],
                     }),
-                    then: Box::new(StatedType::class(class).into()),
+                    then: Box::new(value.into()),
                     otherwise: None,
                 },
                 span: Span { start: span.start, end: span.start },
@@ -1466,7 +1467,7 @@ impl<'a> Builder<'a> {
     }
 
     /// Inner fold for `apply_param_type_manifest`: collect matching
-    /// (variable_name, in_role, type_class) triples into `out`. Pure — no self
+    /// (variable_name, in_role, value) triples into `out`. Pure — no self
     /// borrow, so it can be called while `param_type_wildcards` is temporarily
     /// moved out. The `in_role` gate rides each triple; ancestry is checked at
     /// query time, not here.
@@ -1475,7 +1476,7 @@ impl<'a> Builder<'a> {
         params: &[ParamInfo],
         has_action_attr: bool,
         sub_name: &str,
-        out: &mut Vec<(String, String, String, bool)>,
+        out: &mut Vec<(String, String, plugin::Code, bool)>,
     ) {
         for r in rules {
             // Attribute-gated rule: fires on attributed actions plus the
@@ -1495,7 +1496,7 @@ impl<'a> Builder<'a> {
                     out.push((
                         p.name.clone(),
                         r.in_role.clone(),
-                        r.type_class.clone(),
+                        r.ty.clone(),
                         r.from_loader_config,
                     ));
                 }

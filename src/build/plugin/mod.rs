@@ -286,24 +286,7 @@ impl From<EmittedParam> for ParamInfo {
     }
 }
 
-/// What a plugin's `on_use` / `on_match` hooks can contribute to the builder.
-///
-/// Two classes of action live in this enum; the distinction matters
-/// when adding a new variant.
-///
-/// **Data emissions** (`Method`, `HashKeyDef`, `HashKeyAccess`,
-/// `Handler`, `DispatchCall`, `MethodCallRef`, `Symbol`, `PackageParent`,
-/// `PluginNamespace`) contribute to the serialized `FileAnalysis` graph.
-/// They round-trip through bincode and survive the module boundary.
-/// Adding one of these is purely additive — no builder coupling.
-///
-/// **Builder side-effects** (`VarHolds`) reach INTO the builder's
-/// in-progress state (`deferred_var_holds`). They're pragmatic: the
-/// Perl-semantic data they carry doesn't fit the plain Symbol/Ref
-/// vocabulary (the callback body's scope doesn't exist yet when
-/// `VarHolds` is emitted), but they ARE the exceptions — prefer a data
-/// emission when you can express the same thing that way. New
-/// side-effect variants need explicit sign-off.
+/// A topic-scoped route DSL's names.
 /// See [`FrameworkPlugin::topic_route_dsl`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TopicRouteDsl {
@@ -379,6 +362,7 @@ impl QualifierRead {
     }
 }
 
+/// What a plugin's `on_use` / `on_match` hooks contribute to the builder.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum EmitAction {
     // ==== Data emissions ====
@@ -422,7 +406,7 @@ pub enum EmitAction {
         selection_span: Span,
         params: Vec<EmittedParam>,
         is_method: bool,
-        return_type: Option<InferredType>,
+        return_type: Option<Code>,
         doc: Option<String>,
         #[serde(default)]
         on_class: Option<String>,
@@ -462,11 +446,6 @@ pub enum EmitAction {
         /// time. `return_type` wins over it.
         #[serde(default)]
         returns_value: Option<Span>,
-        /// The method returns what this bag attachment answers: Moo's
-        /// `handles` names the remote method, which no span in the file
-        /// spells. `return_type` wins over it.
-        #[serde(default)]
-        return_via_edge: Option<crate::model::witnesses::WitnessAttachment>,
         /// The attr this accessor PROJECTS (Moo `predicate`/`clearer`/
         /// custom `reader`/`writer` names derived from `has 'attr'`).
         /// Setting it enrolls the method in the attr's projection group:
@@ -646,7 +625,7 @@ pub enum EmitAction {
         selection_span: Span,
         detail: SymbolDetail,
         #[serde(default)]
-        return_type: Option<InferredType>,
+        return_type: Option<Code>,
         /// Presentation policy — same vocabulary as `Method`/`Handler`
         /// (rides `Symbol.presentation`, never the detail).
         #[serde(default)]
@@ -747,20 +726,6 @@ pub enum EmitAction {
         reach: crate::model::file_analysis::CleanReach,
         names: crate::model::file_analysis::CleanedNames,
         span: Span,
-    },
-
-    /// `variable`, in the innermost scope holding `at`, holds the value
-    /// of the expression at `value`: an edge, so the variable has whatever
-    /// type that expression has where it is asked, with the index in hand.
-    /// What a callee passes its callback is a `callback_contracts()` entry,
-    /// never this: `at` names a scope only for a callback written in place.
-    /// Mojo's emitter passes itself to every handler:
-    /// `$app->minion->on(worker => sub ($minion, $worker) {…})` makes
-    /// `$minion` hold `$app->minion`.
-    VarHolds {
-        variable: String,
-        at: Span,
-        value: Span,
     },
 
     /// Inject a `use` statement as if it appeared in source at `span`.
@@ -866,7 +831,6 @@ impl EmitAction {
                 CallReceiver::Mark { at, .. } => vec![Value(*at)],
                 CallReceiver::Class(_) | CallReceiver::Bridged { .. } => Vec::new(),
             },
-            EmitAction::VarHolds { value, .. } => vec![Value(*value)],
             EmitAction::ImportRef { .. }
             | EmitAction::PackageParent { .. }
             | EmitAction::Diagnostic { .. }
@@ -1289,6 +1253,10 @@ pub struct TypeOverride {
     /// call ends.
     #[serde(default)]
     pub return_type: Option<OverrideReturn>,
+    /// What a call returns, as the body of a sub in the plugin's own
+    /// language: `$_[0]` is the object, `wantarray` the caller's demand.
+    #[serde(default)]
+    pub returns: Option<Code>,
     /// Free-form prose surfacing in `TypeProvenance::PluginOverride.reason`.
     /// Read by humans only — keep it explanatory ("returns $self via
     /// the @_-shift / array-slice idiom that inference doesn't model").
@@ -1297,6 +1265,44 @@ pub struct TypeOverride {
     /// so core never knows the name (`docs/adr/cfg-tier.md` §Effects).
     #[serde(default)]
     pub ends: Option<Vec<OverrideEnds>>,
+}
+
+/// A value a plugin states, written as the code that makes it: the body of a
+/// sub, typed as that sub's return is (`Minion::Job->new`, `$_[0]`). Text the
+/// language cannot read never becomes one, so a plugin that writes it is
+/// refused where it is decoded.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Code(String);
+
+impl Code {
+    pub fn text(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for Code {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Code, String> {
+        match crate::build::builder::reads_as_sub_body(&text) {
+            true => Ok(Code(text)),
+            false => Err(format!("`{text}` is not Perl code")),
+        }
+    }
+}
+
+#[cfg(test)]
+impl From<&str> for Code {
+    fn from(text: &str) -> Code {
+        Code::try_from(text.to_string()).expect("a test's plugin code reads")
+    }
+}
+
+impl From<Code> for String {
+    fn from(code: Code) -> String {
+        code.0
+    }
 }
 
 /// One way a call may end, as a manifest spells it.
@@ -1319,6 +1325,16 @@ impl OverrideEnds {
                 OverrideEnds::Exits => Ends::EXITS,
             }
         })
+    }
+}
+
+impl OverrideTarget {
+    /// The class whose method the target is.
+    pub fn class(&self) -> Option<&str> {
+        match self {
+            OverrideTarget::Method { class, .. } => Some(class),
+            OverrideTarget::Sub { .. } => None,
+        }
     }
 }
 
@@ -1493,7 +1509,7 @@ pub struct ConstraintParam {
 
 /// A plugin-declared parameter type for a role-contract method: "in a class
 /// that does `in_role`, the sub `method`'s parameter at index `param` has type
-/// `ClassName(type_class)`." The motivating case is a framework role whose
+/// `type`." The motivating case is a framework role whose
 /// required method has a typed argument the source can't express — e.g.
 /// `GenericCo::Upgrade::OneTime`'s `sub run_upgrade ($self, $app)`, where `$app`
 /// is the `Mojolicious` app. The builder applies this at the sub-declaration
@@ -1517,7 +1533,9 @@ pub struct ParamType {
     /// The parameter that takes the value at this place, `from_start` only:
     /// how many values a caller passes is not the sub's to say.
     pub param: SlotPlace,
-    pub type_class: String,
+    /// The value the framework passes there.
+    #[serde(rename = "type")]
+    pub ty: Code,
     /// Gate the rule on the sub carrying a declaration attribute (`:Local`,
     /// `:Chained`, `:Args`, …). The Catalyst `$c` case: only *action* methods
     /// receive the context object, and the only honest signal separating an
@@ -1540,7 +1558,7 @@ pub struct ParamType {
     /// The param's REAL type is whatever value the loader call passed
     /// (`plugin 'X', {...}` → register's `$conf`): enrichment joins
     /// the callee-side marker this mints with caller-side
-    /// `PluginLoad` facts and pushes the gathered shape. `type_class`
+    /// `PluginLoad` facts and pushes the gathered shape. `type`
     /// stays as the static fallback (HashRef for Mojo's `$conf`) —
     /// the bag's structure-dominates-rep subsumption prefers the
     /// gathered shape when both land.
@@ -1597,10 +1615,10 @@ pub struct InputKeys {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CallbackContract {
     pub slot: Slot,
-    /// The type at each position of the callback's parameters, 0 the first
-    /// value it receives; `()` for a position the callee passes no known
-    /// type at.
-    pub passes: Vec<Option<InferredType>>,
+    /// The value at each position of the callback's parameters, 0 the first
+    /// it receives; `()` for a position the callee passes no known value
+    /// at.
+    pub passes: Vec<Option<Code>>,
     /// The contract holds only for a call that writes this literal at this
     /// place (`hook(before_dispatch => …)`).
     #[serde(default)]
@@ -2569,7 +2587,6 @@ mod tests {
             opaque_return: false,
             outline_label: None,
             verb: None,
-            return_via_edge: None,
             returns_value: None,
             attr: None,
             callable: None,

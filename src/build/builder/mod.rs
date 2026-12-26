@@ -89,6 +89,10 @@ use arity::*;
 mod infra;
 mod plugin_emit;
 mod callback_contracts;
+mod plugin_code;
+pub(crate) use plugin_code::reads_as_sub_body;
+#[cfg(test)]
+mod plugin_code_tests;
 pub(crate) mod walk;
 use walk::WalkTask;
 mod visit_decl;
@@ -217,16 +221,6 @@ struct PluginReceiver {
     class: Option<String>,
 }
 
-/// A plugin's `VarHolds`: `variable`, in the innermost scope holding `at`,
-/// holds the value of the expression at `value`. Resolved once every scope
-/// exists (plugin dispatch runs before a call's arguments are walked).
-struct DeferredVarHolds {
-    variable: String,
-    at: Span,
-    value: Span,
-    plugin_id: String,
-}
-
 /// A named sub of a package, whose first argument is its invocant if it is
 /// called as a method; guessed by `guess_invocants`.
 struct MethodOrHelperSub {
@@ -329,7 +323,8 @@ struct Builder<'a> {
     /// reparse adds at zero width).
     owner_scope: std::collections::HashMap<SymbolId, (ScopeId, Node<'a>)>,
     refs: Table<Ref>,
-    deferred_var_holds: Vec<DeferredVarHolds>,
+    /// What the plugins say of the file as code (`WitnessPayload::Code`).
+    plugin_code: plugin_code::CodeTexts,
     /// Plugin `callback_contracts()`, by the name of the callable each
     /// addresses, with the plugin stating it.
     callback_contracts: std::collections::HashMap<String, Vec<(String, plugin::CallbackContract)>>,

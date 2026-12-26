@@ -142,7 +142,6 @@ impl FrameworkPlugin for WidgetPlugin {
             opaque_return: false,
             outline_label: None,
             verb: None,
-            return_via_edge: None,
             returns_value: None,
             attr: None,
             callable: None,

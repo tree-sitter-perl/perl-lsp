@@ -61,6 +61,59 @@ pub struct PluginFacts {
     /// stripped copy that a reader's view settles them.
     #[serde(default)]
     pub receiver_owners: Vec<Span>,
+
+    /// The code this file's plugin facts are written as.
+    #[serde(default)]
+    pub code: PluginCode,
+}
+
+/// What the plugins say of this file in its own language, analysed as the
+/// language's own builder reads any file: one sub for each text, so a
+/// plugin's answer to a call is that sub's answer to it
+/// (`WitnessPayload::Code`), and nothing here is a second reading of a type.
+/// It stands apart from the file, since none of its tokens are in it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PluginCode {
+    analysis: Option<Box<FileAnalysis>>,
+    subs: Vec<SymbolId>,
+}
+
+impl PluginCode {
+    /// `subs[n]` is the sub in `analysis` whose body is text `n`.
+    pub fn new(analysis: FileAnalysis, subs: Vec<SymbolId>) -> Self {
+        PluginCode { analysis: Some(Box::new(analysis)), subs }
+    }
+
+    /// The code text `n` is in, and its sub there.
+    pub fn sub(&self, n: u32) -> Option<(&FileAnalysis, SymbolId)> {
+        Some((self.analysis.as_deref()?, *self.subs.get(n as usize)?))
+    }
+
+    /// The classes the texts name: demand of the file, as its own are.
+    pub fn used_identities(&self) -> Vec<String> {
+        self.analysis.as_ref().map_or_else(Vec::new, |fa| fa.used_identities())
+    }
+
+    /// What its answers turn on (`FileAnalysis::equations_stamp`).
+    pub fn equations_stamp(&self) -> Option<u64> {
+        self.analysis.as_ref().and_then(|fa| fa.equations_stamp())
+    }
+
+    /// The analysis it holds is one like any other, read back with its file.
+    pub(super) fn after_deserialize(&mut self) {
+        if let Some(fa) = &mut self.analysis {
+            fa.after_deserialize();
+        }
+    }
+
+    /// Name its bag by the bag of the file it stands in.
+    pub(super) fn settle_beside(&mut self, about: crate::model::witnesses::BagId) {
+        if let Some(fa) = &mut self.analysis {
+            fa.witnesses.settle_beside(about);
+        }
+    }
+
+    pub const NONE: &'static PluginCode = &PluginCode { analysis: None, subs: Vec::new() };
 }
 
 impl PluginFacts {
@@ -72,6 +125,7 @@ impl PluginFacts {
             + vcap(&self.diagnostics)
             + vcap(&self.app_surface_consumers)
             + vcap(&self.meta_methods)
-            + vcap(&self.receiver_owners);
+            + vcap(&self.receiver_owners)
+            + self.code.analysis.as_ref().map_or(0, |fa| std::mem::size_of::<FileAnalysis>() + fa.heap_estimate().total());
     }
 }

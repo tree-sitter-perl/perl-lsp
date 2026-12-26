@@ -531,6 +531,7 @@ impl FileAnalysis {
         for w in self.witnesses.all() {
             w.payload.for_each_class_name(&mut |c| out.push(c.to_string()));
         }
+        out.extend(self.plugin.code.used_identities());
         out.retain(|id| !id.is_empty() && !self.packages.contains_key(id) && self.find_type_decl(id).is_none());
         out.sort();
         out.dedup();
@@ -796,14 +797,14 @@ impl PluginLoadFact {
 
 /// "This param's type arrives from whoever loads me" — the callee
 /// half. `in_role` re-gates at enrichment (the package must still
-/// isa the declaring role/class); `fallback` is the rule's static type,
+/// isa the declaring role/class); `fallback` is the value the rule states,
 /// asserted when no caller agrees on a shape.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LoaderConfigParam {
     pub variable: String,
     pub scope: ScopeId,
     pub in_role: String,
-    pub fallback: crate::model::witnesses::BagType,
+    pub fallback: crate::model::witnesses::Code,
 }
 
 /// One projection of a field/attr decl — the entity that encodes group

@@ -106,7 +106,7 @@ span: Span,
 selection_span: Span,
 params: Vec<EmittedParam>,
 is_method: bool,
-return_type: Option<InferredType>,
+return_type: Option<Code>,
 doc: Option<String>,
 #[serde(default)]
 on_class: Option<String>,
@@ -122,8 +122,6 @@ outline_label: Option<String>,
 verb: Option<String>,
 #[serde(default)]
 returns_value: Option<Span>,
-#[serde(default)]
-return_via_edge: Option<crate::model::witnesses::WitnessAttachment>,
 #[serde(default)]
 attr: Option<String>,
 #[serde(default)]
@@ -204,7 +202,7 @@ span: Span,
 selection_span: Span,
 detail: SymbolDetail,
 #[serde(default)]
-return_type: Option<InferredType>,
+return_type: Option<Code>,
 #[serde(default)]
 display: Option<HandlerDisplay>,
 #[serde(default)]
@@ -232,11 +230,6 @@ CleanImports {
 reach: crate::model::file_analysis::CleanReach,
 names: crate::model::file_analysis::CleanedNames,
 span: Span,
-},
-VarHolds {
-variable: String,
-at: Span,
-value: Span,
 },
 SyntheticUse {
 module: String,
@@ -391,10 +384,15 @@ pub struct TypeOverride {
 pub target: OverrideTarget,
 #[serde(default)]
 pub return_type: Option<OverrideReturn>,
+#[serde(default)]
+pub returns: Option<Code>,
 pub reason: String,
 #[serde(default)]
 pub ends: Option<Vec<OverrideEnds>>,
 }
+
+#[serde(try_from = "String", into = "String")]
+pub struct Code(String);
 
 #[serde(rename_all = "snake_case")]
 pub enum OverrideEnds {
@@ -447,7 +445,8 @@ pub struct ParamType {
 pub method: Option<String>,
 pub in_role: String,
 pub param: SlotPlace,
-pub type_class: String,
+#[serde(rename = "type")]
+pub ty: Code,
 #[serde(default)]
 pub requires_action_attr: bool,
 #[serde(default)]
@@ -468,7 +467,7 @@ pub keys: Vec<InputKey>,
 
 pub struct CallbackContract {
 pub slot: Slot,
-pub passes: Vec<Option<InferredType>>,
+pub passes: Vec<Option<Code>>,
 #[serde(default)]
 pub when: Option<SlotLiteral>,
 #[serde(default)]

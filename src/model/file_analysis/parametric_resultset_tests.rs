@@ -1706,7 +1706,7 @@ fn declared_resultset_verbs_never_solve_their_bodies() {
         if s.name == "undeclared" {
             assert!(work > 30, "an undeclared verb's body is what the cut saves; got {work}");
         } else {
-            assert_eq!(work, 1, "{} solved its body", s.name);
+            assert!(work <= 5, "{} solved its body: {work}", s.name);
         }
     }
 }

@@ -218,7 +218,7 @@ fn overrides() {
     [
         #{
             target: #{ Method: #{ class: "Moo::Object", name: "new" } },
-            return_type: #{ ReceiverOr: #{ ClassName: "Moo::Object" } },
+            returns: "$_[0]",
             reason: "Moo's constructor returns the object it builds; its BUILDALL path calls a method generated at runtime",
         },
     ]
@@ -283,12 +283,19 @@ fn plain_method(name, span, params, attr) {
     }
 }
 
-// Pull the class name out of an `isa_type` map, or () if the isa isn't a
-// plain class (Str/Int/HashRef/etc. can't back a delegation return edge).
-fn isa_class(isa_type) {
-    if isa_type == () { return (); }
-    if isa_type.contains("ClassName") { return isa_type.ClassName; }
-    ()
+// The object `handles` calls on, as Perl: what the attribute's reader
+// returns. () where nothing reads it by a name, or where `traits` lets a
+// plain value answer method names of its own (`elements`, `push`).
+fn delegate(pairs, attr) {
+    let reader = ();
+    for opt in pairs {
+        let word = opt.value.Str;
+        if opt.key == "traits" { return (); }
+        if opt.key == "is" && reader == () && word != () && word != "bare" { reader = attr; }
+        if opt.key == "reader" && word != () { reader = word; }
+    }
+    if reader == () { return (); }
+    "$_[0]->" + reader
 }
 
 // The `=> 1` shorthand: the generic value-shape is `Num("1")`.
@@ -317,7 +324,6 @@ fn on_match(pattern, m) {
     let attr_names = attrs_cap.list;
     if attr_names == () || attr_names.len() < 1 { return out; }
 
-    let cls = isa_class(args_cap.isa);
     // The accessor options are the keyval tail after the attr-name head
     // (always one arg — a name or `[qw/…/]`), paired by the shared host fn
     // over the flattened arg list. Each `opt.value` is a `value_shape`.
@@ -348,16 +354,11 @@ fn on_match(pattern, m) {
             if !names_a_method(kw) { continue; }
 
             if kw == "handles" {
-                // One method per delegated name. With a class-typed isa, edge
-                // the method's return through Member{owner, remote} so
-                // `$self->log(...)` chains to the remote method's return.
+                let object = delegate(pairs, attr);
+                // One method per delegated name, calling the remote one.
                 for pair in handles_pairs(val) {
                     let local = pair[0];
                     let remote = pair[1];
-                    let edge = ();
-                    if cls != () {
-                        edge = #{ Member: #{ owner: cls, name: remote } };
-                    }
                     out += #{
                         Method: #{
                             name: local,
@@ -365,14 +366,13 @@ fn on_match(pattern, m) {
                             selection_span: span,
                             params: [],
                             is_method: true,
-                            return_type: (),
+                            return_type: if object == () { () } else { object + "->" + remote },
                             doc: (),
                             on_class: (),
                             display: (),
                             hide_in_outline: false,
                             opaque_return: false,
                             outline_label: (),
-                            return_via_edge: edge,
                             attr: (),
                         }
                     };

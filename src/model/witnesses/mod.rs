@@ -655,6 +655,20 @@ impl WitnessBag {
         self.id = BagId::Settled(h.finish());
     }
 
+    /// Name the bag of code that stands in the file of `about`: what it
+    /// answers reads that file, so it is another bag beside each.
+    pub(crate) fn settle_beside(&mut self, about: BagId) {
+        use std::hash::{Hash, Hasher};
+        self.id = match about {
+            BagId::Unnamed => BagId::Unnamed,
+            named => {
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                ("beside", named).hash(&mut h);
+                BagId::Settled(h.finish())
+            }
+        };
+    }
+
     /// The empty bag the stored row `key` of `file` is answered over.
     pub(crate) fn of_row(file: &std::path::Path, stamp: u64, key: &impl std::hash::Hash) -> Self {
         use std::hash::{Hash, Hasher};

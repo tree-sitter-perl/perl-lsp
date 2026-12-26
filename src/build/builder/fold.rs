@@ -692,7 +692,6 @@ impl<'a> Builder<'a> {
             // reaches it through the cross-file `Member` walk. It covers a
             // method the class answers without declaring (generated,
             // `AUTOLOAD`); a declared one is answered by its symbol below.
-            let payload = ov.return_type.as_ref().and_then(plugin::OverrideReturn::payload);
             let effect = ov.ends.as_deref().map(|e| {
                 WitnessPayload::Effect(crate::model::witnesses::Effect::Ends(plugin::OverrideEnds::set(e)))
             });
@@ -703,6 +702,26 @@ impl<'a> Builder<'a> {
                     .find(|r| r.namespace == *class)
                     .map(|r| (class, name, Span { start: r.span.start, end: r.span.start })),
                 plugin::OverrideTarget::Sub { .. } => None,
+            };
+            // Collect target SymbolIds in a snapshot so we can mutate
+            // self.bag + self.type_provenance below without holding
+            // an aliasing borrow on self.symbols.
+            let (package, name) = match &ov.target {
+                plugin::OverrideTarget::Method { class, name } => (Some(class.as_str()), name),
+                plugin::OverrideTarget::Sub { package, name } => (package.as_deref(), name),
+            };
+            let targets: Vec<SymbolId> = self
+                .symbols
+                .callables_in(name, package)
+                .filter(|s| matches!(s.detail, SymbolDetail::Sub { .. }))
+                .map(|s| s.id)
+                .collect();
+            if home.is_none() && targets.is_empty() {
+                continue;
+            }
+            let payload = match &ov.returns {
+                Some(code) => Some(self.plugin_code.value(code, ov.target.class()).into()),
+                None => ov.return_type.as_ref().and_then(plugin::OverrideReturn::payload),
             };
             if let Some((class, name, at)) = home {
                 if let Some(payload) = &payload {
@@ -722,19 +741,6 @@ impl<'a> Builder<'a> {
                     });
                 }
             }
-            // Collect target SymbolIds in a snapshot so we can mutate
-            // self.bag + self.type_provenance below without holding
-            // an aliasing borrow on self.symbols.
-            let (package, name) = match &ov.target {
-                plugin::OverrideTarget::Method { class, name } => (Some(class.as_str()), name),
-                plugin::OverrideTarget::Sub { package, name } => (package.as_deref(), name),
-            };
-            let targets: Vec<SymbolId> = self
-                .symbols
-                .callables_in(name, package)
-                .filter(|s| matches!(s.detail, SymbolDetail::Sub { .. }))
-                .map(|s| s.id)
-                .collect();
             for sym_id in targets {
                 // Zero-extent span — core-synthesized witness, no
                 // user-visible "because: …" anchor needed beyond the

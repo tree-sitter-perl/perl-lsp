@@ -683,7 +683,7 @@ impl<'a> Builder<'a> {
 
     /// What a call passes its sub: its operands, or for `&f;` the
     /// caller's own `@_` as it stands at the call.
-    fn passed_to_sub(&mut self, call: Node<'a>) -> Vec<crate::model::witnesses::CallArg> {
+    pub(super) fn passed_to_sub(&mut self, call: Node<'a>) -> Vec<crate::model::witnesses::CallArg> {
         use crate::model::witnesses::{CallArg, WitnessAttachment};
         if !crate::cst::hands_args_on(call, self.source) {
             let args = self.extract_call_args(call);

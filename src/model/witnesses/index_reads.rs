@@ -124,6 +124,17 @@ impl<'a> IndexReads<'a> {
         Self { reach: Reach::OneKey(of, reads) }
     }
 
+    /// How a plugin's code this chase reads reaches the index: as the chase
+    /// does. The code has no keys of its own to stop at, so a one-key chase
+    /// holds only what it asks other files.
+    pub(super) fn for_code(&self) -> IndexReads<'a> {
+        match self.reach {
+            Reach::Live(idx) => IndexReads { reach: Reach::Live(idx) },
+            Reach::Residual(_) | Reach::OneKey(..) => Self::residual(),
+            Reach::Absent => IndexReads { reach: Reach::Absent },
+        }
+    }
+
     /// The one key this chase answers, when every other is held.
     pub(super) fn one_key(&self) -> Option<&WitnessAttachment> {
         match &self.reach {

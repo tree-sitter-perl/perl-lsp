@@ -82,7 +82,7 @@ fn triggers() {
 fn route_method_override(class, name, return_class, reason) {
     #{
         target: #{ Method: #{ class: class, name: name }},
-        return_type: #{ ClassName: return_class },
+        returns: return_class + "->new",
         reason: reason,
     }
 }
@@ -108,7 +108,7 @@ fn overrides() {
     for v in route_verbs {
         out += #{
             target: #{ Method: #{ class: "Mojolicious::Routes::Route", name: v }},
-            return_type: #{ ReceiverOr: #{ ClassName: "Mojolicious::Routes::Route" } },
+            returns: "$_[0]",
             reason: reason,
         };
         out += route_method_override("Mojolicious::Routes", v, "Mojolicious::Routes::Route", reason);
@@ -176,13 +176,13 @@ fn load_verbs() {
 fn param_types() {
     [
         #{ method: "register", in_role: "Mojolicious::Plugin", param: #{ from_start: 1 },
-           type_class: "Mojolicious" },
+           type: "Mojolicious->new" },
         // $conf: typed from whatever the loader call passed
         // (`plugin 'X', {...}` — the PluginLoad fact carries the arg
         // span). HashRef is the no-caller static fallback;
         // structure-dominates-rep prefers the gathered shape.
         #{ method: "register", in_role: "Mojolicious::Plugin", param: #{ from_start: 2 },
-           type_class: "HashRef", from_loader_config: true },
+           type: "\\%Mojolicious::config", from_loader_config: true },
     ]
 }
 

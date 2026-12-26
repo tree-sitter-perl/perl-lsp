@@ -112,7 +112,7 @@ fn on_use(ctx) {
             },
             display: "Function",
             hide_in_outline: true,
-            return_type: #{ ClassName: "Mojolicious" },
+            return_type: "Mojolicious->new",
         }
     };
 
@@ -196,7 +196,7 @@ fn callback_contracts() {
     for verb in ["get", "post", "put", "patch", "options", "any", "under", "websocket", "delete"] {
         out += #{
             slot: #{ target: #{ Sub: #{ "package": "Mojolicious::Routes::Route", name: verb } }, place: #{ any: true } },
-            passes: [ #{ ClassName: "Mojolicious::Controller" } ],
+            passes: [ "Mojolicious::Controller->new" ],
             when: (),
         };
     }

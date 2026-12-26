@@ -842,7 +842,7 @@ mod param_types_manifest {
                     method: Some("run_upgrade".into()),
                     in_role: "My::Upgrade::Role".into(),
                     param: crate::model::file_analysis::SlotPlace::FromStart(1),
-                    type_class: "Mojolicious".into(),
+                    ty: "Mojolicious->new".into(),
                     requires_action_attr: false,
                     implicit_action_names: vec![],
                     from_loader_config: false,
@@ -1165,7 +1165,7 @@ mod param_types_manifest {
                     method: None, // wildcard: every ACTION method in the class
                     in_role: "Catalyst::Controller".into(),
                     param: crate::model::file_analysis::SlotPlace::FromStart(1),
-                    type_class: "Catalyst".into(),
+                    ty: "Catalyst->new".into(),
                     // Mirror the real catalyst.rhai: only attribute-carrying
                     // actions get $c, not plain helper subs — plus the
                     // name-dispatched private actions the rule declares.
@@ -1394,7 +1394,7 @@ mod param_types_manifest {
                     method: None,
                     in_role: "Other::Framework::Handler".into(),
                     param: crate::model::file_analysis::SlotPlace::FromStart(1),
-                    type_class: "Other::Framework".into(),
+                    ty: "Other::Framework->new".into(),
                     requires_action_attr: true,
                     implicit_action_names: vec![],
                     from_loader_config: false,
