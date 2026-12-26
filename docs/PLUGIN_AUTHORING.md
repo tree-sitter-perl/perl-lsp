@@ -422,7 +422,9 @@ does this plugin emit on this input").
   build spans from `m.span` / a capture's `.span` /
   `subspan_cols(...)`, never hand-roll row/col numbers.
 - **Kill switch tripped.** Default Rhai operation budget is 1M ops
-  per call. Heavy plugins can override with `PERL_LSP_RHAI_MAX_OPS`.
+  per call. Heavy plugins can raise it with `PERL_LSP_RHAI_MAX_OPS` (a
+  value under the default is ignored); a run with another limit rebuilds
+  every stored file.
   If you're hitting it accidentally, you probably have an infinite
   loop — Rhai's error message names the function.
 
