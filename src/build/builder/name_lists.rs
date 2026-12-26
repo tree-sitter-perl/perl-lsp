@@ -7,7 +7,6 @@
 //! `map { @$_ } values %tags`).
 
 use super::*;
-use crate::model::builtins::builtin_list_op;
 use crate::model::file_analysis::ListOp;
 
 /// How many hash entries a list that is not an export list may read, so a
@@ -55,6 +54,8 @@ impl Reads {
 struct TableEntry<'a> {
     keys: Vec<String>,
     value: EntryValue<'a>,
+    /// The value where it is a word of a `qw`, which is no node.
+    word: Option<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -123,33 +124,54 @@ impl<'a> Builder<'a> {
     }
 
     fn names_read(&self, node: Node<'a>, reads: &Reads) -> Vec<(String, Span)> {
-        crate::cst::string_list(node, self.source, &mut |n| {
-            let span = node_to_span(n);
-            let whole = |names: Vec<String>| names.into_iter().map(|name| (name, span)).collect();
-            let from_table = |names: Vec<String>| whole(if reads.exporting || names.len() <= TABLE_NAMES { names } else { vec![] });
-            match n.kind_of() {
-                Kind::MapGrepExpression => match (n.child(0).and_then(|k| k.utf8_text(self.source).ok()), n.field(Field::List)) {
-                    (Some("map"), Some(list)) if self.flattens_its_topic(n) => from_table(self.names_of_lists(list, reads)),
-                    (Some("grep"), Some(list)) if reads.exporting => self.names_read(list, reads),
-                    _ => vec![],
-                },
-                Kind::SortExpression => n.field(Field::List).map(|list| self.names_read(list, reads)).unwrap_or_default(),
-                Kind::Func1opCallExpression => match (n.child(0).and_then(|k| k.utf8_text(self.source).ok()), n.elements().next()) {
-                    (Some(op), Some(hash)) if builtin_list_op(op) == Some(ListOp::Keys) => {
-                        from_table(self.table_entries(hash, reads).into_iter().flat_map(|e| e.keys).collect())
-                    }
-                    _ => vec![],
-                },
-                Kind::Array if crate::cst::deref_operand(n).is_some() => {
-                    let held = crate::cst::deref_operand_expr(n);
-                    from_table(held.map(|held| self.names_held(held, reads)).unwrap_or_default())
-                }
-                _ => {
-                    let Ok(text) = n.utf8_text(self.source) else { return vec![] };
-                    whole(self.resolve_constant_strings(text, n).unwrap_or_default())
-                }
+        crate::cst::string_list(node, self.source, &mut |item| self.item_names(item, reads))
+    }
+
+    /// The strings a list item that is no literal stands for: a constant's, a
+    /// variable's, or an operator's over them. Each is spanned by the item
+    /// itself, but a word the item reorders by that word.
+    pub(super) fn fold_list_item(&self, item: Node<'a>) -> Vec<(String, Span)> {
+        self.item_names(item, &Reads::any_list())
+    }
+
+    fn item_names(&self, item: Node<'a>, reads: &Reads) -> Vec<(String, Span)> {
+        let span = node_to_span(item);
+        let whole = |names: Vec<String>| names.into_iter().map(|name| (name, span)).collect();
+        let from_table = |names: Vec<String>| whole(if reads.exporting || names.len() <= TABLE_NAMES { names } else { vec![] });
+        match item.kind_of() {
+            Kind::MapGrepExpression => match (item.child(0).and_then(|k| k.utf8_text(self.source).ok()), item.field(Field::List)) {
+                (Some("map"), Some(list)) if self.flattens_its_topic(item) => from_table(self.names_of_lists(list, reads)),
+                (Some("grep"), Some(list)) if reads.exporting => self.names_read(list, reads),
+                _ => vec![],
+            },
+            Kind::SortExpression => item.field(Field::List).map(|list| self.names_read(list, reads)).unwrap_or_default(),
+            Kind::Array if crate::cst::deref_operand(item).is_some() => {
+                let held = crate::cst::deref_operand_expr(item);
+                from_table(held.map(|held| self.names_held(held, reads)).unwrap_or_default())
             }
-        })
+            Kind::Bareword | Kind::AutoquotedBareword | Kind::Array => {
+                let Ok(text) = item.utf8_text(self.source) else { return vec![] };
+                whole(self.resolve_constant_strings(text, item).unwrap_or_default())
+            }
+            _ => match self.list_op_call(item) {
+                Some((ListOp::Sort, list)) => self.names_read(list, reads),
+                Some((ListOp::Reverse, list)) => self.names_read(list, reads).into_iter().rev().collect(),
+                Some((ListOp::Keys, hash)) => from_table(self.table_entries(hash, reads).into_iter().flat_map(|e| e.keys).collect()),
+                Some((ListOp::Values, hash)) => {
+                    from_table(self.table_entries(hash, reads).into_iter().flat_map(|e| self.strings_of_entry(e)).collect())
+                }
+                _ => vec![],
+            },
+        }
+    }
+
+    /// The strings a hash entry's own value can be.
+    fn strings_of_entry(&self, entry: TableEntry<'a>) -> Vec<String> {
+        match entry.value {
+            EntryValue::Is(node) if node.is(Kind::AutoquotedBareword) => self.extract_node_string(node).into_iter().collect(),
+            EntryValue::Is(node) => self.enumerate_string_values(node),
+            EntryValue::Gains(_) | EntryValue::Unread => entry.word.into_iter().collect(),
+        }
     }
 
     /// Whether `map` gives each element's own list: `map { @$_ } LIST`.
@@ -174,15 +196,13 @@ impl<'a> Builder<'a> {
         crate::cst::list_elements_or_self(node)
             .into_iter()
             .flat_map(|item| {
-                let values = item.is(Kind::Func1opCallExpression)
-                    && item.child(0).and_then(|k| k.utf8_text(self.source).ok()).and_then(builtin_list_op) == Some(ListOp::Values);
-                match item.elements().next().filter(|_| values) {
-                    Some(hash) => self
+                match self.list_op_call(item) {
+                    Some((ListOp::Values, hash)) => self
                         .table_entries(hash, reads)
                         .into_iter()
                         .flat_map(|e| self.names_of_entry(e.value, reads))
                         .collect(),
-                    None => self.names_held(item, reads),
+                    _ => self.names_held(item, reads),
                 }
             })
             .collect()
@@ -237,24 +257,32 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// What the hash at `hash` is written under: `%h`, or the `$h` of `%$h`.
+    fn table_name(&self, hash: Node<'a>) -> Option<String> {
+        if crate::cst::deref_operand(hash).is_some() {
+            let holder = crate::cst::deref_operand_expr(hash).filter(|h| h.is(Kind::Scalar))?;
+            return holder.utf8_text(self.source).ok().map(str::to_string);
+        }
+        let name = crate::cst::varname_child(hash)?.utf8_text(self.source).ok()?;
+        Some(format!("%{name}"))
+    }
+
     /// The entries of the hash a read at `hash` sees (`%h`, or the `$h` of
     /// `$h{k}`): the last whole write and every edit after it.
     fn table_entries(&self, hash: Node<'a>, reads: &Reads) -> Vec<TableEntry<'a>> {
-        let Some(name) = crate::cst::varname_child(hash).and_then(|v| v.utf8_text(self.source).ok()) else { return vec![] };
-        if crate::cst::deref_operand(hash).is_some() {
-            return vec![];
-        }
+        let Some(name) = self.table_name(hash) else { return vec![] };
         let mut out = Vec::new();
-        for write in self.table_writes(&format!("%{name}"), hash) {
+        for write in self.table_writes(&name, hash) {
             if !reads.take() {
                 break;
             }
             match write {
                 TableWrite::Whole(list) => self.written_entries(list, reads, &mut out),
-                TableWrite::Entry { key, value } => out.push(TableEntry { keys: self.table_keys(key), value }),
+                TableWrite::Entry { key, value } => out.push(TableEntry { keys: self.table_keys(key), value, word: None }),
                 TableWrite::Keys(list) => out.push(TableEntry {
                     keys: self.names_read(list, reads).into_iter().map(|(name, _)| name).collect(),
                     value: EntryValue::Unread,
+                    word: None,
                 }),
             }
         }
@@ -268,7 +296,7 @@ impl<'a> Builder<'a> {
         let mut entries = Vec::new();
         match write {
             TableWrite::Whole(list) => self.written_entries(list, reads, &mut entries),
-            TableWrite::Entry { key, value } => entries.push(TableEntry { keys: self.table_keys(key), value }),
+            TableWrite::Entry { key, value } => entries.push(TableEntry { keys: self.table_keys(key), value, word: None }),
             TableWrite::Keys(_) => {}
         }
         for entry in entries {
@@ -369,8 +397,21 @@ impl<'a> Builder<'a> {
     }
 
     fn written_entries(&self, list: Node<'a>, reads: &Reads, out: &mut Vec<TableEntry<'a>>) {
-        let mut items = crate::cst::list_elements_or_self(list).into_iter();
+        let body = if list.is(Kind::AnonymousHashExpression) { crate::cst::literal_body(list) } else { list };
+        let items: Vec<_> = match body.is(Kind::AnonymousHashExpression) {
+            true => body.elements().collect(),
+            false => crate::cst::list_elements_or_self(body),
+        };
+        let mut items = items.into_iter();
         while let Some(item) = items.next() {
+            if item.is(Kind::QuotedWordList) {
+                let words = crate::cst::string_list(item, self.source, &mut |_| vec![]);
+                let mut words = words.into_iter().map(|(word, _)| word);
+                while let Some(key) = words.next() {
+                    out.push(TableEntry { keys: vec![key], value: EntryValue::Unread, word: words.next() });
+                }
+                continue;
+            }
             if item.is(Kind::Hash) {
                 out.extend(self.table_entries(item, reads));
                 continue;
@@ -381,16 +422,20 @@ impl<'a> Builder<'a> {
             if keys.is_empty() && !item.is(Kind::Scalar) && crate::cst::literal_shape(item).is_none() {
                 continue;
             }
-            out.push(TableEntry { keys, value: items.next().map_or(EntryValue::Unread, EntryValue::Is) });
+            out.push(TableEntry { keys, value: items.next().map_or(EntryValue::Unread, EntryValue::Is), word: None });
         }
     }
 
     /// Keep what `write` does to a hash: `%h = LIST`, `$h{k} = [...]`,
-    /// `@h{LIST} = ...`. `left` is its target.
+    /// `$h = {...}`, `@h{LIST} = ...`. `left` is its target.
     pub(super) fn note_table_write(&mut self, left: Node<'a>, write: Node<'a>, rhs: Node<'a>) {
         let target = if left.is(Kind::VariableDeclaration) { left.field(Field::Variable).unwrap_or(left) } else { left };
         let (hash, edit) = match target.kind_of() {
             Kind::Hash => (Some(target), TableWrite::Whole(rhs)),
+            Kind::Scalar if rhs.is(Kind::AnonymousHashExpression) => {
+                let Ok(name) = target.utf8_text(self.source) else { return };
+                return self.write_table(name, write, TableWrite::Whole(rhs));
+            }
             Kind::HashElementExpression => {
                 let Some(key) = target.field(Field::Key) else { return };
                 if !matches!(rhs.kind_of(), Kind::AnonymousArrayExpression | Kind::RefgenExpression) {
