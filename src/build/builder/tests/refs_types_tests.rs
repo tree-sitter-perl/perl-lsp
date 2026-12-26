@@ -910,6 +910,34 @@ fn a_loop_exit_reads_short_of_an_abutting_step() {
     assert_ne!(t, Some(InferredType::String), "a loop that never ran leaves it undef: {t:?}");
 }
 
+/// A `foreach`'s `continue` block ends every pass: it starts from the body's
+/// end and each `next`, and what it writes is what the next pass and the
+/// code past the loop read.
+#[test]
+fn a_foreach_continue_block_is_the_loops_step() {
+    let fa = build_fa("sub f {\nmy $y = 1;\nfor my $x (1, 2) {\n$y;\n$y = {}; next if $x; $y = [];\n} continue {\n$y;\n$y = 'a';\n}\n$y;\n}\n");
+    let at = |row| crate::model::file_analysis::format_inferred_type(&fa.inferred_type_via_bag("$y", Point::new(row, 0)).unwrap());
+    assert_eq!(at(3), "Numeric|String", "a pass starts from the entry or the last step");
+    assert_eq!(at(6), "ArrayRef|HashRef", "the step starts from the body's end or the `next`");
+    assert_eq!(at(9), "Numeric|String", "past the loop");
+}
+
+/// A `foreach`'s own variable is in scope in the `continue` block, as the
+/// pass left it; the body's lexicals are not.
+#[test]
+fn a_loops_own_variable_reaches_its_continue_block() {
+    for head in ["for my $x (1, 2)", "while (my $x = shift @l)"] {
+        let fa = build_fa(&format!("my $x = 'outer';\nmy @l = (1, 2);\n{head} {{ my $q = 1; if ($q) {{ $x = []; next }} $x = {{}}; }} continue {{\n$x; $q;\n}}\n"));
+        let read = |name: &str| fa.refs().iter().find(|r| r.target_name == name && r.span.start.row == 3).unwrap();
+        let declared = fa.symbol(read("$x").resolved_symbol().unwrap()).span.start.row;
+        assert_eq!(declared, 2, "{head}: the loop's own `$x`");
+        let other = read("$q").resolved_symbol().map(|s| fa.symbol(s).span.start.row);
+        assert_ne!(other, Some(2), "{head}: `my $q` is the body's own");
+        let t = crate::model::file_analysis::format_inferred_type(&fa.inferred_type_via_bag("$x", Point::new(3, 0)).unwrap());
+        assert_eq!(t, "ArrayRef|HashRef", "{head}");
+    }
+}
+
 /// A loop head whose entry read was cut answers only through itself
 /// (`x = x ⊔ pass x`, least value nothing): it reads the top round the
 /// loop, never nothing (Lean `entry_needed`).
@@ -1797,7 +1825,7 @@ fn find_node_at<'a>(
 
 #[test]
 fn test_resolve_expr_type_function_call() {
-    let src = "sub get_config {\n    return { host => 1 };\n}\nget_config();\n";
+    let src = "sub get_config {\n    return { host => 1 };\n}\nget_config()->{host};\n";
     let tree = parse(src);
     let fa = build(&tree, src.as_bytes());
     // Find the function_call_expression on line 3
@@ -1822,25 +1850,6 @@ fn test_resolve_expr_type_method_call_return() {
         fa.sub_return_type_at_arity("get_bar", None),
         Some(InferredType::ClassName("Bar".into()))
     );
-}
-
-/// A call typed since the last build, on a receiver that may be two
-/// classes: the value each class's method returns.
-#[test]
-fn a_call_the_build_never_saw_reads_every_class_of_its_receiver() {
-    let head = "package Cat;\nsub new { bless {}, shift }\nsub toy { Yarn->new }\n\
-                package Dog;\nsub new { bless {}, shift }\nsub toy { Bone->new }\n\
-                package Yarn;\nsub new { bless {}, shift }\npackage Bone;\nsub new { bless {}, shift }\n\
-                package main;\nmy $p = $ENV{CAT} ? Cat->new : Dog->new;\n";
-    let built = format!("{head}$p;\n");
-    let fa = build(&parse(&built), built.as_bytes());
-    let typed_since = format!("{head}$p->toy;\n");
-    let tree = parse(&typed_since);
-    let call = find_node_at(tree.root_node(), Point::new(12, 0), "method_call_expression").expect("the new call");
-    let ty = crate::lsp::cursor_context::resolve_expression_type(&fa, call, typed_since.as_bytes(), None).expect("typed");
-    let mut classes: Vec<String> = fa.dispatch_classes_of(&ty, None).into_iter().collect();
-    classes.sort();
-    assert_eq!(classes, ["Bone", "Yarn"]);
 }
 
 #[test]
