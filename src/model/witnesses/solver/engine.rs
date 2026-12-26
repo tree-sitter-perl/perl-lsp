@@ -688,6 +688,12 @@ impl Reading {
         }
     }
 
+    /// Whether no row holds an unknown, and none has let one go since the
+    /// last look.
+    fn holds_nothing(&self) -> bool {
+        self.holding.is_empty() && self.held.is_empty() && self.gained.is_empty() && self.let_go.is_empty()
+    }
+
     fn take_up(&mut self, names: &[u32]) {
         for n in names {
             *self.holding.entry(*n).or_default() += 1;
@@ -2067,12 +2073,15 @@ pub fn close_live(passes: &[(u32, Option<InferredType>)], close: &dyn Fn(&[&Infe
 /// unknown is held open by the names it reaches, so one nothing written is
 /// reached from is held open still.
 pub fn set_aside_closed() -> Option<(u32, Option<InferredType>, Vec<u32>)> {
+    let written: Vec<u32> = RETEST.with(|r| std::mem::take(&mut *r.borrow_mut())).into_iter().collect();
     // Asked as every frame closes, and most queries set nothing aside. What
-    // is set aside later is written then, and so looked at then.
-    if DEFERRED.with(|d| d.borrow().is_empty()) && REREAD.with(|r| r.borrow().is_empty()) {
+    // is set aside later is written then, and what a later row holds is
+    // walked then, so what was written before is let go here: the next look
+    // would charge it to a question that didn't write it.
+    let none_aside = DEFERRED.with(|d| d.borrow().is_empty()) && REREAD.with(|r| r.borrow().is_empty());
+    if none_aside && READING.with(|r| r.borrow().holds_nothing()) {
         return None;
     }
-    let written: Vec<u32> = RETEST.with(|r| std::mem::take(&mut *r.borrow_mut())).into_iter().collect();
     let (mut look, free) = Look::over(&written);
     let ready = no_longer_held_open(&mut look, written.into_iter().chain(free).collect());
     // Frames set aside, and the aux a closing name was read into: an aux
