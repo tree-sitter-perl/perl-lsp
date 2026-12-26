@@ -82,8 +82,11 @@ try {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   page.on('pageerror', e => { if (e.message !== 'Canceled') console.error('[page]', e.message); });
   await page.goto(`http://127.0.0.1:${server.address().port}/`);
-  await page.waitForFunction(() => document.getElementById('status').className !== '', null, { timeout: 90000 });
-  assert.equal(await page.evaluate(() => crossOriginIsolated), true, 'the service worker isolates the page');
+  // The page reloads itself once to turn isolation on (`demo/coi.js`). Until
+  // then its status can be an error, or not on the page yet, so only the
+  // isolated page is asked, and nothing is read before it has a status.
+  await page.waitForFunction(() => crossOriginIsolated && document.getElementById('status')?.className, null, { timeout: 90000 })
+    .catch(async e => { throw new Error(`the page is not ready after 90 s; its status is: ${await page.textContent('#status')}`, { cause: e }); });
   assert.match(await page.textContent('#status'), /^Server ready/);
 
   const ids = await page.$$eval('[data-scene]', buttons => buttons.map(b => b.dataset.scene));

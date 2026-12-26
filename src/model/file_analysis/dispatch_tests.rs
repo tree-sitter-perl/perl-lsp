@@ -37,11 +37,11 @@ fn handler(id: u32, name: &str, owner: HandlerOwner) -> Symbol {
 
 #[test]
 fn owning_a_handler_bridges_it_to_the_owner() {
-    let symbols = vec![
+    let symbols = SymbolTable::from(vec![
         handler(0, "ready", HandlerOwner::Class("App".into())),
         handler(1, "tick", HandlerOwner::Class("Clock".into())),
         handler(2, "home", HandlerOwner::Rail("route".into())),
-    ];
+    ]);
     // `tick` is also a namespace entity bridged to its owner: still one visit.
     let namespaces = vec![PluginNamespace {
         id: "clock".into(),
@@ -51,7 +51,7 @@ fn owning_a_handler_bridges_it_to_the_owner() {
         bridges: vec![Bridge::Class("Clock".into())],
         decl_span: symbols[1].span,
     }];
-    let mut classes: Vec<&str> = bridge_classes(&symbols, &namespaces).collect();
+    let mut classes: Vec<&str> = bridge_classes(symbols.iter(), &namespaces).collect();
     classes.sort_unstable();
     classes.dedup();
     assert_eq!(classes, ["App", "Clock"], "a rail-owned handler bridges nothing");

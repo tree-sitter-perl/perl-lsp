@@ -814,7 +814,7 @@ fn as_rename_binds_local_to_origin() {
     assert!(
         renamed.map_or(false, |s| s.remote() == "always_here"),
         "the -as rename must bind local `here` to origin `always_here`; imports: {:?}",
-        analysis.imports.iter().map(|i| i.imported_symbols().clone()).collect::<Vec<_>>(),
+        analysis.imports.iter().map(|i| i.imported_symbols()).collect::<Vec<_>>(),
     );
     assert!(!flags_fn(src, "here", &idx), "renamed local `here` is bound — no FP");
     assert!(gd_resolves(src, "here", &idx), "goto-def on `here` reaches origin sub");
@@ -836,7 +836,7 @@ fn as_rename_plain_comma_binds_local_to_origin() {
     assert!(
         renamed.map_or(false, |s| s.remote() == "always_here"),
         "plain-comma -as rename must bind local `here` to origin `always_here`; imports: {:?}",
-        analysis.imports.iter().map(|i| i.imported_symbols().clone()).collect::<Vec<_>>(),
+        analysis.imports.iter().map(|i| i.imported_symbols()).collect::<Vec<_>>(),
     );
     assert!(!flags_fn(src, "here", &idx), "renamed local `here` is bound — no FP");
     assert!(gd_resolves(src, "here", &idx), "goto-def on `here` reaches origin sub");
@@ -1452,7 +1452,7 @@ sub real_method { 1 }
 ";
     let analysis = parse_analysis(src);
     // `$unknown` doesn't resolve to a class → the file-subs fallback path.
-    let cands = analysis.complete_methods("$unknown", Point::new(2, 0), None);
+    let cands = analysis.complete_methods(None, None);
     let labels: Vec<&str> = cands.iter().map(|c| c.label.as_str()).collect();
     assert!(
         !labels.iter().any(|l| l.contains("anon")),

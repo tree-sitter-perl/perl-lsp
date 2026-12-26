@@ -9,12 +9,13 @@ fn parse(source: &str) -> tree_sitter::Tree {
 
 fn view_of(tree: &tree_sitter::Tree, source: &str) -> ControlView {
     let (query, caps) = ctl_query();
+    let syntax = SyntaxForest::new(tree.root_node());
     let mut cursor = tree_sitter::QueryCursor::new();
     let mut out = Vec::new();
     let mut it = cursor.matches(query, tree.root_node(), source.as_bytes());
     use tree_sitter::StreamingIterator;
     while let Some(m) = it.next() {
-        out.push(captured(m.captures.iter().map(|c| (caps[c.index as usize], c.node)), source.as_bytes()));
+        out.push(captured(&syntax, m.captures.iter().map(|c| (caps[c.index as usize], c.node)), source.as_bytes()));
     }
     control_view(out)
 }
@@ -44,7 +45,7 @@ fn disagreements(source: &str) -> Vec<String> {
             continue;
         }
         let Some(within) = syn.ancestors(n).find(|a| is_callable(a.kind())) else { continue };
-        let climb = arm_around(&syn, &roles, n, ArmBound::Sub).map(node_to_span);
+        let climb = arm_around(&syn, &roles, n).map(node_to_span);
         let doc = view.arm_around(node_to_span(n), node_to_span(within));
         let doc = doc.map(|a| a.span);
         if climb != doc {
@@ -128,7 +129,7 @@ fn the_view_around_the_writes_holds_what_the_whole_view_does() {
                     n = x.parent();
                 }
             }
-            let around = control_view_with_gates(nodes, source.as_bytes(), |_| None);
+            let around = control_view_with_gates(&SyntaxForest::new(tree.root_node()), nodes, source.as_bytes(), |_| None);
             for w in writes {
                 let held = |v: &ControlView| {
                     let mut out: Vec<_> = v
@@ -162,7 +163,7 @@ fn constructs_carry_their_roles_and_leaves_their_kinds() {
         vec![
             LeaveKind::Break,
             LeaveKind::Continue,
-            LeaveKind::Continue,
+            LeaveKind::Redo,
             LeaveKind::Continue,
             LeaveKind::Return,
             LeaveKind::Jump,
@@ -178,7 +179,7 @@ fn the_view_from_a_construct_reaches_the_leaves_in_its_arms() {
     let source = "if ($c) { foo(); return 1 if $d; die 'x'; } else { for (@l) { last } }\n";
     let tree = parse(source);
     let stmt = tree.root_node().named_child(0).unwrap();
-    let view = control_view_with_gates([stmt], source.as_bytes(), |n| (n.kind() == "ambiguous_function_call_expression").then_some(n));
+    let view = control_view_with_gates(&SyntaxForest::new(tree.root_node()), [stmt], source.as_bytes(), |n| (n.kind() == "ambiguous_function_call_expression").then_some(n));
     let mut leaves: Vec<_> = view.leaves.iter().map(|l| (l.kind, &source[l.span.start.column..l.span.end.column])).collect();
     leaves.sort_by_key(|(_, t)| *t);
     assert_eq!(leaves, vec![(LeaveKind::Break, "last"), (LeaveKind::Return, "return 1")]);
