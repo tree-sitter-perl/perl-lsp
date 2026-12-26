@@ -21,15 +21,12 @@ pub enum OverrideScope {
     Dispatch,
 }
 
-impl OverrideScope {
-    /// Parse the override-scope string for the CLI (`--rename … <scope>`);
-    /// anything unrecognized (or absent) is the default `Hierarchy`. The LSP
-    /// path deserializes `RenameOptions` straight from JSON instead.
-    pub fn from_option(s: &str) -> Self {
-        match s {
-            "dispatch" => OverrideScope::Dispatch,
-            _ => OverrideScope::Hierarchy,
-        }
+impl std::str::FromStr for OverrideScope {
+    type Err = serde::de::value::Error;
+
+    /// The spelling `overrideScope` takes in `initializationOptions`.
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        serde::Deserialize::deserialize(serde::de::IntoDeserializer::into_deserializer(s))
     }
 }
 

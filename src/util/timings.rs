@@ -13,6 +13,8 @@ use std::sync::Mutex;
 use std::sync::OnceLock;
 use std::time::Duration;
 
+use super::settings::Instrument;
+
 static ENABLED: AtomicBool = AtomicBool::new(false);
 
 /// One module's timing breakdown. `cached` marks a module served from the
@@ -38,7 +40,7 @@ pub fn enable() {
 
 /// Enable from environment if `PERL_LSP_TIMINGS` is set (any value).
 pub fn enable_from_env() {
-    if std::env::var_os("PERL_LSP_TIMINGS").is_some() {
+    if Instrument::Timings.on() {
         enable();
     }
 }
@@ -109,12 +111,7 @@ pub fn write_json() -> bool {
     }
     let _ = write!(out, "{}]\n}}\n", if c.is_empty() { "" } else { "\n  " });
     drop(c);
-    super::json_sink::write_if_requested_any(
-        "PERL_LSP_TIMINGS_JSON",
-        "PERL_LSP_TIMINGS_JSON_DIR",
-        "timings",
-        &out,
-    )
+    super::json_sink::write_if_requested(super::json_sink::Sink::Timings, &out)
 }
 
 pub fn report() {
@@ -193,7 +190,7 @@ pub fn report() {
 /// Cached `PERL_LSP_PLUGIN_STATS` gate, read once.
 pub fn pattern_stats_enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("PERL_LSP_PLUGIN_STATS").is_some())
+    *ON.get_or_init(|| Instrument::PluginStats.on())
 }
 
 #[derive(Default, Clone, Copy)]
@@ -280,7 +277,7 @@ pub fn report_pattern_stats() {
 /// hot build path never re-hits `std::env`.
 pub fn phases_enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("PERL_LSP_PHASE_TIMING").is_some())
+    *ON.get_or_init(|| Instrument::PhaseTiming.on())
 }
 
 /// Time `body`, returning its result; when phase timing is on, print
@@ -340,7 +337,7 @@ impl Drop for PhaseGuard {
 /// when unset.
 pub fn trace_files_enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("PERL_LSP_TRACE_FILE").is_some())
+    *ON.get_or_init(|| Instrument::TraceFile.on())
 }
 
 /// Breadcrumb: print `path` before its analysis starts (gated, flushed —
@@ -447,9 +444,8 @@ fn in_flight() -> &'static Mutex<std::collections::HashMap<std::thread::ThreadId
 fn stall_threshold() -> Duration {
     static T: OnceLock<Duration> = OnceLock::new();
     *T.get_or_init(|| {
-        std::env::var("PERL_LSP_STALL_WARN_SECONDS")
-            .ok()
-            .and_then(|v| v.parse::<u64>().ok())
+        Instrument::StallWarnSeconds
+            .number()
             .map(Duration::from_secs)
             .unwrap_or(Duration::from_secs(30))
     })

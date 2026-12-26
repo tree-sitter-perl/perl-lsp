@@ -6,9 +6,6 @@
 use super::*;
 use crate::index::module_index::ModuleIndex;
 
-/// Under `PERL_LSP_FOLD_MEMO_EQUIV` the passes run with their memos off, and
-/// past the work budget that twin truncates, so the two cannot agree on this
-/// input. The tests assert the receivers with the memos on.
 fn perl_chain(links: usize) -> FileAnalysis {
     let mut src = String::from(
         "package A; sub new { bless {}, shift } sub add { my $s = shift; return $s }\n\
@@ -18,15 +15,14 @@ fn perl_chain(links: usize) -> FileAnalysis {
         src.push_str("$x = $x->add;\n");
     }
     src.push_str("}\n1;\n");
+    analyze(&src)
+}
+
+fn analyze(src: &str) -> FileAnalysis {
     let mut parser = tree_sitter::Parser::new();
     parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
-    let tree = parser.parse(&src, None).unwrap();
-    let build = || crate::build::builder::build(&tree, src.as_bytes());
-    if crate::model::witnesses::fold_memo_equiv_enabled() {
-        crate::model::witnesses::without_fold_memo(build)
-    } else {
-        build()
-    }
+    let tree = parser.parse(src, None).unwrap();
+    crate::build::builder::build(&tree, src.as_bytes())
 }
 
 /// The class each `add` call dispatches on, as one pass under `idx` reads
@@ -59,10 +55,6 @@ fn every_call_on_a_long_chain_keeps_its_receiver_under_an_index() {
 /// re-walking the prefix per call would be four times.
 #[test]
 fn reading_every_receiver_under_an_index_reduces_each_link_once() {
-    // The equivalence net re-runs every pass with no memo; a cost pin counts both.
-    if crate::model::witnesses::fold_memo_equiv_enabled() {
-        return;
-    }
     let idx = ModuleIndex::new_for_test();
     let cost = |links| {
         let fa = perl_chain(links);
@@ -74,6 +66,87 @@ fn reading_every_receiver_under_an_index_reduces_each_link_once() {
     assert!(long < short * 3, "60 links reduced {short} attachments, 120 reduced {long}: superlinear");
 }
 
+/// Each method returns the one before it, and a list of members shows every
+/// return type: a list twice as long costs about twice as much, where typing
+/// each member alone walks every method below it again.
+#[test]
+fn a_member_list_types_each_method_once() {
+    let idx = ModuleIndex::new_for_test();
+    let list = |methods: usize| {
+        let mut src = String::from("package Chain;\nsub m0 { return 'x' }\n");
+        for i in 1..=methods {
+            src.push_str(&format!("sub m{i} {{ my $self = shift; return $self->m{} }}\n", i - 1));
+        }
+        let fa = analyze(&src);
+        let rows: Vec<MethodRow> = fa
+            .complete_methods_for_class("Chain", Some(&idx))
+            .into_iter()
+            .filter_map(|m| match m.detail {
+                Some(CandidateDetail::Method(row)) => Some(row),
+                _ => None,
+            })
+            .collect();
+        let before = crate::model::witnesses::query_rec_bodies();
+        let typed = fa.typed_rows(&rows, Some(&idx));
+        (typed, crate::model::witnesses::query_rec_bodies() - before)
+    };
+    let ((typed, short), (_, long)) = (list(20), list(40));
+    assert_eq!(typed, vec!["Chain → String"; 21]);
+    assert!(long < short * 3, "20 methods reduced {short} attachments, 40 reduced {long}: superlinear");
+}
+
+/// Listing a class's methods reads names and places only, however much typing
+/// one of them would cost.
+#[test]
+fn listing_methods_types_none_of_them() {
+    let idx = ModuleIndex::new_for_test();
+    let fa = analyze("package Base; sub kind { return 'x' }\npackage Leaf; our @ISA = ('Base'); sub own { $_[0]->kind }\n1;\n");
+    let before = crate::model::witnesses::query_rec_bodies();
+    let mut members = fa.complete_methods_for_class("Leaf", Some(&idx));
+    assert_eq!(crate::model::witnesses::query_rec_bodies() - before, 0, "a list asked for a type");
+    members.sort_by(|a, b| a.label.cmp(&b.label));
+    let row = |method: &str, from: Option<&str>| {
+        Some(CandidateDetail::Method(MethodRow { class: "Leaf".into(), method: method.into(), from: from.map(str::to_string) }))
+    };
+    assert_eq!(members.iter().map(|m| m.detail.clone()).collect::<Vec<_>>(), [row("kind", Some("Base")), row("own", None)]);
+}
+
+/// A class's keys are the ones its files write, and a write's class is the
+/// type of the hash written: a file with twice the writes costs about twice as
+/// much, where typing each hash alone walks every step below it again.
+#[test]
+fn listing_written_keys_types_each_hash_once() {
+    let list = |writes: usize| {
+        let mut src = String::from("package Node; sub new { bless {}, shift } sub next { my $s = shift; return $s }\nsub fill { my $n = Node->new;\n");
+        for i in 1..=writes {
+            src.push_str(&format!("$n = $n->next; $n->{{k{i}}} = 1;\n"));
+        }
+        src.push_str("}\n1;\n");
+        let fa = analyze(&src);
+        let before = crate::model::witnesses::query_rec_bodies();
+        let keys = fa.complete_hash_keys_for_class("Node", Point::new(0, 0), Some(&ModuleIndex::new_for_test()));
+        (keys.len(), crate::model::witnesses::query_rec_bodies() - before)
+    };
+    let ((few, short), (many, long)) = (list(20), list(40));
+    assert_eq!((few, many), (20, 40));
+    assert!(long < short * 3, "20 writes reduced {short} attachments, 40 reduced {long}: superlinear");
+}
+
+/// A key already listed is listed whoever else writes it, so writing it again
+/// asks nothing.
+#[test]
+fn a_key_written_again_asks_no_question() {
+    let cost = |again: usize| {
+        let src = format!("package Node; sub new {{ bless {{}}, shift }}\nsub fill {{ my $n = Node->new;\n{}}}\n1;\n", "$n->{k} = 1;\n".repeat(1 + again));
+        let fa = analyze(&src);
+        let before = crate::model::witnesses::query_rec_bodies();
+        let keys = fa.complete_hash_keys_for_class("Node", Point::new(0, 0), Some(&ModuleIndex::new_for_test()));
+        assert_eq!(keys.iter().map(|k| k.label.as_str()).collect::<Vec<_>>(), ["k"]);
+        crate::model::witnesses::query_rec_bodies() - before
+    };
+    assert_eq!(cost(10), cost(0));
+}
+
 /// `x = x.add()` with the write landing at its target: each read of `x`
 /// reaches its own statement's write, so every chase cuts a cycle at the
 /// read it started from. That cut is part of the read's own answer, and
@@ -82,10 +155,6 @@ fn reading_every_receiver_under_an_index_reduces_each_link_once() {
 #[cfg(feature = "cpp")]
 #[test]
 fn a_cpp_reassignment_chain_types_every_call_at_linear_cost() {
-    // The equivalence net re-runs every pass with no memo; a cost pin counts both.
-    if crate::model::witnesses::fold_memo_equiv_enabled() {
-        return;
-    }
     // Built and every receiver read, with the attachments that cost.
     let build = |src: &str| {
         let mut parser = tree_sitter::Parser::new();
@@ -129,10 +198,6 @@ fn a_cpp_reassignment_chain_types_every_call_at_linear_cost() {
 #[cfg(feature = "cpp")]
 #[test]
 fn a_cpp_chain_past_the_depth_cap_types_every_call_at_linear_cost() {
-    // The equivalence net re-runs every pass with no memo; a cost pin counts both.
-    if crate::model::witnesses::fold_memo_equiv_enabled() {
-        return;
-    }
     let chain = |links| {
         let mut src = String::from("struct A { A add(); };\nvoid f() {\n  A x;\n");
         for _ in 0..links {
@@ -185,9 +250,40 @@ fn a_foreach_list_runs_before_the_loop_whichever_question_comes_first() {
     parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
     let tree = parser.parse(src, None).unwrap();
     let fa = crate::build::builder::build(&tree, src.as_bytes());
-    let shared = fa.equivalence_dump();
-    let control = crate::model::witnesses::without_fold_memo(|| fa.equivalence_dump());
-    assert_eq!(shared["answers"], control["answers"]);
+    let data = || fa.inferred_type_via_bag_ctx("$data", crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(4, 0)), None).map(format_type_shape);
+    let take = || fa.sub_return_type_at_arity_ctx("take", crate::model::witnesses::ArgCount::NoCall, None).map(format_type_shape);
+    for data_first in [true, false] {
+        let _scope = crate::model::witnesses::FoldMemoScope::enter();
+        let (d, t) = if data_first { let d = data(); (d, take()) } else { let t = take(); (data(), t) };
+        // `%$data` makes it a hash ref; `\%temp` holds what `delete` took out.
+        assert_eq!((d.as_deref(), t.as_deref()), (Some("HashRef"), Some("{ … }")), "$data asked first: {data_first}");
+    }
+}
+
+/// A join's value after a statement reads the point its question is asked
+/// at, which the key of a question about a join does not hold: an answer
+/// read at one point is never served to another (HTTP::Tiny's header loop,
+/// `$val or die(...)`, answered `Never` for every point once one had).
+#[test]
+fn an_answer_read_at_a_point_is_not_served_at_another() {
+    let src = "package T;\nsub headers { my ($self, $headers) = @_; my $val;\n\
+               while () { my $line = $self->readline;\n\
+               if ($line =~ /\\A(\\w+):(.*)/) { $val = \\($headers->{$1} = $2); }\n\
+               elsif ($line =~ /\\A\\s+(.*)/) { $val\n or die(\"continuation\");\n\
+               next unless length $1; $$val .= $1; }\n\
+               else { last } }\nreturn $headers }\n1;\n";
+    let mut parser = tree_sitter::Parser::new();
+    parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
+    let tree = parser.parse(src, None).unwrap();
+    let fa = crate::build::builder::build(&tree, src.as_bytes());
+    use crate::model::witnesses::{FoldMemoScope, JoinRole, ReducedValue, ReducerQuery, ReducerRegistry, WitnessAttachment};
+    let _scope = FoldMemoScope::enter();
+    assert_eq!(fa.inferred_type_via_bag("$val", tree_sitter::Point::new(6, 0)), Some(InferredType::Never), "asked past `$val or die(...)`");
+    let past = |a: &&WitnessAttachment| matches!(a, WitnessAttachment::Join { role: JoinRole::After, of, .. } if of.start.row == 4);
+    let past = fa.witnesses.attachments().find(past).expect("the value past `$val or die(...)`");
+    let ctx = fa.bag_context(None);
+    let nowhere = ReducerRegistry::with_defaults().query(&fa.witnesses, &ReducerQuery::new(past, Some(&ctx)));
+    assert_eq!(nowhere, ReducedValue::None, "asked at no point, it is not that point's answer");
 }
 
 /// The test that ends a `foreach` runs past its list, so the value past the
@@ -206,4 +302,103 @@ fn a_foreach_ends_where_its_test_runs_past_the_list() {
     let ret = |name: &str| format!("{:?}", fa.sub_return_type_at_arity(name, None));
     assert_eq!(ret("looped"), ret("bare"));
     assert_ne!(ret("looped"), ret("once"), "a loop's push repeats");
+}
+
+/// Each read of a hash goes on from the read before it. A write lands at a
+/// point and holds past it, so an earlier read has the later writes in sight
+/// too: they are none of what it read.
+#[test]
+fn a_read_of_a_hash_lays_only_the_writes_since_the_last_one() {
+    let laid = |n: usize| {
+        let writes: String = (0..n).map(|i| format!("$bits{{a{i}}}{{0}} = $bf[0];\n@{{$bits{{b{i}}}}}{{1,0}} = ($bf[1], $bf[1]);\n")).collect();
+        let loops: String = (0..8).map(|i| format!("$bits{{$_}}{{{i}}} = 'X' for qw(p q);\n")).collect();
+        let fa = analyze(&format!("package Ops;\nour %bits;\n{loops}my @bf = ({{ label => '-' }}, {{ mask => 1 }});\n{writes}1;\n"));
+        let spans: Vec<_> = fa.witnesses.all().iter().filter(|w| matches!(w.attachment, crate::model::witnesses::WitnessAttachment::Expr(_))).map(|w| w.span).collect();
+        let _scope = crate::model::witnesses::FoldMemoScope::enter();
+        let before = crate::model::witnesses::writes_laid();
+        for span in spans {
+            fa.expr_type_at_span(span, None);
+        }
+        crate::model::witnesses::writes_laid() - before
+    };
+    let (few, many) = (laid(8), laid(24));
+    assert!(many <= few * 4, "8 pairs of writes laid {few}, 24 laid {many}");
+}
+
+/// A statement reads its hash at the right side's points and then at the
+/// place it stores to, which stands before them: that read too goes on from
+/// one before it.
+#[test]
+fn a_read_left_of_the_last_one_lays_no_write_again() {
+    let laid = |n: usize| {
+        let lines: String = (0..n).map(|i| format!("$h->{{r{i}}} = fmt($h->{{a{i}}}, $h->{{b{i}}});\n")).collect();
+        let fa = analyze(&format!("package Row;\nuse Fmt;\nsub row {{ my ($s, $h) = @_;\n{lines}return $h }}\n1;\n"));
+        let reads: Vec<_> = fa.refs().iter().filter(|r| r.target_name == "$h").map(|r| r.span.start).collect();
+        assert!(reads.len() >= 3 * n, "{} reads", reads.len());
+        let _scope = crate::model::witnesses::FoldMemoScope::enter();
+        let before = crate::model::witnesses::writes_laid();
+        for at in reads.chunks(3).flat_map(|line| line.iter().rev()) {
+            fa.inferred_type_via_bag_ctx("$h", crate::model::witnesses::ReadPoint::position(*at), None);
+        }
+        crate::model::witnesses::writes_laid() - before
+    };
+    let (few, many) = (laid(10), laid(40));
+    assert!(many <= few * 6, "10 lines laid {few} writes, 40 laid {many}");
+}
+
+/// A chain is asked from its last call back, so each read of the arguments
+/// is shorter than the one before it. It goes on from a fold close under it,
+/// kept as a longer read passed.
+#[test]
+fn reads_from_the_last_back_go_on_from_a_shorter_one() {
+    let n = 64;
+    let lines: String = (0..n).map(|i| format!("$h->{{w{i}}} = {i};\n")).collect();
+    let fa = analyze(&format!("package Back;\nsub back {{ my ($s, $h) = @_;\n{lines}return $h }}\n1;\n"));
+    let reads: Vec<_> = fa.refs().iter().filter(|r| r.target_name == "$h").map(|r| r.span.start).collect();
+    let _scope = crate::model::witnesses::FoldMemoScope::enter();
+    let before = crate::model::witnesses::writes_laid();
+    for at in reads.iter().rev() {
+        fa.inferred_type_via_bag_ctx("$h", crate::model::witnesses::ReadPoint::position(*at), None);
+    }
+    // Each from the start would lay 64 + 63 + … = 2,080.
+    let laid = crate::model::witnesses::writes_laid() - before;
+    assert!(laid <= 64 * 6, "{laid} writes laid for {} reads", reads.len());
+}
+
+/// What `$s->{m}{v}` says of `$s` holds up to where a branch ends: the read
+/// in the first branch may use it, and the one in the second, past a reset,
+/// may not. Each keeps the fold it laid apart from the other's.
+#[test]
+fn a_read_takes_up_no_fold_laid_without_its_uses() {
+    let src = "package B; use strict;
+sub new {
+  my ($class, $s, $options) = @_;
+  my $self;
+  if ( $options->{lazy} ) {
+    my $o = Other->new( $s );
+    unless ($o->ok) { die 'no' }
+  }
+  my $v = $s->{m}{v} || '1.0';
+  if ( $v == 2 ) {
+    $self = $s;
+  }
+  else {
+    my $c = Conv->new( $s );
+    $self = $c->convert( v => 2 );
+  }
+  return bless $self, $class;
+}
+1;
+";
+    let fa = analyze(src);
+    let read = |row| fa.refs().iter().find(|r| r.target_name == "$s" && r.span.start.row == row).expect("a read of $s").span;
+    let _scope = crate::model::witnesses::FoldMemoScope::enter();
+    fa.expr_type_at_span(read(10), None);
+    let laid = || crate::model::witnesses::writes_laid();
+    let before = laid();
+    fa.expr_type_at_span(read(13), None);
+    assert!(laid() > before, "the second branch's read took the first's fold");
+    let before = laid();
+    fa.expr_type_at_span(read(10), None);
+    assert_eq!(laid(), before, "the first branch's read lays nothing again");
 }
