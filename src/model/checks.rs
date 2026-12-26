@@ -16,6 +16,8 @@ macro_rules! checks {
         }
 
         impl Check {
+            pub const ALL: &'static [Check] = &[$(Check::$variant,)*];
+
             pub fn name(self) -> &'static str {
                 match self {
                     $(Check::$variant => $name,)*
@@ -59,4 +61,6 @@ checks! {
     MemberAccessPeel = "member-access-peel",
     UseAfterMove = "use-after-move",
     CstTooDeep = "cst-too-deep",
+    BadIgnore = "bad-ignore",
+    UnusedIgnore = "unused-ignore",
 }

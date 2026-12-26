@@ -115,6 +115,12 @@ pub fn pack_diagnostics(
     module_index: &ModuleIndex,
     options: DiagnosticOptions,
 ) -> Vec<Diagnostic> {
+    reported(analysis, module_index, pack_findings(analysis, module_index, options), || {
+        pack_findings(analysis, module_index, DiagnosticOptions::every_check())
+    })
+}
+
+fn pack_findings(analysis: &FileAnalysis, module_index: &ModuleIndex, options: DiagnosticOptions) -> Vec<Finding> {
     // One resolution and one pass of answers serve every lint, as a Perl
     // file's do (`collect_diagnostics`).
     let _session = crate::model::witnesses::ResolutionSession::enter_with_receivers(module_index);
@@ -132,7 +138,7 @@ pub fn pack_diagnostics(
     if options.use_after_move {
         diags.extend(pack_use_after_move_diagnostics(analysis));
     }
-    reported(analysis, diags)
+    diags
 }
 
 pub fn code_actions(

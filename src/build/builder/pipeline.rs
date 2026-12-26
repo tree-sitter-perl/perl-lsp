@@ -127,7 +127,7 @@ fn parse_eval_replacements(ranges: Vec<tree_sitter::Range>, source: &[u8]) -> Ve
 /// Honest degradation for a tree too deep to walk: no analysis, and a
 /// first-line diagnostic saying so. Killing the server (the alternative)
 /// is never the right trade for one generated/non-Perl file.
-fn too_deep_analysis(tree: &Tree, depth: usize) -> FileAnalysis {
+fn too_deep_analysis(tree: &Tree, source: &[u8], depth: usize) -> FileAnalysis {
     log::warn!(
         "CST depth {} exceeds MAX_CST_DEPTH ({}); skipping analysis of this file \
          (deeply nested generated or non-Perl content)",
@@ -172,10 +172,17 @@ fn too_deep_analysis(tree: &Tree, depth: usize) -> FileAnalysis {
             names: crate::model::conventions::PERL_SPELLINGS,
             ..Default::default()
         },
+        ignores: ignores_of(tree, source),
         ..Default::default()
     });
     fa.finalize_post_walk();
     fa
+}
+
+static COMMENTS_SCM: &str = include_str!("../../../queries/perl/comments.scm");
+
+fn ignores_of(tree: &Tree, source: &[u8]) -> Vec<crate::model::file_analysis::IgnoreComment> {
+    crate::build::ignore_comments::ignore_comments(tree.root_node(), source, COMMENTS_SCM)
 }
 
 /// The compiled `@flow` query (`queries/perl/flow.scm`), compiled once.
@@ -370,7 +377,7 @@ fn build_pass(
     });
     prototypes.add_modules(walked);
     if depth > MAX_CST_DEPTH {
-        return too_deep_analysis(tree, depth);
+        return too_deep_analysis(tree, source, depth);
     }
     // The reparse phase: every reader below sees the tree the file's
     // prototypes imply (`docs/adr/reparse-stratification.md`).
@@ -389,7 +396,7 @@ fn build_pass(
                 }
             });
             if *depth > MAX_CST_DEPTH {
-                return too_deep_analysis(corrected, *depth);
+                return too_deep_analysis(corrected, source, *depth);
             }
             corrected
         }
@@ -852,6 +859,7 @@ fn build_pass(
         ref_delegates: Default::default(),
         fold_ranges: b.fold_ranges,
         unreadable: b.unreadable,
+        ignores: ignores_of(tree, source),
         imports: b.imports,
         packages,
         export: b.export,

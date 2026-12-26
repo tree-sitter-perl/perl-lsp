@@ -173,6 +173,24 @@ pub struct DiagnosticOptions {
 }
 
 impl DiagnosticOptions {
+    /// Every check on. Names each field, so a new one is given its side here.
+    pub fn every_check() -> Self {
+        DiagnosticOptions {
+            unresolved_dispatch: true,
+            use_after_move: true,
+            unresolved_method_cross_file: true,
+            optional_deref: true,
+            redundant_guard: true,
+            misspelled_class: true,
+            deref_shape: true,
+            disable_missing_declaration: false,
+            disable_sub_defined_again: false,
+            unchecked_index: true,
+            unchecked_key: true,
+            override_breaks_parent: true,
+        }
+    }
+
     /// Parse the opt-in flags from CLI args (`--optional-deref`, …). The kebab
     /// flag for each field mirrors its serde camelCase key; the mapping is
     /// explicit here (serde doesn't parse argv) and pinned by
@@ -201,7 +219,9 @@ pub fn collect_diagnostics(
     module_index: &ModuleIndex,
     options: DiagnosticOptions,
 ) -> Vec<Diagnostic> {
-    reported(analysis, collect_diagnostics_once(analysis, module_index, options))
+    reported(analysis, module_index, collect_diagnostics_once(analysis, module_index, options), || {
+        collect_diagnostics_once(analysis, module_index, DiagnosticOptions::every_check())
+    })
 }
 
 fn collect_diagnostics_once(

@@ -239,6 +239,8 @@ pub struct SkeletonAnalysis {
     /// The text the parser could not read. Carried onto
     /// `FileAnalysis.unreadable`.
     pub unreadable: Vec<crate::model::file_analysis::Span>,
+    /// The file's ignore comments. Carried onto `FileAnalysis.ignores`.
+    pub ignores: Vec<crate::model::file_analysis::IgnoreComment>,
     pub scope_count: usize,
     pub scopes: crate::model::file_analysis::Nested<crate::model::file_analysis::Scope>,
     pub witnesses: Vec<crate::model::witnesses::Witness>,
@@ -2216,6 +2218,7 @@ impl SkeletonAnalysis {
             flow_edges: std::mem::take(&mut self.flow_edges),
             namespace_ranges: std::mem::take(&mut self.namespace_ranges),
             unreadable: std::mem::take(&mut self.unreadable),
+            ignores: std::mem::take(&mut self.ignores),
             ..Default::default()
         });
         fa.language = self.language.to_string();

@@ -62,6 +62,7 @@ impl FileAnalysis {
             ref_delegates,
             fold_ranges,
             unreadable,
+            ignores,
             imports,
             packages,
             pack,
@@ -95,6 +96,7 @@ impl FileAnalysis {
             refs: RefTable::from_parts(refs, ref_delegates),
             fold_ranges,
             unreadable,
+            ignores,
             imports,
             namespace_ranges,
             packages,
@@ -1002,7 +1004,9 @@ impl FileAnalysis {
         // bindings / imports.
         h.bindings = self.imports.heap_bytes()
             + vcap(&self.fold_ranges)
-            + vcap(&self.unreadable);
+            + vcap(&self.unreadable)
+            + vcap(&self.ignores)
+            + self.ignores.iter().map(IgnoreComment::heap_bytes).sum::<usize>();
 
         // flat fact vectors. The pack and plugin lanes add their own.
         h.cpp_extras += vcap(&self.provisional_dispatches)
