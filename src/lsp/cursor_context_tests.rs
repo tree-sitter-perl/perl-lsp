@@ -39,6 +39,7 @@ fn test_detect_method_context() {
         CursorContext::Method {
             invocant_type: None,
             invocant_text: "$obj".to_string(),
+            invocant_start: Point::new(0, 20),
         }
     );
 }
@@ -53,6 +54,7 @@ fn test_detect_method_context_mid_word() {
         CursorContext::Method {
             invocant_type: None,
             invocant_text: "$p".to_string(),
+            invocant_start: Point::new(0, 0),
         }
     );
 }
@@ -66,6 +68,7 @@ fn test_detect_method_context_class_mid_word() {
         CursorContext::Method {
             invocant_type: Some(InferredType::ClassName("Foo".to_string())),
             invocant_text: "Foo".to_string(),
+            invocant_start: Point::new(0, 0),
         }
     );
 }
@@ -146,6 +149,7 @@ fn test_detect_class_method_context() {
         CursorContext::Method {
             invocant_type: Some(InferredType::ClassName("Calculator".to_string())),
             invocant_text: "Calculator".to_string(),
+            invocant_start: Point::new(0, 0),
         }
     );
 }
@@ -347,6 +351,7 @@ fn test_tree_context_simple_var_method() {
         Some(CursorContext::Method {
             invocant_type: Some(InferredType::ClassName("Foo".to_string())),
             invocant_text: "$obj".to_string(),
+            invocant_start: Point::new(1, 0),
         })
     );
 
@@ -357,6 +362,7 @@ fn test_tree_context_simple_var_method() {
         CursorContext::Method {
             invocant_type: Some(InferredType::ClassName("Foo".to_string())),
             invocant_text: "$obj".to_string(),
+            invocant_start: Point::new(1, 0),
         }
     );
 }

@@ -75,7 +75,7 @@ Four shapes: `UsesModule(M)`, `ClassIsa(C)`, `ClassUnder(N)`, `Always`.
 package inherits for its name, so a framework that ships a family of bases
 (`DBIx::Class::Core`, `Catalyst::View::TT`) is recognised where its own files
 are not indexed. Both are asked of every ancestor, in the file and across the
-project (`ClassTest`). Receiver type / arg
+project (`AncestorTest`). Receiver type / arg
 shape / fold-success decisions live **inside** the plugin's own callbacks
 (`on_match`, the query-hooks). The tradeoff is simplicity: triggers are one
 index lookup per call-site.
@@ -120,11 +120,6 @@ application and surfaces as the LSP diagnostic source
 (`perl-lsp/<plugin>`). `FileAnalysis.plugin.diagnostics` rides the cache
 blob like any other plugin fact, so workspace `--check` sees plugin lints
 on cached files with no publish-path special-casing.
-
-`PERL_LSP_PD_NO_COMBINE=1` forces per-spec traversals (the A/B control) and
-`PERL_LSP_PD_EQUIV=1` asserts the combined and per-spec paths agree — a
-per-round match-stream comparison from the CLI over a real corpus, and a
-whole-`FileAnalysis` comparison under `cargo test`.
 
 ### Presentation: the outline name leads with the registering verb
 

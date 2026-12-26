@@ -33,7 +33,8 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
-use tree_sitter::{Query, QueryCursor, StreamingIterator, Tree};
+use crate::build::query_run::{each_match, From};
+use tree_sitter::{Query, Tree};
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Macro {

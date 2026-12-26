@@ -60,7 +60,7 @@ pub struct LangPack {
     pub default_name: fn(kind: DefCap, at: Point) -> Option<String>,
     /// Map a `@type.annot` token's text to a type — the pack predicate
     /// for languages whose ring 3 is partly in the tree (`x: int`).
-    pub annot_type: fn(text: &str) -> Option<InferredType>,
+    pub annot_type: fn(text: &str) -> Option<StatedType>,
     /// What enforces the language's own `@type.annot` declarations, minted
     /// onto each bound they state (`docs/adr/declared-bounds.md`). The
     /// declaration's default, not its last word: a C++ binding through a
@@ -76,14 +76,14 @@ pub struct LangPack {
     /// line"). Python: `pkg.mod` → pkg/mod.py | pkg/mod/__init__.py.
     /// The Index-layer consumer is future work; the cross-file spike tests
     /// (`resolve_imports_with_pack` in query_extract_tests.rs) drive it today.
-    #[allow(dead_code)]
+    #[cfg_attr(not(test), expect(dead_code, reason = "the tests resolve through it; the index does not yet"))]
     pub module_paths: fn(module: &str) -> Vec<String>,
     /// What a subject declared `declared` holds where an `@narrow.is` test
     /// that names no type proves it engaged (`std::optional<T>` → `T`), or
     /// `None` when the declared type holds nothing narrower. Which tests
     /// prove what is the document's (`docs/adr/flow-narrowing.md`); this
     /// reads a type spelling.
-    pub narrow_guard: fn(declared: &str) -> Option<InferredType>,
+    pub narrow_guard: fn(declared: &str) -> Option<StatedType>,
     /// Symbols the runtime enters from OUTSIDE the source graph (C/C++
     /// `main`: reached through the ABI, never a source call site) — a
     /// zero-fan-in callable with one of these names is alive by contract.
@@ -203,51 +203,6 @@ impl LangPack {
         list("domain_compare_ops", domain_compare_ops);
         out.retain(|(_, v)| !v.is_empty());
         out
-    }
-}
-
-/// Translate a member's declared return type into the deferred
-/// receiver-substituting `ReturnExpr` when it MENTIONS one of the owning
-/// class's template params: a bare param (`T get()`) becomes
-/// `ParamOf(i, Receiver)`; a param one hop under a template spelling
-/// (`vector<T> all()`) becomes `InstanceOf { base, args }` with the
-/// param positions deferred and the literal positions baked. `None` when
-/// no param occurs — the concrete-return path handles it.
-pub(super) fn param_return_expr(
-    ret: &InferredType,
-    params: &[String],
-) -> Option<crate::model::witnesses::ReturnExpr> {
-    use crate::model::witnesses::{ParametricOp, ReturnExpr};
-    match ret {
-        InferredType::ClassName(n) => {
-            params.iter().position(|p| p == n).map(|i| {
-                ReturnExpr::Operator(ParametricOp::ParamOf {
-                    index: i as u32,
-                    of: Box::new(ReturnExpr::Receiver),
-                })
-            })
-        }
-        InferredType::Parametric(p) => match p {
-            crate::model::file_analysis::ParametricType::ResultSet { .. }
-            | crate::model::file_analysis::ParametricType::Row { .. } => None,
-            crate::model::file_analysis::ParametricType::Instance { base, args } => {
-                if !args.iter().any(|a| param_return_expr(a, params).is_some()) {
-                    return None;
-                }
-                let exprs = args
-                    .iter()
-                    .map(|a| {
-                        param_return_expr(a, params)
-                            .unwrap_or_else(|| ReturnExpr::Concrete(a.clone()))
-                    })
-                    .collect();
-                Some(ReturnExpr::Operator(ParametricOp::InstanceOf {
-                    base: base.clone(),
-                    args: exprs,
-                }))
-            }
-        },
-        _ => None,
     }
 }
 

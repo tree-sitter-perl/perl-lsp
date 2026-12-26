@@ -56,10 +56,7 @@ impl<'a> CandidateSet<'a> {
                 if self.pack {
                     if let Some(ResolvedTarget::Target(t)) = &mut r {
                         if matches!(t.kind, TargetKind::Sub { .. }) && t.def_paths.is_empty() {
-                            let origin_defines = self.origin.symbols().iter().any(|s| {
-                                s.name == t.name
-                                    && matches!(s.kind, SymKind::Sub | SymKind::Method)
-                            });
+                            let origin_defines = self.origin.symbols().callables_named(&t.name).next().is_some();
                             t.def_paths = pack_def_paths(&t.name, origin_defines, self.idx());
                         }
                     }
@@ -301,9 +298,7 @@ impl<'a> CandidateSet<'a> {
                 }
                 None => {
                     let site = analysis
-                        .refs()
-                        .iter()
-                        .filter(|r| r.target_name == new && matches!(r.kind, RefKind::HashKeyAccess { .. }))
+                        .key_refs_named(new)
                         .find(|r| analysis.key_owner(r, self.idx()).contains(owner));
                     if let Some(r) = site {
                         return Some(at(&self.origin_key, r.span, owner));
