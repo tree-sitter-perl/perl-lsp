@@ -14,6 +14,7 @@
 //! on its place, so whole reads, deep reads and iteration see them), and
 //! the guards and joins on its parts are cut by them as by its own.
 
+use super::extract::HeldBefore;
 use super::Builder;
 use crate::cst::{NodeExt, Field, Kind};
 use crate::model::file_analysis::{owning_callable, Binding, SymbolId};
@@ -300,12 +301,12 @@ impl<'a> Builder<'a> {
         }
         self.alias_writes.extend(laid);
         let mut parts = Vec::new();
-        for (n, var) in &self.part_writes {
-            let at = n.start_position();
-            let Binding::Lexical(sid) = self.binding_key_in(var, at, self.scope_at_point(at)) else { continue };
+        for p in &self.part_writes {
+            let at = p.node.start_position();
+            let Binding::Lexical(sid) = self.binding_key_in(&p.var_text, at, self.scope_at_point(at)) else { continue };
             let Some(g) = closed.get(&sid) else { continue };
             for &m in g.iter().filter(|&&m| m != sid && declared(self, m) <= at) {
-                parts.push((*n, self.symbols[m.0 as usize].name.clone(), Binding::Lexical(m)));
+                parts.push((p.node, self.symbols[m.0 as usize].name.clone(), Binding::Lexical(m)));
             }
         }
         self.alias_part_writes.extend(parts);
@@ -411,8 +412,14 @@ impl<'a> Builder<'a> {
             copied.entry(root).or_default().file(place, i);
             holds.extend(members.iter().map(|(m, _)| (*m, i)));
         }
-        let mut laid = Vec::new();
-        for w in self.key_writes.iter().enumerate().filter(|(i, _)| !dropped.contains(i)).map(|(_, w)| w) {
+        let mut laid: Vec<(KeyWrite, Binding)> = Vec::new();
+        // Where in `laid` what each write lays starts.
+        let mut laid_by = Vec::with_capacity(self.key_writes.len() + 1);
+        for (i, w) in self.key_writes.iter().enumerate() {
+            laid_by.push(laid.len());
+            if dropped.contains(&i) {
+                continue;
+            }
             let written = self.binding_of(&w.var_text, w.span.start, w.scope).0;
             let mut hops = vec![w.key.clone()];
             hops.extend(w.path.iter().cloned());
@@ -434,19 +441,15 @@ impl<'a> Builder<'a> {
                 }
             }
         }
+        laid_by.push(laid.len());
+        // A write joins on each name it was laid on, and on no other: most
+        // of a hash's writes reach none of the places copied out of it.
         let mut parts = Vec::new();
-        for (n, var) in &self.part_writes {
-            let at = n.start_position();
-            let written = self.binding_key_in(var, at, self.scope_at_point(at));
-            if let Some((root, root_text, _, members)) = written.lexical().and_then(|from| holds.get(&from)).map(|&i| &closed[i]) {
-                parts.push((*n, root_text.clone(), root.clone()));
-                for m in members.iter().map(|(m, _)| *m).filter(|&m| Some(m) != written.lexical() && declared(self, m) <= at) {
-                    parts.push((*n, name(self, m), Binding::Lexical(m)));
-                }
-            }
-            for i in copied.get(&written).map_or(Vec::new(), CopiedPlaces::all) {
-                for m in closed[i].3.iter().map(|(m, _)| *m).filter(|&m| declared(self, m) <= at) {
-                    parts.push((*n, name(self, m), Binding::Lexical(m)));
+        for p in &self.part_writes {
+            let mut on: std::collections::HashSet<&Binding> = std::collections::HashSet::new();
+            for (w, binding) in p.writes.clone().flat_map(|i| &laid[laid_by[i]..laid_by[i + 1]]) {
+                if on.insert(binding) {
+                    parts.push((p.node, w.var_text.clone(), binding.clone()));
                 }
             }
         }
@@ -459,9 +462,9 @@ impl<'a> Builder<'a> {
 /// variable (an element, every element of an array, every value of a hash).
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) enum NamedPlace {
-    /// The scalar as written, and the end of the store where the list hands
-    /// on an assignment to it (`\(my $x = 1)`): it holds the value from there.
-    Whole { var_text: String, binding: Binding, stored: Option<tree_sitter::Point> },
+    /// The scalar as written, and the assignment to it where the list hands
+    /// that on (`\(my $x = 1)`): it holds what that stored.
+    Whole { var_text: String, binding: Binding, stored: Option<crate::model::file_analysis::Span> },
     /// A part below the variable written `var_text`.
     Part { var_text: String, binding: Binding, key: WriteKey, path: Vec<WriteKey> },
 }
@@ -556,7 +559,7 @@ impl<'a> Builder<'a> {
                 Kind::AssignmentExpression => {
                     let Some(target) = crate::cst::scalar_assign_target(n) else { continue };
                     out.extend(self.named_places(target).into_iter().map(|place| match place {
-                        NamedPlace::Whole { var_text, binding, .. } => NamedPlace::Whole { var_text, binding, stored: Some(self.syntax.value_end(n)) },
+                        NamedPlace::Whole { var_text, binding, .. } => NamedPlace::Whole { var_text, binding, stored: Some(crate::cst::node_to_span(n)) },
                         part => part,
                     }));
                 }
@@ -593,7 +596,7 @@ impl<'a> Builder<'a> {
                     Some(call) => crate::model::witnesses::WitnessPayload::ArgWritten { call, arm: Box::new(written.clone()) },
                     None => written.clone(),
                 };
-                self.lay_weak_write(binding.clone(), site, stored.unwrap_or(at), span.end, &written);
+                self.lay_weak_write(binding.clone(), site, stored.map_or(HeldBefore::Read(at), HeldBefore::Stored), span.end, &written);
                 let opens = written == crate::model::witnesses::StatedType::unknown().into();
                 self.name_writes.push(NameWrite { site, var_text, binding, opens });
             }
@@ -913,7 +916,7 @@ impl<'a> Builder<'a> {
                 sites.get(&callable).into_iter().flatten().copied().filter(|(u, _)| u.sets.reaches(&own_name) && !replaced(&binding, u.site)).collect();
             let spans: Vec<(Span, Span)> = own.iter().map(|&(u, holds)| (u.span(), holds)).collect();
             let opening = |b: &mut Self, block: Node<'a>| {
-                b.lay_weak_write(binding.clone(), block, block.start_position(), opened(block), &top);
+                b.lay_weak_write(binding.clone(), block, HeldBefore::Read(block.start_position()), opened(block), &top);
                 b.name_writes.push(NameWrite { site: block, var_text: var_text.clone(), binding: binding.clone(), opens: false });
             };
             for at in crate::model::file_analysis::untraced_points(body.map(crate::cst::node_to_span), &spans, &written) {
