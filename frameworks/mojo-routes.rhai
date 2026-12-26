@@ -166,21 +166,21 @@ fn overrides() {
 // read at query time.
 fn load_verbs() {
     [
-        #{ verb: "plugin", receiver_class: "Mojolicious", name_arg_index: 0, namespace: "Mojolicious::Plugin" },
+        #{ verb: "plugin", receiver_class: "Mojolicious", place: #{ from_start: 0 }, namespace: "Mojolicious::Plugin" },
         // A full app's generated script: `Mojolicious::Commands->start_app('MyApp')`.
-        #{ verb: "start_app", receiver_class: "Mojolicious::Commands", name_arg_index: 0 },
+        #{ verb: "start_app", receiver_class: "Mojolicious::Commands", place: #{ from_start: 0 } },
     ]
 }
 
 fn param_types() {
     [
-        #{ method: "register", in_role: "Mojolicious::Plugin", param: 1,
+        #{ method: "register", in_role: "Mojolicious::Plugin", param: #{ from_start: 1 },
            type_class: "Mojolicious" },
         // $conf: typed from whatever the loader call passed
         // (`plugin 'X', {...}` — the PluginLoad fact carries the arg
         // span). HashRef is the no-caller static fallback;
         // structure-dominates-rep prefers the gathered shape.
-        #{ method: "register", in_role: "Mojolicious::Plugin", param: 2,
+        #{ method: "register", in_role: "Mojolicious::Plugin", param: #{ from_start: 2 },
            type_class: "HashRef", from_loader_config: true },
     ]
 }
@@ -438,7 +438,7 @@ fn patterns() {
   arguments: (_) @args
 ) @call
 `,
-            bind_args: #{ of: "args", names: ["name"] },
+            bind_args: #{ of: "args", names: #{ name: #{ from_start: 0 } } },
             projections: #{
                 name: ["str", "content_span"],
             },
@@ -460,7 +460,7 @@ fn patterns() {
 ) @call
 `,
             // `->name` with more than one argument is not the route's name.
-            bind_args: #{ of: "args", names: ["rname", "more"] },
+            bind_args: #{ of: "args", names: #{ rname: #{ from_start: 0 }, more: #{ from_start: 1 } } },
             projections: #{
                 rname: ["str", "content_span"],
             },

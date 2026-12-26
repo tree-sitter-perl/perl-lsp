@@ -19,7 +19,7 @@
 // `$path` in a request builder). Catalyst::Model uses `ACCEPT_CONTEXT`
 // instead of attributes, so it gets a *named* rule with no attr gate.
 //
-//   ParamType { method: None, in_role: "Catalyst::Controller", param: 1,
+//   ParamType { method: None, in_role: "Catalyst::Controller", param: #{ from_start: 1 },
 //               type_class: "Catalyst", requires_action_attr: true }
 //
 // Cross-file ancestry: the `in_role` match is resolved at QUERY time via
@@ -182,11 +182,11 @@ fn param_types() {
         // Controller actions: gated on the attribute the dispatcher requires.
         // Private actions are dispatched by NAME alone (no attribute), so
         // they ride the gate's declared exemption list.
-        #{ in_role: "Catalyst::Controller", param: 1, type_class: "Catalyst",
+        #{ in_role: "Catalyst::Controller", param: #{ from_start: 1 }, type_class: "Catalyst",
            requires_action_attr: true,
            implicit_action_names: ["begin", "end", "auto", "default", "index"] },
         // Catalyst::View action methods follow the same attribute convention.
-        #{ in_role: "Catalyst::View", param: 1, type_class: "Catalyst",
+        #{ in_role: "Catalyst::View", param: #{ from_start: 1 }, type_class: "Catalyst",
            requires_action_attr: true,
            implicit_action_names: ["begin", "end", "auto", "default", "index"] },
         // Catalyst::Model gets the context through `ACCEPT_CONTEXT($self, $c)`
@@ -194,9 +194,9 @@ fn param_types() {
         // attribute — so these are *named* rules, not the attribute-gated
         // wildcard. (`COMPONENT`'s 2nd arg is the application object, also a
         // `Catalyst`-flavored context for our purposes.)
-        #{ method: "ACCEPT_CONTEXT", in_role: "Catalyst::Model", param: 1,
+        #{ method: "ACCEPT_CONTEXT", in_role: "Catalyst::Model", param: #{ from_start: 1 },
            type_class: "Catalyst" },
-        #{ method: "COMPONENT", in_role: "Catalyst::Model", param: 1,
+        #{ method: "COMPONENT", in_role: "Catalyst::Model", param: #{ from_start: 1 },
            type_class: "Catalyst" },
     ]
 }
@@ -251,7 +251,7 @@ fn patterns() {
   (#receiver-isa? @recv "Catalyst")
 ) @call
 `,
-            bind_args: #{ of: "args", names: ["target"] },
+            bind_args: #{ of: "args", names: #{ target: #{ from_start: 0 } } },
             projections: #{
                 target: ["str", "content_span"],
             },

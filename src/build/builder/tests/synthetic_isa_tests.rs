@@ -841,7 +841,7 @@ mod param_types_manifest {
                 vec![ParamType {
                     method: Some("run_upgrade".into()),
                     in_role: "My::Upgrade::Role".into(),
-                    param: 1,
+                    param: crate::model::file_analysis::SlotPlace::FromStart(1),
                     type_class: "Mojolicious".into(),
                     requires_action_attr: false,
                     implicit_action_names: vec![],
@@ -1164,7 +1164,7 @@ mod param_types_manifest {
                 vec![ParamType {
                     method: None, // wildcard: every ACTION method in the class
                     in_role: "Catalyst::Controller".into(),
-                    param: 1,
+                    param: crate::model::file_analysis::SlotPlace::FromStart(1),
                     type_class: "Catalyst".into(),
                     // Mirror the real catalyst.rhai: only attribute-carrying
                     // actions get $c, not plain helper subs — plus the
@@ -1393,7 +1393,7 @@ mod param_types_manifest {
                 vec![ParamType {
                     method: None,
                     in_role: "Other::Framework::Handler".into(),
-                    param: 1,
+                    param: crate::model::file_analysis::SlotPlace::FromStart(1),
                     type_class: "Other::Framework".into(),
                     requires_action_attr: true,
                     implicit_action_names: vec![],

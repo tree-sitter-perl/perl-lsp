@@ -282,7 +282,7 @@ Isa,
 
 pub struct ArgBinding {
 pub of: String,
-pub names: Vec<String>,
+pub names: std::collections::BTreeMap<String, SlotPlace>,
 }
 
 pub struct CaptureData {
@@ -416,8 +416,7 @@ pub struct DispatchVerb {
 pub verb: String,
 pub target_class: String,
 pub owner_class: String,
-#[serde(default)]
-pub name_arg_index: usize,
+pub place: SlotPlace,
 }
 
 pub struct AttributeMacro {
@@ -428,8 +427,7 @@ pub signal: String,
 pub struct LoadVerb {
 pub verb: String,
 pub receiver_class: String,
-#[serde(default)]
-pub name_arg_index: usize,
+pub place: SlotPlace,
 #[serde(default)]
 pub namespace: Option<String>,
 }
@@ -445,7 +443,7 @@ pub struct ParamType {
 #[serde(default)]
 pub method: Option<String>,
 pub in_role: String,
-pub param: usize,
+pub param: SlotPlace,
 pub type_class: String,
 #[serde(default)]
 pub requires_action_attr: bool,
@@ -457,7 +455,7 @@ pub from_loader_config: bool,
 
 pub struct Slot {
 pub target: OverrideTarget,
-pub place: crate::model::file_analysis::SlotPlace,
+pub place: SlotPlace,
 }
 
 pub struct InputKeys {
@@ -485,7 +483,7 @@ Many,
 }
 
 pub struct SlotLiteral {
-pub place: crate::model::file_analysis::SlotPlace,
+pub place: SlotPlace,
 pub is: String,
 }
 

@@ -44,7 +44,7 @@ fn patterns() {
 ]
 (#eq? @verb "monkey_patch"))
 `,
-            bind_args: #{ of: "args", names: ["target"] },
+            bind_args: #{ of: "args", names: #{ target: #{ from_start: 0 } } },
             projections: #{
                 target: ["str"],
                 args: ["args"],

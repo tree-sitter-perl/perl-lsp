@@ -69,7 +69,7 @@ fn patterns() {
 ]
 (#any-of? @verb "has" "option"))
 `,
-            bind_args: #{ of: "args", names: ["attrs"] },
+            bind_args: #{ of: "args", names: #{ attrs: #{ from_start: 0 } } },
             projections: #{
                 attrs: ["list"],
                 args: ["args", "isa"],

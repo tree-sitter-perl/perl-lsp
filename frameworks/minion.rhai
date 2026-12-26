@@ -77,7 +77,7 @@ fn dispatch_verbs() {
                  "perform_jobs_in_foreground", "foreground"];
     let out = [];
     for v in verbs {
-        out += #{ verb: v, target_class: "Minion", owner_class: "Minion", name_arg_index: 0 };
+        out += #{ verb: v, target_class: "Minion", owner_class: "Minion", place: #{ from_start: 0 } };
     }
     out
 }
@@ -130,7 +130,7 @@ fn patterns() {
   arguments: (_) @args
 ) @call
 `,
-            bind_args: #{ of: "args", names: ["task", "callback"] },
+            bind_args: #{ of: "args", names: #{ task: #{ from_start: 0 }, callback: #{ from_start: 1 } } },
             projections: #{
                 task: ["str"],
                 callback: ["sub_params", "callable_edge"],

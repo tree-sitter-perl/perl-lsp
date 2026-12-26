@@ -56,7 +56,7 @@ fn patterns() {
   arguments: (_) @args
 ) @call
 `,
-            bind_args: #{ of: "args", names: ["event", "callback"] },
+            bind_args: #{ of: "args", names: #{ event: #{ from_start: 0 }, callback: #{ from_start: 1 } } },
             receiver: "recv",
             projections: #{
                 event: ["str", "content_span"],
