@@ -19,7 +19,7 @@ impl<'a> Builder<'a> {
         let names = self.extract_string_list(args);
         for (name, span) in &names {
             let sid = self.add_symbol(
-                name.clone(),
+                name.to_string(),
                 SymKind::Method,
                 *span,
                 *span,
@@ -40,7 +40,7 @@ impl<'a> Builder<'a> {
         self.role_requires
             .entry(pkg.to_string())
             .or_default()
-            .extend(names.into_iter().map(|(n, _)| n));
+            .extend(names.into_iter().map(|(n, _)| n.into()));
     }
 
     pub(super) fn visit_extends_call(&mut self, node: Node<'a>, pkg: &str) {
@@ -56,7 +56,7 @@ impl<'a> Builder<'a> {
         if residue {
             self.package_parents.mark_dynamic(pkg.to_string());
         }
-        let parents: Vec<String> = named.into_iter().map(|(s, _)| s).collect();
+        let parents: Vec<String> = named.into_iter().map(|(s, _)| s.into()).collect();
         if !parents.is_empty() {
             let parent_set: std::collections::HashSet<&str> = parents.iter().map(|s| s.as_str()).collect();
             self.emit_refs_for_strings(args, &parent_set, RefKind::PackageRef, None);
@@ -270,9 +270,9 @@ impl<'a> Builder<'a> {
         //     [0] string_literal 'name' | anonymous_array_expression [qw(a b)]
         //     [1] list_expression (is => 'ro', isa => 'Str')   -- options (Moo/Moose)
         //          OR absent (Mojo::Base: has 'name' or has 'name' => 'default')
-        let mut attr_names: Vec<(String, Span)> = Vec::new();
-        let mut is_value: Option<String> = None;
-        let mut isa_value: Option<String> = None;
+        let mut attr_names: Vec<(KnownText, Span)> = Vec::new();
+        let mut is_value: Option<KnownText> = None;
+        let mut isa_value: Option<KnownText> = None;
         // The `isa` value NODE — for a parametric constraint
         // (`InstanceOf['Foo']`) `extract_node_string` drops the value
         // (it isn't a bareword/string), so the node is the only handle.
@@ -311,9 +311,7 @@ impl<'a> Builder<'a> {
                     }
                 }
                 Kind::Bareword | Kind::AutoquotedBareword => {
-                    if let Ok(text) = child.utf8_text(self.source) {
-                        attr_names.push((text.to_string(), node_to_span(*child)));
-                    }
+                    attr_names.extend(KnownText::word(*child, self.source).map(|word| (word, node_to_span(*child))));
                 }
                 // Literal arrayref (`has ['a','b']`) or a ref to a constant
                 // array (`has \@attrs` where `my @attrs = qw/.../`) flatten
@@ -347,13 +345,13 @@ impl<'a> Builder<'a> {
         } else {
             for (key, value) in self.has_option_pairs(&rest) {
                 let key = self.extract_element_string(&key);
-                if ctor_key.is_none() && key.is_some() && key == ctor_key_option {
+                if ctor_key.is_none() && key.is_some() && key.as_deref() == ctor_key_option.as_deref() {
                     ctor_key = Some(match &value {
                         crate::cst::Element::Node(n) if n.is(Kind::UndefExpression) => None,
                         crate::cst::Element::Node(n) => {
-                            self.extract_node_string(*n).map(|k| (k, crate::cst::string_content_span(*n)))
+                            self.extract_node_string(*n).map(|k| (k.into(), crate::cst::string_content_span(*n)))
                         }
-                        crate::cst::Element::Word { text, span, .. } => Some((text.clone(), *span)),
+                        crate::cst::Element::Word { text, span, .. } => Some((text.to_string(), *span)),
                     });
                     continue;
                 }
@@ -417,7 +415,7 @@ impl<'a> Builder<'a> {
                 for (name, sel_span) in &attr_names {
                     // Getter (always present for ro/rw/lazy/rwp)
                     let getter_id = self.add_symbol(
-                        name.clone(),
+                        name.to_string(),
                         SymKind::Method,
                         node_to_span(node),
                         *sel_span,
@@ -431,7 +429,7 @@ impl<'a> Builder<'a> {
                     returns_own_keys: false,
                         },
                     );
-                    accessor_ids.push((name.clone(), getter_id));
+                    accessor_ids.push((name.to_string(), getter_id));
                     if return_type.is_some() {
                         self.symbols.edit(getter_id, |s| *s.flags |= crate::model::file_analysis::SymbolFlags::DECLARED_RETURN);
                     }
@@ -456,7 +454,7 @@ impl<'a> Builder<'a> {
                     // the invocant).
                     if is_rw {
                         let writer_id = self.add_symbol(
-                            name.clone(),
+                            name.to_string(),
                             SymKind::Method,
                             node_to_span(node),
                             *sel_span,
@@ -578,7 +576,7 @@ impl<'a> Builder<'a> {
                 for (name, sel_span) in &attr_names {
                     // Getter: no params, return type from default value (or None)
                     let getter_id = self.add_symbol(
-                        name.clone(),
+                        name.to_string(),
                         SymKind::Method,
                         node_to_span(node),
                         *sel_span,
@@ -592,7 +590,7 @@ impl<'a> Builder<'a> {
                     returns_own_keys: false,
                         },
                     );
-                    accessor_ids.push((name.clone(), getter_id));
+                    accessor_ids.push((name.to_string(), getter_id));
                     let getter_arm = self.slot_getter_return(name, *sel_span, default_value.clone());
                     self.record_framework_accessor_witness(
                         getter_id,
@@ -603,7 +601,7 @@ impl<'a> Builder<'a> {
                     );
                     // Setter: fluent, returns $self for chaining
                     let writer_id = self.add_symbol(
-                        name.clone(),
+                        name.to_string(),
                         SymKind::Method,
                         node_to_span(node),
                         *sel_span,
@@ -682,7 +680,7 @@ impl<'a> Builder<'a> {
                 for kind in kinds.iter().cloned() {
                     self.attr_projections.push(crate::model::file_analysis::AttrProjection {
                         class: pkg.clone(),
-                        attr: name.clone(),
+                        attr: name.to_string(),
                         kind,
                     });
                 }
@@ -697,7 +695,7 @@ impl<'a> Builder<'a> {
             }
             for (name, sel_span) in &attr_names {
                 let key_id = self.add_symbol(
-                    name.clone(),
+                    name.to_string(),
                     SymKind::HashKeyDef,
                     node_to_span(node),
                     *sel_span,
@@ -706,46 +704,11 @@ impl<'a> Builder<'a> {
                         is_dynamic: false,
                     },
                 );
-                if let Some((_, getter_id)) = accessor_ids.iter().find(|(n, _)| n == name) {
+                if let Some((_, getter_id)) = accessor_ids.iter().find(|(n, _)| **n == **name) {
                     self.pair_co_declared(*getter_id, key_id);
                 }
             }
         }
-    }
-
-    /// The `isa` option's resolved type in a `has`-style option tail
-    /// (the `isa` projection): the string-vocabulary + constraint-fold
-    /// resolution over the option pairs, taking the ARGUMENTS node
-    /// directly so the pattern dispatcher can project it per matched
-    /// capture. Falls back to `Moo` when the match-site
-    /// package has no recorded framework mode (a `Dancer2::Plugin` /
-    /// `MooX::Options` package whose `has` is still Moo-backed).
-    pub(crate) fn isa_type_in_option_tail(&mut self, args_node: Node<'a>) -> Option<StatedType> {
-        let mode = self
-            .current_package
-            .as_ref()
-            .and_then(|p| self.framework_modes.get(p))
-            .copied()
-            .unwrap_or(FrameworkMode::Moo);
-        if mode == FrameworkMode::MojoBase {
-            return None;
-        }
-        let args_children: Vec<Node<'a>> = if crate::cst::is_list_literal(args_node) {
-            crate::cst::children_without_trivia(args_node)
-        } else {
-            vec![args_node]
-        };
-        let first = args_children.iter().position(|c| c.is_named())?;
-        for (key, value) in self.has_option_pairs(&args_children[first + 1..]) {
-            if self.extract_element_string(&key).as_deref() != Some("isa") {
-                continue;
-            }
-            return match value {
-                crate::cst::Element::Node(n) => self.isa_spelled(n, mode),
-                crate::cst::Element::Word { text, .. } => self.isa_type_of_string(&text, mode),
-            };
-        }
-        None
     }
 
     /// Collect a call's option-tail pairs, regardless of surface form —
@@ -773,16 +736,17 @@ impl<'a> Builder<'a> {
     /// — no DSL vocabulary, just the syntactic shape. The plugin maps
     /// `(keyword, shape)` to behavior.
     pub(super) fn classify_value_shape(&self, node: Node<'a>) -> plugin::ValueShape {
+        let other = || plugin::ValueShape::Other(node.kind().to_string());
         match node.kind_of() {
             Kind::Number => plugin::ValueShape::Num(
                 node.utf8_text(self.source).unwrap_or("").to_string(),
             ),
-            Kind::StringLiteral | Kind::InterpolatedStringLiteral => {
-                plugin::ValueShape::Str(crate::cst::string_content_text(node, self.source).unwrap_or_default())
-            }
-            Kind::Bareword | Kind::AutoquotedBareword => {
-                plugin::ValueShape::Str(node.utf8_text(self.source).unwrap_or("").to_string())
-            }
+            Kind::StringLiteral | Kind::InterpolatedStringLiteral | Kind::AutoquotedBareword => match self.arg_text(node) {
+                Some(text) => plugin::ValueShape::Str(text),
+                None => other(),
+            },
+            Kind::Bareword => KnownText::word(node, self.source)
+                .map_or_else(other, plugin::ValueShape::Str),
             Kind::AnonymousHashExpression => {
                 // Pair-walk by POSITION (`cst::pairs` — separator-
                 // agnostic, per the fat-comma rule). Flattening to a token
@@ -817,22 +781,21 @@ impl<'a> Builder<'a> {
                     self.extract_string_list(node).into_iter().map(|(s, _)| s).collect(),
                 )
             }
-            _ => plugin::ValueShape::Other(node.kind().to_string()),
+            _ => other(),
         }
     }
 
     /// Extract a string from a bareword or string-literal node.
-    pub(super) fn extract_node_string(&self, node: Node<'a>) -> Option<String> {
+    pub(super) fn extract_node_string(&self, node: Node<'a>) -> Option<KnownText> {
         match node.kind_of() {
-            Kind::Bareword | Kind::AutoquotedBareword => node.utf8_text(self.source).ok().map(|s| s.to_string()),
-            Kind::StringLiteral | Kind::InterpolatedStringLiteral => crate::cst::string_content_text(node, self.source),
-            _ => None,
+            Kind::StringLiteral | Kind::InterpolatedStringLiteral => self.arg_text(node).filter(|t| !t.is_empty()),
+            _ => KnownText::word(node, self.source),
         }
     }
 
     /// A pair element's string: a `qw` word's text, or what
     /// [`Self::extract_node_string`] reads from a node.
-    pub(super) fn extract_element_string(&self, element: &crate::cst::Element<'a>) -> Option<String> {
+    pub(super) fn extract_element_string(&self, element: &crate::cst::Element<'a>) -> Option<KnownText> {
         match element {
             crate::cst::Element::Node(n) => self.extract_node_string(*n),
             crate::cst::Element::Word { text, .. } => Some(text.clone()),
@@ -844,7 +807,7 @@ impl<'a> Builder<'a> {
     pub(super) fn extract_element_names(&self, element: &crate::cst::Element<'a>) -> Vec<String> {
         match element {
             crate::cst::Element::Node(n) => self.extract_string_names(*n),
-            crate::cst::Element::Word { text, .. } => vec![text.clone()],
+            crate::cst::Element::Word { text, .. } => vec![text.to_string()],
         }
     }
 
@@ -873,16 +836,16 @@ impl<'a> Builder<'a> {
     /// constants read the same as a lone flag. The module itself is a
     /// `package` node, which the walk never strings.
     pub(super) fn extract_mojo_base_args(&self, node: Node<'a>) -> Vec<String> {
-        let args: Vec<String> = self.extract_arg_name_list(node).into_iter().map(|(s, _)| s).collect();
+        let args: Vec<String> = self.extract_arg_name_list(node).into_iter().map(|(s, _)| s.into()).collect();
         if args.is_empty() {
             // Fallback to standard extraction
             let (standard, _) = self.extract_use_import_list(node);
-            return standard.into_iter().map(|(text, _)| text).collect();
+            return standard.into_iter().map(|(text, _)| text.into()).collect();
         }
         args
     }
 
-    pub(super) fn extract_array_attr_names(&self, node: Node<'a>, names: &mut Vec<(String, Span)>) {
+    pub(super) fn extract_array_attr_names(&self, node: Node<'a>, names: &mut Vec<(KnownText, Span)>) {
         // Handle bare qw() node directly (e.g. as method arg)
         if node.is(Kind::QuotedWordList) {
             self.extract_qw_word_spans(node, names);
@@ -994,12 +957,12 @@ impl<'a> Builder<'a> {
 
     /// Feed Sub::Exporter member `(name, span)` pairs into the export surface
     /// (`export_ok`) and queue per-member sites for the ref pass.
-    pub(super) fn record_sub_exporter_members(&mut self, members: Vec<(String, Span)>) {
+    pub(super) fn record_sub_exporter_members(&mut self, members: Vec<(KnownText, Span)>) {
         let pkg = self.current_package.clone();
-        let names: Vec<String> = members.iter().map(|(n, _)| n.clone()).collect();
+        let names: Vec<String> = members.iter().map(|(n, _)| n.to_string()).collect();
         self.record_runtime_exports(names);
         for (name, span) in members {
-            self.note_export_member(name, span, pkg.clone());
+            self.note_export_member(name.into(), span, pkg.clone());
         }
     }
 
@@ -1013,13 +976,13 @@ impl<'a> Builder<'a> {
     /// bare is a literal name, not a folded constant). Fat-comma generator
     /// values (`\&gen`, `sub {...}`, `undef`) are skipped: only their keys are
     /// exports. Recurses into nested list/array nodes.
-    pub(super) fn sub_exporter_member_sites(&self, node: Node<'a>) -> Vec<(String, Span)> {
+    pub(super) fn sub_exporter_member_sites(&self, node: Node<'a>) -> Vec<(KnownText, Span)> {
         let mut out = Vec::new();
         self.collect_sub_exporter_members(node, &mut out);
         out
     }
 
-    pub(super) fn collect_sub_exporter_members(&self, node: Node<'a>, out: &mut Vec<(String, Span)>) {
+    pub(super) fn collect_sub_exporter_members(&self, node: Node<'a>, out: &mut Vec<(KnownText, Span)>) {
         match (crate::cst::literal_shape(node), node.kind_of()) {
             (Some(LiteralShape::Qw), _) => self.extract_qw_word_spans(node, out),
             (Some(LiteralShape::Str), _) => {
@@ -1028,9 +991,7 @@ impl<'a> Builder<'a> {
                 }
             }
             (None, Kind::Bareword | Kind::AutoquotedBareword) => {
-                if let Ok(text) = node.utf8_text(self.source) {
-                    out.push((text.to_string(), node_to_span(node)));
-                }
+                out.extend(KnownText::word(node, self.source).map(|word| (word, node_to_span(node))));
             }
             (Some(LiteralShape::HashRef), _) => {
                 // Generator hashref: keys are export names, values opaque.
@@ -1045,7 +1006,7 @@ impl<'a> Builder<'a> {
 
     /// Generator-hashref keys (`{ name => \&gen }`) → `(name, key-span)`. The
     /// key token carries the right span for a member ref; the value is opaque.
-    pub(super) fn collect_sub_exporter_hash_keys(&self, node: Node<'a>, out: &mut Vec<(String, Span)>) {
+    pub(super) fn collect_sub_exporter_hash_keys(&self, node: Node<'a>, out: &mut Vec<(KnownText, Span)>) {
         let mut children: Vec<Node<'a>> = Vec::new();
         crate::cst::flatten_list(crate::cst::literal_body(node), &mut children);
         let mut i = 0;
@@ -1072,7 +1033,7 @@ impl<'a> Builder<'a> {
     /// Walk a Sub::Exporter array/list, treating `name => <opaque>` fat-comma
     /// pairs by keeping the key and skipping the value, and bare `qw()` /
     /// string / bareword entries as standalone names.
-    pub(super) fn collect_sub_exporter_list_members(&self, list: Node<'a>, out: &mut Vec<(String, Span)>) {
+    pub(super) fn collect_sub_exporter_list_members(&self, list: Node<'a>, out: &mut Vec<(KnownText, Span)>) {
         let children = crate::cst::children_without_trivia(list);
         let mut i = 0;
         while i < children.len() {
@@ -1126,12 +1087,9 @@ impl<'a> Builder<'a> {
     /// A standalone export-name token (bareword / autoquoted bareword / string
     /// literal) → its literal name + span. Barewords are NOT constant-folded:
     /// an export name written bare is a literal name.
-    pub(super) fn sub_exporter_name_token(&self, node: Node<'a>) -> Option<(String, Span)> {
+    pub(super) fn sub_exporter_name_token(&self, node: Node<'a>) -> Option<(KnownText, Span)> {
         match node.kind_of() {
-            Kind::Bareword | Kind::AutoquotedBareword => node
-                .utf8_text(self.source)
-                .ok()
-                .map(|t| (t.to_string(), node_to_span(node))),
+            Kind::Bareword | Kind::AutoquotedBareword => KnownText::word(node, self.source).map(|word| (word, node_to_span(node))),
             Kind::StringLiteral | Kind::InterpolatedStringLiteral => crate::cst::string_value(node, self.source),
             _ => None,
         }
@@ -1219,11 +1177,6 @@ fn constraint_param_nodes<'a>(call_node: Node<'a>) -> Vec<Node<'a>> {
         }),
     }
     out
-}
-
-/// A bareword a fat comma quotes (`Dict[name => Str]`'s `name`): a string.
-fn autoquoted_text(node: Node, src: &[u8]) -> Option<String> {
-    node.is(Kind::AutoquotedBareword).then(|| node.utf8_text(src).ok().map(str::to_string)).flatten()
 }
 
 /// The constructor a re-parsed constraint string is: `Name[…]` and nothing
@@ -1345,7 +1298,7 @@ impl<'a> Builder<'a> {
     pub(super) fn fold_constraint(&mut self, node: Node<'_>, src: &[u8], from: Spelled) -> Option<StatedType> {
         if let Some(name) = bare_identifier_text(node, src) {
             let name = self.owned_constraint_name(name, node.start_position(), from)?;
-            return self.plugins.type_constraint_inner(&name, &[]).map(StatedType::from_plugin);
+            return self.plugins.type_constraint_inner(&name, &[]);
         }
         let call = match from {
             Spelled::InString => constraint_call(node)?,
@@ -1356,12 +1309,12 @@ impl<'a> Builder<'a> {
         let name = self.owned_constraint_name(name, call.start_position(), from)?;
         let params: Vec<plugin::ConstraintParam> = constraint_param_nodes(call)
             .into_iter()
-            .map(|el| match crate::cst::string_content_text(el, src).or_else(|| autoquoted_text(el, src)) {
+            .map(|el| match crate::cst::string_content_text(el, src).or_else(|| KnownText::word(el, src).filter(|_| el.is(Kind::AutoquotedBareword))) {
                 Some(string) => plugin::ConstraintParam { string: Some(string), ty: None },
-                None => plugin::ConstraintParam { string: None, ty: self.fold_constraint(el, src, from).map(StatedType::for_plugin) },
+                None => plugin::ConstraintParam { string: None, ty: self.fold_constraint(el, src, from) },
             })
             .collect();
-        self.plugins.type_constraint_inner(&name, &params).map(StatedType::from_plugin)
+        self.plugins.type_constraint_inner(&name, &params)
     }
 
     /// The name a constraint spelling asks the vocabulary under. A string is

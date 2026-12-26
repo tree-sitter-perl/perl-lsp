@@ -17,7 +17,7 @@ use crate::model::conventions::{name_match_key, split_qualified, split_qualified
 /// What a write folds to: the literal values written into the name.
 pub(super) enum Folded<'a> {
     /// The strings the name may hold (one per iteration for a loop binding).
-    Strings(Vec<String>),
+    Strings(Vec<KnownText>),
     /// The one callable written into it, as written: `sub {...}` or
     /// `\&name`. A reader takes it as if written at the read.
     Callable(Node<'a>),
@@ -51,7 +51,7 @@ pub(super) struct ConstTable<'a> {
     written: std::collections::HashSet<String>,
     /// One iteration of a loop binding, for a read that has to see the
     /// iterations one at a time (`Builder::per_iteration`).
-    pinned: Option<(Binding, String)>,
+    pinned: Option<(Binding, KnownText)>,
 }
 
 impl<'a> ConstTable<'a> {
@@ -141,7 +141,7 @@ impl<'a> Builder<'a> {
     }
 
     /// The constant string values `name` holds where `read` is.
-    pub(super) fn resolve_constant_strings(&self, name: &str, read: Node<'a>) -> Option<Vec<String>> {
+    pub(super) fn resolve_constant_strings(&self, name: &str, read: Node<'a>) -> Option<Vec<KnownText>> {
         if let Some((key, value)) = &self.consts.pinned {
             if self.consts.written.contains(&name_match_key(name, &PERL_SPELLINGS))
                 && self.const_key(name, read.start_position()) == *key
@@ -231,7 +231,7 @@ impl<'a> Builder<'a> {
     /// The one write: after `write` (the node the write belongs to), `name`
     /// folds to `values`. `None` (or an empty list) is a write the fold
     /// can't name, which clears it.
-    pub(super) fn write_constant(&mut self, name: &str, write: Node<'_>, values: Option<Vec<String>>) {
+    pub(super) fn write_constant(&mut self, name: &str, write: Node<'_>, values: Option<Vec<KnownText>>) {
         self.push_constant(name, write.end_position(), values.map(Folded::Strings), None, false);
     }
 
@@ -252,19 +252,19 @@ impl<'a> Builder<'a> {
 
     /// A loop's binding of `name`, one value per iteration, from `at` (where
     /// its body starts).
-    pub(super) fn write_iteration(&mut self, name: &str, at: Point, values: Vec<String>) {
+    pub(super) fn write_iteration(&mut self, name: &str, at: Point, values: Vec<KnownText>) {
         self.push_constant(name, at, Some(Folded::Strings(values)), None, true);
     }
 
     /// `write_constant` for a scalar bound to exactly one string literal,
     /// keeping the literal's span for rename.
-    pub(super) fn write_constant_literal(&mut self, name: &str, write: Node<'_>, value: String, source: Span) {
+    pub(super) fn write_constant_literal(&mut self, name: &str, write: Node<'_>, value: KnownText, source: Span) {
         self.push_constant(name, write.end_position(), Some(Folded::Strings(vec![value])), Some(source), false);
     }
 
     /// Bind the topic `$_` to `values` for the extent of `node`; the outer
     /// topic resumes at its end.
-    pub(super) fn with_topic(&mut self, node: Node<'a>, values: Vec<String>) {
+    pub(super) fn with_topic(&mut self, node: Node<'a>, values: Vec<KnownText>) {
         let outer = self.resolve_constant_strings("$_", node);
         self.push_constant("$_", node.start_position(), Some(Folded::Strings(values)), None, true);
         self.push_constant("$_", node.end_position(), outer.map(Folded::Strings), None, false);
