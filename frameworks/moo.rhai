@@ -25,6 +25,7 @@
 fn id() { "moo" }
 
 fn api() { 2 }
+fn language() { "perl" }
 
 // The base role engines this family ships: `use`-ing one makes the
 // consuming package a ROLE (is_role_package; the composer-mismatch
@@ -68,7 +69,7 @@ fn patterns() {
 ]
 (#any-of? @verb "has" "option"))
 `,
-            bind_args: #{ of: "args", names: ["attrs"] },
+            bind_args: #{ of: "args", names: #{ attrs: #{ from_start: 0 } } },
             projections: #{
                 attrs: ["list"],
                 args: ["args", "isa"],
@@ -287,7 +288,6 @@ fn plain_method(name, span, params, attr) {
             hide_in_outline: false,
             opaque_return: false,
             outline_label: (),
-            return_via_edge: (),
             attr: attr,
         }
     }

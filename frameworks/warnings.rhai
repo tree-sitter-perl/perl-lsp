@@ -5,6 +5,7 @@
 fn id() { "warnings" }
 
 fn api() { 2 }
+fn language() { "perl" }
 
 fn triggers() { [ #{ UsesModule: "warnings" } ] }
 

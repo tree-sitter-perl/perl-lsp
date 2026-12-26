@@ -31,6 +31,7 @@
 fn id() { "dbic-resultddl" }
 
 fn api() { 2 }
+fn language() { "perl" }
 
 fn triggers() {
     // Fire only where the DSL is actually in scope. In a plain DBIC
@@ -63,7 +64,7 @@ fn patterns() {
 ]
 (#any-of? @verb "col" "has_many" "belongs_to" "has_one" "might_have" "many_to_many"))
 `,
-            bind_args: #{ of: "args", names: ["name"] },
+            bind_args: #{ of: "args", names: #{ name: #{ from_start: 0 } } },
             projections: #{
                 name: ["str"],
             },

@@ -682,7 +682,7 @@ fn evict_witness_bag_keeps_pinned_drops_bag() {
     let syms_before: Vec<_> = fa.symbols.iter().map(|s| s.name.clone()).collect();
     let targets_before: Vec<_> =
         fa.refs.iter().map(|r| r.method_target().cloned()).collect();
-    let parents_before = fa.packages.clone();
+    let parents_before: std::collections::BTreeMap<_, _> = fa.package_parent_edges().map(|(p, ps)| (p.clone(), ps.to_vec())).collect();
     assert!(!refs_before.is_empty() && !syms_before.is_empty());
 
     fa.evict_witness_bag();
@@ -697,7 +697,7 @@ fn evict_witness_bag_keeps_pinned_drops_bag() {
     assert_eq!(refs_before, refs_after);
     assert_eq!(syms_before, syms_after);
     assert_eq!(targets_before, targets_after);
-    assert_eq!(parents_before, fa.packages);
+    assert_eq!(parents_before, fa.package_parent_edges().map(|(p, ps)| (p.clone(), ps.to_vec())).collect());
     // Idempotent.
     fa.evict_witness_bag();
     assert!(fa.bag_is_evicted());
@@ -2510,7 +2510,7 @@ fn receiver_gated_applies_on_exact_gate() {
     let pp: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
     let gated = ReceiverGated::new("Minion", 7u32);
     assert_eq!(
-        gated.resolve_for(Some("Minion"), &pp, None),
+        gated.resolve_for(Some("Minion"), &PackageTable::from(pp.clone()), None),
         GateResult::Applies(&7u32),
     );
 }
@@ -2522,7 +2522,7 @@ fn receiver_gated_applies_through_local_ancestry() {
     let gated = ReceiverGated::new("Minion", "payload");
     // A descendant resolves through the single `class_isa` walk.
     assert_eq!(
-        gated.resolve_for(Some("My::Minion"), &pp, None),
+        gated.resolve_for(Some("My::Minion"), &PackageTable::from(pp.clone()), None),
         GateResult::Applies(&"payload"),
     );
 }
@@ -2533,7 +2533,7 @@ fn receiver_gated_does_not_apply_for_unrelated_class() {
     let gated = ReceiverGated::new("Minion", 1u8);
     // A concrete, unrelated receiver is a settled negative — NOT untyped.
     assert_eq!(
-        gated.resolve_for(Some("Some::Other"), &pp, None),
+        gated.resolve_for(Some("Some::Other"), &PackageTable::from(pp.clone()), None),
         GateResult::DoesNotApply,
     );
 }
@@ -2542,8 +2542,8 @@ fn receiver_gated_does_not_apply_for_unrelated_class() {
 fn receiver_gated_untyped_for_unknown_receiver() {
     let pp: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
     let gated = ReceiverGated::new("Minion", 1u8);
-    assert_eq!(gated.resolve_for(None, &pp, None), GateResult::ReceiverUntyped);
-    assert_eq!(gated.resolve_for(Some(""), &pp, None), GateResult::ReceiverUntyped);
+    assert_eq!(gated.resolve_for(None, &PackageTable::from(pp.clone()), None), GateResult::ReceiverUntyped);
+    assert_eq!(gated.resolve_for(Some(""), &PackageTable::from(pp.clone()), None), GateResult::ReceiverUntyped);
 }
 
 // ---- %EXPORT_TAGS membership folds into the export surface (B-tag / NAV-B) ----
@@ -3551,14 +3551,14 @@ fn isa_walk_budget_bounds_a_pathological_chain() {
         parents.insert(format!("C{i}"), vec![format!("C{}", i + 1)]);
     }
     // Within budget: a normal chain resolves.
-    assert!(crate::model::file_analysis::class_isa("C0", "C10", &parents, None));
+    assert!(crate::model::file_analysis::class_isa("C0", "C10", &PackageTable::from(parents.clone()), None));
     // Past budget: the walk gives up instead of visiting 300 classes.
     assert!(
-        !crate::model::file_analysis::class_isa("C0", "C299", &parents, None),
+        !crate::model::file_analysis::class_isa("C0", "C299", &PackageTable::from(parents.clone()), None),
         "the visit budget must cut off a chain no real MRO produces"
     );
     // Self is always isa self, budget untouched.
-    assert!(crate::model::file_analysis::class_isa("C0", "C0", &parents, None));
+    assert!(crate::model::file_analysis::class_isa("C0", "C0", &PackageTable::from(parents.clone()), None));
 }
 
 /// DIVERGENT-CASE PIN, written BEFORE the walk engines collapse (the
@@ -3577,7 +3577,7 @@ fn deep_isa_chain_within_visit_budget_still_resolves() {
         parents.insert(format!("C{i}"), vec![format!("C{}", i + 1)]);
     }
     assert!(
-        crate::model::file_analysis::class_isa("C0", "C149", &parents, None),
+        crate::model::file_analysis::class_isa("C0", "C149", &PackageTable::from(parents.clone()), None),
         "depth 149 > the graph walker's 21, visits 150 < the isa budget 200: must hold"
     );
 }
@@ -4314,7 +4314,7 @@ fn a_scope_asks_its_index_for_facts_the_same_whoever_asks() {
         exports_of,
         program_of,
         imported_elsewhere,
-            identity, resolution_epoch, callable_ends, callable_never_completes, member_ends, get_cached_scoped,
+            identity, ancestry_identity, resolution_epoch, callable_ends, callable_never_completes, member_ends, get_cached_scoped,
             def_candidates, def_candidates_split, leaf_def_candidates, module_member_target, visible_def_candidates,
             visible_def_candidates_widening, candidate_defining_sub,
             candidate_defining_sub_in_package, bag_present, enriched_present, serves_enriched,
@@ -4376,7 +4376,7 @@ fn a_scope_asks_its_index_for_facts_the_same_whoever_asks() {
             _f: &mut dyn FnMut(&str, &Arc<CachedModule>, &Symbol) -> std::ops::ControlFlow<()>,
         ) {
         }
-        fn direct_children_of(&self, _c: &str) -> Vec<(String, String)> {
+        fn direct_children_of(&self, _c: &str) -> Vec<String> {
             Vec::new()
         }
         fn for_each_loader_shape(&self, _f: &mut dyn FnMut(&str, &InferredType)) {}
