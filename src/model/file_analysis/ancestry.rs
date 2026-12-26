@@ -575,9 +575,9 @@ impl FileAnalysis {
         want: MemberKind,
         module_index: Option<&dyn CrossFileLookup>,
     ) -> Vec<String> {
-        let defining = match self.resolve_member_key_in_ancestors(class_name, member.into(), module_index, want) {
-            Some(MethodResolution::Local { class, .. })
-            | Some(MethodResolution::CrossFile { class, .. }) => class,
+        let (defining, widened) = match self.resolve_member_key_in_ancestors(class_name, member.into(), module_index, want) {
+            Some(MethodResolution::Local { class, .. }) => (class, false),
+            Some(MethodResolution::CrossFile { class, widened, .. }) => (class, widened),
             None => return vec![class_name.to_string()],
         };
         let mut chain = Vec::new();
@@ -590,6 +590,11 @@ impl FileAnalysis {
             }
         });
         if chain.is_empty() { chain.push(class_name.to_string()); }
+        // An imported sub is declared by no ancestor, but by the module it
+        // came from. A same-leaf stand-in is only a guess at the class.
+        if !widened && !chain.contains(&defining) {
+            chain.push(defining);
+        }
         chain
     }
 
@@ -867,8 +872,76 @@ impl FileAnalysis {
         module_index: Option<&dyn CrossFileLookup>,
         want: MemberKind,
     ) -> Option<MethodResolution> {
+        self.resolve_declared_member(class_name, member, module_index, want).or_else(|| {
+            let callable = want.admits_decl(SymKind::Sub, None, self.member_spaces());
+            self.imported_in_ancestors(class_name, member.name().filter(|_| callable)?, module_index?)
+        })
+    }
+
+    fn resolve_declared_member(
+        &self,
+        class_name: &str,
+        member: MemberKey<'_>,
+        module_index: Option<&dyn CrossFileLookup>,
+        want: MemberKind,
+    ) -> Option<MethodResolution> {
         self.resolve_member_key_walk(class_name, member, module_index, want.legal())
             .or_else(|| self.resolve_member_key_walk(class_name, member, module_index, want.illegal_only()?))
+    }
+
+    /// The package whose sub a call of `name` on `class_name` runs, where
+    /// the class has it under that name by importing it from a module that
+    /// shows it: the call names that sub, not a member of the class.
+    pub fn method_import_origin(&self, class_name: &str, name: &str, module_index: Option<&dyn CrossFileLookup>) -> Option<String> {
+        if self.resolve_declared_member(class_name, MemberKey::Named(name), module_index, MemberKind::CALLABLE).is_some() {
+            return None;
+        }
+        match self.imported_in_ancestors(class_name, name, module_index?)? {
+            MethodResolution::Local { class, sym_id } => (self.symbol(sym_id).name == name).then_some(class),
+            MethodResolution::CrossFile { class, member, .. } => (member == name).then_some(class),
+        }
+    }
+
+    /// The sub `name` a class up `class_name`'s MRO imported: Perl looks a
+    /// method up in the package, where an import lands beside its own subs.
+    /// TODO(import-over-inherited; thread "Unify the solver and engine types"):
+    /// Perl runs a class's import before what
+    /// it inherits, unless the import was cleaned away
+    /// (`namespace::autoclean`, `no Moose`), which nothing records yet. So a
+    /// declared method answers first, wherever in the MRO it is.
+    fn imported_in_ancestors(&self, class_name: &str, name: &str, index: &dyn CrossFileLookup) -> Option<MethodResolution> {
+        let mut found = None;
+        self.for_each_ancestor_class(class_name, Some(index), |cls| {
+            found = self.imported_on_class(cls, name, index);
+            match found {
+                Some(_) => std::ops::ControlFlow::Break(()),
+                None => std::ops::ControlFlow::Continue(()),
+            }
+        });
+        found
+    }
+
+    /// The sub `name` the package `cls` imported, where it is declared: by
+    /// the module the `use` names, or by one that module took it from. Where
+    /// none shows it (XS, not installed, or made by the `use` itself:
+    /// `use Plack::Util::Accessor qw(app)`), the package still holds it, as
+    /// its own.
+    fn imported_on_class(&self, cls: &str, name: &str, index: &dyn CrossFileLookup) -> Option<MethodResolution> {
+        let from = |package: &str, name: &str| {
+            let candidates = index.visible_def_candidates(package, Acquire::Land);
+            let files = std::iter::once(self).chain(candidates.iter().map(|c| &*c.analysis));
+            imported_sub(files, package, name, index)
+        };
+        let mut seen: Vec<(String, String)> = Vec::new();
+        let mut hop = Some(from(cls, name)?);
+        while let Some((module, remote)) = hop {
+            if let Some(found) = self.method_resolution_on_class(&module, MemberKey::Named(&remote), Some(index), MemberKind::CALLABLE) {
+                return Some(found);
+            }
+            hop = from(&module, &remote).filter(|next| !seen.contains(next));
+            seen.push((module, remote));
+        }
+        Some(MethodResolution::CrossFile { class: cls.to_string(), member: name.to_string(), def_module: None, widened: false, flags: SymbolFlags::empty() })
     }
 
     fn resolve_member_key_walk(
@@ -1101,7 +1174,7 @@ impl FileAnalysis {
 
         // Local methods in this class
         for sym in self.symbols.every() {
-            if matches!(sym.kind, SymKind::Sub | SymKind::Method) {
+            if matches!(sym.kind, SymKind::Sub | SymKind::Method) && !sym.flags.stands_behind() {
                 if self.symbol_in_class(sym.id, class_name)
                     && !seen_names.contains(&sym.name)
                     && visible(sym)
@@ -1216,7 +1289,7 @@ impl FileAnalysis {
             for cached in idx.visible_def_candidates(class_name, Acquire::Land) {
                 let present = idx.symbols_present(&cached);
                 for sym in present.symbols().every() {
-                    if !matches!(sym.kind, SymKind::Sub | SymKind::Method) { continue; }
+                    if !matches!(sym.kind, SymKind::Sub | SymKind::Method) || sym.flags.stands_behind() { continue; }
                     if sym.package.as_deref() != Some(class_name) { continue; }
                     if seen_names.contains(&sym.name) { continue; }
                     if !visible(sym) { continue; }

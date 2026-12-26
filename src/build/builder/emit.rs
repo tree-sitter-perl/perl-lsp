@@ -915,12 +915,38 @@ impl<'a> Builder<'a> {
         })))
     }
 
+    /// What a `grep` block hands on of the element it is given: `$_` as its
+    /// test left it, where the test held (`grep { $_->isa('A') } @l` is a
+    /// list of `A`s). Laid in the block's scope, once the block is walked.
+    pub(super) fn keep_passed_element(&mut self, block: Node<'a>) {
+        use crate::model::witnesses::{Composite, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        let Some(call) = self.syntax.parent(block).filter(|c| c.field(Field::Callback) == Some(block)) else { return };
+        let Some(test) = crate::cst::grep_test(call) else { return };
+        let kept = kept_element(block);
+        self.narrow_kept(test, Span { start: test.end_position(), end: block.end_position() });
+        let topic = self.binding_key_in(crate::model::conventions::TOPIC_VARIABLE, kept.start, self.current_scope());
+        let element = Span { start: kept.start, end: kept.start };
+        for (at, payload) in [
+            (element, WitnessPayload::Edge(WitnessAttachment::Place(Box::new(crate::model::file_analysis::Place::variable(topic))))),
+            (
+                kept,
+                WitnessPayload::Composite(Box::new(Composite::Each {
+                    key: None,
+                    value: WitnessAttachment::Expr(element),
+                    form: crate::model::file_analysis::ListForm::Values,
+                })),
+            ),
+        ] {
+            self.push_witness(Witness { attachment: WitnessAttachment::Expr(at), source: WitnessSource::Builder("iteration".into()), payload, span: at });
+        }
+    }
+
     #[inline(never)]
     fn list_operator_payload(&mut self, node: Node<'a>) -> Option<crate::model::witnesses::WitnessPayload> {
         use crate::model::file_analysis::ListOp;
         use crate::model::witnesses::{ListEntry, WitnessAttachment, WitnessPayload};
         let source = self.list_entry(node.field(Field::List)?);
-        let op = match node.kind_of() {
+        let mut op = match node.kind_of() {
             Kind::SortExpression => ListOp::Sort,
             _ => match node.child(0)?.utf8_text(self.source).ok()? {
                 "map" => ListOp::Map,
@@ -936,6 +962,13 @@ impl<'a> Builder<'a> {
                     self.emit_expr_witness(pass);
                 }
                 Some(ListEntry { value: WitnessAttachment::Expr(node_to_span(pass)), gives: self.entry_gives(pass) })
+            }
+            // A `grep` is the `map` that gives its element where the block
+            // holds, and nothing where it does not.
+            ListOp::Grep if crate::cst::grep_test(node).is_some() => {
+                op = ListOp::Map;
+                let kept = kept_element(node.field(Field::Callback)?);
+                Some(ListEntry { value: WitnessAttachment::Expr(kept), gives: crate::model::file_analysis::EntryGives::List })
             }
             _ => None,
         };
@@ -1404,10 +1437,9 @@ impl<'a> Builder<'a> {
     /// A free call's `Invoke`: the callee as written, the local sub it
     /// resolved to (`None` = look it up across files), and its arguments.
     /// A free call's value where the callee is a sub of this file: its
-    /// `Invoke`. A callee this file doesn't define yet answers None, so the
-    /// node queues for `resolve_forward_expr_witnesses`: a sub defined
-    /// further down resolves locally there, and only what is still
-    /// unresolved is looked up across files.
+    /// `Invoke`. During the walk it answers None, so the node queues for
+    /// `resolve_forward_expr_witnesses`: a sub of the file resolves locally
+    /// there, and only what is still unresolved is looked up across files.
     fn local_function_payload(&mut self, node: Node<'a>) -> Option<crate::model::witnesses::WitnessPayload> {
         let called = self.called_sub_name(node)?;
         // Type::Tiny constraint constructor (`InstanceOf['Foo']`): the
@@ -1418,6 +1450,11 @@ impl<'a> Builder<'a> {
         // that knows whether a name it owns has an expressible inner.
         if let Some(c) = self.fold_constraint(node, self.source, super::frameworks::Spelled::Written) {
             return Some(c.into());
+        }
+        // Which declaration a name runs is known once the file is read: a
+        // later one may replace what is declared so far.
+        if !self.declarations_settled {
+            return None;
         }
         let sid = self.find_callee_symbol(&called, node.start_position())?;
         Some(self.call_invoke(node, called, Some(sid)))
@@ -1620,25 +1657,28 @@ impl<'a> Builder<'a> {
         for call in std::mem::take(&mut self.gate_calls) {
             self.emit_expr_witness(call);
         }
-        let queued = std::mem::take(&mut self.unresolved_expr_nodes);
         let classes = self.classes_spelled();
-        for node in queued {
-            // A later pass may have emitted the node since it queued (a gate
-            // names its call once every sub is declared).
-            let span = node_to_span(node);
-            if self.has_expression_witness(span) {
-                continue;
+        // A call's payload emits its arguments, which may queue in their turn.
+        let mut tried = std::collections::HashSet::new();
+        while !self.unresolved_expr_nodes.is_empty() {
+            for node in std::mem::take(&mut self.unresolved_expr_nodes) {
+                // A later pass may have emitted the node since it queued (a gate
+                // names its call once every sub is declared).
+                let span = node_to_span(node);
+                if !tried.insert(node.id()) || self.has_expression_witness(span) {
+                    continue;
+                }
+                let Some(payload) = self.expr_payload(node).or_else(|| self.imported_call_payload(node, &classes))
+                else {
+                    continue;
+                };
+                self.push_witness(Witness {
+                    attachment: WitnessAttachment::Expr(span),
+                    source: WitnessSource::Builder("expression".into()),
+                    payload,
+                    span,
+                });
             }
-            let Some(payload) = self.expr_payload(node).or_else(|| self.imported_call_payload(node, &classes))
-            else {
-                continue;
-            };
-            self.push_witness(Witness {
-                attachment: WitnessAttachment::Expr(span),
-                source: WitnessSource::Builder("expression".into()),
-                payload,
-                span,
-            });
         }
     }
 
@@ -1901,4 +1941,11 @@ impl<'a> Builder<'a> {
         }
         None
     }
+}
+
+/// Where what a `grep` block hands on is laid: its closing brace, which no
+/// expression spans, past everything the block runs.
+fn kept_element(block: Node<'_>) -> Span {
+    let end = block.end_position();
+    Span { start: Point { row: end.row, column: end.column.saturating_sub(1) }, end }
 }
