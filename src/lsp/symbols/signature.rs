@@ -143,12 +143,11 @@ fn cursor_in_string_or_autoquote(tree: &Tree, point: Point) -> bool {
 pub(super) fn dispatch_target_completions(
     analysis: &FileAnalysis,
     module_index: &ModuleIndex,
-    invocant: Option<&str>,
+    classes: &crate::model::file_analysis::ReceiverClasses,
     method_name: &str,
     point: Point,
     tree: &Tree,
 ) -> Vec<CompletionCandidate> {
-    let classes = analysis.invocant_text_classes(invocant, point, Some(module_index));
 
     // Quote-aware insert_text. Three cases:
     //   * cursor inside a string_literal (`->emit('|')`) — the quotes
@@ -178,7 +177,7 @@ pub(super) fn dispatch_target_completions(
             let SymbolDetail::Handler { params, .. } = &seen.sym.detail else { return };
             let display: Vec<String> = params
                 .iter()
-                .filter(|p| !p.is_invocant)
+                .filter(|p| !p.is_invocant())
                 .map(|p| p.name.clone())
                 .collect();
             acc.entry(seen.spelled()).or_insert((display, seen.provenance.to_string()));
@@ -197,7 +196,7 @@ pub(super) fn dispatch_target_completions(
             // Handler kind flows to CompletionItemKind::EVENT via
             // `fa_completion_kind` — consistent with outline and hover.
             kind: FaSymKind::Handler,
-            detail: Some(detail),
+            detail: Some(detail.into()),
             // Bare inside quotes / autoquote, quoted otherwise — see
             // `needs_quotes` above. Accepting the suggestion lands
             // correct source text regardless of where the cursor was.
@@ -226,7 +225,7 @@ pub(super) fn refs_at_point_matching<'a>(
     point: Point,
     pred: impl Fn(&crate::model::file_analysis::Ref) -> bool,
 ) -> Option<Vec<&'a crate::model::file_analysis::Ref>> {
-    let out: Vec<&crate::model::file_analysis::Ref> = analysis.refs().iter()
+    let out: Vec<&crate::model::file_analysis::Ref> = analysis.refs().every()
         .filter(|r| span_contains_point(&r.span, point) && pred(r))
         .collect();
     if out.is_empty() { None } else { Some(out) }
@@ -309,7 +308,7 @@ pub(super) fn dispatch_target_items_for(
     use crate::model::file_analysis::SymbolDetail;
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut out: Vec<CompletionItem> = Vec::new();
-    let mut emit = |handler: crate::model::file_analysis::HandlerSeen<'_>| {
+    let emit = |handler: crate::model::file_analysis::HandlerSeen<'_>| {
         let sym = handler.sym;
         let SymbolDetail::Handler { .. } = &sym.detail else { return };
         let name = handler.spelled();
@@ -427,7 +426,7 @@ fn dispatch_info_for_enclosing_call(
     };
 
     // First DispatchCall ref whose span is contained by this call.
-    for r in analysis.refs() {
+    for r in analysis.refs().every() {
         let RefKind::DispatchCall { dispatcher, .. } = &r.kind else { continue };
         if !span_contains_span(&call_start, &r.span) { continue; }
         let Some(key) = r.handler_key() else { continue };
@@ -476,7 +475,7 @@ fn string_dispatch_signature_for(
 
         let display: Vec<&ParamInfo> = params
             .iter()
-            .filter(|p| !p.is_invocant)
+            .filter(|p| !p.is_invocant())
             .collect();
         let labels: Vec<String> = display.iter()
             .map(|p| match &p.default {
@@ -673,7 +672,7 @@ pub fn signature_help(
                 &call_ctx.name,
                 name,
                 call_ctx.active_param,
-                point,
+                call_ctx.invocant_point(point),
             ) {
                 return Some(sig);
             }
@@ -701,7 +700,7 @@ fn native_signature_help(
             &call_ctx.name,
             call_ctx.is_method,
             call_ctx.invocant.as_deref(),
-            point,
+            call_ctx.invocant_point(point),
             Some(module_index),
         )
         .into_iter()
@@ -719,22 +718,12 @@ fn native_signature_help(
                     };
                     // Skip the invocant — its type is obvious (covers
                     // plugin-marked invocants like a helper's `$c`).
-                    if p.is_invocant {
+                    if p.is_invocant() {
                         return base;
                     }
-                    // Cross-file: the pre-resolved param types. Local: the
-                    // type the parameter is declared to take; with no
-                    // declaration, what the body makes of it at its end,
-                    // through the witness bag so framework + branch + arity
-                    // rules refine the answer. A type that says nothing is
-                    // not shown, from either.
-                    let ty = match &sig_info.param_types {
-                        Some(types) => types.get(i).cloned().flatten(),
-                        None => analysis
-                            .param_declared_type(p, Some(module_index))
-                            .or_else(|| analysis.inferred_type_via_bag_ctx(&p.name, crate::model::witnesses::ReadPoint::position(sig_info.body_end), Some(module_index))),
-                    };
-                    if let Some(ty) = ty.filter(InferredType::is_known) {
+                    // A type that says nothing is not shown.
+                    let ty = analysis.taken_type(&sig_info, i, Some(module_index));
+                    if let Some(ty) = ty.and_then(crate::model::file_analysis::Shown::known) {
                         format!("{}: {}", base, analysis.render_type(&ty))
                     } else {
                         base

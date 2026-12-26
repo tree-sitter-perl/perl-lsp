@@ -22,11 +22,12 @@ use std::path::PathBuf;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Layer {
     Util = 0,
-    Model = 1,
-    Cst = 2,
-    Build = 3,
-    Index = 4,
-    Lsp = 5,
+    Solver = 1,
+    Model = 2,
+    Cst = 3,
+    Build = 4,
+    Index = 5,
+    Lsp = 6,
 }
 
 /// Top-level path segment → layer. `crate::build::builder::…` resolves
@@ -34,6 +35,7 @@ enum Layer {
 fn layer_of_segment(seg: &str) -> Option<Layer> {
     Some(match seg {
         "util" => Layer::Util,
+        "solver" => Layer::Solver,
         "model" => Layer::Model,
         "cst" => Layer::Cst,
         "build" => Layer::Build,
@@ -69,7 +71,7 @@ fn source_files() -> Vec<(PathBuf, Layer, String)> {
             "cst" => Layer::Cst,
             _ => panic!(
                 "unassigned module src/{stem}.rs — place it in a layer directory \
-                 (util/ model/ cst build/ index/ lsp/)"
+                 (util/ solver/ model/ cst build/ index/ lsp/)"
             ),
         };
         out.push((path, layer, stem));
@@ -161,6 +163,41 @@ fn util_tier_is_std_only() {
     assert!(violations.is_empty(), "util-tier violations:\n{}", violations.join("\n"));
 }
 
+/// The solver's charter is stricter than down-only too: it names no crate
+/// module but itself and util, so the engine's types never leak into it
+/// and what it needs of the engine arrives through `EngineRules`.
+#[test]
+fn solver_layer_names_only_util() {
+    let mut violations = Vec::new();
+    for (f, layer, _module) in source_files() {
+        if layer != Layer::Solver {
+            continue;
+        }
+        let text = fs::read_to_string(&f).expect("read source");
+        for target in crate_refs(&text) {
+            if !matches!(target.as_str(), "solver" | "util") {
+                violations.push(format!("{} names crate::{target} — the solver names only itself and util", f.display()));
+            }
+        }
+    }
+    assert!(violations.is_empty(), "solver-layer violations:\n{}", violations.join("\n"));
+}
+
+/// A persisted Surface is stamped with the sources that decide its content
+/// (build.rs): the model and every layer under it. One left out keeps
+/// serving surfaces an older build of that layer computed.
+#[test]
+fn surfaces_are_stamped_by_the_model_and_every_layer_under_it() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let build = fs::read_to_string(root.join("build.rs")).expect("read build.rs");
+    let list = build.lines().find(|l| l.contains("for layer in [")).expect("the surface lane's layers");
+    for (f, layer, _module) in source_files() {
+        let dir = f.strip_prefix(root.join("src")).ok().and_then(|p| p.iter().next()).expect("src/<layer>").to_string_lossy();
+        let named = list.contains(&format!("\"src/{dir}\""));
+        assert_eq!(named, layer <= Layer::Model, "src/{dir} in build.rs's surface lane");
+    }
+}
+
 /// Rule: every `crate::X` reference points at the same layer or lower.
 #[test]
 fn imports_flow_down_only() {
@@ -193,7 +230,7 @@ fn imports_flow_down_only() {
 fn model_layer_cannot_walk_trees() {
     let mut violations = Vec::new();
     for (f, layer, _module) in source_files() {
-        if layer != Layer::Model {
+        if !matches!(layer, Layer::Model | Layer::Solver) {
             continue;
         }
         let text = fs::read_to_string(&f).expect("read source");
@@ -269,7 +306,7 @@ fn grammar_stays_in_the_builder_layer() {
 /// that pins an unstripped `FileAnalysis` resident must appear here with a
 /// reason its residency is bounded. The stripped alternatives
 /// (`register_symbols_stripping` / `register_workspace_stripping` /
-/// `prepare_pack_parts` / `prepare_workspace_parts` + the deferred writer
+/// `prepare_pack_parts` / `workspace_parts` + the deferred writer
 /// halves) are the DEFAULT for anything bulk — a new call site of the APIs
 /// below compiles and passes every functional test while silently
 /// re-pinning the gigabytes the eviction axes strip (the chromium 20 GB
@@ -413,21 +450,22 @@ fn inferred_type_has_no_production_caller() {
 
 /// A recursion is read by opening it (`Held::open`, the drills): its
 /// equations and back-references mean nothing outside the recursion that
-/// binds them, so nothing outside the type's own module names them. The
-/// compiler holds the reads (`Held::term` and `Recursion`'s accessors are
-/// module-private); this holds the patterns
-/// (`docs/adr/structural-shapes.md`).
+/// binds them, so nothing outside the type's own modules (`solver/value/`,
+/// and `model/file_analysis/` which lowers and reads it) names them. The
+/// compiler keeps the fields private to `solver::value`; `Held::term` and
+/// `Recursion`'s accessors are crate-visible for those readers, so this
+/// holds the patterns (`docs/adr/structural-shapes.md`).
 #[test]
 fn a_recursion_is_named_only_by_the_type_module() {
     let files: Vec<(String, String)> = source_files()
         .into_iter()
         .map(|(path, _, _)| (path.to_string_lossy().to_string(), fs::read_to_string(&path).unwrap()))
-        .filter(|(rel, _)| !rel.contains("model/file_analysis/") && !rel.ends_with("layering_tests.rs"))
+        .filter(|(rel, _)| !rel.contains("model/file_analysis/") && !rel.contains("solver/value/") && !rel.ends_with("layering_tests.rs"))
         .collect();
     let seen = count_lines(&files, &|l| {
         ["::Rec(", "::RecVar(", "RecVar(", "DefIndex", "Recursion {"].iter().any(|n| l.contains(n))
     });
-    assert!(seen.is_empty(), "a recursion's internals named outside model/file_analysis: {seen:?}");
+    assert!(seen.is_empty(), "a recursion's internals named outside its type's modules: {seen:?}");
 }
 
 /// A type query is answered with the index the asker holds: a chain
@@ -438,7 +476,7 @@ fn a_recursion_is_named_only_by_the_type_module() {
 /// Count-exact, shrink-only.
 #[test]
 fn type_queries_take_the_askers_index() {
-    const ENTRIES: &[&str] = &["inferred_type_via_bag_ctx", "sub_return_type_at_arity_ctx", "symbol_return_type_via_bag_ctx"];
+    const ENTRIES: &[&str] = &["variable_type_whole", "variable_top", "sub_return_type_at_arity_ctx", "symbol_return_type_via_bag_ctx"];
     const SITES: &[(&str, usize, &str)] = &[
         ("model/file_analysis/queries.rs", 2, "the `#[cfg(test)]` wrappers `inferred_type_via_bag` and `sub_return_type_at_arity`"),
         ("model/file_analysis/class_queries.rs", 1, "`symbol_return_type_stated`: what the file states, for the Surface, descent and the cross-file chase"),
@@ -474,6 +512,48 @@ fn type_queries_take_the_askers_index() {
     assert_eq!(found, want, "a type query passes no index: hand it the asker's (`Some(idx)`), or add the site with the reason it reads one file alone");
 }
 
+/// A whole read types every slot of the value, so a reader that asks one
+/// per reference costs the size of the value times the references to it. It
+/// is asked for by name, and the reader that needs only the value's top asks
+/// for that (`Top`), which has no slots to read. This pins every whole read,
+/// with what it does with the slots.
+#[test]
+fn a_whole_read_says_why() {
+    const SITES: &[(&str, usize, &str)] = &[
+        ("build/cursor_sentinel.rs", 1, "cursor time: member completion goes on into the value"),
+        ("index/resolve/hierarchy.rs", 1, "a member's receiver, whose slot the member may be"),
+        ("lsp/cli/query.rs", 4, "`--type-at` and `--dump-package` print the type"),
+        ("lsp/cursor_context.rs", 4, "cursor time: key completion offers the slots"),
+        ("lsp/symbols/completion.rs", 1, "whether a variable suits a parameter's type, slots included"),
+        ("lsp/symbols/hover.rs", 1, "hover shows the receiver's own arguments"),
+        ("model/file_analysis/callee.rs", 1, "a list's length, which a slot that never finishes moves"),
+        ("model/file_analysis/child_contracts.rs", 1, "a value handed to a parent's method"),
+        ("model/file_analysis/class_queries.rs", 3, "a member's declared type, shown or gone into"),
+        ("model/file_analysis/completion.rs", 1, "a parameter's type, shown"),
+        ("model/file_analysis/cross_file.rs", 1, "a parameter's type, shown"),
+        ("model/file_analysis/enrichment.rs", 2, "a load's config; the arms a message names, once there is one"),
+        ("model/file_analysis/hover.rs", 2, "the type, shown"),
+        ("model/file_analysis/invocants.rs", 2, "a test-only entry, and an invocant's value, whose member is read on"),
+        ("model/file_analysis/queries.rs", 9, "the whole entries and their test-only spellings"),
+        ("model/file_analysis/shown.rs", 1, "the return's arms, shown"),
+        ("model/file_analysis/type_hints.rs", 1, "the type, shown"),
+        ("model/surface.rs", 1, "a load's config, kept in the surface"),
+        ("model/witnesses/registry.rs", 5, "the registry's own: the default entries, and what `Whole` does"),
+    ];
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+    let files: Vec<(String, String)> = source_files()
+        .into_iter()
+        .map(|(path, _, stem)| (path.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/"), stem.to_string(), path))
+        .filter(|(rel, stem, _)| !stem.ends_with("_tests") && !stem.ends_with("_test") && stem != "tests" && !rel.contains("/tests/"))
+        .map(|(rel, _, path)| (rel, without_test_modules(&code_only(&fs::read_to_string(&path).unwrap()))))
+        .collect();
+    let seen = count_lines(&files, &|l| {
+        [".variable_type_whole(", ".expr_type_whole(", ".place_type_whole(", "Reads::Whole"].iter().any(|n| l.contains(n))
+    });
+    let drift = allowlist_drift("a whole read", &seen, SITES);
+    assert!(drift.is_empty(), "ask for the top (`variable_top`, `expr_top`, `place_top`), or add the site with what it does with the slots:\n{}", drift.join("\n"));
+}
+
 /// The build reads no type: it records syntax, edges and witnesses, and a
 /// type is the registry's answer at the read, with the asker's index
 /// (`docs/adr/bag-canonical.md`). A build that asks the registry answers
@@ -485,18 +565,19 @@ fn the_build_reads_no_type() {
     const ENTRIES: &[&str] = &[
         "ReducerRegistry",
         "ReducerQuery",
-        "query_variable_type",
         "query_variable_place",
         "query_place_type",
         "query_sub_return_type",
         "inferred_type_via_bag",
-        "inferred_type_via_bag_ctx",
+        "variable_type_whole",
+        "variable_top",
         "sub_return_type_at_arity",
         "sub_return_type_at_arity_ctx",
         "symbol_return_type_stated",
         "symbol_return_type_via_bag_ctx",
-        "expr_type_at_span",
-        "method_call_return_type_via_bag",
+        "expr_type_whole",
+        "expr_top",
+        "call_top",
         "find_method_return_type",
     ];
     const SITES: &[(&str, usize, &str)] = &[
@@ -539,6 +620,161 @@ fn the_build_reads_no_type() {
     assert_eq!(found, want, "the build asks for a type: record an edge or a witness the registry opens at the read, never the answer");
 }
 
+/// One lattice (unification layer 5): code that computes with a type —
+/// receivers, dispatch, key owners, narrowing, the lints they decide, packs
+/// and plugin declarations — asks a question the solver answers (a method on
+/// its value) instead of destructuring the engine's type, and only
+/// presentation (hover, inlay, labels, diagnostic wording) reads the closed
+/// answer, as a `Shown` that names no type outside `shown.rs`. This counts
+/// the lines outside `src/solver/` that name the type (`InferredType`, the
+/// solver's `Value` spelled with the engine's kinds) or destructure it, per file, so each port group shrinks its entries and none
+/// grows. Asking the registry for an answer is not counted: the bag speaking
+/// the solver's form is its own layer, and counting the asks would push a
+/// reader past the registry. The groups are in
+/// `/mnt/project-files/unification/reader-census-2026-12-21.md`.
+/// Count-exact, shrink-only.
+#[test]
+fn only_the_solver_and_presentation_destructure_types() {
+    // The engine's own vocabulary (the lattice the solver absorbs), and the one
+    // file that reads an answer back to write it (`Shown`).
+    const OWNED: &[&str] =
+        &["model/file_analysis/types.rs", "model/file_analysis/list_reads.rs", "model/file_analysis/shown.rs"];
+    const SITES: &[(&str, usize, &str)] = &[
+        ("build/cursor_sentinel.rs", 4, "(a) receivers and dispatch: the pack cursor's receiver; the domain slot is (d) completion by expected type"),
+        ("build/plugin/mod.rs", 11, "(c) packs and the plugin API's declarations"),
+        ("build/plugin/rhai_host.rs", 33, "(c) packs and the plugin API's declarations: the type constructors the plugin engine registers"),
+        ("index/module_index/lookup.rs", 1, "(c) packs and the plugin API's declarations: loader shapes"),
+        ("index/module_index/queries.rs", 1, "(a) receivers and dispatch: a cached sub return"),
+        ("index/module_index/mod.rs", 1, "(a) receivers and dispatch: the test-only cached sub return's import"),
+        ("lsp/cursor_context.rs", 6, "(a) receivers and dispatch: completion's receiver"),
+        ("lsp/cursor_slot.rs", 5, "(d) completion by expected type"),
+        ("lsp/cli/query.rs", 1, "minted payloads: layer 4 (the bag speaks it) (`--dump-package` lists the writes whose payload is a type)"),
+        ("lsp/plugin_cli.rs", 2, "minted payloads: layer 4 (the bag speaks it) (`--plugin-run` prints the payloads a plugin added)"),
+        ("lsp/symbols/completion.rs", 3, "(d) completion by expected type; member completion on a receiver is (a) receivers and dispatch"),
+        ("lsp/symbols/diagnostics.rs", 1, "a warning names the arms the model decided on: presentation, inline"),
+        ("lsp/symbols/hover.rs", 1, "(a) receivers and dispatch: hover picks the receiver's arm and substitutes a template"),
+        ("lsp/symbols/mod.rs", 1, "a re-export"),
+        ("model/file_analysis/child_contracts.rs", 5, "(b) key owners, narrowing and the lints they decide: the arms a child hands its parent's code"),
+        ("model/file_analysis/class_queries.rs", 8, "(a) receivers and dispatch; misplaced writes and field domains are (b) key owners, narrowing and the lints they decide"),
+        ("model/file_analysis/completion.rs", 5, "(d) completion by expected type: signature param types and what a parameter takes"),
+        ("model/file_analysis/cross_file.rs", 4, "(a) receivers and dispatch: a cross-file sub's return; loader shapes are (c) packs and the plugin API's declarations"),
+        ("model/file_analysis/dispatch.rs", 4, "(b) key owners, narrowing and the lints they decide: deref verdicts and guard predicates; receiver owners are (a) receivers and dispatch"),
+        ("model/file_analysis/enrichment.rs", 5, "(b) key owners, narrowing and the lints they decide: guard redundancy, deref verdicts; loader config params are (c) packs and the plugin API's declarations"),
+        ("model/file_analysis/hover.rs", 1, "hover applies the use to the read (`used`): (b) key owners, narrowing and the lints they decide"),
+        ("model/file_analysis/invocants.rs", 21, "(a) receivers and dispatch: the invocant ladder and dispatch projections (+1 the object `shift` and `$_[0]` read while it is still first)"),
+        ("model/file_analysis/mod.rs", 5, "the `DefNameOf`, `KTerm`, `Keyer` and `Lower` aliases and plugin loader config ((c) packs and the plugin API's declarations)"),
+        ("model/file_analysis/queries.rs", 20, "(a) receivers and dispatch: the query front doors shape their answers"),
+        ("model/file_analysis/top.rs", 4, "(a) receivers and dispatch: `Top` holds an answer and passes its questions on"),
+        ("model/file_analysis/recursion.rs", 5, "the engine's aliases for the solver's recursion types: go with the alias at layer 6"),
+        ("model/file_analysis/solver_rules.rs", 23, "the typed bridge: deleted at layer 6 (the engine-kind rules)"),
+        ("model/surface.rs", 9, "the stored form: layer 6"),
+        ("model/file_analysis/edge_systems.rs", 2, "the stored form: layer 6 (a place is passed: which type is no matter)"),
+        ("model/witnesses/index_reads.rs", 2, "(c) packs and the plugin API's declarations: loader shapes"),
+        ("model/witnesses/lazy.rs", 3, "minted payloads and literal types: layer 4 (the bag speaks it)"),
+        ("model/witnesses/mod.rs", 2, "minted payloads and literal types: layer 4 (the bag speaks it)"),
+        ("model/witnesses/mutation_extension.rs", 97, "engine value rules: layer 3 (one join, write, part read) (the write; +1 typing the right sides a write looks into)"),
+        ("model/witnesses/query.rs", 9, "engine value rules: layer 3 (one join, write, part read) (+2 the object a sub is asked to be called on, and what is first in its `@_` then)"),
+        ("model/witnesses/reducers.rs", 105, "engine value rules: layer 3 (one join, write, part read) (+1 a branch nothing types leaves a call of unknown count open)"),
+        ("model/witnesses/registry.rs", 404, "engine value rules: layer 3 (one join, write, part read); payload reads: layer 4 (+5 `HeldRun`: the values a run of calls may write, whether one is anything at all, and what stood under them; +2 `Filling`: the body a call's receivers are looked for in, and the case it is given; +14 `RoundCall`: arguments held as unknowns, what a call reads of it, and the top a further one takes; +1 `edge_row`: what takes a row's answer down; +7 `held_at`: what a write put under the keys asked for; +4 the read a later one continues from: what it is told, and whether writes are laid over it; +1 `asks_itself`: a stored system that says nothing but its own question; +1 `force_crowds`: the value whose fullest slots are typed)"),
+        ("model/witnesses/solver/engine.rs", 107, "the typed bridge: deleted at layer 6 (+6 what an answer names: whether it names an open system, which names still settle, the one name many stand as; +2 `Closed::Lazy`: which right sides a write looks into; +1 `opened_closed`: the store read as a type)"),
+        ("model/witnesses/solver/mod.rs", 5, "the typed bridge: deleted at layer 6"),
+        ("model/witnesses/solver/equations.rs", 5, "the stored form: layer 6 (what a digest hashes of each equation)"),
+        ("model/witnesses/solver/stored.rs", 24, "the stored form: layer 6"),
+        ("model/witnesses/stated.rs", 10, "the form the bag holds a type in (`BagType`) and what opens a stated one: layer 6"),
+        ("model/witnesses/types.rs", 28, "minted payloads and literal types: layer 4 (the bag speaks it) (the payload enum)"),
+    ];
+
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    for (path, layer, stem) in source_files() {
+        let rel = path.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/");
+        if layer == Layer::Solver || OWNED.contains(&rel.as_str()) || stem == "tests" || rel.contains("/tests/") {
+            continue;
+        }
+        let code = without_test_modules(&code_only(&fs::read_to_string(&path).unwrap()));
+        // The solver's value is told from serde's by what the file imports.
+        // Any import of the module counts, an alias of it included.
+        let names_value = ["solver::value", "solver::Value", "solver as "].iter().any(|i| code.contains(i));
+        let n = code
+            .lines()
+            .filter(|l| {
+                let words: Vec<&str> = l.split(|c: char| !(c.is_alphanumeric() || c == '_')).collect();
+                words.contains(&"InferredType")
+                    || words.contains(&"EngineKinds")
+                    || (names_value && words.contains(&"Value") && !l.contains("json::Value"))
+            })
+            .count();
+        if n > 0 {
+            seen.insert(rel, n);
+        }
+    }
+    let drift = allowlist_drift("types destructured outside the solver and presentation", &seen, SITES);
+    assert!(drift.is_empty(), "{}", drift.join("\n"));
+}
+
+/// A label is the end of the line: `Shown` keeps the answer it was read from
+/// to itself, so nothing that prints a type can hand one back to a query, a
+/// dispatch or the solver. Privacy holds the field; this holds the file, the
+/// one place that could write a way out: no signature there answers a type, no
+/// conversion or dereference leads back to one, and no field exposes it.
+#[test]
+fn a_shown_type_has_no_way_back() {
+    const TYPES: &[&str] = &["InferredType", "ParametricType", "Value", "Held", "Seq", "Recursion", "EngineKinds"];
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/model/file_analysis/shown.rs");
+    let code = without_test_modules(&code_only(&fs::read_to_string(path).unwrap()));
+    let names = |text: &str| text.split(|c: char| !(c.is_alphanumeric() || c == '_')).any(|w| TYPES.contains(&w));
+    let mut out: Vec<String> = Vec::new();
+    // What a function answers, a closure handed in included.
+    for (at, _) in code.match_indices("->") {
+        let answer = code[at..].split(['{', ';']).next().unwrap();
+        if names(answer.split("where").next().unwrap()) {
+            out.push(answer.trim().to_string());
+        }
+    }
+    for line in code.lines().map(str::trim) {
+        let leaves = line.starts_with("impl")
+            && line.split_once(" for ").is_some_and(|(what, whom)| {
+                names(whom) || ["Deref", "AsRef", "Borrow", "Into", "Serialize"].iter().any(|t| what.contains(t))
+            });
+        let exposes = (line.starts_with("pub") && !line.contains("fn ") && !line.starts_with("pub use")) && names(line);
+        if (leaves || exposes) && line != "pub struct Shown(InferredType);" {
+            out.push(line.to_string());
+        }
+    }
+    assert!(out.is_empty(), "a type leaves the display form: {out:#?}");
+}
+
+/// A type a source site states (`Stated`), and the form the bag holds it in
+/// (`BagType`), are closed to everything outside the model: the compiler
+/// refuses an opener. The plugin API still speaks the raw value, so its two
+/// crossings are public, and every caller of one is counted here:
+/// count-exact, shrink-only (`TODO(plugin-stated-types)`).
+#[test]
+fn stated_types_cross_the_plugin_api_at_counted_sites() {
+    const PLUGIN: &[(&str, usize, &str)] = &[
+        ("build/builder/frameworks.rs", 3, "a constraint's inner type as the plugin's vocabulary answers it, bare and under parameters; a nested constraint handed to it as a parameter"),
+        ("build/builder/narrowing.rs", 1, "the type a plugin says a passed check proves"),
+        ("build/builder/pattern_dispatch.rs", 1, "an accessor's `isa`, handed to the plugin"),
+        ("build/builder/plugin_emit.rs", 2, "the return a plugin declares for a method, and for a sub"),
+        ("build/plugin/mod.rs", 1, "the return an override states"),
+    ];
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut crossings: HashMap<String, usize> = HashMap::new();
+    for (path, _layer, stem) in source_files() {
+        let rel = path.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/");
+        if stem == "tests" || rel.contains("/tests/") || rel == "layering_tests.rs" || rel == "model/witnesses/stated.rs" {
+            continue;
+        }
+        let code = without_test_modules(&code_only(&fs::read_to_string(&path).unwrap()));
+        let n = code.matches("for_plugin").count() + code.matches("from_plugin").count();
+        if n > 0 {
+            crossings.insert(rel, n);
+        }
+    }
+    let drift = allowlist_drift("stated types crossing the plugin API", &crossings, PLUGIN);
+    assert!(drift.is_empty(), "{}", drift.join("\n"));
+}
+
 /// `Never` is a projection of the effect lane, made where the registry
 /// answers an expression or a call and nowhere else (`docs/adr/cfg-tier.md`
 /// §Effects, §Unbinding). A builtin row, a declared type, a plugin override or a
@@ -547,8 +783,7 @@ fn the_build_reads_no_type() {
 #[test]
 fn never_is_made_only_by_the_registry() {
     const SITES: &[(&str, usize, &str)] = &[
-        ("model/witnesses/registry.rs", 4, "an expression that states it leaves; a call whose callee cannot come back; a read of a name a write unbound; the solver's least value an equation set aside reads for a name that answered nothing"),
-        ("model/file_analysis/queries.rs", 1, "the call arms of `expr_type_at_span`, which read a call's return beside the registry"),
+        ("model/witnesses/registry.rs", 5, "an expression that states it leaves; a join's arm that no path comes out of; a call whose callee cannot come back; a read of a name a write unbound; the solver's least value an equation set aside reads for a name that answered nothing"),
     ];
     let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut found: Vec<(String, usize)> = Vec::new();
@@ -620,11 +855,13 @@ fn a_narrow_axis_view_is_never_asked_a_bag_question() {
     // `SubInfo` projection, whose answer is a bag query one hop away.
     const BAG_BACKED: &[&str] = &[
         "inferred_type_via_bag",
-        "inferred_type_via_bag_ctx",
+        "variable_type_whole",
+        "variable_top",
         "sub_return_type_at_arity",
         "find_method_return_type",
-        "method_call_return_type_via_bag",
-        "expr_type_at_span",
+        "call_top",
+        "expr_type_whole",
+        "expr_top",
         "mutated_keys_on_class",
         "applicable_dispatches",
         "witness_bag",
@@ -1285,6 +1522,92 @@ fn verb_readiness_policies_are_enumerated() {
     );
 }
 
+/// The environment is read in `util/settings.rs` and nowhere else, whatever
+/// the read is spelled as. There a variable is a variant of its role's enum
+/// (cap, budget, build budget, instrument, host), so a new one is given a role before it can
+/// be read, and one nothing reads does not compile.
+#[test]
+fn the_environment_is_read_only_in_settings() {
+    const READERS: &[&str] = &[
+        "util/settings.rs",
+        "util/nextest_only.rs", // test builds only; `tests/*.rs` include it by path
+    ];
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut out = Vec::new();
+    for (path, _, _) in source_files() {
+        let rel = path.strip_prefix(&src).expect("under src/").to_string_lossy().replace('\\', "/");
+        if READERS.contains(&rel.as_str()) {
+            continue;
+        }
+        let code = without_test_modules(&code_only(&fs::read_to_string(&path).expect("read source")));
+        for at in environment_reads(&code) {
+            let line = code[..at].matches('\n').count() + 1;
+            let text = code[at..].lines().next().unwrap_or("").trim();
+            out.push(format!("src/{rel}:{line}: `{text}`"));
+        }
+    }
+    assert!(
+        out.is_empty(),
+        "read the environment through crate::util::settings: a budget, cap, instrument or host \
+         setting is a variant there. Anything that turns a memo, cut, prefilter or lane off, or \
+         picks between two paths, is not allowed:\n{}",
+        out.join("\n")
+    );
+}
+
+/// Offsets in `code` that can reach an environment variable: any item of
+/// `std::env` but the few that read none, the module renamed or globbed, the
+/// compile-time read, and libc's.
+fn environment_reads(code: &str) -> Vec<usize> {
+    const HARMLESS: &[&str] = &["args", "args_os", "temp_dir", "current_dir", "current_exe", "split_paths", "join_paths"];
+    let ident = |c: char| c.is_alphanumeric() || c == '_';
+    let mut out = Vec::new();
+    for word in ["env", "option_env", "getenv", "environ"] {
+        for (at, _) in code.match_indices(word) {
+            let after = &code[at + word.len()..];
+            if code[..at].ends_with(ident) || after.starts_with(ident) {
+                continue;
+            }
+            let after = after.trim_start();
+            let reads = match after.strip_prefix("::") {
+                _ if word != "env" => true,
+                Some(item) => {
+                    let item = item.trim_start();
+                    let name = &item[..item.find(|c| !ident(c)).unwrap_or(item.len())];
+                    !HARMLESS.contains(&name)
+                }
+                None => after.starts_with("as "),
+            };
+            if reads {
+                out.push(at);
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn every_spelling_of_an_environment_read_is_seen() {
+    for code in [
+        r#"std::env::var("X")"#,
+        r#"std::env::var_os("X")"#,
+        r#"use std::env::var; fn f() { var("X"); }"#,
+        r#"use std::env::{self, var};"#,
+        r#"use std::env::*;"#,
+        r#"use std::env as e;"#,
+        r#"Some("X").map(std::env::var)"#,
+        r#"std::env::vars()"#,
+        r#"std::env :: var("X")"#,
+        r#"option_env!("X")"#,
+        r#"unsafe { libc::getenv(name) }"#,
+    ] {
+        assert!(!environment_reads(code).is_empty(), "missed: {code}");
+    }
+    for code in ["std::env::args()", "std::env::temp_dir()", r#"env!("CARGO_MANIFEST_DIR")"#, "let env = 1;"] {
+        assert!(environment_reads(code).is_empty(), "wrongly flagged: {code}");
+    }
+}
+
 /// A time-valued tunable must say its unit in its name.
 ///
 /// `BENCH_REQ_TIMEOUT` held seconds while `PERL_LSP_RESOLVE_BUDGET_MS` held
@@ -1295,30 +1618,22 @@ fn verb_readiness_policies_are_enumerated() {
 /// not covered here.
 #[test]
 fn time_valued_env_vars_name_their_unit() {
-    let mut offenders: Vec<String> = Vec::new();
-    let mut files: Vec<(PathBuf, Layer, String)> = Vec::new();
-    collect_rs(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src"), Layer::Util, None, &mut files);
-
-    for (path, _, _) in &files {
-        let text = fs::read_to_string(path).unwrap_or_default();
-        for raw in text.split("env::var(\"").skip(1) {
-            let Some(name) = raw.split('"').next() else { continue };
-            let upper = name.to_ascii_uppercase();
-            // Names that promise a duration but do not say in what unit.
-            let time_shaped = upper.ends_with("_MS")
-                || upper.ends_with("_SEC")
-                || upper.ends_with("_SECS")
-                || upper.contains("TIMEOUT")
-                || upper.contains("_WAIT")
-                || upper.contains("_DELAY")
-                || upper.contains("_INTERVAL");
-            let says_unit =
-                upper.ends_with("_SECONDS") || upper.ends_with("_MILLISECONDS");
-            if time_shaped && !says_unit {
-                offenders.push(format!("{} in {}", name, path.display()));
-            }
-        }
+    let settings = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/util/settings.rs");
+    let text = fs::read_to_string(settings).expect("read settings");
+    let names: Vec<&str> =
+        text.lines().filter_map(|l| l.split_once(" = \"")?.1.split_once("\",")).map(|(name, _)| name).collect();
+    for known in ["PERL_LSP_MAX_SECONDS", "PERL_LSP_RHAI_MAX_OPS"] {
+        assert!(names.contains(&known), "the settings' names were not found: {names:?}");
     }
+    let mut offenders: Vec<&str> = names
+        .into_iter()
+        .filter(|name| {
+            // Names that promise a duration but do not say in what unit.
+            let time_shaped = ["_MS", "_SEC", "_SECS"].iter().any(|end| name.ends_with(end))
+                || ["TIMEOUT", "_WAIT", "_DELAY", "_INTERVAL"].iter().any(|part| name.contains(part));
+            time_shaped && !name.ends_with("_SECONDS") && !name.ends_with("_MILLISECONDS")
+        })
+        .collect();
     offenders.sort();
     offenders.dedup();
     assert!(
@@ -1418,7 +1733,7 @@ fn every_reduced_value_match_names_its_variants() {
 /// set replaced, has no reader.
 #[test]
 fn key_owner_stamps_are_read_through_the_ladder() {
-    let files = layer_files(&[Layer::Model, Layer::Index, Layer::Lsp]);
+    let files = layer_files(&[Layer::Solver, Layer::Model, Layer::Index, Layer::Lsp]);
     let seen = count_lines(&files, &|l| l.contains(".hash_key_owner()"));
     let drift = allowlist_drift(
         "key-owner stamp read outside the ladder",
@@ -1428,11 +1743,10 @@ fn key_owner_stamps_are_read_through_the_ladder() {
             ("model/file_analysis/core_types.rs", 2, "the bake gate (a group is unbaked) and the row seed's owner column"),
             ("model/file_analysis/cursor_queries.rs", 1, "absence of a stamp: an unbound call-argument key"),
             ("model/file_analysis/lifecycle.rs", 1, "verbatim: links a ref to the def minted under the same stamp"),
-            ("model/file_analysis/sym_index.rs", 1, "verbatim: the refs stamped with one owner"),
         ],
     );
     assert!(drift.is_empty(), "{}", drift.join("\n"));
-    let all = layer_files(&[Layer::Util, Layer::Model, Layer::Cst, Layer::Build, Layer::Index, Layer::Lsp]);
+    let all = layer_files(&[Layer::Util, Layer::Solver, Layer::Model, Layer::Cst, Layer::Build, Layer::Index, Layer::Lsp]);
     let bound = count_lines(&all, &|l| l.contains("bound_call(") || l.contains("fn bound_call"));
     assert!(bound.is_empty(), "`bound_call` is retired; read the owners with `key_owner`: {bound:?}");
 }
@@ -1566,6 +1880,47 @@ fn allowlist_drift(what: &str, seen: &HashMap<String, usize>, allow: &[(&str, us
     out
 }
 
+/// Code nothing calls goes. An item kept for a reason says it in
+/// `#[expect(dead_code, reason = …)]`, which warns once something calls it;
+/// one a feature or the tests alone read names them (`#[cfg_attr(…)]`). A
+/// plain `allow` excuses an item for good and says nothing when it goes
+/// stale.
+#[test]
+fn dead_code_is_never_allowed_outright() {
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+    let all: Vec<(String, String)> = source_files()
+        .into_iter()
+        .map(|(path, _, _)| {
+            let rel = path.strip_prefix(&src).expect("under src/").to_string_lossy().to_string();
+            (rel, fs::read_to_string(&path).expect("read source"))
+        })
+        .collect();
+    let seen = count_lines(&all, &|l| l.contains("#[allow(dead_code)]"));
+    let allow: &[(&str, usize, &str)] = &[
+        ("util/settings.rs", 2, "generated per role; not every role reads both ways"),
+    ];
+    let drift = allowlist_drift("an outright `allow(dead_code)`", &seen, allow);
+    assert!(drift.is_empty(), "{}", drift.join("\n"));
+}
+
+/// What a Perl builtin does with its operand is a column of
+/// `model/builtins.rs`: the build and the CST view ask the table's question
+/// (`takes_list_end`, `asks_of_operand`), and a name spelled beside it is a
+/// second list that drifts. Every name whose row carries the column is
+/// probed, so a new row is covered from the commit that adds it.
+#[test]
+fn handled_builtins_are_read_off_the_table() {
+    let names: Vec<String> = crate::model::builtins::handled_names().map(|n| format!("\"{n}\"")).collect();
+    let files: Vec<(String, String)> = layer_files(&[Layer::Cst, Layer::Build])
+        .into_iter()
+        .filter(|(rel, _)| rel.starts_with("build/builder/") || rel.starts_with("cst"))
+        .filter(|(rel, _)| !rel.contains("/tests/") && !rel.ends_with("_tests.rs"))
+        .collect();
+    let seen = count_lines(&files, &|l| names.iter().any(|n| l.contains(n.as_str())));
+    let drift = allowlist_drift("a builtin named beside its table", &seen, &[]);
+    assert!(drift.is_empty(), "{}", drift.join("\n"));
+}
+
 /// Rule #12: a language's spellings have ONE home — `conventions.rs` for
 /// Perl, the `LangPack` (as data on `PackFacts`) for a pack. A namespace
 /// separator, a sigil, or an attribute name as a LITERAL anywhere else in
@@ -1577,14 +1932,14 @@ fn allowlist_drift(what: &str, seen: &HashMap<String, usize>, allow: &[(&str, us
 fn language_spellings_have_one_home() {
     // Half one: the separator and sigil literals, in the tiers that serve
     // every language.
-    let files = layer_files(&[Layer::Model, Layer::Index, Layer::Lsp]);
+    let files = layer_files(&[Layer::Solver, Layer::Model, Layer::Index, Layer::Lsp]);
     let seen = count_lines(&files, &|l| {
         l.contains("'\\\\'") || l.contains("\"\\\\\"") || l.contains("'$'")
     });
     let allow: &[(&str, usize, &str)] = &[
         ("index/module_cache/rows.rs", 1, "SQLite LIKE escaping — SQL syntax, not a language spelling"),
         ("index/module_cache/sql.rs", 1, "the LIKE statement's `ESCAPE` clause — SQL syntax, not a language spelling"),
-        ("model/conventions.rs", 7, "Perl's home: `PERL_SPELLINGS`, `Sigil::char` and the sigil sites, plus the test's php-shaped fixture spellings and its use-map assertion"),
+        ("model/conventions.rs", 11, "Perl's home: `PERL_SPELLINGS`, `Sigil::char` and the sigil sites, the reference mark in a prototype, the escape in a pattern's text (`pattern_holds_code`), plus the test's php-shaped fixture spellings and its use-map assertion"),
         ("model/file_analysis/class_queries.rs", 1, "Perl sigil trim on a Corinna field (legacy)"),
         ("model/file_analysis/completion.rs", 7, "Perl sigils re-derived outside conventions.rs — legacy, shrink-only"),
         ("model/file_analysis/cursor_queries.rs", 2, "Perl sigil sites (legacy)"),
@@ -1602,7 +1957,7 @@ fn language_spellings_have_one_home() {
     // someone adds. `Build` is in scope because that is where the strings
     // are minted: the half of the round trip a model-only probe never sees.
     let twinned = flag_twinned_spellings();
-    let files = layer_files(&[Layer::Model, Layer::Index, Layer::Lsp, Layer::Build]);
+    let files = layer_files(&[Layer::Solver, Layer::Model, Layer::Index, Layer::Lsp, Layer::Build]);
     let seen = count_lines(&files, &|l| twinned.iter().any(|a| l.contains(a.as_str())));
     let allow: &[(&str, usize, &str)] = &[
         ("build/cpp_reparse/defs.rs", 5, "the C++ keyword table: grammar vocabulary in the pack's own tier"),
@@ -1623,7 +1978,7 @@ fn language_spellings_have_one_home() {
     // have a flag, so an attribute with no twin is invisible to it, which
     // is where the next leak lives. Every attribute literal a consumer
     // compares either has a twin or is named in `UNTWINNED_ATTRIBUTES`.
-    for (rel, text) in layer_files(&[Layer::Model, Layer::Index, Layer::Lsp]) {
+    for (rel, text) in layer_files(&[Layer::Solver, Layer::Model, Layer::Index, Layer::Lsp]) {
         for lit in attribute_literals(&text) {
             let ok = twinned.iter().any(|t| t.trim_matches('"') == lit)
                 || UNTWINNED_ATTRIBUTES.contains(&lit.as_str());
@@ -1721,13 +2076,12 @@ fn packs_do_not_borrow_perls_current_package_token() {
 /// with the lookup about which section is in force.
 #[test]
 fn namespace_lane_is_written_through_open_sections() {
-    let files = layer_files(&[Layer::Model, Layer::Build, Layer::Index, Layer::Lsp]);
+    let files = layer_files(&[Layer::Solver, Layer::Model, Layer::Build, Layer::Index, Layer::Lsp]);
     let seen = count_lines(&files, &|l| l.contains("NamespaceRange {") || l.contains("namespace_ranges.push("));
-    let allow: &[(&str, usize, &str)] = &[(
-        "model/file_analysis/core_types.rs",
-        3,
-        "the struct itself and `OpenSections`' two writers",
-    )];
+    let allow: &[(&str, usize, &str)] = &[
+        ("model/file_analysis/core_types.rs", 3, "the struct itself and `OpenSections`' two writers"),
+        ("model/file_analysis/nested.rs", 1, "the trait impl that says where a section is"),
+    ];
     let drift = allowlist_drift("namespace lane writers", &seen, allow);
     assert!(drift.is_empty(), "{}", drift.join("\n"));
 }
@@ -1739,7 +2093,7 @@ fn namespace_lane_is_written_through_open_sections() {
 /// A line pairing a string literal with a flag constant is a second table.
 #[test]
 fn one_table_maps_spellings_to_flags() {
-    let files = layer_files(&[Layer::Model, Layer::Build, Layer::Index, Layer::Lsp]);
+    let files = layer_files(&[Layer::Solver, Layer::Model, Layer::Build, Layer::Index, Layer::Lsp]);
     let seen = count_lines(&files, &|l| {
         l.trim_start().starts_with('"') && l.contains("=> SymbolFlags::")
     });
@@ -1755,7 +2109,7 @@ fn one_table_maps_spellings_to_flags() {
 /// the walks take.
 #[test]
 fn app_surface_edge_has_one_speller() {
-    let files = layer_files(&[Layer::Model, Layer::Build, Layer::Index, Layer::Lsp]);
+    let files = layer_files(&[Layer::Solver, Layer::Model, Layer::Build, Layer::Index, Layer::Lsp]);
     let seen = count_lines(&files, &|l| {
         l.contains("consumers") && (l.contains(".any(") || l.contains(".contains("))
     });
@@ -1772,7 +2126,7 @@ fn app_surface_edge_has_one_speller() {
 /// language with another separator is never split on Perl's.
 #[test]
 fn qualified_names_split_through_the_spellings() {
-    let files = layer_files(&[Layer::Model, Layer::Build, Layer::Index, Layer::Lsp, Layer::Cst]);
+    let files = layer_files(&[Layer::Solver, Layer::Model, Layer::Build, Layer::Index, Layer::Lsp, Layer::Cst]);
     let seen = count_lines(&files, &|l| l.contains("\"::\""));
     let allow: &[(&str, usize, &str)] = &[
         ("model/conventions.rs", 1, "`PERL_SEP`: Perl's home"),
@@ -1784,10 +2138,10 @@ fn qualified_names_split_through_the_spellings() {
              `NameSpellings` needs an owner-operator field (PHP's static `::`, none for Python)",
         ),
         (
-            "model/file_analysis/types.rs",
+            "solver/value/join.rs",
             1,
             "retire: `ParametricType::instance_from_spelling` parses a C++ template \
-             spelling in the model; it is text → structure the cpp pack should own (rule #15)",
+             spelling in the solver's value; it is text → structure the cpp pack should own (rule #15)",
         ),
     ];
     let drift = allowlist_drift("separator literals", &seen, allow);
@@ -1855,7 +2209,7 @@ fn name_slot_writes_move_the_epoch() {
 /// (a deleted file rejoins through its parent).
 #[test]
 fn query_paths_never_canonicalize() {
-    let files: Vec<(String, String)> = layer_files(&[Layer::Model, Layer::Index])
+    let files: Vec<(String, String)> = layer_files(&[Layer::Solver, Layer::Model, Layer::Index])
         .into_iter()
         .filter(|(rel, _)| rel.starts_with("model/") || rel.starts_with("index/resolve/"))
         .collect();
@@ -1877,12 +2231,13 @@ fn query_paths_never_canonicalize() {
     let seen = count_lines(&files, &|l| l.contains("canonicalize("));
     drift.extend(allowlist_drift("raw canonicalize beside CanonicalPath::resolve", &seen, &[]));
 
-    let files = layer_files(&[Layer::Util, Layer::Model, Layer::Cst, Layer::Build, Layer::Index, Layer::Lsp]);
+    let files = layer_files(&[Layer::Util, Layer::Solver, Layer::Model, Layer::Cst, Layer::Build, Layer::Index, Layer::Lsp]);
     let seen = count_lines(&files, &|l| l.contains("CanonicalPath::from_stored("));
     let allow: &[(&str, usize, &str)] = &[
         ("index/module_index/lookup.rs", 4, "ref-row retrieval hands back the paths registration shredded the rows under; \
           the included-by and module-member edges hold registered paths"),
         ("index/resolve/definitions.rs", 1, "an include target is the canonical spelling the build minted"),
+        ("model/witnesses/registry.rs", 1, "a right side names the file whose bag laid it by the path that file is registered under"),
     ];
     drift.extend(allowlist_drift("CanonicalPath::from_stored", &seen, allow));
     assert!(drift.is_empty(), "{}", drift.join("\n"));
@@ -1898,7 +2253,7 @@ fn query_paths_never_canonicalize() {
 /// one place).
 #[test]
 fn file_roles_are_read_from_the_record() {
-    let files = layer_files(&[Layer::Model, Layer::Index, Layer::Lsp]);
+    let files = layer_files(&[Layer::Solver, Layer::Model, Layer::Index, Layer::Lsp]);
     let seen = count_lines(&files, &|l| l.contains("role_of(") || l.contains(".file_role("));
     let allow: &[(&str, usize, &str)] = &[
         ("index/module_index/file_records.rs", 1, "the accessor"),
@@ -1935,7 +2290,7 @@ fn file_roles_are_read_from_the_record() {
 /// every mention is allowlisted with what it receives.
 #[test]
 fn the_chase_reads_the_index_through_its_handle() {
-    let files: Vec<(String, String)> = layer_files(&[Layer::Model])
+    let files: Vec<(String, String)> = layer_files(&[Layer::Solver, Layer::Model])
         .into_iter()
         .filter(|(rel, _)| rel.starts_with("model/witnesses/"))
         .collect();
@@ -1948,7 +2303,7 @@ fn the_chase_reads_the_index_through_its_handle() {
           handle's own `lookup()`, among them the two that remember a candidate's answer once its \
           passes have closed, the sweep filing that refuses a walk a spent budget may have stopped, \
           and the candidate walk beneath the wrapper that holds its reads aside"),
-        ("model/witnesses/session.rs", 18, "resolution sessions keyed by the index's identity, the query \
+        ("model/witnesses/session.rs", 17, "resolution sessions keyed by the index's identity, the query \
           budget meters read off it, and the sweep's receiver memo keyed by its identity and epoch; \
           the consult passes the handle's `lookup()`"),
         ("model/witnesses/reducers.rs", 1, "the facts a deferred question is decided by: the handle's own `lookup()`"),
@@ -1964,14 +2319,13 @@ fn the_chase_reads_the_index_through_its_handle() {
 /// being split is a violation.
 #[test]
 fn rendered_strings_are_not_reparsed() {
-    let files = layer_files(&[Layer::Model, Layer::Lsp]);
+    let files = layer_files(&[Layer::Solver, Layer::Model, Layer::Lsp]);
     let fns = [".split(", ".rsplit(", ".split_once(", ".rsplit_once(", ".splitn(", ".rsplitn("];
     let seen = count_lines(&files, &|l| fns.iter().any(|f| l.contains(f)));
     let allow: &[(&str, usize, &str)] = &[
-        ("model/conventions.rs", 6, "source text: a name split on its language's declared separator, class-token segments, Perl method tokens, a `use VERSION` number, and an iteration document's comments and `key=N` words"),
-        ("model/file_analysis/types.rs", 1, "canonical_template_spelling — a C++ instance as written in source"),
+        ("model/conventions.rs", 7, "source text: a name split on its language's declared separator, the last word of a name as written, class-token segments, Perl method tokens, a `use VERSION` number, and an iteration document's comments and `key=N` words"),
+        ("solver/value/join.rs", 1, "canonical_template_spelling — a C++ instance as written in source"),
         ("model/file_analysis/use_map.rs", 2, "a WRITTEN spelling's leaf and its qualifier's head segment"),
-        ("model/witnesses/safe_cuts.rs", 1, "the `PERL_LSP_SAFE_CUTS` list as the user typed it"),
         ("lsp/cli/positions.rs", 1, "a `file:line:col` CLI argument: what the user typed, not what we rendered"),
         ("lsp/cursor_context.rs", 1, "Perl source text at the cursor, split on Perl's own separator"),
         ("lsp/symbols/links.rs", 2, "POD link text and a module path as the source wrote them"),
@@ -1986,7 +2340,7 @@ fn rendered_strings_are_not_reparsed() {
 /// reading a kind that belongs on the payload or the attachment.
 #[test]
 fn source_tags_are_provenance_only() {
-    let files = layer_files(&[Layer::Model]);
+    let files = layer_files(&[Layer::Solver, Layer::Model]);
     let seen = count_lines(&files, &|l| {
         l.contains("_SOURCE") && (l.contains("==") || l.contains("!=")) && !l.contains("remove_by_source_tag")
     });
@@ -2055,10 +2409,10 @@ fn positional_reads_skip_grammar_extras() {
         l.contains(".named_child(") || l.contains(".named_child_count(") || l.contains(".named_children(")
     });
     let allow: &[(&str, usize, &str)] = &[
-        ("build/builder/arity.rs", 9, "legacy: inside nodes that hold no extra, or kind-gated"),
-        ("build/builder/emit.rs", 10, "legacy: inside nodes that hold no extra, or kind-gated"),
+        ("build/builder/arity.rs", 7, "legacy: inside nodes that hold no extra, or kind-gated"),
+        ("build/builder/emit.rs", 9, "legacy: inside nodes that hold no extra, or kind-gated"),
         ("build/builder/extract.rs", 6, "legacy: inside nodes that hold no extra, or kind-gated"),
-        ("build/builder/frameworks.rs", 5, "legacy: inside nodes that hold no extra, or kind-gated"),
+        ("build/builder/frameworks.rs", 3, "legacy: inside nodes that hold no extra, or kind-gated"),
         ("build/builder/narrowing.rs", 1, "legacy: inside nodes that hold no extra, or kind-gated"),
         ("build/builder/visit_calls.rs", 40, "legacy: inside nodes that hold no extra, or kind-gated"),
         ("build/builder/visit_decl.rs", 16, "legacy: inside nodes that hold no extra, or kind-gated"),
@@ -2069,7 +2423,7 @@ fn positional_reads_skip_grammar_extras() {
         ("build/cpp_reparse/validate.rs", 2, "C++ reparse spike: legacy"),
         ("build/cursor_sentinel.rs", 3, "the domain-comparison operands and the receiver peel over the sentinel reparse: legacy"),
         ("build/pod.rs", 21, "the POD grammar: legacy"),
-        ("cst.rs", 20, "the typed view: `elements()` itself, reads inside nodes that hold no extra, and `braced_varname`'s scan of every child for the brace token (not positional)"),
+        ("cst.rs", 16, "the typed view: `elements()` itself, reads inside nodes that hold no extra, and `braced_varname`'s scan of every child for the brace token (not positional)"),
         ("lsp/cursor_context.rs", 4, "the Perl cursor detector (rule #6): legacy"),
     ];
     let drift = allowlist_drift("positional reads (NodeExt::elements)", &seen, allow);
@@ -2109,7 +2463,7 @@ fn callables_are_read_through_passed_callable() {
 /// Shrink-only.
 #[test]
 fn tree_fields_are_read_by_id() {
-    let files = layer_files(&[Layer::Build, Layer::Cst, Layer::Lsp, Layer::Index, Layer::Model]);
+    let files = layer_files(&[Layer::Build, Layer::Cst, Layer::Lsp, Layer::Index, Layer::Solver, Layer::Model]);
     let seen = count_lines(&files, &|l| {
         l.contains("child_by_field_name(") || l.contains("children_by_field_name(") || l.contains("field_id_for_name(")
     });
@@ -2129,7 +2483,7 @@ fn tree_fields_are_read_by_id() {
 /// document or another grammar names. Shrink-only.
 #[test]
 fn node_kinds_are_read_by_id() {
-    let files = layer_files(&[Layer::Build, Layer::Cst, Layer::Lsp, Layer::Index, Layer::Model]);
+    let files = layer_files(&[Layer::Build, Layer::Cst, Layer::Lsp, Layer::Index, Layer::Solver, Layer::Model]);
     let seen = count_lines(&files, &|l| l.contains(".kind()") && !l.contains("ErrorKind"));
     let allow: &[(&str, usize, &str)] = &[
         ("build/builder/extract.rs", 1, "the declarator keyword (`my` / `our` / `state` / `field`): a token"),
@@ -2140,8 +2494,8 @@ fn node_kinds_are_read_by_id() {
         ("build/cpp_reparse/synthetic.rs", 7, "the C++ reparse compiles in builds that do not link its grammar: legacy"),
         ("build/cpp_reparse/validate.rs", 9, "the C++ reparse compiles in builds that do not link its grammar: legacy"),
         ("build/cursor_sentinel.rs", 5, "kinds a pack declares by name, for any grammar"),
-        ("build/query_predicates.rs", 3, "kinds a query document names, for any grammar"),
-        ("cst.rs", 5, "tokens: the assignment operator, a binary operator, `no`, `{`, and a func1op's keyword"),
+        ("build/query_predicates.rs", 2, "kinds a query document names, for any grammar"),
+        ("cst.rs", 4, "tokens: the assignment operator, a binary operator, `no` and `{`"),
         ("cst/syntax.rs", 2, "`SyntaxNode::kind`, the name itself, and its Debug"),
         ("lsp/cli/mod.rs", 1, "`--parse` prints the kind's name"),
         ("lsp/cursor_context.rs", 5, "the Perl cursor detector (rule #6): `->`, brackets and commas are tokens"),
@@ -2169,14 +2523,14 @@ fn build_facts_are_not_keyed_by_position() {
         }
     }
     let allow: &[(&str, usize, &str)] = &[
-        ("build/builder/joins.rs", 2, "a join minted once per place, construct and role, by the `Join` attachment's own key: the construct's span is the region the query tier reads a join by (`join_may_be`, `loop_carries`), and the model's planner names a construct by it"),
-        ("build/builder/mod.rs", 5, "a slot write's stored value by the key's span, read back from the write's ref, which holds a span and no node (TODO(ref-site-links)); `use`, dispatch and method-call emissions deduplicated by the span the emission names, a plugin's own data with no node behind it; the arms a test narrows a place over, by the arm's span, as the model's join planner names an arm"),
+        ("build/builder/demand.rs", 1, "the early exits of a block, searched by element index, not a position"),
+        ("build/builder/mod.rs", 4, "a slot write's stored value by the key's span, read back from the write's ref, which holds a span and no node (TODO(ref-site-links)); `use`, dispatch and method-call emissions deduplicated by the span the emission names, a plugin's own data with no node behind it"),
         ("build/builder/pattern_dispatch.rs", 2, "a match seen again in a later round, by the union of its captures' spans, which is no one node; a pattern's owner by pattern index, not a position"),
         ("build/cpp_reparse/defs.rs", 1, "a sorted keyword table, not a position"),
         ("build/cpp_reparse/mod.rs", 1, "the splice map: a transformed byte offset to the source's, a map between two texts"),
         ("build/dependency_map.rs", 1, "a dependency map's name table, searched by name, not a position"),
         ("build/language_driver.rs", 3, "the line index (a byte to its row, text not tree); macro expansion sites by span, which cross from an expansion to its call site (the macro rework's)"),
-        ("build/query_extract/extract/narrowing.rs", 1, "how far past each construct a test's join holds, by the construct's span, the key the model's `GuardFacts::bounds` is read by"),
+        ("build/query_extract/extract/narrowing.rs", 2, "how far past each construct a test's join holds, by the construct's span, the key the model's `GuardFacts::bounds` is read by; which construct tests at a node, by the span the control view names a construct by"),
         ("build/query_extract/skeleton.rs", 5, "call arguments and claimed refs, which cross from a macro's expansion to its call site (the macro rework's); how far past each construct a test's join holds, by the construct's span, the key the model's `GuardFacts::bounds` is read by"),
     ];
     let drift = allowlist_drift("position-keyed side indexes", &seen, allow);
@@ -2243,12 +2597,60 @@ fn position_keyed_sites(code: &str) -> usize {
     n
 }
 
+/// A query runs through `build/query_run.rs`: a cursor of its own keeps a
+/// match open at every level of a deep expression, and a chain of N costs
+/// N².
+#[test]
+fn queries_run_in_one_place() {
+    let files: Vec<(String, String)> = layer_files(&[Layer::Cst, Layer::Build, Layer::Lsp, Layer::Index])
+        .into_iter()
+        .filter(|(rel, _)| !rel.contains("/tests/") && !rel.ends_with("_tests.rs"))
+        .map(|(rel, text)| (rel, without_test_modules(&code_only(&text))))
+        .collect();
+    let seen = count_lines(&files, &|l| l.contains("QueryCursor"));
+    let drift = allowlist_drift("query cursors (query_run::each_match)", &seen, &[("build/query_run.rs", 2, "the one home")]);
+    assert!(drift.is_empty(), "{}", drift.join("\n"));
+}
+
+/// A climb to the root asked by every node of a chain costs the square of
+/// it: an `elsif` is a level deeper than the arm before it. An answer read
+/// off the nodes above is kept per node (`Climbed`, `SyntaxForest::around`).
+/// The sites left climb each node once themselves, or through what a list
+/// literal's own parens hold. Shrink-only.
+#[test]
+fn climbs_keep_their_answers() {
+    let files: Vec<(String, String)> = layer_files(&[Layer::Cst, Layer::Build])
+        .into_iter()
+        .filter(|(rel, _)| rel != "cst/syntax.rs")
+        .map(|(rel, text)| (rel, code_only(&text)))
+        .collect();
+    let seen = count_lines(&files, &|l| {
+        l.contains(".ancestors(") || l.contains("while let") && (l.contains(".parent(") || l.contains(".parent_raw(") || l.contains(".up()"))
+    });
+    let allow: &[(&str, usize, &str)] = &[
+        ("build/builder/joins.rs", 1, "stops at the first node a climb before it passed"),
+        ("cst.rs", 4, "a fixed few levels, or out through the list literals nested around a target"),
+    ];
+    assert_eq!(seen, allow.iter().map(|(f, n, _)| (f.to_string(), *n)).collect());
+}
+
+/// A node's text is read off the node (`utf8_text`). Reading the whole file
+/// as text to slice one node out of it checks every byte of the file, once
+/// per node asked.
+#[test]
+fn a_node_never_decodes_the_whole_file() {
+    let files: Vec<(String, String)> = layer_files(&[Layer::Build]).into_iter().map(|(rel, text)| (rel, code_only(&text))).collect();
+    let seen = count_lines(&files, &|l| l.contains("from_utf8(self.source)") || l.contains("from_utf8_lossy(self.source)"));
+    assert!(seen.is_empty(), "{seen:?}");
+}
+
 /// Upward and sideways steps go through the core syntax tree
 /// (`cst::SyntaxForest`, `docs/adr/core-syntax-tree.md`). tree-sitter's
 /// `Node::parent` and its sibling steps rescan from the root on every call
 /// — linear in each level's width, so a climb on a flat 750-statement file
 /// costs hundreds of steps per hop, and per-use climbs are what made
-/// Webmin's build slower with every feature. The raw sites left run once per
+/// Webmin's build slower with every feature. The tree's own steps have names
+/// of their own (`SyntaxNode::up` / `next` / `prev`). The raw sites left run once per
 /// request, read a `Path`, or walk a tree no build forest holds yet; each says
 /// which. Shrink-only.
 #[test]
@@ -2291,7 +2693,7 @@ fn tree_steps_go_through_the_syntax_tree() {
 #[test]
 fn import_names_are_read_through_a_scope() {
     let files: Vec<(String, String)> =
-        layer_files(&[Layer::Util, Layer::Model, Layer::Cst, Layer::Build, Layer::Index, Layer::Lsp])
+        layer_files(&[Layer::Util, Layer::Solver, Layer::Model, Layer::Cst, Layer::Build, Layer::Index, Layer::Lsp])
             .into_iter()
             .filter(|(rel, _)| rel != "model/file_analysis/imports.rs")
             .filter(|(rel, _)| !rel.contains("/tests/") && !rel.ends_with("_tests.rs"))
@@ -2314,7 +2716,7 @@ fn import_names_are_read_through_a_scope() {
 #[test]
 fn raw_scope_climbs_are_containment_only() {
     let files: Vec<(String, String)> =
-        layer_files(&[Layer::Util, Layer::Model, Layer::Cst, Layer::Build, Layer::Index, Layer::Lsp])
+        layer_files(&[Layer::Util, Layer::Solver, Layer::Model, Layer::Cst, Layer::Build, Layer::Index, Layer::Lsp])
             .into_iter()
             .filter(|(rel, _)| rel != "model/file_analysis/dispatch.rs")
             .collect();
@@ -2325,8 +2727,7 @@ fn raw_scope_climbs_are_containment_only() {
         chain_call || parent_step || t.contains("scope_parent") || (t.contains("successors(") && t.contains(".parent"))
     });
     let allow: &[(&str, usize, &str)] = &[
-        ("build/builder/infra.rs", 1, "package_for_node: the package of the innermost scope that names one"),
-        ("cst/syntax.rs", 5, "the syntax tree's own node parents, not scopes"),
+        ("cst/syntax.rs", 4, "the syntax tree's own node parents, not scopes"),
         ("build/builder/visit_use.rs", 2, "find_sub_symbol_for[_scope]: the Sub/Method body a scope sits in"),
         ("model/file_analysis/core_types.rs", 2, "scope_depth: nesting depth, the innermost-scope tie-break and the variable-completion rank; owning_callable: the first body up the tree that names its callable"),
         ("model/file_analysis/class_queries.rs", 3, "a member's declaring scope inside its class body; package_at's innermost scope that names a package; whether a member write sits inside a constructor body, its closures included"),
@@ -2342,11 +2743,11 @@ fn raw_scope_climbs_are_containment_only() {
 /// A size is not a depth: measured in rows, a file without a trailing
 /// newline and the sub it ends with tie, and the answer then rides push
 /// order. What holds a point innermost is decided by containment
-/// (`inner_first`, `innermost_scope_at`), never by a row-difference size.
+/// (`inner_first`, `Nested::at`), never by a row-difference size.
 #[test]
 fn innermost_is_containment_not_size() {
     let files: Vec<(String, String)> =
-        layer_files(&[Layer::Util, Layer::Model, Layer::Cst, Layer::Build, Layer::Index, Layer::Lsp])
+        layer_files(&[Layer::Util, Layer::Solver, Layer::Model, Layer::Cst, Layer::Build, Layer::Index, Layer::Lsp])
             .into_iter()
             .filter(|(rel, _)| !rel.contains("/tests/") && !rel.ends_with("_tests.rs"))
             .map(|(rel, text)| (rel, without_test_modules(&code_only(&text))))
@@ -2735,6 +3136,38 @@ fn source_files_are_read_through_read_source() {
     );
 }
 
+/// A thread-local flag is set with `util::hold::hold`, whose guard puts it
+/// back. A panic is caught per file and the thread goes on to the next one,
+/// so a flag set and put back by two statements stays set for every file
+/// after a panic between them.
+#[test]
+fn thread_flags_are_held_by_a_guard() {
+    const SET_BY_HAND: &[(&str, usize, &str)] = &[
+        ("index/module_resolver/thread.rs", 1, "set once, for the resolver thread's life"),
+        ("model/witnesses/registry.rs", 2, "TOUCHED_EXPR, a counter's own mark, cleared by each query that starts"),
+        ("solver/value/join.rs", 5, "IN_STORE and ONE_JOIN, put back by guards of their own"),
+    ];
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut seen = HashMap::new();
+    for (f, _layer, _module) in source_files() {
+        let rel = f.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/");
+        let code = without_test_modules(&code_only(&fs::read_to_string(&f).expect("read source")));
+        // `KEY.with(|c| c.set(true))`, or `KEY.set(true)`
+        let of_a_thread_local = |l: &str| {
+            l.contains(".with(|") || l.split(".set(").next().is_some_and(|key| {
+                let name = key.rsplit(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap_or("");
+                name.len() > 1 && !name.chars().any(char::is_lowercase)
+            })
+        };
+        let n = code.lines().filter(|l| (l.contains(".set(true)") || l.contains(".set(false)")) && of_a_thread_local(l)).count();
+        if n > 0 {
+            seen.insert(rel, n);
+        }
+    }
+    let drift = allowlist_drift("a thread-local flag set by hand", &seen, SET_BY_HAND);
+    assert!(drift.is_empty(), "{}", drift.join("\n"));
+}
+
 /// A bag walk that recurses on its own — directly, or through one helper in
 /// the same file — follows edges `query_rec` never frames, so it carries its
 /// own cycle guard and grows its own stack (`with_stack_headroom` marks the
@@ -2744,7 +3177,7 @@ fn source_files_are_read_through_read_source() {
 fn recursive_bag_walks_grow_their_own_stack() {
     let mut unguarded = Vec::new();
     for (path, layer, _stem) in source_files() {
-        if layer != Layer::Model {
+        if !matches!(layer, Layer::Model | Layer::Solver) {
             continue;
         }
         let text = fs::read_to_string(&path).unwrap();
@@ -2803,11 +3236,15 @@ fn recursive_bag_walks_grow_their_own_stack() {
 fn lane_mutators_move_their_generation() {
     let allow: &[(&str, &str, &str)] = &[
         ("ref_table.rs", "touched", "the bump itself"),
-        ("ref_table.rs", "index_keys", "private, reached only from `push` / `rekey`, which bump"),
-        ("ref_table.rs", "adopt_text_refs", "on `FileAnalysis`: mutates through `RefTable::push`"),
+        ("ref_table.rs", "index_keys", "private, reached only from `push`, which bumps"),
+        ("ref_table.rs", "binding", "on `RefFacts`, handed out only by `every_mut`, which bumps"),
         ("symbol_table.rs", "touched", "the bump itself"),
         ("symbol_table.rs", "adopt_path_symbols", "on `FileAnalysis`: mutates through `SymbolTable::push`"),
-        ("symbol_table.rs", "symbols_mut", "on `FileAnalysis`: hands out `SymbolTable::as_mut_slice`"),
+        ("symbol_table.rs", "edit_symbols", "on `FileAnalysis`: mutates through `SymbolTable::edit_each`"),
+        ("symbol_table.rs", "index", "private, reached only from `push` / `rebuild_indices`, which bump"),
+        ("symbol_table.rs", "file", "private, reached only from `index` / `edit`, which bump"),
+        ("symbol_table.rs", "unfile", "private, reached only from `edit`, which bumps"),
+        ("symbol_table.rs", "next", "an answer's own iterator: it moves through ids, not the table"),
     ];
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/model/file_analysis");
     let mut bad = Vec::new();
@@ -2831,6 +3268,95 @@ fn lane_mutators_move_their_generation() {
         }
     }
     assert_eq!(allowed_seen, allow.len(), "an allowlisted mutator is gone: shrink the list");
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// A read of a whole table is spelled `every`, and `Rows` is the only way to
+/// one, so this is every place that takes it. Each is asked once per file,
+/// pass or request: asked once per symbol, ref or line it costs the file's
+/// length squared. A reader that knows a name, a place, an owner or a class
+/// asks the table's index (`SymbolTable`, `RefTable`), which this never
+/// lists; `rows.` in stress/shapes/growth.tsv is what a wrong entry trips.
+#[test]
+fn whole_table_reads_are_listed() {
+    let reads = count_lines(&layer_files(&[Layer::Model, Layer::Build, Layer::Index, Layer::Lsp]), &|l| {
+        l.contains(".every()") || l.contains(".every_mut()")
+    });
+    let bad = allowlist_drift(
+        "whole-table reads",
+        &reads,
+        &[
+            ("build/builder/aliases.rs", 2, "once per pass of the build"),
+            ("build/builder/docs.rs", 1, "once per pass of the build"),
+            ("build/builder/fold.rs", 6, "once per pass of the build"),
+            ("build/builder/joins.rs", 4, "once per pass of the build"),
+            ("build/builder/pipeline.rs", 7, "once per pass of the build"),
+            ("build/builder/plugin_emit.rs", 3, "once per pass of the build"),
+            ("build/builder/visit_calls.rs", 1, "once per pass of the build"),
+            ("build/builder/visit_decl.rs", 2, "once per pass of the build"),
+            ("build/query_extract/skeleton.rs", 13, "once per pass of the build"),
+            ("index/document.rs", 1, "once per file landed or listed"),
+            ("index/module_index/mod.rs", 3, "once per file landed or listed"),
+            ("index/module_index/parts.rs", 1, "once per file landed or listed"),
+            ("index/resolve/completion.rs", 1, "once per file a request reads"),
+            ("index/resolve/hierarchy.rs", 1, "once per file a request reads"),
+            ("lsp/backend/server.rs", 1, "once per request or per listing"),
+            ("lsp/cli/heatmap.rs", 1, "once per request or per listing"),
+            ("lsp/cli/mod.rs", 1, "once per request or per listing"),
+            ("lsp/cli/query.rs", 3, "once per request or per listing"),
+            ("lsp/plugin_cli.rs", 3, "once per request or per listing"),
+            ("lsp/symbols/code_actions.rs", 2, "once per request or per listing"),
+            ("lsp/symbols/completion.rs", 2, "once per request or per listing"),
+            ("lsp/symbols/diagnostics.rs", 5, "once per request or per listing"),
+            ("lsp/symbols/hover.rs", 3, "once per request or per listing"),
+            ("lsp/symbols/signature.rs", 2, "once per request or per listing"),
+            ("model/file_analysis/ancestry.rs", 2, "once per file, for a pass or a listing"),
+            ("model/file_analysis/callee.rs", 3, "once per file, for a pass or a listing"),
+            ("model/file_analysis/class_queries.rs", 9, "once per file, for a pass or a listing"),
+            ("model/file_analysis/completion.rs", 8, "once per completion"),
+            ("model/file_analysis/control.rs", 4, "once per file, for a pass or a listing"),
+            ("model/file_analysis/cross_file.rs", 1, "once per file, for a pass or a listing"),
+            ("model/file_analysis/cursor_queries.rs", 1, "once per cursor"),
+            ("model/file_analysis/dispatch.rs", 2, "once per file, for a pass or a listing"),
+            ("model/file_analysis/edge_systems.rs", 2, "once per file, for a pass or a listing"),
+            ("model/file_analysis/enrichment.rs", 5, "once per enrichment or view"),
+            ("model/file_analysis/invocants.rs", 1, "once per file, for a pass or a listing"),
+            ("model/file_analysis/lifecycle.rs", 7, "once per file, as its tables are indexed and sealed"),
+            ("model/file_analysis/mod.rs", 1, "once per file, for a pass or a listing"),
+            ("model/file_analysis/outline.rs", 5, "once per listing"),
+            ("model/file_analysis/queries.rs", 4, "once per file, for a pass or a listing"),
+            ("model/file_analysis/ref_table.rs", 1, "its test spelling"),
+            ("model/file_analysis/symbol_table.rs", 6, "an index over the table, or its test spelling"),
+            ("model/file_analysis/type_hints.rs", 1, "once per listing"),
+            ("model/surface.rs", 4, "once per projection"),
+            ("model/witnesses/comes_back.rs", 1, "once per solve of a file's ends"),
+            ("model/witnesses/index_reads.rs", 1, "once per file, as its keys are held as equations"),
+        ],
+    );
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// What the solver keeps is keyed and ordered by names a run repeats. A
+/// table under std's hasher is walked in a new order every process, and a
+/// witness bag's address differs between two copies of one file, so either
+/// makes the same check do different work each run (`solver::FixedState`,
+/// `witnesses::BagId`).
+#[test]
+fn the_solver_repeats_itself() {
+    let std_tables = count_lines(&layer_files(&[Layer::Solver]), &|l| l.contains("std::collections::Hash") || l.contains("collections::{") && l.contains("Hash"));
+    let mut bad = allowlist_drift(
+        "std-hashed solver tables",
+        &std_tables,
+        &[("solver/mod.rs", 2, "the aliases over `FixedState`")],
+    );
+    let addresses = count_lines(&layer_files(&[Layer::Model]), &|l| {
+        l.contains("bag as *const")
+            || l.contains("self as *const FileAnalysis")
+            || l.contains("scopes.as_ptr()")
+            || (l.contains("ptr_eq(") || l.contains("ptr::eq(")) && ["bag", "witnesses", "full", "enriched", "whole", "fa"].iter().any(|n| l.contains(n))
+            || l.contains("self as *const Self as usize")
+    });
+    bad.extend(allowlist_drift("a file's copy named by its address", &addresses, &[]));
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 

@@ -13,16 +13,14 @@ impl Backend {
     /// this path has.
     pub(super) fn spawn_reindex_saved_perl(&self, path: PathBuf) {
         let module_index = Arc::clone(&self.module_index);
-        let ctx = self.diag_ctx();
+        let ctx = self.diag.clone();
         tokio::spawn(async move {
             let dirty = Self::reindex_perl_blocking(
                 module_index,
                 vec![(path, FileChangeType::CHANGED)],
             )
             .await;
-            if !dirty.is_empty() {
-                ctx.republish_dirty(&dirty).await;
-            }
+            ctx.republish_dirty(&dirty);
         });
     }
 
@@ -38,8 +36,7 @@ impl Backend {
             perl_changes,
         )
         .await;
-        // Off-pipeline: each republish re-enriches.
-        self.spawn_republish(dirty);
+        self.diag.republish_dirty(&dirty);
     }
 
     /// Re-index Perl files whose bytes on disk changed, and name everyone who
@@ -67,12 +64,6 @@ impl Backend {
             // — collect the dirty closure while the records are in hand and
             // hand it back for the open-doc republish below.
             let mut dirty_all: std::collections::HashSet<PathBuf> = Default::default();
-            // The persisted generation (blob + ref rows) is now stale for
-            // these paths; drop it so warm starts re-parse and the
-            // relational retrieval can't serve outdated spans. The fresh
-            // in-RAM copy registered below is FULL (never stripped), so the
-            // resident sweep covers it until the next bulk index persists a
-            // new generation.
             let ws_root = module_index.workspace_root();
             let conn = crate::index::module_cache::open_cache_db(ws_root.as_ref().map(|r| r.cache_key()), "perl");
             for (path, typ) in perl_changes {
@@ -82,16 +73,6 @@ impl Backend {
                 if module_index.dependency_map().is_some_and(|m| m.owns(&canon)) {
                     continue;
                 }
-                if let Some(ref conn) = conn {
-                    crate::index::module_cache::invalidate_generation(conn, &canon.to_string_lossy());
-                    if canon != path {
-                        crate::index::module_cache::invalidate_generation(
-                            conn,
-                            &path.to_string_lossy(),
-                        );
-                    }
-                }
-                module_index.invalidate_derived_copies(&canon);
                 match typ {
                     FileChangeType::DELETED => {
                         // Consumers of the departed file's packages, BEFORE
@@ -128,10 +109,33 @@ impl Backend {
                                 let sd = module_index
                                     .register_workspace_resident(canon.clone(), arc.clone());
                                 dirty_all.extend(sd.dirty);
+                                // A file the index first hears of here was
+                                // created: whoever names it, or the classes
+                                // it extends, read their answers without it.
+                                if sd.verdict == crate::model::surface::SurfaceVerdict::FirstSeen {
+                                    dirty_all.extend(module_index.dirty_consumers(&canon));
+                                }
                             }
                         }
                     }
                 }
+                // The persisted generation (blob + ref rows) is stale: drop
+                // it so warm starts re-parse and the relational retrieval
+                // can't serve outdated spans. After the registration, which
+                // reads what the file answered before off that row, and
+                // whose fresh in-RAM copy is FULL (never stripped), so the
+                // resident sweep covers it until the next bulk index
+                // persists a new generation.
+                if let Some(ref conn) = conn {
+                    crate::index::module_cache::invalidate_generation(conn, &canon.to_string_lossy());
+                    if canon != path {
+                        crate::index::module_cache::invalidate_generation(
+                            conn,
+                            &path.to_string_lossy(),
+                        );
+                    }
+                }
+                module_index.invalidate_derived_copies(&canon);
             }
             dirty_all
         })
@@ -168,8 +172,9 @@ impl Backend {
             .load(std::sync::atomic::Ordering::Relaxed);
         let index_ready = Arc::clone(&self.index_ready);
         let heal_ctx = self.pack_heal_ctx();
+        let diag = self.diag.clone();
         let bag_cache_bytes =
-            self.max_cache_mb.load(std::sync::atomic::Ordering::Relaxed) as usize * 1024 * 1024;
+            self.max_cache_mb.load(std::sync::atomic::Ordering::Relaxed).saturating_mul(1024 * 1024);
         // H9-2: mark the pack index in flight BEFORE it is scheduled, so a save
         // racing the scheduling defers into the invalidator's reconcile set
         // instead of hitting an unattached (no-op) invalidation. Perl uses the
@@ -195,7 +200,7 @@ impl Backend {
                 // perl must still sweep so a publish deferred against the
                 // kickoff-to-early-out window converges.
                 if want_enrichment {
-                    Self::open_perl_gate_then_heal(&_done, &heal_ctx, true);
+                    Self::open_perl_gate_then_heal(&_done, &heal_ctx, &diag, true);
                 }
                 return;
             };
@@ -377,7 +382,7 @@ impl Backend {
             // Re-analyze + re-publish every open doc so pull-verb answers baked in the cached-only open window
             // (truncated cross-file closure, `None` gd/hover) self-heal without
             // the user re-triggering.
-            Self::open_perl_gate_then_heal(&_done, &heal_ctx, want_enrichment);
+            Self::open_perl_gate_then_heal(&_done, &heal_ctx, &diag, want_enrichment);
         });
     }
 
@@ -387,11 +392,16 @@ impl Backend {
     /// the raw open doc while the sweep's enrichment is still running — the
     /// same degraded window the deferral accepts). Pack keeps the guard's
     /// drop-time open: its degraded window is owned by `degraded_open`.
-    fn open_perl_gate_then_heal(done: &IndexDoneGuard, ctx: &PackHealCtx, want_enrichment: bool) {
+    fn open_perl_gate_then_heal(
+        done: &IndexDoneGuard,
+        ctx: &PackHealCtx,
+        diag: &DiagCtx,
+        want_enrichment: bool,
+    ) {
         if want_enrichment {
             done.ready.open();
         }
-        Self::heal_open_docs(ctx, want_enrichment);
+        Self::heal_open_docs(ctx, diag, want_enrichment);
     }
 
     /// Re-derive + re-publish every OPEN document after the workspace index /
@@ -399,23 +409,11 @@ impl Backend {
     /// cold-open degraded window. Pack docs get a full OFF-lock re-analysis
     /// (their `did_open` gather was cached-only + the cross-file index is now
     /// warm); perl docs re-derive enrichment + diagnostics through
-    /// `refresh_open_diagnostics` (URIs collected under the read iterator,
-    /// each doc derived with no store guard held).
-    fn heal_open_docs(ctx: &PackHealCtx, want_enrichment: bool) {
+    /// `DiagCtx::refresh_open`.
+    fn heal_open_docs(ctx: &PackHealCtx, diag: &DiagCtx, want_enrichment: bool) {
         log::debug!("cold-window heal: index landed");
         if want_enrichment {
-            let pending = refresh_open_diagnostics(&ctx.open_docs, &ctx.module_index, ctx.options);
-            if pending.is_empty() {
-                return;
-            }
-            let client = ctx.client.clone();
-            let pull_refresh = Arc::clone(&ctx.pull_refresh);
-            tokio::spawn(async move {
-                for (uri, diags) in pending {
-                    client.publish_diagnostics(uri, diags, None).await;
-                }
-                pull_refresh.nudge(&client).await;
-            });
+            diag.refresh_open();
         } else {
             let mut uris: Vec<Url> = Vec::new();
             ctx.open_docs.for_each_open(|uri, doc| {

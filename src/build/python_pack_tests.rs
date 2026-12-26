@@ -1,6 +1,7 @@
 //! The Python pack's use-map: the module a file is, its import rows, and
 //! the identities its classes and class spellings carry.
 
+#[cfg(feature = "python")]
 use crate::model::file_analysis::Acquire;
 use super::*;
 use crate::build::packs::{python_file_module, python_pack};
@@ -976,6 +977,22 @@ fn a_class_body_binding_is_a_bare_name_in_the_body_only() {
     assert!(fa.resolve_variable("count", Point::new(11, 24)).is_none());
 }
 
+/// An attribute's default is one write among those out of sight, so a read
+/// keeps every arm the annotation names, and what a container is said to hold.
+#[test]
+fn an_attribute_default_leaves_what_its_annotation_says() {
+    for (attr, holds) in [
+        ("a: Usr | None = None", "Usr|…"),
+        ("a: int | Usr = 3", "Numeric|Usr|…"),
+        ("a: list[Usr] = []", "list[Usr|…]|…"),
+        ("a: dict[str, Usr] = {}", "dict[String|…, Usr|…]|…"),
+    ] {
+        let fa = py_in(&format!("class Usr:\n    pass\nclass H:\n    {attr}\ndef f(h: H):\n    return h.a\n"), None);
+        let held = fa.sub_return_type_at_arity("f", None).expect(attr);
+        assert_eq!(fa.render_type(&held), holds, "{attr}");
+    }
+}
+
 /// The first write through a method's receiver declares an instance slot
 /// on the receiver's class; later writes declare nothing, a write through
 /// an untyped name declares nothing, a write of a class-body name declares
@@ -1294,7 +1311,7 @@ def f(c: Counter):
     let tree = parser.parse(src, None).unwrap();
     let store = crate::index::open_docs::OpenDocs::new();
     let (items, _) =
-        crate::lsp::backend::pack_completion(&store, &fa, src, &tree, Point::new(8, 6), "python", Some(&crate::util::canonical_path::CanonicalPath::resolve(path.clone())), &idx, None);
+        crate::lsp::backend::pack_completion(&store, &fa, src, &tree, Point::new(8, 6), "python", Some(&crate::util::canonical_path::CanonicalPath::resolve(path.clone())), &idx, None, crate::lsp::symbols::MethodTypes::InList);
     let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
     for name in ["n", "count", "bump", "__init__"] {
         assert!(labels.contains(&name), "{name} in {labels:?}");
@@ -2059,10 +2076,6 @@ fn every_call_on_a_long_chain_gets_a_receiver() {
 /// times.
 #[test]
 fn reading_every_receiver_reduces_each_link_once() {
-    // The equivalence net re-runs every pass with no memo; a cost pin counts both.
-    if crate::model::witnesses::fold_memo_equiv_enabled() {
-        return;
-    }
     let cost = |links| {
         let src = python_chain(links);
         let before = crate::model::witnesses::query_rec_bodies();
@@ -2096,6 +2109,35 @@ fn a_write_hovers_the_value_it_writes() {
     assert!(hover(Point::new(9, 4)).contains("\nf: m.Bar\n"), "{}", hover(Point::new(9, 4)));
     let me = hover(Point::new(1, 8));
     assert!(me.ends_with("*method*\n\n*class m.Foo*\n\n*returns: m.Foo, its receiver `self`*"), "{me}");
+}
+
+/// A parameter a call can pass by name hovers as the parameter: at its
+/// declaration, where the body reads it, and at a call's label, in its own
+/// file or another. A label shows what the call passes, whatever the body
+/// writes to the parameter later.
+#[cfg(feature = "python")]
+#[test]
+fn a_parameter_passable_by_name_hovers_its_type() {
+    use crate::index::open_docs::{FileKey, OpenDocs};
+    use crate::index::resolve::{resolve, OverrideScope};
+    let lib = "def d(n: int):\n    n\n    n = 's'\n    d(n=2)\n    return n\n\nf = lambda z: z\n";
+    let app = "from lib import d\nd(n=1)\n";
+    let (t, idx) = indexed("param-hover", &[("lib.py", lib), ("app.py", app)]);
+    let store = OpenDocs::new();
+    let hover = |file: &str, src: &str, row: usize, column: usize| {
+        let path = t.0.join(file);
+        let fa = idx.workspace_file_for_test(&path).unwrap();
+        let key = FileKey::Path(crate::util::canonical_path::CanonicalPath::resolve(path));
+        let cs = resolve(&store, &fa, key, Point::new(row, column), Some(&idx), OverrideScope::default()).with_source(src);
+        crate::lsp::symbols::pack_hover_markdown(&cs, "python").unwrap_or_default()
+    };
+    let shows = |ty: &str| format!("```python\nn: {ty}\n```\n\n*variable*");
+    assert_eq!(hover("lib.py", lib, 0, 6), shows("Numeric"), "the declaration");
+    assert_eq!(hover("lib.py", lib, 1, 4), shows("Numeric"), "a read");
+    assert_eq!(hover("lib.py", lib, 4, 11), shows("String"), "a read past the write");
+    assert_eq!(hover("lib.py", lib, 3, 6), shows("Numeric"), "a label past the write");
+    assert_eq!(hover("app.py", app, 1, 2), format!("{}\n\n— `lib.py`", shows("Numeric")), "another file's label");
+    assert_eq!(hover("lib.py", lib, 6, 11), "```python\nf = lambda z: z\n```\n\n*variable*", "an untyped one");
 }
 
 /// Past an `if`, a variable a branch rebinds holds what every path leaves
@@ -2151,6 +2193,9 @@ def f(c, d):
     let at = |row| sibling.inferred_type_via_bag("x", Point::new(row, 12));
     assert_eq!(at(8), Some(b), "inside the arm, its own write");
     assert_eq!(at(10), Some(a), "a sibling arm starts from the value entering the branch");
+    // Both ways of the inner `if` write; the outer one, which ends with it, skips it.
+    let nested = py_in("class A:\n    pass\nclass B:\n    pass\ndef f(c, d):\n    x = A()\n    if c:\n        if d:\n            x = B()\n        else:\n            x = B()\n    y = x\n", None);
+    assert_eq!(nested.inferred_type_via_bag("x", Point::new(11, 8)), both, "the outer branch joins where both end");
 }
 
 /// A read inside a loop that reaches the loop's own recurrence (`req` is
@@ -2331,7 +2376,8 @@ def f(p: P):
     let fa = py_in(src, None);
     // `CID[str]` declares the slot, and a join with `None` in it doesn't
     // fit the declaration, so the slot reads it (`declared-bounds.md`
-    // §Slots); without one the writes are the slot's value.
+    // §Slots); without one the slot is what the writes leave, or anything
+    // another file writes.
     assert_eq!(
         fa.inferred_type_via_bag("headers", Point::new(10, 11)),
         Some(InferredType::Parametric(crate::model::file_analysis::ParametricType::Instance {
@@ -2342,7 +2388,7 @@ def f(p: P):
     let undeclared = py_in(&src.replace("    headers: CID[str]\n", ""), None);
     assert_eq!(
         undeclared.inferred_type_via_bag("headers", Point::new(9, 11)),
-        Some(InferredType::Optional(Box::new(InferredType::ClassName("CID".into()))))
+        Some(InferredType::Open(Box::new(InferredType::ClassName("CID".into()))))
     );
 }
 
@@ -2413,7 +2459,7 @@ class H:
         let slot = fa.symbols().iter().any(|s| s.name == "k" && s.package.as_deref() == Some(class));
         member || slot
     };
-    assert_eq!(fa.inferred_type_via_bag("p", Point::new(7, 8)), Some(InferredType::ClassName("Sub".into())));
+    assert_eq!(fa.inferred_type_via_bag("p", Point::new(7, 8)), Some(InferredType::Open(Box::new(InferredType::ClassName("Sub".into())))));
     assert!(on("Sub"), "the write lands on the settled receiver's class");
     assert!(!on("Base"), "and on no class an unsettled round read");
 }
@@ -2506,7 +2552,7 @@ fn a_def_states_how_each_parameter_is_reached() {
     let SymbolDetail::Sub { params, .. } = &m.detail else { panic!("{:?}", m.detail) };
     let got: Vec<(&str, ParamPass, Option<&str>, Option<&str>, bool)> = params
         .iter()
-        .map(|p| (p.name.as_str(), p.pass, p.key.as_deref(), p.default.as_deref(), p.is_invocant))
+        .map(|p| (p.name.as_str(), p.pass, p.key.as_deref(), p.default.as_deref(), p.is_invocant()))
         .collect();
     use ParamPass::*;
     assert_eq!(
@@ -2549,7 +2595,7 @@ fn a_call_argument_completes_the_callees_labels() {
     };
     let labels = |byte: usize| -> Vec<(String, Option<String>)> {
         let (items, _) =
-            crate::lsp::backend::pack_completion(&store, &fa, &app_src, &tree, point_of(byte), "python", Some(&canon), &idx, None);
+            crate::lsp::backend::pack_completion(&store, &fa, &app_src, &tree, point_of(byte), "python", Some(&canon), &idx, None, crate::lsp::symbols::MethodTypes::InList);
         items.into_iter().filter(|i| i.label.ends_with('=')).map(|i| (i.label, i.insert_text)).collect()
     };
     assert_eq!(
@@ -2575,7 +2621,7 @@ fn calling_a_class_completes_its_init_labels() {
     let tree = parser.parse(src, None).unwrap();
     let store = crate::index::open_docs::OpenDocs::new();
     let canon = crate::util::canonical_path::CanonicalPath::resolve(path.clone());
-    let (items, _) = crate::lsp::backend::pack_completion(&store, &fa, src, &tree, Point::new(4, 6), "python", Some(&canon), &idx, None);
+    let (items, _) = crate::lsp::backend::pack_completion(&store, &fa, src, &tree, Point::new(4, 6), "python", Some(&canon), &idx, None, crate::lsp::symbols::MethodTypes::InList);
     let labels: Vec<String> = items.into_iter().map(|i| i.label).filter(|l| l.ends_with('=')).collect();
     assert_eq!(labels, ["x=", "y="]);
 }
@@ -2712,7 +2758,7 @@ fn an_unclosed_call_completes_its_labels() {
         let tree = driver.for_path(&path).unwrap().make_parser().parse(&src, None).unwrap();
         let store = crate::index::open_docs::OpenDocs::new();
         let canon = crate::util::canonical_path::CanonicalPath::fixture(path);
-        let (items, _) = crate::lsp::backend::pack_completion(&store, &fa, &src, &tree, point, "python", Some(&canon), &idx, None);
+        let (items, _) = crate::lsp::backend::pack_completion(&store, &fa, &src, &tree, point, "python", Some(&canon), &idx, None, crate::lsp::symbols::MethodTypes::InList);
         let mut l: Vec<String> = items.into_iter().map(|i| i.label).filter(|l| l.ends_with('=')).collect();
         l.sort();
         l
@@ -2887,7 +2933,7 @@ class Item: pass
     let fa = py_in(src, None);
     let shown = |v: &str| fa.inferred_type_via_bag(v, Point::new(16, 4)).map(|t| fa.render_type(&t)).unwrap_or_default();
     let got: Vec<String> = ["c", "q", "l", "m", "e", "t"].iter().map(|v| shown(v)).collect();
-    assert_eq!(got, ["{ host: Item|String, port: Numeric }", "list[Item]", "tuple[Numeric]", "{ a: Numeric|String, … }", "{ a: Hopefully<Numeric|…>, … }", "tuple[Item, String]"]);
+    assert_eq!(got, ["{ host: String|Item, port: Numeric }", "list[Item]", "tuple[Numeric]", "{ a: Numeric|String, … }", "{ a: Hopefully<Numeric|…>, … }", "tuple[Item, String]"]);
 }
 
 #[test]
@@ -2908,7 +2954,7 @@ class A:
     let shown = fa.inferred_type_via_bag("o", Point::new(9, 8)).map(|t| fa.render_type(&t)).unwrap_or_default();
     // `set` may not have run: `b` is hoped for, and a read out of a member
     // is open to writes this file does not see.
-    assert_eq!(shown, "{ a: Hopefully<Numeric|…>, b: Hopefully<String|…>, … }");
+    assert_eq!(shown, "{ a: Hopefully<Numeric|…>, b: Hopefully<String|…>, … }|…");
 }
 
 #[test]
@@ -2949,6 +2995,27 @@ def f():
     let shown = |v: &str| fa.inferred_type_via_bag(v, Point::new(11, 4)).map(|t| fa.render_type(&t)).unwrap_or_default();
     let got: Vec<String> = ["e", "i", "c", "d"].iter().map(|v| shown(v)).collect();
     assert_eq!(got, ["tuple[Numeric, String]", "list[Numeric|String]", "tuple[]", "{ a: Numeric, b: String, c: Numeric }"]);
+}
+
+/// What stands before the position stays; a computed one may be the front.
+#[test]
+fn a_list_edit_past_the_front_keeps_what_stands_before_it() {
+    let src = "\
+def f(n):
+    a = ['a', 1]
+    a.insert(1, 2)
+    b = ['a', 1]
+    b.pop(1)
+    c = ['a', 1]
+    del c[1]
+    d = ['a', 1]
+    d.insert(n, 2)
+    return 0
+";
+    let fa = py_in(src, None);
+    let shown = |v: &str| fa.inferred_type_via_bag(v, Point::new(9, 4)).map(|t| fa.render_type(&t)).unwrap_or_default();
+    let got: Vec<String> = ["a", "b", "c", "d"].iter().map(|v| shown(v)).collect();
+    assert_eq!(got, ["Sequence<String, Numeric…>", "Sequence<String, Numeric…>", "Sequence<String, Numeric|None…>", "list[Numeric|String]"]);
 }
 
 /// `del` and `pop` of a literal key take the element out, as python does
@@ -3017,7 +3084,7 @@ class A:
 ";
     let fa = py_in(src, None);
     let shown = |v: &str| fa.inferred_type_via_bag(v, Point::new(8, 8)).map(|t| fa.render_type(&t)).unwrap_or_default();
-    assert_eq!((shown("p"), shown("o")), ("tuple[String|…, Numeric|…, …]".to_string(), "{ a: Hopefully<Numeric|…>, … }".to_string()));
+    assert_eq!((shown("p"), shown("o")), ("tuple[String|…, Numeric|…, …]|…".to_string(), "{ a: Hopefully<Numeric|…>, … }|…".to_string()));
 }
 
 /// A name's spelling states its role: a leading underscore marks a method
@@ -3068,3 +3135,46 @@ fn a_module_global_opens_past_entry_and_each_call() {
     assert_eq!(fa.inferred_type_via_bag("k", Point { row: 3, column: 0 }), Some(InferredType::Undef), "module code keeps what it writes");
 }
 
+
+/// Every write python's list and dict methods and subscripts make is the
+/// solver's: a subscript no syntax says the container of keeps what the
+/// container is, a default lands only where the key may be missing, and an
+/// extend by something whose values nothing names adds any number of them.
+#[test]
+fn list_and_dict_edits_say_what_they_leave() {
+    let shown = |body: &str| {
+        let fa = py_in(&format!("def f(k, c, ys):\n{body}    return v\n"), None);
+        fa.sub_return_type_at_arity("f", None).map(|t| fa.render_type(&t)).unwrap_or_default()
+    };
+    let lines = |ls: &[&str]| ls.iter().map(|l| format!("    {l}\n")).collect::<String>();
+    // The caller holds what is returned, so each part reads open beside it.
+    let all = [
+        (lines(&["v = {'a': 1}", "v.setdefault('a', 'x')"]), "{ a: Hopefully<Numeric|…>, … }"),
+        (lines(&["v = {'a': 1}", "v.setdefault('b', 'x')"]), "{ a: Hopefully<Numeric|…>, b: Hopefully<String|…>, … }"),
+        (lines(&["v = {}", "if c: v['a'] = 1", "v.setdefault('a', 'x')"]), "{ a: Hopefully<Numeric|String|…>, … }"),
+        (lines(&["v = [1]", "v.extend(['x'])"]), "tuple[Numeric|…, String|…, …]"),
+        (lines(&["v = [1]", "v.extend(ys)"]), "tuple[Numeric|…, …]"),
+        (lines(&["v = [1]", "for y in ys: v.extend(['x'])"]), "Sequence<Numeric|…, (String|…)…>"),
+        (lines(&["v = ['b', 1]", "v.sort()"]), "tuple[Numeric|String|…, Numeric|String|…, …]"),
+        (lines(&["v = {'a': 1}", "v[k] = 'x'"]), "{ a: Hopefully<Numeric|String|…>, … }"),
+        (lines(&["v = [1, 2]", "v[k] = 'x'"]), "Sequence<Numeric|String|…, Numeric|String|…, (String|…)…>"),
+        (lines(&["v = {'p': {}}", "v['p'][k] = 'x'"]), "{ p: Hopefully<dict[String, String]|…>, … }"),
+    ];
+    for (body, want) in &all {
+        assert_eq!(shown(body), *want, "{body}");
+    }
+}
+
+/// `@staticmethod` says there is no receiver wherever it stands among the
+/// decorators.
+#[cfg(feature = "python")]
+#[test]
+fn a_staticmethod_among_other_decorators_has_no_receiver() {
+    let fa = py_in("class A:\n    @one\n    @staticmethod\n    @two\n    def s(self):\n        return self\n    @one\n    @two\n    def m(this):\n        return this\n", None);
+    let receiver = |name: &str| {
+        let sym = fa.symbols().iter().find(|s| s.name == name).unwrap();
+        sym.flags.contains(crate::model::file_analysis::SymbolFlags::RECEIVER)
+    };
+    assert!(!receiver("self"));
+    assert!(receiver("this"));
+}

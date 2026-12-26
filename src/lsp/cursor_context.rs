@@ -8,7 +8,8 @@ use std::collections::HashSet;
 use tree_sitter::{Node, Point, Tree};
 
 use crate::cst::{extract_call_name, node_to_span, Field, Kind, NodeExt};
-use crate::model::file_analysis::{CrossFileLookup, FileAnalysis, InferredType, Span};
+use crate::model::file_analysis::{object_of, CrossFileLookup, FileAnalysis, InferredType, Span};
+use crate::model::witnesses::ArgCount;
 
 // ---- Types ----
 
@@ -21,7 +22,9 @@ pub enum CursorContext {
     /// the variable is a new lexical's name (`my $|`, `state ($a, $|`).
     Variable { sigil: char, prefix: String, declaring: bool },
     /// After `->` — method completion. Type is resolved when available.
-    Method { invocant_type: Option<InferredType>, invocant_text: String },
+    /// `invocant_start` is where the invocant is written: what it reads
+    /// there, the cursor past it may not (`shift->`).
+    Method { invocant_type: Option<InferredType>, invocant_text: String, invocant_start: Point },
     /// After `$var->{` or `$hash{` — hash key completion. Type is resolved when available.
     /// `held` is the owners of the keys the hash carries when it is the
     /// value another key holds (`$n->{next}{`): there the answer, even
@@ -65,6 +68,8 @@ pub struct CallContext {
     pub is_method: bool,
     /// The invocant text (e.g. `$self`, `Calculator`) for method calls.
     pub invocant: Option<String>,
+    /// Where that invocant is written (`invocant_point`).
+    pub invocant_start: Option<Point>,
     /// Zero-based index of the active parameter (comma count before cursor).
     pub active_param: usize,
     /// Whether the cursor is at a key position in key => value pairs
@@ -82,6 +87,23 @@ pub struct CallContext {
     pub name_start: Option<Point>,
     /// Where the cursor sits among the call's written arguments.
     pub site: ArgSite,
+}
+
+impl CallContext {
+    /// Where the invocant is read, for a cursor at `cursor`: at its own text,
+    /// which the arguments behind it may since have moved past.
+    pub fn invocant_point(&self, cursor: Point) -> Point {
+        self.invocant_start.unwrap_or(cursor)
+    }
+}
+
+/// A call as the tree states it: its name, whether it is a method call, the
+/// invocant and where it is written, the arguments, where the name starts.
+type CallParts<'a> = (String, bool, Option<(String, Point)>, Option<Node<'a>>, Option<Point>);
+
+/// The text of `node` and where it starts.
+fn written_at(node: Node, source: &[u8]) -> Option<(String, Point)> {
+    Some((node.utf8_text(source).ok()?.to_string(), node.start_position()))
 }
 
 /// Where the cursor sits among a call's written arguments, read off the
@@ -199,7 +221,8 @@ pub fn detect_cursor_context(
                 let var_prefix = prefix[..prefix.len() - 2].trim_end();
                 let var_text = extract_invocant_from_prefix(var_prefix);
                 if !var_text.is_empty() {
-                    let owner_type = resolve_text_invocant(var_text, point, analysis, module_index);
+                    let at = Point::new(point.row, var_prefix.len() - var_text.len());
+                    let owner_type = resolve_text_invocant(var_text, at, analysis, module_index);
                     return CursorContext::HashKey {
                         owner_type,
                         var_text: var_text.to_string(),
@@ -230,10 +253,12 @@ pub fn detect_cursor_context(
             let prefix = check[..check.len() - 2].trim_end();
             let invocant = extract_invocant_from_prefix(prefix);
             if !invocant.is_empty() {
-                let invocant_type = resolve_text_invocant(invocant, point, analysis, module_index);
+                let invocant_start = Point::new(point.row, prefix.len() - invocant.len());
+                let invocant_type = resolve_text_invocant(invocant, invocant_start, analysis, module_index);
                 return CursorContext::Method {
                     invocant_type,
                     invocant_text: invocant.to_string(),
+                    invocant_start,
                 };
             }
         }
@@ -332,6 +357,17 @@ fn is_perl_package_name(s: &str) -> bool {
     true
 }
 
+/// How many values `call` passes as written: up to the first argument that
+/// may be any number of them.
+fn written_count(call: tree_sitter::Node, source: &[u8]) -> ArgCount {
+    if crate::cst::hands_args_on(call, source) {
+        return ArgCount::AtLeast(0);
+    }
+    let args = crate::cst::call_args(call);
+    let spread = args.iter().position(|a| crate::cst::is_flattening(*a));
+    ArgCount::of_call(spread.unwrap_or(args.len()), spread.is_none())
+}
+
 /// Resolve the type of an arbitrary CST expression node.
 ///
 /// Recursive tree walk that composes existing atoms:
@@ -359,7 +395,7 @@ module_index: Option<&dyn CrossFileLookup>,
         start: node.start_position(),
         end: node.end_position(),
     };
-    if let Some(t) = analysis.expr_type_at_span(span, module_index) {
+    if let Some(t) = analysis.expr_type_whole(span, module_index) {
         return Some(t);
     }
     let point = node.start_position();
@@ -371,13 +407,9 @@ module_index: Option<&dyn CrossFileLookup>,
             // index so a role-contract param (`$c`) resolves through
             // cross-file ancestry, not just the local `package_parents`.
             let at = analysis.read_at(span).unwrap_or(crate::model::witnesses::ReadPoint::position(point));
-            analysis.inferred_type_via_bag_ctx(text, at, module_index)
+            analysis.variable_type_whole(text, at, module_index)
         }
-        Kind::Package | Kind::Bareword => {
-            // Bareword = class name
-            let text = node.utf8_text(source).ok()?;
-            Some(InferredType::ClassName(text.to_string()))
-        }
+        Kind::Package | Kind::Bareword => analysis.invocant_text_type(node.utf8_text(source).ok()?, point, module_index),
         Kind::ArrayElementExpression => {
             // `$arr[N]` — look up `@arr`'s Sequence shape via the
             // bag, project the index. The bag answer is whatever
@@ -390,21 +422,18 @@ module_index: Option<&dyn CrossFileLookup>,
             let idx_node = node.field(Field::Index)?;
             let idx: i32 = idx_node.utf8_text(source).ok()?.parse().ok()?;
             let arr_var = format!("@{}", name);
-            analysis.inferred_type_via_bag_ctx(&arr_var, crate::model::witnesses::ReadPoint::position(point), module_index)
+            analysis.variable_type_whole(&arr_var, crate::model::witnesses::ReadPoint::position(point), module_index)
                 .and_then(|t| t.element(idx, &crate::model::file_analysis::Unordered))
         }
         Kind::MethodCallExpression => {
             let invocant_node = node.field(Field::Invocant)?;
             let invocant_type = resolve_expression_type(analysis, invocant_node, source, module_index)?;
-            let class_name = invocant_type.class_name()?;
             let method_name = node.field(Field::Method)?;
             let method_text = method_name.utf8_text(source).ok()?;
-            // Constructor call returns Object(ClassName)
             if crate::model::conventions::is_constructor_name(method_text) {
-                return Some(InferredType::ClassName(class_name.to_string()));
+                return analysis.constructed_by(&invocant_type, module_index);
             }
-            let arg_count = crate::cst::call_args(node).len();
-            analysis.find_method_return_type(class_name, method_text, module_index, Some(arg_count))
+            analysis.member_value_type(&invocant_type, method_text, module_index, written_count(node, source))
         }
         Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression => {
             let func_node = node.field(Field::Function)?;
@@ -412,13 +441,18 @@ module_index: Option<&dyn CrossFileLookup>,
             // Route through the arity-aware helper so fluent
             // arity dispatch (`return X unless @_`) can pick the
             // right branch when the caller's arg count is known.
-            let arg_count = crate::cst::call_args(node).len() as u32;
-            analysis.sub_return_type_at_arity_ctx(name, Some(arg_count), module_index)
-                .or_else(|| crate::model::builtins::builtin_return_type(name))
+            let returned = match analysis.imported_past_namesake(name, point, module_index) {
+                Some((module, remote)) => analysis.find_method_return_type(&module, &remote, module_index, None),
+                None => analysis.sub_return_type_at_arity_ctx(name, written_count(node, source), module_index),
+            };
+            returned.or_else(|| crate::model::builtins::builtin_returns(name).map(crate::model::witnesses::OneValueKind::ty))
         }
         Kind::Func1opCallExpression | Kind::Func0opCallExpression => {
+            if crate::cst::shifts_arg_array(node, source) {
+                return analysis.invocant_text_type("shift", point, module_index);
+            }
             let name = node.child(0)?.utf8_text(source).ok()?;
-            crate::model::builtins::builtin_return_type(name)
+            crate::model::builtins::builtin_returns(name).map(crate::model::witnesses::OneValueKind::ty)
         }
         Kind::HashElementExpression => {
             // For chaining: resolve the base expression
@@ -440,7 +474,7 @@ fn resolve_text_invocant(
     use crate::model::conventions::InvocantText;
     match (analysis, InvocantText::parse(text)) {
         (Some(a), _) => a.invocant_text_type(text, point, module_index),
-        (None, InvocantText::Bareword(b)) => Some(InferredType::ClassName(b.to_string())),
+        (None, InvocantText::Bareword(b)) => Some(object_of(b.to_string())),
         (None, _) => None,
     }
 }
@@ -656,7 +690,7 @@ pub fn detect_cursor_context_tree_with_index(
                                 {
                                     let invocant_text = parent.utf8_text(source).unwrap_or("").to_string();
                                     let invocant_type = resolve_node_type(parent, source, analysis, point, module_index);
-                                    return Some(CursorContext::Method { invocant_type, invocant_text });
+                                    return Some(CursorContext::Method { invocant_type, invocant_text, invocant_start: parent.start_position() });
                                 }
                             }
                         }
@@ -676,7 +710,7 @@ pub fn detect_cursor_context_tree_with_index(
                         }
                         let invocant_text = invocant_node.utf8_text(source).unwrap_or("").to_string();
                         let invocant_type = resolve_node_type(invocant_node, source, analysis, point, module_index);
-                        return Some(CursorContext::Method { invocant_type, invocant_text });
+                        return Some(CursorContext::Method { invocant_type, invocant_text, invocant_start: invocant_node.start_position() });
                     }
                 }
             }
@@ -775,11 +809,7 @@ fn resolve_node_type(
             let at = analysis
                 .read_at(node_to_span(node))
                 .unwrap_or(crate::model::witnesses::ReadPoint::position(point));
-            analysis.inferred_type_via_bag_ctx(text, at, module_index)
-        }
-        Kind::Bareword | Kind::Package => {
-            let text = node.utf8_text(source).ok()?;
-            Some(InferredType::ClassName(text.to_string()))
+            analysis.variable_type_whole(text, at, module_index)
         }
         _ => resolve_expression_type(analysis, node, source, module_index),
     }
@@ -885,7 +915,7 @@ fn detect_from_error_node(
         }
         let text = expr.utf8_text(source).unwrap_or("").to_string();
         let resolved_type = resolve_node_type(expr, source, analysis, point, module_index);
-        return Some(CursorContext::Method { invocant_type: resolved_type, invocant_text: text });
+        return Some(CursorContext::Method { invocant_type: resolved_type, invocant_text: text, invocant_start: expr.start_position() });
     }
 
     None
@@ -907,7 +937,7 @@ pub fn find_named_call(tree: &Tree, source: &[u8], point: Point) -> Option<CallC
 }
 
 fn call_context<'a>(
-    (name, is_method, invocant, args_node, name_start): (String, bool, Option<String>, Option<Node<'a>>, Option<Point>),
+    (name, is_method, invocant, args_node, name_start): CallParts<'a>,
     source: &'a [u8],
     point: Point,
 ) -> Option<CallContext> {
@@ -934,10 +964,12 @@ fn call_context<'a>(
         None => ArgSite::default(),
     };
 
+    let (invocant, invocant_start) = invocant.unzip();
     Some(CallContext {
         name,
         is_method,
         invocant,
+        invocant_start,
         active_param,
         at_key_position,
         used_keys,
@@ -972,7 +1004,7 @@ fn find_call_at_cursor<'a>(
     tree: &'a Tree,
     source: &'a [u8],
     point: Point,
-) -> Option<(String, bool, Option<String>, Option<Node<'a>>, Option<Point>)> {
+) -> Option<CallParts<'a>> {
     // Try at cursor, then one column back (cursor may be right after `(` or `,`)
     let try_points = if point.column > 0 {
         vec![point, Point::new(point.row, point.column - 1)]
@@ -1053,7 +1085,7 @@ fn find_call_at_cursor_from<'a>(
     start_point: Point,
     cursor: Point,
     part: CallPart,
-) -> Option<(String, bool, Option<String>, Option<Node<'a>>, Option<Point>)> {
+) -> Option<CallParts<'a>> {
     let mut node = tree
         .root_node()
         .descendant_for_point_range(start_point, start_point)?;
@@ -1085,8 +1117,7 @@ fn find_call_at_cursor_from<'a>(
                 let name_start = Some(mname.start_position());
                 let invocant = node
                     .field(Field::Invocant)
-                    .and_then(|n| n.utf8_text(source).ok())
-                    .map(|s| s.to_string());
+                    .and_then(|n| written_at(n, source));
                 let args = node.field(Field::Arguments);
                 if args.is_some() {
                     return Some((name.to_string(), true, invocant, args, name_start));
@@ -1131,7 +1162,7 @@ fn find_call_from_error_sibling<'a>(
     error: Node<'a>,
     source: &'a [u8],
     _point: Point,
-) -> Option<(String, bool, Option<String>, Option<Node<'a>>, Option<Point>)> {
+) -> Option<CallParts<'a>> {
     let mut args_node: Option<Node<'a>> = None;
     for i in 0..error.child_count() {
         if let Some(child) = error.child(i) {
@@ -1154,8 +1185,7 @@ fn find_call_from_error_sibling<'a>(
             let name = mname.utf8_text(source).ok()?;
             let invocant = call_node
                 .field(Field::Invocant)
-                .and_then(|n| n.utf8_text(source).ok())
-                .map(|s| s.to_string());
+                .and_then(|n| written_at(n, source));
             let args = call_node.field(Field::Arguments).or(args_node);
             Some((name.to_string(), true, invocant, args, Some(mname.start_position())))
         }
@@ -1178,10 +1208,10 @@ fn parse_call_from_error<'a>(
     error: Node<'a>,
     source: &'a [u8],
     _cursor: Point,
-) -> Option<(String, bool, Option<String>, Option<Node<'a>>, Option<Point>)> {
-    let mut func_name: Option<String> = None;
+) -> Option<CallParts<'a>> {
+    let mut func_name: Option<(String, Point)> = None;
     let mut method_name: Option<String> = None;
-    let mut invocant: Option<String> = None;
+    let mut invocant: Option<(String, Point)> = None;
     let mut has_arrow = false;
     let mut found_open_paren = false;
     let mut args_node: Option<Node<'a>> = None;
@@ -1190,7 +1220,7 @@ fn parse_call_from_error<'a>(
         let child = error.child(i)?;
 
         if matches!(child.kind_of(), Kind::Scalar | Kind::Array | Kind::Hash | Kind::Package) {
-            invocant = child.utf8_text(source).ok().map(|s| s.to_string());
+            invocant = written_at(child, source);
         } else if child.kind() == "->" {
             has_arrow = true;
             if invocant.is_none() {
@@ -1199,7 +1229,7 @@ fn parse_call_from_error<'a>(
         } else if child.is(Kind::Method) && has_arrow {
             method_name = child.utf8_text(source).ok().map(|s| s.to_string());
         } else if child.is(Kind::Bareword) || child.is(Kind::Function) {
-            func_name = child.utf8_text(source).ok().map(|s| s.to_string());
+            func_name = written_at(child, source);
         } else if child.kind() == "(" {
             found_open_paren = true;
         } else if child.is(Kind::ListExpression) && found_open_paren {
@@ -1213,7 +1243,7 @@ fn parse_call_from_error<'a>(
 
     if let Some(name) = method_name {
         Some((name, true, invocant, args_node, None))
-    } else if let Some(name) = func_name {
+    } else if let Some((name, _)) = func_name {
         Some((name, false, None, args_node, None))
     } else {
         // Recover function name from source text before `(`
@@ -1414,10 +1444,10 @@ pub fn build_plugin_query_context(
             // Every class the receiver may be, joined: a union receiver
             // reaches the hook as the union it is.
             receiver_type: {
-                let classes: Vec<InferredType> = analysis
-                    .invocant_text_classes(c.invocant.as_deref(), point, module_index)
+                let classes: Vec<_> = analysis
+                    .invocant_text_classes(c.invocant.as_deref(), c.invocant_point(point), module_index)
                     .into_iter()
-                    .map(InferredType::ClassName)
+                    .map(object_of)
                     .collect();
                 crate::model::file_analysis::join_all(&classes, &analysis.type_order(None))
             },
