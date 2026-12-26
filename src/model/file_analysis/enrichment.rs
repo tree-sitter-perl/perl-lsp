@@ -425,7 +425,7 @@ impl FileAnalysis {
         // surfaces by the receiver's type whether or not its file is open.
         // See `docs/adr/receiver-gated-dispatch.md`.
 
-        // Re-fire plugin pattern emissions whose `ClassIsa` trigger the
+        // Re-fire plugin pattern emissions whose class trigger the
         // build couldn't confirm against LOCAL ancestry (DBIC result classes
         // reaching `DBIx::Class` through a cross-file intermediate base).
         // Runs first so the synthesized symbols exist for the rest of the
@@ -915,8 +915,7 @@ impl FileAnalysis {
     fn one_below_isa(&self, classes: &super::ReceiverClasses, class: &str, module_index: Option<&dyn CrossFileLookup>) -> bool {
         classes
             .iter()
-            .flat_map(|c| self.descendant_family(c.to_string(), module_index))
-            .any(|below| self.class_isa(&below, class, module_index))
+            .any(|c| self.owned_accessor_family(c, module_index).iter().any(|below| self.class_isa(below, class, module_index)))
     }
 
     /// Whether one of `classes` has its own `isa` or `DOES`, so its parents
