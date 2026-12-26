@@ -25,6 +25,18 @@ pub struct CachedModule {
 }
 
 impl CachedModule {
+    /// Whether this is the file `fa` was made from, whichever copy of it `fa`
+    /// is. One file has several analyses at once (as built, with its imports
+    /// typed, as last saved and as edited), each with a bag of its own, so
+    /// what tells files apart is the path. An analysis nobody named a file
+    /// for is told by its bag.
+    pub fn is_file_of(&self, origin: Option<&std::path::Path>, bag: crate::model::witnesses::BagId) -> bool {
+        match origin {
+            Some(file) => file == &*self.path,
+            None => self.analysis.witnesses.id() == bag,
+        }
+    }
+
     pub fn new(path: crate::util::canonical_path::CanonicalPath, analysis: std::sync::Arc<FileAnalysis>) -> Self {
         CachedModule { path, analysis }
     }
@@ -1475,7 +1487,7 @@ impl<'a> ScopedLookup<'a> {
     /// The scope `origin` resolves names through: its visibility axis
     /// (`VisibilityAxis::for_origin`, THE derivation) over `inner`. The only
     /// constructor — a scope can't be built with an axis its origin didn't
-    /// derive. `visibility` is the origin language's routing fact
+    /// derive (`for_identities` has no origin at all). `visibility` is the origin language's routing fact
     /// (`LanguageRegistry::pack_visibility`).
     pub fn for_origin(
         inner: &'a dyn CrossFileLookup,
@@ -1485,6 +1497,22 @@ impl<'a> ScopedLookup<'a> {
     ) -> Self {
         let axis = VisibilityAxis::for_origin(origin, self_path.map(|p| p.as_path()), inner, visibility);
         Self::new(inner, origin, self_path, axis)
+    }
+
+    /// The scope a name-keyed language's identities are looked up in: no
+    /// file asks, so no file's use-map ranks or narrows what a name means.
+    /// Two built over one index answer alike.
+    pub fn for_identities(inner: &'a dyn CrossFileLookup, names: &NameSpellings) -> Self {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::hash::DefaultHasher::new();
+        (inner.identity(), "identities", &names.namespace_sep).hash(&mut h);
+        ScopedLookup {
+            inner,
+            visible: std::collections::HashSet::new(),
+            self_path: None,
+            axis: VisibilityAxis::UseMap(std::sync::Arc::new(UseMapPins { names: names.clone(), ..UseMapPins::default() })),
+            identity: h.finish() as usize,
+        }
     }
 
     /// Build the visibility set from a querying file's include closure plus its

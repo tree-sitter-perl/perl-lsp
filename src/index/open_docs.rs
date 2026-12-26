@@ -60,6 +60,13 @@ impl Default for OpenDocs {
     }
 }
 
+/// What a query over every open document reads of each.
+pub struct OpenView {
+    pub analysis: Arc<FileAnalysis>,
+    pub canonical_path: CanonicalPath,
+    pub language: &'static str,
+}
+
 impl OpenDocs {
     /// A store for the process's served language.
     pub fn new() -> Self {
@@ -193,8 +200,10 @@ impl OpenDocs {
 
     // ---- Iteration ----
 
-    /// Read-only iteration over open Documents. Query paths (`refs_to`,
-    /// `references_mask_for`, CandidateSet projections) use this.
+    /// Read-only iteration over the open documents. Query paths (`refs_to`,
+    /// `references_mask_for`, CandidateSet projections) use this. `f` runs on
+    /// snapshots, with no shard locked: it may resolve across files, and so
+    /// wait for a dependency to land, while an edit to the document goes on.
     ///
     /// DEADLOCK HAZARD: a caller must NOT hold a `get_open` read guard while
     /// this runs. `iter()` re-locks every shard, so it reentrantly read-locks
@@ -204,9 +213,22 @@ impl OpenDocs {
     /// writer, which waits on the first read. Handlers snapshot
     /// (`Arc::clone(&doc.analysis)`) and drop the guard before calling
     /// `resolve()`. See `Document::analysis`.
-    pub fn for_each_open<F: FnMut(&Url, &Document)>(&self, mut f: F) {
-        for entry in self.open.iter() {
-            f(entry.key(), entry.value());
+    pub fn for_each_open<F: FnMut(&Url, &OpenView)>(&self, mut f: F) {
+        let open: Vec<(Url, OpenView)> = self
+            .open
+            .iter()
+            .map(|e| {
+                let doc = e.value();
+                let view = OpenView {
+                    analysis: Arc::clone(&doc.analysis),
+                    canonical_path: doc.canonical_path.clone(),
+                    language: doc.language,
+                };
+                (e.key().clone(), view)
+            })
+            .collect();
+        for (url, view) in &open {
+            f(url, view);
         }
     }
 
