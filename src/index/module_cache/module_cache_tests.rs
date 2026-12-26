@@ -1255,7 +1255,7 @@ fn readonly_open_failure_recovers_through_read_write() {
         let w = Connection::open(&db).unwrap();
         w.execute_batch("PRAGMA journal_mode=WAL;").unwrap();
         init_schema(&w).unwrap();
-        save_to_db(&w, &pm_str, &Some(cached.clone()), "workspace").unwrap();
+        save_to_db(&w, &pm_str, &Some(cached), "workspace").unwrap();
     }
 
     // Read-only "open failed", RW open works → recovered, full bag present.
@@ -1266,8 +1266,8 @@ fn readonly_open_failure_recovers_through_read_write() {
         true,
     )
     .expect("RW fallback must recover the row a failed read-only open couldn't reach");
-    assert!(!recovered.bag_is_evicted());
-    assert_eq!(recovered.witnesses.len(), cached.analysis.witnesses.len());
+    assert!(!recovered.analysis.bag_is_evicted());
+    assert_eq!(recovered.analysis.sub_return_type_at_arity("f", None), Some(crate::model::file_analysis::InferredType::String));
 
     // Read-only "open failed" AND no RW recovery conn → honest OpenerFailed,
     // NOT a fabricated presence: the strict tripwire must still fire on a
@@ -1947,7 +1947,7 @@ fn test_stored_key() -> crate::model::witnesses::solver::stored::StoredKey {
         key: crate::model::witnesses::ConclusionKey::returns_of("CF", "f"),
         receiver: true,
         nargs: 0,
-        gives: Vec::new(),
+        passed_as: Vec::new(),
         arity: crate::model::witnesses::ArgCount::NoCall,
         demand: None,
     }
