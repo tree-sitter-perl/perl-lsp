@@ -2875,3 +2875,31 @@ sub fire ($minion) {\n  $minion->enqueue(mail => [timeout => 1]);\n}\n1;\n",
         "the task's key finds the enqueue that passes it, got {refs:?}",
     );
 }
+
+/// `$self->escape` runs the sub its class imported, so it is a use of that
+/// sub: asked from the call or from the declaration, the answer is the same.
+#[test]
+fn references_of_an_imported_sub_include_its_method_calls() {
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    let util = "package Util;\nour @EXPORT_OK = qw(escape);\nsub escape { 1 }\n1;\n";
+    let class = "package K;\nuse Util qw(escape);\nsub new { bless {}, shift }\nsub go { my $self = shift; $self->escape }\n1;\n";
+    // Its own `escape`, never Util's.
+    let other = "package Other;\nsub new { bless {}, shift }\nsub escape { 1 }\nsub go { my $self = shift; $self->escape }\n1;\n";
+    for (path, src) in [("/tmp/im_util.pm", util), ("/tmp/im_k.pm", class), ("/tmp/im_other.pm", other)] {
+        idx.insert_workspace_for_test(PathBuf::from(path), parse(src));
+    }
+    for (src, row, column) in [(util, 2, 5), (class, 3, 35)] {
+        let resolved = resolve_symbol(&parse(src), tree_sitter::Point { row, column }, Some(&idx));
+        let Some(ResolvedTarget::Target(target)) = resolved else { panic!("got {resolved:?}") };
+        let mut found: Vec<(String, usize)> = refs_to(&OpenDocs::new(), Some(&idx), &target, RoleMask::EDITABLE)
+            .iter()
+            .map(|r| {
+                let FileKey::Path(p) = &r.key else { panic!("got {r:?}") };
+                (p.file_name().unwrap().to_string_lossy().into_owned(), r.span.start.row)
+            })
+            .collect();
+        found.sort();
+        let want = [("im_k.pm", 1), ("im_k.pm", 3), ("im_util.pm", 1), ("im_util.pm", 2)];
+        assert_eq!(found, want.map(|(f, r)| (f.to_string(), r)), "asked at {row}:{column}");
+    }
+}
