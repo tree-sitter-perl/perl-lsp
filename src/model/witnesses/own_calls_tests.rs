@@ -267,7 +267,7 @@ fn a_python_method_reads_a_member_of_its_object() {
         def c():\n    return T().wrap(3)\n";
     assert_eq!(returned_in("python", "/w/t.py", src, "a"), "Numeric|…");
     assert_eq!(returned_in("python", "/w/t.py", src, "b"), "t.T|…");
-    assert_eq!(returned_in("python", "/w/t.py", src, "c"), "Sequence<unknown, unknown…>|…");
+    assert_eq!(returned_in("python", "/w/t.py", src, "c"), "Sequence<Numeric|…, unknown…>|…");
 }
 
 #[cfg(feature = "php")]

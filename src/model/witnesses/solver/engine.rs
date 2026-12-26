@@ -1678,6 +1678,19 @@ pub fn with_aux<R>(name: u32, f: impl FnOnce(&Aux) -> R) -> Option<R> {
     AUX.with(|a| a.borrow().get(&name).map(f))
 }
 
+/// `t` answering `before` where it is a call the reader's index answers
+/// nothing; `None` where `t` waits on no such call, or already says what it
+/// answers then.
+pub fn or_else(t: &InferredType, before: &InferredType) -> Option<InferredType> {
+    let InferredType::Pending { pass, so_far: None, part } = t else { return None };
+    let aux = aux_of(*pass).filter(|_| part.is_empty())?;
+    let AuxOp::Ask(ask) = aux.op else { return None };
+    if ask.otherwise.is_some() || !matches!(ask.question, Question::Call(_)) {
+        return None;
+    }
+    Some(mint_aux(aux.base, AuxOp::Ask(Box::new(AskCall { otherwise: Some(before.clone()), ..*ask }))))
+}
+
 /// The aux unknowns `t` reaches, through each aux's base and value, in the
 /// order met.
 pub fn aux_reached(t: &InferredType) -> Vec<u32> {
