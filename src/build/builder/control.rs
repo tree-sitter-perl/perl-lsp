@@ -79,7 +79,7 @@ pub(crate) fn control_view<'s>(matches: impl IntoIterator<Item = Vec<(CtlCap, us
             });
             for &(cap, _, span, _, _) in &m {
                 match cap {
-                    CtlCap::Body => view.bodies.push(CallableBody { span, readable: true, hoisted: false, made_before: None }),
+                    CtlCap::Body => view.bodies.push(CallableBody { span, opens: span.start, readable: true, hoisted: false, made_before: None }),
                     CtlCap::Gate => view.gates.push(span),
                     CtlCap::Raise => view.raises.push(span),
                     _ => {
@@ -313,8 +313,10 @@ impl<'s, 'f, 't> ViewWalk<'s, 'f, 't> {
     }
 
     /// Records a callable's body the walk follows into.
-    pub(super) fn body(&mut self, span: Span, readable: bool, hoisted: bool, made_before: Option<Point>) {
-        self.bodies.push(CallableBody { span, readable, hoisted, made_before });
+    pub(super) fn body(&mut self, body: Node<'t>, hoisted: bool, made_before: Option<Point>) {
+        let span = crate::cst::node_to_span(body);
+        let opens = body.child(0).map_or(span.start, |brace| brace.end_position());
+        self.bodies.push(CallableBody { span, opens, readable: !body.has_error(), hoisted, made_before });
     }
 
     /// Adds `sub {…}`, which `call` runs before it returns, as the
