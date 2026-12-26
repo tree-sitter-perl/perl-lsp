@@ -507,8 +507,6 @@ pub enum EmitAction {
         /// Key name (e.g. `"connect"`). This is the `target_name` on the Ref.
         name: String,
         owner: HashKeyOwner,
-        /// Text of the receiver expression for hover info. Empty is fine.
-        var_text: String,
         /// Exact span of the key name — this is what cursor-at-token lookups
         /// match against, so it must be tight around the token.
         span: Span,

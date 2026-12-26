@@ -127,7 +127,6 @@ selection_span: Span,
 HashKeyAccess {
 name: String,
 owner: HashKeyOwner,
-var_text: String,
 span: Span,
 access: AccessKind,
 },
