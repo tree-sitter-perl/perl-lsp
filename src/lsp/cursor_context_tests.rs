@@ -4,7 +4,7 @@ use super::*;
 fn test_detect_variable_context() {
     let source = "my $x = $";
     let ctx = detect_cursor_context(source, Point::new(0, 9), None, None);
-    assert_eq!(ctx, CursorContext::Variable { sigil: '$', prefix: String::new(), declaring: false });
+    assert_eq!(ctx, CursorContext::Variable { sigil: '$', prefix: String::new(), declaring: false, replaces: None });
 }
 
 /// A word typed right after a sigil is a variable's name, carried as the
@@ -21,7 +21,7 @@ fn test_detect_variable_context_with_a_typed_name() {
         ("say $1", '$', "1"),
     ] {
         let ctx = detect_cursor_context(source, Point::new(0, source.len()), None, None);
-        assert_eq!(ctx, CursorContext::Variable { sigil, prefix: prefix.to_string(), declaring: false }, "{source:?}");
+        assert_eq!(ctx, CursorContext::Variable { sigil, prefix: prefix.to_string(), declaring: false, replaces: None }, "{source:?}");
     }
     for source in ["my $y = $a%b", "f($x)%len", "my $y = $x % le"] {
         let ctx = detect_cursor_context(source, Point::new(0, source.len()), None, None);
@@ -452,11 +452,29 @@ fn test_use_context_import_list_bare_string() {
     );
 }
 
+/// A pragma's name is a module's, and `no` names one as `use` does.
 #[test]
-fn test_use_context_skips_pragmas() {
-    let source = "use strict";
-    let ctx = use_ctx(source, Point::new(0, 10));
-    assert_eq!(ctx, Some(CursorContext::General));
+fn a_pragmas_name_is_a_module_name() {
+    for (source, prefix) in [("use strict", "strict"), ("use warnings", "warnings"), ("no war", "war"), ("no ", "")] {
+        assert_eq!(
+            use_ctx(source, Point::new(0, source.len())),
+            Some(CursorContext::UseStatement {
+                module_prefix: prefix.to_string(),
+                in_import_list: false,
+                module_name: None,
+            }),
+            "{source:?}"
+        );
+    }
+}
+
+/// A cursor past the line's end stands at its end.
+#[test]
+fn a_cursor_past_the_line_reads_the_whole_line() {
+    let Some(CursorContext::RuntimeWord(at)) = use_ctx("use v5", Point::new(0, 40)) else {
+        panic!("a version is being typed");
+    };
+    assert_eq!((at.typed.start, at.typed.end), (Point::new(0, 4), Point::new(0, 6)));
 }
 
 #[test]

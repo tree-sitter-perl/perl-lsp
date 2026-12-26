@@ -650,6 +650,10 @@ fn completion_items_native(
             }
             Vec::new()
         }
+        Slot::RuntimeWord(ref at) => {
+            let words = crate::model::conventions::conventions_of(&analysis.language).runtime_words(&at.vocabulary);
+            return (words.iter().map(|word| runtime_word_item(word, at)).collect(), false);
+        }
         Slot::ModulePath { ref prefix } => {
             // `use Foo::<cursor>` → the loadable-module half; `Foo::<cursor>`
             // mid-expression → the qualified-path drill (subs + sub-packages).
@@ -657,7 +661,9 @@ fn completion_items_native(
             // so it returns directly (the global firehose is suppressed). The
             // arm (not a local field) tells the two renders apart.
             let candidates = if slot_arm == crate::lsp::cursor_slot::DetectorArm::UseModule {
-                cs.complete_module_candidates(prefix)
+                let mut loadable = cs.complete_module_candidates(prefix);
+                loadable.extend(analysis.complete_versions(prefix));
+                loadable
             } else {
                 cs.complete_qualified_path(module_index, prefix)
             };
@@ -666,6 +672,30 @@ fn completion_items_native(
             // The candidate sources already narrowed by the qualifier
             // prefix, so the cap's own prefix pass has nothing to add.
             return finish_completion(items, &slot, false);
+        }
+        Slot::Variable { sigil, ref prefix, replaces: Some(replaced), .. } => {
+            let typed = format!("{sigil}{prefix}");
+            let mut variables = analysis.complete_runtime_variables(sigil, &[]);
+            variables.retain(|c| c.label.starts_with(&typed));
+            let range = span_to_range(replaced);
+            let items = variables.into_iter().map(|c| {
+                let new_text = format!("{sigil}{}", c.insert_text.as_deref().unwrap_or_default());
+                CompletionItem {
+                    text_edit: Some(CompletionTextEdit::Edit(TextEdit { range, new_text })),
+                    insert_text: None,
+                    ..candidate_to_completion_item(c)
+                }
+            });
+            return (items.collect(), false);
+        }
+        Slot::Jump { ref labels } => {
+            let items = labels.iter().enumerate().map(|(nearness, label)| CompletionItem {
+                label: label.clone(),
+                kind: Some(CompletionItemKind::REFERENCE),
+                sort_text: Some(format!("{nearness:03}{label}")),
+                ..Default::default()
+            });
+            return (items.collect(), false);
         }
         Slot::Variable { sigil, declaring, .. } => {
             let mut variables = analysis.complete_variables(point, sigil);
@@ -775,6 +805,19 @@ fn completion_items_native(
     // auto-import firehose is the workspace-scaled tier); the shared
     // finisher owns the prefix rule and the flag composition.
     finish_completion(items, &slot, held_back)
+}
+
+/// One of the runtime's words, replacing the one typed.
+fn runtime_word_item(word: &str, at: &cursor_context::RuntimeWordAt) -> CompletionItem {
+    CompletionItem {
+        label: word.to_string(),
+        kind: Some(CompletionItemKind::KEYWORD),
+        text_edit: Some(CompletionTextEdit::Edit(TextEdit {
+            range: span_to_range(at.typed),
+            new_text: if at.unquoted { format!("'{word}'") } else { word.to_string() },
+        })),
+        ..Default::default()
+    }
 }
 
 /// The `use Module qw(|)` "still indexing" affordance — shown while the
@@ -972,11 +1015,11 @@ mod cap_tests {
         let scalar = crate::model::conventions::Sigil::Scalar.char();
         let over: Vec<CompletionItem> =
             (0..250).map(|i| item(&format!("$var{i:03}"), 0)).collect();
-        let bare = Slot::Variable { sigil: scalar, prefix: String::new(), declaring: false };
+        let bare = Slot::Variable { sigil: scalar, prefix: String::new(), declaring: false, replaces: None };
         let (kept, incomplete) = finish_completion(over.clone(), &bare, false);
         assert!(incomplete);
         assert_eq!(kept.len(), MAX_COMPLETION_ITEMS, "cut, but never prefix-emptied");
-        let typed = Slot::Variable { sigil: scalar, prefix: "var1".into(), declaring: false };
+        let typed = Slot::Variable { sigil: scalar, prefix: "var1".into(), declaring: false, replaces: None };
         let (narrowed, _) = finish_completion(over, &typed, false);
         assert_eq!(narrowed.len(), 100, "`$var1` starts $var100..$var199");
     }

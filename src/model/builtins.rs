@@ -642,6 +642,65 @@ pub const BUILTIN_NAMESPACE_FUNCTIONS: &[&str] = &[
     "export_lexically", "load_module",
 ];
 
+/// The features `use feature` turns on and the bundles of them, as
+/// `feature.pm` documents them; `array_base`, unavailable since perl 5.30, is
+/// left out. Like the lists below, checked against the vendored POD
+/// (`builtins_pod_tests.rs`).
+const FEATURES: &[&str] = &[
+    "apostrophe_as_package_separator", "bareword_filehandles", "bitwise", "class", "current_sub", "declared_refs",
+    "defer", "enhanced_xx", "evalbytes", "extra_paired_delimiters", "fc", "indirect", "isa", "keyword_all",
+    "keyword_any", "lexical_subs", "module_true", "multidimensional", "postderef", "postderef_qq", "refaliasing",
+    "say", "signatures", "smartmatch", "state", "switch", "try", "unicode_eval", "unicode_strings", ":default",
+    ":5.10", ":5.12", ":5.14", ":5.16", ":5.18", ":5.20", ":5.22", ":5.24", ":5.26", ":5.28", ":5.30", ":5.32",
+    ":5.34", ":5.36", ":5.38", ":5.40", ":5.42", ":5.44",
+];
+
+/// `warnings.pm`'s category hierarchy.
+const WARNING_CATEGORIES: &[&str] = &[
+    "all", "closure", "deprecated", "deprecated::delimiter_will_be_paired", "deprecated::dot_in_inc",
+    "deprecated::subsequent_use_version", "deprecated::unicode_property_name", "deprecated::version_downgrade",
+    "exiting", "experimental", "experimental::args_array_with_signatures", "experimental::builtin",
+    "experimental::class", "experimental::declared_refs", "experimental::defer", "experimental::enhanced_xx",
+    "experimental::extra_paired_delimiters", "experimental::keyword_all", "experimental::keyword_any",
+    "experimental::private_use", "experimental::re_strict", "experimental::refaliasing", "experimental::regex_sets",
+    "experimental::signature_named_parameters", "experimental::try", "experimental::uniprop_wildcards",
+    "experimental::vlb", "glob", "imprecision", "io", "closed", "exec", "layer", "newline", "pipe", "syscalls",
+    "unopened", "locale", "misc", "missing", "missing_import", "numeric", "once", "overflow", "pack", "portable",
+    "recursion", "redefine", "redundant", "regexp", "scalar", "severe", "debugging", "inplace", "internal",
+    "malloc", "shadow", "signal", "substr", "syntax", "ambiguous", "bareword", "digit", "illegalproto",
+    "parenthesis", "precedence", "printf", "prototype", "qw", "reserved", "semicolon", "taint", "threads",
+    "uninitialized", "unpack", "untie", "utf8", "non_unicode", "nonchar", "surrogate", "void",
+];
+
+/// What `strict.pm` restricts.
+const STRICTURES: &[&str] = &["refs", "vars", "subs"];
+
+/// The perls `use VERSION` loads a feature bundle for (`feature.pm`), as a
+/// v-string spells them.
+pub const PERL_VERSIONS: &[&str] = &[
+    "v5.10", "v5.12", "v5.14", "v5.16", "v5.18", "v5.20", "v5.22", "v5.24", "v5.26", "v5.28", "v5.30", "v5.32",
+    "v5.34", "v5.36", "v5.38", "v5.40", "v5.42", "v5.44",
+];
+
+/// The command paragraphs of POD (`perlpod`).
+pub const POD_COMMANDS: &[&str] = &[
+    "=pod", "=cut", "=head1", "=head2", "=head3", "=head4", "=head5", "=head6", "=over", "=item", "=back",
+    "=begin", "=end", "=for", "=encoding",
+];
+
+/// The words the pragma `module` takes in its import list; empty for a module
+/// that is not one of the interpreter's own closed vocabularies. None of them
+/// is a sub, so the pragma's export surface cannot answer.
+pub fn pragma_words(module: &str) -> &'static [&'static str] {
+    match module {
+        "feature" => FEATURES,
+        "warnings" => WARNING_CATEGORIES,
+        "strict" => STRICTURES,
+        "builtin" => BUILTIN_NAMESPACE_FUNCTIONS,
+        _ => &[],
+    }
+}
+
 /// The BUILTIN resolution tier's completion source: callable builtins only
 /// (keywords would be noise in an identifier slot; filehandles are
 /// suppression-side membership, not completion candidates).

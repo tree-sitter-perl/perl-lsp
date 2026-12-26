@@ -827,6 +827,144 @@ fn typed_variable_name_offers_runtime_variables_and_no_functions() {
     assert!(!declaring.iter().any(|l| l == "$_" || l == "$ENV{}"), "my $fo names a new lexical: {declaring:?}");
 }
 
+/// What accepting each item offered at the `|` in `source` leaves behind, as
+/// (label, buffer): a replace range that misses what is typed (`v5.v5.36`)
+/// shows in the buffer and nowhere in the label.
+fn accepted_at_bar(source: &str) -> Vec<(String, String)> {
+    let at = source.find('|').expect("a cursor mark");
+    let source = source.replacen('|', "", 1);
+    let before = &source[..at];
+    let line = before.matches('\n').count() as u32;
+    let character = (at - before.rfind('\n').map_or(0, |n| n + 1)) as u32;
+    let analysis = parse_analysis(&source);
+    let idx = ModuleIndex::new_for_test();
+    idx.set_workspace_root(None);
+    let tree = crate::index::document::Document::new(source.clone()).unwrap().tree;
+    let line_start = at - character as usize;
+    completion_items_for_test(&analysis, &tree, &source, Position { line, character }, &idx, None)
+        .into_iter()
+        .map(|item| {
+            let (from, to, text) = match item.text_edit {
+                Some(tower_lsp::lsp_types::CompletionTextEdit::Edit(e)) => {
+                    assert_eq!((e.range.start.line, e.range.end.line), (line, line), "an edit on the cursor's line");
+                    (line_start + e.range.start.character as usize, line_start + e.range.end.character as usize, e.new_text)
+                }
+                // With no range of its own, an item replaces the word typed.
+                _ => {
+                    let word = before.len() - before.trim_end_matches(|c: char| c.is_alphanumeric() || c == '_').len();
+                    (at - word, at, item.insert_text.unwrap_or_else(|| item.label.clone()))
+                }
+            };
+            (item.label, format!("{}{}{}", &source[..from], text, &source[to..]))
+        })
+        .collect()
+}
+
+/// The buffer accepting `label` leaves, or what was offered instead.
+#[track_caller]
+fn accepting(source: &str, label: &str) -> String {
+    let offered = accepted_at_bar(source);
+    match offered.iter().find(|(l, _)| l == label) {
+        Some((_, buffer)) => buffer.clone(),
+        None => panic!("{label:?} not offered in {source:?}: {:?}", offered.iter().map(|(l, _)| l).collect::<Vec<_>>()),
+    }
+}
+
+/// A pragma the interpreter implements exports no sub, so its import list
+/// offers the words it takes, and no function: the whole word typed is
+/// replaced, `:` and `::` included, and one written outside quotes gets them.
+#[test]
+fn a_pragmas_import_list_offers_the_words_it_takes() {
+    for (source, label, want) in [
+        ("use feature '|';", "signatures", "use feature 'signatures';"),
+        ("use feature qw(say sta|);", "state", "use feature qw(say state);"),
+        ("use feature ':5.|';", ":5.36", "use feature ':5.36';"),
+        ("no warnings 'experimental::|';", "experimental::try", "no warnings 'experimental::try';"),
+        ("use warnings FATAL => '|';", "uninitialized", "use warnings FATAL => 'uninitialized';"),
+        ("no strict \"re|\";", "refs", "no strict \"refs\";"),
+        ("no strict |;", "refs", "no strict 'refs';"),
+        ("use builtin qw(tr|);", "trim", "use builtin qw(trim);"),
+        ("use feature('sa|');", "say", "use feature('say');"),
+    ] {
+        assert_eq!(accepting(source, label), want, "{source:?}");
+        assert!(!accepted_at_bar(source).iter().any(|(l, _)| l == "abs"), "{source:?} takes no function");
+    }
+    // Past the statement's end is not its list.
+    assert!(!accepted_at_bar("use strict;|").iter().any(|(l, _)| l == "refs"));
+}
+
+/// `use v5.|` offers the perls whose feature bundle it loads, the whole
+/// number replaced; nothing typed offers them beside the modules.
+#[test]
+fn a_version_completes_after_use_no_and_require() {
+    for (source, label, want) in [
+        ("use v5.|;", "v5.36", "use v5.36;"),
+        ("use v5.3|\nmy $x;", "v5.36", "use v5.36\nmy $x;"),
+        ("no v5|;", "v5.10", "no v5.10;"),
+        ("require v5.|1;", "v5.10", "require v5.10;"),
+    ] {
+        assert_eq!(accepting(source, label), want, "{source:?}");
+        assert!(accepted_at_bar(source).iter().all(|(l, _)| l.starts_with("v5.")), "{source:?} takes a version only");
+    }
+    for source in ["use |", "use v|;"] {
+        assert!(accepted_at_bar(source).iter().any(|(l, _)| l == "v5.36"), "{source:?}");
+    }
+    assert!(!accepted_at_bar("use Fo|;").iter().any(|(l, _)| l.starts_with("v5.")), "a module's name is no version");
+}
+
+/// A `=` that starts a line starts a POD command, in code and in POD.
+#[test]
+fn a_pod_command_completes_at_the_start_of_a_line() {
+    for (source, label, want) in [
+        ("my $x;\n\n=|\n", "=head1", "my $x;\n\n=head1\n"),
+        ("=head1 A\n\n=it|\n\ntext\n", "=item", "=head1 A\n\n=item\n\ntext\n"),
+        ("=he|ad1 A\n", "=head2", "=head2 A\n"),
+    ] {
+        assert_eq!(accepting(source, label), want, "{source:?}");
+    }
+    for source in ["my $x =|", "=head1 |", "=head1 A\n\n a =|\n"] {
+        assert!(!accepted_at_bar(source).iter().any(|(l, _)| l == "=item"), "{source:?} is no command");
+    }
+}
+
+/// `$^|` and `${^MA|}` name Perl's own caret variables and nothing else; the
+/// accepted one replaces the sigil, the braces and what is typed.
+#[test]
+fn a_caret_completes_perls_own_caret_variables() {
+    for (source, label, want) in [
+        ("print $^|;", "$^W", "print $^W;"),
+        ("print ${^|", "${^MATCH}", "print ${^MATCH}"),
+        ("print ${^MA|};", "${^MATCH}", "print ${^MATCH};"),
+        ("print ${^CAP|};", "${^CAPTURE}[]", "print ${^CAPTURE}[;"),
+        ("my @c = @{^|};", "@{^CAPTURE}", "my @c = @{^CAPTURE};"),
+        ("print \"${^PRE|}\";", "${^PREMATCH}", "print \"${^PREMATCH}\";"),
+    ] {
+        assert_eq!(accepting(source, label), want, "{source:?}");
+        assert!(accepted_at_bar(source).iter().all(|(l, _)| l.contains('^')), "{source:?} takes a caret name only");
+    }
+    assert!(!accepted_at_bar("my $y = $x ^|").iter().any(|(l, _)| l == "$^W"), "xor is no sigil");
+}
+
+/// `next`, `last` and `redo` name a labelled statement around them, the
+/// innermost first, and none outside their sub; `goto` also one beside them.
+#[test]
+fn a_jump_completes_the_labels_it_reaches() {
+    let labels = |source: &str| accepted_at_bar(source).into_iter().map(|(l, _)| l).collect::<Vec<_>>();
+    let nested = "OUTER: for my $x (1) {\n  INNER: while (1) { next |; }\n  AFTER: for (1) { }\n}\n";
+    assert_eq!(labels(nested), ["INNER", "OUTER"]);
+    assert_eq!(labels("BLOCK: {\n  last BL| if $x;\n}\n"), ["BLOCK"]);
+    assert_eq!(labels("OUTER: for (1) {\n  redo |\n}\n"), ["OUTER"]);
+    assert_eq!(labels("FOO: print 1;\nBAR: print 2;\ngoto |;\n"), ["FOO", "BAR"]);
+    assert_eq!(accepting("OUTER: for (1) { last OU|; }", "OUTER"), "OUTER: for (1) { last OUTER; }");
+    // No label to name: the jump's operand is any expression.
+    for source in ["OUTER: for (1) { my $f = sub { for (1) { next | } } }", "for (1) { last | }"] {
+        let offered = labels(source);
+        assert!(!offered.iter().any(|l| l == "OUTER"), "{source:?}: {offered:?}");
+        assert!(offered.iter().any(|l| l == "abs"), "{source:?}: {offered:?}");
+    }
+    assert!(!labels("OUTER: for (1) { $h->next |; }").iter().any(|l| l == "OUTER"), "a method, not the jump");
+}
+
 /// Labels offered at `line:character` of `source`, against an empty index.
 fn completion_labels_at(source: &str, line: u32, character: u32) -> Vec<String> {
     let analysis = parse_analysis(source);
