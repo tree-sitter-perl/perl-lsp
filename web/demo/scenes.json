@@ -44,6 +44,22 @@
       {"id":"clone","title":"Returns its own class","note":"clone() builds ref($self)->new: whatever class it is called on, not just Shop::Discount.","file":"lib/Shop/Discount.pm","on":"sub clone","offset":4,"action":"hover","expect":{"text":"the receiver's class (Self)"}},
       {"id":"clone-call","title":"…so a Percent's copy is a Percent","note":"Called on a Percent, clone() gives a Percent.","file":"shapes.pl","on":"$twin = ","action":"hover","expect":{"text":"type: Shop::Discount::Percent"}}
     ] },
+    { "group": "Every path counts", "scenes": [
+      {"id":"path-default","title":"A default value","note":"The call leaves $deal out, so it returns the default: a Fixed discount.","file":"paths.pl","on":"$standard = ","action":"hover","expect":{"text":"type: Shop::Discount::Fixed"}},
+      {"id":"path-eval-return","title":"return inside eval","note":"A return ends the eval, not the sub: $deal is a Percent from the return, a Fixed from the last line, or undef if the block died.","file":"paths.pl","on":"return $deal;","nth":1,"offset":8,"action":"hover","expect":{"text":"type: Maybe<Shop::Discount::Fixed|Shop::Discount::Percent>"}},
+      {"id":"path-eval-write","title":"Assigned before that return","note":"$item is set, then `return 1` leaves the eval. What it was set to is still there afterwards.","file":"paths.pl","on":"return $item;","offset":8,"action":"hover","expect":{"text":"type: Maybe<Shop::Item>"}},
+      {"id":"path-or-do","title":"or do { ... }","note":"The block may be skipped, so $deal is either discount.","file":"paths.pl","on":"return $deal;","nth":2,"offset":8,"action":"hover","expect":{"text":"type: Shop::Discount::Fixed|Shop::Discount::Percent"}},
+      {"id":"path-or-assign","title":"||= fail()","note":"fail() always dies, but it only runs when there is no currency. The next line still runs, so $cart may be a cart.","file":"paths.pl","on":"return $cart;","offset":8,"action":"hover","expect":{"text":"type: Maybe<Shop::Cart>"}},
+      {"id":"path-and-assign","title":"&&= is a guard","note":"parse() may give undef, but the right side of &&= only runs when $label is set, so calling name() is safe.","file":"paths.pl","on":"&&= $label","offset":5,"action":"hover","expect":{"text":"type: Shop::Item"}},
+      {"id":"path-last","title":"last leaves a block","note":"`last unless $found` jumps out of the bare block, so the line after it only sees an item.","file":"paths.pl","on":"$found->label","action":"hover","expect":{"text":"type: Shop::Item"}},
+      {"id":"path-isa","title":"A check no class can pass","note":"$either is a Percent or a Fixed. Neither is a cart, so the block never runs.","file":"paths.pl","on":"$either->isa","action":"hover","expect":{"text":"this guard can never pass"}}
+    ] },
+    { "group": "Constructors from old CPAN", "scenes": [
+      {"id":"proto-new","title":"ref($proto) || $proto","note":"Gift's new() hands the class up to Voucher's, which blesses into it: the object is a Gift, not a Voucher.","file":"paths.pl","on":"$gift = ","action":"hover","expect":{"text":"type: Shop::Voucher::Gift"}},
+      {"id":"proto-copies","title":"Objects that make more of themselves","note":"copies() is Voucher's and calls $self->new in a map. Called on a Gift, each copy is a Gift.","file":"paths.pl","on":"$copy->wrap","action":"hover","expect":{"text":"type: Shop::Voucher::Gift"}},
+      {"id":"proto-refs","title":"Every call, from the declaration","note":"wrap() exists only on Gift. Both calls are found, because both objects are known to be Gifts.","file":"lib/Shop/Voucher.pm","on":"sub wrap","offset":5,"action":"references","expect":{"text":"paths.pl"}},
+      {"id":"proto-parents","title":"Two parents, one method","note":"Discount and Voucher both have describe(). Combo lists Discount first, so the call gives Discount's string, not Voucher's hash.","file":"paths.pl","on":"$about = ","action":"hover","expect":{"text":"type: String"}}
+    ] },
     { "group": "Lists", "scenes": [
       {"id":"list-push","title":"A list push fills","note":"Each push adds an item, so @basket is a list of Shop::Item.","file":"lists.pl","on":"@basket) {","action":"hover","expect":{"text":"Shop::Item"}},
       {"id":"list-index","title":"An element by its index","note":"$basket[0] is the first item pushed.","file":"lists.pl","on":"$first = ","action":"hover","expect":{"text":"type: Shop::Item"}},

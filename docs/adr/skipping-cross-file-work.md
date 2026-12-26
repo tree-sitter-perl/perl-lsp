@@ -16,7 +16,7 @@ instrumentation cost.
 |---|---|---|
 | `stamp_method_call_targets` | **~10,000** | 63% of all blob decodes |
 | `pattern_dispatch` | 3,690 | 91.6% of it the query traversal |
-| the provider chase | 241 | was 1,541 before the export gate |
+| the provider chase | 241 | was 1,541 before the export gate; since deleted (`enrichment-build-cost.md`) |
 
 `stamp` dominates and its cost is **success**, not failure: resolving an
 invocant means walking ancestors, and walking ancestors means rehydrating
@@ -75,9 +75,7 @@ chase it proposes **already exists** — `query_sub_return_type` walks
 > { package, name }`.
 >
 > And carrying it is **not** a widening. A catch-all arm swallows a new variant
-> silently — inference goes dark with no error — and `FactMap` does not avoid
-> this, because a reducer that returns it stops returning `Type` for those same
-> callers. Every consumer therefore now names its variants (`if let` included,
+> silently: inference goes dark with no error. Every consumer therefore now names its variants (`if let` included,
 > which falls through just as quietly and which no exhaustiveness check
 > reaches); `layering_tests::every_reduced_value_match_names_its_variants` keeps
 > it that way.

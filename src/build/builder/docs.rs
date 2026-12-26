@@ -7,14 +7,14 @@ impl<'a> Builder<'a> {
     /// Extract POD or comment documentation immediately preceding a sub node.
     /// Walks prev_sibling chain (tree-sitter CST traversal stays in builder).
     pub(super) fn extract_preceding_doc(&self, sub_node: Node<'a>, sub_name: &str) -> Option<String> {
-        let source_str = std::str::from_utf8(self.source).ok()?;
+        let text_of = |node: Node<'a>| node.utf8_text(self.source).ok();
         let mut prev = self.syntax.prev_sibling(sub_node);
         let mut comment_lines: Vec<String> = Vec::new();
 
         while let Some(node) = prev {
             match node.kind_of() {
                 Kind::Pod => {
-                    let text = &source_str[node.byte_range()];
+                    let text = text_of(node)?;
                     // Try to extract just the section for this sub (=head2 or =item)
                     // extract_head2_section/extract_item_section return rendered markdown
                     if let Some(md) = crate::build::pod::extract_head2_section(sub_name, text) {
@@ -35,7 +35,7 @@ impl<'a> Builder<'a> {
                     break;
                 }
                 Kind::Comment => {
-                    let text = source_str[node.byte_range()].trim();
+                    let text = text_of(node)?.trim();
                     let stripped = text.strip_prefix('#').unwrap_or(text).trim();
                     if !stripped.is_empty() {
                         comment_lines.push(stripped.to_string());
@@ -62,7 +62,7 @@ impl<'a> Builder<'a> {
         }
         // Totals rather than a line per file — see `build.fold_iterations`.
         if crate::util::ghost_stats::enabled() {
-            let nsubs = self.symbols.iter().filter(|s| matches!(s.kind, SymKind::Sub | SymKind::Method)).count();
+            let nsubs = self.symbols.every().filter(|s| matches!(s.kind, SymKind::Sub | SymKind::Method)).count();
             let podbytes: usize = self.pod_texts.iter().map(|p| p.len()).sum();
             crate::util::ghost_stats::count_by("build.tail_pod_subs", nsubs as u64);
             crate::util::ghost_stats::count_by("build.tail_pod_texts", self.pod_texts.len() as u64);
@@ -82,18 +82,14 @@ impl<'a> Builder<'a> {
         if sections.is_empty() {
             return;
         }
-        for sym in &mut self.symbols {
+        self.symbols.edit_each(|sym| {
             if !matches!(sym.kind, SymKind::Sub | SymKind::Method) {
-                continue;
+                return;
             }
-            if let SymbolDetail::Sub { ref mut doc, .. } = sym.detail {
-                if doc.is_some() {
-                    continue; // already has preceding doc
-                }
-                if let Some(md) = sections.get(&sym.name) {
-                    *doc = Some(md.clone());
-                }
+            // A sub with a doc of its own keeps it.
+            if let SymbolDetail::Sub { doc: doc @ None, .. } = sym.detail {
+                *doc = sections.get(sym.name).cloned();
             }
-        }
+        });
     }
 }
