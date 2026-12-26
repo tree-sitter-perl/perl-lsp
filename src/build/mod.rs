@@ -29,6 +29,8 @@ pub mod equiv_dump;
 pub mod language_driver;
 // perl's reader of the dependency map (`@INC`)
 pub mod inc;
+// `perl-lsp: ignore(...)` comments, for every language
+pub mod ignore_comments;
 pub mod plugin;
 pub mod pod;
 pub mod packs;

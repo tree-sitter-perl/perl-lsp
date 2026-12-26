@@ -127,21 +127,7 @@ are LAST.
 
 ### Phase C — comment suppressions
 
-1. Grammar: `# perl-lsp: ignore(PL001)`, `ignore-next-line(PL001)`,
-   `ignore-file(PL004)` (file-form only in the first 10 lines). Accept
-   descriptive names in the parens too.
-2. Rule #1: comments are scanned during build — collect
-   `FileAnalysis` suppressions in the builder's comment handling
-   (serde; `EXTRACT_VERSION` bump; the field goes in its lane, and
-   `surface_feed` will not compile until its Surface fate is decided —
-   suppressions are file-local, not cross-file-visible, so discard with
-   a reason). The builder stores the raw code string; registry
-   lookup/validation happens at DIAGNOSTIC time, and an unknown code
-   gets its own `unknown-suppression` hint from the framework
-   (self-hosting).
-3. `collect_diagnostics` filters through suppressions before emitting.
-4. **Acceptance:** unit tests per form + the unknown-code hint; a gold
-   diagnostics row exercising `ignore-next-line`.
+Landed: `perl-lsp: ignore(check-name) reason`, `docs/adr/ignore-comments.md`.
 
 ### Phase D — SARIF 2.1.0 (`--check --format sarif`)
 

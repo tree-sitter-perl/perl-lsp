@@ -213,8 +213,10 @@ lack the bag, `refs_to` runs the matcher on `matcher_view`: the refs view,
 upgraded per-file to `whole_present` when a name-matching ref's verdict is
 not baked (`Ref::match_verdict_baked` — an unstamped MethodCall or an
 unowned/variable-owned hash key, exactly the matcher arms that re-derive
-through the file's bag at query time; Handler targets with provisional
-dispatches take the whole view for the same reason). The upgrade
+through the file's bag at query time) and its receiver is a value: a
+receiver the source spells as a class (`Foo->x`, `Arr::wrap()`, `self::f()`)
+is read off the ref (`FileAnalysis::receiver_is_spelled`; Handler targets with provisional
+dispatches take the whole view for the bag's sake). The upgrade
 over-approximates on purpose: a needless `true` costs one decode, a missed
 `true` silently drops chained-call sites (measured: 106 sites at Koha
 under a naive bag-strip).
