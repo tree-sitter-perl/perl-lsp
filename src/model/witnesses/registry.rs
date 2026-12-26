@@ -5535,6 +5535,9 @@ impl ReducerRegistry {
                 }
             });
         }
+        if let WitnessAttachment::WrittenAsCalled { slot, callable } = q.attachment {
+            return self.writes_as_called(bag, q, state, slot, *callable).map_or(ReducedValue::None, ReducedValue::Type);
+        }
         if let Some(v) = self.own_row(bag, q, state) {
             return self.settled(bag, q, pos, state, v);
         }
@@ -6701,6 +6704,17 @@ impl ReducerRegistry {
         let ctx = q.context?;
         ctx.index.row_of()?;
         let callable = q.keyed().args.bound_in(bag)?;
+        let att = WitnessAttachment::WrittenAsCalled { slot: Box::new(slot.clone()), callable };
+        let asked = q.derive(&att).at(None).with_arity(ArgCount::NoCall).with_demand(None);
+        match &*self.query_rec(bag, &asked, state) {
+            ReducedValue::Type(t) => Some(t.clone()),
+            ReducedValue::Effects(_) | ReducedValue::None => None,
+        }
+    }
+
+    /// `written_as_called`, each write of the body read once.
+    fn writes_as_called(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, slot: &WitnessAttachment, callable: SymbolId) -> Option<InferredType> {
+        let ctx = q.context?;
         let WitnessAttachment::Member { owner, space, name, aspect: MemberAspect::Holds } = slot else { return None };
         let by_key = WitnessAttachment::SlotWrites { space: *space, name: name.clone() };
         let own = |at: Point| {
@@ -6725,18 +6739,12 @@ impl ReducerRegistry {
         };
         // One that reads nothing of the call is in the slot's own answer.
         let of_the_call = |t: &InferredType| !t.passes_named().is_empty();
-        let mut out: Option<InferredType> = None;
-        let mut add = |t: InferredType| {
-            out = Some(match out.take() {
-                Some(o) => crate::model::file_analysis::join(&o, &t, class_order(q)),
-                None => t,
-            });
-        };
+        let mut out: Vec<InferredType> = Vec::new();
         // Filed on the member where the build knew the object's class.
         for w in bag.iter_attachment(slot) {
             let WitnessPayload::Edge(value @ WitnessAttachment::Expr(at)) = &w.payload else { continue };
             if own(at.start) {
-                read(state, w, value).filter(of_the_call).into_iter().for_each(&mut add);
+                out.extend(read(state, w, value).filter(of_the_call));
             }
         }
         for w in bag.iter_attachment(&by_key).filter(|w| own(w.span.start)) {
@@ -6751,12 +6759,12 @@ impl ReducerRegistry {
             let Some(written) = written.filter(of_the_call) else { continue };
             let Some(object) = object_written(state, w, receiver) else { continue };
             match super::solver::engine::may_be_unsolved(&object) {
-                true => add(written_on(object, owner, written)),
-                false if may_be(&object, owner) => add(written),
+                true => out.push(written_on(object, owner, written)),
+                false if may_be(&object, owner) => out.push(written),
                 false => {}
             }
         }
-        out
+        crate::model::file_analysis::join_all(&out, class_order(q))
     }
 
     /// Whether some write lands on `q`'s slot whatever is still being solved.
@@ -11164,7 +11172,11 @@ impl ReducerRegistry {
         }
     }
 
-    fn answer_residual(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, t: &InferredType, mut askers: super::solver::engine::AnothersOwn) -> Result<Option<InferredType>, &'static str> {
+    fn answer_residual(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, t: &InferredType, askers: super::solver::engine::AnothersOwn) -> Result<Option<InferredType>, &'static str> {
+        super::solver::engine::reading_row(|reading| self.answer_row(bag, q, state, t, askers, reading))
+    }
+
+    fn answer_row(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, t: &InferredType, mut askers: super::solver::engine::AnothersOwn, reading: &super::solver::engine::RowReading) -> Result<Option<InferredType>, &'static str> {
         use super::solver::engine as eng;
         let receiver = q.keyed().receiver.clone();
         let args = q.args().passed_values();
@@ -11182,7 +11194,6 @@ impl ReducerRegistry {
         // left to take on it, then the answer is none if it is the whole
         // term, and the top inside a value.
         let mut nothing: Vec<u32> = Vec::new();
-        let reading = eng::RowReading::enter();
         // A loop a question of `waiting` is asked with, solved: one whose
         // system holds no question still to be answered and no frame open
         // above.

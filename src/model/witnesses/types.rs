@@ -211,6 +211,12 @@ pub enum WitnessAttachment {
     /// it, and no witness is filed under it. Kept at the END for bincode
     /// variant-index stability.
     RightSides(super::RightSides),
+    /// What the callable a stored row is made of writes to `slot` out of what
+    /// it is passed. A question of its own, so every read of the slot in the
+    /// body holds one name for it. Only the registry asks it, and no witness
+    /// is filed under it. Kept at the END for bincode variant-index
+    /// stability.
+    WrittenAsCalled { slot: Box<WitnessAttachment>, callable: SymbolId },
 }
 
 impl WitnessAttachment {
@@ -237,6 +243,7 @@ impl WitnessAttachment {
             WitnessAttachment::Uses(_) => "Uses",
             WitnessAttachment::ComesOut(_) => "ComesOut",
             WitnessAttachment::RightSides(_) => "RightSides",
+            WitnessAttachment::WrittenAsCalled { .. } => "WrittenAsCalled",
         }
     }
 }

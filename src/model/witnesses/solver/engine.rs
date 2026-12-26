@@ -647,10 +647,19 @@ impl Tables {
 }
 
 /// Every live unknown the rows reached at the last look, by the one it was
-/// reached through: a row's term (`None`), or an unknown reached before it.
-/// One that loses another holder is held still, and only what was reached
-/// through one that is let go is looked at again.
-type HeldByRows = HashMap<u32, Option<u32>>;
+/// reached through. One that loses another holder is held still, and only
+/// what was reached through one that is let go is looked at again.
+type HeldByRows = HashMap<u32, HeldBy>;
+
+#[derive(Clone, Copy)]
+struct HeldBy {
+    /// A row's term (`None`), or an unknown reached before this one.
+    through: Option<u32>,
+    /// How many rows were being read when it was reached: never fewer than
+    /// for what it was reached through. So one reached at fewer rows than
+    /// this was not reached through this, and may take its holder's place.
+    rows: usize,
+}
 
 /// The stored rows being read, and what they hold open.
 #[derive(Default)]
@@ -668,10 +677,7 @@ struct Reading {
 impl Reading {
     /// The row at `depth` holds `names` in place of what it held.
     fn hold(&mut self, depth: usize, names: Vec<u32>) {
-        for n in &names {
-            *self.holding.entry(*n).or_default() += 1;
-        }
-        self.gained.extend(&names);
+        self.take_up(&names);
         for n in std::mem::replace(&mut self.terms[depth], names) {
             let left = self.holding.get_mut(&n).expect("a name held is counted");
             *left -= 1;
@@ -681,6 +687,31 @@ impl Reading {
             }
         }
     }
+
+    fn take_up(&mut self, names: &[u32]) {
+        for n in names {
+            *self.holding.entry(*n).or_default() += 1;
+        }
+        self.gained.extend(names);
+    }
+}
+
+/// `read` a stored row. The names its answer still holds are the row's
+/// around it until that one's term is said again, with the answer in it:
+/// let go between the two, a chain of rows would drop all it holds and take
+/// it up again at each.
+pub fn reading_row<E>(read: impl FnOnce(&RowReading) -> Result<Option<InferredType>, E>) -> Result<Option<InferredType>, E> {
+    let row = RowReading::enter();
+    let answer = read(&row);
+    if let (Ok(Some(t)), Some(around)) = (&answer, row.depth.checked_sub(2)) {
+        let names = t.passes_named();
+        READING.with(|r| {
+            let mut r = r.borrow_mut();
+            r.take_up(&names);
+            r.terms[around].extend(names);
+        });
+    }
+    answer
 }
 
 /// A stored row being read: until this drops, every unknown the row's term
@@ -693,7 +724,7 @@ pub struct RowReading {
 }
 
 impl RowReading {
-    pub fn enter() -> RowReading {
+    fn enter() -> RowReading {
         READING.with(|r| {
             let terms = &mut r.borrow_mut().terms;
             terms.push(Vec::new());
@@ -859,28 +890,41 @@ impl Look {
                 reached.extend(look.reached_through(k).map(|by| (k, by)));
             }
         }
-        look.take_in(reached);
+        look.take_in(reached, &let_go);
         let mut lost: Vec<u32> = let_go.into_iter().filter(|k| !look.stands(*k)).collect();
         let mut dropped: Vec<u32> = Vec::new();
         while let Some(k) = lost.pop() {
             if look.held.remove(&k).is_some() {
                 look.walked += 1;
                 dropped.push(k);
-                with_names(k, |ns| lost.extend(ns.iter().filter(|n| look.held.get(n) == Some(&Some(k)))));
+                with_names(k, |ns| lost.extend(ns.iter().filter(|n| look.held.get(n).is_some_and(|by| by.through == Some(k)))));
             }
         }
         let again = dropped.iter().filter_map(|k| look.reached_through(*k).map(|by| (*k, by))).collect();
-        look.take_in(again);
+        look.take_in(again, &Holders::new());
         dropped.retain(|k| !look.held.contains_key(k));
         (look, dropped)
     }
 
-    fn take_in(&mut self, mut reached: Vec<(u32, Option<u32>)>) {
-        while let Some((k, by)) = reached.pop() {
-            if is_live(k) && !self.held.contains_key(&k) {
-                self.held.insert(k, by);
-                self.walked += 1;
-                reached_by_rows_through(k, &mut reached);
+    /// Take in what was `reached`, and what it reaches. One of `let_go` held
+    /// by nothing it was reached through before is held by this instead, and
+    /// what was reached through it stands.
+    fn take_in(&mut self, mut reached: Vec<(u32, Option<u32>)>, let_go: &Holders) {
+        let reading = READING.with(|r| r.borrow().terms.len());
+        while let Some((k, through)) = reached.pop() {
+            let rows = through.map_or(reading, |by| self.held.get(&by).map_or(reading, |by| by.rows));
+            match self.held.get(&k).copied() {
+                Some(by) => {
+                    if let_go.contains(&k) && (through.is_none() || rows < by.rows) && !self.stands(k) {
+                        self.held.insert(k, HeldBy { through, ..by });
+                    }
+                }
+                None if is_live(k) => {
+                    self.held.insert(k, HeldBy { through, rows });
+                    self.walked += 1;
+                    reached_by_rows_through(k, &mut reached);
+                }
+                None => {}
             }
         }
     }
@@ -897,10 +941,10 @@ impl Look {
 
     /// Whether what `k` was reached through reaches it still.
     fn stands(&self, k: u32) -> bool {
-        match self.held.get(&k) {
+        match self.held.get(&k).map(|by| by.through) {
             None => true,
             Some(None) => held_by_a_term(k),
-            Some(&Some(by)) => self.held.contains_key(&by) && with_names(by, |ns| ns.contains(&k)),
+            Some(Some(by)) => self.held.contains_key(&by) && with_names(by, |ns| ns.contains(&k)),
         }
     }
 
