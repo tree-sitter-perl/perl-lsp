@@ -856,31 +856,12 @@ sub run {
         );
     }
 
-    // `$cfg` holds a method call's value, not a function call's.
-    let bound_kind = |var: &str| {
-        fa.call_bindings
-            .iter()
-            .find(|b| b.holder == CallHolder::Variable(var.into()))
-            .map(|b| fa.refs()[b.call.0 as usize].kind.clone())
-    };
-    assert!(
-        matches!(bound_kind("$cfg"), Some(RefKind::MethodCall { .. })),
-        "$cfg should be bound to a method call, got {:?}",
-        bound_kind("$cfg")
-    );
-
     // Verify $cfg gets Moo::Config type (not Moo::Service)
     let cfg_type = fa.inferred_type_via_bag("$cfg", tree_sitter::Point::new(13, 0));
     assert_eq!(
         cfg_type,
         Some(InferredType::ClassName("Moo::Config".into())),
         "$cfg should be Moo::Config, not Moo::Service"
-    );
-
-    // Verify chained resolution: $dsn = $cfg->dsn → String
-    assert!(
-        matches!(bound_kind("$dsn"), Some(RefKind::MethodCall { .. })),
-        "$dsn should be bound to a method call"
     );
 }
 

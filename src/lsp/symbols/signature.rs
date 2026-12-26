@@ -533,13 +533,12 @@ fn string_dispatch_signature_for(
 fn string_dispatch_signature(
     analysis: &FileAnalysis,
     module_index: Option<&dyn CrossFileLookup>,
-    invocant: Option<&str>,
+    receiver: Option<&crate::model::file_analysis::WrittenReceiver>,
     dispatcher: &str,
     handler_name: &str,
     active_param: usize,
-    point: Point,
 ) -> Option<SignatureHelp> {
-    analysis.invocant_text_classes(invocant, point, module_index).iter().find_map(|class| {
+    analysis.written_receiver_classes(receiver, module_index).iter().find_map(|class| {
         string_dispatch_signature_for(analysis, module_index, class, dispatcher, handler_name, None, active_param)
     })
 }
@@ -668,11 +667,10 @@ pub fn signature_help(
             if let Some(sig) = string_dispatch_signature(
                 analysis,
                 Some(module_index),
-                call_ctx.invocant.as_deref(),
+                call_ctx.receiver.as_ref(),
                 &call_ctx.name,
                 name,
                 call_ctx.active_param,
-                call_ctx.invocant_point(point),
             ) {
                 return Some(sig);
             }
@@ -699,8 +697,8 @@ fn native_signature_help(
         .signatures_for_call(
             &call_ctx.name,
             call_ctx.is_method,
-            call_ctx.invocant.as_deref(),
-            call_ctx.invocant_point(point),
+            call_ctx.receiver.as_ref(),
+            point,
             Some(module_index),
         )
         .into_iter()
