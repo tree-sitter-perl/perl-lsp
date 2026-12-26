@@ -116,9 +116,11 @@ impl<K: Kinds> v::Seq<K> {
         v::Seq { slots, rest, suffix, form }
     }
 
-    /// The value this sequence's layout over other slots is, in the same order.
+    /// The value this sequence's layout over other slots is, in the same
+    /// order. The rest group and the suffix are counted from the end, so what
+    /// more or less there is stands in the prefix.
     pub fn with_slots(&self, slots: v::SharedSeq<K>) -> Value<K> {
-        debug_assert_eq!(slots.len(), self.slots.len());
+        debug_assert!(slots.len() >= (self.rest + self.suffix) as usize);
         if absent_at(&slots).is_some() {
             return v::Seq::split(&slots, self.rest, self.suffix, self.form).into_value();
         }
@@ -349,20 +351,61 @@ impl<K: Kinds> HoldsMark for Value<K> {
     fn holds_mark_below(&self, m: NodeMark) -> bool {
         self.holds_mark(m)
     }
+
+    fn name_passes(&self, out: &mut Vec<u32>) {
+        use Value as T;
+        with_stack_headroom(|| match self {
+            T::HashWithKeys { keys, rest, .. } => {
+                if let Some(r) = rest {
+                    r.key.name_passes(out);
+                    r.value.name_passes(out);
+                }
+                keys.name_passes(out);
+            }
+            T::Sequence(seq) => seq.slots().name_passes(out),
+            T::Parametric(v::ParametricType::Instance { args, .. }) => args.iter().for_each(|t| t.name_passes(out)),
+            T::Union(arms) => arms.iter().for_each(|t| t.name_passes(out)),
+            T::Pending { pass, so_far, .. } => {
+                if !out.contains(pass) {
+                    out.push(*pass);
+                }
+                if let Some(t) = so_far {
+                    t.name_passes(out);
+                }
+            }
+            T::Optional(t) | T::Open(t) | T::Hopefully(t) | T::TypeConstraintOf(Some(t)) => t.name_passes(out),
+            T::Branded { base, .. } => base.name_passes(out),
+            T::Rec(r) => r.defs().name_passes(out),
+            _ => {}
+        })
+    }
 }
 
 impl<K: Kinds> HoldsMark for v::Held<K> {
     fn holds_mark_below(&self, m: NodeMark) -> bool {
-        self.holds_mark(m)
+        match m {
+            NodeMark::Sure => !self.is_hoped(),
+            NodeMark::Loops => super::focus::holds_itself(self.term()),
+            m => self.holds_mark(m),
+        }
+    }
+
+    fn name_passes(&self, out: &mut Vec<u32>) {
+        self.term().name_passes(out)
     }
 }
 
 impl<K: Kinds> HoldsMark for (String, Option<v::Held<K>>) {
     fn holds_mark_below(&self, m: NodeMark) -> bool {
         match m {
-            NodeMark::Sure => self.1.as_ref().is_none_or(|h| !h.is_hoped()),
-            NodeMark::Loops => self.1.as_ref().is_some_and(|h| super::focus::holds_itself(h.term())),
-            m => self.1.as_ref().is_some_and(|h| h.holds_mark(m)),
+            NodeMark::Sure => self.1.as_ref().is_none_or(|h| h.holds_mark_below(m)),
+            m => self.1.as_ref().is_some_and(|h| h.holds_mark_below(m)),
+        }
+    }
+
+    fn name_passes(&self, out: &mut Vec<u32>) {
+        if let Some(h) = &self.1 {
+            h.name_passes(out);
         }
     }
 }
@@ -934,26 +977,6 @@ impl<K: Kinds> Value<K> {
             Value::Union(arms) => arms.iter().all(|a| a.never_part_in(seen)),
             _ => false,
         })
-    }
-
-    /// This container with each part it needs that holds `Never` marked as
-    /// maybe missing instead; `None` when it holds no such part at its own
-    /// level. For a slot a lazy right side forced to `Never`: the write
-    /// never finished, so the slot may be missing, and the container (whose
-    /// kind a read of its top decided before any slot was forced) stands.
-    pub fn hope_never_slots(&self) -> Option<Value<K>> {
-        let never = |h: &v::Held<K>| !h.is_hoped() && h.term().is_never();
-        match self {
-            Value::HashWithKeys { keys, rest, form } if keys.iter().any(|(_, v)| v.as_ref().is_some_and(never)) => {
-                let keys = keys.iter().map(|(k, v)| (k.clone(), v.clone().map(|h| if never(&h) { h.hoped(true) } else { h }))).collect();
-                Some(Value::HashWithKeys { keys: v::SharedKeys::in_order(keys), rest: rest.clone(), form: *form })
-            }
-            Value::Sequence(s) if s.prefix().iter().chain(s.suffix()).any(never) => {
-                let slots = s.slots().iter().map(|h| if never(h) { h.clone().hoped(true) } else { h.clone() }).collect::<Vec<_>>();
-                Some(s.with_slots(v::SharedSeq::new(slots)))
-            }
-            _ => None,
-        }
     }
 
     /// Whether the value is known to be possibly undef: an `Optional` or
@@ -2851,34 +2874,31 @@ fn keys_beside_rest<K: Kinds>(
 /// allocation, so a rewrite is linear in the DAG and leaves it one.
 struct Rewrite<'f, K: Kinds> {
     order: &'f dyn TypeOrder,
+    /// The nodes it can change, where they are of one mark: a part holding
+    /// none is passed over whole.
+    only: Option<NodeMark>,
     pre: &'f mut dyn FnMut(&Value<K>) -> Option<Value<K>>,
     post: &'f mut dyn FnMut(&Value<K>) -> Option<Value<K>>,
     /// By the shared list a node holds: each node met holding it (a node is
     /// more than its list, so the node is the key's second half) and what it
     /// rewrote to.
-    /// Keyed by whether the node stood inside a recursion's defs, where
-    /// its unions are gathered, not joined (`in_defs`).
-    done: crate::solver::HashMap<(usize, bool), Vec<(Value<K>, Option<Value<K>>)>>,
+    done: crate::solver::HashMap<usize, Vec<(Value<K>, Option<Value<K>>)>>,
     /// Each recursion rewritten, by its defs: what each def is now.
     recursions: crate::solver::HashMap<usize, Option<Vec<Value<K>>>>,
-    /// How many recursions' defs the rewrite stands inside: a def's arms
-    /// may hold its back-references, free there, which no join outside the
-    /// recursion's graph can read, so they are gathered as they are and
-    /// the defs settled again whole (`recanon`).
-    in_defs: u32,
 }
 
 impl<K: Kinds> v::Held<K> {
     fn rewrite_in(&self, rw: &mut Rewrite<K>) -> Option<v::Held<K>> {
+        if rw.only.is_some_and(|m| !self.holds_mark(m)) {
+            return None;
+        }
         match self.term() {
             Value::Rec(r) => {
                 let defs = r.defs();
                 if !rw.recursions.contains_key(&defs.addr()) {
                     // Shapes the rewrite made alike are one shape, so the
                     // recursion is settled again.
-                    rw.in_defs += 1;
                     let now = rewrite_all(defs, rw);
-                    rw.in_defs -= 1;
                     let now = now.map(|defs| super::recursion::recanon(&Shared::new(defs), r, rw.order));
                     rw.recursions.insert(defs.addr(), now);
                 }
@@ -2910,20 +2930,6 @@ impl<K: Kinds> v::Held<K> {
         }
     }
 
-    fn any_node_marked_in(
-        &self,
-        m: NodeMark,
-        f: &mut dyn FnMut(&Value<K>) -> bool,
-        seen: &mut crate::solver::HashSet<usize>,
-    ) -> bool {
-        match self.term() {
-            t @ Value::Rec(r) => {
-                f(t) || r.defs().holds_mark(m) && seen.insert(r.defs().addr()) && r.defs().iter().any(|d| d.any_node_marked_in(m, f, seen))
-            }
-            t => t.any_node_marked_in(m, f, seen),
-        }
-    }
-
     fn holds_mark(&self, m: NodeMark) -> bool {
         match self.term() {
             t => t.holds_mark(m),
@@ -2944,7 +2950,20 @@ impl<K: Kinds> Value<K> {
         pre: &mut dyn FnMut(&Value<K>) -> Option<Value<K>>,
         post: &mut dyn FnMut(&Value<K>) -> Option<Value<K>>,
     ) -> Option<Value<K>> {
-        self.rewrite_in(&mut Rewrite { order, pre, post, done: Default::default(), recursions: Default::default(), in_defs: 0 })
+        self.rewrite_in(&mut Rewrite { order, only: None, pre, post, done: Default::default(), recursions: Default::default() })
+    }
+
+    /// `rewrite` where only a node of mark `m` starts a change: a value grown
+    /// a part at a time is rewritten at the parts that hold one, and not
+    /// walked whole at each.
+    pub fn rewrite_marked(
+        &self,
+        m: NodeMark,
+        order: &dyn TypeOrder,
+        pre: &mut dyn FnMut(&Value<K>) -> Option<Value<K>>,
+        post: &mut dyn FnMut(&Value<K>) -> Option<Value<K>>,
+    ) -> Option<Value<K>> {
+        self.rewrite_in(&mut Rewrite { order, only: Some(m), pre, post, done: Default::default(), recursions: Default::default() })
     }
 
     fn rewrite_in(&self, rw: &mut Rewrite<K>) -> Option<Value<K>> {
@@ -2955,6 +2974,9 @@ impl<K: Kinds> Value<K> {
         // A rewrite of one large value is where a single join can run on
         // without end: a spent query rewrites nothing further.
         if crate::util::query_budget::spent().is_some() {
+            return None;
+        }
+        if rw.only.is_some_and(|m| !self.holds_mark(m)) {
             return None;
         }
         let out = self.rewrite_node_parts(rw);
@@ -2973,20 +2995,22 @@ impl<K: Kinds> Value<K> {
             T::HashWithKeys { keys, .. } if keys.nests() => Some(keys.addr()),
             T::Sequence(seq) if seq.slots().nests() => Some(seq.slots().addr()),
             _ => None,
-        }
-        .map(|k| (k, rw.in_defs > 0));
+        };
         if let Some(done) = shared.and_then(|k| rw.done.get(&k)).and_then(|met| met.iter().find(|(node, _)| node == self)) {
             return done.1.clone();
         }
         let parts: Option<Value<K>> = match self {
             T::HashWithKeys { keys, rest, form } => {
-                let new: Vec<Option<v::Held<K>>> = keys.iter().map(|(_, v)| v.as_ref().and_then(|s| s.rewrite_in(rw))).collect();
+                let only = rw.only;
+                // A slot rewritten to a value nothing names is a key nothing
+                // types, spelled the one way (`SharedKeys::in_order`).
+                let new = keys.mapped_in(&|n| only.is_none_or(|m| n.holds_mark_below(m)), &mut |(k, v)| {
+                    v.as_ref().and_then(|s| s.rewrite_in(rw)).map(|n| (k.clone(), (!untyped(&n)).then_some(n)))
+                });
                 let new_rest = rest.as_ref().map(|r| (r.key.rewrite_in(rw), r.value.rewrite_in(rw)));
                 let rest_changed = new_rest.as_ref().is_some_and(|(k, v)| k.is_some() || v.is_some());
-                (rest_changed || new.iter().any(Option::is_some)).then(|| T::HashWithKeys {
-                    // A slot rewritten to a value nothing names is a key nothing
-                    // types, spelled the one way (`SharedKeys::in_order`).
-                    keys: keys.iter().zip(new).map(|((k, v), n)| (k.clone(), match n { Some(n) => (!untyped(&n)).then_some(n), None => v.clone() })).collect(),
+                (rest_changed || new.is_some()).then(|| T::HashWithKeys {
+                    keys: new.unwrap_or_else(|| keys.clone()),
                     rest: rest.as_ref().zip(new_rest).map(|(r, (k, v))| v::KeyRest {
                         key: k.unwrap_or_else(|| r.key.clone()),
                         value: v.unwrap_or_else(|| r.value.clone()),
@@ -3005,20 +3029,20 @@ impl<K: Kinds> Value<K> {
                 rewrite_all(args, rw).map(|args| T::Parametric(v::ParametricType::Instance { base: base.clone(), args }))
             }
             // Two arms the rewrite made alike are one arm.
-            T::Union(arms) => rewrite_all(arms, rw).map(|arms| match rw.in_defs {
-                n if n > 0 && arms.iter().any(refers_back) => gathered_arms(arms),
-                _ => join_all(&arms, rw.order).unwrap_or(Value::Unknown),
+            T::Union(arms) => rewrite_all(arms, rw).map(|arms| match arms.iter().any(refers_back) {
+                true => gathered_arms(arms),
+                false => join_all(&arms, rw.order).unwrap_or(Value::Unknown),
             }),
             // A wrapper over what the rewrite made a wrapped value is one
             // wrapper, spelled as the join spells it (`Open(Open(T))` is
             // `Open(T)`), as a union's alike arms are one arm.
-            T::Optional(t) => t.rewrite_in(rw).map(|t| match rw.in_defs {
-                n if n > 0 && refers_back(&t) => T::Optional(Box::new(t)),
-                _ => join(&t, &T::Undef, rw.order),
+            T::Optional(t) => t.rewrite_in(rw).map(|t| match refers_back(&t) {
+                true => T::Optional(Box::new(t)),
+                false => join(&t, &T::Undef, rw.order),
             }),
-            T::Open(t) => t.rewrite_in(rw).map(|t| match rw.in_defs {
-                n if n > 0 && refers_back(&t) => T::Open(Box::new(t)),
-                _ => join(&t, &T::Unknown, rw.order),
+            T::Open(t) => t.rewrite_in(rw).map(|t| match refers_back(&t) {
+                true => T::Open(Box::new(t)),
+                false => join(&t, &T::Unknown, rw.order),
             }),
             // Absence is a fact beside the value (`hoped`): a held value the
             // rewrite found untyped is still a part that may be missing.
@@ -3131,53 +3155,10 @@ impl<K: Kinds> Value<K> {
             NodeMark::Never => self.is_never(),
             NodeMark::Back => matches!(self, Value::RecVar(_)),
             NodeMark::Wide => super::focus::is_wide(self),
-            NodeMark::Sure | NodeMark::Loops => unreachable!("asked of a hash's keys alone"),
+            NodeMark::Crowded => super::focus::is_crowded(self),
+            NodeMark::PassPart => matches!(self, Value::Pending { so_far, part, .. } if so_far.is_some() || !part.is_empty()),
+            NodeMark::Sure | NodeMark::Loops => unreachable!("asked of a container's own parts alone"),
         }
-    }
-
-    /// `any_node` where `f` can only answer `true` on a node of mark `m`: a
-    /// shared list holding none is passed over without a walk.
-    pub(crate) fn any_node_marked(&self, m: NodeMark, f: &mut dyn FnMut(&Value<K>) -> bool) -> bool {
-        self.any_node_marked_in(m, f, &mut Default::default())
-    }
-
-    fn any_node_marked_in(
-        &self,
-        m: NodeMark,
-        f: &mut dyn FnMut(&Value<K>) -> bool,
-        seen: &mut crate::solver::HashSet<usize>,
-    ) -> bool {
-        use Value as T;
-        if f(self) {
-            return true;
-        }
-        with_stack_headroom(|| match self {
-            T::HashWithKeys { keys, rest, .. } => {
-                rest.as_ref().is_some_and(|r| r.key.any_node_marked_in(m, f, seen) || r.value.any_node_marked_in(m, f, seen))
-                    || keys.holds_mark(m)
-                        && keys.any_unseen(seen, &mut |(_, v), seen| v.as_ref().is_some_and(|s| s.any_node_marked_in(m, f, seen)))
-            }
-            T::Sequence(seq) => {
-                let elems = seq.slots();
-                elems.holds_mark(m) && (!elems.nests() || seen.insert(elems.addr())) && elems.iter().any(|s| s.any_node_marked_in(m, f, seen))
-            }
-            T::Parametric(v::ParametricType::Instance { args, .. }) => args.iter().any(|t| t.any_node_marked_in(m, f, seen)),
-            T::Union(arms) => arms.iter().any(|t| t.any_node_marked_in(m, f, seen)),
-            T::Optional(t)
-            | T::Open(t)
-            | T::Hopefully(t)
-            | T::TypeConstraintOf(Some(t))
-            | T::Pending {
-                so_far: Some(t), ..
-            } => t.any_node_marked_in(m, f, seen),
-            T::Branded { base, .. } => base.any_node_marked_in(m, f, seen),
-            // As `holds_mark` reads one.
-            T::Rec(r) if !matches!(m, NodeMark::Back) => {
-                let defs = r.defs();
-                defs.holds_mark(m) && seen.insert(defs.addr()) && defs.iter().any(|d| d.any_node_marked_in(m, f, seen))
-            }
-            _ => false,
-        })
     }
 
     /// Does any part of this value hold a lazy right side? No answer that
@@ -3232,11 +3213,14 @@ const fn rewrite_memo_entry_bytes<K: Kinds>() -> u64 {
     (std::mem::size_of::<(Value<K>, Option<Value<K>>)>() + std::mem::size_of::<(usize, Vec<(Value<K>, Option<Value<K>>)>)>()) as u64
 }
 
-/// Whether `t`, a part of a recursion's def, may hold a reference back to
-/// the recursion: only its graph can join such a value. One closed inside a
-/// recursion of its own reads so too, and is left to the graph with them.
+/// Whether `t`, a part of a recursion's def, holds a reference back to the
+/// recursion, free there: only the recursion's graph can join such a value,
+/// so a rewrite gathers its arms as they are and the defs are settled again
+/// whole (`recanon`). Read off the value, never told by who rewrites it: a
+/// rewrite's own `pre` may rewrite a part again, and stands in no recursion
+/// it knows of.
 fn refers_back<K: Kinds>(t: &Value<K>) -> bool {
-    t.any_node(&mut |n| matches!(n, Value::RecVar(_)))
+    t.holds_mark(NodeMark::Back)
 }
 
 /// Arms gathered into one union without joining them: nested unions

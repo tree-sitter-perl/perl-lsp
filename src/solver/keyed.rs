@@ -189,7 +189,12 @@ impl<T: Keyed + HoldsShared + Clone> KeyedList<T> {
     /// Each item changed as `f` says, `None` leaving it, its key kept. `None`
     /// when nothing changed; what did not change is shared.
     pub fn mapped(&self, f: &mut dyn FnMut(&T) -> Option<T>) -> Option<Self> {
-        fn go<T: Keyed + HoldsShared + Clone>(n: &Node<T>, f: &mut dyn FnMut(&T) -> Option<T>) -> Option<Node<T>> {
+        self.mapped_in(&|_| true, f)
+    }
+
+    /// `mapped`, a list of items `under` answers `false` of passed over.
+    pub(crate) fn mapped_in(&self, under: &dyn Fn(&Node<T>) -> bool, f: &mut dyn FnMut(&T) -> Option<T>) -> Option<Self> {
+        fn go<T: Keyed + HoldsShared + Clone>(n: &Node<T>, under: &dyn Fn(&Node<T>) -> bool, f: &mut dyn FnMut(&T) -> Option<T>) -> Option<Node<T>> {
             fn list<X: Clone>(items: &[X], mut f: impl FnMut(&X) -> Option<X>) -> Option<Vec<X>> {
                 let mut out: Option<Vec<X>> = None;
                 for (i, x) in items.iter().enumerate() {
@@ -200,11 +205,12 @@ impl<T: Keyed + HoldsShared + Clone> KeyedList<T> {
                 out
             }
             match n {
+                _ if !under(n) => None,
                 Node::Items(l) => list(l, |t| f(t)).map(|l| Node::Items(Shared::new(l))),
-                Node::Below(l) => list(l, |k| go(k, f)).map(Node::below),
+                Node::Below(l) => list(l, |k| go(k, under, f)).map(Node::below),
             }
         }
-        go(&self.0, f).map(KeyedList)
+        go(&self.0, under, f).map(KeyedList)
     }
 
     /// `item` under its key, in place of what stood there.
@@ -505,6 +511,13 @@ impl<T: Keyed + HoldsShared + HoldsMark> HoldsMark for Node<T> {
             Node::Below(l) => l.holds_mark(m),
         }
     }
+
+    fn name_passes(&self, out: &mut Vec<u32>) {
+        match self {
+            Node::Items(l) => l.name_passes(out),
+            Node::Below(l) => l.name_passes(out),
+        }
+    }
 }
 
 impl<T: Keyed + HoldsShared> KeyedList<T> {
@@ -513,6 +526,14 @@ impl<T: Keyed + HoldsShared> KeyedList<T> {
         T: HoldsMark,
     {
         self.0.holds_mark_below(m)
+    }
+
+    /// `Shared::name_passes`.
+    pub fn name_passes(&self, out: &mut Vec<u32>)
+    where
+        T: HoldsMark,
+    {
+        self.0.name_passes(out)
     }
 
     /// The items that hold mark `m`; a list holding none is passed over.

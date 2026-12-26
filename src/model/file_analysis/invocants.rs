@@ -833,13 +833,19 @@ impl FileAnalysis {
     /// where the word is a class spelling. A qualified word names a sub of
     /// that package and no other: `Foo::Bar->new` is no call of a `Bar`
     /// declared here.
-    fn bareword_call(&self, word: &str, idx: Option<&dyn CrossFileLookup>) -> Option<InferredType> {
+    fn bareword_call(&self, word: &str, point: Point, idx: Option<&dyn CrossFileLookup>) -> Option<InferredType> {
         let returned = match split_qualified(word, self.names()) {
-            (None, name) => self.sub_return_type_at_arity_ctx(name, ArgCount::Exactly(0), idx),
-            (Some(package), name) => (self.has_sub_in_package(name, package)
-                || idx.is_some_and(|i| i.module_declaring_method_in_package(name, package).is_some()))
-                .then(|| self.find_method_return_type(package, name, idx, Some(0)))
-                .flatten(),
+            (None, name) => match self.imported_past_namesake(name, point, idx) {
+                Some((module, remote)) => self.find_method_return_type(&module, &remote, idx, Some(0)),
+                None => self.sub_return_type_at_arity_ctx(name, ArgCount::Exactly(0), idx),
+            },
+            (Some(package), name) => match self.symbols.callables_in(name, Some(package)).next() {
+                Some(s) => self.symbol_return_type_with_receiver(s.id, Some(0), idx, None),
+                None => idx
+                    .is_some_and(|i| i.module_declaring_method_in_package(name, package).is_some())
+                    .then(|| self.find_method_return_type(package, name, idx, Some(0)))
+                    .flatten(),
+            },
         };
         returned.filter(|t| !self.dispatch_classes_of(t, idx).is_empty())
     }
@@ -847,7 +853,7 @@ impl FileAnalysis {
     /// The value of a bareword invocant: what it calls, else the class it
     /// spells.
     fn bareword_invocant(&self, word: &str, point: Point, idx: Option<&dyn CrossFileLookup>) -> InferredType {
-        self.bareword_call(word, idx).unwrap_or_else(|| object_of(self.class_spelling_identity(word, point)))
+        self.bareword_call(word, point, idx).unwrap_or_else(|| object_of(self.class_spelling_identity(word, point)))
     }
 
     /// Whether the receiver written at `point` is a class itself, not an
@@ -866,7 +872,7 @@ impl FileAnalysis {
             InvocantText::NonScalar(_) => false,
             // An expression's text (`Foo->new`) spells no class.
             InvocantText::Bareword(b) => {
-                crate::model::conventions::is_bareword_class_name(b, self.names()) && self.bareword_call(b, idx).is_none()
+                crate::model::conventions::is_bareword_class_name(b, self.names()) && self.bareword_call(b, receiver.span.start, idx).is_none()
             }
         }
     }
