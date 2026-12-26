@@ -671,6 +671,7 @@ impl<'v> TypeRender<'v> {
             InferredType::CodeRef { .. } => self.tag_label("CodeRef"),
             InferredType::Regexp => self.tag_label("Regexp"),
             InferredType::Numeric => self.tag_label("Numeric"),
+            InferredType::Text(text) => TypeLabel::text(format!("'{text}'")),
             InferredType::String | InferredType::RefTagOf { .. } => self.tag_label("String"),
             InferredType::Parametric(p) => parametric_label(p, self.vocab),
             InferredType::Sequence(seq) => {

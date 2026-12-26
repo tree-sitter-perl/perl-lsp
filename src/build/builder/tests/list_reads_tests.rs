@@ -35,8 +35,8 @@ fn a_prefix_index_is_proven_and_a_rest_index_hoped_for() {
 #[test]
 fn an_exact_tuple_reads_undef_past_either_end() {
     let fa = build_fa(ONES);
-    assert_eq!(at(&fa, "$second", 10), "String");
-    assert_eq!(at(&fa, "$from_end", 10), "String");
+    assert_eq!(at(&fa, "$second", 10), "'a'");
+    assert_eq!(at(&fa, "$from_end", 10), "'a'");
     assert_eq!(at(&fa, "$past", 10), "Undef");
     assert_eq!(at(&fa, "$before", 10), "Undef");
 }
@@ -59,7 +59,7 @@ fn a_negative_index_reads_the_suffix_and_hopes_past_it() {
 fn a_slurpy_target_takes_the_tail() {
     let fa = build_fa("my ($a, @rest) = (1, 'x', 2.5);\nmy $n = 1;\n");
     assert_eq!(at(&fa, "$a", 1), "Numeric");
-    assert_eq!(at(&fa, "@rest", 1), "Sequence<String, Numeric>");
+    assert_eq!(at(&fa, "@rest", 1), "Sequence<'x', Numeric>");
 }
 
 /// Whatever the right side is, it is given as a list: a value that is no list
@@ -75,7 +75,7 @@ fn a_target_past_one_value_takes_an_empty_list() {
     }
     assert_eq!(at(&fa, "$e", 8), "Maybe<Numeric>");
     assert_eq!(at(&fa, "@all", 8), "Sequence<Maybe<Numeric>>");
-    assert_eq!(at(&fa, "@some", 8), "Sequence<>|Sequence<String>");
+    assert_eq!(at(&fa, "@some", 8), "Sequence<>|Sequence<'a'>");
 }
 
 /// `()` is no values where a list is asked for and undef where one value is,
@@ -85,10 +85,10 @@ fn an_empty_list_on_an_arm_gives_no_values() {
     let src = "my @none = $c ? () : (1, 'a');\nmy @one = $c ? undef : 5;\nmy $s = $c ? () : 5;\n\
         my ($p, @rest) = $c ? () : (1, 'a');\nmy @died = eval { die if $c; 5 };\nmy $n = 1;\n";
     let fa = build_fa(src);
-    assert_eq!(at(&fa, "@none", 5), "Sequence<>|Sequence<Numeric, String>");
+    assert_eq!(at(&fa, "@none", 5), "Sequence<>|Sequence<Numeric, 'a'>");
     assert_eq!(at(&fa, "@one", 5), "Sequence<Maybe<Numeric>>");
     assert_eq!(at(&fa, "$s", 5), "Maybe<Numeric>");
-    assert_eq!(at(&fa, "@rest", 5), "Sequence<>|Sequence<String>");
+    assert_eq!(at(&fa, "@rest", 5), "Sequence<>|Sequence<'a'>");
     assert_eq!(at(&fa, "@died", 5), "Sequence<>|Sequence<Numeric>");
 }
 
@@ -98,11 +98,11 @@ fn an_empty_list_on_an_arm_gives_no_values() {
 fn a_map_whose_passes_differ_in_length_has_no_length() {
     let src = "my @l = (1, 2, 3);\nmy @pairs = map { $c ? ('k' => 1) : () } @l;\nmy @odd = map { $c ? ('k', 1) : 5 } @l;\nmy @once = map { $c ? ('k', 1) : () } (1);\nmy @same = map { $c ? 'k' : 1 } @l;\nmy %h = map { $c ? ('k' => 1) : () } @l;\nmy $v = $h{k};\nmy $n = 1;\n";
     let fa = build_fa(src);
-    assert_eq!(at(&fa, "@pairs", 5), "Sequence<String, Numeric…>");
+    assert_eq!(at(&fa, "@pairs", 5), "Sequence<'k', Numeric…>");
     assert_eq!(at(&fa, "$v", 7), "Hopefully<Numeric>");
-    assert_eq!(at(&fa, "@odd", 5), "Sequence<Numeric|String…>");
-    assert_eq!(at(&fa, "@once", 5), "Sequence<>|Sequence<String, Numeric>");
-    assert_eq!(at(&fa, "@same", 5), "Sequence<Numeric|String, Numeric|String, Numeric|String>");
+    assert_eq!(at(&fa, "@odd", 5), "Sequence<Numeric|'k'…>");
+    assert_eq!(at(&fa, "@once", 5), "Sequence<>|Sequence<'k', Numeric>");
+    assert_eq!(at(&fa, "@same", 5), "Sequence<Numeric|'k', Numeric|'k', Numeric|'k'>");
 }
 
 /// A list left empty is empty where it is counted, so what a push may have
@@ -110,7 +110,7 @@ fn a_map_whose_passes_differ_in_length_has_no_length() {
 #[test]
 fn a_list_left_empty_grows_by_what_is_pushed() {
     let fa = build_fa("sub f { my ($p, @args) = (0);\n  while (my $arg = shift) { push @args, $arg; }\n  @args == 0 and @args = (':full');\n  my $n = 1;\n  return \\@args; }\n");
-    assert_eq!(at(&fa, "@args", 3), "Sequence<(String|…)…>");
+    assert_eq!(at(&fa, "@args", 3), "Sequence<(':full'|…)…>");
 }
 
 #[test]
@@ -118,7 +118,7 @@ fn an_array_among_entries_splices_its_values() {
     let fa = build_fa(
         "my @a = (1, 2);\nmy $r = ['x', @a, 'y'];\nmy %h = (k => 1);\nmy @flat = (%h);\nmy $n = 1;\n",
     );
-    assert_eq!(at(&fa, "$r", 4), "Sequence<String, Numeric, Numeric, String>");
+    assert_eq!(at(&fa, "$r", 4), "Sequence<'x', Numeric, Numeric, 'y'>");
     // a hash is some number of pairs, as `my @flat = %h` reads it
     assert_eq!(at(&fa, "@flat", 4), "Sequence<String, Numeric…>");
 }
@@ -192,9 +192,9 @@ fn containers_display_in_perls_words() {
 #[test]
 fn a_qw_list_is_a_tuple_of_its_words() {
     let fa = build_fa("my $x = [qw(a b c)];\nmy @y = qw(a b);\nmy $n = $x->[1];\n");
-    assert_eq!(at(&fa, "$x", 3), "Sequence<String, String, String>");
-    assert_eq!(at(&fa, "@y", 3), "Sequence<String, String>");
-    assert_eq!(at(&fa, "$n", 3), "String");
+    assert_eq!(at(&fa, "$x", 3), "Sequence<'a', 'b', 'c'>");
+    assert_eq!(at(&fa, "@y", 3), "Sequence<'a', 'b'>");
+    assert_eq!(at(&fa, "$n", 3), "'b'");
 }
 
 /// A loop variable, `$_`, and a `sort` block's `$a`/`$b` each hold an
@@ -267,7 +267,7 @@ my $n = @p;
 ";
     let fa = build_fa(src);
     let got: Vec<String> = ["$port", "$host", "$t0", "$u", "$q1", "$p0", "@p"].iter().map(|v| at(&fa, v, 23)).collect();
-    assert_eq!(got, ["Hopefully<Numeric>", "String|User", "Numeric|User", "String|User", "Hopefully<User>", "String", "Sequence<String>"]);
+    assert_eq!(got, ["Hopefully<Numeric>", "User|'db'", "Numeric|User", "User|'anon'", "Hopefully<User>", "'a'", "Sequence<'a'>"]);
 }
 
 
@@ -289,7 +289,7 @@ my $item = $h->{items}[1];
 ";
     let fa = build_fa(src);
     let got: Vec<String> = ["$h", "$first", "$item"].iter().map(|v| at(&fa, v, 10)).collect();
-    assert_eq!(got, ["{ items: Sequence<User, String, Numeric> }", "String", "String"]);
+    assert_eq!(got, ["{ items: Sequence<User, 'x', Numeric> }", "'a'", "'x'"]);
 }
 
 /// A loop inside a loop solves its passes inside the outer loop's: a write
@@ -337,7 +337,7 @@ my $n = 1;
             "Sequence<Numeric…>",
             "Sequence<Numeric…>",
             "Sequence<unknown…>",
-            "Sequence<Numeric|String…>",
+            "Sequence<Numeric|'a'…>",
             "Sequence<Numeric…>",
             "Sequence<Numeric…>",
             "Sequence<Numeric…>",
@@ -428,9 +428,9 @@ my $n = 1;
     assert_eq!(
         got,
         [
-            "Sequence<Numeric, String>|Sequence<String>",
-            "Sequence<Numeric, Numeric, String>|Sequence<Numeric, String>",
-            "Sequence<Numeric, Numeric, String>|Sequence<Numeric, String>",
+            "Sequence<Numeric, 'a'>|Sequence<'a'>",
+            "Sequence<Numeric, Numeric, 'a'>|Sequence<Numeric, 'a'>",
+            "Sequence<Numeric, Numeric, 'a'>|Sequence<Numeric, 'a'>",
         ]
     );
 }
@@ -492,9 +492,9 @@ return }
 fn a_list_read_out_of_a_slot_is_open_past_what_was_written() {
     let fa = build_fa(STORED);
     // The slot is open, and a use as a list meets its `…` with any list.
-    assert_eq!(at(&fa, "$p", 13), "Sequence<(Numeric|String|…)…>");
-    assert_eq!(at(&fa, "$first", 13), "Numeric|String|…");
-    assert_eq!(at(&fa, "$past", 13), "Numeric|String|…");
+    assert_eq!(at(&fa, "$p", 13), "Sequence<(Numeric|'a'|…)…>");
+    assert_eq!(at(&fa, "$first", 13), "Numeric|'a'|…");
+    assert_eq!(at(&fa, "$past", 13), "Numeric|'a'|…");
     assert_eq!(at(&fa, "$none_first", 13), "unknown");
     // The same list written in the sub that reads it is all there is.
     assert_eq!(at(&fa, "$l3", 13), "Undef");
@@ -503,15 +503,15 @@ fn a_list_read_out_of_a_slot_is_open_past_what_was_written() {
 #[test]
 fn an_index_from_the_end_of_an_open_list_is_not_the_last_written_slot() {
     let fa = build_fa(STORED);
-    assert_eq!(at(&fa, "$last", 13), "Numeric|String|…");
-    assert_eq!(at(&fa, "$before", 13), "Numeric|String|…");
+    assert_eq!(at(&fa, "$last", 13), "Numeric|'a'|…");
+    assert_eq!(at(&fa, "$before", 13), "Numeric|'a'|…");
     assert_eq!(at(&fa, "$none_last", 13), "unknown");
 }
 
 #[test]
 fn targets_past_an_open_list_are_untyped() {
     let fa = build_fa(STORED);
-    assert_eq!((at(&fa, "$a", 13), at(&fa, "$b", 13), at(&fa, "$c", 13)), ("Numeric|String|…".into(), "Numeric|String|…".into(), "Numeric|String|…".into()));
+    assert_eq!((at(&fa, "$a", 13), at(&fa, "$b", 13), at(&fa, "$c", 13)), ("Numeric|'a'|…".into(), "Numeric|'a'|…".into(), "Numeric|'a'|…".into()));
     assert_eq!(at(&fa, "$d", 13), "unknown");
     assert_eq!(at(&fa, "@rest", 13), "Sequence<unknown…>");
 }
@@ -533,8 +533,8 @@ fn openness_travels_with_the_value_read_out() {
     // A package variable is open past the sub's entry, as well as inside.
     assert_eq!(at(&fa, "%G", 13), "{ a: Hopefully<Numeric|…>, … }|…");
     // A getter returns what the slot holds, open as the slot is.
-    assert_eq!(at(&fa, "$got", 13), "Sequence<(Numeric|String|…)…>");
-    assert_eq!(at(&fa, "$got_past", 13), "Numeric|String|…");
+    assert_eq!(at(&fa, "$got", 13), "Sequence<(Numeric|'a'|…)…>");
+    assert_eq!(at(&fa, "$got_past", 13), "Numeric|'a'|…");
 }
 
 /// Writes through values read out of an object's storage: an accessor's
@@ -601,7 +601,7 @@ sub walk { my ($s, $d) = @_; return ('leaf', $s) unless $d; my @r = $s->walk($d 
     let _ = fa.sub_return_type_at_arity("walk", None);
     assert_eq!((at(&fa, "$first", 3), at(&fa, "$second", 3)), fresh);
     // Every list the recursion returns has a first value: a string.
-    assert_eq!(fresh.0, "String");
+    assert_eq!(fresh.0, "'leaf'");
 }
 
 /// A sub's return is one question whoever asks: in a framework's package,
@@ -650,8 +650,8 @@ my $n = 1;
     };
     let two = ask("@u");
     let one = ask("@s");
-    assert_eq!(two.as_deref(), Some("Sequence<Numeric, Numeric|String…>"));
-    assert_eq!(one.as_deref(), Some("Sequence<Numeric, String…>"));
+    assert_eq!(two.as_deref(), Some("Sequence<Numeric, Numeric|'a'…>"));
+    assert_eq!(one.as_deref(), Some("Sequence<Numeric, 'a'…>"));
 }
 
 const TAKES: &str = "\
@@ -669,7 +669,7 @@ print \"@s\";
 fn shift_and_pop_give_the_slot_they_take() {
     // The take reads the list as it stood before its own edit.
     let fa = build_fa(TAKES);
-    assert_eq!(at(&fa, "$word", 8), "String");
+    assert_eq!(at(&fa, "$word", 8), "'tea'");
     assert_eq!(at(&fa, "$last", 8), "Numeric");
 }
 
@@ -776,20 +776,20 @@ fn an_unknown_call_is_guessed_one_value_and_opens_what_follows() {
     let fa = build_fa(UNKNOWN_CALLS);
     for (var, reads) in [
         ("$m1", "Numeric|…"),
-        ("$m2", "String|…"),
+        ("$m2", "'a'|…"),
         // the call may give more, so the last value may stand past its place
-        ("$m3", "String|…"),
+        ("$m3", "'a'|…"),
         ("$q", "Numeric|…"),
         ("$ib", "Numeric|…"),
         ("$h", "Numeric|…"),
         ("$arg", "Numeric|…"),
-        ("$third", "String|…"),
+        ("$third", "'a'|…"),
         ("$push1", "Numeric|…"),
         // what `unshift` puts in front is a list of its own, of unknown
         // length, so the value after it may stand anywhere
-        ("$un1", "Numeric|String|…"),
+        ("$un1", "Numeric|'a'|…"),
         ("$r1", "Numeric|…"),
-        ("$tern1", "String|…"),
+        ("$tern1", "'a'|…"),
         ("$one1", "Numeric|…"),
         // a list before it already leaves no position known
         ("$long1", "Numeric|…"),
@@ -808,7 +808,7 @@ fn a_known_call_is_counted_exactly() {
          my ($r, $s) = (two(), 3);\nmy ($t, $u) = (ref2(), 3);\nmy ($v, $w) = (none(), 3, 'a');\nmy $arg = second(two(), 3);\n\
          my @p; push @p, two(), 3; my $p2 = $p[2];\nmy @d = (two(), 3); my $past = $d[3];\nmy $h = {}; push @{$h->{k}}, two(); my $h1 = $h->{k}[1];\nreturn }\n",
     );
-    for (var, reads) in [("$s", "String"), ("$u", "Numeric"), ("$v", "Numeric"), ("$w", "String"), ("$arg", "String"), ("$p2", "Numeric"), ("$past", "Undef"), ("$h1", "String")] {
+    for (var, reads) in [("$s", "'x'"), ("$u", "Numeric"), ("$v", "Numeric"), ("$w", "'a'"), ("$arg", "'x'"), ("$p2", "Numeric"), ("$past", "Undef"), ("$h1", "'x'")] {
         assert_eq!(at(&fa, var, 12), reads, "{var}");
     }
 }
@@ -822,7 +822,7 @@ fn a_repeated_group_splices_where_it_is_written() {
          my @w = (0, qw(q) x 2, 1); my $w1 = $w[1]; my $w3 = $w[3];\nmy @s = (0, 'q' x 3, 1); my $s1 = $s[1]; my $s2 = $s[2];\n\
          my @g = (0, (('q')) x 2); my $g2 = $g[2];\nmy @t = (0, ($_[0] ? ('q') x 2 : 'q'), 1); my $t1 = $t[1];\nreturn }\n",
     );
-    for (var, reads) in [("$r1", "String"), ("$r4", "Numeric"), ("$r5", "Undef"), ("$w1", "String"), ("$w3", "Numeric"), ("$s1", "String"), ("$s2", "Numeric"), ("$g2", "String"), ("$t1", "String")] {
+    for (var, reads) in [("$r1", "'q'"), ("$r4", "Numeric"), ("$r5", "Undef"), ("$w1", "'q'"), ("$w3", "Numeric"), ("$s1", "String"), ("$s2", "Numeric"), ("$g2", "'q'"), ("$t1", "'q'")] {
         assert_eq!(at(&fa, var, 6), reads, "{var}");
     }
 }
@@ -833,7 +833,7 @@ fn a_repeated_group_splices_where_it_is_written() {
 #[test]
 fn a_guess_stands_beside_the_list_a_call_may_give() {
     let fa = build_fa("sub two_or { return $_[0] ? (1, 'x') : mystery() }\nsub f { my ($n) = @_;\nmy @l = (two_or($n), 3); my $l1 = $l[1];\nreturn }\n");
-    assert_eq!(at(&fa, "$l1", 3), "Numeric|String|…");
+    assert_eq!(at(&fa, "$l1", 3), "Numeric|'x'|…");
 }
 
 /// `(@a, 3)` has a first value whatever `@a` holds, and no more for sure.
@@ -851,6 +851,6 @@ fn a_value_after_an_unmeasured_list_makes_the_first_position_certain() {
 fn a_push_of_a_value_still_being_solved_is_solved_with_it() {
     let src = "package P;\nsub i { my $self = shift;\n $self->{P} = ['lib', $self->{B}];\n my (@p) = @{$self->{P}};\n foreach my $q (@p) {\n push @{$self->{P}}, $q;\n }\n my @z = (1, @{$self->{P}});\n my $z1 = $z[1];\n return }\n";
     let fa = build_fa(src);
-    assert_eq!(at(&fa, "$q", 5), "String|…");
-    assert_eq!(at(&fa, "$z1", 9), "String|…");
+    assert_eq!(at(&fa, "$q", 5), "'lib'|…");
+    assert_eq!(at(&fa, "$z1", 9), "'lib'|…");
 }

@@ -396,7 +396,7 @@ fn test_for_loop_scope() {
 #[test]
 fn a_write_in_a_for_list_stands_past_the_loop() {
     let fa = build_fa("sub t { my $a = 1; for my $c ($a = 'x') { print $c } return $a }");
-    assert_eq!(fa.sub_return_type_at_arity("t", None), Some(InferredType::String));
+    assert_eq!(fa.sub_return_type_at_arity("t", None), Some(InferredType::text("x")));
 }
 
 // ---- Symbol tests ----

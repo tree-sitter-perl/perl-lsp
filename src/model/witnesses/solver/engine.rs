@@ -1541,7 +1541,7 @@ pub fn send_receivers<'f>(send: u32, frame: Option<(u32, &InferredType)>, fillin
                     true => met.into_values().for_each(|d| making.file_invocants(d, out)),
                     // a member is read off the object, never off a string naming its class
                     false if making.tag => {}
-                    false => out.extend(met),
+                    false => out.extend(met.into_iter().filter(|(_, t)| !t.is_text())),
                 }
             };
             take(&a.base, Reach::Itself, Making::default(), &mut out, &mut stack);

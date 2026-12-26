@@ -269,6 +269,15 @@ for my $n (50, 200) {
     emit("KeptKeys$n", "use feature 'state';\nsub run {\n    my (\$c) = \@_;\n    state \$s;\n" . join('', map { "    \$s->{k$_} = \$s->{k@{[$_ * 7 % $n]}} if \$c == $_;\n" } 0 .. $n - 1) . "    return \$s;\n}\n");
 }
 
+# One hash handed along N calls, each passing another string, to a sub that
+# writes keys nobody can name; and to one that calls itself. What a call
+# passes holds what every call before it wrote, once per key.
+for my $n (16, 64) {
+    my $along = sub { my ($sub) = @_; "sub ${sub}_all {\n    my \$map;\n" . join('', map { "    \$map = $sub(\$map, 'dev$_');\n" } 0 .. $n - 1) . "    \$map->{done} = 1;\n    return \$map;\n}\n" };
+    my $writes = "    my (\$map, \$dev) = \@_;\n    \$map->{\$k} = 'up';\n    \$map->{\$k . '_rx'} = \$rx;\n    \$map->{\$k . '_tx'} = \$tx;\n";
+    emit("HandedAlong$n", "our (\$k, \$rx, \$tx);\nsub net {\n$writes    return \$map;\n}\nsub again {\n$writes    \$map = again(\$map, 'more') if \$dev;\n    return \$map;\n}\n" . $along->('net') . $along->('again'));
+}
+
 # N elements of one array, each taken out by index, written where a test
 # holds, and read again; and N pushed onto a list of known length, each read
 # after its push. Every read is of one element, whatever stands beside it.

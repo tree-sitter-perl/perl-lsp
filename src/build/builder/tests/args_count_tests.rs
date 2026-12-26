@@ -3,7 +3,7 @@
 
 use super::*;
 
-/// What `call` gives, `f` being `body`: `'s'` reads `String`, `{}` a hash.
+/// What `call` gives, `f` being `body`: `'s'` reads its text, `{}` a hash.
 fn given(body: &str, call: &str) -> Option<String> {
     given_after(body, "", call)
 }
@@ -16,7 +16,7 @@ fn given_after(body: &str, before: &str, call: &str) -> Option<String> {
     fa.sub_return_type_at_arity("t", None).map(|t| fa.render_type(&t))
 }
 
-const STRING: Option<&str> = Some("String");
+const STRING: Option<&str> = Some("'s'");
 const HASH: Option<&str> = Some("HashRef");
 
 /// The object is not shifted off, so `@_` still holds it.

@@ -1210,7 +1210,7 @@ fn an_untyped_override_in_another_file_hides_the_parents() {
     let shown = |class: &str, m: &str| a.analysis.find_method_return_type(class, m, Some(&idx), Some(0)).filter(|t| t.is_known());
     assert_eq!(shown("Kid", "conf"), None);
     assert_eq!(shown("Below", "conf"), None);
-    assert_eq!(shown("Below", "kept"), Some(InferredType::String));
+    assert_eq!(shown("Below", "kept"), Some(InferredType::text("path")));
 }
 
 #[test]
@@ -3715,7 +3715,7 @@ fn a_delegated_member_reads_its_own_class_as_self() {
         for _ in 0..2 {
             let t = fa.inferred_type_via_bag_ctx("$t", crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(2, 0)), Some(&idx));
             let label = t.as_ref().and_then(|t| t.key_value("label")).flatten();
-            assert!(matches!(label, Some(InferredType::String)), "rows {rows}: totals reads Cart's label: {t:?}");
+            assert!(label == Some(InferredType::text("cart")), "rows {rows}: totals reads Cart's label: {t:?}");
         }
     }
 }
@@ -3826,7 +3826,7 @@ fn a_call_storing_into_the_hash_it_is_passed_reads_its_other_argument() {
         "U",
     );
     let (id, _) = read_through_rows(&[&u], "use U;\nmy ($p, $q) = U::mk('x'); my $id = $q->{id};\n1;\n", "$id", tree_sitter::Point::new(2, 0));
-    assert_eq!(id, Some(InferredType::String));
+    assert_eq!(id, Some(InferredType::text("x")));
 }
 
 /// The same, where the call reads another key of the hash: a part of the part
@@ -3838,7 +3838,7 @@ fn a_call_storing_into_the_hash_it_is_passed_reads_another_key_of_it() {
         "U",
     );
     let (id, _) = read_through_rows(&[&u], "use U;\nmy ($p, $q) = U::mk('x'); my $id = $q->{id};\n1;\n", "$id", tree_sitter::Point::new(2, 0));
-    assert_eq!(id, Some(InferredType::Open(Box::new(InferredType::String))));
+    assert_eq!(id, Some(InferredType::Open(Box::new(InferredType::text("x")))));
 }
 
 /// A call on the receiver inside a dependency's sub (`$c->box($v)`) is kept
@@ -3923,8 +3923,7 @@ fn a_call_on_a_slot_of_an_object_a_loop_writes_has_a_value_with_rows_on() {
 }
 
 /// A call on a string that names a class (`$self->row_class->new`), and on
-/// one a branch may not reach: the solver has no case for a string, which
-/// is no answer and never a proof that the call does not come back.
+/// one a branch may not reach.
 #[test]
 fn a_call_on_a_string_naming_a_class_has_a_value_with_rows_on() {
     let row = parse_source_to_cached("package Row;\nsub new { my $class = shift; my $self = bless({}, $class); return $self }\n1;\n", "Row");
@@ -3934,10 +3933,8 @@ fn a_call_on_a_string_naming_a_class_has_a_value_with_rows_on() {
             &format!("package Tab;\nsub new {{ my $class = shift; return bless({{}}, $class) }}\nsub row_class {{ return 'Row' }}\nsub add {{ my ($s, $x, $n) = @_; {body} return $n }}\n1;\n"),
             "Tab",
         );
-        // Perl gives a Row; the solver opens no string, so the answer is
-        // anything, which is still an answer.
         let (t, _) = read_through_rows(&[&tab, &row], src, "$r", tree_sitter::Point::new(2, 0));
-        assert_eq!(t, Some(InferredType::Unknown), "{body}");
+        assert_eq!(t, Some(InferredType::ClassName("Row".into())), "{body}");
     }
 }
 
@@ -4034,7 +4031,7 @@ fn a_contract_less_override_answers_from_its_body_with_rows_on() {
         let fa = crate::build::builder::build(&tree, src.as_bytes());
         for _ in 0..2 {
             let t = fa.inferred_type_via_bag_ctx("$all", crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(3, 0)), Some(&idx));
-            assert_eq!(t, Some(InferredType::String), "rows {rows}: MyRs::all answers from its body");
+            assert_eq!(t, Some(InferredType::text("all of them")), "rows {rows}: MyRs::all answers from its body");
         }
     }
 }
@@ -4076,8 +4073,8 @@ sub both { my $one = Utils::ways(7); my ($first) = Utils::ways(7); return { one 
         // `$record->new` on what the caller passed, not `Utils->new`.
         assert_eq!(at("$made").as_deref(), Some("unknown"));
         // `@$global` may be empty or not: `'none'` or `[1]`.
-        assert_eq!(at("$picked").as_deref(), Some("String|Sequence<Numeric|…, unknown…>|…"));
-        assert_eq!(at("$one").as_deref(), Some("String"));
+        assert_eq!(at("$picked").as_deref(), Some("Sequence<Numeric|…, unknown…>|'none'|…"));
+        assert_eq!(at("$one").as_deref(), Some("'one'"));
         assert_eq!(at("$first").as_deref(), Some("Numeric"));
     }
 }
@@ -4197,7 +4194,7 @@ fn reads_a_row_of_writes(value: &dyn Fn(u32) -> String, writes_n: u32, most: u64
     }
     let mut keys: Vec<String> = (0..writes_n).map(|i| format!("k{i}")).collect();
     keys.sort();
-    let keys: Vec<String> = keys.iter().map(|k| format!("{k}: Hopefully<Numeric|String>")).collect();
+    let keys: Vec<String> = keys.iter().map(|k| format!("{k}: Hopefully<Numeric|'x'>")).collect();
     let want = format!("{{ a: Numeric, {} }}", keys.join(", "));
     // Twice: the second question alone is answered from the row.
     for _ in 0..2 {
@@ -4243,8 +4240,8 @@ fn an_argument_still_being_solved_crosses_the_file_edge_as_the_top() {
 }
 
 /// `ref $self` is a string that names the class, and a call on it in a loop
-/// answers a value that takes the string in: a plain `String`, or an object
-/// of the class. `--check` stopped on each with "rank did not rise".
+/// answers a value that takes the string in: another string beside it, or an
+/// object of the class. `--check` stopped on each with "rank did not rise".
 #[test]
 fn a_loop_that_calls_a_method_on_a_ref_string_has_a_value_with_rows_on() {
     let leaf = parse_source_to_cached(
@@ -4255,16 +4252,15 @@ fn a_loop_that_calls_a_method_on_a_ref_string_has_a_value_with_rows_on() {
          sub by_object { my ($self, $c) = @_; my $l = Leaf->new; my $x = ref($l); while ($c) { $x = $l if $c > 2; $x = $x->same; } return $x }\n1;\n",
         "Leaf",
     );
-    let leaf_class = || InferredType::ClassName("Leaf".into());
     for (sub, want) in [
-        ("by_name", InferredType::Open(Box::new(InferredType::String))),
-        ("by_new", leaf_class()),
-        ("by_same", leaf_class()),
-        ("by_object", leaf_class()),
+        ("by_name", "String|'abc'|…"),
+        ("by_new", "Leaf"),
+        ("by_same", "Leaf"),
+        ("by_object", "Leaf"),
     ] {
         let src = format!("use Leaf;\nmy $x = Leaf->new->{sub}(3);\n1;\n");
         let (t, _) = read_through_rows(&[&leaf], &src, "$x", tree_sitter::Point::new(2, 0));
-        assert_eq!(t, Some(want), "{sub}");
+        assert_eq!(t.map(format_type_shape).as_deref(), Some(want), "{sub}");
     }
 }
 
@@ -4324,7 +4320,7 @@ fn a_function_called_by_its_package_through_two_files_gets_its_own_arguments() {
         for sub in ["first", "through", "method"] {
             let src = format!("use N;\nuse R;\nmy $x = {package}::{sub}('u');\n1;\n");
             let (t, _) = read_through_rows(&[&lib, &mid], &src, "$x", tree_sitter::Point::new(3, 0));
-            assert_eq!(t, Some(InferredType::String), "{package}::{sub}");
+            assert_eq!(t, Some(InferredType::text("u")), "{package}::{sub}");
         }
     }
 }
@@ -4338,7 +4334,7 @@ fn a_reversed_list_is_read_and_shifted_like_any_other() {
     let shifted = "my @l = (1, 2);\nmy $n = 3;\nwhile ($n--) { my @m = @l; @l = reverse @m; shift @l; push @l, 1; }\n$l[0];\n";
     // `@seg` is (1, 'a'), then (1), then (); `@l` is two numbers each round.
     for (src, var, row, want) in [
-        (twice, "@seg", 2, "Sequence<>|Sequence<Numeric>|Sequence<Numeric, String>"),
+        (twice, "@seg", 2, "Sequence<>|Sequence<Numeric>|Sequence<Numeric, 'a'>"),
         (shifted, "@l", 3, "Sequence<Numeric, Numeric>"),
     ] {
         let (t, _) = read_through_rows(&[], src, var, tree_sitter::Point::new(row, 0));
@@ -4346,7 +4342,7 @@ fn a_reversed_list_is_read_and_shifted_like_any_other() {
     }
     let named = "my ($first, $second) = reverse(1, 'a');\n$first;\n";
     let at = tree_sitter::Point::new(1, 0);
-    assert_eq!(read_through_rows(&[], named, "$first", at).0, Some(InferredType::String));
+    assert_eq!(read_through_rows(&[], named, "$first", at).0, Some(InferredType::text("a")));
     assert_eq!(read_through_rows(&[], named, "$second", at).0, Some(InferredType::Numeric));
 }
 
@@ -4483,11 +4479,11 @@ fn a_call_passed_to_a_call_counts_the_places_it_gives_with_rows_on() {
         "Conf",
     );
     let cases = [
-        ("Conf->first(Conf->one(1))", "Numeric|String"),
-        ("Conf->wrap(Conf->one(1))->[0]", "Numeric|String"),
+        ("Conf->first(Conf->one(1))", "Numeric|'x'"),
+        ("Conf->wrap(Conf->one(1))->[0]", "Numeric|'x'"),
         ("Conf->first(Conf->two)", "Numeric"),
-        ("Conf->second(Conf->two)", "String"),
-        ("Conf->third(Conf->two, 'x')", "String"),
+        ("Conf->second(Conf->two)", "'x'"),
+        ("Conf->third(Conf->two, 'x')", "'x'"),
         ("Conf->first(3, Conf->nope)", "Numeric"),
         ("Conf->second(3, Conf->nope)", "unknown"),
         ("Conf->third(Conf->nope, 'x', 3)", "Numeric|…"),
@@ -4606,7 +4602,7 @@ fn kid_of_base() -> (&'static str, Arc<FileAnalysis>, ModuleIndex) {
 fn a_member_list_shows_what_an_inherited_method_returns() {
     let (_, open, idx) = kid_of_base();
     let row = |method: &str| crate::model::file_analysis::MethodRow { class: "Kid".into(), method: method.into(), from: Some("Base".into()) };
-    assert_eq!(open.typed_rows(&[row("str"), row("me")], Some(&idx)), ["Kid (from Base) → String", "Kid (from Base) → Kid"]);
+    assert_eq!(open.typed_rows(&[row("str"), row("me")], Some(&idx)), ["Kid (from Base) → 'x'", "Kid (from Base) → Kid"]);
 }
 
 /// `me` gives back the object it is called on, a `Kid`. The declaration alone
@@ -4615,7 +4611,7 @@ fn a_member_list_shows_what_an_inherited_method_returns() {
 fn hover_shows_what_an_inherited_method_returns() {
     let (src, open, idx) = kid_of_base();
     let line = src.lines().nth(2).unwrap();
-    for (call, returns) in [("->str", "*returns: String*"), ("->me", "*returns: Kid, its receiver")] {
+    for (call, returns) in [("->str", "*returns: 'x'*"), ("->me", "*returns: Kid, its receiver")] {
         let at = tree_sitter::Point::new(2, line.find(call).unwrap() + 2);
         let hover = open.hover_info(at, src, Some(&idx)).unwrap();
         assert!(hover.contains(returns), "{call}: {hover}");
@@ -4648,7 +4644,7 @@ fn a_closure_calls_the_override_of_a_child_in_another_file() {
     }
     let open = build_fa("package main;\nuse Kid;\nsub top { return Kid->new->run }\n");
     let said = open.sub_return_type_at_arity_ctx("top", crate::model::witnesses::ArgCount::NoCall, Some(&idx));
-    assert_eq!(said.as_ref().map(crate::model::file_analysis::format_type_shape).as_deref(), Some("Numeric|String"));
+    assert_eq!(said.as_ref().map(crate::model::file_analysis::format_type_shape).as_deref(), Some("Numeric|'x'"));
 }
 
 /// Another file may add methods to a class (`package Kid;` reopened). The
@@ -4659,7 +4655,7 @@ fn a_member_list_shows_what_a_method_added_by_another_file_returns() {
     let added = "package Kid;\nsub lit { return 'x' }\nsub also { my $self = shift; return $self }\n1;\n";
     idx.register_workspace_module("/w/kid/Added.pm".into(), parse_source_to_cached(added, "Added").analysis.clone());
     let row = |method: &str| crate::model::file_analysis::MethodRow { class: "Kid".into(), method: method.into(), from: None };
-    assert_eq!(open.typed_rows(&[row("lit"), row("also")], Some(&idx)), ["Kid → String", "Kid → Kid"]);
+    assert_eq!(open.typed_rows(&[row("lit"), row("also")], Some(&idx)), ["Kid → 'x'", "Kid → Kid"]);
 }
 
 /// `$app->helper(schema => sub { schema(…) })` declares a method on the

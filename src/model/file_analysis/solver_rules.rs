@@ -129,7 +129,7 @@ impl EngineRules for SolverRules {
     fn kind(&self, v: &OpaqueValue) -> WholeKind {
         match value_of(v) {
             Some(InferredType::CodeRef { .. }) => WholeKind::Code,
-            Some(InferredType::RefTagOf { .. }) => WholeKind::String,
+            Some(InferredType::RefTagOf { .. } | InferredType::Text(_)) => WholeKind::String,
             Some(InferredType::FirstParam { .. } | InferredType::Parametric(_) | InferredType::TypeConstraintOf(_)) => WholeKind::Object,
             _ => WholeKind::Other,
         }

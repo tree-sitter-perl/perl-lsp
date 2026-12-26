@@ -1008,7 +1008,7 @@ sub longmess_heavy { return "ouch"; }
     let rt = fa.sub_return_type_at_arity("longmess", None);
     assert_eq!(
         rt,
-        Some(InferredType::String),
+        Some(InferredType::text("ouch")),
         "longmess must fold to String through both arms — \
          got {:?}. Walk-order regression: longmess_heavy is \
          defined after longmess.",
@@ -1032,7 +1032,7 @@ sub forward_sub { return "ok"; }
     let fa = build_fa(src);
     assert_eq!(
         fa.sub_return_type_at_arity("caller_sub", None),
-        Some(InferredType::String),
+        Some(InferredType::text("ok")),
     );
 }
 
@@ -1055,8 +1055,8 @@ sub handle_b { return "b"; }
 "#;
     let fa = build_fa(src);
     assert_eq!(
-        fa.sub_return_type_at_arity("dispatch", None),
-        Some(InferredType::String),
+        fa.sub_return_type_at_arity("dispatch", None).map(|t| format_type_shape(&t)).as_deref(),
+        Some("'a'|'b'"),
     );
 }
 
@@ -1078,7 +1078,7 @@ sub canon { return "yes"; }
     let fa = build_fa(src);
     assert_eq!(
         fa.sub_return_type_at_arity("bridge", None),
-        Some(InferredType::String),
+        Some(InferredType::text("yes")),
     );
 }
 
@@ -1109,7 +1109,7 @@ sub helper { return "fin"; }
     let fa = build_fa(src);
     assert_eq!(
         fa.sub_return_type_at_arity("tail", None),
-        Some(InferredType::String),
+        Some(InferredType::text("fin")),
     );
 }
 
@@ -1220,7 +1220,7 @@ fn mojo_base_has_undef_default_makes_no_getter_claim() {
     );
     assert_eq!(
         fa.sub_return_type_at_arity("name", Some(0)),
-        Some(InferredType::Open(Box::new(InferredType::String))),
+        Some(InferredType::Open(Box::new(InferredType::text("x")))),
         "a real default still types the getter",
     );
 }

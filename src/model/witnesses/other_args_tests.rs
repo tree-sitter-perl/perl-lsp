@@ -203,6 +203,6 @@ my $get = E->new->get(1);
     );
     let open = |t: InferredType| InferredType::Open(Box::new(t));
     assert_eq!(set, open(InferredType::Numeric));
-    assert_eq!(set_if, open(InferredType::String));
+    assert_eq!(set_if, open(InferredType::text("a")));
     assert_eq!(get, open(InferredType::ArrayRef));
 }

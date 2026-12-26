@@ -225,7 +225,7 @@ fn a_deep_diamond_is_as_big_as_its_shapes() {
         assert_eq!(keys_of(&b), if depth + 1 < d { vec!["a", "b", "y"] } else { vec!["leaf"] });
     }
     assert_eq!(format_type_shape(&a), "{ leaf: Numeric }");
-    assert_eq!(format_type_shape(&b), "{ leaf: String }");
+    assert_eq!(format_type_shape(&b), "{ leaf: 'x' }");
     assert!(wire(&top) < d * 2 * 100, "{} bytes", wire(&top));
 }
 
@@ -296,19 +296,19 @@ fn subs_that_hold_their_own_answer() {
         // (`docs/adr/lazy-right-sides.md`): both slots read the frame's whole
         // value, wider than the least one at `deeper`.
         ("by_write", "μT1. { down: { deeper: T1 }, next: Hopefully<T1>, val: Numeric }"),
-        ("ping", "μT1. { n: Numeric, pong: { ping: Hopefully<T1>, s: String } }"),
-        ("pong", "μT1. { ping: Hopefully<{ n: Numeric, pong: T1 }>, s: String }"),
+        ("ping", "μT1. { n: Numeric, pong: { ping: Hopefully<T1>, s: 'x'|'y' } }"),
+        ("pong", "μT1. { ping: Hopefully<{ n: Numeric, pong: T1 }>, s: 'x'|'y' }"),
         // Two tuples of unlike length stay two arms below the union cap.
         ("tuple", "μT1. Sequence<Numeric>|Sequence<Numeric, T1>"),
         // Two of one length are one tuple, slot by slot.
-        ("ra", "{ b: μT1. { c: Sequence<Maybe<{ b: T1 }>, String>, tag: String } }"),
+        ("ra", "{ b: μT1. { c: Sequence<Maybe<{ b: T1 }>, 'c'>, tag: 'b' } }"),
         // Nothing but itself is no value.
         ("only_itself", "-"),
         ("only_each_other_a", "-"),
         ("only_each_other_b", "-"),
         ("read_list", "Hopefully<Numeric>"),
         ("read_tree", "Hopefully<Numeric>"),
-        ("read_ring", "Hopefully<String>"),
+        ("read_ring", "Hopefully<'x'|'y'>"),
         ("read_tuple", "Hopefully<Numeric>"),
     ] {
         assert_eq!(shape(&fa, sub), expected, "{sub}");
@@ -359,7 +359,7 @@ fn loops_that_grow_what_they_hold() {
         ("loop_in_recursion", "μT1. { base: Hopefully<Numeric>, step: Hopefully<μT2. { base: Hopefully<Numeric|…>, step: Hopefully<μT3. { base: Hopefully<Numeric|…>, step: Hopefully<T3>, sub: Hopefully<μT4. { base: Hopefully<Numeric>, step: Hopefully<T2>, sub: Hopefully<T1> }|…>, … }|…>, sub: Hopefully<T4>, … }>, sub: Hopefully<T1> }"),
         // A write of a value into itself holds the value itself. A write
         // into `r` types `r`'s right side first, so the tree rolls at the top.
-        ("self_ref_write", "μT1. { name: Hopefully<String|…>, r: Hopefully<{ name: Hopefully<String|…>, r: T1, … }|…>, … }"),
+        ("self_ref_write", "μT1. { name: Hopefully<'x'|…>, r: Hopefully<{ name: Hopefully<'x'|…>, r: T1, … }|…>, … }"),
         // `$n = $n->{prev}` copies each level out, so the levels read opened.
         // The loop leaves past its condition's use of `$n` as a hash, so what
         // comes back is one: the opened rest a hash ref, the absence gone.
@@ -432,7 +432,7 @@ fn subs_that_hold_each_other_round_a_loop() {
         // value, so the `0` after it is `$min` and never a `$lhs`.
         (
             "tree",
-            "{ lhs: Hopefully<μT1. { lhs: Hopefully<μT2. { lhs: Hopefully<T2>, params: Hopefully<μT3. { lhs: Hopefully<T1>, list: Hopefully<μT4. Sequence<T1>>, params: Hopefully<μT5. { lhs: Hopefully<T1>, list: Hopefully<T4>, params: Hopefully<T5>, rhs: Hopefully<T1>, type: Hopefully<String> }>, rhs: Hopefully<T1>, type: Hopefully<String> }|…>, rhs: Hopefully<T2>, … }|…>, params: Hopefully<T3>, rhs: Hopefully<T2>, … }>, params: Hopefully<T5>, rhs: Hopefully<T1> }",
+            "{ lhs: Hopefully<μT1. { lhs: Hopefully<μT2. { lhs: Hopefully<T2>, params: Hopefully<μT3. { lhs: Hopefully<T1>, list: Hopefully<μT4. Sequence<T1>>, params: Hopefully<μT5. { lhs: Hopefully<T1>, list: Hopefully<T4>, params: Hopefully<T5>, rhs: Hopefully<T1>, type: Hopefully<'list'> }>, rhs: Hopefully<T1>, type: Hopefully<'list'> }|…>, rhs: Hopefully<T2>, … }|…>, params: Hopefully<T3>, rhs: Hopefully<T2>, … }>, params: Hopefully<T5>, rhs: Hopefully<T1> }",
         ),
     ] {
         assert_eq!(shape(&fa, sub), expected, "{sub}");
@@ -659,14 +659,14 @@ fn unlike_recursions_in_one_value() {
         ("lf", "μT1. { f: Sequence<T1> }"),
         (
             "any",
-            "String|{ a: Hopefully<Numeric>, b: Hopefully<Numeric>, c: Hopefully<Numeric>, f: Hopefully<μT1. Sequence<{ f: T1 }>>, next: Hopefully<μT2. { a: Hopefully<Numeric>, b: Hopefully<Numeric>, c: Hopefully<Numeric>, next: Hopefully<T2> }> }|Sequence<String>|Sequence<String, μT3. Sequence<String>|Sequence<String, T3>>|Sequence<String, μT4. Sequence<String>|Sequence<String, T4, T4>, T4>",
+            "{ a: Hopefully<Numeric>, b: Hopefully<Numeric>, c: Hopefully<Numeric>, f: Hopefully<μT1. Sequence<{ f: T1 }>>, next: Hopefully<μT2. { a: Hopefully<Numeric>, b: Hopefully<Numeric>, c: Hopefully<Numeric>, next: Hopefully<T2> }> }|Sequence<'d'|'e'>|Sequence<'d', μT3. Sequence<'d'>|Sequence<'d', T3>>|Sequence<'e', μT4. Sequence<'e'>|Sequence<'e', T4, T4>, T4>|'none'",
         ),
         // The recursions `again` holds are the ones `v` holds, so the
         // text names them once, though each lies in its own answer. `$v`
         // is moved into the returned hash, so it stays as it was.
         (
             "ternaries",
-            "{ again: μT1. Maybe<{ again: T1, v: { a: Hopefully<Numeric>, b: Hopefully<Numeric>, next: Hopefully<μT2. { a: Hopefully<Numeric>, b: Hopefully<Numeric>, next: Hopefully<T2> }> }|Sequence<String>|Sequence<String, μT3. Sequence<String>|Sequence<String, T3>>|Sequence<String, μT4. Sequence<String>|Sequence<String, T4, T4>, T4> }>, v: { a: Hopefully<Numeric>, b: Hopefully<Numeric>, next: Hopefully<T2> }|Sequence<String>|Sequence<String, T3>|Sequence<String, T4, T4> }",
+            "{ again: μT1. Maybe<{ again: T1, v: { a: Hopefully<Numeric>, b: Hopefully<Numeric>, next: Hopefully<μT2. { a: Hopefully<Numeric>, b: Hopefully<Numeric>, next: Hopefully<T2> }> }|Sequence<'d'|'e'>|Sequence<'d', μT3. Sequence<'d'>|Sequence<'d', T3>>|Sequence<'e', μT4. Sequence<'e'>|Sequence<'e', T4, T4>, T4> }>, v: { a: Hopefully<Numeric>, b: Hopefully<Numeric>, next: Hopefully<T2> }|Sequence<'d'|'e'>|Sequence<'d', T3>|Sequence<'e', T4, T4> }",
         ),
     ] {
         assert_eq!(shape(&fa, sub), expected, "{sub}");
@@ -715,13 +715,13 @@ fn recursion_through_the_index() {
     };
     assert_eq!(
         read(&a, "node"),
-        "μT1. { a: Numeric, other: { b: String, other: Hopefully<T1> } }"
+        "μT1. { a: Numeric, other: { b: 'x'|'y', other: Hopefully<T1> } }"
     );
     assert_eq!(
         read(&b, "node"),
-        "μT1. { b: String, other: Hopefully<{ a: Numeric, other: T1 }> }"
+        "μT1. { b: 'x'|'y', other: Hopefully<{ a: Numeric, other: T1 }> }"
     );
-    assert_eq!(read(&a, "probe"), "Hopefully<String>");
+    assert_eq!(read(&a, "probe"), "Hopefully<'x'|'y'>");
     assert_eq!(read(&b, "probe"), "Hopefully<Numeric>");
 
     let n = 12;
@@ -1005,12 +1005,12 @@ fn a_label_writes_a_shapes_keys_and_elides_past_its_room() {
          sub none { return {} }",
     );
     let label = |sub: &str| ask(&fa, sub, 2_000).as_ref().map_or_else(|| "-".into(), |t| fa.render_type(t));
-    assert_eq!(label("flat"), "{ host: String, port: Numeric }");
+    assert_eq!(label("flat"), "{ host: 'h', port: Numeric }");
     assert_eq!(label("wide"), "{ a: Numeric, b: Numeric, c: Numeric, d: Numeric, … }");
-    assert_eq!(label("deep"), "{ limits: { burst: {…}, depth: Numeric }, name: String }");
-    assert_eq!(shape(&fa, "deep"), "{ limits: { burst: { size: Numeric }, depth: Numeric }, name: String }");
+    assert_eq!(label("deep"), "{ limits: { burst: {…}, depth: Numeric }, name: 'q' }");
+    assert_eq!(shape(&fa, "deep"), "{ limits: { burst: { size: Numeric }, depth: Numeric }, name: 'q' }");
     // What a value holds of itself is written by what it is the value of.
-    assert_eq!(label("node"), "{ job: String, next: node() }");
+    assert_eq!(label("node"), "{ job: 'x', next: node() }");
     // A recursion that starts past the label's room is elided with it.
     assert_eq!(label("far"), "{ a: { b: … } }");
     assert_eq!(label("none"), "HashRef");

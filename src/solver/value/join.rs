@@ -913,7 +913,7 @@ impl<K: Kinds> Value<K> {
     pub(crate) fn says_its_class(&self) -> bool {
         match self.without_hope() {
             Value::RefTagOf { names, .. } => names.as_ref().is_some_and(|c| !c.receiver_is_open()),
-            Value::Undef | Value::Never | Value::Parametric(_) | Value::Pending { .. } | Value::Lazy(_) => true,
+            Value::Text(_) | Value::Undef | Value::Never | Value::Parametric(_) | Value::Pending { .. } | Value::Lazy(_) => true,
             t => t.class_name().is_some(),
         }
     }
@@ -1221,6 +1221,7 @@ impl<K: Kinds> Value<K> {
         match self {
             Value::Branded { base, .. } => Some(Value::branded(*base, class)),
             Value::RefTagOf { names, .. } => names.and_then(|c| c.constructed()),
+            Value::Text(class) => Some(Value::ClassName(class)),
             Value::Union(arms) => {
                 let made: Option<Vec<Value<K>>> = arms.iter().cloned().map(Value::constructed).collect();
                 join_all(&made?, &Unordered)
@@ -1483,8 +1484,9 @@ impl<K: Kinds> Value<K> {
     /// a class's name or the object). Every reader that splits a receiver
     /// into the classes it dispatches on reads it through this.
     pub fn into_invocant(self) -> Value<K> {
-        let names = |t: &Value<K>| matches!(t, Value::RefTagOf { names: Some(_), .. });
+        let names = |t: &Value<K>| matches!(t, Value::RefTagOf { names: Some(_), .. } | Value::Text(_));
         match self {
+            Value::Text(class) => Value::ClassName(class),
             Value::RefTagOf { names: Some(c), .. } => *c,
             Value::Union(arms) if arms.iter().any(names) => {
                 let called_on: Vec<Value<K>> = arms.iter().cloned().map(Value::into_invocant).collect();
@@ -1497,10 +1499,22 @@ impl<K: Kinds> Value<K> {
         }
     }
 
-    /// A string value: `String`, or a [`InferredType::RefTagOf`] — which is
-    /// one to everything but the guard that reads its subject.
+    /// A string value: `String`, or one that says which
+    /// ([`Self::is_text`]).
     pub fn is_string(&self) -> bool {
-        matches!(self, Value::String | Value::RefTagOf { .. })
+        matches!(self, Value::String) || self.is_text()
+    }
+
+    /// The string `said`, for a test to state an answer with.
+    #[cfg(test)]
+    pub fn text(said: &str) -> Self {
+        Value::Text(said.into())
+    }
+
+    /// A string that says which it is, short of `String`: a written text, or
+    /// the class a `ref` string names.
+    pub fn is_text(&self) -> bool {
+        matches!(self, Value::Text(_) | Value::RefTagOf { .. })
     }
 
     /// Witness-bag attachment whose type IS this callable's return
@@ -2105,6 +2119,7 @@ impl<K: Kinds> Place<K> {
             Value::RefTagOf { names, .. } => Place::Tag(
                 names.as_ref().filter(|_| order.holds(Subsumption::ClassNameIsClass)).and_then(|c| c.class_name()).map(String::from),
             ),
+            Value::Text(_) => Place::Tag(None),
             Value::HashRef | Value::ArrayRef | Value::Sequence(_) | Value::HashWithKeys { .. } | Value::Numeric | Value::Bool => Place::Shape,
             Value::String
             | Value::CodeRef { .. }
@@ -2278,7 +2293,7 @@ fn width<K: Kinds>(arms: &[Value<K>]) -> usize {
         .iter()
         .filter(|f| arms.iter().any(|t| matches!(t, Value::Sequence(s) if s.form == **f)))
         .count();
-    let tag = |t: &Value<K>| matches!(t, Value::RefTagOf { .. });
+    let tag = |t: &Value<K>| t.is_text();
     forms + arms.iter().any(tag) as usize + arms.iter().filter(|t| !t.is_to_come() && !tag(t) && !matches!(t, Value::Sequence(_))).count()
 }
 
@@ -2324,7 +2339,7 @@ fn note_early_cut<K: Kinds>(arms: &[Value<K>], order: &dyn TypeOrder) {
         return;
     }
     let classes = arms.iter().filter(|t| t.class_name().is_some()).count();
-    let tags = arms.iter().filter(|t| matches!(t, Value::RefTagOf { .. })).count();
+    let tags = arms.iter().filter(|t| t.is_text()).count();
     let named = match classes > 0 && order.holds(Subsumption::ClassNameIsClass) {
         true => arms.iter().filter(|t| matches!(t, Value::RefTagOf { names: Some(_), .. })).count(),
         false => 0,
@@ -2354,7 +2369,7 @@ fn capped<K: Kinds>(
         return Value::Unknown;
     }
     merge_sequence_arms(&mut out, order, trace);
-    let tag = |t: &Value<K>| matches!(t, Value::RefTagOf { .. });
+    let tag = |t: &Value<K>| t.is_text();
     if out.iter().filter(|t| tag(t)).count() > UNION_WIDTH_CAP {
         let (members, others) = out.into_iter().partition(tag);
         trace(&|| Widening::Merged { members: Vec::clone(&members), to: Value::String });
@@ -3022,6 +3037,7 @@ impl<K: Kinds> Value<K> {
             | T::Bool
             | T::Unknown
             | T::RefTagOf { .. }
+            | T::Text(_)
             | T::Never
             | T::Rec(_)
             | T::RecVar(_)

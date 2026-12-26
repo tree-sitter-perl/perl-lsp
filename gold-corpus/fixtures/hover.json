@@ -46,7 +46,7 @@
         "all": [
           "sub duration_class () {'DateTime::Duration'}",
           "package DateTime",
-          "returns: String"
+          "returns: 'DateTime::Duration'"
         ],
         "none": []
       },

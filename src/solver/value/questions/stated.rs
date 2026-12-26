@@ -24,9 +24,22 @@ pub trait TemplateReader<K: Kinds> {
     fn plain(&self, arg: Stated<K>) -> Self::Out;
 }
 
+/// The longest string a value tells apart, in bytes: a class, a key and a
+/// mode are short, and a query or a message says nothing by its text.
+const LONGEST_TEXT: usize = 64;
+
 impl<K: Kinds> Stated<K> {
     pub fn number() -> Self {
         Stated(Value::Numeric)
+    }
+
+    /// The string `text`: past [`LONGEST_TEXT`] only that it is one.
+    pub fn text(text: impl Into<String>) -> Self {
+        let text = text.into();
+        Stated(match text.len() <= LONGEST_TEXT {
+            true => Value::Text(text),
+            false => Value::String,
+        })
     }
 
     pub fn string() -> Self {

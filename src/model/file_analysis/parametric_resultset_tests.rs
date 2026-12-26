@@ -1677,8 +1677,8 @@ my ($a) = $bag->all;
 1;
 ";
     let fa = parse(src);
-    assert_eq!(type_after(src, &fa, "my $n", "$n"), Some(InferredType::String));
-    assert_eq!(type_after(src, &fa, "my ($a)", "$a"), Some(InferredType::String));
+    assert_eq!(type_after(src, &fa, "my $n", "$n"), Some(InferredType::text("items")));
+    assert_eq!(type_after(src, &fa, "my ($a)", "$a"), Some(InferredType::text("items")));
 }
 
 

@@ -29,13 +29,13 @@ fn where_two_constructs_end_together_the_outer_one_joins() {
     check(
         perl,
         &[
-            ("$f or do { $v = Bar->new; 1 };", "String|Bar"),
-            ("$f || do { $v = Bar->new };", "String|Bar"),
-            ("my $q = $f && do { $v = Bar->new };", "String|Bar"),
-            ("my $q = $f ? 1 : do { $v = Bar->new };", "String|Bar"),
+            ("$f or do { $v = Bar->new; 1 };", "Bar|'s'"),
+            ("$f || do { $v = Bar->new };", "Bar|'s'"),
+            ("my $q = $f && do { $v = Bar->new };", "Bar|'s'"),
+            ("my $q = $f ? 1 : do { $v = Bar->new };", "Bar|'s'"),
             // Both ways of the inner test write; the outer one skips it.
-            ("$f and ($g ? ($v = 1) : ($v = 2));", "Numeric|String"),
-            ("do { $v = Bar->new } if $f;", "String|Bar"),
+            ("$f and ($g ? ($v = 1) : ($v = 2));", "Numeric|'s'"),
+            ("do { $v = Bar->new } if $f;", "Bar|'s'"),
             ("do { $v = Bar->new };", "Bar"),
         ],
     );
@@ -48,10 +48,10 @@ fn a_later_arm_never_sees_a_write_nested_in_an_earlier_one() {
     check(
         perl,
         &[
-            ("my $q = $f ? do { $v = Bar->new; 1 } : 2;", "String|Bar"),
+            ("my $q = $f ? do { $v = Bar->new; 1 } : 2;", "Bar|'s'"),
             ("my $q = $f ? do { $v = Bar->new; 1 } : do { $v = 3; 1 };", "Numeric|Bar"),
-            ("if ($f) { do { $v = Bar->new } } else { $g }", "String|Bar"),
-            ("if ($f) { if ($g) { $v = Bar->new } } else { $v = 3 }", "Numeric|String|Bar"),
+            ("if ($f) { do { $v = Bar->new } } else { $g }", "Bar|'s'"),
+            ("if ($f) { if ($g) { $v = Bar->new } } else { $v = 3 }", "Numeric|Bar|'s'"),
         ],
     );
 }
@@ -116,7 +116,7 @@ fn an_assignment_stands_past_every_construct_in_its_value() {
             ("($v) = do { $v = 5; Bar->new };", "Bar"),
             ("$v = 7 + ($f ? ($v = Bar->new) : 1);", "Numeric"),
             // The assignment is in one arm: past it all, the old value too.
-            ("$f and $v = do { $v = 5; Bar->new };", "String|Bar"),
+            ("$f and $v = do { $v = 5; Bar->new };", "Bar|'s'"),
             // A write to a part, or by the construct itself, replaces nothing.
             ("$v = {}; $v->{a} = do { $v = Bar->new; 7 };", "Bar"),
             ("my $w = do { $v = 5; Bar->new };", "Numeric"),

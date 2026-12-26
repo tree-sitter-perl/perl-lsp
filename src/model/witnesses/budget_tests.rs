@@ -58,7 +58,7 @@ fn bytes(n: u64) -> Budgets {
 
 /// What `RECURSIVE`'s `parse` returns: a list of `['group', <parse again>]`
 /// and `['word', $t, <the list itself>]`, open for what `$t` may hold.
-const PARSE_RETURNS: &str = "μT1. Sequence<Sequence<String, String|…, T1>|Sequence<String, T1>|……>";
+const PARSE_RETURNS: &str = "μT1. Sequence<Sequence<'group', T1>|Sequence<'word', String|…, T1>|……>";
 
 /// What is proven of it when the budget stops the loop's pushes from being
 /// read: `my @left` came back as a list, and may be more.
@@ -77,13 +77,13 @@ fn shown(v: &ReducedValue) -> String {
 
 /// `Tree::parse`'s whole answer: a list of what each round pushes, a
 /// `group` holding the parser's own answer or a `word` holding the list.
-const PARSED: &str = "μT1. Sequence<Sequence<String, String|…, T1>|Sequence<String, T1>|……>";
+const PARSED: &str = "μT1. Sequence<Sequence<'group', T1>|Sequence<'word', String|…, T1>|……>";
 
 /// The same, stopped at its last charge: the list it was building, open.
-const PARSED_BUT_THE_LAST: &str = "Sequence<μT1. Sequence<String, String|…, μT2. Sequence<T1…>>|Sequence<String, T2>|……>|…";
+const PARSED_BUT_THE_LAST: &str = "Sequence<μT1. Sequence<'group', μT2. Sequence<T1…>>|Sequence<'word', String|…, T2>|……>|…";
 
 /// What `Tree::parse` costs, asked whole.
-const PARSE_COST: Cost = Cost { work: 3570, bytes: 82571 };
+const PARSE_COST: Cost = Cost { work: 3618, bytes: 83446 };
 
 fn is_open(v: &ReducedValue) -> bool {
     matches!(v, ReducedValue::Type(InferredType::Unknown) | ReducedValue::Type(InferredType::Open(_)))
@@ -210,7 +210,7 @@ fn the_same_query_costs_the_same_every_time() {
         let (value, _, spent) = ask(&fa, Budgets::UNBOUNDED);
         assert_eq!((shown(&value).as_str(), spent), (PARSED, PARSE_COST));
         let (value, _, spent) = ask(&fa, work(PARSE_COST.work / 2));
-        assert_eq!((shown(&value).as_str(), spent), ("ArrayRef|…", Cost { work: 1858, bytes: 60325 }));
+        assert_eq!((shown(&value).as_str(), spent), ("ArrayRef|…", Cost { work: 1881, bytes: 61935 }));
     }
     let there = std::thread::spawn(|| ask(&analyze(RECURSIVE), Budgets::UNBOUNDED).2).join().unwrap();
     assert_eq!(there, PARSE_COST);
@@ -322,7 +322,7 @@ fn a_write_fold_cut_short_is_folded_again_by_a_later_query() {
     assert!(ask_returns(&fa, "M", "pong", work(TIGHT)).1.cut);
     let (whole, effect, _) = ask_returns(&fa, "M", "ping", Budgets::UNBOUNDED);
     assert!(!effect.cut);
-    assert_eq!(shown(&whole), "μT1. Sequence<{ at: Numeric, back: μT2. Maybe<Sequence<String, T1, μT3. { kids: Sequence<T3>, up: T2 }>> }…>");
+    assert_eq!(shown(&whole), "μT1. Sequence<{ at: Numeric, back: μT2. Maybe<Sequence<'pong', T1, μT3. { kids: Sequence<T3>, up: T2 }>> }…>");
 }
 
 /// Subs that each call four others, so a cut question is in a cycle with

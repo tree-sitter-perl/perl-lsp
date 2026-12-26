@@ -152,6 +152,7 @@ OnePackage	--check	work.bytes
 LongChainPhp	--check	memory.peak_kb
 Labels	--check	bag.rebuild_index_witnesses
 Labels	--check	work.steps
+HandedAlong	--check	work.steps
 KeptKeys	--check	work.steps
 KeptKeys	--check	hop.
 Elements	--check	focus.asked_size
