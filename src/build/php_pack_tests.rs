@@ -4128,6 +4128,43 @@ fn any_expression_can_stand_where_a_class_does() {
     assert_eq!(ws.defs("scope.php", "$m::K;", 4), k);
 }
 
+const CHAINED_WRITES: &str = "<?php
+class Db { public function go(): int { return 1; } }
+class Repo {
+    private $db;
+    private $kept;
+    public function __construct() { $this->db = $db = new Db; $this->kept = ($k = new Db); }
+    public function run() {
+        $this->db->go('member');
+        $this->kept->go('parentheses');
+    }
+}
+$a = $b = new Db();
+$a->go('outer');
+$b->go('inner');
+($c = new Db())->go('receiver');
+$list = ['k' => $z = new Db()];
+$list['k']->go('element');
+";
+
+/// An assignment written where a value is read is the value it assigns.
+#[cfg(feature = "php")]
+#[test]
+fn an_assignment_read_as_a_value_is_what_it_assigns() {
+    let ws = Workspace::new(&[("writes.php", CHAINED_WRITES)]);
+    let go = [site("writes.php", 1, 27)];
+    for (line, col) in [
+        ("$this->db->go('member')", 11),
+        ("$this->kept->go('parentheses')", 13),
+        ("$a->go('outer')", 4),
+        ("$b->go('inner')", 4),
+        ("($c = new Db())->go('receiver')", 17),
+        ("$list['k']->go('element')", 12),
+    ] {
+        assert_eq!(ws.defs("writes.php", line, col), go, "{line}");
+    }
+}
+
 const MEMBER_VALUES: &str = "<?php
 class Widget {}
 class Gadget {}

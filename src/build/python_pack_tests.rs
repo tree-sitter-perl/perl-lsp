@@ -288,6 +288,20 @@ fn a_value_inside_the_right_hand_side_is_not_the_variables() {
     assert_eq!(fa.inferred_type_via_bag("q", Point::new(6, 0)), widget, "parentheses hold a variable's value too");
 }
 
+/// `a = b = f()` gives every target the one value, a member too, and
+/// `(m := f())` is the value it binds.
+#[test]
+fn an_assignment_read_as_a_value_is_what_it_assigns() {
+    let src = "class Widget:\n    pass\n\na = b = Widget()\nc = (m := Widget())\n\nclass Box:\n    def __init__(self):\n        self.w = w = Widget()\n    def run(self):\n        got = self.w\n        return got\n";
+    let fa = py_in(src, None);
+    let widget = Some(InferredType::ClassName("Widget".to_string()));
+    assert_eq!(fa.inferred_type_via_bag("a", Point::new(5, 0)), widget);
+    assert_eq!(fa.inferred_type_via_bag("b", Point::new(5, 0)), widget);
+    assert_eq!(fa.inferred_type_via_bag("c", Point::new(5, 0)), widget);
+    let member = Some(InferredType::Open(Box::new(InferredType::ClassName("Widget".to_string()))));
+    assert_eq!(fa.inferred_type_via_bag("got", Point::new(11, 8)), member, "written through a member another file may write too");
+}
+
 /// Calling a class constructs it, so the call is a reference to the class
 /// and its value an instance — the language data PHP declares the other
 /// way (`php_pack_tests::calling_a_class_name_is_a_function_call`).
