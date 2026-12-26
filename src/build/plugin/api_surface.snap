@@ -228,6 +228,11 @@ span: Span,
 PackageVariable { name: String, span: Span },
 RequireDeclaration { required: bool, span: Span },
 Hint { hint: crate::model::file_analysis::LexicalHint, on: bool, span: Span },
+CleanImports {
+reach: crate::model::file_analysis::CleanReach,
+names: crate::model::file_analysis::CleanedNames,
+span: Span,
+},
 VarHolds {
 variable: String,
 at: Span,
@@ -600,6 +605,17 @@ pub enum BridgedMatch {
 #[default]
 Exact,
 Tail,
+}
+
+#[serde(rename_all = "snake_case")]
+pub enum CleanReach {
+All,
+Above,
+}
+
+pub enum CleanedNames {
+AllBut(Vec<String>),
+Only(Vec<String>),
 }
 
 pub enum DeclKind {

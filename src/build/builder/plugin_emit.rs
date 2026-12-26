@@ -637,6 +637,10 @@ impl<'a> Builder<'a> {
             plugin::EmitAction::Hint { hint, on, span } => {
                 self.switch_hint(span, hint, on);
             }
+            plugin::EmitAction::CleanImports { reach, names, span } => {
+                let package = self.import_scope_at(span.start).package().to_string();
+                self.imports.clean(crate::model::file_analysis::ImportClean { package, reach, names, span });
+            }
             plugin::EmitAction::VarHolds { variable, at, value } => {
                 self.deferred_var_holds.push(DeferredVarHolds { variable, at, value, plugin_id: plugin_id.clone() });
             }

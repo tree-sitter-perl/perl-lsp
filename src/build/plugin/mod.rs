@@ -738,6 +738,17 @@ pub enum EmitAction {
     /// is the same switch for `strict 'vars'`.
     Hint { hint: crate::model::file_analysis::LexicalHint, on: bool, span: Span },
 
+    /// Once the file is compiled, the names the current package imported
+    /// are gone from it: a plain call still runs them, a method call does
+    /// not find them (`frameworks/namespace-clean.rhai`). `reach` says which
+    /// imports, by where they are written against `span`; `names` which of
+    /// their names.
+    CleanImports {
+        reach: crate::model::file_analysis::CleanReach,
+        names: crate::model::file_analysis::CleanedNames,
+        span: Span,
+    },
+
     /// `variable`, in the innermost scope holding `at`, holds the value
     /// of the expression at `value`: an edge, so the variable has whatever
     /// type that expression has where it is asked, with the index in hand.
@@ -864,6 +875,7 @@ impl EmitAction {
             | EmitAction::PackageVariable { .. }
             | EmitAction::RequireDeclaration { .. }
             | EmitAction::Hint { .. }
+            | EmitAction::CleanImports { .. }
             | EmitAction::SyntheticUse { .. } => Vec::new(),
         }
     }
