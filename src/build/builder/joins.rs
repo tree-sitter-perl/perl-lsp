@@ -26,6 +26,9 @@ impl<'a> Builder<'a> {
         // What a `local` gives back lands where its block is left, not where
         // the source writes it.
         let given_back = std::mem::take(&mut self.given_back);
+        // Whoever holds a reference to an array or hash (`f(\%h)`) may write
+        // it at any time from then on: a part write to a later-running body.
+        let handed_on = std::mem::take(&mut self.handed_on);
         // A call's write lands in the variable as a weak arm at the call
         // (`record_call_out_write`) and joins as any rebind does.
         let call_writes = std::mem::take(&mut self.call_writes);
@@ -142,7 +145,7 @@ impl<'a> Builder<'a> {
             })
             // A part write stores no whole value: past a later-running
             // body the variable may be what the write left.
-            .chain(parts.iter().map(|p| (p.node, &p.var_text, crate::cst::assignment_write_point(self.syntax, p.node))).chain(given_back.iter().map(|(n, var, lands)| (*n, var, *lands))).filter_map(|(node, var, at)| {
+            .chain(parts.iter().map(|p| (p.node, &p.var_text, crate::cst::assignment_write_point(self.syntax, p.node))).chain(given_back.iter().map(|(n, var, lands)| (*n, var, *lands))).chain(handed_on.iter().map(|(n, var)| (*n, var, node_to_span(*n).end))).filter_map(|(node, var, at)| {
                 let scope = self.scope_of(node);
                 match self.binding_of(var, at, scope).0 {
                     Binding::Lexical(sym) => Some(BoundWrite { sym, at, scope, target: None, reassigns: false, value: None, part: true }),
@@ -459,8 +462,9 @@ fn contains(outer: Span, inner: Span) -> bool {
 }
 
 impl<'a> Builder<'a> {
-    /// Every assignment and increment with each variable it rebinds: a list
-    /// assignment rebinds each variable it lists (`($c, $x) = f()`).
+    /// Every assignment, increment and `bless` with each variable it gives a
+    /// new value: a list assignment rebinds each variable it lists (`($c, $x)
+    /// = f()`).
     pub(super) fn variable_write_sites(&self) -> Vec<(Node<'a>, String)> {
         self.syntax
             .file_nodes_of_kind(&[Kind::AssignmentExpression, Kind::PostincExpression, Kind::PreincExpression])
@@ -481,6 +485,7 @@ impl<'a> Builder<'a> {
                 };
                 vars.into_iter().map(move |var| (n, var))
             })
+            .chain(self.blesses_of_variables.iter().cloned())
             .collect()
     }
 }
