@@ -14,6 +14,14 @@ so the callee is chosen at query time, never fixed when the file was built.
 
 - `Method { name, lookup, constructs }`: a named method, looked up on the
   receiver's class, the writer's parents (`SUPER::`), or a named class.
+  `->next::method` and `->maybe::next::method` are the method the enclosing
+  named sub is, looked up on the class after the writer. The object's class
+  decides which that is: a diamond below may put a sibling first. Its type is
+  read from the writer's parents, as the rest of method resolution is depth
+  first, and how it ends is left unsaid. `TODO(next-method-siblings)`: once a
+  class's method order is C3 where it asks for it, join every class a known
+  object of a class below puts next. `next::can` and `Class->can('m')` give a
+  code reference nothing types yet.
 - `Value(att)`: whatever callable `att` holds (`$cb->(…)`).
 - `Construct { lookup }`: a construction, an instance of the class `lookup`
   names. It runs that class's constructor, which the site never spells.
@@ -100,7 +108,7 @@ extra, whatever the pattern.
   (`w.get().spin()`) hops through each receiver's value. The dispatch
   class is the receiver's `class_name()`, which is a template's BASE: an
   explicit specialization (`Box<bool>`) answers the primary's return here.
-  `expr_type_at_span`'s member-chain arm still asks first, and it walks
+  `expr_type_whole`'s member-chain arm still asks first, and it walks
   the specializations, so a cursor on the chain sees the specialization;
   a variable the chain flows into sees the primary.
 - A receiver token that names a class has that class as its value
@@ -197,8 +205,10 @@ extra, whatever the pattern.
 - A receiver is typed by the value at its exact span. Every call states
   one at its whole span (Perl's builder and the packs' `@expr.call` alike),
   so under `f()->a->b` the receiver of `b` is `f()->a`, never `f`, the
-  innermost call at its start. The cross-file fallback takes the call
-  spanning exactly the receiver (`RefTable::call_spanning`).
+  innermost call at its start. That value (`expr_type_whole`) is the one a
+  variable the receiver was stored in edges to, so `f($x)->m` and
+  `my $y = f($x); $y->m` are one question; no reader looks a call up by its
+  name instead, which would lose its arguments.
 - Perl's free calls mint `Function` too. The walk resolves a callee defined
   above the call; `resolve_forward_expr_witnesses` resolves one defined
   below it, and only a name still unresolved after that goes to the
