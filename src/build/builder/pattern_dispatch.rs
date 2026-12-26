@@ -880,6 +880,7 @@ impl<'a> Builder<'a> {
                             display,
                             listing: crate::model::file_analysis::Presentation::listing(outline_label, verb),
                         },
+                        installed: self.installed_when(span),
                         on_class,
                         return_type,
                     });
@@ -892,6 +893,7 @@ impl<'a> Builder<'a> {
                         selection_span,
                         detail: SymbolDetail::HashKeyDef { owner, is_dynamic: false },
                         presentation: Default::default(),
+                        installed: Default::default(),
                         on_class: None,
                         return_type: None,
                     });
@@ -919,6 +921,7 @@ impl<'a> Builder<'a> {
                             display: Some(display),
                             listing: crate::model::file_analysis::Presentation::listing(outline_label, verb),
                         },
+                        installed: Default::default(),
                         on_class: None,
                         return_type: None,
                     });
@@ -940,6 +943,7 @@ impl<'a> Builder<'a> {
                             display,
                             listing: crate::model::file_analysis::Presentation::listing(None, verb),
                         },
+                        installed: Default::default(),
                         on_class: None,
                         return_type,
                     });

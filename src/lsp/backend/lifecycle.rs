@@ -119,7 +119,7 @@ impl PackHealCtx {
         // Ask for what the file names (non-blocking).
         self.module_index.request_demand_of(&analysis);
         if let Some(mut doc) = self.open_docs.get_open_mut(uri) {
-            doc.apply_rebuilt(analysis);
+            doc.apply_rebuilt(&snapshot, analysis);
         }
         let diags = self
             .open_docs
@@ -252,11 +252,12 @@ impl Backend {
                         .for_id(language)
                         .map(|d| d.analyze_with_path(&text, path.as_deref()))
                 })
+                .map(|analysis| (text, analysis))
             })
             .await
             .ok()
             .flatten();
-            let Some(analysis) = analysis else {
+            let Some((text, analysis)) = analysis else {
                 return;
             };
             if !latest.still() {
@@ -265,7 +266,7 @@ impl Backend {
             // Ask for what the file names (non-blocking).
             module_index.request_demand_of(&analysis);
             if let Some(mut doc) = open_docs.get_open_mut(&uri) {
-                doc.apply_rebuilt(analysis);
+                doc.apply_rebuilt(&text, analysis);
             }
             let diags = open_docs
                 .get_open(&uri)
