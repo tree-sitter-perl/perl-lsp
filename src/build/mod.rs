@@ -34,11 +34,11 @@ pub mod pod;
 pub mod packs;
 pub mod query_cache;
 pub mod query_predicates;
+pub mod query_run;
 #[cfg_attr(not(feature = "pack-langs"), allow(dead_code))]
 pub mod query_extract;
 // Kept-as-spike: the Perl prototype reparenthesizer that proved the
 // pre-extraction reparse seam (whose production form is cpp_reparse).
-#[allow(dead_code)]
 // the one source-file walk and guarded analyze the indexers share
 pub mod source_files;
 pub mod syntax_docs;

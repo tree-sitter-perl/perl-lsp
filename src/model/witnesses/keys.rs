@@ -1,7 +1,7 @@
 //! The portable names a chase asks by: a member or type key any file can
-//! read (`ConclusionKey`), and the places a chase would leave its file
-//! (`Exit`). Strings only, so a key means the same in every analysis — what a
-//! stored system (`solver::stored`) is keyed by and a Surface's exits name.
+//! read (`ConclusionKey`). Strings only, so a key means the same in every
+//! analysis: what a stored system (`solver::stored`) and a Surface's digests
+//! are keyed by.
 
 use super::types::WitnessAttachment;
 use serde::{Deserialize, Serialize};
@@ -24,35 +24,6 @@ pub enum ConclusionKey {
     },
     SubByName(String),
     TypeName(String),
-}
-
-/// Where a chase would leave its file: what a file's answer depends on in
-/// another file. A closed set: every site that would consult the index names
-/// one (`QueryState::note_exit`).
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub enum Exit {
-    /// The files that declare this member or type answer it.
-    Declarers(ConclusionKey),
-    /// A parent's member, reached up the MRO from a class this file names.
-    Parent(ConclusionKey),
-    /// A plain function or free value by name, with the name it falls back
-    /// to when the first is not found.
-    Free { name: String, fallback: Option<String> },
-    /// What the index holds under a class or module name: its files, its
-    /// parents and children, the members another file bridges to it.
-    Named(String),
-    /// The whole index: an enumeration of everything it holds.
-    Whole,
-}
-
-impl Exit {
-    /// The ladder rung this exit is, when it is one.
-    pub fn rung(&self) -> Option<&ConclusionKey> {
-        match self {
-            Exit::Declarers(k) | Exit::Parent(k) => Some(k),
-            Exit::Free { .. } | Exit::Named(_) | Exit::Whole => None,
-        }
-    }
 }
 
 impl ConclusionKey {
@@ -97,13 +68,5 @@ impl ConclusionKey {
             Self::SubByName(_) => None,
         }
     }
-}
-
-/// `PERL_LSP_EAGER_DEPS`: a dependency is solved where it lands (its
-/// members' returns projected), as before demand
-/// solving. The kill switch and the A/B control.
-pub fn eager_deps() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("PERL_LSP_EAGER_DEPS").is_some())
 }
 

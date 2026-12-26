@@ -25,9 +25,12 @@ Surface {
     packages: [ {
         name,
         parents,          // resolved isa/roles/bridges, post-fold
-        methods: [ { name, kind, arity_shape, return: InferredType,
-                     hash_keys, provenance } ],
+        methods: [ { name, kind, arity_shape, hash_keys, input_keys,
+                     ends } ],
     } ],
+    equations,               // stamp of the file's equations; an edit that
+                              // moves it is compared by what both builds
+                              // answer (`docs/adr/stored-equations.md`)
     imports, exports, reexports,
     export_tags,             // tag → members: `:tag` grouping is
                               // cross-file semantics even when the flat
@@ -51,7 +54,8 @@ with a stated not-cross-file-visible reason):
 - **No spans, no `Point`s, no byte offsets, no `ScopeId`/`SymbolId`/
   `RefIdx`, anywhere.** Equality of two Surfaces must mean "no
   cross-file-visible change". A body edit, a reformat, a comment, a
-  private-local rename yields an **equal** Surface — that equality is the
+  private-local rename reads **equal** (`SurfaceMark::shows_the_same`: equal
+  but for the stamp, and equal answers) — that equality is the
   early-cutoff firewall (rust-analyzer's "typing in a body never
   invalidates global data"). One smuggled span collapses the firewall
   silently; the equality-net tests (reformat/body-edit → equal;
@@ -61,8 +65,12 @@ with a stated not-cross-file-visible reason):
   class the pack names for it (`ANONYMOUS`, php's `class@anonymous:R:C`)
   is off the Surface with everything it declares: no other file can spell
   it, and its name stands for where it is written.
+- **An answer is its system, not a type.** What a sub gives can turn on
+  what its caller passes and on what other files answer, and a type solved
+  from one file reads `…` for both sides of such an edit
+  (`return $conf->{left}` → `{right}`). `answers` digests the open system
+  instead, for every key another file can ask, slots included.
 - **Typed fields, not display strings** (rule #10's lossy-string form).
-  `return: Option<InferredType>`, never `"returns Foo"`. Consumers project.
 - **Derived from the post-fold `FileAnalysis`**, emitted by the builder as
   a sibling output — a pure projection, produced once per build,
   immediately after `finalize_post_walk()`.
@@ -102,7 +110,7 @@ for each B in A's imports ∪ parent chain ∪ bridges. Recording a fresh
 build's Surface against the prior one yields a `SurfaceVerdict`
 (Unchanged/Changed); a Changed verdict walks `dirty_consumers`
 transitively (seen-set guarded) and re-enriches exactly that closure.
-`FreshnessIndex` retains fingerprint + provided names per file, never full
+`FreshnessIndex` retains fingerprints + provided names per file, never full
 Surfaces resident — macro bodies resident at tens of thousands of files
 would rebuild the stripped-payload wall this design exists to avoid.
 
@@ -120,7 +128,8 @@ Consumers: `Backend::republish_dirty` re-enriches open Perl
 documents on a Changed verdict (through `OpenDocs::enrich_open`, the one
 open-doc enrichment writer; the open doc's own record is its build-time
 `Document::baseline_surface`, so enrichment never reaches a freshness
-record); `PackInvalidator::file_changed`'s gate
+record; it is projected when the record first asks, off the message
+pipeline, so an edit answers its own file's verbs without paying it); `PackInvalidator::file_changed`'s gate
 (`src/index/pack_invalidator.rs`) re-analyzes the changed file first and
 records its surface — an Unchanged verdict skips consumer eviction and
 re-analysis entirely, open-document re-gathers included (a deep-header
@@ -157,7 +166,7 @@ generation writer, so writers can't forget); hard-clears wipe via
 `clear_derived_rows`.
 
 Measured (abseil): warm peak RSS **~90 MB**; references byte-identical,
-`--refs-parity` clean, gold unaffected.
+gold unaffected.
 
 ## Generation writes are savepoints
 
@@ -210,7 +219,13 @@ stored beside the blob it was projected from, in a `surfaces` table
 (`CREATE TABLE IF NOT EXISTS` in the always-run batch path — no
 `SCHEMA_VERSION` bump, no cache-wide rebuild). The warm lane adopts the
 persisted projection instead of re-deriving a degraded twin, so cold and
-warm record the same surface for the same bytes by construction. Two
+warm record the same surface for the same bytes by construction, and a debug
+build refuses to project a bag-evicted copy. Where no projection is stored at
+the current version, the lane projects one from the row decoded with its bag
+(`module_cache::workspace_surface`). Everything else the index feeds from the
+bag reads the same surface: how each callable ends
+(`Surface::callable_ends`), which the name feed files for other files to ask.
+Two
 alternatives were considered and rejected: stamping on something both
 producers compute identically (cheaper, but removes the very drift
 signal that made the bug visible while leaving the underlying degraded

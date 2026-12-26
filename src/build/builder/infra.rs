@@ -13,6 +13,7 @@ impl<'a> Builder<'a> {
         let id = ScopeId(self.next_scope_id);
         if let Some(n) = self.syntax.lift(node) {
             self.scope_opened[n.id().index()] = id.0;
+            self.scopes_around.forget_inside(n);
         }
         self.next_scope_id += 1;
         let parent = self.scope_stack.last().copied();
@@ -48,123 +49,64 @@ impl<'a> Builder<'a> {
     /// Switch `hint` from the end of `span` on, in the scope `span` sits in.
     pub(super) fn switch_hint(&mut self, span: Span, hint: crate::model::file_analysis::LexicalHint, on: bool) {
         let scope = self.scope_at_point(span.start);
-        self.scopes[scope.0 as usize]
-            .hints
-            .push(crate::model::file_analysis::HintSwitch { at: span.end, hint, on });
+        self.scopes.edit(scope.0 as usize, |s| s.hints.push(crate::model::file_analysis::HintSwitch { at: span.end, hint, on }));
+    }
+
+    /// Whether a pattern at `node` runs the code its variables hold.
+    pub(super) fn patterns_run_text_at(&self, node: Node) -> bool {
+        use crate::model::file_analysis::{hint_in, LexicalHint};
+        hint_in(&self.scopes, self.current_scope(), node.start_position(), LexicalHint::PatternsRunText)
     }
 
     pub(super) fn current_scope(&self) -> ScopeId {
         *self.scope_stack.last().expect("scope stack empty")
     }
 
-    /// Package/class name surrounding `node`. Reads the innermost
-    /// containing scope's `package` field — set on both
-    /// `package Foo;` and `class Foo { … }` entries, so this works
-    /// for either flavor of class declaration. Post-walk,
-    /// `self.current_package` is stale (it holds the walk's
-    /// last-opened package, not the one containing the node).
-    pub(super) fn package_for_node(&self, node: Node<'a>) -> Option<String> {
-        let scope_id = self.scope_of(node);
-        let mut cur = Some(scope_id);
-        while let Some(sid) = cur {
-            let s = &self.scopes[sid.0 as usize];
-            if let Some(ref pkg) = s.package {
-                return Some(pkg.clone());
-            }
-            cur = s.parent;
+    /// A `shift` or `pop` with no argument takes an end off `@_`, as the
+    /// one that names it does (`record_list_edit`).
+    pub(super) fn take_arg_end(&mut self, call: Node<'a>, end: i32) {
+        use crate::model::file_analysis::WriteKey;
+        if self.enclosing_sub_scope().is_none() {
+            return;
         }
-        None
+        let key = if end == 0 { WriteKey::Shift } else { WriteKey::Pop };
+        self.record_named_edits(call, crate::model::conventions::ARGUMENT_ARRAY.to_string(), self.current_scope(), vec![(key, None)]);
     }
 
-    /// A bare `shift` consumes `@_`'s head: from the call's end the window
-    /// is the tail. Recorded here with the arms it lies in and laid by
-    /// `seed_arg_window`, which knows the window it opened.
-    pub(super) fn consume_arg_head(&mut self, node: Node<'a>) {
-        let Some(scope) = self.enclosing_sub_scope() else { return };
-        let arms = super::control::arms_around(self.syntax, self.control_roles(), node);
-        self.arg_head_consumes.push((scope, node.end_position(), arms));
-    }
-
-    /// Seed `scope`'s argument window at `span` with `window`, then the
-    /// window wherever a shift changes it. A shift is counted at a point
-    /// after it when the point lies in every arm the shift does; it is not
-    /// counted in another arm of a construct that runs one arm only (the
-    /// `else` of `ref $_[0] ? ref shift : shift`); anywhere else it may or
-    /// may not have run, so the window is unknown. The window's values are
-    /// the builder's own, so its tails are computed here, never read back
-    /// from the bag.
-    // TODO(source-order-fold): evaluate making the variable fold latest-wins
-    // by source position (on the whole-program branch, design/whole-program-residuals.md);
-    // a late seed would then lose to the shifts below it and this replay goes.
-    pub(super) fn seed_arg_window(&mut self, scope: ScopeId, span: Span, window: Vec<InferredType>) {
-        self.push_arg_window(scope, span, window.clone(), Some(0));
-        let consumes: Vec<(Point, Vec<super::control::ArmAround>)> =
-            self.arg_head_consumes.iter().filter(|(s, ..)| *s == scope).map(|(_, at, arms)| (*at, arms.clone())).collect();
-        // Where the window may change: after each shift, and where each arm
-        // and construct around one ends.
-        let mut points: Vec<Point> = consumes
-            .iter()
-            .flat_map(|(at, arms)| std::iter::once(*at).chain(arms.iter().flat_map(|a| [a.arm.end, a.construct.end])))
-            .collect();
-        points.sort();
-        points.dedup();
-        let inside = |s: Span, p: Point| s.start <= p && p < s.end;
-        for p in points {
-            let mut counted: Option<u32> = Some(0);
-            for (at, arms) in consumes.iter().filter(|(at, _)| *at <= p) {
-                let _ = at;
-                match arms.iter().take_while(|a| !inside(a.arm, p)).last() {
-                    None => counted = counted.map(|k| k + 1),
-                    Some(a) if a.exclusive && inside(a.construct, p) => {}
-                    Some(_) => counted = None,
-                }
-            }
-            let (tail, from) = match counted {
-                Some(k) => (window.iter().skip(k as usize).cloned().collect(), Some(k)),
-                None => (Vec::new(), None),
-            };
-            self.push_arg_window(scope, Span { start: p, end: p }, tail, from);
-        }
-    }
-
-    /// `@_` at `span` is `window` as the sub states it, and — where `from`
-    /// knows its position — what a call passes from slot `from` on past it
-    /// (`ReturnExpr::Passed`, resolved only under a call). Every parameter
-    /// binding reads `@_` positionally, so this one fact is each parameter's.
-    // TODO(arg-window-writes): a write to `@_` itself (`@_ = (…)`, `local
-    // @_`) retires the TC window but not the `Passed` one standing before it,
-    // so a call still reads its own arguments past such a write. Owner rule:
-    // the write mints a `Passed { from: None }` at its site, as a `shift`
-    // that may not have run does.
-    fn push_arg_window(&mut self, scope: ScopeId, span: Span, window: Vec<InferredType>, from: Option<u32>) {
-        use crate::model::witnesses::{BoundType, Evidence, Extent, ReturnExpr, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+    /// `@_` as `scope` is entered, at `span`: `window` as the sub states it,
+    /// and what a call passes past it (`ReturnExpr::Passed`, resolved only
+    /// under a call). Every parameter binding reads `@_` positionally, so
+    /// this one fact is each parameter's; what takes from `@_` or writes it
+    /// is a write of the array like any other's.
+    pub(super) fn push_arg_window(&mut self, scope: ScopeId, span: Span, window: Vec<StatedType>, guess: Option<InvocantSaid>) {
+        use crate::model::witnesses::{Evidence, Extent, ReturnExpr, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
         // The head the sub states, then whatever else a call passes: the
         // window's length is not known.
-        let stated = InferredType::Sequence(crate::model::file_analysis::Seq::new(
-            window.iter().cloned().map(crate::model::file_analysis::Held::new).collect(),
-            vec![crate::model::file_analysis::Held::new(InferredType::Unknown)],
-            Vec::new(),
-            crate::model::file_analysis::ListForm::Values,
-        ));
-        self.push_type_constraint(TypeConstraint {
-            variable: "@_".into(),
-            scope,
-            constraint_span: span,
-            inferred_type: stated.clone(),
-        });
+        let window_of = |head: &[StatedType]| StatedType::tuple_then(head.to_vec(), StatedType::unknown(), crate::model::file_analysis::ListForm::Values);
+        let stated = window_of(&window);
+        // Where the guess does not hold the window states no head.
+        let otherwise = (!window.is_empty()).then(|| window_of(&[]).into());
+        self.push_value_witness("@_".into(), scope, span.start, guessed(stated.clone().into(), otherwise, guess));
         // No caller passed what the sub states, so it is also an assumed
         // bound: a guard on `$_[0]` tests what a caller passed, never the
         // guess (docs/adr/declared-bounds.md §Assumed bounds).
         self.push_witness(Witness {
             attachment: WitnessAttachment::Variable { name: "@_".into(), scope },
             source: WitnessSource::Builder("assumed_invocant".into()),
-            payload: WitnessPayload::Bound { ty: BoundType::Type(stated), evidence: Evidence::Assumed, extent: Extent::Entry },
+            payload: guessed(
+                WitnessPayload::Bound { ty: stated.into(), evidence: Evidence::Assumed, extent: Extent::Entry },
+                (!window.is_empty()).then(|| WitnessPayload::Bound { ty: window_of(&[]).into(), evidence: Evidence::Assumed, extent: Extent::Entry }),
+                guess,
+            ),
             span: Span { start: span.start, end: span.start },
         });
         self.push_witness(Witness {
             attachment: WitnessAttachment::Variable { name: "@_".into(), scope },
             source: WitnessSource::Builder("arg_window".into()),
-            payload: WitnessPayload::ReturnExpr(ReturnExpr::Passed { from, known: window }),
+            // A guessed head is no statement: it lives only under its
+            // question, so nothing reads it (the file's demand, for one)
+            // where the guess does not hold.
+            payload: WitnessPayload::ReturnExpr(ReturnExpr::passed(if guess.is_some() { Vec::new() } else { window })),
             span: Span { start: span.start, end: span.start },
         });
     }
@@ -177,22 +119,32 @@ impl<'a> Builder<'a> {
     // (`$o = Bar->new if do { 1 if $o->alive }`) is evaluated before both
     // statements; a `ReadPoint` skips one, so the outer one still reaches it.
     fn statement_run_before(&self, node: crate::cst::SyntaxNode<'_, 'a>) -> Option<Span> {
-        let mut below: Option<Node<'a>> = None;
+        let mut known = self.run_before.borrow_mut();
+        let mut climbed = Vec::new();
+        let mut answer = None;
+        let mut below: Option<crate::cst::SyntaxNode<'_, 'a>> = None;
         for n in self.syntax.climb_in_file(node) {
             let kind: Kind = n.kind_of();
             if crate::cst::is_callable_boundary(kind) {
-                return None;
+                break;
             }
             if crate::cst::MODIFIER_KINDS.contains(&kind) {
                 if let Some((stmt, head)) = crate::cst::modifier_runs_head_first(n.ts()) {
-                    if below == Some(head) {
-                        return Some(node_to_span(stmt));
+                    if below.is_some_and(|b| b.ts() == head) {
+                        answer = Some(node_to_span(stmt));
+                        break;
                     }
                 }
             }
-            below = Some(n.ts());
+            if let Some(&past) = known.get(&n.id()) {
+                answer = past;
+                break;
+            }
+            climbed.push(n.id());
+            below = Some(n);
         }
-        None
+        known.extend(climbed.into_iter().map(|id| (id, answer)));
+        answer
     }
 
     /// The statement a read of `node` is evaluated before, if any.
@@ -202,7 +154,7 @@ impl<'a> Builder<'a> {
 
     /// The order fact a ref or deref site minted for `node` carries.
     pub(super) fn evaluated_before(&self, node: Node<'a>) -> Option<Box<Span>> {
-        self.skipped_statement(node).map(Box::new)
+        self.runs_before(node).map(Box::new)
     }
 
     /// As [`Self::evaluated_before`], for a site that holds only its span (a
@@ -214,7 +166,7 @@ impl<'a> Builder<'a> {
 
     /// Where a read of `node` asks.
     pub(super) fn read_point_of(&self, node: Node<'a>) -> crate::model::witnesses::ReadPoint {
-        crate::model::witnesses::ReadPoint { at: node.start_position(), skips: self.skipped_statement(node) }
+        crate::model::witnesses::ReadPoint { at: node.start_position(), skips: self.runs_before(node) }
     }
 
     /// The scope `node` sits in: the nearest scope its arena chain opens
@@ -229,6 +181,14 @@ impl<'a> Builder<'a> {
         self.syntax.lift(node).map_or(ScopeId(0), |n| self.scope_up_from(n))
     }
 
+    /// The body of the sub `node` sits in, by the tree, so it holds after the
+    /// walk has left it (`enclosing_sub_scope` is the walk's own).
+    pub(super) fn sub_scope_of(&self, node: Node<'a>) -> Option<ScopeId> {
+        crate::model::file_analysis::callable_reach(&self.scopes, self.scope_of(node))
+            .last()
+            .filter(|id| matches!(self.scopes[id.0 as usize].kind, ScopeKind::Sub { .. } | ScopeKind::Method { .. }))
+    }
+
     /// The scope a reader holding only a point is in: the smallest node
     /// holding the point, then [`Self::scope_of`]'s climb.
     pub(super) fn scope_at_point(&self, point: Point) -> ScopeId {
@@ -236,10 +196,13 @@ impl<'a> Builder<'a> {
     }
 
     fn scope_up_from(&self, node: crate::cst::SyntaxNode<'_, 'a>) -> ScopeId {
-        self.syntax
-            .climb_in_file(node)
-            .find_map(|n| Some(self.scope_opened[n.id().index()]).filter(|&s| s != u32::MAX))
-            .map_or(ScopeId(0), ScopeId)
+        self.scopes_around.from(node, |_| false, |n, above| {
+            let opened = Some(self.scope_opened[n.id().index()]).filter(|&s| s != u32::MAX).map(ScopeId);
+            // An injected parse's root sits in the scope of the node it
+            // stands in for.
+            let hosted = || self.syntax.climb_in_file(n).nth(1).map(|host| self.scope_up_from(host));
+            opened.or(above).or_else(hosted).unwrap_or(ScopeId(0))
+        })
     }
 
     // ---- Symbol/Ref creation ----
@@ -268,7 +231,7 @@ impl<'a> Builder<'a> {
     /// ways (`Scope::owner`, `owner_scope`).
     pub(super) fn push_callable_scope(&mut self, kind: ScopeKind, decl: Node<'a>, owner: SymbolId) -> ScopeId {
         let id = self.push_scope(kind, decl, None);
-        self.scopes[id.0 as usize].owner = Some(owner);
+        self.scopes.edit(id.0 as usize, |s| s.owner = Some(owner));
         self.owner_scope.insert(owner, (id, decl));
         id
     }
@@ -276,8 +239,8 @@ impl<'a> Builder<'a> {
     /// Record that `a` and `b` were minted from one declaration token
     /// (`Symbol::declared_with`), each way.
     pub(super) fn pair_co_declared(&mut self, a: SymbolId, b: SymbolId) {
-        self.symbols[a.0 as usize].declared_with = Some(b);
-        self.symbols[b.0 as usize].declared_with = Some(a);
+        self.symbols.edit(a, |s| *s.declared_with = Some(b));
+        self.symbols.edit(b, |s| *s.declared_with = Some(a));
     }
 
     pub(super) fn add_symbol_ns(
@@ -331,9 +294,6 @@ impl<'a> Builder<'a> {
     ) -> SymbolId {
         let id = SymbolId(self.next_symbol_id);
         self.next_symbol_id += 1;
-        if matches!(kind, SymKind::Variable | SymKind::Field) {
-            self.var_decls.entry(name.clone()).or_default().entry(scope).or_default().push(id);
-        }
         // Perl says "this constructs", "this is internal", "the runtime
         // calls this" and "this is called on the class" with names and
         // nothing else, so the conventions are read here, at the mint, and
@@ -368,16 +328,6 @@ impl<'a> Builder<'a> {
         id
     }
 
-    /// The just-minted symbol's presentation, for the synthesis sites
-    /// that stamp policy (hidden twins, plugin display/label). SymbolId
-    /// is the positional index, so this is O(1).
-    pub(super) fn presentation_mut(
-        &mut self,
-        id: SymbolId,
-    ) -> &mut crate::model::file_analysis::Presentation {
-        &mut self.symbols[id.0 as usize].presentation
-    }
-
     // ---- Namespace-lane tracking ----
 
     /// Record a `package Foo;` / `class Foo;` (statement form): in force to
@@ -403,7 +353,7 @@ impl<'a> Builder<'a> {
     /// far — `FileAnalysis::package_at`'s answer for Perl, before the
     /// analysis exists.
     pub(super) fn package_at_pos(&self, point: Point) -> Option<&str> {
-        crate::model::file_analysis::namespace_range_at(&self.namespace_ranges, point).map(|r| r.namespace.as_str())
+        self.namespace_ranges.at(point).map(|r| r.namespace.as_str())
     }
 
     /// The import scope in force at `point` — the namespace lane's package,
@@ -661,5 +611,22 @@ impl<'a> Builder<'a> {
             depth += 1;
         }
         out
+    }
+}
+
+/// `value`, under `guess` only where the sub reads as a method, else
+/// `otherwise` (`Question::ReadsAsMethod`).
+pub(super) fn guessed(
+    value: crate::model::witnesses::WitnessPayload,
+    otherwise: Option<crate::model::witnesses::WitnessPayload>,
+    guess: Option<InvocantSaid>,
+) -> crate::model::witnesses::WitnessPayload {
+    match guess {
+        None => value,
+        Some(said) => crate::model::witnesses::WitnessPayload::Where {
+            question: Box::new(crate::model::file_analysis::Question::ReadsAsMethod(said)),
+            then: Box::new(value),
+            otherwise: otherwise.map(Box::new),
+        },
     }
 }

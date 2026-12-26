@@ -855,6 +855,7 @@ dependencies = [
  "libc",
  "log",
  "parking_lot_core",
+ "psm",
  "rayon",
  "rhai",
  "rusqlite",
