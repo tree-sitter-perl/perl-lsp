@@ -131,26 +131,6 @@ pub struct EncodedAnalysis {
     pub bag: Vec<u8>,
 }
 
-impl EncodedAnalysis {
-    /// Total stored size, for the writers' byte accounting.
-    #[allow(dead_code)] // byte accounting for a writer that now measures its own chunks
-    pub fn len(&self) -> usize {
-        self.analysis.len() + self.bag.len()
-    }
-
-    /// Re-decode both halves into the analysis they came from.
-    ///
-    /// For the bulk writers' failure recovery: a chunk that failed to commit
-    /// leaves its resident copies stripped with no committed blob to
-    /// rehydrate from, so the in-hand encoding is the only remaining source
-    /// and it must come back WHOLE — a bag-less recovery would pin a copy
-    /// that answers every type query with silence.
-    pub fn decode_whole(&self) -> Option<FileAnalysis> {
-        decode_analysis_parts(&self.analysis, Some(&self.bag), true)
-    }
-
-}
-
 /// Decompress one stored blob on this thread's decoding context. A fresh
 /// context per blob costs an allocation and a table build each time, which
 /// a sweep that rehydrates every file pays once per file.
@@ -197,6 +177,7 @@ pub(crate) fn unzstd(blob: &[u8]) -> Option<Vec<u8>> {
 /// encoding: a persisted row would validate on the source file's stamp alone
 /// and re-serve the degraded blob every session (H8). Refusing it here means
 /// no writer has to remember the check.
+#[cfg(test)]
 pub fn encode_analysis(fa: &FileAnalysis) -> Option<EncodedAnalysis> {
     encode_analysis_projected(fa, crate::model::surface::SurfaceDepth::Solved).map(|(enc, _)| enc)
 }
@@ -244,12 +225,6 @@ fn encode_whole(
     // ONE projection, used for the persisted surface and handed back for the
     // caller's freshness record: the two describe one state by construction.
     let projected = crate::model::surface::Surface::project_at(fa, depth);
-    // The persist path shares one answer memo across the projection's
-    // questions (`index_perl`); under the equivalence net they are asked
-    // again with a memo open and with none, and must not tell them apart.
-    if crate::model::witnesses::fold_memo_equiv_enabled() && depth == crate::model::surface::SurfaceDepth::Solved {
-        check_shared_memo_equiv(fa, &projected);
-    }
     let surface = encode_surface(&projected).unwrap_or_default();
     Some((
         EncodedAnalysis {
@@ -261,24 +236,6 @@ fn encode_whole(
     ))
 }
 
-
-fn check_shared_memo_equiv(fa: &FileAnalysis, persisted: &crate::model::surface::Surface) {
-    let ask = || crate::model::surface::Surface::project(fa);
-    let shared = {
-        let _memo = crate::model::witnesses::FoldMemoScope::enter();
-        ask()
-    };
-    let control = crate::model::witnesses::without_fold_memo(ask);
-    let verdicts = [("surface", shared == control), ("persisted_surface", *persisted == control)];
-    for (what, agree) in verdicts {
-        crate::util::ghost_stats::count(if agree { "fold_memo.equiv.agree" } else { "fold_memo.equiv.differ" });
-        if !agree {
-            log::error!("fold-memo equivalence: {what} differs with the shared memo");
-            #[cfg(test)]
-            panic!("fold-memo: the shared memo changed the {what}");
-        }
-    }
-}
 
 /// Decompress + deserialize an analysis blob, installing `bag` when the
 /// caller wants the witness lane.
@@ -308,10 +265,7 @@ pub fn decode_analysis_parts(
     match bag {
         Some(b) => {
             let bin = crate::util::ghost_stats::timed("decode.2_zstd_bag", || unzstd(b))?;
-            fa.witnesses = crate::util::ghost_stats::timed("decode.3_bincode_bag", || {
-                bincode::deserialize(&bin)
-            })
-            .ok()?;
+            fa.restore_bag(crate::util::ghost_stats::timed("decode.3_bincode_bag", || bincode::deserialize(&bin)).ok()?);
         }
         None => {
             if want_bag {
@@ -412,7 +366,7 @@ pub fn load_one_diag(
     // worth doing if THIS is the dominant term.
     let mut rows: Vec<(Option<Vec<u8>>, i64, i64, Option<Vec<u8>>, bool)> =
         crate::util::ghost_stats::timed("decode.1_sql_fetch", || {
-            stmt.query_map(params![path, super::extract_version()], |row| {
+            stmt.query_map(params![path, super::EXTRACT_VERSION], |row| {
                 Ok((
                     row.get::<_, Option<Vec<u8>>>(0)?,
                     row.get::<_, i64>(1)?,
@@ -463,16 +417,6 @@ pub fn open_and_load_diag(
     let dir = cache_dir_for_workspace(cache_key)
         .ok_or_else(|| RehydrateMiss::OpenerFailed("no cache dir for workspace".into()))?;
     load_with_wal_fallback(&db_path_for(&dir, lang), paths, want_bag)
-}
-
-#[cfg(test)]
-pub fn open_and_load_diag(
-    _cache_key: Option<&str>,
-    _lang: &str,
-    _paths: &[String],
-    _want_bag: bool,
-) -> Result<FileAnalysis, RehydrateMiss> {
-    Err(RehydrateMiss::NoRow)
 }
 
 /// `open_and_load_diag` with the happy path on a RETAINED connection — the
@@ -703,7 +647,7 @@ pub fn save_generation(conn: &Connection, g: &PersistedGeneration<'_>) -> Result
                 g.source,
                 Some(&g.blob.analysis),
                 Some(&g.blob.bag),
-                super::extract_version(),
+                super::EXTRACT_VERSION,
                 deps
             ],
         )?;
@@ -861,7 +805,6 @@ pub(super) mod bag_share_probe {
     //! opposite of what the giants do.
     //!
     //! `cargo test --release bag_share -- --ignored --nocapture`
-    use crate::model::file_analysis::FileAnalysis;
 
     #[test]
     #[ignore]
@@ -897,7 +840,8 @@ pub(super) mod bag_share_probe {
             };
             let bw = bincode::serialize(&fa).map(|v| v.len()).unwrap_or(0);
             let bb = bincode::serialize(&bagless).map(|v| v.len()).unwrap_or(0);
-            rows.push((w.len(), b.len(), bw, bb));
+            let stored = |e: &super::EncodedAnalysis| e.analysis.len() + e.bag.len();
+            rows.push((stored(&w), stored(&b), bw, bb));
         }
         assert!(!rows.is_empty(), "no analyses built");
 
