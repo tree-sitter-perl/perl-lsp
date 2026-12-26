@@ -7008,9 +7008,7 @@ impl ReducerRegistry {
             run = None;
             let value = held_if(waits, Default::default(), value);
             if !temporal {
-                if slot_writes.add(&x.hops, value, current.is_some()) {
-                    last_effective = Some(i);
-                }
+                slot_writes.add(&x.hops, value, i);
                 continue;
             }
             let Some(base) = current.as_mut() else {
@@ -7048,12 +7046,20 @@ impl ReducerRegistry {
             }
         }
         if !temporal {
-            current = slot_writes.laid_on(current, order).map(|(slot, again)| match again && !super::solver::engine::holds_frame_open_above(u32::MAX, &slot) {
+            let from = current.clone().or_else(|| slot_writes.makes_a_named_key().then_some(InferredType::Never));
+            if let Some((slot, last)) = slot_writes.laid_on(from.as_ref(), order) {
                 // Over values with no unknown in them the slot is a system of
                 // its own.
-                true => state.solve_own(self, bag, slot, q),
-                false => slot,
-            });
+                let slot = match super::solver::engine::holds_frame_open_above(u32::MAX, &slot) {
+                    true => slot,
+                    false => state.solve_own(self, bag, slot, q),
+                };
+                // Writes that leave what stood say nothing.
+                if current.as_ref() != Some(&slot) {
+                    last_effective = Some(last);
+                    current = Some(slot);
+                }
+            }
         }
         let _ = keep!(laid.len());
         if let (Some(t), Some(j)) = (current, last_effective) {
