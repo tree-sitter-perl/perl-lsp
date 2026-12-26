@@ -29,6 +29,16 @@ pub enum Binding {
     Arguments(super::ScopeId),
 }
 
+impl Binding {
+    /// The declaring symbol of a lexical.
+    pub fn lexical(&self) -> Option<SymbolId> {
+        match self {
+            Binding::Lexical(sid) => Some(*sid),
+            _ => None,
+        }
+    }
+}
+
 /// A root binding plus the steps from it. An empty path is the variable
 /// itself.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -192,6 +202,50 @@ impl Place {
             Access::Opaque => other.path.len() < self.path.len(),
         };
         under && self.path.iter().zip(&other.path).all(|(a, b)| a.overlaps(b))
+    }
+}
+
+/// The regions a fact is stated over, per fact: one inside a region that
+/// already states it adds nothing.
+#[derive(Debug)]
+pub struct HeldRegions<K> {
+    /// Each fact's regions by where they start, none inside another, so
+    /// their ends rise with their starts.
+    held: HashMap<K, std::collections::BTreeMap<Point, Point>>,
+}
+
+impl<K> Default for HeldRegions<K> {
+    fn default() -> Self {
+        HeldRegions { held: HashMap::new() }
+    }
+}
+
+impl<K: std::hash::Hash + Eq> HeldRegions<K> {
+    /// Whether a region `fact` is stated over covers `region`.
+    pub fn holds(&self, fact: &K, region: Span) -> bool {
+        let before = self.held.get(fact).and_then(|regions| regions.range(..=region.start).next_back());
+        before.is_some_and(|(_, end)| region.end <= *end)
+    }
+
+    /// Where each region `fact` is stated over starts.
+    pub fn starts(&self, fact: &K) -> impl Iterator<Item = Point> + '_ {
+        self.held.get(fact).into_iter().flat_map(|regions| regions.keys().copied())
+    }
+
+    /// States `fact` over `region`. `false` where a region already stated
+    /// for it covers this one.
+    pub fn hold(&mut self, fact: K, region: Span) -> bool {
+        let regions = self.held.entry(fact).or_default();
+        if regions.range(..=region.start).next_back().is_some_and(|(_, end)| region.end <= *end) {
+            return false;
+        }
+        let covered: Vec<Point> =
+            regions.range(region.start..).take_while(|(_, end)| **end <= region.end).map(|(start, _)| *start).collect();
+        for start in covered {
+            regions.remove(&start);
+        }
+        regions.insert(region.start, region.end);
+        true
     }
 }
 
