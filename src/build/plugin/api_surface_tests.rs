@@ -152,7 +152,7 @@ fn patterns_are_only_for_perl_plugins() {
          fn patterns() {{ [ #{{ name: \"n\", query: \"(identifier) @i\" }} ] }}\n"
     );
     let err = super::rhai_host::RhaiPlugin::from_source(&src, engine).err().expect("refused");
-    assert!(err.contains("patterns()"), "{err}");
+    assert!(err.contains("`patterns`"), "{err}");
 }
 
 /// Loading a plugin whose `patterns()` is `patterns`.
@@ -250,6 +250,75 @@ fn every_bundled_plugin_loads() {
         if let Err(why) = super::rhai_host::RhaiPlugin::from_source(src, engine.clone()) {
             panic!("bundled plugin `{id}`: {why}");
         }
+    }
+}
+
+#[test]
+fn a_capture_the_query_lacks_refuses_the_plugin() {
+    let pattern = |rest: &str| {
+        with_patterns(&format!(
+            "[ #{{ name: \"n\", query: \"(function_call_expression function: (_) @f arguments: (_) @args) ; @gone\"{rest} }} ]"
+        ))
+    };
+    let bind = |of: &str| format!(", bind_args: #{{ of: \"{of}\", names: #{{ one: #{{ from_start: 0 }} }} }}");
+    assert!(pattern(&format!("{}, receiver: \"f\", projections: #{{ one: [\"str\"], f: [\"str\"] }}", bind("args"))).is_ok());
+    for (rest, name) in [
+        (bind("arg"), "@arg`"),
+        (", receiver: \"gone\"".to_string(), "@gone`"),
+        (format!("{}, projections: #{{ onee: [\"str\"] }}", bind("args")), "@onee`"),
+    ] {
+        let err = pattern(&rest).err().expect("refused");
+        assert!(err.contains(name), "{err}");
+    }
+}
+
+/// An `@` in a string or a comment names no capture.
+#[test]
+fn query_captures_are_the_names_outside_strings_and_comments() {
+    let captures = super::query_captures;
+    assert_eq!(captures("(call function: (_) @fn.name) @call"), ["fn.name", "call"]);
+    assert_eq!(captures(r#"((a) @b (#eq? @b "@c"))"#), ["b", "b"]);
+    assert_eq!(captures(r#"((a) @b (#eq? @b "\"@c"))"#), ["b", "b"]);
+    assert_eq!(captures("(a) @b ; @c\n(d) @e"), ["b", "e"]);
+}
+
+#[test]
+fn a_place_at_no_argument_refuses_the_plugin() {
+    let load = |target: &str, place: &str| {
+        let engine = std::sync::Arc::new(super::rhai_host::make_engine());
+        super::rhai_host::RhaiPlugin::from_source(
+            &format!(
+                "fn id() {{ \"p\" }}\nfn api() {{ {PLUGIN_API} }}\nfn language() {{ \"perl\" }}\nfn triggers() {{ [] }}\n\
+                 fn input_keys() {{ [ #{{ slot: #{{ target: {target}, place: {place} }}, keys: [] }} ] }}\n"
+            ),
+            engine,
+        )
+    };
+    let method = "#{ Method: #{ class: \"C\", name: \"m\" } }";
+    let sub = "#{ Sub: #{ \"package\": \"C\", name: \"m\" } }";
+    assert!(load(method, "#{ any: true }").is_ok());
+    assert!(load(sub, "#{ names_after: 1 }").is_ok());
+    assert!(load(sub, "#{ any: false }").err().expect("refused").contains("any: false"));
+    assert!(load(method, "#{ names_after: 1 }").err().expect("refused").contains("names_after"));
+}
+
+/// Every hook the host calls is one language's: a new one is listed, or a
+/// plugin for another language could define it and wait for ever.
+#[test]
+fn every_hook_says_who_runs_it() {
+    let host = include_str!("rhai_host.rs");
+    let host = &host[..host.find("\nmod tests {").expect("the unit tests close the file")];
+    let called: std::collections::BTreeSet<&str> = host
+        .split("&id, \"")
+        .skip(1)
+        .chain(host.split("n == \"").skip(1))
+        .filter_map(|rest| rest.split('"').next())
+        .collect();
+    assert!(called.len() > 20, "{called:?}");
+    for hook in called {
+        let perl = super::rhai_host::hook_runs_for(hook, "perl");
+        let pack = super::rhai_host::hook_runs_for(hook, "cpp");
+        assert!(perl != pack, "`{hook}` runs for perl: {perl}, for a pack: {pack}");
     }
 }
 
