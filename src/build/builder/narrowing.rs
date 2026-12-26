@@ -1314,6 +1314,12 @@ impl<'a> Builder<'a> {
         self.narrow_region(condition, node_to_span(arm), holds)
     }
 
+    /// Narrow `region`, past the test a `grep` block ends in, to where the
+    /// test holds.
+    pub(super) fn narrow_kept(&mut self, test: Node<'a>, region: Span) {
+        self.narrow_region(test, region, true);
+    }
+
     fn narrow_region(&mut self, condition: Node<'a>, region: Span, holds: bool) -> Vec<NarrowSubject> {
         let mut subjects = Vec::new();
         for proven in facts_for_region(self, condition, holds) {
