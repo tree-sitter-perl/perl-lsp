@@ -268,10 +268,12 @@ for my $n (32, 256) {
         . join('', map { "    \$k->[$_] = Elements->new;\n    \$k->[$_]->bar;\n" } 1 .. $n)
         . "    return 1;\n}\n1;\n");
     # The same under a slot of the object, which holds what every index write
-    # of the file leaves there.
+    # of the file leaves there, and under one place of a slot's list.
     emit("SlotElements$n", "sub bar { return 1 }\nsub all { my (\$self) = \@_;\n    my \$l = \$self->{l};\n"
         . join('', map { "    \$l->[$_] = SlotElements$n->new;\n    \$l->[$_]->bar;\n" } 1 .. $n)
-        . "    return 1;\n}\n");
+        . "    return 1;\n}\nsub keys { my (\$self) = \@_;\n"
+        . join('', map { "    \$self->{rows}->[0]{k$_} = SlotElements$n->new;\n" } 1 .. $n)
+        . "    \$self->{rows}->[0]{k1}->bar;\n    return 1;\n}\n");
     emit_as("ElementsPhp$n.php", "<?php\nclass A {\n    public function bar() { return 1; }\n}\nfunction all() {\n    \$k = [];\n"
         . join('', map { "    \$k[] = new A();\n    \$k[@{[$_ - 1]}]->bar();\n" } 1 .. $n)
         . "    return 1;\n}\n");
