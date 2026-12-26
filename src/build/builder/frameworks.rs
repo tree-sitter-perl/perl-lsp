@@ -35,7 +35,7 @@ impl<'a> Builder<'a> {
                     returns_own_keys: false,
                 },
             );
-            self.symbols[sid.0 as usize].flags |= crate::model::file_analysis::SymbolFlags::CONTRACT;
+            self.symbols.edit(sid, |s| *s.flags |= crate::model::file_analysis::SymbolFlags::CONTRACT);
         }
         self.role_requires
             .entry(pkg.to_string())
@@ -125,8 +125,8 @@ impl<'a> Builder<'a> {
     /// dispatch routes through one class-keyed declaration instead of
     /// whichever sym the "primary" rule picked first. A name with
     /// multiple syms (Mojo/Moo getter `name()` + writer `name($v)`)
-    /// shares `(class, name)`; the writer's `Some(1)` and getter's
-    /// `Some(0)` both attach here and the reducer picks by `arity_hint`
+    /// shares `(class, name)`; the writer's arm (`ArgGuard::WRITER`) and the
+    /// getter's (`READER`) both attach here and the reducer picks by the count
     /// (without this, `level(1)` returns the getter's `String` instead
     /// of the writer's invocant type). Class-keyed so `Sweet::flavor` /
     /// `Sour::flavor` stay independent. A call's `Invoke` (direct,
@@ -168,9 +168,9 @@ impl<'a> Builder<'a> {
     /// Record a framework-synthesized accessor's per-Symbol answer
     /// in the bag and stamp its provenance. `return_expr` is the
     /// arity-gated return for THIS specific symbol (a getter sym
-    /// answers `(Empty, Concrete(getter_type))`; a fluent writer
-    /// sym answers `(AtLeast(1), Receiver)`; a Moo rw writer
-    /// answers `(AtLeast(1), Concrete(isa_type))`). When the
+    /// answers `(READER, Concrete(getter_type))`; a fluent writer
+    /// sym answers `(WRITER, Receiver)`; a Moo rw writer
+    /// answers `(WRITER, Concrete(isa_type))`). When the
     /// caller has no meaningful return to declare (Mojo `has 'name'`
     /// getter with no default), pass `None` — the function still
     /// records `TypeProvenance::FrameworkSynthesis` so dump-package
@@ -257,7 +257,7 @@ impl<'a> Builder<'a> {
             });
         }
         Some((
-            crate::model::witnesses::ArgGuard::Empty,
+            crate::model::witnesses::ArgGuard::READER,
             ReturnExpr::StoredDefault(Box::new(ReturnExpr::Of(holds))),
         ))
     }
@@ -376,7 +376,7 @@ impl<'a> Builder<'a> {
             }
         }
 
-        // Map isa value to InferredType
+        // The type the isa value states
         let return_type = match mode {
             FrameworkMode::Moo | FrameworkMode::Moose => {
                 // A spelling (`'Str'`, `'My::Class'`, `InstanceOf['Foo']`)
@@ -386,14 +386,14 @@ impl<'a> Builder<'a> {
                     crate::cst::Element::Node(n) => self.isa_type_of(n, mode),
                     crate::cst::Element::Word { text, .. } => self
                         .isa_type_of_string(&text, mode)
-                        .map(crate::model::witnesses::ReturnExpr::Concrete),
+                        .map(crate::model::witnesses::ReturnExpr::from),
                 })
             }
             FrameworkMode::MojoBase => {
                 // Fluent return: ClassName(current_package)
                 self.current_package
                     .as_ref()
-                    .map(|pkg| crate::model::witnesses::ReturnExpr::Concrete(InferredType::ClassName(pkg.clone())))
+                    .map(|pkg| StatedType::class(pkg.as_str()).into())
             }
         };
 
@@ -433,15 +433,15 @@ impl<'a> Builder<'a> {
                     );
                     accessor_ids.push((name.clone(), getter_id));
                     if return_type.is_some() {
-                        self.symbols[getter_id.0 as usize].flags |= crate::model::file_analysis::SymbolFlags::DECLARED_RETURN;
+                        self.symbols.edit(getter_id, |s| *s.flags |= crate::model::file_analysis::SymbolFlags::DECLARED_RETURN);
                     }
-                    // Moo/Moose getter: arity 0 → isa-derived type
+                    // Moo/Moose getter: the object alone → isa-derived type
                     // (when known). When `isa` doesn't pin a type
                     // we still record provenance via `None` so
                     // dump-package shows the synth origin.
                     // A getter with no `isa` returns what the slot holds.
                     let getter_arm = match return_type.clone() {
-                        Some(t) => Some((crate::model::witnesses::ArgGuard::Empty, t)),
+                        Some(t) => Some((crate::model::witnesses::ArgGuard::READER, t)),
                         None => self.slot_getter_return(name, *sel_span, None),
                     };
                     self.record_framework_accessor_witness(
@@ -465,7 +465,7 @@ impl<'a> Builder<'a> {
                                     name: "$val".into(),
                                     default: None,
                                     pass: ParamPass::Positional,
-                    key: None, is_invocant: false,
+                    key: None, invocant: crate::model::file_analysis::Invocant::No,
                     binding_site: None,
                                 }],
                                 is_method: true,
@@ -479,11 +479,11 @@ impl<'a> Builder<'a> {
                         // Same name+span as the getter — hide so the outline
                         // shows one entry per `has` attribute, not a
                         // reader+writer pair.
-                        self.presentation_mut(writer_id).hide_in_outline = true;
+                        self.symbols.edit(writer_id, |s| s.presentation.hide_in_outline = true);
                         if return_type.is_some() {
-                            self.symbols[writer_id.0 as usize].flags |= crate::model::file_analysis::SymbolFlags::DECLARED_RETURN;
+                            self.symbols.edit(writer_id, |s| *s.flags |= crate::model::file_analysis::SymbolFlags::DECLARED_RETURN);
                         }
-                        let writer_arm = return_type.clone().map(|t| (crate::model::witnesses::ArgGuard::AtLeast(1), t));
+                        let writer_arm = return_type.clone().map(|t| (crate::model::witnesses::ArgGuard::WRITER, t));
                         self.record_framework_accessor_witness(
                             writer_id,
                             name,
@@ -506,7 +506,7 @@ impl<'a> Builder<'a> {
                                     name: "$val".into(),
                                     default: None,
                                     pass: ParamPass::Positional,
-                    key: None, is_invocant: false,
+                    key: None, invocant: crate::model::file_analysis::Invocant::No,
                     binding_site: None,
                                 }],
                                 is_method: true,
@@ -517,7 +517,7 @@ impl<'a> Builder<'a> {
                     returns_own_keys: false,
                             },
                         );
-                        let writer_arm = return_type.clone().map(|t| (crate::model::witnesses::ArgGuard::AtLeast(1), t));
+                        let writer_arm = return_type.clone().map(|t| (crate::model::witnesses::ArgGuard::WRITER, t));
                         self.record_framework_accessor_witness(
                             writer_id,
                             &writer_name,
@@ -571,7 +571,7 @@ impl<'a> Builder<'a> {
                 let fluent_type = self
                     .current_package
                     .as_ref()
-                    .map(|pkg| InferredType::ClassName(pkg.clone()));
+                    .map(|pkg| StatedType::class(pkg.as_str()));
                 let framework = "Mojo::Base";
 
                 // Mojo::Base `has` produces getter + setter (two symbols)
@@ -612,7 +612,7 @@ impl<'a> Builder<'a> {
                                 name: "$val".into(),
                                 default: None,
                                 pass: ParamPass::Positional,
-                    key: None, is_invocant: false,
+                    key: None, invocant: crate::model::file_analysis::Invocant::No,
                     binding_site: None,
                             }],
                             is_method: true,
@@ -626,7 +626,7 @@ impl<'a> Builder<'a> {
                     // Same name+span as the getter — hide so the outline
                     // shows one entry per `has` attribute, not a
                     // reader+writer pair.
-                    self.presentation_mut(writer_id).hide_in_outline = true;
+                    self.symbols.edit(writer_id, |s| s.presentation.hide_in_outline = true);
                     // Mojo writer: arity ≥ 1 → fluent return
                     // (the invocant). Encode as `Receiver` so the
                     // value-side substitution evaluates to the
@@ -636,7 +636,7 @@ impl<'a> Builder<'a> {
                     // dynamic-method `$obj->$cb(1)` uniformly.
                     let _ = fluent_type; // retained as documentation
                     let writer_arm = Some((
-                        crate::model::witnesses::ArgGuard::AtLeast(1),
+                        crate::model::witnesses::ArgGuard::WRITER,
                         crate::model::witnesses::ReturnExpr::Receiver,
                     ));
                     self.record_framework_accessor_witness(
@@ -652,7 +652,7 @@ impl<'a> Builder<'a> {
                     // substitutes `q.receiver` for `Receiver`, evaluating
                     // to the call's invocant class for fluent return.
                     let writer_arm = (
-                        crate::model::witnesses::ArgGuard::AtLeast(1),
+                        crate::model::witnesses::ArgGuard::WRITER,
                         crate::model::witnesses::ReturnExpr::Receiver,
                     );
                     self.publish_class_accessor_union(
@@ -720,7 +720,7 @@ impl<'a> Builder<'a> {
     /// capture. Falls back to `Moo` when the match-site
     /// package has no recorded framework mode (a `Dancer2::Plugin` /
     /// `MooX::Options` package whose `has` is still Moo-backed).
-    pub(crate) fn isa_type_in_option_tail(&mut self, args_node: Node<'a>) -> Option<InferredType> {
+    pub(crate) fn isa_type_in_option_tail(&mut self, args_node: Node<'a>) -> Option<StatedType> {
         let mode = self
             .current_package
             .as_ref()
@@ -1226,17 +1226,25 @@ fn autoquoted_text(node: Node, src: &[u8]) -> Option<String> {
     node.is(Kind::AutoquotedBareword).then(|| node.utf8_text(src).ok().map(str::to_string)).flatten()
 }
 
-/// First constructor call in a re-parsed constraint tree.
-fn find_constraint_call<'a>(node: Node<'a>) -> Option<Node<'a>> {
-    if matches!(node.kind_of(), Kind::AmbiguousFunctionCallExpression | Kind::FunctionCallExpression) {
-        return Some(node);
-    }
-    for i in 0..node.named_child_count() {
-        if let Some(found) = node.named_child(i).and_then(find_constraint_call) {
-            return Some(found);
+/// The constructor a re-parsed constraint string is: `Name[…]` and nothing
+/// beside it. A union (`HashRef[X]|ArrayRef[X]`) parses as one call whose
+/// argument is the rest of the string, and is no one constructor's.
+fn constraint_call(root: Node<'_>) -> Option<Node<'_>> {
+    let mut n = root;
+    loop {
+        match n.kind_of() {
+            Kind::AmbiguousFunctionCallExpression | Kind::FunctionCallExpression => {
+                return n.field(Field::Arguments).is_some_and(|a| a.is(Kind::AnonymousArrayExpression)).then_some(n);
+            }
+            _ => {
+                let mut inner = n.elements();
+                n = inner.next()?;
+                if inner.next().is_some() {
+                    return None;
+                }
+            }
         }
     }
-    None
 }
 
 /// Where a constraint spelling came from.
@@ -1278,7 +1286,7 @@ impl<'a> Builder<'a> {
     ) -> Option<crate::model::witnesses::ReturnExpr> {
         use crate::model::witnesses::{ReturnExpr, WitnessAttachment};
         if let Some(t) = self.isa_spelled(node, mode) {
-            return Some(ReturnExpr::Concrete(t));
+            return Some(t.into());
         }
         if self.extract_node_string(node).is_some() || self.fold_constraint(node, self.source, Spelled::Written).is_some() {
             // The vocabulary owns it and it constrains nothing expressible.
@@ -1295,7 +1303,7 @@ impl<'a> Builder<'a> {
     /// string in Moose's type grammar, or a constraint constructor written
     /// in the file. Nothing is typed; a value that is not a spelling has no
     /// answer here.
-    pub(super) fn isa_spelled(&mut self, node: Node<'a>, mode: FrameworkMode) -> Option<InferredType> {
+    pub(super) fn isa_spelled(&mut self, node: Node<'a>, mode: FrameworkMode) -> Option<StatedType> {
         // A string is Moose's type grammar, which is Perl-parsable — so parse
         // it rather than pattern-matching brackets. `Maybe[Int]`,
         // `InstanceOf['Foo']` and `ArrayRef[Str]` all yield the shapes the
@@ -1303,16 +1311,16 @@ impl<'a> Builder<'a> {
         if let Some(text) = self.extract_node_string(node) {
             return self.isa_type_of_string(&text, mode);
         }
-        self.fold_constraint(node, self.source, Spelled::Written)?.constrained_inner().cloned()
+        self.fold_constraint(node, self.source, Spelled::Written)?.constrained_inner()
     }
 
-    fn isa_type_of_string(&mut self, text: &str, mode: FrameworkMode) -> Option<InferredType> {
+    fn isa_type_of_string(&mut self, text: &str, mode: FrameworkMode) -> Option<StatedType> {
         let tree = super::with_fragment_parser(|p| p.parse(text, None))?;
         let src = text.as_bytes();
         let root = tree.root_node();
 
         if let Some(c) = self.fold_constraint(root, src, Spelled::InString) {
-            return c.constrained_inner().cloned();
+            return c.constrained_inner();
         }
 
         // The vocabulary declined. Moose reads an unknown type string as a
@@ -1323,7 +1331,7 @@ impl<'a> Builder<'a> {
         // or a parameterized spelling now declines instead of becoming a
         // class called `Str|Undef`.
         if mode.unknown_isa_string_names_class() && bare_identifier_text(root, src).is_some() {
-            return Some(InferredType::ClassName(text.to_string()));
+            return Some(StatedType::class(text));
         }
         None
     }
@@ -1334,13 +1342,13 @@ impl<'a> Builder<'a> {
     /// variable holding a constraint, a method call) folds to nothing, so the
     /// plugin reads that param as unknown. `None` means the vocabulary does
     /// not own the name — which is what lets Moose read it as a class.
-    pub(super) fn fold_constraint(&mut self, node: Node<'_>, src: &[u8], from: Spelled) -> Option<InferredType> {
+    pub(super) fn fold_constraint(&mut self, node: Node<'_>, src: &[u8], from: Spelled) -> Option<StatedType> {
         if let Some(name) = bare_identifier_text(node, src) {
             let name = self.owned_constraint_name(name, node.start_position(), from)?;
-            return self.plugins.type_constraint_inner(&name, &[]);
+            return self.plugins.type_constraint_inner(&name, &[]).map(StatedType::from_plugin);
         }
         let call = match from {
-            Spelled::InString => find_constraint_call(node)?,
+            Spelled::InString => constraint_call(node)?,
             Spelled::Written => Some(node)
                 .filter(|n| matches!(n.kind_of(), Kind::AmbiguousFunctionCallExpression | Kind::FunctionCallExpression))?,
         };
@@ -1350,10 +1358,10 @@ impl<'a> Builder<'a> {
             .into_iter()
             .map(|el| match crate::cst::string_content_text(el, src).or_else(|| autoquoted_text(el, src)) {
                 Some(string) => plugin::ConstraintParam { string: Some(string), ty: None },
-                None => plugin::ConstraintParam { string: None, ty: self.fold_constraint(el, src, from) },
+                None => plugin::ConstraintParam { string: None, ty: self.fold_constraint(el, src, from).map(StatedType::for_plugin) },
             })
             .collect();
-        self.plugins.type_constraint_inner(&name, &params)
+        self.plugins.type_constraint_inner(&name, &params).map(StatedType::from_plugin)
     }
 
     /// The name a constraint spelling asks the vocabulary under. A string is

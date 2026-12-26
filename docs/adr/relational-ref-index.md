@@ -440,7 +440,7 @@ The shred makes a class of "interesting data" queries buildable as SQL over
   provably-empty work — every computed fan-in still comes from
   `references()` — and is gated on the store actually covering the scanned
   files (`paths_with_ref_rows`), degrading to the full projection when it
-  does not (`PERL_LSP_REF_ROWS=0`, cold cache, `--include-deps`).
+  does not (cold cache, `--include-deps`).
 - **Implementors-of-a-role — parked awaiting a consumer.** Isa/bridge edges
   aren't shredded; this needs a new edge table, paid only when a code lens or
   query verb wants it.
@@ -450,11 +450,9 @@ The shred makes a class of "interesting data" queries buildable as SQL over
 
 ## Regression net
 
-- **Parity harness (the load-bearing gate):** `--refs-parity <root>` runs
-  `refs_to` both ways — resident scan vs SQL retrieval — for every symbol
-  the heatmap enumerates, and asserts identical `(file, span, access,
-  rewritable)` sets. `PERL_LSP_NO_EVICT=1` keeps the resident path
-  populated for the comparison.
+- **References against the layer below:** `--references` and `--heatmap`
+  over a corpus, compared with the same runs on the commit below the
+  change.
 - The completeness anchor: `--references` on the abseil symbol whose
   fan-in includes `_test.cc` files clangd misses returns the same count,
   same files, with refs evicted.

@@ -91,7 +91,7 @@ fn list_wrong(t: &InferredType, held: &[Holds]) -> Option<String> {
 
 fn hash_wrong(t: &InferredType, held: &[(String, Holds)]) -> Option<String> {
     let InferredType::HashWithKeys { keys, rest: None, .. } = t else { return None };
-    let keys = keys.as_slice();
+    let keys = &keys.to_vec()[..];
     if let Some((k, _)) = held.iter().find(|(k, _)| !keys.iter().any(|(n, _)| n == k)) {
         return Some(format!("closed shape lacks key {k}"));
     }

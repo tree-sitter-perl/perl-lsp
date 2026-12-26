@@ -254,7 +254,7 @@ end)
 
 t.test("inlay hint: $db_config shows its keyed shape", function()
   local N = "inlay hint: $db_config shows its keyed shape"
-  local line, _ = b.find_pos(buf, "my $db_config = get_config")
+  local line, _ = b.find_pos(buf, "my $db_config = Calculator::get_config")
   if not t.ok(N, line, "couldn't find '$db_config' declaration") then return end
   local hints = lsp.inlay_hints(buf, line, line)
   if not t.ok(N, #hints > 0, "no inlay hints returned") then return end

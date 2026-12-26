@@ -94,11 +94,6 @@ A few small parallel-store / dead-state items surfaced alongside the
 bag-canonical refactor and never earned a landing because nothing
 depends on them yet:
 
-- **`SubInfo` arity accessors** (`param_counts`, `return_type_for_arity`,
-  `primary_id`, `id_for_arity`) are `#[allow(dead_code)]` — a public API
-  surface with no current caller. Delete when a cross-file caller wants
-  them (route through `symbol_return_type_stated`) or when a dead-code
-  sweep reaches them.
 - **`fold_state_snapshot`'s hand-coded convergence tuple** could become
   a single monotonic `bag_generation` counter bumped on every bag
   `push` / `remove_by_source_tag`, so any future re-emittable pass

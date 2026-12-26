@@ -7,6 +7,8 @@
 //! `map { @$_ } values %tags`).
 
 use super::*;
+use crate::model::builtins::builtin_list_op;
+use crate::model::file_analysis::ListOp;
 
 /// How many hash entries a list that is not an export list may read, so a
 /// file that lists a large hash again and again stays cheap.
@@ -156,7 +158,7 @@ impl<'a> Builder<'a> {
                 },
                 Kind::SortExpression => n.field(Field::List).map(|list| self.names_read(list, reads)).unwrap_or_default(),
                 Kind::Func1opCallExpression => match (n.child(0).and_then(|k| k.utf8_text(self.source).ok()), n.elements().next()) {
-                    (Some("keys"), Some(hash)) => {
+                    (Some(op), Some(hash)) if builtin_list_op(op) == Some(ListOp::Keys) => {
                         from_table(self.table_entries(hash, reads).into_iter().flat_map(|e| e.keys).collect())
                     }
                     _ => vec![],
@@ -201,7 +203,7 @@ impl<'a> Builder<'a> {
             .into_iter()
             .flat_map(|item| {
                 let values = item.is(Kind::Func1opCallExpression)
-                    && item.child(0).and_then(|k| k.utf8_text(self.source).ok()) == Some("values");
+                    && item.child(0).and_then(|k| k.utf8_text(self.source).ok()).and_then(builtin_list_op) == Some(ListOp::Values);
                 match item.elements().next().filter(|_| values) {
                     Some(hash) => self
                         .table_entries(hash, reads)
