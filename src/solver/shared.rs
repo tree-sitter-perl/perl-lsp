@@ -246,9 +246,6 @@ pub enum NodeMark {
     /// A union of more kinds than a join leaves (`focus::is_wide`), which
     /// the next join cuts though both its sides hold it.
     Wide,
-    /// A union of more values still to be typed than a join leaves kinds
-    /// (`focus::is_crowded`): no width counts them, so nothing else ends it.
-    Crowded,
     /// A pass's hold that says more than its name: a part of its value, or
     /// what it is so far.
     PassPart,
@@ -273,8 +270,7 @@ impl NodeMark {
             NodeMark::Wide => (4096, 8192),
             NodeMark::Sure => (16384, 32768),
             NodeMark::Loops => (65536, 131072),
-            NodeMark::Crowded => (262144, 524288),
-            NodeMark::PassPart => (1048576, 2097152),
+            NodeMark::PassPart => (262144, 524288),
         }
     }
 }

@@ -24,6 +24,7 @@ guarded-scalar	--check	hop.
 merge	--check	solver.system_equations
 merge	--heatmap	hop.
 mutator	--check	hop.
+own-key	--check	work.steps
 ring	--check	hop.
 ring	--heatmap	hop.
 shared-writes	--check	hop.

@@ -22,7 +22,7 @@
 //! Where what comes back can't be told so, the question is asked whole.
 
 use super::join::UNION_WIDTH_CAP;
-use super::{Held, KeyRest, Kinds, ListForm, SharedKeys, SharedSeq, UnionArms, Value};
+use super::{Held, KeyRest, Kinds, ListForm, SharedKeys, SharedSeq, Value};
 use crate::solver::graph::{Hop, PStep, Step};
 use crate::solver::shared::NodeMark;
 use crate::solver::{HashMap, HashSet};
@@ -575,7 +575,7 @@ impl<K: Kinds> Parts<K> {
             (Value::Open(t), _) => Value::Open(Box::new(self.cut(t))),
             (Value::Hopefully(t), _) => Value::Hopefully(Box::new(self.cut(t))),
             (Value::Branded { base, marks }, _) => Value::Branded { base: Box::new(self.cut(base)), marks: marks.clone() },
-            (Value::Union(arms), _) => Value::Union(UnionArms::of(arms.iter().map(|a| self.cut(a)).collect())),
+            (Value::Union(arms), _) => Value::union_of(arms.iter().map(|a| self.cut(a)).collect()),
             _ => v.clone(),
         }
     }
@@ -665,7 +665,7 @@ impl<K: Kinds> Parts<K> {
                     }
                     kinds.push(kind);
                 }
-                Value::Union(UnionArms::of(arms))
+                Value::union_of(arms)
             }
             // A stand-in anywhere else is an answer about a part left out.
             v if v.any_node(&mut |n| name_of(n).is_some()) => return None,
@@ -835,10 +835,4 @@ pub(super) fn holds_itself<K: Kinds>(v: &Value<K>) -> bool {
 /// Whether a join cuts this union: it may hold more kinds than one leaves.
 pub(super) fn is_wide<K: Kinds>(v: &Value<K>) -> bool {
     matches!(v, Value::Union(arms) if arms.len() > UNION_WIDTH_CAP)
-}
-
-/// Whether this union holds more right sides nobody has typed than a join
-/// leaves kinds.
-pub(super) fn is_crowded<K: Kinds>(v: &Value<K>) -> bool {
-    matches!(v, Value::Union(arms) if arms.iter().filter(|t| matches!(t, Value::Lazy(_))).count() > UNION_WIDTH_CAP)
 }
