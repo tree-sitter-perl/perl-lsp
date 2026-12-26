@@ -72,8 +72,15 @@ pub struct PluginFacts {
 /// It stands apart from the file, since none of its tokens are in it.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PluginCode {
+    #[serde(deserialize_with = "read_nested")]
     analysis: Option<Box<FileAnalysis>>,
     subs: Vec<SymbolId>,
+}
+
+/// A whole analysis read in the middle of another one: it goes on with a
+/// file's worth of stack of its own.
+fn read_nested<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Box<FileAnalysis>>, D::Error> {
+    crate::util::stack::with_stack_headroom(|| Deserialize::deserialize(d))
 }
 
 impl PluginCode {
