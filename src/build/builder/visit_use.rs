@@ -1190,9 +1190,17 @@ impl<'a> Builder<'a> {
             // Detect custom import() that exports via typeglob manipulation.
             if left.is(Kind::Glob) {
                 if self.enclosing_sub_name().as_deref() == Some("import") {
+                    // One installed under a condition is there for a `use`
+                    // that asks (Exporter's own `import`), not for a bare one.
+                    let import = self.enclosing_sub_scope().map(|s| self.scopes[s.0 as usize].span.start);
+                    let asked_for = [Kind::ConditionalStatement, Kind::PostfixConditionalExpression].into_iter().any(|kind| {
+                        let nearest = self.syntax.around(node, crate::cst::GrammarKind::id(kind)).next();
+                        nearest.is_some_and(|n| Some(n.start_position()) > import)
+                    });
                     for name in self.extract_glob_export_names(left, node) {
-                        if !self.export.contains(&name) {
-                            self.export.push(name);
+                        let list = if asked_for { &mut self.export_ok } else { &mut self.export };
+                        if !list.contains(&name) {
+                            list.push(name);
                         }
                     }
                 }
