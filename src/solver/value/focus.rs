@@ -16,8 +16,9 @@
 //!   kind may be joined with was asked about after all.
 //! - The keys of a hash the question names none of, by two stand-in keys, one
 //!   that is there and one that may be missing: a join with a hash that lacks
-//!   them leaves both maybe missing. Where either comes back holding anything
-//!   else, the question said something of every key.
+//!   them leaves both maybe missing, and one that may hold others by a rest
+//!   joins what the rest holds into each (`met_keys`). Where either comes back
+//!   holding anything else, the question said something of every key.
 //!
 //! - The slots of a list the question names none of, by one stand-in slot
 //!   for each stretch of them. The slots after it move up, so the question
@@ -28,8 +29,9 @@
 //! Where what comes back can't be told so, the question is asked whole.
 
 use super::join::UNION_WIDTH_CAP;
-use super::{Held, KeyRest, Kinds, ListForm, Seq, SharedKeys, SharedSeq, UnionArms, Value};
+use super::{Held, KeyRest, Kinds, ListForm, Seq, SharedKeys, SharedSeq, Value};
 use crate::solver::graph::{place_in_list, Hop, PStep, Step};
+use crate::solver::order::TypeOrder;
 use crate::solver::shared::NodeMark;
 use crate::solver::{HashMap, HashSet};
 use crate::util::stack::with_stack_headroom;
@@ -88,7 +90,18 @@ enum Shown {
 struct Group<K: Kinds> {
     of: SharedKeys<K>,
     asked: BTreeSet<String>,
+    /// The rests of the hashes met that lack the keys left out.
+    rests: Vec<KeyRest<K>>,
 }
+
+impl<K: Kinds> Group<K> {
+    fn new(of: SharedKeys<K>) -> Self {
+        Group { of, asked: BTreeSet::new(), rests: Vec::new() }
+    }
+}
+
+/// A hash as it is spelled: its keys and its rest.
+type KeysAndRest<'v, K> = (&'v SharedKeys<K>, Option<&'v KeyRest<K>>);
 
 /// Lists of which any two that have a slot at a place hold the same there, at
 /// each place below `upto` but those asked for.
@@ -181,7 +194,7 @@ impl Kept {
 /// A question's parts: which containers it goes into, and what stands behind
 /// each name it was given. A container is known by its list's address, which
 /// the values asked about hold for as long as the question runs.
-struct Parts<K: Kinds> {
+struct Parts<'o, K: Kinds> {
     shown: HashMap<usize, Shown>,
     groups: Vec<Group<K>>,
     runs: Vec<Run<K>>,
@@ -203,6 +216,9 @@ struct Parts<K: Kinds> {
     maps: bool,
     /// No part can be named: the question is asked whole.
     whole: bool,
+    /// The question is a join under this order: what it does to a key left
+    /// out, a join does to that key alone.
+    joins: Option<&'o dyn TypeOrder>,
 }
 
 /// Lists as a walk rebuilt them, by the address of each: a value holds one
@@ -280,9 +296,9 @@ fn address<K: Kinds>(v: &Value<K>) -> Option<usize> {
     }
 }
 
-impl<K: Kinds> Parts<K> {
-    fn new(maps: bool) -> Self {
-        Parts { shown: HashMap::default(), groups: Vec::new(), runs: Vec::new(), stretches: Vec::new(), steps: HashMap::default(), path: 0, named: Vec::new(), by_value: HashMap::default(), met: HashSet::default(), cuts: Rebuilt::default(), maps, whole: false }
+impl<'o, K: Kinds> Parts<'o, K> {
+    fn new(maps: bool, joins: Option<&'o dyn TypeOrder>) -> Self {
+        Parts { shown: HashMap::default(), groups: Vec::new(), runs: Vec::new(), stretches: Vec::new(), steps: HashMap::default(), path: 0, named: Vec::new(), by_value: HashMap::default(), met: HashSet::default(), cuts: Rebuilt::default(), maps, whole: false, joins }
     }
 
     /// `v` spelled slot by slot; not one already asked for some keys only.
@@ -436,7 +452,7 @@ impl<K: Kinds> Parts<K> {
                 return;
             }
         }
-        let hashes: Vec<&SharedKeys<K>> = found.iter().filter_map(|v| if let Value::HashWithKeys { keys, .. } = v { Some(keys) } else { None }).collect();
+        let hashes: Vec<KeysAndRest<K>> = found.iter().filter_map(|v| if let Value::HashWithKeys { keys, rest, .. } = v { Some((keys, rest.as_ref())) } else { None }).collect();
         let lists = lists_of(&found);
         if self.maps && !hashes.is_empty() && !lists.is_empty() {
             self.whole = true;
@@ -450,11 +466,15 @@ impl<K: Kinds> Parts<K> {
                 self.whole = true;
                 return;
             }
-            self.meet_hashes(&hashes);
-            let rests: Vec<&Value<K>> = found.iter().filter_map(|v| if let Value::HashWithKeys { rest: Some(r), .. } = v { Some(r.value.term()) } else { None }).collect();
+            let asked = self.meet_hashes(&hashes);
+            let rests: Vec<&Value<K>> = hashes.iter().filter_map(|(_, r)| Some(r.as_ref()?.value.term())).collect();
             if !containers_of(&rests).is_empty() {
-                // A key one of them lacks is met by what its rest holds.
-                let slots = hashes.iter().flat_map(|h| h.iter()).filter_map(|(_, s)| Some(s.as_ref()?.term()));
+                // A key one of them lacks is met by what its rest holds; a
+                // join meets the keys left out one by one (`met_keys`).
+                let slots: Vec<&Value<K>> = match asked.filter(|_| self.joins.is_some()) {
+                    Some(asked) => hashes.iter().flat_map(|(h, _)| asked.iter().filter_map(|k| Some(h.held(k)?.as_ref()?.term()))).collect(),
+                    None => hashes.iter().flat_map(|(h, _)| h.iter()).filter_map(|(_, s)| Some(s.as_ref()?.term())).collect(),
+                };
                 let all: Vec<&Value<K>> = rests.into_iter().chain(slots).collect();
                 self.meet(&all);
             }
@@ -474,8 +494,10 @@ impl<K: Kinds> Parts<K> {
     }
 
     /// The keys a join of `hashes` answers one by one: those two of them
-    /// differ in. The most of them left out are one group's.
-    fn meet_hashes(&mut self, hashes: &[&SharedKeys<K>]) {
+    /// differ in. The most of them left out are one group's: those keys,
+    /// where some are left out.
+    fn meet_hashes(&mut self, spelled: &[KeysAndRest<K>]) -> Option<BTreeSet<String>> {
+        let hashes: Vec<&SharedKeys<K>> = spelled.iter().map(|(h, _)| *h).collect();
         let grouped = |s: &Self, h: &SharedKeys<K>| match s.shown.get(&h.addr()) {
             Some(Shown::Keys(g)) => Some(*g),
             _ => None,
@@ -492,7 +514,7 @@ impl<K: Kinds> Parts<K> {
         let mut asked: BTreeSet<String> = BTreeSet::new();
         // The ones spelled by all their keys, and those the group spells.
         let (mut slots, mut keys) = (Vec::new(), Vec::new());
-        for h in hashes {
+        for h in &hashes {
             if h.addr() == of.addr() {
                 keys.push(*h);
                 continue;
@@ -514,22 +536,23 @@ impl<K: Kinds> Parts<K> {
         // the rest: none is left out but what each of them holds.
         if self.maps && !slots.is_empty() {
             self.whole = true;
-            return;
+            return None;
         }
+        let mut left_out = None;
         let all = asked.len() + group.map_or(0, |g| self.groups[g].asked.len());
         if all + WORTH_NAMING > of.len() {
             if group.is_some() {
                 self.whole = true;
-                return;
+                return None;
             }
-            for h in hashes {
+            for h in &hashes {
                 self.whole |= *self.shown.entry(h.addr()).or_insert(Shown::Slots) != Shown::Slots;
                 asked.extend(h.iter().map(|(k, _)| k.clone()));
             }
         } else {
             let g = group.unwrap_or(self.groups.len());
             if group.is_none() {
-                self.groups.push(Group { of: of.clone(), asked: BTreeSet::new() });
+                self.groups.push(Group::new(of.clone()));
             }
             for h in slots {
                 self.whole |= *self.shown.entry(h.addr()).or_insert(Shown::Slots) != Shown::Slots;
@@ -537,12 +560,16 @@ impl<K: Kinds> Parts<K> {
             for h in keys {
                 self.whole |= *self.shown.entry(h.addr()).or_insert(Shown::Keys(g)) != Shown::Keys(g);
             }
+            let lack = spelled.iter().filter(|(h, _)| self.shown.get(&h.addr()) == Some(&Shown::Slots)).filter_map(|(_, r)| r.cloned());
+            self.groups[g].rests.extend(lack);
             self.groups[g].asked.extend(asked.iter().cloned());
+            left_out = Some(asked.clone());
         }
         for k in &asked {
             let held: Vec<&Value<K>> = hashes.iter().filter_map(|h| h.held(k)?.as_ref().map(Held::term)).collect();
             self.meet(&held);
         }
+        left_out
     }
 
     /// `keys` asked for `key`, and what it holds there.
@@ -556,7 +583,7 @@ impl<K: Kinds> Parts<K> {
             }
             None => {
                 self.shown.insert(keys.addr(), Shown::Keys(self.groups.len()));
-                self.groups.push(Group { of: keys.clone(), asked: BTreeSet::new() });
+                self.groups.push(Group::new(keys.clone()));
                 Some(self.groups.len() - 1)
             }
         };
@@ -870,7 +897,7 @@ impl<K: Kinds> Parts<K> {
             (Value::Open(t), _) => Value::Open(Box::new(self.cut(t))),
             (Value::Hopefully(t), _) => Value::Hopefully(Box::new(self.cut(t))),
             (Value::Branded { base, marks }, _) => Value::Branded { base: Box::new(self.cut(base)), marks: marks.clone() },
-            (Value::Union(arms), _) => Value::Union(UnionArms::of(arms.iter().map(|a| self.cut(a)).collect())),
+            (Value::Union(arms), _) => Value::union_of(arms.iter().map(|a| self.cut(a)).collect()),
             _ => v.clone(),
         }
     }
@@ -956,7 +983,7 @@ impl<K: Kinds> Parts<K> {
                     }
                     kinds.push(kind);
                 }
-                Value::Union(UnionArms::of(arms))
+                Value::union_of(arms)
             }
             // A stand-in anywhere else is an answer about a part left out.
             v if v.any_node(&mut |n| name_of(n).is_some()) => return None,
@@ -966,18 +993,13 @@ impl<K: Kinds> Parts<K> {
 
     /// `keys` of an answer, with the keys left out of them back.
     fn told_keys(&self, keys: &SharedKeys<K>, back: &mut Told<K>) -> Option<SharedKeys<K>> {
-        let mut stood: Vec<(usize, Option<bool>, bool)> = Vec::new();
+        let mut stood: Vec<(usize, &Option<Held<K>>, bool)> = Vec::new();
         let mut slots: Vec<(String, Option<Held<K>>)> = Vec::new();
         for (k, s) in keys.iter() {
             if let Some(g) = k.strip_prefix(THERE) {
-                let hoped = [false, true].into_iter().find(|h| *s == stand_in_key(*h));
-                stood.push((g.parse().ok()?, Some(hoped?), false));
+                stood.push((g.parse().ok()?, s, false));
             } else if let Some(g) = k.strip_prefix(MAYBE) {
-                let g: usize = g.parse().ok()?;
-                if *s != stand_in_key(true) {
-                    return None;
-                }
-                stood.push((g, None, true));
+                stood.push((g.parse().ok()?, s, true));
             } else {
                 slots.push((k.clone(), match s {
                     Some(s) => Some(self.told_slot(s, back)?),
@@ -987,11 +1009,13 @@ impl<K: Kinds> Parts<K> {
         }
         Some(match &stood[..] {
             [] => SharedKeys::in_order(slots),
-            [(g, hoped, _), (h, other, _)] if g == h => {
-                let Group { of, asked } = &self.groups[*g];
-                let mut keys = match hoped.or(*other)? {
-                    true => of.hoped_all(),
-                    false => of.clone(),
+            [(g, one, maybe), (h, other, _)] if g == h => {
+                let (there, may) = if *maybe { (*other, *one) } else { (*one, *other) };
+                let Group { of, asked, .. } = &self.groups[*g];
+                let mut keys = match may == &stand_in_key(true) {
+                    true if there == &stand_in_key(false) => of.clone(),
+                    true if there == &stand_in_key(true) => of.hoped_all(),
+                    _ => self.met_keys(*g, there, may)?,
                 };
                 let had: HashSet<&String> = slots.iter().map(|(k, _)| k).collect();
                 for k in asked.iter().filter(|k| !had.contains(k)) {
@@ -1032,12 +1056,38 @@ impl<K: Kinds> Parts<K> {
         Some(slots)
     }
 
+    /// The keys group `g` leaves out, each met by the rests of the hashes
+    /// that lack it, where that is what the answer did to its stand-ins:
+    /// `there`, one that is there, and `may`, one that may be missing.
+    fn met_keys(&self, g: usize, there: &Option<Held<K>>, may: &Option<Held<K>>) -> Option<SharedKeys<K>> {
+        let (Group { of, rests, .. }, Some(order)) = (&self.groups[g], self.joins) else { return None };
+        // A key that means something only where it stands is asked about
+        // there.
+        if [NodeMark::Back, NodeMark::Never, NodeMark::Pass].iter().any(|m| of.holds_mark(*m)) {
+            return None;
+        }
+        let rest = |r: &KeyRest<K>| Value::HashWithKeys { keys: SharedKeys::in_order(vec![]), rest: Some(r.clone()), form: ListForm::Ref };
+        let rest = rests.iter().map(rest).reduce(|a, b| super::join::join(&a, &b, order))?;
+        let met = |hoped| met_by_rest(&stand_in_key(hoped), &rest, order);
+        (met(false).as_ref() == Some(there) && met(true).as_ref() == Some(may)).then(|| of.met_by_rest(&rest, order))?
+    }
+
     fn told_slot(&self, slot: &Held<K>, back: &mut Told<K>) -> Option<Held<K>> {
         let t = with_stack_headroom(|| self.told(slot.term(), back))?;
         match t == *slot.term() {
             true => Some(slot.clone()),
             false => Some(Held::new(t).hoped(slot.is_hoped())),
         }
+    }
+}
+
+/// What a key holding `slot` holds once its hash is joined with `rest`, one
+/// that names no key and holds others.
+pub(super) fn met_by_rest<K: Kinds>(slot: &Option<Held<K>>, rest: &Value<K>, order: &dyn TypeOrder) -> Option<Option<Held<K>>> {
+    let one = Value::HashWithKeys { keys: SharedKeys::in_order(vec![(THERE.to_string(), slot.clone())]), rest: None, form: ListForm::Ref };
+    match super::join::join(&one, rest, order) {
+        Value::HashWithKeys { keys, .. } => keys.held(THERE).cloned(),
+        _ => None,
     }
 }
 
@@ -1090,9 +1140,18 @@ fn of_lists<K: Kinds>(found: &[&Value<K>]) -> bool {
     found.iter().all(|v| matches!(v, Value::Sequence(_)))
 }
 
+/// Whether what a question answers holds each value it is asked of.
+enum Joins<'o> {
+    No,
+    /// It does, beside what else the question did to them.
+    Along,
+    /// It is their join under this order, and nothing more.
+    Only(&'o dyn TypeOrder),
+}
+
 /// `ask` of `values` through `paths`, given only the parts `plan` says the
-/// question goes into. `joins`: what it answers holds each of them.
-fn asked<K: Kinds>(values: &[&Value<K>], paths: &[Vec<Step>], maps: bool, joins: bool, plan: impl FnOnce(&mut Parts<K>), ask: &mut dyn FnMut(&[&Value<K>], &[Vec<Step>]) -> Option<Value<K>>) -> Option<Value<K>> {
+/// question goes into.
+fn asked<K: Kinds>(values: &[&Value<K>], paths: &[Vec<Step>], maps: bool, joins: Joins, plan: impl FnOnce(&mut Parts<K>), ask: &mut dyn FnMut(&[&Value<K>], &[Vec<Step>]) -> Option<Value<K>>) -> Option<Value<K>> {
     // What a question costs is what its values are spelled with.
     let ask = &mut |vs: &[&Value<K>], ps: &[Vec<Step>]| {
         if crate::util::ghost_stats::enabled() {
@@ -1103,7 +1162,12 @@ fn asked<K: Kinds>(values: &[&Value<K>], paths: &[Vec<Step>], maps: bool, joins:
     if values.iter().all(|v| super::lower::printed_size(*v) <= 2 * WORTH_NAMING) {
         return ask(values, paths);
     }
-    let mut parts = Parts::new(maps);
+    let (joins, order) = match joins {
+        Joins::No => (false, None),
+        Joins::Along => (true, None),
+        Joins::Only(order) => (true, Some(order)),
+    };
+    let mut parts = Parts::new(maps, order);
     plan(&mut parts);
     if !parts.whole {
         // Those the question answers of though it names none of them: a hash
@@ -1144,7 +1208,7 @@ fn asked<K: Kinds>(values: &[&Value<K>], paths: &[Vec<Step>], maps: bool, joins:
 pub fn written<K: Kinds>(base: &Value<K>, path: Vec<Step>, value: Option<&Value<K>>, maps: bool, ask: &mut dyn FnMut(&Value<K>, &[Step], Option<&Value<K>>) -> Option<Value<K>>) -> Option<Value<K>> {
     let values: Vec<&Value<K>> = std::iter::once(base).chain(value).collect();
     let paths = [path];
-    asked(&values, &paths, maps, false, |p| p.along(&[base], &paths[0], &values[1..]), &mut |vs, ps| ask(vs[0], &ps[0], vs.get(1).copied()))
+    asked(&values, &paths, maps, Joins::No, |p| p.along(&[base], &paths[0], &values[1..]), &mut |vs, ps| ask(vs[0], &ps[0], vs.get(1).copied()))
 }
 
 /// `base` joined with what the writes through `paths` leave on it.
@@ -1155,18 +1219,18 @@ pub fn opened<K: Kinds>(base: &Value<K>, paths: &[Vec<Step>], maps: bool, ask: &
             p.along(&[base], path, &[]);
         }
     };
-    asked(&[base], paths, maps, true, plan, &mut |vs, ps| ask(vs[0], ps))
+    asked(&[base], paths, maps, Joins::Along, plan, &mut |vs, ps| ask(vs[0], ps))
 }
 
 /// The join of `values`.
-pub fn joined<K: Kinds>(values: &[&Value<K>], maps: bool, ask: &mut dyn FnMut(&[&Value<K>]) -> Option<Value<K>>) -> Option<Value<K>> {
-    asked(values, &[], maps, true, |p| p.meet(values), &mut |vs, _| ask(vs))
+pub fn joined<K: Kinds>(values: &[&Value<K>], order: &dyn TypeOrder, maps: bool, ask: &mut dyn FnMut(&[&Value<K>]) -> Option<Value<K>>) -> Option<Value<K>> {
+    asked(values, &[], maps, Joins::Only(order), |p| p.meet(values), &mut |vs, _| ask(vs))
 }
 
 /// What `path` reads off `base`.
 pub fn read<K: Kinds>(base: &Value<K>, path: &[Step], maps: bool, ask: &mut dyn FnMut(&Value<K>, &[Step]) -> Option<Value<K>>) -> Option<Value<K>> {
     let paths = [path.to_vec()];
-    asked(&[base], &paths, maps, false, |p| p.along(&[base], path, &[]), &mut |vs, ps| ask(vs[0], &ps[0]))
+    asked(&[base], &paths, maps, Joins::No, |p| p.along(&[base], path, &[]), &mut |vs, ps| ask(vs[0], &ps[0]))
 }
 
 /// Whether `v` is, or may be, a value that holds itself.
@@ -1177,12 +1241,6 @@ pub(super) fn holds_itself<K: Kinds>(v: &Value<K>) -> bool {
 /// Whether a join cuts this union: it may hold more kinds than one leaves.
 pub(super) fn is_wide<K: Kinds>(v: &Value<K>) -> bool {
     matches!(v, Value::Union(arms) if arms.len() > UNION_WIDTH_CAP)
-}
-
-/// Whether this union holds more right sides nobody has typed than a join
-/// leaves kinds.
-pub(super) fn is_crowded<K: Kinds>(v: &Value<K>) -> bool {
-    matches!(v, Value::Union(arms) if arms.iter().filter(|t| matches!(t, Value::Lazy(_))).count() > UNION_WIDTH_CAP)
 }
 
 #[cfg(test)]

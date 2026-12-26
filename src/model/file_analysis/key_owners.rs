@@ -729,8 +729,8 @@ impl FileAnalysis {
             };
             let mut out = KeyOwners::none();
             for m in &homes {
-                let fa = idx.whole_present(m);
-                if fa.witnesses.id() != self.witnesses.id() {
+                if !m.is_file_of(self.origin(), self.witnesses.id()) {
+                    let fa = idx.whole_present(m);
                     let question = KeyOwnersQuestion::Written { file: m.path.clone(), owner: owner.clone(), key: key.to_string() };
                     let here = shared(question, idx, chase, |chase| fa.written_key_owners(owner, key, module_index, chase));
                     out.union(here.homed(&m.path));

@@ -80,7 +80,7 @@ fn a_list_that_may_be_undef_is_asked_place_by_place() {
 #[test]
 fn lists_of_two_lengths_stay_two_lengths() {
     let of = |n: usize| list((0..n).map(class));
-    let base = InferredType::Union(UnionArms::of(vec![of(0), of(20), of(40)]));
+    let base = InferredType::union_of(vec![of(0), of(20), of(40)]);
     let path = [Step::P(PStep::ArrayIndex(30))];
     let told = read(&base, &path, false, &mut |v, asked| {
         let InferredType::Union(arms) = v else { panic!("a union: {v:?}") };
@@ -100,7 +100,7 @@ fn lists_of_two_lengths_stay_two_lengths() {
 fn a_join_of_more_lengths_than_a_union_holds_is_asked_whole() {
     let values: Vec<InferredType> = (2..7).map(|n| list((0..n * 10).map(class))).collect();
     let mut sizes = vec![];
-    let told = joined(&values.iter().collect::<Vec<_>>(), false, &mut |vs| {
+    let told = joined(&values.iter().collect::<Vec<_>>(), &crate::solver::order::Unordered, false, &mut |vs| {
         sizes.push(vs.iter().map(|v| slots(v).len()).collect::<Vec<_>>());
         Some(InferredType::ArrayRef)
     });
