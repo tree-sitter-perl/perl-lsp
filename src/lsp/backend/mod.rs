@@ -27,6 +27,9 @@ mod server;
 /// awaiting completion, then resolves warm; 0 opts out. Overridable via
 /// `initializationOptions.coldWaitMs`.
 const DEFAULT_COLD_WAIT_MS: u64 = 400;
+/// The protocol's `RequestFailed`: the request was valid and could not be
+/// done. A client shows its message, where it drops a `ContentModified`.
+const REQUEST_FAILED: tower_lsp::jsonrpc::ErrorCode = tower_lsp::jsonrpc::ErrorCode::ServerError(-32803);
 
 /// Slice-2 bag-rehydration LRU cap in MiB, from `initializationOptions.
 /// maxCacheMb`. ~180 abseil bags at ~700 KB each. See `docs/adr/memory-slice-2-lru.md`.
@@ -117,6 +120,7 @@ pub struct Backend {
     /// never behind a OpenDocs guard — so the wait is deadlock-safe by
     /// construction.
     index_ready: Arc<ReadyGate>,
+    index_progress: Arc<IndexProgress>,
     /// Bounded-wait cap (ms) for the cold-open pull-verb heal; 0 disables it.
     /// Set from `initializationOptions.coldWaitMs`, default `DEFAULT_COLD_WAIT_MS`.
     cold_wait_ms: Arc<std::sync::atomic::AtomicU64>,
@@ -291,18 +295,69 @@ struct PackHealCtx {
 /// How long a verb is willing to wait for in-flight state
 /// (`docs/open-forks.md` "Answer honesty under index/enrichment
 /// windows"). The policy is DATA at each call site: a verb whose answer
-/// is act-on-able (rename edits, a references sweep) declares
-/// `Complete`; latency-critical interactive verbs stay `Interactive`.
+/// is act-on-able (a references sweep) declares `Complete`, one that writes
+/// `Whole`; latency-critical interactive verbs stay `Interactive`. What a
+/// verb does when its wait runs out is `Backend::fell_short`, for all of them.
 /// Redirecting a verb later is a one-word change at its call site.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum WaitPolicy {
 /// Bounded by `cold_wait_ms` (~400 ms default): serve best-effort
 /// fast, heal via refresh channels where they exist.
 Interactive,
+/// The same short wait, for a list worth having early and nothing would
+/// correct later (symbol search, the call and type trees): it answers with
+/// what there is and tells the reader that it is incomplete.
+Partial,
 /// Wait for the in-flight build/index to actually land (generous
-/// ceiling so a wedged task can't hang the verb forever). Answers
-/// must not be silently partial.
+/// ceiling so a wedged task can't hang the verb forever), and tell the
+/// reader when it did not.
 Complete,
+/// Wait like `Complete`, and refuse when it did not land: a rename that
+/// missed a file leaves the project broken.
+Whole,
+}
+
+/// What an answer went without.
+#[derive(Clone, Copy)]
+enum Missing {
+    /// The workspace index is still being built.
+    Index,
+    /// The open file's own includes are still being read.
+    Includes,
+    /// Modules outside the project the answer reads are still loading.
+    Dependencies,
+}
+
+impl Missing {
+    fn still(self, progress: &IndexProgress) -> String {
+        match self {
+            Missing::Index => format!("still reading this project{}", progress.counted()),
+            Missing::Includes => "still reading what this file includes".into(),
+            Missing::Dependencies => "still loading modules this answer needs".into(),
+        }
+    }
+}
+
+/// How far the workspace index is, for the readers who are told they got a
+/// partial answer.
+#[derive(Default)]
+struct IndexProgress {
+    done: std::sync::atomic::AtomicUsize,
+    total: std::sync::atomic::AtomicUsize,
+    /// A reader was told: told once per index, and told again when it lands.
+    told: std::sync::atomic::AtomicBool,
+}
+
+impl IndexProgress {
+    fn counted(&self) -> String {
+        use std::sync::atomic::Ordering::Relaxed;
+        let (done, total) = (self.done.load(Relaxed), self.total.load(Relaxed));
+        // All read and not landed yet: it is being saved.
+        if done >= total {
+            return String::new();
+        }
+        format!(" ({done} of {total} files)")
+    }
 }
 
 #[cfg(test)]

@@ -880,8 +880,7 @@ pub(super) fn collect_from_analysis(
 ) {
     use crate::model::file_analysis::HashKeyOwner;
     // Pack languages: name lookups during matching (invocant typing, the
-    // typedef chase) must resolve against THIS file's scope — the same
-    // visibility goto-def uses at this file's cursors — or a scanned file's
+    // typedef chase) must resolve in the scanned file's scope, or its
     // `o->op_type` types against a globally-arbitrary same-named candidate
     // and the site silently drops out.
     // TODO(perl-scanned-scope): a scanned Perl file stays on the plain index
@@ -891,7 +890,7 @@ pub(super) fn collect_from_analysis(
     let mut scoped_storage: Option<crate::model::file_analysis::ScopedLookup> = None;
     let module_index: Option<&dyn CrossFileLookup> = match module_index {
         Some(idx) if crate::build::language_driver::LanguageRegistry::is_pack_language(&analysis.language) => {
-            scoped_storage = Some(super::origin_scope(idx, analysis, Some(file)));
+            scoped_storage = Some(super::matching_scope(idx, analysis, file));
             // SAFETY: scoped_storage was just set to Some(..) on the line above,
             // in this same match arm — a lifetime-extension idiom, not a fallible read.
             Some(scoped_storage.as_ref().unwrap() as &dyn CrossFileLookup)
@@ -903,9 +902,11 @@ pub(super) fn collect_from_analysis(
     // `main`, the packages it joins, what they import. Built on the first
     // call that asks.
     let callee_scope = std::cell::LazyCell::new(|| {
-        module_index.filter(|_| scoped_storage.is_none()).map(|idx| super::origin_scope(idx, analysis, Some(file)))
+        module_index.filter(|_| scoped_storage.is_none()).map(|idx| super::matching_scope(idx, analysis, file))
     });
     let callee_index = || callee_scope.as_ref().map(|s| s as &dyn CrossFileLookup).or(module_index);
+    // The sites of one file share most of what types their receivers.
+    let _pass = analysis.query_pass(module_index);
 
     // Package globals match by package + (qualified) name, not the callable
     // scope machinery below — and their spans need sigil handling — so collect

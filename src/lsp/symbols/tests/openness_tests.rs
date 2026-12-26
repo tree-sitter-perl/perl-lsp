@@ -2,6 +2,7 @@
 //! known (`docs/adr/openness.md`).
 
 use super::*;
+use crate::model::checks::Check;
 use crate::model::file_analysis::CrossFileLookup;
 
 /// The names reported as unknown in the first of `files`, all of one project.
@@ -18,8 +19,8 @@ fn unknown_in(files: &[(&str, &str)]) -> Vec<String> {
     let mut out: Vec<String> = collect_diagnostics(&read(&files[0]), &index, Default::default())
         .into_iter()
         .filter(|d| {
-            let code = |c: &str| d.code == Some(NumberOrString::String(c.into()));
-            code(codes::UNRESOLVED_FUNCTION) || code(codes::UNRESOLVED_METHOD)
+            let of = |c: Check| d.code == Some(NumberOrString::String(c.name().into()));
+            of(Check::UnresolvedFunction) || of(Check::UnresolvedMethod)
         })
         .filter_map(|d| d.message.split('\'').nth(1).map(str::to_string))
         .collect();

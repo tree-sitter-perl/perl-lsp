@@ -36,9 +36,9 @@ print $t->{tow};
     assert_eq!(typed, [0usize; 0]);
 }
 
-/// A key spelled right types its own value and none beside it.
+/// Whether a key is there says nothing of what it holds.
 #[test]
-fn a_key_types_its_own_value_alone() {
+fn a_key_spelled_right_types_no_value() {
     let fa = build(
         "use strict; sub made { return { n => 1 } }
 my $t = {};
@@ -50,7 +50,28 @@ print $t->{two};
     );
     let (typos, typed) = typing(|| fa.closed_shape_key_typos(None));
     assert!(typos.is_empty());
-    assert_eq!(typed, [3], "only the write of `two`");
+    assert_eq!(typed, [0usize; 0]);
+}
+
+/// A key is there where a write below it made it, whatever took it out
+/// before, and gone where nothing below it was written after.
+#[test]
+fn a_key_a_write_below_it_made_is_there() {
+    let lacking = |body: &str| {
+        let pad: String = (0..8).map(|i| format!("$h{{pad{i}}} = {i};\n")).collect();
+        let fa = build(&format!("use strict;\nsub f {{ my ($c, $n) = @_; my %h;\n{pad}{body}\n}}\n"));
+        fa.closed_shape_key_typos(None).into_iter().map(|t| t.key).collect::<Vec<_>>()
+    };
+    let none: [&str; 0] = [];
+    assert_eq!(lacking("push @{$h{a}}, 1; print $h{a};"), none);
+    assert_eq!(lacking("push @{$h{a}}, 1 if $c; print $h{a};"), none);
+    assert_eq!(lacking("$h{a}{b} = 1; $h{a}{c} = 2; print $h{a};"), none);
+    assert_eq!(lacking("$h{a} = 1; delete $h{a}; push @{$h{a}}, 1; print $h{a};"), none);
+    assert_eq!(lacking("$h{a} = 1; delete $h{a}; push @{$h{a}}, 1 if $c; print $h{a};"), none);
+    assert_eq!(lacking("while ($n--) { print $h{a}; push @{$h{a}}, 1; }"), none);
+    assert_eq!(lacking("my $s = sub { push @{$h{a}}, 1 }; $s->(); print $h{a};"), none);
+    assert_eq!(lacking("push @{$h{b}}, 1; print $h{a};"), ["a"]);
+    assert_eq!(lacking("push @{$h{a}}, 1; delete $h{a}; print $h{a};"), ["a"]);
 }
 
 /// The same warning on a table a call gives.
