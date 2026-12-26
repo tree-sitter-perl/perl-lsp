@@ -75,10 +75,18 @@ sentinel, reading each node's children before the cursor right to left and
 descending only into subtrees that hold an error) and reparses once with
 `__CURSOR__ <closer>`. The retry is kept only when that open and the spliced
 closer are children of one non-ERROR node and the closer is not MISSING;
-anything else keeps the plain parse. No terminator vocabulary, no arm-specific
-accept, and at most two parses per request at any depth: the outer brackets
-belong to the code after the cursor. Which tokens pair is the document's
-`#recover-pair!` declaration (`pack-vocabulary.md`). Counters:
+anything else keeps the plain parse. No arm-specific accept, and at most two
+parses per request at any depth: the outer brackets belong to the code after
+the cursor. Which tokens pair is the document's `#recover-pair!` declaration
+(`pack-vocabulary.md`).
+
+**A statement with no end.** PHP reads `$this->|` above `$x = 1;` as
+`$this->$x`, and above `foo();` as `$this->foo()`, so the sentinel is thrown
+into an ERROR and no member is being named. When the sentinel sits right in
+an ERROR and no bracket is open, the one retry splices the token the document
+declares with `#recover-end!`, and is kept when the sentinel is no longer in
+an ERROR. C++ and Python declare none: their grammars keep the sentinel as
+the member in this shape. Counters:
 `cursor.recovery.retry`, `cursor.recovery.rejected`. Known hole: cpp
 `g(a, |` with no `;` before the `}` retries into a tree whose call is right
 but whose enclosing `void f() {…}` reads as a declaration with an initializer
@@ -170,7 +178,7 @@ analysis that named the callee, since the callee's symbol lives there, and
 That finished analysis is a whole-file analysis (230 ms on laravel's
 152 KB `Builder.php`), and before the index lands it is the only thing that
 can name an unclosed call's callee. So an open document holds the callee it
-resolved there, as it holds its stable outline (`HeldCallee`, on
+resolved there, as it holds its stable outline (`DocCursor`, on
 `Document`, counter `cursor.held_callee.hit`): the answer is reused while
 the text up to the callee's end and the text from the cursor on are
 unchanged, which is exactly typing the call's arguments. Only the callee
@@ -180,6 +188,22 @@ is always tried first, so an answer the index can give replaces the held
 one. The index landing adds files and takes no declaration away, so a held
 answer stays right until the call head or the text after the cursor changes,
 though not always the richest the index could now give.
+
+### The analysis an edit left behind
+
+A pack language swaps an edit's text and tree in at once and rebuilds the
+analysis after the typing settles (150 ms, `spawn_debounced_rebuild`).
+Editors ask for members on the trigger character itself, so the document's
+analysis is regularly the one from before the receiver was typed: nothing at
+its span, and the list would fall to loose names, which a client keeps. So
+`DocCursor::analysis_behind` rides the document's snapshot (`Document` sets
+it by comparing the text the analysis was built from), and a site the
+analysis cannot have read, for either reason, asks the finished buffer
+(`SentinelParse::unread`): receivers and callees alike. That costs one
+whole-file analysis, held like the callee above while the receiver and the
+text after the cursor stay as they are; an untypable receiver is held too,
+until the rebuild lands. The members then come from the document's analysis,
+which knows every class but the one being changed right now.
 
 ### Receiver → members: tree-free, reusing the bag
 
