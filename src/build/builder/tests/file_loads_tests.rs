@@ -60,13 +60,17 @@ fn a_load_carries_the_package_that_runs_it() {
     );
 }
 
+/// What a file loads, and from which package, is what other files see of it.
 #[test]
 fn a_load_is_part_of_the_surface() {
-    use crate::model::surface::Surface;
-    let with = Surface::project(&build_fa("do 'a.pl';\nsub f { 1 }\n"));
-    assert_eq!(with, Surface::project(&build_fa("\n\ndo 'a.pl';\nsub f { 1 }\n")), "moving a load changes nothing");
-    assert_ne!(with, Surface::project(&build_fa("sub f { 1 }\n")));
-    assert_ne!(with, Surface::project(&build_fa("package P;\ndo 'a.pl';\nsub f { 1 }\n")));
+    let seen = |src: &str| -> Vec<(String, String)> {
+        let loads = crate::model::surface::Surface::project(&build_fa(src)).file_loads;
+        loads.iter().map(|(path, package)| (path.to_string(), package.clone())).collect()
+    };
+    let of = |path: &str, package: &str| vec![(path.to_string(), package.to_string())];
+    assert_eq!(seen("\n\ndo 'a.pl';\nsub f { 1 }\n"), of("a.pl", "main"));
+    assert_eq!(seen("package P;\ndo 'a.pl';\nsub f { 1 }\n"), of("a.pl", "P"));
+    assert_eq!(seen("sub f { 1 }\n"), []);
 }
 
 /// A file run by `do` sees none of the lexicals in force, where a string
