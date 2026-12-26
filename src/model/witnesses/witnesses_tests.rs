@@ -751,6 +751,7 @@ fn query_memo_keeps_inherited_receiver_per_child_in_one_query() {
     let mut package_parents: HashMap<String, Vec<String>> = HashMap::new();
     package_parents.insert("Foo".into(), vec!["Parent".into()]);
     package_parents.insert("Bar".into(), vec!["Parent".into()]);
+    let package_parents = crate::model::file_analysis::PackageTable::from(package_parents);
     let scopes = Default::default();
     let consumers: Vec<String> = Vec::new();
     let ctx = BagContext {
@@ -776,7 +777,7 @@ fn query_memo_keeps_inherited_receiver_per_child_in_one_query() {
     // One top-level query → one shared QueryState (memo) across both
     // child reaches. The inheritance fallback recurses
     // Member{Parent, m} carrying each child's receiver.
-    let mut state = QueryState::new();
+    let mut state = QueryState::new(None);
 
     let foo_att = WitnessAttachment::returns_of("Foo", "m");
     let foo_q = ReducerQuery::new(&foo_att, Some(&ctx))
@@ -1121,6 +1122,7 @@ fn a_parent_class_aliased_position_answers_the_child_dispatch() {
     let mut packages: std::collections::HashMap<String, crate::model::file_analysis::PackageFacts> =
         std::collections::HashMap::new();
     packages.entry("Child".into()).or_default().parents = vec!["S".into()];
+    let packages = crate::model::file_analysis::PackageTable::from(packages);
     // The context's scope chain is what the callee's `Variable` edge walks.
     let scopes = crate::model::file_analysis::Nested::from(vec![
         Scope { id: ScopeId(0), parent: None, kind: crate::model::file_analysis::ScopeKind::File, span: span(0, 0, 9, 0), package: None, owner: None, implicit_receiver: false, runs_on: None, closed: false, in_place: false, captures: Vec::new(), direct: false, hints: Vec::new() },
@@ -1319,7 +1321,7 @@ fn a_redispatch_edge_asks_the_receivers_class_as_self() {
     let as_self = ReducerQuery::new(&member, None).with_receiver(Some(InferredType::FirstParam { package: "Foo".into() }));
     let before = fold_memo_entries(&member);
     assert_eq!(before, 1, "the edge's dispatch is filed once");
-    assert_eq!(reg.query(&bag, &as_self), ReducedValue::Type(InferredType::FirstParam { package: "Foo".into() }));
+    assert_eq!(reg.query_value(&bag, &as_self, crate::model::witnesses::Reads::Whole), ReducedValue::Type(InferredType::FirstParam { package: "Foo".into() }));
     assert_eq!(fold_memo_entries(&member), before, "the edge asked the method under a key of its own");
 }
 

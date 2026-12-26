@@ -49,6 +49,9 @@ pub struct LangPack {
     /// The language's iteration document (`queries/<lang>/iteration`):
     /// what a loop over a class value binds. Empty for none.
     pub iteration_source: &'static str,
+    /// The language's comment document (`queries/<lang>/comments.scm`):
+    /// what an ignore comment is written on (`build::ignore_comments`).
+    pub comments_source: &'static str,
     /// Shape a captured name token's text into the identity it is filed
     /// under (cpp canonicalizes template spellings). Applied to every
     /// captured name alike.
@@ -174,6 +177,7 @@ impl LangPack {
             file_identity: _,
             // A document, read by its own reader.
             iteration_source: _,
+            comments_source: _,
             shape_name: _,
             default_name: _,
             annot_type: _,
