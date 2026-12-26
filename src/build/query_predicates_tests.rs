@@ -65,6 +65,18 @@ fn an_unknown_predicate_or_kind_fails_the_check() {
     assert!(compile("((scalar) @s (#receiver-isa? @s \"X\"))").is_ok(), "a deferred predicate");
 }
 
+/// A run starts matches level by level, so a pattern says which one node it
+/// starts at and what kind that is.
+#[test]
+fn a_pattern_is_rooted_at_one_named_node() {
+    assert!(check_source("(block) @a (_ (scalar) @s)").unwrap_err().contains("not `_`"));
+    assert!(check_source("(_ [\"x\" \"y\"])").is_err());
+    assert_eq!(check_source("(_) @any (block (_ (scalar) @s)) ((_) @s (#eq? @s \"x\"))"), Ok(()));
+    let lang = perl();
+    let siblings = Query::new(&lang, "((expression_statement) . (expression_statement))").unwrap();
+    assert!(check(&siblings, &lang, &[]).unwrap_err().contains("one node"));
+}
+
 #[test]
 fn is_kind_tests_the_captured_node_itself() {
     // `$a = $b` and `$c = $d`: the left side of each is a scalar, the

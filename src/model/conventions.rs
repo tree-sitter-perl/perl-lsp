@@ -104,6 +104,12 @@ pub struct IterationProtocol {
     pub through: Vec<Vec<String>>,
     /// Classes iterated by their type arguments.
     pub classes: Vec<IteratedClass>,
+    /// A loop over nothing proves its body never runs. It does where every
+    /// call that may write what it is handed is recorded as an escape
+    /// (Perl). A pack's extractor cannot see that a callee takes its
+    /// argument by reference (`preg_match_all($re, $s, $found)`), so an
+    /// empty value there says only that nothing in sight fills it.
+    pub empty_is_proof: bool,
 }
 
 /// A class whose type argument `element` is what a pass binds, and `key`
@@ -117,7 +123,7 @@ pub struct IteratedClass {
 
 impl IterationProtocol {
     /// A language that iterates no class by a protocol.
-    pub const NONE: IterationProtocol = IterationProtocol { through: Vec::new(), classes: Vec::new() };
+    pub const NONE: IterationProtocol = IterationProtocol { through: Vec::new(), classes: Vec::new(), empty_is_proof: false };
 
     /// Read an iteration document: `#` comments, `through m1 m2 …` lines
     /// and `class Name element=N [key=M]` lines. A line it cannot read is
@@ -177,6 +183,8 @@ pub enum FileIdentity {
     /// a namespace or a function only lives inside one.
     Classes,
     /// The module its place on disk names (`PackFacts::file_module`).
+    // Python's, and its pack is feature-gated.
+    #[cfg_attr(not(feature = "python"), allow(dead_code))]
     FileModule,
 }
 
@@ -361,7 +369,7 @@ pub static PERL_CONVENTIONS: LanguageConventions = LanguageConventions {
     // No Perl member is protected.
     family_reach: FamilyReach::Descendants,
     file_identity: FileIdentity::Packages,
-    iteration: IterationProtocol::NONE,
+    iteration: IterationProtocol { through: Vec::new(), classes: Vec::new(), empty_is_proof: true },
 };
 
 /// Each pack language's conventions, by `FileAnalysis::language`. The model
@@ -434,6 +442,12 @@ pub fn lattice_for(language: &str) -> &'static LatticeRules {
     &registered.unwrap_or(&UNREGISTERED).lattice
 }
 
+/// The last word of `name`, less its sigil and qualifiers: what every
+/// spelling of it ends with, in any language.
+pub fn last_word(name: &str) -> &str {
+    name.rsplit(|c: char| !(c.is_alphanumeric() || c == '_')).find(|w| !w.is_empty()).unwrap_or(name)
+}
+
 /// Split a possibly-qualified name into `(Option<package>, basename)`.
 ///
 /// A name token may carry a `Pkg::` qualifier (`Foo::Bar::baz`, `@Pkg::EXPORT`,
@@ -458,6 +472,22 @@ pub fn split_qualified<'a>(name: &'a str, names: &NameSpellings) -> (Option<&'a 
         Some((pkg, base)) => (Some(pkg), base),
         None => (None, name),
     }
+}
+
+/// Whether `other` is `name` but for case, or has its first part, its last
+/// part and its depth (`PPI::Token::Subscript`, `PPI::Structure::Subscript`):
+/// how a name written wrong differs from the one meant.
+pub fn nearly_same_name(name: &str, other: &str, names: &NameSpellings) -> bool {
+    let frame = |name: &str| {
+        let (mut rest, last) = split_qualified(name, names);
+        let (mut first, mut depth) = (last.to_string(), 1);
+        while let Some(qualifier) = rest {
+            let (outer, part) = split_qualified(qualifier, names);
+            (rest, first, depth) = (outer, part.to_string(), depth + 1);
+        }
+        (first, last.to_string(), depth)
+    };
+    name != other && (name.to_lowercase() == other.to_lowercase() || frame(name) == frame(other))
 }
 
 /// A Perl module's path relative to an `@INC` root: `Foo::Bar` → `Foo/Bar.pm`.
@@ -552,6 +582,38 @@ fn invocant_word(name: &str) -> &str {
     name.strip_prefix('$').unwrap_or(name)
 }
 
+/// Whether a pattern's text holds code (`(?{ … })`, `(??{ … })`,
+/// `(*{ … })`), read as perl's lexer looks for it: past an escape
+/// (`\(?{`), a character class (`[(?{]`) and a comment (`(?#…)`). A `[`
+/// nothing closes opens no class.
+pub fn pattern_holds_code(text: &str) -> bool {
+    let mut rest = text;
+    while let Some(at) = rest.find(['\\', '[', '(']) {
+        let from = &rest[at + 1..];
+        rest = match rest.as_bytes()[at] {
+            b'\\' => from.strip_prefix(|_: char| true).unwrap_or(from),
+            b'[' => class_end(from).map_or(from, |end| &from[end..]),
+            _ if ["?{", "??{", "*{"].iter().any(|open| from.starts_with(open)) => return true,
+            _ if from.starts_with("?#") => from.find(')').map_or("", |end| &from[end + 1..]),
+            _ => from,
+        };
+    }
+    false
+}
+
+/// Where a character class ends, `body` being the text past its `[`. A `]`
+/// that comes first (`[]a]`, `[^]a]`) is one of its characters.
+fn class_end(body: &str) -> Option<usize> {
+    let negated = usize::from(body.starts_with('^'));
+    let first = negated + usize::from(body[negated..].starts_with(']'));
+    let mut escaped = false;
+    body[first..].char_indices().find_map(|(i, c)| {
+        let ends = c == ']' && !escaped;
+        escaped = c == '\\' && !escaped;
+        ends.then_some(first + i + 1)
+    })
+}
+
 /// Perl's `@_`: each call's own arguments, so it names a different array
 /// in every callable rather than one package variable.
 pub fn is_argument_array(name: &str) -> bool {
@@ -560,6 +622,9 @@ pub fn is_argument_array(name: &str) -> bool {
 
 /// The argument array's spelling.
 pub const ARGUMENT_ARRAY: &str = "@_";
+
+/// A parameter no name binds, as a signature spells it (`sub f ($, $x)`).
+pub const UNNAMED_PARAM: &str = "$";
 
 /// The topic: what a loop without a variable, and a `map` / `grep` block,
 /// binds to each element.
@@ -575,6 +640,26 @@ pub const SORT_OPERANDS: [&str; 2] = ["$a", "$b"];
 /// not an implicit global. `name` is sigil-led, as a variable ref spells it.
 pub fn is_special_variable(name: &str) -> bool {
     crate::model::builtins::is_forced_into_main(name)
+}
+
+/// What sets a status variable, with no assignment in the code (perlvar
+/// §Error Variables).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatusSetter {
+    /// The end of an `eval`.
+    Eval,
+    /// An operation that may fail, run a child or read a line.
+    Operation,
+}
+
+/// What sets `name`, a sigil-led variable, where Perl sets it itself to
+/// report how something went.
+pub fn status_set_by(name: &str) -> Option<StatusSetter> {
+    match name {
+        "$@" => Some(StatusSetter::Eval),
+        "$!" | "$?" | "$^E" | "${^CHILD_ERROR_NATIVE}" | "$." => Some(StatusSetter::Operation),
+        _ => None,
+    }
 }
 
 /// Whether `keyword` declares a new lexical name (`my`, `state`, a class's
@@ -608,14 +693,53 @@ fn use_version(version: &str) -> Option<(u32, u32)> {
     Some((major, minor))
 }
 
-/// Whether a prototype makes its sub a named unary operator: one scalar
-/// slot, optional or not (`$`, `_`, `;$`, `;_`). A parenless call of such a
-/// sub takes one argument and stops at the first operator that binds
-/// looser (`f $x, 2` is `f($x), 2`; `f $x < 3` is `f($x) < 3`). `proto` is
-/// the text between the parentheses.
+/// What a prototype's slot takes of its argument.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PrototypeSlot {
+    /// Its value (`$`, `_`, `&`, `*`).
+    Value,
+    /// A reference to the variable it names (`\@`, `\[$@%]`): `f @l, 1`
+    /// of `sub f(\@@)` passes `\@l`.
+    Reference,
+    /// A reference to the array or hash it names, else its value (`+`).
+    ContainerReference,
+    /// Every argument from here on (`@`, `%`).
+    Rest,
+}
+
+/// The slots of a prototype, the text between its parentheses.
+pub fn prototype_slots(proto: &str) -> Vec<PrototypeSlot> {
+    let mut chars = proto.chars().filter(|c| !c.is_whitespace() && *c != ';');
+    let mut out = Vec::new();
+    while let Some(c) = chars.next() {
+        out.push(match c {
+            '\\' => {
+                if chars.next() == Some('[') {
+                    chars.by_ref().find(|c| *c == ']');
+                }
+                PrototypeSlot::Reference
+            }
+            '+' => PrototypeSlot::ContainerReference,
+            '@' | '%' => PrototypeSlot::Rest,
+            _ => PrototypeSlot::Value,
+        });
+    }
+    out
+}
+
+/// Whether a prototype passes one of its arguments by reference.
+pub fn takes_by_reference(proto: &str) -> bool {
+    prototype_slots(proto).iter().any(|s| matches!(s, PrototypeSlot::Reference | PrototypeSlot::ContainerReference))
+}
+
+/// Whether a prototype makes its sub a named unary operator: one slot for
+/// one argument, optional or not (`$`, `_`, `;$`, `\@`, `+`). A parenless
+/// call of such a sub takes one argument and stops at the first operator
+/// that binds looser (`f $x, 2` is `f($x), 2`; `f $x < 3` is `f($x) < 3`).
+/// `proto` is the text between the parentheses.
 pub fn prototype_is_unary(proto: &str) -> bool {
-    let slots: String = proto.chars().filter(|c| !c.is_whitespace()).collect();
-    matches!(slots.strip_prefix(';').unwrap_or(&slots), "$" | "_")
+    let block_or_glob = proto.contains(['&', '*']);
+    matches!(prototype_slots(proto)[..], [slot] if slot != PrototypeSlot::Rest) && !block_or_glob
 }
 
 /// Whether a prototype takes a block first (`&`, `&;$`, `&@`): a parenless
@@ -644,11 +768,30 @@ pub fn glob_of_variable(name: &str) -> String {
     format!("*{}", name.get(1..).unwrap_or(""))
 }
 
+/// The variable of `glob` with the sigil `name` has (`$x`, `*y` → `$y`).
+pub fn variable_of_glob(name: &str, glob: &str) -> String {
+    format!("{}{}", name.get(..1).unwrap_or(""), glob.get(1..).unwrap_or(""))
+}
+
 /// Conventional constructor method name. Perl has no `new` keyword — this is
 /// pure convention, but it's the convention every framework and the inference
 /// rules ("`Class->new` returns `Class`") build on.
 pub fn is_constructor_name(name: &str) -> bool {
     name == "new"
+}
+
+/// The methods that say whether an object is of a class. Every class answers
+/// them from its parents, unless it has a method of that name itself.
+pub fn is_instance_test_name(name: &str) -> bool {
+    INSTANCE_TESTS.contains(&name)
+}
+
+pub const INSTANCE_TESTS: [&str; 2] = ["isa", "DOES"];
+
+/// The class every class inherits from without saying so: `isa` it holds of
+/// any object, whatever its class.
+pub fn is_universal_class(name: &str) -> bool {
+    name == "UNIVERSAL"
 }
 
 /// A sub whose leading underscore says it is its package's own business
@@ -762,17 +905,16 @@ impl Sigil {
     }
 }
 
-/// Whether a variable's sigil alone already says it holds `ty`: an array
-/// or hash whose type knows nothing past its container.
-pub fn sigil_states(sigil: char, ty: &crate::model::file_analysis::InferredType) -> bool {
-    use crate::model::file_analysis::InferredType;
-    match ty {
-        // A known key set isn't shown in the hint, so it adds nothing.
-        InferredType::HashRef | InferredType::HashWithKeys { .. } => sigil == Sigil::Hash.char(),
-        InferredType::ArrayRef => sigil == Sigil::Array.char(),
-        InferredType::Sequence(seq) => sigil == Sigil::Array.char() && seq.slots().is_empty(),
-        _ => false,
-    }
+/// Whether a variable's sigil alone already says it holds a `container` of
+/// which nothing more would be written.
+pub fn sigil_states(sigil: char, container: crate::model::file_analysis::BareContainer) -> bool {
+    use crate::model::file_analysis::BareContainer;
+    sigil
+        == match container {
+            BareContainer::Hash => Sigil::Hash,
+            BareContainer::Array => Sigil::Array,
+        }
+        .char()
 }
 
 /// How an `@_` unpack's variable takes its arguments: an array collects the
@@ -804,6 +946,13 @@ pub fn is_current_package_token(text: &str) -> bool {
 pub fn qualifier_names_a_package(qualifier: &str) -> bool {
     let core = qualifier.strip_prefix("CORE").is_some_and(|rest| rest.is_empty() || rest.starts_with(PERL_SEP));
     !(qualifier.is_empty() || qualifier == "SUPER" || core)
+}
+
+/// The builtin `name` calls when it reaches one through `CORE::`
+/// (`CORE::push` is `push`), else `name` as it is. `CORE::GLOBAL::push` is
+/// the sub a module put in the builtin's place, not the builtin.
+pub fn core_function(name: &str) -> &str {
+    name.strip_prefix("CORE::").unwrap_or(name)
 }
 
 /// The functions Perl defines under `namespace`: its built-ins under their
@@ -851,7 +1000,7 @@ impl CompileTimeToken {
 /// The library functions that do the same are plugin-declared
 /// (`ref_tag_functions()`).
 pub fn is_ref_builtin(name: &str) -> bool {
-    name == "ref"
+    core_function(name) == "ref"
 }
 
 /// A name that can be written as a method / sub call — a syntactically valid
@@ -948,10 +1097,10 @@ pub struct InvocantMark {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Invocant {
     Name(InvocantName),
-    /// A receiver EXPRESSION (a pack's `recv.m`, `obj->m`): its value is
-    /// whatever the bag types at its span, and its text is never a class
-    /// spelling, however much it looks like one (`self.x`).
-    Expr(InvocantName),
+    /// A receiver EXPRESSION (`f()->m`, a pack's `a.b.m`): its value is
+    /// whatever the bag types at its span. It holds no text: receivers
+    /// nest, so the texts of one chain add up to its length squared.
+    Expr,
     Bridged { plugin: String, token: String, match_mode: BridgedMatch },
     /// A plugin-routed token read off a VALUE at query time: the `key` mark
     /// the plugin `plugin` laid on the value at `value` (`docs/adr/brands.md`),
@@ -988,9 +1137,14 @@ impl Invocant {
         Invocant::Name(InvocantName::assume_canonical(s))
     }
 
-    /// A receiver expression, typed only by the bag at its span.
-    pub fn expr(s: impl Into<String>) -> Self {
-        Invocant::Expr(InvocantName::assume_canonical(s))
+    /// The receiver the source writes as `text`: a name where one token
+    /// names it, else an expression, whose text stays in the source.
+    pub fn written(text: &str, names: &NameSpellings) -> Self {
+        match InvocantText::parse(text) {
+            InvocantText::CurrentPackage | InvocantText::PositionalReceiver => Self::assume_canonical(text),
+            _ if is_bareword_class_name(text, names) => Self::assume_canonical(text),
+            _ => Invocant::Expr,
+        }
     }
 
     /// A plugin-routed token: `plugin` names the emitting plugin (provenance),
@@ -1004,13 +1158,25 @@ impl Invocant {
         Invocant::Bridged { plugin: plugin.into(), token: token.into(), match_mode }
     }
 
-    /// The ordinary receiver, or `None` when this is a plugin-bridged
-    /// token. Consumers that only handle real receivers (`$self->`,
-    /// `Class->`) bind through this and skip bridged tokens.
+    /// The receiver as the source spells it, where it is a name or a part
+    /// of a variable: `None` for an expression and for a plugin's token.
     pub fn as_name(&self) -> Option<&InvocantName> {
         match self {
-            Invocant::Name(n) | Invocant::Expr(n) | Invocant::Place { name: n, .. } => Some(n),
-            Invocant::Bridged { .. } | Invocant::Marked(_) => None,
+            Invocant::Name(n) | Invocant::Place { name: n, .. } => Some(n),
+            Invocant::Expr | Invocant::Bridged { .. } | Invocant::Marked(_) => None,
+        }
+    }
+
+    /// Whether the code writes the value or class the method runs on, so
+    /// its class is the code's claim: not the class the body itself runs on
+    /// (`__PACKAGE__`, `shift`), and not a plugin's token.
+    pub fn is_stated_by_code(&self) -> bool {
+        match self {
+            Invocant::Name(n) | Invocant::Place { name: n, .. } => {
+                matches!(n.classify(), InvocantText::Bareword(_) | InvocantText::Scalar(_))
+            }
+            Invocant::Expr => true,
+            Invocant::Bridged { .. } | Invocant::Marked(_) => false,
         }
     }
 
@@ -1018,24 +1184,12 @@ impl Invocant {
     pub fn place(&self) -> Option<&crate::model::file_analysis::Place> {
         match self {
             Invocant::Place { place, .. } => Some(place),
-            Invocant::Name(_) | Invocant::Expr(_) | Invocant::Bridged { .. } | Invocant::Marked(_) => None,
+            Invocant::Name(_) | Invocant::Expr | Invocant::Bridged { .. } | Invocant::Marked(_) => None,
         }
     }
 
     pub fn is_bridged(&self) -> bool {
         matches!(self, Invocant::Bridged { .. } | Invocant::Marked(_))
-    }
-
-    /// The raw text of the invocant — receiver text for `Name`, the token
-    /// for `Bridged`. A deliberate projection for peripheral string
-    /// consumers (completion display, dedup keys); resolution-bearing
-    /// callers match the variant instead.
-    pub fn text(&self) -> &str {
-        match self {
-            Invocant::Name(n) | Invocant::Expr(n) | Invocant::Place { name: n, .. } => n,
-            Invocant::Bridged { token, .. } => token,
-            Invocant::Marked(_) => "",
-        }
     }
 }
 
@@ -1141,10 +1295,41 @@ impl<'a> MethodToken<'a> {
     }
 }
 
+/// The name an anonymous sub's scope and symbol carry.
+pub const ANONYMOUS_SUB: &str = "(anon)";
+
+/// Whether a method token re-dispatches to the next class (`next::method`,
+/// `maybe::next::method`): a call of the method the enclosing sub is, which
+/// the token never names.
+pub fn is_next_method_token(token: &str) -> bool {
+    matches!(token, "next::method" | "maybe::next::method")
+}
+
 #[cfg(test)]
 mod tests {
     use super::{is_bareword_class_name, InvocantText, MethodToken, PERL_SPELLINGS};
     use crate::model::file_analysis::{ClassSpelling, NameSpellings};
+
+    #[test]
+    fn a_name_through_core_is_the_builtins() {
+        use super::core_function;
+        assert_eq!(core_function("CORE::push"), "push");
+        assert_eq!(core_function("push"), "push");
+        assert_eq!(core_function("Foo::push"), "Foo::push");
+        // The sub a module put in the builtin's place.
+        assert_ne!(core_function("CORE::GLOBAL::push"), "push");
+    }
+
+    #[test]
+    fn a_pattern_holds_code_where_perl_reads_it() {
+        use super::pattern_holds_code;
+        for code in ["(?{ 1 })", "a(??{ $r })", "(*{ 1 })", "[a](?{1})", r"\\(?{1})", "(?# note )(?{1})", r"[\]](?{1})", "[]a](?{1})", "[^]](?{1})", "[(?{1})", "[[:alpha:]](?{1})"] {
+            assert!(pattern_holds_code(code), "{code}");
+        }
+        for text in [r"\(?{", r"\\\(?{", "[(?{]", "[](?{]", r"[\](?{]", "(?# (?{ )", "(?:a)", "(a)?{2}", "", r"\"] {
+            assert!(!pattern_holds_code(text), "{text}");
+        }
+    }
 
     #[test]
     fn a_sub_name_states_its_role() {
@@ -1181,6 +1366,23 @@ mod tests {
             assert!(PERL_CONVENTIONS.runtime_functions(other).is_empty(), "{other:?}");
         }
         assert!(conventions_of("php").runtime_functions("CORE").is_empty());
+    }
+
+    #[test]
+    fn a_nearly_same_name_keeps_its_frame() {
+        let near = |a, b| super::nearly_same_name(a, b, &PERL_SPELLINGS);
+        assert!(near("PPI::Token::Subscript", "PPI::Structure::Subscript"));
+        assert!(near("B::Special", "B::SPECIAL"));
+        assert!(near("App::A::B::Row", "App::C::D::Row"));
+        for other in ["PPI::Token::Subscript", "PPI::Subscript", "XML::Token::Subscript", "PPI::Token::Structure"] {
+            assert!(!near("PPI::Token::Subscript", other), "{other}");
+        }
+    }
+
+    #[test]
+    fn the_ref_builtin_is_read_through_core() {
+        assert!(super::is_ref_builtin("ref") && super::is_ref_builtin("CORE::ref"));
+        assert!(!super::is_ref_builtin("Foo::ref") && !super::is_ref_builtin("CORE::GLOBAL::ref"));
     }
 
     #[test]

@@ -60,10 +60,3 @@ impl StoredRows {
         self.recording.remove(&(path.to_path_buf(), key.clone()));
     }
 }
-
-/// `PERL_LSP_NO_STORED_EQUATIONS=1`: every key reads its file, as before
-/// stored systems.
-pub fn stored_equations_off() -> bool {
-    static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *OFF.get_or_init(|| std::env::var_os("PERL_LSP_NO_STORED_EQUATIONS").is_some_and(|v| v != "0" && !v.is_empty()))
-}
