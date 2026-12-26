@@ -18,6 +18,8 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
+use super::settings::Instrument;
+
 /// Ghost-key capacity per cache. Fixed rather than 2x-live because live
 /// entry counts are byte-derived and vary 100x by language (cpp bags ~700 KB
 /// ⇒ ~180 entries under 128 MiB; Perl analyses tens of KB ⇒ thousands).
@@ -55,9 +57,8 @@ const ATTRIBUTION_REEMIT_MILLISECONDS: u64 = 60_000;
 fn attribution_reemit_interval() -> u64 {
     static I: OnceLock<u64> = OnceLock::new();
     *I.get_or_init(|| {
-        std::env::var("PERL_LSP_GHOST_REEMIT_MILLISECONDS")
-            .ok()
-            .and_then(|v| v.parse::<u64>().ok())
+        Instrument::GhostReemitMilliseconds
+            .number()
             .filter(|v| *v > 0)
             .unwrap_or(ATTRIBUTION_REEMIT_MILLISECONDS)
     })
@@ -78,11 +79,11 @@ enum Sink {
 
 fn sink() -> &'static Sink {
     static S: OnceLock<Sink> = OnceLock::new();
-    S.get_or_init(|| match std::env::var("PERL_LSP_GHOST_STATS") {
-        Err(_) => Sink::Off,
-        Ok(v) if v.is_empty() || v == "0" => Sink::Off,
-        Ok(v) if v == "1" || v.eq_ignore_ascii_case("true") => Sink::Stderr,
-        Ok(path) => Sink::File(path),
+    S.get_or_init(|| match Instrument::GhostStats.spelled() {
+        None => Sink::Off,
+        Some(v) if v.is_empty() || v == "0" => Sink::Off,
+        Some(v) if v == "1" || v.eq_ignore_ascii_case("true") => Sink::Stderr,
+        Some(path) => Sink::File(path),
     })
 }
 
@@ -101,7 +102,8 @@ pub fn enabled() -> bool {
 pub fn probe(name: &str) -> bool {
     static P: OnceLock<Vec<String>> = OnceLock::new();
     let list = P.get_or_init(|| {
-        std::env::var("PERL_LSP_PROBES")
+        Instrument::Probes
+            .spelled()
             .map(|v| v.split(',').map(|s| s.trim().to_string()).collect())
             .unwrap_or_default()
     });
@@ -231,6 +233,42 @@ pub fn count(tag: &str) {
     // AFTER the guard drops: the re-emit locks the same map, and this mutex
     // is not reentrant.
     maybe_reemit_attribution();
+    note_limit(tag, 1);
+}
+
+/// Ceilings on the counters under each of a few prefixes
+/// (`PERL_LSP_GHOST_LIMIT=hop.=900,work.steps=4000`), so a harness that knows
+/// how much work a run may do stops it the moment any count is past that,
+/// instead of waiting for it to finish or hit a wall. Each sum is one atomic
+/// beside the sharded maps: the maps are summed only at write.
+struct Limit {
+    prefix: String,
+    max: u64,
+    sum: AtomicU64,
+}
+
+fn limits() -> &'static [Limit] {
+    static L: OnceLock<Vec<Limit>> = OnceLock::new();
+    L.get_or_init(|| {
+        let Some(spelled) = Instrument::GhostLimit.spelled() else { return Vec::new() };
+        spelled
+            .split(',')
+            .filter_map(|one| {
+                let (prefix, max) = one.rsplit_once('=')?;
+                Some(Limit { prefix: prefix.to_string(), max: max.trim().parse().ok()?, sum: AtomicU64::new(0) })
+            })
+            .collect()
+    })
+}
+
+fn note_limit(tag: &str, n: u64) {
+    for l in limits() {
+        if tag.starts_with(&l.prefix) && l.sum.fetch_add(n, Ordering::Relaxed) + n > l.max {
+            eprintln!("ghost limit: the counters under `{}` passed {}", l.prefix, l.max);
+            // 3: neither a clean run (0), nor diagnostics (1), nor an error (2).
+            exit_flushed(3, "ghost-limit");
+        }
+    }
 }
 
 /// Process-start reference for the re-emit clock. An `Instant` cannot live in
@@ -280,6 +318,7 @@ pub fn count_by(tag: &str, n: u64) {
     scope_count(tag, n);
     with_shard(|s| bump(&mut s.counters, tag, n));
     maybe_reemit_attribution();
+    note_limit(tag, n);
 }
 
 // ---------------------------------------------------------------------------
@@ -656,17 +695,11 @@ thread_local! {
 }
 
 /// Attribute downstream `count_attributed` events to `tag` for this scope.
-pub struct Attribute(Option<&'static str>);
+pub struct Attribute(#[expect(dead_code, reason = "held for its drop")] super::hold::Held<Option<&'static str>>);
 
 impl Attribute {
     pub fn start(tag: &'static str) -> Self {
-        Attribute(ATTRIB.with(|a| a.replace(Some(tag))))
-    }
-}
-
-impl Drop for Attribute {
-    fn drop(&mut self) {
-        ATTRIB.with(|a| a.set(self.0));
+        Attribute(super::hold::hold(&ATTRIB, Some(tag)))
     }
 }
 
@@ -684,10 +717,7 @@ pub fn count_attributed(event: &str) {
 fn trace_every() -> u64 {
     static N: OnceLock<u64> = OnceLock::new();
     *N.get_or_init(|| {
-        std::env::var("PERL_LSP_GHOST_TRACE")
-            .ok()
-            .and_then(|v| v.parse::<u64>().ok())
-            .unwrap_or(0)
+        Instrument::GhostTrace.number().unwrap_or(0)
     })
 }
 
@@ -875,7 +905,10 @@ fn registry() -> &'static Mutex<Vec<Weak<GhostStats>>> {
 pub fn write_json() -> bool {
     use std::fmt::Write as _;
     let mut out = String::from("{\n");
-    let totals = merged();
+    let mut totals = merged();
+    if let Some(kb) = super::watchdog::peak_rss_kb() {
+        totals.counters.insert("memory.peak_kb".to_string(), kb);
+    }
 
     let c = &totals.counters;
     let _ = write!(out, "  \"counters\": {{");
@@ -982,12 +1015,7 @@ pub fn write_json() -> bool {
     let _ = write!(out, "{}}}\n}}\n", if cby.is_empty() { "" } else { "\n  " });
     drop(fc);
 
-    super::json_sink::write_if_requested_any(
-        "PERL_LSP_GHOST_JSON",
-        "PERL_LSP_GHOST_JSON_DIR",
-        "ghost",
-        &out,
-    )
+    super::json_sink::write_if_requested(super::json_sink::Sink::Ghost, &out)
 }
 
 /// Emit every live cache's report now. Wired to LSP shutdown (explicitly,
@@ -1397,19 +1425,17 @@ thread_local! {
     /// miss count have different denominators: most fetches are absorbed by
     /// the sweep memo and never pay a rehydrate. Only the miss site can say
     /// which misses the loop owns.
-    static ANCESTOR_WALK: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static ANCESTOR_WALK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Run `f` marked as the ancestor walk's candidate fetch.
 pub fn in_ancestor_walk<R>(f: impl FnOnce() -> R) -> R {
-    ANCESTOR_WALK.with(|c| c.set(c.get() + 1));
-    let out = f();
-    ANCESTOR_WALK.with(|c| c.set(c.get() - 1));
-    out
+    let _walking = super::hold::hold(&ANCESTOR_WALK, true);
+    f()
 }
 
 pub fn inside_ancestor_walk() -> bool {
-    ANCESTOR_WALK.with(|c| c.get()) > 0
+    ANCESTOR_WALK.get()
 }
 
 thread_local! {

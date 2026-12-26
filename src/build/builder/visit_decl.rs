@@ -1,14 +1,51 @@
 //! Declaration visitors: the `visit_node` dispatcher, ERROR recovery,
 //! packages/classes/subs, parameter extraction, variable decls and loops.
 
-use crate::model::file_analysis::SymbolFlags;
+use crate::model::file_analysis::{Invocant, SymbolFlags, Verdict};
+use crate::model::conventions::UNNAMED_PARAM;
+use super::demand::Way;
 use super::*;
+
+/// The most places a body's own unpacking lays out: an index is whatever
+/// the source writes (`$_[1000000]`).
+pub(super) const MAX_UNPACKED_PLACES: usize = 256;
+
+/// Put the parameter `name` at `place` among `params`. The places before it
+/// that nothing names hold a nameless one, as a signature writes them
+/// (`sub f ($, $x)`); a place already named keeps its first name.
+fn place_param(params: &mut Vec<ParamInfo>, place: usize, name: String, default: Option<String>, pass: ParamPass, binding_site: Option<Point>) {
+    if place >= MAX_UNPACKED_PLACES {
+        return;
+    }
+    let nameless = || ParamInfo {
+        name: UNNAMED_PARAM.into(),
+        default: None,
+        pass: ParamPass::Positional,
+        key: None,
+        invocant: Invocant::No,
+        binding_site: None,
+    };
+    if params.len() <= place {
+        params.resize_with(place + 1, nameless);
+    }
+    if params[place].name == UNNAMED_PARAM {
+        params[place] = ParamInfo { name, default, pass, key: None, invocant: Invocant::No, binding_site };
+    }
+}
 
 impl<'a> Builder<'a> {
     // ---- Main visitor ----
 
     pub(super) fn visit_node(&mut self, node: Node<'a>) {
         self.observe_deref(node);
+        if let Some(end) = crate::cst::bare_list_end_taken(node, self.source) {
+            self.take_arg_end(node, end);
+        }
+        if super::eval_text::runs_text(&self.syntax, node, self.source, || self.patterns_run_text_at(node)) {
+            self.record_run_text_writes(node);
+        } else if node.is(Kind::SubstitutionRegexp) {
+            self.record_replacement_writes(node);
+        }
         match node.kind_of() {
             Kind::PackageStatement => self.visit_package(node),
             Kind::ClassStatement => self.visit_class(node),
@@ -27,7 +64,17 @@ impl<'a> Builder<'a> {
                 }
             }
             Kind::RequireExpression => self.visit_require(node),
-            Kind::AssignmentExpression => self.visit_assignment(node),
+            // `undef %$r` empties what `$r` holds.
+            Kind::UndefExpression => {
+                if let Some(target) = node.elements().next().filter(|t| crate::cst::whole_referent(*t).is_some()) {
+                    self.record_referent_write(node, target, super::visit_calls::Assigned::Nothing, self.current_scope());
+                }
+                self.queue_children(node);
+            }
+            Kind::AssignmentExpression => {
+                let at = self.walk_tick();
+                self.visit_assignment(node, at)
+            }
 
             // A bare `{ ... }` statement is its own block node in this
             // grammar (no separate `block` child), so the `block` arm below
@@ -107,10 +154,6 @@ impl<'a> Builder<'a> {
                 }
                 self.queue_children(node);
             }
-            Kind::EvalExpression => {
-                self.record_string_eval_writes(node);
-                self.queue_children(node);
-            }
             Kind::ConditionalExpression => {
                 self.narrow_after_children(node, Builder::narrow_ternary);
             }
@@ -130,6 +173,7 @@ impl<'a> Builder<'a> {
                 self.push_builtin_ends(node);
                 self.narrow_assertion(node);
                 self.visit_function_call(node);
+                self.add_class_test_ref(node);
             }
             // A builtin called with no arguments and no parens (`die;`): the
             // word alone is the call. Inside a call it is the call's name,
@@ -141,15 +185,15 @@ impl<'a> Builder<'a> {
             // Built-in calls: abs($x), length($s), time(), etc.
             Kind::Func1opCallExpression | Kind::Func0opCallExpression => {
                 self.push_builtin_ends(node);
-                self.record_shift_or_pop(node);
-                if self.is_shift_call(node) {
-                    self.consume_arg_head(node);
+                if let Some(edit) = crate::cst::callee_word(node, self.source).and_then(crate::model::builtins::list_end_edit) {
+                    self.visit_array_edit_call(node, edit);
                 }
                 self.visit_func1op(node);
             }
             Kind::MethodCallExpression => {
                 self.narrow_assertion(node);
                 self.visit_method_call(node);
+                self.add_class_test_ref(node);
             }
 
             // Code-ref capture: `\&handler` or `\&Pkg::handler`.
@@ -163,6 +207,7 @@ impl<'a> Builder<'a> {
             Kind::HashElementExpression => self.visit_hash_element(node),
             Kind::SliceExpression | Kind::KeyvalExpression => {
                 self.visit_hash_slice(node);
+                self.record_slice_copy_out(node);
                 // A slice through a reference (`$h{n}->@{qw(a b)}`) makes it.
                 if let Some(b) = node.field(Field::Hashref) {
                     self.lay_vivify(b, crate::model::witnesses::RefRep::Hash, node);
@@ -214,7 +259,13 @@ impl<'a> Builder<'a> {
             }
             Kind::EqualityExpression | Kind::RelationalExpression => {
                 self.infer_comparison_type(node);
-                self.queue_children(node);
+                self.add_class_test_ref(node);
+                match self.isa_operands(node) {
+                    // The bare word after `isa` is a class's name, never a
+                    // call or a constant, and the test has named it.
+                    Some((object, class)) if class.is(Kind::Bareword) => self.queue_node(object),
+                    _ => self.queue_children(node),
+                }
             }
 
             // Unary operators
@@ -233,18 +284,28 @@ impl<'a> Builder<'a> {
             // bodies returns `Edge(Expression(refidx))`; finding
             // refidx requires the ref to exist, which requires the
             // walker to have visited the method-call expression.
-            // `next` / `last` / `redo` / `goto`: control leaves to a target
-            // the construct names, so evaluation never ends here.
-            Kind::LoopexExpression | Kind::GotoExpression => {
+            // `goto &f` is one: `f` runs in this sub's place.
+            // `next` / `last` / `redo` / `goto LABEL`: control leaves to a
+            // target the construct names, so evaluation never ends here.
+            Kind::LoopexExpression | Kind::GotoExpression | Kind::ReturnExpression => {
                 self.push_leave_effect(node);
-                self.queue_children(node);
-            }
-            Kind::ReturnExpression => {
-                self.push_leave_effect(node);
-                let body = crate::cst::nth_element(node, 0);
-                let body_span = Some(node_to_span(body.unwrap_or(node)));
-                let undef = body.is_none_or(|b| matches!(b.kind_of(), Kind::UndefExpression | Kind::StubExpression));
-                let scope = self.enclosing_sub_scope();
+                let Some(back) = crate::cst::handed_back(node) else {
+                    self.queue_children(node);
+                    return;
+                };
+                let (body_span, undef) = match back {
+                    crate::cst::HandedBack::Value(body) => (
+                        Some(node_to_span(body.unwrap_or(node))),
+                        body.is_none_or(|b| matches!(b.kind_of(), Kind::UndefExpression | Kind::StubExpression)),
+                    ),
+                    crate::cst::HandedBack::Unseen => (None, false),
+                };
+                // One that ends a block is a way out of that block's value
+                // (`eval_payload`), none of the sub's.
+                let scope = match self.returns_from(node) {
+                    Some(super::control::ReturnsFrom::Block(_)) => None,
+                    _ => self.enclosing_sub_scope(),
+                };
                 if let Some(scope) = scope {
                     let (arity_branch, may_pass) = self.arity_branch_at(node);
                     self.return_infos.push(ReturnInfo {
@@ -403,10 +464,7 @@ impl<'a> Builder<'a> {
 
             // Dedup: skip if a Sub/Method symbol already lands on this row
             // (recovered structurally above, or by an overlapping ERROR).
-            if self.symbols.iter().any(|s| {
-                matches!(s.kind, SymKind::Sub | SymKind::Method)
-                    && s.selection_span.start.row == row
-            }) {
+            if self.symbols.declared_on(row).any(|s| matches!(s.kind, SymKind::Sub | SymKind::Method)) {
                 continue;
             }
 
@@ -446,13 +504,8 @@ impl<'a> Builder<'a> {
     /// hard boundary: `{ package Inner; }` must not leak Inner to the
     /// statements that follow. The block is a region of the namespace lane,
     /// so a statement-form package inside it ends at its close; the
-    /// walk-time package name is restored on exit.
-    pub(super) fn walk_block_package_scoped(&mut self, node: Node<'a>) {
-        self.walk_block_package_scoped_then(node, |_| {});
-    }
-
-    /// `walk_block_package_scoped`, with `work` run after the package context
-    /// is restored — the block-scope arm closes its lexical scope there.
+    /// walk-time package name is restored on exit, and `work` runs after it:
+    /// the block-scope arm closes its lexical scope there.
     pub(super) fn walk_block_package_scoped_then(
         &mut self,
         node: Node<'a>,
@@ -694,29 +747,17 @@ impl<'a> Builder<'a> {
         // Extract params
         let mut params = self.extract_params(node);
 
-        // Invocant detection for Perl-native subs:
-        //   * `method foo { ... }` (v5.38) is always a method — first
-        //     positional is the invocant.
-        //   * Regular `sub` bodies use two Perl-native signals:
-        //       - first positional named `$self`/`$class`/`$this`/`$proto`
-        //       - or the enclosing package is a class (a sub in a class is,
-        //         by Perl OO convention, a method)
-        //     Either triggers invocant marking; name stays free so the
-        //     user can call it `$c`/`$ctx`/whatever.
-        // Framework-specific invocant markers (`as_invocant_params` from
-        // a plugin) stack on top via EmittedParam → ParamInfo.
-        // The class convention alone is decided post-walk
-        // (`mark_method_invocants`): whether the package is a class
-        // (a later `bless` or `use parent` decides it), and whether the
-        // sub is a plain helper, called only as a function.
-        let mut method_or_helper = false;
+        // A `method`'s first parameter is its invocant. A named sub's is a
+        // guess, settled post-walk (`guess_invocants`) with what the file
+        // says of it (a name that says invocant, a class package, a plain
+        // call) and asked of its body where it is read. A plugin's
+        // invocant markers (`as_invocant_params`) arrive stated through
+        // EmittedParam → ParamInfo.
+        let mut name_says_invocant = false;
         if let Some(first) = params.first_mut() {
-            let name_says_invocant =
-                crate::model::conventions::is_conventional_invocant_name(&first.name);
-            if is_method || name_says_invocant {
-                first.is_invocant = true;
-            } else if first.name.starts_with('$') {
-                method_or_helper = true;
+            name_says_invocant = crate::model::conventions::is_conventional_invocant_name(&first.name);
+            if is_method {
+                first.invocant = Invocant::Stated;
             }
         }
 
@@ -778,24 +819,23 @@ impl<'a> Builder<'a> {
                 );
                 // The receiver `method` supplies: no binding site names it,
                 // so `flag_receiver_symbols` cannot reach it.
-                self.symbols[self_id.0 as usize].flags |= SymbolFlags::RECEIVER;
-                self.push_type_constraint(TypeConstraint {
-                    variable: "$self".to_string(),
-                    scope: self.current_scope(),
-                    inferred_type: InferredType::ClassName(pkg),
-                    constraint_span: span,
-                });
+                self.symbols.edit(self_id, |s| *s.flags |= SymbolFlags::RECEIVER);
+                self.push_type_constraint(TypeConstraint::stated("$self".to_string(), self.current_scope(), span, StatedType::class(pkg)));
             }
         }
 
-        // Detect first-param-is-self pattern
-        self.detect_first_param_type(&params, node, package.clone());
-        if let (true, Some(package)) = (method_or_helper, package) {
+        // `method` supplies its invocant; any other sub's first argument is
+        // one only when the sub is called as a method, which is guessed
+        // post-walk and decided where it is read (`guess_invocants`).
+        if is_method {
+            self.detect_first_param_type(&params, node, package.clone());
+        } else if let Some(package) = package {
             self.method_or_helper_subs.push(MethodOrHelperSub {
                 sub_id,
                 scope: self.current_scope(),
                 span: node_to_span(node),
                 package,
+                named_invocant: name_says_invocant,
             });
         }
 
@@ -844,12 +884,12 @@ impl<'a> Builder<'a> {
         if let Some(pos) = modifier_pos {
             if let Some(p) = params.get_mut(pos) {
                 if p.name.starts_with('$') {
-                    p.is_invocant = true;
+                    p.invocant = Invocant::Stated;
                 }
             }
         }
         let sub_id = self.ensure_anon_sub_symbol(node, &params);
-        self.push_callable_scope(ScopeKind::Sub { name: "(anon)".into() }, node, sub_id);
+        self.push_callable_scope(ScopeKind::Sub { name: crate::model::conventions::ANONYMOUS_SUB.into() }, node, sub_id);
         let input = HashKeyOwner::AnonInput { callable: sub_id, slot: crate::model::file_analysis::InputSlot::Named };
         self.record_signature_params(node, &params, Some(input));
         self.detect_first_param_type(&params, node, self.current_package.clone());
@@ -892,24 +932,18 @@ impl<'a> Builder<'a> {
                     // A `return` already minted its own arm. A postfix
                     // `return undef if $x` is a `postfix_conditional_expression`,
                     // which is right: the sub can still fall past it.
-                    if expr.is(Kind::ReturnExpression) {
+                    if crate::cst::handed_back(expr).is_some() {
                         continue;
                     }
                     let runs = self.demands_at(expr);
-                    for (way, runs) in self.ways_out(expr, runs) {
-                        let demand = ArmDemand { runs, reads: self.scalar_reads(way) };
-                        match way.kind_of() {
-                            Kind::UndefExpression => {
-                                arms.push(TailArm::Undef(node_to_span(way), UndefArm::Scalar, demand))
+                    for (way, demand) in self.ways_out(expr, runs) {
+                        arms.push(match way {
+                            Way::Undef(at, spelling) => TailArm::Undef(node_to_span(at), spelling, demand),
+                            Way::Value(value) => {
+                                self.emit_expr_witness(value);
+                                TailArm::Value(node_to_span(value), demand)
                             }
-                            Kind::StubExpression => {
-                                arms.push(TailArm::Undef(node_to_span(way), UndefArm::EmptyList, demand))
-                            }
-                            _ => {
-                                self.emit_expr_witness(way);
-                                arms.push(TailArm::Value(node_to_span(way), demand))
-                            }
-                        }
+                        });
                     }
                 }
                 Kind::ConditionalStatement => {
@@ -971,7 +1005,7 @@ impl<'a> Builder<'a> {
             return *id;
         }
         let sym_id = self.add_symbol(
-            "(anon)".into(),
+            crate::model::conventions::ANONYMOUS_SUB.into(),
             SymKind::Sub,
             span,
             self.sub_keyword_span(node).unwrap_or(span),
@@ -986,8 +1020,8 @@ impl<'a> Builder<'a> {
             },
         );
         // Not a nameable entity — resolvable, never listed.
-        self.presentation_mut(sym_id).hide_in_outline = true;
-        self.symbols[sym_id.0 as usize].flags |= crate::model::file_analysis::SymbolFlags::ANONYMOUS;
+        self.symbols.edit(sym_id, |s| s.presentation.hide_in_outline = true);
+        self.symbols.edit(sym_id, |s| *s.flags |= crate::model::file_analysis::SymbolFlags::ANONYMOUS);
         if let Some(key) = key {
             self.anon_sub_symbols.insert(key, sym_id);
         }
@@ -1022,18 +1056,20 @@ impl<'a> Builder<'a> {
 
         // Fallback: scan body for shift, @_, and $_[N] patterns
         if let Some(body) = sub_node.field(Field::Body) {
-            let mut shift_params: Vec<ParamInfo> = Vec::new();
+            // Each parameter sits at the place of the argument it binds, as a
+            // call counts them: `pulled` are the ones already shifted off.
+            let mut params: Vec<ParamInfo> = Vec::new();
+            let mut pulled = 0;
 
             for stmt in crate::cst::NodeExt::elements(&body) {
-                let assign = if stmt.is(Kind::ExpressionStatement) {
-                    crate::cst::nth_element(stmt, 0).filter(|n| n.is(Kind::AssignmentExpression))
-                } else if stmt.is(Kind::AssignmentExpression) {
-                    Some(stmt)
-                } else {
-                    None
-                };
-                let assign = match assign {
+                let expr = if stmt.is(Kind::ExpressionStatement) { crate::cst::nth_element(stmt, 0) } else { Some(stmt) };
+                let assign = match expr.filter(|n| n.is(Kind::AssignmentExpression)) {
                     Some(a) => a,
+                    // `shift;` takes an argument nothing names.
+                    None if expr.is_some_and(|e| self.is_shift_call(e)) => {
+                        pulled += 1;
+                        continue;
+                    }
                     // A statement that leaves `@_` alone consumes no argument,
                     // so the next `shift` still binds the same position.
                     None if !self.touches_args(stmt) => continue,
@@ -1048,32 +1084,25 @@ impl<'a> Builder<'a> {
                     let whole = args.is(Kind::Array) && crate::cst::names_arg_array(args, self.source);
                     let rest = crate::cst::collects_arg_rest(right, self.source);
                     let left = assign.field(Field::Left);
-                    let vars = left.map(|l| self.collect_vars_from_decl(l)).unwrap_or_default();
+                    let vars = left.map(|l| self.unpacked_targets(l)).unwrap_or_default();
                     // A scalar takes a list's last element, never the rest.
                     let collects = match (rest, vars.as_slice()) {
                         (Some(crate::cst::ArgRest::Hash), [_]) => true,
-                        (Some(crate::cst::ArgRest::List), [(name, _)]) => {
+                        (Some(crate::cst::ArgRest::List), [Some((name, _))]) => {
                             crate::model::conventions::unpacked_param_pass(name) != ParamPass::Positional
                         }
                         _ => false,
                     };
                     if whole || collects {
-                        let at_params: Vec<ParamInfo> = vars
-                            .into_iter()
-                            .map(|(name, span)| {
-                                let pass = match rest {
-                                    Some(crate::cst::ArgRest::Hash) => ParamPass::RestNamed,
-                                    _ => crate::model::conventions::unpacked_param_pass(&name),
-                                };
-                                ParamInfo { name, default: None, pass, key: None, is_invocant: false, binding_site: Some(span.start) }
-                            })
-                            .collect();
-                        // Combine any preceding shift params with @_ params
-                        if !shift_params.is_empty() {
-                            shift_params.extend(at_params);
-                            return shift_params;
+                        for (i, var) in vars.into_iter().enumerate() {
+                            let Some((name, span)) = var else { continue };
+                            let pass = match rest {
+                                Some(crate::cst::ArgRest::Hash) => ParamPass::RestNamed,
+                                _ => crate::model::conventions::unpacked_param_pass(&name),
+                            };
+                            place_param(&mut params, pulled + i, name, None, pass, Some(span.start));
                         }
-                        return at_params;
+                        return params;
                     }
 
                     // Pattern: my ($a, $b, ...) = (shift, shift, ...) — Mojo's
@@ -1086,48 +1115,27 @@ impl<'a> Builder<'a> {
                         .and_then(|r| self.list_element_nodes(r));
                     let all_shifts = rhs_elems
                         .is_some_and(|elems| !elems.is_empty() && elems.iter().all(|c| self.is_shift_call(*c)));
-                    if all_shifts {
-                        if let Some(left) = assign.field(Field::Left) {
-                            let list_params: Vec<ParamInfo> = self.collect_vars_from_decl(left)
-                                .into_iter()
-                                .map(|(name, span)| {
-                                    let pass = crate::model::conventions::unpacked_param_pass(&name);
-                                    ParamInfo { name, default: None, pass, key: None, is_invocant: false, binding_site: Some(span.start) }
-                                })
-                                .collect();
-                            if !list_params.is_empty() {
-                                shift_params.extend(list_params);
-                                return shift_params;
-                            }
+                    if all_shifts && !vars.is_empty() {
+                        for (i, var) in vars.into_iter().enumerate() {
+                            let Some((name, span)) = var else { continue };
+                            let pass = crate::model::conventions::unpacked_param_pass(&name);
+                            place_param(&mut params, pulled + i, name, None, pass, Some(span.start));
                         }
+                        return params;
                     }
 
                     // Pattern: my $var = shift; or my $var = shift || default; or my $var = shift // default;
                     // The declared variable's own token binds either form.
-                    let binding_site = assign
-                        .field(Field::Left)
-                        .and_then(|l| self.collect_vars_from_decl(l).into_iter().next())
-                        .map(|(_, span)| span.start);
+                    let binding_site = vars.into_iter().next().flatten().map(|(_, span)| span.start);
                     if let Some((var_name, default)) = self.extract_shift_param(assign, right) {
-                        shift_params.push(ParamInfo {
-                            name: var_name,
-                            default,
-                            pass: ParamPass::Positional,
-                            key: None, is_invocant: false,
-                            binding_site,
-                        });
+                        place_param(&mut params, pulled, var_name, default, ParamPass::Positional, binding_site);
+                        pulled += 1;
                         continue;
                     }
 
-                    // Pattern: my $var = $_[N];
-                    if let Some(var_name) = self.extract_subscript_param(assign, right) {
-                        shift_params.push(ParamInfo {
-                            name: var_name,
-                            default: None,
-                            pass: ParamPass::Positional,
-                            key: None, is_invocant: false,
-                            binding_site,
-                        });
+                    // Pattern: my $var = $_[N]; it leaves `@_` as it was.
+                    if let Some((var_name, n)) = self.extract_subscript_param(assign, right) {
+                        place_param(&mut params, pulled + n, var_name, None, ParamPass::Positional, binding_site);
                         continue;
                     }
                 }
@@ -1138,13 +1146,20 @@ impl<'a> Builder<'a> {
                     break;
                 }
             }
-
-            if !shift_params.is_empty() {
-                return shift_params;
-            }
+            return params;
         }
 
         Vec::new()
+    }
+
+    /// The variables a parameter unpack declares, by place: `None` where the
+    /// list drops its argument (`my (undef, $x) = @_`).
+    fn unpacked_targets(&self, left: Node<'a>) -> Vec<Option<(String, Span)>> {
+        let var = |n: Node<'a>| self.collect_vars_from_decl(n).into_iter().next();
+        match self.lhs_list_elements(left) {
+            Some(targets) => targets.into_iter().map(var).collect(),
+            None => var(left).into_iter().map(Some).collect(),
+        }
     }
 
     /// Extract a shift-based parameter: `my $var = shift` or `my $var = shift || default`.
@@ -1177,11 +1192,11 @@ impl<'a> Builder<'a> {
         Some((var_name, default))
     }
 
-    /// Extract a $_[N]-based parameter: `my $var = $_[N]`.
-    pub(super) fn extract_subscript_param(&self, assign: Node<'a>, right: Node<'a>) -> Option<String> {
-        crate::cst::arg_slot_index(right, self.source)?;
+    /// Extract a $_[N]-based parameter: `my $var = $_[N]`, with its `N`.
+    pub(super) fn extract_subscript_param(&self, assign: Node<'a>, right: Node<'a>) -> Option<(String, usize)> {
+        let index = crate::cst::arg_slot_index(right, self.source)?.utf8_text(self.source).ok()?.parse().ok()?;
         let left = assign.field(Field::Left)?;
-        self.get_var_text_from_lhs(left)
+        Some((self.get_var_text_from_lhs(left)?, index))
     }
 
     /// A `shift` of the argument array: bare, `shift()`, or `shift @_`.
@@ -1189,32 +1204,23 @@ impl<'a> Builder<'a> {
         crate::cst::shifts_arg_array(node, self.source)
     }
 
-    /// `shift @q` / `pop @q` takes a slot off the array it names.
-    fn record_shift_or_pop(&mut self, node: Node<'a>) {
-        let Some(edit) = node.child(0).and_then(|k| k.utf8_text(self.source).ok()).and_then(crate::model::builtins::list_end_edit) else { return };
-        let Some(array) = crate::cst::nth_element(node, 0) else { return };
-        self.record_list_edit(node, array, edit, &[]);
-    }
-
     /// Whether `node` reads or hands on the sub's argument array: `@_` or
     /// `$_[N]` by name, a bare `shift` / `pop` (which default to it), and
-    /// `&f;` / `goto &f` (which pass it on). Perl has no other way to.
+    /// `&f;` / `goto &f` (which pass it on). Perl has no other way to. A
+    /// callable written in `node` has an argument array of its own.
     fn touches_args(&self, node: Node<'a>) -> bool {
         let mut stack = vec![node];
         while let Some(n) = stack.pop() {
             let hit = match n.kind_of() {
                 Kind::Array | Kind::ContainerVariable => crate::cst::names_arg_array(n, self.source),
                 Kind::GotoExpression => true,
-                Kind::FunctionCallExpression => {
-                    n.field(Field::Arguments).is_none()
-                        && n.utf8_text(self.source).is_ok_and(|t| t.starts_with('&') && !t.ends_with(')'))
-                }
-                _ => crate::cst::is_bare_call_of(n, self.source, "shift") || crate::cst::is_bare_call_of(n, self.source, "pop"),
+                Kind::FunctionCallExpression => crate::cst::hands_args_on(n, self.source),
+                _ => crate::cst::bare_list_end_taken(n, self.source).is_some(),
             };
             if hit {
                 return true;
             }
-            stack.extend(crate::cst::NodeExt::elements(&n));
+            stack.extend(crate::cst::NodeExt::elements(&n).filter(|c| !crate::cst::is_callable_boundary(c.kind_of())));
         }
         false
     }
@@ -1226,7 +1232,7 @@ impl<'a> Builder<'a> {
                 match param.kind_of() {
                     Kind::MandatoryParameter => {
                         if let Some(var) = self.first_var_child(param) {
-                            params.push(ParamInfo { name: var, default: None, pass: ParamPass::Positional, key: None, is_invocant: false, binding_site: Some(param.start_position()) });
+                            params.push(ParamInfo { name: var, default: None, pass: ParamPass::Positional, key: None, invocant: Invocant::No, binding_site: Some(param.start_position()) });
                         }
                     }
                     Kind::OptionalParameter => {
@@ -1239,7 +1245,7 @@ impl<'a> Builder<'a> {
                             .and_then(|d| d.utf8_text(self.source).ok())
                             .map(|s| s.to_string());
                         if let Some(name) = var {
-                            params.push(ParamInfo { name, default, pass: ParamPass::Positional, key: None, is_invocant: false, binding_site: Some(param.start_position()) });
+                            params.push(ParamInfo { name, default, pass: ParamPass::Positional, key: None, invocant: Invocant::No, binding_site: Some(param.start_position()) });
                         }
                     }
                     Kind::NamedParameter => {
@@ -1248,18 +1254,18 @@ impl<'a> Builder<'a> {
                                 .and_then(|d| d.utf8_text(self.source).ok())
                                 .map(|s| s.to_string());
                             let key = Some(crate::model::conventions::PERL_SPELLINGS.strip_sigils(&name).to_string());
-                            params.push(ParamInfo { name, default, pass: ParamPass::Named, key, is_invocant: false, binding_site: Some(param.start_position()) });
+                            params.push(ParamInfo { name, default, pass: ParamPass::Named, key, invocant: Invocant::No, binding_site: Some(param.start_position()) });
                         }
                     }
                     Kind::SlurpyParameter => {
                         if let Some(var) = self.first_var_child(param) {
                             let pass = slurpy_pass(param);
-                            params.push(ParamInfo { name: var, default: None, pass, key: None, is_invocant: false, binding_site: Some(param.start_position()) });
+                            params.push(ParamInfo { name: var, default: None, pass, key: None, invocant: Invocant::No, binding_site: Some(param.start_position()) });
                         }
                     }
                     Kind::Scalar | Kind::Array | Kind::Hash => {
                         if let Ok(text) = param.utf8_text(self.source) {
-                            params.push(ParamInfo { name: text.to_string(), default: None, pass: slurpy_pass(param), key: None, is_invocant: false, binding_site: Some(param.start_position()) });
+                            params.push(ParamInfo { name: text.to_string(), default: None, pass: slurpy_pass(param), key: None, invocant: Invocant::No, binding_site: Some(param.start_position()) });
                         }
                     }
                     _ => {}
@@ -1302,12 +1308,19 @@ impl<'a> Builder<'a> {
                                     node_to_span(var),
                                     SymbolDetail::Variable { sigil, decl_kind, initializer: crate::model::file_analysis::Initializer::Opaque, keys_of: None },
                                 );
-                                self.symbols[id.0 as usize].in_force = Some(param_node.end_position());
-                                // TODO(arg-window-writes): a slurpy parameter is the window's
-                                // tail from `slot` on — a `Passed` slice the producer mints here,
-                                // never a branch at the reader.
+                                let from = param_node.end_position();
+                                self.symbols.edit(id, |s| *s.in_force = Some(from));
+                                // TODO(slurpy-parameter): a slurpy parameter is the window's
+                                // tail from `slot` on: a `Tail(slot)` read of `@_` minted here,
+                                // never a branch at the reader. Owner: the unification stack.
+                                // TODO(named-parameter-default): `:$s = D` gives the
+                                // parameter no type. Rule: it holds what a call passes
+                                // by its key (open until TODO(named-arg-binding) binds
+                                // it), or `D` where no call names it, read as a
+                                // positional default is (`push_param_slot`). Owner: the
+                                // whole-program epic, with TODO(named-arg-binding).
                                 if p.pass == ParamPass::Positional {
-                                    self.push_param_slot(&p.name, scope, slot, param_node.start_position());
+                                    self.push_param_slot(&p.name, scope, slot, param_node, var);
                                 }
                                 if p.pass.takes_position() {
                                     slot += 1;
@@ -1338,20 +1351,47 @@ impl<'a> Builder<'a> {
         // Legacy params: they'll be picked up as normal variable_declaration nodes
     }
 
-    /// Parameter `name` of the callable owning `scope` is `@_`'s slot `slot`,
-    /// bound at `at`: it holds what the window holds there, so a call's
-    /// argument reaches it as it reaches an `@_` unpack.
-    fn push_param_slot(&mut self, name: &str, scope: ScopeId, slot: u32, at: Point) {
-        use crate::model::witnesses::{ProjectionStep, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
-        self.push_witness(Witness {
-            attachment: WitnessAttachment::Variable { name: name.to_string(), scope },
-            source: WitnessSource::Builder("signature_param".into()),
-            payload: WitnessPayload::Projected {
-                base: WitnessAttachment::Variable { name: crate::model::conventions::ARGUMENT_ARRAY.into(), scope },
-                step: ProjectionStep::ArrayIndex(slot as i32),
-            },
-            span: Span { start: at, end: at },
-        });
+    /// Parameter `name` of the callable owning `scope`, declared by `param`
+    /// at its variable `var`, is `@_`'s slot `slot`: it holds what the
+    /// window holds there, so a call's argument reaches it as it reaches an
+    /// `@_` unpack, or its default where the call leaves it out.
+    fn push_param_slot(&mut self, name: &str, scope: ScopeId, slot: u32, param: Node<'a>, var: Node<'a>) {
+        use crate::cst::AssignOp;
+        use crate::model::file_analysis::EntryGives;
+        use crate::model::witnesses::{ListEntry, ProjectionStep, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        let w = |attachment, payload, span| Witness { attachment, source: WitnessSource::Builder("signature_param".into()), payload, span };
+        let window = |step| WitnessPayload::Projected {
+            base: WitnessAttachment::Variable { name: crate::model::conventions::ARGUMENT_ARRAY.into(), scope },
+            step,
+        };
+        let (at, passed) = (node_to_span(param), node_to_span(var));
+        let payload = match param.field(Field::Default) {
+            None => window(ProjectionStep::ArrayIndex(slot as i32)),
+            // `$x //= D` is `$x // D` of the argument: what was passed
+            // stands on the variable's own token.
+            Some(default) if matches!(crate::cst::assign_op(param), Some(AssignOp::OrElse | AssignOp::DefinedOr)) => {
+                self.push_witness(w(WitnessAttachment::Expr(passed), window(ProjectionStep::ArrayIndex(slot as i32)), passed));
+                self.push_fallback_arms(at, (WitnessPayload::Edge(WitnessAttachment::Expr(passed)), passed), default);
+                WitnessPayload::Edge(WitnessAttachment::Expr(at))
+            }
+            // `$x = D` is the first value of `(@_[slot..], D)`: an argument
+            // passed, undef among them, stands before the default, which
+            // runs only where none is.
+            Some(default) => {
+                self.emit_expr_witness(default);
+                // `= @$k` holds what the scalar it fills reads of `@$k`.
+                let clause = Span { start: passed.end, end: at.end };
+                let value = self.slot_value(default);
+                let entry = |of, gives| ListEntry { value: WitnessAttachment::Expr(of), gives };
+                let list = vec![entry(passed, EntryGives::List), entry(clause, EntryGives::OneIfReached)];
+                self.push_witness(w(WitnessAttachment::Expr(clause), value, node_to_span(default)));
+                self.push_witness(w(WitnessAttachment::Expr(passed), window(ProjectionStep::Tail(slot)), passed));
+                self.push_witness(w(WitnessAttachment::Expr(at), WitnessPayload::Tuple(list), at));
+                WitnessPayload::Projected { base: WitnessAttachment::Expr(at), step: ProjectionStep::ArrayIndex(0) }
+            }
+        };
+        let start = Span { start: at.start, end: at.start };
+        self.push_witness(w(WitnessAttachment::Variable { name: name.to_string(), scope }, payload, start));
     }
 
     /// Apply plugin `param_types()` rules to a sub declaration: for every rule
@@ -1405,12 +1445,7 @@ impl<'a> Builder<'a> {
                 // PluginLoad facts, which then also decide whether the
                 // static type is needed at all: a bag holding both would
                 // let the class claim outvote the gathered shape.
-                self.loader_config_params.push(crate::model::file_analysis::LoaderConfigParam {
-                    variable,
-                    scope,
-                    in_role,
-                    fallback: InferredType::ClassName(class),
-                });
+                self.loader_config_params.push(crate::model::file_analysis::LoaderConfigParam::stated(variable, scope, in_role, StatedType::class(class)));
                 continue;
             }
             let Some(package) = self.current_package.clone() else { continue };
@@ -1419,7 +1454,7 @@ impl<'a> Builder<'a> {
                 source: crate::model::witnesses::WitnessSource::Builder("param_types".into()),
                 payload: crate::model::witnesses::WitnessPayload::Where {
                     question: Box::new(crate::model::file_analysis::Question::Isa { class: package, ancestor: in_role }),
-                    then: Box::new(crate::model::witnesses::WitnessPayload::InferredType(InferredType::ClassName(class))),
+                    then: Box::new(StatedType::class(class).into()),
                     otherwise: None,
                 },
                 span: Span { start: span.start, end: span.start },
@@ -1471,7 +1506,7 @@ impl<'a> Builder<'a> {
         // correct param as the invocant.
         let invocant = params
             .iter()
-            .find(|p| p.is_invocant && p.name.starts_with('$'));
+            .find(|p| p.is_invocant() && p.name.starts_with('$'));
         let invocant = match invocant {
             Some(p) => p.clone(),
             None => return,
@@ -1479,38 +1514,40 @@ impl<'a> Builder<'a> {
 
         if let Some(pkg) = package {
             let (scope, span) = (self.current_scope(), node_to_span(node));
-            self.push_invocant_type(&invocant, pkg, scope, span);
+            self.push_invocant_type(&invocant, pkg, scope, span, None);
         }
     }
 
     /// Type `invocant` (and the head of `@_`'s window) as the class the sub
     /// at `span` is called on. Nothing states it, so it is also an assumed
     /// bound on the parameter: a guard there tests what a caller passed,
-    /// never the guess (docs/adr/declared-bounds.md §Assumed bounds).
-    pub(super) fn push_invocant_type(&mut self, invocant: &ParamInfo, pkg: String, scope: ScopeId, span: Span) {
-        use crate::model::witnesses::{BoundType, Evidence, Extent, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
-        let head = InferredType::FirstParam { package: pkg };
+    /// never the guess (docs/adr/declared-bounds.md §Assumed bounds). Under
+    /// a `guess`, the value holds only where the sub reads as a method
+    /// (`Question::ReadsAsMethod`).
+    pub(super) fn push_invocant_type(&mut self, invocant: &ParamInfo, pkg: String, scope: ScopeId, span: Span, guess: Option<InvocantSaid>) {
+        use crate::model::witnesses::{Evidence, Extent, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        let head = StatedType::first_param(pkg);
         // Anchored at the invocant's binding token: the declaration's
         // own write marker retires only what lies strictly before it.
         let at = invocant
             .binding_site
             .map(|p| Span { start: p, end: p })
             .unwrap_or(span);
-        self.push_type_constraint(TypeConstraint {
-            variable: invocant.name.clone(),
-            scope,
-            constraint_span: at,
-            inferred_type: head.clone(),
-        });
+        let value = WitnessPayload::from(head.clone());
+        self.push_value_witness(invocant.name.clone(), scope, at.start, super::infra::guessed(value, None, guess));
         self.push_witness(Witness {
             attachment: WitnessAttachment::Variable { name: invocant.name.clone(), scope },
             source: WitnessSource::Builder("assumed_invocant".into()),
-            payload: WitnessPayload::Bound { ty: BoundType::Type(head.clone()), evidence: Evidence::Assumed, extent: Extent::Entry },
+            payload: super::infra::guessed(
+                WitnessPayload::Bound { ty: head.clone().into(), evidence: Evidence::Assumed, extent: Extent::Entry },
+                None,
+                guess,
+            ),
             span: Span { start: at.start, end: at.start },
         });
         // `@_`'s argument window for this scope, headed by the same
         // invocant, laid after the walk with the scopes that have none.
-        self.arg_window_seeds.push((scope, span, vec![head]));
+        self.arg_window_seeds.push((scope, span, vec![head], guess));
     }
 
     /// Whether `pkg`'s sub `name` is a plain function, which is what decides
@@ -1526,64 +1563,78 @@ impl<'a> Builder<'a> {
     /// The names this file calls as methods.
     pub(super) fn method_call_names(&self) -> std::collections::HashSet<&str> {
         self.refs
-            .iter()
+            .every()
             .filter(|r| matches!(r.kind, RefKind::MethodCall { .. }))
             .map(|r| crate::model::conventions::MethodToken::parse(&r.target_name).name())
             .collect()
     }
 
-    /// Post-walk: a sub whose first parameter only the package convention
-    /// calls the invocant is a method when its package is a class
-    /// (`PackageFacts::is_class`, the rule `@_`'s head uses) and it is not
-    /// a plain helper.
-    pub(super) fn mark_method_invocants(&mut self) {
+    /// Post-walk: every named sub of a package guesses that its first
+    /// argument is its invocant, with what the file says of how it is
+    /// called (`InvocantSaid`); the read decides (`Question::ReadsAsMethod`).
+    pub(super) fn guess_invocants(&mut self) {
         let pending = std::mem::take(&mut self.method_or_helper_subs);
-        let mut settled = Vec::new();
+        let mut guessed = Vec::new();
         {
             let facts = self.package_facts();
             let method_names = self.method_call_names();
             for c in pending {
                 let name = &self.symbols[c.sub_id.0 as usize].name;
                 let class_pkg = facts.get(&c.package).is_some_and(PackageFacts::is_class);
-                if class_pkg && !self.is_plain_helper(&c.package, name, &method_names) {
-                    settled.push(c);
-                }
+                // A name that says invocant is taken at its word, as a
+                // `$self` called as a function still names one.
+                let said = if c.named_invocant {
+                    InvocantSaid::Name
+                } else if self.is_plain_helper(&c.package, name, &method_names) {
+                    InvocantSaid::Function
+                } else {
+                    InvocantSaid::Unsaid { local_class: class_pkg }
+                };
+                guessed.push((c, said));
             }
         }
-        for c in settled {
-            let SymbolDetail::Sub { params, .. } = &mut self.symbols[c.sub_id.0 as usize].detail else {
+        for (c, said) in guessed {
+            let SymbolDetail::Sub { params, .. } = &self.symbols[c.sub_id.0 as usize].detail else {
                 continue;
             };
-            let Some(first) = params.first_mut() else { continue };
-            first.is_invocant = true;
-            let invocant = first.clone();
-            self.push_invocant_type(&invocant, c.package, c.scope, c.span);
+            let Some(mut invocant) = params.first().filter(|p| p.name.starts_with('$')).cloned() else { continue };
+            // A sub the file says is plain has none. The rest are asked
+            // where they are read, so the build places no call's keys by
+            // one.
+            invocant.invocant = match said.verdict() {
+                Verdict::No => Invocant::No,
+                Verdict::Yes => Invocant::Guessed,
+            };
+            self.symbols.edit(c.sub_id, |s| {
+                if let SymbolDetail::Sub { params, .. } = s.detail {
+                params[0].invocant = invocant.invocant;
+                }
+            });
+            // With no named first parameter the window alone holds the
+            // argument, guessed with the scopes that have none.
+            if invocant.name != UNNAMED_PARAM {
+                self.push_invocant_type(&invocant, c.package, c.scope, c.span, Some(said));
+            }
         }
     }
 
-    /// Every callable's invocant, settled, is a `RECEIVER` symbol: the
-    /// variable its binding site declares. Consumers ask the flag, never
-    /// the name (`$self` is Perl's convention, decided here once).
+    /// Every callable's stated invocant is a `RECEIVER` symbol: the
+    /// variable its binding site declares. A guessed head is asked at
+    /// read (`FileAnalysis::is_receiver`); consumers ask that, never the
+    /// name.
     pub(super) fn flag_receiver_symbols(&mut self) {
         let receivers: Vec<(String, Point)> = self
             .symbols
-            .iter()
+            .every()
             .filter_map(|s| match &s.detail {
                 SymbolDetail::Sub { params, .. } => params.first(),
                 _ => None,
             })
-            .filter(|p| p.is_invocant)
+            .filter(|p| p.is_invocant())
             .filter_map(|p| Some((p.name.clone(), p.binding_site?)))
             .collect();
-        for (name, at) in receivers {
-            if let Some(sym) = self.symbols.iter_mut().find(|s| {
-                matches!(s.kind, SymKind::Variable)
-                    && s.name == name
-                    && s.span.start <= at
-                    && at <= s.span.end
-            }) {
-                sym.flags |= crate::model::file_analysis::SymbolFlags::RECEIVER;
-            }
+        for id in self.symbols.variables_covering(receivers) {
+            self.symbols.edit(id, |s| *s.flags |= crate::model::file_analysis::SymbolFlags::RECEIVER);
         }
     }
 
@@ -1618,7 +1669,8 @@ impl<'a> Builder<'a> {
                 *var_span,
                 detail,
             );
-            self.symbols[sym_id.0 as usize].in_force = Some(crate::cst::declaration_in_force_from(self.syntax, node));
+            let from = crate::cst::declaration_in_force_from(self.syntax, node);
+            self.symbols.edit(sym_id, |s| *s.in_force = Some(from));
             // A field's declaration facts ride the closed flag set (rule
             // #12): the attribute spellings become flags here, once, and
             // stay on the symbol as display text.
@@ -1628,9 +1680,10 @@ impl<'a> Builder<'a> {
                     .iter()
                     .filter_map(|a| crate::model::conventions::field_attribute_flag(a))
                     .fold(SymbolFlags::empty(), |acc, f| acc | f);
-                let sym = &mut self.symbols[sym_id.0 as usize];
-                sym.flags = flags;
-                sym.attributes = attributes;
+                self.symbols.edit(sym_id, |s| {
+                    *s.flags = flags;
+                    *s.attributes = attributes;
+                });
             }
             self.add_ref(
                 RefKind::Variable,
@@ -1640,7 +1693,7 @@ impl<'a> Builder<'a> {
             );
             // `read($fh, my $buf, 10)`: declared where a call is handed it.
             if vars.len() == 1 {
-                self.record_call_out_write(name, node, |_| crate::model::file_analysis::Binding::Lexical(sym_id));
+                self.record_call_out_write(name, super::extract::Handed::read(node), |_| crate::model::file_analysis::Binding::Lexical(sym_id));
             }
             // A lexical declared bare starts empty, so the writes that
             // follow grow it from nothing: an array or hash with nothing in
@@ -1648,9 +1701,9 @@ impl<'a> Builder<'a> {
             // left, so only its first run starts empty.
             if decl_kind == DeclKind::My && !assigned {
                 let empty = match sigil {
-                    '$' => Some(InferredType::Undef),
-                    '@' => Some(InferredType::Sequence(crate::model::file_analysis::Seq::new(Vec::new(), Vec::new(), Vec::new(), ListForm::Values))),
-                    '%' => Some(InferredType::HashWithKeys { keys: SharedKeys::new(Vec::new()), rest: None, form: ListForm::Values }),
+                    '$' => Some(StatedType::null()),
+                    '@' => Some(StatedType::tuple_of(Vec::new(), ListForm::Values)),
+                    '%' => Some(StatedType::no_keys(ListForm::Values)),
                     _ => None,
                 };
                 if let Some(empty) = empty {
@@ -1658,7 +1711,7 @@ impl<'a> Builder<'a> {
                     self.push_witness(crate::model::witnesses::Witness {
                         attachment: crate::model::witnesses::WitnessAttachment::Variable { name: name.clone(), scope },
                         source: crate::model::witnesses::WitnessSource::Builder("declaration".into()),
-                        payload: crate::model::witnesses::WitnessPayload::InferredType(empty),
+                        payload: empty.into(),
                         span: Span { start: var_span.start, end: var_span.start },
                     });
                 }
@@ -1727,7 +1780,7 @@ impl<'a> Builder<'a> {
                                 name: format!("${}", bare_name),
                                 default: None,
                                 pass: ParamPass::Positional,
-                                key: None, is_invocant: false,
+                                key: None, invocant: Invocant::No,
                                 binding_site: None,
                             }],
                             is_method: true,
@@ -1796,7 +1849,7 @@ impl<'a> Builder<'a> {
                 let topic = crate::model::conventions::TOPIC_VARIABLE;
                 b.topic_rebinds.push((node, body.start_position(), &[crate::model::conventions::TOPIC_VARIABLE]));
                 b.push_scope(ScopeKind::ForLoop { vars: vec![topic.to_string()] }, body, None);
-                b.bind_element(topic, list_node, body.start_position());
+                b.bind_looped(&[topic], list_node, body.start_position());
                 b.element_aliases.push(super::aliases::ElementAlias { name: topic.to_string(), list: list_node, region: body });
             });
             return;
@@ -1863,8 +1916,9 @@ impl<'a> Builder<'a> {
                 for (i, (_, var_name)) in vars.iter().enumerate() {
                     let mine = values.iter().skip(i).step_by(n).cloned().collect();
                     self.write_iteration(var_name, body.start_position(), mine);
-                    self.bind_element(var_name, list_node, body.start_position());
                 }
+                let names: Vec<&str> = vars.iter().map(|(_, name)| name.as_str()).collect();
+                self.bind_looped(&names, list_node, body.start_position());
                 return;
             };
             let var_name = single.clone();
@@ -1889,7 +1943,7 @@ impl<'a> Builder<'a> {
             // Each pass binds the name where its scope starts: the
             // list is read outside it.
             self.write_iteration(&var_name, body.start_position(), values);
-            self.bind_element(&var_name, list_node, body.start_position());
+            self.bind_looped(&[&var_name], list_node, body.start_position());
             self.element_aliases.push(super::aliases::ElementAlias { name: var_name.clone(), list: list_node, region: body });
         }
     }
@@ -1940,22 +1994,77 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// The names a `for` binds each pass. Over one array and nothing else
+    /// Perl walks the array itself, so a value the body pushes gets its pass
+    /// (`for (@todo) { push @todo, more($_) }`): a name holds an element of
+    /// the array as each pass finds it. Over anything else it walks a list
+    /// made before the first pass. Of several names each takes its own places
+    /// of the list (`for my ($k, $v) (%h)`).
+    fn bind_looped(&mut self, names: &[&str], iterable: Node<'a>, at: Point) {
+        use crate::model::witnesses::{ProjectionStep, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        let deref = crate::cst::deref_sigil(self.syntax, iterable) == Some(crate::model::conventions::Sigil::Array);
+        let operand = if deref { crate::cst::deref_operand_expr(iterable) } else { None };
+        let var = match operand {
+            Some(operand) => operand.is(Kind::Scalar).then_some(operand),
+            None => (deref && iterable.is(Kind::Array)).then_some(iterable),
+        };
+        let text = var.and_then(|v| v.utf8_text(self.source).ok()).filter(|t| !crate::model::conventions::is_argument_array(t));
+        let placed = |i: usize| ProjectionStep::ListElement { at: i as u32, every: names.len() as u32 };
+        let list = self.emit_outside(iterable);
+        // The array is named outside the scope the loop binds in.
+        let bound = self.scope_stack.pop();
+        let scope = self.current_scope();
+        let array = text.map(|t| self.binding_key_in(t, iterable.start_position(), scope));
+        self.scope_stack.extend(bound);
+        // Where the loop binds that very name (`for (@$_)`), the body has no
+        // name for the array: `$_` there is an element of it.
+        let inner = self.current_scope();
+        let Some(binding) = array.filter(|a| names.iter().all(|n| self.binding_key_in(n, at, inner) != *a)) else {
+            for (i, name) in names.iter().enumerate() {
+                self.push_element(name, list.clone(), placed(i), at);
+            }
+            return;
+        };
+        // Each pass takes its elements where the body starts, whoever reads
+        // the names later.
+        let taken = WitnessAttachment::Expr(Span { start: at, end: at });
+        let array = WitnessAttachment::Place(Box::new(crate::model::file_analysis::Place::variable(binding)));
+        self.push_witness(Witness {
+            attachment: taken.clone(),
+            source: WitnessSource::Builder("iteration".into()),
+            payload: match operand.is_some() {
+                true => WitnessPayload::Projected { base: array, step: ProjectionStep::Deref { hash: false } },
+                false => WitnessPayload::Edge(array),
+            },
+            span: Span { start: at, end: at },
+        });
+        for (i, name) in names.iter().enumerate() {
+            self.push_element(name, taken.clone(), placed(i), at);
+        }
+    }
+
+    /// The witnesses of a list read outside the scope being visited, which
+    /// binds names in it (`for my $n (@$n)`, `map { … } @$_` read the outer
+    /// name).
+    fn emit_outside(&mut self, list: Node<'a>) -> crate::model::witnesses::WitnessAttachment {
+        let bound = self.scope_stack.pop();
+        self.emit_expr_witness(list);
+        self.scope_stack.extend(bound);
+        crate::model::witnesses::WitnessAttachment::Expr(node_to_span(list))
+    }
+
     /// `name`, in the scope being visited, holds each element of `iterable`
     /// from `at` on: a loop variable, `$_` in a loop or a `map`/`grep`
-    /// block, `$a`/`$b` in a `sort` block. Iterating a dereference
-    /// (`@$xs`, `@{$self->{items}}`) iterates the reference's elements.
+    /// block, `$a`/`$b` in a `sort` block.
     pub(super) fn bind_element(&mut self, name: &str, iterable: Node<'a>, at: Point) {
-        use crate::model::witnesses::{ProjectionStep, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
-        let iterable = match crate::cst::deref_sigil(self.syntax, iterable) {
-            Some(crate::model::conventions::Sigil::Array) => crate::cst::deref_operand_expr(iterable).unwrap_or(iterable),
-            _ => iterable,
-        };
-        // The list is read outside the scope it binds the name in
-        // (`for my $n (@$n)`, `map { … } @$_` read the outer name).
+        let list = self.emit_outside(iterable);
+        self.push_element(name, list, crate::model::witnesses::ProjectionStep::EACH_LISTED, at);
+    }
+
+    /// `name` holds, from `at` on, what `step` reads off `base`.
+    fn push_element(&mut self, name: &str, base: crate::model::witnesses::WitnessAttachment, step: crate::model::witnesses::ProjectionStep, at: Point) {
+        use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
         let scope = self.current_scope();
-        let bound = self.scope_stack.pop();
-        self.emit_expr_witness(iterable);
-        self.scope_stack.extend(bound);
         // Each pass binds the name afresh: an element nothing types is
         // still this binding, never the one around it (`$_` of an outer
         // `map` inside an inner `grep` over untyped rows).
@@ -1969,8 +2078,8 @@ impl<'a> Builder<'a> {
             attachment: WitnessAttachment::Variable { name: name.to_string(), scope },
             source: WitnessSource::Builder("iteration".into()),
             payload: WitnessPayload::Projected {
-                base: WitnessAttachment::Expr(node_to_span(iterable)),
-                step: ProjectionStep::Element,
+                base,
+                step,
             },
             span: Span { start: at, end: at },
         });

@@ -814,7 +814,7 @@ fn as_rename_binds_local_to_origin() {
     assert!(
         renamed.map_or(false, |s| s.remote() == "always_here"),
         "the -as rename must bind local `here` to origin `always_here`; imports: {:?}",
-        analysis.imports.iter().map(|i| i.imported_symbols().clone()).collect::<Vec<_>>(),
+        analysis.imports.iter().map(|i| i.imported_symbols()).collect::<Vec<_>>(),
     );
     assert!(!flags_fn(src, "here", &idx), "renamed local `here` is bound — no FP");
     assert!(gd_resolves(src, "here", &idx), "goto-def on `here` reaches origin sub");
@@ -836,7 +836,7 @@ fn as_rename_plain_comma_binds_local_to_origin() {
     assert!(
         renamed.map_or(false, |s| s.remote() == "always_here"),
         "plain-comma -as rename must bind local `here` to origin `always_here`; imports: {:?}",
-        analysis.imports.iter().map(|i| i.imported_symbols().clone()).collect::<Vec<_>>(),
+        analysis.imports.iter().map(|i| i.imported_symbols()).collect::<Vec<_>>(),
     );
     assert!(!flags_fn(src, "here", &idx), "renamed local `here` is bound — no FP");
     assert!(gd_resolves(src, "here", &idx), "goto-def on `here` reaches origin sub");
