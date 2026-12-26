@@ -1952,6 +1952,26 @@ pub enum ProjectionStep {
     /// Kept at the END for bincode variant-index stability (bump
     /// `EXTRACT_VERSION`).
     Named,
+    /// The list, each value in it one that passed `Passed`: what a `grep` that
+    /// counted none of the others leaves (`die if grep { !ref $_ } @l`). Read
+    /// slot by slot, so the list keeps its length and which value stands
+    /// where; anything but a list stands. Kept at the END for bincode
+    /// variant-index stability (bump `EXTRACT_VERSION`).
+    Every(Passed),
+}
+
+/// What each value of a list passed (`ProjectionStep::Every`): all of these
+/// held of it at once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub struct Passed {
+    /// It is not undef.
+    pub defined: bool,
+    /// It is a reference.
+    pub refers: bool,
+    /// It is a reference of this kind.
+    pub admits: Option<UseNeeds>,
+    /// It failed this test.
+    pub refuses: Option<RefTest>,
 }
 
 /// A use of a value ([`ProjectionStep::Admits`], `WitnessPayload::Used`).
@@ -2007,6 +2027,9 @@ pub struct UseNeeds {
 impl UseNeeds {
     /// What a write to a key takes the value the key is on as.
     pub(super) const KEYED: UseNeeds = UseNeeds { rep: RefRep::Hash, strings: false, undef: UndefAtUse::Vivifies, objects: true };
+
+    /// What a write to an index takes the value the index is on as.
+    pub(super) const LISTED: UseNeeds = UseNeeds { rep: RefRep::Array, ..UseNeeds::KEYED };
 }
 
 /// The kind of reference a use takes its value as.
@@ -2083,6 +2106,7 @@ impl ProjectionStep {
                 | ProjectionStep::Named
                 | ProjectionStep::List(_)
                 | ProjectionStep::Entries { .. }
+                | ProjectionStep::Every(_)
         )
     }
 
@@ -2107,7 +2131,7 @@ impl ProjectionStep {
     pub(in crate::model::witnesses) fn reads_a_part(&self) -> bool {
         !matches!(
             self,
-            ProjectionStep::Defined(_) | ProjectionStep::Admits(_) | ProjectionStep::ConstrainedInner | ProjectionStep::Constructed | ProjectionStep::Named | ProjectionStep::RefTag { .. } | ProjectionStep::List(_) | ProjectionStep::Entries { .. }
+            ProjectionStep::Defined(_) | ProjectionStep::Admits(_) | ProjectionStep::ConstrainedInner | ProjectionStep::Constructed | ProjectionStep::Named | ProjectionStep::RefTag { .. } | ProjectionStep::List(_) | ProjectionStep::Entries { .. } | ProjectionStep::Every(_)
         )
     }
 

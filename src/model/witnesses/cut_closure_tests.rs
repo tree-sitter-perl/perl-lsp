@@ -77,7 +77,7 @@ fn frame_taint(st: &mut QueryState, inner: impl FnOnce(&mut QueryState)) -> u32 
 /// a frame between the root and the fan-out is not shaped by it.
 #[test]
 fn a_fan_out_cycle_beneath_a_frame_leaves_it_clean() {
-    let mut st = QueryState::new();
+    let mut st = QueryState::new(None);
     let taint = frame_taint(&mut st, |st| {
         st.fan_out_node(None, fan_out("f"), None, None, None, |st, _| st.fan_out_node(None, fan_out("f"), None, None, None, |_, _| unreachable!()));
     });
@@ -88,7 +88,7 @@ fn a_fan_out_cycle_beneath_a_frame_leaves_it_clean() {
 /// the frame's answer depends on its path and must not be shared.
 #[test]
 fn a_fan_out_cycle_above_a_frame_taints_it() {
-    let mut st = QueryState::new();
+    let mut st = QueryState::new(None);
     let mut inner = None;
     st.fan_out_node(None, fan_out("f"), None, None, None, |st, _| {
         inner = Some(frame_taint(st, |st| {
@@ -110,7 +110,7 @@ fn a_fan_out_cycle_above_a_frame_taints_it() {
 /// cuts nothing.
 #[test]
 fn a_memoized_fan_out_settles_with_its_frame() {
-    let mut st = QueryState::new();
+    let mut st = QueryState::new(None);
     st.fan_out_node(None, fan_out("g"), None, None, None, |st, _| {
         st.fan_out_node(None, fan_out("f"), None, None, None, |st, _| st.fan_out_node(None, fan_out("g"), None, None, None, |_, _| unreachable!()));
         None
@@ -129,7 +129,7 @@ fn a_memoized_fan_out_settles_with_its_frame() {
 /// frame's cut, not the root's: frames between them stay clean.
 #[test]
 fn a_memoized_fan_out_replays_its_frames_cut() {
-    let mut st = QueryState::new();
+    let mut st = QueryState::new(None);
     let mut replayed = None;
     st.fan_out_node(None, fan_out("g"), None, None, None, |st, _| {
         st.fan_out_node(None, fan_out("f"), None, None, None, |st, _| st.fan_out_node(None, fan_out("g"), None, None, None, |_, _| unreachable!()));
@@ -148,7 +148,7 @@ fn a_memoized_fan_out_replays_its_frames_cut() {
 fn a_chain_of_set_aside_systems_closes_without_growing_the_stack() {
     use crate::model::witnesses::solver::engine as eng;
     const LINKS: u32 = 800;
-    let mut state = QueryState::new();
+    let mut state = QueryState::new(None);
     for k in 1..=LINKS {
         eng::defer_frame(k, InferredType::pending(k - 1, None));
     }
