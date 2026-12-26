@@ -9,7 +9,7 @@
 ## Diagnostic framework (the CI-readiness gate)
 
 `--check` exists but emits one kind of diagnostic ("unresolved
-function/method"), hardcoded severity, no suppression, no config. For CI
+function/method"), hardcoded severity, no config. For CI
 adoption we need:
 
 ### Diagnostic codes + severity config
@@ -41,18 +41,6 @@ adoption we need:
 ```
 
 Read on startup + `workspace/didChangeConfiguration`.
-
-### Comment suppressions
-
-```perl
-# perl-lsp: ignore(PL001)              — suppress on this line
-# perl-lsp: ignore-next-line(PL001)    — suppress next line
-# perl-lsp: ignore-file(PL004)         — first 10 lines, whole file
-```
-
-Implementation: scan `comment` nodes during build; store on
-`FileAnalysis.suppressions: Vec<Suppression>`. `collect_diagnostics` checks
-suppressions before emitting.
 
 ### SARIF output (`--check --format sarif`)
 

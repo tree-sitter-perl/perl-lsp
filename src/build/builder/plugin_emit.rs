@@ -347,7 +347,11 @@ impl<'a> Builder<'a> {
                     );
                 }
 
-                let already_emitted = self.symbols.callables_in(&name, target_pkg.as_deref()).any(|s| s.kind == SymKind::Method && s.namespace == ns);
+                // An opaque method is a link plugins name at each use of it
+                // (a dotted helper's shared prefix), not a new declaration.
+                let link = |s: &Symbol| matches!(s.detail, SymbolDetail::Sub { opaque_return: true, .. });
+                let already_emitted = self.symbols.callables_in(&name, target_pkg.as_deref())
+                    .any(|s| s.kind == SymKind::Method && s.namespace == ns && (s.span == span || (opaque_return && link(s))));
                 if already_emitted { return; }
 
                 let sid = if let Some(pkg) = on_class {
