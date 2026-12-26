@@ -164,9 +164,9 @@ pub(crate) struct OpenDocRecord {
     /// write yields to that record, never to a doc that is merely open,
     /// whose writer may not exist.
     pub(crate) recorded: bool,
-    /// The surface the REGISTERED copy last had. Other files' types are read
-    /// off that copy, which only a save moves.
-    pub(crate) registered: Option<u64>,
+    /// The build REGISTERED last. Other files' types are read off that copy,
+    /// which only a save moves.
+    pub(crate) registered: Option<crate::model::surface::SurfaceMark>,
 }
 
 impl IndexCore {
@@ -589,7 +589,7 @@ impl IndexCore {
                 return;
             }
         };
-        self.record_surface_write(m.path.as_path(), surface, SurfaceWrite::Background);
+        self.record_surface_write(m.path.as_path(), &surface, None, SurfaceWrite::Background);
     }
 
     /// A pack file's edges: its specializations (`specs`, `(spec, primary)`
@@ -741,9 +741,11 @@ impl IndexCore {
     pub(crate) fn record_surface_write(
         &self,
         canon: &std::path::Path,
-        surface: crate::model::surface::Surface,
+        surface: &crate::model::surface::Surface,
+        answers: Option<u64>,
         write: SurfaceWrite,
     ) -> crate::model::surface::SurfaceVerdict {
+        let mark = crate::model::surface::SurfaceMark::of(surface, answers);
         // Held over the record below, so a close waits for this write and its
         // own record of the disk copy lands last.
         let mut open = self.open_doc_paths.get_mut(canon);
@@ -751,10 +753,10 @@ impl IndexCore {
             match write {
                 SurfaceWrite::OpenDoc => open.recorded = true,
                 SurfaceWrite::Background => {
-                    let now = Some(crate::model::surface::surface_fingerprint(&surface));
-                    let before = std::mem::replace(&mut open.registered, now);
+                    let before = open.registered;
+                    open.registered = Some(before.map_or(mark, |b| mark.keeping(&b)));
                     if open.recorded {
-                        return match before == now {
+                        return match before.is_some_and(|b| b.shows_the_same(&mark)) {
                             true => crate::model::surface::SurfaceVerdict::Unchanged,
                             false => crate::model::surface::SurfaceVerdict::Changed,
                         };
@@ -766,7 +768,7 @@ impl IndexCore {
             // record is the disk copy's again.
             return crate::model::surface::SurfaceVerdict::Unchanged;
         }
-        let verdict = self.freshness.record(canon, surface);
+        let verdict = self.freshness.record(canon, surface, mark);
         match verdict {
             crate::model::surface::SurfaceVerdict::FirstSeen => {
                 crate::util::ghost_stats::count("epoch.freshness.record_first_seen")
@@ -777,6 +779,22 @@ impl IndexCore {
             crate::model::surface::SurfaceVerdict::Unchanged => {}
         }
         verdict
+    }
+
+    /// The build a `write` of `canon` is compared with.
+    pub(crate) fn compared_with(&self, canon: &std::path::Path, write: SurfaceWrite) -> Option<crate::model::surface::SurfaceMark> {
+        match (self.open_doc_paths.get(canon), write) {
+            (Some(open), SurfaceWrite::Background) if open.recorded => open.registered,
+            _ => self.freshness.mark_of(canon),
+        }
+    }
+
+    /// `mark.answers`, worked out late, is what `canon`'s held build answers.
+    pub(crate) fn learn_answers(&self, canon: &std::path::Path, mark: &crate::model::surface::SurfaceMark) {
+        if let Some(mut open) = self.open_doc_paths.get_mut(canon) {
+            open.registered = open.registered.map(|r| r.keeping(mark));
+        }
+        self.freshness.learn_answers(canon, mark);
     }
 
     /// Undo a dependency landing of `path`: its record and path home, its

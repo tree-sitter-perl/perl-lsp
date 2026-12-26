@@ -1381,6 +1381,59 @@ fn a_save_dirties_the_files_that_read_the_registered_copy() {
     assert_eq!(idx.register_workspace_resident(widget.clone(), Arc::new(new())).verdict, SurfaceVerdict::Unchanged);
 }
 
+/// A first index solves nothing of what a file answers. The first edit
+/// works that out from the row the index stored: one that keeps every
+/// answer dirties nobody, one that moves a return its readers. A row that
+/// is no longer that build's (another process wrote it) says nothing, so
+/// the same harmless edit dirties them too.
+#[test]
+fn the_first_edit_after_an_index_is_compared_with_the_stored_build() {
+    use crate::index::pack_bag_cache::PackBagCache;
+    use crate::model::surface::SurfaceVerdict;
+    let (widget, reader) = (PathBuf::from("/fake/first/Widget.pm"), PathBuf::from("/fake/first/x.pl"));
+    let widget_with = |body: &str| build_fa(&format!("package Widget;\nsub new {{ bless {{}}, shift }}\nsub base {{ {body} }}\n1;\n"));
+    let edited = |stored: &str, body: &str| {
+        let row = Arc::new(widget_with(stored));
+        let idx = ModuleIndex::new_for_cli().with_bag_cache(Arc::new(PackBagCache::new(8 * 1024 * 1024, move |_: &std::path::Path, _: bool| Ok((*row).clone()))));
+        register_stripped(&idx, widget.clone(), widget_with("return 1"));
+        register_stripped(&idx, reader.clone(), build_fa("use Widget;\nmy $r = Widget->new->base;\n"));
+        let recorded = idx.core.freshness.mark_of(&widget).expect("recorded");
+        assert_eq!(recorded.answers, None, "a first index solves nothing");
+        let sd = idx.register_workspace_resident(widget.clone(), Arc::new(widget_with(body)));
+        (sd.verdict, sd.dirty.contains(&reader))
+    };
+    let noted = "my $n = 1; return $n";
+    assert_eq!(edited("return 1", noted), (SurfaceVerdict::Unchanged, false));
+    assert_eq!(edited("return 1", "return 'a'"), (SurfaceVerdict::Changed, true));
+    assert_eq!(edited("return []", noted), (SurfaceVerdict::Changed, true));
+}
+
+/// Cost: an edit is compared with the build before it by working out both, so
+/// each sub more of the file costs the same however many it has, though each
+/// calls the one before it and writes a slot the next one reads. 78 questions
+/// a sub, 39 for each build.
+#[test]
+fn comparing_an_edit_costs_each_sub_the_same() {
+    let work = |subs: usize| {
+        let file = |first: &str| {
+            let chain: String = (1..subs)
+                .map(|i| format!("sub s{i} {{ my $s = shift; $s->{{k{i}}} = $s->{{k{p}}}; return $s->s{p}($_[0]) }}\n", p = i - 1))
+                .collect();
+            Arc::new(build_fa(&format!("package P;\nsub new {{ bless {{}}, shift }}\nsub s0 {{ my $s = shift; $s->{{k0}} = {first}; return 1 }}\n{chain}1;\n")))
+        };
+        let path = PathBuf::from("/fake/cost/P.pm");
+        let idx = ModuleIndex::new_for_test();
+        let _ = idx.register_workspace_resident(path.clone(), file("1"));
+        let edited = file("'a'");
+        let before = crate::model::witnesses::query_rec_bodies();
+        let verdict = idx.register_workspace_resident(path, edited).verdict;
+        assert_eq!(verdict, crate::model::surface::SurfaceVerdict::Changed);
+        crate::model::witnesses::query_rec_bodies() - before
+    };
+    let (few, some, many) = (work(4), work(8), work(16));
+    assert_eq!((some - few, many - some), (4 * 78, 8 * 78));
+}
+
 /// didClose reconcile: consumers flip back to the indexed disk copy, so
 /// `mark_doc_closed` re-records it (Changed when the buffer died with an
 /// unsaved contract change) and background writes own the record again.
@@ -2572,6 +2625,7 @@ fn a_background_write_lands_until_the_open_doc_lane_has_recorded() {
     idx.record_and_dirty_value(
         &consumer,
         Surface::project(&con.analysis),
+        || None,
         SurfaceWrite::OpenDoc,
     );
     let moved = parse_source_to_cached(
@@ -2584,7 +2638,7 @@ fn a_background_write_lands_until_the_open_doc_lane_has_recorded() {
         "the registered copy moved, and other files read their types off it"
     );
     assert_eq!(
-        idx.record_and_dirty_value(&consumer, Surface::project(&con.analysis), SurfaceWrite::OpenDoc).verdict,
+        idx.record_and_dirty_value(&consumer, Surface::project(&con.analysis), || None, SurfaceWrite::OpenDoc).verdict,
         SurfaceVerdict::Unchanged,
         "a Background write must leave the open-doc lane's record alone: the \
          buffer said this before and says it still"
@@ -3093,7 +3147,7 @@ fn a_landed_dependency_records_the_surface_its_row_describes() {
     assert_eq!(recorded(&land(None)), Some(fp), "a landing with no store projects the same surface");
 
     cold.mark_doc_open(path.as_path());
-    cold.record_and_dirty_value(path.as_path(), Surface::default(), SurfaceWrite::OpenDoc);
+    cold.record_and_dirty_value(path.as_path(), Surface::default(), || None, SurfaceWrite::OpenDoc);
     assert_ne!(recorded(&cold), Some(fp), "the open buffer owns the record");
     assert!(cold.mark_doc_closed(path.as_path()).is_some(), "closing reconciles a dependency too");
     assert_eq!(recorded(&cold), Some(fp), "and hands the record back to the disk state");
@@ -3721,6 +3775,32 @@ fn read_through_rows(deps: &[&Arc<CachedModule>], src: &str, var: &str, point: t
     let t = fa.inferred_type_via_bag_ctx(var, crate::model::witnesses::ReadPoint::position(point), Some(&idx));
     let rows = std::mem::take(&mut *kept.lock().unwrap());
     (t, rows)
+}
+
+/// `$q->{id} = one($c, $q)` reads one argument out of a list that also holds
+/// `$q`, whose `id` is that same read. The argument it reads is all it needs:
+/// waiting for the whole list, `id` and then all of `$q` would have no value,
+/// and every use of what `mk` returns would be code that never runs.
+#[test]
+fn a_call_storing_into_the_hash_it_is_passed_reads_its_other_argument() {
+    let u = parse_source_to_cached(
+        "package U;\nsub mk { my ($c) = @_; my $q = { a => 1 }; $q->{id} = one($c, $q); return (1, $q) }\nsub one { my ($t) = @_; return $t }\n1;\n",
+        "U",
+    );
+    let (id, _) = read_through_rows(&[&u], "use U;\nmy ($p, $q) = U::mk('x'); my $id = $q->{id};\n1;\n", "$id", tree_sitter::Point::new(2, 0));
+    assert_eq!(id, Some(InferredType::String));
+}
+
+/// The same, where the call reads another key of the hash: a part of the part
+/// it reads is all it needs of either.
+#[test]
+fn a_call_storing_into_the_hash_it_is_passed_reads_another_key_of_it() {
+    let u = parse_source_to_cached(
+        "package U;\nsub mk { my ($c) = @_; my $q = { a => 1 }; $q->{b} = $c; $q->{id} = nm($c, $q); return (1, $q) }\nsub nm { my ($c, $s) = @_; return $s->{b} }\n1;\n",
+        "U",
+    );
+    let (id, _) = read_through_rows(&[&u], "use U;\nmy ($p, $q) = U::mk('x'); my $id = $q->{id};\n1;\n", "$id", tree_sitter::Point::new(2, 0));
+    assert_eq!(id, Some(InferredType::Open(Box::new(InferredType::String))));
 }
 
 /// A call on the receiver inside a dependency's sub (`$c->box($v)`) is kept
@@ -4478,4 +4558,75 @@ fn a_member_list_shows_what_a_method_added_by_another_file_returns() {
     idx.register_workspace_module("/w/kid/Added.pm".into(), parse_source_to_cached(added, "Added").analysis.clone());
     let row = |method: &str| crate::model::file_analysis::MethodRow { class: "Kid".into(), method: method.into(), from: None };
     assert_eq!(open.typed_rows(&[row("lit"), row("also")], Some(&idx)), ["Kid → String", "Kid → Kid"]);
+}
+
+/// `$app->helper(schema => sub { schema(…) })` declares a method on the
+/// controller class; the bare `schema` inside it is still the sub the `use`
+/// binds, not the helper, which would make the helper its own answer.
+#[test]
+fn a_helper_named_as_the_imported_sub_it_calls_returns_what_that_sub_does() {
+    let db = parse_source_to_cached(
+        "package My::DB;\nuse Exporter 'import';\nour @EXPORT_OK = qw(schema);\nsub schema { return My::Schema->new }\n1;\n",
+        "My::DB",
+    );
+    let app = parse_source_to_cached(
+        "package My::App;\nuse Mojo::Base 'Mojolicious', -signatures;\nuse My::DB qw/schema/;\nsub startup ($self) {\n  my $app = $self;\n  $app->helper(schema => sub ($c, $t = '') { return schema($t || 'x') });\n}\n1;\n",
+        "My::App",
+    );
+    let (got, _) = read_through_rows(
+        &[&db, &app],
+        "package My::C;\nuse Mojo::Base 'Mojolicious::Controller', -signatures;\nsub show ($c) {\n  my $s = $c->schema;\n  $s\n}\n1;\n",
+        "$s",
+        tree_sitter::Point::new(4, 2),
+    );
+    assert_eq!(got.and_then(|t| t.class_name().map(|c| c.to_string())).as_deref(), Some("My::Schema"));
+}
+
+/// A bare call runs the sub its own package has, so a same-named one of
+/// another package in the file answers none of its readers: its value, a call
+/// on it, the keys it takes, or the parameters shown while typing it.
+#[test]
+fn a_bare_call_reads_the_imported_sub_past_another_packages_namesake() {
+    let db = parse_source_to_cached(
+        "package My::DB;\nuse Exporter 'import';\nour @EXPORT_OK = qw(schema);\nsub schema { my ($real) = @_; return My::Schema->new }\n1;\n",
+        "My::DB",
+    );
+    let idx = ModuleIndex::new_for_test();
+    idx.register_workspace_module(db.path.to_path_buf(), Arc::clone(&db.analysis));
+    let src = "package Other;\nsub schema { my ($wrong) = @_; return Other->new }\npackage main;\nuse My::DB qw/schema/;\nmy $s = schema(1);\n$s;\n";
+    let fa = parse_source_to_cached(src, "main").analysis.clone();
+    let class = |t: Option<InferredType>| t.and_then(|t| t.class_name().map(|c| c.to_string()));
+    let (at, end) = (tree_sitter::Point::new(4, 8), tree_sitter::Point::new(5, 2));
+
+    assert_eq!(class(fa.inferred_type_via_bag_ctx("$s", crate::model::witnesses::ReadPoint::position(end), Some(&idx))).as_deref(), Some("My::Schema"));
+    assert_eq!(class(fa.invocant_text_type("schema", end, Some(&idx))).as_deref(), Some("My::Schema"));
+    let callee = fa.callee_at(at, Some(&idx)).expect("the call names a sub");
+    assert_eq!(callee.input, crate::model::file_analysis::HashKeyOwner::named_input(Some("My::DB".into()), "schema"));
+    let shown = fa.signatures_for_call("schema", false, None, at, Some(&idx));
+    assert_eq!(shown[0].params[0].name, "$real");
+}
+
+/// `return () unless $d; return other($d)`, where nothing types `other`: read
+/// from another file the list may still hold anything, not only be empty.
+#[test]
+fn a_return_nothing_types_opens_the_list_another_file_reads() {
+    let l = parse_source_to_cached("package L;\nsub items { my ($d) = @_; return () unless $d; return other($d) }\n1;\n", "L");
+    let (item, _) = read_through_rows(&[&l], "use L;\nmy @m = L::items(1);\nmy $x = $m[0];\n1;\n", "$x", tree_sitter::Point::new(3, 0));
+    assert_eq!(item, Some(InferredType::Unknown));
+    let (list, _) = read_through_rows(&[&l], "use L;\nmy @m = L::items(1);\n1;\n", "@m", tree_sitter::Point::new(2, 0));
+    assert_eq!(list.map(|t| crate::model::file_analysis::format_inferred_type(&t)).as_deref(), Some("Sequence<unknown…>"));
+}
+
+/// Two classes that inherit from each other, neither defining the method
+/// called: nothing answers the call, so its result may be anything. A walk
+/// that took its own round for a value would say it never comes back.
+#[test]
+fn a_method_no_class_of_an_inheritance_loop_defines_has_an_unknown_result() {
+    let a = parse_source_to_cached("package A;\nuse parent -norequire, 'B';\nsub new { return bless {}, shift }\n1;\n", "A");
+    let b = parse_source_to_cached("package B;\nuse parent -norequire, 'A';\n1;\n", "B");
+    let src = "use A;\nmy $q = A->new;\nmy $r = $q->nosuch(1);\n$r;\n";
+    let (object, _) = read_through_rows(&[&a, &b], src, "$q", tree_sitter::Point::new(3, 0));
+    assert_eq!(object.and_then(|t| t.class_name().map(|c| c.to_string())).as_deref(), Some("A"));
+    let (result, _) = read_through_rows(&[&a, &b], src, "$r", tree_sitter::Point::new(3, 0));
+    assert_eq!(result, None);
 }

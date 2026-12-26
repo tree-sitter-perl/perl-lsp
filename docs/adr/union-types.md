@@ -46,11 +46,15 @@ still stands, and a declared bound still caps what is left
 (`docs/adr/declared-bounds.md`). A member's class-wide writes are arms of
 one value and join, as do any regions that tie on extent.
 
-`TypeOrder` is the only inheritance the join sees: `isa` for
-subsumption, `common_class` for widening. In-file folds without a bag
-context use `Unordered` (a class is an instance only of itself); a
-`BagContext` answers through the local + cross-file isa seam
-(`class_isa`, `least_common_class`).
+`TypeOrder` is the only inheritance the join sees, and it answers about
+one class at a time: `ancestry` tells a class with everything above it, and
+`Ancestry::is_under` says whether one stands under another. It has no way to
+ask about a pair, because a join that could would ask about every pair of
+classes in a value. The join looks up instead: an object finds the arms its
+class stands under, and those it stands over, by name (`Arms`). In-file
+folds without a bag context use `Unordered` (a class inherits from nothing);
+a `BagContext` answers through the local + cross-file isa seam
+(`ancestry.rs::ancestry`).
 
 ## Open unions
 
@@ -179,7 +183,7 @@ kind at the cap and merge to `String` past it, and they print as one
 ancestors.
 
 A class takes in another only where the order goes one way
-(`TypeOrder::takes_in`): two classes that inherit from each other stay two
+(`Ancestry::is_under`): two classes that inherit from each other stay two
 arms, or the join would keep whichever it met last.
 
 Inside one outermost join, a pair of shared parts is joined once: two
@@ -188,15 +192,14 @@ again take the first answer (`SharedJoins`). A recursion's values share
 their parts, so without that a join walks every path through them, and
 a path count grows with each level the values hold.
 
-Past the cap, the class arms collapse to their one least common class
-(`TypeOrder::common_class`), and the sequence arms of one list form merge
-structurally into one (`sequence-types.md`); if there is none, or several (multiple
-inheritance — the answer must not depend on which parent a walk reached
-first), or the union is still too wide, the value is `Unknown`.
+Past the cap, the sequence arms of one list form merge structurally into
+one (`sequence-types.md`); a union still too wide is `Unknown`.
 
-Two related classes stay `A|B` below the cap rather than collapsing to
-their parent: goto-def reaches both overrides, and the collapse would
-cost a cross-file ancestry read on every join.
+No union, wide or narrow, becomes a class none of its members is: two
+classes under one parent stay `A|B`, so goto-def reaches both overrides.
+A class is weighed against others by the names it answers with
+(`TypeOrder::ancestry`), looked up among the members, so a join of many
+classes asks about each once and never about a pair.
 
 ## Consumers
 

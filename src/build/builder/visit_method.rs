@@ -383,7 +383,8 @@ impl<'a> Builder<'a> {
                     // the FunctionCall ref's `resolved_package` points
                     // at the real definer — otherwise find_definition
                     // and hover_info's package-scoped match miss it.
-                    let matched_pkg = self.symbols.callables_named(bw_text).next().map(|s| s.package.clone());
+                    let matched_pkg = self.find_callee_symbol(bw_text, inv_node.start_position())
+                        .map(|sid| self.symbols[sid.0 as usize].package.clone());
                     if let Some(pkg) = matched_pkg {
                         self.add_bound_ref(
                             RefKind::FunctionCall,
@@ -618,6 +619,11 @@ impl<'a> Builder<'a> {
             if let Some(key_node) = node.field(Field::Key) {
                 if let Some((key_text, is_dynamic)) = self.extract_key_text(key_node) {
                     if !is_dynamic {
+                        // `$h->{a}{b}` starts where `$h->{a}` does, which
+                        // is the read of `$h`.
+                        if arrow_receiver.is_some() || node.field(Field::Hash).is_some() {
+                            self.keyed_reads.push((node.start_position(), key_text.clone()));
+                        }
                         // Grouped in post-pass (`group_lexical_hash_keys`); owned at query (`key_owner`).
                         self.add_ref(
                             RefKind::HashKeyAccess {

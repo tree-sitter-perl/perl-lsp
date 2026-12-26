@@ -207,12 +207,8 @@ fn test_resolve_sub_return_type() {
 struct Perl;
 
 impl TypeOrder for Perl {
-    fn isa(&self, child: &str, ancestor: &str) -> bool {
-        Unordered.isa(child, ancestor)
-    }
-
-    fn common_class(&self, classes: &[&str]) -> Option<String> {
-        Unordered.common_class(classes)
+    fn ancestry(&self, class: &str) -> Ancestry {
+        Unordered.ancestry(class)
     }
 
     fn holds(&self, rule: Subsumption) -> bool {
@@ -296,16 +292,8 @@ fn an_undef_arm_does_not_wrap_unknown_in_optional() {
 struct Farm;
 
 impl TypeOrder for Farm {
-    fn isa(&self, child: &str, ancestor: &str) -> bool {
-        child == ancestor || (ancestor == "Animal" && ["Dog", "Cat", "Cow", "Pig", "Hen"].contains(&child))
-    }
-
-    fn common_class(&self, classes: &[&str]) -> Option<String> {
-        if classes.iter().all(|c| self.isa(c, "Animal")) {
-            Some("Animal".into())
-        } else {
-            Unordered.common_class(classes)
-        }
+    fn ancestry(&self, class: &str) -> Ancestry {
+        Ancestry::of(class, ["Dog", "Cat", "Cow", "Pig", "Hen"].contains(&class).then(|| "Animal".to_string()))
     }
 
     fn holds(&self, rule: Subsumption) -> bool {
@@ -2175,19 +2163,19 @@ sub name {
         "#,
     );
 
-    let t0 = fa.sub_return_type_at_arity("name", Some(0));
-    let t1 = fa.sub_return_type_at_arity("name", Some(1));
+    let t0 = fa.sub_return_type_at_arity("name", Some(1));
+    let t1 = fa.sub_return_type_at_arity("name", Some(2));
     let td = fa.sub_return_type_at_arity("name", None);
 
     assert_eq!(
         t0,
         Some(InferredType::String),
-        "arity=0 fires the `unless @_` branch (String return)"
+        "the object alone fires the `unless @_` branch (String return)"
     );
     assert_eq!(
         t1,
         Some(InferredType::Numeric),
-        "arity=1 falls through to default branch (Numeric return)"
+        "one argument falls through to default branch (Numeric return)"
     );
     assert_eq!(
         td,
@@ -4410,11 +4398,8 @@ fn key_access_refs(fa: &FileAnalysis, def: SymbolId) -> Vec<usize> {
 fn where_a_list_is_a_map_a_list_joins_a_keyed_shape() {
     struct Php;
     impl TypeOrder for Php {
-        fn isa(&self, child: &str, ancestor: &str) -> bool {
-            child == ancestor
-        }
-        fn common_class(&self, classes: &[&str]) -> Option<String> {
-            Unordered.common_class(classes)
+        fn ancestry(&self, class: &str) -> Ancestry {
+            Unordered.ancestry(class)
         }
         fn holds(&self, rule: Subsumption) -> bool {
             rule == Subsumption::ListIntoMap
