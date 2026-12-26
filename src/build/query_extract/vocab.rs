@@ -484,6 +484,8 @@ spelled! {
         /// (`last OUTER`): a jump with a name leaves the nearest construct
         /// carrying it.
         Label = "label",
+        /// A statement a `goto` lands on by the name it carries (`label`).
+        Landing = "landing",
         /// How many enclosing constructs a jump leaves (php's `break 2`).
         Levels = "levels",
         /// The statement a position's chain is, where that is not the node
@@ -710,6 +712,14 @@ impl ReceiverCap {
     pub fn value(self, class: String) -> crate::model::witnesses::WitnessPayload {
         class_by_site(class, self == ReceiverCap::Called).value()
     }
+
+    /// Whether the token names the same class whoever runs the code.
+    pub fn is_one_class(self) -> bool {
+        match self {
+            ReceiverCap::Class | ReceiverCap::Enclosing | ReceiverCap::Super | ReceiverCap::Declared => true,
+            ReceiverCap::Called => false,
+        }
+    }
 }
 
 spelled! {
@@ -751,7 +761,11 @@ spelled! {
         Args = "args",
         Arg = "arg",
         Sig = "sig",
+        /// A call argument that unpacks a collection into places (python's
+        /// `*xs`), into names (`**kw`), or, where a pattern states both,
+        /// into whichever it holds (php's `...$xs`).
         Spread = "spread",
+        SpreadNames = "spread_names",
         /// A call argument passed by name (`f(a: 1)`, `f(a=1)`): its name
         /// token, a key of the callee's named input.
         Label = "label",

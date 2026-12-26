@@ -157,6 +157,49 @@ fn a_window_stands_on_the_latest_write_the_read_does_not_skip() {
     assert_eq!(stands(rows(0, 9)), (None, vec![10, 10]), "nothing before the latest is left to retire");
 }
 
+/// Every write in a block holds to the block's end. A read in the block
+/// stands on the latest of them and is told of none before it; a read past
+/// the block is told once that the block ended.
+#[test]
+fn a_window_holds_one_region_for_each_block_that_ended() {
+    let mut bag = WitnessBag::new();
+    bag.push(witness(var(), WitnessPayload::Reset, at(0, 0), at(0, 0)));
+    for row in 1..30 {
+        bag.push(witness(var(), WitnessPayload::Reset, at(row, 0), at(30, 0)));
+    }
+    bag.push(witness(var(), WitnessPayload::Reset, at(31, 0), at(31, 0)));
+    let window = |row| {
+        let floor = bag.live_floor(&var(), ReadPoint { at: at(row, 5), skips: None }).expect("a write before the read");
+        let seen: Vec<usize> = bag.floor_window(&var(), floor).iter().map(|w| w.span.start.row).collect();
+        (floor.latest.row, seen)
+    };
+    assert_eq!(window(29), (29, vec![0, 29]));
+    assert_eq!(window(32), (31, vec![0, 31]));
+}
+
+/// Cost: each line of a loop reads the object where the line's own write is
+/// the latest, and every line before it wrote the object to the same end.
+#[test]
+fn a_loop_of_guarded_writes_reads_each_a_bounded_number_of_times() {
+    let cost = |lines| {
+        let mut src = String::from("package G;\nsub f { my ($s) = @_;\nwhile (my $l = shift @_) {\n($s, $l) = (next_of($s), $l);\n");
+        for i in 0..lines {
+            src.push_str(&format!("$s->{{k{i}}} = $l if $s->{{k{}}};\n", i + 1));
+        }
+        src.push_str("}\nreturn $s;\n}\n1;\n");
+        let mut parser = tree_sitter::Parser::new();
+        parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
+        let tree = parser.parse(&src, None).unwrap();
+        let fa = crate::build::builder::build(&tree, src.as_bytes());
+        let before = materialize_reads();
+        fa.sub_return_type_at_arity("f", None);
+        materialize_reads() - before
+    };
+    let (short, long) = (cost(40), cost(80));
+    assert!(short > 0, "nothing was read");
+    assert!(long < short * 3, "40 lines read {short} witnesses, 80 read {long}: superlinear");
+}
+
 fn perl_uses(uses: usize) -> String {
     let mut src = String::from("package G; sub new { bless {}, shift } sub foo {}\nsub init { my $self = shift;\n");
     for i in 0..uses {

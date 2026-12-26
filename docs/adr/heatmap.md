@@ -149,9 +149,9 @@ hits one is still listed honestly as a review-queue entry:
 ## Cost
 
 A batch verb, not an interactive one (`docs/scaling-limits.md` §5 carries
-the dated numbers). The gather is one independent `references()` walk per
-declaration, fanned out over the Rayon pool per file and collected in entry
-order, so the report is byte-identical to the serial one (its sorts are
+the dated numbers). The gather asks for each
+declaration's `references()`, fanned out over the Rayon pool per file and
+collected in entry order, so the report is byte-identical to the serial one (its sorts are
 stable and the dead-code list is unsorted — gather order reaches the
 output). The sweep is a `CorpusSweep` (`index/sweep.rs`): opening it sizes
 the rehydration cache and opens the sweep memos, and the corpus is reachable
@@ -159,6 +159,24 @@ only through it, so nothing decodes a file before the cache can keep it.
 Decoding first held the corpus twice — the up-front whole copies pinned
 outside a stock-capped cache, then re-decoded into the raised one (FHEM,
 2026-11-01: 3.77 GB peak and 2,483 decodes before, 2.37 GB and 1,062 after).
+**A name's uses are read once, whoever asks.** N classes that each declare
+`run` ask about the same uses of `run`; reading them per declaration is
+N × N. So a site is read by a `SiteReader` that is never told the target
+(`resolve/sites.rs`): what the site says (the classes its receiver may be,
+its package, its key's owners) is a `Fact`, filed under the classes and
+owners it names, and judging a target against it takes no analysis. The two
+halves cannot be mixed up: the reader has no target to compare with, and the
+judge has no file to read. `references()` and the heatmap both go through
+it; the heatmap holds the readings in a `SharedWalks`, one per name, and
+drops them when that name's declarations are done. Counted as `rows.sites`,
+held linear by `stress/shapes/growth.tsv`.
+
+What stays per declaration: the answer itself (a method N classes inherit
+and M sites call is in N answers of M uses only where each really reaches
+them), one visibility check per pair of same-named file-local C functions,
+and, for a class spelled without its namespace in PHP or Python and for a
+C++ file's include closure, a class family per asking file.
+
 The knobs, each measured on BMO (739 files, 12k walks):
 
 - **`RAYON_NUM_THREADS`** bounds the workers. Wall trades against peak RSS

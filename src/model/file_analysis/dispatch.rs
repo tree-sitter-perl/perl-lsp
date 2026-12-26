@@ -997,30 +997,6 @@ impl HashKeyOwner {
 
 // ---- Call binding ----
 
-/// A variable that holds what one call returns: `my $cfg = get_config()`,
-/// `my $t = $cart->totals`. The holder's VALUE is its flow edge; this is
-/// the relation the imported-return propagation reads
-/// (`FileAnalysis::variable_function_calls`).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CallBinding {
-    pub holder: CallHolder,
-    /// The call: a `FunctionCall` or `MethodCall` ref. A method call's
-    /// invocant read precedes the write, so `$n = $n->parent` keys on the
-    /// `$n` being replaced.
-    pub call: crate::model::witnesses::RefIdx,
-    pub scope: ScopeId,
-    /// Where the write lands to the end of the statement; the binding
-    /// holds from its end on.
-    pub span: Span,
-}
-
-/// What takes a call's value.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum CallHolder {
-    /// A variable, by its canonical spelling (`$cfg`, `%h`).
-    Variable(String),
-}
-
 /// One `$var->{key} = …` write observed at walk time. The mutation-
 /// extension pass (`witnesses::emit_mutation_extension_witnesses`)
 /// turns these into deltas a read of the variable folds into its
@@ -1134,6 +1110,12 @@ impl KeyWrite {
     pub fn escapes(&self) -> bool {
         self.key == WriteKey::Unknown && self.path.is_empty()
     }
+}
+
+/// The variables a write hands on whole, so that code nothing here follows
+/// may write them.
+pub fn handed_on<'a>(writes: impl IntoIterator<Item = (&'a KeyWrite, &'a Binding)>) -> std::collections::HashSet<SymbolId> {
+    writes.into_iter().filter(|(w, _)| w.escapes() && w.rhs.is_none()).filter_map(|(_, b)| b.lexical()).collect()
 }
 
 impl WriteKey {
@@ -1466,6 +1448,9 @@ pub struct GatedSymbol {
     /// onto the minted `Symbol` at apply time.
     #[serde(default)]
     pub presentation: Presentation,
+    /// When its site installs it (`SymbolTable::settle_declarations`).
+    #[serde(default)]
+    pub installed: SymbolFlags,
     /// The node it is on (`EmitAction::Method.owner`); when `None` the
     /// symbol is keyed under the emission's match-site package.
     pub home: Option<String>,

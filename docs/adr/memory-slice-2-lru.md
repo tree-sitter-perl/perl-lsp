@@ -159,6 +159,12 @@ cross-file):
    index) → `Arc::new` → insert, evicting the lowest-recency entries while over
    `maxCacheMb`.
 
+A reader of refs and symbols alone gets a copy without its bag, and the entry
+keeps the bag's stored bytes beside it. When a type query then needs that file,
+the bag is unpacked into the entry, so a file is read once however its readers
+come. Find references needs this: it reads a file's refs first, and types the
+receivers of those that match.
+
 Because bags average ~700 KB/file (613 MB / 877), a **128 MB default cap** holds
 ~180 files' bags — far more than any single interactive type query fans into.
 Resident floor becomes: bag-less index (~244 MB payload) + LRU cap (≤128 MB) ≈
@@ -169,6 +175,14 @@ today.
 Every cache cap has a floor, a sixteenth of its default (`Cap::floored` in
 `util/settings.rs`), so `0` asks for the smallest cache and never for none:
 a cap changes how much is kept, never which path answers.
+
+**A file has one live copy.** The cache also keeps a weak link to the last
+copy it decoded of each file. Evicting a copy somebody still holds frees
+nothing, so a miss takes that copy back while it is held and decodes only
+when nobody does. Everything keyed by a copy (a sweep's receivers) is then
+worked out once. A heatmap holds every file whole for its run: on 296
+Python stdlib files whose copies outgrow the cap it decoded 38,779 times
+and now decodes 296 (2026-12-24: 122 s and 2.9 GB, now 5.6 s and 0.9 GB).
 
 ### Why not a lightweight name index + whole-body LRU?
 

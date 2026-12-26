@@ -45,7 +45,7 @@ pub struct PackageSurface {
     /// Class-flavor flag bits (`PackageFacts::flavor`): a class turning
     /// into an interface or a trait changes how a consumer resolves
     /// through it.
-    pub flavor: u32,
+    pub flavor: u64,
     /// Cross-file-callable members, sorted by (name, kind).
     pub methods: Vec<MethodSurface>,
     /// Cross-file-visible non-callables owned by this package (class
@@ -69,6 +69,11 @@ pub struct MethodSurface {
     /// The names this callable takes as named arguments
     /// (`HashKeyOwner::Input`) — the call-argument completion surface.
     pub input_keys: Vec<String>,
+    /// Each name a call may pass an argument by, with the place that same
+    /// parameter fills when it is passed by place. The rows of what the file
+    /// answers tell a call's arguments by place, so this says what a call by
+    /// name answers.
+    pub names: Vec<(String, Option<u32>)>,
     /// How a call to this ends, as far as this file alone can tell, and
     /// whether it writes the arguments it is handed (`local_ends`). `None`:
     /// nothing the file states, as for a plugin's gated candidate.
@@ -208,7 +213,11 @@ pub fn callable_ends(fa: &FileAnalysis) -> Vec<CallableEnds<'_>> {
     let _answer_memo = crate::model::witnesses::FoldMemoScope::enter_unless_open();
     fa.symbols()
         .every()
-        .filter(|s| matches!(s.kind, SymKind::Sub | SymKind::Method) && !matches!(s.detail, SymbolDetail::Sub { lexical: true, .. }))
+        .filter(|s| {
+            matches!(s.kind, SymKind::Sub | SymKind::Method)
+                && !matches!(s.detail, SymbolDetail::Sub { lexical: true, .. })
+                && !s.flags.contains(crate::model::file_analysis::SymbolFlags::REPLACED)
+        })
         .map(|s| CallableEnds { name: &s.name, package: s.package.as_deref(), ends: fa.local_ends(s.id) })
         .collect()
 }
@@ -222,6 +231,12 @@ pub enum SurfaceDepth {
     /// Structure only (names, kinds, arity, keys, imports); a member's ends
     /// are left to the reader that asks.
     Equations,
+}
+
+/// `MethodSurface::names` of a callable.
+fn names_of(sym: &crate::model::file_analysis::Symbol) -> Vec<(String, Option<u32>)> {
+    let crate::model::file_analysis::SymbolDetail::Sub { params, .. } = &sym.detail else { return Vec::new() };
+    crate::model::file_analysis::arguments_of(params).filter_map(|(p, place)| Some((p.label()?.to_string(), place))).collect()
 }
 
 /// The stamp a surface of `fa` carries for its equations.
@@ -365,7 +380,7 @@ impl Surface {
         // destructure is the per-package half of R1's classification gate
         // (`surface_feed.rs`) — a new `PackageFacts` field fails to
         // compile here until its cross-file visibility is decided.
-        for (pkg, facts) in feed.packages {
+        for (pkg, facts) in feed.packages.every() {
             let crate::model::file_analysis::PackageFacts {
                 // ---- Cross-file-visible: projected below.
                 parents,
@@ -409,11 +424,13 @@ impl Surface {
                 }
                 SymKind::Sub | SymKind::Method | SymKind::Handler => {
                     // Cross-file-visible only: lexical subs aren't
-                    // addressable outside their block.
+                    // addressable outside their block, and no call reaches
+                    // a declaration a later one replaced.
                     if matches!(
                         &sym.detail,
                         crate::model::file_analysis::SymbolDetail::Sub { lexical: true, .. }
-                    ) {
+                    ) || sym.flags.contains(crate::model::file_analysis::SymbolFlags::REPLACED)
+                    {
                         continue;
                     }
                     let keys_of = |owner: HashKeyOwner| -> Vec<String> {
@@ -449,6 +466,7 @@ impl Surface {
                             .map(|a| (a.total, a.required, a.variadic)),
                         hash_keys,
                         input_keys,
+                        names: names_of(sym),
                         ends: solved.then(|| feed.analysis.local_ends(sym.id)),
                     };
                     match sym.package.clone() {
@@ -577,6 +595,7 @@ impl Surface {
                     arity: None,
                     hash_keys: Vec::new(),
                     input_keys: Vec::new(),
+                    names: Vec::new(),
                     ends: None,
                 },
                 returns: mint.witnesses.iter().find_map(|w| match (&w.attachment, &w.payload) {
