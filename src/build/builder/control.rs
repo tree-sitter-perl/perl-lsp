@@ -489,7 +489,7 @@ struct Part<'t> {
 }
 
 fn is_construct(c: CtlCap) -> bool {
-    matches!(c, CtlCap::Branch | CtlCap::Loop | CtlCap::LoopOnce | CtlCap::Try | CtlCap::TryQuiet | CtlCap::BlockReturn)
+    matches!(c, CtlCap::Branch | CtlCap::Loop | CtlCap::LoopOnce | CtlCap::LoopThrough | CtlCap::Try | CtlCap::TryQuiet | CtlCap::BlockReturn)
 }
 
 impl<'t> ControlRoles<'t> {
@@ -652,6 +652,30 @@ pub(super) fn arm_around<'t>(syn: &crate::cst::SyntaxForest<'t>, roles: &Control
         |n, above| inner(roles.arm_claim(syn, n), above.flatten()),
     );
     arm.map(|c| c.part.node)
+}
+
+/// Whether `node` runs whenever its callable (or the file) does, a body
+/// that runs to its end aside: no branch, handler or loop that may make no
+/// pass stands between them. A `foreach` over a list written out makes one.
+pub(super) fn always_runs<'t>(syn: &crate::cst::SyntaxForest<'t>, roles: &ControlRoles<'t>, node: Node<'t>) -> bool {
+    use crate::cst::NodeExt;
+    let certain = |at: crate::cst::SyntaxNode<'_, 't>, c: &Claim<'t>| match c.part.construct {
+        Some(CtlCap::Branch) => false,
+        Some(CtlCap::Loop | CtlCap::LoopThrough) => std::iter::successors(at.up(), |p| p.up()).find(|p| p.id() == c.by).is_some_and(|by| {
+            roles
+                .parts(syn, by)
+                .iter()
+                .filter(|p| p.cap == CtlCap::LoopList)
+                .any(|p| match crate::cst::is_list_literal(p.node) {
+                    true => p.node.elements().next().is_some_and(crate::cst::is_literal_value),
+                    false => crate::cst::is_literal_value(p.node),
+                })
+        }),
+        _ => !matches!(c.part.cap, CtlCap::TryCatch),
+    };
+    let Some(start) = syn.lift(node) else { return false };
+    std::iter::successors(Some(start), |n| n.up().filter(|p| !roles.bounds(*p)))
+        .all(|n| roles.claims(syn, n).iter().filter(|c| c.part.cap.is_arm()).all(|c| certain(n, c)))
 }
 
 /// What a fact observed at `node` can hold over: the conditional arm around
