@@ -93,8 +93,8 @@ pub fn readonly_write_diagnostics(analysis: &FileAnalysis, module_index: &Module
 // ---- Diagnostics ----
 
 /// Diagnostic toggles. Defaults are all-off: the opt-in QA/plugin-author
-/// channels (noise for end users) and the opt-out of the default-on
-/// `missing-declaration`; the always-on hints (`unresolved-function` /
+/// channels (noise for end users) and the opt-outs of the default-on
+/// `missing-declaration` and `sub-defined-again`; the always-on hints (`unresolved-function` /
 /// `unresolved-method`) ignore this.
 ///
 /// **The struct is the schema.** `rename_all = "camelCase"` makes each field
@@ -155,6 +155,9 @@ pub struct DiagnosticOptions {
     /// strict 'vars'` rejects), which is on by default. Spelled as an
     /// opt-out so every field keeps the all-off default.
     pub disable_missing_declaration: bool,
+    /// Turn OFF `sub-defined-again` (a sub that never runs because the file
+    /// defines its name again further down), which is on by default.
+    pub disable_sub_defined_again: bool,
     /// Fire `unchecked-index`: an unguarded deref of a value read at an
     /// index the list may not reach (`Hopefully<T>` from a rest slot). Off
     /// by default; the type says `Hopefully` either way.
@@ -185,6 +188,7 @@ impl DiagnosticOptions {
             misspelled_class: has("--misspelled-class"),
             deref_shape: has("--deref-shape"),
             disable_missing_declaration: has("--disable-missing-declaration"),
+            disable_sub_defined_again: has("--disable-sub-defined-again"),
             unchecked_index: has("--unchecked-index"),
             unchecked_key: has("--unchecked-key"),
             override_breaks_parent: has("--override-breaks-parent"),
@@ -415,6 +419,14 @@ fn collect_diagnostics_once(
             }
             diagnostics.push(Finding::new(Check::MissingDeclaration, r.span, DiagnosticSeverity::WARNING, format!("'{}' is not declared (add `my` or `our`)", r.target_name)));
         }
+    }
+    // A sub no call can reach: Perl compiles every definition of a name, an
+    // `if` around them or not, and keeps the last.
+    if !options.disable_sub_defined_again {
+        diagnostics.extend(analysis.subs_defined_again().into_iter().map(|(sub, next)| {
+            let message = format!("this '{}' never runs: line {} defines it again", sub.name, next.selection_span.start.row + 1);
+            Finding::new(Check::SubDefinedAgain, sub.selection_span, DiagnosticSeverity::WARNING, message).unnecessary()
+        }));
     }
     // 5e: Unresolved method diagnostics for locally-defined classes.
     //

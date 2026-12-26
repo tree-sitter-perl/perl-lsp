@@ -48,6 +48,7 @@ checks! {
     UnresolvedDispatch = "unresolved-dispatch",
     UnknownHashKey = "unknown-hash-key",
     MissingDeclaration = "missing-declaration",
+    SubDefinedAgain = "sub-defined-again",
     ResolvedByWidening = "resolved-by-widening",
     ReadonlyWrite = "readonly-write",
     ListInPairs = "list-in-pairs",
