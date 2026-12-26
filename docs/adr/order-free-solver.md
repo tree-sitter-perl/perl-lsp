@@ -51,7 +51,7 @@ engine's equations as the solver's terms: a frame's answer with the frames it
 waited on held by name (`InferredType::Pending`, no copy) is its equation, a
 hold of a part is a read of the unknown. Inside the solve a method invocant
 (`FirstParam`) is a constant atom; which class it is, is the asker's to
-settle (`settle_invocant`), so a frame keyed by its receiver's class hands it
+settle (`settle_self`), so a frame keyed by its receiver's class hands it
 on unsettled. The solver's bottom (a frame that never ends) comes back as no
 answer, the wider reading; the engine's "no answer" never enters as bottom.
 

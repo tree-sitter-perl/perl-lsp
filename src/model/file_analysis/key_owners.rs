@@ -262,19 +262,37 @@ impl FileAnalysis {
         self.sub_returned_key_owners(sid, module_index, &mut KeyChase::new())
     }
 
-    /// The owners of the keys of the value held under the key spelled at
-    /// `point` (`$n->{next}` holds a node, so its keys are a node's), over
-    /// each of that key's owners. A value written through the key being
-    /// asked (`next => $n->{next}`) names none.
-    pub fn held_keys_owner_at(&self, point: Point, module_index: Option<&dyn CrossFileLookup>) -> KeyOwners {
-        let Some(r) = self.ref_at(point).filter(|r| matches!(r.kind, RefKind::HashKeyAccess { .. })) else {
-            return KeyOwners::none();
-        };
-        let mut chase = KeyChase::new();
-        let of = self.key_owner_in(r, module_index, &mut chase);
+    /// The owners of the keys of the hash the expression at `span` yields,
+    /// whose last subscript's key, where it is an element, is spelled at
+    /// `key`: the completion asker's reading of a hash with no key ref yet.
+    pub fn value_keys_owner_at(&self, span: Span, key: Option<Point>, module_index: Option<&dyn CrossFileLookup>) -> KeyOwners {
+        let held_by = key
+            .and_then(|at| self.ref_at(at))
+            .filter(|r| matches!(r.kind, RefKind::HashKeyAccess { .. }))
+            .and_then(|r| self.refs.index_of(r))
+            .map(|i| crate::model::witnesses::RefIdx(i as u32));
+        self.owners_of_value_at(span, held_by, module_index, &mut KeyChase::new())
+    }
+
+    /// Whose keys the value of the expression at `of` carries: its class's
+    /// alone when it is an instance; else, for a value a key holds, what is
+    /// stored under that key, under each owner the key has; else what the
+    /// expression yields.
+    fn owners_of_value_at(
+        &self,
+        of: Span,
+        held_by: Option<crate::model::witnesses::RefIdx>,
+        module_index: Option<&dyn CrossFileLookup>,
+        chase: &mut KeyChase,
+    ) -> KeyOwners {
+        let Some(holder) = held_by else { return self.value_key_owners(of, &[], module_index, chase) };
+        if let Some(class) = self.expr_top(of, module_index).and_then(|t| t.key_class(&self.classes_in_reach(module_index))) {
+            return KeyOwners::of(HashKeyOwner::Class(class));
+        }
+        let Some(holder) = self.refs.get(holder.0 as usize) else { return KeyOwners::none() };
         let mut out = KeyOwners::none();
-        for o in of.readable_here() {
-            out.union(self.held_key_owners(o, &r.target_name, module_index, &mut chase));
+        for o in self.key_owner_in(holder, module_index, chase).readable_here() {
+            out.union(self.held_key_owners(o, &holder.target_name, module_index, chase));
         }
         out
     }
@@ -301,10 +319,9 @@ impl FileAnalysis {
 
     /// Query-time owners for a hash-key access the build couldn't own: a key
     /// bound to its call (`RefBinding::CallArgKey`) takes the callee's input
-    /// (or the column owner) read with the index in hand; a key read off a
-    /// call's value (`RefBinding::CallValueKey`) the owners of what that call
-    /// returns; a key read off another key's value what that value carries;
-    /// a variable's key the owners of the values reaching the variable, then
+    /// (or the column owner) read with the index in hand; a key read off
+    /// an expression (`RefBinding::ValueKey`) the owners of that
+    /// expression's value; a variable's key the owners of the values reaching the variable, then
     /// its group.
     pub fn deferred_hash_key_owner(&self, key_ref: &Ref, module_index: Option<&dyn CrossFileLookup>) -> KeyOwners {
         self.deferred_owner_in(key_ref, module_index, &mut KeyChase::new())
@@ -389,22 +406,6 @@ impl FileAnalysis {
             }
         }
 
-        // A key read off a call's value: a class instance's keys are its
-        // class's (a row's are its result class's), else the keys the
-        // callee returns.
-        if let Some(call) = key_ref.value_key_call() {
-            let class = self
-                .call_top(call.0 as usize, module_index)
-                .and_then(|t| t.key_class(&self.classes_in_reach(module_index)));
-            return match class {
-                Some(class) => KeyOwners::of(HashKeyOwner::Class(class)),
-                None => match self.refs.get(call.0 as usize) {
-                    Some(c) => self.returned_key_owners(c, module_index, chase),
-                    None => KeyOwners::none(),
-                },
-            };
-        }
-
         // A key of the call's arguments: the callee's named input.
         if let Some(enclosing) = enclosing_call {
             return match self.callee_of(enclosing, module_index) {
@@ -412,16 +413,8 @@ impl FileAnalysis {
                 None => KeyOwners::none(),
             };
         }
-        // A key read off another key's value: the keys that value carries,
-        // under each owner the element's key has.
-        if let Some(element) = key_ref.value_key_element() {
-            let Some(element) = self.refs.get(element.0 as usize) else { return KeyOwners::none() };
-            let of = self.key_owner_in(element, module_index, chase);
-            let mut out = KeyOwners::none();
-            for o in of.readable_here() {
-                out.union(self.held_key_owners(o, &element.target_name, module_index, chase));
-            }
-            return out;
+        if let Some((of, held_by)) = key_ref.value_key_of() {
+            return self.owners_of_value_at(of, held_by, module_index, chase);
         }
         let RefKind::HashKeyAccess { var_text, .. } = &key_ref.kind else { return KeyOwners::none() };
         let place = (!var_text.is_empty())

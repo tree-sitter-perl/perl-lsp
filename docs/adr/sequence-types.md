@@ -372,7 +372,10 @@ op: ListOp, pass }`, an edge to the list they are given and the operator to
 apply. The registry reads `source` and applies the operator
 (`InferredType::list_op`, `list_reads.rs`), so an operator over a list
 another file returns reads that file's answer. `map`'s `pass` is the block
-or expression one element gives. A new operator is a `ListOp` variant and
+or expression one element gives. A `grep` block is the `map` that gives
+`$_`, as the block left it, where the block's test held: its `pass` reads
+`$_` at the closing brace, in a region the test narrows, so
+`grep { $_->isa('A') } @l` is a list of `A`s. A new operator is a `ListOp` variant and
 its arm there.
 
 A range (`A .. B`) is closed syntax: one `Numeric` per step (`String` when
