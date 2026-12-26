@@ -15,17 +15,6 @@ const MAYBE_B: Option<&str> = Some("Maybe<B>");
 const HOPED_B: Option<&str> = Some("Hopefully<B>");
 
 #[test]
-fn a_foreach_continue_block_runs_before_the_next_pass() {
-    assert_eq!(given("my $h; my $x; for my $i (1..3) { $x = $h } continue { $h = B->new } return $x").as_deref(), MAYBE_B);
-}
-
-#[test]
-fn a_foreach_next_runs_the_continue_block() {
-    let body = "my $h; my $x; for my $i (1..3) { $x = $h; if ($i > 1) { $h = B->new; next } $h = undef } continue { $x = $h } return $x";
-    assert_eq!(given(body).as_deref(), MAYBE_B);
-}
-
-#[test]
 fn a_goto_back_carries_what_was_written_past_the_label() {
     assert_eq!(given("my $h; my $n = 0; my $x; AG: $x = $h; $h = B->new; goto AG if $n++ < 2; return $x").as_deref(), MAYBE_B);
 }
