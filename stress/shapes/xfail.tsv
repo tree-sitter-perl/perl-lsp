@@ -10,7 +10,3 @@ clique	--check	growth	work.steps
 clique	--check	growth	work.bytes
 clique	--heatmap	growth	work.steps
 clique	--heatmap	growth	work.bytes
-# One name declared or used N times, and "find references" asked at each of
-# the N: every ask reads all the uses of the name.
-ManyConstants	--heatmap	growth	rows.
-ManyPyClasses	--heatmap	growth	rows.

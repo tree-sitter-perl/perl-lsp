@@ -27,16 +27,14 @@ impl Finding {
         })
     }
 
-    /// The severity words are the plugin's; one core doesn't know degrades to
-    /// a hint rather than shouting.
     pub fn of_plugin(pd: &PluginDiagnostic) -> Self {
         Finding(Diagnostic {
             range: span_to_range(pd.span),
-            severity: Some(match pd.severity.as_str() {
-                "error" => DiagnosticSeverity::ERROR,
-                "warning" => DiagnosticSeverity::WARNING,
-                "info" => DiagnosticSeverity::INFORMATION,
-                _ => DiagnosticSeverity::HINT,
+            severity: Some(match pd.severity {
+                LintSeverity::Error => DiagnosticSeverity::ERROR,
+                LintSeverity::Warning => DiagnosticSeverity::WARNING,
+                LintSeverity::Info => DiagnosticSeverity::INFORMATION,
+                LintSeverity::Hint => DiagnosticSeverity::HINT,
             }),
             code: Some(NumberOrString::String(pd.code.clone())),
             source: Some(format!("{SOURCE}/{}", pd.plugin_id)),

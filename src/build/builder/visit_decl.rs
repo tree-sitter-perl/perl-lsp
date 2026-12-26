@@ -1485,7 +1485,10 @@ impl<'a> Builder<'a> {
                 attachment: crate::model::witnesses::WitnessAttachment::Variable { name: variable, scope },
                 source: crate::model::witnesses::WitnessSource::Builder("param_types".into()),
                 payload: crate::model::witnesses::WitnessPayload::Where {
-                    question: Box::new(crate::model::file_analysis::Question::Isa { class: package, ancestor: in_role }),
+                    question: Box::new(crate::model::file_analysis::Question::Descends {
+                        class: package,
+                        tests: vec![crate::model::file_analysis::AncestorTest::Is(in_role)],
+                    }),
                     then: Box::new(StatedType::class(class).into()),
                     otherwise: None,
                 },
@@ -1516,7 +1519,10 @@ impl<'a> Builder<'a> {
             {
                 continue;
             }
-            if let Some(p) = params.get(r.param) {
+            // Each parameter takes one value up to a slurpy one, so a
+            // value's place is its parameter's index.
+            let crate::model::file_analysis::SlotPlace::FromStart(at) = r.param else { continue };
+            if let Some(p) = params.get(at as usize) {
                 if p.name.starts_with('$') {
                     out.push((
                         p.name.clone(),
