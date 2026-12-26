@@ -225,7 +225,7 @@ impl<'a> Builder<'a> {
                     .flatten();
                 (values, node_to_span(expr), source)
             }
-            _ => match crate::cst::plain_string_literal_text(expr, self.source) {
+            _ => match crate::cst::string_content_text(expr, self.source) {
                 Some(value) => (vec![value], crate::cst::string_content_span(expr), None),
                 None => return Vec::new(),
             },
@@ -993,7 +993,7 @@ impl<'a> Builder<'a> {
                 .next()
                 .map_or(false, |c| c == '_' || c.is_ascii_alphabetic())
             {
-                self.note_export_member(text, span, pkg.clone());
+                self.note_export_member(text.into(), span, pkg.clone());
             }
         }
     }
@@ -1157,7 +1157,7 @@ impl<'a> Builder<'a> {
         let Some(args) = node.field(Field::Arguments) else { return };
         // First named child is the export name (bareword or string).
         let Some(first) = crate::cst::nth_element(args, 0) else { return };
-        let names: Vec<String> = self.extract_node_string(first).into_iter().collect();
+        let names: Vec<String> = self.extract_node_string(first).into_iter().map(String::from).collect();
         self.record_runtime_exports(Self::keep_sub_export_names(names));
     }
 
@@ -1658,12 +1658,7 @@ impl<'a> Builder<'a> {
 
     /// `*$m` — resolve the scalar to concrete name(s) via constant folding.
     pub(super) fn glob_name_from_scalar(&self, scalar: Node<'a>) -> Vec<String> {
-        let Some(varname) = scalar.named_child(0) else { return vec![] };
-        let bare = varname.utf8_text(self.source).unwrap_or("");
-        if bare.is_empty() {
-            return vec![];
-        }
-        self.resolve_constant_strings(&format!("${}", bare), scalar).unwrap_or_default()
+        self.scalar_strings(scalar).into_iter().map(String::from).collect()
     }
 
     /// `*{ EXPR }` — derive name(s) from the block's single expression.
@@ -1673,7 +1668,7 @@ impl<'a> Builder<'a> {
             stmt.named_child(0)
         })();
         let Some(expr) = inner else { return vec![] };
-        self.enumerate_string_values(expr)
+        self.enumerate_string_values(expr).into_iter().map(String::from).collect()
     }
 
     /// The statically enumerable string values an expression can take, or
@@ -1686,55 +1681,35 @@ impl<'a> Builder<'a> {
     /// partial guess). Consumers structurally project these into symbols:
     /// glob-install name derivation (`*{"…"} = sub`) and dynamic helper /
     /// plugin registration names (`$app->helper("get_$name" => …)`).
-    pub(super) fn enumerate_string_values(&self, expr: Node<'a>) -> Vec<String> {
+    pub(super) fn enumerate_string_values(&self, expr: Node<'a>) -> Vec<KnownText> {
+        Choices::every(|choices| self.string_in(expr, choices))
+    }
+
+    /// The string `expr` is under `choices`.
+    pub(super) fn string_in(&self, expr: Node<'a>, choices: &mut Choices) -> Option<KnownText> {
+        let text = || expr.utf8_text(self.source).ok();
         match (crate::cst::literal_shape(expr), expr.kind_of()) {
-            // An interpolating string folds its parts; a plain one is its text.
-            (Some(LiteralShape::Str), Kind::InterpolatedStringLiteral) => {
-                self.try_fold_interpolated_string(expr)
+            (Some(LiteralShape::Str), _) => {
+                KnownText::interpolated(expr, self.source, &mut |part| self.scalar_in(part, choices))
             }
-            (Some(LiteralShape::Str), _) => crate::cst::string_content_text(expr, self.source).into_iter().collect(),
-            (Some(LiteralShape::List), _) => crate::cst::nth_element(expr, 0)
-                .map(|c| self.enumerate_string_values(c))
-                .unwrap_or_default(),
-            (None, Kind::BinaryExpression) => self.try_fold_string_concat(expr),
-            (None, Kind::Scalar | Kind::Array | Kind::Hash | Kind::Bareword) => self
-                .resolve_constant_strings(expr.utf8_text(self.source).unwrap_or(""), expr)
-                .unwrap_or_default(),
-            _ => vec![],
+            (Some(LiteralShape::List), _) => self.string_in(crate::cst::nth_element(expr, 0)?, choices),
+            // A fat comma's key is its text, whatever constant shares its name.
+            (None, Kind::AutoquotedBareword) => KnownText::word(expr, self.source),
+            (None, Kind::BinaryExpression) if expr.field_text(Field::Operator, self.source) == Some(".") => {
+                let head = self.string_in(expr.field(Field::Left)?, choices)?;
+                Some(head.then(&self.string_in(expr.field(Field::Right)?, choices)?))
+            }
+            (None, Kind::Scalar) => self.scalar_in(expr, choices),
+            (None, Kind::Array | Kind::Hash | Kind::Bareword) => {
+                choices.pick(text()?, || self.resolve_constant_strings(text().unwrap_or(""), expr).unwrap_or_default())
+            }
+            _ => None,
         }
     }
 
-    /// Fold a `.`-concatenation of constant-resolvable operands into name(s).
-    /// Returns empty if any operand can't be resolved to a concrete string —
-    /// the "don't fabricate a partial name" boundary.
-    pub(super) fn try_fold_string_concat(&self, node: Node<'a>) -> Vec<String> {
-        // Cartesian product across operands so a loop-var operand expands.
-        let mut acc: Vec<String> = vec![String::new()];
-        for child in crate::cst::NodeExt::elements(&node) {
-            let pieces: Vec<String> = match child.kind_of() {
-                Kind::StringLiteral => crate::cst::string_content_text(child, self.source).into_iter().collect(),
-                Kind::InterpolatedStringLiteral => self.try_fold_interpolated_string(child),
-                Kind::BinaryExpression => self.try_fold_string_concat(child),
-                Kind::Scalar => {
-                    let varname = child.named_child(0);
-                    match varname.and_then(|v| v.utf8_text(self.source).ok()) {
-                        Some(bare) if !bare.is_empty() => self
-                            .resolve_constant_strings(&format!("${}", bare), child)
-                            .unwrap_or_default(),
-                        _ => vec![],
-                    }
-                }
-                _ => vec![],
-            };
-            if pieces.is_empty() {
-                return vec![]; // unresolvable operand → don't guess
-            }
-            acc = acc
-                .iter()
-                .flat_map(|prefix| pieces.iter().map(move |p| format!("{}{}", prefix, p)))
-                .collect();
-        }
-        acc.into_iter().filter(|s| !s.is_empty()).collect()
+    fn scalar_in(&self, scalar: Node<'a>, choices: &mut Choices) -> Option<KnownText> {
+        let bare = scalar.is(Kind::Scalar).then(|| scalar.named_child(0)?.utf8_text(self.source).ok()).flatten()?;
+        choices.pick(&format!("${bare}"), || self.scalar_strings(scalar))
     }
 
     /// Walk the glob's interpolated string AST to find the exported name(s) after "::".
@@ -1782,16 +1757,8 @@ impl<'a> Builder<'a> {
             None => return vec![],
         };
         if last_child.is(Kind::Scalar) && last_child.start_byte() >= content.start_byte() + after_colons {
-            // The name is a variable like $imported or $name — resolve via constant folding.
-            // Use scalar > varname to get the canonical name (without ${} braces).
-            if let Some(varname_node) = last_child.named_child(0) {
-                let bare_name = varname_node.utf8_text(self.source).unwrap_or("");
-                let lookup_key = format!("${}", bare_name);
-                if let Some(values) = self.resolve_constant_strings(&lookup_key, last_child) {
-                    return values;
-                }
-            }
-            return vec![];
+            // The name is a variable like $imported or $name.
+            return self.glob_name_from_scalar(last_child);
         }
 
         // The name is literal text after "::"
@@ -1818,13 +1785,7 @@ impl<'a> Builder<'a> {
         if let Some(code_deref) = code_deref_in(func) {
             if let Some(operand) = code_deref_operand(code_deref) {
                 if operand.is(Kind::Scalar) {
-                    if let Some(scalar_varname) = operand.named_child(0) {
-                        let bare_name = scalar_varname.utf8_text(self.source).unwrap_or("");
-                        let lookup_key = format!("${}", bare_name);
-                        if let Some(values) = self.resolve_constant_strings(&lookup_key, operand) {
-                            return values;
-                        }
-                    }
+                    return self.glob_name_from_scalar(operand);
                 }
             }
             return vec![];
@@ -1836,15 +1797,7 @@ impl<'a> Builder<'a> {
         };
         if let Some(scalar) = varname.named_child(0) {
             if scalar.is(Kind::Scalar) {
-                // \&$name — resolve variable via scalar > varname (canonical, no ${} braces)
-                if let Some(scalar_varname) = scalar.named_child(0) {
-                    let bare_name = scalar_varname.utf8_text(self.source).unwrap_or("");
-                    let lookup_key = format!("${}", bare_name);
-                    if let Some(values) = self.resolve_constant_strings(&lookup_key, scalar) {
-                        return values;
-                    }
-                }
-                return vec![];
+                return self.glob_name_from_scalar(scalar);
             }
         }
         // Bare name like \&np — varname text is the function name

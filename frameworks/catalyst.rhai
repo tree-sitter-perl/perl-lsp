@@ -249,7 +249,7 @@ fn patterns() {
 `,
             bind_args: #{ of: "args", names: #{ target: #{ from_start: 0 } } },
             projections: #{
-                target: ["str", "content_span"],
+                target: ["strs", "content_span"],
             },
             expect: [
                 #{ src: "$c->model('DB::User');", matches: 1, captures: #{ verb: "model" } },
@@ -262,15 +262,20 @@ fn patterns() {
 
 fn on_match(pattern, m) {
     let out = [];
-    let verb = m.captures.verb.text;
-
     // `#receiver-isa?` holds every emission until `$c`'s value isa
     // Catalyst, read at query time with the index; an untyped `$c` holds.
 
     let target = m.captures.target;
     if target == () { return out; }
-    let name = target.str;
-    if name == () || name == "" { return out; }
+    for name in target.strs {
+        if name != "" { out += target_emissions(m, target, name); }
+    }
+    out
+}
+
+fn target_emissions(m, target, name) {
+    let out = [];
+    let verb = m.captures.verb.text;
     // Prefer the content_span (inside quotes) if available.
     let span = target.content_span;
     if span == () { span = target.span; }

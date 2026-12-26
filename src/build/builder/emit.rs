@@ -52,7 +52,7 @@ impl<'a> Builder<'a> {
                 }
             };
             let key = match &key_elem {
-                crate::cst::Element::Word { text, .. } => text.clone(),
+                crate::cst::Element::Word { text, .. } => text.to_string(),
                 crate::cst::Element::Node(k) => match self.extract_key_text(*k) {
                     Some((key, false)) => key,
                     _ => {
@@ -634,7 +634,7 @@ impl<'a> Builder<'a> {
                 self.emit_expr_witness(inv);
                 let key = crate::cst::canonical_var_name(inv, self.source);
                 if let Some([class]) = self.resolve_constant_strings(key.as_deref().unwrap_or(text), inv).as_deref() {
-                    self.push_invocant_class(span, class.clone());
+                    self.push_invocant_class(span, class.to_string());
                 }
             }
             _ => self.emit_expr_witness(inv),

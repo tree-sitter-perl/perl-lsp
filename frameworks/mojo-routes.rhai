@@ -440,7 +440,7 @@ fn patterns() {
 `,
             bind_args: #{ of: "args", names: #{ name: #{ from_start: 0 } } },
             projections: #{
-                name: ["str", "content_span"],
+                name: ["strs", "content_span"],
             },
             expect: [
                 #{ src: "$app->plugin('Minion');", matches: 1 },
@@ -462,7 +462,7 @@ fn patterns() {
             // `->name` with more than one argument is not the route's name.
             bind_args: #{ of: "args", names: #{ rname: #{ from_start: 0 }, more: #{ from_start: 1 } } },
             projections: #{
-                rname: ["str", "content_span"],
+                rname: ["strs", "content_span"],
             },
             expect: [
                 #{ src: "$r->get('/x')->name('users_list');", matches: 1 },
@@ -493,17 +493,18 @@ fn on_match(pattern, m) {
     if pattern == "plugin_load" {
         let name_cap = m.captures.name;
         if name_cap == () { return out; }
-        let name = name_cap.str;
-        if name == () || name == "" { return out; }
         let span = name_cap.content_span;
         if span == () { span = name_cap.span; }
-        out += #{
-            MethodCallRef: #{
-                method_name: "register",
-                receiver: #{ Bridged: #{ token: camelize(name), match_mode: "tail" } },
-                span: span,
-            }
-        };
+        for name in name_cap.strs {
+            if name == "" { continue; }
+            out += #{
+                MethodCallRef: #{
+                    method_name: "register",
+                    receiver: #{ Bridged: #{ token: camelize(name), match_mode: "tail" } },
+                    span: span,
+                }
+            };
+        }
         // The load itself — what the resolver fetches and the
         // entrypoint lint reads — is recorded core-side, trigger-
         // independently, from `load_verbs()` (`Builder::record_plugin_loads`):
@@ -516,8 +517,6 @@ fn on_match(pattern, m) {
     let name_cap = m.captures.rname;
     if m.captures.more != () { return out; }
     if name_cap == () { return out; }
-    let name = name_cap.str;
-    if name == () || name == "" { return out; }
     // Use the string_content span — captured from the `string_content`
     // tree node, so it's already quote-free regardless of literal
     // flavor (`'x'`, `"x"`, `q{x}`, `qq!x!`, heredoc). `content_span`
@@ -525,7 +524,10 @@ fn on_match(pattern, m) {
     // back to full span in that case.
     let inner_span = name_cap.content_span;
     if inner_span == () { inner_span = name_cap.span; }
-    emit_route_name(m, name, inner_span)
+    for name in name_cap.strs {
+        if name != "" { out += emit_route_name(m, name, inner_span); }
+    }
+    out
 }
 
 fn to_route_emissions(m) {

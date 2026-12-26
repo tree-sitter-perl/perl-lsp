@@ -227,7 +227,7 @@ fn patterns() {
 `,
             bind_args: #{ of: "args", names: #{ name: #{ from_start: 0 }, config: #{ from_start: 1 } } },
             projections: #{
-                name: ["str", "strs", "content_span"],
+                name: ["strs", "content_span"],
             },
             expect: [
                 #{ src: "plugin 'Minion';", matches: 1, captures: #{ name: "'Minion'" } },
@@ -254,7 +254,7 @@ fn patterns() {
 `,
             bind_args: #{ of: "args", names: #{ path: #{ from_start: 0 } } },
             projections: #{
-                path: ["str"],
+                path: ["strs"],
                 args: ["args"],
             },
             expect: [
@@ -282,7 +282,7 @@ fn patterns() {
 `,
             bind_args: #{ of: "args", names: #{ path: #{ from_start: 0 } } },
             projections: #{
-                path: ["str", "content_span"],
+                path: ["strs", "content_span"],
             },
             expect: [
                 #{ src: "$c->redirect_to('/login');", matches: 1 },
@@ -303,17 +303,8 @@ fn plugin_load_emissions(m) {
     let out = [];
     let name_cap = m.captures.name;
     if name_cap == () { return out; }
-    let name = name_cap.str;
-    if name == () || name == "" { return out; }
     let span = name_cap.content_span;
     if span == () { span = name_cap.span; }
-    out += #{
-        MethodCallRef: #{
-            method_name: "register",
-            receiver: #{ Bridged: #{ token: camelize(name), match_mode: "tail" } },
-            span: span,
-        }
-    };
     // Each load is what the resolver fetches and the entrypoint lint
     // reads: a bare name loads from Mojolicious::Plugin. Multi-value:
     // a lite `plugin($_) for qw/A B/` and a folded constant both
@@ -322,6 +313,14 @@ fn plugin_load_emissions(m) {
     let config_cap = m.captures.config;
     if config_cap != () { cfg = config_cap.span; }
     for nm in name_cap.strs {
+        if nm == "" { continue; }
+        out += #{
+            MethodCallRef: #{
+                method_name: "register",
+                receiver: #{ Bridged: #{ token: camelize(nm), match_mode: "tail" } },
+                span: span,
+            }
+        };
         out += #{ "PluginLoad": #{ "name": nm, "config_span": cfg, "namespace": "Mojolicious::Plugin" }};
     }
     out
@@ -329,14 +328,16 @@ fn plugin_load_emissions(m) {
 
 fn route_decl_emissions(m) {
     let out = [];
-    let fname = m.captures.verb.text;
-
     let path_cap = m.captures.path;
     if path_cap == () { return out; }
+    // A path the engine can't read gives no route.
+    for path in path_cap.strs { out += route_emissions(m, path_cap, path); }
+    out
+}
 
-    // Path is the first literal string. Dynamic patterns skip.
-    let path = path_cap.str;
-    if path == () { return out; }
+fn route_emissions(m, path_cap, path) {
+    let out = [];
+    let fname = m.captures.verb.text;
 
     // Owner: the current package is the Lite app's namespace (often
     // `main` for Lite scripts). That's what url_for resolves against
@@ -411,12 +412,15 @@ fn route_decl_emissions(m) {
 
 fn url_dispatch_emissions(m) {
     let out = [];
-    let mname = m.captures.verb.text;
-
     let path_cap = m.captures.path;
     if path_cap == () { return out; }
-    let path = path_cap.str;
-    if path == () { return out; }
+    for path in path_cap.strs { out += dispatch_emissions(m, path_cap, path); }
+    out
+}
+
+fn dispatch_emissions(m, path_cap, path) {
+    let out = [];
+    let mname = m.captures.verb.text;
 
     // Owner: routes are registered under the Lite app's own package.
     // The match-site package is usually `main` (Lite) or whichever

@@ -1295,6 +1295,8 @@ fn test_event_handler_refs_mark_folded_site_non_rewritable() {
          my $e = 'connect';\n\
          $self->on($e, sub { 1 });\n\
          $self->on(EVT, sub { 1 });\n\
+         my $n = 'nect';\n\
+         $self->on(\"con$n\", sub { 1 });\n\
          $self->emit('connect');\n\
          }\n1;\n";
     idx.insert_workspace_for_test(path.clone(), parse(src));
@@ -1328,8 +1330,8 @@ fn test_event_handler_refs_mark_folded_site_non_rewritable() {
     assert_eq!(rewritable, 2, "the two literal `'connect'` sites: {refs:?}");
     assert_eq!(
         frozen,
-        ["$e", "EVT"].iter().map(|s| s.to_string()).collect(),
-        "the variable AND constant folds are frozen (kept, not rewritten): {refs:?}",
+        ["$e", "EVT", "\"con$n\""].iter().map(|s| s.to_string()).collect(),
+        "the variable, constant and interpolated folds are frozen (kept, not rewritten): {refs:?}",
     );
 }
 

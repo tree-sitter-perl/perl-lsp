@@ -761,7 +761,8 @@ fn recognize_isa_guard<'a>(builder: &Builder<'a>, call: Node<'a>, source: &[u8])
     let read = mc.invocant()?;
     let subject = builder.narrow_subject_of(read)?;
     let arg = call.field(Field::Arguments)?;
-    let class = crate::cst::plain_string_literal_text(arg, source)
+    let class = crate::cst::string_content_text(arg, source)
+        .map(String::from)
         .or_else(|| builder.folded_class_name_arg(arg))
         .or_else(|| builder.current_package_literal(arg))?;
     Some(GuardFact {
@@ -790,7 +791,7 @@ fn recognize_ref_eq_guard<'a>(builder: &Builder<'a>, eq: Node<'a>, source: &[u8]
     let right = eq.field(Field::Right)?;
     let call = |n: Node<'a>| builder.ref_tag_call(crate::cst::peel_groups(n));
     if let Some(((via, operand), lit)) = call(left).map(|c| (c, right)).or_else(|| call(right).map(|c| (c, left))) {
-        let op = match crate::cst::plain_string_literal_text(lit, source) {
+        let op = match crate::cst::string_content_text(lit, source) {
             Some(s) => ref_tag_proof(via, &s, node_to_span(operand))?,
             None => NarrowOp::Exactly(StatedType::class(builder.current_package_literal(lit)?)),
         };
@@ -808,10 +809,10 @@ fn recognize_ref_eq_guard<'a>(builder: &Builder<'a>, eq: Node<'a>, source: &[u8]
         }
         let name = crate::cst::canonical_var_name(var, source)?;
         let place = Place::variable(builder.binding_key_here(&name, var.start_position()));
-        Some((place, crate::cst::plain_string_literal_text(lit, source)?, var))
+        Some((place, crate::cst::string_content_text(lit, source)?, var))
     };
     let (var, lit, read) = tagged(left, right).or_else(|| tagged(right, left))?;
-    Some(GuardFact { subject: NarrowSubject::TagOf(var), op: NarrowOp::TagEq(lit), asserts_when_true, read })
+    Some(GuardFact { subject: NarrowSubject::TagOf(var), op: NarrowOp::TagEq(lit.into()), asserts_when_true, read })
 }
 
 impl<'a> Builder<'a> {
@@ -824,7 +825,7 @@ impl<'a> Builder<'a> {
         let Some(class) = self.tested_class(test) else { return };
         let (name, span) = match class.is(Kind::Bareword) {
             true => (class.utf8_text(self.source).ok().map(str::to_string), node_to_span(class)),
-            false => (crate::cst::plain_string_literal_text(class, self.source), crate::cst::string_content_span(class)),
+            false => (crate::cst::string_content_text(class, self.source).map(String::from), crate::cst::string_content_span(class)),
         };
         // A bareword's trailing `::` (`Foo::Bar::`) quotes the name before it.
         let Some(name) = name.filter(|n| !n.ends_with(PERL_SEP)) else { return };
@@ -905,14 +906,14 @@ impl<'a> Builder<'a> {
     /// A scalar `isa`/`DOES` argument (`$x->isa($C)`) that the constant
     /// fold pins to exactly one class name. A multi-valued fold can't name
     /// a single dispatch class, so it doesn't narrow. `None` for non-scalar
-    /// args (literals are handled by `plain_string_literal_text`).
+    /// args (literals are handled by `string_content_text`).
     fn folded_class_name_arg(&self, arg: Node<'a>) -> Option<String> {
         if !arg.is(Kind::Scalar) {
             return None;
         }
         let key = crate::cst::canonical_var_name(arg, self.source)?;
         match self.resolve_constant_strings(&key, arg).as_deref() {
-            Some([class]) => Some(class.clone()),
+            Some([class]) => Some(class.to_string()),
             _ => None,
         }
     }

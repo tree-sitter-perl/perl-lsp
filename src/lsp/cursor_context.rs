@@ -7,7 +7,7 @@
 use std::collections::HashSet;
 use tree_sitter::{Node, Point, Tree};
 
-use crate::cst::{extract_call_name, node_to_span, Field, Kind, NodeExt};
+use crate::cst::{extract_call_name, node_to_span, Field, Kind, KnownText, NodeExt};
 use crate::model::file_analysis::{object_of, CrossFileLookup, FileAnalysis, InferredType, Span};
 use crate::model::witnesses::ArgCount;
 
@@ -81,7 +81,7 @@ pub struct CallContext {
     /// Used by string-dispatch signature help (`$x->emit('ready', CURSOR)`
     /// looks this up against HashKeyDefs to surface handler params). `None`
     /// when the first arg is a variable/expression.
-    pub first_arg_string: Option<String>,
+    pub first_arg_string: Option<KnownText>,
     /// Where the callee's name token starts, when the tree states one:
     /// what names the call's ref (`FileAnalysis::callee_at`).
     pub name_start: Option<Point>,
@@ -981,7 +981,7 @@ fn call_context<'a>(
 
 /// If the first argument of a call is a string literal or bareword, return
 /// its content. Used for string-dispatch signature help.
-fn first_arg_as_string(args: Node, source: &[u8]) -> Option<String> {
+fn first_arg_as_string(args: Node, source: &[u8]) -> Option<KnownText> {
     let first = if args.is(Kind::ListExpression) || args.is(Kind::ParenthesizedExpression) {
         crate::cst::nth_element(args, 0)?
     } else {
@@ -989,11 +989,9 @@ fn first_arg_as_string(args: Node, source: &[u8]) -> Option<String> {
     };
     match first.kind_of() {
         Kind::StringLiteral | Kind::InterpolatedStringLiteral => {
-            Some(crate::cst::string_content_text(first, source).unwrap_or_default())
+            KnownText::quoted(first, source)
         }
-        Kind::Bareword | Kind::AutoquotedBareword => {
-            first.utf8_text(source).ok().map(|s| s.to_string())
-        }
+        Kind::Bareword | Kind::AutoquotedBareword => KnownText::word(first, source),
         _ => None,
     }
 }
@@ -1375,7 +1373,7 @@ fn used_keys_in_pairs(container: Node, source: &[u8], point: Point) -> HashSet<S
         .filter(|(key, _)| !key.covers(point))
         .filter_map(|(key, _)| match key {
             crate::cst::Element::Node(n) => extract_key_text(n, source),
-            crate::cst::Element::Word { text, .. } => Some(text),
+            crate::cst::Element::Word { text, .. } => Some(text.into()),
         })
         .collect()
 }
@@ -1385,7 +1383,7 @@ fn extract_key_text(node: Node, source: &[u8]) -> Option<String> {
     match node.kind_of() {
         Kind::AutoquotedBareword => node.utf8_text(source).ok().map(|s| s.to_string()),
         Kind::StringLiteral | Kind::InterpolatedStringLiteral => {
-            Some(crate::cst::string_content_text(node, source).unwrap_or_default())
+            KnownText::quoted(node, source).map(String::from)
         }
         Kind::StringContent => node.utf8_text(source).ok().map(|s| s.to_string()),
         _ => None, // dynamic keys — don't include
@@ -1421,20 +1419,7 @@ pub fn build_plugin_query_context(
         // builder's extraction at cursor time, and plugins that need
         // more can request richer context via a future extension.
         let args = match c.first_arg_string.as_ref() {
-            Some(s) => vec![crate::build::plugin::ArgInfo {
-                text: s.clone(),
-                string_value: Some(s.clone()),
-                string_values: vec![s.clone()],
-                span: crate::model::file_analysis::Span {
-                    start: point,
-                    end: point,
-                },
-                content_span: None,
-                value_shape: crate::build::plugin::ValueShape::Str(s.clone()),
-                sub_params: Vec::new(),
-                is_callable: false,
-                ref_sub_name: None,
-            }],
+            Some(s) => vec![crate::build::plugin::ArgInfo::word(s.clone(), crate::model::file_analysis::Span { start: point, end: point })],
             None => Vec::new(),
         };
         CallFrame {

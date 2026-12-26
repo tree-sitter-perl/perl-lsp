@@ -59,7 +59,7 @@ fn patterns() {
             bind_args: #{ of: "args", names: #{ event: #{ from_start: 0 }, callback: #{ from_start: 1 } } },
             receiver: "recv",
             projections: #{
-                event: ["str", "content_span"],
+                event: ["strs", "content_span"],
                 callback: ["sub_params"],
             },
             expect: [
@@ -80,16 +80,11 @@ fn callback_contracts() {
     })
 }
 
-// Shared resolver: name + owner + tight span around the name argument.
-// Returns () when the call isn't eligible (dynamic name). The owner is
+// Name + owner + tight span around the name argument. The owner is
 // the class of the call's receiver, which core reads with the index in
 // hand: the emitter is often another file's (`$app->minion`).
-fn resolve_event(m) {
+fn resolve_event(m, name) {
     let ev = m.captures.event;
-    if ev == () { return (); }
-
-    let name = ev.str;
-    if name == () { return (); }
 
     // Prefer the string-content span (inside the quotes) so rename rewrites
     // just `connect`, not `'connect'` (a bareword replacement would strip the
@@ -106,14 +101,19 @@ fn resolve_event(m) {
     }
 }
 
+// A loop names several events (`$e->on($_ => …) for qw(a b)`), each its own.
 fn on_match(pattern, m) {
+    let out = [];
+    if m.captures.event == () { return out; }
+    for name in m.captures.event.strs { out += event_emissions(m, resolve_event(m, name)); }
+    out
+}
+
+fn event_emissions(m, ev) {
     let out = [];
     let verb = m.captures.verb.text;
 
     let is_register = verb == "on" || verb == "once" || verb == "subscribe";
-
-    let ev = resolve_event(m);
-    if ev == () { return out; }
 
     // Every call-site is a reference — emit and unsubscribe sites as well
     // as wire-ups. References on the handler name return all of them.

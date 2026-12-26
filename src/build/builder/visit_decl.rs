@@ -1906,7 +1906,7 @@ impl<'a> Builder<'a> {
         // Accumulate loop variable values for constant folding
         // for my $x (qw(a b c)) → $x => ["a", "b", "c"]
         if let Some(list_node) = node.field(Field::List) {
-            let mut values = self.extract_string_names(list_node);
+            let mut values = self.known_names(list_node);
             // CG-3a: `for my $tag (_all_html_tags()) { *$tag = sub {...} }`
             // (CGI.pm). When the loop source is a call to a same-file sub
             // whose body is a literal qw/list return, fold that sub's
@@ -2106,7 +2106,7 @@ impl<'a> Builder<'a> {
         // `... for (LIST)` form (the child_by_field_name paren gotcha), so the
         // list payload is read off the second named child instead — `[call,
         // list]`. `extract_string_list` folds qw / paren-list / constants.
-        let mut topic_values: Vec<String> = Vec::new();
+        let mut topic_values = Vec::new();
         if let (Some(call), Some(list_node)) = (crate::cst::nth_element(node, 0), crate::cst::nth_element(node, 1)) {
             let names = self.extract_string_list(list_node);
             if !names.is_empty() && self.is_class_accessor_loop_body(call) {

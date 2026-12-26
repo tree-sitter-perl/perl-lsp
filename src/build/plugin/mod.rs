@@ -11,6 +11,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::cst::KnownText;
 use crate::model::conventions::PERL_LANGUAGE;
 use crate::model::file_analysis::{
     AccessKind, HandlerDisplay, HandlerOwner, HashKeyOwner, Home, InferredType, LintSeverity, ParamInfo, ParamPass, Rail,
@@ -129,7 +130,7 @@ impl<K: PartialEq, V> KeyedCell<K, V> {
 
 // ---- Context snapshots passed to plugins ----
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct ArgInfo {
     /// Raw source text of the argument node.
     pub text: String,
@@ -138,21 +139,22 @@ pub struct ArgInfo {
     /// Multi-valued folds (a loop variable over `qw(...)`, the postfix
     /// `for` topic) surface their FIRST value here for back-compat;
     /// `string_values` carries them all.
-    pub string_value: Option<String>,
+    pub string_value: Option<KnownText>,
     /// Every constant-folded candidate for this arg. Single-valued for
     /// literals; the full list for loop-variable / `$_` folds — a
     /// registration loop (`$app->helper($_ => …) for qw(a b c)`) is N
     /// registrations, and plugins fan out over this.
     #[serde(default)]
-    pub string_values: Vec<String>,
+    pub string_values: Vec<KnownText>,
     pub span: Span,
     /// For string-literal args, the span of the INNER content only —
     /// excludes the quote delimiters, heredoc markers, or `q{}`/`qq!!`
     /// wrappers. Comes directly from the `string_content` tree node,
     /// so plugins never need to compute offsets into the raw text.
     ///
-    /// `None` for non-string args or empty string literals (no
-    /// `string_content` child to point at).
+    /// `None` for non-string args, empty string literals (no
+    /// `string_content` child to point at) and strings that interpolate
+    /// (`"copy_$type"`): what is written there is not the string.
     #[serde(default)]
     pub content_span: Option<Span>,
     /// The arg's syntactic value shape, classified one level deep —
@@ -196,7 +198,7 @@ pub struct ArgInfo {
 impl ArgInfo {
     /// The argument a bare word is: one of a `qw` list, or one a plugin's
     /// own `use` passes.
-    pub fn word(text: String, span: Span) -> Self {
+    pub fn word(text: KnownText, span: Span) -> Self {
         ArgInfo {
             string_value: Some(text.clone()),
             string_values: vec![text.clone()],
@@ -206,7 +208,7 @@ impl ArgInfo {
             sub_params: Vec::new(),
             is_callable: false,
             ref_sub_name: None,
-            text,
+            text: text.into(),
         }
     }
 }
@@ -215,16 +217,16 @@ impl ArgInfo {
 /// vocabulary; the plugin maps `(keyword, shape)` to behavior. Every
 /// variant carries data so it serializes to a single-key map: Rhai reads
 /// `value.Str` / `value.HashPairs` / … as `()` when absent.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub enum ValueShape {
     /// A string literal's content or a bareword's text.
-    Str(String),
+    Str(KnownText),
     /// A numeric literal's text (`1` is the Moo `=> 1` shorthand).
     Num(String),
     /// `{ k => v, ... }` flattened to `(key, value)` string pairs.
-    HashPairs(Vec<(String, String)>),
+    HashPairs(Vec<(KnownText, KnownText)>),
     /// `[ a, b ]` / `[qw/a b/]` flattened to its string items.
-    ArrayItems(Vec<String>),
+    ArrayItems(Vec<KnownText>),
     /// A value we don't classify (coderef, scalar var, nested expr);
     /// carries the node kind for debugging.
     Other(String),
@@ -1001,19 +1003,20 @@ fn default_diag_severity() -> LintSeverity {
 /// One captured node, projected. `text` + `span` are always present;
 /// the rest are populated only when the pattern declared the matching
 /// projection (undeclared fields serialize as unit on the Rhai side).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct CaptureData {
     pub text: String,
     pub span: Span,
-    /// Projection `str` — constant-folded string value (literals,
-    /// barewords, constant-table-resolved vars).
+    /// Projection `str`: the string this is, constants folded. Unit where
+    /// it is not known, or is any of several; `strs` has those.
     #[serde(rename = "str", default)]
-    pub string_value: Option<String>,
-    /// Projection `strs` — every fold candidate (loop/`qw` fan-out).
+    pub string_value: Option<KnownText>,
+    /// Projection `strs`: every string this may be (a loop's variable, a
+    /// ternary). Empty where a part is not known.
     #[serde(rename = "strs", default)]
-    pub string_values: Vec<String>,
+    pub string_values: Vec<KnownText>,
     /// Projection `content_span` — inside-the-quotes span of a string
-    /// literal.
+    /// literal that interpolates nothing.
     #[serde(default)]
     pub content_span: Option<Span>,
     /// Projection `shape` — one-level value-shape classification.
@@ -1027,7 +1030,7 @@ pub struct CaptureData {
     /// foldable constants; hashrefs/coderefs carry no name). A list-DSL
     /// plugin reads its column / export names tree-free.
     #[serde(default)]
-    pub list: Vec<(String, Span)>,
+    pub list: Vec<(KnownText, Span)>,
     /// Projection `is_package_receiver` — this node is the current
     /// package itself (`__PACKAGE__->m(...)` / `CurrentClass->m(...)`),
     /// the class-level-call fact declaration DSLs gate on.
@@ -1067,7 +1070,7 @@ pub struct CaptureData {
 /// quantifier positions, an array under `*`/`+` quantifiers. The
 /// cardinality comes from `Query::capture_quantifiers` — statically
 /// known per pattern, so plugins never branch on it at runtime.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(untagged)]
 pub enum CaptureValue {
     Many(Vec<CaptureData>),
@@ -1077,7 +1080,7 @@ pub enum CaptureValue {
 /// What `on_match` sees: the pattern that fired, the match extent, the
 /// enclosing package context at the match site, and the projected
 /// captures. No node access — rule #1 holds.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct MatchContext {
     pub pattern: String,
     /// Union of the match's capture spans — for a pattern with a root
@@ -1523,10 +1526,10 @@ pub struct LoadVerb {
 /// `InstanceOf[...]`, …) once nesting is resolved. Handed to
 /// `type_constraint_inner` so the plugin folds however many params there
 /// are into the constrained inner type.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct ConstraintParam {
     #[serde(default)]
-    pub string: Option<String>,
+    pub string: Option<KnownText>,
     #[serde(default)]
     pub ty: Option<InferredType>,
 }
@@ -1934,7 +1937,7 @@ pub trait FrameworkPlugin: Send + Sync {
 /// What the core tells a plugin when asking `on_signature_help`.
 /// `on_completion` uses the same shape with `PluginCompletionAnswer`
 /// for the return value.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct SigHelpQueryContext {
     /// Innermost enclosing call at the cursor, if any.
     pub call: Option<CallFrame>,
@@ -1961,7 +1964,7 @@ pub struct SigHelpQueryContext {
 
 pub type CompletionQueryContext = SigHelpQueryContext;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct CallFrame {
     pub is_method: bool,
     pub name: String,

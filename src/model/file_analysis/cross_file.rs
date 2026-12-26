@@ -1407,7 +1407,7 @@ impl VisibilityAxis {
         };
         // The origin's OWN roots first — `use lib 't/lib'` is exactly the
         // statement "for me, this root wins". An entry naming no directory
-        // (an interpolated `"$FindBin::Bin/../lib"`) drops out here.
+        // drops out here.
         for raw in &origin.lib_roots {
             let p = std::path::Path::new(raw);
             if p.is_absolute() {

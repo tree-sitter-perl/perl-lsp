@@ -54,7 +54,7 @@ impl<'a> Builder<'a> {
                 let written = elements
                     .iter()
                     .zip(&places)
-                    .any(|(el, place)| when.place.admits(place) && self.arg_string_value(*el).0.as_deref() == Some(when.is.as_str()));
+                    .any(|(el, place)| when.place.admits(place) && self.arg_text(*el).as_deref() == Some(when.is.as_str()));
                 if !written {
                     continue;
                 }

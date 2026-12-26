@@ -78,7 +78,7 @@ impl<'a> Builder<'a> {
     fn record_dispatch_of(&mut self, verb: &plugin::DispatchVerb, node: Node<'a>, invocant_node: Option<Node<'a>>) {
         let Some((class, method)) = verb.slot.method() else { return };
         let args_flat = self.flat_call_args(self.extract_call_args(node));
-        let named: Vec<(String, Span)> = super::extract::args_at(&args_flat, verb.slot.place)
+        let named: Vec<(KnownText, Span)> = super::extract::args_at(&args_flat, verb.slot.place)
             .map(|(_, arg)| self.arg_info_for(arg))
             .filter_map(|info| Some((info.string_value.filter(|name| !name.is_empty())?, info.span)))
             .collect();
@@ -96,7 +96,7 @@ impl<'a> Builder<'a> {
             self.provisional_dispatches.push(crate::model::file_analysis::ReceiverGated::new(
                 class.to_string(),
                 crate::model::file_analysis::DispatchCandidate {
-                    name,
+                    name: name.into(),
                     span,
                     dispatcher: method.to_string(),
                     owner: verb.owner.clone().into(),
@@ -176,7 +176,7 @@ impl<'a> Builder<'a> {
     fn record_loads_of(&mut self, verb: &plugin::LoadVerb, node: Node<'a>, invocant_node: Option<Node<'a>>) {
         let Some((class, _)) = verb.slot.method() else { return };
         let args_flat = self.flat_call_args(self.extract_call_args(node));
-        let named: Vec<(usize, Vec<String>)> = super::extract::args_at(&args_flat, verb.slot.place)
+        let named: Vec<(usize, Vec<KnownText>)> = super::extract::args_at(&args_flat, verb.slot.place)
             .map(|(at, arg)| (at, self.arg_info_for(arg).string_values))
             .filter(|(_, names)| !names.is_empty())
             .collect();
@@ -199,7 +199,7 @@ impl<'a> Builder<'a> {
             });
             for n in names.into_iter().filter(|n| !n.is_empty()) {
                 self.plugin_loads.push(crate::model::file_analysis::PluginLoadFact::new(
-                    n,
+                    n.into(),
                     config_span,
                     verb.namespace.as_deref(),
                     receiver.clone(),
@@ -658,7 +658,7 @@ impl<'a> Builder<'a> {
                 // `on_use` hooks, has-synthesizers, etc.) gets its own
                 // emitter's id through the regular `apply_emit_action`
                 // path; the namespace chain works out naturally.
-                let words = args.iter().map(|w| plugin::ArgInfo::word(w.clone(), span)).collect();
+                let words = args.iter().map(|w| plugin::ArgInfo::word(KnownText::stated(w.clone()), span)).collect();
                 // `-base` is a flag of the list, never a name it imports.
                 let imports = args.iter().filter(|a| !a.starts_with('-')).cloned().collect();
                 self.process_use(module, args, imports, words, false, span, span, None, Some(plugin_id));
@@ -719,33 +719,20 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// The string an argument passes where the build can name it, with the
-    /// span of a literal's content: a literal, a fat-comma key, or a
-    /// bareword or variable the constant table folds.
-    pub(super) fn arg_string_value(&self, arg: Node<'a>) -> (Option<String>, Option<Span>) {
-        let text = arg.utf8_text(self.source).unwrap_or("");
-        match arg.kind_of() {
-            Kind::StringLiteral | Kind::InterpolatedStringLiteral => {
-                // An empty literal has no content: its value is "" and it
-                // has no span.
-                let value = crate::cst::string_value(arg, self.source);
-                let content_span = value.as_ref().map(|(_, span)| *span);
-                (Some(value.map(|(text, _)| text).unwrap_or_default()), content_span)
-            }
-            // A fat-comma key's text IS the value, never const-folded (a
-            // key that happens to match a constant name is still that key).
-            Kind::AutoquotedBareword => (Some(text.to_string()), None),
-            // A positional bareword may be a constant (`$app->plugin(EXTRA)`
-            // where `use constant EXTRA => 'Gizmos'`), else its own token.
-            Kind::Bareword => {
-                let folded = self.resolve_constant_strings(text, arg).and_then(|f| f.into_iter().next());
-                (folded.or_else(|| Some(text.to_string())), None)
-            }
-            Kind::Scalar | Kind::Array | Kind::Hash => {
-                (self.resolve_constant_strings(text, arg).and_then(|f| f.into_iter().next()), None)
-            }
-            _ => (None, None),
+    /// The texts an argument may pass, each known whole. A bareword no
+    /// constant answers for is its own text.
+    pub(super) fn arg_texts(&self, arg: Node<'a>) -> Vec<KnownText> {
+        let mut texts = self.enumerate_string_values(arg);
+        if texts.is_empty() {
+            texts.extend(KnownText::word(arg, self.source));
         }
+        texts
+    }
+
+    /// The text an argument passes, where it is one text whichever way the
+    /// code runs.
+    pub(super) fn arg_text(&self, arg: Node<'a>) -> Option<KnownText> {
+        only(self.arg_texts(arg))
     }
 
     /// Build an `ArgInfo` for a plugin. Constant-folds literals, barewords,
@@ -759,17 +746,8 @@ impl<'a> Builder<'a> {
     /// value to read.
     pub(super) fn arg_info_for(&mut self, arg: Node<'a>) -> plugin::ArgInfo {
         let text = arg.utf8_text(self.source).unwrap_or("").to_string();
-        let (string_value, content_span) = self.arg_string_value(arg);
-        // `string_values` is the multi-value channel: a loop registration
-        // (`$app->helper("get_$name" => …) for my $name (qw(a b))`) folds to
-        // every candidate. The general enumeration owns literal / interpolated
-        // / constant-ref / concat folding; an undecidable arg yields empty and
-        // falls back to the single `string_value` (a fat-comma bareword key,
-        // an unfolded interpolation the plugin then skips).
-        let mut string_values = self.enumerate_string_values(arg);
-        if string_values.is_empty() {
-            string_values.extend(string_value.clone());
-        }
+        let string_values = self.arg_texts(arg);
+        let content_span = crate::cst::written_content_span(arg);
         self.emit_expr_witness(arg);
         // The callable this argument passes, as written: `sub {...}` or
         // `\&name` here, or the one a scalar holds by constant fold
@@ -791,7 +769,7 @@ impl<'a> Builder<'a> {
         let value_shape = self.classify_value_shape(arg);
         plugin::ArgInfo {
             text,
-            string_value,
+            string_value: only(string_values.clone()),
             string_values,
             span: node_to_span(arg),
             content_span,
@@ -981,4 +959,9 @@ impl<'a> Builder<'a> {
             });
         }
     }
+}
+
+/// The one text of `texts`, where there is one.
+fn only(texts: Vec<KnownText>) -> Option<KnownText> {
+    <[KnownText; 1]>::try_from(texts).ok().map(|[text]| text)
 }

@@ -106,6 +106,12 @@ or not any plugin matches. This is the load-bearing efficiency move: capture
 cost is now proportional to what plugins actually ask for, not to every call
 site in every file.
 
+**A string is handed over whole or not at all.** Every string in the context
+is a `KnownText`, which only `cst::known_text` makes: a literal with its
+escapes read, constants folded, each text of a value that may be several. A
+plugin never sees `copy_$type` where it asked for the string, so none has to
+look for a `$` in one. What is written is `text`.
+
 **One phase.** Patterns dispatch with the walk and participate in a
 gating fixed point (an emission from one match can grow what a later
 match's trigger sees, so the walk round settles before moving on). Nothing

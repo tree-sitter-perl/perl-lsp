@@ -28,7 +28,10 @@ use tree_sitter::Point;
 
 pub(crate) mod perl;
 pub(crate) mod pod;
+mod known_text;
 mod syntax;
+pub use known_text::KnownText;
+pub(crate) use known_text::Choices;
 pub(crate) use perl::{Field, Kind};
 pub(crate) use syntax::{Climbed, Injection, NodeFacts, NodeId, Structure, SyntaxForest, SyntaxNode};
 
@@ -972,7 +975,7 @@ pub(crate) enum Spreads {
 #[derive(Clone, Debug)]
 pub(crate) enum Element<'a> {
     Node(Node<'a>),
-    Word { list: Node<'a>, text: String, span: Span },
+    Word { list: Node<'a>, text: KnownText, span: Span },
 }
 
 impl<'a> Element<'a> {
@@ -1212,16 +1215,13 @@ fn listed_keys(keys: Node, src: &[u8]) -> Vec<Option<(String, Span)>> {
     if keys.is(Kind::QuotedWordList) {
         let mut words = Vec::new();
         qw_word_spans(keys, src, &mut words);
-        return words.into_iter().map(Some).collect();
+        return words.into_iter().map(|(w, at)| Some((w.into(), at))).collect();
     }
     let mut out = Vec::new();
     for e in list_elements_or_self(keys) {
         let key = match e.kind_of() {
             Kind::AutoquotedBareword | Kind::Bareword => e.utf8_text(src).ok().map(|t| (t.to_string(), e.span())),
-            Kind::StringLiteral => string_content_text(e, src).map(|t| (t, string_content_span(e))),
-            Kind::InterpolatedStringLiteral => string_content_text(e, src)
-                .filter(|t| !t.contains(['$', '@']))
-                .map(|t| (t, string_content_span(e))),
+            Kind::StringLiteral | Kind::InterpolatedStringLiteral => string_value(e, src).map(|(t, at)| (t.into(), at)),
             _ => None,
         };
         out.push(key);
@@ -1730,7 +1730,7 @@ fn read_slot(sub: Node, src: &[u8], binder: &mut impl PlaceBinder, read: &mut Pl
         Kind::AutoquotedBareword if autoquotes => sub.text(src).map(|t| SlotName::Const(t.to_string())),
         Kind::Number => sub.text(src).map(|t| SlotName::Const(t.to_string())),
         Kind::StringLiteral | Kind::InterpolatedStringLiteral if autoquotes => {
-            plain_string_literal_text(sub, src).map(SlotName::Const)
+            string_content_text(sub, src).map(|t| SlotName::Const(t.into()))
         }
         Kind::Scalar => canonical_var_name(sub, src).map(|v| {
             let b = binder.key(&v, sub.start_position());
@@ -1759,7 +1759,7 @@ fn read_slice_slots(
     if keys.is(Kind::QuotedWordList) {
         let mut words = Vec::new();
         qw_word_spans(keys, src, &mut words);
-        return RawSlots::Many(words.into_iter().map(|(w, _)| SlotName::Const(w)).collect());
+        return RawSlots::Many(words.into_iter().map(|(w, _)| SlotName::Const(w.into())).collect());
     }
     let elems = if is_list_literal(keys) { list_elements(keys) } else { vec![keys] };
     RawSlots::Many(elems.into_iter().map(|e| read_slot(e, src, binder, read, hash)).collect())
@@ -1767,7 +1767,7 @@ fn read_slice_slots(
 
 /// Per-word `(text, span)` pairs of a `quoted_word_list`, multi-line
 /// aware (rows/cols tracked through internal whitespace).
-pub(crate) fn qw_word_spans(qw_node: Node, src: &[u8], results: &mut Vec<(String, Span)>) {
+pub(crate) fn qw_word_spans(qw_node: Node, src: &[u8], results: &mut Vec<(KnownText, Span)>) {
     for j in 0..qw_node.named_child_count() {
         let Some(sc) = qw_node.named_child(j) else { continue };
         if !sc.is(Kind::StringContent) {
@@ -1797,7 +1797,7 @@ pub(crate) fn qw_word_spans(qw_node: Node, src: &[u8], results: &mut Vec<(String
             }
             if i > word_begin {
                 results.push((
-                    text[word_begin..i].to_string(),
+                    KnownText::listed(&text[word_begin..i]),
                     Span { start: word_start, end: tree_sitter::Point { row, column: col } },
                 ));
             }
@@ -1811,83 +1811,24 @@ pub(crate) fn string_content(node: Node) -> Option<Node> {
     node.named().find(|c| c.is(Kind::StringContent))
 }
 
-/// A quoted node's value and the span it occupies. `None` for an empty
-/// literal, which has no content to point at.
-pub(crate) fn string_value(node: Node, src: &[u8]) -> Option<(String, Span)> {
+/// The span inside the quotes, where what is written there is the string: no
+/// name has a place in `"copy_$type"`.
+pub(crate) fn written_content_span(node: Node) -> Option<Span> {
     let content = string_content(node)?;
-    Some((content.utf8_text(src).ok()?.to_string(), node_to_span(content)))
+    let written = content.named().all(|c| matches!(c.kind_of(), Kind::EscapedDelimiter | Kind::EscapeSequence));
+    written.then(|| node_to_span(content))
+}
+
+/// A quoted node's value ([`KnownText::quoted`]) and the span it occupies.
+/// `None` for an empty literal, which has no content to point at.
+pub(crate) fn string_value(node: Node, src: &[u8]) -> Option<(KnownText, Span)> {
+    let content = string_content(node)?;
+    Some((KnownText::quoted(node, src)?, node_to_span(content)))
 }
 
 /// `string_value`'s text alone.
-pub(crate) fn string_content_text(node: Node, src: &[u8]) -> Option<String> {
+pub(crate) fn string_content_text(node: Node, src: &[u8]) -> Option<KnownText> {
     string_value(node, src).map(|(text, _)| text)
-}
-
-/// The literal content of a quoted node ONLY when it's a plain,
-/// non-interpolated, single-fragment literal — the shape a class-name /
-/// reftype guard (`isa('Foo')`, `ref($x) eq 'HASH'`) needs. Anything
-/// interpolated (`"$cls"`) or empty yields `None`, so an interpolated
-/// argument never reads as a literal class name. Stricter sibling of
-/// `string_value`.
-pub(crate) fn plain_string_literal_text(node: Node, src: &[u8]) -> Option<String> {
-    if !matches!(node.kind_of(), Kind::StringLiteral | Kind::InterpolatedStringLiteral) {
-        return None;
-    }
-    let mut content: Option<String> = None;
-    for i in 0..node.named_child_count() {
-        let c = node.named_child(i)?;
-        // Interpolation nests INSIDE the `string_content` (`"$cls"` →
-        // string_content > scalar), so a plain literal is a single
-        // `string_content` with no children of its own.
-        if !c.is(Kind::StringContent) || content.is_some() || c.named_child_count() > 0 {
-            return None;
-        }
-        content = c.utf8_text(src).ok().map(|s| s.to_string());
-    }
-    content.filter(|s| !s.is_empty())
-}
-
-/// The value of a quoted node whose text is all there: its escapes read,
-/// empty for an empty literal. `None` where it interpolates, or where an
-/// escape says more than one character plainly (`\x41`, `\Q`).
-pub(crate) fn whole_string_value(node: Node, src: &[u8]) -> Option<String> {
-    let interpolates = match node.kind_of() {
-        Kind::InterpolatedStringLiteral => true,
-        Kind::StringLiteral => false,
-        _ => return None,
-    };
-    let Some(content) = string_content(node) else { return Some(String::new()) };
-    let mut out = String::new();
-    let mut at = content.start_byte();
-    for escape in content.named() {
-        out.push_str(std::str::from_utf8(src.get(at..escape.start_byte())?).ok()?);
-        at = escape.end_byte();
-        let said = escape.text(src)?.strip_prefix('\\')?;
-        match escape.kind_of() {
-            Kind::EscapedDelimiter => out.push_str(said),
-            Kind::EscapeSequence if !interpolates => out.push_str(said),
-            Kind::EscapeSequence => out.push(match said {
-                "n" => '\n',
-                "t" => '\t',
-                "r" => '\r',
-                "f" => '\x0c',
-                "a" => '\x07',
-                "e" => '\x1b',
-                "b" => '\x08',
-                _ => {
-                    let mut chars = said.chars();
-                    let c = chars.next().filter(|c| !c.is_alphanumeric())?;
-                    if chars.next().is_some() {
-                        return None;
-                    }
-                    c
-                }
-            }),
-            _ => return None,
-        }
-    }
-    out.push_str(std::str::from_utf8(src.get(at..content.end_byte())?).ok()?);
-    Some(out)
 }
 
 /// Whether a bareword is the name its statement or call is about (a sub's
@@ -1989,22 +1930,21 @@ fn map_callback_template<'a>(cb: Node<'a>, src: &[u8]) -> Option<Node<'a>> {
 /// Strings of a list-ish node — qw(), paren/comma lists, arrayrefs,
 /// bare string literals — with per-word spans, INCLUDING the case
 /// where `node` itself is the leaf (a parenless call's `arguments` IS
-/// the qw/string node). Non-literal elements (bareword constants,
-/// `@list` variables) go through `fold`: syntax lives here, constant
+/// the qw/string node). What isn't a whole literal (bareword constants,
+/// `@list` variables, an interpolation) goes through `fold`: syntax lives here, constant
 /// resolution stays with the caller that has the state for it.
 /// `map "PREFIX$_", LIST` — the string-template map over a literal
 /// list is statically foldable: each produced string is the template
 /// with `$_` replaced by the list element, and its span is the
 /// ELEMENT's own span, so per-name refs (role parents, package lists)
-/// land on the word that produced them. Exactly one `$_` in the
-/// template and `map` only (`grep` filters, it doesn't transform);
-/// anything fancier is an honest miss. The crm idiom that motivated
+/// land on the word that produced them. `map` only (`grep` filters, it
+/// doesn't transform). The crm idiom that motivated
 /// it: `with map "GenericCo::Sheets::Roles::$_", qw/CSV DB/;`.
 fn map_built_strings<'t>(
     node: Node<'t>,
     src: &[u8],
-    fold: &mut dyn FnMut(Node<'t>) -> Vec<(String, Span)>,
-) -> Vec<(String, Span)> {
+    fold: &mut dyn FnMut(Node<'t>) -> Vec<(KnownText, Span)>,
+) -> Vec<(KnownText, Span)> {
     let Some(kw) = node.child(0) else { return vec![] };
     if kw.utf8_text(src).ok() != Some("map") {
         return vec![];
@@ -2014,30 +1954,26 @@ fn map_built_strings<'t>(
     if !cb.is(Kind::InterpolatedStringLiteral) {
         return vec![];
     }
-    let Some(content) = cb.named().find(|c| c.is(Kind::StringContent)) else {
-        return vec![];
-    };
-    let Ok(ctext) = content.utf8_text(src) else { return vec![] };
-    let subs: Vec<Node> = content.named().filter(|c| c.is(Kind::Scalar)).collect();
-    let [topic] = subs.as_slice() else { return vec![] };
-    if topic.utf8_text(src).ok() != Some("$_") {
-        return vec![];
-    }
-    let pre_end = topic.start_byte() - content.start_byte();
-    let post_start = topic.end_byte() - content.start_byte();
-    let (pre, post) = (&ctext[..pre_end], &ctext[post_start..]);
     let Some(list) = node.field(Field::List) else { return vec![] };
     string_list(list, src, fold)
         .into_iter()
-        .map(|(t, sp)| (format!("{pre}{t}{post}"), sp))
+        .flat_map(|(element, span)| {
+            let texts = Choices::every(|choices| {
+                KnownText::interpolated(cb, src, &mut |part| match part.utf8_text(src).ok()? {
+                    "$_" | "${_}" => Some(element.clone()),
+                    name => choices.pick(name, || fold(part).into_iter().map(|(text, _)| text).collect()),
+                })
+            });
+            texts.into_iter().map(move |text| (text, span)).collect::<Vec<_>>()
+        })
         .collect()
 }
 
 pub(crate) fn string_list<'t>(
     node: Node<'t>,
     src: &[u8],
-    fold: &mut dyn FnMut(Node<'t>) -> Vec<(String, Span)>,
-) -> Vec<(String, Span)> {
+    fold: &mut dyn FnMut(Node<'t>) -> Vec<(KnownText, Span)>,
+) -> Vec<(KnownText, Span)> {
     string_list_with_residue(node, src, fold).0
 }
 
@@ -2051,8 +1987,8 @@ pub(crate) fn string_list<'t>(
 pub(crate) fn string_list_with_residue<'t>(
     node: Node<'t>,
     src: &[u8],
-    fold: &mut dyn FnMut(Node<'t>) -> Vec<(String, Span)>,
-) -> (Vec<(String, Span)>, bool) {
+    fold: &mut dyn FnMut(Node<'t>) -> Vec<(KnownText, Span)>,
+) -> (Vec<(KnownText, Span)>, bool) {
     match literal_shape(node) {
         Some(LiteralShape::Qw) => {
             let mut results = Vec::new();
@@ -2060,10 +1996,9 @@ pub(crate) fn string_list_with_residue<'t>(
             return (results, false);
         }
         Some(LiteralShape::Str) => {
-            if let Some(value) = string_value(node, src) {
-                return (vec![value], false);
-            }
-            return (vec![], true);
+            let values = string_value(node, src).map_or_else(|| fold(node), |v| vec![v]);
+            let residue = values.is_empty();
+            return (values, residue);
         }
         Some(_) => {}
         None => match node.kind_of() {
@@ -2087,11 +2022,9 @@ pub(crate) fn string_list_with_residue<'t>(
         match literal_shape(child) {
             Some(LiteralShape::Qw) => qw_word_spans(child, src, &mut results),
             Some(LiteralShape::Str) => {
-                if let Some(value) = string_value(child, src) {
-                    results.push(value);
-                } else {
-                    residue = true;
-                }
+                let values = string_value(child, src).map_or_else(|| fold(child), |v| vec![v]);
+                residue |= values.is_empty();
+                results.extend(values);
             }
             Some(LiteralShape::List | LiteralShape::ArrayRef) => {
                 let (v, r) = string_list_with_residue(child, src, fold);

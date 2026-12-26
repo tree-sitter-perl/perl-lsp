@@ -1158,6 +1158,7 @@ pub fn load_plugin_dir(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cst::KnownText;
     use crate::model::file_analysis::Span;
     use tree_sitter::Point;
 
@@ -1385,7 +1386,7 @@ mod tests {
         captures.insert(
             "event".to_string(),
             CaptureValue::One(Box::new(CaptureData {
-                string_value: Some("connect".into()),
+                string_values: vec![KnownText::stated("connect".into())],
                 ..cap("'connect'", evt_span)
             })),
         );
@@ -1445,7 +1446,7 @@ mod tests {
             captures.insert(
                 "name".to_string(),
                 one(crate::build::plugin::CaptureData {
-                    string_value: Some(accessor.into()),
+                    string_values: vec![KnownText::stated(accessor.into())],
                     ..mcap(accessor, name_span)
                 }),
             );
@@ -1748,7 +1749,7 @@ mod tests {
         captures.insert(
             "target".to_string(),
             one(crate::build::plugin::CaptureData {
-                string_value: Some(target.into()),
+                string_values: vec![KnownText::stated(target.into())],
                 content_span: Some(target_span),
                 ..mcap(&format!("'{target}'"), target_span)
             }),
