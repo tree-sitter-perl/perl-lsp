@@ -13,6 +13,10 @@ use serde::{Deserialize, Serialize};
 pub trait Kinds: Serialize + Clone + std::fmt::Debug + PartialEq + Eq + std::hash::Hash + PartialOrd + Ord + Send + Sync + 'static {
     type Attachment: Clone + std::fmt::Debug + PartialEq + Eq + std::hash::Hash + PartialOrd + Ord + Serialize + for<'de> Deserialize<'de> + Send + Sync + 'static;
     type Lazy: Clone + std::fmt::Debug + PartialEq + Eq + std::hash::Hash + PartialOrd + Ord + Serialize + for<'de> Deserialize<'de> + Send + Sync + 'static;
+
+    /// The right sides one slot may hold: those of `a` and of `b`, one value.
+    fn either_lazy(a: &Self::Lazy, b: &Self::Lazy) -> Self::Lazy;
+
     type Site: Clone + Copy + std::fmt::Debug + PartialEq + Eq + std::hash::Hash + PartialOrd + Ord + Serialize + for<'de> Deserialize<'de> + Send + Sync + 'static;
 
     /// What opens a [`questions::stated::Stated`]: a value of it can be made
@@ -517,7 +521,7 @@ pub enum Value<K: Kinds> {
     /// the binders of the query that laid it. Never leaves the registry:
     /// every answer it hands out is forced (`ReducerRegistry::query`). Kept
     /// at the END for bincode variant-index stability.
-    Lazy(Box<K::Lazy>),
+    Lazy(K::Lazy),
 }
 
 /// Which builtin minted a [`Value::RefTagOf`] — what its string can
@@ -557,6 +561,30 @@ impl<K: Kinds> UnionArms<K> {
             arms.sort_by(order);
         }
         UnionArms(arms)
+    }
+}
+
+impl<K: Kinds> Value<K> {
+    /// The value of these arms, already joined with one another: a union, or
+    /// the one arm they come to. The right sides still to be typed among them
+    /// are one arm, however many, so what a slot carries never grows by an
+    /// arm a write.
+    pub(super) fn union_of(mut arms: Vec<Value<K>>) -> Self {
+        if arms.iter().filter(|a| matches!(a, Value::Lazy(_))).nth(1).is_some() {
+            let mut lazy: Option<K::Lazy> = None;
+            arms.retain(|a| match a {
+                Value::Lazy(l) => {
+                    lazy = Some(lazy.take().map_or_else(|| l.clone(), |so_far| K::either_lazy(&so_far, l)));
+                    false
+                }
+                _ => true,
+            });
+            arms.extend(lazy.map(Value::Lazy));
+        }
+        match arms.len() {
+            1 => arms.pop().expect("one arm"),
+            _ => Value::Union(UnionArms::of(arms)),
+        }
     }
 }
 
