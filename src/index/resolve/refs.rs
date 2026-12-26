@@ -586,13 +586,15 @@ pub(super) fn class_def_paths(idx: &dyn CrossFileLookup, classes: &ClassSet, wor
 /// witness bag: a bag-stripped view would silently drop the site.
 ///
 /// `needs_bag` runs on the rows view's OWN refs, so the decision can never
-/// miss a row the reader would see. Cost model: verdict-baked files (the
-/// vast majority) cache bag-stripped at ~half the bytes, so the walk's
-/// working set fits the LRU instead of cycling it.
+/// miss a row the reader would see. A file that needs no upgrade caches
+/// bag-stripped at ~half the bytes, and whole copies past the LRU's cap are
+/// decoded again by every walk.
 fn read_view(idx: &dyn CrossFileLookup, cached: &Arc<CachedModule>, needs_bag: &dyn Fn(&FileAnalysis) -> bool) -> Arc<FileAnalysis> {
     let view = idx.refs_present(cached);
     if needs_bag(&view) {
         crate::util::ghost_stats::count("refs.matcher_upgrade");
+        // The whole copy is completed from this one when nobody else holds it.
+        drop(view);
         return idx.whole_present(cached);
     }
     crate::util::ghost_stats::count("refs.matcher_rows_view");

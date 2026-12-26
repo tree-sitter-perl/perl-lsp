@@ -774,7 +774,7 @@ fn query_memo_keeps_inherited_receiver_per_child_in_one_query() {
     // One top-level query → one shared QueryState (memo) across both
     // child reaches. The inheritance fallback recurses
     // Member{Parent, m} carrying each child's receiver.
-    let mut state = QueryState::new();
+    let mut state = QueryState::new(None);
 
     let foo_att = WitnessAttachment::returns_of("Foo", "m");
     let foo_q = ReducerQuery::new(&foo_att, Some(&ctx))
@@ -1315,7 +1315,7 @@ fn a_redispatch_edge_asks_the_receivers_class_as_self() {
     let as_self = ReducerQuery::new(&member, None).with_receiver(Some(InferredType::FirstParam { package: "Foo".into() }));
     let before = fold_memo_entries(&member);
     assert_eq!(before, 1, "the edge's dispatch is filed once");
-    assert_eq!(reg.query(&bag, &as_self), ReducedValue::Type(InferredType::FirstParam { package: "Foo".into() }));
+    assert_eq!(reg.query_value(&bag, &as_self, crate::model::witnesses::Reads::Whole), ReducedValue::Type(InferredType::FirstParam { package: "Foo".into() }));
     assert_eq!(fold_memo_entries(&member), before, "the edge asked the method under a key of its own");
 }
 

@@ -77,12 +77,16 @@ impl Asked {
     }
 
     /// Whether reading these sites of `view` asks its witness bag: a member
-    /// access or a hash key whose verdict the build did not bake.
+    /// access or a hash key whose verdict the build did not bake. A receiver
+    /// the source spells as a class (`receiver_is_spelled`) reads no bag.
     pub(super) fn needs_bag(&self, view: &FileAnalysis) -> bool {
         let mut refs = view.refs().found(view.ref_indices_keyed(&self.key)).filter(|r| !r.match_verdict_baked());
         match self.lane {
-            Lane::Member(_) => refs
-                .any(|r| r.member_site().is_some() && (r.constructs() || self.name.as_deref() == Some(r.unqualified_target_name(view.names())))),
+            Lane::Member(_) => refs.any(|r| {
+                r.member_site().is_some()
+                    && (r.constructs() || self.name.as_deref() == Some(r.unqualified_target_name(view.names())))
+                    && !view.receiver_is_spelled(r)
+            }),
             Lane::Key => refs.any(|r| matches!(r.kind, RefKind::HashKeyAccess { .. }) && self.name.as_deref() == Some(&r.target_name)),
             _ => false,
         }
@@ -846,9 +850,9 @@ fn inline_neighbours(analysis: &FileAnalysis, package: &str) -> Vec<String> {
     out.into_iter().collect()
 }
 
-/// The scope a pack file's names are matched under: the same visibility
-/// goto-def uses at that file's cursors, or its `o->op_type` types against a
-/// globally arbitrary same-named candidate and the site silently drops out.
+/// The scope a pack file's names are matched under (`matching_scope`), or its
+/// `o->op_type` types against a globally arbitrary same-named candidate and
+/// the site silently drops out.
 /// TODO(perl-scanned-scope): a scanned Perl file stays on the plain index
 /// although the set scopes a Perl ORIGIN by its search path; aligning the two
 /// changes Perl reference answers and costs a scope per scanned file, so it
@@ -860,7 +864,7 @@ pub(super) fn scanned_file_scope<'a>(
 ) -> Option<crate::model::file_analysis::ScopedLookup<'a>> {
     module_index
         .filter(|_| crate::build::language_driver::LanguageRegistry::is_pack_language(&analysis.language))
-        .map(|idx| super::origin_scope(idx, analysis, Some(path)))
+        .map(|idx| super::matching_scope(idx, analysis, path))
 }
 
 /// The copy a walk read a file from: the one the index or the open document
@@ -928,6 +932,8 @@ impl NameSites {
         let id = self.files.len() as u32;
         let scoped = scanned_file_scope(module_index, view, &file.path);
         let index = scoped.as_ref().map(|s| s as &dyn CrossFileLookup).or(module_index);
+        // The sites of one file share most of what types their receivers.
+        let _pass = view.query_pass(index);
         let before = self.sites.len();
         for asked in asked {
             let mut reader = SiteReader::new(view, index, asked, id);

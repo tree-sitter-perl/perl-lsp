@@ -62,8 +62,8 @@ impl FileAnalysis {
             ref_delegates,
             fold_ranges,
             unreadable,
+            ignores,
             imports,
-            call_bindings,
             packages,
             pack,
             plugin,
@@ -96,8 +96,8 @@ impl FileAnalysis {
             refs: RefTable::from_parts(refs, ref_delegates),
             fold_ranges,
             unreadable,
+            ignores,
             imports,
-            call_bindings,
             namespace_ranges,
             packages,
             export,
@@ -312,6 +312,7 @@ impl FileAnalysis {
     /// Put back the bag this analysis was stored with.
     pub(crate) fn restore_bag(&mut self, bag: crate::model::witnesses::WitnessBag) {
         self.witnesses = bag;
+        self.bag_evicted = false;
         self.settle_bag(false);
     }
 
@@ -765,7 +766,7 @@ pub struct HeapBreakdown {
     /// The serde-skip reverse indices rebuilt on load (the ref table's
     /// name/target/call lookups, the symbol table's name/scope lookups, … ).
     pub rebuilt_indices: usize,
-    /// `imports` + `call_bindings` + `fold_ranges`.
+    /// `imports` + `fold_ranges`.
     pub bindings: usize,
     /// The pack/cpp flat fact vectors (domain sites, flow edges, macro defs,
     /// guard/deref sites, projections, moved-from, regions, …).
@@ -993,9 +994,10 @@ impl FileAnalysis {
 
         // bindings / imports.
         h.bindings = self.imports.heap_bytes()
-            + vcap(&self.call_bindings)
             + vcap(&self.fold_ranges)
-            + vcap(&self.unreadable);
+            + vcap(&self.unreadable)
+            + vcap(&self.ignores)
+            + self.ignores.iter().map(IgnoreComment::heap_bytes).sum::<usize>();
 
         // flat fact vectors. The pack and plugin lanes add their own.
         h.cpp_extras += vcap(&self.provisional_dispatches)

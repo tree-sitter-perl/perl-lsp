@@ -535,7 +535,7 @@ fn member_access_target(
         attr.or_else(|| {
             let kind = crate::model::file_analysis::RenameKind::Method {
                 name: bare.clone(),
-                class: class.to_string(),
+                class: analysis.method_import_origin(class, &bare, module_index).unwrap_or_else(|| class.to_string()),
                 member: MemberKind::of_ref(&r.kind),
             };
             let mut t = TargetRef::from_rename_kind(kind, analysis, module_index, scope)?;
