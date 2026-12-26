@@ -21,10 +21,12 @@ list says which names it takes. The engine models that once.
 
 A pack states the mode on each parameter of an `@arity.sig` list:
 `@arity.either` for a language whose parameters a call may name (php,
-python), `@arity.by_name` / `@arity.by_place` where a separator narrows it
-(python's bare `*` and `/`, the narrower winning), and `@arity.variadic`
+python), and `@arity.variadic`
 with `@arity.rest_places` / `@arity.rest_names` for a collector; a
-parameter with nothing stated is reached by place (C/C++). The list lands
+parameter with nothing stated is reached by place (C/C++). A separator that
+narrows the mode is captured for itself: `@arity.by_name` on python's bare
+`*` or `*args` says the parameters after it go by name, `@arity.by_place` on
+its `/` that the ones before it go by place. The list lands
 as the callable's `SymbolDetail::Sub` parameters, as Perl's does.
 `ParamInfo::key` is the name a call passes a parameter by, minted where
 the signature says it can be named, so a binder matches a label to a key
@@ -139,7 +141,9 @@ read off the call, a construction's being the class's constructor
 callable called by no name (a closure, a lambda) declares none.
 
 The key is no binding: where a variable and its key are twins, the
-variable is the place its value lives (`binding_symbol`).
+variable is the place its value lives (`binding_symbol`), and what a
+hover on either shows (`value_declared_with`): a label hovers as the
+parameter it passes, typed where the declaration takes it.
 
 A token may declare more than two things: PHP's promoted constructor
 parameter (`private int $x`) is the class's property, the constructor's

@@ -45,13 +45,17 @@ fn serde_items(source: &str) -> Vec<(String, String)> {
 }
 
 /// The API's own types in written order, then every model type they reach, by
-/// name.
+/// name. Two model files may each declare a type of one name: the holder means
+/// its own file's.
 fn api_surface() -> String {
     let own = serde_items(SOURCE);
-    let model: std::collections::HashMap<String, String> = model_sources().iter().flat_map(|s| serde_items(s)).collect();
+    let model: Vec<(String, String, String)> = model_sources()
+        .into_iter()
+        .flat_map(|(file, source)| serde_items(&source).into_iter().map(move |(name, text)| (file.clone(), name, text)))
+        .collect();
     let mut reached = std::collections::BTreeMap::new();
-    let mut open: Vec<&str> = own.iter().map(|(_, text)| text.as_str()).collect();
-    while let Some(text) = open.pop() {
+    let mut open: Vec<(&str, &str)> = own.iter().map(|(_, text)| ("", text.as_str())).collect();
+    while let Some((holder, text)) = open.pop() {
         // A line opens with the field or variant it declares; the types follow.
         let types = text.lines().flat_map(|l| {
             let mut words = l.trim_start_matches("pub ").split(|c: char| !(c.is_alphanumeric() || c == '_'));
@@ -62,10 +66,12 @@ fn api_surface() -> String {
             if ENGINE_TYPES.contains(&word) || own.iter().any(|(name, _)| name == word) {
                 continue;
             }
-            if let Some((name, item)) = model.get_key_value(word) {
-                if reached.insert(name.as_str(), item.as_str()).is_none() {
-                    open.push(item);
-                }
+            let named: Vec<_> = model.iter().filter(|(_, name, _)| name == word).collect();
+            let meant = named.iter().find(|(file, ..)| file == holder).or(named.first());
+            let Some((file, name, item)) = meant else { continue };
+            assert!(file == holder || named.len() == 1, "`{word}` is a type of several model files, none of them {holder:?}'s");
+            if reached.insert((name.as_str(), file.as_str()), item.as_str()).is_none() {
+                open.push((file, item));
             }
         }
     }
@@ -73,14 +79,15 @@ fn api_surface() -> String {
     own.chain(reached.into_values()).map(|text| format!("{text}\n")).collect()
 }
 
-fn model_sources() -> Vec<String> {
-    fn walk(dir: &std::path::Path, out: &mut Vec<String>) {
+/// Every file of the model layer, its path and its text.
+fn model_sources() -> Vec<(String, String)> {
+    fn walk(dir: &std::path::Path, out: &mut Vec<(String, String)>) {
         for entry in std::fs::read_dir(dir).expect("the model layer is there").flatten() {
             let path = entry.path();
             if path.is_dir() {
                 walk(&path, out);
             } else if path.extension().is_some_and(|e| e == "rs") {
-                out.push(std::fs::read_to_string(&path).expect("readable source"));
+                out.push((path.display().to_string(), std::fs::read_to_string(&path).expect("readable source")));
             }
         }
     }
@@ -117,6 +124,8 @@ fn the_surface_opens_the_model_types_it_holds() {
     for word in ["FromStart(u32)", "pub enum LintSeverity", "pub enum BridgedMatch", "pub enum HandlerOwner"] {
         assert!(now.contains(word), "{word}");
     }
+    // A parameter's `Invocant`, not the one a method call's receiver is.
+    assert!(now.contains("pub enum Invocant {\n#[default]\nNo,\nStated,\nGuessed,\n}"));
 }
 
 #[test]

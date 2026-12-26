@@ -1,5 +1,4 @@
-//! `--heatmap` (fan-in/fan-out/dead-code report, JSON/CSV/HTML) and the
-//! `--refs-parity` A/B net over the same eligible-symbol walk.
+//! `--heatmap` (fan-in/fan-out/dead-code report, JSON/CSV/HTML).
 
 use super::*;
 use crate::util::canonical_path::CanonicalPath;
@@ -59,10 +58,6 @@ fn heatmap_symbol_row(
     use file_analysis::{AccessKind, Namespace, RefKind, SymKind};
     use std::collections::HashSet;
 
-    let within = |outer: &file_analysis::Span, inner: &file_analysis::Span| {
-        let s = |p: &tree_sitter::Point| (p.row, p.column);
-        s(&inner.start) >= s(&outer.start) && s(&inner.end) <= s(&outer.end)
-    };
     let path_str = path.display().to_string();
 
     // fan_in = the references image minus the symbol's declaration site(s);
@@ -111,13 +106,11 @@ fn heatmap_symbol_row(
     let fan_out: Option<usize> = if is_callable {
         let _t = crate::util::ghost_stats::ScopedNs::start("heatmap.fanout");
         let mut callees: HashSet<&str> = HashSet::new();
-        for r in analysis.refs() {
-            if within(&sym.span, &r.span)
-                && matches!(
-                    analysis.resolved_kind(r, Some(routing_idx)),
-                    RefKind::FunctionCall | RefKind::MethodCall { .. } | RefKind::DispatchCall { .. }
-                )
-            {
+        for r in analysis.refs().inside(sym.span) {
+            if matches!(
+                analysis.resolved_kind(r, Some(routing_idx)),
+                RefKind::FunctionCall | RefKind::MethodCall { .. } | RefKind::DispatchCall { .. }
+            ) {
                 callees.insert(r.unqualified_target_name(analysis.names()));
             }
         }
@@ -197,7 +190,7 @@ fn heatmap_symbol_row(
 
 /// One declaration's heatmap row as the default sweep computes it
 /// (workspace scope, the default override scope, no pre-prune).
-#[cfg(test)]
+#[cfg(all(test, feature = "php", feature = "python"))]
 pub(crate) fn heatmap_row_for_test(
     ws: &open_docs::OpenDocs,
     idx: &dyn file_analysis::CrossFileLookup,
@@ -220,122 +213,6 @@ pub(crate) fn heatmap_row_for_test(
         &mut sources,
     )
     .0
-}
-
-/// --refs-parity <root> — the relational-ref-index migration net
-/// (`docs/adr/relational-ref-index.md`). Mints the CandidateSet at every
-/// heatmap-eligible symbol declaration (Perl workspace + pack files) and
-/// projects `references()` twice — resident scan (`PERL_LSP_REF_ROWS=0`) vs
-/// SQL retrieval (`=1`) — asserting identical (file, span, access,
-/// rewritable) sets. Exit 1 on any divergence. A dev/CI net, not a user
-/// verb: run it against a real corpus after touching `refs_to`, the shred,
-/// or the eviction seams.
-pub(crate) fn cli_refs_parity(root: &str, sample: Option<usize>) {
-    // The A/B needs the resident side complete: keep refs + bags resident
-    // (rows are still written — eviction and persistence are independent).
-    std::env::set_var("PERL_LSP_NO_EVICT", "1");
-    let (ws, idx) = cli_full_startup(root);
-    let scope = override_scope_from_env();
-
-    let sweep = crate::index::sweep::CorpusSweep::open(&idx);
-    let entries = sweep.registered_whole();
-
-
-    let normalize = |locs: &[resolve::RefLocation]| -> Vec<String> {
-        let mut v: Vec<String> = locs
-            .iter()
-            .map(|l| {
-                format!(
-                    "{:?}:{}:{}-{}:{}:{:?}:{:?}",
-                    l.key,
-                    l.span.start.row,
-                    l.span.start.column,
-                    l.span.end.row,
-                    l.span.end.column,
-                    l.access,
-                    l.rewrite
-                )
-            })
-            .collect();
-        v.sort();
-        v
-    };
-
-    // `--sample=N` strides the symbol universe down to ~N checks — the
-    // per-phase quick net (~a minute). The full sweep (no flag) is the
-    // pre-merge gate: it re-runs the OLD O(symbols × tree) resident walk
-    // per symbol, so it is heatmap×2-shaped by construction.
-    let mut seen_symbols = 0usize;
-    let total_symbols: usize = entries.iter().map(|(_, a)| a.symbols().len()).sum::<usize>();
-    let stride = sample
-        .map(|n| (total_symbols / n.max(1)).max(1))
-        .unwrap_or(1);
-    let mut checked = 0usize;
-    let mut mismatched = 0usize;
-    let mut check = |ws: &open_docs::OpenDocs,
-                     routing: &dyn file_analysis::CrossFileLookup,
-                     path: &CanonicalPath,
-                     analysis: &file_analysis::FileAnalysis,
-                     visibility: resolve::RoleMask,
-                     checked: &mut usize,
-                     mismatched: &mut usize| {
-        for sym in analysis.symbols() {
-            seen_symbols += 1;
-            if seen_symbols % stride != 0 {
-                continue;
-            }
-            if sym.hidden_in_outline() || !heatmap_symbol_eligible(sym) {
-                continue;
-            }
-            if *checked % 200 == 0 && *checked > 0 {
-                eprintln!("refs-parity: {} checked...", *checked);
-            }
-            let mut cs = resolve::resolve(
-                ws,
-                analysis,
-                open_docs::FileKey::Path(path.clone()),
-                sym.selection_span.start,
-                Some(routing),
-                scope,
-            );
-            cs = cs.with_visibility(visibility);
-            resolve::set_ref_rows_override(Some(false));
-            let resident = normalize(&cs.references());
-            resolve::set_ref_rows_override(Some(true));
-            let rows = normalize(&cs.references());
-            resolve::set_ref_rows_override(None);
-            *checked += 1;
-            if resident != rows {
-                *mismatched += 1;
-                let only_resident: Vec<_> =
-                    resident.iter().filter(|x| !rows.contains(x)).take(3).collect();
-                let only_rows: Vec<_> =
-                    rows.iter().filter(|x| !resident.contains(x)).take(3).collect();
-                eprintln!(
-                    "PARITY MISMATCH {}::{} @ {:?} — resident {} vs rows {}\n  only-resident: {:?}\n  only-rows: {:?}",
-                    sym.package.as_deref().unwrap_or(""),
-                    sym.name,
-                    path,
-                    resident.len(),
-                    rows.len(),
-                    only_resident,
-                    only_rows
-                );
-            }
-        }
-    };
-
-    for (path, analysis) in &entries {
-        check(&ws, &idx, path, analysis, resolve::RoleMask::VISIBLE, &mut checked, &mut mismatched);
-    }
-
-    println!(
-        "refs-parity: {} symbols checked, {} mismatched",
-        checked, mismatched
-    );
-    if mismatched > 0 {
-        super::exit_with(1, "exit");
-    }
 }
 
 /// The relational pre-prune a tier hands its items: the DISTINCT ref-name
@@ -424,8 +301,7 @@ impl HeatmapItem<'_> {
 ///               covers the workspace it also PRE-PRUNES the fan-in walk for
 ///               provably-unreferenced names; the answer is unchanged, only
 ///               the work is skipped, and it degrades to the full projection
-///               when the store is absent (`PERL_LSP_REF_ROWS=0`, cold cache,
-///               `--include-deps`).
+///               when the store is absent (cold cache, `--include-deps`).
 ///
 /// HONEST LABEL: a "dead-code candidate" here is an UNREFERENCED SYMBOL — a
 /// reachability heuristic, NOT MISRA C:2012 Rule 2.2 dead code (undecidable).
@@ -474,7 +350,7 @@ pub(crate) fn cli_heatmap(root: &str, opts: &[String]) {
     } else {
         resolve::RoleMask::EDITABLE
     };
-    let scope = override_scope_from_env();
+    let scope = resolve::OverrideScope::default();
 
     // Heatmap output keeps its established 1-based/char coordinates
     // (`SourceCache::new(CoordFmt::EditorOneBasedChar)` per gather worker).
@@ -490,19 +366,15 @@ pub(crate) fn cli_heatmap(root: &str, opts: &[String]) {
     // skipped) and which exported syms have no cross-file reference (the
     // unused-exports view → the dead-export verdict, no walk). Both are SOUND
     // ONLY when the store covers every file the walk would scan, so this is
-    // gated: rows enabled (`PERL_LSP_REF_ROWS != 0`), the store available and
-    // covering every workspace entry, and EDITABLE scope — `--include-deps`
+    // gated: the store available and covering every workspace entry, and EDITABLE scope — `--include-deps`
     // widens the walk to @INC files whose ref rows this Perl store does not
     // witness. Any gate unmet ⇒ `None` ⇒ every declaration takes the full
     // projection and the dead-export verdict is derived from it (unchanged
     // behavior; pure fallback). TODO(pack-prune): a pack language's symbols
     // always take the projection — the prune has only been proven against
     // Perl's store.
-    let rows_env_on = std::env::var("PERL_LSP_REF_ROWS")
-        .map(|v| v != "0")
-        .unwrap_or(true);
     let hub = crate::build::language_driver::LanguageRegistry::served().caps().hub_enrichment;
-    let perl_prune: Option<PruneIndex> = if hub && rows_env_on && !include_deps {
+    let perl_prune: Option<PruneIndex> = if hub && !include_deps {
         match (idx.ref_prune_index(), idx.unused_exported_syms()) {
             (Some((referenced_names, shredded)), Some(dead)) => {
                 let covered = entries
@@ -532,7 +404,7 @@ pub(crate) fn cli_heatmap(root: &str, opts: &[String]) {
     // `heatmap_symbol_eligible` keeps it to nameable callables/packages.
     let mut items: Vec<HeatmapItem<'_>> = Vec::new();
     for (path, analysis) in &entries {
-        for sym in analysis.symbols() {
+        for sym in analysis.symbols().every() {
             if sym.hidden_in_outline() || !heatmap_symbol_eligible(sym) {
                 continue;
             }

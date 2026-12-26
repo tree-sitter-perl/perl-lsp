@@ -588,6 +588,7 @@ Read,
 Write,
 Declaration,
 WriteIfUnset,
+Test,
 }
 
 pub enum Bridge {
@@ -683,6 +684,13 @@ Named,
 At(u16),
 }
 
+pub enum Invocant {
+#[default]
+No,
+Stated,
+Guessed,
+}
+
 pub struct KeysOf {
 pub input: Option<HashKeyOwner>,
 pub returned: Option<HashKeyOwner>,
@@ -693,6 +701,7 @@ RequireDeclaration,
 NoVivify(VivifyAccess),
 VivifyStrict,
 SymbolicRefs,
+PatternsRunText,
 }
 
 #[serde(rename_all = "snake_case")]
@@ -710,7 +719,7 @@ pub pass: ParamPass,
 #[serde(default)]
 pub key: Option<String>,
 #[serde(default)]
-pub is_invocant: bool,
+pub invocant: Invocant,
 #[serde(default, with = "point_opt_serde")]
 pub binding_site: Option<Point>,
 }
@@ -729,12 +738,6 @@ pub struct ReceiverOwner {
 pub at: Span,
 #[serde(default)]
 pub class: Option<String>,
-}
-
-pub enum RefTagFn {
-Ref,
-RefType,
-Blessed,
 }
 
 pub struct ScopeId(pub u32);

@@ -176,8 +176,6 @@ The knobs, each measured on BMO (739 files, 12k walks):
   through is sized — the Perl hub and each pack-language sub-index — each
   independently (no summed budget), so the per-pool ceiling bounds one
   runaway derivation rather than the process.
-- **`PERL_LSP_NO_RETRIEVAL_MEMO=1`** closes the sweep's retrieval memo
-  (`docs/adr/relational-ref-index.md`) — the A/B control.
 - **`PERL_LSP_GHOST_STATS=1`** attributes the wall (`heatmap.mint`,
   `heatmap.references`, `refs.cand.view` / `refs.cand.collect`,
   `refs.retrieval.*`, `refs.sweep.*` — accumulated, never per-walk lines).
