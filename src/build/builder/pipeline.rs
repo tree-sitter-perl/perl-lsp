@@ -474,6 +474,7 @@ fn build_pass(
         scope_opened: vec![u32::MAX; syntax.len()],
         written_around: Default::default(),
         scopes_around: Default::default(),
+        reruns: Default::default(),
         // Perl's implicit top-level package. Without this seed,
         // top-level scripts (`Mojolicious::Lite` apps, one-off
         // `.pl` files) have `current_package = None` until they
@@ -572,6 +573,7 @@ fn build_pass(
         guard_seeds: Vec::new(),
         narrowed_arms: Default::default(),
         rebinds: Default::default(),
+        value_writes: Default::default(),
         guard_sites: Vec::new(),
         arrow_deref_sites: Vec::new(),
         anon_sub_symbols: std::collections::HashMap::new(),

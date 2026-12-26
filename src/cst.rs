@@ -780,6 +780,17 @@ pub(crate) fn is_grep(call: Node) -> bool {
     call.is(Kind::MapGrepExpression) && call.child(0).is_some_and(|word| word.kind() == "grep")
 }
 
+/// The kinds that run a part of themselves over and over.
+pub(crate) const LOOP_KINDS: &[Kind] = &[
+    Kind::ForStatement,
+    Kind::CstyleForStatement,
+    Kind::LoopStatement,
+    Kind::PostfixForExpression,
+    Kind::PostfixLoopExpression,
+    Kind::MapGrepExpression,
+    Kind::SortExpression,
+];
+
 /// The test a `grep` callback is, where it is nothing else: the expression,
 /// or the one a block holds. A block that does more may change what it tests.
 pub(crate) fn lone_test(callback: Node) -> Option<Node> {
