@@ -258,6 +258,34 @@ fn an_unclosed_bracket_before_the_cursor_is_closed_once_in_cpp() {
     }
 }
 
+/// PHP takes the line below a half-typed member access as its member
+/// (`$this->$x`, `$this->foo()`), so the statement is ended at the cursor.
+#[test]
+fn a_php_statement_is_ended_where_the_line_below_would_join_it() {
+    let pack = crate::build::packs::php_pack();
+    let mut p = php();
+    for (body, end) in [
+        ("$this->|\n$x = 1;", ";"),
+        ("$this->|\n$this->m1();", ";"),
+        ("$y = $this->|\n$x = 1;", ";"),
+        // The parser keeps the sentinel as the member by itself.
+        ("$this->|\nfoo();", ""),
+        ("$this->|\nreturn 1;", ""),
+        ("$this->|\n", ""),
+        ("$this->|foo();", ""),
+        // An open bracket is what is missing.
+        ("foo($this->|\n$x = 1;", ")"),
+    ] {
+        let marked = format!("<?php function f() {{\n{body}\n}}");
+        assert_eq!(spliced(&mut p, &pack, &marked), end, "{marked:?}");
+        let (cursor, src) = (marked.find('|').unwrap(), marked.replacen('|', "", 1));
+        let written = p.parse(&src, None).unwrap();
+        let sp = sentinel_parse(&mut p, &pack, &src, &written, cursor).unwrap();
+        let receiver = receiver_of(&sp.tree, &pack, &sp.patched, cursor).map(|r| r.text);
+        assert_eq!(receiver.as_deref(), Some("$this"), "{marked:?}");
+    }
+}
+
 /// The retry closes the innermost bracket only: the code after the cursor
 /// may close the outer ones, and one closer is one reparse at any depth.
 #[test]
