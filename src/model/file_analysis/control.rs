@@ -1054,12 +1054,12 @@ impl<'v> JoinPlan<'v> {
     ///
     /// `past_unread` says nothing reads the place where `c` itself ends
     /// ([`Holding::past_unread`]), so no join is laid there.
-    pub fn tested_joins(&self, c: &'v Construct, bound_from: Option<Point>, writes: Writes<'_>, localizes: bool, past_unread: bool) -> Vec<BranchJoin> {
+    pub fn tested_joins(&self, c: &'v Construct, bound_from: Option<Point>, writes: Writes<'_>, pass: Pass, past_unread: bool) -> Vec<BranchJoin> {
         use crate::model::witnesses::JoinRole;
         let Some(cond) = c.cond else { return Vec::new() };
         let looped = matches!(c.kind, ControlKind::Loop { .. });
         let mut out = match looped {
-            true => self.loop_joins(c, bound_from, writes, localizes),
+            true => self.loop_joins(c, bound_from, writes, pass),
             false if self.is_lifted(c) || past_unread => Vec::new(),
             false => vec![self.after_join(c, bound_from, writes)],
         };
@@ -1347,10 +1347,10 @@ impl<'v> JoinPlan<'v> {
     /// too, unless the test writes: then the body starts from the test
     /// ([`Self::tested_joins`]).
     ///
-    /// A loop that `localizes` the place (binds it for its passes, as a
-    /// `foreach` binds `$_`) joins nothing at its head and leaves it, by
-    /// every way out, holding what it held entering the loop.
-    pub fn loop_joins(&self, c: &'v Construct, bound_from: Option<Point>, writes: Writes<'_>, localizes: bool) -> Vec<BranchJoin> {
+    /// A place each pass binds afresh ([`Pass`]) joins nothing at the head:
+    /// it carries nothing of the last pass. The step still starts from every
+    /// way the pass ends.
+    pub fn loop_joins(&self, c: &'v Construct, bound_from: Option<Point>, writes: Writes<'_>, pass: Pass) -> Vec<BranchJoin> {
         use crate::model::witnesses::JoinRole;
         let Some(parts) = self.loop_parts(c) else { return Vec::new() };
         let LoopParts { ix, body, step, heads, .. } = parts;
@@ -1379,16 +1379,16 @@ impl<'v> JoinPlan<'v> {
         // What the loop iterates runs once, ahead of the body it is written
         // after: it reads the value entering, never what a pass left.
         let late_list = c.iterates.filter(|l| l.start >= span(body).end).map(|l| (JoinRole::ArmStart, vec![l.start], Some(past(l)), vec![read(before(first))]));
-        // A pass that binds the place afresh carries nothing of the last
-        // pass or of the value entering into it: no head to join there.
-        if localizes {
-            out.clear();
-        } else {
+        if pass == Pass::Carries {
             let heads = heads.into_iter().filter(|&h| !tested || h != span(body).start).collect();
             out.push((JoinRole::Head, heads, None, head));
         }
         out.extend(late_list);
-        let exits = if localizes { vec![read(before(first))] } else { self.exit_points(c, writes) };
+        let exits = match pass {
+            Pass::Carries => self.exit_points(c, writes),
+            Pass::Restores => vec![read(before(first))],
+            Pass::Drops => Vec::new(),
+        };
         out.push((JoinRole::Exit, vec![landing(c)], None, exits));
 
         out.into_iter()
@@ -1406,14 +1406,21 @@ impl<'v> JoinPlan<'v> {
     /// Whether a variable bound at `born` is bound afresh on each pass of
     /// `c`: bound in the test or per-pass binding (`while (my $x = ...)`,
     /// `for x in xs`), in the test or at or after the head, and ahead of the
-    /// body. Nothing carries such a binding into the next pass, so the loop
-    /// joins none.
+    /// body. Nothing carries such a binding into the next pass.
     pub fn binds_each_pass(&self, c: &'v Construct, born: Point) -> bool {
         let in_test = c.cond.is_some_and(|t| t.start <= born && born <= t.end);
         matches!(c.kind, ControlKind::Loop { .. })
             && self
                 .loop_parts(c)
                 .is_some_and(|p| (in_test || p.heads[0] <= born) && born < c.arms[p.body].span.start)
+    }
+
+    fn pass_of(&self, c: &'v Construct, site: &WriteSite<'_>) -> Pass {
+        match site.bound_from.or(site.born) {
+            Some(born) if self.binds_each_pass(c, born) => Pass::Drops,
+            _ if (site.localizes)(c) => Pass::Restores,
+            _ => Pass::Carries,
+        }
     }
 
     /// A loop's arms by role, and where its head lands, first first.
@@ -3086,12 +3093,14 @@ impl<'v> JoinPlan<'v> {
         let mut out = Vec::new();
         for Holding { construct: c, tested, past_unread, written_in } in self.holding(scopes, site, &reach, minted) {
             let (bound_from, writes) = (site.bound_from, site.writes);
-            let localizes = || (site.localizes)(c);
+            let pass = || self.pass_of(c, site);
             let joins = match c.kind {
                 _ if writes.opened_by(c) => continue,
-                _ if tested => self.tested_joins(c, bound_from, writes, localizes(), past_unread),
+                // Bound in the test, it reaches the body straight from there.
+                ControlKind::Loop { .. } if pass() == Pass::Drops => self.loop_joins(c, bound_from, writes, Pass::Drops),
+                _ if tested => self.tested_joins(c, bound_from, writes, pass(), past_unread),
                 ControlKind::Branch => self.branch_joins(c, bound_from, written_in, site.written, writes, past_unread, &|s| minted.started(site.place, s)),
-                ControlKind::Loop { .. } => self.loop_joins(c, bound_from, writes, localizes()),
+                ControlKind::Loop { .. } => self.loop_joins(c, bound_from, writes, pass()),
                 ControlKind::Try { .. } => self.try_joins(c, bound_from, writes),
                 ControlKind::Block { .. } => self.block_joins(c, bound_from, writes),
             };
@@ -3167,7 +3176,11 @@ impl<'v> JoinPlan<'v> {
             }
             around.push((c, true));
         }
-        around.retain(|(c, _)| within(c.span) && site.bound_from.or(site.born).is_none_or(|b| !self.binds_each_pass(c, b)));
+        around.retain(|(c, _)| match self.pass_of(c, site) {
+            // Bound inside the loop, the place reaches its step and no further.
+            Pass::Drops => c.arms.iter().any(|a| a.role == ArmRole::Step && within(a.span)),
+            Pass::Carries | Pass::Restores => within(c.span),
+        });
         // An escape holds to the end of its scope (`mutation_extension`): a
         // branch inside that scope needs no join to carry it, and one would
         // carry out the kind a test gave the place in an arm, which an
@@ -3750,6 +3763,18 @@ pub struct WriteSite<'p> {
     /// Whether a construct binds the place for its passes and leaves it
     /// holding what it held before.
     pub localizes: &'p dyn Fn(&Construct) -> bool,
+}
+
+/// What a loop's pass does with the value a place holds as the pass ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pass {
+    /// The next pass, and what follows the loop, go on from it.
+    Carries,
+    /// The loop binds the place for its passes (a `foreach` its `$_`) and
+    /// leaves it holding what it held before.
+    Restores,
+    /// The binding ends with the pass (`while (my $x = …)`).
+    Drops,
 }
 
 /// A write `FileAnalysis::lay_untraced_writes` laid on a stored variable.

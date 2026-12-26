@@ -212,6 +212,9 @@ pub enum LexicalHint {
     /// A pattern runs the code blocks held in the variables it interpolates
     /// (`use re 'eval'`).
     PatternsRunText,
+    /// A sub declared here may take over a name on purpose (`no warnings
+    /// 'redefine'`).
+    RedefinesSubs,
 }
 
 /// An autovivification category: how an element access reaches through
@@ -701,7 +704,7 @@ bitflags::bitflags! {
     /// purpose: every flag so far has a language-generic meaning, and the
     /// set rides the cache blob (`docs/adr/symbol-flags.md`).
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-    pub struct SymbolFlags: u32 {
+    pub struct SymbolFlags: u64 {
         /// A class-level member (`static`), reached through the class, not an instance.
         const STATIC = 1 << 0;
         /// A `Class` symbol that is an interface: its members are contracts, and a
@@ -806,6 +809,23 @@ bitflags::bitflags! {
         /// scalar passed to it may hold anything after the call. Minted from
         /// the body that makes the write, never spelled as an attribute.
         const WRITES_ARGS = 1 << 31;
+        /// Its name is given to it as the file runs (Perl's `*x = sub {…}`,
+        /// a `has`, a plugin's generated method), after every sub the
+        /// compiler installed. What `SymbolTable::settle_declarations` orders
+        /// a name's declarations by, with the two below.
+        const INSTALLED_AT_RUN_TIME = 1 << 32;
+        /// Some paths through the code around it never declare it (an arm of
+        /// an `if`, a loop's body).
+        const ON_SOME_PATHS = 1 << 33;
+        /// It stands only where nothing else declares the name (a sub
+        /// AutoLoader reads from the file's data section).
+        const FALLBACK = 1 << 34;
+        /// A later declaration of this file always holds the name instead,
+        /// so no use of the name reaches this one.
+        const REPLACED = 1 << 35;
+        /// It may hold the name in place of the one that answers for it (a
+        /// redefinition some call makes).
+        const ALTERNATE = 1 << 36;
     }
 }
 
@@ -840,6 +860,11 @@ pub enum FamilyReach {
 }
 
 impl SymbolFlags {
+    /// Whether another declaration of the name answers for it.
+    pub fn stands_behind(self) -> bool {
+        self.intersects(SymbolFlags::REPLACED | SymbolFlags::ALTERNATE)
+    }
+
     /// Where the member these flags describe may be named from: its
     /// declaring class alone when private, its class family when
     /// protected, else anywhere.
@@ -870,8 +895,7 @@ impl SymbolFlags {
     }
 }
 
-/// The wire form is the bare bit set — the same `u32` the cache blob has
-/// always carried, so a flag added at the tail reads old blobs unchanged.
+/// The wire form is the bare bit set, so a flag added at the tail reads old blobs unchanged.
 impl Serialize for SymbolFlags {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         self.bits().serialize(s)
@@ -880,7 +904,7 @@ impl Serialize for SymbolFlags {
 
 impl<'de> Deserialize<'de> for SymbolFlags {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        u32::deserialize(d).map(SymbolFlags::from_bits_retain)
+        u64::deserialize(d).map(SymbolFlags::from_bits_retain)
     }
 }
 
