@@ -19,8 +19,8 @@ pub struct Witness {
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum WitnessAttachment {
-    /// Variable-in-scope facts — what `TypeConstraint` / `CallBinding`
-    /// index by.
+    /// Variable-in-scope facts — what `TypeConstraint` indexes
+    /// by.
     Variable { name: String, scope: ScopeId },
     /// Result type of a method call, keyed by its index into
     /// `FileAnalysis::refs`. Only `RefKind::MethodCall` refs get
@@ -617,7 +617,7 @@ impl WitnessPayload {
         match self {
             // A declared binding holds a value from its declaration on,
             // though the bound is not that value.
-            WitnessPayload::InferredType(_) | WitnessPayload::Bound { .. } | WitnessPayload::Composite(_) => true,
+            WitnessPayload::InferredType(_) | WitnessPayload::OverInvocant(_) | WitnessPayload::Bound { .. } | WitnessPayload::Composite(_) => true,
             _ => false,
         }
     }
@@ -637,6 +637,7 @@ impl WitnessPayload {
             | WitnessPayload::Reset
             | WitnessPayload::Unbind
             | WitnessPayload::InferredType(_)
+            | WitnessPayload::OverInvocant(_)
             | WitnessPayload::Composite(_)
             | WitnessPayload::Projected { .. } => true,
             WitnessPayload::ReturnExpr(_)
@@ -660,6 +661,7 @@ impl WitnessPayload {
             | WitnessPayload::TagGuard(_)
             | WitnessPayload::PassedIn(_)
             | WitnessPayload::Receives { .. }
+            | WitnessPayload::Parameter(_)
             | WitnessPayload::MayBe(_) => false,
             WitnessPayload::Gated { arm, .. } => arm.as_ref().is_some_and(|a| a.is_windowed()),
             WitnessPayload::Where { then, otherwise, .. } => then.is_windowed() || otherwise.as_ref().is_some_and(|a| a.is_windowed()),
@@ -709,11 +711,12 @@ impl WitnessPayload {
                     | CallArg::Spread(t)
                     | CallArg::MayGiveList(ListEntry { value: t, .. })
                     | CallArg::Named { value: t, .. }
+                    | CallArg::Unpack { value: t, .. }
                     | CallArg::Window { value: t, .. }) = arg;
                     f(t);
                 }
             }
-            WitnessPayload::InferredType(BagType(t)) => t.for_each_attachment_mut(f),
+            WitnessPayload::InferredType(BagType(t)) | WitnessPayload::OverInvocant(BagType(t)) => t.for_each_attachment_mut(f),
             WitnessPayload::ReturnExpr(r) => r.for_each_attachment_mut(f),
             WitnessPayload::Gated { gates, arm } => {
                 gates.iter_mut().for_each(|g| f(g));
@@ -739,6 +742,11 @@ impl WitnessPayload {
                 }
                 p.passes.iter_mut().flatten().for_each(|t| t.for_each_attachment_mut(f));
             }
+            WitnessPayload::Parameter(p) => {
+                if let Some(default) = &mut p.default {
+                    f(default);
+                }
+            }
             WitnessPayload::Receives { .. }
             | WitnessPayload::Fact { .. }
             | WitnessPayload::Derivation
@@ -762,7 +770,7 @@ impl WitnessPayload {
     /// routes to does.
     pub fn for_each_class_name(&self, f: &mut dyn FnMut(&str)) {
         match self {
-            WitnessPayload::InferredType(BagType(t)) => t.for_each_class_name(f),
+            WitnessPayload::InferredType(BagType(t)) | WitnessPayload::OverInvocant(BagType(t)) => t.for_each_class_name(f),
             WitnessPayload::ReturnExpr(re) => re.for_each_class_name(f),
             _ => {}
         }
@@ -814,7 +822,9 @@ impl WitnessPayload {
             WitnessPayload::ScalarOf { .. } => {}
             WitnessPayload::PassedIn(p) => p.place.as_one.iter_mut().for_each(|c| f(&mut c.span)),
             WitnessPayload::Receives { .. }
+            | WitnessPayload::Parameter(_)
             | WitnessPayload::InferredType(_)
+            | WitnessPayload::OverInvocant(_)
             | WitnessPayload::Edge(_)
             | WitnessPayload::ReturnExpr(_)
             | WitnessPayload::Fact { .. }
@@ -932,6 +942,12 @@ impl WitnessSource {
 pub enum WitnessPayload {
     /// Final-form type belief — what legacy `TypeConstraint` carries.
     InferredType(BagType),
+    /// A type the sub at the site states over the object it is called on:
+    /// the invocant it names (`FirstParam`) is the object the call reading
+    /// it passes (`registry::bind_invocant`), itself where no call does. The
+    /// only invocant a read may rebind; one inside any other value is some
+    /// other call's object, handed on as it is.
+    OverInvocant(BagType),
     /// Edge fact: "the value at my attachment is whatever resolves at
     /// `target`." The registry materializes these at query time — chase
     /// the target via recursive query, replace the edge with a synthetic
@@ -1172,6 +1188,12 @@ pub enum WitnessPayload {
     /// read's own payload; no reducer claims it. Kept at the END for bincode
     /// variant-index stability.
     EvaluatedAfter(crate::model::file_analysis::Span),
+    /// The attachment's variable is a parameter: it holds what the call that
+    /// entered its callable passes it (`docs/adr/return-expr.md`
+    /// §Parameters). The registry opens it per read against the query's
+    /// arguments, and it is no witness at all where no call entered the
+    /// callable. Kept at the END for bincode variant-index stability.
+    Parameter(Box<Parameter>),
 }
 
 /// What a caller does with a call's value: Perl's context. Closed, and
@@ -1579,6 +1601,11 @@ pub enum WrittenValue {
     /// The values a list edit adds, where one of them may give a list
     /// (`push @a, f(), 3`): the list they are written as.
     List(Vec<ListEntry>),
+    /// The value a method writes on an object that is not its own
+    /// (`$kid->{list}{up} = $self`), as the writes of a slot are sorted by
+    /// object: the object the slot is read on is not the one that method was
+    /// called on, so it is read with no call (`ReducerQuery::uncalled`).
+    ByAnother(Box<WrittenValue>),
 }
 
 impl WrittenValue {
@@ -1587,6 +1614,7 @@ impl WrittenValue {
         match self {
             WrittenValue::Of(v) | WrittenValue::Slot { list: v, .. } => f(v),
             WrittenValue::List(entries) => entries.iter_mut().for_each(|e| f(&mut e.value)),
+            WrittenValue::ByAnother(v) => v.for_each_attachment_mut(f),
         }
     }
 }
@@ -1731,6 +1759,47 @@ pub enum CallArg {
     /// the values it gives there (`InferredType::listed`). Kept at the END
     /// for bincode variant-index stability.
     MayGiveList(ListEntry),
+    /// A collection unpacked into the call (python's `*xs` and `**kw`,
+    /// php's `...$xs`): the places a list fills, the names a keyed value
+    /// spells, as `fills` says the syntax takes. Kept at the END for
+    /// bincode variant-index stability.
+    Unpack { value: WitnessAttachment, fills: Unpacked },
+}
+
+/// Which arguments a collection unpacked into a call can give.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Unpacked {
+    /// Places only (python's `*xs`).
+    Places,
+    /// Names only (python's `**kw`).
+    Names,
+    /// Whichever the collection holds: an entry with a name goes by it, any
+    /// other fills the next place (php's `...$xs`).
+    Either,
+}
+
+/// A `WitnessPayload::Parameter`: which of the arguments its callable is
+/// called with a parameter holds.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Parameter {
+    pub callable: SymbolId,
+    pub takes: Takes,
+    /// What it holds where a call that passes everything it writes leaves
+    /// it out.
+    pub default: Option<WitnessAttachment>,
+}
+
+/// The arguments a parameter takes. Places are counted past the receiver.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Takes {
+    /// The one at this place or under this name.
+    One { place: Option<u32>, name: Option<String> },
+    /// A list of every place from this one on. `beside`: where the
+    /// parameter collects names too (php's `...$rest`), the names other
+    /// parameters take, any other making it no list.
+    Places { from: u32, beside: Option<Vec<String>> },
+    /// A map of every name none of these parameters takes.
+    Names { but: Vec<String> },
 }
 
 impl CallArg {
@@ -1740,7 +1809,7 @@ impl CallArg {
         match self {
             CallArg::One(_) => 1,
             CallArg::MayGiveList(e) => usize::from(e.gives != crate::model::file_analysis::EntryGives::List),
-            CallArg::Spread(_) | CallArg::Window { .. } | CallArg::Named { .. } => 0,
+            CallArg::Spread(_) | CallArg::Window { .. } | CallArg::Named { .. } | CallArg::Unpack { .. } => 0,
         }
     }
 }

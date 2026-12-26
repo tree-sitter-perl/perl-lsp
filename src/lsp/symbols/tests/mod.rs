@@ -13,3 +13,4 @@ mod chain_tests;
 mod exports_tests;
 mod lint_tests;
 mod inlay_tests;
+mod expression_receiver_tests;
