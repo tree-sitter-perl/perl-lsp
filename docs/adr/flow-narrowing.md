@@ -303,9 +303,9 @@ definedness, and D3/D4 never judge one.
 A test of the reference itself has a complement, `Refuses { read, test }`: a
 meet that drops the arms the test always passes (`Use::Failed(RefTest)`,
 `RefTest` being the set of kinds it passes). `ref $x eq 'ARRAY'` failed drops
-the array references, `ref $x` every unblessed reference. A false `$x` is no
-reference either, but alone it lays nothing: `else` arms of truth tests are
-everywhere and reading a reference there is not.
+the array references, `ref $x` and a false `$x` every unblessed reference. So
+`$o = f() if $o; return $o` gives back what `f` returns, or a value that was
+false, never the reference `$o` held.
 It names nothing: what is untyped stays untyped, and undef and absence stay,
 since no reference test passes them. It never drops a class: the type `Foo`
 holds an object of `Foo` and the name `'Foo'` alike (`my $class = ref($self) ||

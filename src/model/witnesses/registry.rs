@@ -3570,7 +3570,8 @@ impl QueryState {
             answer: None,
             holders: held.iter().map(|&(id, _)| self.holder_names[id as usize].clone()).collect(),
         };
-        let now = crate::model::file_analysis::close_passes(auxes, &values, &naming, closing.order);
+        // Nothing left of a term is the least value (`close_pass_over`).
+        let now = crate::model::file_analysis::close_passes(auxes, &values, &naming, closing.order).into_iter().map(|t| t.unwrap_or_else(least)).collect();
         // what the bodies still hold from outside the batch (a name of the
         // batch is closed with it)
         let outer: Vec<u32> = auxes.iter().filter_map(|(_, b)| b.as_ref()).flat_map(InferredType::passes_named).filter(|p| !names.contains(p)).collect();
@@ -3695,9 +3696,9 @@ impl QueryState {
         let outer = closed.value.as_ref().map(InferredType::passes_named).unwrap_or_default();
         // A term that reads as nothing once the name closes is the least
         // value, never "no answer", which a reader takes for the top.
-        let least_if_none = |t: Option<InferredType>| Some(t.unwrap_or_else(least));
+        let least_if_none = |t: Option<InferredType>| t.unwrap_or_else(least);
         self.settle_holders(&held, closed.holders.into_iter().map(least_if_none).collect(), closing, &outer);
-        least_if_none(closed.value)
+        Some(least_if_none(closed.value))
     }
 
     /// The remembered answers `ids` leave their memos.
@@ -3721,9 +3722,9 @@ impl QueryState {
 
     /// Store each holder's closed value, and file it under the passes it
     /// still holds.
-    fn settle_holders(&mut self, held: &[(u32, std::sync::Arc<ReducedValue>)], now: Vec<Option<InferredType>>, closing: &Closing, outer: &[u32]) {
+    fn settle_holders(&mut self, held: &[(u32, std::sync::Arc<ReducedValue>)], now: Vec<InferredType>, closing: &Closing, outer: &[u32]) {
         for (&(id, _), now) in held.iter().zip(now) {
-            let now = std::sync::Arc::new(now.map_or(ReducedValue::None, ReducedValue::Type));
+            let now = std::sync::Arc::new(ReducedValue::Type(now));
             match &self.holder_table[id as usize] {
                 Holder::Answer(key) => {
                     if let Some(entry) = self.memo.get_mut(key) {
