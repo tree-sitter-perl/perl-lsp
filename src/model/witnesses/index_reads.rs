@@ -65,13 +65,16 @@ pub struct Wait {
 
 impl EdgeReads {
     /// What tells `sub` apart where its package and name ask for another: the
-    /// first sub of a name takes it (`write_back_sub_return_types`), so all
+    /// sub that answers for a name takes it (`write_back_sub_return_types`), so all
     /// but one of a package's unnamed subs are told by their place among them.
     pub(crate) fn told_apart(&self, symbols: &SymbolTable, sub: &Symbol) -> Option<String> {
         let hidden = self.hidden.get_or_init(|| {
             let mut met: HashMap<(Option<&str>, &str), u32> = HashMap::new();
             let mut hidden = HashMap::new();
-            for s in symbols.every().filter(|s| matches!(s.kind, SymKind::Sub | SymKind::Method)) {
+            let subs = |behind: bool| {
+                symbols.every().filter(move |s| matches!(s.kind, SymKind::Sub | SymKind::Method) && s.flags.stands_behind() == behind)
+            };
+            for s in subs(false).chain(subs(true)) {
                 let before = met.entry((s.package.as_deref(), &s.name)).or_default();
                 if *before > 0 {
                     hidden.insert(s.id, *before);
