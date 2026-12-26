@@ -2447,7 +2447,7 @@ fn callables_are_read_through_passed_callable() {
         ("build/builder/frameworks.rs", 1, "Sub::Exporter generator values to skip: a value-shape list"),
         ("build/builder/infra.rs", 1, "`coderef_return_edge_for`, reached with the passed callable"),
         ("build/builder/plugin_emit.rs", 1, "params of the callable `passed_callable` returned"),
-        ("build/builder/visit_calls.rs", 1, "Exporter::Declare pair-form signal: any reference value, not a callable read"),
+        ("build/builder/visit_calls.rs", 2, "Exporter::Declare pair-form signal: any reference value, not a callable read; the written sub a glob takes, out of what `passed_callable` returned"),
         ("build/builder/visit_decl.rs", 2, "walk dispatch and the scope-creator list"),
     ];
     let drift = allowlist_drift("callable kind checks (Builder::passed_callable)", &seen, allow);
@@ -3324,7 +3324,7 @@ fn whole_table_reads_are_listed() {
             ("model/file_analysis/outline.rs", 5, "once per listing"),
             ("model/file_analysis/queries.rs", 4, "once per file, for a pass or a listing"),
             ("model/file_analysis/ref_table.rs", 1, "its test spelling"),
-            ("model/file_analysis/symbol_table.rs", 6, "an index over the table, or its test spelling"),
+            ("model/file_analysis/symbol_table.rs", 8, "an index over the table, its settling and its alternates once per build, or its test spelling"),
             ("model/file_analysis/type_hints.rs", 1, "once per listing"),
             ("model/surface.rs", 4, "once per projection"),
             ("model/witnesses/comes_back.rs", 1, "once per solve of a file's ends"),
