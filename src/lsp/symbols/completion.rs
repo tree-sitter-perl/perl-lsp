@@ -652,7 +652,19 @@ fn completion_items_native(
         }
         Slot::RuntimeWord(ref at) => {
             let words = crate::model::conventions::conventions_of(&analysis.language).runtime_words(&at.vocabulary);
-            return (words.iter().map(|word| runtime_word_item(word, at)).collect(), false);
+            let items = words.iter().map(|word| replacing(keyword_item(word), at.typed, at.unquoted));
+            return (items.collect(), false);
+        }
+        Slot::Parent(ref at) => {
+            let classes = cs.complete_parent_candidates(&at.prefix, at.declared_here);
+            let mut items: Vec<CompletionItem> = classes
+                .into_iter()
+                .map(|c| replacing(candidate_to_completion_item(c), at.typed, at.unquoted))
+                .collect();
+            // A flag quotes itself.
+            let flag = at.flag.filter(|flag| flag.starts_with(&at.prefix));
+            items.extend(flag.map(|flag| replacing(keyword_item(flag), at.typed, false)));
+            return finish_completion(items, &slot, false);
         }
         Slot::ModulePath { ref prefix } => {
             // `use Foo::<cursor>` → the loadable-module half; `Foo::<cursor>`
@@ -807,16 +819,18 @@ fn completion_items_native(
     finish_completion(items, &slot, held_back)
 }
 
-/// One of the runtime's words, replacing the one typed.
-fn runtime_word_item(word: &str, at: &cursor_context::RuntimeWordAt) -> CompletionItem {
+fn keyword_item(word: &str) -> CompletionItem {
+    CompletionItem { label: word.to_string(), kind: Some(CompletionItemKind::KEYWORD), ..Default::default() }
+}
+
+/// `item` with its label in place of the word `typed` spans, as a string
+/// where the word stands outside quotes.
+fn replacing(item: CompletionItem, typed: crate::model::file_analysis::Span, unquoted: bool) -> CompletionItem {
+    let new_text = if unquoted { format!("'{}'", item.label) } else { item.label.clone() };
     CompletionItem {
-        label: word.to_string(),
-        kind: Some(CompletionItemKind::KEYWORD),
-        text_edit: Some(CompletionTextEdit::Edit(TextEdit {
-            range: span_to_range(at.typed),
-            new_text: if at.unquoted { format!("'{word}'") } else { word.to_string() },
-        })),
-        ..Default::default()
+        text_edit: Some(CompletionTextEdit::Edit(TextEdit { range: span_to_range(typed), new_text })),
+        insert_text: None,
+        ..item
     }
 }
 

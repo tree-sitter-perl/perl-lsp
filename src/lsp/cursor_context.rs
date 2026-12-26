@@ -8,7 +8,7 @@ use std::collections::HashSet;
 use tree_sitter::{Node, Point, Tree};
 
 use crate::cst::{extract_call_name, is_callable_boundary, node_to_span, Field, Kind, NodeExt};
-use crate::model::conventions::{jump_reach, JumpReach, RuntimeVocabulary, PERL_CONVENTIONS, PERL_SPELLINGS};
+use crate::model::conventions::{jump_reach, parent_pragma, JumpReach, RuntimeVocabulary, PERL_CONVENTIONS, PERL_SPELLINGS};
 use crate::model::file_analysis::{object_of, CrossFileLookup, FileAnalysis, InferredType, Span};
 use crate::model::witnesses::ArgCount;
 
@@ -50,6 +50,8 @@ pub enum CursorContext {
     },
     /// Where only a word of the runtime's own closed vocabulary can stand.
     RuntimeWord(RuntimeWordAt),
+    /// In the import list of `use parent` or `use base`.
+    Parent(ParentAt),
     /// After `next`, `last`, `redo` or `goto`, where it has labels to name,
     /// the nearest first.
     Jump { labels: Vec<String> },
@@ -74,6 +76,20 @@ pub struct RuntimeWordAt {
     pub typed: Span,
     /// The word has to be written as a string here: `use feature |`.
     pub unquoted: bool,
+}
+
+/// A parent class being named in a pragma's import list.
+#[derive(Debug, PartialEq)]
+pub struct ParentAt {
+    pub prefix: String,
+    /// What an accepted name replaces, and whether it needs quotes, as in
+    /// `RuntimeWordAt`.
+    pub typed: Span,
+    pub unquoted: bool,
+    /// A package this file declares can be the parent, too.
+    pub declared_here: bool,
+    /// The pragma's flag, where it can still be written.
+    pub flag: Option<&'static str>,
 }
 
 /// Context about a function/method call enclosing the cursor.
@@ -369,12 +385,13 @@ pub fn doc_command_at(source: &str, point: Point) -> Option<CursorContext> {
 
 /// The slot of a word of `vocabulary`, `typed` bytes of it before the cursor.
 fn runtime_word(vocabulary: RuntimeVocabulary, line: &str, point: Point, typed: usize) -> RuntimeWordAt {
+    RuntimeWordAt { vocabulary, typed: typed_span(line, point, typed), unquoted: false }
+}
+
+/// The word around the cursor, `typed` bytes of it before.
+fn typed_span(line: &str, point: Point, typed: usize) -> Span {
     let end = point.column + word_length(&line[point.column..]);
-    RuntimeWordAt {
-        vocabulary,
-        typed: Span { start: Point::new(point.row, point.column - typed), end: Point::new(point.row, end) },
-        unquoted: false,
-    }
+    Span { start: Point::new(point.row, point.column - typed), end: Point::new(point.row, end) }
 }
 
 /// The label a jump names: `next |`, `goto RE|`. `None` where no label is in
@@ -671,6 +688,18 @@ pub fn use_context_at(tree: &Tree, source: &[u8], point: Point) -> Option<Cursor
             let at = runtime_word(vocabulary, line, point, word.len());
             return Some(CursorContext::RuntimeWord(RuntimeWordAt { unquoted, ..at }));
         }
+        if let Some(pragma) = parent_pragma(module) {
+            let (word, unquoted) = import_word(list)?;
+            let before = &list[..list.len() - word.len()];
+            let first = !before.trim_start().trim_start_matches("qw").contains(is_perl_word_char);
+            return Some(CursorContext::Parent(ParentAt {
+                prefix: word.to_string(),
+                typed: typed_span(line, point, word.len()),
+                unquoted,
+                declared_here: pragma.loads_nothing.is_none_or(|flag| before.contains(flag)),
+                flag: pragma.loads_nothing.filter(|_| first),
+            }));
+        }
     }
     Some(detect_use_context(text, is_require))
 }
@@ -721,7 +750,7 @@ fn import_word(list: &str) -> Option<(&str, bool)> {
             start = next;
         } else if c == ';' {
             return None;
-        } else if !is_perl_word_char(c) && c != ':' {
+        } else if !is_perl_word_char(c) && !matches!(c, ':' | '-') {
             closed &= c.is_whitespace();
             start = next;
         }
@@ -748,10 +777,6 @@ fn detect_use_context(text: &str, is_require: bool) -> CursorContext {
     // If there's content after the module name, we're in the import list
     let rest = text[module_end..].trim_start();
     if !rest.is_empty() && !module_prefix.is_empty() && !is_require {
-        // Skip use parent/base — those take class names, handled elsewhere
-        if module_prefix == "parent" || module_prefix == "base" {
-            return CursorContext::General;
-        }
         return CursorContext::UseStatement {
             module_prefix: String::new(),
             in_import_list: true,

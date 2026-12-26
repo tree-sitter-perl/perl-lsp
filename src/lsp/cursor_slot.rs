@@ -103,6 +103,8 @@ pub enum Slot {
     /// `use feature '|'` — a word of the runtime's own closed vocabulary,
     /// which the language's conventions list.
     RuntimeWord(cursor_context::RuntimeWordAt),
+    /// `use parent '|'` — a class the package can inherit from.
+    Parent(cursor_context::ParentAt),
     /// `next |` — the labels the jump reaches, the nearest first.
     Jump { labels: Vec<String> },
     /// `use |` (typing the module name) or `Foo::|` (a qualified-path
@@ -149,6 +151,7 @@ pub enum DetectorArm {
     HashKey,
     ImportList,
     RuntimeWord,
+    Parent,
     Jump,
     /// `use Foo::|` / pack `use Vendor\Pa|` — typing a loadable module name.
     UseModule,
@@ -376,6 +379,7 @@ fn slot_from_cursor_context(ctx: CursorContext, typed: &str) -> DetectedSlot {
             }
         }
         CursorContext::RuntimeWord(at) => (Slot::RuntimeWord(at), DetectorArm::RuntimeWord),
+        CursorContext::Parent(at) => (Slot::Parent(at), DetectorArm::Parent),
         CursorContext::Jump { labels } => (Slot::Jump { labels }, DetectorArm::Jump),
         CursorContext::QualifiedPath { package } => {
             (Slot::ModulePath { prefix: package }, DetectorArm::QualifiedPath)

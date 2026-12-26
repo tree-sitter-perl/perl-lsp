@@ -74,6 +74,10 @@ enum Slot {
   (`builtins_pod_tests.rs`). The slot also carries the span an accepted word
   replaces, since the words hold `:`, `.` and `=`, where a client's own idea
   of a word stops. A caret name (`${^MA|}`) carries one for the same reason.
+- **`Parent` is a class, not a module's import** (`use parent '|'`). Its
+  candidates are the loadable modules plus the file's own packages, where the
+  pragma can find one it did not load: `base` always, `parent` after
+  `-norequire` (`conventions::parent_pragma`).
 - **`Jump` carries its labels**, as `Label` does: which labels `next` or
   `goto` reaches is a question about the live tree around the cursor.
 - **`Slot::expected_type()`** — the type-constrained completion hook:

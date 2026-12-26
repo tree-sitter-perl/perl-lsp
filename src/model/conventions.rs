@@ -697,6 +697,24 @@ pub fn declares_new_lexical(keyword: &str) -> bool {
     matches!(keyword, "my" | "state" | "field")
 }
 
+/// A pragma whose import list names the package's parents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParentPragma {
+    /// The first argument after which it loads no file, so that a parent may
+    /// be a package some file at hand declares. `None` where the pragma finds
+    /// such a package by itself.
+    pub loads_nothing: Option<&'static str>,
+}
+
+/// The parent pragma `module` is, if it is one.
+pub fn parent_pragma(module: &str) -> Option<ParentPragma> {
+    match module {
+        "parent" => Some(ParentPragma { loads_nothing: Some("-norequire") }),
+        "base" => Some(ParentPragma { loads_nothing: None }),
+        _ => None,
+    }
+}
+
 /// Which labels a jump can name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JumpReach {
