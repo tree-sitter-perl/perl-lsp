@@ -106,10 +106,6 @@ mod tests {
         let back: FileAnalysis = bincode::deserialize(&bincode::serialize(&fa).expect("serialize")).expect("deserialize");
         let dump = back.canonical_value();
         assert_eq!(dump["reassigned_vars"], serde_json::json!([1, 2, 3]));
-        assert_eq!(
-            dump["column_keyed_verbs"],
-            serde_json::json!(["count", "create", "find", "find_or_create", "find_or_new", "new", "new_result", "populate", "search", "search_rs", "single", "update", "update_or_create"])
-        );
     }
 
     /// A list equal to one already written dumps as a `Ref` to it, whether

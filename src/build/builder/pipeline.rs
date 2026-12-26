@@ -5,7 +5,7 @@
 use super::*;
 
 pub fn build(tree: &Tree, source: &[u8]) -> FileAnalysis {
-    build_with_plugins(tree, source, default_plugin_registry())
+    build_with_plugins(tree, source, plugin_registry(crate::model::conventions::PERL_LANGUAGE))
 }
 
 /// Parse `source` as Perl reads it: the first parse, then the reparse phase
@@ -24,7 +24,7 @@ pub fn parse_as_read(
     let corrected = if depth > MAX_CST_DEPTH {
         None
     } else {
-        reparse_for_prototypes(&first, source, &prototypes, &default_plugin_registry())
+        reparse_for_prototypes(&first, source, &prototypes, &plugin_registry(crate::model::conventions::PERL_LANGUAGE))
     };
     drop(prototypes);
     Some(corrected.map_or(first, |(tree, _)| tree))
@@ -32,7 +32,7 @@ pub fn parse_as_read(
 
 /// [`build`] for a tree [`parse_as_read`] made: the reparse phase has run.
 pub fn build_as_read(tree: &Tree, source: &[u8]) -> FileAnalysis {
-    build_with_plugins_inner(tree, source, default_plugin_registry(), Entry { as_read: true, extra_re_fold: false })
+    build_with_plugins_inner(tree, source, plugin_registry(crate::model::conventions::PERL_LANGUAGE), Entry { as_read: true, extra_re_fold: false })
 }
 
 /// How a build was entered.
@@ -162,7 +162,7 @@ fn too_deep_analysis(tree: &Tree, source: &[u8], depth: usize) -> FileAnalysis {
                     start: Point { row: 0, column: 0 },
                     end: Point { row: 1, column: 0 },
                 },
-                severity: "warning".to_string(),
+                severity: crate::model::file_analysis::LintSeverity::Warning,
                 code: crate::model::checks::Check::CstTooDeep.name().to_string(),
                 plugin_id: "core".to_string(),
             }],
@@ -585,16 +585,8 @@ fn build_pass(
         expr_type_depth: 0,
         walk_stack: Vec::new(),
     };
-    b.dispatch_manifest = b
-        .plugins
-        .dispatch_verbs()
-        .map(|d| (d.verb.clone(), d.clone()))
-        .collect();
-    b.load_manifest = b
-        .plugins
-        .load_verbs()
-        .map(|d| (d.verb.clone(), d.clone()))
-        .collect();
+    b.dispatch_manifest = by_method(b.plugins.dispatch_verbs(), |v| &v.slot);
+    b.load_manifest = by_method(b.plugins.load_verbs(), |v| &v.slot);
     b.type_constraint_names = b
         .plugins
         .type_constraint_names()
@@ -680,10 +672,12 @@ fn build_pass(
     b.settle_declarations();
 
     // Plugin `VarHolds` edges, now that every scope has been pushed: the
-    // innermost one holding the anchor is the callback's body.
+    // innermost one holding the anchor is the callback's body, if the
+    // callback is written there. One held in a variable has its body
+    // elsewhere, and the scope around the variable is the caller's own.
     for d in std::mem::take(&mut b.deferred_var_holds) {
         use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
-        let scope = b.scopes.at(d.at.start).map_or(ScopeId(0), |s| s.id);
+        let Some(scope) = b.scopes.at(d.at.start).filter(|s| d.at.contains(&s.span)).map(|s| s.id) else { continue };
         // Anchored at the variable's binding site: a write marker at the
         // declaration must not retire the plugin's claim about it.
         let at = b.binding_site_of(&d.variable, scope).unwrap_or(d.at.start);
@@ -864,7 +858,7 @@ fn build_pass(
         unreadable: b.unreadable,
         ignores: ignores_of(tree, source),
         imports: b.imports,
-        packages,
+        packages: packages.into(),
         export: b.export,
         export_ok: b.export_ok,
         export_tags: b.export_tags,
@@ -897,7 +891,7 @@ fn build_pass(
         reassigned_vars,
         dynamic_dispatch_sites: b.dynamic_dispatch_sites,
         dbic_source_name: b.dbic_source_name,
-        column_keyed_verbs: b.plugins.column_keyed_verbs().map(|s| s.to_string()).collect(),
+        column_keyed_verbs: b.plugins.column_keyed_verbs(),
         loader_config_params: b.loader_config_params,
         flow_edges: b.flow_edges,
     });
@@ -1412,4 +1406,19 @@ impl<'a> Builder<'a> {
                 .get(pkg)
                 .map_or(false, |ps| ps.iter().any(|p| is_loader(p)))
     }
+}
+
+/// A verb manifest by the method name each entry's slot is on: two classes
+/// may each have a verb of one name.
+fn by_method<'v, V: Clone + 'v>(
+    verbs: impl Iterator<Item = &'v V>,
+    slot: impl Fn(&V) -> &crate::build::plugin::Slot,
+) -> std::collections::HashMap<String, Vec<V>> {
+    let mut out: std::collections::HashMap<String, Vec<V>> = Default::default();
+    for v in verbs {
+        if let Some((_, name)) = slot(v).method() {
+            out.entry(name.to_string()).or_default().push(v.clone());
+        }
+    }
+    out
 }

@@ -9,7 +9,7 @@ use crate::util::canonical_path::CanonicalPath;
 
 /// One whole-index batch sweep (`--heatmap`). Opening it
 /// sizes the rehydration cache to the corpus and opens the sweep memos
-/// (retrieval, probes, receivers); the
+/// (retrieval, probes, receivers, class families); the
 /// corpus itself is only reachable through it, so no sweep can decode a file
 /// before the cache is big enough to keep it. Decoding first left the stock
 /// cap to evict every copy, which the sweep then decoded a second time while
@@ -21,6 +21,7 @@ pub struct CorpusSweep<'a> {
     _retrieval: RetrievalMemoGuard,
     _probes: SweepProbeGuard,
     _receivers: crate::model::witnesses::SweepReceivers,
+    _families: crate::model::file_analysis::SweepFamilies,
 }
 
 impl<'a> CorpusSweep<'a> {
@@ -32,6 +33,7 @@ impl<'a> CorpusSweep<'a> {
             _retrieval: RetrievalMemoGuard::open(),
             _probes: SweepProbeGuard::open(),
             _receivers: crate::model::witnesses::SweepReceivers::open(),
+            _families: crate::model::file_analysis::SweepFamilies::open(),
         }
     }
 

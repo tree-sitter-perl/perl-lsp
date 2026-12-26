@@ -31,7 +31,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::model::file_analysis::{
-    FileAnalysis, HashKeyOwner, InferredType, SymKind,
+    CleanedNames, FileAnalysis, HashKeyOwner, ImportedSymbol, InferredType, SymKind,
 };
 
 /// One package/class/namespace's cross-file-visible facts.
@@ -115,6 +115,18 @@ pub struct MacroSurface {
     pub guards: Vec<String>,
 }
 
+/// What one `use` brings the package it is in, and what is cleaned of it
+/// again (`ImportTable::cleaned_of`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportSurface {
+    pub package: String,
+    pub module: String,
+    /// It calls no `import`.
+    pub empty_import: bool,
+    pub names: Vec<ImportedSymbol>,
+    pub cleaned: Vec<CleanedNames>,
+}
+
 /// The whole file's span-free cross-file surface. `Default` is the empty
 /// surface (a file exporting nothing).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -138,11 +150,11 @@ pub struct Surface {
     /// DEPENDENCY half of the freshness edge: this file's enrichment
     /// depends on the Surface of each import ∪ parent ∪ bridge.
     pub imports: Vec<String>,
-    /// What each `use` line brings the package it is in, a name another file
-    /// of the package can call: the package, the module, whether it calls no
-    /// `import`, the names. Sorted by package, each
-    /// package's in the order written.
-    pub brought: Vec<(String, String, bool, Vec<crate::model::file_analysis::ImportedSymbol>)>,
+    /// What each `use` line brings the package it is in: a name another file
+    /// of the package can call, and one a call of the class's method runs
+    /// ahead of what the class inherits. Sorted by package, each package's in
+    /// the order written (the later one wins).
+    pub brought: Vec<ImportSurface>,
     /// Files this file runs by path, each with the package it runs in,
     /// sorted. A load joins two files' packages, so adding or dropping one
     /// changes what a bare name means in both.
@@ -178,7 +190,7 @@ pub struct Surface {
     pub reexports: Vec<String>,
     /// Classes plugin namespaces in THIS file bridge content onto.
     pub plugin_bridges: Vec<String>,
-    /// What plugin emissions deferred on a cross-file `ClassIsa` gate would
+    /// What plugin emissions deferred on a cross-file class gate would
     /// add. Whether a gate fires is the reader's question; what the emission
     /// adds is this file's to state.
     pub gated: Vec<GatedSurface>,
@@ -378,7 +390,7 @@ impl Surface {
         // destructure is the per-package half of R1's classification gate
         // (`surface_feed.rs`) — a new `PackageFacts` field fails to
         // compile here until its cross-file visibility is decided.
-        for (pkg, facts) in feed.packages {
+        for (pkg, facts) in feed.packages.every() {
             let crate::model::file_analysis::PackageFacts {
                 // ---- Cross-file-visible: projected below.
                 parents,
@@ -547,14 +559,20 @@ impl Surface {
         imports.dedup();
         let mut brought: Vec<_> = feed
             .imports
-            .iter()
+            .in_own_scopes()
             .map(|i| {
                 let (module, names) = i.brings();
-                (i.package.clone(), module.to_string(), i.empty_import, names.to_vec())
+                ImportSurface {
+                    package: i.package.clone(),
+                    module: module.to_string(),
+                    empty_import: i.empty_import,
+                    names: names.to_vec(),
+                    cleaned: feed.imports.cleaned_of(&i).cloned().collect(),
+                }
             })
             .collect();
         // Stable: where two lines bring one name, the later wins.
-        brought.sort_by(|a, b| a.0.cmp(&b.0));
+        brought.sort_by(|a, b| a.package.cmp(&b.package));
         brought.dedup();
         let mut file_loads: Vec<(crate::model::file_analysis::StringPattern, String)> =
             feed.file_loads.iter().map(|l| (l.path.clone(), l.package.clone())).collect();
