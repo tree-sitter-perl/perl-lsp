@@ -20,6 +20,7 @@ pub mod codes {
     pub const UNRESOLVED_DISPATCH: &str = "unresolved-dispatch";
     pub const UNKNOWN_HASH_KEY: &str = "unknown-hash-key";
     pub const MISSING_DECLARATION: &str = "missing-declaration";
+    pub const SUB_DEFINED_AGAIN: &str = "sub-defined-again";
     pub const RESOLVED_BY_WIDENING: &str = "resolved-by-widening";
     pub const READONLY_WRITE: &str = "readonly-write";
     pub const LIST_IN_PAIRS: &str = "list-in-pairs";
@@ -138,8 +139,8 @@ pub fn readonly_write_diagnostics(analysis: &FileAnalysis, module_index: &Module
 // ---- Diagnostics ----
 
 /// Diagnostic toggles. Defaults are all-off: the opt-in QA/plugin-author
-/// channels (noise for end users) and the opt-out of the default-on
-/// `missing-declaration`; the always-on hints (`unresolved-function` /
+/// channels (noise for end users) and the opt-outs of the default-on
+/// `missing-declaration` and `sub-defined-again`; the always-on hints (`unresolved-function` /
 /// `unresolved-method`) ignore this.
 ///
 /// **The struct is the schema.** `rename_all = "camelCase"` makes each field
@@ -200,6 +201,9 @@ pub struct DiagnosticOptions {
     /// strict 'vars'` rejects), which is on by default. Spelled as an
     /// opt-out so every field keeps the all-off default.
     pub disable_missing_declaration: bool,
+    /// Turn OFF `sub-defined-again` (a sub that never runs because the file
+    /// defines its name again further down), which is on by default.
+    pub disable_sub_defined_again: bool,
     /// Fire `unchecked-index`: an unguarded deref of a value read at an
     /// index the list may not reach (`Hopefully<T>` from a rest slot). Off
     /// by default; the type says `Hopefully` either way.
@@ -230,6 +234,7 @@ impl DiagnosticOptions {
             misspelled_class: has("--misspelled-class"),
             deref_shape: has("--deref-shape"),
             disable_missing_declaration: has("--disable-missing-declaration"),
+            disable_sub_defined_again: has("--disable-sub-defined-again"),
             unchecked_index: has("--unchecked-index"),
             unchecked_key: has("--unchecked-key"),
             override_breaks_parent: has("--override-breaks-parent"),
@@ -447,6 +452,19 @@ fn collect_diagnostics_once(
                 ..Default::default()
             });
         }
+    }
+    // A sub no call can reach: Perl compiles every definition of a name, an
+    // `if` around them or not, and keeps the last.
+    if !options.disable_sub_defined_again {
+        diagnostics.extend(analysis.subs_defined_again().into_iter().map(|(sub, next)| Diagnostic {
+            range: span_to_range(sub.selection_span),
+            severity: Some(DiagnosticSeverity::WARNING),
+            code: Some(NumberOrString::String(codes::SUB_DEFINED_AGAIN.into())),
+            source: Some("perl-lsp".into()),
+            message: format!("this '{}' never runs: line {} defines it again", sub.name, next.selection_span.start.row + 1),
+            tags: Some(vec![tower_lsp::lsp_types::DiagnosticTag::UNNECESSARY]),
+            ..Default::default()
+        }));
     }
     // 5e: Unresolved method diagnostics for locally-defined classes.
     //
