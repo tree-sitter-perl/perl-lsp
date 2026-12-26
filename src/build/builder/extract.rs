@@ -225,7 +225,8 @@ impl<'a> Builder<'a> {
         if !covered {
             recorded.push(scope);
         }
-        !covered
+        // SPIKE: every handing-on is a fact of its own.
+        true
     }
 
     /// The place `hops` below `var_text` holds a new value from `at` on,
@@ -360,7 +361,7 @@ impl<'a> Builder<'a> {
     /// shared (`moves_out`).
     pub(super) fn hand_on_scalar(&mut self, text: &str, h: Handed<'a>) {
         let binding = self.binding_key_here(text, h.place.start_position());
-        if self.moves_out(&binding, h.value) {
+        if self.moves_out(&binding, h.value) || self.only_looked_at(h.value) {
             return;
         }
         let copy = self.lexical_copy_target(h.value);
@@ -376,6 +377,23 @@ impl<'a> Builder<'a> {
             None => {
                 self.whole_escapes.insert(binding);
             }
+        }
+    }
+
+    /// SPIKE: a test, a comparison, a string or a builtin that reads its
+    /// operand takes no hold of the value.
+    fn only_looked_at(&self, n: Node<'a>) -> bool {
+        let Some(p) = self.syntax.parent(n) else { return false };
+        match p.kind_of() {
+            Kind::EqualityExpression | Kind::RelationalExpression | Kind::UnaryExpression | Kind::StringContent | Kind::InterpolatedStringLiteral => true,
+            Kind::ConditionalStatement | Kind::LoopStatement | Kind::ConditionalExpression => p.field(Field::Condition) == Some(n),
+            _ => match self.argument_of(n) {
+                Some((_, _, Some(name), false)) => {
+                    !crate::model::builtins::hands_on_operand_values(name)
+                        || matches!(name, "ref" | "blessed" | "reftype" | "looks_like_number" | "refaddr" | "print" | "printf" | "say" | "warn" | "join" | "sprintf" | "length" | "lc" | "uc" | "ucfirst" | "lcfirst" | "substr" | "index" | "split" | "int" | "abs" | "sprintf" | "open" | "close" | "binmode" | "eof" | "unlink" | "mkdir" | "hex" | "oct" | "ord" | "chr" | "quotemeta" | "time" | "sleep" | "localtime" | "gmtime")
+                }
+                _ => false,
+            },
         }
     }
 

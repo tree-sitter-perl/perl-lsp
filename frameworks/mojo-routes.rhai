@@ -179,8 +179,6 @@ fn param_types() {
         // (`plugin 'X', {...}` — the PluginLoad fact carries the arg
         // span). HashRef is the no-caller static fallback;
         // structure-dominates-rep prefers the gathered shape.
-        #{ method: "register", in_role: "Mojolicious::Plugin", param: 2,
-           type_class: "HashRef", from_loader_config: true },
     ]
 }
 

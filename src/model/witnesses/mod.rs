@@ -27,6 +27,7 @@ mod reducers;
 pub use reducers::*;
 pub(crate) mod registry;
 pub use registry::*;
+pub use registry::changes::census;
 mod mutation_extension;
 pub(crate) mod lazy;
 pub use lazy::LazyRhs;

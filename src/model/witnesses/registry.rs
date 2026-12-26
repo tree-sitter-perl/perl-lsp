@@ -6,6 +6,9 @@ use crate::solver::shared::NodeMark;
 use super::solver::listed::{Calls, Listed};
 use super::*;
 
+mod callers;
+pub(crate) mod changes;
+
 // ---- Reducer registry ----
 
 /// Cycle guard + result memo key for recursive bag queries, keyed by
@@ -5345,6 +5348,12 @@ impl ReducerRegistry {
         let materialized = self.materialize(bag, q, state);
         let v = self.reduce_materialized(&materialized, q);
         let v = self.opened_by_escapes(bag, q, state, &materialized, v);
+        let v = match (q.attachment, &v) {
+            (WitnessAttachment::Member { owner, name, aspect: MemberAspect::Holds, space }, ReducedValue::None) if *space != crate::model::file_analysis::NamespaceId::CALLABLES => {
+                self.constructed_slot(bag, q, state, owner, name).map_or(v, ReducedValue::Type)
+            }
+            _ => v,
+        };
 
         // An arm that came back untyped (a return arm, a member's write) is
         // an arm of the value like any other: what the typed arms fold to
@@ -6295,6 +6304,8 @@ impl ReducerRegistry {
             .escapes_of(q.attachment, &writes_at, q.part(), from.map(|(at, _)| at), q.point())
             .into_iter()
             .filter(|w| from.is_none_or(|(at, past)| w.span.start > at || !past))
+            // SPIKE
+            .filter(|w| !self.leaves_it_alone(bag, q, state, w))
             .filter_map(|w| match &w.payload {
                 WitnessPayload::Extend(x) => Some((x.hops.clone(), x.replaces)),
                 _ => None,
@@ -8233,7 +8244,10 @@ impl ReducerRegistry {
                     out.push(Witness {
                         attachment: w.attachment.clone(),
                         source: w.source.clone(),
-                        payload: WitnessPayload::ReturnExpr(passed_window(bag, q, &w.attachment)),
+                        payload: WitnessPayload::ReturnExpr(match passed_window(bag, q, &w.attachment) {
+                            ReturnExpr::Passed { .. } => self.callers_window(bag, q, state, &w.attachment).unwrap_or(ReturnExpr::Passed { known: Vec::new() }),
+                            read => read,
+                        }),
                         span: w.span,
                     });
                 }
@@ -8555,61 +8569,9 @@ impl ReducerRegistry {
         }
     }
 
-    /// The value of an `Invoke`: materialize the receiver and arguments,
-    /// pick the lookup attachment, and query it with the receiver's full
-    /// type and the argument types substituted.
-    #[allow(clippy::too_many_arguments)]
-    fn invoke(
-        &self,
-        bag: &WitnessBag,
-        q: &ReducerQuery,
-        state: &mut QueryState,
-        site: Point,
-        callee: &Callee,
-        receiver: Option<&WitnessAttachment>,
-        args: Option<&[CallArg]>,
-        demand: Option<super::SiteDemand>,
-    ) -> Option<InferredType> {
-        // The demand the call puts on its callee: its own, or the one its
-        // own caller put on the callable it returns from.
-        // Forwarding is not a read: the callee reads it if its answer
-        // turns on it, and that read is this query's (`ReducerQuery::handed`).
-        let demand = match demand {
-            Some(super::SiteDemand::Is(d)) => super::reducers::Handed { demand: Some(d), forwarded: false },
-            Some(super::SiteDemand::Caller) => super::reducers::Handed { demand: q.keyed().demand, forwarded: true },
-            None => super::reducers::Handed { demand: None, forwarded: false },
-        };
-        // A call that cannot come back has no value to look up.
-        if self.invoke_ends(bag, q, state, site, callee, receiver, EndsAsk::Ends).is_some_and(|e| !e.completes()) {
-            return Some(InferredType::Never);
-        }
-        let recv = receiver.and_then(|r| self.operand_type(bag, q, state, site, r));
-        // The class of an invocant nobody supplied picks the method here:
-        // a subclass caller may reach another one.
-        if recv.as_ref().is_some_and(InferredType::names_invocant)
-            && matches!(callee, Callee::Method { lookup: Lookup::Receiver, .. } | Callee::Construct { lookup: Lookup::Receiver })
-        {
-            state.went_through_invocant();
-        }
-        // A receiver the solver holds by name: the call is a term of its
-        // system, a case per class the receiver may be.
-        let held_receiver = matches!(callee, Callee::Method { lookup: Lookup::Receiver, .. }) && recv.as_ref().is_some_and(holds_solver_name);
-        let held = match held_receiver {
-            true => recv.clone(),
-            false => None,
-        };
-        // A lookup that never reads the receiver (`$self->Parent::m`,
-        // `SUPER::m`) hands it on as it hands on an argument: a name the
-        // solver holds stays a name, so the callee's `$self` is the
-        // receiver as passed (a stored system's free receiver among them).
-        let hands_on = matches!(callee, Callee::Method { lookup: Lookup::Named(_) | Lookup::Super { .. } | Lookup::Next { .. }, .. });
-        let recv = match held_receiver {
-            true => None,
-            false => recv.map(|t| match hands_on {
-                true => so_far_keeping_held(t, class_order(q)).into_invocant(),
-                false => t.into_so_far(class_order(q)).into_invocant(),
-            }),
-        };
+    /// The arguments a call at `site` passes, read under `q`'s own frame,
+    /// and how many they are.
+    fn passed_args(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, site: Point, args: Option<&[CallArg]>) -> (super::reducers::PassedArgs, ArgCount) {
         // Positional argument types up to the first spread; an operand that
         // types nothing holds its position as `Unknown`. A named argument
         // fills no place: the places after it count without it.
@@ -8692,7 +8654,65 @@ impl ReducerRegistry {
                 false => whole = false,
             }
         }
-        let count = ArgCount::of_call(least, whole);
+        (arg_types, ArgCount::of_call(least, whole))
+    }
+
+    /// The value of an `Invoke`: materialize the receiver and arguments,
+    /// pick the lookup attachment, and query it with the receiver's full
+    /// type and the argument types substituted.
+    #[allow(clippy::too_many_arguments)]
+    fn invoke(
+        &self,
+        bag: &WitnessBag,
+        q: &ReducerQuery,
+        state: &mut QueryState,
+        site: Point,
+        callee: &Callee,
+        receiver: Option<&WitnessAttachment>,
+        args: Option<&[CallArg]>,
+        demand: Option<super::SiteDemand>,
+    ) -> Option<InferredType> {
+        // The demand the call puts on its callee: its own, or the one its
+        // own caller put on the callable it returns from.
+        // Forwarding is not a read: the callee reads it if its answer
+        // turns on it, and that read is this query's (`ReducerQuery::handed`).
+        let demand = match demand {
+            Some(super::SiteDemand::Is(d)) => super::reducers::Handed { demand: Some(d), forwarded: false },
+            Some(super::SiteDemand::Caller) => super::reducers::Handed { demand: q.keyed().demand, forwarded: true },
+            None => super::reducers::Handed { demand: None, forwarded: false },
+        };
+        // A call that cannot come back has no value to look up.
+        if self.invoke_ends(bag, q, state, site, callee, receiver, EndsAsk::Ends).is_some_and(|e| !e.completes()) {
+            return Some(InferredType::Never);
+        }
+        let recv = receiver.and_then(|r| self.operand_type(bag, q, state, site, r));
+        // The class of an invocant nobody supplied picks the method here:
+        // a subclass caller may reach another one.
+        if recv.as_ref().is_some_and(InferredType::names_invocant)
+            && matches!(callee, Callee::Method { lookup: Lookup::Receiver, .. } | Callee::Construct { lookup: Lookup::Receiver })
+        {
+            state.went_through_invocant();
+        }
+        // A receiver the solver holds by name: the call is a term of its
+        // system, a case per class the receiver may be.
+        let held_receiver = matches!(callee, Callee::Method { lookup: Lookup::Receiver, .. }) && recv.as_ref().is_some_and(holds_solver_name);
+        let held = match held_receiver {
+            true => recv.clone(),
+            false => None,
+        };
+        // A lookup that never reads the receiver (`$self->Parent::m`,
+        // `SUPER::m`) hands it on as it hands on an argument: a name the
+        // solver holds stays a name, so the callee's `$self` is the
+        // receiver as passed (a stored system's free receiver among them).
+        let hands_on = matches!(callee, Callee::Method { lookup: Lookup::Named(_) | Lookup::Super { .. } | Lookup::Next { .. }, .. });
+        let recv = match held_receiver {
+            true => None,
+            false => recv.map(|t| match hands_on {
+                true => so_far_keeping_held(t, class_order(q)).into_invocant(),
+                false => t.into_so_far(class_order(q)).into_invocant(),
+            }),
+        };
+        let (arg_types, count) = self.passed_args(bag, q, state, site, args);
         if let Some(base) = held {
             let call = super::solver::engine::SendCall {
                 site,

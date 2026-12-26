@@ -1805,3 +1805,26 @@ mod override_scope_tests {
         let _ = std::fs::remove_file(&file);
     }
 }
+
+/// SPIKE: the whole-program census.
+pub(crate) fn cli_wp_census(root: &str) {
+    use rayon::prelude::*;
+    use file_analysis::CrossFileLookup;
+    let (_ws, idx) = cli_full_startup(root);
+    let mut files = Vec::new();
+    idx.for_each_registered_file(&mut |cm| {
+        if idx.file_role(&cm.path) == Some(file_analysis::FileRole::Workspace) {
+            files.push(std::sync::Arc::clone(cm));
+        }
+    });
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    files.par_iter().for_each(|cm| {
+        let full = idx.whole_present(cm);
+        let mut out = String::new();
+        crate::model::witnesses::census(&full, &idx, &mut |l| {
+            out.push_str(&l);
+            out.push('\n');
+        });
+        print!("{out}");
+    });
+}
