@@ -259,14 +259,17 @@ impl<'a> Builder<'a> {
     /// callable, holds to the block's end: the joins past every construct
     /// holding it carry it out. Anywhere else it stands from its site on
     /// (`emit_mutation_extension_witnesses`). Its write is the last recorded.
-    fn escape_joins(&mut self, node: Node<'a>, var_text: String) {
+    /// Whether joins carry it.
+    fn escape_joins(&mut self, node: Node<'a>, var_text: String) -> bool {
         let scope = self.escape_scope(node);
         let (_, home) = self.binding_of(&var_text, node.start_position(), scope);
         let owner = |s| crate::model::file_analysis::owning_callable(&self.scopes, Some(s));
-        if scope != home && owner(scope) == owner(home) {
+        let joins = scope != home && owner(scope) == owner(home);
+        if joins {
             self.escape_writes.insert(node.id());
             self.note_part_write(node, var_text, self.key_writes.len() - 1);
         }
+        joins
     }
 
     /// A read that copies a value out of a container (`my $x = $h->{inner}`,
@@ -1023,9 +1026,13 @@ impl<'a> Builder<'a> {
         crate::cst::is_written_through(self.syntax, n) || self.argument_of(n).is_some()
     }
 
+    /// A reference to the array or hash `var_text` itself, taken at `node`:
+    /// its holder may write the variable from there on.
     pub(super) fn record_escape_write(&mut self, var_text: String, node: Node<'a>) {
         self.push_escape_write(var_text.clone(), vec![crate::model::file_analysis::WriteKey::Unknown], node, node_to_span(node));
-        self.escape_joins(node, var_text);
+        if !self.escape_joins(node, var_text.clone()) {
+            self.handed_on.push((node, var_text));
+        }
     }
 
     /// The write an escape of the place at `hops` is, each ending in
@@ -1872,7 +1879,7 @@ impl<'a> Builder<'a> {
 
     /// The keys of each hash literal stored as a key's value: written keys
     /// of the level under that key, bound to the key that holds them
-    /// (`RefBinding::ElementValueKey`), so whose level it is is read at
+    /// (`RefBinding::ValueKey`), so whose level it is is read at
     /// query time from the holding key's owners. A literal nested in one
     /// of them is held by its own key, and so on down.
     pub(super) fn emit_held_literal_keys(&mut self) {
@@ -1905,8 +1912,9 @@ impl<'a> Builder<'a> {
                     scope: self.scope_of(node),
                     target_name: name,
                     access: AccessKind::Write,
-                    binding: Some(crate::model::file_analysis::RefBinding::ElementValueKey {
-                        element: crate::model::witnesses::RefIdx(holder as u32),
+                    binding: Some(crate::model::file_analysis::RefBinding::ValueKey {
+                        of: node_to_span(literal),
+                        held_by: Some(crate::model::witnesses::RefIdx(holder as u32)),
                     }),
                     folded_from: None,
                     arg_count: None,

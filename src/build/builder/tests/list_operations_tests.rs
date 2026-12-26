@@ -63,6 +63,23 @@ sub revs { my @xs = (1, 'a', Q->new); my @r = reverse @xs; return @r }";
 }
 
 #[test]
+fn grep_keeps_the_elements_its_test_passes() {
+    let src = "\
+sub isa { my @xs = (P->new, Q->new, 'x'); my @r = grep { ref($_) && $_->isa('Q') } @xs; return @r }
+sub refs { my @xs = (P->new, Q->new, 'x'); my @r = grep { ref $_ } @xs; return @r }
+sub first { my @xs = (P->new, Q->new); my ($r) = grep { $_->isa('Q') } @xs; return $r }
+sub piped { my @xs = (P->new, Q->new); my @r = map { $_ } grep { $_->isa('Q') } @xs; return @r }
+sub untyped { my ($xs) = @_; my @r = grep { $_->isa('Q') } @$xs; return @r }
+sub counted { my @xs = (P->new, Q->new); my $n = grep { $_->isa('Q') } @xs; return $n }";
+    assert_eq!(returns(src, "isa"), "ArrayRef[Q]");
+    assert_eq!(returns(src, "refs"), "ArrayRef[P|Q]");
+    assert_eq!(returns(src, "first"), "Hopefully<Q>");
+    assert_eq!(returns(src, "piped"), "ArrayRef[Q]");
+    assert_eq!(returns(src, "untyped"), "ArrayRef[Q]");
+    assert_eq!(returns(src, "counted"), "Numeric");
+}
+
+#[test]
 fn keys_values_and_each_view_a_container() {
     let src = "\
 sub ks { my %h = (a => 1, b => 'x'); my @k = keys %h; return @k }
