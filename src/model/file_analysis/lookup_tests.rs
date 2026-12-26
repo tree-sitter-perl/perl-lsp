@@ -241,3 +241,22 @@ fn an_accessor_leads_to_the_attribute_its_name_embeds() {
     made.push(AttrProjection { class: "A".into(), attr: "size".into(), kind: AttrProjectionKind::InternalKey });
     assert!(made.has_slot("A", "size"), "made after an answer");
 }
+
+/// A file has several analyses at once, each with its own bag: every one of
+/// them is of the file, and one of the same text at another path is not.
+/// Told apart by bag, a file consults its own copies as other files.
+#[test]
+fn every_copy_of_a_file_is_that_file() {
+    use crate::util::canonical_path::CanonicalPath;
+    let src = "package A; sub new { bless {}, shift }\n1;\n";
+    let held = |path: &str| CachedModule::new(CanonicalPath::fixture(path), std::sync::Arc::new(parse(src)));
+    let (saved, other) = (held("/t/A.pm"), held("/t/B.pm"));
+    let mut edited = parse(src);
+    edited.set_origin(Some(std::path::Path::new("/t/A.pm")));
+    assert_ne!(saved.analysis.witnesses.id(), edited.witnesses.id());
+    assert!(saved.is_file_of(edited.origin(), edited.witnesses.id()));
+    assert!(!other.is_file_of(edited.origin(), edited.witnesses.id()));
+    // An analysis of no named file is itself alone.
+    assert!(saved.is_file_of(None, saved.analysis.witnesses.id()));
+    assert!(!saved.is_file_of(None, edited.witnesses.id()));
+}

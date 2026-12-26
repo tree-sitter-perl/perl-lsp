@@ -110,6 +110,14 @@ prototypes in force and every parenless call, plans `(` after the callee and
 from the first tree. The corrected tree is kept only if it has no more
 ERROR+MISSING nodes than the first.
 
+A block-first callee (`&`, `&;@`) gets `sub ` before its block and a comma
+past it. A `try` a module provides (`frameworks/try-blocks.rhai`: Try::Tiny,
+Error) is such a callee, though the grammar reads it as Perl's own `try`
+statement: `::` before the word makes it a name, so `try { … } catch { … };`
+reads as `::try sub { … }, catch sub { … };`. Each block then has its own
+`@_`, and a `return` in it leaves the block. `try { … } catch ($e) { … }` is
+the language's, module or not.
+
 **It needs no span map.** Each insertion is then edited back out of the tree
 (`Tree::edit`, last first), so every node reports the bytes and points it has
 in the file as written and the inserted parentheses are zero-width tokens.
