@@ -137,7 +137,7 @@ impl Core {
         match t {
             Ty::Unit(u) => self.atom(u),
             // a method invocant (`FirstParam`) stays itself: which class it
-            // is is the asker's to settle (`registry::settle_invocant`), and
+            // is is the asker's to settle (`registry::settle_self`), and
             // a frame keyed by its receiver's class hands it on unsettled
             Ty::Other(o) => self.opaque(o),
             Ty::Class(c) => self.class(c),

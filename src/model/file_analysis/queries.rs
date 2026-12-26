@@ -378,7 +378,7 @@ impl FileAnalysis {
         let mut best: Option<(&InferredType, Point)> = None;
         for w in self.witnesses.iter_attachment(&WitnessAttachment::Place(Box::new(place))) {
             if w.span.start > point { continue; }
-            let WitnessPayload::InferredType(BagType(t)) = &w.payload else { continue };
+            let (WitnessPayload::InferredType(BagType(t)) | WitnessPayload::OverInvocant(BagType(t))) = &w.payload else { continue };
             if best.is_none() || w.span.start > best.unwrap().1 {
                 best = Some((t, w.span.start));
             }
@@ -525,13 +525,12 @@ impl FileAnalysis {
 
     /// The top of the value of the call at `ref_idx`: what `expr_top` answers
     /// at the call's own span.
-    pub fn call_top(&self, ref_idx: usize, module_index: Option<&dyn CrossFileLookup>) -> Option<Top> {
-        self.expr_top(self.refs.get(ref_idx)?.span, module_index)
-    }
-
-    /// Test-only: `call_top` with every slot typed.
     #[cfg(test)]
-    pub fn call_value_type(&self, ref_idx: usize, module_index: Option<&dyn CrossFileLookup>) -> Option<InferredType> {
+    pub fn call_value_type(
+        &self,
+        ref_idx: usize,
+        module_index: Option<&dyn CrossFileLookup>,
+    ) -> Option<InferredType> {
         self.expr_type_whole(self.refs.get(ref_idx)?.span, module_index)
     }
 
@@ -978,10 +977,8 @@ impl FileAnalysis {
         out
     }
 
-    /// Get the return type of a named sub/method (local definitions
-    /// only). Routes through the bag — `Symbol(sid)` writeback witness
-    /// is the post-field-deletion authority. Returns owned because
-    /// the value is synthesized by the reducer, not stored.
+    /// The return type this file states for a named sub/method.
+    #[cfg(test)]
     pub fn sub_return_type_local(&self, name: &str) -> Option<InferredType> {
         self.symbols.callables_named(name).find_map(|s| self.symbol_return_type_stated(s.id, None))
     }
