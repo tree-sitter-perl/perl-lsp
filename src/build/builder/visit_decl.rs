@@ -104,8 +104,11 @@ impl<'a> Builder<'a> {
             // Blocks create scopes (but only standalone blocks, not sub/class/for bodies)
             Kind::Block => {
                 // Only create a Block scope if parent isn't already a scope-creator.
-                let parent_kind = self.syntax.parent(node).map(|p| p.kind_of::<Kind>());
-                if !matches!(parent_kind, Some(
+                let parent = self.syntax.parent(node);
+                let parent_kind = parent.map(|p| p.kind_of::<Kind>());
+                // A loop's scope over two blocks is neither block's own.
+                let shares_loop = parent.is_some_and(|p| p.is(Kind::ForStatement) && p.field(Field::Continue).is_some());
+                if shares_loop || !matches!(parent_kind, Some(
                     Kind::SubroutineDeclarationStatement | Kind::MethodDeclarationStatement |
                     Kind::AnonymousSubroutineExpression |
                     Kind::ClassStatement | Kind::ForStatement |
@@ -115,7 +118,10 @@ impl<'a> Builder<'a> {
                     self.push_scope(ScopeKind::Block, node, None);
                     self.bind_callback_topics(node);
                     self.declare_caught(node);
-                    self.walk_block_package_scoped_then(node, |b| { b.pop_scope(); });
+                    self.walk_block_package_scoped_then(node, move |b| {
+                        b.keep_passed_element(node);
+                        b.pop_scope();
+                    });
                     return;
                 }
                 self.add_fold_range(node);
@@ -1567,7 +1573,7 @@ impl<'a> Builder<'a> {
             .binding_site
             .map(|p| Span { start: p, end: p })
             .unwrap_or(span);
-        let value = WitnessPayload::from(head.clone());
+        let value = WitnessPayload::over_invocant(head.clone());
         self.push_value_witness(invocant.name.clone(), scope, at.start, super::infra::guessed(value, None, guess));
         self.push_witness(Witness {
             attachment: WitnessAttachment::Variable { name: invocant.name.clone(), scope },
@@ -1882,9 +1888,9 @@ impl<'a> Builder<'a> {
             self.queue_list_then_loop(node, Some(list_node), move |b| {
                 let topic = crate::model::conventions::TOPIC_VARIABLE;
                 b.topic_rebinds.push((node, body.start_position(), &[crate::model::conventions::TOPIC_VARIABLE]));
-                b.push_scope(ScopeKind::ForLoop { vars: vec![topic.to_string()] }, body, None);
+                b.open_loop_scope(node, body, vec![topic.to_string()]);
                 b.bind_looped(&[topic], list_node, body.start_position());
-                b.element_aliases.push(super::aliases::ElementAlias { name: topic.to_string(), list: list_node, region: body });
+                b.alias_looped(node, topic, list_node, body);
             });
             return;
         }
@@ -1910,8 +1916,24 @@ impl<'a> Builder<'a> {
         self.queue_sequence(steps);
     }
 
+    /// The scope `for` loop `node` binds `vars` in: its body and the
+    /// `continue` block that ends each pass.
+    fn open_loop_scope(&mut self, node: Node<'a>, body: Node<'a>, vars: Vec<String>) {
+        let scope = self.push_scope(ScopeKind::ForLoop { vars }, body, None);
+        if let Some(step) = node.field(Field::Continue) {
+            self.scopes.edit(scope.0 as usize, |s| s.span.end = step.end_position());
+        }
+    }
+
+    /// `name` is each element of `list` itself, wherever a pass of `node` runs.
+    fn alias_looped(&mut self, node: Node<'a>, name: &str, list: Node<'a>, body: Node<'a>) {
+        for region in std::iter::once(body).chain(node.field(Field::Continue)) {
+            self.element_aliases.push(super::aliases::ElementAlias { name: name.to_string(), list, region });
+        }
+    }
+
     fn open_for_vars(&mut self, node: Node<'a>, vars: Vec<(Node<'a>, String)>, body: Node<'a>) {
-        self.push_scope(ScopeKind::ForLoop { vars: vars.iter().map(|(_, n)| n.clone()).collect() }, body, None);
+        self.open_loop_scope(node, body, vars.iter().map(|(_, n)| n.clone()).collect());
 
         for (var_node, var_name) in &vars {
             let sigil = var_name.chars().next().unwrap_or('$');
@@ -1978,7 +2000,7 @@ impl<'a> Builder<'a> {
             // list is read outside it.
             self.write_iteration(&var_name, body.start_position(), values);
             self.bind_looped(&[&var_name], list_node, body.start_position());
-            self.element_aliases.push(super::aliases::ElementAlias { name: var_name.clone(), list: list_node, region: body });
+            self.alias_looped(node, &var_name, list_node, body);
         }
     }
 
