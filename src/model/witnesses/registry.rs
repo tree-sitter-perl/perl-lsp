@@ -8913,13 +8913,15 @@ impl ReducerRegistry {
             }
             Callee::Function { local: Some(sid), .. } => vec![(WitnessAttachment::Symbol(*sid), recv.clone())],
             Callee::Package { package, name } => {
-                let own = WitnessAttachment::returns_of(package.clone(), name.clone());
-                // `Foo::bar()` runs Foo's own sub, never a parent's. An index
-                // held for its reader leaves that to the reader.
-                if !q.context.is_some_and(|ctx| ctx.index.holds_exits() || class_defines(bag, ctx, &own)) {
-                    return None;
+                let ctx = q.context?;
+                // An index held for its reader leaves what another file says
+                // to the reader.
+                if ctx.index.holds_exits() && !defines_member_here(bag, package, crate::model::file_analysis::NamespaceId::CALLABLES, name) {
+                    let question = super::solver::engine::Question::Call(callee.clone());
+                    return Some(hold_exit(q, question, recv, arg_types, arity, demand, None));
                 }
-                vec![(own, recv.clone())]
+                let (owner, remote) = package_sub(bag, ctx, package, name)?;
+                vec![(WitnessAttachment::returns_of(owner, remote), recv.clone())]
             }
             Callee::Value(att) => {
                 let target = self.operand_type(bag, q, state, site, att)?.callable_return_edge()?.clone();
@@ -9521,7 +9523,9 @@ impl ReducerRegistry {
                 if bag.iter_attachment(&att).next().is_some() || defines_member_here(bag, package, *space, name) {
                     return ask(state, att);
                 }
-                match q.context?.index.lookup()?.member_ends(package, name) {
+                let ctx = q.context?;
+                let (owner, remote) = package_sub(bag, ctx, package, name)?;
+                match ctx.index.lookup()?.member_ends(&owner, &remote) {
                     crate::model::file_analysis::MemberEnds::Declared(e) => Some(e),
                     _ => None,
                 }
@@ -9915,6 +9919,26 @@ fn class_defines(bag: &WitnessBag, ctx: &BagContext, att: &WitnessAttachment) ->
     let WitnessAttachment::Member { owner, space, name, aspect: MemberAspect::Returns } = att else { return false };
     defines_member_here(bag, owner, *space, name)
         || ctx.index.answering().is_some_and(|idx| idx.module_declaring_method_in_package(name, owner).is_some())
+}
+
+/// The sub `package::name` runs, by the package that declares it and its name
+/// there: the package's own, never a parent's, else the one a `use` brings
+/// it. `None` where the package has none.
+pub(super) fn package_sub(bag: &WitnessBag, ctx: &BagContext, package: &str, name: &str) -> Option<(String, String)> {
+    let own = || Some((package.to_string(), name.to_string()));
+    if defines_member_here(bag, package, crate::model::file_analysis::NamespaceId::CALLABLES, name) {
+        return own();
+    }
+    let idx = ctx.index.lookup()?;
+    // Another script's `main` is no package of this one's.
+    let elsewhere = match package == crate::model::conventions::PERL_ROOT_PACKAGE {
+        true => idx.is_scoped() && !idx.declaring_files(package, name).is_empty(),
+        false => idx.module_declaring_method_in_package(name, package).is_some(),
+    };
+    if elsewhere {
+        return own();
+    }
+    ctx.declarer_of(package, name)
 }
 
 /// Whether the class whose return `att` asks for, or any class above it,
