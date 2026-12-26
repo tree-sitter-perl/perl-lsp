@@ -502,6 +502,16 @@ fn r_list_entries_carry_values_and_subscripts_drill() {
     assert_eq!(fa.inferred_type_via_bag("w", end), Some(InferredType::String));
 }
 
+/// `a <- b <- v` gives both names the one value.
+#[test]
+fn r_an_assignment_read_as_a_value_is_what_it_assigns() {
+    let (fa, _, _) = r_fa("a <- b <- list(k = \"s\")\nx <- a$k\ny <- b$k\nlater <- 1\n");
+    let end = tree_sitter::Point { row: 3, column: 0 };
+    use crate::model::file_analysis::InferredType;
+    assert_eq!(fa.inferred_type_via_bag("x", end), Some(InferredType::String));
+    assert_eq!(fa.inferred_type_via_bag("y", end), Some(InferredType::String));
+}
+
 /// `x$k <- v` and `x[["k"]] <- v` write the part they name, in order.
 #[test]
 fn r_part_writes_grow_the_list() {
@@ -2823,7 +2833,7 @@ fn call_invokes(fa: &crate::model::file_analysis::FileAnalysis) -> Vec<(String, 
             WitnessPayload::Invoke { callee: Callee::Function { name, local, .. }, args, .. } => Some((
                 name.clone(),
                 local.is_some(),
-                args.as_ref().map(|a| a.iter().map(|a| matches!(a, CallArg::Spread(_))).collect()),
+                args.as_ref().map(|a| a.iter().map(|a| matches!(a, CallArg::Unpack { .. })).collect()),
             )),
             _ => None,
         })
@@ -2938,7 +2948,7 @@ fn python_member_call_is_an_invoke_on_its_receiver() {
             WitnessPayload::Invoke { callee: Callee::Method { name, .. }, receiver, args, .. } => Some((
                 name.clone(),
                 receiver.is_some(),
-                args.as_ref().map(|a| a.iter().map(|a| matches!(a, CallArg::Spread(_))).collect::<Vec<_>>()),
+                args.as_ref().map(|a| a.iter().map(|a| matches!(a, CallArg::Unpack { .. })).collect::<Vec<_>>()),
             )),
             _ => None,
         })
@@ -3150,8 +3160,8 @@ template <typename T> struct formatter<T*, char> { int fmt_partial(); };
     assert_eq!(member("fmt_partial").package.as_deref(), Some("formatter<T*, char>"));
     assert_eq!(member("parse").package.as_deref(), Some("formatter"));
     // the family edges (spec → primary), NEVER an inheritance edge
-    assert_eq!(fa.pack.specializes.get("formatter<int, char>").map(String::as_str), Some("formatter"));
-    assert_eq!(fa.pack.specializes.get("formatter<T*, char>").map(String::as_str), Some("formatter"));
+    assert!(fa.pack.specializes.of("formatter").iter().any(|s| s == "formatter<int, char>"));
+    assert!(fa.pack.specializes.of("formatter").iter().any(|s| s == "formatter<T*, char>"));
     assert!(
         fa.declared_parents("formatter<int, char>").is_empty(),
         "specialization is not inheritance — member resolution must not fall through"
@@ -3422,7 +3432,7 @@ template auto thousands_sep_impl(int loc) -> int;
         .iter()
         .any(|s| s.name == "thousands_sep_impl" && matches!(s.kind, SymKind::Sub)));
     // an instantiation is NOT a specialization — no family edge
-    assert!(!fa.pack.specializes.contains_key("Buf<int>"));
+    assert!(fa.pack.specializes.every().all(|(spec, _)| spec != "Buf<int>"));
     // signature params live in a sub-body scope, out of the outline
     for leak in ["n2", "loc"] {
         let sym = fa.symbols().iter().find(|s| s.name == leak).unwrap();
@@ -3790,6 +3800,15 @@ fn a_wrapped_receiver_is_read_through_its_wrapper() {
     let call = fa.refs().iter().find(|r| r.target_name == "spin" && r.member_site().is_some()).expect("spin");
     assert_eq!(call.member_site().unwrap().invocant_span.unwrap().start, Point::new(5, 0), "the wrapper is the receiver");
     assert_eq!(fa.method_call_invocant_type(call, None), Some(InferredType::ClassName("W".into())));
+}
+
+// An assignment used as a value gives what it wrote to: the declared type of
+// its left side, not the type of its right (`base = kid` is a `Base`).
+#[test]
+fn cpp_an_assignment_gives_what_it_wrote_to() {
+    let fa = cpp_fa("struct B { void spin(); };\nstruct K : B {};\nvoid g(B* b, K* k) { (b = k)->spin(); }\n");
+    let call = fa.refs().iter().find(|r| r.target_name == "spin" && r.member_site().is_some()).expect("spin");
+    assert_eq!(fa.method_call_invocant_type(call, None), Some(InferredType::ClassName("B".into())));
 }
 
 // `this` is the object of the class whose body it is in, not a class named
@@ -4463,6 +4482,9 @@ fn a_recovery_pair_names_tokens_of_the_grammar_once() {
     assert!(read(r#"((ERROR) (#recover-pair! "(" "<<<"))"#).unwrap_err().contains("not a token"));
     assert!(read(r#"((ERROR) (#recover-pair! "(" ")") (#recover-pair! "(" "]"))"#).unwrap_err().contains("two closers"));
     assert!(read(r#"((ERROR) (#recover-pair! "("))"#).is_err());
+    assert_eq!(read(r#"((ERROR) (#recover-end! ";"))"#).unwrap().end(), Some(";"));
+    assert!(read(r#"((ERROR) (#recover-end! "<<<"))"#).unwrap_err().contains("not a token"));
+    assert!(read(r#"((ERROR) (#recover-end! ";") (#recover-end! ":"))"#).unwrap_err().contains("two tokens"));
 }
 
 /// As `a_sub_reads_every_value_that_many_subs_write`, for a member that 36

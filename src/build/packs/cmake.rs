@@ -14,6 +14,7 @@ pub fn cmake_pack() -> LangPack {
         family_reach: crate::model::file_analysis::FamilyReach::Descendants,
         file_identity: FileIdentity::Classes,
         iteration_source: "",
+        comments_source: include_str!("../../../queries/cmake/comments.scm"),
         lattice: crate::model::file_analysis::LatticeRules::new(&[]),
         type_display: |_| None,
         carrier_display: crate::model::conventions::engine_carriers,

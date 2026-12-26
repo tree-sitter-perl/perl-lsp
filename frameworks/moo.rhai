@@ -224,6 +224,29 @@ fn overrides() {
     ]
 }
 
+// The blocks a type declaration is written with (`where { @$_ }`).
+fn stubs() {
+    [`
+        package Moose::Util::TypeConstraints;
+        sub where(&);
+        sub message(&);
+        sub via(&);
+        sub inline_as(&);
+
+        package Mouse::Util::TypeConstraints;
+        sub where(&);
+        sub message(&);
+        sub via(&);
+        sub optimize_as(&);
+
+        package MooseX::Types;
+        sub where(&);
+        sub message(&);
+        sub via(&);
+        sub inline_as(&);
+    `]
+}
+
 // Derived from the maker manifest, so the plugin's accessor-option
 // vocabulary can never fire for a module core doesn't grant `has`
 // semantics (or vice versa) — one declaration feeds both gates.
