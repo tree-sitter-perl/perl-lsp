@@ -401,8 +401,9 @@ impl<'a> Builder<'a> {
                     .collect();
                 if !parents.is_empty() {
                     if let Some(node) = node {
-                        let parent_set: std::collections::HashSet<&str> = parents.iter().map(|s| s.as_str()).collect();
-                        self.emit_refs_for_strings(node, &parent_set, RefKind::PackageRef, None);
+                        for (class, span) in self.extract_class_list(node).into_iter().filter(|(c, _)| parents.contains(c)) {
+                            self.add_ref(RefKind::PackageRef, span, class, AccessKind::Read);
+                        }
                     }
                     self.package_parents.extend(pkg, parents);
                 }
@@ -462,8 +463,11 @@ impl<'a> Builder<'a> {
         // Exporter::Tiny / Exporter `-as`) overrides matching entries with the
         // renamed local→remote binding so goto-def on the local name reaches the
         // origin sub and references bridge the rename.
+        // `use parent 'Foo'` names a class, and brings in no sub `Foo`.
+        let names_classes = module_name == "parent" || module_name == "base";
         let mut imported_symbols: Vec<ImportedSymbol> = imports
             .iter()
+            .filter(|_| !names_classes)
             .map(|n| ImportedSymbol::same(n.clone()))
             .collect();
         let mut empty_import = false;
@@ -514,7 +518,7 @@ impl<'a> Builder<'a> {
         self.imports.push(
             Import::new(module_name.clone(), imported_symbols, span, package)
                 .with_qw_close(qw_close_paren)
-                .binding_nothing(empty_import),
+                .binding_nothing(empty_import || names_classes),
         );
         // `use Moose;` binds as if it were written `use Moose qw(has extends …)`.
         if let Some((module, package, keywords)) = installed.filter(|(_, _, k)| !k.is_empty()) {
@@ -768,6 +772,18 @@ impl<'a> Builder<'a> {
             let Some(values) = self.resolve_constant_strings(text, n) else { return vec![] };
             let span = node_to_span(n);
             values.into_iter().map(|v| (v, span)).collect()
+        })
+    }
+
+    /// The classes a list names, where each entry can only be one: a bareword
+    /// that is no constant is the class it spells (`use base Shop::Item;`,
+    /// which Perl takes outside `strict subs`).
+    fn extract_class_list(&self, node: Node<'a>) -> Vec<(String, Span)> {
+        crate::cst::string_list(node, self.source, &mut |n| {
+            let Ok(text) = n.utf8_text(self.source) else { return vec![] };
+            let bare = || n.is(Kind::Bareword).then(|| vec![text.to_string()]);
+            let values = self.resolve_constant_strings(text, n).or_else(bare).unwrap_or_default();
+            values.into_iter().map(|v| (v, node_to_span(n))).collect()
         })
     }
 
@@ -1087,7 +1103,8 @@ impl<'a> Builder<'a> {
     /// Extract the import list from a use statement: each word with its
     /// span, and the qw close-paren position.
     pub(super) fn extract_use_import_list(&self, node: Node<'a>) -> (Vec<(String, Span)>, Option<Point>) {
-        let words = self.extract_string_list(node);
+        let names_parents = node.field_text(Field::Module, self.source).is_some_and(|m| m == "parent" || m == "base");
+        let words = if names_parents { self.extract_class_list(node) } else { self.extract_string_list(node) };
         if words.is_empty() {
             return (vec![], None);
         }
@@ -1292,9 +1309,17 @@ impl<'a> Builder<'a> {
             // Detect custom import() that exports via typeglob manipulation.
             if left.is(Kind::Glob) {
                 if self.enclosing_sub_name().as_deref() == Some("import") {
+                    // One installed under a condition is there for a `use`
+                    // that asks (Exporter's own `import`), not for a bare one.
+                    let import = self.enclosing_sub_scope().map(|s| self.scopes[s.0 as usize].span.start);
+                    let asked_for = [Kind::ConditionalStatement, Kind::PostfixConditionalExpression].into_iter().any(|kind| {
+                        let nearest = self.syntax.around(node, crate::cst::GrammarKind::id(kind)).next();
+                        nearest.is_some_and(|n| Some(n.start_position()) > import)
+                    });
                     for name in self.extract_glob_export_names(left, node) {
-                        if !self.export.contains(&name) {
-                            self.export.push(name);
+                        let list = if asked_for { &mut self.export_ok } else { &mut self.export };
+                        if !list.contains(&name) {
+                            list.push(name);
                         }
                     }
                 }
@@ -1359,6 +1384,7 @@ impl<'a> Builder<'a> {
                 match fold {
                     ConstFold::Literal(text, span) => self.write_constant_literal(&var, at, text, span),
                     ConstFold::Values(values) => self.write_constant(&var, at, values),
+                    ConstFold::Test(test) => self.write_constant_test(&var, at, test),
                     ConstFold::Callable(callable) => self.write_constant_callable(&var, at, callable),
                 }
             }
@@ -1448,6 +1474,9 @@ impl<'a> Builder<'a> {
     fn plain_write_fold(&self, var: &str, node: Node<'a>) -> ConstFold<'a> {
         let rhs = self.assignment_rhs(node);
         if var.starts_with('@') {
+            if let Some(grep) = rhs.filter(|r| crate::cst::is_grep(crate::cst::peel_groups(*r))) {
+                return ConstFold::Test(grep);
+            }
             return ConstFold::Values(rhs.map(|r| self.extract_string_names(r)));
         }
         if !var.starts_with('$') {
@@ -1462,6 +1491,7 @@ impl<'a> Builder<'a> {
                 None => ConstFold::Values(None),
             },
             Some(right) if crate::cst::is_written_callable(right) => ConstFold::Callable(right),
+            Some(right) if super::narrowing::is_test(right, self.source) => ConstFold::Test(right),
             _ => ConstFold::Values(None),
         }
     }
@@ -1622,24 +1652,9 @@ impl<'a> Builder<'a> {
         // didn't type at walk time) is now minted + lowered by the
         // declarative `@flow` query pass (`mint_flow_edges_via_query`),
         // as a fallback that doesn't override the eager TC above.
-        // Always record the call a value comes from (whether or not the
-        // bag typed it): a key read off the variable is owned by what the
-        // call's callee returns (`FileAnalysis::sub_returned_keys_owner`).
-        let carries_rhs = op.is_some_and(crate::cst::AssignOp::carries_rhs);
         // `.=`/`+=`/…: the target holds the operator's result, so the RHS's
-        // call or ternary says nothing about it.
-        if carries_rhs {
-            if let (Some(calls), Some(vt)) = (self.call_refs.get(&right.id()).cloned(), self.get_var_text_from_lhs(left)) {
-                for call in calls {
-                    self.call_bindings.push(CallBinding {
-                        holder: crate::model::file_analysis::CallHolder::Variable(vt.clone()),
-                        call: crate::model::witnesses::RefIdx(call as u32),
-                        scope: self.current_scope(),
-                        span: Span { start: at, end: node.end_position() },
-                    });
-                }
-            }
-        }
+        // ternary says nothing about it.
+        let carries_rhs = op.is_some_and(crate::cst::AssignOp::carries_rhs);
         // A ternary's arms are witnessed once their refs exist (a method
         // call arm is an edge to its ref); the target reads them through
         // its flow edge, as its sigil reads the value.
@@ -1802,6 +1817,8 @@ enum ConstFold<'a> {
     Literal(String, Span),
     Values(Option<Vec<String>>),
     Callable(Node<'a>),
+    /// An expression the variable has the truth of (`narrowing::is_test`).
+    Test(Node<'a>),
 }
 
 /// The kinds a sub or method declaration carries.

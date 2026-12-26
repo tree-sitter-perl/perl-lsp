@@ -11,9 +11,10 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::model::conventions::PERL_LANGUAGE;
 use crate::model::file_analysis::{
-    AccessKind, Bridge, HandlerDisplay, HandlerOwner, HashKeyOwner, InferredType, ParamInfo, ParamPass, Span,
-    SymKind, SymbolDetail,
+    AccessKind, Bridge, HandlerDisplay, HandlerOwner, HashKeyOwner, InferredType, LintSeverity, ParamInfo, ParamPass,
+    SlotPlace, Span, SymKind, SymbolDetail,
 };
 
 pub mod rhai_host;
@@ -30,33 +31,39 @@ mod api_surface_tests;
 /// `docs/PLUGIN_AUTHORING.md` § API versions.
 pub const PLUGIN_API: i64 = 2;
 
-/// Process-wide plugin registry, built with the bundled Rhai plugins plus
-/// anything in `plugin_search_dirs()` (`$PERL_LSP_PLUGIN_DIR` and the
-/// nearest repo-local `.perl-lsp/`). All `build()` calls share it; tests
-/// that need isolation use `build_with_plugins()`.
+/// Process-wide registry of the plugins written for `language`: the bundled
+/// ones plus anything in `plugin_search_dirs()` (`$PERL_LSP_PLUGIN_DIR` and
+/// the nearest repo-local `.perl-lsp/`). Every reader names the language it
+/// reads for, so no plugin is ever asked about another language's code.
+/// Tests that need isolation use `build_with_plugins()`.
 ///
-/// Keyed by `plugin_source_paths()` rather than built once: the ~600 ms
+/// Keyed by the language and `plugin_source_paths()` rather than built once: the ~600 ms
 /// compile (rhai plugins + pattern/flow queries) can then start at PROCESS
 /// start, before the workspace root is known. If `initialize`'s root leaves
 /// the on-disk plugin set unchanged — every workspace without a repo-local
 /// `.perl-lsp/`, i.e. almost all of them — the early warm IS the registry
 /// and the first `didOpen` build pays nothing. A root that does change the
 /// set rebuilds here, exactly as expensive as the old lazy path.
-pub fn default_plugin_registry() -> std::sync::Arc<PluginRegistry> {
-    static REG: KeyedCell<Vec<std::path::PathBuf>, PluginRegistry> = KeyedCell::new();
-    REG.get_or_build(rhai_host::plugin_source_paths(), build_default_registry, warm_registry_queries)
+pub fn plugin_registry(language: &'static str) -> std::sync::Arc<PluginRegistry> {
+    static REG: KeyedCell<(&'static str, Vec<std::path::PathBuf>), PluginRegistry> = KeyedCell::new();
+    REG.get_or_build((language, rhai_host::plugin_source_paths()), || build_registry(language), |reg| {
+        // The pattern, flow and control queries are all over the Perl grammar.
+        if language == PERL_LANGUAGE {
+            warm_registry_queries(reg)
+        }
+    })
 }
 
-fn build_default_registry() -> PluginRegistry {
+fn build_registry(language: &str) -> PluginRegistry {
     let engine =
         crate::util::timings::phase("registry::engine", || std::sync::Arc::new(rhai_host::make_engine()));
     let mut reg = PluginRegistry::new();
     crate::util::timings::phase("registry::rhai_compile", || {
-        for p in rhai_host::load_bundled(engine.clone()) {
+        for p in rhai_host::load_bundled(language, engine.clone()) {
             reg.register(p);
         }
         for dir in rhai_host::plugin_search_dirs() {
-            let (loaded, refused) = rhai_host::load_plugin_dir(&dir, engine.clone());
+            let (loaded, refused) = rhai_host::load_plugin_dir(&dir, language, engine.clone());
             for p in loaded {
                 reg.register(p);
             }
@@ -167,24 +174,14 @@ pub struct ArgInfo {
     /// HashKeyDef so signature help can surface it at call sites.
     #[serde(default)]
     pub sub_params: Vec<EmittedParam>,
-    /// The callable this slot passes AS WRITTEN: an anonymous sub's
-    /// `Symbol(sub_id)`, a `\&name` reference's `Member{owner, name}`,
-    /// written here or in the one write a scalar's constant fold reaches.
-    /// `None` for any other value (a call, a copy, a branch): what such a
-    /// value holds is read at query time, so a plugin that wants the
-    /// return of whatever the value holds names the value with
-    /// `return_via_call`. `sub_params` and `ref_sub_name` read the same
-    /// callable.
-    ///
-    /// ```perl
-    /// $app->helper(name => sub { ... });          # Symbol(anon sub)
-    /// $app->helper(name => \&Foo::bar);           # Member{Foo, bar}
-    /// my $sub = sub { ... };
-    /// $app->helper(name => $sub);                 # Symbol(anon sub)
-    /// $app->helper(name => make_sub());           # None
-    /// ```
+    /// Whether this argument is a callable as written: `sub {...}` or
+    /// `\&name`, here or in the one write a scalar's constant fold reaches
+    /// (`my $h = sub {...}; get '/x' => $h`). `false` for any other value (a
+    /// call, a copy, a branch): what such a value holds is read at query
+    /// time, when an emission names it as its `callable`. `sub_params` and
+    /// `ref_sub_name` read the same callable.
     #[serde(default)]
-    pub callable_return_edge: Option<crate::model::witnesses::WitnessAttachment>,
+    pub is_callable: bool,
     /// If this arg is a refgen of a named sub (`\&foo`, `\&Foo::bar`,
     /// `\&$const_folded`), the referenced sub name (qualified or bare,
     /// exactly as `extract_names_from_refgen` yields). Lets a
@@ -341,13 +338,29 @@ impl HandlerArgs {
     }
 }
 
-/// A read of one of the emitting plugin's marks off the value at `at`
-/// (`docs/adr/brands.md`). It names the value, not the mark's content, so the
-/// read happens at query time with the index in hand.
+/// What a `MethodCallRef` calls its method on. The plugin says which kind of
+/// receiver it has, so core never reads one back out of a string's shape.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MarkRead {
-    pub at: Span,
-    pub key: String,
+pub enum CallReceiver {
+    /// The class named.
+    Class(String),
+    /// The value of the expression at the span, typed where the call is read.
+    At(Span),
+    /// A class key the plugin made from its framework's own spelling (a
+    /// camelized Mojo controller name), matched to a class by `match_mode`.
+    Bridged {
+        token: String,
+        #[serde(default)]
+        match_mode: crate::model::conventions::BridgedMatch,
+    },
+    /// Such a key, read at query time as this plugin's `key` mark on the
+    /// value at `at`.
+    Mark {
+        at: Span,
+        key: String,
+        #[serde(default)]
+        match_mode: crate::model::conventions::BridgedMatch,
+    },
 }
 
 /// A handler qualifier as a plugin declares it: its `key` mark on the value
@@ -445,31 +458,15 @@ pub enum EmitAction {
         /// Listing views show `verb identifier`; see `Presentation::verb`.
         #[serde(default)]
         verb: Option<String>,
-        /// Lazy return type via `Edge` to a witness-bag attachment
-        /// — the synthesized Method's return type IS that
-        /// attachment's type, resolved at query time. The target
-        /// can be:
-        ///
-        ///   - `Expr(span)` for anon-sub bodies (the bag walks
-        ///     the body's last-expression witnesses).
-        ///   - `Member{owner, name}` for named-sub
-        ///     references (the bag's MRO + cross-file machinery
-        ///     resolves it).
-        ///
-        /// Mutually exclusive with `return_type` in spirit — if
-        /// both are set, `return_type` wins (the plugin overrode
-        /// explicitly). Builder pushes `Symbol(sid) → Edge(target)`;
-        /// the bag's edge-chase resolver follows it at query time.
+        /// The method returns the value written at this span, read at query
+        /// time. `return_type` wins over it.
+        #[serde(default)]
+        returns_value: Option<Span>,
+        /// The method returns what this bag attachment answers: Moo's
+        /// `handles` names the remote method, which no span in the file
+        /// spells. `return_type` wins over it.
         #[serde(default)]
         return_via_edge: Option<crate::model::witnesses::WitnessAttachment>,
-        /// The method returns what CALLING the value at this attachment
-        /// returns (a helper's callback, written in place or held by a
-        /// variable: `#{ Expr: cb.span }`). The value is read at query
-        /// time, so `my $cb = sub {…}; helper(name => $cb)` lifts the same
-        /// return as the literal. `return_type` and `return_via_edge` win
-        /// over it.
-        #[serde(default)]
-        return_via_call: Option<crate::model::witnesses::WitnessAttachment>,
         /// The attr this accessor PROJECTS (Moo `predicate`/`clearer`/
         /// custom `reader`/`writer` names derived from `has 'attr'`).
         /// Setting it enrolls the method in the attr's projection group:
@@ -479,11 +476,13 @@ pub enum EmitAction {
         /// whole group DX for plugins.
         #[serde(default)]
         attr: Option<String>,
-        /// The callable this method runs (a helper's callback, its
-        /// `callable_edge`): an anonymous callback's keys are the method's
-        /// named inputs, so a call of the method reaches them.
+        /// The value this method calls when it runs (a helper's callback,
+        /// `cb.span`), written in place or held by a variable. The method
+        /// returns what calling it returns, unless one of the fields above
+        /// says otherwise, and an anonymous callback's keys are the
+        /// method's named inputs.
         #[serde(default)]
-        callable: Option<crate::model::witnesses::WitnessAttachment>,
+        callable: Option<Span>,
     },
     /// Synthesize a `HashKeyDef` for a constructor/stash/etc. key.
     HashKeyDef {
@@ -500,8 +499,6 @@ pub enum EmitAction {
         /// Key name (e.g. `"connect"`). This is the `target_name` on the Ref.
         name: String,
         owner: HashKeyOwner,
-        /// Text of the receiver expression for hover info. Empty is fine.
-        var_text: String,
         /// Exact span of the key name — this is what cursor-at-token lookups
         /// match against, so it must be tight around the token.
         span: Span,
@@ -558,10 +555,10 @@ pub enum EmitAction {
         /// `add_task`). See `Presentation::verb`.
         #[serde(default)]
         verb: Option<String>,
-        /// The callable the handler runs (the callback's `callable_edge`):
-        /// an anonymous callback's keys are the handler's named inputs.
+        /// The value the handler calls when it runs (`cb.span`): an
+        /// anonymous callback's keys are the handler's named inputs.
         #[serde(default)]
-        callable: Option<crate::model::witnesses::WitnessAttachment>,
+        callable: Option<Span>,
         /// The rest of the handler's identity, read at query time off the
         /// plugin's own mark on a value (`HandlerQualifier`).
         #[serde(default)]
@@ -588,15 +585,6 @@ pub enum EmitAction {
         #[serde(default)]
         qualifier: Option<String>,
     },
-    /// Emit a MethodCall reference pointing at a named method on a known
-    /// class. Used where a string or other expression represents a
-    /// cross-file call — e.g. Mojolicious routes write
-    /// `->to('Users#list')`, Catalyst writes `->forward('/users/list')`,
-    /// DBIC has `->$relname(...)` patterns. The plugin parses the
-    /// target out of its own domain syntax and surfaces it as a
-    /// generic MethodCall ref; from that point on goto-def, references,
-    /// rename, and hover work via the standard method-resolution path
-    /// (with inheritance walk + workspace index).
     /// "This call LOADS module `name` and passes it a config value."
     /// The caller-side half of loader-config param typing: the fact
     /// rides the calling file's FileAnalysis; enrichment of the LOADED
@@ -610,48 +598,36 @@ pub enum EmitAction {
         #[serde(default)]
         namespace: Option<String>,
     },
+    /// Emit a MethodCall reference pointing at a named method on a known
+    /// class. Used where a string or other expression represents a
+    /// cross-file call — e.g. Mojolicious routes write
+    /// `->to('Users#list')`, Catalyst writes `->forward('/users/list')`,
+    /// DBIC has `->$relname(...)` patterns. The plugin parses the
+    /// target out of its own domain syntax and surfaces it as a
+    /// generic MethodCall ref; from that point on goto-def, references,
+    /// rename, and hover work via the standard method-resolution path
+    /// (with inheritance walk + workspace index).
     MethodCallRef {
         /// The method name (e.g. `"list"` from `"Users#list"`).
         method_name: String,
-        /// The invocant as text (e.g. `"Users"` — treated the same as
-        /// a bare package receiver in normal method-call resolution).
-        invocant: String,
+        receiver: CallReceiver,
         /// Span of the method-name token for cursor-precision features.
         /// Plugins often pass the whole string-literal span when they
         /// can't subspan cheaply; that's fine for goto-def.
         span: Span,
-        /// Optional span of just the invocant token (when the plugin
-        /// can extract it — e.g. the `"Users"` part of `"Users#list"`).
-        #[serde(default)]
-        invocant_span: Option<Span>,
-        /// When set, `invocant` is a class key this plugin already
-        /// transformed (a camelized Mojo controller name), not a Perl
-        /// receiver. The builder stores it as `Invocant::Bridged { plugin,
-        /// token, match_mode }` so the freeze pass never pins a guessed
-        /// class; core then resolves it generically by the declared match
-        /// mode (`"exact"` / `"tail"`). `None` = an ordinary receiver.
-        /// Tail is opt-in — the plugin must ask for it.
-        #[serde(default)]
-        bridged: Option<crate::model::conventions::BridgedMatch>,
-        /// The invocant is the `key` mark this plugin laid on the value at
-        /// `at`, read at query time (`Invocant::Marked`); `invocant` is then
-        /// unused and `bridged` says how the read token matches a class.
-        #[serde(default)]
-        invocant_mark: Option<MarkRead>,
     },
     /// Emit a diagnostic at a span — the pluggable-lint channel. A
     /// pattern selects the sites, `on_match` decides, and the
     /// diagnostic rides `FileAnalysis.plugin.diagnostics` into the
     /// same publish path as native diagnostics (cache-durable, so
     /// workspace `--check` sees plugin lints on cached files too).
-    /// `severity`: `"error"` / `"warning"` / `"info"`, anything else
-    /// renders as hint. `code` is the editor-visible diagnostic code;
+    /// `severity`: `"error"` / `"warning"` / `"info"` / `"hint"`. `code` is the editor-visible diagnostic code;
     /// the emitting plugin's id becomes the diagnostic source.
     Diagnostic {
         message: String,
         span: Span,
         #[serde(default = "default_diag_severity")]
-        severity: String,
+        severity: LintSeverity,
         code: String,
     },
     /// Full control: emit an arbitrary Symbol.
@@ -762,6 +738,17 @@ pub enum EmitAction {
     /// is the same switch for `strict 'vars'`.
     Hint { hint: crate::model::file_analysis::LexicalHint, on: bool, span: Span },
 
+    /// Once the file is compiled, the names the current package imported
+    /// are gone from it: a plain call still runs them, a method call does
+    /// not find them (`frameworks/namespace-clean.rhai`). `reach` says which
+    /// imports, by where they are written against `span`; `names` which of
+    /// their names.
+    CleanImports {
+        reach: crate::model::file_analysis::CleanReach,
+        names: crate::model::file_analysis::CleanedNames,
+        span: Span,
+    },
+
     /// `variable`, in the innermost scope holding `at`, holds the value
     /// of the expression at `value`: an edge, so the variable has whatever
     /// type that expression has where it is asked, with the index in hand.
@@ -839,6 +826,62 @@ pub enum EmitAction {
     },
 }
 
+/// An expression an emission points at, for something to read later.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum NamedExpr {
+    /// Read for its value.
+    Value(Span),
+    /// Read as what a method is called on, where `Worker` is the class of
+    /// that name.
+    Receiver(Span),
+}
+
+impl EmitAction {
+    /// The expressions the action points at. Each carries its witness
+    /// whatever else in the file reads it. Every action has an arm, so a new
+    /// one is placed here.
+    pub(crate) fn named_exprs(&self) -> Vec<NamedExpr> {
+        use NamedExpr::{Receiver, Value};
+        fn owned(owner: Option<&HandlerOwner>) -> Option<NamedExpr> {
+            match owner? {
+                HandlerOwner::Receiver(r) => Some(Receiver(r.at)),
+                HandlerOwner::Class(_) | HandlerOwner::Rail(_) => None,
+            }
+        }
+        match self {
+            EmitAction::SetRouteBase { at, .. } | EmitAction::Brand { at, .. } => vec![Value(*at)],
+            EmitAction::Method { returns_value, callable, .. } => {
+                returns_value.iter().chain(callable).copied().map(Value).collect()
+            }
+            EmitAction::Handler { owner, callable, qualifier, .. } => {
+                owned(Some(owner)).into_iter().chain(callable.map(Value)).chain(qualifier.as_ref().map(|q| Value(q.at))).collect()
+            }
+            EmitAction::DispatchCall { owner, .. } => owned(Some(owner)).into_iter().collect(),
+            EmitAction::HashKeyDef { owner, .. } | EmitAction::HashKeyAccess { owner, .. } => {
+                owned(owner.owning_handler()).into_iter().collect()
+            }
+            EmitAction::Symbol { detail, .. } => owned(detail.owning_handler()).into_iter().collect(),
+            EmitAction::PluginLoad { config_span, .. } => config_span.iter().copied().map(Value).collect(),
+            EmitAction::MethodCallRef { receiver, .. } => match receiver {
+                CallReceiver::At(at) => vec![Receiver(*at)],
+                CallReceiver::Mark { at, .. } => vec![Value(*at)],
+                CallReceiver::Class(_) | CallReceiver::Bridged { .. } => Vec::new(),
+            },
+            EmitAction::VarHolds { value, .. } => vec![Value(*value)],
+            EmitAction::ImportRef { .. }
+            | EmitAction::PackageParent { .. }
+            | EmitAction::Diagnostic { .. }
+            | EmitAction::PluginNamespace { .. }
+            | EmitAction::Import { .. }
+            | EmitAction::PackageVariable { .. }
+            | EmitAction::RequireDeclaration { .. }
+            | EmitAction::Hint { .. }
+            | EmitAction::CleanImports { .. }
+            | EmitAction::SyntheticUse { .. } => Vec::new(),
+        }
+    }
+}
+
 // ---- Query-declared capture (patterns) ----
 //
 // A plugin declares the shapes
@@ -865,23 +908,20 @@ pub struct PatternExpect {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PatternSpec {
     pub name: String,
-    /// Which grammar this query targets. Default "perl".
-    #[serde(default = "default_pattern_language")]
-    pub language: String,
     /// Tree-sitter query source. Standard text predicates (`#eq?`,
     /// `#match?`, `#any-of?`, …) are evaluated by the query engine at
     /// match time, structural ones (`#has-parent?`, `#has-ancestor?` and
     /// their `not-` forms) by the dispatcher; `#receiver-isa?` is deferred
     /// to query time. Any other predicate fails the compile.
     pub query: String,
-    /// capture name → projection names (see `CaptureData` fields).
+    /// capture name → the views of it to compute.
     #[serde(default)]
-    pub projections: std::collections::HashMap<String, Vec<String>>,
+    pub projections: std::collections::HashMap<String, Vec<Projection>>,
     /// The capture holding the receiver of the call the pattern matches. A
     /// pattern that names one says what its match emits belongs to the
     /// receiver's class: where the plugin's triggers do not fire for the
     /// package, the match waits, and it applies once the index types the
-    /// receiver to a class that answers the plugin's `ClassIsa` triggers —
+    /// receiver to a class that answers the plugin's class triggers —
     /// with the handlers it registers owned by that class.
     #[serde(default)]
     pub receiver: Option<String>,
@@ -895,23 +935,105 @@ pub struct PatternSpec {
     pub expect: Vec<PatternExpect>,
 }
 
-/// `names[i]` becomes a capture holding the call's `i`-th argument, with
-/// the projections declared for that name. An argument the call does not
-/// have leaves its capture absent, like an optional capture that did not
-/// match.
+impl PatternSpec {
+    /// Every capture the spec speaks of is one its query makes or `bind_args`
+    /// does: a misspelt one would never hold anything, and say nothing.
+    pub(crate) fn check(&self) -> Result<(), String> {
+        let made = query_captures(&self.query);
+        let known = |name: &str| made.contains(&name);
+        if let Some(bind) = &self.bind_args {
+            bind.check()?;
+            if !known(&bind.of) {
+                return Err(format!("bind_args: the query has no capture `@{}`", bind.of));
+            }
+        }
+        if let Some(name) = self.receiver.as_deref().filter(|r| !known(r)) {
+            return Err(format!("receiver: the query has no capture `@{name}`"));
+        }
+        let bound = |name: &str| self.bind_args.as_ref().is_some_and(|b| b.names.contains_key(name));
+        match self.projections.keys().find(|name| !known(name) && !bound(name)) {
+            Some(name) => Err(format!("projections: no capture `@{name}` in the query or in bind_args")),
+            None => Ok(()),
+        }
+    }
+}
+
+/// The capture names a tree-sitter query's source writes. Read off the text
+/// because compiling the bundled queries takes hundreds of milliseconds and
+/// happens after the registry is installed (`KeyedCell`).
+fn query_captures(query: &str) -> Vec<&str> {
+    let mut names = Vec::new();
+    let mut rest = query;
+    while let Some(at) = rest.find(['"', ';', '@']) {
+        let (opener, after) = rest[at..].split_at(1);
+        let skipped = match opener {
+            ";" => after.find('\n').unwrap_or(after.len()),
+            "\"" => {
+                let mut escaped = false;
+                let close = after.find(|c| {
+                    let closes = c == '"' && !escaped;
+                    escaped = c == '\\' && !escaped;
+                    closes
+                });
+                close.map_or(after.len(), |i| i + 1)
+            }
+            _ => {
+                let end = after
+                    .find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '-' | '.')))
+                    .unwrap_or(after.len());
+                names.push(&after[..end]);
+                end
+            }
+        };
+        rest = &after[skipped..];
+    }
+    names
+}
+
+/// A view of a captured node, computed because a pattern asked for it. Each
+/// fills the `CaptureData` field of the same name, which says what it holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Projection {
+    Str,
+    Strs,
+    ContentSpan,
+    Shape,
+    SubParams,
+    List,
+    IsPackageReceiver,
+    Args,
+    Elements,
+    CallArgs,
+    RefSubName,
+    CallName,
+    Isa,
+}
+
+/// Each name in `names` becomes a capture holding the call's argument at
+/// that place, with the projections declared for the name. An argument the
+/// call does not have, or whose place it does not say (`f(@rest, $x)` has no
+/// second value anyone can count to), leaves its capture absent, like an
+/// optional capture that did not match.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ArgBinding {
     /// The capture on the call's `arguments:` field.
     pub of: String,
-    pub names: Vec<String>,
+    pub names: std::collections::BTreeMap<String, SlotPlace>,
 }
 
-fn default_pattern_language() -> String {
-    "perl".to_string()
+impl ArgBinding {
+    /// A name holds one argument, so its place must name one.
+    pub(crate) fn check(&self) -> Result<(), String> {
+        match self.names.iter().find(|(_, place)| !place.names_one()) {
+            Some((name, _)) => Err(format!("bind_args: `{name}` is one argument, at `from_start` or `from_end`")),
+            None => Ok(()),
+        }
+    }
 }
 
-fn default_diag_severity() -> String {
-    "warning".to_string()
+fn default_diag_severity() -> LintSeverity {
+    LintSeverity::Warning
 }
 
 /// One captured node, projected. `text` + `span` are always present;
@@ -938,10 +1060,6 @@ pub struct CaptureData {
     /// Projection `sub_params` — anon-sub param list.
     #[serde(default)]
     pub sub_params: Vec<EmittedParam>,
-    /// Projection `callable_edge` — the callable written in this slot
-    /// (`ArgInfo::callable_return_edge`).
-    #[serde(rename = "callable_edge", default)]
-    pub callable_return_edge: Option<crate::model::witnesses::WitnessAttachment>,
     /// Projection `list` — the node's flat `(name, span)` string list
     /// (string-literal content, barewords, autoquoted keys, `qw` words,
     /// foldable constants; hashrefs/coderefs carry no name). A list-DSL
@@ -1016,12 +1134,28 @@ pub enum Trigger {
     /// Fire when the current package has `use MODULE`. Exact match on the
     /// module argument of `use`.
     UsesModule(String),
-    /// Fire when any parent of the current package equals `prefix` or starts
-    /// with `prefix::` (prefix match covers `DBIx::Class::Core` under the
-    /// trigger `DBIx::Class`).
+    /// Fire when the current package inherits this class, directly or
+    /// through others, in this file or across the project.
     ClassIsa(String),
+    /// Fire when a class the current package inherits is this one or in its
+    /// namespace (`DBIx::Class::Core` under `DBIx::Class`): a framework's
+    /// shipped bases count where the framework itself is not installed.
+    ClassUnder(String),
     /// Unconditional — useful for plugins that do their own checks in hooks.
     Always,
+}
+
+impl Trigger {
+    /// What the trigger asks of the classes the package inherits; `None`
+    /// for one that asks nothing of them.
+    pub fn ancestor_test(&self) -> Option<crate::model::file_analysis::AncestorTest> {
+        use crate::model::file_analysis::AncestorTest;
+        match self {
+            Trigger::ClassIsa(class) => Some(AncestorTest::Is(class.clone())),
+            Trigger::ClassUnder(namespace) => Some(AncestorTest::Under(namespace.clone())),
+            Trigger::UsesModule(_) | Trigger::Always => None,
+        }
+    }
 }
 
 /// A plugin-declared "`use MODULE` gives the consuming package
@@ -1277,35 +1411,28 @@ impl DemandArm {
     }
 }
 
-/// A plugin-declared "this method dispatches a named handler when its
-/// receiver is a `target_class` (or a subclass)" rule. Unlike a
+/// A plugin-declared "this method dispatches the handler named in `slot`,
+/// when its receiver is the slot's class or a subclass" rule. Unlike a
 /// trigger-gated pattern — which fires only when the *file*'s triggers
 /// match and can't see cross-file inheritance — a dispatch verb
 /// is resolved at **enrichment** time, against the receiver's actual
 /// (cross-file-resolved) class. So `$minion->enqueue('T')` lights up
 /// wherever a `$minion` typed as a Minion subclass is in scope, no matter
 /// what `use` statements the surrounding file has. The builder records a
-/// provisional candidate for every call matching `verb`; enrichment keeps
-/// the ones whose receiver `isa target_class` and pairs them to the
-/// `owner_class` Handler.
+/// provisional candidate for every call of the slot's method; enrichment keeps
+/// the ones whose receiver isa the slot's class and pairs them to the
+/// `owner` Handler.
 ///
 /// Like `overrides`, this manifest is NOT trigger-gated — it's read from
 /// every loaded plugin and unioned.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DispatchVerb {
-    /// Method name that performs the dispatch (`enqueue`, `enqueue_p`).
-    pub verb: String,
-    /// Receiver class the verb belongs to; the call only counts when the
-    /// receiver's resolved class `isa` this (cross-file inheritance walk).
-    pub target_class: String,
-    /// Handler owner the synthesized `DispatchCall` pairs against —
-    /// usually the same as `target_class`, but kept distinct so a verb on
-    /// one class can dispatch into another's registry.
-    pub owner_class: String,
-    /// Positional index of the handler-name argument. Almost always 0;
-    /// some sugar passes a label first and the name second.
-    #[serde(default)]
-    pub name_arg_index: usize,
+    /// The method that dispatches, and where its call writes the handler's
+    /// name.
+    pub slot: Slot,
+    /// The class whose handlers the name is looked up in: usually the
+    /// slot's own, but a verb on one class can dispatch into another's.
+    pub owner: String,
 }
 
 /// A plugin-declared "this declarator-position macro is an attribute, and
@@ -1335,14 +1462,13 @@ pub struct AttributeMacro {
 /// happens on the receiver app regardless of the enclosing file's
 /// class — a `Mojolicious::Plugin` subclass, never an app, for the
 /// whole nested-plugin cascade. A load holds until its receiver isa
-/// `receiver_class`, settled at query time with the reader's index
+/// the slot's class, settled at query time with the reader's index
 /// (`FileAnalysis::settled_loads`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LoadVerb {
-    pub verb: String,
-    pub receiver_class: String,
-    #[serde(default)]
-    pub name_arg_index: usize,
+    /// The method that loads, and where its call names what it loads. The
+    /// value it configures the load with is the argument after.
+    pub slot: Slot,
     /// The namespace a bare plugin name loads from (`plugin 'Minion'`
     /// loads `Mojolicious::Plugin::Minion`); a qualified name loads
     /// itself.
@@ -1375,8 +1501,8 @@ pub struct ConstraintParam {
 /// walk (the one place that sees a sub's params, rule #1), pushing a Variable
 /// type constraint for the param — the same mechanism `detect_first_param_type`
 /// uses for `$self`. See `docs/adr/plugin-system.md` (`param_types()`).
-/// `param` counts as a contract's `passes` does: 0 is the first value the
-/// sub receives, its invocant included. What a callee passes a callback
+/// `param` counts the values the sub receives, its invocant included, as a
+/// contract's `passes` does. What a callee passes a callback
 /// (`$job` in a Minion task) is a [`CallbackContract`]; this manifest is
 /// the selector for a sub the framework calls because a class declares it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1389,7 +1515,9 @@ pub struct ParamType {
     /// The enclosing package must do/inherit this role/class (matched against
     /// the package's resolved ancestry — `with` / `extends` / `isa` / `does`).
     pub in_role: String,
-    pub param: usize,
+    /// The parameter that takes the value at this place, `from_start` only:
+    /// how many values a caller passes is not the sub's to say.
+    pub param: SlotPlace,
     pub type_class: String,
     /// Gate the rule on the sub carrying a declaration attribute (`:Local`,
     /// `:Chained`, `:Args`, …). The Catalyst `$c` case: only *action* methods
@@ -1421,8 +1549,8 @@ pub struct ParamType {
     pub from_loader_config: bool,
 }
 
-/// One argument of one callable: the address `input_keys()` and
-/// `callback_contracts()` share.
+/// One argument of one callable: the address every manifest that speaks of
+/// an argument uses.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Slot {
     /// The callable. A sub a module's `use` binds is `Sub` with the package
@@ -1430,7 +1558,29 @@ pub struct Slot {
     /// inherits it, decided where the call's receiver is typed.
     pub target: OverrideTarget,
     /// Which argument, the receiver left out.
-    pub place: crate::model::file_analysis::SlotPlace,
+    pub place: SlotPlace,
+}
+
+impl Slot {
+    /// The class and name of the method the slot is an argument of; `None`
+    /// for a free sub's.
+    pub fn method(&self) -> Option<(&str, &str)> {
+        match &self.target {
+            OverrideTarget::Method { class, name } => Some((class, name)),
+            OverrideTarget::Sub { .. } => None,
+        }
+    }
+
+    /// A place that no argument is ever at says nothing.
+    pub(crate) fn check(&self) -> Result<(), String> {
+        match (self.place, &self.target) {
+            (SlotPlace::Any(false), _) => Err(format!("`any: false` names no argument of {:?}", self.target)),
+            (SlotPlace::NamesAfter(_), OverrideTarget::Method { .. }) => {
+                Err(format!("`names_after` is for a keyword an import installs, not {:?}", self.target))
+            }
+            _ => Ok(()),
+        }
+    }
 }
 
 /// Keys a framework method reads from the hash passed in `slot`, with
@@ -1485,7 +1635,7 @@ pub enum Runs {
 /// A literal a call writes at a place.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SlotLiteral {
-    pub place: crate::model::file_analysis::SlotPlace,
+    pub place: SlotPlace,
     pub is: String,
 }
 
@@ -1632,13 +1782,12 @@ pub trait FrameworkPlugin: Send + Sync {
         &[]
     }
 
-    /// Method verbs whose FIRST hashref arg is keyed by the receiver class's
-    /// COLUMN names (DBIC `search(\%cond, …)` / `create(\%cols)` etc.). Core
-    /// links those keys to the class's columns for rename/references and walks
-    /// only the first hashref (the trailing `\%attrs` hash isn't column-keyed).
-    /// The plugin owns its framework's verb list; core stays generic. Default
-    /// empty.
-    fn column_keyed_verbs(&self) -> &[String] {
+    /// The arguments whose hash is keyed by the receiver's COLUMN names
+    /// (DBIC `search(\%cond, …)` / `create(\%cols)` etc.). Core links those
+    /// keys to the class's columns for rename/references, on a receiver that
+    /// is the slot's class or a subclass; another argument's hash (the
+    /// trailing `\%attrs`) is not column-keyed. Default empty.
+    fn column_keyed_verbs(&self) -> &[Slot] {
         &[]
     }
 
@@ -2177,8 +2326,7 @@ impl PluginRegistry {
         Some(TypeCheck { constraint, asserts })
     }
 
-    /// Union of column-keyed call verbs across the registry — the verbs whose
-    /// first hashref arg is keyed by the receiver class's columns.
+    /// Every plugin's input keys.
     pub fn input_keys<'a>(&'a self) -> impl Iterator<Item = &'a InputKeys> + 'a {
         self.plugins.iter().flat_map(|p| p.input_keys().iter())
     }
@@ -2188,10 +2336,22 @@ impl PluginRegistry {
         self.plugins.iter().flat_map(|p| p.callback_contracts().iter().map(move |c| (p.id(), c)))
     }
 
-    pub fn column_keyed_verbs<'a>(&'a self) -> impl Iterator<Item = &'a str> + 'a {
-        self.plugins
-            .iter()
-            .flat_map(|p| p.column_keyed_verbs().iter().map(|s| s.as_str()))
+    /// The column-keyed arguments across the registry, one entry per class
+    /// and place, as a build bakes them.
+    pub fn column_keyed_verbs(&self) -> Vec<crate::model::file_analysis::ColumnKeyedVerbs> {
+        let mut out: Vec<crate::model::file_analysis::ColumnKeyedVerbs> = Vec::new();
+        for slot in self.plugins.iter().flat_map(|p| p.column_keyed_verbs()) {
+            let Some((class, verb)) = slot.method() else { continue };
+            match out.iter_mut().find(|v| v.class == class && v.place == slot.place) {
+                Some(v) => v.verbs.push(verb.to_string()),
+                None => out.push(crate::model::file_analysis::ColumnKeyedVerbs {
+                    class: class.to_string(),
+                    place: slot.place,
+                    verbs: vec![verb.to_string()],
+                }),
+            }
+        }
+        out
     }
 
     /// Every demand arm across the registry, lowered when its plugin
@@ -2238,9 +2398,9 @@ pub fn trigger_fires(triggers: &[Trigger], q: &TriggerQuery<'_>) -> bool {
     triggers.iter().any(|t| match t {
         Trigger::Always => true,
         Trigger::UsesModule(m) => q.package_uses.iter().any(|u| u == m),
-        Trigger::ClassIsa(prefix) => q.package_parents.iter().any(|parent| {
-            parent == prefix || parent.starts_with(&format!("{}::", prefix))
-        }),
+        Trigger::ClassIsa(_) | Trigger::ClassUnder(_) => {
+            t.ancestor_test().is_some_and(|test| q.package_parents.iter().any(|parent| test.holds(parent)))
+        }
     })
 }
 
@@ -2350,11 +2510,11 @@ mod tests {
     }
 
     #[test]
-    fn trigger_class_isa_prefix_matches_descendants() {
+    fn class_under_matches_a_namespace_and_class_isa_a_class() {
         let mut reg = PluginRegistry::new();
         reg.register(Box::new(StubPlugin {
             id: "dbic",
-            triggers: vec![Trigger::ClassIsa("DBIx::Class".into())],
+            triggers: vec![Trigger::ClassUnder("DBIx::Class".into())],
             sig_answer: None,
             completion_answer: None,
         }));
@@ -2368,7 +2528,12 @@ mod tests {
         }).count();
         assert_eq!(m, 1, "DBIx::Class::Core should match prefix DBIx::Class");
 
-        let other = vec!["Something::Else".to_string()];
+        assert!(!trigger_fires(
+            &[Trigger::ClassIsa("DBIx::Class".into())],
+            &TriggerQuery { package_uses: &uses, package_parents: &parents },
+        ));
+
+        let other = vec!["DBIx::Classy".to_string()];
         let m = reg.applicable(&TriggerQuery {
             package_uses: &uses,
             package_parents: &other,
@@ -2406,7 +2571,7 @@ mod tests {
             outline_label: None,
             verb: None,
             return_via_edge: None,
-            return_via_call: None,
+            returns_value: None,
             attr: None,
             callable: None,
         };

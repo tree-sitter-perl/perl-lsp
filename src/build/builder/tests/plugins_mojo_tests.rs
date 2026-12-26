@@ -251,7 +251,7 @@ sub run {
                 name: "ready".to_string(),
                 qualifier: None,
             },
-            method_classes: Vec::new(), scope: crate::index::resolve::OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+            method_classes: Default::default(), scope: crate::index::resolve::OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), bare_constant: false, member_kind: None,
         },
         RoleMask::EDITABLE,
     );

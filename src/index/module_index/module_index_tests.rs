@@ -912,6 +912,7 @@ fn enriched_present_default_is_the_raw_bag() {
         crate::model::file_analysis::lookup_defaults!(
             stored_rows,
             identity,
+        ancestry_identity,
             resolution_epoch,
             callable_ends,
             callable_never_completes,
@@ -997,7 +998,7 @@ fn enriched_present_default_is_the_raw_bag() {
             ) -> std::ops::ControlFlow<()>,
         ) {
         }
-        fn direct_children_of(&self, _p: &str) -> Vec<(String, String)> {
+        fn direct_children_of(&self, _p: &str) -> Vec<String> {
             Vec::new()
         }
         fn for_each_loader_shape(
@@ -1213,7 +1214,7 @@ fn an_untyped_override_in_another_file_hides_the_parents() {
 }
 
 #[test]
-fn enrichment_is_transitive_through_the_overlay() {
+fn an_imported_call_answers_through_two_files() {
     let c = parse_source_to_cached(
         "package C;\nour @EXPORT_OK = ('thing');\nsub thing { return bless {}, 'Widget' }\n1;\n",
         "C",
@@ -1234,23 +1235,14 @@ fn enrichment_is_transitive_through_the_overlay() {
     // Precondition: A's RAW bag can't type go (make imported, no index).
     assert_eq!(a.analysis.sub_return_type_at_arity("go", None), None);
 
-    // Enrich A through the overlay; its OWN bag must now answer go → Widget
-    // WITHOUT an index, proving enrichment baked the A→B→C transitive type.
-    let enriched_a = idx.enriched_snapshot(&a).expect("A enriches");
-    let t = enriched_a
-        .sub_return_type_at_arity("go", None)
-        .expect("enrichment must bake make's C-derived return into A");
+    let t = a.analysis.sub_return_type_at_arity_ctx("go", crate::model::witnesses::ArgCount::NoCall, Some(&idx)).expect("go returns what C's thing makes");
     assert_eq!(t.class_name().as_deref(), Some("Widget"), "{t:?}");
 }
 
-/// Seam (c), cycle: mutual imports whose exports type only through each
-/// other exercise the ENRICHING re-entrant guard (enrichment's own import
-/// scan is its first customer). The re-entrant enrich declines to the raw
-/// bag, the cyclic build is tainted → answered as a DECLINE, and the tainted
-/// copy is never cached — so a repeat query re-declines identically and the
-/// call terminates (no hang / stack overflow).
+/// Two subs that only return each other's answer never return: the ask ends
+/// and says so.
 #[test]
-fn transitive_enrichment_mutual_import_terminates_without_poison() {
+fn subs_that_only_return_each_other_across_files_never_return() {
     let a = parse_source_to_cached(
         "package CycA;\nuse CycB 'bfn';\nour @EXPORT_OK = ('afn');\nsub afn { my $x = bfn(); return $x }\n1;\n",
         "CycA",
@@ -1263,12 +1255,9 @@ fn transitive_enrichment_mutual_import_terminates_without_poison() {
     idx.register_workspace_module(a.path.to_path_buf(), Arc::clone(&a.analysis));
     idx.register_workspace_module(b.path.to_path_buf(), Arc::clone(&b.analysis));
 
-    // Terminates: the guard declines the re-entrant enrich, the tainted build
-    // answers as a decline (None), never a cached degraded copy.
-    let snap = idx.enriched_snapshot(&a);
-    assert!(snap.is_none(), "mutually-cyclic enrich declines deterministically");
-    // Deterministic + no poison: a second call re-declines identically.
-    assert!(idx.enriched_snapshot(&a).is_none());
+    let shown = |cm: &CachedModule, sub: &str| cm.analysis.sub_return_type_at_arity_ctx(sub, crate::model::witnesses::ArgCount::NoCall, Some(&idx));
+    assert_eq!(shown(&a, "afn"), Some(InferredType::Never));
+    assert_eq!(shown(&b, "bfn"), Some(InferredType::Never));
 }
 
 /// The rehydration-miss tripwire's observable: an evicted registered copy
@@ -1409,8 +1398,8 @@ fn the_first_edit_after_an_index_is_compared_with_the_stored_build() {
 
 /// Cost: an edit is compared with the build before it by working out both, so
 /// each sub more of the file costs the same however many it has, though each
-/// calls the one before it and writes a slot the next one reads. 78 questions
-/// a sub, 39 for each build.
+/// calls the one before it and writes a slot the next one reads. 84 questions
+/// a sub, 42 for each build.
 #[test]
 fn comparing_an_edit_costs_each_sub_the_same() {
     let work = |subs: usize| {
@@ -1430,7 +1419,7 @@ fn comparing_an_edit_costs_each_sub_the_same() {
         crate::model::witnesses::query_rec_bodies() - before
     };
     let (few, some, many) = (work(4), work(8), work(16));
-    assert_eq!((some - few, many - some), (4 * 78, 8 * 78));
+    assert_eq!((some - few, many - some), (4 * 84, 8 * 84));
 }
 
 /// didClose reconcile: consumers flip back to the indexed disk copy, so
@@ -2064,6 +2053,27 @@ fn a_session_memo_drops_when_the_index_moves() {
         2,
         "an index mutation must invalidate the remembered answer"
     );
+}
+
+/// An answer read partly before an index mutation and partly after belongs to
+/// no index state, so it is not kept: the next ask works it out afresh.
+#[test]
+fn a_session_keeps_no_answer_begun_before_the_index_moved() {
+    use crate::model::file_analysis::{CrossFileLookup, ReceiverClasses, ReceiverSource};
+    use crate::model::witnesses::{AsOf, ResolutionSession};
+    let idx = ModuleIndex::new_for_test();
+    let lookup: &dyn CrossFileLookup = &idx;
+    let answer = |class: &str| ([class.to_string()].into_iter().collect::<ReceiverClasses>(), ReceiverSource::Stated);
+    let _s = ResolutionSession::enter_with_receivers(lookup);
+
+    let began = AsOf::now(lookup);
+    let other = parse_source_to_cached("package Other;\nsub o { 1 }\n1;\n", "Other");
+    idx.register_workspace_module(other.path.to_path_buf(), Arc::clone(&other.analysis));
+    ResolutionSession::remember_receiver(lookup, 1, 0, began, &answer("Torn"));
+    assert_eq!(ResolutionSession::receiver_answer(lookup, 1, 0), None);
+
+    ResolutionSession::remember_receiver(lookup, 1, 0, AsOf::now(lookup), &answer("Whole"));
+    assert_eq!(ResolutionSession::receiver_answer(lookup, 1, 0), Some(answer("Whole")));
 }
 
 /// Even memoized, some query at some scale outruns any bound. The budget
@@ -3394,7 +3404,7 @@ fn module_names_carry_the_role_of_their_file() {
     crate::index::module_index::stub_index::insert_source(&idx, "Shop::Dep", "package Shop::Dep;\n1;\n");
     let src = "package Shop::Mine;\n1;\n";
     let tree = crate::build::builder::create_parser().parse(src, None).unwrap();
-    let fa = crate::build::builder::build_with_plugins(&tree, src.as_bytes(), crate::build::plugin::default_plugin_registry());
+    let fa = crate::build::builder::build_with_plugins(&tree, src.as_bytes(), crate::build::plugin::plugin_registry(crate::model::conventions::PERL_LANGUAGE));
     idx.insert_workspace_for_test(PathBuf::from("/ws/lib/Shop/Mine.pm"), fa);
     let mut got = idx.complete_module_names("Shop");
     got.sort_by(|a, b| a.0.cmp(&b.0));
@@ -3433,6 +3443,12 @@ fn a_gather_names_what_it_read_before_it_landed() {
     let (missing, pending) = idx.collect_pending(|| idx.get_cached("Not::Installed", Acquire::Land));
     assert!(missing.is_none());
     assert!(pending.is_empty(), "a name the map places nowhere is missing, not partial");
+
+    // A reader that waits, and whose time is up, goes without in the same way.
+    std::fs::write(base.join("lib").join("Late.pm"), "package Late;\n1;\n").unwrap();
+    let late = |limit| idx.waiting_for(limit, || idx.get_cached("Late", Acquire::Land).is_some());
+    assert_eq!(late(std::time::Duration::ZERO), (false, vec!["Late".to_string()]));
+    assert_eq!(late(std::time::Duration::from_secs(60)), (true, vec![]));
 
     let _ = std::fs::remove_dir_all(&base);
 }
@@ -3526,6 +3542,29 @@ fn index_keeping_rows_in(rows: Arc<std::sync::Mutex<RowsInMemory>>) -> ModuleInd
         },
     )));
     idx
+}
+
+/// A call nothing answers may give any value: the arm it stands in stays
+/// open, in the sub's own file and read from another's stored answer.
+#[test]
+fn an_arm_that_calls_a_sub_nobody_has_stays_open() {
+    let analyzed = |src: &str| {
+        let tree = crate::build::builder::create_parser().parse(src, None).expect("parse");
+        crate::build::builder::build(&tree, src.as_bytes())
+    };
+    let made = "package T;\nsub made { my ($x) = @_; return $x ? nosuch($x) : 1 }\n\
+        sub start { my $e = shift; return made($e) }\n1;\n";
+    let user = "package U;\nuse T;\nsub start { my $e = shift; return T::made($e) }\n1;\n";
+    let idx = index_keeping_rows_in_memory();
+    for (path, src) in [("/w/T.pm", made), ("/w/U.pm", user)] {
+        idx.insert_workspace_for_test(path.into(), analyzed(src));
+    }
+    let start = |src: &str| {
+        let answer = analyzed(src).sub_return_type_at_arity_ctx("start", crate::model::witnesses::ArgCount::Exactly(1), Some(&idx));
+        answer.map(|t| crate::model::file_analysis::format_type_shape(&t))
+    };
+    assert_eq!(start(made).as_deref(), Some("Numeric|…"));
+    assert_eq!(start(user).as_deref(), Some("Numeric|…"));
 }
 
 /// Methods that call each other round, each wrapping the arguments it was
@@ -4229,6 +4268,41 @@ fn a_loop_that_calls_a_method_on_a_ref_string_has_a_value_with_rows_on() {
     }
 }
 
+/// `Foo::bar->x` calls Foo's own sub `bar`; `Foo::Bar->new` is the class
+/// `Foo::Bar`, though Foo's parent has a sub `Bar`, which `Foo::Bar()` never
+/// runs either.
+#[test]
+fn a_call_named_by_its_package_runs_that_packages_own_sub_with_rows_on() {
+    let par = parse_source_to_cached("package Par;\nsub Bar { return bless {}, 'Wrong' }\n1;\n", "Par");
+    let foo = parse_source_to_cached("package Foo;\nuse parent 'Par';\nsub bar { return bless {}, 'Thing' }\n1;\n", "Foo");
+    let class = parse_source_to_cached("package Foo::Bar;\nsub new { return bless {}, shift }\n1;\n", "Foo::Bar");
+    let thing = parse_source_to_cached("package Thing;\nsub go { return bless {}, 'Far' }\n1;\n", "Thing");
+    let made = parse_source_to_cached(
+        "package Made;\nsub far { return Foo::bar->go }\nsub class { return Foo::Bar->new }\nsub none { return Foo::Bar() }\n1;\n",
+        "Made",
+    );
+    let read = |sub: &str| {
+        let src = format!("use Made;\nmy $x = Made::{sub}();\n1;\n");
+        read_through_rows(&[&par, &foo, &class, &thing, &made], &src, "$x", tree_sitter::Point::new(2, 0)).0
+    };
+    assert_eq!(read("far"), Some(InferredType::ClassName("Far".into())));
+    assert_eq!(read("class"), Some(InferredType::ClassName("Foo::Bar".into())));
+    assert_eq!(read("none"), None);
+}
+
+/// `Foo` may be a sub `Tool` exports or a class. With no such sub it is the
+/// class, for a reader of the row too.
+#[test]
+fn a_class_an_import_list_names_is_still_a_class_with_rows_on() {
+    let tool = parse_source_to_cached("package Tool;\nsub import { 1 }\n1;\n", "Tool");
+    let made = parse_source_to_cached(
+        "package Foo;\nsub new { return bless {}, shift }\npackage Made;\nuse Tool 'Foo';\nsub mk { return Foo->new }\n1;\n",
+        "Made",
+    );
+    let (t, _) = read_through_rows(&[&tool, &made], "use Made;\nmy $x = Made::mk();\n1;\n", "$x", tree_sitter::Point::new(2, 0));
+    assert_eq!(t, Some(InferredType::ClassName("Foo".into())));
+}
+
 /// `N::first($x)` passes no receiver, kept in a row or not: the row's call
 /// asked it as a method of `N`, so the parameter read the package's name.
 /// From `Encode::find_encoding` called through a second file.
@@ -4548,6 +4622,35 @@ fn hover_shows_what_an_inherited_method_returns() {
     }
 }
 
+/// A plain call of another file's sub hands it its object, though what is
+/// passed after it (a call) is not solved yet.
+#[test]
+fn a_plain_call_into_another_file_passes_its_object_first() {
+    let lib = "package Lib;\nsub new { return bless {}, shift }\nsub own { my $self = shift; return $self }\n1;\n";
+    let kid = "package Kid;\nuse Lib;\nsub new { return bless {}, shift }\nsub via { my $self = shift; return Lib::own($self, Lib->new) }\n1;\n";
+    let idx = index_keeping_rows_in_memory();
+    idx.register_workspace_module("/w/own/Lib.pm".into(), parse_source_to_cached(lib, "Lib").analysis.clone());
+    idx.register_workspace_module("/w/own/Kid.pm".into(), parse_source_to_cached(kid, "Kid").analysis.clone());
+    let open = build_fa("package main;\nuse Kid;\nsub top { return Kid->new->via }\n");
+    let said = open.sub_return_type_at_arity_ctx("top", crate::model::witnesses::ArgCount::NoCall, Some(&idx));
+    assert_eq!(said, Some(InferredType::ClassName("Kid".into())));
+}
+
+/// A closure's `$self` may be of a child class only another file holds, so
+/// a method it calls may be the child's.
+#[test]
+fn a_closure_calls_the_override_of_a_child_in_another_file() {
+    let lib = "package Lib;\nsub new { return bless {}, shift }\nsub hook { return 1 }\nsub run { my ($self) = @_; my $f = sub { return $self->hook }; return $f->() }\n1;\n";
+    let kid = "package Kid;\nuse parent 'Lib';\nsub hook { return 'x' }\n1;\n";
+    let idx = index_keeping_rows_in_memory();
+    for (name, src) in [("Lib", lib), ("Kid", kid)] {
+        idx.register_workspace_module(format!("/w/run/{name}.pm").into(), parse_source_to_cached(src, name).analysis.clone());
+    }
+    let open = build_fa("package main;\nuse Kid;\nsub top { return Kid->new->run }\n");
+    let said = open.sub_return_type_at_arity_ctx("top", crate::model::witnesses::ArgCount::NoCall, Some(&idx));
+    assert_eq!(said.as_ref().map(crate::model::file_analysis::format_type_shape).as_deref(), Some("Numeric|String"));
+}
+
 /// Another file may add methods to a class (`package Kid;` reopened). The
 /// class's own file knows nothing of them, and is asked first.
 #[test]
@@ -4598,7 +4701,7 @@ fn a_bare_call_reads_the_imported_sub_past_another_packages_namesake() {
     let (at, end) = (tree_sitter::Point::new(4, 8), tree_sitter::Point::new(5, 2));
 
     assert_eq!(class(fa.inferred_type_via_bag_ctx("$s", crate::model::witnesses::ReadPoint::position(end), Some(&idx))).as_deref(), Some("My::Schema"));
-    assert_eq!(class(fa.invocant_text_type("schema", end, Some(&idx))).as_deref(), Some("My::Schema"));
+    assert_eq!(class(fa.written_receiver_type(&crate::model::file_analysis::WrittenReceiver::name("schema", end), Some(&idx))).as_deref(), Some("My::Schema"));
     let callee = fa.callee_at(at, Some(&idx)).expect("the call names a sub");
     assert_eq!(callee.input, crate::model::file_analysis::HashKeyOwner::named_input(Some("My::DB".into()), "schema"));
     let shown = fa.signatures_for_call("schema", false, None, at, Some(&idx));

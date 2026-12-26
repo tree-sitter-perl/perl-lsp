@@ -100,7 +100,7 @@ residuals, or (d) explicitly out of scope. Nothing is unaccounted for.
 | `prompt-type-inference-residual.md` Parts 3, 4 | Queued after Epic 4 (same engine, QA pulls decide) |
 | `prompt-type-inference-residual.md` Part 5c residuals (prefetch, `join =>` keys) | Queued; natural follow-on to Epic 2 |
 | `prompt-type-inference-residual.md` Part 7 (Rhai reducers) | **Parked**: wants a second concrete consumer beyond route aggregation |
-| Magic tokens, the cst/conventions backlog | **Landed** (Epic 5, retired 2026-11-19): `__PACKAGE__` / `__SUB__` / `__FILE__` / `__LINE__` are expression witnesses (`adr/bag-canonical.md`); the cst seams are `cst::string_value`, `cst::is_positional_receiver`, `FileAnalysis::invocant_text_type`. The raw-CST long tail and the unbuilt `typed_node!` wrappers are a strangler rule in `PARKED.md` |
+| Magic tokens, the cst/conventions backlog | **Landed** (Epic 5, retired 2026-11-19): `__PACKAGE__` / `__SUB__` / `__FILE__` / `__LINE__` are expression witnesses (`adr/bag-canonical.md`); the cst seams are `cst::string_value`, `cst::is_positional_receiver`, `FileAnalysis::written_receiver_type`. The raw-CST long tail and the unbuilt `typed_node!` wrappers are a strangler rule in `PARKED.md` |
 | `prompt-ref-provenance.md` | **Epic 6** — `Ref.folded_from` and override scoping LANDED; the import-list pin, package→file rename and the override negative pin remain |
 | `prompt-cli-tools.md` — diagnostic framework | **Epic 7** |
 | `prompt-config-schema.md` | **Epic 7** (its named forcing function) |
@@ -110,7 +110,7 @@ residuals, or (d) explicitly out of scope. Nothing is unaccounted for.
 | `prompt-entrypoint-analysis.md` | **Epic 11** (brands-half stays parked) |
 | `open-problems.md` §"`main::` aggregation across `require`" | **Epic 11** (phase C) |
 | Type::Tiny check-guards | **Landed** (Epic 12, retired 2026-11-19): `type_check_functions` / `type_check_methods` in `frameworks/type-tiny.rhai`, the import-scoped name gate and `Maybe[T]` → `Optional<T>` (`adr/type-constraints.md`); `completion-typetiny-imported-blessed` is `gold`. Residuals (coercions, `Enum`/`Dict`/`Tuple`, `ArrayRef[T]` elements) are in `PARKED.md` |
-| `open-problems.md` §"Cross-file `ClassIsa`-trigger emissions" | **LANDED** — `plugin.gated_emissions` + `class_isa_prefix` + `enrichment::apply_gated_emissions`; the doc section is stale and Epic 3 Phase A retires it |
+| `open-problems.md` §"Cross-file `ClassIsa`-trigger emissions" | **LANDED** — `plugin.gated_emissions` + `class_descends_from` + `enrichment::apply_gated_emissions`; the doc section is stale and Epic 3 Phase A retires it |
 | `prompt-enrichment-inheritance-residual.md` | Landed with the above; only the `ClassIsa`/`param_types` applicability matrix rows remain, verified in **Epic 3** |
 | `prompt-helper-consumption.md` | Phases 1–2 landed (`helper-not-loaded`); phase 3 (per-app surfaces) **parked** with instance brands |
 | `prompt-long-distance.md` | Landed; open-world caller gather **parked** on Epic 3's enumerability witness |

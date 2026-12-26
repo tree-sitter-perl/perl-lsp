@@ -533,13 +533,12 @@ fn string_dispatch_signature_for(
 fn string_dispatch_signature(
     analysis: &FileAnalysis,
     module_index: Option<&dyn CrossFileLookup>,
-    invocant: Option<&str>,
+    receiver: Option<&crate::model::file_analysis::WrittenReceiver>,
     dispatcher: &str,
     handler_name: &str,
     active_param: usize,
-    point: Point,
 ) -> Option<SignatureHelp> {
-    analysis.invocant_text_classes(invocant, point, module_index).iter().find_map(|class| {
+    analysis.written_receiver_classes(receiver, module_index).iter().find_map(|class| {
         string_dispatch_signature_for(analysis, module_index, class, dispatcher, handler_name, None, active_param)
     })
 }
@@ -568,7 +567,7 @@ pub fn signature_help(
     // hash of a dispatcher — native would mis-show the task sig).
     let mut skip_string_dispatch = false;
     if let Some(qctx) = cursor_context::build_plugin_query_context(analysis, tree, text.as_bytes(), point, Some(module_index)) {
-        let registry = crate::build::plugin::default_plugin_registry();
+        let registry = crate::build::plugin::plugin_registry(crate::model::conventions::PERL_LANGUAGE);
         let (uses, parents) = analysis.trigger_view_at(point);
         let query = crate::build::plugin::TriggerQuery {
             package_uses: &uses,
@@ -668,11 +667,10 @@ pub fn signature_help(
             if let Some(sig) = string_dispatch_signature(
                 analysis,
                 Some(module_index),
-                call_ctx.invocant.as_deref(),
+                call_ctx.receiver.as_ref(),
                 &call_ctx.name,
                 name,
                 call_ctx.active_param,
-                call_ctx.invocant_point(point),
             ) {
                 return Some(sig);
             }
@@ -699,8 +697,8 @@ fn native_signature_help(
         .signatures_for_call(
             &call_ctx.name,
             call_ctx.is_method,
-            call_ctx.invocant.as_deref(),
-            call_ctx.invocant_point(point),
+            call_ctx.receiver.as_ref(),
+            point,
             Some(module_index),
         )
         .into_iter()

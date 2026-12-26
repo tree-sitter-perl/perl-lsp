@@ -31,7 +31,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::model::file_analysis::{
-    FileAnalysis, HashKeyOwner, InferredType, SymKind,
+    CleanedNames, FileAnalysis, HashKeyOwner, ImportedSymbol, InferredType, SymKind,
 };
 
 /// One package/class/namespace's cross-file-visible facts.
@@ -45,7 +45,7 @@ pub struct PackageSurface {
     /// Class-flavor flag bits (`PackageFacts::flavor`): a class turning
     /// into an interface or a trait changes how a consumer resolves
     /// through it.
-    pub flavor: u32,
+    pub flavor: u64,
     /// Cross-file-callable members, sorted by (name, kind).
     pub methods: Vec<MethodSurface>,
     /// Cross-file-visible non-callables owned by this package (class
@@ -69,6 +69,11 @@ pub struct MethodSurface {
     /// The names this callable takes as named arguments
     /// (`HashKeyOwner::Input`) — the call-argument completion surface.
     pub input_keys: Vec<String>,
+    /// Each name a call may pass an argument by, with the place that same
+    /// parameter fills when it is passed by place. The rows of what the file
+    /// answers tell a call's arguments by place, so this says what a call by
+    /// name answers.
+    pub names: Vec<(String, Option<u32>)>,
     /// How a call to this ends, as far as this file alone can tell, and
     /// whether it writes the arguments it is handed (`local_ends`). `None`:
     /// nothing the file states, as for a plugin's gated candidate.
@@ -110,6 +115,15 @@ pub struct MacroSurface {
     pub guards: Vec<String>,
 }
 
+/// One `use` as a method call sees it (`ImportTable::cleaned_of`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportSurface {
+    pub package: String,
+    pub module: String,
+    pub names: Vec<ImportedSymbol>,
+    pub cleaned: Vec<CleanedNames>,
+}
+
 /// The whole file's span-free cross-file surface. `Default` is the empty
 /// surface (a file exporting nothing).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -133,6 +147,11 @@ pub struct Surface {
     /// DEPENDENCY half of the freshness edge: this file's enrichment
     /// depends on the Surface of each import ∪ parent ∪ bridge.
     pub imports: Vec<String>,
+    /// What each `use` leaves in its package for a method call to find, in
+    /// source order (the later one wins). A file calling the class's method
+    /// runs the import ahead of what the class inherits, so a name added to
+    /// the list moves that file's answer.
+    pub method_imports: Vec<ImportSurface>,
     /// Every class the file names or its values are of, and declares none
     /// of (`FileAnalysis::used_identities`), sorted: the files whose change
     /// can move an answer of this one. Perl needs no `use` to call
@@ -161,7 +180,7 @@ pub struct Surface {
     pub reexports: Vec<String>,
     /// Classes plugin namespaces in THIS file bridge content onto.
     pub plugin_bridges: Vec<String>,
-    /// What plugin emissions deferred on a cross-file `ClassIsa` gate would
+    /// What plugin emissions deferred on a cross-file class gate would
     /// add. Whether a gate fires is the reader's question; what the emission
     /// adds is this file's to state.
     pub gated: Vec<GatedSurface>,
@@ -194,7 +213,11 @@ pub fn callable_ends(fa: &FileAnalysis) -> Vec<CallableEnds<'_>> {
     let _answer_memo = crate::model::witnesses::FoldMemoScope::enter_unless_open();
     fa.symbols()
         .every()
-        .filter(|s| matches!(s.kind, SymKind::Sub | SymKind::Method) && !matches!(s.detail, SymbolDetail::Sub { lexical: true, .. }))
+        .filter(|s| {
+            matches!(s.kind, SymKind::Sub | SymKind::Method)
+                && !matches!(s.detail, SymbolDetail::Sub { lexical: true, .. })
+                && !s.flags.contains(crate::model::file_analysis::SymbolFlags::REPLACED)
+        })
         .map(|s| CallableEnds { name: &s.name, package: s.package.as_deref(), ends: fa.local_ends(s.id) })
         .collect()
 }
@@ -208,6 +231,12 @@ pub enum SurfaceDepth {
     /// Structure only (names, kinds, arity, keys, imports); a member's ends
     /// are left to the reader that asks.
     Equations,
+}
+
+/// `MethodSurface::names` of a callable.
+fn names_of(sym: &crate::model::file_analysis::Symbol) -> Vec<(String, Option<u32>)> {
+    let crate::model::file_analysis::SymbolDetail::Sub { params, .. } = &sym.detail else { return Vec::new() };
+    crate::model::file_analysis::arguments_of(params).filter_map(|(p, place)| Some((p.label()?.to_string(), place))).collect()
 }
 
 /// The stamp a surface of `fa` carries for its equations.
@@ -351,7 +380,7 @@ impl Surface {
         // destructure is the per-package half of R1's classification gate
         // (`surface_feed.rs`) — a new `PackageFacts` field fails to
         // compile here until its cross-file visibility is decided.
-        for (pkg, facts) in feed.packages {
+        for (pkg, facts) in feed.packages.every() {
             let crate::model::file_analysis::PackageFacts {
                 // ---- Cross-file-visible: projected below.
                 parents,
@@ -395,11 +424,13 @@ impl Surface {
                 }
                 SymKind::Sub | SymKind::Method | SymKind::Handler => {
                     // Cross-file-visible only: lexical subs aren't
-                    // addressable outside their block.
+                    // addressable outside their block, and no call reaches
+                    // a declaration a later one replaced.
                     if matches!(
                         &sym.detail,
                         crate::model::file_analysis::SymbolDetail::Sub { lexical: true, .. }
-                    ) {
+                    ) || sym.flags.contains(crate::model::file_analysis::SymbolFlags::REPLACED)
+                    {
                         continue;
                     }
                     let keys_of = |owner: HashKeyOwner| -> Vec<String> {
@@ -435,6 +466,7 @@ impl Surface {
                             .map(|a| (a.total, a.required, a.variadic)),
                         hash_keys,
                         input_keys,
+                        names: names_of(sym),
                         ends: solved.then(|| feed.analysis.local_ends(sym.id)),
                     };
                     match sym.package.clone() {
@@ -515,6 +547,17 @@ impl Surface {
             .collect();
         imports.sort_unstable();
         imports.dedup();
+        let method_imports = feed
+            .imports
+            .in_own_scopes()
+            .filter(|i| !i.empty_import)
+            .map(|i| ImportSurface {
+                package: i.package.clone(),
+                module: i.module_name.clone(),
+                names: i.explicit_symbols().to_vec(),
+                cleaned: feed.imports.cleaned_of(&i).cloned().collect(),
+            })
+            .collect();
         // Resolved here rather than carried on the fact: `project` runs on the
         // WHOLE analysis before any eviction (`workspace_parts` /
         // `prepare_pack_parts` own that ordering), so the bag is present and
@@ -551,6 +594,7 @@ impl Surface {
                     arity: None,
                     hash_keys: Vec::new(),
                     input_keys: Vec::new(),
+                    names: Vec::new(),
                     ends: None,
                 },
                 returns: mint.witnesses.iter().find_map(|w| match (&w.attachment, &w.payload) {
@@ -595,6 +639,7 @@ impl Surface {
             macros,
             includes,
             imports,
+            method_imports,
             uses: sorted_uses,
             exports: sorted(feed.export),
             exports_ok: sorted(feed.export_ok),
@@ -710,13 +755,13 @@ fn structure_fingerprint(s: &Surface) -> u64 {
     let mut w = HashWriter(std::collections::hash_map::DefaultHasher::new());
     // Every field but `uses` and `equations`; a new one is named here or does not compile.
     let Surface {
-        packages, free_values, free_methods, macros, includes, imports, uses: _, exports, exports_ok, loader_shapes,
+        packages, free_values, free_methods, macros, includes, imports, method_imports, uses: _, exports, exports_ok, loader_shapes,
         export_tags, reexports, plugin_bridges, gated, app_surface_consumers, dbic_source_name, equations: _,
     } = s;
     let _ = bincode::serialize_into(
         &mut w,
         &(
-            (packages, free_values, free_methods, macros, includes, imports, exports, exports_ok, loader_shapes),
+            (packages, free_values, free_methods, macros, includes, imports, method_imports, exports, exports_ok, loader_shapes),
             (export_tags, reexports, plugin_bridges, gated, app_surface_consumers, dbic_source_name),
         ),
     );
