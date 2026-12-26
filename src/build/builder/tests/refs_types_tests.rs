@@ -1439,6 +1439,31 @@ fn builtins_that_can_fail_return_maybe() {
     }
 }
 
+/// What perl's own ops push (pp.c, pp_sys.c): a count, a process's number, a
+/// flag, or undef where the call fails.
+#[test]
+fn a_builtin_with_one_kind_of_answer_says_it() {
+    let maybe = |t| InferredType::Optional(Box::new(t));
+    for (call, want) in [
+        ("push @l, 1", InferredType::Numeric),
+        ("unshift @l, 1", InferredType::Numeric),
+        ("chomp($s)", InferredType::Numeric),
+        ("unlink 'f'", InferredType::Numeric),
+        ("system('ls')", InferredType::Numeric),
+        ("fc 'A'", InferredType::String),
+        ("close($fh)", InferredType::Bool),
+        ("mkdir 'd'", InferredType::Bool),
+        ("fork()", maybe(InferredType::Numeric)),
+        ("open(my $f, '-|')", maybe(InferredType::Numeric)),
+        ("sysread($fh, my $b, 9)", maybe(InferredType::Numeric)),
+        ("getc($fh)", maybe(InferredType::String)),
+        ("prototype('f')", maybe(InferredType::String)),
+    ] {
+        let fa = build_fa(&format!("my $v = {call};\n$v;"));
+        assert_eq!(fa.inferred_type_via_bag("$v", Point::new(1, 0)), Some(want), "{call}");
+    }
+}
+
 #[test]
 fn test_builtin_join_return_type() {
     let fa = build_fa("my $s = join(',', @arr);\n$s;");
@@ -2960,4 +2985,29 @@ fn a_push_reads_a_container_nested_in_its_value_before_it_edits() {
     let fa = build_fa(src);
     let t = fa.sub_return_type_at_arity("t", None).expect("typed");
     assert_eq!(format_type_shape(&t), "Sequence<Numeric, Sequence<Numeric|…, unknown…>>");
+}
+
+/// Each spelling of "is this value of that class?" says so of what it asked
+/// about where it holds.
+#[test]
+fn every_spelling_of_an_instance_test_narrows_what_it_asks_about() {
+    for (test, holds) in [
+        ("$x->isa('Foo')", "Foo"),
+        ("UNIVERSAL::isa($x, 'Foo')", "Foo"),
+        ("UNIVERSAL::isa($x => 'Foo')", "Foo"),
+        ("UNIVERSAL::isa $x, 'Foo'", "Foo"),
+        ("$x isa Foo", "Foo"),
+        ("$x isa 'Foo'", "Foo"),
+        ("$x isa __PACKAGE__", "Bar"),
+        // As a function it asks what a reference refers to as well.
+        ("UNIVERSAL::isa($x, 'ARRAY')", "ArrayRef"),
+        // A class of that name, as a method.
+        ("$x->isa('ARRAY')", "ARRAY"),
+        // A constant's name, whose value is not read here.
+        ("$x->isa(FOO)", "unknown"),
+    ] {
+        let fa = build_fa(&format!("package Bar;\nuse feature 'isa';\nsub f {{ my ($x) = @_;\nif ({test}) {{\n1 }} }}\n"));
+        let got = fa.inferred_type_via_bag("$x", Point::new(4, 0)).as_ref().map(crate::model::file_analysis::format_inferred_type);
+        assert_eq!(got.as_deref(), Some(holds), "{test}");
+    }
 }
