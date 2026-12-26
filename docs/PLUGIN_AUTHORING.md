@@ -296,7 +296,8 @@ The most common emissions:
   `strict 'vars'` does (`frameworks/strict.rhai`). `ctx.negated` is true
   on `no Module LIST`, so a plugin can tell `no strict` from `use strict`.
 - **`Hint`** — `#{ hint, on, span }`: the same lexical switch for any
-  pragma bit. `hint` is `"RequireDeclaration"`, `"VivifyStrict"`, or
+  pragma bit. `hint` is `"RequireDeclaration"`, `"RedefinesSubs"` (a second
+  definition of a sub is meant, `frameworks/warnings.rhai`), `"VivifyStrict"`, or
   `#{ NoVivify: "Fetch" | "Store" | "Exists" | "Delete" }` — the
   `autovivification` categories (`frameworks/autovivification.rhai`).
 - **`CleanImports`** — `#{ reach, names, span }`: names the current
