@@ -44,7 +44,7 @@ pub(crate) fn with_fragment_parser<R>(f: impl FnOnce(&mut tree_sitter::Parser) -
 }
 use crate::build::plugin::{self, PluginRegistry};
 
-pub use crate::build::plugin::default_plugin_registry;
+pub use crate::build::plugin::plugin_registry;
 
 /// Flow-sensitive narrowing: guard recognition + span-scoped emission.
 /// A child module so its `impl Builder` methods keep private-field access
@@ -206,6 +206,16 @@ struct ReturnInfo {
     may_pass: bool,
 }
 
+
+/// The receiver of a plugin's `MethodCallRef`, as its ref holds it.
+struct PluginReceiver {
+    invocant: crate::model::conventions::Invocant,
+    /// The receiver's expression, when its value is what the class is read
+    /// off.
+    span: Option<Span>,
+    /// The class the plugin named.
+    class: Option<String>,
+}
 
 /// A plugin's `VarHolds`: `variable`, in the innermost scope holding `at`,
 /// holds the value of the expression at `value`. Resolved once every scope
@@ -569,11 +579,11 @@ struct Builder<'a> {
     /// process avoid re-compiling the same Rhai scripts.
     plugins: Arc<PluginRegistry>,
 
-    /// Plugin `dispatch_verbs()` manifest, flattened to verb → spec once at
+    /// Plugin `dispatch_verbs()` manifest by method name, read once at
     /// construction (trigger-independent, like overrides). Drives provisional
     /// dispatch collection in the method-call walk.
-    dispatch_manifest: std::collections::HashMap<String, plugin::DispatchVerb>,
-    load_manifest: std::collections::HashMap<String, plugin::LoadVerb>,
+    dispatch_manifest: std::collections::HashMap<String, Vec<plugin::DispatchVerb>>,
+    load_manifest: std::collections::HashMap<String, Vec<plugin::LoadVerb>>,
     /// Constraint-constructor name gate from plugin `type_constraint_names()`
     /// (`InstanceOf`, …), flattened once. A call to one of these is typed as
     /// `TypeConstraintOf` via the plugin's fold rather than its callee return.
@@ -618,7 +628,7 @@ struct Builder<'a> {
     /// enrichment once the receiver's cross-file class is known. See
     /// `file_analysis::ProvisionalDispatch`.
     provisional_dispatches: Vec<crate::model::file_analysis::ProvisionalDispatch>,
-    /// Plugin pattern emissions deferred because a `ClassIsa` trigger
+    /// Plugin pattern emissions deferred because a class trigger
     /// couldn't be confirmed against LOCAL ancestry at build (rule #1). Each
     /// is re-fired at enrichment when the package's ancestry resolves the
     /// gate prefix cross-file. See `file_analysis::GatedEmission`.
