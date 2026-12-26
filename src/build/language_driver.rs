@@ -1178,6 +1178,7 @@ fn remap_spans(
         use_rows,
         namespace_ranges,
         unreadable,
+        ignores,
         scope_count: _,
         scopes,
         witnesses,
@@ -1373,6 +1374,9 @@ fn remap_spans(
     namespace_ranges.edit_each(|section| section.span = rspan(section.span));
     for region in unreadable.iter_mut() {
         *region = rspan(*region);
+    }
+    for ignore in ignores.iter_mut() {
+        ignore.map_spans(&rspan);
     }
     // Witness spans (the type tier). A length-changing splice (`PBF op_type` →
     // `unsigned op_type`) shifts every span AFTER it, so a declared-type

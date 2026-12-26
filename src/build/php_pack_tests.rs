@@ -3096,6 +3096,30 @@ fn readonly_writes_outside_the_class_or_its_constructors_are_reported() {
     );
 }
 
+/// PHP's warnings pass the same ignores Perl's do.
+#[cfg(feature = "php")]
+#[test]
+fn an_ignore_comment_hides_a_php_warning() {
+    use crate::lsp::symbols::DiagnosticOptions;
+    let file = (
+        "/fake/php/Point.php",
+        "<?php\nclass Point { public readonly int $x; }\nfunction f(Point $p) {\n    // perl-lsp: ignore(readonly-write) a clone, not shared yet\n    $p->x = 1;\n    $p->x = 2;\n    f($p); // perl-lsp: ignore(readonly-write)\n}\n",
+    );
+    let idx = php_indexed(&[file]);
+    let fa = idx.workspace_file_for_test(std::path::Path::new(file.0)).unwrap();
+    let diags: Vec<_> = crate::lsp::symbols::pack_diagnostics(&fa, &idx, DiagnosticOptions::default())
+        .into_iter()
+        .map(|d| (d.range.start.line, d.message))
+        .collect();
+    assert_eq!(
+        diags,
+        [
+            (5, "`x` of Point cannot be set from outside Point or a subclass".to_string()),
+            (6, "nothing to ignore here: this statement has no `readonly-write`".to_string()),
+        ]
+    );
+}
+
 /// The lane answers through the index: a write in one file to a readonly
 /// member another file declares names the member and its class, a warning
 /// from outside the class and a hint from a subclass method.
