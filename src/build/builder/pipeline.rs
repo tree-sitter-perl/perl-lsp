@@ -855,7 +855,7 @@ fn build_pass(
         unreadable: b.unreadable,
         ignores: ignores_of(tree, source),
         imports: b.imports,
-        packages,
+        packages: packages.into(),
         export: b.export,
         export_ok: b.export_ok,
         export_tags: b.export_tags,
