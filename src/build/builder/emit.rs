@@ -1148,7 +1148,7 @@ impl<'a> Builder<'a> {
     /// A call to a builtin list operator or view and the one value it is
     /// given (`keys %h`, `reverse(@xs)`). `reverse` over several values
     /// reverses them all, so its operand is the whole argument list.
-    fn list_op_call(&self, node: Node<'a>) -> Option<(crate::model::file_analysis::ListOp, Node<'a>)> {
+    pub(super) fn list_op_call(&self, node: Node<'a>) -> Option<(crate::model::file_analysis::ListOp, Node<'a>)> {
         let name = match node.kind_of() {
             Kind::Func1opCallExpression => self.builtin_call_name(node)?,
             _ => self.forward_callee_name(node)?,
