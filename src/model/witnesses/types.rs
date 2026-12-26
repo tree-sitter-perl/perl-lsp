@@ -1740,6 +1740,7 @@ pub enum CallArg {
 
 impl CallArg {
     /// Where its value is read.
+    #[cfg(feature = "pack-langs")]
     pub fn value_mut(&mut self) -> &mut WitnessAttachment {
         match self {
             CallArg::One(t)
