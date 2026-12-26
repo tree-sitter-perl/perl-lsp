@@ -584,6 +584,7 @@ pub fn extract_in(
     let mut out = SkeletonAnalysis::for_pack(pack);
     out.source = String::from_utf8_lossy(source).into();
     out.unreadable = crate::cst::unreadable_spans(root);
+    out.ignores = crate::build::ignore_comments::ignore_comments(root, source, pack.comments_source);
     out.scopes.push(Scope {
         id: ScopeId(0),
         parent: None,

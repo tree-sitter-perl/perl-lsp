@@ -212,6 +212,9 @@ pub enum LexicalHint {
     /// A pattern runs the code blocks held in the variables it interpolates
     /// (`use re 'eval'`).
     PatternsRunText,
+    /// A sub declared here may take over a name on purpose (`no warnings
+    /// 'redefine'`).
+    RedefinesSubs,
 }
 
 /// An autovivification category: how an element access reaches through
@@ -701,7 +704,7 @@ bitflags::bitflags! {
     /// purpose: every flag so far has a language-generic meaning, and the
     /// set rides the cache blob (`docs/adr/symbol-flags.md`).
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-    pub struct SymbolFlags: u32 {
+    pub struct SymbolFlags: u64 {
         /// A class-level member (`static`), reached through the class, not an instance.
         const STATIC = 1 << 0;
         /// A `Class` symbol that is an interface: its members are contracts, and a
@@ -806,6 +809,23 @@ bitflags::bitflags! {
         /// scalar passed to it may hold anything after the call. Minted from
         /// the body that makes the write, never spelled as an attribute.
         const WRITES_ARGS = 1 << 31;
+        /// Its name is given to it as the file runs (Perl's `*x = sub {…}`,
+        /// a `has`, a plugin's generated method), after every sub the
+        /// compiler installed. What `SymbolTable::settle_declarations` orders
+        /// a name's declarations by, with the two below.
+        const INSTALLED_AT_RUN_TIME = 1 << 32;
+        /// Some paths through the code around it never declare it (an arm of
+        /// an `if`, a loop's body).
+        const ON_SOME_PATHS = 1 << 33;
+        /// It stands only where nothing else declares the name (a sub
+        /// AutoLoader reads from the file's data section).
+        const FALLBACK = 1 << 34;
+        /// A later declaration of this file always holds the name instead,
+        /// so no use of the name reaches this one.
+        const REPLACED = 1 << 35;
+        /// It may hold the name in place of the one that answers for it (a
+        /// redefinition some call makes).
+        const ALTERNATE = 1 << 36;
     }
 }
 
@@ -840,6 +860,11 @@ pub enum FamilyReach {
 }
 
 impl SymbolFlags {
+    /// Whether another declaration of the name answers for it.
+    pub fn stands_behind(self) -> bool {
+        self.intersects(SymbolFlags::REPLACED | SymbolFlags::ALTERNATE)
+    }
+
     /// Where the member these flags describe may be named from: its
     /// declaring class alone when private, its class family when
     /// protected, else anywhere.
@@ -870,8 +895,7 @@ impl SymbolFlags {
     }
 }
 
-/// The wire form is the bare bit set — the same `u32` the cache blob has
-/// always carried, so a flag added at the tail reads old blobs unchanged.
+/// The wire form is the bare bit set, so a flag added at the tail reads old blobs unchanged.
 impl Serialize for SymbolFlags {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         self.bits().serialize(s)
@@ -880,7 +904,7 @@ impl Serialize for SymbolFlags {
 
 impl<'de> Deserialize<'de> for SymbolFlags {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        u32::deserialize(d).map(SymbolFlags::from_bits_retain)
+        u64::deserialize(d).map(SymbolFlags::from_bits_retain)
     }
 }
 
@@ -1634,6 +1658,12 @@ impl Symbol {
         self.presentation.hide_in_outline
     }
 
+    /// A local bound once for every run of the code around it, so a run finds
+    /// what the last one left (Perl's `state`, a function's `static`).
+    pub fn keeps_its_value(&self) -> bool {
+        self.kind == SymKind::Variable && self.flags.contains(SymbolFlags::STATIC)
+    }
+
     /// A global this file only mentions (`DeclKind::Mention`): its uses
     /// bind to it, but it declares nothing here.
     pub fn is_mention(&self) -> bool {
@@ -2205,6 +2235,17 @@ impl ParamInfo {
     }
 }
 
+/// The parameters a call's arguments go to, in order, each with the place it
+/// fills or starts at where it takes any: the receiver is no argument.
+pub fn arguments_of<'p>(params: impl IntoIterator<Item = &'p ParamInfo>) -> impl Iterator<Item = (&'p ParamInfo, Option<u32>)> {
+    let mut next = 0;
+    params.into_iter().filter(|p| !p.is_invocant()).map(move |p| {
+        let place = p.pass.takes_position().then_some(next);
+        next += (place.is_some() && !p.pass.is_rest()) as u32;
+        (p, place)
+    })
+}
+
 /// Where a dispatch call writes the arguments its handler receives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HandlerRegion {
@@ -2553,8 +2594,7 @@ impl Ref {
             | RefBinding::Method(_)
             | RefBinding::Receiver(_)
             | RefBinding::CallArgKey { .. }
-            | RefBinding::CallValueKey { .. }
-            | RefBinding::ElementValueKey { .. }
+            | RefBinding::ValueKey { .. }
             | RefBinding::CurrentPackage => None,
         }
     }
@@ -2581,18 +2621,11 @@ impl Ref {
         }
     }
 
-    /// The call whose returned value a deferred-owner `HashKeyAccess` reads.
-    pub fn value_key_call(&self) -> Option<crate::model::witnesses::RefIdx> {
+    /// The expression a deferred-owner `HashKeyAccess` reads its key off,
+    /// and the key that holds its value, where one does.
+    pub fn value_key_of(&self) -> Option<(Span, Option<crate::model::witnesses::RefIdx>)> {
         match self.binding.as_ref()? {
-            RefBinding::CallValueKey { call } => Some(*call),
-            _ => None,
-        }
-    }
-
-    /// The key whose stored value a deferred-owner `HashKeyAccess` reads.
-    pub fn value_key_element(&self) -> Option<crate::model::witnesses::RefIdx> {
-        match self.binding.as_ref()? {
-            RefBinding::ElementValueKey { element } => Some(*element),
+            RefBinding::ValueKey { of, held_by } => Some((*of, *held_by)),
             _ => None,
         }
     }
@@ -3126,17 +3159,14 @@ pub enum RefBinding {
         #[serde(default)]
         arg: Option<ArgPlace>,
     },
-    /// `HashKeyAccess` on the value the `MethodCall` at `call` returns
-    /// (`$obj->conf->{host}`). The owner is the keys that call returns,
-    /// decided at query time (`FileAnalysis::deferred_hash_key_owner`).
-    /// Kept at the END for bincode variant-index stability.
-    CallValueKey { call: crate::model::witnesses::RefIdx },
-    /// `HashKeyAccess` on the value another key holds (`$n->{next}{job}`:
-    /// `job` is read off what `next` holds). `element` is that key's ref;
-    /// the owner is the keys of the value stored under it, decided at
-    /// query time (`FileAnalysis::deferred_hash_key_owner`). Kept at the
-    /// END for bincode variant-index stability.
-    ElementValueKey { element: crate::model::witnesses::RefIdx },
+    /// `HashKeyAccess` on the value of an expression that is no variable
+    /// (`$obj->conf->{host}`, `($c ? $a : $b)->{host}`,
+    /// `$n->{next}{job}`): `of` is that expression, and the owner is whose
+    /// keys its value carries, decided at query time
+    /// (`FileAnalysis::deferred_hash_key_owner`). `held_by` is the ref of
+    /// the key that holds the value, where one does. Kept at the END for
+    /// bincode variant-index stability.
+    ValueKey { of: Span, held_by: Option<crate::model::witnesses::RefIdx> },
     /// `PackageRef` written as `__PACKAGE__`: it names the package it is
     /// written in without spelling it. Goto-def and references reach the
     /// package; rename leaves the token (`SiteRewrite::Skip`). Kept at the
@@ -3192,7 +3222,7 @@ pub enum RefKind {
     /// edge witnesses; the helper reads those at query time.
     MethodCall {
         invocant: crate::model::conventions::Invocant,
-        /// Span of the invocant node. `resolve_receiver` reads the
+        /// Span of the invocant node: `resolve_receiver` reads the
         /// receiver's value at it.
         invocant_span: Option<Span>,
         /// Span of just the method name (for rename — r.span covers the whole expression).
@@ -3320,6 +3350,39 @@ pub struct MemberSite<'a> {
     /// The member token: the method name or the field name.
     pub name_span: Span,
     pub member_op: Option<&'a (MemberOp, Span)>,
+}
+
+/// A receiver at the cursor, where the member access may have no `Ref` yet
+/// (a half-typed call): how it is written, and where. Asked through
+/// `FileAnalysis::written_receiver_type`, the ladder a `Ref`'s receiver
+/// takes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WrittenReceiver {
+    /// `Name` for a variable or a bareword, `Expr` for any other expression:
+    /// the text of an expression names nothing.
+    pub invocant: crate::model::conventions::Invocant,
+    /// Where it is written, and so where it is read: the cursor past it may
+    /// read another value (`shift->`).
+    pub span: Span,
+}
+
+impl WrittenReceiver {
+    /// The variable or bareword `text`, read from the text alone, at `start`.
+    pub fn name(text: &str, start: Point) -> Self {
+        let end = Point::new(start.row, start.column + text.len());
+        WrittenReceiver { invocant: crate::model::conventions::Invocant::assume_canonical(text), span: Span { start, end } }
+    }
+}
+
+/// Where a receiver is read from: what its member access states of it.
+pub(super) struct ReceiverSite<'a> {
+    pub invocant: &'a crate::model::conventions::Invocant,
+    pub span: Option<Span>,
+    pub scope: ScopeId,
+    pub read_point: crate::model::witnesses::ReadPoint,
+    /// The member asked for, unqualified: what a plugin's token matches its
+    /// class by.
+    pub member: &'a str,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
