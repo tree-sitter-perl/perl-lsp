@@ -190,7 +190,7 @@ Diagnostic {
 message: String,
 span: Span,
 #[serde(default = "default_diag_severity")]
-severity: String,
+severity: LintSeverity,
 code: String,
 },
 Symbol {
@@ -250,13 +250,30 @@ pub struct PatternSpec {
 pub name: String,
 pub query: String,
 #[serde(default)]
-pub projections: std::collections::HashMap<String, Vec<String>>,
+pub projections: std::collections::HashMap<String, Vec<Projection>>,
 #[serde(default)]
 pub receiver: Option<String>,
 #[serde(default)]
 pub bind_args: Option<ArgBinding>,
 #[serde(default)]
 pub expect: Vec<PatternExpect>,
+}
+
+pub enum Projection {
+Str,
+Strs,
+ContentSpan,
+Shape,
+SubParams,
+CallableEdge,
+List,
+IsPackageReceiver,
+Args,
+Elements,
+CallArgs,
+RefSubName,
+CallName,
+Isa,
 }
 
 pub struct ArgBinding {

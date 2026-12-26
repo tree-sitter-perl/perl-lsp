@@ -264,7 +264,7 @@ fn plugin_diagnostic_lint_end_to_end() {
         "one lint per p/np call, none for print; got {:?}",
         fa.plugin.diagnostics
     );
-    assert_eq!(fa.plugin.diagnostics[0].severity, "info");
+    assert_eq!(fa.plugin.diagnostics[0].severity, crate::model::file_analysis::LintSeverity::Info);
     assert!(fa.plugin.diagnostics[0].message.contains("`p`"));
 
     // The gate: same calls in a file that never imports DDP stay silent
@@ -326,7 +326,7 @@ impl QueuePlugin {
                 .into(),
                 projections: {
                     let mut m = std::collections::HashMap::new();
-                    m.insert("task".to_string(), vec!["str".to_string()]);
+                    m.insert("task".to_string(), vec![crate::build::plugin::Projection::Str]);
                     m
                 },
                 receiver: None,
