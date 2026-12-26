@@ -2986,3 +2986,28 @@ fn a_push_reads_a_container_nested_in_its_value_before_it_edits() {
     let t = fa.sub_return_type_at_arity("t", None).expect("typed");
     assert_eq!(format_type_shape(&t), "Sequence<Numeric, Sequence<Numeric|…, unknown…>>");
 }
+
+/// Each spelling of "is this value of that class?" says so of what it asked
+/// about where it holds.
+#[test]
+fn every_spelling_of_an_instance_test_narrows_what_it_asks_about() {
+    for (test, holds) in [
+        ("$x->isa('Foo')", "Foo"),
+        ("UNIVERSAL::isa($x, 'Foo')", "Foo"),
+        ("UNIVERSAL::isa($x => 'Foo')", "Foo"),
+        ("UNIVERSAL::isa $x, 'Foo'", "Foo"),
+        ("$x isa Foo", "Foo"),
+        ("$x isa 'Foo'", "Foo"),
+        ("$x isa __PACKAGE__", "Bar"),
+        // As a function it asks what a reference refers to as well.
+        ("UNIVERSAL::isa($x, 'ARRAY')", "ArrayRef"),
+        // A class of that name, as a method.
+        ("$x->isa('ARRAY')", "ARRAY"),
+        // A constant's name, whose value is not read here.
+        ("$x->isa(FOO)", "unknown"),
+    ] {
+        let fa = build_fa(&format!("package Bar;\nuse feature 'isa';\nsub f {{ my ($x) = @_;\nif ({test}) {{\n1 }} }}\n"));
+        let got = fa.inferred_type_via_bag("$x", Point::new(4, 0)).as_ref().map(crate::model::file_analysis::format_inferred_type);
+        assert_eq!(got.as_deref(), Some(holds), "{test}");
+    }
+}

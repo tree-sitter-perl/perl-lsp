@@ -364,7 +364,7 @@ fn completion_items_untyped(
     // (e.g. Minion's arg-0 task-name completion: pure tasks, no
     // Minion instance-method firehose).
     if let Some(qctx) = cursor_context::build_plugin_query_context(analysis, tree, source.as_bytes(), point, Some(module_index)) {
-        let registry = crate::build::plugin::default_plugin_registry();
+        let registry = crate::build::plugin::plugin_registry(crate::model::conventions::PERL_LANGUAGE);
         let (uses, parents) = analysis.trigger_view_at(point);
         let query = crate::build::plugin::TriggerQuery {
             package_uses: &uses,
