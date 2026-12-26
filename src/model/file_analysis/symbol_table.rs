@@ -27,6 +27,12 @@ pub struct SymbolTable {
     #[serde(default)]
     base_count: usize,
 
+    /// Whether a callable declared again replaces the one before
+    /// (`settle_declarations`); overloads where not. From then on the table
+    /// settles a name itself whenever a declaration of it comes or goes.
+    #[serde(default)]
+    last_wins: bool,
+
     #[serde(skip, default)]
     evicted: bool,
 
@@ -248,6 +254,19 @@ impl Declaration {
             && (earlier.rank == InstalledAt::Never
                 || (!self.sometimes && (self.within.is_none() || self.within == earlier.within)))
     }
+}
+
+/// How each of one name's declarations stands once all are made.
+fn standing(mut found: Vec<Declaration>) -> Vec<(SymbolId, SymbolFlags)> {
+    found.sort_by_key(|d| (d.rank, d.at.start, d.id));
+    let held = |i: usize| !found[i + 1..].iter().any(|later| later.replaces(&found[i]));
+    let Some(first) = (0..found.len()).find(|&i| held(i)) else { return Vec::new() };
+    let stands = |i: usize| match held(i) {
+        false => SymbolFlags::REPLACED,
+        true if found[i].at != found[first].at => SymbolFlags::ALTERNATE,
+        true => SymbolFlags::empty(),
+    };
+    (0..found.len()).map(|i| (found[i].id, stands(i))).collect()
 }
 
 /// What the index files a symbol under that `SymbolTable::edit` may move.
@@ -497,55 +516,57 @@ impl SymbolTable {
     /// may take over from (`SymbolFlags::ALTERNATE`). What one declaration
     /// mints under one name (a `has`'s getter and writer) stands together.
     ///
-    /// Answers the names more than one declaration may hold: the callable
-    /// that answers for each, then its alternates. A language whose
-    /// same-named callables are overloads never asks.
-    pub fn settle_declarations(&mut self, scopes: &[Scope]) -> Vec<(SymbolId, Vec<SymbolId>)> {
+    /// A language whose same-named callables are overloads never asks.
+    pub fn settle_declarations(&mut self, scopes: &[Scope]) {
         self.touched();
+        self.last_wins = true;
         let mut names: HashMap<(Option<&str>, &str), Vec<Declaration>> = HashMap::new();
         for s in self.every() {
             if let Some(d) = Declaration::of(s, scopes) {
                 names.entry((s.package.as_deref(), s.name.as_str())).or_default().push(d);
             }
         }
-        let mut standing: Vec<(SymbolId, SymbolFlags)> = Vec::new();
-        let mut shared: Vec<(SymbolId, Vec<SymbolId>)> = Vec::new();
-        for mut found in names.into_values() {
-            found.sort_by_key(|d| (d.rank, d.at.start, d.id));
-            let holds = |i: usize| !found[i + 1..].iter().any(|later| later.replaces(&found[i]));
-            let held: Vec<usize> = (0..found.len()).filter(|&i| holds(i)).collect();
-            let first = held[0];
-            let mut alternates = Vec::new();
-            for (i, d) in found.iter().enumerate() {
-                let flags = if !held.contains(&i) {
-                    SymbolFlags::REPLACED
-                } else if d.at != found[first].at {
-                    alternates.push(d.id);
-                    SymbolFlags::ALTERNATE
-                } else {
-                    SymbolFlags::empty()
-                };
-                standing.push((d.id, flags));
-            }
-            if !alternates.is_empty() {
-                shared.push((found[first].id, alternates));
-            }
-        }
+        let standing: Vec<_> = names.into_values().flat_map(standing).collect();
+        self.stand(standing);
+    }
+
+    /// `settle_declarations` for one name, after a declaration of it came
+    /// or went.
+    fn settle_name(&mut self, name: &str, package: Option<&str>, scopes: &[Scope]) {
+        self.touched();
+        let found = self.callables_in(name, package).filter_map(|s| Declaration::of(s, scopes)).collect();
+        self.stand(standing(found));
+    }
+
+    fn stand(&mut self, standing: Vec<(SymbolId, SymbolFlags)>) {
+        self.touched();
         const STANDS: SymbolFlags = SymbolFlags::REPLACED.union(SymbolFlags::ALTERNATE);
         for (id, now) in standing {
             if self.symbols[id.0 as usize].flags & STANDS != now {
                 self.edit(id, |s| *s.flags = (*s.flags - STANDS) | now);
             }
         }
-        shared.sort_unstable_by_key(|(id, _)| *id);
-        shared
     }
 
-    /// Append a symbol and index it.
-    pub fn push(&mut self, s: Symbol) {
+    /// Each callable that may hold a name another answers for, after the one
+    /// that answers.
+    pub fn alternates(&self) -> Vec<(SymbolId, SymbolId)> {
+        self.every()
+            .filter(|s| s.flags.contains(SymbolFlags::ALTERNATE))
+            .filter_map(|s| Some((self.callables_in(&s.name, s.package.as_deref()).next()?.id, s.id)))
+            .collect()
+    }
+
+    /// Append a symbol and index it. `scopes` are the file's: in a settled
+    /// table a callable takes its place among its name's declarations here.
+    pub fn push(&mut self, s: Symbol, scopes: &[Scope]) {
         self.touched();
+        let declared = (self.last_wins && Declaration::of(&s, scopes).is_some()).then(|| (s.name.clone(), s.package.clone()));
         self.symbols.push(s);
         self.index(self.symbols.len() - 1);
+        if let Some((name, package)) = declared {
+            self.settle_name(&name, package.as_deref(), scopes);
+        }
     }
 
     fn index(&mut self, i: usize) {
@@ -1041,11 +1062,16 @@ impl SymbolTable {
     }
 
     /// Drop everything enrichment appended, restoring the build-time prefix.
-    pub fn truncate_to_baseline(&mut self) {
+    pub fn truncate_to_baseline(&mut self, scopes: &[Scope]) {
         self.touched();
         if self.symbols.len() > self.base_count {
-            self.symbols.truncate(self.base_count);
+            let dropped = self.symbols.split_off(self.base_count);
             self.rebuild_indices();
+            // What a dropped callable stood in front of answers again.
+            let last_wins = self.last_wins;
+            for s in dropped.iter().filter(|s| last_wins && Declaration::of(s, scopes).is_some()) {
+                self.settle_name(&s.name, s.package.as_deref(), scopes);
+            }
         }
     }
 
@@ -1170,7 +1196,7 @@ impl FileAnalysis {
         }
         for mut s in symbols {
             s.id = SymbolId(self.symbols.len() as u32);
-            self.symbols.push(s);
+            self.symbols.push(s, &self.scopes);
         }
         self.symbols.seal_baseline();
         self.seal_witness_baseline();

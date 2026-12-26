@@ -448,9 +448,6 @@ struct Builder<'a> {
     glob_aliases: Vec<(SymbolId, GlobSource)>,
     /// Every sub a glob installs (`join_alternates`).
     glob_installs: std::collections::HashSet<SymbolId>,
-    /// The names more than one declaration may hold, each as the callable
-    /// that answers for it and the rest (`SymbolTable::settle_declarations`).
-    alternates: Vec<(SymbolId, Vec<SymbolId>)>,
     /// Whether `settle_declarations` ran: which sub a name runs is known.
     declarations_settled: bool,
     /// What each `has` accessor pair says of its class's member, by the

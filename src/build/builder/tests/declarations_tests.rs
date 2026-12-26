@@ -111,6 +111,24 @@ fn accessors_minted_through_another_files_base_answer_as_the_last_written() {
     }
 }
 
+/// A symbol that joins a settled table takes its name over there and then,
+/// and gives it back when it is dropped: here a relationship that is one
+/// only while the base's file is known.
+#[test]
+fn a_name_goes_back_to_the_sub_an_undone_declaration_replaced() {
+    let idx = ModuleIndex::new_for_test();
+    let base = build_fa("package My::Base;\nuse base 'DBIx::Class::Core';\n1;\n");
+    idx.register_workspace_module("/tmp/declarations_undone_base.pm".into(), Arc::new(base));
+    let mut fa = build_fa(&format!("package Cd;\nuse base 'My::Base';\nsub x {{ 1 }}\n{RELATION}1;\n"));
+    assert_eq!(answers_on(&fa, "Cd"), 2);
+    fa.enrich_imported_types_with_keys(Some(&idx));
+    assert_eq!(answers_on(&fa, "Cd"), 3);
+    fa.enrich_imported_types_with_keys(None);
+    assert_eq!(answers_on(&fa, "Cd"), 2);
+    let sub = fa.symbols().callables_in("x", Some("Cd")).next().unwrap();
+    assert!(!sub.flags.stands_behind());
+}
+
 /// `no warnings` says a second definition is meant; a list says so only by
 /// naming `redefine`, and `use warnings` takes it back.
 #[test]

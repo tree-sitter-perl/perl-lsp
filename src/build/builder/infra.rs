@@ -323,7 +323,10 @@ impl<'a> Builder<'a> {
         // calls this" and "this is called on the class" with names and
         // nothing else, so the conventions are read here, at the mint, and
         // consumers ask the flags.
-        let flags = crate::model::conventions::sub_flags(kind, &name, &detail);
+        let mut flags = crate::model::conventions::sub_flags(kind, &name, &detail);
+        if self.declarations_settled && matches!(kind, SymKind::Sub | SymKind::Method) {
+            flags |= self.installed_when(span);
+        }
         // Every symbol attaches to the current lexical scope. Package
         // context lives separately in `namespace_ranges`; the variable
         // resolver gates `our` decls by package match at lookup time
@@ -349,7 +352,7 @@ impl<'a> Builder<'a> {
             // reads them. No pack-minted arity here.
             arity: None,
             in_force: None,
-        });
+        }, &self.scopes);
         id
     }
 

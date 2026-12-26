@@ -446,7 +446,6 @@ fn build_pass(
         consts: Default::default(),
         glob_aliases: Vec::new(),
         glob_installs: Default::default(),
-        alternates: Vec::new(),
         declarations_settled: false,
         accessor_unions: Vec::new(),
         declared_constants: std::collections::HashMap::new(),
@@ -1105,7 +1104,7 @@ impl<'a> Builder<'a> {
         for (id, when) in when {
             self.symbols.edit(id, |s| *s.flags |= when);
         }
-        self.alternates = self.symbols.settle_declarations(&self.scopes);
+        self.symbols.settle_declarations(&self.scopes);
         self.declarations_settled = true;
     }
 
@@ -1117,21 +1116,19 @@ impl<'a> Builder<'a> {
     fn join_alternates(&mut self) {
         use crate::model::witnesses::{Effect, Ends, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
         let every = super::ArmDemand::runs(crate::model::witnesses::DemandSet::ALL);
-        for (held, others) in std::mem::take(&mut self.alternates) {
+        for (held, other) in self.symbols.alternates() {
             let arms = WitnessAttachment::SymbolReturnArm(held);
             if self.glob_installs.contains(&held) && self.bag.iter_attachment(&arms).next().is_none() {
                 self.push_return_arm(held, self.symbols[held.0 as usize].span, crate::model::witnesses::StatedType::unknown().into(), every);
             }
-            for other in others {
-                let span = self.symbols[other.0 as usize].span;
-                self.push_return_arm(held, span, WitnessPayload::Edge(WitnessAttachment::Symbol(other)), every);
-                self.push_witness(Witness {
-                    attachment: WitnessAttachment::SymbolEffects(held),
-                    source: WitnessSource::Builder("glob_install".into()),
-                    payload: WitnessPayload::Effect(Effect::Ends(Ends::all())),
-                    span,
-                });
-            }
+            let span = self.symbols[other.0 as usize].span;
+            self.push_return_arm(held, span, WitnessPayload::Edge(WitnessAttachment::Symbol(other)), every);
+            self.push_witness(Witness {
+                attachment: WitnessAttachment::SymbolEffects(held),
+                source: WitnessSource::Builder("glob_install".into()),
+                payload: WitnessPayload::Effect(Effect::Ends(Ends::all())),
+                span,
+            });
         }
     }
 

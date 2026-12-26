@@ -3326,7 +3326,7 @@ fn whole_table_reads_are_listed() {
             ("model/file_analysis/outline.rs", 5, "once per listing"),
             ("model/file_analysis/queries.rs", 4, "once per file, for a pass or a listing"),
             ("model/file_analysis/ref_table.rs", 1, "its test spelling"),
-            ("model/file_analysis/symbol_table.rs", 7, "an index over the table, its settling once per build and per gated enrichment, or its test spelling"),
+            ("model/file_analysis/symbol_table.rs", 8, "an index over the table, its settling and its alternates once per build, or its test spelling"),
             ("model/file_analysis/type_hints.rs", 1, "once per listing"),
             ("model/surface.rs", 4, "once per projection"),
             ("model/witnesses/comes_back.rs", 1, "once per solve of a file's ends"),

@@ -245,13 +245,10 @@ impl FileAnalysis {
         let built = self.symbols.len();
         let mint = self.mint_gated(|i| verdicts.get(i).copied().unwrap_or(GateVerdict::Held));
         for sym in mint.symbols {
-            self.symbols.push(sym);
+            self.symbols.push(sym, &self.scopes);
         }
         // Where a minted callable takes its name over from one the build
-        // declared, the name's member answers with it. Settled whether or
-        // not anything fired: an earlier enrichment may have settled this
-        // copy with other gates open.
-        self.symbols.settle_declarations(&self.scopes);
+        // declared, the name's member answers with it.
         let mut answers: Vec<Witness> = Vec::new();
         for sym in self.symbols.since(built) {
             let callable = matches!(sym.kind, SymKind::Method | SymKind::Sub) && !sym.flags.stands_behind();
@@ -423,7 +420,7 @@ impl FileAnalysis {
         // accumulate duplicates. Enrichment pushes Variable witnesses
         // via `push_type_constraint` and synthetic symbols + witnesses
         // for imported-hash-key completion.
-        self.symbols.truncate_to_baseline();
+        self.symbols.truncate_to_baseline(&self.scopes);
         self.witnesses.truncate(self.base_witness_count);
         self.refs.truncate_to_baseline();
 
