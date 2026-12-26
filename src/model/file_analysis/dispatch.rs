@@ -1413,6 +1413,9 @@ pub struct GatedSymbol {
     /// onto the minted `Symbol` at apply time.
     #[serde(default)]
     pub presentation: Presentation,
+    /// When its site installs it (`SymbolTable::settle_declarations`).
+    #[serde(default)]
+    pub installed: SymbolFlags,
     /// Explicit owning class (`EmitAction::Method.on_class`); when `None` the
     /// symbol is keyed under the emission's match-site package.
     pub on_class: Option<String>,

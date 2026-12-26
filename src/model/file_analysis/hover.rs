@@ -165,7 +165,7 @@ impl FileAnalysis {
                     )
                 ))
             }
-            Some(MethodResolution::CrossFile { ref class, ref def_module, .. }) => {
+            Some(MethodResolution::CrossFile { ref class, ref def_module, member: ref mname, .. }) => {
                 let idx = module_index?;
                 // Bridged helper lives in `def_module`; real inherited method
                 // in `class`'s own module. Either name maps to a SET of files —

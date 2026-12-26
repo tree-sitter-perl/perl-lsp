@@ -795,6 +795,19 @@ pub(crate) fn map_pass_value(call: Node) -> Option<Node> {
     last.elements().next()
 }
 
+/// The test a `grep BLOCK LIST` keeps an element by: the block's last
+/// expression. `None` for a `map`, and for `grep EXPR, LIST`, whose
+/// expression opens no scope to bind `$_` in.
+/// TODO(expression-callback-topic), owner: the false-warnings thread. `$_` in
+/// `map EXPR, LIST` and `grep EXPR, LIST` reads the `$_` around the call,
+/// where Perl reads the list's element: the expression needs a scope of its
+/// own, as the block has.
+pub(crate) fn grep_test(call: Node) -> Option<Node> {
+    let grep = call.is(Kind::MapGrepExpression) && call.child(0).is_some_and(|word| word.kind() == "grep");
+    let block = call.field(Field::Callback).filter(|c| grep && c.is(Kind::Block));
+    block.and(map_pass_value(call))
+}
+
 /// `\my @z` names the declared variable, not the declaration.
 pub(crate) fn refgen_operand(refgen: Node) -> Option<RefgenOperand> {
     let operand = refgen.elements().next()?;
