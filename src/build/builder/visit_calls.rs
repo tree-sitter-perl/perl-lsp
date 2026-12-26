@@ -1706,6 +1706,7 @@ impl<'a> Builder<'a> {
                 Some(head.then(&self.string_in(expr.field(Field::Right)?, choices)?))
             }
             (None, Kind::Scalar) => self.scalar_in(expr, choices),
+            (None, Kind::Func0opCallExpression) => self.token_class(expr).map(KnownText::package),
             (None, Kind::Array | Kind::Hash | Kind::Bareword) => {
                 choices.pick(text()?, || self.resolve_constant_strings(text().unwrap_or(""), expr).unwrap_or_default())
             }

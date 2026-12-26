@@ -54,6 +54,11 @@ impl KnownText {
         Some(KnownText(node.utf8_text(src).ok().filter(|_| is_word)?.to_string()))
     }
 
+    /// What `__PACKAGE__` says where `name` is the package.
+    pub(crate) fn package(name: String) -> KnownText {
+        KnownText(name)
+    }
+
     /// A word of a `qw` list.
     pub(super) fn listed(word: &str) -> KnownText {
         KnownText(word.to_string())
