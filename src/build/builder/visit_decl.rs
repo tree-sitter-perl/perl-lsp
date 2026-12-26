@@ -115,7 +115,10 @@ impl<'a> Builder<'a> {
                     self.push_scope(ScopeKind::Block, node, None);
                     self.bind_callback_topics(node);
                     self.declare_caught(node);
-                    self.walk_block_package_scoped_then(node, |b| { b.pop_scope(); });
+                    self.walk_block_package_scoped_then(node, move |b| {
+                        b.keep_passed_element(node);
+                        b.pop_scope();
+                    });
                     return;
                 }
                 self.add_fold_range(node);
