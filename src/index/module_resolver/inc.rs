@@ -50,8 +50,8 @@ impl Parse {
 /// (`IndexCore::restamp_placed`); otherwise take each from its current row
 /// (`rows`) or parse it, keep what the tier may hold
 /// (`IndexCore::tier_providers`), persist those path-keyed, and land them
-/// (`IndexCore::land_providers`). `strip` is the eviction switch; a copy
-/// strips only once its row is on disk.
+/// (`IndexCore::land_providers`). With `strip`, a copy
+/// strips once its row is on disk.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn land_module(
     core: &IndexCore,
@@ -66,21 +66,17 @@ pub(crate) fn land_module(
     let located = located_as(map, module_name);
     if let Some(held) = core.restamp_placed(&located, module_name, map_gen) {
         core.place_members(map, module_name, &located, map_gen);
-        return Landing { whole: None, stored: Some(held), returned: Vec::new() };
+        return Landing { whole: None, stored: Some(held) };
     }
     let parsed = parse_providers(module_name, located.clone(), parse, prepared, rows);
     let whole = core.tier_providers(parsed);
-    let (persisted, mut surfaces) = match &whole {
+    let (persisted, surfaces) = match &whole {
         Some(providers) => persist_providers(rows, providers),
         None => (false, Default::default()),
     };
-    let returned = match (&whole, crate::model::witnesses::eager_deps()) {
-        (Some(w), true) => returned_classes(w, &mut surfaces),
-        _ => Vec::new(),
-    };
     let stored = core.land_providers(module_name, whole.clone(), persisted, surfaces, strip, map_gen, PlacedAs::Identity, parse.door());
     core.place_members(map, module_name, &located, map_gen);
-    Landing { whole, stored, returned }
+    Landing { whole, stored }
 }
 
 /// THE landing of one file the map loads by path (`Ask::File`: Composer's
@@ -125,48 +121,23 @@ pub(crate) fn land_file(
     let Some(((first, first_as), rest)) = names.split_first() else {
         return Landing::default();
     };
-    let (persisted, mut surfaces) = persist_providers(rows, &whole);
-    let returned = match crate::model::witnesses::eager_deps() {
-        true => returned_classes(&whole, &mut surfaces),
-        false => Vec::new(),
-    };
+    let (persisted, surfaces) = persist_providers(rows, &whole);
     let stored = core.land_providers(first, Some(whole.clone()), persisted, surfaces, strip, map_gen, *first_as, parse.door());
     for (name, placed_as) in rest {
         core.place_name(path, name, *placed_as, 0, map_gen);
     }
-    Landing { whole: Some(whole), stored, returned }
+    Landing { whole: Some(whole), stored }
 }
 
 /// What one landing hands its caller: the whole copies (what a descent
 /// reads — the strip drops the bag; `None` for a restamp, whose descent was
-/// asked when it first landed), the stored ones, and, under
-/// `PERL_LSP_EAGER_DEPS` only, the classes the landed files' callables
-/// return (`Surface::returned_classes`). Otherwise a returned class is asked
-/// by the read that reaches it (`ModuleIndex::get_cached`).
+/// asked when it first landed) and the stored ones. A class a landed
+/// file's callable returns is asked by the read that reaches it
+/// (`ModuleIndex::get_cached`).
 #[derive(Default)]
 pub(crate) struct Landing {
     pub(crate) whole: Option<Providers>,
     pub(crate) stored: Option<Providers>,
-    pub(crate) returned: Vec<String>,
-}
-
-/// The classes a landing's files return, read off each file's surface: the
-/// one its row describes, else projected from the whole copy here, once,
-/// and handed on for the landing to record. A lexical sub is no part of a
-/// surface, so its stated return is asked of the copy itself.
-fn returned_classes(whole: &Providers, surfaces: &mut crate::index::module_index::Surfaces) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for m in whole {
-        if !surfaces.contains_key(&m.path) && !m.analysis.bag_is_evicted() {
-            crate::util::ghost_stats::count("dependency.surface_projected");
-            surfaces.insert(m.path.clone(), crate::model::surface::Surface::project_at(&m.analysis, crate::model::surface::SurfaceDepth::of_dependency()));
-        }
-        if let Some(s) = surfaces.get(&m.path) {
-            out.extend(s.returned_classes().map(str::to_string));
-        }
-        out.extend(stated_return_classes(&m.analysis, StatedSubs::Lexical));
-    }
-    out
 }
 
 /// Persist each file of a landing, keeping the surface each row describes
@@ -295,7 +266,7 @@ pub(super) fn parse_one_provider(
             return Some(Arc::new(CachedModule::new(path, Arc::new(analysis))));
         }
     };
-    let bench = std::env::var_os("PERL_LSP_BENCH").is_some();
+    let bench = crate::util::settings::Instrument::Bench.on();
     let bench_start = if bench { Some(std::time::Instant::now()) } else { None };
 
     let metadata = std::fs::metadata(&path).ok()?;

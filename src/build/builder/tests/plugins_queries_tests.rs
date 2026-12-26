@@ -282,15 +282,7 @@ $app->helper('admin.users.purge' => sub { my ($c, $force) = @_; });
     // `_Helper::admin::users` proxy class name — the plugin
     // declared the return type opaque.
     let users_cand = candidates.iter().find(|c| c.label == "users").unwrap();
-    assert!(
-        !users_cand
-            .detail
-            .as_deref()
-            .unwrap_or("")
-            .contains("_Helper"),
-        "opaque_return must hide the proxy class from detail: {:?}",
-        users_cand.detail,
-    );
+    assert_eq!(users_cand.detail, Some("".into()), "opaque_return must hide the proxy class from detail");
 
     // 3. Two levels in — `$app->admin->users` → the innermost proxy.
     let users_proxy = fa

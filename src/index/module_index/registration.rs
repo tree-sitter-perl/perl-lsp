@@ -228,19 +228,14 @@ pub(super) fn sweep_probes_for(core: u64, stamp: u64) -> Option<(Arc<CoreProbes>
 
 /// Opens the sweep-wide row-probe store; drops it on drop.
 /// `PERL_LSP_SWEEP_PROBE_MEMO_ENTRIES` caps admitted entries per index
-/// (default 1M, ~200 B each; 0 leaves it closed — the A/B control).
+/// (default 1M, ~200 B each).
 pub struct SweepProbeGuard(());
 
 impl SweepProbeGuard {
     pub fn open() -> Self {
-        let cap = std::env::var("PERL_LSP_SWEEP_PROBE_MEMO_ENTRIES")
-            .ok()
-            .and_then(|v| v.parse::<usize>().ok())
-            .unwrap_or(1_000_000);
-        if cap != 0 {
-            if let Ok(mut slot) = SWEEP_PROBES.write() {
-                *slot = Some(SweepProbes { cap, cores: DashMap::new() });
-            }
+        let cap = crate::util::settings::Cap::SweepProbes.or_stock(1_000_000);
+        if let Ok(mut slot) = SWEEP_PROBES.write() {
+            *slot = Some(SweepProbes { cap, cores: DashMap::new() });
         }
         SweepProbeGuard(())
     }
@@ -283,25 +278,19 @@ static SWEEP_PROVIDERS: std::sync::RwLock<Option<SweepProviders>> =
     std::sync::RwLock::new(None);
 
 /// Opens the shared provider cache for one batch sweep; drops it on drop.
-/// `PERL_LSP_SWEEP_PROVIDER_CACHE_MB` sizes it (default 1024; 0 disables,
-/// which leaves the per-file memo path in sole effect — the A/B control).
+/// `PERL_LSP_SWEEP_PROVIDER_CACHE_MB` sizes it (default 1024).
 pub struct SweepProviderGuard(());
 
 impl SweepProviderGuard {
     pub fn open() -> Self {
-        let mb = std::env::var("PERL_LSP_SWEEP_PROVIDER_CACHE_MB")
-            .ok()
-            .and_then(|v| v.parse::<u64>().ok())
-            .unwrap_or(1024);
-        if mb != 0 {
-            if let Ok(mut slot) = SWEEP_PROVIDERS.write() {
-                *slot = Some(SweepProviders {
-                    stamp: std::sync::atomic::AtomicU64::new(u64::MAX),
-                    map: DashMap::new(),
-                    bytes: std::sync::atomic::AtomicU64::new(0),
-                    budget: mb * 1024 * 1024,
-                });
-            }
+        let budget = crate::util::settings::Cap::SweepProviders.bytes_or_stock(1024) as u64;
+        if let Ok(mut slot) = SWEEP_PROVIDERS.write() {
+            *slot = Some(SweepProviders {
+                stamp: std::sync::atomic::AtomicU64::new(u64::MAX),
+                map: DashMap::new(),
+                bytes: std::sync::atomic::AtomicU64::new(0),
+                budget,
+            });
         }
         SweepProviderGuard(())
     }
@@ -365,27 +354,20 @@ impl SweepProviders {
 }
 
 /// Opens the sweep-wide verdict store; closes (and drops it) on drop.
-/// `PERL_LSP_NO_SWEEP_ANSWERS=1` leaves it closed — the A/B control.
 pub struct SweepAnswerGuard(());
 
 impl SweepAnswerGuard {
     pub fn open() -> Self {
-        static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        let off = *OFF.get_or_init(|| {
-            std::env::var("PERL_LSP_NO_SWEEP_ANSWERS").as_deref() == Ok("1")
-        });
-        if !off {
-            if let Ok(mut slot) = SWEEP_ANSWERS.write() {
-                *slot = Some(SweepAnswers {
-                    // Sentinel: the first access stamps the real shape and
-                    // clears, so an open never inherits a stale world.
-                    stamp: std::sync::atomic::AtomicU64::new(u64::MAX),
-                    map: DashMap::new(),
-                    nodes: dashmap::DashSet::new(),
-                    bytes: std::sync::atomic::AtomicUsize::new(0),
-                    cap: crate::index::cache_policy::sweep_answers_cap(),
-                });
-            }
+        if let Ok(mut slot) = SWEEP_ANSWERS.write() {
+            *slot = Some(SweepAnswers {
+                // Sentinel: the first access stamps the real shape and
+                // clears, so an open never inherits a stale world.
+                stamp: std::sync::atomic::AtomicU64::new(u64::MAX),
+                map: DashMap::new(),
+                nodes: dashmap::DashSet::new(),
+                bytes: std::sync::atomic::AtomicUsize::new(0),
+                cap: crate::index::cache_policy::sweep_answers_cap(),
+            });
         }
         SweepAnswerGuard(())
     }
@@ -404,21 +386,12 @@ pub struct SweepMemoGuard(());
 
 impl SweepMemoGuard {
     pub fn open(subject: &std::path::Path) -> Self {
-        // `PERL_LSP_NO_SWEEP_MEMO=1` leaves the memo closed: the A/B control,
-        // and the escape hatch if a sweep ever turns out not to be a
-        // consistent world.
-        static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        let off = *OFF.get_or_init(|| {
-            std::env::var("PERL_LSP_NO_SWEEP_MEMO").as_deref() == Ok("1")
+        SWEEP_MEMO.with(|c| {
+            *c.borrow_mut() = Some(SweepMemo {
+                subject: subject.to_path_buf(),
+                ..SweepMemo::default()
+            })
         });
-        if !off {
-            SWEEP_MEMO.with(|c| {
-                *c.borrow_mut() = Some(SweepMemo {
-                    subject: subject.to_path_buf(),
-                    ..SweepMemo::default()
-                })
-            });
-        }
         SweepMemoGuard(())
     }
 }
@@ -434,6 +407,7 @@ impl ModuleIndex {
     /// `IndexCore::land_providers`, the one spelling shared
     /// with the resolver thread. CLI/test copies stay whole (`persisted:
     /// false` — nothing was written here, so the strip has no license).
+    #[cfg(test)]
     pub fn insert_cache(&self, module_name: &str, cached: Option<Arc<CachedModule>>) {
         self.insert_cache_providers(module_name, cached.map(|c| vec![c]));
     }
@@ -441,6 +415,7 @@ impl ModuleIndex {
     /// `insert_cache` for a name's WHOLE provider set (`@INC` order). The
     /// single-copy front door above is this one with a one-element set —
     /// there is no separate one-provider path.
+    #[cfg(test)]
     pub fn insert_cache_providers(&self, module_name: &str, providers: Option<Providers>) {
         let door = FrontDoor::of(crate::build::language_driver::LanguageRegistry::served());
         self.core.land_providers(
@@ -475,7 +450,7 @@ impl ModuleIndex {
     }
 
     /// `land_module` through a pack language's door.
-    #[cfg(test)]
+    #[cfg(all(test, any(feature = "php", feature = "python")))]
     pub fn land_pack_module(
         &self,
         map: &crate::build::dependency_map::DependencyMap,
@@ -488,7 +463,7 @@ impl ModuleIndex {
     }
 
     /// `land_file` through a pack language's door.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "php"))]
     pub fn land_pack_file(
         &self,
         map: &crate::build::dependency_map::DependencyMap,
@@ -554,18 +529,14 @@ impl ModuleIndex {
         // candidate paths through `cached_by_path`, and packageless files
         // (Mojolicious::Lite entrypoints) exist ONLY here.
         self.core.all_files.insert(cached.path.clone(), cached.clone());
-        if !names.is_empty() {
-            // Whole copy: the feed inside the rebuild records the name list.
-            self.core.edges.record_names(&cached.path, &analysis);
-        }
+        // A whole copy: the feed inside the adoption records its name list.
         self.adopt_workspace_candidate(cached, names, prev);
         sd
     }
 
     /// Adopt `cached` as a definition candidate for every package name it
-    /// declares (`names`, extracted from the WHOLE analysis pre-strip), then
-    /// rebuild the name-keyed registrations for every affected name — the
-    /// declared set plus any a previous registration of the same path
+    /// declares (`names`, extracted from the WHOLE analysis pre-strip), and
+    /// take it back from every name a previous registration of the same path
     /// declared and this one dropped (`prev`, what recording `names`
     /// replaced). Perl's package relation is
     /// name → MANY files (a package reopens anywhere), so the candidate
@@ -577,60 +548,44 @@ impl ModuleIndex {
         names: Vec<(String, bool)>,
         prev: Option<Vec<(String, bool)>>,
     ) {
-        let mut affected: Vec<String> = names.iter().map(|(n, _)| n.clone()).collect();
-        for (n, _) in prev.into_iter().flatten() {
-            if !affected.contains(&n) {
-                // Declared before, dropped now: the rebuild below sheds it.
-                if let Some(mut v) = self.core.all_defs.get_mut(&n) {
-                    v.remove_path(&cached.path);
-                }
-                self.core.all_defs.remove_if(&n, |_, v| v.is_empty());
-                affected.push(n);
-            }
+        let kept: std::collections::HashSet<&str> = names.iter().map(|(n, _)| n.as_str()).collect();
+        for (dropped, _) in prev.iter().flatten().filter(|(n, _)| !kept.contains(n.as_str())) {
+            self.drop_workspace_candidate(dropped, &cached.path);
         }
         for (name, _) in &names {
-            let mut v = self.core.all_defs.entry(name.clone()).or_default();
-            v.upsert(cached.clone());
+            self.core.all_defs.entry(name.clone()).or_default().upsert(cached.clone());
         }
-        for name in &affected {
-            self.rebuild_name_registration(name);
+        for (name, _) in &names {
+            self.core.edges.feed(name, &cached.path, &cached.analysis, super::FiledUnder::EachPackage);
+            // `get_cached` answers can move here without a registration-gen
+            // mint — the enrichment epoch must move too.
+            self.core.note_shape_change();
+            self.workspace_modules.insert(name.to_string(), ());
+            self.core.settle_slot(name, &cached);
         }
     }
 
-    /// Recompute everything keyed on `name` from the CURRENT candidate set:
-    /// the edge feeds (purge, then one feed per candidate — a sibling
-    /// file's edges survive any one file's re-registration by
-    /// construction), the name-keyed cache winner (`best_candidate`:
-    /// order-independent, smallest-path tie-break), and the workspace-name
-    /// mark. With no candidates left, a workspace-owned slot empties; an
-    /// occupant the workspace never owned (the @INC tier) is left alone.
-    /// Evicted candidates replay their name feeds from the per-path records.
-    fn rebuild_name_registration(&self, name: &str) {
-        // `get_cached` answers can move here without a registration-gen
-        // mint — the enrichment epoch must move too.
+    /// A workspace file no longer declares `name`: take back its candidacy
+    /// and its edges there, and give the slot to a survivor if it held it.
+    /// With no candidates left a workspace-owned slot empties; an occupant the
+    /// workspace never owned (the @INC tier) is left alone.
+    fn drop_workspace_candidate(&self, name: &str, path: &crate::util::canonical_path::CanonicalPath) {
         self.core.note_shape_change();
-        let cands: Vec<Arc<CachedModule>> = self
-            .core
-            .all_defs
-            .get(name)
-            .map(|v| v.to_vec())
-            .unwrap_or_default();
-        self.core.edges.purge_module(name);
-        for c in &cands {
-            self.core.edges.feed(name, &c.path, &c.analysis);
+        if let Some(mut v) = self.core.all_defs.get_mut(name) {
+            v.remove_path(path);
         }
-        if cands.is_empty() {
-            if self.workspace_modules.remove(name).is_some() {
-                // The slot held the last workspace winner; an @INC
-                // re-resolve refills on demand.
-                self.core.clear_slot(name);
+        self.core.all_defs.remove_if(name, |_, v| v.is_empty());
+        self.core.edges.retract(name, path.as_path());
+        if self.core.all_defs.contains_key(name) {
+            self.workspace_modules.insert(name.to_string(), ());
+            if self.core.slot_is_at(name, path) {
+                self.core.derive_slot(name);
             }
-            return;
+        } else if self.workspace_modules.remove(name).is_some() {
+            // The slot held the last workspace winner; an @INC re-resolve
+            // refills on demand.
+            self.core.clear_slot(name);
         }
-        self.workspace_modules.insert(name.to_string(), ());
-        // The relation is shared with the @INC tier; the winner is ranked by
-        // each candidate's role, then by the map.
-        self.core.derive_slot(name);
     }
 
     /// The freshness gate, single-sourced: record `fa`'s span-free surface
@@ -650,7 +605,8 @@ impl ModuleIndex {
     ) -> SurfaceDirty {
         let canon = crate::util::canonical_path::CanonicalPath::resolve(path);
         let depth = self.core.surface_depth_of(&canon);
-        self.record_and_dirty_value(canon.as_path(), crate::model::surface::Surface::project_at(fa, depth), write)
+        let surface = crate::model::surface::Surface::project_at(fa, depth);
+        self.record_and_dirty_value(canon.as_path(), surface, || Some(crate::model::surface::edge_digest(fa)), write)
     }
 
     /// `record_and_dirty` for an ALREADY-projected surface — the open-doc
@@ -660,10 +616,11 @@ impl ModuleIndex {
         &self,
         path: &std::path::Path,
         surface: crate::model::surface::Surface,
+        answers: impl FnOnce() -> Option<u64>,
         write: SurfaceWrite,
     ) -> SurfaceDirty {
         let canon = crate::util::canonical_path::CanonicalPath::resolve(path).into_path_buf();
-        let verdict = self.record_surface_write(&canon, surface, write);
+        let verdict = self.record_surface_write(&canon, surface, answers, write);
         let dirty = match verdict {
             crate::model::surface::SurfaceVerdict::Changed => self.dirty_consumers(&canon),
             _ => Default::default(),
@@ -685,12 +642,14 @@ impl ModuleIndex {
     ) -> crate::model::surface::SurfaceVerdict {
         let canon = crate::util::canonical_path::CanonicalPath::resolve(path);
         let depth = self.core.surface_depth_of(&canon);
-        self.record_surface_value(canon.as_path(), crate::model::surface::Surface::project_at(fa, depth))
+        let surface = crate::model::surface::Surface::project_at(fa, depth);
+        self.record_surface_write(canon.as_path(), surface, || Some(crate::model::surface::edge_digest(fa)), SurfaceWrite::Background)
     }
 
     /// Record an ALREADY-projected surface (the warm-stub path decodes the
     /// persisted projection; the fresh worker projects once and shares it
-    /// with the stub encoder).
+    /// with the stub encoder). There is no whole analysis to compare the
+    /// answers of, so equations that moved read as a change.
     pub fn record_surface_value(
         &self,
         path: &std::path::Path,
@@ -700,26 +659,64 @@ impl ModuleIndex {
         // lands on one key — a fresh/canon split would make every edit
         // look FirstSeen and the gate never fires.
         let canon = crate::util::canonical_path::CanonicalPath::resolve(path).into_path_buf();
-        self.record_surface_write(&canon, surface, SurfaceWrite::Background)
+        self.record_surface_write(&canon, surface, || None, SurfaceWrite::Background)
     }
 
+    /// The freshness write, with both sides' answers worked out where they
+    /// alone can tell whether an edit is one other files see. A first index
+    /// has nothing to compare and solves nothing; the build it recorded is
+    /// solved here, off the copy still registered, so a caller records
+    /// before it replaces that copy or its row.
     fn record_surface_write(
         &self,
         canon: &std::path::Path,
         surface: crate::model::surface::Surface,
+        answers: impl FnOnce() -> Option<u64>,
         write: SurfaceWrite,
     ) -> crate::model::surface::SurfaceVerdict {
-        self.core.record_surface_write(canon, surface, write)
+        use crate::model::surface::SurfaceMark;
+        let mark = SurfaceMark::of(&surface, None);
+        let held = self.core.compared_with(canon, write);
+        let turns = held.is_some_and(|h| h.turns_on_answers(&mark));
+        let known = held.filter(|_| turns).and_then(|h| {
+            h.answers.or_else(|| {
+                let answers = self.registered_answers(canon, h.equations);
+                self.core.learn_answers(canon, &SurfaceMark { answers, ..h });
+                answers
+            })
+        });
+        // A buffer is registered nowhere, so its answers are kept as it is
+        // recorded: the next edit has no copy to work them out from.
+        let answers = (known.is_some() || write == SurfaceWrite::OpenDoc).then(answers).flatten();
+        self.core.record_surface_write(canon, &surface, answers, write)
+    }
+
+    /// What the registered build of `canon` answers, if that is the one
+    /// `equations` stamps and its whole copy can still be had. Another
+    /// process may have written the row since: then nobody can say.
+    fn registered_answers(&self, canon: &std::path::Path, equations: u64) -> Option<u64> {
+        let canon = crate::util::canonical_path::CanonicalPath::resolve(canon);
+        let cached = self.core.all_files.get(&canon).map(|e| Arc::clone(e.value()))?;
+        let whole = match cached.analysis.is_fully_resident() {
+            true => Arc::clone(&cached.analysis),
+            false => self.bag_cache_ref()?.load_unretained(&cached.path, true).ok()?,
+        };
+        let is_it = !whole.bag_is_evicted() && crate::model::surface::equations_of(&whole) == equations;
+        if !is_it {
+            crate::util::ghost_stats::count("surface.held_build_gone");
+        }
+        is_it.then(|| crate::model::surface::edge_digest(&whole))
     }
 
     /// didOpen: the open-doc path owns `path`'s surface record until
     /// `mark_doc_closed` (see `SurfaceWrite`).
     pub fn mark_doc_open(&self, path: &std::path::Path) {
         let canon = crate::util::canonical_path::CanonicalPath::resolve(path).into_path_buf();
-        // `false`: open, but the open-doc lane has recorded nothing yet, so a
+        // Open, but the open-doc lane has recorded nothing yet, so a
         // Background write still lands. A re-open legitimately resets this —
         // `did_close` re-recorded the disk state on the way out.
-        self.core.open_doc_paths.insert(canon, false);
+        let registered = self.core.freshness.mark_of(&canon);
+        self.core.open_doc_paths.insert(canon, super::index_core::OpenDocRecord { recorded: false, registered });
     }
 
     /// didClose: release the record to background writers and reconcile —
@@ -816,16 +813,8 @@ impl ModuleIndex {
         // only overrides for cap-sweep experiments; unset ⇒ the stock bounds.
         static CAPS: std::sync::OnceLock<(usize, usize)> = std::sync::OnceLock::new();
         let &(enriched_cap, enriched_byte_cap) = CAPS.get_or_init(|| {
-            let entries = std::env::var("PERL_LSP_ENRICHED_CAP")
-                .ok()
-                .and_then(|v| v.parse::<usize>().ok())
-                .unwrap_or(64);
-            let bytes = std::env::var("PERL_LSP_ENRICHED_MB")
-                .ok()
-                .and_then(|v| v.parse::<usize>().ok())
-                .map(|mb| mb * 1024 * 1024)
-                .unwrap_or(128 * 1024 * 1024);
-            (entries, bytes)
+            use crate::util::settings::Cap;
+            (Cap::EnrichedEntries.or_stock(64), Cap::EnrichedBytes.bytes_or_stock(128))
         });
         let path = &cached.path;
         let key = self.enrichment_key_memoized(cached);
@@ -865,10 +854,9 @@ impl ModuleIndex {
         // falls back to the raw bag, honestly unenriched. `0` = unbounded.
         static DEPTH_CAP: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
         let depth_cap = *DEPTH_CAP.get_or_init(|| {
-            std::env::var("PERL_LSP_ENRICH_DEPTH")
-                .ok()
-                .and_then(|v| v.parse::<usize>().ok())
-                .map(|v| if v == 0 { usize::MAX } else { v })
+            crate::util::settings::Budget::EnrichDepth
+                .number()
+                .map(|v| if v == 0 { usize::MAX } else { v as usize })
                 .unwrap_or(4)
         });
         // Depth distribution of the builds that DO run — the measurement
@@ -932,7 +920,7 @@ impl ModuleIndex {
             let mut h = std::collections::hash_map::DefaultHasher::new();
             ("enriched", path, key).hash(&mut h);
             h.finish()
-        });
+        }, crate::util::query_budget::Walk::Whole);
         // Cycle-tainted: some dep declined mid-enrich (mutual imports), so
         // this copy baked a RAW view of that dep. Caching it would serve
         // the degraded answer until an unrelated surface change; serving
@@ -1043,7 +1031,7 @@ impl ModuleIndex {
             }
         }
         let key = crate::util::ghost_stats::timed("enrichment_key.compute", || {
-            self.enrichment_key(cached)
+            self.enrichment_key(cached, epoch)
         });
         if self.enrichment_epoch() == epoch {
             // One overwritten-in-place entry per consulted path: bounded by
@@ -1083,7 +1071,82 @@ impl ModuleIndex {
         }
     }
 
-    fn enrichment_key(&self, cached: &Arc<CachedModule>) -> u64 {
+    /// The files that extend `class`: a call on a class's own receiver runs
+    /// their overrides, so whoever reads the class reads them.
+    fn push_children(&self, class: &str, into: &mut Vec<String>) {
+        if let Some(children) = self.core.edges.children.get(class) {
+            into.extend(children.iter().cloned());
+        }
+    }
+
+    /// What the name `dep` puts on the key of every file whose walk reaches
+    /// it, and whom the walk reaches through it. Kept for the epoch, as the
+    /// key is and under its rule (`enrichment_key_memoized`): the walks of a
+    /// project's files reach mostly the same names.
+    fn key_share(&self, dep: &str, epoch: u64) -> Arc<super::KeyShare> {
+        if let Some(kept) = self.key_shares.get(dep) {
+            if kept.epoch == epoch {
+                return kept.clone();
+            }
+        }
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        let mut reads: Vec<String> = Vec::new();
+        dep.hash(&mut h);
+        self.hash_relations_for(dep, &mut h);
+        self.push_children(dep, &mut reads);
+        // EVERY candidate file of the dep rides the key — a losing
+        // file's re-registration must move consumers' keys too
+        // (over-invalidation, never staleness).
+        // Held: the key describes the index as it stands. A name
+        // that lands later moves the key (absent hashes apart from
+        // any candidate), so the overlay re-enriches then; acquiring
+        // here would land every dependency's dependencies.
+        let cands = crate::model::file_analysis::CrossFileLookup::def_candidates(self, dep, Acquire::Held);
+        if cands.is_empty() {
+            0u8.hash(&mut h);
+        }
+        for cm in &cands {
+            // Generation ALWAYS on the key, fingerprint too when
+            // recorded: enrichment's ctx-ful passes bake
+            // BODY-dependent provider facts the span-free
+            // fingerprint deliberately ignores, so a provider
+            // re-registration must move every consumer's key.
+            self.registration_gen_of(&cm.path).hash(&mut h);
+            match self.core.freshness.fingerprint_of(&cm.path) {
+                Some(fp) => {
+                    1u8.hash(&mut h);
+                    fp.hash(&mut h);
+                }
+                // A copy with no record (one that landed already stripped):
+                // its registration generation already rode the key above — a
+                // re-landing bumps it.
+                None => 2u8.hash(&mut h),
+            }
+        }
+        reads.sort_unstable();
+        reads.dedup();
+        let files = cands.iter().map(|cm| cm.path.clone()).collect();
+        let share = Arc::new(super::KeyShare { epoch, hash: h.finish(), reads: reads.into(), files });
+        if self.enrichment_epoch() == epoch {
+            self.key_shares.insert(dep.to_string(), share.clone());
+        }
+        share
+    }
+
+    /// The names the file at `path` reads across files: what its record says,
+    /// or its parents where it has none.
+    fn for_each_file_read(&self, path: &crate::util::canonical_path::CanonicalPath, mut f: impl FnMut(&str)) {
+        if self.core.freshness.fingerprint_of(path).is_some() {
+            self.core.freshness.for_each_dep_name(path, f);
+        } else if let Some(cached) = self.core.all_files.get(path).map(|c| Arc::clone(&c)) {
+            for (_pkg, parents) in cached.analysis.package_parent_edges() {
+                parents.iter().for_each(|p| f(p));
+            }
+        }
+    }
+
+    fn enrichment_key(&self, cached: &Arc<CachedModule>, epoch: u64) -> u64 {
         crate::util::ghost_stats::count("enrichment_key");
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -1111,9 +1174,16 @@ impl ModuleIndex {
             self.hash_relations_for(pkg, &mut h);
         }
         let mut seen: std::collections::HashSet<String> = Default::default();
-        let mut frontier: Vec<String> = self.core.freshness.deps_of_names(&cached.path);
+        let mut read: std::collections::HashSet<crate::util::canonical_path::CanonicalPath> = Default::default();
+        read.insert(cached.path.clone());
+        let mut frontier: Vec<String> = Vec::new();
+        self.core.freshness.for_each_dep_name(&cached.path, |n| frontier.push(n.to_string()));
+        for pkg in &own {
+            self.push_children(pkg, &mut frontier);
+        }
         frontier.sort_unstable();
         frontier.dedup();
+        let mut names_read = 0u64;
         // Same bound as `resolve_method_in_ancestors` — enrichment's own
         // walks stop there too.
         for _depth in 0..20 {
@@ -1125,43 +1195,19 @@ impl ModuleIndex {
                 if !seen.insert(dep.clone()) {
                     continue;
                 }
-                dep.hash(&mut h);
-                self.hash_relations_for(&dep, &mut h);
-                // EVERY candidate file of the dep rides the key — a losing
-                // file's re-registration must move consumers' keys too
-                // (over-invalidation, never staleness).
-                // Held: the key describes the index as it stands. A name
-                // that lands later moves the key (absent hashes apart from
-                // any candidate), so the overlay re-enriches then; acquiring
-                // here would land every dependency's dependencies.
-                let cands = crate::model::file_analysis::CrossFileLookup::def_candidates(self, &dep, Acquire::Held);
-                if cands.is_empty() {
-                    0u8.hash(&mut h);
-                }
-                for cm in &cands {
-                    // Generation ALWAYS on the key, fingerprint too when
-                    // recorded: enrichment's ctx-ful passes bake
-                    // BODY-dependent provider facts the span-free
-                    // fingerprint deliberately ignores, so a provider
-                    // re-registration must move every consumer's key.
-                    self.registration_gen_of(&cm.path).hash(&mut h);
-                    match self.core.freshness.fingerprint_of(&cm.path) {
-                        Some(fp) => {
-                            1u8.hash(&mut h);
-                            fp.hash(&mut h);
-                            next.extend(self.core.freshness.deps_of_names(&cm.path));
-                        }
-                        None => {
-                            2u8.hash(&mut h);
-                            // A copy with no record (one that landed
-                            // already stripped): its registration
-                            // generation already rode the key above — a
-                            // re-landing bumps it. No deps_of record; its
-                            // parents ride the analysis itself.
-                            for (_pkg, parents) in cm.analysis.package_parent_edges() {
-                                next.extend(parents.iter().cloned());
+                let share = self.key_share(&dep, epoch);
+                share.hash.hash(&mut h);
+                names_read += share.reads.len() as u64;
+                next.extend(share.reads.iter().filter(|n| !seen.contains(*n)).cloned());
+                for file in share.files.iter() {
+                    if !read.contains(file) {
+                        read.insert(file.clone());
+                        self.for_each_file_read(file, |n| {
+                            names_read += 1;
+                            if !seen.contains(n) {
+                                next.push(n.to_string());
                             }
-                        }
+                        });
                     }
                 }
             }
@@ -1169,6 +1215,7 @@ impl ModuleIndex {
             next.dedup();
             frontier = next;
         }
+        crate::util::ghost_stats::count_by("enrichment_key.names_read", names_read);
         // Every loader's settled loads are read with this index, so each
         // contributor's registration generation moves the key.
         let mut loaders: Vec<_> = self.core.load_contributors.iter().map(|e| e.key().clone()).collect();
@@ -1201,11 +1248,12 @@ impl ModuleIndex {
         &self,
         path: &std::path::Path,
         fa: &FileAnalysis,
+        surface: &crate::model::surface::Surface,
     ) -> Vec<(String, bool)> {
         let names = package_names(fa);
         if !names.is_empty() {
             let canon = crate::util::canonical_path::CanonicalPath::resolve(path).into_path_buf();
-            self.core.edges.record_names(&canon, fa);
+            self.core.edges.record_names(&canon, fa, surface);
         }
         names
     }
@@ -1214,7 +1262,7 @@ impl ModuleIndex {
     /// STRIPPED copy this must run only after its blob+rows are COMMITTED —
     /// an evicted copy registered before its persistence exists rehydrates
     /// to nothing and answers wrong-empty instead of "not yet indexed".
-    /// Consumes a workspace token (minted only via `prepare_workspace_parts`
+    /// Consumes a workspace token (minted only via `workspace_parts`
     /// in this module) — the same construct-is-proof discipline as
     /// `register_symbols_inner`. Surface recording is the caller's separate
     /// concern; the token's `surface` is dropped here.
@@ -1239,27 +1287,17 @@ impl ModuleIndex {
     /// arc for the caller's OpenDocs mirror. Synchronous-persistence
     /// callers only (the warm path — the blob already exists on disk);
     /// the bulk fresh path splits the halves around the writer's COMMIT.
-    /// `persisted` is the surface the COLD lane recorded for this file, when
-    /// the store has one at the current projection version. A warm caller
-    /// passes it because its own analysis is bag-evicted and `Surface::project`
-    /// reads the bag — re-projecting there records a degraded twin of what the
-    /// cold lane recorded, for identical bytes
-    /// (`docs/adr/storage-engine.md`). `None` keeps the
-    /// projection this token already carries.
+    /// `surface` is the one the COLD lane recorded for this file: a warm
+    /// caller's own analysis is bag-evicted, and `Surface::project` reads the
+    /// bag (`docs/adr/storage-engine.md`).
     pub fn register_workspace_stripping(
         &self,
         path: std::path::PathBuf,
         fa: FileAnalysis,
         level: crate::model::file_analysis::Residency,
-        persisted: Option<crate::model::surface::Surface>,
+        surface: crate::model::surface::Surface,
     ) -> Arc<FileAnalysis> {
-        let mut parts = self.prepare_workspace_parts(&path, fa, level);
-        if let Some(s) = persisted {
-            crate::util::ghost_stats::count("surface.adopted_persisted");
-            parts.adopt_surface(s);
-        } else {
-            crate::util::ghost_stats::count("surface.reprojected");
-        }
+        let mut parts = self.workspace_parts(&path, fa, level, surface);
         parts.record_surface(self, &path);
         let arc = Arc::clone(parts.arc());
         self.register_workspace_residency(path, parts);
@@ -1292,13 +1330,7 @@ impl ModuleIndex {
         };
         self.core.forget_project_answers(&names);
         for (name, _) in &names {
-            if let Some(mut v) = self.core.all_defs.get_mut(name) {
-                v.remove_path(&canon);
-            }
-            self.core.all_defs.remove_if(name, |_, v| v.is_empty());
-            // Survivors keep their edges and re-pick the winner; the
-            // last candidate's departure empties the slot.
-            self.rebuild_name_registration(name);
+            self.drop_workspace_candidate(name, &canon);
         }
     }
 
@@ -1316,6 +1348,7 @@ impl ModuleIndex {
 
     /// Install the Slice-2 bag-rehydration LRU on an owned index before it
     /// is `Arc`-wrapped (tests).
+    #[cfg(test)]
     pub fn with_bag_cache(
         self,
         cache: Arc<crate::index::pack_bag_cache::PackBagCache>,
@@ -1346,7 +1379,7 @@ impl ModuleIndex {
     /// bytes, when a cache is installed. Opened only by `CorpusSweep`.
     pub(in crate::index) fn size_bag_cache_for_sweep(&self) -> Option<usize> {
         let cache = self.bag_cache_ref()?;
-        if std::env::var_os("PERL_LSP_BAG_CACHE_MB").is_some() {
+        if crate::util::settings::Cap::BagCache.is_pinned() {
             return Some(cache.cap_bytes());
         }
         let source_bytes = self
@@ -1437,18 +1470,12 @@ impl ModuleIndex {
             {
                 static TRACED: std::sync::atomic::AtomicU64 =
                     std::sync::atomic::AtomicU64::new(0);
-                let want: u64 = std::env::var("PERL_LSP_REHYDRATE_TRACE")
-                    .ok()
-                    .and_then(|v| v.parse().ok())
-                    .unwrap_or(0);
+                let want = crate::util::settings::Instrument::RehydrateTrace.number().unwrap_or(0);
                 // `_EVERY=N` samples every Nth call instead of the first N.
                 // The first-N form is biased toward whatever runs early, which
                 // is exactly wrong for attributing a remainder: the dominant
                 // caller can saturate the sample before a second one starts.
-                let every: u64 = std::env::var("PERL_LSP_REHYDRATE_TRACE_EVERY")
-                    .ok()
-                    .and_then(|v| v.parse().ok())
-                    .unwrap_or(0);
+                let every = crate::util::settings::Instrument::RehydrateTraceEvery.number().unwrap_or(0);
                 let n = TRACED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 if (every > 0 && n % every == 0) || (want > 0 && every == 0 && n < want)
                 {
@@ -1677,19 +1704,20 @@ impl ModuleIndex {
         (feed, specs)
     }
 
-    /// The Perl-workspace twin of `prepare_pack_parts`: the name feed and
-    /// the surface project from the WHOLE analysis, THEN the requested axes
-    /// evict, then the arc is minted. `register_workspace_stripping` and the
-    /// fresh workspace worker both route here so the reads-whole-before-
-    /// evict ordering has one speller per tier.
-    pub(crate) fn prepare_workspace_parts(
+    /// The Perl-workspace twin of `pack_parts`: the name feed projects from
+    /// the WHOLE analysis, THEN the requested axes evict, then the arc is
+    /// minted. `register_workspace_stripping` and the fresh workspace worker
+    /// both route here so the reads-whole-before-evict ordering has one
+    /// speller per tier. `surface` is `fa`'s own: projecting it solves every
+    /// key the file answers, so the encode that projected it hands it on.
+    pub(crate) fn workspace_parts(
         &self,
         path: &std::path::Path,
         mut fa: FileAnalysis,
         level: crate::model::file_analysis::Residency,
+        surface: crate::model::surface::Surface,
     ) -> WorkspaceRegistrationParts {
-        let names = self.workspace_feed_prestrip(path, &fa);
-        let surface = crate::model::surface::Surface::project(&fa);
+        let names = self.workspace_feed_prestrip(path, &fa, &surface);
         fa.evict_to(level);
         WorkspaceRegistrationParts { arc: Arc::new(fa), names, surface: Some(surface) }
     }
@@ -1701,11 +1729,21 @@ impl ModuleIndex {
     /// evict" invariant can't drift between separately-spelled copies —
     /// and the stub encoder gets exactly the halves registration used.
     pub(crate) fn prepare_pack_parts(
-        mut fa: FileAnalysis,
+        fa: FileAnalysis,
         level: crate::model::file_analysis::Residency,
     ) -> PackRegistrationParts {
-        let (feed, specs) = Self::prepare_pack_feed(&fa);
         let surface = crate::model::surface::Surface::project(&fa);
+        Self::pack_parts(fa, level, surface)
+    }
+
+    /// `prepare_pack_parts` with the file's surface in hand, as
+    /// `workspace_parts` is.
+    pub(crate) fn pack_parts(
+        mut fa: FileAnalysis,
+        level: crate::model::file_analysis::Residency,
+        surface: crate::model::surface::Surface,
+    ) -> PackRegistrationParts {
+        let (feed, specs) = Self::prepare_pack_feed(&fa);
         fa.evict_to(level);
         PackRegistrationParts { arc: Arc::new(fa), feed, specs, surface: Some(surface) }
     }
@@ -1942,8 +1980,8 @@ mod sweep_answers_tests {
             let p = qb::open_frame();
             let c = qb::open_frame();
             qb::charge_work(1);
-            let child = c.close(1).expect("metered");
-            (child, p.close(2).expect("metered"))
+            let child = c.close(1, crate::util::query_budget::Walk::Whole).expect("metered");
+            (child, p.close(2, crate::util::query_budget::Walk::Whole).expect("metered"))
         };
         let key = |m: &str| ConsultVerdictKey::of(&ReducerQuery::new(&WitnessAttachment::returns_of("C".to_string(), m.to_string()), None));
         let path = std::path::Path::new("/x.pm");

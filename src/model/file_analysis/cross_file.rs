@@ -37,41 +37,22 @@ impl CachedModule {
 }
 
 /// A view into a module's metadata for a named sub/method.
-///
-/// Composed of a primary symbol plus any additional symbols with the same
-/// name (for rw accessor setter overloads).
 impl FileAnalysis {
     /// The `SubInfo` view over THIS analysis — mint it from a bag-present
     /// copy (`idx.bag_present(&cached)`) when the bag-backed accessors will
     /// be read; an evicted index copy answers those with `None`.
     pub fn sub_info_view(&self, name: &str) -> Option<SubInfo<'_>> {
         // Prefer the first matching Sub/Method symbol. Builder may emit several
-        // when rw accessors exist (getter + setter); overloads are collected as
-        // additional symbols with the same name.
-        let mut syms = self
-            .symbols
-            .iter()
-            .filter(|s| s.name == name && matches!(s.kind, SymKind::Sub | SymKind::Method));
-        let primary = syms.next()?;
-        let overloads: Vec<&Symbol> = syms.collect();
+        // when rw accessors exist (getter + setter).
+        let primary = self.symbols.callables_named(name).next()?;
 
-        // Keys are owned by `Sub { package: primary.package, name }` — the
-        // sub's hash keys live under the same package as the sub itself.
-        let hash_keys: Vec<String> = self
-            .hash_key_defs_for_owner(&HashKeyOwner::Sub {
-                package: primary.package.clone(),
-                name: name.to_string(),
-            })
-            .iter()
-            .map(|s| s.name.clone())
-            .collect();
         let input_keys: Vec<String> = self
             .hash_key_defs_for_owner(&HashKeyOwner::input_of(primary, &self.namespace_ranges))
             .iter()
             .map(|s| s.name.clone())
             .collect();
 
-        Some(SubInfo { analysis: self, primary, overloads, hash_keys, input_keys })
+        Some(SubInfo { analysis: self, primary, input_keys })
     }
 
     /// Locate a package-global variable declaration (`our $x` / `our @arr`
@@ -81,11 +62,9 @@ impl FileAnalysis {
     /// symbols are keyed.
     pub fn package_var_def_line(&self, name: &str, package: &str) -> Option<u32> {
         self.symbols
-            .iter()
+            .named_in(name, Some(package))
             .find(|s| {
                 matches!(s.kind, SymKind::Variable | SymKind::Field)
-                    && s.name == name
-                    && s.package.as_deref() == Some(package)
             })
             .map(|s| s.span.start.row as u32)
     }
@@ -98,11 +77,7 @@ impl FileAnalysis {
     /// file's own module name (DateTime::PP), so a class-keyed method
     /// lookup must ask by package, not by module-name match.
     pub fn has_sub_in_package(&self, name: &str, package: &str) -> bool {
-        self.symbols.iter().any(|s| {
-            s.name == name
-                && matches!(s.kind, SymKind::Sub | SymKind::Method)
-                && s.package.as_deref() == Some(package)
-        })
+        self.symbols.callables_in(name, Some(package)).next().is_some()
     }
 
     /// Every package this file attributes a sub/method to — exactly the
@@ -117,7 +92,7 @@ impl FileAnalysis {
     pub fn provided_packages(&self) -> Vec<String> {
         let mut seen: HashSet<&str> = HashSet::new();
         let mut out = Vec::new();
-        for s in self.symbols() {
+        for s in self.symbols().every() {
             if !matches!(s.kind, SymKind::Sub | SymKind::Method) {
                 continue;
             }
@@ -149,7 +124,7 @@ impl FileAnalysis {
                     label: name.clone(),
                     kind: SymKind::Sub,
                     is_static: false,
-                    detail,
+                    detail: detail.map(Into::into),
                     insert_text: None,
                     sort_priority: 10,
                     additional_edits: vec![],
@@ -169,7 +144,7 @@ impl FileAnalysis {
                     label: name.clone(),
                     kind: SymKind::Sub,
                     is_static: false,
-                    detail,
+                    detail: detail.map(Into::into),
                     insert_text: None,
                     sort_priority: 20,
                     additional_edits: vec![],
@@ -186,9 +161,6 @@ impl FileAnalysis {
 pub struct SubInfo<'a> {
     analysis: &'a FileAnalysis,
     primary: &'a Symbol,
-    #[allow(dead_code)] // retained for the `param_counts` / `return_type_for_arity` API surface
-    overloads: Vec<&'a Symbol>,
-    hash_keys: Vec<String>,
     input_keys: Vec<String>,
 }
 
@@ -197,21 +169,10 @@ impl<'a> SubInfo<'a> {
         self.primary.span.start.row as u32
     }
 
-    pub fn params(&self) -> &'a [ParamInfo] {
-        match &self.primary.detail {
-            SymbolDetail::Sub { params, .. } => params,
-            _ => &[],
-        }
-    }
-
-    pub fn is_method(&self) -> bool {
-        if self.primary.kind == SymKind::Method {
-            return true;
-        }
-        matches!(
-            self.primary.detail,
-            SymbolDetail::Sub { is_method: true, .. }
-        )
+    /// The parameters as the callable's own file reads them
+    /// (`FileAnalysis::params_of`).
+    pub fn params(&self) -> std::borrow::Cow<'a, [ParamInfo]> {
+        self.analysis.params_of(self.primary)
     }
 
     /// Pass `module_index` so a return type produced by a cross-file method
@@ -234,59 +195,9 @@ impl<'a> SubInfo<'a> {
         }
     }
 
-    /// The keys of what the callable returns.
-    pub fn hash_keys(&self) -> &[String] {
-        &self.hash_keys
-    }
-
     /// The names the callable takes as named arguments.
     pub fn input_keys(&self) -> &[String] {
         &self.input_keys
-    }
-
-    /// Arity list covering the primary and overloads, in declaration order.
-    #[allow(dead_code)] // public SubInfo accessor; consumed by tooling/future cross-file callers
-    pub fn param_counts(&self) -> Vec<usize> {
-        std::iter::once(self.primary)
-            .chain(self.overloads.iter().copied())
-            .map(|s| match &s.detail {
-                SymbolDetail::Sub { params, .. } => params.len(),
-                _ => 0,
-            })
-            .collect()
-    }
-
-    /// Return type for an overload with the given arity, if any matches.
-    #[allow(dead_code)] // public SubInfo accessor; consumed by tooling/future cross-file callers
-    pub fn return_type_for_arity(&self, arity: usize, module_index: Option<&dyn CrossFileLookup>) -> Option<InferredType> {
-        for sym in std::iter::once(self.primary).chain(self.overloads.iter().copied()) {
-            if let SymbolDetail::Sub { params, .. } = &sym.detail {
-                if params.len() == arity {
-                    return self.analysis.symbol_return_type_via_bag_ctx(sym.id, Some(arity), module_index);
-                }
-            }
-        }
-        None
-    }
-
-    /// SymbolId of the primary (first matching) sym.
-    #[allow(dead_code)] // public SubInfo accessor; consumed by tooling/future cross-file callers
-    pub fn primary_id(&self) -> SymbolId {
-        self.primary.id
-    }
-
-    /// SymbolId of the overload whose param count matches `arity`,
-    /// if any.
-    #[allow(dead_code)] // public SubInfo accessor; consumed by tooling/future cross-file callers
-    pub fn id_for_arity(&self, arity: usize) -> Option<SymbolId> {
-        for sym in std::iter::once(self.primary).chain(self.overloads.iter().copied()) {
-            if let SymbolDetail::Sub { params, .. } = &sym.detail {
-                if params.len() == arity {
-                    return Some(sym.id);
-                }
-            }
-        }
-        None
     }
 
     /// The type a param takes, by name: its declared type when a
@@ -301,7 +212,7 @@ impl<'a> SubInfo<'a> {
                 .and_then(|p| self.analysis.param_declared_type(p, idx)),
             _ => None,
         };
-        declared.or_else(|| self.analysis.inferred_type_via_bag_ctx(param_name, crate::model::witnesses::ReadPoint::position(self.primary.span.end), idx))
+        declared.or_else(|| self.analysis.variable_type_whole(param_name, crate::model::witnesses::ReadPoint::position(self.primary.span.end), idx))
     }
 }
 
@@ -484,7 +395,7 @@ pub fn handler_registrations(idx: &dyn CrossFileLookup, key: super::HandlerKey<'
     let mut out = Vec::new();
     for cached in files {
         let held = idx.symbols_present(&cached);
-        for sym in held.symbols() {
+        for sym in held.symbols().named(name) {
             if super::handler_answers_in(idx, &cached, &held, sym, key) {
                 out.push((cached.clone(), sym.clone()));
             }
@@ -794,12 +705,6 @@ pub trait CrossFileLookup {
     /// sweep whole-views every gate-passing file as before. `docs/adr/
     /// relational-ref-index.md`.
     fn ref_indexed_paths(&self) -> std::collections::HashSet<crate::util::canonical_path::CanonicalPath>;
-    /// Warm the rows views of `paths` before a walk reads them one by one:
-    /// decode is CPU-bound and the walk is sequential, so an index that
-    /// can decode in parallel does it here and the walk hits its LRU.
-    /// Default: nothing (a lookup without a decode cache has nothing to
-    /// warm).
-    fn prefetch_refs(&self, _paths: &[crate::util::canonical_path::CanonicalPath]);
     /// Path-keyed cached-module lookup — the retrieval above hands back
     /// paths; this maps them onto the resident registration (for the
     /// visibility gate + whole-copy rehydration). Default `None`.
@@ -845,13 +750,15 @@ pub trait CrossFileLookup {
     /// frozen through one view answers only readers holding the same view
     /// (`ReceiverView`).
     fn is_scoped(&self) -> bool;
-    /// The querying file's visibility scope when this lookup is bound to one
-    /// (`ScopedLookup`): its own canonical path + the visible set (self path ∪
-    /// include closure, canonical strings). `None` for unscoped indexes.
-    /// The backward reference gate mints a pack target's `def_paths` from this
-    /// so def→uses matching runs under the SAME visibility forward resolution
+    /// The querying file's include closure, when this lookup is bound to a
+    /// file whose language includes files (`VisibilityAxis::IncludeClosure`):
+    /// its own canonical path + the visible set (self path ∪ include closure,
+    /// canonical strings). `None` for an unscoped index and for every other
+    /// axis: Perl, PHP and Python uses are never gated by a closure. The
+    /// backward reference gate mints a target's `def_paths` from this so
+    /// def→uses matching runs under the SAME visibility forward resolution
     /// uses (`resolve::pack_def_paths`).
-    fn visibility_scope(
+    fn include_scope(
         &self,
     ) -> Option<(&std::path::Path, &std::collections::HashSet<String>)>;
     /// Scope-less BY RULE (`VisibilityAxis::Flat` — a name-keyed pack):
@@ -945,6 +852,11 @@ pub trait CrossFileLookup {
     /// dependency map lists but nothing has landed. Defaults empty so
     /// lookups that have no module universe stay honest without stubbing.
     fn complete_module_names(&self, _prefix: &str) -> Vec<(String, Option<FileRole>)>;
+    /// Every name a class may be loaded by or declared under: what the files
+    /// held declare, and what the dependency map places unread. A name here
+    /// is a lead, not a declaration (`class_declared` says that). Order and
+    /// repeats are the tables'. Default: none.
+    fn for_each_class_name(&self, _f: &mut dyn FnMut(&str));
     /// Completion-GATHERING mirror of `get_cached_scoped`: every registered
     /// name starting with `prefix` that has a definition candidate inside
     /// `visible` (canonical paths — the querying file's `#include` closure).
@@ -955,9 +867,6 @@ pub trait CrossFileLookup {
         _prefix: &str,
         _visible: &std::collections::HashSet<String>,
     ) -> Vec<(String, std::sync::Arc<CachedModule>)>;
-    /// Every provider of every registered name under `prefix` — the
-    /// name-keyed pack's completion universe. Defaults empty.
-    fn defs_with_prefix(&self, _prefix: &str) -> Vec<(String, Vec<std::sync::Arc<CachedModule>>)>;
 }
 
 /// The answers a `CrossFileLookup` gives when it has nothing of its own to
@@ -1180,9 +1089,6 @@ macro_rules! lookup_defaults {
             std::collections::HashSet::new()
         }
     };
-    (@one prefetch_refs) => {
-        fn prefetch_refs(&self, _paths: &[$crate::util::canonical_path::CanonicalPath]) {}
-    };
     (@one cached_by_path) => {
         fn cached_by_path(
             &self,
@@ -1237,8 +1143,8 @@ macro_rules! lookup_defaults {
             false
         }
     };
-    (@one visibility_scope) => {
-        fn visibility_scope(
+    (@one include_scope) => {
+        fn include_scope(
             &self,
         ) -> Option<(&std::path::Path, &std::collections::HashSet<String>)> {
             None
@@ -1306,17 +1212,15 @@ macro_rules! lookup_defaults {
             Vec::new()
         }
     };
+    (@one for_each_class_name) => {
+        fn for_each_class_name(&self, _f: &mut dyn FnMut(&str)) {}
+    };
     (@one visible_defs_with_prefix) => {
         fn visible_defs_with_prefix(
             &self,
             _prefix: &str,
             _visible: &std::collections::HashSet<String>,
         ) -> Vec<(String, std::sync::Arc<$crate::model::file_analysis::CachedModule>)> {
-            Vec::new()
-        }
-    };
-    (@one defs_with_prefix) => {
-        fn defs_with_prefix(&self, _prefix: &str) -> Vec<(String, Vec<std::sync::Arc<$crate::model::file_analysis::CachedModule>>)> {
             Vec::new()
         }
     };
@@ -1339,6 +1243,10 @@ pub struct ScopedLookup<'a> {
     /// The scope carries its own rule, so the decorator never asks what
     /// language it is serving.
     axis: VisibilityAxis,
+    /// The index and the analysis this scopes it to. Two scopes built for
+    /// one origin answer alike, so what one of them worked out the other
+    /// reads: a sweep builds a scope per walk on every worker.
+    identity: usize,
 }
 
 /// The rule an origin's language uses to decide which of a name's
@@ -1576,7 +1484,7 @@ impl<'a> ScopedLookup<'a> {
         visibility: PackVisibility,
     ) -> Self {
         let axis = VisibilityAxis::for_origin(origin, self_path.map(|p| p.as_path()), inner, visibility);
-        Self::new(inner, &origin.pack.include_closure, self_path, axis)
+        Self::new(inner, origin, self_path, axis)
     }
 
     /// Build the visibility set from a querying file's include closure plus its
@@ -1584,17 +1492,23 @@ impl<'a> ScopedLookup<'a> {
     /// path is canonical so it matches the candidates' `CachedModule.path`.
     fn new(
         inner: &'a dyn CrossFileLookup,
-        include_closure: &path_intern::ClosureList,
+        origin: &FileAnalysis,
         self_path: Option<&crate::util::canonical_path::CanonicalPath>,
         axis: VisibilityAxis,
     ) -> Self {
         let mut visible: std::collections::HashSet<String> =
-            include_closure.iter_strs().map(|a| a.as_ref().to_owned()).collect();
+            origin.pack.include_closure.iter_strs().map(|a| a.as_ref().to_owned()).collect();
         let self_path = self_path.map(|p| {
             visible.insert(p.to_string_lossy().into_owned());
             p.to_path_buf()
         });
-        ScopedLookup { inner, visible, self_path, axis }
+        let identity = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::hash::DefaultHasher::new();
+            (inner.identity(), origin.instance.id(), &self_path).hash(&mut h);
+            h.finish() as usize
+        };
+        ScopedLookup { inner, visible, self_path, axis, identity }
     }
 }
 
@@ -1735,8 +1649,10 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
     // verdicts (keyed by path, not by who asked) may be shared with the
     // index it wraps. The candidate walks run through the scope's own
     // candidates.
+    fn identity(&self) -> usize {
+        self.identity
+    }
     crate::model::file_analysis::lookup_defaults!(
-        identity,
         sweep_consult_answer,
         remember_sweep_consult,
         candidate_defining_sub,
@@ -1763,6 +1679,9 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
         row: crate::model::witnesses::solver::stored::StoredRow,
     ) {
         self.inner.record_stored_row(path, stamp, key, row)
+    }
+    fn for_each_class_name(&self, f: &mut dyn FnMut(&str)) {
+        self.inner.for_each_class_name(f)
     }
     fn complete_module_names(&self, prefix: &str) -> Vec<(String, Option<FileRole>)> {
         self.inner.complete_module_names(prefix)
@@ -1932,9 +1851,6 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
         // Same delegation rule as `symbols_present`.
         self.inner.refs_present(cached)
     }
-    fn prefetch_refs(&self, paths: &[crate::util::canonical_path::CanonicalPath]) {
-        self.inner.prefetch_refs(paths)
-    }
     fn candidate_may_declare(
         &self,
         cached: &std::sync::Arc<CachedModule>,
@@ -1999,16 +1915,13 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
         self.get_cached(module_name, Acquire::Land).map(|c| c.path.clone())
             .or_else(|| self.inner.module_path_cached(module_name))
     }
-    fn visibility_scope(
+    fn include_scope(
         &self,
     ) -> Option<(&std::path::Path, &std::collections::HashSet<String>)> {
-        // A Flat axis IS "no scope": answering the path + closure set
-        // would let the backward gate (`pack_def_paths`) narrow a
-        // name-keyed pack's references to its (empty) include closure —
-        // same-file-only answers, measured on WordPress/monolog.
-        // (Transparent still answers: the host's "no rule known yet" case
-        // predates the axis and its consumers' closure tests no-op there.)
-        if self.axis.name_keyed() {
+        // Only a language that includes files has a closure to gate by. Any
+        // other origin's would hold itself alone, and a gate built on it
+        // drops every use in another file.
+        if !matches!(self.axis, VisibilityAxis::IncludeClosure) {
             return None;
         }
         self.self_path.as_deref().map(|p| (p, &self.visible))
@@ -2090,9 +2003,6 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
     ) -> Vec<(String, std::sync::Arc<CachedModule>)> {
         self.inner.visible_defs_with_prefix(prefix, visible)
     }
-    fn defs_with_prefix(&self, prefix: &str) -> Vec<(String, Vec<std::sync::Arc<CachedModule>>)> {
-        self.inner.defs_with_prefix(prefix)
-    }
 }
 
 /// A declaration a call lands on across files: the file, the declaring
@@ -2148,8 +2058,8 @@ pub fn callee_declarations(
         .filter_map(|c| {
             declared_in(c, &|fa| {
                 fa.symbols()
-                    .iter()
-                    .filter(|s| s.name == leaf && table.widens_to(s))
+                    .named(&leaf)
+                    .filter(|s| table.widens_to(s))
                     .map(|s| (s.selection_span, fa.linkage_identity(s).into_owned()))
                     .find(|(_, identity)| !identities.contains(identity))
             })

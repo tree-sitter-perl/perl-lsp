@@ -105,7 +105,7 @@ the MCB→bag bridge `emit_method_call_binding_edges`) is called ONLY for:
 and **workspace-index files** (`index_workspace_with_index:655`) are built
 via `crate::builder::build(...)` which ends at `finalize_post_walk()` —
 they NEVER get `enrich_imported_types_with_keys`. The resolver refresh
-callback re-enriches only open docs (`refresh_open_diagnostics` →
+callback re-enriches only open docs (`DiagCtx::refresh_open` →
 `OpenDocs::enrich_open`).
 
 What this means per enrichment pass:

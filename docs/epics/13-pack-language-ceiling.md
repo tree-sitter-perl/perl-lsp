@@ -153,9 +153,7 @@ Design constraints, from the existing system:
   routing matches back to owners, because a `QueryCursor::matches` call
   is a full tree traversal. A pack framework tier must inherit that
   discipline from day one — one query per overlay walked every file
-  once per overlay is the regression. `PERL_LSP_PD_NO_COMBINE=1` and
-  `PERL_LSP_PD_EQUIV=1` are the existing escape hatch and A/B control;
-  the pack tier should have the equivalents.
+  once per overlay is the regression.
 - **A malformed overlay must not take the tier down.** Perl's rule: a
   spec whose query fails to compile is dropped *before* the
   concatenation. Same here.
