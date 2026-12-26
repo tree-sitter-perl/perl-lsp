@@ -2555,7 +2555,7 @@ fn php_widening(idx: &crate::index::module_index::ModuleIndex, path: &str) -> Ve
     let fa = idx.workspace_file_for_test(std::path::Path::new(path)).unwrap();
     crate::lsp::symbols::widening_diagnostics(&fa, idx)
         .into_iter()
-        .map(|d| (d.range.start.line, d.range.start.character, d.message))
+        .map(|d| (d.range.start.line, d.range.start.character, d.message.clone()))
         .collect()
 }
 

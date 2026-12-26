@@ -1,38 +1,14 @@
 //! Diagnostics: unresolved names, the narrowing family, `DiagnosticOptions`.
 
+use crate::model::checks::Check;
 use crate::model::file_analysis::Acquire;
 use super::*;
-
-/// Every diagnostic code this adapter mints, spelled ONCE. Metrics key on
-/// these strings (per-file yield counts in the ghost lane), so a literal at a
-/// mint site is a typo away from a silently separate metric bucket — the
-/// wide-table drift failure in string form.
-pub mod codes {
-    pub const UNRESOLVED_FUNCTION: &str = "unresolved-function";
-    pub const UNRESOLVED_METHOD: &str = "unresolved-method";
-    pub const UNDEF_DEREF: &str = "undef-deref";
-    pub const OPTIONAL_DEREF: &str = "optional-deref";
-    pub const DEREF_SHAPE_MISMATCH: &str = "deref-shape-mismatch";
-    pub const DEREF_MAY_DIE: &str = "deref-may-die";
-    pub const NEVER_RUNS: &str = "never-runs";
-    pub const ROLE_REQUIRES_UNFULFILLED: &str = "role-requires-unfulfilled";
-    pub const HELPER_NOT_LOADED: &str = "helper-not-loaded";
-    pub const UNRESOLVED_DISPATCH: &str = "unresolved-dispatch";
-    pub const UNKNOWN_HASH_KEY: &str = "unknown-hash-key";
-    pub const MISSING_DECLARATION: &str = "missing-declaration";
-    pub const RESOLVED_BY_WIDENING: &str = "resolved-by-widening";
-    pub const READONLY_WRITE: &str = "readonly-write";
-    pub const LIST_IN_PAIRS: &str = "list-in-pairs";
-    pub const UNCHECKED_INDEX: &str = "unchecked-index";
-    pub const UNCHECKED_KEY: &str = "unchecked-key";
-    pub const OVERRIDE_BREAKS_PARENT: &str = "override-breaks-parent";
-}
 
 /// `list-in-pairs`: a call among a call's key/value arguments that gives
 /// other than one value, so a key the code passes lands as a value
 /// (`FileAnalysis::misread_pairs`). Always on: the code reads one way and
 /// runs another.
-pub fn list_in_pairs_diagnostics(analysis: &FileAnalysis, module_index: &ModuleIndex) -> Vec<Diagnostic> {
+pub fn list_in_pairs_diagnostics(analysis: &FileAnalysis, module_index: &ModuleIndex) -> Vec<Finding> {
     use crate::model::file_analysis::ListValues;
     analysis
         .misread_pairs(Some(module_index))
@@ -44,17 +20,10 @@ pub fn list_in_pairs_diagnostics(analysis: &FileAnalysis, module_index: &ModuleI
                 ListValues::Even => "a hash's pairs".to_string(),
                 ListValues::Any => "a list".to_string(),
             };
-            Diagnostic {
-                range: span_to_range(m.span),
-                severity: Some(DiagnosticSeverity::WARNING),
-                code: Some(NumberOrString::String(codes::LIST_IN_PAIRS.into())),
-                source: Some("perl-lsp".into()),
-                message: format!(
+            Finding::new(Check::ListInPairs, m.span, DiagnosticSeverity::WARNING, format!(
                     "misleading: this call gives {gives} here, not one, so `{}` and the pairs after it are misread",
                     m.key
-                ),
-                ..Default::default()
-            }
+                ))
         })
         .collect()
 }
@@ -64,7 +33,7 @@ pub fn list_in_pairs_diagnostics(analysis: &FileAnalysis, module_index: &ModuleI
 /// namespace (`FileAnalysis::widened_references`). Always on, because the
 /// widened answer is a guess every verb now acts on; the lookup is the
 /// file's own scope, so only a use-map language reaches it.
-pub fn widening_diagnostics(analysis: &FileAnalysis, module_index: &ModuleIndex) -> Vec<Diagnostic> {
+pub fn widening_diagnostics(analysis: &FileAnalysis, module_index: &ModuleIndex) -> Vec<Finding> {
     use crate::build::language_driver::LanguageRegistry;
     use crate::model::file_analysis::{CrossFileLookup, PackVisibility};
     if LanguageRegistry::pack_visibility(&analysis.language) != PackVisibility::NameKeyed {
@@ -75,17 +44,10 @@ pub fn widening_diagnostics(analysis: &FileAnalysis, module_index: &ModuleIndex)
     analysis
         .widened_references(&scoped)
         .into_iter()
-        .map(|w| Diagnostic {
-            range: span_to_range(w.span),
-            severity: Some(DiagnosticSeverity::INFORMATION),
-            code: Some(NumberOrString::String(codes::RESOLVED_BY_WIDENING.into())),
-            source: Some("perl-lsp".into()),
-            message: format!(
+        .map(|w| Finding::new(Check::ResolvedByWidening, w.span, DiagnosticSeverity::INFORMATION, format!(
                 "nothing indexed declares `{}`; resolved by its leaf to `{}`",
                 w.named, w.resolved
-            ),
-            ..Default::default()
-        })
+            )))
         .collect()
 }
 
@@ -96,7 +58,7 @@ pub fn widening_diagnostics(analysis: &FileAnalysis, module_index: &ModuleIndex)
 /// constructor is bad form (HINT).
 /// One code at two severities, so one switch silences the family. Resolves
 /// through the file's own scope, as navigation does.
-pub fn readonly_write_diagnostics(analysis: &FileAnalysis, module_index: &ModuleIndex) -> Vec<Diagnostic> {
+pub fn readonly_write_diagnostics(analysis: &FileAnalysis, module_index: &ModuleIndex) -> Vec<Finding> {
     use crate::model::file_analysis::{CrossFileLookup, MisplacedWriteKind};
     let base: &dyn CrossFileLookup = module_index;
     let scoped = crate::index::resolve::origin_scope(base, analysis, None);
@@ -123,14 +85,7 @@ pub fn readonly_write_diagnostics(analysis: &FileAnalysis, module_index: &Module
                     format!("readonly property `{}` of {classes} is set outside the constructor", w.member),
                 ),
             };
-            Diagnostic {
-                range: span_to_range(w.span),
-                severity: Some(severity),
-                code: Some(NumberOrString::String(codes::READONLY_WRITE.into())),
-                source: Some("perl-lsp".into()),
-                message,
-                ..Default::default()
-            }
+            Finding::new(Check::ReadonlyWrite, w.span, severity, message)
         })
         .collect()
 }
@@ -242,33 +197,14 @@ pub fn collect_diagnostics(
     module_index: &ModuleIndex,
     options: DiagnosticOptions,
 ) -> Vec<Diagnostic> {
-    let diagnostics = collect_diagnostics_once(analysis, module_index, options);
-    in_readable_text(analysis, diagnostics)
-}
-
-/// `diagnostics` without those that start in text the parser could not read.
-/// What the build salvages there resolves and navigates, but a name it fails
-/// to resolve says the text is broken, not that the name is wrong
-/// (`docs/adr/error-recovery.md`).
-pub fn in_readable_text(analysis: &FileAnalysis, mut diagnostics: Vec<Diagnostic>) -> Vec<Diagnostic> {
-    if analysis.unreadable.is_empty() {
-        return diagnostics;
-    }
-    diagnostics.retain(|d| {
-        let readable = !analysis.unreadable_at(position_to_point(d.range.start));
-        if !readable {
-            crate::util::ghost_stats::count("diag.in_unreadable_text");
-        }
-        readable
-    });
-    diagnostics
+    reported(analysis, collect_diagnostics_once(analysis, module_index, options))
 }
 
 fn collect_diagnostics_once(
     analysis: &FileAnalysis,
     module_index: &ModuleIndex,
     options: DiagnosticOptions,
-) -> Vec<Diagnostic> {
+) -> Vec<Finding> {
     crate::util::ghost_stats::count("collect_diagnostics");
     // Two lints read every member access's receiver; one resolution serves
     // both. Rides the caller's session when it opened one.
@@ -276,24 +212,8 @@ fn collect_diagnostics_once(
     let _pass = analysis.query_pass(Some(module_index));
     let mut diagnostics = Vec::new();
 
-    // Plugin-emitted diagnostics (pattern lints) — already decided at
-    // build time; here they only render. Severity vocabulary is the
-    // plugin's; unknown strings degrade to HINT rather than shouting.
-    for pd in &analysis.plugin.diagnostics {
-        diagnostics.push(Diagnostic {
-            range: span_to_range(pd.span),
-            severity: Some(match pd.severity.as_str() {
-                "error" => DiagnosticSeverity::ERROR,
-                "warning" => DiagnosticSeverity::WARNING,
-                "info" => DiagnosticSeverity::INFORMATION,
-                _ => DiagnosticSeverity::HINT,
-            }),
-            code: Some(NumberOrString::String(pd.code.clone())),
-            source: Some(format!("perl-lsp/{}", pd.plugin_id)),
-            message: pd.message.clone(),
-            ..Default::default()
-        });
-    }
+    // Plugin lints were decided at build time; here they only render.
+    diagnostics.extend(analysis.plugin.diagnostics.iter().map(Finding::of_plugin));
 
     // Snapshot each `use` once: its bound set (local→remote) and, when the
     // producer is cached, the names on its (transitive) export surface. The
@@ -428,26 +348,17 @@ fn collect_diagnostics_once(
         // default" from "explicit opt-in" at parse time, so flagging them
         // produced ~684 FPs (Moose::Util::TypeConstraints &c.). Traditional
         // opt-in `@EXPORT_OK` on a bare use is suppressed too — accepted.
-        let range = span_to_range(r.span);
         let resolution = resolve_name(name, r.span.start);
         match resolution {
             Some((_, ImportResolution::Brought)) => continue,
             Some((module, ImportResolution::ExportedNotBrought)) => {
-                diagnostics.push(Diagnostic {
-                    range,
-                    severity: Some(DiagnosticSeverity::HINT),
-                    code: Some(NumberOrString::String(codes::UNRESOLVED_FUNCTION.into())),
-                    source: Some("perl-lsp".into()),
-                    message: format!(
+                diagnostics.push(Finding::new(Check::UnresolvedFunction, r.span, DiagnosticSeverity::HINT, format!(
                         "'{}' is exported by {} but not imported",
                         name, module,
-                    ),
-                    data: Some(serde_json::json!({
+                    )).with_data(serde_json::json!({
                         "module": module,
                         "function": name,
-                    })),
-                    ..Default::default()
-                });
+                    })));
             }
             None => {
                 // Search ALL cached modules for this function.
@@ -466,32 +377,17 @@ fn collect_diagnostics_once(
                             exporters.len() - 1,
                         )
                     };
-                    diagnostics.push(Diagnostic {
-                        range,
-                        severity: Some(DiagnosticSeverity::HINT),
-                        code: Some(NumberOrString::String(codes::UNRESOLVED_FUNCTION.into())),
-                        source: Some("perl-lsp".into()),
-                        message: msg,
-                        data: Some(serde_json::json!({
+                    diagnostics.push(Finding::new(Check::UnresolvedFunction, r.span, DiagnosticSeverity::HINT, msg).with_data(serde_json::json!({
                             "modules": exporters,
                             "function": name,
-                        })),
-                        ..Default::default()
-                    });
+                        })));
                 } else {
                     // HINT (not INFORMATION): an unresolved bareword call is
                     // often a genuinely-dynamic sub (AUTOLOAD, runtime glob
                     // install, a not-installed dep) the static walker can't see.
                     // Keep it the quietest visible severity so a Moose/AUTOLOAD-
                     // heavy codebase doesn't light up the Problems panel.
-                    diagnostics.push(Diagnostic {
-                        range,
-                        severity: Some(DiagnosticSeverity::HINT),
-                        code: Some(NumberOrString::String(codes::UNRESOLVED_FUNCTION.into())),
-                        source: Some("perl-lsp".into()),
-                        message: format!("'{}' is not defined in this file", name),
-                        ..Default::default()
-                    });
+                    diagnostics.push(Finding::new(Check::UnresolvedFunction, r.span, DiagnosticSeverity::HINT, format!("'{}' is not defined in this file", name)));
                 }
             }
         }
@@ -517,14 +413,7 @@ fn collect_diagnostics_once(
             if brought(&r.target_name) || brought(&glob) {
                 continue;
             }
-            diagnostics.push(Diagnostic {
-                range: span_to_range(r.span),
-                severity: Some(DiagnosticSeverity::WARNING),
-                code: Some(NumberOrString::String(codes::MISSING_DECLARATION.into())),
-                source: Some("perl-lsp".into()),
-                message: format!("'{}' is not declared (add `my` or `our`)", r.target_name),
-                ..Default::default()
-            });
+            diagnostics.push(Finding::new(Check::MissingDeclaration, r.span, DiagnosticSeverity::WARNING, format!("'{}' is not declared (add `my` or `our`)", r.target_name)));
         }
     }
     // 5e: Unresolved method diagnostics for locally-defined classes.
@@ -645,14 +534,7 @@ fn collect_diagnostics_once(
             format!("'{}' is not defined in {}", method_name, in_classes)
         };
 
-        diagnostics.push(Diagnostic {
-            range: span_to_range(r.span),
-            severity: Some(DiagnosticSeverity::HINT),
-            code: Some(NumberOrString::String(codes::UNRESOLVED_METHOD.into())),
-            source: Some("perl-lsp".into()),
-            message,
-            ..Default::default()
-        });
+        diagnostics.push(Finding::new(Check::UnresolvedMethod, r.span, DiagnosticSeverity::HINT, message));
     }
 
     // 5g: undef-deref (D1) — a method or code call on a receiver the
@@ -680,19 +562,19 @@ fn collect_diagnostics_once(
         let undef = match verdict.undef {
             Some(UndefAtDeref::Is) => Some((
                 DiagnosticSeverity::WARNING,
-                codes::UNDEF_DEREF,
+                Check::UndefDeref,
                 format!("'{receiver}' is undef here; {access} on it dies at runtime"),
                 None,
             )),
             Some(UndefAtDeref::MayBe) if options.optional_deref => Some((
                 DiagnosticSeverity::INFORMATION,
-                codes::OPTIONAL_DEREF,
+                Check::OptionalDeref,
                 format!("'{receiver}' may be undef here; {access} on it could die — guard with `defined`"),
                 guardable(),
             )),
             Some(UndefAtDeref::Unproven(read)) => match read {
-                HopedRead::Index => options.unchecked_index.then_some((codes::UNCHECKED_INDEX, "an index the list may not reach")),
-                HopedRead::Key => options.unchecked_key.then_some((codes::UNCHECKED_KEY, "a key the hash may lack")),
+                HopedRead::Index => options.unchecked_index.then_some((Check::UncheckedIndex, "an index the list may not reach")),
+                HopedRead::Key => options.unchecked_key.then_some((Check::UncheckedKey, "a key the hash may lack")),
             }
             .map(|(code, read)| {
                 (
@@ -705,15 +587,7 @@ fn collect_diagnostics_once(
             Some(UndefAtDeref::MayBe) | None => None,
         };
         if let Some((severity, code, message, data)) = undef {
-            diagnostics.push(Diagnostic {
-                range: span_to_range(site.span),
-                severity: Some(severity),
-                code: Some(NumberOrString::String(code.into())),
-                source: Some("perl-lsp".into()),
-                data,
-                message,
-                ..Default::default()
-            });
+            diagnostics.push(Finding::new(code, site.span, severity, message).with_data(data));
         }
 
         // D6 — what the deref makes of its receiver, arm by arm: every arm
@@ -726,33 +600,26 @@ fn collect_diagnostics_once(
             UseVerdict::Dies(_) | UseVerdict::MayDie(_) if !options.deref_shape => None,
             UseVerdict::Dies(dropped) => Some((
                 DiagnosticSeverity::WARNING,
-                codes::DEREF_SHAPE_MISMATCH,
+                Check::DerefShapeMismatch,
                 format!("'{receiver}' is {} here; {access} dies at runtime", render_arms(analysis, &dropped)),
-                None,
+                false,
             )),
             UseVerdict::MayDie(dropped) => Some((
                 DiagnosticSeverity::HINT,
-                codes::DEREF_MAY_DIE,
+                Check::DerefMayDie,
                 format!("'{receiver}' may be {} here; {access} dies on that path", render_arms(analysis, &dropped)),
-                None,
+                false,
             )),
             UseVerdict::NeverRuns => Some((
                 DiagnosticSeverity::WARNING,
-                codes::NEVER_RUNS,
+                Check::NeverRuns,
                 format!("this branch never runs: no value of '{receiver}' reaches here"),
-                Some(vec![tower_lsp::lsp_types::DiagnosticTag::UNNECESSARY]),
+                true,
             )),
         };
-        if let Some((severity, code, message, tags)) = found {
-            diagnostics.push(Diagnostic {
-                range: span_to_range(site.span),
-                severity: Some(severity),
-                code: Some(NumberOrString::String(code.into())),
-                source: Some("perl-lsp".into()),
-                message,
-                tags,
-                ..Default::default()
-            });
+        if let Some((severity, code, message, dead)) = found {
+            let finding = Finding::new(code, site.span, severity, message);
+            diagnostics.push(if dead { finding.unnecessary() } else { finding });
         }
     }
 
@@ -764,14 +631,7 @@ fn collect_diagnostics_once(
 
     if options.misspelled_class {
         for m in analysis.misspelled_class_tests(Some(module_index)) {
-            diagnostics.push(Diagnostic {
-                range: span_to_range(m.span),
-                severity: Some(DiagnosticSeverity::INFORMATION),
-                code: Some(NumberOrString::String("misspelled-class".into())),
-                source: Some("perl-lsp".into()),
-                message: format!("no class is named '{}'; did you mean '{}'?", m.name, m.near.join("' or '")),
-                ..Default::default()
-            });
+            diagnostics.push(Finding::new(Check::MisspelledClass, m.span, DiagnosticSeverity::INFORMATION, format!("no class is named '{}'; did you mean '{}'?", m.name, m.near.join("' or '"))));
         }
     }
 
@@ -782,18 +642,11 @@ fn collect_diagnostics_once(
     if options.redundant_guard {
         for g in analysis.guard_redundancies(Some(module_index)) {
             let code = match g.verdict {
-                GuardVerdict::AlwaysTrue => "redundant-guard",
-                GuardVerdict::AlwaysFalse => "contradictory-guard",
+                GuardVerdict::AlwaysTrue => Check::RedundantGuard,
+                GuardVerdict::AlwaysFalse => Check::ContradictoryGuard,
             };
             let message = render_guard_message(analysis, &g);
-            diagnostics.push(Diagnostic {
-                range: span_to_range(g.span),
-                severity: Some(DiagnosticSeverity::INFORMATION),
-                code: Some(NumberOrString::String(code.into())),
-                source: Some("perl-lsp".into()),
-                message,
-                ..Default::default()
-            });
+            diagnostics.push(Finding::new(code, g.span, DiagnosticSeverity::INFORMATION, message));
         }
     }
 
@@ -823,17 +676,10 @@ fn collect_diagnostics_once(
                     .map(|s| s.selection_span)
             });
         let Some(span) = span else { continue };
-        diagnostics.push(Diagnostic {
-            range: span_to_range(span),
-            severity: Some(DiagnosticSeverity::WARNING),
-            code: Some(NumberOrString::String(codes::ROLE_REQUIRES_UNFULFILLED.into())),
-            source: Some("perl-lsp".into()),
-            message: format!(
+        diagnostics.push(Finding::new(Check::RoleRequiresUnfulfilled, span, DiagnosticSeverity::WARNING, format!(
                 "role {} requires '{}'; {} does not provide it",
                 u.role, u.name, u.package,
-            ),
-            ..Default::default()
-        });
+            )));
     }
 
     drop(_g_meth);
@@ -879,17 +725,10 @@ fn collect_diagnostics_once(
             {
                 continue;
             }
-            diagnostics.push(Diagnostic {
-                range: span_to_range(r.span),
-                severity: Some(DiagnosticSeverity::HINT),
-                code: Some(NumberOrString::String(codes::HELPER_NOT_LOADED.into())),
-                source: Some("perl-lsp".into()),
-                message: format!(
+            diagnostics.push(Finding::new(Check::HelperNotLoaded, r.span, DiagnosticSeverity::HINT, format!(
                     "'{}' is provided by {}, which no workspace entrypoint loads",
                     method_name, provider,
-                ),
-                ..Default::default()
-            });
+                )));
         }
     }
 
@@ -902,17 +741,10 @@ fn collect_diagnostics_once(
         let _g_dispatch =
             crate::util::ghost_stats::ScopedNs::start("diag.5_unresolved_dispatch");
         for untyped in analysis.untyped_dispatches(Some(module_index)) {
-            diagnostics.push(Diagnostic {
-                range: span_to_range(untyped.call_span),
-                severity: Some(DiagnosticSeverity::INFORMATION),
-                code: Some(NumberOrString::String(codes::UNRESOLVED_DISPATCH.into())),
-                source: Some("perl-lsp".into()),
-                message: format!(
+            diagnostics.push(Finding::new(Check::UnresolvedDispatch, untyped.call_span, DiagnosticSeverity::INFORMATION, format!(
                     "dispatch verb '{}' fired on an untyped receiver; can't confirm it dispatches into {}",
                     untyped.dispatcher, untyped.gate,
-                ),
-                ..Default::default()
-            });
+                )));
         }
     }
 
@@ -947,13 +779,7 @@ fn collect_diagnostics_once(
                 site.key,
             ),
         };
-        diagnostics.push(Diagnostic {
-            range: span_to_range(site.span),
-            severity: Some(DiagnosticSeverity::HINT),
-            code: Some(NumberOrString::String(codes::UNKNOWN_HASH_KEY.into())),
-            message,
-            ..Default::default()
-        });
+        diagnostics.push(Finding::new(Check::UnknownHashKey, site.span, DiagnosticSeverity::HINT, message));
     }
 
     diagnostics.extend(list_in_pairs_diagnostics(analysis, module_index));
@@ -967,7 +793,7 @@ fn render_arms(analysis: &FileAnalysis, arms: &[InferredType]) -> String {
 
 /// One finding per place that gives the value, worded from the parent's side:
 /// what its code does with the result, then what this hands it.
-fn render_contract_breach(analysis: &FileAnalysis, b: &crate::model::file_analysis::ContractBreach) -> Vec<Diagnostic> {
+fn render_contract_breach(analysis: &FileAnalysis, b: &crate::model::file_analysis::ContractBreach) -> Vec<Finding> {
     use crate::model::file_analysis::{ContractGives, ContractNeed};
     use crate::model::witnesses::RefRep;
     let caller = format!("{}::{}", b.caller.class, b.caller.method);
@@ -1003,15 +829,7 @@ fn render_contract_breach(analysis: &FileAnalysis, b: &crate::model::file_analys
         }]
     });
     b.at.iter()
-        .map(|at| Diagnostic {
-            range: span_to_range(*at),
-            severity: Some(severity),
-            code: Some(NumberOrString::String(codes::OVERRIDE_BREAKS_PARENT.into())),
-            source: Some("perl-lsp".into()),
-            message: message.clone(),
-            related_information: related.clone(),
-            ..Default::default()
-        })
+        .map(|at| Finding::new(Check::OverrideBreaksParent, *at, severity, message.clone()).with_related(related.clone()))
         .collect()
 }
 
