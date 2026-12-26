@@ -116,6 +116,8 @@ export function startServer({ wasm, shim, files, env = [] }) {
         send({ jsonrpc: '2.0', id, method, params });
       });
     },
+    /** How many requests the server has yet to answer. */
+    pending: () => pending.size,
     notify(method, params) { send({ jsonrpc: '2.0', method, params }); },
     onNotification(listener) { listeners.push(listener); },
     logs,

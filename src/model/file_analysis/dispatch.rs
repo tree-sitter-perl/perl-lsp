@@ -360,11 +360,11 @@ pub const RECEIVER_OWNED: &str = "<receiver-owned>";
 /// bridging it to the owner — one stored fact, read as both. A handler
 /// whose owner waits on its receiver bridges `RECEIVER_OWNED`.
 pub(crate) fn bridge_classes<'a>(
-    symbols: &'a [Symbol],
+    symbols: impl Iterator<Item = &'a Symbol>,
     namespaces: &'a [PluginNamespace],
 ) -> impl Iterator<Item = &'a str> {
     let bridged = namespaces.iter().flat_map(|ns| ns.bridges.iter().map(|Bridge::Class(c)| c.as_str()));
-    let owners = symbols.iter().filter_map(|s| match &s.detail {
+    let owners = symbols.filter_map(|s| match &s.detail {
         SymbolDetail::Handler { owner, .. } => {
             owner.class().or_else(|| owner.receiver_at().map(|_| RECEIVER_OWNED))
         }
@@ -376,7 +376,7 @@ pub(crate) fn bridge_classes<'a>(
 /// The entities this file makes visible from `class`, each once: the
 /// entities of namespaces bridged to it, and the Handlers it owns.
 pub(crate) fn for_each_entity_bridged_to<'a>(
-    symbols: &'a [Symbol],
+    symbols: &'a SymbolTable,
     namespaces: &'a [PluginNamespace],
     class: &str,
     mut visit: impl FnMut(&'a Symbol) -> std::ops::ControlFlow<()>,
@@ -389,10 +389,8 @@ pub(crate) fn for_each_entity_bridged_to<'a>(
             if seen.insert(*id) { visit(sym)?; }
         }
     }
-    for sym in symbols {
-        if matches!(&sym.detail, SymbolDetail::Handler { owner, .. } if owner.class() == Some(class))
-            && seen.insert(sym.id)
-        {
+    for sym in symbols.handlers_of(class) {
+        if seen.insert(sym.id) {
             visit(sym)?;
         }
     }
@@ -526,11 +524,6 @@ impl LookupChain {
         self.0.iter().copied()
     }
 
-    /// Whether a declaration made in `scope` is in view.
-    pub fn contains(&self, scope: ScopeId) -> bool {
-        self.0.contains(&scope)
-    }
-
     /// Every symbol a scope on the chain binds, innermost scope first and
     /// in declaration order within one. A key — of a hash, or an
     /// instance's slot (`self.x = …`) — is reached through its container
@@ -538,7 +531,7 @@ impl LookupChain {
     pub fn bindings(self, symbols: &SymbolTable) -> impl Iterator<Item = &Symbol> {
         self.0
             .into_iter()
-            .flat_map(move |scope| symbols.declared_directly_in(scope).iter().map(move |sid| &symbols[sid.0 as usize]))
+            .flat_map(move |scope| symbols.declared_directly_in(scope))
             .filter(|s| s.kind != SymKind::HashKeyDef && !s.is_mention())
     }
 }
@@ -660,19 +653,6 @@ impl<I> VariableDecl<'_, I> {
     }
 }
 
-/// Of the declarations one scope holds, the one a use at `at` names: the
-/// latest of those in force there (in view at it, or scope-wide), the
-/// earliest of equals.
-pub fn latest_in_force<'a, I>(decls: impl IntoIterator<Item = VariableDecl<'a, I>>, at: Point) -> Option<VariableDecl<'a, I>> {
-    let mut best: Option<VariableDecl<'a, I>> = None;
-    for d in decls {
-        if d.in_force(at) && best.as_ref().is_none_or(|b| d.view.from > b.view.from) {
-            best = Some(d);
-        }
-    }
-    best
-}
-
 /// What a variable use names. THE binding rule, for every language: each
 /// binder mints from it (Perl's `resolve_variable_refs`, a pack's skeleton
 /// conversion) and `FileAnalysis::variable_binding` answers from it, so a
@@ -692,19 +672,16 @@ pub enum VariableUse {
 
 /// Resolve the variable use `name` written at `at`: along `chain`, the
 /// nearest scope holding a declaration in force there that the use can
-/// reach. `decls_in(scope)` lists the variables `scope` declares under
-/// `name`.
-pub fn variable_use<'a, I>(
+/// reach (`SymbolTable::variable_in_force`).
+pub fn variable_use(
     name: &str,
     at: Point,
     chain: LookupChain,
     use_package: Option<&str>,
     names: &NameSpellings,
-    decls_in: impl Fn(ScopeId) -> I,
-) -> VariableUse
-where
-    I: IntoIterator<Item = VariableDecl<'a, SymbolId>>,
-{
+    symbols: &SymbolTable,
+    fields: FieldsSeen,
+) -> VariableUse {
     // The qualifier names the package directly, so the lexical chain is
     // irrelevant and a `my` of the same name is never the answer.
     if let Some((package, name)) = crate::model::conventions::split_qualified_var(name, names) {
@@ -712,15 +689,10 @@ where
     }
     let mut gated_our = false;
     for scope in chain.scopes() {
-        let reachable = decls_in(scope).into_iter().filter(|d| match d.gate {
-            Some(pkg) if pkg != use_package.unwrap_or("main") => {
-                gated_our |= d.in_force(at);
-                false
-            }
-            _ => true,
-        });
-        if let Some(d) = latest_in_force(reachable, at) {
-            return VariableUse::Declared(d.id);
+        match symbols.variable_in_force(name, scope, at, use_package.unwrap_or("main"), fields) {
+            ScopeHolds::Declared(id) => return VariableUse::Declared(id),
+            ScopeHolds::Gated => gated_our = true,
+            ScopeHolds::Nothing => {}
         }
     }
     if gated_our {
@@ -929,7 +901,7 @@ impl HashKeyOwner {
     /// The named input of the callable `sym`: under its package, or, for
     /// a callable no package holds, the namespace its declaration sits in
     /// — a module's function is that module's, not every module's.
-    pub fn input_of(sym: &Symbol, namespaces: &[NamespaceRange]) -> Self {
+    pub fn input_of(sym: &Symbol, namespaces: &Nested<NamespaceRange>) -> Self {
         if let SymbolDetail::Handler { owner, .. } = &sym.detail {
             return HashKeyOwner::Handler { owner: Box::new(owner.clone()), name: sym.name.as_str().into(), slot: InputSlot::Named };
         }
@@ -937,7 +909,7 @@ impl HashKeyOwner {
             return HashKeyOwner::AnonInput { callable: sym.id, slot: InputSlot::Named };
         }
         let package = sym.package.clone().or_else(|| {
-            namespace_range_at(namespaces, sym.selection_span.start)
+            namespaces.at(sym.selection_span.start)
                 .map(|r| r.namespace.clone())
                 .filter(|n| !n.is_empty())
         });
@@ -980,12 +952,17 @@ impl HashKeyOwner {
     /// from accidentally finding keys registered to a *different*
     /// method on the same class.
     pub fn found_by(&self, lookup: &HashKeyOwner) -> bool {
-        if self == lookup { return true; }
-        match (self, lookup) {
-            (HashKeyOwner::Sub { package: Some(c1), .. }, HashKeyOwner::Class(c2)) => c1 == c2,
-            (HashKeyOwner::Input { package: Some(c1), .. }, HashKeyOwner::Class(c2)) => **c1 == **c2,
-            (HashKeyOwner::Held { holder: h1, key: k1 }, HashKeyOwner::Held { holder: h2, key: k2 }) => k1 == k2 && h1.found_by(h2),
-            _ => false,
+        self == lookup || self.wider().as_ref() == Some(lookup)
+    }
+
+    /// The one other lookup that finds this owner's keys (`found_by`): the
+    /// class's, for a key one of its callables declares.
+    pub fn wider(&self) -> Option<HashKeyOwner> {
+        match self {
+            HashKeyOwner::Sub { package: Some(class), .. } => Some(HashKeyOwner::Class(class.clone())),
+            HashKeyOwner::Input { package: Some(class), .. } => Some(HashKeyOwner::Class(class.to_string())),
+            HashKeyOwner::Held { holder, key } => Some(HashKeyOwner::Held { holder: Box::new(holder.wider()?), key: key.clone() }),
+            _ => None,
         }
     }
 }
@@ -1036,15 +1013,11 @@ pub struct KeyWrite {
     /// value it stores (`Builder::record_key_write_through`): its temporal
     /// anchor and per-var ordering.
     pub span: Span,
-    /// What types the value written: the right-hand side's expression, or
-    /// the arms a second name of the place may have stored
+    /// What types the value written: the right-hand side, or the arms a
+    /// second name of the place may have stored
     /// (`Builder::lay_second_name_write`). `None`: the write stores nothing
     /// a type names.
-    pub rhs: Option<crate::model::witnesses::WitnessAttachment>,
-    /// A list-assignment slot (`($v->{k}, $x) = f()`): the value is element
-    /// N of the RHS, not the RHS itself.
-    #[serde(default)]
-    pub rhs_slot: Option<i32>,
+    pub rhs: Option<crate::model::witnesses::WrittenValue>,
     /// The write leaves the key holding the value it stores, so a value no
     /// type names leaves the key untyped instead of keeping what it held:
     /// an assignment, or `delete`/`undef`/`local`, which store none. False
@@ -1089,9 +1062,11 @@ pub enum WriteKey {
     Prepend,
     /// The values of a list added at the end (`xs.extend(ys)`).
     Extend,
-    /// A value added at a position the write computes, or values taken out
-    /// at one (`splice`, `xs.insert(i, v)`): how many it holds is unknown.
-    Insert,
+    /// A value added at a position past the front, or values taken out at
+    /// one (`splice`, `xs.insert(i, v)`): how many it holds is unknown. The
+    /// positions before the number held stay as they are: the one written
+    /// (`xs.insert(1, v)`), 0 where the write computes it.
+    Insert(u32),
     /// Every entry taken out (`xs.clear()`, `d.clear()`).
     Clear,
     /// The keys of a map merged in, a later key replacing an earlier one
@@ -1114,6 +1089,19 @@ pub enum WriteKey {
     Remove,
 }
 
+impl WriteKey {
+    /// Whether the places at `a` and `b` below one variable share nothing:
+    /// they part at a key or a slot both name.
+    pub fn apart(a: &[WriteKey], b: &[WriteKey]) -> bool {
+        a.iter().zip(b).find(|(x, y)| x != y).is_some_and(|parted| match parted {
+            (WriteKey::Hash(_), WriteKey::Hash(_)) => true,
+            // `-1` may be any slot.
+            (WriteKey::Index(x), WriteKey::Index(y)) => *x >= 0 && *y >= 0,
+            _ => false,
+        })
+    }
+}
+
 impl KeyWrite {
     /// The write hands the value on rather than writing a part of it.
     pub fn escapes(&self) -> bool {
@@ -1125,6 +1113,27 @@ impl WriteKey {
     /// A hop the write names exactly — the path below it is still known.
     pub fn is_static(&self) -> bool {
         matches!(self, WriteKey::Hash(_) | WriteKey::Index(_))
+    }
+
+    /// The step from a container to the part a write at this key reaches:
+    /// a key the write does not name reaches any of its kind's slots.
+    pub fn step(&self) -> super::PathStep {
+        use super::{PathStep, Slot, Slots};
+        match self {
+            WriteKey::Hash(k) | WriteKey::Default(k) => PathStep::Hash(Slots::One(Slot::Const(k.clone()))),
+            WriteKey::Index(i) => PathStep::Array(Slots::One(Slot::Const(i64::from(*i)))),
+            WriteKey::AnyKey | WriteKey::Merge => PathStep::Hash(Slots::All),
+            WriteKey::AnyIndex
+            | WriteKey::Append
+            | WriteKey::Shift
+            | WriteKey::Pop
+            | WriteKey::Prepend
+            | WriteKey::Extend
+            | WriteKey::Insert(_)
+            | WriteKey::Reorder => PathStep::Array(Slots::All),
+            // Whatever the value refers to, its kind unsaid.
+            WriteKey::Unknown | WriteKey::AnyEntry | WriteKey::Clear | WriteKey::Admits(_) | WriteKey::Remove => PathStep::Deref,
+        }
     }
 
     /// Whether a write through `hops` takes its place out of its container.
@@ -1401,13 +1410,13 @@ impl FileAnalysis {
             let i = sites.iter().position(|s| *s == at)?;
             receivers.get(i).cloned().flatten()
         };
-        for sym in self.symbols.as_mut_slice() {
+        self.symbols.edit_each(|sym| {
             if let Some(owner) = sym.detail.owning_handler_mut() {
                 owner.settle(&class_of);
             }
-        }
-        for r in self.refs.iter_mut() {
-            if let Some(owner) = r.binding.as_mut().and_then(RefBinding::owning_handler_mut) {
+        });
+        for mut r in self.refs.every_mut() {
+            if let Some(owner) = r.binding().as_mut().and_then(RefBinding::owning_handler_mut) {
                 owner.settle(&class_of);
             }
         }
@@ -1512,11 +1521,12 @@ pub enum DerefForm {
 impl DerefForm {
     /// The container rep this form requires of its receiver, if any. A method
     /// call requires nothing structural (any object/value can receive one).
-    pub fn demands_rep(&self) -> Option<RepKind> {
+    pub fn demands_rep(&self) -> Option<crate::model::witnesses::RefRep> {
+        use crate::model::witnesses::RefRep;
         match self {
-            DerefForm::HashKey => Some(RepKind::Hash),
-            DerefForm::ArrayIndex => Some(RepKind::Array),
-            DerefForm::Call => Some(RepKind::Code),
+            DerefForm::HashKey => Some(RefRep::Hash),
+            DerefForm::ArrayIndex => Some(RefRep::Array),
+            DerefForm::Call => Some(RefRep::Code),
             DerefForm::Method(_) => None,
         }
     }
@@ -1544,8 +1554,30 @@ impl DerefForm {
     }
 }
 
-/// What a deref makes of the receiver it reaches, arm by arm
-/// ([`super::FileAnalysis::use_verdict`]).
+/// What the lints say of a deref: decided by the model on the site, so an
+/// adapter renders it and reads no type
+/// ([`super::FileAnalysis::deref_verdict`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DerefVerdict {
+    /// The receiver is, or may be, undef where that dies; `None` where it is
+    /// defined, where nothing is known of it, or where undef is taken.
+    pub undef: Option<UndefAtDeref>,
+    /// What the use makes of the receiver's defined arms.
+    pub takes: UseVerdict,
+}
+
+/// How a receiver comes to be undef at a deref that dies on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UndefAtDeref {
+    /// It is undef on every path here.
+    Is,
+    /// It is undef on some path here.
+    MayBe,
+    /// It was read where nothing proved a value present.
+    Unproven(HopedRead),
+}
+
+/// What a deref makes of the receiver it reaches, arm by arm.
 #[derive(Debug, Clone, PartialEq)]
 pub enum UseVerdict {
     /// Every arm takes the use, or the value is open and nothing is claimed.
@@ -1556,40 +1588,6 @@ pub enum UseVerdict {
     Dies(Vec<InferredType>),
     /// No value reaches the use: an earlier use or guard left none.
     NeverRuns,
-}
-
-/// The container rep of a value — what `ref()` reports. The D6 axis: a deref
-/// form demands one rep; a guard may prove the receiver is another.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RepKind {
-    Hash,
-    Array,
-    Code,
-}
-
-impl RepKind {
-    /// The rep of a type, if it has a concrete container rep. `ClassName`
-    /// (a blessed object) answers `None` — it can legitimately overload any
-    /// deref, so it is never a mismatch.
-    pub fn of(ty: &InferredType) -> Option<RepKind> {
-        if ty.is_hash_shaped() {
-            Some(RepKind::Hash)
-        } else if ty.is_array_shaped() {
-            Some(RepKind::Array)
-        } else if matches!(ty, InferredType::CodeRef { .. }) {
-            Some(RepKind::Code)
-        } else {
-            None
-        }
-    }
-
-    pub fn noun(self) -> &'static str {
-        match self {
-            RepKind::Hash => "a hash ref",
-            RepKind::Array => "an array ref",
-            RepKind::Code => "a code ref",
-        }
-    }
 }
 
 /// The read that leaves a value only hoped for (`Hopefully<T>`): an index
@@ -1612,9 +1610,9 @@ pub struct DerefSite {
     /// Where the deref reads its receiver.
     pub point: crate::model::witnesses::ReadPoint,
     /// Receiver type at the use point, with narrowing applied: its top
-    /// (`Reads::Top`), all a verdict reads. A message that shows the arms
-    /// reads them whole (`FileAnalysis::deref_site_whole`).
-    pub receiver_ty: InferredType,
+    /// (`Reads::Top`), all a verdict's decision reads. The model's alone: a
+    /// reader above asks `FileAnalysis::deref_verdict`.
+    pub(in crate::model) receiver_ty: InferredType,
     pub form: DerefForm,
     /// An undef receiver dies here (D1/D2 fire) rather than vivifying.
     pub dies_on_undef: bool,
@@ -1655,15 +1653,23 @@ impl ArrowDerefSite {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum GuardPredicate {
     /// `isa`/`DOES`/`ref…eq` proving a concrete type.
-    IsType(InferredType),
+    IsType(crate::model::witnesses::BagType, ClassTest),
     /// `defined`/`blessed` — asserts the subject is not undef.
     Defined,
 }
 
+/// Which objects a guard naming a class passes.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum ClassTest {
+    /// `isa`/`DOES`: those of the class or of one below it.
+    InstanceOf,
+    /// `ref…eq`/`blessed…eq`: those blessed into the class itself.
+    Exactly,
+}
+
 /// A guard condition recorded at build time for the redundancy diagnostics
 /// (D3/D4). The narrowing engine already recognizes these; this captures
-/// the subject + predicate + the point to read the subject's PRIOR type
-/// (in the guard, before any narrowed region).
+/// the subject + predicate + the point where the guard reads the subject.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GuardSite {
     pub subject: Place,
@@ -1677,9 +1683,9 @@ pub struct GuardSite {
     /// Diagnostic range: the guard literal (the predicate plus the `!`s
     /// applied directly to it), not the whole condition around it.
     pub span: Span,
-    /// Where to read the subject's prior (un-narrowed) type.
+    /// Where the guard reads its subject: before what it proves holds.
     #[serde(with = "PointDef")]
-    pub before_point: Point,
+    pub read_at: Point,
     /// For a guard on a statement (`STMT if G`, `G or STMT`), what the
     /// statement runs: the call it makes (the value an assignment stores),
     /// else the statement. The guard decides the rest of the block only where
@@ -1696,6 +1702,16 @@ pub enum GuardVerdict {
     AlwaysTrue,
     /// The condition is always false (D4).
     AlwaysFalse,
+}
+
+/// A class test naming a class nothing declares, and the declared classes
+/// whose names are nearly it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MisspelledClass {
+    /// The class name in the test.
+    pub span: Span,
+    pub name: String,
+    pub near: Vec<String>,
 }
 
 /// A resolved redundant/contradictory-guard finding — the **neutral** facts
@@ -1745,8 +1761,8 @@ impl FileAnalysis {
     /// would have included as candidates.
     pub fn bridge_classes(&self) -> Vec<String> {
         let gated = self.gated_candidates();
-        let mut out: Vec<String> = bridge_classes(self.symbols.as_slice(), &self.plugin.namespaces)
-            .chain(bridge_classes(&gated.symbols, &[]))
+        let mut out: Vec<String> = bridge_classes(self.symbols.every(), &self.plugin.namespaces)
+            .chain(bridge_classes(gated.symbols.iter(), &[]))
             .map(str::to_string)
             .collect();
         out.sort_unstable();
@@ -1761,7 +1777,7 @@ impl FileAnalysis {
         class: &str,
         visit: impl FnMut(&'a Symbol) -> std::ops::ControlFlow<()>,
     ) -> std::ops::ControlFlow<()> {
-        for_each_entity_bridged_to(self.symbols.as_slice(), &self.plugin.namespaces, class, visit)
+        for_each_entity_bridged_to(&self.symbols, &self.plugin.namespaces, class, visit)
     }
 
     /// Does any plugin namespace in this file bridge to `class`? Reads only
