@@ -1,6 +1,6 @@
 //! The query skeleton's extraction, pattern by pattern.
 
-use crate::model::file_analysis::Acquire;
+use crate::model::file_analysis::{Acquire, InferredType};
 use super::*;
 use crate::build::packs::*;
 
@@ -150,8 +150,6 @@ fn resolve_imports_with_pack(
     }
     Ok(())
 }
-
-
 
 fn python_parser() -> tree_sitter::Parser {
     let mut p = tree_sitter::Parser::new();
@@ -418,7 +416,6 @@ fn python_workspace_rename_for_free() {
     assert_eq!(texts[&pb], "from a import fetch_all\n\nz = fetch_all(1)\n");
 }
 
-
 #[test]
 fn dbg_r_cst() {
     let mut p = tree_sitter::Parser::new();
@@ -503,6 +500,16 @@ fn r_list_entries_carry_values_and_subscripts_drill() {
     assert_eq!(fa.inferred_type_via_bag("y", end), Some(InferredType::String));
     assert_eq!(fa.inferred_type_via_bag("z", end), Some(InferredType::Numeric));
     assert_eq!(fa.inferred_type_via_bag("w", end), Some(InferredType::String));
+}
+
+/// `a <- b <- v` gives both names the one value.
+#[test]
+fn r_an_assignment_read_as_a_value_is_what_it_assigns() {
+    let (fa, _, _) = r_fa("a <- b <- list(k = \"s\")\nx <- a$k\ny <- b$k\nlater <- 1\n");
+    let end = tree_sitter::Point { row: 3, column: 0 };
+    use crate::model::file_analysis::InferredType;
+    assert_eq!(fa.inferred_type_via_bag("x", end), Some(InferredType::String));
+    assert_eq!(fa.inferred_type_via_bag("y", end), Some(InferredType::String));
 }
 
 /// `x$k <- v` and `x[["k"]] <- v` write the part they name, in order.
@@ -785,7 +792,6 @@ fn cpp_obstacle_course_damage_report() {
     let (errors, _, _) = count_damage(tree.root_node());
     assert_eq!(errors, 0, "clean baseline must parse error-free");
 }
-
 
 #[test]
 fn dbg_cpp_attr_probe() {
@@ -1316,13 +1322,10 @@ fn cmake_cross_file_function_rename_and_subdirectory_resolution() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-
-
-
 #[test]
 fn python_union_annotations_are_unions() {
     use crate::model::file_analysis::format_inferred_type;
-    let at = python_pack().annot_type;
+    let at = |t: &str| (python_pack().annot_type)(t).map(|t| crate::model::witnesses::BagType::from(t).raw().clone());
     let spelled = |t: &str| at(t).map(|t| format_inferred_type(&t));
     for (src, want) in [
         ("Cat | Bird", "Bird|Cat"),
@@ -2830,7 +2833,7 @@ fn call_invokes(fa: &crate::model::file_analysis::FileAnalysis) -> Vec<(String, 
             WitnessPayload::Invoke { callee: Callee::Function { name, local, .. }, args, .. } => Some((
                 name.clone(),
                 local.is_some(),
-                args.as_ref().map(|a| a.iter().map(|a| matches!(a, CallArg::Spread(_))).collect()),
+                args.as_ref().map(|a| a.iter().map(|a| matches!(a, CallArg::Unpack { .. })).collect()),
             )),
             _ => None,
         })
@@ -2945,7 +2948,7 @@ fn python_member_call_is_an_invoke_on_its_receiver() {
             WitnessPayload::Invoke { callee: Callee::Method { name, .. }, receiver, args, .. } => Some((
                 name.clone(),
                 receiver.is_some(),
-                args.as_ref().map(|a| a.iter().map(|a| matches!(a, CallArg::Spread(_))).collect::<Vec<_>>()),
+                args.as_ref().map(|a| a.iter().map(|a| matches!(a, CallArg::Unpack { .. })).collect::<Vec<_>>()),
             )),
             _ => None,
         })
@@ -3066,7 +3069,7 @@ fn canonical_template_spelling_normalizes_whitespace() {
 #[test]
 fn cpp_annot_type_peels_template_spellings_to_instance() {
     use crate::model::file_analysis::{InferredType, ParametricType};
-    let at = cpp_pack().annot_type;
+    let at = |t: &str| (cpp_pack().annot_type)(t).map(|t| crate::model::witnesses::BagType::from(t).raw().clone());
     match at("Box<Widget>") {
         Some(InferredType::Parametric(ParametricType::Instance { base, .. })) => {
             assert_eq!(base, "Box")
@@ -3163,6 +3166,42 @@ template <typename T> struct formatter<T*, char> { int fmt_partial(); };
         fa.declared_parents("formatter<int, char>").is_empty(),
         "specialization is not inheritance — member resolution must not fall through"
     );
+}
+
+/// What a member of a template instance gives is read off the
+/// specialization the instance picks, used directly or stored first: a
+/// method's return and a field, on a partial one and a full one.
+#[test]
+fn a_stored_member_of_a_specialization_dispatches_as_a_direct_one() {
+    let fa = cpp_fa(
+        "struct Widget { void spin(); };
+template <typename T, typename C> struct codec { int parse(); };
+template <typename T> struct codec<T*, char> { T deref(); T held; };
+template <> struct codec<int, char> { Widget whole(); };
+void use_them() {
+    codec<Widget*, char> cp;
+    cp.deref().spin();
+    auto a = cp.deref();
+    a.spin();
+    cp.held.spin();
+    auto b = cp.held;
+    b.spin();
+    codec<int, char> ce;
+    ce.whole().spin();
+    auto c = ce.whole();
+    c.spin();
+}
+",
+    );
+    let policy = crate::model::file_analysis::ReceiverPolicy::Navigate;
+    let on: Vec<(usize, Option<String>)> = fa
+        .refs()
+        .iter()
+        .filter(|r| r.target_name == "spin")
+        .map(|r| (r.span.start.row, fa.receiver_classes(r, None, policy).single().map(str::to_string)))
+        .collect();
+    let widget = || Some("Widget".to_string());
+    assert_eq!(on, vec![(6, widget()), (8, widget()), (9, widget()), (11, widget()), (13, widget()), (15, widget())]);
 }
 
 #[test]
@@ -3278,7 +3317,7 @@ fn each_declaration_of_a_member_keeps_its_own_facts() {
                 .for_attachment(&WA::Place(Box::new(fa.declared_place(s.id))))
                 .iter()
                 .filter_map(|w| match &w.payload {
-                    WP::Bound { ty: crate::model::witnesses::BoundType::Type(t), .. } => Some(t.clone()),
+                    WP::Bound { ty: crate::model::witnesses::BoundType::Type(t), .. } => Some(t.raw().clone()),
                     _ => None,
                 })
                 .collect()
@@ -3311,7 +3350,7 @@ fn members_declared_at_one_token_keep_their_own_facts() {
             .for_attachment(&WA::Place(Box::new(fa.declared_place(s.id))))
             .iter()
             .filter_map(|w| match &w.payload {
-                WP::Bound { ty: crate::model::witnesses::BoundType::Type(t), .. } => Some(t.clone()),
+                WP::Bound { ty: crate::model::witnesses::BoundType::Type(t), .. } => Some(t.raw().clone()),
                 _ => None,
             })
             .collect()
@@ -3528,8 +3567,6 @@ typedef union {
     assert!(!labels.contains(&"(union)"), "synthetic container leaked: {labels:?}");
 }
 
-
-
 // ---- Instantiation-aware typing (template arc slice (c)) ----
 
 #[test]
@@ -3575,7 +3612,7 @@ public:
     let recv = InferredType::Parametric(
         ParametricType::instance_from_spelling("Box<int>").unwrap(),
     );
-    let mvt = |m: &str| fa.member_value_type(&recv, m, None, None);
+    let mvt = |m: &str| fa.member_value_type(&recv, m, None, crate::model::witnesses::ArgCount::NoCall);
     assert_eq!(mvt("get"), Some(InferredType::ClassName("int".into())), "bare param return");
     assert_eq!(mvt("v_"), Some(InferredType::ClassName("int".into())), "bare param field");
     assert_eq!(
@@ -3593,8 +3630,8 @@ public:
     assert_eq!(mvt("size"), Some(InferredType::Numeric), "concrete member unchanged");
     // No receiver args → no invented answer for param-shaped members.
     let bare = InferredType::ClassName("Box".into());
-    assert_eq!(fa.member_value_type(&bare, "get", None, None), None);
-    assert_eq!(fa.member_value_type(&bare, "size", None, None), Some(InferredType::Numeric));
+    assert_eq!(fa.member_value_type(&bare, "get", None, crate::model::witnesses::ArgCount::NoCall), None);
+    assert_eq!(fa.member_value_type(&bare, "size", None, crate::model::witnesses::ArgCount::NoCall), Some(InferredType::Numeric));
 }
 
 #[test]
@@ -3614,7 +3651,7 @@ struct S {
     let s = InferredType::ClassName("S".into());
     assert_eq!(fa.field_value_type(&s, "v_", None, crate::model::file_analysis::MemberKind::VALUE), Some(InferredType::Numeric));
     assert_eq!(fa.field_value_type(&s, "size", None, crate::model::file_analysis::MemberKind::VALUE), None, "a callable is not a value member");
-    assert_eq!(fa.member_value_type(&s, "size", None, None), Some(InferredType::Numeric));
+    assert_eq!(fa.member_value_type(&s, "size", None, crate::model::witnesses::ArgCount::NoCall), Some(InferredType::Numeric));
 }
 
 #[test]
@@ -3645,42 +3682,42 @@ template <> struct codec<int, char> {
     };
     // exact beats partial beats primary
     assert_eq!(
-        fa.dispatch_class_of(&inst("codec<int, char>"), None).as_deref(),
+        inst("codec<int, char>").dispatch_class(&fa.classes_in_reach(None)).as_deref(),
         Some("codec<int, char>")
     );
     assert_eq!(
-        fa.dispatch_class_of(&inst("codec<Widget*, char>"), None).as_deref(),
+        inst("codec<Widget*, char>").dispatch_class(&fa.classes_in_reach(None)).as_deref(),
         Some("codec<T*, char>")
     );
     assert_eq!(
-        fa.dispatch_class_of(&inst("codec<vector<int>, char>"), None).as_deref(),
+        inst("codec<vector<int>, char>").dispatch_class(&fa.classes_in_reach(None)).as_deref(),
         Some("codec<vector<T>, char>"),
         "nested pattern (the formatter<vector<T>> shape)"
     );
     assert_eq!(
-        fa.dispatch_class_of(&inst("codec<double, double>"), None).as_deref(),
+        inst("codec<double, double>").dispatch_class(&fa.classes_in_reach(None)).as_deref(),
         Some("codec"),
         "no spec matches → primary"
     );
     // pattern bindings feed member substitution: T bound THROUGH the shape
     assert_eq!(
-        fa.member_value_type(&inst("codec<Widget*, char>"), "deref", None, None),
+        fa.member_value_type(&inst("codec<Widget*, char>"), "deref", None, crate::model::witnesses::ArgCount::NoCall),
         Some(InferredType::ClassName("Widget".into()))
     );
     assert_eq!(
-        fa.member_value_type(&inst("codec<vector<Widget>, char>"), "front", None, None),
+        fa.member_value_type(&inst("codec<vector<Widget>, char>"), "front", None, crate::model::witnesses::ArgCount::NoCall),
         Some(InferredType::ClassName("Widget".into()))
     );
     // a member the spec doesn't define falls through the ladder to the primary
     assert_eq!(
-        fa.member_value_type(&inst("codec<Widget*, char>"), "parse", None, None),
+        fa.member_value_type(&inst("codec<Widget*, char>"), "parse", None, crate::model::witnesses::ArgCount::NoCall),
         Some(InferredType::Numeric)
     );
     // the ladder itself is ranked and never pruned
     let ladder: Vec<String> = fa
         .dispatch_ladder_of(&inst("codec<Widget*, char>"), None)
         .into_iter()
-        .map(|(c, _)| c)
+        .map(|t| t.class)
         .collect();
     assert_eq!(ladder, vec!["codec<T*, char>".to_string(), "codec".to_string()]);
 }
@@ -3765,6 +3802,15 @@ fn a_wrapped_receiver_is_read_through_its_wrapper() {
     assert_eq!(fa.method_call_invocant_type(call, None), Some(InferredType::ClassName("W".into())));
 }
 
+// An assignment used as a value gives what it wrote to: the declared type of
+// its left side, not the type of its right (`base = kid` is a `Base`).
+#[test]
+fn cpp_an_assignment_gives_what_it_wrote_to() {
+    let fa = cpp_fa("struct B { void spin(); };\nstruct K : B {};\nvoid g(B* b, K* k) { (b = k)->spin(); }\n");
+    let call = fa.refs().iter().find(|r| r.target_name == "spin" && r.member_site().is_some()).expect("spin");
+    assert_eq!(fa.method_call_invocant_type(call, None), Some(InferredType::ClassName("B".into())));
+}
+
 // `this` is the object of the class whose body it is in, not a class named
 // `this`: its value types from the eliding body, never from its spelling.
 #[cfg(feature = "cpp")]
@@ -3800,7 +3846,7 @@ fn python_call_arg_count_skips_comments() {
     let mut parser = python_parser();
     let tree = parser.parse(src, None).unwrap();
     let skel = extract(&tree, src.as_bytes(), &python_pack()).unwrap();
-    let call = skel.refs.iter().find(|r| r.name == "f" && r.invocant.is_some()).expect("f member call ref");
+    let call = skel.refs.iter().find(|r| r.name == "f" && r.receiver.is_some()).expect("f member call ref");
     assert_eq!(call.arg_count, Some(2));
 }
 
@@ -3909,7 +3955,7 @@ struct H {
     let fa = LanguageRegistry::compiled().for_path(&p).unwrap().analyze_with_path(src, Some(&p));
     let at = Point::new(13, 8);
     let ty = |v: &str| fa.inferred_type_via_bag(v, at);
-    assert_eq!(ty("a"), Some(InferredType::ClassName("Bar".into())), "an undeclared member takes its write");
+    assert_eq!(ty("a"), Some(InferredType::Open(Box::new(InferredType::ClassName("Bar".into())))), "an undeclared member takes its write, or another file's");
     assert_eq!(ty("b"), Some(InferredType::ClassName("Foo".into())), "a declared member keeps its type");
 }
 
@@ -4250,7 +4296,6 @@ fn cpp_a_branch_joins_what_its_arms_leave() {
     assert_eq!(fa.inferred_type_via_bag("n", tree_sitter::Point { row: 3, column: 13 }), Some(crate::model::file_analysis::InferredType::Numeric));
 }
 
-
 /// A def or lambda runs later, so it reads a variable of the code around it
 /// as it may stand then: as narrowed where it was made, or as written after.
 #[cfg(feature = "python")]
@@ -4386,7 +4431,7 @@ fn a_call_whose_value_a_statement_stores_gates_what_follows() {
     use crate::model::witnesses::Ends;
     let ends = |path: &str, src: &str, name: &str| {
         let fa = analyzed(path, src);
-        fa.symbol_ends(fa.symbols().iter().find(|s| s.name == name).unwrap().id)
+        fa.symbol_ends(fa.symbols().named(name).next().unwrap().id)
     };
     assert_eq!(ends("/x/s.py", "def fatal():\n    raise E()\ndef f():\n    x = fatal()\n", "f"), Ends::UNWINDS);
     assert_eq!(ends("/x/s.py", "def fatal():\n    raise E()\ndef f():\n    x: int = fatal()\n", "f"), Ends::UNWINDS);
@@ -4406,7 +4451,7 @@ fn a_gate_reaches_its_statement_through_any_depth_of_stores() {
     use crate::model::witnesses::Ends;
     let ends = |path: &str, src: &str, name: &str| {
         let fa = analyzed(path, src);
-        fa.symbol_ends(fa.symbols().iter().find(|s| s.name == name).unwrap().id)
+        fa.symbol_ends(fa.symbols().named(name).next().unwrap().id)
     };
     let py = "def fatal():\n    raise E()\ndef f():\n";
     assert_eq!(ends("/x/s.py", &format!("{py}    a = b = c = fatal()\n"), "f"), Ends::UNWINDS);
@@ -4437,4 +4482,37 @@ fn a_recovery_pair_names_tokens_of_the_grammar_once() {
     assert!(read(r#"((ERROR) (#recover-pair! "(" "<<<"))"#).unwrap_err().contains("not a token"));
     assert!(read(r#"((ERROR) (#recover-pair! "(" ")") (#recover-pair! "(" "]"))"#).unwrap_err().contains("two closers"));
     assert!(read(r#"((ERROR) (#recover-pair! "("))"#).is_err());
+}
+
+/// As `a_sub_reads_every_value_that_many_subs_write`, for a member that 36
+/// inline methods each write and read.
+#[test]
+fn cpp_inline_methods_share_the_writes_of_a_member() {
+    use crate::model::witnesses::{JoinRole, WitnessAttachment};
+    let methods: String = (1..=36).map(|i| format!("    int f{i}() {{ x = {i}; return x; }}\n")).collect();
+    let src = format!("class A {{\n    int x;\npublic:\n{methods}}};\n");
+    let fa = crate::build::language_driver::LanguageRegistry::compiled().for_path(std::path::Path::new("a.cpp")).unwrap().analyze(&src);
+    let arms = fa.witnesses.all().iter().filter(|w| matches!(&w.attachment, WitnessAttachment::Join { role: JoinRole::Entry | JoinRole::Shared, .. })).count();
+    // bodies that each listed every write they see would hold 703
+    assert_eq!(arms, 363);
+    assert_eq!(fa.sub_return_type_at_arity("f36", Some(0)).map(|t| fa.render_type(&t)).as_deref(), Some("Numeric"));
+}
+
+/// An assignment stores once its value is made, so a write inside the value
+/// is gone past it, whatever branch held it.
+#[cfg(feature = "php")]
+#[test]
+fn php_an_assignment_stands_past_every_branch_in_its_value() {
+    use crate::model::file_analysis::InferredType as T;
+    let after = |value: &str| past_a_gated_write("/x/a.php", &format!("<?php\nfunction f($c) {{\n$x = 's';\n$x = {value};\n$y = $x;\n}}\n"), "x", 4);
+    assert_eq!(after("[g($c ? 1 : ($x = 2))]").as_ref().map(crate::model::file_analysis::format_type_shape).as_deref(), Some("Sequence<unknown>"));
+    assert_eq!(after("$c ? 1 : g($x = 's')"), Some(T::Unknown), "`g` says nothing of what it gives");
+}
+
+#[cfg(feature = "python")]
+#[test]
+fn python_an_assignment_stands_past_every_branch_in_its_value() {
+    use crate::model::file_analysis::InferredType as T;
+    let after = |value: &str| past_a_gated_write("/x/a.py", &format!("def f(c):\n    x = 's'\n    x = {value}\n    y = x\n"), "x", 3);
+    assert_eq!(after("1 if c else g(x := 's')"), Some(T::Unknown), "`g` says nothing of what it gives");
 }

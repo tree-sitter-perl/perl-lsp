@@ -81,8 +81,7 @@ and bounded — not yet fast.
    the name index, with **deliberately no occurrence `count` column** —
    a row count is a CANDIDATE count, and that over-approximation is what
    makes `unused_exported_syms` sound. Any speedup that adds a count
-   column breaks that. Use `PERL_LSP_REF_ROWS=0` and
-   `--refs-parity <root> [--sample=N]` as the A/B nets.
+   column breaks that. A/B against the commit below.
 3. **Reduce the whole-copy upgrades.** Every upgrade is a full decode.
    The honest lever is making more keys storable — stored equations'
    job, and the `stored.refused.*` counts measure exactly which
@@ -90,7 +89,7 @@ and bounded — not yet fast.
 4. **Acceptance:** the 138k hot-name reference query in **interactive
    time or with a declared, visible incompleteness** — and if it stays
    slow, an honest bound stated in the docs rather than a silent
-   timeout. Three runs, dated. `--refs-parity` clean.
+   timeout. Three runs, dated. References identical to the commit below.
 
 ### Phase B — the sweep-level provider decode dedup
 
@@ -156,8 +155,7 @@ verified until the corpus that found the bug runs clean:
 
 1. **Cold cpan5k with every fix in** — OWED.
 2. **The differential sweep (main vs branch)** — OWED. This is the one
-   track the whole validation pass still owes; `--refs-parity` is the
-   template for what a differential net looks like.
+   track the whole validation pass still owes.
 3. **Re-soak `PackBagCache` on current tip** — OWED. The pack-language
    soak that ran was clean at 3h20m but **pre-rows-lane**, and the 4.65 h
    Perl soak was Perl-only, so `PackBagCache` was compiled in and never
@@ -263,7 +261,7 @@ non-negotiable here more than anywhere:
 `cargo test` (both feature sets) · gold 0 FAIL / 0 XPASS with
 `lang-skip 0` · `./e2e/run.sh` · substrate audit at exact parity
 (**this epic must not change a single answer** — it changes what they
-cost) · `--refs-parity` clean for Phase A · the status board in
+cost) · references identical to the commit below for Phase A · the status board in
 `prompt-scale-validation-hitlist.md` updated, with every row this epic
 touched moved to CLOSED or given a named residual · `bench/RESULTS.md`
 appended · `bench/baselines.jsonl` re-seeded from a trusted sweep for

@@ -75,6 +75,12 @@ per-candidate fetch 7,829 → 502 and the chase 1,541 → 240 ms, work done
 unchanged. A memo would have cached the cheap half. Attribution inside a term
 is what turned a 61.6% share into a fix; the share alone named the wrong one.
 
+**A build no longer chases providers at all.** The chase copied each imported
+sub's return onto the variable a call was stored in. The variable's flow edge
+already reads the call, with the arguments the call passes, so the copy was a
+second answer to the same question, and a wrong one for a sub whose return
+turns on its arguments. The numbers above are the builds that still made it.
+
 ## The consumer matrix
 
 Who reads an enriched analysis, and through what surface. The split matters:
