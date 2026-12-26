@@ -663,7 +663,7 @@ pub fn use_context_at(tree: &Tree, source: &[u8], point: Point) -> Option<Cursor
     if is_version_prefix(text) {
         return Some(CursorContext::RuntimeWord(runtime_word(RuntimeVocabulary::Versions, line, point, text.len())));
     }
-    if let Some(at) = text.find(char::is_whitespace).filter(|_| !is_require) {
+    if let Some(at) = text.find(|c| !is_perl_word_char(c) && c != ':').filter(|_| !is_require) {
         let (module, list) = text.split_at(at);
         let vocabulary = RuntimeVocabulary::PragmaWords(module.to_string());
         if !PERL_CONVENTIONS.runtime_words(&vocabulary).is_empty() {
