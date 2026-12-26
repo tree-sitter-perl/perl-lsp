@@ -1,3 +1,4 @@
+use crate::model::checks::Check;
 use super::*;
 use crate::build::builder;
 
@@ -992,6 +993,13 @@ fn never_runs_lines(source: &str) -> Vec<u32> {
         .collect()
 }
 
+/// The `continue` block fills `$prev` for the next pass.
+#[test]
+fn a_variable_filled_in_a_continue_block_is_filled_on_the_next_pass() {
+    let src = "sub f { my $prev;\nfor my $x (@_) { if ($prev) {\nprint $prev->{n} } } continue { $prev = { n => $x } } }\n1;\n";
+    assert_eq!(never_runs_lines(src), Vec::<u32>::new());
+}
+
 /// `d(@_)` may pass nothing, and then answers the object. Read as passing
 /// something, only the call itself was left, and its use never ran.
 #[test]
@@ -1671,7 +1679,7 @@ fn pragma_index() -> crate::index::module_index::ModuleIndex {
 fn missing_declarations(diags: &[Diagnostic]) -> Vec<(u32, String)> {
     diags
         .iter()
-        .filter(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == codes::MISSING_DECLARATION))
+        .filter(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == Check::MissingDeclaration.name()))
         .map(|d| (d.range.start.line, d.message.clone()))
         .collect()
 }
@@ -1691,7 +1699,7 @@ fn missing_declaration_flags_each_undeclared_use() {
     assert!(found[0].1.contains("'$abel'"), "{found:?}");
     let d = diags
         .iter()
-        .find(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == codes::MISSING_DECLARATION))
+        .find(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == Check::MissingDeclaration.name()))
         .unwrap();
     assert_eq!(d.severity, Some(DiagnosticSeverity::WARNING));
 }
@@ -2402,4 +2410,24 @@ fn roles_and_diamonds_bind_through_the_class_that_puts_them_together() {
         override_diags(diamond),
         ["Both: Left::go uses what kind returns as a hash (`$k`), but in Both it comes from Right, where it is String"],
     );
+}
+
+/// Each sub that never runs is named at its own definition, with the line
+/// that takes its name over next.
+#[test]
+fn a_sub_defined_again_warns_at_the_one_that_never_runs() {
+    let analysis = parse_analysis("sub x { 1 }\nsub x { 2 }\nsub y { 1 }\nsub x { 3 }\n");
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    let found = |options| -> Vec<(u32, String)> {
+        collect_diagnostics(&analysis, &idx, options)
+            .into_iter()
+            .filter(|d| d.severity == Some(DiagnosticSeverity::WARNING))
+            .map(|d| (d.range.start.line, d.message))
+            .collect()
+    };
+    assert_eq!(
+        found(DiagnosticOptions::default()),
+        [(0, "this 'x' never runs: line 2 defines it again".to_string()), (1, "this 'x' never runs: line 4 defines it again".to_string())]
+    );
+    assert!(found(DiagnosticOptions { disable_sub_defined_again: true, ..Default::default() }).is_empty());
 }

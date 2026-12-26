@@ -671,11 +671,11 @@ fn only_the_solver_and_presentation_destructure_types() {
         ("model/witnesses/index_reads.rs", 2, "(c) packs and the plugin API's declarations: loader shapes"),
         ("model/witnesses/lazy.rs", 3, "minted payloads and literal types: layer 4 (the bag speaks it)"),
         ("model/witnesses/mod.rs", 2, "minted payloads and literal types: layer 4 (the bag speaks it)"),
-        ("model/witnesses/mutation_extension.rs", 97, "engine value rules: layer 3 (one join, write, part read) (the write; +1 typing the right sides a write looks into)"),
+        ("model/witnesses/mutation_extension.rs", 102, "engine value rules: layer 3 (one join, write, part read) (the write; +1 typing the right sides a write looks into; +5 `SlotWrites`: what the writes to a class's slot leave in it)"),
         ("model/witnesses/query.rs", 9, "engine value rules: layer 3 (one join, write, part read) (+2 the object a sub is asked to be called on, and what is first in its `@_` then)"),
         ("model/witnesses/reducers.rs", 113, "engine value rules: layer 3 (one join, write, part read) (+9 `PassedArgs` and `Given`: the values a call passes by name, and what a parameter finds among them; +1 a branch nothing types leaves a call of unknown count open)"),
-        ("model/witnesses/registry.rs", 412, "engine value rules: layer 3 (one join, write, part read); payload reads: layer 4 (+5 `HeldRun`: the values a run of calls may write, whether one is anything at all, and what stood under them; +2 `Filling`: the body a call's receivers are looked for in, and the case it is given; +14 `RoundCall`: arguments held as unknowns, what a call reads of it, and the top a further one takes; +1 `edge_row`: what takes a row's answer down; +7 `held_at`: what a write put under the keys asked for; +4 the read a later one continues from: what it is told, and whether writes are laid over it; +1 `asks_itself`: a stored system that says nothing but its own question; +1 `force_crowds`: the value whose fullest slots are typed; +9 `unpacked` and `Parameter`: what a collection unpacked into a call gives, and what a parameter holds; +1 `receiver_under`: the object a method asked again is asked on)"),
-        ("model/witnesses/solver/engine.rs", 109, "the typed bridge: deleted at layer 6 (+2 `or_else`: what a call answers when the reader finds nothing; +6 what an answer names: whether it names an open system, which names still settle, the one name many stand as; +2 `Closed::Lazy`: which right sides a write looks into; +1 `opened_closed`: the store read as a type)"),
+        ("model/witnesses/registry.rs", 413, "engine value rules: layer 3 (one join, write, part read); payload reads: layer 4 (+5 `HeldRun`: the values a run of calls may write, whether one is anything at all, and what stood under them; +2 `Filling`: the body a call's receivers are looked for in, and the case it is given; +14 `RoundCall`: arguments held as unknowns, what a call reads of it, and the top a further one takes; +1 `edge_row`: what takes a row's answer down; +7 `held_at`: what a write put under the keys asked for; +4 the read a later one continues from: what it is told, and whether writes are laid over it; +1 `asks_itself`: a stored system that says nothing but its own question; +9 `unpacked` and `Parameter`: what a collection unpacked into a call gives, and what a parameter holds; +1 `receiver_under`: the object a method asked again is asked on; +1 what a slot starts from where only its own writes fill it)"),
+        ("model/witnesses/solver/engine.rs", 115, "the typed bridge: deleted at layer 6 (+2 `or_else`: what a call answers when the reader finds nothing; +6 what an answer names: whether it names an open system, which names still settle, the one name many stand as; +2 `Closed::Lazy`: which right sides a write looks into; +1 `opened_closed`: the store read as a type; +5 `TypedLazies`: a right side a solve met, and what it reads as; +1 `makes`: a write with no type to give yet)"),
         ("model/witnesses/solver/mod.rs", 5, "the typed bridge: deleted at layer 6"),
         ("model/witnesses/solver/equations.rs", 5, "the stored form: layer 6 (what a digest hashes of each equation)"),
         ("model/witnesses/solver/stored.rs", 24, "the stored form: layer 6"),
@@ -782,7 +782,7 @@ fn stated_types_cross_the_plugin_api_at_counted_sites() {
 #[test]
 fn never_is_made_only_by_the_registry() {
     const SITES: &[(&str, usize, &str)] = &[
-        ("model/witnesses/registry.rs", 5, "an expression that states it leaves; a join's arm that no path comes out of; a call whose callee cannot come back; a read of a name a write unbound; the solver's least value an equation set aside reads for a name that answered nothing"),
+        ("model/witnesses/registry.rs", 6, "an expression that states it leaves; a join's arm that no path comes out of; a call whose callee cannot come back; a read of a name a write unbound; the solver's least value an equation set aside reads for a name that answered nothing; what a slot starts from where only its own writes fill it"),
     ];
     let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut found: Vec<(String, usize)> = Vec::new();
@@ -1416,9 +1416,11 @@ fn persist_queue_producers_are_allowlisted() {
 /// Nothing else in the tree records the intended mapping, so this table is it:
 /// a policy change is deliberate or it is a test failure.
 ///
-/// The rule the table encodes: an ACT-ON-ABLE answer (rename edits, a
-/// references sweep, a hierarchy) waits `Complete`; a latency-critical
-/// interactive answer that heals via a refresh channel stays `Interactive`.
+/// The rule the table encodes: an answer that writes (rename) is `Whole` or an
+/// error; a references sweep waits `Complete`; a list worth having early
+/// (symbol search, a hierarchy) answers `Partial` and says so; a
+/// latency-critical answer that heals via a refresh channel stays
+/// `Interactive`.
 #[test]
 fn verb_readiness_policies_are_enumerated() {
     // (verb, gate, policy)
@@ -1428,16 +1430,28 @@ fn verb_readiness_policies_are_enumerated() {
         ("goto_implementation", "await_index_ready", "Complete"),
         ("goto_implementation", "await_open_full", "Complete"),
         ("goto_implementation", "await_open_ready", "Complete"),
-        ("prepare_call_hierarchy", "await_index_ready", "Complete"),
+        ("prepare_call_hierarchy", "await_index_ready", "Partial"),
+        ("prepare_call_hierarchy", "await_open_full", "Partial"),
         ("prepare_call_hierarchy", "await_open_ready", "Complete"),
-        ("prepare_type_hierarchy", "await_index_ready", "Complete"),
+        ("prepare_type_hierarchy", "await_index_ready", "Partial"),
+        ("prepare_type_hierarchy", "await_open_full", "Partial"),
         ("prepare_type_hierarchy", "await_open_ready", "Complete"),
         ("references", "await_index_ready", "Complete"),
         ("references", "await_open_full", "Complete"),
         ("references", "await_open_ready", "Complete"),
-        ("rename", "await_index_ready", "Complete"),
-        ("rename", "await_open_full", "Complete"),
-        ("rename", "await_open_ready", "Complete"),
+        ("rename", "await_index_ready", "Whole"),
+        ("rename", "await_open_full", "Whole"),
+        ("rename", "await_open_ready", "Whole"),
+        // Worth having early, and the reader is told what is missing.
+        ("incoming_calls", "await_index_ready", "Partial"),
+        ("incoming_calls", "await_open_full", "Partial"),
+        ("outgoing_calls", "await_index_ready", "Partial"),
+        ("outgoing_calls", "await_open_full", "Partial"),
+        ("subtypes", "await_index_ready", "Partial"),
+        ("subtypes", "await_open_full", "Partial"),
+        ("supertypes", "await_index_ready", "Partial"),
+        ("supertypes", "await_open_full", "Partial"),
+        ("symbol", "await_index_ready", "Partial"),
         // Latency-critical: best-effort now, healed by a refresh channel.
         ("code_action", "await_open_ready", "Interactive"),
         ("completion", "await_open_ready", "Interactive"),
@@ -2282,6 +2296,25 @@ fn file_roles_are_read_from_the_record() {
     assert!(drift.is_empty(), "{}", drift.join("\n"));
 }
 
+/// Whether two analyses are of one file is `CachedModule::is_file_of`'s: a
+/// file has several copies at once, each with a bag of its own, and a chase
+/// that compares bags to skip its own file asks that file again through every
+/// other copy. A bag is compared only to tell the copies themselves apart.
+#[test]
+fn a_file_is_told_by_its_path_never_by_its_bag() {
+    let files = layer_files(&[Layer::Solver, Layer::Model, Layer::Index, Layer::Lsp]);
+    let seen = count_lines(&files, &|l| (l.contains("witnesses.id()") || l.contains("bag.id()")) && (l.contains("==") || l.contains("!=")));
+    let allow: &[(&str, usize, &str)] = &[
+        ("model/file_analysis/cross_file.rs", 1, "`is_file_of`, for an analysis nobody named a file for"),
+        ("model/witnesses/registry.rs", 5, "whether the enriched copy is another than the one just asked (twice), \
+          which copy a lazy right side was read from (twice), and whether a memo's pass is over this bag"),
+        ("model/witnesses/reducers.rs", 2, "a symbol id is read in the bag that holds it"),
+        ("model/witnesses/solver/engine.rs", 1, "which copy a call of a bag's own runs in"),
+    ];
+    let drift = allowlist_drift("bags compared", &seen, allow);
+    assert!(drift.is_empty(), "{}", drift.join("\n"));
+}
+
 /// A chase reaches the index only through `IndexReads`, which records each
 /// question as an exit: `BagContext` carries the handle, never the index.
 /// A raw `CrossFileLookup` in the witnesses module is a way around it, so
@@ -2301,7 +2334,8 @@ fn the_chase_reads_the_index_through_its_handle() {
           handle's own `lookup()`, among them the two that remember a candidate's answer once its \
           passes have closed, the sweep filing that refuses a walk a spent budget may have stopped, \
           and the candidate walk beneath the wrapper that holds its reads aside"),
-        ("model/witnesses/session.rs", 17, "resolution sessions keyed by the index's identity, the query \
+        ("model/witnesses/session.rs", 20, "resolution sessions keyed by the index's identity, the epoch an answer began \
+          under and is kept under (`AsOf`), the query \
           budget meters read off it, and the sweep's receiver memo keyed by its identity and epoch; \
           the consult passes the handle's `lookup()`"),
         ("model/witnesses/reducers.rs", 1, "the facts a deferred question is decided by: the handle's own `lookup()`"),
@@ -2447,7 +2481,7 @@ fn callables_are_read_through_passed_callable() {
         ("build/builder/frameworks.rs", 1, "Sub::Exporter generator values to skip: a value-shape list"),
         ("build/builder/infra.rs", 1, "`coderef_return_edge_for`, reached with the passed callable"),
         ("build/builder/plugin_emit.rs", 1, "params of the callable `passed_callable` returned"),
-        ("build/builder/visit_calls.rs", 1, "Exporter::Declare pair-form signal: any reference value, not a callable read"),
+        ("build/builder/visit_calls.rs", 2, "Exporter::Declare pair-form signal: any reference value, not a callable read; the written sub a glob takes, out of what `passed_callable` returned"),
         ("build/builder/visit_decl.rs", 2, "walk dispatch and the scope-creator list"),
     ];
     let drift = allowlist_drift("callable kind checks (Builder::passed_callable)", &seen, allow);
@@ -3324,7 +3358,7 @@ fn whole_table_reads_are_listed() {
             ("model/file_analysis/outline.rs", 5, "once per listing"),
             ("model/file_analysis/queries.rs", 4, "once per file, for a pass or a listing"),
             ("model/file_analysis/ref_table.rs", 1, "its test spelling"),
-            ("model/file_analysis/symbol_table.rs", 6, "an index over the table, or its test spelling"),
+            ("model/file_analysis/symbol_table.rs", 8, "an index over the table, its settling and its alternates once per build, or its test spelling"),
             ("model/file_analysis/type_hints.rs", 1, "once per listing"),
             ("model/surface.rs", 4, "once per projection"),
             ("model/witnesses/comes_back.rs", 1, "once per solve of a file's ends"),

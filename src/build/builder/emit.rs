@@ -1437,10 +1437,9 @@ impl<'a> Builder<'a> {
     /// A free call's `Invoke`: the callee as written, the local sub it
     /// resolved to (`None` = look it up across files), and its arguments.
     /// A free call's value where the callee is a sub of this file: its
-    /// `Invoke`. A callee this file doesn't define yet answers None, so the
-    /// node queues for `resolve_forward_expr_witnesses`: a sub defined
-    /// further down resolves locally there, and only what is still
-    /// unresolved is looked up across files.
+    /// `Invoke`. During the walk it answers None, so the node queues for
+    /// `resolve_forward_expr_witnesses`: a sub of the file resolves locally
+    /// there, and only what is still unresolved is looked up across files.
     fn local_function_payload(&mut self, node: Node<'a>) -> Option<crate::model::witnesses::WitnessPayload> {
         let called = self.called_sub_name(node)?;
         // Type::Tiny constraint constructor (`InstanceOf['Foo']`): the
@@ -1451,6 +1450,11 @@ impl<'a> Builder<'a> {
         // that knows whether a name it owns has an expressible inner.
         if let Some(c) = self.fold_constraint(node, self.source, super::frameworks::Spelled::Written) {
             return Some(c.into());
+        }
+        // Which declaration a name runs is known once the file is read: a
+        // later one may replace what is declared so far.
+        if !self.declarations_settled {
+            return None;
         }
         let sid = self.find_callee_symbol(&called, node.start_position())?;
         Some(self.call_invoke(node, called, Some(sid)))
@@ -1653,25 +1657,28 @@ impl<'a> Builder<'a> {
         for call in std::mem::take(&mut self.gate_calls) {
             self.emit_expr_witness(call);
         }
-        let queued = std::mem::take(&mut self.unresolved_expr_nodes);
         let classes = self.classes_spelled();
-        for node in queued {
-            // A later pass may have emitted the node since it queued (a gate
-            // names its call once every sub is declared).
-            let span = node_to_span(node);
-            if self.has_expression_witness(span) {
-                continue;
+        // A call's payload emits its arguments, which may queue in their turn.
+        let mut tried = std::collections::HashSet::new();
+        while !self.unresolved_expr_nodes.is_empty() {
+            for node in std::mem::take(&mut self.unresolved_expr_nodes) {
+                // A later pass may have emitted the node since it queued (a gate
+                // names its call once every sub is declared).
+                let span = node_to_span(node);
+                if !tried.insert(node.id()) || self.has_expression_witness(span) {
+                    continue;
+                }
+                let Some(payload) = self.expr_payload(node).or_else(|| self.imported_call_payload(node, &classes))
+                else {
+                    continue;
+                };
+                self.push_witness(Witness {
+                    attachment: WitnessAttachment::Expr(span),
+                    source: WitnessSource::Builder("expression".into()),
+                    payload,
+                    span,
+                });
             }
-            let Some(payload) = self.expr_payload(node).or_else(|| self.imported_call_payload(node, &classes))
-            else {
-                continue;
-            };
-            self.push_witness(Witness {
-                attachment: WitnessAttachment::Expr(span),
-                source: WitnessSource::Builder("expression".into()),
-                payload,
-                span,
-            });
         }
     }
 

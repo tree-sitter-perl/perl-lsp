@@ -462,8 +462,9 @@ fn contains(outer: Span, inner: Span) -> bool {
 }
 
 impl<'a> Builder<'a> {
-    /// Every assignment and increment with each variable it rebinds: a list
-    /// assignment rebinds each variable it lists (`($c, $x) = f()`).
+    /// Every assignment, increment and `bless` with each variable it gives a
+    /// new value: a list assignment rebinds each variable it lists (`($c, $x)
+    /// = f()`).
     pub(super) fn variable_write_sites(&self) -> Vec<(Node<'a>, String)> {
         self.syntax
             .file_nodes_of_kind(&[Kind::AssignmentExpression, Kind::PostincExpression, Kind::PreincExpression])
@@ -484,6 +485,7 @@ impl<'a> Builder<'a> {
                 };
                 vars.into_iter().map(move |var| (n, var))
             })
+            .chain(self.blesses_of_variables.iter().cloned())
             .collect()
     }
 }
