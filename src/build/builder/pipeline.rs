@@ -127,7 +127,7 @@ fn parse_eval_replacements(ranges: Vec<tree_sitter::Range>, source: &[u8]) -> Ve
 /// Honest degradation for a tree too deep to walk: no analysis, and a
 /// first-line diagnostic saying so. Killing the server (the alternative)
 /// is never the right trade for one generated/non-Perl file.
-fn too_deep_analysis(tree: &Tree, depth: usize) -> FileAnalysis {
+fn too_deep_analysis(tree: &Tree, source: &[u8], depth: usize) -> FileAnalysis {
     log::warn!(
         "CST depth {} exceeds MAX_CST_DEPTH ({}); skipping analysis of this file \
          (deeply nested generated or non-Perl content)",
@@ -163,7 +163,7 @@ fn too_deep_analysis(tree: &Tree, depth: usize) -> FileAnalysis {
                     end: Point { row: 1, column: 0 },
                 },
                 severity: "warning".to_string(),
-                code: "cst-too-deep".to_string(),
+                code: crate::model::checks::Check::CstTooDeep.name().to_string(),
                 plugin_id: "core".to_string(),
             }],
             ..Default::default()
@@ -172,10 +172,17 @@ fn too_deep_analysis(tree: &Tree, depth: usize) -> FileAnalysis {
             names: crate::model::conventions::PERL_SPELLINGS,
             ..Default::default()
         },
+        ignores: ignores_of(tree, source),
         ..Default::default()
     });
     fa.finalize_post_walk();
     fa
+}
+
+pub(crate) static COMMENTS_SCM: &str = include_str!("../../../queries/perl/comments.scm");
+
+fn ignores_of(tree: &Tree, source: &[u8]) -> Vec<crate::model::file_analysis::IgnoreComment> {
+    crate::build::ignore_comments::ignore_comments(tree.root_node(), source, COMMENTS_SCM)
 }
 
 /// The compiled `@flow` query (`queries/perl/flow.scm`), compiled once.
@@ -370,7 +377,7 @@ fn build_pass(
     });
     prototypes.add_modules(walked);
     if depth > MAX_CST_DEPTH {
-        return too_deep_analysis(tree, depth);
+        return too_deep_analysis(tree, source, depth);
     }
     // The reparse phase: every reader below sees the tree the file's
     // prototypes imply (`docs/adr/reparse-stratification.md`).
@@ -389,7 +396,7 @@ fn build_pass(
                 }
             });
             if *depth > MAX_CST_DEPTH {
-                return too_deep_analysis(corrected, *depth);
+                return too_deep_analysis(corrected, source, *depth);
             }
             corrected
         }
@@ -467,6 +474,7 @@ fn build_pass(
         scope_opened: vec![u32::MAX; syntax.len()],
         written_around: Default::default(),
         scopes_around: Default::default(),
+        reruns: Default::default(),
         // Perl's implicit top-level package. Without this seed,
         // top-level scripts (`Mojolicious::Lite` apps, one-off
         // `.pl` files) have `current_package = None` until they
@@ -535,6 +543,7 @@ fn build_pass(
         given_back: Vec::new(),
         vivified: Default::default(),
         escape_writes: Default::default(),
+        blesses_of_variables: Vec::new(),
         call_writes: Vec::new(),
         name_writes: Vec::new(),
         text_runs: Vec::new(),
@@ -564,6 +573,7 @@ fn build_pass(
         guard_seeds: Vec::new(),
         narrowed_arms: Default::default(),
         rebinds: Default::default(),
+        value_writes: Default::default(),
         guard_sites: Vec::new(),
         arrow_deref_sites: Vec::new(),
         anon_sub_symbols: std::collections::HashMap::new(),
@@ -851,6 +861,7 @@ fn build_pass(
         ref_delegates: Default::default(),
         fold_ranges: b.fold_ranges,
         unreadable: b.unreadable,
+        ignores: ignores_of(tree, source),
         imports: b.imports,
         packages,
         export: b.export,

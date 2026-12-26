@@ -2073,6 +2073,27 @@ fn a_session_memo_drops_when_the_index_moves() {
     );
 }
 
+/// An answer read partly before an index mutation and partly after belongs to
+/// no index state, so it is not kept: the next ask works it out afresh.
+#[test]
+fn a_session_keeps_no_answer_begun_before_the_index_moved() {
+    use crate::model::file_analysis::{CrossFileLookup, ReceiverClasses, ReceiverSource};
+    use crate::model::witnesses::{AsOf, ResolutionSession};
+    let idx = ModuleIndex::new_for_test();
+    let lookup: &dyn CrossFileLookup = &idx;
+    let answer = |class: &str| ([class.to_string()].into_iter().collect::<ReceiverClasses>(), ReceiverSource::Stated);
+    let _s = ResolutionSession::enter_with_receivers(lookup);
+
+    let began = AsOf::now(lookup);
+    let other = parse_source_to_cached("package Other;\nsub o { 1 }\n1;\n", "Other");
+    idx.register_workspace_module(other.path.to_path_buf(), Arc::clone(&other.analysis));
+    ResolutionSession::remember_receiver(lookup, 1, 0, began, &answer("Torn"));
+    assert_eq!(ResolutionSession::receiver_answer(lookup, 1, 0), None);
+
+    ResolutionSession::remember_receiver(lookup, 1, 0, AsOf::now(lookup), &answer("Whole"));
+    assert_eq!(ResolutionSession::receiver_answer(lookup, 1, 0), Some(answer("Whole")));
+}
+
 /// Even memoized, some query at some scale outruns any bound. The budget
 /// makes that case DEGRADE — a marked-incomplete answer, promptly — rather
 /// than run forever. Zero fuel is the extreme: every cross-file consult is
@@ -3440,6 +3461,12 @@ fn a_gather_names_what_it_read_before_it_landed() {
     let (missing, pending) = idx.collect_pending(|| idx.get_cached("Not::Installed", Acquire::Land));
     assert!(missing.is_none());
     assert!(pending.is_empty(), "a name the map places nowhere is missing, not partial");
+
+    // A reader that waits, and whose time is up, goes without in the same way.
+    std::fs::write(base.join("lib").join("Late.pm"), "package Late;\n1;\n").unwrap();
+    let late = |limit| idx.waiting_for(limit, || idx.get_cached("Late", Acquire::Land).is_some());
+    assert_eq!(late(std::time::Duration::ZERO), (false, vec!["Late".to_string()]));
+    assert_eq!(late(std::time::Duration::from_secs(60)), (true, vec![]));
 
     let _ = std::fs::remove_dir_all(&base);
 }

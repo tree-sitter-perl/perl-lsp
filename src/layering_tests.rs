@@ -1416,9 +1416,11 @@ fn persist_queue_producers_are_allowlisted() {
 /// Nothing else in the tree records the intended mapping, so this table is it:
 /// a policy change is deliberate or it is a test failure.
 ///
-/// The rule the table encodes: an ACT-ON-ABLE answer (rename edits, a
-/// references sweep, a hierarchy) waits `Complete`; a latency-critical
-/// interactive answer that heals via a refresh channel stays `Interactive`.
+/// The rule the table encodes: an answer that writes (rename) is `Whole` or an
+/// error; a references sweep waits `Complete`; a list worth having early
+/// (symbol search, a hierarchy) answers `Partial` and says so; a
+/// latency-critical answer that heals via a refresh channel stays
+/// `Interactive`.
 #[test]
 fn verb_readiness_policies_are_enumerated() {
     // (verb, gate, policy)
@@ -1428,16 +1430,28 @@ fn verb_readiness_policies_are_enumerated() {
         ("goto_implementation", "await_index_ready", "Complete"),
         ("goto_implementation", "await_open_full", "Complete"),
         ("goto_implementation", "await_open_ready", "Complete"),
-        ("prepare_call_hierarchy", "await_index_ready", "Complete"),
+        ("prepare_call_hierarchy", "await_index_ready", "Partial"),
+        ("prepare_call_hierarchy", "await_open_full", "Partial"),
         ("prepare_call_hierarchy", "await_open_ready", "Complete"),
-        ("prepare_type_hierarchy", "await_index_ready", "Complete"),
+        ("prepare_type_hierarchy", "await_index_ready", "Partial"),
+        ("prepare_type_hierarchy", "await_open_full", "Partial"),
         ("prepare_type_hierarchy", "await_open_ready", "Complete"),
         ("references", "await_index_ready", "Complete"),
         ("references", "await_open_full", "Complete"),
         ("references", "await_open_ready", "Complete"),
-        ("rename", "await_index_ready", "Complete"),
-        ("rename", "await_open_full", "Complete"),
-        ("rename", "await_open_ready", "Complete"),
+        ("rename", "await_index_ready", "Whole"),
+        ("rename", "await_open_full", "Whole"),
+        ("rename", "await_open_ready", "Whole"),
+        // Worth having early, and the reader is told what is missing.
+        ("incoming_calls", "await_index_ready", "Partial"),
+        ("incoming_calls", "await_open_full", "Partial"),
+        ("outgoing_calls", "await_index_ready", "Partial"),
+        ("outgoing_calls", "await_open_full", "Partial"),
+        ("subtypes", "await_index_ready", "Partial"),
+        ("subtypes", "await_open_full", "Partial"),
+        ("supertypes", "await_index_ready", "Partial"),
+        ("supertypes", "await_open_full", "Partial"),
+        ("symbol", "await_index_ready", "Partial"),
         // Latency-critical: best-effort now, healed by a refresh channel.
         ("code_action", "await_open_ready", "Interactive"),
         ("completion", "await_open_ready", "Interactive"),
@@ -2320,7 +2334,8 @@ fn the_chase_reads_the_index_through_its_handle() {
           handle's own `lookup()`, among them the two that remember a candidate's answer once its \
           passes have closed, the sweep filing that refuses a walk a spent budget may have stopped, \
           and the candidate walk beneath the wrapper that holds its reads aside"),
-        ("model/witnesses/session.rs", 17, "resolution sessions keyed by the index's identity, the query \
+        ("model/witnesses/session.rs", 20, "resolution sessions keyed by the index's identity, the epoch an answer began \
+          under and is kept under (`AsOf`), the query \
           budget meters read off it, and the sweep's receiver memo keyed by its identity and epoch; \
           the consult passes the handle's `lookup()`"),
         ("model/witnesses/reducers.rs", 1, "the facts a deferred question is decided by: the handle's own `lookup()`"),

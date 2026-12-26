@@ -13,7 +13,7 @@ fn keys_lacking(key: &str, read: impl Fn(Reads) -> Option<InferredType>) -> Opti
         return None;
     }
     // Whether the key is there, and nothing of what it holds.
-    read(Reads::Under(&[WriteKey::Hash(key.to_string()), WriteKey::AnyKey]))?.closed_keys_lacking(key)?;
+    read(Reads::Under(&[WriteKey::Hash(key.to_string()), WriteKey::Remove]))?.closed_keys_lacking(key)?;
     read(Reads::Keys)?.closed_keys_lacking(key)
 }
 

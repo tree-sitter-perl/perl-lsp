@@ -459,7 +459,7 @@ impl Step {
             Step::Key(_) | Step::Index(_) | Step::Elem | Step::AnyKey => true,
             Step::EKey(_) | Step::UnderKey(_) | Step::ERestKey | Step::ERestValue | Step::ESlot(..) => true,
             Step::P(PStep::HashKey(_) | PStep::ArrayIndex(_) | PStep::Element | PStep::ListElement { .. } | PStep::Slot(_)) => true,
-            Step::Deref | Step::W(_) | Step::Refs | Step::Single | Step::P(PStep::Deref(_) | PStep::Values | PStep::Tail(_) | PStep::Defined | PStep::Unblessed | PStep::Stored | PStep::Present | PStep::Admits(_) | PStep::Refuses(_) | PStep::Referring | PStep::Scalar(_) | PStep::Reference(_) | PStep::Constructed | PStep::Invocant | PStep::RefTag(_) | PStep::List(_) | PStep::Entries(..) | PStep::Named | PStep::Other(_)) => false,
+            Step::Deref | Step::W(_) | Step::Refs | Step::Single | Step::P(PStep::Deref(_) | PStep::Values | PStep::Tail(_) | PStep::Defined | PStep::Unblessed | PStep::Stored | PStep::Present | PStep::Admits(_) | PStep::Refuses(_) | PStep::Referring | PStep::Scalar(_) | PStep::Reference(_) | PStep::Constructed | PStep::Invocant | PStep::RefTag(_) | PStep::List(_) | PStep::Entries(..) | PStep::Every(_) | PStep::Named | PStep::Other(_)) => false,
         }
     }
 
@@ -607,6 +607,8 @@ pub enum PStep {
     /// the base holds one per slot give, each as its syntax says
     /// (`InferredType::listed`).
     Entries(u8, Box<[EntryGives]>),
+    /// `ProjectionStep::Every`: the list, each of its values one that passed.
+    Every(EveryPassed),
     /// `ProjectionStep::Named`: the base, or where it is a string the
     /// container it names, which nothing types.
     Named,
@@ -622,9 +624,18 @@ impl PStep {
         match self {
             PStep::Defined | PStep::Unblessed | PStep::Stored | PStep::Present | PStep::Admits(_) | PStep::Refuses(_) | PStep::Referring | PStep::Scalar(_) | PStep::Named => true,
             PStep::HashKey(_) | PStep::ArrayIndex(_) | PStep::Element | PStep::ListElement { .. } | PStep::Values | PStep::Deref(_) | PStep::Slot(_) | PStep::Tail(_) => false,
-            PStep::Reference(_) | PStep::Constructed | PStep::Invocant | PStep::RefTag(_) | PStep::List(_) | PStep::Entries(..) | PStep::Other(_) => false,
+            PStep::Reference(_) | PStep::Constructed | PStep::Invocant | PStep::RefTag(_) | PStep::List(_) | PStep::Entries(..) | PStep::Every(_) | PStep::Other(_) => false,
         }
     }
+}
+
+/// `witnesses::Passed`, as the solver reads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct EveryPassed {
+    pub defined: bool,
+    pub refers: bool,
+    pub admits: Option<Needs>,
+    pub refuses: Option<NeedTest>,
 }
 
 /// `UseNeeds`, as the lab spells it.
@@ -3257,6 +3268,11 @@ impl Core {
                     let l = self.list_op(vals, &v, *op, b);
                     return self.norm(l);
                 }
+                if let Step::P(PStep::Every(passed)) = &st {
+                    let v = self.lazy_opened(&v).into_owned();
+                    let l = self.every_passed(vals, &v, *passed);
+                    return self.norm(l);
+                }
                 if let Step::P(PStep::Entries(form, gives)) = &st {
                     let l = self.entries(vals, &v, c, *form, gives);
                     return self.norm(l);
@@ -5310,6 +5326,50 @@ impl Core {
         }
         out.never = !out.open && out.arms.is_empty() && out.abs == Abs::Proven;
         out
+    }
+
+    /// `ProjectionStep::Every`: each slot read through what its value passed,
+    /// so the list keeps its length and which value stands where. A repeated
+    /// part no value of which could pass runs no times; a list with any other
+    /// such slot is none (Lean: `each_sound`, `each_mono`, `each_join` in
+    /// `Solver/Each.lean`). An arm that is no list stands.
+    fn every_passed(&mut self, vals: &[Val], v: &Val, passed: EveryPassed) -> Val {
+        if v.top {
+            return v.clone();
+        }
+        let EveryPassed { defined, refers, admits, refuses } = passed;
+        let steps: Vec<Step> = [
+            defined.then_some(PStep::Defined),
+            refers.then_some(PStep::Referring),
+            admits.map(PStep::Admits),
+            refuses.map(PStep::Refuses),
+        ]
+        .into_iter()
+        .flatten()
+        .map(Step::P)
+        .collect();
+        let mut arms = Vec::new();
+        for a in &v.arms {
+            let Arm::Seq { form, slots, rest, suffix, .. } = a else {
+                arms.push(a.clone());
+                continue;
+            };
+            let mut slots: Vec<Slot> = slots.iter().map(|s| Slot { n: self.read(s.n, &steps) }).collect();
+            let mut rest = *rest;
+            let ends = slots.len() - *suffix as usize;
+            let repeated = ends - rest as usize..ends;
+            let mut empty = |s: &Slot| self.cur(vals, s.n).is_bottom();
+            if slots[repeated.clone()].iter().any(&mut empty) {
+                slots.drain(repeated);
+                rest = 0;
+            }
+            if !slots.iter().any(empty) {
+                arms.push(Arm::seq(*form, slots, rest, *suffix));
+            }
+        }
+        let arms = self.joined(arms);
+        let never = v.never || (!v.open && arms.is_empty() && v.abs == Abs::Proven);
+        Val { arms, never, ..v.clone() }
     }
 
     /// Whether `test` passes on the values `a` stands for: on each, on
