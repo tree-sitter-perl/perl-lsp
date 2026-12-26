@@ -5,7 +5,7 @@
 use crate::build::query_extract::{Capture, CtlCap};
 use crate::build::query_run::{each_match, From, Matcher};
 use crate::cst::{Kind, NodeExt};
-use crate::model::file_analysis::{Arm, ArmRole, CallableBody, Catches, Construct, ControlKind, ControlView, Leave, LeaveKind, LeaveTarget, Span};
+use crate::model::file_analysis::{Arm, ArmRole, CallableBody, Catches, Construct, ControlKind, ControlView, LabelledStatement, Leave, LeaveKind, LeaveTarget, Span};
 use std::collections::HashMap;
 use tree_sitter::{Node, Point, Query};
 
@@ -79,7 +79,12 @@ pub(crate) fn control_view<'s>(matches: impl IntoIterator<Item = Vec<(CtlCap, us
             });
             for &(cap, _, span, _, _) in &m {
                 match cap {
-                    CtlCap::Body => view.bodies.push(CallableBody { span, readable: true, hoisted: false, made_before: None }),
+                    CtlCap::Landing => {
+                        if let Some(LeaveTarget::Label(label)) = target {
+                            view.landings.push(LabelledStatement { span, label });
+                        }
+                    }
+                    CtlCap::Body => view.bodies.push(CallableBody { span, opens: span.start, readable: true, hoisted: false, made_before: None }),
                     CtlCap::Gate => view.gates.push(span),
                     CtlCap::Raise => view.raises.push(span),
                     _ => {
@@ -313,8 +318,10 @@ impl<'s, 'f, 't> ViewWalk<'s, 'f, 't> {
     }
 
     /// Records a callable's body the walk follows into.
-    pub(super) fn body(&mut self, span: Span, readable: bool, hoisted: bool, made_before: Option<Point>) {
-        self.bodies.push(CallableBody { span, readable, hoisted, made_before });
+    pub(super) fn body(&mut self, body: Node<'t>, hoisted: bool, made_before: Option<Point>) {
+        let span = crate::cst::node_to_span(body);
+        let opens = body.child(0).map_or(span.start, |brace| brace.end_position());
+        self.bodies.push(CallableBody { span, opens, readable: !body.has_error(), hoisted, made_before });
     }
 
     /// Adds `sub {…}`, which `call` runs before it returns, as the
@@ -363,13 +370,18 @@ impl<'s, 'f, 't> ViewWalk<'s, 'f, 't> {
     }
 }
 
-/// The statements a block runs, each with the expression it holds: where a
-/// construct, a leave or a gate can sit with no arm between it and the block.
+/// The statements a block runs, each with the statement it labels and the
+/// expression it holds: where a construct, a leave or a gate can sit with no
+/// arm between it and the block.
 pub(super) fn statements_of(block: Node<'_>) -> Vec<Node<'_>> {
-    use crate::cst::NodeExt;
+    use crate::cst::{Field, NodeExt};
     let mut out = Vec::new();
-    for stmt in block.elements() {
+    for mut stmt in block.elements() {
         out.push(stmt);
+        while let Some(labelled) = stmt.field(Field::Statement).filter(|_| stmt.is(Kind::StatementLabel)) {
+            stmt = labelled;
+            out.push(stmt);
+        }
         if stmt.is(Kind::ExpressionStatement) {
             out.extend(crate::cst::nth_element(stmt, 0));
         }
@@ -487,7 +499,7 @@ struct Part<'t> {
 }
 
 fn is_construct(c: CtlCap) -> bool {
-    matches!(c, CtlCap::Branch | CtlCap::Loop | CtlCap::LoopOnce | CtlCap::Try | CtlCap::TryQuiet | CtlCap::BlockReturn)
+    matches!(c, CtlCap::Branch | CtlCap::Loop | CtlCap::LoopOnce | CtlCap::LoopThrough | CtlCap::Try | CtlCap::TryQuiet | CtlCap::BlockReturn)
 }
 
 impl<'t> ControlRoles<'t> {
@@ -650,6 +662,30 @@ pub(super) fn arm_around<'t>(syn: &crate::cst::SyntaxForest<'t>, roles: &Control
         |n, above| inner(roles.arm_claim(syn, n), above.flatten()),
     );
     arm.map(|c| c.part.node)
+}
+
+/// Whether `node` runs whenever its callable (or the file) does, a body
+/// that runs to its end aside: no branch, handler or loop that may make no
+/// pass stands between them. A `foreach` over a list written out makes one.
+pub(super) fn always_runs<'t>(syn: &crate::cst::SyntaxForest<'t>, roles: &ControlRoles<'t>, node: Node<'t>) -> bool {
+    use crate::cst::NodeExt;
+    let certain = |at: crate::cst::SyntaxNode<'_, 't>, c: &Claim<'t>| match c.part.construct {
+        Some(CtlCap::Branch) => false,
+        Some(CtlCap::Loop | CtlCap::LoopThrough) => std::iter::successors(at.up(), |p| p.up()).find(|p| p.id() == c.by).is_some_and(|by| {
+            roles
+                .parts(syn, by)
+                .iter()
+                .filter(|p| p.cap == CtlCap::LoopList)
+                .any(|p| match crate::cst::is_list_literal(p.node) {
+                    true => p.node.elements().next().is_some_and(crate::cst::is_literal_value),
+                    false => crate::cst::is_literal_value(p.node),
+                })
+        }),
+        _ => !matches!(c.part.cap, CtlCap::TryCatch),
+    };
+    let Some(start) = syn.lift(node) else { return false };
+    std::iter::successors(Some(start), |n| n.up().filter(|p| !roles.bounds(*p)))
+        .all(|n| roles.claims(syn, n).iter().filter(|c| c.part.cap.is_arm()).all(|c| certain(n, c)))
 }
 
 /// What a fact observed at `node` can hold over: the conditional arm around
