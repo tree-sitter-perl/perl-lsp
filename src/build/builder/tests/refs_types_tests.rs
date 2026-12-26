@@ -419,6 +419,49 @@ fn a_parenthesized_bless_class_reads_like_a_bare_one() {
     }
 }
 
+/// Past `bless $o, $c` the object is of the class `$c` names, known or not:
+/// the class it had before answers none of its calls.
+#[test]
+fn a_bless_into_an_unknown_class_ends_the_old_one() {
+    let fa = build_fa(
+        "package A;
+sub new { bless {}, shift }
+sub k { 'a' }
+sub unknown { my ($s, $c) = @_; my $o = A->new; bless $o => $c; return $o->k }
+sub element { my ($s, $c) = @_; my $h = { i => A->new }; bless $h->{i}, $c; return $h->{i}->k }
+sub named { my ($s, $c) = @_; my $h = { i => A->new }; bless $h->{i}, 'B'; return $h->{i}->k }
+package B;
+sub k { 5 }
+",
+    );
+    for (method, want) in [("unknown", None), ("element", None), ("named", Some(InferredType::Numeric))] {
+        let got = fa.find_method_return_type("A", method, None, Some(1)).filter(InferredType::is_known);
+        assert_eq!(got, want, "A->{method}");
+    }
+}
+
+/// A `bless` that may not run leaves the object it had or the new one, as a
+/// conditional assignment does, and one of a loop's variable reaches the
+/// list's elements.
+#[test]
+fn a_bless_joins_with_the_object_it_may_replace() {
+    let fa = build_fa(
+        "package A;
+sub new { bless {}, shift }
+sub k { 'a' }
+sub known { my ($s, $c) = @_; my $o = A->new; bless $o, 'B' if $c; return $o->k }
+sub unknown { my ($s, $c) = @_; my $o = A->new; $c and bless $o, $c; return $o->k }
+sub looped { my @l = (A->new, A->new); for my $x (@l) { bless $x, 'B' } return $l[0]->k }
+package B;
+sub k { 5 }
+",
+    );
+    for (method, want) in [("known", "Numeric|String"), ("unknown", "String|…"), ("looped", "Numeric|String")] {
+        let got = fa.find_method_return_type("A", method, None, Some(1)).as_ref().map(crate::model::file_analysis::format_inferred_type);
+        assert_eq!(got.as_deref(), Some(want), "A->{method}");
+    }
+}
+
 #[test]
 fn test_non_bless_hashref_stays_hashref() {
     // Regression: a hashref that's never blessed keeps its HashRef type.
@@ -908,6 +951,34 @@ fn a_loop_exit_reads_short_of_an_abutting_step() {
     let fa = build_fa("sub f {\nmy ($n) = @_;\nmy $x = undef;\nfor (my $i=0;$i<$n;$i++) { $x = 'a'; }\nreturn $x;\n}\n");
     let t = fa.inferred_type_via_bag("$x", Point::new(4, 0));
     assert_ne!(t, Some(InferredType::String), "a loop that never ran leaves it undef: {t:?}");
+}
+
+/// A `foreach`'s `continue` block ends every pass: it starts from the body's
+/// end and each `next`, and what it writes is what the next pass and the
+/// code past the loop read.
+#[test]
+fn a_foreach_continue_block_is_the_loops_step() {
+    let fa = build_fa("sub f {\nmy $y = 1;\nfor my $x (1, 2) {\n$y;\n$y = {}; next if $x; $y = [];\n} continue {\n$y;\n$y = 'a';\n}\n$y;\n}\n");
+    let at = |row| crate::model::file_analysis::format_inferred_type(&fa.inferred_type_via_bag("$y", Point::new(row, 0)).unwrap());
+    assert_eq!(at(3), "Numeric|String", "a pass starts from the entry or the last step");
+    assert_eq!(at(6), "ArrayRef|HashRef", "the step starts from the body's end or the `next`");
+    assert_eq!(at(9), "Numeric|String", "past the loop");
+}
+
+/// A `foreach`'s own variable is in scope in the `continue` block, as the
+/// pass left it; the body's lexicals are not.
+#[test]
+fn a_loops_own_variable_reaches_its_continue_block() {
+    for head in ["for my $x (1, 2)", "while (my $x = shift @l)"] {
+        let fa = build_fa(&format!("my $x = 'outer';\nmy @l = (1, 2);\n{head} {{ my $q = 1; if ($q) {{ $x = []; next }} $x = {{}}; }} continue {{\n$x; $q;\n}}\n"));
+        let read = |name: &str| fa.refs().iter().find(|r| r.target_name == name && r.span.start.row == 3).unwrap();
+        let declared = fa.symbol(read("$x").resolved_symbol().unwrap()).span.start.row;
+        assert_eq!(declared, 2, "{head}: the loop's own `$x`");
+        let other = read("$q").resolved_symbol().map(|s| fa.symbol(s).span.start.row);
+        assert_ne!(other, Some(2), "{head}: `my $q` is the body's own");
+        let t = crate::model::file_analysis::format_inferred_type(&fa.inferred_type_via_bag("$x", Point::new(3, 0)).unwrap());
+        assert_eq!(t, "ArrayRef|HashRef", "{head}");
+    }
 }
 
 /// A loop head whose entry read was cut answers only through itself
