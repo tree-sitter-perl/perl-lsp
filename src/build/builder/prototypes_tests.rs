@@ -234,6 +234,45 @@ fn a_block_first_prototype_reads_the_block_as_a_sub() {
 }
 
 #[test]
+fn a_modules_try_is_a_call_given_subs() {
+    assert_eq!(
+        rewritten("use Try::Tiny;\ntry { a() } catch { b($_) } finally { c() };\n"),
+        "use Try::Tiny;\n::try sub { a() }, catch sub { b($_) }, finally sub { c() };\n",
+    );
+    // The grammar's statement ends at the first typed `catch`; the clauses
+    // past it are still this call's.
+    assert_eq!(
+        rewritten("use Error qw(:try);\ntry { a(); } catch E::A with { b(); } # one\ncatch E::B with { c(); } otherwise { d(); };\n"),
+        "use Error qw(:try);\n::try sub { a(); }, catch E::A with sub { b(); }, # one\ncatch E::B with sub { c(); }, otherwise sub { d(); };\n",
+    );
+    // One `try` inside another, and a statement that is no clause.
+    assert_eq!(
+        rewritten("use Try::Tiny;\ntry { try { a() } catch { b() }; } catch { c() };\nd { 1 };\n"),
+        "use Try::Tiny;\n::try sub { ::try sub { a() }, catch sub { b() }; }, catch sub { c() };\nd { 1 };\n",
+    );
+    // Where a value is wanted.
+    assert_eq!(
+        rewritten("use Try::Tiny;\nmy $r = try { a() } catch { b() };\n"),
+        "use Try::Tiny;\nmy $r = try sub { a() }, catch sub { b() };\n",
+    );
+    // Perl's own `try`, with the module in the file and without it.
+    let own = "use Try::Tiny;\ntry { a() } catch ($e) { b($e) }\n";
+    assert_eq!(rewritten(own), own);
+    let bare = "try { a() } catch { b() };\n";
+    assert_eq!(rewritten(bare), bare);
+}
+
+#[test]
+fn a_catch_block_shifts_what_was_thrown_not_the_subs_argument() {
+    let src = "package Shop;\nuse Error qw(:try);\nsub sell {\n  my ($self) = @_;\n  $self->sell;\n  try { sold(); } catch E::A with { my $e = shift;\n$e->text; } otherwise { my $o = shift;\n$o->text; };\n}\n1;\n";
+    let fa = build(&create_parser().parse(src, None).unwrap(), src.as_bytes());
+    let at = |name: &str, row| fa.inferred_type_via_bag(name, Point::new(row, 0)).as_ref().map(crate::model::file_analysis::format_type_shape);
+    assert_eq!(at("$self", 4).as_deref(), Some("Shop"));
+    assert_eq!(at("$e", 6).as_deref(), Some("unknown"));
+    assert_eq!(at("$o", 7).as_deref(), Some("unknown"));
+}
+
+#[test]
 fn a_write_in_a_block_first_argument_reaches_past_the_call() {
     // The block's `sub` is written in at zero width, so the sub and its body
     // share a span: the body is found from the sub's node, not its span.

@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::solver::order::{Ancestry, Subsumption, TypeOrder, Unordered};
-use crate::solver::shared::{HoldsMark, HoldsShared, NodeMark, Shared};
+use crate::solver::shared::{HoldsMark, HoldsShared, Met, NodeMark, Shared};
 use crate::solver::value as v;
 use crate::util::stack::with_stack_headroom;
 
@@ -339,6 +339,30 @@ impl<K: Kinds> v::SharedKeys<K> {
             let held = v.clone().unwrap_or_else(|| v::Held::raw(Value::Unknown));
             (k.clone(), Some(held.hoped(true)))
         })
+    }
+
+    /// Every key met by `rest`, a hash that names none and holds others.
+    /// `None` where some key's meeting has no such answer.
+    pub(super) fn met_by_rest(&self, rest: &Value<K>, order: &dyn TypeOrder) -> Option<v::SharedKeys<K>> {
+        let meet = |keys: &[(String, Option<v::Held<K>>)], all: &Value<K>, order: &dyn TypeOrder| {
+            let mut met: crate::solver::HashMap<&Option<v::Held<K>>, Option<v::Held<K>>> = Default::default();
+            let mut out = Met { list: None, stays: true };
+            for (i, (_, slot)) in keys.iter().enumerate() {
+                let now = match met.entry(slot) {
+                    std::collections::hash_map::Entry::Occupied(now) => now.into_mut(),
+                    std::collections::hash_map::Entry::Vacant(new) => {
+                        let now = super::focus::met_by_rest(slot, rest, order)?;
+                        out.stays = out.stays && super::focus::met_by_rest(&now, all, order).as_ref() == Some(&now);
+                        new.insert(now)
+                    }
+                };
+                if now != slot {
+                    out.list.get_or_insert_with(|| keys.to_vec())[i].1 = now.clone();
+                }
+            }
+            Some(out)
+        };
+        Some(self.met_once(rest, order, &|a, b, order| join(a, b, order), &meet)?.unwrap_or_else(|| self.clone()))
     }
 
     /// `key` holding `value`, in place of what it held.
@@ -999,11 +1023,7 @@ impl<K: Kinds> Value<K> {
     /// one and `Unknown` alike, so neither `…` nor `Optional` swallows it.
     pub fn hoped(t: Value<K>) -> Value<K> {
         match t {
-            // TODO(hoped-hold): a hold of a frame keeps no mark of its own
-            // yet; `close_pass` reads `Hopefully(Pending)` as no hold. The
-            // mark belongs on the hold (Lean review of the solver port, item 8).
-            // Owner: the solver port.
-            Value::Never | Value::Hopefully(_) | Value::Pending { .. } => t,
+            Value::Never | Value::Hopefully(_) => t,
             t => Value::Hopefully(Box::new(t)),
         }
     }
@@ -1807,7 +1827,7 @@ fn lists_are_maps(order: &dyn TypeOrder) -> bool {
 /// What `path` reads off `base`, a value no unknown names, by the solver's
 /// read; `None` where the store cannot hold or print it.
 pub(crate) fn part_in_store<K: Kinds>(base: &Value<K>, path: &[crate::solver::graph::Step], order: &dyn TypeOrder) -> Option<Value<K>> {
-    super::focus::read(base, path, lists_are_maps(order), &mut |base| {
+    super::focus::read(base, path, lists_are_maps(order), &mut |base, path| {
         let budget = crate::solver::graph::print_room(super::lower::printed_size(base), crate::solver::graph::runs_list_op(path));
         let v = in_value_stores(|stores| stores.part(base, path, order, budget));
         super::store::charge(&[base], v.as_ref());
@@ -1820,7 +1840,7 @@ pub(crate) fn part_in_store<K: Kinds>(base: &Value<K>, path: &[crate::solver::gr
 /// it, or a write looks into a right side put off.
 pub(crate) fn opened_in_store<K: Kinds>(base: &Value<K>, paths: &[Vec<crate::solver::graph::Step>], order: &dyn TypeOrder) -> Option<Value<K>> {
     let room: usize = paths.iter().map(Vec::len).sum();
-    super::focus::opened(base, paths, lists_are_maps(order), &mut |base| {
+    super::focus::opened(base, paths, lists_are_maps(order), &mut |base, paths| {
         let budget = super::lower::printed_size(base) + room + crate::solver::graph::PRINT_BUDGET;
         let v = in_value_stores(|stores| stores.opened(base, paths, order, budget));
         super::store::charge(&[base], v.as_ref());
@@ -1861,7 +1881,7 @@ fn in_store<K: Kinds>(values: &[&Value<K>], order: &dyn TypeOrder) -> Option<Val
         step
     });
     let width_cap = if step { usize::MAX } else { UNION_WIDTH_CAP };
-    let v = super::focus::joined(values, lists_are_maps(order), &mut |values| {
+    let v = super::focus::joined(values, order, lists_are_maps(order), &mut |values| {
         let budget = values.iter().map(|v| super::lower::printed_size(*v)).fold(crate::solver::graph::PRINT_BUDGET, usize::saturating_add);
         let v = K::with_value_stores(|stores| stores.join_within(values, order, budget, width_cap));
         // charged as the question it is, whatever the store held already
@@ -1933,6 +1953,19 @@ impl Drop for Exact {
             }
         });
     }
+}
+
+/// [`join`] of two parts of a join still to be finished, never widened: its
+/// caller widens the whole ([`joined_whole`]). For parts kept apart, where
+/// [`as_one_join`] has no one call to run them all in.
+pub fn join_step<K: Kinds>(a: &Value<K>, b: &Value<K>, order: &dyn TypeOrder) -> Value<K> {
+    let _exact = Exact::enter();
+    join(a, b, order)
+}
+
+/// What [`join_step`]s came to, widened as a join's answer is.
+pub fn joined_whole<K: Kinds>(v: Value<K>, order: &dyn TypeOrder) -> Value<K> {
+    v.widened(order, &mut |_| {})
 }
 
 /// `f` as one join: every join it makes is exact, at every depth, and what
@@ -2409,7 +2442,7 @@ fn from_arms<K: Kinds>(
     let value = match out.len() {
         0 => None,
         1 => out.pop(),
-        _ => Some(Value::Union(v::UnionArms::of(out))),
+        _ => Some(Value::union_of(out)),
     };
     match (value, absent) {
         (Some(t), Absence::MaybeUndef) => Value::Optional(Box::new(t)),
@@ -2466,7 +2499,7 @@ fn capped<K: Kinds>(
     }
     match out.len() {
         1 => out.pop().expect("one arm"),
-        _ => Value::Union(v::UnionArms::of(out)),
+        _ => Value::union_of(out),
     }
 }
 
@@ -3202,7 +3235,6 @@ impl<K: Kinds> Value<K> {
             NodeMark::Never => self.is_never(),
             NodeMark::Back => matches!(self, Value::RecVar(_)),
             NodeMark::Wide => super::focus::is_wide(self),
-            NodeMark::Crowded => super::focus::is_crowded(self),
             NodeMark::PassPart => matches!(self, Value::Pending { so_far, part, .. } if so_far.is_some() || !part.is_empty()),
             NodeMark::Sure | NodeMark::Loops => unreachable!("asked of a container's own parts alone"),
         }
@@ -3286,7 +3318,7 @@ fn gathered_arms<K: Kinds>(arms: Vec<Value<K>>) -> Value<K> {
     match out.len() {
         0 => Value::Unknown,
         1 => out.pop().expect("one arm"),
-        _ => Value::Union(v::UnionArms::of(out)),
+        _ => Value::union_of(out),
     }
 }
 

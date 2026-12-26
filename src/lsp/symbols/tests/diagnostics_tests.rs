@@ -1010,6 +1010,13 @@ fn a_block_first_argument_sees_what_is_written_after_the_call() {
     }
 }
 
+/// The `continue` block fills `$prev` for the next pass.
+#[test]
+fn a_variable_filled_in_a_continue_block_is_filled_on_the_next_pass() {
+    let src = "sub f { my $prev;\nfor my $x (@_) { if ($prev) {\nprint $prev->{n} } } continue { $prev = { n => $x } } }\n1;\n";
+    assert_eq!(never_runs_lines(src), Vec::<u32>::new());
+}
+
 /// `d(@_)` may pass nothing, and then answers the object. Read as passing
 /// something, only the call itself was left, and its use never ran.
 #[test]
@@ -1070,6 +1077,22 @@ fn a_store_that_ends_the_call_it_is_handed_to_leaves_its_value() {
     ] {
         let src = format!("package X; sub new {{ return bless {{}}, shift }} sub m {{ 1 }}\npackage main;\nsub ok {{ 1 }}\n{call} $x->m;\n");
         assert_eq!(never_runs_lines(&src), Vec::<u32>::new(), "{call}");
+    }
+}
+
+/// A hash or array handed on by reference is filled by whoever holds it, and
+/// a sub runs after that wherever it is written. From Astro::Coord::ECI.
+#[test]
+fn a_hash_handed_on_below_the_sub_that_reads_it_is_filled_there() {
+    for (hash, read, after) in [
+        ("my %s;", "$s{sun} and $s{sun}->clone;", "fill(\\%s);"),
+        ("my %s = (a => 1);", "ref $s{sun} and $s{sun}->clone;", "sub get { my ($r) = @_; fill(\\%s); }"),
+        ("my %s = (a => 1);", "if (ref $s{sun}) { $s{sun}->clone; }", "sub get { my $r = \\%s; $r->{sun} = shift; }"),
+        ("my @s;", "$s[0] and $s[0]->clone;", "push @q, \\@s;"),
+        ("my $s = {};", "$s->{sun} and $s->{sun}->clone;", "fill($s);"),
+    ] {
+        let src = format!("{hash}\nsub n {{ {read} }}\n{after}\n1;\n");
+        assert_eq!(never_runs_lines(&src), Vec::<u32>::new(), "{src}");
     }
 }
 
@@ -2404,4 +2427,24 @@ fn roles_and_diamonds_bind_through_the_class_that_puts_them_together() {
         override_diags(diamond),
         ["Both: Left::go uses what kind returns as a hash (`$k`), but in Both it comes from Right, where it is String"],
     );
+}
+
+/// Each sub that never runs is named at its own definition, with the line
+/// that takes its name over next.
+#[test]
+fn a_sub_defined_again_warns_at_the_one_that_never_runs() {
+    let analysis = parse_analysis("sub x { 1 }\nsub x { 2 }\nsub y { 1 }\nsub x { 3 }\n");
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    let found = |options| -> Vec<(u32, String)> {
+        collect_diagnostics(&analysis, &idx, options)
+            .into_iter()
+            .filter(|d| d.severity == Some(DiagnosticSeverity::WARNING))
+            .map(|d| (d.range.start.line, d.message))
+            .collect()
+    };
+    assert_eq!(
+        found(DiagnosticOptions::default()),
+        [(0, "this 'x' never runs: line 2 defines it again".to_string()), (1, "this 'x' never runs: line 4 defines it again".to_string())]
+    );
+    assert!(found(DiagnosticOptions { disable_sub_defined_again: true, ..Default::default() }).is_empty());
 }
