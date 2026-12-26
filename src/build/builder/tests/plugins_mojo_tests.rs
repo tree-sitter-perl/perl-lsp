@@ -251,7 +251,7 @@ sub run {
                 name: "ready".to_string(),
                 qualifier: None,
             },
-            method_classes: Vec::new(), scope: crate::index::resolve::OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), main_of: None, bare_constant: false, member_kind: None,
+            method_classes: Default::default(), scope: crate::index::resolve::OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), main_of: None, bare_constant: false, member_kind: None,
         },
         RoleMask::EDITABLE,
     );
@@ -2590,4 +2590,20 @@ sub setup {
 "#;
     let fa = build_fa(src);
     assert_eq!(first_param_type(&fa, "$job", 6, 8), Some(InferredType::Unknown));
+}
+
+/// An emitter passes itself to its handlers, whose parameter is named here
+/// as the emitter is. Taken for the caller's variable, `$job` held only
+/// itself, and every use of it read as one that never runs.
+#[test]
+fn a_handler_held_in_a_variable_leaves_the_emitters_variable_alone() {
+    let job = |handler: &str, row: usize| {
+        let src = format!("package Shop;\nuse parent 'Mojo::EventEmitter';\nsub f {{ my $job = shift;\n{handler}\n1;\n}}\n1;\n");
+        build_fa(&src).inferred_type_via_bag("$job", Point::new(row, 0)).as_ref().map(crate::model::file_analysis::format_inferred_type)
+    };
+    let held = "my $done = sub { my ($job) = @_;\n1 };\n$job->on(done => $done);";
+    assert_eq!(job(held, 6).as_deref(), Some("Shop"));
+    // Written in place, it still takes the emitter.
+    let in_place = "$job->on(done => sub { my ($job) = @_;\n1 });";
+    assert_eq!(job(in_place, 4).as_deref(), Some("Shop"));
 }

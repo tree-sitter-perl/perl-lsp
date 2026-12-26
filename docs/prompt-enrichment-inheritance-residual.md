@@ -14,10 +14,10 @@ The short verdict:
   floor for any FA that skipped enrichment.
 
 - **Plugin EMISSION gated on the class's ancestry** — both axes now landed.
-  `param_types` `in_role` rides a `WhereIsa` witness opened per query;
+  `param_types` `in_role` rides a `Where` witness opened per query;
   the **`ClassIsa` trigger** axis (H7-5) rides the `GatedEmission` deferral:
   the build records the syntactically-matched-but-ungated emission and
-  enrichment re-fires it once `class_isa_prefix` resolves the ancestry
+  enrichment re-fires it once `class_descends_from` resolves the ancestry
   cross-file (plus the index's view seam, `ModuleIndex::gated_view`, so
   cross-file readers see it through every `*_present` view). See "The `ClassIsa` trigger axis"
   below and `docs/forks-resolved.md` (Cross-file gated-emission visibility).
@@ -67,10 +67,10 @@ TIME inside `build()`, index-free (rule #1) — so a pattern whose `ClassIsa`
 trigger doesn't fire against LOCAL `transitive_parents` no longer drops its
 `on_match` output. The build runs `on_match` anyway, translates the
 symbol/ref emissions to file-analysis-native `GatedSymbol`/`GatedRef`, and
-records a `GatedEmission` tagged with the unfired `ClassIsa` prefixes
+records a `GatedEmission` tagged with the unfired class tests
 (`file_analysis::GatedEmission`; recorded in `builder/pattern_dispatch.rs`).
 Two index-aware consumers re-fire it, both idempotent (truncate-to-baseline
-/ dedup) and deterministic (gate = `class_isa_prefix`, the single MRO seam):
+/ dedup) and deterministic (gate = `class_descends_from`, the single MRO seam):
 
 - `enrich_imported_types_with_keys` (`apply_gated_emissions`) — OPEN docs +
   the `--dump-package` / diagnostics enriched overlay.
