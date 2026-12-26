@@ -668,10 +668,12 @@ fn build_pass(
     b.settle_declarations();
 
     // Plugin `VarHolds` edges, now that every scope has been pushed: the
-    // innermost one holding the anchor is the callback's body.
+    // innermost one holding the anchor is the callback's body, if the
+    // callback is written there. One held in a variable has its body
+    // elsewhere, and the scope around the variable is the caller's own.
     for d in std::mem::take(&mut b.deferred_var_holds) {
         use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
-        let scope = b.scopes.at(d.at.start).map_or(ScopeId(0), |s| s.id);
+        let Some(scope) = b.scopes.at(d.at.start).filter(|s| d.at.contains(&s.span)).map(|s| s.id) else { continue };
         // Anchored at the variable's binding site: a write marker at the
         // declaration must not retire the plugin's claim about it.
         let at = b.binding_site_of(&d.variable, scope).unwrap_or(d.at.start);
