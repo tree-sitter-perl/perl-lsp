@@ -993,6 +993,13 @@ fn never_runs_lines(source: &str) -> Vec<u32> {
         .collect()
 }
 
+/// The `continue` block fills `$prev` for the next pass.
+#[test]
+fn a_variable_filled_in_a_continue_block_is_filled_on_the_next_pass() {
+    let src = "sub f { my $prev;\nfor my $x (@_) { if ($prev) {\nprint $prev->{n} } } continue { $prev = { n => $x } } }\n1;\n";
+    assert_eq!(never_runs_lines(src), Vec::<u32>::new());
+}
+
 /// `d(@_)` may pass nothing, and then answers the object. Read as passing
 /// something, only the call itself was left, and its use never ran.
 #[test]
