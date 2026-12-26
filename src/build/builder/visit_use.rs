@@ -826,10 +826,11 @@ impl<'a> Builder<'a> {
     /// which Perl takes outside `strict subs`).
     fn extract_class_list(&self, node: Node<'a>) -> Vec<(String, Span)> {
         crate::cst::string_list(node, self.source, &mut |n| {
-            let Ok(text) = n.utf8_text(self.source) else { return vec![] };
-            let bare = || n.is(Kind::Bareword).then(|| vec![text.to_string()]);
-            let values = self.resolve_constant_strings(text, n).or_else(bare).unwrap_or_default();
-            values.into_iter().map(|v| (v, node_to_span(n))).collect()
+            let named = self.fold_list_item(n);
+            match n.utf8_text(self.source) {
+                Ok(text) if named.is_empty() && n.is(Kind::Bareword) => vec![(text.to_string(), node_to_span(n))],
+                _ => named,
+            }
         })
     }
 
