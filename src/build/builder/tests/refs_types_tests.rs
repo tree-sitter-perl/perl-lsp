@@ -1439,6 +1439,31 @@ fn builtins_that_can_fail_return_maybe() {
     }
 }
 
+/// What perl's own ops push (pp.c, pp_sys.c): a count, a process's number, a
+/// flag, or undef where the call fails.
+#[test]
+fn a_builtin_with_one_kind_of_answer_says_it() {
+    let maybe = |t| InferredType::Optional(Box::new(t));
+    for (call, want) in [
+        ("push @l, 1", InferredType::Numeric),
+        ("unshift @l, 1", InferredType::Numeric),
+        ("chomp($s)", InferredType::Numeric),
+        ("unlink 'f'", InferredType::Numeric),
+        ("system('ls')", InferredType::Numeric),
+        ("fc 'A'", InferredType::String),
+        ("close($fh)", InferredType::Bool),
+        ("mkdir 'd'", InferredType::Bool),
+        ("fork()", maybe(InferredType::Numeric)),
+        ("open(my $f, '-|')", maybe(InferredType::Numeric)),
+        ("sysread($fh, my $b, 9)", maybe(InferredType::Numeric)),
+        ("getc($fh)", maybe(InferredType::String)),
+        ("prototype('f')", maybe(InferredType::String)),
+    ] {
+        let fa = build_fa(&format!("my $v = {call};\n$v;"));
+        assert_eq!(fa.inferred_type_via_bag("$v", Point::new(1, 0)), Some(want), "{call}");
+    }
+}
+
 #[test]
 fn test_builtin_join_return_type() {
     let fa = build_fa("my $s = join(',', @arr);\n$s;");
