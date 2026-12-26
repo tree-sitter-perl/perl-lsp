@@ -285,6 +285,7 @@ impl FileAnalysis {
             pack, // only what a dispatch reads of it, below
             index: _,             // other files' answers, never the row's
             package_parents: _,   // `packages`, below
+            imports,
             app_surface_consumers,
             // The language's own, the same for each of its files.
             lattice: _,
@@ -292,10 +293,10 @@ impl FileAnalysis {
             iteration: _,
         } = self.bag_context(None);
         // Order-free: each table is a map.
-        let packages = self.packages.iter().fold(0u64, |acc, p| acc.wrapping_add(wire_hash(&p)));
-        let specializes = pack.specializes.iter().fold(0u64, |acc, s| acc.wrapping_add(wire_hash(&s)));
+        let packages = self.packages.every().fold(0u64, |acc, p| acc.wrapping_add(wire_hash(&p)));
+        let specializes = pack.specializes.every().fold(0u64, |acc, s| acc.wrapping_add(wire_hash(&s)));
         let templates = pack.template_params.iter().fold(specializes, |acc, t| acc.wrapping_add(wire_hash(&t)));
-        wire_hash(&(self.witnesses.sealed_fingerprint(), scopes, symbols, packages, templates, app_surface_consumers, &self.language))
+        wire_hash(&(self.witnesses.sealed_fingerprint(), scopes, symbols, packages, templates, imports, app_surface_consumers, &self.language))
     }
 
     /// Name the bag this copy holds (`BagId`): run by whatever last wrote
@@ -955,15 +956,6 @@ impl FileAnalysis {
         // The per-package table: flat entries + key strings + the name
         // vecs each entry owns. The `bool`/`Option` lanes ride the entry
         // struct, already counted by `mcap`.
-        fn pkg_facts(m: &HashMap<String, PackageFacts>) -> usize {
-            let mut b = mcap(m);
-            for (k, f) in m {
-                b += k.capacity()
-                    + (f.parents.capacity() + f.uses.capacity() + f.requires.capacity())
-                        * std::mem::size_of::<String>();
-            }
-            b
-        }
 
         let mut h = HeapBreakdown {
             files: 1,
@@ -1018,11 +1010,11 @@ impl FileAnalysis {
             + self.namespace_ranges.heap_bytes();
 
         // per-package small maps/sets + export lists.
-        h.misc += pkg_facts(&self.packages)
+        h.misc += self.packages.heap_bytes()
             + map_str_vec(&self.export_tags)
             + mcap(&self.type_provenance)
             + scap(&self.reassigned_vars)
-            + scap(&self.column_keyed_verbs)
+            + vcap(&self.column_keyed_verbs)
             + vcap(&self.export)
             + vcap(&self.export_ok)
             + vcap(&self.reexport_modules)
