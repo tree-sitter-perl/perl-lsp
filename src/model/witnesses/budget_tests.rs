@@ -83,7 +83,7 @@ const PARSED: &str = "μT1. Sequence<Sequence<String, String|…, T1>|Sequence<S
 const PARSED_BUT_THE_LAST: &str = "Sequence<μT1. Sequence<String, String|…, μT2. Sequence<T1…>>|Sequence<String, T2>|……>|…";
 
 /// What `Tree::parse` costs, asked whole.
-const PARSE_COST: Cost = Cost { work: 3566, bytes: 82571 };
+const PARSE_COST: Cost = Cost { work: 3570, bytes: 82571 };
 
 fn is_open(v: &ReducedValue) -> bool {
     matches!(v, ReducedValue::Type(InferredType::Unknown) | ReducedValue::Type(InferredType::Open(_)))
@@ -210,7 +210,7 @@ fn the_same_query_costs_the_same_every_time() {
         let (value, _, spent) = ask(&fa, Budgets::UNBOUNDED);
         assert_eq!((shown(&value).as_str(), spent), (PARSED, PARSE_COST));
         let (value, _, spent) = ask(&fa, work(PARSE_COST.work / 2));
-        assert_eq!((shown(&value).as_str(), spent), ("ArrayRef|…", Cost { work: 1856, bytes: 60325 }));
+        assert_eq!((shown(&value).as_str(), spent), ("ArrayRef|…", Cost { work: 1858, bytes: 60325 }));
     }
     let there = std::thread::spawn(|| ask(&analyze(RECURSIVE), Budgets::UNBOUNDED).2).join().unwrap();
     assert_eq!(there, PARSE_COST);
@@ -506,4 +506,28 @@ fn a_loop_head_read_from_every_arm_is_answered_once() {
     };
     assert_eq!(filed(3), Some(4));
     assert_eq!(filed(24), Some(4));
+}
+
+/// `writes` below one slot, and a read of the whole slot.
+fn slot(writes: usize, write: impl Fn(usize) -> String) -> FileAnalysis {
+    let lines: String = (0..writes).map(write).collect();
+    analyze(&format!("package P;\nsub new {{ my ($c, $k) = @_; my $s = bless {{}}, $c;\n{lines}  return $s }}\nsub left {{ my $s = shift; return $s->{{d}} }}\n1;\n"))
+}
+
+/// Cost: a write below a slot adds the same to a read of the slot whatever the
+/// writes before it: under a key of its own, and where it goes by what the key
+/// holds.
+#[test]
+fn a_write_below_a_slot_costs_the_same_past_any_number_of_writes() {
+    let cost = |writes: usize, write: fn(usize) -> String| {
+        let (value, effect, cost) = ask_returns(&slot(writes, write), "P", "left", Budgets::UNBOUNDED);
+        assert!(!effect.cut && matches!(value, ReducedValue::Type(_)), "{value:?}");
+        cost.work
+    };
+    let each = |write: fn(usize) -> String| {
+        let (few, some, many) = (cost(16, write), cost(32, write), cost(64, write));
+        ((some - few) as f64 / 16.0, (many - some) as f64 / 32.0)
+    };
+    assert_eq!(each(|i| format!("  $s->{{d}}{{k{i}}} = {i};\n")), (17.0, 17.0));
+    assert_eq!(each(|i| format!("  push @{{ $s->{{d}}{{k{i}}} }}, {i};\n")), (322.0, 322.0));
 }
