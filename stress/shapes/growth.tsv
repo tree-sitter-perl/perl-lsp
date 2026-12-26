@@ -13,6 +13,7 @@ modifiers	--check	materialize.witnesses_read
 attrs	--check	hop.
 attrs	--heatmap	hop.
 call-chain	--check	hop.
+bound-calls	--check	work.steps
 call-web	--check	hop.
 callback-table	--check	lazy_rhs.forced
 clique	--check	hop.
@@ -21,9 +22,12 @@ fold	--check	hop.
 fold	--equiv-dump	hop.
 guarded-hash	--check	hop.
 guarded-scalar	--check	hop.
+key-ring	--check	work.steps
+loop-keys	--check	materialize.witnesses_read
 merge	--check	solver.system_equations
 merge	--heatmap	hop.
 mutator	--check	hop.
+own-key	--check	work.steps
 ring	--check	hop.
 ring	--heatmap	hop.
 shared-writes	--check	hop.
@@ -78,8 +82,11 @@ ring	--heatmap	work.steps
 ring	--heatmap	work.bytes
 shared-writes	--check	work.steps
 shared-writes	--check	work.bytes
+slot-push	--check	work.steps
+slot-push	--check	work.bytes
 slot-relay	--check	work.steps
 slot-relay	--check	work.bytes
+slot-keys	--check	work.steps
 stages	--check	work.steps
 stages	--check	work.bytes
 stages	--equiv-dump	work.steps
@@ -138,3 +145,9 @@ OnePackage	--check	edges.names_fed
 OnePackage	--check	work.steps
 OnePackage	--check	work.bytes
 LongChainPhp	--check	memory.peak_kb
+Elements	--check	focus.asked_size
+Elements	--check	work.steps
+SlotElements	--check	focus.asked_size
+SlotElements	--check	work.steps
+ElementsPhp	--equiv-dump	focus.asked_size
+ElementsPhp	--equiv-dump	work.steps

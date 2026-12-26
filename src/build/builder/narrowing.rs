@@ -132,8 +132,7 @@ pub(super) enum NarrowOp {
     /// defined, stated as `Defined`'s strip. Where it fails the subject may
     /// still be defined (`0`, `''`), so its complement says nothing of
     /// definedness, and neither does it to D3/D4. `test` is the references
-    /// it passes: a false `$x` is none, which says something only beside
-    /// another failed test (`refusals`).
+    /// it passes: a false `$x` is none of them.
     ImpliesDefined { read: Span, unstripped: Unstripped, test: crate::model::witnesses::RefTest },
     /// The tag a [`NarrowSubject::TagOf`] holds equals this literal.
     TagEq(String),
@@ -160,14 +159,15 @@ pub(super) enum NarrowOp {
 }
 
 impl NarrowOp {
-    /// The op for the region where the guard is FALSE. Only `defined` has
-    /// a representable complement — the subject is `undef`
-    /// there. "Not a class" (`isa`/`ref-eq` negated) has no positive
+    /// The op for the region where the guard is FALSE: a failed `defined`
+    /// leaves `undef`, a failed test that references pass leaves none of
+    /// those. "Not a class" (`isa`/`ref-eq` negated) has no positive
     /// target, so it self-suppresses (`None` → emit nothing, wide type
     /// wins). See `docs/adr/flow-narrowing.md` negative-polarity rows.
     fn negated(&self) -> Option<NarrowOp> {
         match self {
-            NarrowOp::To(_) | NarrowOp::Exactly(_) | NarrowOp::TagEq(_) | NarrowOp::Constrained { .. } | NarrowOp::ImpliesDefined { .. } | NarrowOp::Refuses { .. } | NarrowOp::Every { .. } => None,
+            NarrowOp::To(_) | NarrowOp::Exactly(_) | NarrowOp::TagEq(_) | NarrowOp::Constrained { .. } | NarrowOp::Refuses { .. } | NarrowOp::Every { .. } => None,
+            NarrowOp::ImpliesDefined { read, test, .. } => (*test != crate::model::witnesses::RefTest::NONE).then_some(NarrowOp::Refuses { read: *read, test: *test }),
             NarrowOp::Defined { .. } => Some(NarrowOp::To(StatedType::null())),
             NarrowOp::Admits { read, needs } => Some(NarrowOp::Refuses { read: *read, test: crate::model::witnesses::RefTest::kind(needs.rep) }),
             NarrowOp::Refers { read } => Some(NarrowOp::Refuses { read: *read, test: crate::model::witnesses::RefTest::ANY }),
