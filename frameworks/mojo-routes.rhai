@@ -103,8 +103,7 @@ fn overrides() {
     // On a Route the verbs return the receiver (`$self` for `to`, a child
     // for the rest), marks included: a child inherits its parent's
     // defaults by carrying its brand. The router is the unbranded root,
-    // so its verbs hand back a plain Route. `ReceiverOr` keeps the
-    // receiver-less call (the lite `under(...)` import) typed as Route.
+    // so its verbs hand back a plain Route.
     for v in route_verbs {
         out += #{
             target: #{ Method: #{ class: "Mojolicious::Routes::Route", name: v }},

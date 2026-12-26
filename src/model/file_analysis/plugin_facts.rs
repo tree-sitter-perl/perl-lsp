@@ -39,13 +39,11 @@ pub struct PluginFacts {
     #[serde(default)]
     pub gated_emissions: Vec<GatedEmission>,
 
-    /// Manifest-declared app-surface consumer classes
-    /// (`FrameworkPlugin::app_surface_consumers`), baked from the plugin
-    /// registry at build so the query-time ancestor walk can inject the
-    /// synthetic `APP_SURFACE_CLASS` parent (`parents_of`) without
-    /// re-reading the registry.
+    /// The rails plugins declare (`FrameworkPlugin::rails`), baked at build
+    /// so the query-time ancestor walk (`parents_of`) reaches them without
+    /// the registry.
     #[serde(default)]
-    pub app_surface_consumers: Vec<String>,
+    pub rails: Vec<Rail>,
 
     /// Manifest-declared framework meta-methods
     /// (`FrameworkPlugin::meta_methods`), baked from the registry at build.
@@ -123,7 +121,7 @@ impl PluginFacts {
         h.cpp_extras += vcap(&self.loads) + vcap(&self.gated_emissions);
         h.misc += vcap(&self.namespaces)
             + vcap(&self.diagnostics)
-            + vcap(&self.app_surface_consumers)
+            + vcap(&self.rails)
             + vcap(&self.meta_methods)
             + vcap(&self.receiver_owners)
             + self.code.analysis.as_ref().map_or(0, |fa| std::mem::size_of::<FileAnalysis>() + fa.heap_estimate().total());

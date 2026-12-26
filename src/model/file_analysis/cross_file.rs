@@ -661,7 +661,7 @@ pub trait CrossFileLookup {
     /// BAG hold any witness for a class-keyed attachment named `name`
     /// (`Member{class, name}` when `attributed`, `Member{.., name, Holds}`
     /// otherwise)? Rows half only — the chase-shape gates (declared
-    /// parents, dynamic parents, app-surface membership, the unrowed
+    /// parents, dynamic parents, rails, the unrowed
     /// residue) live at the call site, which owns the chase semantics.
     /// Same three-valued fail-open contract as `candidate_may_declare`;
     /// default `true` (an impl without a row store cannot speak).

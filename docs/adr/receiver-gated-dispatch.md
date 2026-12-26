@@ -33,8 +33,8 @@ structural: the type carries the rule, the consumer can't re-decide it.
 `resolve_for` walks the single isa seam — the free `class_isa(class,
 target, local, module_index)` over local `PackageFacts::parents` ∪
 cross-file `parents_cached`. That is real ancestry only — a strict
-subset of what `parents_of` enumerates, which also appends the synthetic
-app-surface edge (see "Still deferred," below). No second ancestry walk
+subset of what `parents_of` enumerates, which also appends the
+rails (see "Still deferred," below). No second ancestry walk
 exists.
 
 The `gate` is one `ClassName` in Phase 1. Widening it to a small set later
@@ -172,6 +172,6 @@ it with its index; an untyped receiver holds.
 
 Still deferred:
 
-- the app-surface consumer set (already isa-shaped via `parents_of` +
-  `app_surface_consumers`; folding it onto `resolve_for` is a small
+- which classes reach a rail (already isa-shaped via `parents_of` +
+  `rails`; folding it onto `resolve_for` is a small
   consolidation, not a correctness gap).

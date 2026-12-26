@@ -261,21 +261,25 @@ Members today:
   keys sit on the module's package line, the keyword records the module that
   granted it and where its names begin, and a call of it binds there
   (`CalleeAt::Installed`).
-- **`app_surface_consumers()` → `[String]`** — the receiver classes that compose
-  the fictional app surface (`file_analysis::APP_SURFACE_CLASS`). Mojo helpers
-  conceptually belong to the *app*, reachable from a set of receivers
-  (`$app->h`, any `$c->h`, app subclasses, `$cmd->app->h`, `$job->app->h`) with
-  **no single real class** that is an ancestor of all of them — and they arrive
-  from many plugins *after* any class is "defined". So the home must be an open
-  namespace, not a closed class, and open on **both** axes: open contribution
-  (N plugins each bridge helpers to the surface; `bridges_index` unions them) and
-  open consumption (N receivers see the surface, declared once and extensible).
-  The encoding decouples the two: each listed class gains the surface as a
-  synthetic ancestor in the MRO walk (`file_analysis::parents_of`, the single
-  edge-injection seam shared by every parent-enumeration site), so adding a
-  consumer is one synthetic-parent edge and adding a helper is one bridge to the
-  surface. The builder bakes the union onto `FileAnalysis.plugin.app_surface_consumers`.
-  (`frameworks/mojo-helpers.rhai`.)
+- **`rails()` → `[Rail]`** — the places that are no class, and the classes
+  that look there: `#{ name: "mojo-app", reached_from:
+  ["Mojolicious::Controller", "Mojolicious"] }`. A Mojo helper belongs to the
+  *app*: `$app->h`, any `$c->h` and `$job->app->h` all reach it, no one class
+  is an ancestor of them all, and any plugin may add another. So both sides
+  are open: any plugin puts things on the rail, by its name, and any plugin
+  adds classes that reach it. Each class in `reached_from` looks on the rail
+  after its own ancestors (`file_analysis::parents_of`, over the one speller
+  of the edge, `rails_reached_from`), and its subclasses with it. A rail is no
+  parent: no isa gate counts it. Everything that names an owner says which
+  kind it is, `#{ Class: "Minion" }` or `#{ Rail: "mojo-app" }`: a `Method`'s,
+  a `Handler`'s and a dispatch verb's `owner`, a namespace's `bridges`, a
+  `MethodCallRef`'s `receiver`, and the cursor hooks' `owner`. In the class
+  graph and the by-class indexes a rail is the node `rail_node` spells
+  (`mojo-app rail`), which no class name can be; hover and the outline show
+  it as it stands. Rail names are shared by every plugin and by the packs'
+  own rails (`route`, `view`). The rails a file was built with are stored on
+  `FileAnalysis.plugin.rails`. A rail is one for the workspace: two apps in
+  one workspace see each other's helpers.
 
 The recurring rule: **a manifest entry is the plugin naming a property; the core
 asks the value the question** (rule #10). Adding a member is a trait method

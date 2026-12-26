@@ -7,7 +7,7 @@ use super::*;
 /// The REAL parent edges: the file's own `PackageFacts::parents` ∪
 /// cross-file `parents_cached`. One of `parents_of`'s two component
 /// spellers — the graph's `EdgeKind::Inherits` derivation reads this
-/// directly so the app-surface edge stays maskable.
+/// directly so the rail edge stays maskable.
 pub fn real_parents_of(
     class: &str,
     local: &dyn LocalParents,
@@ -24,37 +24,32 @@ pub fn real_parents_of(
     parents
 }
 
-/// The synthetic app-surface ancestor (`APP_SURFACE_CLASS`) when `class`
-/// is one of the declared `consumers`. The ONE speller of the edge
-/// condition — `parents_of` composes it, and the graph's
-/// `EdgeKind::AppSurface` derivation and the consult prefilter read it
-/// directly (`layering_tests::app_surface_edge_has_one_speller`).
-pub fn app_surface_parent(class: &str, consumers: &[String]) -> Option<String> {
-    if class != APP_SURFACE_CLASS && consumers.iter().any(|c| c == class) {
-        Some(APP_SURFACE_CLASS.to_string())
-    } else {
-        None
-    }
+/// The rails `class` looks in, as class-graph nodes. The ONE speller of the
+/// edge condition — `parents_of` composes it, and the graph's
+/// `EdgeKind::Rail` derivation and the consult prefilter read it directly
+/// (`layering_tests::rail_edge_has_one_speller`).
+pub fn rails_reached_from<'a>(class: &'a str, rails: &'a [Rail]) -> impl Iterator<Item = String> + 'a {
+    rails.iter().filter(move |r| r.reached_from.iter().any(|c| c == class)).map(|r| rail_node(&r.name))
 }
 
-/// The full parent enumeration: real ancestors ∪ the synthetic
-/// app-surface edge. Every direct parent-enumeration site
+/// The full parent enumeration: real ancestors ∪ the rails the class looks
+/// in. Every direct parent-enumeration site
 /// (`collect_ancestor_methods`, the `Member` inheritance walk in
 /// `witnesses/`) routes through here so they can't drift; graph walks
 /// compose the same two spellers per edge kind. Real ancestors come
-/// first; the surface is appended last so same-name overrides on a real
-/// parent win. The surface has no parents of its own, so the walk's
-/// seen-set + depth cap bound it like any edge.
+/// first; rails are appended last so same-name overrides on a real parent
+/// win. A rail has no parents of its own, so the walk's seen-set + depth
+/// cap bound it like any edge.
 pub fn parents_of(
     class: &str,
     local: &dyn LocalParents,
     module_index: Option<&dyn CrossFileLookup>,
-    consumers: &[String],
+    rails: &[Rail],
 ) -> Vec<String> {
     let mut parents = real_parents_of(class, local, module_index);
-    if let Some(s) = app_surface_parent(class, consumers) {
-        if !parents.contains(&s) {
-            parents.push(s);
+    for rail in rails_reached_from(class, rails) {
+        if !parents.contains(&rail) {
+            parents.push(rail);
         }
     }
     parents
@@ -268,9 +263,9 @@ impl AncestorTest {
 
 /// Does `class` or a class it descends from pass one of `tests`, through
 /// the same local+cross-file isa seam as [`class_isa`]? Deliberately NOT
-/// `parents_of`: the synthetic `APP_SURFACE_CLASS` edge is a method-dispatch
-/// bridge (Mojo helpers), not an `isa` relation, so no gate may treat an
-/// app-surface consumer as a descendant of the surface.
+/// `parents_of`: a rail is where a class looks for a method (Mojo
+/// helpers), not something it `isa`, so no gate may treat the classes that
+/// reach one as its descendants.
 pub fn class_descends_from(
     class: &str,
     tests: &[AncestorTest],
@@ -359,7 +354,7 @@ impl FileAnalysis {
         graph.walk_with_depth(
             crate::model::graph::Node::Class(class_name.to_string()),
             crate::model::graph::EdgeKindMask::INHERITS
-                | crate::model::graph::EdgeKindMask::APP_SURFACE,
+                | crate::model::graph::EdgeKindMask::RAIL,
             &mut |n, depth| match n {
                 crate::model::graph::Node::Class(c) => match visit(c, depth) {
                     std::ops::ControlFlow::Break(()) => crate::model::graph::WalkControl::Stop,
@@ -401,7 +396,7 @@ impl FileAnalysis {
         graph.walk(
             crate::model::graph::Node::Class(child.to_string()),
             crate::model::graph::EdgeKindMask::INHERITS
-                | crate::model::graph::EdgeKindMask::APP_SURFACE,
+                | crate::model::graph::EdgeKindMask::RAIL,
             &mut |n| {
                 if matches!(n, crate::model::graph::Node::Class(c) if c == ancestor) {
                     found = true;
@@ -499,7 +494,7 @@ impl FileAnalysis {
         for d in &descendants {
             probe.walk(
                 Node::Class(d.clone()),
-                EdgeKindMask::INHERITS | EdgeKindMask::APP_SURFACE,
+                EdgeKindMask::INHERITS | EdgeKindMask::RAIL,
                 &mut |n| {
                     if let Node::Class(c) = n {
                         out.insert(c.clone());
@@ -1099,7 +1094,7 @@ impl FileAnalysis {
         graph.walk(
             crate::model::graph::Node::Class(enclosing.to_string()),
             crate::model::graph::EdgeKindMask::INHERITS
-                | crate::model::graph::EdgeKindMask::APP_SURFACE,
+                | crate::model::graph::EdgeKindMask::RAIL,
             &mut |n| {
                 let crate::model::graph::Node::Class(cls) = n else {
                     return crate::model::graph::WalkControl::Continue;
@@ -1124,8 +1119,8 @@ impl FileAnalysis {
     /// Whether `class_name` may inherit from something nobody can read
     /// ([`ancestry_closed`]): a method found on none of its known ancestors
     /// may then be there, so the `unresolved-method` diagnostic stays silent
-    /// rather than claim it is missing. The synthetic app-surface parent is
-    /// a method bridge, no ancestor, and leaves nothing unread.
+    /// rather than claim it is missing. A rail is a method
+    /// bridge, no ancestor, and leaves nothing unread.
     pub fn class_has_unresolved_ancestor(
         &self,
         class_name: &str,
@@ -1251,7 +1246,7 @@ impl FileAnalysis {
         if let Some(idx) = module_index {
             // Two sources of candidates:
             //   (1) Plugin entities reached through bridges (helpers,
-            //       routes, tasks, etc. — explicit `Bridge::Class(X)`
+            //       routes, tasks, etc. — explicit `Home::Class(X)`
             //       declarations from PluginNamespaces across the
             //       workspace).
             //   (2) The cached module whose primary package IS

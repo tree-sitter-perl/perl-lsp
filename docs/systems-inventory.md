@@ -199,11 +199,11 @@ Every entry has the same bullets, in the same order.
 - **Second-copy signature:** a recursive or stack walk over `parents_of` / `declared_parents` outside `graph.rs`.
 - **Known debt:** F7. `collect_ancestor_methods` (`ancestry.rs`), `ConclusionMap::inherited` (`conclusions.rs`) and `transitive_parents` (`chain.rs`) are their own walks. Plugin triggers ask isa through the last one.
 
-### App-surface edge
+### Rail edge
 
-- **Decides:** whether a class gets the synthetic app-surface parent.
-- **Owner:** `ancestry.rs::app_surface_parent`.
-- **Tripwires:** `app_surface_edge_has_one_speller` (with #367).
+- **Decides:** which rails a class looks in.
+- **Owner:** `ancestry.rs::rails_reached_from`.
+- **Tripwires:** `rail_edge_has_one_speller` (with #367).
 - **Nets:** e2e (`mojo_plugins.lua`), gold.
 - **Second-copy signature:** `consumers.iter().any(|c| c == class)`.
 - **Known debt:** none.

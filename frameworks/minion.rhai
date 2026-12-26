@@ -79,7 +79,7 @@ fn dispatch_verbs() {
     for v in verbs {
         out += #{
             slot: #{ target: #{ Method: #{ class: "Minion", name: v } }, place: #{ from_start: 0 } },
-            owner: "Minion",
+            owner: #{ Class: "Minion" },
         };
     }
     out
@@ -338,7 +338,7 @@ fn on_signature_help(ctx) {
     // (local + cross-file via for_each_dispatch_handler_on_class) and invocant strip.
     #{
         ShowHandler: #{
-            owner_class: "Minion",
+            owner: #{ Class: "Minion" },
             dispatcher: callframe.name,
             handler_name: name,
             active_param: container.active_slot,
@@ -361,7 +361,7 @@ fn on_completion(ctx) {
         items: [],
         exclusive: true,
         dispatch_targets_for: #{
-            owner_class: "Minion",
+            owner: #{ Class: "Minion" },
             dispatcher_names: [
                 "enqueue", "enqueue_p", "perform_jobs",
                 "perform_jobs_in_foreground", "foreground",

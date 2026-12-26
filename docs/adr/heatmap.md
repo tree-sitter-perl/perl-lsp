@@ -253,7 +253,7 @@ allowlist in core.
    framework edge reaches it). Consumers then treat it as reachable
    (`reachable_guard = "framework-consumed"`, narrower than the blanket shield)
    and likely skip it for fan-out. This is the dead-code-reachability projection
-   of the same edge the graph-walking `APP_SURFACE_CLASS` seam already models.
+   of the same edge the graph-walking `RAIL` seam already models.
 
 Also deferred: SARIF 2.1.0 output (`--format sarif`); transitive fan-out over
 the cross-file call graph (the `GraphView` seam exists); a precision split

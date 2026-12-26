@@ -136,7 +136,7 @@ impl FrameworkPlugin for WidgetPlugin {
             is_method: true,
             return_type: None,
             doc: None,
-            on_class: None,
+            owner: None,
             display: None,
             hide_in_outline: false,
             opaque_return: false,

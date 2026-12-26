@@ -575,11 +575,8 @@ struct Builder<'a> {
     /// Plugin `meta_methods()` manifest union, flattened once at build.
     meta_methods: Vec<String>,
 
-    /// Plugin `app_surface_consumers()` manifest union, flattened once.
-    /// Threaded into `BagContext` so the build-time `Member`
-    /// inheritance walk injects the synthetic app-surface parent the same
-    /// way the query-time walks do (`file_analysis::parents_of`).
-    app_surface_consumers: Vec<String>,
+    /// Plugin `rails()` manifest union, flattened once.
+    rails: Vec<crate::model::file_analysis::Rail>,
     /// Plugin `param_types()` manifest, grouped by method name. At a matching
     /// sub declaration in a role-doer, the named param gets a typed TC.
     param_type_manifest: std::collections::HashMap<String, Vec<plugin::ParamType>>,

@@ -82,13 +82,13 @@ fn walk_bridges_reaches_plugin_modules_terminally() {
     );
     let fa = parse("package Probe;\n1;\n");
     let g = GraphView::new(&fa, Some(&idx));
-    // bridges target the synthetic app surface; Controller reaches it
+    // bridges target the app's rail; Controller reaches it
     // through the INHERITS synthetic edge — the masks compose the way
     // the separate ancestor + bridge walks once did, in ONE walker.
     let mut mods: Vec<String> = Vec::new();
     g.walk(
         Node::Class("Mojolicious::Controller".into()),
-        EdgeKindMask::BRIDGES | EdgeKindMask::INHERITS | EdgeKindMask::APP_SURFACE,
+        EdgeKindMask::BRIDGES | EdgeKindMask::INHERITS | EdgeKindMask::RAIL,
         &mut |n| {
             if let Node::Module(m) = n {
                 mods.push(m.clone());

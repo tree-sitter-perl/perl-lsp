@@ -2,7 +2,7 @@
 //! rows-backed skip honest. The rows half's truth table is
 //! `member_prefilter_may_declare`'s (tested at its definition); these pin
 //! that every candidate-LOCAL answer route the rows cannot see — declared
-//! parents, dynamic parents, the app-surface edge, the unrowed residue —
+//! parents, dynamic parents, the rails, the unrowed residue —
 //! fails OPEN over a store that swears the candidate is silent.
 
 use crate::model::file_analysis::Acquire;
@@ -184,9 +184,9 @@ fn the_unrowed_residue_fails_open_over_provably_absent_rows() {
 }
 
 #[test]
-fn an_app_surface_consumer_class_fails_open() {
+fn a_class_that_reaches_a_rail_fails_open() {
     let mut fa = build("package main;\nsub other { 1 }\n");
-    fa.plugin.app_surface_consumers.push("main".to_string());
+    fa.plugin.rails.push(crate::model::file_analysis::Rail { name: "r".into(), reached_from: vec!["main".into()] });
     let cached = Arc::new(CachedModule::new(crate::util::canonical_path::CanonicalPath::fixture(PathBuf::from("/t/mod.pm")), Arc::new(fa)));
     assert!(sweep_candidate_may_answer(
         &RowsSay(false),

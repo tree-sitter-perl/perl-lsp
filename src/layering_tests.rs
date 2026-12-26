@@ -2102,19 +2102,18 @@ fn one_table_maps_spellings_to_flags() {
     assert!(drift.is_empty(), "{}", drift.join("\n"));
 }
 
-/// `app_surface_parent` is the one speller of the app-surface edge
-/// condition. A consumer-membership test anywhere else drops its
-/// `APP_SURFACE_CLASS` guard, and the edge it answers drifts from the one
-/// the walks take.
+/// `rails_reached_from` is the one speller of the edge from a class to a
+/// rail. A second test of `reached_from` answers an edge that drifts from the
+/// one the walks take.
 #[test]
-fn app_surface_edge_has_one_speller() {
+fn rail_edge_has_one_speller() {
     let files = layer_files(&[Layer::Solver, Layer::Model, Layer::Build, Layer::Index, Layer::Lsp]);
     let seen = count_lines(&files, &|l| {
-        l.contains("consumers") && (l.contains(".any(") || l.contains(".contains("))
+        l.contains("reached_from") && (l.contains(".any(") || l.contains(".contains("))
     });
     let allow: &[(&str, usize, &str)] =
-        &[("model/file_analysis/ancestry.rs", 1, "`app_surface_parent` itself")];
-    let drift = allowlist_drift("app-surface edge spellers", &seen, allow);
+        &[("model/file_analysis/ancestry.rs", 1, "`rails_reached_from` itself")];
+    let drift = allowlist_drift("rail edge spellers", &seen, allow);
     assert!(drift.is_empty(), "{}", drift.join("\n"));
 }
 

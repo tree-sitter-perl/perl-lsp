@@ -852,14 +852,14 @@ sub register ($self, $app, $conf) {\n\
 1;\n";
     let provider = parse_analysis(provider_src);
     // Sanity: the provider really did synthesize a `widget` Method bridged to
-    // the app surface (otherwise the test would pass vacuously once the bug is
+    // the app's rail (otherwise the test would pass vacuously once the bug is
     // "fixed" by an unrelated path).
     assert!(
         provider.plugin.namespaces.iter().any(|ns| ns
             .bridges
             .iter()
-            .any(|b| matches!(b, crate::model::file_analysis::Bridge::Class(c) if c == crate::model::file_analysis::APP_SURFACE_CLASS))),
-        "provider must bridge a namespace to the app surface",
+            .any(|b| *b == crate::model::file_analysis::Home::Rail("mojo-app".into()))),
+        "provider must bridge a namespace to the app's rail",
     );
 
     let idx = crate::index::module_index::ModuleIndex::new_for_test();
@@ -905,7 +905,7 @@ sub action ($c) {\n\
 /// a literal `qw` list and registers `$app->helper("get_$name" => sub)`
 /// per element; `$c->get_order` in another file must goto-def to that
 /// registration call site. Mirrors `cross_file_plugin_helper_goto_def_resolves`
-/// (static widget), proving the dynamic names ride the identical app-surface
+/// (static widget), proving the dynamic names ride the same rail
 /// bridge — no parallel lookup path.
 #[test]
 fn cross_file_dynamic_helper_goto_def_resolves() {
@@ -919,7 +919,7 @@ sub register ($self, $app, $conf) {\n\
 1;\n";
     let provider = parse_analysis(provider_src);
     // Sanity: the dynamic loop really minted the concrete `get_order` helper,
-    // bridged to the app surface (so the test can't pass vacuously).
+    // bridged to the app's rail (so the test can't pass vacuously).
     assert!(
         provider.symbols().iter().any(|s| s.name == "get_order"
             && matches!(&s.namespace, crate::model::file_analysis::Namespace::Framework { id } if id == "mojo-helpers")),
@@ -1145,12 +1145,12 @@ sub action ($c) {\n\
         .hover_info(point, consumer_src, Some(&idx))
         .expect("cross-file hover should resolve the bridged helper");
     assert!(hover.contains("widget"), "hover should mention the helper, got: {hover}");
-    // The helper now lives on the fictional app surface; the controller
+    // The helper now lives on the app's rail; the controller
     // subclass reaches it through the synthetic-parent edge. Hover shows
     // where the symbol is bridged from.
     assert!(
-        hover.contains(crate::model::file_analysis::APP_SURFACE_CLASS),
-        "hover should show the app surface as the bridging class, got: {hover}",
+        hover.contains("mojo-app rail"),
+        "hover should show the app's rail as the bridging class, got: {hover}",
     );
 }
 

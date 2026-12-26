@@ -179,8 +179,8 @@ pub struct Surface {
     /// add. Whether a gate fires is the reader's question; what the emission
     /// adds is this file's to state.
     pub gated: Vec<GatedSurface>,
-    /// Manifest-declared app-surface consumer classes.
-    pub app_surface_consumers: Vec<String>,
+    /// The rails plugins declare.
+    pub rails: Vec<crate::model::file_analysis::Rail>,
     /// DBIC `source_name` override — the registered source moniker when it
     /// differs from the class basename. Consumers' `resultset('X')`
     /// resolve through it, so an edit is cross-file-visible with no other
@@ -629,7 +629,11 @@ impl Surface {
             reexports: sorted(feed.reexport_modules),
             plugin_bridges,
             gated,
-            app_surface_consumers: sorted(feed.app_surface_consumers),
+            rails: {
+                let mut rails = feed.rails.to_vec();
+                rails.sort_unstable();
+                rails
+            },
             dbic_source_name: feed.dbic_source_name.clone(),
             equations: equations_of(fa),
         }
@@ -737,13 +741,13 @@ fn structure_fingerprint(s: &Surface) -> u64 {
     // Every field but `uses` and `equations`; a new one is named here or does not compile.
     let Surface {
         packages, free_values, free_methods, macros, includes, imports, method_imports, uses: _, exports, exports_ok, loader_shapes,
-        export_tags, reexports, plugin_bridges, gated, app_surface_consumers, dbic_source_name, equations: _,
+        export_tags, reexports, plugin_bridges, gated, rails, dbic_source_name, equations: _,
     } = s;
     let _ = bincode::serialize_into(
         &mut w,
         &(
             (packages, free_values, free_methods, macros, includes, imports, method_imports, exports, exports_ok, loader_shapes),
-            (export_tags, reexports, plugin_bridges, gated, app_surface_consumers, dbic_source_name),
+            (export_tags, reexports, plugin_bridges, gated, rails, dbic_source_name),
         ),
     );
     w.0.finish()

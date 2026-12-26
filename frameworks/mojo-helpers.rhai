@@ -34,15 +34,12 @@ fn triggers() {
     ]
 }
 
-// The receiver classes that compose the app surface — the "open
-// consumption" axis (docs/adr/plugin-system.md). Helpers bridge to the
-// single app-surface class; core gives each of these classes the
-// surface as a synthetic ancestor, so `$app->h` AND `$c->h` resolve
-// through the existing ancestor + bridge walk. App subclasses inherit
-// the surface for free through the normal MRO. Add a consumer here, not
-// in each helper's bridge list.
-fn app_surface_consumers() {
-    ["Mojolicious::Controller", "Mojolicious"]
+// A helper belongs to the app, not to a class: it answers `$app->h` and
+// `$c->h` alike. So helpers live on a rail, and these classes (with their
+// subclasses) look there after their own methods. A class that should see
+// helpers goes here, never in each helper's bridges.
+fn rails() {
+    [ #{ name: "mojo-app", reached_from: ["Mojolicious::Controller", "Mojolicious"] } ]
 }
 
 // Mojolicious calls a helper with the controller first, however the
@@ -146,34 +143,17 @@ fn helper_emissions(m, name, params, name_span, cb) {
     // Split on '.' — single-segment names are the common case and
     // produce exactly one Method. Dotted names chain.
     let segments = name.split(".");
-    // `$c->helper` AND `$app->helper` both need to resolve. We used
-    // to fan-out one Method per class (Controller + Mojolicious), but
-    // that made namespace entities ambiguous (two Symbols per helper)
-    // and required a second scan per call site. Phase 2 of the plugin
-    // arch moves to ONE Method, owned by `Mojolicious::Controller`,
-    // and a PluginNamespace whose bridges cover both entry classes —
-    // for_each_entity_bridged_to matches via bridge union, so the
-    // same Method surfaces from a `Mojolicious` query too.
-
-    // App namespace — one per current_package. Bridges to the single
-    // fictional "app surface" class (docs/adr/plugin-system.md). The
-    // consumer classes (declared by `app_surface_consumers()` below, and
-    // any app subclass) inherit the surface as a synthetic parent in
-    // core, so the existing ancestor walk + bridge resolution finds the
-    // helper from `$app->h` AND `$c->h` — one bridge target, open
-    // consumer set. Entity names accumulate per app namespace.
+    // App namespace — one per current_package, bridged to the app's rail
+    // (`rails()`). Entity names accumulate per app namespace.
     let app_ns_id = if m["package"] == () {
         "mojo-app:main"
     } else {
         "mojo-app:" + m["package"]
     };
-    let app_surface = "Mojolicious::_AppSurface";
-    let app_bridges = [
-        #{ Class: app_surface },
-    ];
+    let app = #{ Rail: "mojo-app" };
 
     if segments.len() == 1 {
-        // Simple helper: ONE Method on the canonical entry class.
+        // Simple helper: ONE Method on the app's rail.
         // The helper IS its callback (`callable`): it returns what
         // calling the value returns, read at query time — a literal in the
         // arg slot (`helper(name => sub { ... })`), a rebound scalar
@@ -196,20 +176,18 @@ fn helper_emissions(m, name, params, name_span, cb) {
                 return_type: (),
                 callable: cb.span,
                 doc: (),
-                on_class: app_surface,
+                owner: app,
                 display: "Helper",
                 verb: m.captures.verb.text,
                 hide_in_outline: false,
             }
         };
-        // Register the helper into the app namespace, bridged to the app
-        // surface. The Method's home package is the surface; consumer
-        // classes reach it via the synthetic-parent edge in core.
+        // Register the helper into the app namespace.
         out += #{
             PluginNamespace: #{
                 id: app_ns_id,
                 kind: "app",
-                bridges: app_bridges,
+                bridges: [app],
                 entity_names: [name],
                 decl_span: m.span,
             }
@@ -222,7 +200,7 @@ fn helper_emissions(m, name, params, name_span, cb) {
         out += #{
             MethodCallRef: #{
                 method_name: name,
-                receiver: #{ Class: app_surface },
+                receiver: app,
                 span: name_span,
             }
         };
@@ -235,8 +213,8 @@ fn helper_emissions(m, name, params, name_span, cb) {
     // deterministic per prefix and two helpers sharing a prefix
     // (`users.create`, `users.delete`) collapse onto the same proxy.
     //
-    // First segment: ONE Method owned by the app surface (the chain
-    // root, reached from `$c`/`$app` via the synthetic-parent edge).
+    // First segment: ONE Method on the app's rail (the chain root, reached
+    // from `$c`/`$app`).
     //
     // `hide_in_outline: true` on non-leaf segments — they're chain
     // plumbing, not registrations the user wrote. Two helpers
@@ -259,7 +237,7 @@ fn helper_emissions(m, name, params, name_span, cb) {
             is_method: true,
             return_type: first_proxy + "->new",
             doc: (),
-            on_class: app_surface,
+            owner: app,
             display: "Helper",
             hide_in_outline: true,
             opaque_return: true,
@@ -281,7 +259,7 @@ fn helper_emissions(m, name, params, name_span, cb) {
                 is_method: true,
                 return_type: proxy_path + "->new",
                 doc: (),
-                on_class: owner_class,
+                owner: #{ Class: owner_class },
                 display: "Helper",
                 hide_in_outline: true,
                 opaque_return: true,
@@ -304,7 +282,7 @@ fn helper_emissions(m, name, params, name_span, cb) {
             is_method: true,
             return_type: (),
             doc: (),
-            on_class: owner_class,
+            owner: #{ Class: owner_class },
             display: "Helper",
             verb: m.captures.verb.text,
             hide_in_outline: false,
@@ -316,10 +294,9 @@ fn helper_emissions(m, name, params, name_span, cb) {
     // Register the chain across TWO kinds of namespaces so bridge
     // visibility stays isolated per proxy level:
     //
-    //   1. App namespace (bridges: the app surface) — owns ONLY the
-    //      first segment (the entry point from `$c`/`$app`, reached via
-    //      the synthetic-parent edge). Query a consumer class → gets
-    //      top-level helpers + chain roots, but NOT proxy-only entities
+    //   1. App namespace (bridges: the app's rail) — owns ONLY the
+    //      first segment (the entry point from `$c`/`$app`). Query a class
+    //      that reaches the rail → gets top-level helpers + chain roots, but NOT proxy-only entities
     //      (no create/delete leaking into `$c->` completion).
     //   2. One namespace per proxy level (bridges: just that proxy
     //      class) — owns the entities that live ON that proxy.
@@ -328,7 +305,7 @@ fn helper_emissions(m, name, params, name_span, cb) {
         PluginNamespace: #{
             id: app_ns_id,
             kind: "app",
-            bridges: app_bridges,
+            bridges: [app],
             entity_names: [first_seg],
             decl_span: m.span,
         }

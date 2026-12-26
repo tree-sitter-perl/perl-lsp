@@ -99,12 +99,20 @@ impl<'a> Builder<'a> {
                     name,
                     span,
                     dispatcher: method.to_string(),
-                    owner_class: verb.owner.clone(),
+                    owner: verb.owner.clone().into(),
                     receiver,
                     call_span,
                     qualifier: None,
                 },
             ));
+        }
+    }
+
+    fn receiver_at_node(node: String) -> PluginReceiver {
+        PluginReceiver {
+            invocant: crate::model::conventions::Invocant::assume_canonical(node.clone()),
+            span: None,
+            class: Some(node),
         }
     }
 
@@ -114,11 +122,8 @@ impl<'a> Builder<'a> {
     pub(super) fn plugin_receiver(plugin_id: &str, receiver: plugin::CallReceiver) -> PluginReceiver {
         use crate::model::conventions::{Invocant, InvocantMark};
         match receiver {
-            plugin::CallReceiver::Class(class) => PluginReceiver {
-                invocant: Invocant::assume_canonical(class.clone()),
-                span: None,
-                class: Some(class),
-            },
+            plugin::CallReceiver::Class(class) => Self::receiver_at_node(class),
+            plugin::CallReceiver::Rail(rail) => Self::receiver_at_node(crate::model::file_analysis::rail_node(&rail)),
             plugin::CallReceiver::At(at) => PluginReceiver {
                 invocant: Invocant::Expr,
                 span: Some(at),
@@ -317,7 +322,7 @@ impl<'a> Builder<'a> {
                 is_method,
                 return_type,
                 doc,
-                on_class,
+                owner,
                 display,
                 hide_in_outline,
                 opaque_return,
@@ -327,6 +332,7 @@ impl<'a> Builder<'a> {
                 returns_value,
                 callable,
             } => {
+                let home = owner.map(|o| o.node().into_owned());
                 let detail = SymbolDetail::Sub {
                     params: params.into_iter().map(Into::into).collect(),
                     is_method,
@@ -336,7 +342,7 @@ impl<'a> Builder<'a> {
                     lexical: false,
                     returns_own_keys: false,
                 };
-                let target_pkg = on_class.clone().or_else(|| self.current_package.clone());
+                let target_pkg = home.clone().or_else(|| self.current_package.clone());
                 // Projection-group enrollment: the plugin declared which
                 // attr this accessor projects. Recorded on the analysis so
                 // the group machinery (references/rename union) can find
@@ -354,7 +360,7 @@ impl<'a> Builder<'a> {
                 let already_emitted = self.symbols.callables_in(&name, target_pkg.as_deref()).any(|s| s.kind == SymKind::Method && s.namespace == ns);
                 if already_emitted { return; }
 
-                let sid = if let Some(pkg) = on_class {
+                let sid = if let Some(pkg) = home {
                     let saved = self.current_package.take();
                     self.current_package = Some(pkg);
                     let id = self.add_symbol_ns(name, SymKind::Method, span, selection_span, detail, ns);
