@@ -13,6 +13,7 @@ mod projection_consistency_tests;
 #[cfg(all(feature = "php", feature = "python"))]
 mod construction_tests;
 mod union_nav_tests;
+mod walk_tests;
 mod held_key_nav_tests;
 
 #[test]
