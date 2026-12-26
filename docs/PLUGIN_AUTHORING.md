@@ -324,6 +324,31 @@ The query context exposes the innermost call frame as `ctx["call"]`
 (array/hash literal), and `current_use_module` for use-line option
 completion.
 
+## Rules that are easy to get wrong
+
+- **A class is written in full.** `#{ Class: "My::App::Worker" }`, never
+  `"Worker"`. `m.package` is the package the match is in, as a full name; a
+  name read off the user's code may be short for something, so hand it on by
+  its span (`receiver: #{ At: span }`) and let core resolve it.
+- **A rail's name belongs to everyone.** `rails()` names are shared by all
+  plugins: two that say `"mojo-app"` mean the same place. That is how a plugin
+  adds helpers to a framework another plugin describes, so pick a name no
+  other framework would.
+- **Places count what the call writes; `$_[N]` counts what the sub receives.**
+  In `$minion->add_task(greet => sub {...})` the callback is `from_start: 1`.
+  Inside `add_task` it is `$_[2]`, because `$_[0]` is the object. For a plain
+  function the two numbers are the same. `param_types()` types a parameter, so
+  its `param` counts as `$_[N]` does.
+- **What a framework passes on comes after what it passes itself.**
+  `$minion->enqueue(greet => ['Ann'])` reaches the task
+  `sub { my ($job, $who) = @_ }` as `$who`: the job is first, and the
+  forwarded values follow.
+- **A stub or a contract says what happens, never what doesn't.** Core reads
+  nothing into what you leave out. A callback contract says what the callback
+  is given when it runs, not that it always runs; a stub that says nothing of
+  a stored callback doesn't promise it isn't stored. If something matters,
+  such as a callback that only runs when it was passed, say it.
+
 ## Helper functions
 
 Registered on the engine; available in every plugin without import.
