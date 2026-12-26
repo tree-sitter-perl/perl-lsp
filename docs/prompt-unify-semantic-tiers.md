@@ -67,7 +67,7 @@ strings won't.
 - Walk-live pushes via `emit_expr_witness` / `expr_payload`
   (`builder.rs`).
 - `Builder::populate_witness_bag` (`builder.rs`, `fn populate_witness_bag`)
-  — post-walk: `HashRefAccess` observations, mutation Facts, the
+  — post-walk: hash-key writes (`Extend` on the written place), the
   implicit-return chain (`Symbol(sid) → Edge(SymbolReturnArm(sid))`,
   `SymbolReturnArm(sid) → Edge(Expr(last_expr_span))`), slot write
   edges (`Member{class, key, Holds} → Edge(Expr(rhs_span))`).
