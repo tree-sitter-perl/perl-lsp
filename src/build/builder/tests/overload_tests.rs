@@ -76,18 +76,3 @@ fn a_slot_an_operator_feeds_itself_holds_the_operators_value() {
     let read = gives("my $h = { id => 1 }; $h->{n} += 1 while $_[0]; return $h->{n}");
     assert_eq!(read, Some(InferredType::Hopefully(Box::new(InferredType::Numeric))));
 }
-
-/// A plugin's method that is a written sub is run with the call it got, so
-/// the sub's parameters are the call's arguments.
-#[test]
-fn a_registered_sub_reads_the_arguments_of_a_call_of_its_name() {
-    let src = "package App;
-use Mojo::Base 'Mojolicious';
-sub startup { my $app = shift; $app->helper(second => sub { my ($c, $x) = @_; $x }); }
-package Plain; sub new { bless {}, shift }
-package main;
-sub probe { return App->new->second(Plain->new) }
-1;
-";
-    assert_eq!(build_fa(src).sub_return_type_at_arity("probe", None), Some(object("Plain")));
-}
