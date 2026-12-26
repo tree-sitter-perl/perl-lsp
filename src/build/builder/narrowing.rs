@@ -840,12 +840,14 @@ fn recognize_atom<'a>(builder: &Builder<'a>, cond: Node<'a>) -> Option<GuardFact
     let source = builder.source;
     match cond.kind_of() {
         Kind::MethodCallExpression => {
-            recognize_isa_guard(builder, cond, source).or_else(|| recognize_type_check(builder, cond).map(|(f, _)| f))
+            recognize_isa_guard(builder, cond).or_else(|| recognize_type_check(builder, cond).map(|(f, _)| f))
         }
         Kind::EqualityExpression => recognize_ref_eq_guard(builder, cond, source),
+        Kind::RelationalExpression => recognize_isa_guard(builder, cond),
         Kind::Func1opCallExpression | Kind::AmbiguousFunctionCallExpression | Kind::FunctionCallExpression => {
             recognize_defined_guard(builder, cond, source)
                 .or_else(|| recognize_ref_guard(builder, cond))
+                .or_else(|| recognize_isa_guard(builder, cond))
                 .or_else(|| recognize_type_check(builder, cond).map(|(f, _)| f))
         }
         // `if (my $x = f())`, `$x = f() or die`: the test is the value the
@@ -937,31 +939,33 @@ fn recognize_ref_guard<'a>(builder: &Builder<'a>, call: Node<'a>) -> Option<Guar
     })
 }
 
-/// `$x->isa('Foo')` / `$x->DOES('Role')` → narrow `$x` to `ClassName`;
-/// `$x->isa('UNIVERSAL')` holds of any object and says only that it is one.
-/// The class argument is a string literal, or a scalar that the builder's
-/// constant fold pins to a single class (`my $C = 'Foo'; $x->isa($C)`).
-fn recognize_isa_guard<'a>(builder: &Builder<'a>, call: Node<'a>, source: &[u8]) -> Option<GuardFact<'a>> {
-    let mc = crate::cst::MethodCall::cast(call)?;
-    let method = mc.method()?.utf8_text(source).ok()?;
-    if !crate::model::conventions::is_instance_test_name(method) {
-        return None;
-    }
-    let read = mc.invocant()?;
+/// `$x->isa('Foo')`, `$x->DOES('Role')`, `UNIVERSAL::isa($x, 'Foo')`,
+/// `$x isa Foo` → narrow `$x` to `ClassName`; `$x->isa('UNIVERSAL')` holds of
+/// any object and says only that it is one. The class operand is a name, or a
+/// scalar that the builder's constant fold pins to a single class
+/// (`my $C = 'Foo'; $x->isa($C)`).
+fn recognize_isa_guard<'a>(builder: &Builder<'a>, test: Node<'a>) -> Option<GuardFact<'a>> {
+    use crate::model::file_analysis::RefTagFn;
+    let (read, class) = builder.instance_test(test)?;
     let subject = builder.narrow_subject_of(read)?;
-    let arg = call.field(Field::Arguments)?;
-    let class = crate::cst::plain_string_literal_text(arg, source)
-        .or_else(|| builder.folded_class_name_arg(arg))
-        .or_else(|| builder.current_package_literal(arg))?;
-    Some(GuardFact {
-        subject,
-        op: match crate::model::conventions::is_universal_class(&class) {
-            true => NarrowOp::ImpliesDefined { read: node_to_span(read), unstripped: Unstripped::Silent, test: crate::model::witnesses::RefTest::NONE },
-            false => NarrowOp::To(StatedType::class(class)),
-        },
-        asserts_when_true: true,
-        read,
-    })
+    // Beside the operator a bareword is the class; handed to a call it may
+    // be a constant's.
+    let bare = test.is(Kind::RelationalExpression) && class.is(Kind::Bareword);
+    let class = crate::cst::plain_string_literal_text(class, builder.source)
+        .or_else(|| builder.folded_class_name_arg(class))
+        .or_else(|| builder.current_package_literal(class))
+        .or_else(|| bare.then(|| class.utf8_text(builder.source).ok().map(str::to_string))?)?;
+    let at = node_to_span(read);
+    let op = match crate::model::conventions::is_universal_class(&class) {
+        true => NarrowOp::ImpliesDefined { read: at, unstripped: Unstripped::Silent, test: crate::model::witnesses::RefTest::NONE },
+        // Asked as a function, it holds of what a value refers to as well:
+        // `UNIVERSAL::isa({}, 'HASH')`.
+        false if crate::cst::MethodCall::cast(test).is_none() && reftype_token(&class).is_some() => {
+            ref_tag_proof(RefTagFn::RefType, &class, at)?
+        }
+        false => NarrowOp::To(StatedType::class(class)),
+    };
+    Some(GuardFact { subject, op, asserts_when_true: true, read })
 }
 
 /// `ref($x) eq 'Foo'` / `reftype($x) eq 'HASH'` / `blessed($x) eq 'Foo'`
@@ -1022,19 +1026,42 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// `call` only asks about a value, so it writes nothing: a type check or
+    /// a ref-tag function, whose contract a library declares, and what every
+    /// class answers of itself (`$x->isa('A')`, `UNIVERSAL::can($x, 'm')`).
+    /// The one answer to "may this call write?" for a callee that is not a
+    /// builtin.
+    pub(super) fn only_asks(&self, call: Node<'a>) -> bool {
+        use crate::model::conventions::{is_class_question_name, is_universal_class, split_qualified, PERL_SPELLINGS};
+        let of_a_class = match crate::cst::MethodCall::cast(call) {
+            Some(mc) => mc.method().and_then(|m| m.utf8_text(self.source).ok()).is_some_and(is_class_question_name),
+            None => crate::cst::callee_word(call, self.source).is_some_and(|word| {
+                let (package, name) = split_qualified(word, &PERL_SPELLINGS);
+                package.is_some_and(is_universal_class) && is_class_question_name(name)
+            }),
+        };
+        of_a_class || recognize_type_check(self, call).is_some() || self.ref_tag_call(call).is_some()
+    }
+
+    /// What `test` asks about and the class it names, where it asks whether a
+    /// value is of a class: the one reader of its three spellings.
+    fn instance_test(&self, test: Node<'a>) -> Option<(Node<'a>, Node<'a>)> {
+        use crate::model::conventions::{is_instance_test_name, is_universal_class, split_qualified, PERL_SPELLINGS};
+        if let Some(mc) = crate::cst::MethodCall::cast(test) {
+            let method = mc.method()?.utf8_text(self.source).ok()?;
+            return is_instance_test_name(method).then(|| Some((mc.invocant()?, crate::cst::call_arg(test, 0)?)))?;
+        }
+        if crate::cst::ARGUMENT_TAKERS.contains(&test.kind_of()) {
+            let (package, name) = split_qualified(crate::cst::callee_word(test, self.source)?, &PERL_SPELLINGS);
+            return (package.is_some_and(is_universal_class) && is_instance_test_name(name))
+                .then(|| Some((crate::cst::call_arg(test, 0)?, crate::cst::call_arg(test, 1)?)))?;
+        }
+        self.isa_operands(test)
+    }
+
     /// The operand of `test` that names the class.
     fn tested_class(&self, test: Node<'a>) -> Option<Node<'a>> {
-        use crate::model::conventions::{is_instance_test_name, is_universal_class, split_qualified, PERL_SPELLINGS};
         match test.kind_of() {
-            Kind::MethodCallExpression => {
-                let method = crate::cst::MethodCall::cast(test)?.method()?.utf8_text(self.source).ok()?;
-                is_instance_test_name(method).then(|| crate::cst::call_arg(test, 0))?
-            }
-            Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression => {
-                let (package, name) = split_qualified(crate::cst::callee_word(test, self.source)?, &PERL_SPELLINGS);
-                (package.is_some_and(is_universal_class) && is_instance_test_name(name))
-                    .then(|| crate::cst::call_arg(test, 1))?
-            }
             Kind::EqualityExpression if matches!(raw_mid_op(test, self.source).as_str(), "eq" | "ne") => {
                 let (left, right) = (test.field(Field::Left)?, test.field(Field::Right)?);
                 let tag = |n: Node<'a>| {
@@ -1046,7 +1073,7 @@ impl<'a> Builder<'a> {
                     _ => None,
                 }
             }
-            _ => self.isa_operands(test).map(|(_, class)| class),
+            _ => self.instance_test(test).map(|(_, class)| class),
         }
     }
 
