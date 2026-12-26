@@ -249,7 +249,7 @@ fn encode_whole(
 ///
 /// A `None` bag therefore means exactly one of two things:
 ///
-///   * `want_bag` false — the caller never fetched the column. Mark the
+///   * `want_bag` false — the caller did not ask for it. Mark the
 ///     analysis bag-EVICTED so a later type query rehydrates rather than
 ///     reading an empty bag as "no type facts".
 ///   * `want_bag` true — the column was NULL on a row that must have one.
@@ -263,10 +263,7 @@ pub fn decode_analysis_parts(
 ) -> Option<FileAnalysis> {
     let mut fa = decode_analysis(blob)?;
     match bag {
-        Some(b) => {
-            let bin = crate::util::ghost_stats::timed("decode.2_zstd_bag", || unzstd(b))?;
-            fa.restore_bag(crate::util::ghost_stats::timed("decode.3_bincode_bag", || bincode::deserialize(&bin)).ok()?);
-        }
+        Some(b) => restore_packed_bag(&mut fa, b)?,
         None => {
             if want_bag {
                 crate::util::ghost_stats::count("decode.bag_column_missing");
@@ -323,6 +320,44 @@ fn decode_bucket(tag: &str, v: u64) {
     crate::util::ghost_stats::count(&format!("{tag}.{label}"));
 }
 
+/// A stored file as its row holds it. A copy decoded without type facts
+/// keeps them packed beside it: a reader that wants them next unpacks these
+/// bytes, not the whole row again, and they are the ones that belong to the
+/// rows already decoded, whatever the row holds by then.
+#[derive(Debug)]
+pub struct StoredAnalysis {
+    pub analysis: FileAnalysis,
+    pub packed_bag: Option<PackedBag>,
+}
+
+#[cfg(test)]
+impl From<FileAnalysis> for StoredAnalysis {
+    fn from(analysis: FileAnalysis) -> Self {
+        StoredAnalysis { analysis, packed_bag: None }
+    }
+}
+
+/// A witness bag as the `bag` column stores it.
+#[derive(Debug)]
+pub struct PackedBag(Box<[u8]>);
+
+impl PackedBag {
+    pub fn bytes(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Put the bag back into the copy it was read beside.
+    pub fn unpack_into(&self, fa: &mut FileAnalysis) -> Option<()> {
+        restore_packed_bag(fa, &self.0)
+    }
+}
+
+fn restore_packed_bag(fa: &mut FileAnalysis, bag: &[u8]) -> Option<()> {
+    let bin = crate::util::ghost_stats::timed("decode.2_zstd_bag", || unzstd(bag))?;
+    fa.restore_bag(crate::util::ghost_stats::timed("decode.3_bincode_bag", || bincode::deserialize(&bin)).ok()?);
+    Some(())
+}
+
 /// Keyed single-file decode — the Slice-2 rehydration primitive
 /// (`docs/adr/memory-slice-2-lru.md`). Loads ONE file's persisted analysis
 /// (full witness bag present) by path, without warming the whole table. The
@@ -336,16 +371,24 @@ pub fn load_one(conn: &Connection, path: &str) -> Option<FileAnalysis> {
 
 /// `load_one` that discriminates the failure (see `RehydrateMiss`) instead
 /// of collapsing to `None`, so the rehydration tripwire can name the cause.
-///
-/// `want_bag` false selects a narrower row: the `bag` column is not named in
-/// the SELECT, so SQLite never reads its overflow pages and the decode never
-/// walks its bytes. That is the whole point of the split — on backward-walk
-/// traffic 94.9% of decodes take this path.
 pub fn load_one_diag(
     conn: &Connection,
     path: &str,
     want_bag: bool,
 ) -> Result<FileAnalysis, RehydrateMiss> {
+    load_stored(conn, path, want_bag).map(|s| s.analysis)
+}
+
+/// `load_one_diag`, keeping what the row holds beyond what was asked.
+///
+/// `want_bag` false leaves the bag packed: decoding it is most of a load, on
+/// backward-walk traffic most loads never ask for it, and fetching its bytes
+/// is small beside either.
+pub fn load_stored(
+    conn: &Connection,
+    path: &str,
+    want_bag: bool,
+) -> Result<StoredAnalysis, RehydrateMiss> {
     // Every tier keys its row by path, so a path has one row unless a writer
     // keyed it otherwise. When it has several, prefer a row whose stamp
     // matches the disk (one persist may have failed or lagged, leaving a
@@ -359,8 +402,7 @@ pub fn load_one_diag(
     // format inference: a pre-split row carries its bag inside `analysis` and
     // would decode as a post-split row whose bag column vanished. Filtering
     // makes such a row invisible here rather than plausible.
-    let load = if want_bag { sql::MODULE_LOAD_WITH_BAG } else { sql::MODULE_LOAD_NO_BAG };
-    let mut stmt = conn.prepare(load.registered()).map_err(|_| RehydrateMiss::NoRow)?;
+    let mut stmt = conn.prepare(sql::MODULE_LOAD.registered()).map_err(|_| RehydrateMiss::NoRow)?;
     // Stage 1 of the rehydrate: the SQL roundtrip that fetches the bytes.
     // Timed separately from the decode because batching the fetch is only
     // worth doing if THIS is the dominant term.
@@ -397,8 +439,10 @@ pub fn load_one_diag(
     let (blob, bag) = pick(rows.len() > 1)
         .or_else(|| pick(false))
         .ok_or(RehydrateMiss::EmptyBlob)?;
-    decode_analysis_parts(blob, bag.map(|b| b.as_slice()), want_bag)
-        .ok_or(RehydrateMiss::DecodeFailed)
+    let analysis = decode_analysis_parts(blob, bag.filter(|_| want_bag).map(|b| b.as_slice()), want_bag)
+        .ok_or(RehydrateMiss::DecodeFailed)?;
+    let packed_bag = bag.filter(|_| !want_bag).map(|b| PackedBag(b.as_slice().into()));
+    Ok(StoredAnalysis { analysis, packed_bag })
 }
 
 /// The bag-cache rehydration loader body, shared by every per-lang loader
@@ -413,7 +457,7 @@ pub fn open_and_load_diag(
     lang: &str,
     paths: &[String],
     want_bag: bool,
-) -> Result<FileAnalysis, RehydrateMiss> {
+) -> Result<StoredAnalysis, RehydrateMiss> {
     let dir = cache_dir_for_workspace(cache_key)
         .ok_or_else(|| RehydrateMiss::OpenerFailed("no cache dir for workspace".into()))?;
     load_with_wal_fallback(&db_path_for(&dir, lang), paths, want_bag)
@@ -461,7 +505,7 @@ pub fn open_and_load_diag_retained(
     lang: &str,
     paths: &[String],
     want_bag: bool,
-) -> Result<FileAnalysis, RehydrateMiss> {
+) -> Result<StoredAnalysis, RehydrateMiss> {
     if let Some(dir) = cache_dir_for_workspace(cache_key) {
         let db = db_path_for(&dir, lang);
         let hit = retained
@@ -470,7 +514,7 @@ pub fn open_and_load_diag_retained(
                 |conn| {
                     paths
                         .iter()
-                        .find_map(|p| load_one_diag(conn, p, want_bag).ok())
+                        .find_map(|p| load_stored(conn, p, want_bag).ok())
                 },
             )
             .flatten();
@@ -489,7 +533,7 @@ pub fn open_and_load_diag_retained(
     _lang: &str,
     _paths: &[String],
     _want_bag: bool,
-) -> Result<FileAnalysis, RehydrateMiss> {
+) -> Result<StoredAnalysis, RehydrateMiss> {
     Err(RehydrateMiss::NoRow)
 }
 
@@ -511,7 +555,7 @@ pub fn load_with_wal_fallback(
     db_path: &std::path::Path,
     paths: &[String],
     want_bag: bool,
-) -> Result<FileAnalysis, RehydrateMiss> {
+) -> Result<StoredAnalysis, RehydrateMiss> {
     // `open_reader_retrying` waits out the transient CANTOPEN window; the
     // rw_open closure below then handles the (rarer) opened-but-row-invisible
     // case. Both are the WAL-checkpoint recovery.
@@ -533,12 +577,12 @@ pub(super) fn rehydrate_from_opens(
     rw_open: impl FnOnce() -> Option<Connection>,
     paths: &[String],
     want_bag: bool,
-) -> Result<FileAnalysis, RehydrateMiss> {
+) -> Result<StoredAnalysis, RehydrateMiss> {
     let ro_err = ro.as_ref().err().cloned();
     let mut last = RehydrateMiss::NoRow;
     if let Ok(conn) = &ro {
         for p in paths {
-            match load_one_diag(conn, p, want_bag) {
+            match load_stored(conn, p, want_bag) {
                 Ok(fa) => return Ok(fa),
                 Err(RehydrateMiss::NoRow) => {}
                 Err(other) => last = other,
@@ -551,7 +595,7 @@ pub(super) fn rehydrate_from_opens(
     if ro_err.is_some() || matches!(last, RehydrateMiss::NoRow) {
         if let Some(rw) = rw_open() {
             for p in paths {
-                if let Ok(fa) = load_one_diag(&rw, p, want_bag) {
+                if let Ok(fa) = load_stored(&rw, p, want_bag) {
                     let _ = rw.execute_batch(sql::WAL_CHECKPOINT_TRUNCATE.registered());
                     return Ok(fa);
                 }
