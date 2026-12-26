@@ -483,6 +483,11 @@ pub enum EmitAction {
         /// method's named inputs.
         #[serde(default)]
         callable: Option<Span>,
+        /// The method this one runs, named by a string (`use overload '-' =>
+        /// 'minus'`): looked up on the object's own class, so a child's runs,
+        /// with the call this one got. The fields above win over it.
+        #[serde(default)]
+        runs_method: Option<String>,
     },
     /// Synthesize a `HashKeyDef` for a constructor/stash/etc. key.
     HashKeyDef {
@@ -2573,6 +2578,7 @@ mod tests {
             returns_value: None,
             attr: None,
             callable: None,
+            runs_method: None,
         };
         let json = serde_json::to_string(&action).unwrap();
         assert!(json.contains("\"Method\""));

@@ -327,6 +327,7 @@ impl<'a> Builder<'a> {
                 returns_value,
                 return_via_edge,
                 callable,
+                runs_method,
             } => {
                 let detail = SymbolDetail::Sub {
                     params: params.into_iter().map(Into::into).collect(),
@@ -407,6 +408,9 @@ impl<'a> Builder<'a> {
                     Some(WitnessPayload::Edge(WitnessAttachment::Expr(at)))
                 } else if let Some(target) = return_via_edge {
                     Some(WitnessPayload::Edge(target))
+                } else if let (Some(name), Some(owner)) = (runs_method, target_pkg) {
+                    let callee = Callee::RunsMethod { owner, name };
+                    Some(WitnessPayload::Invoke { callee, receiver: None, args: None, demand: Some(crate::model::witnesses::SiteDemand::Caller) })
                 } else {
                     // The value is read at query time: whatever callable it
                     // holds there, the method returns what calling it does.

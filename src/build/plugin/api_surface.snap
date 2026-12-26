@@ -128,6 +128,8 @@ return_via_edge: Option<crate::model::witnesses::WitnessAttachment>,
 attr: Option<String>,
 #[serde(default)]
 callable: Option<Span>,
+#[serde(default)]
+runs_method: Option<String>,
 },
 HashKeyDef {
 name: String,
@@ -718,6 +720,7 @@ NoVivify(VivifyAccess),
 VivifyStrict,
 SymbolicRefs,
 PatternsRunText,
+RedefinesSubs,
 }
 
 #[serde(rename_all = "snake_case")]

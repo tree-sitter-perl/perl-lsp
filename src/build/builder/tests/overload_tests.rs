@@ -49,6 +49,37 @@ fn an_operator_runs_the_overload_of_an_operands_class() {
     }
 }
 
+/// A name in place of a sub is a method of the object: a child's own runs.
+/// `nomethod` runs for an operator neither operand overloads, the left
+/// one's first (perl 5.38 gives each of these).
+#[test]
+fn an_operator_runs_the_overload_perl_picks() {
+    let classes = "package Named; use overload '-' => 'minus'; sub new { bless {}, shift } sub minus { Num->new }
+package Child; our @ISA = ('Named'); sub minus { Diff->new }
+package Any; use overload 'nomethod' => sub { Any->new }; sub new { bless {}, shift }
+package Less; use overload '-=' => sub { Less->new }, '-' => sub { Plain->new }; sub new { bless {}, shift }
+package main; ";
+    for (body, class) in [
+        ("return Child->new - 1", "Diff"),
+        ("return 1 - Child->new", "Diff"),
+        ("return Any->new - 1", "Any"),
+        ("return Any->new - Num->new", "Diff"),
+        ("return Plain->new - Any->new", "Any"),
+        ("my $n = Less->new; $n -= 1; return $n", "Less"),
+        ("my $n = 1; $n -= Less->new; return $n", "Plain"),
+        ("my $n = Any->new; $n = $n - Num->new for 1 .. 3; return $n - Num->new", "Diff"),
+    ] {
+        assert_eq!(gives(&format!("{classes}{body}")), Some(object(class)), "{body}");
+    }
+    // The object a method runs on may be of a class below, so the parent's
+    // answer holds the child's too, as it does where the method is called.
+    let called = "package Spelt; use overload '-' => sub { $_[0]->minus }; sub new { bless {}, shift } sub minus { Num->new }
+package Below; our @ISA = ('Spelt'); sub minus { Diff->new } package main; ";
+    let either = gives(&format!("{called}return Spelt->new - 1"));
+    assert_eq!(either.as_ref().map(crate::model::file_analysis::format_inferred_type).as_deref(), Some("Diff|Num"));
+    assert_eq!(gives(&format!("{classes}return Named->new - 1")), either);
+}
+
 #[test]
 fn an_operator_no_operand_overloads_gives_its_own_value() {
     for (body, own) in [

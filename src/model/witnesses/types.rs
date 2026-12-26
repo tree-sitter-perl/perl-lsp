@@ -701,7 +701,7 @@ impl WitnessPayload {
             WitnessPayload::Invoke { callee, receiver, args, .. } => {
                 match callee {
                     Callee::Value(t) | Callee::Runs(t) => f(t),
-                    Callee::Method { .. } | Callee::Function { .. } | Callee::Construct { .. } | Callee::Package { .. } | Callee::Overload { .. } => {}
+                    Callee::Method { .. } | Callee::Function { .. } | Callee::Construct { .. } | Callee::Package { .. } | Callee::Overload { .. } | Callee::RunsMethod { .. } => {}
                 }
                 if let Some(t) = receiver {
                     f(t);
@@ -1710,12 +1710,30 @@ pub enum Callee {
     /// (`conventions::overload_methods`), run with the other operand and
     /// whether the two are swapped. No answer: the class overloads it
     /// nowhere. Kept at the END for bincode variant-index stability.
-    Overload { op: Box<str> },
+    Overload { op: Box<str>, asked: OverloadAsk },
     /// The callable this attachment holds, which the method asked about IS
     /// (a plugin's `callable`): it runs with the call the method got, its
     /// receiver and arguments as passed. Kept at the END for bincode
     /// variant-index stability.
     Runs(WitnessAttachment),
+    /// The method `name` of the object the method asked about got, which
+    /// that method IS (a plugin's `runs_method`): looked up on the object's
+    /// class, on `owner` where no caller supplied one, and run with the call
+    /// as passed. Kept at the END for bincode variant-index stability.
+    RunsMethod { owner: String, name: String },
+}
+
+/// Which operand's class an overload is asked of, so which names it tries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum OverloadAsk {
+    /// The left operand's: the operator's own overloads, then `nomethod`,
+    /// before which the right operand's own overload goes.
+    Left,
+    /// The right operand's, where the left has none.
+    Right,
+    /// The right operand's own overload alone, asked ahead of the left's
+    /// `nomethod`.
+    BeforeNomethod,
 }
 
 impl Callee {

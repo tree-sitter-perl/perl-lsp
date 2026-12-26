@@ -552,7 +552,7 @@ fn bodies_that_share_the_writes_of_a_variable_read_all_of_them() {
         ("$x + 1", "$x + 1", false, "Numeric"),
         ("Foo->new", "'a'", false, "Numeric|String|Foo|…"),
         ("Foo->new", "'a'", true, "Numeric|String|Foo|…"),
-        ("undef", "Foo->new", false, "Maybe<Numeric|Foo>"),
+        ("undef", "Foo->new", false, "Numeric|Foo|…"),
         // A list that holds the variable holds whatever it held.
         ("[$x]", "unknown()", false, "μT1. Numeric|Sequence<T1, unknown…>|…"),
     ] {

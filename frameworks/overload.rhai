@@ -42,11 +42,8 @@ fn on_match(pattern, m) {
         i += 2;
         // `fallback` says what Perl does with no overload; it is no method.
         if key.string_value == () || key.string_value == "fallback" { continue; }
-        // A string names the method that runs.
-        let named = ();
-        if method.string_value != () && !method.is_callable && m["package"] != () {
-            named = #{ Member: #{ owner: m["package"], name: method.string_value } };
-        }
+        // A string names a method of the object, a child's own included.
+        let named = if method.is_callable { () } else { method.string_value };
         out.push(#{ Method: #{
             name: "(" + key.string_value,
             span: key.span,
@@ -57,7 +54,7 @@ fn on_match(pattern, m) {
             doc: (),
             hide_in_outline: true,
             callable: method.span,
-            return_via_edge: named,
+            runs_method: named,
         } });
     }
     out

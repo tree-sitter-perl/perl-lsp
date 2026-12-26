@@ -34,16 +34,23 @@ pub const PERL_ROOT_PACKAGE: &str = "main";
 /// The sub `use Module LIST` calls, found up `Module`'s MRO.
 pub const IMPORT_SUB: &str = "import";
 
-/// The methods `use overload` declares that the operator `op` runs, the one
-/// Perl tries first leading: `-=` runs the class's `-=`, else its `-`.
+/// The key of the overload that runs for any operator a class has none for.
+pub const NOMETHOD: &str = "nomethod";
+
+/// The methods `use overload` declares that the operator `op` runs on the
+/// operand `asked` of, the one Perl tries first leading: `-=` runs the left
+/// operand's `-=`, else its `-`, and the right operand's `-` alone.
 /// Perl keeps an overload as a method named `(` and the operator.
-pub fn overload_methods(op: &str) -> impl Iterator<Item = String> + '_ {
+pub fn overload_methods(op: &str, asked: crate::model::witnesses::OverloadAsk) -> impl Iterator<Item = String> + '_ {
+    use crate::model::witnesses::OverloadAsk;
     let plain = match op {
         "++" => Some("+"),
         "--" => Some("-"),
         _ => op.strip_suffix('=').filter(|op| !matches!(*op, "" | "=" | "!" | "<" | ">")),
     };
-    std::iter::once(op).chain(plain).chain(["nomethod"]).map(overload_method)
+    let own = plain.is_none() || asked == OverloadAsk::Left;
+    let any = asked != OverloadAsk::BeforeNomethod;
+    own.then_some(op).into_iter().chain(plain).chain(any.then_some(NOMETHOD)).map(overload_method)
 }
 
 /// The method `use overload` declares for the key `op`.
