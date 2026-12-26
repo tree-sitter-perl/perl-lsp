@@ -56,6 +56,21 @@ Rename a sub, method, package, or variable and perl-lsp rewrites every reference
 - Inheritance chain walking: parents, roles, mixins, `load_components`
 - SQLite cache per project for instant warm starts
 
+### Syntax highlighting
+
+Installing this extension also installs [Perl Syntax Caravan](https://marketplace.visualstudio.com/items?itemName=mithaldu.perl-syntax-caravan) by Christian Walde (Mithaldu), built on Jeff Hykin's [Better Perl Syntax](https://marketplace.visualstudio.com/items?itemName=jeff-hykin.better-perl-syntax). It colors regexes, strings, heredocs and comments; perl-lsp colors the names it resolves on top.
+
+Scalars, arrays and hashes carry their own scopes, so a theme can tell them apart. To pick the colors yourself, in `settings.json`:
+
+```json
+"editor.semanticTokenColorCustomizations": {
+  "rules": {
+    "variable.array:perl": "#cc33cc",
+    "variable.hash:perl": "#6666cc"
+  }
+}
+```
+
 ## What you get
 
 completion (variables, methods, hash keys, auto-import, module names) · go-to-definition · find references · **project-wide rename** · hover with rendered POD · signature help · semantic tokens · inlay hints · diagnostics · code actions · workspace symbols · document outline · formatting (perltidy) · document highlights · selection range · folding · linked editing
