@@ -349,35 +349,24 @@ fn test_workspace_cache_dir_uniqueness() {
     );
 }
 
+/// A stored dependency row lands with its refs, its package's parents, its
+/// exports and its subs' return shapes, as Perl reads the file.
 #[test]
-fn test_full_file_analysis_survives_roundtrip() {
-    // Verify that FileAnalysis fields lost in the old ModuleExports representation
-    // (refs, type_constraints, call_bindings, full package_parents) now survive.
+fn a_stored_row_lands_with_refs_parents_exports_and_returns() {
     let conn = test_db();
-    let dir = std::env::temp_dir();
-    let pm = dir.join("Fidelity_v9.pm");
-    std::fs::write(
-            &pm,
-            "package Fidelity;\nuse parent 'Base';\nour @EXPORT_OK = qw(make);\nsub make { return { host => 1, port => 2 } }\n1;\n",
-        )
-        .unwrap();
-
+    let pm = std::env::temp_dir().join("Fidelity_v9.pm");
+    std::fs::write(&pm, "package Fidelity;\nuse parent 'Base';\nour @EXPORT_OK = qw(make);\nsub make { return { host => 1, port => 2 } }\n1;\n").unwrap();
     let source = std::fs::read_to_string(&pm).unwrap();
     let cached = parse_source_to_cached(&source, &pm);
-    let original_refs_count = cached.analysis.refs().len();
-    let original_packages = cached.analysis.packages.clone();
     assert!(save_dep(&conn, &cached));
 
     let loaded = load_dependency_row(&conn, &cached.path).expect("a current row lands");
-    assert_eq!(
-        loaded.refs().len(),
-        original_refs_count,
-        "refs survive roundtrip"
-    );
-    assert_eq!(
-        loaded.packages, original_packages,
-        "per-package facts survive"
-    );
+    let refs: Vec<String> = loaded.refs().iter().map(|r| format!("{:?} {}", r.kind, r.target_name)).collect();
+    assert_eq!(refs, ["PackageRef parent", "PackageRef Base", "Variable @EXPORT_OK", "FunctionCall make"]);
+    assert_eq!(loaded.declared_parents("Fidelity"), ["Base"]);
+    assert_eq!(loaded.export_ok, ["make"]);
+    let make = loaded.sub_return_type_at_arity_ctx("make", crate::model::witnesses::ArgCount::Exactly(0), None).map(crate::model::file_analysis::format_type_shape);
+    assert_eq!(make.as_deref(), Some("{ host: Numeric, port: Numeric }"));
 
     let _ = std::fs::remove_file(&pm);
 }
@@ -1031,15 +1020,8 @@ fn hard_clear_wipes_derived_rows() {
     let seeds = vec![crate::model::file_analysis::RefRowSeed {
         key: "k".into(),
         kind: 1,
-        span: crate::model::file_analysis::Span {
-            start: tree_sitter::Point { row: 0, column: 0 },
-            end: tree_sitter::Point { row: 0, column: 1 },
-        },
-        access: 0,
-        flags: 0,
         qual_kind: 0,
         qual: None,
-        arg_count: None,
     }];
     shred_rows(&conn, "/some/file.pm", "workspace", &seeds, &[]).unwrap();
     assert!(has_ref_rows(&conn, "/some/file.pm"));
@@ -1133,7 +1115,6 @@ fn warm_stub_roundtrip_and_lane_selection() {
         let (mut stubs, mut fulls) = (0usize, 0usize);
         warm_pack_stream_with_stubs(
             conn,
-            true,
             &mut |_p| true,
             &mut |_p, _fa| true,
             &mut |_p, payload| match payload {
@@ -1153,16 +1134,6 @@ fn warm_stub_roundtrip_and_lane_selection() {
     assert_eq!(run(&conn, true), (1, 0));
     // Stub declined (e.g. derived rows missing): falls back to full decode.
     assert_eq!(run(&conn, false), (1, 1));
-    // use_stubs=false (NO_EVICT): straight to the full lane.
-    let (mut stubs, mut fulls) = (0usize, 0usize);
-    warm_pack_stream_with_stubs(&conn, false, &mut |_p| true, &mut |_p, _fa| true, &mut |_p, payload| {
-        match payload {
-            WarmPayload::Stub(_) => stubs += 1,
-            WarmPayload::Full(..) => fulls += 1,
-        }
-        WarmDirective::Handled
-    });
-    assert_eq!((stubs, fulls), (0, 1));
 
     // A rewritten modules row must orphan the stub (stale-skeleton guard).
     save_to_db(&conn, &path_str, &Some(cached), "workspace").unwrap();
@@ -1360,7 +1331,7 @@ fn load_one_diag_discriminates_failures() {
     conn.execute(
         "INSERT INTO modules (module_name, path, mtime_secs, file_size, source, \
          analysis, extract_version, deps_stamp) VALUES ('E','/empty.pm',0,0,'import',NULL,?1,0)",
-        params![extract_version()],
+        params![EXTRACT_VERSION],
     )
     .unwrap();
     assert!(matches!(
@@ -1370,7 +1341,7 @@ fn load_one_diag_discriminates_failures() {
     conn.execute(
         "INSERT INTO modules (module_name, path, mtime_secs, file_size, source, \
          analysis, extract_version, deps_stamp) VALUES ('G','/garbage.pm',0,0,'import',?1,?2,0)",
-        params![Some(vec![9u8, 9, 9, 9]), extract_version()],
+        params![Some(vec![9u8, 9, 9, 9]), EXTRACT_VERSION],
     )
     .unwrap();
     assert!(matches!(
@@ -1710,7 +1681,7 @@ fn a_deleted_files_rows_are_collectable() {
         params![
             path_str, mtime, size,
             enc.analysis, enc.bag,
-            extract_version()
+            EXTRACT_VERSION
         ],
     ).unwrap();
 
@@ -1828,7 +1799,7 @@ fn pre_split_rows_are_filtered_not_guessed() {
         "INSERT OR REPLACE INTO modules
            (module_name, path, mtime_secs, file_size, source, analysis, bag, extract_version, deps_stamp)
          VALUES (?1, ?1, 0, 0, 'workspace', ?2, NULL, ?3, 0)",
-        params![pm_str, whole_blob, extract_version().wrapping_sub(1)],
+        params![pm_str, whole_blob, EXTRACT_VERSION.wrapping_sub(1)],
     )
     .unwrap();
 
@@ -1885,7 +1856,7 @@ fn the_derivation_fingerprint_is_not_stale() {
     );
 
     let mut acc: u64 = 0xcbf2_9ce4_8422_2325;
-    let mut fnv = |acc: &mut u64, bytes: &[u8]| {
+    let fnv = |acc: &mut u64, bytes: &[u8]| {
         for b in bytes {
             *acc ^= *b as u64;
             *acc = acc.wrapping_mul(0x0000_0100_0000_01b3);
@@ -1982,8 +1953,8 @@ fn test_stored_key() -> crate::model::witnesses::solver::stored::StoredKey {
         key: crate::model::witnesses::ConclusionKey::returns_of("CF", "f"),
         receiver: true,
         nargs: 0,
-        lists_from: None,
-        arity: None,
+        gives: Vec::new(),
+        arity: crate::model::witnesses::ArgCount::NoCall,
         demand: None,
     }
 }
@@ -1994,11 +1965,7 @@ fn test_stored_key() -> crate::model::witnesses::solver::stored::StoredKey {
 /// COLD one — the projection taken from the whole analysis, not from the
 /// stripped copy a warm reader holds.
 ///
-/// `Surface::project` reads the witness bag. Re-projecting on the warm side
-/// therefore records a smaller surface for identical bytes, and nothing about
-/// the degraded result says it is partial: 76.7% of conclusions rows read
-/// stale against rows that were correct, and a warm-start freshness verdict
-/// was computed over a file that does not exist in that shape
+/// `Surface::project` reads the witness bag, which a warm copy comes without
 /// (`docs/adr/storage-engine.md`).
 #[test]
 fn the_persisted_surface_is_the_cold_projection() {
@@ -2020,18 +1987,6 @@ fn the_persisted_surface_is_the_cold_projection() {
         crate::model::surface::surface_fingerprint(&stored),
         whole_fp,
         "the persisted surface is not the one the cold lane projected"
-    );
-
-    // And it is NOT what a warm reader would have produced on its own.
-    let mut stripped = (*cached.analysis).clone();
-    stripped.evict_to(crate::model::file_analysis::Residency::RowsOnly);
-    assert_ne!(
-        crate::model::surface::surface_fingerprint(&crate::model::surface::Surface::project(
-            &stripped
-        )),
-        whole_fp,
-        "fixture no longer carries bag-derived surface content, so it cannot \
-         demonstrate what persisting the projection is for"
     );
 }
 
@@ -2434,7 +2389,7 @@ fn a_surface_persisted_under_other_budgets_reads_absent() {
     assert_eq!(
         surface_version(),
         surface_stamp_under(&Steering::of_process()),
-        "the persist path stamps what this process's steering spells"
+        "the persist path stamps what this process's budgets spell"
     );
     assert!(load_surface(&conn, "/surfbudget/App.pm").is_some(), "precondition");
     let process = Steering::of_process();
@@ -2442,11 +2397,6 @@ fn a_surface_persisted_under_other_budgets_reads_absent() {
     assert!(
         super::blob::load_surface_stamped(&conn, "/surfbudget/App.pm", &surface_stamp_under(&tuned)).is_none(),
         "a run under other budgets read this run's surface"
-    );
-    let flagged = process.clone().with_flag("PERL_LSP_RECV_CLASS", "0");
-    assert!(
-        super::blob::load_surface_stamped(&conn, "/surfbudget/App.pm", &surface_stamp_under(&flagged)).is_none(),
-        "a run under another solver switch read this run's surface"
     );
     conn.execute("UPDATE surfaces SET version = ?1", rusqlite::params![surface_stamp_under(&tuned)]).unwrap();
     assert!(load_surface(&conn, "/surfbudget/App.pm").is_none(), "this run read a tuned run's surface");
@@ -2471,13 +2421,10 @@ fn stored_systems_solved_under_other_budgets_are_cleared() {
 
 /// A dependency lands unsolved: its row keeps the equations, and its surface
 /// states structure plus the equations' fingerprint instead of any member's
-/// return. A workspace row of the same file is solved as before. Neither is
+/// answer. A workspace row of the same file is solved as before. Neither is
 /// owed a repair.
 #[test]
 fn a_dependency_row_keeps_its_equations_unsolved() {
-    if crate::model::witnesses::eager_deps() {
-        return;
-    }
     let conn = test_db();
     let src = "package Dep::Thing;\nsub new { return bless {}, shift }\nsub name { return 'x' }\n1;\n";
     let dep = parse_source_to_cached(src, std::path::Path::new("/demand/Dep.pm"));
@@ -2488,21 +2435,16 @@ fn a_dependency_row_keeps_its_equations_unsolved() {
 
     let dep_surface = dep_surface.expect("the dependency's surface");
     let ws_surface = ws_surface.expect("the workspace file's surface");
-    let methods = |s: &crate::model::surface::Surface| -> Vec<(String, bool, bool)> {
-        s.packages
-            .iter()
-            .flat_map(|p| p.methods.iter())
-            .map(|m| (m.name.clone(), m.ret.is_some(), m.ends.is_some()))
-            .collect()
+    let methods = |s: &crate::model::surface::Surface| -> Vec<(String, bool)> {
+        s.packages.iter().flat_map(|p| p.methods.iter()).map(|m| (m.name.clone(), m.ends.is_some())).collect()
     };
     assert_eq!(
         methods(&dep_surface),
-        vec![("name".to_string(), false, false), ("new".to_string(), false, false)],
+        vec![("name".to_string(), false), ("new".to_string(), false)],
         "the dependency's members, with nothing solved"
     );
-    assert!(methods(&ws_surface).iter().all(|(_, ret, ends)| *ret && *ends), "the workspace file's members are solved");
-    assert_eq!(dep_surface.equations, Some(dep.analysis.witnesses.content_fingerprint()));
-    assert_eq!(ws_surface.equations, None);
+    assert_eq!(methods(&ws_surface), vec![("name".to_string(), true), ("new".to_string(), true)], "how the workspace file's members end");
+    assert_eq!(Some(dep_surface.equations), dep.analysis.equations_stamp());
     assert_eq!(
         load_surface(&conn, "/demand/Dep.pm"),
         Some(dep_surface),
@@ -2529,3 +2471,37 @@ fn an_edit_to_a_dependency_body_moves_its_surface() {
         "and the fingerprint moves with the equations"
     );
 }
+
+/// A bag's name is its file and content, so a copy read back from disk is
+/// the bag it was stored from: a chase that meets a dependency before and
+/// after it is stripped walks one file, not two.
+#[test]
+fn a_copy_read_back_from_disk_is_the_same_bag() {
+    use crate::model::witnesses::BagId;
+    let build = |src: &str, at: &str| {
+        let mut parser = tree_sitter::Parser::new();
+        parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
+        let tree = parser.parse(src, None).unwrap();
+        let mut fa = crate::build::builder::build(&tree, src.as_bytes());
+        fa.set_origin(Some(std::path::Path::new(at)));
+        fa
+    };
+    let src = "package A;\nsub new { my $x = 1; return bless {}, shift }\n1;\n";
+    let fa = build(src, "/lib/A.pm");
+    assert!(matches!(fa.witnesses.id(), BagId::Settled(_)));
+
+    let enc = encode_analysis(&fa).expect("encode");
+    assert_eq!(decode_analysis_parts(&enc.analysis, Some(&enc.bag), true).unwrap().witnesses.id(), fa.witnesses.id(), "read back from disk");
+    assert_eq!(fa.clone().witnesses.id(), fa.witnesses.id(), "cloned");
+    assert_eq!(build(src, "/lib/A.pm").witnesses.id(), fa.witnesses.id(), "built again");
+
+    assert_ne!(build(src, "/other/A.pm").witnesses.id(), fa.witnesses.id(), "another file with the same text");
+    assert_ne!(build(&src.replace("= 1", "= 'x'"), "/lib/A.pm").witnesses.id(), fa.witnesses.id(), "edited");
+    let mut enriched = fa.clone();
+    enriched.enrich_types(None);
+    assert_ne!(enriched.witnesses.id(), fa.witnesses.id(), "enriched");
+
+    let stripped = decode_analysis_parts(&enc.analysis, None, false).unwrap();
+    assert_ne!(stripped.witnesses.id(), fa.witnesses.id(), "a stripped copy does not pass for the whole one");
+}
+

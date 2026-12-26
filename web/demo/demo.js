@@ -237,6 +237,10 @@ async function connect() {
   return capabilities;
 }
 
+// How many answers the server still owes, for the page test: it must not take
+// a slow answer for a wrong one.
+window.serverOwes = () => lsp.pending();
+
 setStatus('Downloading and compiling the server…');
 const started = performance.now();
 let capabilities;
