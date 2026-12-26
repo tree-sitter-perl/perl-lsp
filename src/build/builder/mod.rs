@@ -303,6 +303,14 @@ struct PartWrite {
     outer: Option<std::rc::Rc<PartWrite>>,
 }
 
+/// The sub a glob assignment installs under another name.
+enum GlobSource {
+    /// `*a = \&Pkg::b`, as `(package, name)`.
+    Named(String, String),
+    /// `*a = sub {…}`.
+    Written(SymbolId),
+}
+
 struct Builder<'a> {
     source: &'a [u8],
     /// Every parse this build reads (the main tree and each `s///e`
@@ -433,13 +441,16 @@ struct Builder<'a> {
     /// Known compile-time string values, accumulated during the walk and
     /// keyed by what each name resolves to (`consts.rs`).
     consts: consts::ConstTable<'a>,
-    /// Subs a glob installs from a named sub (`*a = \&b`): the installed
-    /// symbol and the `(package, name)` it reads, joined post-walk because
-    /// the sub it names may be declared later in the file.
-    glob_aliases: Vec<(SymbolId, String, String)>,
-    /// Every sub a glob installs, joined post-walk with the other subs of its
-    /// name (`join_glob_installs`).
-    glob_installs: Vec<SymbolId>,
+    /// The subs a glob installs, each with the one it hands on, joined
+    /// post-walk because a sub it names may be declared later in the file.
+    glob_aliases: Vec<(SymbolId, GlobSource)>,
+    /// Every sub a glob installs (`join_alternates`).
+    glob_installs: std::collections::HashSet<SymbolId>,
+    /// Whether `settle_declarations` ran: which sub a name runs is known.
+    declarations_settled: bool,
+    /// What each `has` accessor pair says of its class's member, by the
+    /// getter: published once its declaration is known to hold the name.
+    accessor_unions: Vec<(SymbolId, Vec<(crate::model::witnesses::ArgGuard, crate::model::witnesses::ReturnExpr)>)>,
     /// Names declared via `use constant` (NAME and block forms), per the
     /// enclosing package. A standalone bareword whose text is in this set is
     /// a usage of the constant sub, so it earns a `FunctionCall` ref back to
@@ -694,6 +705,9 @@ struct Builder<'a> {
     /// `assemble_joins` plans a join past every construct holding one, as
     /// for a rebind.
     part_writes: Vec<PartSite<'a>>,
+    /// Each array or hash a reference is taken to, where no join carries the
+    /// escape (`record_escape_write`).
+    handed_on: Vec<(Node<'a>, String)>,
     /// What each `local` of an element gives back where its block is left:
     /// the code in the block that leaves it, the variable written and where
     /// that lands (`Builder::lay_restored_elements`).
@@ -703,6 +717,10 @@ struct Builder<'a> {
     /// The part writes that are escapes: they open what the variable holds
     /// and never what it is, so no test of the variable sees them.
     escape_writes: std::collections::HashSet<usize>,
+
+    /// Each `bless` of a variable, with the variable: it holds a new object
+    /// past the call.
+    blesses_of_variables: Vec<(Node<'a>, String)>,
 
     /// Each call that may write a scalar it is handed, with the variable
     /// and what it binds to: `assemble_joins` joins it as it joins a rebind.
