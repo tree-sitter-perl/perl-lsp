@@ -51,6 +51,7 @@ pub fn python_pack() -> LangPack {
         // `import pkg.models` names the file, wherever its classes live.
         file_identity: FileIdentity::FileModule,
         iteration_source: include_str!("../../../queries/python/iteration"),
+        comments_source: include_str!("../../../queries/python/comments.scm"),
         // `bool` is a subclass of `int`.
         lattice: PYTHON_LATTICE,
         type_display: |tag| (tag == "Undef").then_some("None"),

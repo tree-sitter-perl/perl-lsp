@@ -2086,6 +2086,147 @@ fn escape_paths(by: &Escapes) -> Vec<Vec<crate::solver::graph::Step>> {
     crate::solver::graph::one_write_each(by.ways().iter().map(|(hops, replaces)| write_path(hops, *replaces)).collect())
 }
 
+/// A write of a slot: where it goes, and what it lays there.
+type SlotWrite<'w> = (&'w [crate::model::file_analysis::WriteKey], Option<KTerm>);
+
+/// The writes of one slot with those at the places of one list as writes at
+/// one place: `$l->[1] = v` and `$l->[2] = w` leave a list of either, as laid
+/// one by one, for each is a copy of the list.
+///
+/// They run in any order and any number of times, and one past the first place
+/// finds nothing there and makes a list of unknown length. Written into that
+/// list every write lands on each of its places, whichever it names. A write
+/// that makes nothing (an escape, a `delete`) does not make the list so, and
+/// one from the end is another place.
+fn one_place_each(writes: &mut [(Vec<crate::model::file_analysis::WriteKey>, Option<KTerm>)]) {
+    use crate::model::file_analysis::WriteKey;
+    let deepest = writes.iter().map(|(hops, _)| hops.len()).max().unwrap_or(0);
+    for at in 0..deepest {
+        let grown: HashSet<Vec<WriteKey>> = writes
+            .iter()
+            .filter(|(hops, value)| matches!(hops.get(at), Some(WriteKey::Index(i)) if *i > 0) && makes(hops, value))
+            .map(|(hops, _)| hops[..at].to_vec())
+            .collect();
+        if grown.is_empty() {
+            continue;
+        }
+        for (hops, _) in writes.iter_mut() {
+            if matches!(hops.get(at), Some(WriteKey::Index(i)) if *i >= 0) && grown.contains(&hops[..at]) {
+                hops[at] = WriteKey::Index(1);
+            }
+        }
+    }
+}
+
+/// Whether a write makes something where nothing stands, by its path alone.
+fn makes(hops: &[crate::model::file_analysis::WriteKey], value: &Option<KTerm>) -> bool {
+    crate::model::witnesses::mutation_extension::vivify(hops, value.as_ref().map(|_| &InferredType::Unknown), true).is_some()
+}
+
+/// The arms the writes add to the value `me` they are laid on, each any number
+/// of times and in any order.
+///
+/// A write under a named key says nothing of the other keys, so all of them
+/// are one hash: under each key what its own writes leave, an unknown of its
+/// own where one of them goes by what stands there. Laid on the whole value,
+/// each would be a copy of it. `open`: the hash may be the one another write
+/// fills, so its other keys hold anything.
+fn lay_writes(k: &mut Keyer, me: &KTerm, writes: Vec<SlotWrite>, open: bool) -> Vec<KTerm> {
+    crate::util::stack::with_stack_headroom(|| lay_writes_here(k, me, writes, open))
+}
+
+fn lay_writes_here(k: &mut Keyer, me: &KTerm, writes: Vec<SlotWrite>, open: bool) -> Vec<KTerm> {
+    use crate::model::file_analysis::{ListForm, SolverConst as C, WriteKey};
+    use crate::model::witnesses::mutation_extension::named_keys;
+    use crate::solver::graph::Step;
+    let any = || KTerm::Const(C::Unknown);
+    let one = |mut ts: Vec<KTerm>| if ts.len() == 1 { ts.remove(0) } else { KTerm::Join(ts) };
+    let mut under: std::collections::BTreeMap<&str, Vec<SlotWrite>> = Default::default();
+    // Those under named keys of one place of a list: one hash there, as those
+    // under named keys of the slot are.
+    let mut listed: Vec<(&WriteKey, Vec<SlotWrite>)> = Vec::new();
+    let mut listed_at: HashMap<&WriteKey, usize> = HashMap::default();
+    // The others, one for each place: what two leave in one is what either
+    // value would.
+    let mut placed: Vec<(Vec<Step>, Vec<KTerm>)> = Vec::new();
+    let mut at: HashMap<Vec<Step>, usize> = HashMap::default();
+    let mut place = |path: Vec<Step>, value: KTerm| {
+        let i = *at.entry(path.clone()).or_insert_with(|| {
+            placed.push((path, Vec::new()));
+            placed.len() - 1
+        });
+        placed[i].1.push(value);
+    };
+    let mut edits = Vec::new();
+    for (hops, value) in writes {
+        match (hops.split_first(), value) {
+            (Some((WriteKey::Hash(key), below)), value) if makes(hops, &value) => under.entry(key.as_str()).or_default().push((below, value)),
+            (Some((hop @ (WriteKey::Index(_) | WriteKey::AnyIndex), below)), value) if named_keys(below).is_some() && makes(below, &value) => {
+                let i = *listed_at.entry(hop).or_insert_with(|| {
+                    listed.push((hop, Vec::new()));
+                    listed.len() - 1
+                });
+                listed[i].1.push((below, value));
+            }
+            (_, None) => edits.push(write_path(hops, false)),
+            (_, Some(value)) => place(write_path(hops, false), value),
+        }
+    }
+    for (hop, below) in listed {
+        // one of them alone is written into what stands there
+        if below.iter().all(|(hops, _)| *hops == below[0].0) {
+            for (hops, value) in below {
+                let path = [std::slice::from_ref(hop), hops].concat();
+                place(write_path(&path, false), value.unwrap_or(KTerm::Const(C::NoValue)));
+            }
+            continue;
+        }
+        let made = one(lay_writes(k, me, below, false));
+        place(write_path(std::slice::from_ref(hop), false), made);
+    }
+    let edits = crate::solver::graph::one_write_each(edits).into_iter().map(|path| (path, KTerm::Const(C::NoValue)));
+    let laid = placed.into_iter().map(|(path, values)| (path, one(values))).chain(edits);
+    let mut arms: Vec<KTerm> = laid.map(|(path, value)| KTerm::Extend(Box::new(me.clone()), path, Box::new(value))).collect();
+    if under.is_empty() {
+        return arms;
+    }
+    // A key only some of the writes make may be missing, or hold what the
+    // hash the others make does there, which other writes may fill too.
+    let some = under.len() > 1;
+    let mut keys = Vec::with_capacity(under.len());
+    for (key, writes) in under {
+        let (set, below): (Vec<SlotWrite>, Vec<SlotWrite>) = writes.into_iter().partition(|(hops, _)| hops.is_empty());
+        let mut held: Vec<KTerm> = set.into_iter().map(|(_, v)| v.unwrap_or_else(any)).collect();
+        if below.iter().all(|(hops, _)| named_keys(hops).is_some()) {
+            held.extend((!below.is_empty()).then(|| lay_writes(k, me, below, open)).into_iter().flatten());
+        } else {
+            for (hops, value) in below.iter().filter(|(hops, _)| !matches!(hops.first(), Some(WriteKey::Hash(_)))) {
+                if !makes(hops, value) {
+                    held.push(any());
+                    continue;
+                }
+                // what it holds is the write's own value, on nothing
+                held.push(KTerm::Extend(Box::new(KTerm::Const(C::Hope)), write_path(hops, false), Box::new(value.clone().unwrap_or(KTerm::Const(C::NoValue)))));
+                // a computed key makes a hash, which other writes may fill
+                if let Some(WriteKey::AnyKey) = hops.first() {
+                    held.push(KTerm::Hash { form: u8::from(ListForm::Ref), keys: Vec::new(), rest: Some(Box::new((any(), any()))) });
+                }
+            }
+            let (here, slot) = k.own_unknown();
+            held.push(KTerm::Read(Box::new(me.clone()), vec![Step::UnderKey(key.to_string())]));
+            held.extend(lay_writes(k, &here, below, open));
+            k.is(slot, KTerm::Join(held));
+            held = vec![here];
+        }
+        if some {
+            held.extend(open.then(any).into_iter().chain([KTerm::Const(C::Hope)]));
+        }
+        keys.push((key.to_string(), one(held)));
+    }
+    arms.push(KTerm::Hash { form: u8::from(ListForm::Ref), keys, rest: open.then(|| Box::new((any(), any()))) });
+    arms
+}
+
 impl SysKey {
     /// The system of `eqs` (`lab/IR.md`: one SCC of every equation).
     pub fn of(eqs: &[Equation<'_>], rules: LangRules) -> Result<SysKey, Unspelled> {
@@ -2117,14 +2258,15 @@ impl SysKey {
                         }
                         AuxOp::Relay { writes } => {
                             let me = k.term(&itself)?;
-                            let mut arms = vec![base];
+                            let mut laid = Vec::with_capacity(writes.len());
                             for (hops, value) in writes {
-                                let value = match value {
-                                    Some(v) => stored(k.term(v)?),
-                                    None => KTerm::Const(C::NoValue),
-                                };
-                                arms.push(KTerm::Extend(Box::new(me.clone()), write_path(hops, false), Box::new(value)));
+                                let value = value.as_ref().map(|v| k.term(v).map(stored)).transpose()?;
+                                laid.push((hops.clone(), value));
                             }
+                            one_place_each(&mut laid);
+                            let laid = laid.iter_mut().map(|(hops, value)| (&hops[..], value.take())).collect();
+                            let mut arms = vec![base];
+                            arms.extend(lay_writes(&mut k, &me, laid, true));
                             KTerm::Join(arms)
                         }
                         AuxOp::Opened { by } => {
@@ -2402,7 +2544,7 @@ fn lay_closed(base: &InferredType, value: Option<&InferredType>, hops: &[crate::
     use crate::solver::value::store::{charge, ValueStores, Written};
     let cfg = crate::solver::graph::SolveConfig { width_cap: usize::MAX, rules, ..crate::solver::graph::SolveConfig::new(&crate::model::file_analysis::SOLVER_RULES) };
     let mut looks_into = Vec::new();
-    let out = crate::solver::value::focus::written(base, &path, value, cfg.rules.list_into_map, &mut |base, value| {
+    let out = crate::solver::value::focus::written(base, path, value, cfg.rules.list_into_map, &mut |base, path, value| {
         // The solver holds a value as a tree, so a value the registry holds
         // shared (literals each holding the one before twice) unfolds as 2^n on
         // the way in and again on the way out; past a bound that write stays the
@@ -2415,7 +2557,7 @@ fn lay_closed(base: &InferredType, value: Option<&InferredType>, hops: &[crate::
             return None;
         }
         let budget = size + path.len() + crate::solver::graph::PRINT_BUDGET;
-        let written = crate::model::witnesses::registry::with_scope_held(|stores: &mut ValueStores<crate::model::file_analysis::EngineKinds>| stores.with(cfg.clone(), |store| store.write(base, path.clone(), value, budget)));
+        let written = crate::model::witnesses::registry::with_scope_held(|stores: &mut ValueStores<crate::model::file_analysis::EngineKinds>| stores.with(cfg.clone(), |store| store.write(base, path.to_vec(), value, budget)));
         let out = match written {
             Written::Value(v) => v,
             Written::Refused => None,
