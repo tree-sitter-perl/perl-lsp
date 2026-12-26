@@ -157,8 +157,8 @@ fn overrides() {
 }
 
 // `register($self, $app, $conf)` — the contract method every
-// Mojolicious plugin implements; the framework passes the app. $conf's
-// call-site shape is future work (long-distance param typing).
+// Mojolicious plugin implements; the framework passes the app, and the
+// config the load was given.
 // `$app->plugin('X')` LOADS X — recognized core-side, trigger-
 // independently (the cascade is in Mojolicious::Plugin files no Mojo
 // trigger matches). A load holds until its receiver isa the slot's class,
@@ -166,7 +166,8 @@ fn overrides() {
 fn load_verbs() {
     [
         #{ slot: #{ target: #{ Method: #{ class: "Mojolicious", name: "plugin" } }, place: #{ from_start: 0 } },
-           namespace: "Mojolicious::Plugin" },
+           namespace: "Mojolicious::Plugin",
+           config_to: #{ target: #{ Method: #{ class: "Mojolicious::Plugin", name: "register" } }, place: #{ from_start: 1 } } },
         // A full app's generated script: `Mojolicious::Commands->start_app('MyApp')`.
         #{ slot: #{ target: #{ Method: #{ class: "Mojolicious::Commands", name: "start_app" } }, place: #{ from_start: 0 } } },
     ]
@@ -176,12 +177,9 @@ fn param_types() {
     [
         #{ method: "register", in_role: "Mojolicious::Plugin", param: #{ from_start: 1 },
            type: "Mojolicious->new" },
-        // $conf: typed from whatever the loader call passed
-        // (`plugin 'X', {...}` — the PluginLoad fact carries the arg
-        // span). HashRef is the no-caller static fallback;
-        // structure-dominates-rep prefers the gathered shape.
+        // $conf, where no load says what it passes (`config_to`).
         #{ method: "register", in_role: "Mojolicious::Plugin", param: #{ from_start: 2 },
-           type: "\\%Mojolicious::config", from_loader_config: true },
+           type: "\\%Mojolicious::config" },
     ]
 }
 

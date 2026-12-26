@@ -171,7 +171,7 @@ qualifier: Option<String>,
 PluginLoad {
 name: String,
 #[serde(default)]
-config_span: Option<Span>,
+config: Option<PassedConfig>,
 #[serde(default)]
 namespace: Option<String>,
 },
@@ -420,6 +420,8 @@ pub signal: String,
 pub struct LoadVerb {
 pub slot: Slot,
 #[serde(default)]
+pub config_to: Option<Slot>,
+#[serde(default)]
 pub namespace: Option<String>,
 }
 
@@ -441,8 +443,11 @@ pub ty: Code,
 pub requires_action_attr: bool,
 #[serde(default)]
 pub implicit_action_names: Vec<String>,
-#[serde(default)]
-pub from_loader_config: bool,
+}
+
+pub struct PassedConfig {
+pub at: Span,
+pub to: Slot,
 }
 
 pub struct Slot {

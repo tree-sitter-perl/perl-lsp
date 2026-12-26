@@ -1403,7 +1403,7 @@ impl<'a> Builder<'a> {
     /// Called inside the sub scope (like `detect_first_param_type`).
     pub(super) fn apply_param_type_manifest(&mut self, method: &str, params: &[ParamInfo], node: Node<'a>) {
         // No rules → skip the alloc every sub declaration would otherwise pay.
-        if self.param_type_manifest.is_empty() && self.param_type_wildcards.is_empty() {
+        if self.param_type_manifest.is_empty() && self.param_type_wildcards.is_empty() && self.config_slots.is_empty() {
             return;
         }
         // Action attributes (`:Local`, `:Chained`, `:Args`, …) are the only
@@ -1415,9 +1415,9 @@ impl<'a> Builder<'a> {
                 .field(Field::Attributes)
                 .map_or(false, |a| a.named_child_count() > 0);
 
-        // Collect (variable, gate-class, value, from_loader) before
+        // Collect (variable, gate-class, value) before
         // mutating self — can't hold the manifest borrow while pushing.
-        let mut to_gate: Vec<(String, String, plugin::Code, bool)> = Vec::new();
+        let mut to_gate: Vec<(String, String, plugin::Code)> = Vec::new();
 
         // Named rules: only those keyed to exactly this method name.
         if let Some(rules) = self.param_type_manifest.get(method) {
@@ -1430,7 +1430,18 @@ impl<'a> Builder<'a> {
         self.param_type_wildcards = wildcards;
 
         let scope = self.current_scope();
-        for (variable, in_role, ty, from_loader) in to_gate {
+        // A parameter loaders hand their config to is typed at enrichment,
+        // from every load; what the manifest states of it is held back for
+        // when no load answers. A bag holding both would let the stated
+        // class outvote the gathered shape.
+        for slot in self.config_slots.get(method).cloned().unwrap_or_default() {
+            // The object comes first among the parameters.
+            let Some(param) = params.get(slot.place as usize + 1).filter(|p| p.name.starts_with('$')) else { continue };
+            let stated = to_gate.iter().position(|(v, role, _)| *v == param.name && *role == slot.class);
+            let fallback = stated.map(|i| to_gate.remove(i).2).map(|ty| self.plugin_code.value(&ty, None));
+            self.loader_config_params.push(crate::model::file_analysis::LoaderConfigParam { variable: param.name.clone(), scope, slot, fallback });
+        }
+        for (variable, in_role, ty) in to_gate {
             let value = self.plugin_code.value(&ty, None);
             // Anchored at the parameter's binding token, like every other
             // parameter assertion: the declaration's own write marker
@@ -1441,14 +1452,6 @@ impl<'a> Builder<'a> {
                 .and_then(|p| p.binding_site)
                 .map(|p| Span { start: p, end: p })
                 .unwrap_or_else(|| node_to_span(node));
-            if from_loader {
-                // The real type arrives at enrichment from the callers'
-                // PluginLoad facts, which then also decide whether the
-                // static type is needed at all: a bag holding both would
-                // let the class claim outvote the gathered shape.
-                self.loader_config_params.push(crate::model::file_analysis::LoaderConfigParam { variable, scope, in_role, fallback: value });
-                continue;
-            }
             let Some(package) = self.current_package.clone() else { continue };
             self.push_witness(crate::model::witnesses::Witness {
                 attachment: crate::model::witnesses::WitnessAttachment::Variable { name: variable, scope },
@@ -1476,7 +1479,7 @@ impl<'a> Builder<'a> {
         params: &[ParamInfo],
         has_action_attr: bool,
         sub_name: &str,
-        out: &mut Vec<(String, String, plugin::Code, bool)>,
+        out: &mut Vec<(String, String, plugin::Code)>,
     ) {
         for r in rules {
             // Attribute-gated rule: fires on attributed actions plus the
@@ -1497,7 +1500,6 @@ impl<'a> Builder<'a> {
                         p.name.clone(),
                         r.in_role.clone(),
                         r.ty.clone(),
-                        r.from_loader_config,
                     ));
                 }
             }

@@ -842,11 +842,11 @@ pub trait CrossFileLookup {
     /// rechecked against its current analysis. Default: none (no include
     /// index).
     fn includers_of(&self, _header: &str) -> Vec<std::sync::Arc<CachedModule>>;
-    /// Registration-time loader-config shapes: every (load_name, shape)
+    /// Registration-time loader-config shapes: every (load_name, slot, shape)
     /// projected from `PluginLoad` facts across the workspace —
     /// INCLUDING packageless entrypoint scripts, which never enter the
     /// module cache.
-    fn for_each_loader_shape(&self, f: &mut dyn FnMut(&str, &InferredType));
+    fn for_each_loader_shape(&self, f: &mut dyn FnMut(&str, &ConfigSlot, &InferredType));
     /// Loadable module names matching `prefix` for completion, with the
     /// role of the file a held name loads from — `None` is a name the
     /// dependency map lists but nothing has landed. Defaults empty so
@@ -1993,7 +1993,7 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
     fn includers_of(&self, header: &str) -> Vec<std::sync::Arc<CachedModule>> {
         self.inner.includers_of(header)
     }
-    fn for_each_loader_shape(&self, f: &mut dyn FnMut(&str, &InferredType)) {
+    fn for_each_loader_shape(&self, f: &mut dyn FnMut(&str, &ConfigSlot, &InferredType)) {
         self.inner.for_each_loader_shape(f)
     }
     fn visible_defs_with_prefix(

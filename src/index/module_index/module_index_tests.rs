@@ -1002,7 +1002,7 @@ fn enriched_present_default_is_the_raw_bag() {
         }
         fn for_each_loader_shape(
             &self,
-            _f: &mut dyn FnMut(&str, &crate::model::file_analysis::InferredType),
+            _f: &mut dyn FnMut(&str, &crate::model::file_analysis::ConfigSlot, &crate::model::file_analysis::InferredType),
         ) {
         }
     }
@@ -1530,7 +1530,7 @@ fn thread_path_resolution_feeds_loader_config_shapes() {
     );
 
     let mut shapes: Vec<String> = Vec::new();
-    idx.for_each_loader_shape(&mut |name, _t| shapes.push(name.to_string()));
+    idx.for_each_loader_shape(&mut |name, _, _| shapes.push(name.to_string()));
     assert!(
         shapes.iter().any(|n| n == "GenericCoApp"),
         "thread-path resolution must feed loader_config_shapes; got {shapes:?}",
@@ -2311,7 +2311,7 @@ fn unregistering_a_workspace_file_retracts_its_loader_shapes() {
 
     let shapes = |idx: &ModuleIndex| {
         let mut out: Vec<String> = Vec::new();
-        idx.for_each_loader_shape(&mut |name, _t| out.push(name.to_string()));
+        idx.for_each_loader_shape(&mut |name, _, _| out.push(name.to_string()));
         out
     };
     assert!(

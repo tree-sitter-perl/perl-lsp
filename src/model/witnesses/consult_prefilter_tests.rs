@@ -108,7 +108,7 @@ impl CrossFileLookup for RowsSay {
     }
     fn for_each_loader_shape(
         &self,
-        _f: &mut dyn FnMut(&str, &crate::model::file_analysis::InferredType),
+        _f: &mut dyn FnMut(&str, &crate::model::file_analysis::ConfigSlot, &crate::model::file_analysis::InferredType),
     ) {
     }
     fn candidate_bag_may_answer(

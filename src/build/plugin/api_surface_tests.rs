@@ -285,6 +285,22 @@ fn a_stub_that_says_more_refuses_the_plugin() {
     assert_eq!(refusal("package A;"), "plugin `p` stubs() entry 1: a stub declares no sub");
 }
 
+/// A config goes to one parameter of a method, or nowhere.
+#[test]
+fn a_config_that_goes_to_no_parameter_refuses_the_plugin() {
+    let load = |target: &str, place: &str| {
+        let slot = |target: &str, place: &str| format!("#{{ target: {target}, place: {place} }}");
+        let named = slot("#{ Method: #{ class: \"App\", name: \"plugin\" } }", "#{ from_start: 0 }");
+        with_manifests(&format!("fn load_verbs() {{ [#{{ slot: {named}, config_to: {} }}] }}", slot(target, place)))
+    };
+    let register = "#{ Method: #{ class: \"Plugin\", name: \"register\" } }";
+    assert!(load(register, "#{ from_start: 1 }").is_ok());
+    for (target, place) in [(register, "#{ any: true }"), (register, "#{ from_end: 0 }"), ("#{ Sub: #{ name: \"register\" } }", "#{ from_start: 1 }")] {
+        let refusal = load(target, place).err().expect("refused");
+        assert!(refusal.starts_with("plugin `p` load_verbs(): a config goes to a `Method`'s parameter"), "{refusal}");
+    }
+}
+
 /// A pattern the grammar cannot match matches nothing, in silence.
 #[test]
 fn a_pattern_that_does_not_compile_refuses_a_projects_plugin() {

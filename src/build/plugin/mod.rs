@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::cst::KnownText;
 use crate::model::conventions::PERL_LANGUAGE;
 use crate::model::file_analysis::{
-    AccessKind, HandlerDisplay, HandlerOwner, HashKeyOwner, Home, InferredType, LintSeverity, ParamInfo, ParamPass, Rail,
+    AccessKind, ConfigSlot, HandlerDisplay, HandlerOwner, HashKeyOwner, Home, InferredType, LintSeverity, ParamInfo, ParamPass, Rail,
     SlotPlace, Span, SymKind, SymbolDetail,
 };
 
@@ -579,12 +579,11 @@ pub enum EmitAction {
     /// "This call LOADS module `name` and passes it a config value."
     /// The caller-side half of loader-config param typing: the fact
     /// rides the calling file's FileAnalysis; enrichment of the LOADED
-    /// module joins it with a `from_loader_config` param marker and
-    /// types the param from the value at `config_span`.
+    /// module types the parameter the config goes to by it.
     PluginLoad {
         name: String,
         #[serde(default)]
-        config_span: Option<Span>,
+        config: Option<PassedConfig>,
         /// The namespace a bare `name` loads from, as `LoadVerb::namespace`.
         #[serde(default)]
         namespace: Option<String>,
@@ -826,7 +825,7 @@ impl EmitAction {
                 owned(owner.owning_handler()).into_iter().collect()
             }
             EmitAction::Symbol { detail, .. } => owned(detail.owning_handler()).into_iter().collect(),
-            EmitAction::PluginLoad { config_span, .. } => config_span.iter().copied().map(Value).collect(),
+            EmitAction::PluginLoad { config, .. } => config.iter().map(|c| Value(c.at)).collect(),
             EmitAction::MethodCallRef { receiver, .. } => match receiver {
                 CallReceiver::At(at) => vec![Receiver(*at)],
                 CallReceiver::Mark { at, .. } => vec![Value(*at)],
@@ -1508,9 +1507,14 @@ pub struct AttributeMacro {
 /// (`FileAnalysis::settled_loads`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LoadVerb {
-    /// The method that loads, and where its call names what it loads. The
-    /// value it configures the load with is the argument after.
+    /// The method that loads, and where its call names what it loads.
     pub slot: Slot,
+    /// The argument after the name is the load's config, and this is where
+    /// it goes: the parameter of the method the loader calls on what it
+    /// loaded (`Mojolicious::Plugin`'s `register`). Unset for a loader that
+    /// takes none.
+    #[serde(default)]
+    pub config_to: Option<Slot>,
     /// The namespace a bare plugin name loads from (`plugin 'Minion'`
     /// loads `Mojolicious::Plugin::Minion`); a qualified name loads
     /// itself.
@@ -1582,15 +1586,14 @@ pub struct ParamType {
     /// never inherits names it didn't ask for.
     #[serde(default)]
     pub implicit_action_names: Vec<String>,
-    /// The param's REAL type is whatever value the loader call passed
-    /// (`plugin 'X', {...}` → register's `$conf`): enrichment joins
-    /// the callee-side marker this mints with caller-side
-    /// `PluginLoad` facts and pushes the gathered shape. `type`
-    /// stays as the static fallback (HashRef for Mojo's `$conf`) —
-    /// the bag's structure-dominates-rep subsumption prefers the
-    /// gathered shape when both land.
-    #[serde(default)]
-    pub from_loader_config: bool,
+}
+
+/// The config a `PluginLoad` passes: the value at a span, and the slot it
+/// goes to, one some `load_verbs()` row names as its `config_to`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PassedConfig {
+    pub at: Span,
+    pub to: Slot,
 }
 
 /// One argument of one callable: the address every manifest that speaks of
@@ -1612,6 +1615,16 @@ impl Slot {
         match &self.target {
             OverrideTarget::Method { class, name } => Some((class, name)),
             OverrideTarget::Sub { .. } => None,
+        }
+    }
+
+    /// The slot as a place a load's config goes to.
+    pub(crate) fn config(&self) -> Result<ConfigSlot, String> {
+        match (self.method(), self.place) {
+            (Some((class, method)), SlotPlace::FromStart(place)) => {
+                Ok(ConfigSlot { class: class.into(), method: method.into(), place })
+            }
+            _ => Err(format!("a config goes to a `Method`'s parameter, counted `from_start`, not {self:?}")),
         }
     }
 
