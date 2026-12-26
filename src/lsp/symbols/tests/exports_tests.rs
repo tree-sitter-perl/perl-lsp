@@ -1594,3 +1594,64 @@ fn a_glob_alias_binds_a_declared_sub_but_not_a_non_code_name() {
     assert!(subs.contains(&"alias"), "got {:?}", subs);
     assert!(!subs.contains(&"VERSION"), "an alias to an unknown name is not a sub; got {:?}", subs);
 }
+
+// ---- An imported sub called as a method: an import lands in the package
+// beside its own subs, so `$self->escape` runs it. ----
+
+const IMPORTED_METHODS_PRODUCER: &str = "package My::Util;\nuse My::Deep;\nour @EXPORT = qw(dflt);\n\
+our @EXPORT_OK = qw(escape shout);\nour %EXPORT_TAGS = (all => [qw(escape)]);\n\
+sub escape { 1 }\nsub dflt { 1 }\nsub hidden { 1 }\n1;\n";
+
+fn imported_methods_index() -> crate::index::module_index::ModuleIndex {
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    register_module(&idx, "My::Deep", "package My::Deep;\nour @EXPORT = qw(shout);\nsub shout { 1 }\n1;\n");
+    register_module(&idx, "My::Util", IMPORTED_METHODS_PRODUCER);
+    register_module(&idx, "Importing", "package Importing;\nuse My::Util qw(escape);\nsub mine { 1 }\n1;\n");
+    register_module(&idx, "Declaring", "package Declaring;\nsub escape { 1 }\n1;\n");
+    idx
+}
+
+#[test]
+fn a_method_call_runs_a_sub_its_class_imported() {
+    let idx = imported_methods_index();
+    let flagged = |header: &str| {
+        let calls = "sub go { my $self = shift; $self->escape; $self->dflt; $self->shout; $self->hidden; $self->esc; return }\n";
+        let src = format!("package K;\n{header}\nsub new {{ bless {{}}, shift }}\n{calls}1;\n");
+        collect_diagnostics(&parse_analysis(&src), &idx, Default::default())
+            .into_iter()
+            .filter(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == "unresolved-method"))
+            .filter_map(|d| d.message.split('\'').nth(1).map(str::to_string))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(flagged("use My::Util qw(escape dflt);"), ["shout", "hidden", "esc"], "by name");
+    assert_eq!(flagged("use My::Util qw(:all);"), ["dflt", "shout", "hidden", "esc"], "by tag");
+    assert_eq!(flagged("use My::Util qw(shout);"), ["escape", "dflt", "hidden", "esc"], "taken from a third module");
+    assert_eq!(flagged("use My::Util escape => { -as => 'esc' };"), ["escape", "dflt", "shout", "hidden"], "renamed");
+    assert_eq!(flagged("use parent 'Importing';"), ["dflt", "shout", "hidden", "esc"], "by a parent class");
+    // No file shows what the module makes; the `use` alone says the name exists.
+    assert_eq!(flagged("use Not::Installed qw(escape);"), ["dflt", "shout", "hidden", "esc"], "unseen module");
+}
+
+#[test]
+fn goto_def_on_an_imported_method_lands_on_the_sub_that_runs() {
+    let idx = imported_methods_index();
+    let lands = |header: &str, method: &str| {
+        let src = format!("package K;\n{header}\nsub new {{ bless {{}}, shift }}\nsub go {{ my $self = shift; $self->{method}; return }}\n1;\n");
+        let column = src.lines().nth(3).unwrap().find(&format!("->{method}")).unwrap() + 3;
+        let uri = Url::parse("file:///consumer.pl").unwrap();
+        let docs = crate::index::open_docs::OpenDocs::new();
+        match find_definition(&docs, &parse_analysis(&src), Position { line: 3, character: column as u32 }, &uri, &idx) {
+            Some(GotoDefinitionResponse::Scalar(l)) => {
+                (l.uri.path().rsplit('/').next().unwrap().to_string(), l.range.start.line)
+            }
+            other => panic!("{header} {method}: {other:?}"),
+        }
+    };
+    let util = ("perl_lsp_re_My_Util.pm".to_string(), 5);
+    assert_eq!(lands("use My::Util qw(escape);", "escape"), util);
+    assert_eq!(lands("use My::Util escape => { -as => 'esc' };", "esc"), util);
+    assert_eq!(lands("use parent 'Importing';", "escape"), util);
+    assert_eq!(lands("use My::Util qw(shout);", "shout"), ("perl_lsp_re_My_Deep.pm".to_string(), 2));
+    // What a parent declares answers before an import (`TODO(import-over-inherited)`).
+    assert_eq!(lands("use parent 'Declaring';\nuse My::Util qw(escape);".replace('\n', " ").as_str(), "escape"), ("perl_lsp_re_Declaring.pm".to_string(), 1));
+}
