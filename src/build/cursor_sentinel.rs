@@ -206,6 +206,19 @@ impl SentinelParse<'_> {
             completed(&self.patched)
         })
     }
+
+    /// Whether the document's analysis cannot have stated the site at
+    /// `start..end`: the written buffer failed to parse it, or the analysis
+    /// is of the text before the last edit.
+    fn unread(&self, start: usize, end: usize, doc: Option<&DocCursor>) -> bool {
+        doc.is_some_and(|d| d.analysis_behind) || parsed_as_error(self.written, start, end)
+    }
+
+    /// The text up to byte `end` and the text from the cursor on: what an
+    /// answer about a site ending at `end` was read from.
+    fn around(&self, end: usize) -> (&str, &str) {
+        (&self.src[..end], &self.src[self.cursor.min(self.src.len())..])
+    }
 }
 
 /// The sentinel parse at `cursor`, or `None` where no arm may splice: the
@@ -453,7 +466,7 @@ pub fn call_labels(
     analysis: &FileAnalysis,
     module_index: Option<&dyn CrossFileLookup>,
     completed: &dyn Fn(&str) -> FileAnalysis,
-    held: Option<&HeldCallee>,
+    doc: Option<&DocCursor>,
 ) -> Option<Vec<crate::model::file_analysis::CompletionCandidate>> {
     let site = label_site(sp, cfg)?;
     let _session = crate::model::witnesses::ResolutionSession::enter(module_index);
@@ -466,21 +479,22 @@ pub fn call_labels(
         (callee.at.is_some() || !labels.is_empty()).then_some((callee, labels))
     };
     let start = point_to_byte(sp.src, site.callee.start);
-    let written_failed = || sp.closed_open || parsed_as_error(sp.written, start, sp.cursor);
+    let written_failed = || sp.closed_open || sp.unread(start, sp.cursor, doc);
     let answer = on(analysis).or_else(|| {
         if !written_failed() {
             return None;
         }
-        let head = &sp.src[..point_to_byte(sp.src, site.callee.end)];
-        let tail = &sp.src[sp.cursor.min(sp.src.len())..];
-        if let Some(answer) = held.and_then(|h| h.get(head, tail)) {
-            return Some(answer);
+        let (head, tail) = sp.around(point_to_byte(sp.src, site.callee.end));
+        let held = doc.and_then(|d| Some((d.held.callee.get(head, tail)?, d.analysis_behind)));
+        if let Some((answer, _)) = held.filter(|(answer, behind)| answer.is_some() || *behind) {
+            crate::util::ghost_stats::count("cursor.held_callee.hit");
+            return answer;
         }
-        let answer = on(sp.finished(completed))?;
-        if let Some(h) = held {
-            h.hold(head, tail, &answer);
+        let answer = on(sp.finished(completed));
+        if let Some(d) = doc.filter(|d| answer.is_some() || d.analysis_behind) {
+            d.held.callee.hold(head, tail, &answer);
         }
-        Some(answer)
+        answer
     });
     Some(
         answer
@@ -489,39 +503,55 @@ pub fn call_labels(
     )
 }
 
-/// The callee an open document's unclosed call last resolved through the
-/// finished buffer, held across keystrokes as the document holds its stable
-/// outline: analyzing the finished buffer costs a whole-file analysis, and
-/// typing an argument changes neither what names the callee nor where it is
-/// declared.
-///
-/// The answer holds while the text up to the callee's end and the text from
-/// the cursor on are as they were when it was made: only the argument being
-/// typed between them moved, which `complete_call_labels` re-reads each time
-/// (the labels already used, the one being written). A written-buffer answer
-/// is never held; it is cheap and always tried first, so the index landing
-/// still answers through it. One entry per document.
-#[derive(Default)]
-pub struct HeldCallee(std::sync::Mutex<Option<Held>>);
-
-struct Held {
-    head: String,
-    tail: String,
-    callee: crate::model::file_analysis::Callee,
-    labels: Vec<String>,
+/// What a cursor question asks an open document besides its text, tree and
+/// analysis.
+#[derive(Clone, Default)]
+pub struct DocCursor {
+    /// The analysis is of the text before the last edit: a language that
+    /// debounces its rebuild has the new text and tree first.
+    pub analysis_behind: bool,
+    held: std::sync::Arc<HeldAnswers>,
 }
 
-impl HeldCallee {
-    fn get(&self, head: &str, tail: &str) -> Option<(crate::model::file_analysis::Callee, Vec<String>)> {
+/// The answers an open document last took from a finished buffer, held
+/// across keystrokes as the document holds its stable outline: analyzing the
+/// finished buffer costs a whole-file analysis, and typing the member or the
+/// argument changes neither what the receiver is nor what the callee names.
+/// A question nothing answers (`None`) is held only while the analysis is
+/// behind, so it costs one analysis and not one per keystroke until the
+/// rebuild lands.
+#[derive(Default)]
+struct HeldAnswers {
+    /// The callee of an unclosed call, with its labels. Only the argument
+    /// being typed moves, which `complete_call_labels` re-reads each time
+    /// (the labels already used, the one being written).
+    callee: HeldAnswer<Option<(crate::model::file_analysis::Callee, Vec<String>)>>,
+    /// The member access whose receiver the analysis was behind on. Only the
+    /// receiver's type is read back: the rest follows the member being typed.
+    member: HeldAnswer<MemberCompletionCtx>,
+}
+
+/// One answer and the text it was read from (`SentinelParse::around`): it
+/// holds while both are as they were. An answer of the document's own
+/// analysis is never held; it is cheap and always tried first, so the index
+/// landing still answers through it.
+struct HeldAnswer<T>(std::sync::Mutex<Option<(String, String, T)>>);
+
+impl<T> Default for HeldAnswer<T> {
+    fn default() -> Self {
+        HeldAnswer(Default::default())
+    }
+}
+
+impl<T: Clone> HeldAnswer<T> {
+    fn get(&self, head: &str, tail: &str) -> Option<T> {
         let held = self.0.lock().ok()?;
-        let h = held.as_ref().filter(|h| h.head == head && h.tail == tail)?;
-        crate::util::ghost_stats::count("cursor.held_callee.hit");
-        Some((h.callee.clone(), h.labels.clone()))
+        held.as_ref().filter(|(h, t, _)| h == head && t == tail).map(|(_, _, answer)| answer.clone())
     }
 
-    fn hold(&self, head: &str, tail: &str, (callee, labels): &(crate::model::file_analysis::Callee, Vec<String>)) {
+    fn hold(&self, head: &str, tail: &str, answer: &T) {
         if let Ok(mut held) = self.0.lock() {
-            *held = Some(Held { head: head.to_owned(), tail: tail.to_owned(), callee: callee.clone(), labels: labels.clone() });
+            *held = Some((head.to_owned(), tail.to_owned(), answer.clone()));
         }
     }
 }
@@ -535,6 +565,7 @@ impl HeldCallee {
 /// with `text`". `None` when the operator is already correct, the receiver
 /// isn't a simple variable, or the depth is DEEP (`Box**` → `(*pp)->`, an
 /// expression wrap we don't auto-apply — members still complete, show-only).
+#[derive(Clone)]
 pub struct MemberCompletionCtx {
     pub receiver_type: Option<InferredType>,
     pub op_fix: Option<(Span, String)>,
@@ -553,34 +584,41 @@ pub struct MemberCompletionCtx {
 }
 
 ///
-/// The receiver types on `analysis`, the buffer as written. Where that
-/// leaves it untyped and the written buffer failed to parse the access
-/// (`Foo::` at the end of a block is an ERROR, so no pattern stated what
-/// `Foo` is), it types on `completed`'s analysis of the buffer the sentinel
-/// finished: the same document over the same receiver bytes. A site the
-/// written buffer parsed was matched there already, so the finished buffer
-/// can say nothing more about it and is never analyzed.
+/// The receiver types on `analysis`, the document's own. Where that leaves
+/// it untyped and never read the access (`Foo::` at the end of a block is an
+/// ERROR, so no pattern stated what `Foo` is; `$this->` typed a moment ago
+/// is not in an analysis the edit left behind), it types on `completed`'s
+/// analysis of the buffer the sentinel finished: the same document over the
+/// same receiver bytes. A site the analysis did read was matched there
+/// already, so the finished buffer can say nothing more about it and is
+/// never analyzed.
 pub fn member_completion_ctx(
     sp: &SentinelParse<'_>,
     cfg: &crate::build::query_extract::LangPack,
     analysis: &FileAnalysis,
     module_index: Option<&dyn CrossFileLookup>,
     completed: &dyn Fn(&str) -> FileAnalysis,
+    open: Option<&DocCursor>,
 ) -> Option<MemberCompletionCtx> {
-    let SentinelParse { written: old, src, cursor, ref patched, ref tree, .. } = *sp;
+    let SentinelParse { src, cursor, ref patched, ref tree, .. } = *sp;
     let doc = CursorDocument::new(tree, patched.as_bytes(), cfg)?;
     let site = doc.member_named_at(cursor)?;
     // Downstream projects `class_name()` without an index, so the
     // exact-spelling-vs-primary dispatch call (a spec class exists for
     // `formatter<int>`) is made HERE, while the index is in hand.
     let site_end = site.op.map_or(site.recv.end_byte(), |op| op.end_byte());
-    let receiver_type = resolve_node_type(site.recv, &doc, cfg, &patched, analysis, module_index)
-        .or_else(|| {
-            parsed_as_error(old, site.recv.start_byte(), site_end)
-                .then(|| resolve_node_type(site.recv, &doc, cfg, &patched, sp.finished(completed), module_index))
-                .flatten()
-        })
-        .map(|t| analysis.named_by_dispatch(t, module_index));
+    let mut receiver_type = resolve_node_type(site.recv, &doc, cfg, &patched, analysis, module_index);
+    let finished = receiver_type.is_none() && sp.unread(site.recv.start_byte(), site_end, open);
+    let (head, tail) = sp.around(site_end);
+    let held = open.filter(|d| finished && d.analysis_behind).map(|d| &d.held.member);
+    let before = held.and_then(|h| h.get(head, tail));
+    let hold = held.filter(|_| before.is_none());
+    if let Some(before) = before {
+        receiver_type = before.receiver_type;
+    } else if finished {
+        receiver_type = resolve_node_type(site.recv, &doc, cfg, &patched, sp.finished(completed), module_index);
+    }
+    let receiver_type = receiver_type.map(|t| analysis.named_by_dispatch(t, module_index));
     let facts = doc.facts(&site);
     let op_fix = site.op.and_then(|op| operator_fix(op, site.recv, facts.op?, &patched, analysis, cfg));
     // The written member starts before the cursor, where the two buffers agree.
@@ -588,14 +626,18 @@ pub fn member_completion_ctx(
         start: facts.spelled.map_or(site.name.start_position(), |s| s.start),
         end: byte_to_point(src, cursor),
     };
-    Some(MemberCompletionCtx {
+    let ctx = MemberCompletionCtx {
         receiver_type,
         op_fix,
         op: facts.op.unwrap_or(MemberOp::Dot),
         offers: facts.offers,
         words: facts.words,
         replace,
-    })
+    };
+    if let Some(h) = hold {
+        h.hold(head, tail, &ctx);
+    }
+    Some(ctx)
 }
 
 /// Whether the bytes `start..end` of `written` sit in, or overlap, a span
