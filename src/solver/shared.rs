@@ -85,6 +85,8 @@ struct ListMemo<T: HoldsShared> {
     opened: std::sync::OnceLock<Kept<Opened<T>>>,
     /// Any one of its items, joined ([`Shared::joined_once`]).
     joined: std::sync::OnceLock<Kept<Option<T::Joined>>>,
+    /// What each of its items holds already ([`Shared::met_once`]).
+    met: std::sync::Mutex<Option<Kept<T::Joined>>>,
     /// The passes named below it ([`Shared::name_passes`]).
     passes: std::sync::OnceLock<Box<[u32]>>,
 }
@@ -108,7 +110,7 @@ impl<T: HoldsShared> SharedList<T> {
     }
 
     fn memo(&self) -> &ListMemo<T> {
-        self.memo.get_or_init(|| Box::new(ListMemo { opened: std::sync::OnceLock::new(), joined: std::sync::OnceLock::new(), passes: std::sync::OnceLock::new() }))
+        self.memo.get_or_init(|| Box::new(ListMemo { opened: std::sync::OnceLock::new(), joined: std::sync::OnceLock::new(), met: Default::default(), passes: std::sync::OnceLock::new() }))
     }
 }
 
@@ -226,6 +228,22 @@ impl<T: HoldsShared> std::ops::Deref for SharedList<T> {
     }
 }
 
+/// How two of what a list may have met are joined.
+pub type Join<'f, J> = &'f dyn Fn(&J, &J, &dyn TypeOrder) -> J;
+
+/// What a list's items came to once met ([`Shared::met_once`]).
+pub struct Met<L> {
+    /// The items, where any changed.
+    pub list: Option<L>,
+    /// Whether meeting all of it again changes nothing. A join that cuts
+    /// (`UNION_WIDTH_CAP`) can leave an item another meeting still changes.
+    pub stays: bool,
+}
+
+/// Items met by a value (first), and weighed against all their list has met
+/// (second); `None` where one cannot be met.
+pub type Each<'a, T> = &'a dyn Fn(&[T], &<T as HoldsShared>::Joined, &dyn TypeOrder) -> Option<Met<Vec<T>>>;
+
 /// A fact of a whole subtree a [`SharedList`] remembers: (known bit, holds bit).
 #[derive(Clone, Copy)]
 pub enum NodeMark {
@@ -333,6 +351,41 @@ impl<T: Clone + HoldsShared> Shared<T> {
             let _ = self.0.memo().opened.set(Kept { value: Opened { layout, list: list.clone() }, answers });
         }
         list
+    }
+
+    /// Each of this list's items met by `with`, as `meet` meets them: `None`
+    /// where one cannot be. What a list has met is kept on the list it became
+    /// ([`ListMemo`]), and met again it is that list: a hash many writes grow
+    /// is met by the same rest at every one of them. Not kept where meeting it
+    /// again would change an item, so what a list answers does not turn on
+    /// which copy of it is asked.
+    pub fn met_once(&self, with: &T::Joined, order: &dyn TypeOrder, join: Join<T::Joined>, meet: Each<T>) -> Option<Met<Shared<T>>>
+    where
+        T::Joined: PartialEq,
+    {
+        let had = |l: &Self| {
+            let kept = l.0.memo.get()?.met.lock().unwrap_or_else(|e| e.into_inner());
+            kept.as_ref().filter(|k| k.answers.hold_under(order)).map(|k| k.value.clone())
+        };
+        let log = OrderLog::new(order);
+        let all = match had(self) {
+            Some(had) if had == *with => return Some(Met { list: None, stays: true }),
+            Some(had) => {
+                let all = join(&had, with, &log);
+                if all == had {
+                    return Some(Met { list: None, stays: true });
+                }
+                all
+            }
+            None => with.clone(),
+        };
+        let met = meet(&self.0.items, &all, &log)?;
+        let list = met.list.map(Shared::new);
+        if let Some(answers) = log.answers().filter(|_| met.stays) {
+            let became = list.as_ref().unwrap_or(self);
+            *became.0.memo().met.lock().unwrap_or_else(|e| e.into_inner()) = Some(Kept { value: all, answers });
+        }
+        Some(Met { list, stays: met.stays })
     }
 
     /// Any one of this list's items, as `join` makes it under `order`,
