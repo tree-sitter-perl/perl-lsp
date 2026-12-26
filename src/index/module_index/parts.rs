@@ -622,7 +622,7 @@ impl ModuleEdgeIndexes {
         for (package, parents) in analysis.package_parent_edges() {
             own!(Some(package.as_str())).children.extend_from_slice(parents);
         }
-        for (class, primary) in &analysis.pack.specializes {
+        for (class, primary) in analysis.pack.specializes.every() {
             own!(Some(class.as_str())).specs.push(primary.clone());
         }
 

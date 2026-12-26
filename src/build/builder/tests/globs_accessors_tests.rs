@@ -237,6 +237,13 @@ fn glob_qualified_name_installs_tail() {
 }
 
 #[test]
+fn a_glob_named_with_the_package_token_installs_in_that_package() {
+    let fa = build_fa("package G::H;\n*{__PACKAGE__ . '::cat'} = sub { 1 };\n");
+    let cat = fa.symbols().named("cat").next().expect("installed");
+    assert_eq!(cat.package.as_deref(), Some("G::H"));
+}
+
+#[test]
 fn glob_loop_over_qw() {
     let src = "for my $m (qw/red green blue/) {\n  no strict 'refs';\n  *$m = sub { 1 };\n}\n";
     let fa = build_fa(src);
@@ -696,7 +703,7 @@ sub retry {
             kind: TargetKind::Sub {
                 package: Some("QA::C".to_string()),
             },
-            method_classes: Vec::new(), scope: crate::index::resolve::OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+            method_classes: Default::default(), scope: crate::index::resolve::OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), bare_constant: false, member_kind: None,
         },
         RoleMask::EDITABLE,
     );
@@ -816,7 +823,7 @@ sub opt_b { 'b' }
             kind: TargetKind::Sub {
                 package: Some("QA::E".to_string()),
             },
-            method_classes: Vec::new(), scope: crate::index::resolve::OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+            method_classes: Default::default(), scope: crate::index::resolve::OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), bare_constant: false, member_kind: None,
         },
         RoleMask::EDITABLE,
     );
@@ -1221,7 +1228,7 @@ $obj->totally_unknown_method->{host};
         .filter(|r| r.target_name == "host" && matches!(r.kind, RefKind::HashKeyAccess { .. }))
         .collect();
     assert_eq!(host_refs.len(), 1, "the key is recorded, got {:?}", host_refs);
-    assert!(host_refs[0].value_key_call().is_some(), "bound to its call");
+    assert!(host_refs[0].value_key_of().is_some(), "bound to the value it reads");
     assert_eq!(fa.key_owner(host_refs[0], None).single().cloned(), None, "untyped chain answers no owner");
 }
 

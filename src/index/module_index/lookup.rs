@@ -125,10 +125,7 @@ impl ModuleIndex {
                 for cached in crate::model::file_analysis::CrossFileLookup::def_candidates(self, &module_name, Acquire::Land) {
                 // A module can hold several packages; only the ones
                 // actually listing `current` as a parent are children.
-                for (pkg, parents) in cached.analysis.package_parent_edges() {
-                    if !parents.iter().any(|p| p == &current) {
-                        continue;
-                    }
+                for pkg in cached.analysis.packages.children_of(&current) {
                     if seen.contains(pkg) {
                         continue;
                     }
@@ -421,6 +418,7 @@ impl ModuleIndex {
 impl CrossFileLookup for ModuleIndex {
     crate::model::file_analysis::lookup_defaults!(
         identity,
+        ancestry_identity,
         visible_def_candidates,
         visible_def_candidates_widening,
         candidate_defining_sub,
@@ -839,15 +837,15 @@ impl CrossFileLookup for ModuleIndex {
         self.bridged_walk(class_name, None, true, f)
     }
 
-    fn direct_children_of(&self, class: &str) -> Vec<(String, String)> {
+    fn direct_children_of(&self, class: &str) -> Vec<String> {
         let mut out = Vec::new();
+        // Many children may be written in one file, and a child's edge may
+        // live in a losing candidate (packages lane): each file is read once.
+        let mut read = std::collections::HashSet::new();
         for module in self.modules_with_parent(class) {
-            // The child edge may live in a losing candidate (packages lane).
             for cached in CrossFileLookup::def_candidates(self, &module, Acquire::Land) {
-                for (pkg, parents) in cached.analysis.package_parent_edges() {
-                    if parents.iter().any(|p| p == class) {
-                        out.push((pkg.clone(), module.clone()));
-                    }
+                if read.insert(cached.path.clone()) {
+                    out.extend_from_slice(cached.analysis.packages.children_of(class));
                 }
             }
         }
@@ -889,11 +887,7 @@ impl CrossFileLookup for ModuleIndex {
             // The specialization edge may live in a losing candidate
             // (pack lane, never evicted).
             for cached in CrossFileLookup::def_candidates(self, &module, Acquire::Land) {
-                for (spec, prim) in &cached.analysis.pack.specializes {
-                    if prim == primary {
-                        out.push((spec.clone(), module.clone()));
-                    }
-                }
+                out.extend(cached.analysis.pack.specializes.of(primary).iter().map(|spec| (spec.clone(), module.clone())));
             }
         }
         out.sort();

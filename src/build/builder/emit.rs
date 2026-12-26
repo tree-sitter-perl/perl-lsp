@@ -449,8 +449,14 @@ impl<'a> Builder<'a> {
                         idx as u32,
                     ))));
                 }
-                // `$obj->$cb(…)`: call whatever `$cb` holds, on `$obj`.
+                // `$obj->$cb(…)`: call whatever `$cb` holds, on `$obj`. One
+                // that names a method is read through the call's ref, which
+                // an outer call asking for its receiver comes before.
                 if let Some(cb) = crate::cst::dynamic_method_scalar(node) {
+                    let named = crate::cst::canonical_var_name(cb, self.source);
+                    if named.is_some_and(|m| self.resolve_constant_strings(&m, node).is_some()) {
+                        return None;
+                    }
                     self.emit_expr_witness(cb);
                     let receiver = node.field(Field::Invocant).map(|inv| {
                         self.emit_invocant_witness(inv);
@@ -628,6 +634,7 @@ impl<'a> Builder<'a> {
         match inv.kind_of() {
             Kind::Bareword | Kind::Package => {
                 self.push_invocant_class(span, text.to_string());
+                self.receiver_words.insert(inv.id());
                 self.emit_expr_witness(inv);
             }
             Kind::Scalar => {
@@ -637,7 +644,13 @@ impl<'a> Builder<'a> {
                     self.push_invocant_class(span, class.to_string());
                 }
             }
-            _ => self.emit_expr_witness(inv),
+            _ => {
+                self.emit_expr_witness(inv);
+                // `'Far'->new` calls on the class it spells.
+                if let Some(class) = crate::cst::KnownText::quoted(inv, self.source) {
+                    self.push_invocant_class(span, class.to_string());
+                }
+            }
         }
     }
 
@@ -902,12 +915,38 @@ impl<'a> Builder<'a> {
         })))
     }
 
+    /// What a `grep` block hands on of the element it is given: `$_` as its
+    /// test left it, where the test held (`grep { $_->isa('A') } @l` is a
+    /// list of `A`s). Laid in the block's scope, once the block is walked.
+    pub(super) fn keep_passed_element(&mut self, block: Node<'a>) {
+        use crate::model::witnesses::{Composite, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        let Some(call) = self.syntax.parent(block).filter(|c| c.field(Field::Callback) == Some(block)) else { return };
+        let Some(test) = crate::cst::grep_test(call) else { return };
+        let kept = kept_element(block);
+        self.narrow_kept(test, Span { start: test.end_position(), end: block.end_position() });
+        let topic = self.binding_key_in(crate::model::conventions::TOPIC_VARIABLE, kept.start, self.current_scope());
+        let element = Span { start: kept.start, end: kept.start };
+        for (at, payload) in [
+            (element, WitnessPayload::Edge(WitnessAttachment::Place(Box::new(crate::model::file_analysis::Place::variable(topic))))),
+            (
+                kept,
+                WitnessPayload::Composite(Box::new(Composite::Each {
+                    key: None,
+                    value: WitnessAttachment::Expr(element),
+                    form: crate::model::file_analysis::ListForm::Values,
+                })),
+            ),
+        ] {
+            self.push_witness(Witness { attachment: WitnessAttachment::Expr(at), source: WitnessSource::Builder("iteration".into()), payload, span: at });
+        }
+    }
+
     #[inline(never)]
     fn list_operator_payload(&mut self, node: Node<'a>) -> Option<crate::model::witnesses::WitnessPayload> {
         use crate::model::file_analysis::ListOp;
         use crate::model::witnesses::{ListEntry, WitnessAttachment, WitnessPayload};
         let source = self.list_entry(node.field(Field::List)?);
-        let op = match node.kind_of() {
+        let mut op = match node.kind_of() {
             Kind::SortExpression => ListOp::Sort,
             _ => match node.child(0)?.utf8_text(self.source).ok()? {
                 "map" => ListOp::Map,
@@ -923,6 +962,13 @@ impl<'a> Builder<'a> {
                     self.emit_expr_witness(pass);
                 }
                 Some(ListEntry { value: WitnessAttachment::Expr(node_to_span(pass)), gives: self.entry_gives(pass) })
+            }
+            // A `grep` is the `map` that gives its element where the block
+            // holds, and nothing where it does not.
+            ListOp::Grep if crate::cst::grep_test(node).is_some() => {
+                op = ListOp::Map;
+                let kept = kept_element(node.field(Field::Callback)?);
+                Some(ListEntry { value: WitnessAttachment::Expr(kept), gives: crate::model::file_analysis::EntryGives::List })
             }
             _ => None,
         };
@@ -1391,10 +1437,9 @@ impl<'a> Builder<'a> {
     /// A free call's `Invoke`: the callee as written, the local sub it
     /// resolved to (`None` = look it up across files), and its arguments.
     /// A free call's value where the callee is a sub of this file: its
-    /// `Invoke`. A callee this file doesn't define yet answers None, so the
-    /// node queues for `resolve_forward_expr_witnesses`: a sub defined
-    /// further down resolves locally there, and only what is still
-    /// unresolved is looked up across files.
+    /// `Invoke`. During the walk it answers None, so the node queues for
+    /// `resolve_forward_expr_witnesses`: a sub of the file resolves locally
+    /// there, and only what is still unresolved is looked up across files.
     fn local_function_payload(&mut self, node: Node<'a>) -> Option<crate::model::witnesses::WitnessPayload> {
         let called = self.called_sub_name(node)?;
         // Type::Tiny constraint constructor (`InstanceOf['Foo']`): the
@@ -1405,6 +1450,11 @@ impl<'a> Builder<'a> {
         // that knows whether a name it owns has an expressible inner.
         if let Some(c) = self.fold_constraint(node, self.source, super::frameworks::Spelled::Written) {
             return Some(c.into());
+        }
+        // Which declaration a name runs is known once the file is read: a
+        // later one may replace what is declared so far.
+        if !self.declarations_settled {
+            return None;
         }
         let sid = self.find_callee_symbol(&called, node.start_position())?;
         Some(self.call_invoke(node, called, Some(sid)))
@@ -1480,11 +1530,28 @@ impl<'a> Builder<'a> {
     /// callee's exporters, or for a qualified call (`Foo::bar()`) as the
     /// package's member it names. A builtin is not a sub: it answers its
     /// return slot from `model::builtins`.
-    fn imported_call_payload(&mut self, node: Node<'a>) -> Option<crate::model::witnesses::WitnessPayload> {
+    fn imported_call_payload(&mut self, node: Node<'a>, classes: &std::collections::HashSet<String>) -> Option<crate::model::witnesses::WitnessPayload> {
         let calls = match node.kind_of() {
             Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression => true,
-            // `CORE::defined;`, a word no sub of any file can take.
-            Kind::Bareword => node.text(self.source).is_some_and(crate::model::builtins::is_builtin),
+            // A bare word may call another file's sub (`my $v = mk;`): the
+            // `Invoke` answers when one is found. Before an arrow it is the
+            // class it spells unless the sub is known: one its package has
+            // (`Foo::bar->x`), or one an import list names (`mk->go`). A
+            // word this file says is a class is not asked about: a question
+            // only another file can close stays open in every stored answer
+            // that reads it.
+            // TODO(default-import-invocant): `use Lib; mk->go->x`, where
+            // only Lib's own `@EXPORT` names `mk`, and `Foo::mk->go`, where Foo
+            // imported it: ask `declarer_of` (PR 948) once that stack and
+            // this code meet. An unknown name's guess, any module exporting
+            // it, must not answer here.
+            Kind::Bareword => node.text(self.source).is_some_and(|w| {
+                crate::model::builtins::is_builtin(w)
+                    || !self.receiver_words.contains(&node.id())
+                    || crate::model::file_analysis::split_qualified(w, &crate::model::conventions::PERL_SPELLINGS).0.is_some()
+                        && !classes.contains(w)
+                    || self.import_bound_callee(node, w).is_some()
+            }),
             _ => false,
         };
         if !calls || self.is_bless_call(node)
@@ -1499,6 +1566,15 @@ impl<'a> Builder<'a> {
             }
             None => self.imported_function_payload(node),
         }
+    }
+
+    /// The words this file itself says are classes: a package it declares, a
+    /// module it loads, a parent it names.
+    fn classes_spelled(&self) -> std::collections::HashSet<String> {
+        let declared = self.namespace_ranges.iter().map(|r| r.namespace.clone());
+        let loaded = self.imports.iter().map(|i| i.module_name.clone());
+        let parents = self.package_parents.to_map().into_values().flatten();
+        declared.chain(loaded).chain(parents).collect()
     }
 
     /// A free call's value where the callee is no sub of this file.
@@ -1581,24 +1657,28 @@ impl<'a> Builder<'a> {
         for call in std::mem::take(&mut self.gate_calls) {
             self.emit_expr_witness(call);
         }
-        let queued = std::mem::take(&mut self.unresolved_expr_nodes);
-        for node in queued {
-            // A later pass may have emitted the node since it queued (a gate
-            // names its call once every sub is declared).
-            let span = node_to_span(node);
-            if self.has_expression_witness(span) {
-                continue;
+        let classes = self.classes_spelled();
+        // A call's payload emits its arguments, which may queue in their turn.
+        let mut tried = std::collections::HashSet::new();
+        while !self.unresolved_expr_nodes.is_empty() {
+            for node in std::mem::take(&mut self.unresolved_expr_nodes) {
+                // A later pass may have emitted the node since it queued (a gate
+                // names its call once every sub is declared).
+                let span = node_to_span(node);
+                if !tried.insert(node.id()) || self.has_expression_witness(span) {
+                    continue;
+                }
+                let Some(payload) = self.expr_payload(node).or_else(|| self.imported_call_payload(node, &classes))
+                else {
+                    continue;
+                };
+                self.push_witness(Witness {
+                    attachment: WitnessAttachment::Expr(span),
+                    source: WitnessSource::Builder("expression".into()),
+                    payload,
+                    span,
+                });
             }
-            let Some(payload) = self.expr_payload(node).or_else(|| self.imported_call_payload(node))
-            else {
-                continue;
-            };
-            self.push_witness(Witness {
-                attachment: WitnessAttachment::Expr(span),
-                source: WitnessSource::Builder("expression".into()),
-                payload,
-                span,
-            });
         }
     }
 
@@ -1861,4 +1941,11 @@ impl<'a> Builder<'a> {
         }
         None
     }
+}
+
+/// Where what a `grep` block hands on is laid: its closing brace, which no
+/// expression spans, past everything the block runs.
+fn kept_element(block: Node<'_>) -> Span {
+    let end = block.end_position();
+    Span { start: Point { row: end.row, column: end.column.saturating_sub(1) }, end }
 }
