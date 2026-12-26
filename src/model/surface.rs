@@ -31,7 +31,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::model::file_analysis::{
-    FileAnalysis, HashKeyOwner, InferredType, SymKind,
+    CleanedNames, FileAnalysis, HashKeyOwner, ImportedSymbol, InferredType, SymKind,
 };
 
 /// One package/class/namespace's cross-file-visible facts.
@@ -110,6 +110,15 @@ pub struct MacroSurface {
     pub guards: Vec<String>,
 }
 
+/// One `use` as a method call sees it (`ImportTable::cleaned_of`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportSurface {
+    pub package: String,
+    pub module: String,
+    pub names: Vec<ImportedSymbol>,
+    pub cleaned: Vec<CleanedNames>,
+}
+
 /// The whole file's span-free cross-file surface. `Default` is the empty
 /// surface (a file exporting nothing).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -133,6 +142,11 @@ pub struct Surface {
     /// DEPENDENCY half of the freshness edge: this file's enrichment
     /// depends on the Surface of each import ∪ parent ∪ bridge.
     pub imports: Vec<String>,
+    /// What each `use` leaves in its package for a method call to find, in
+    /// source order (the later one wins). A file calling the class's method
+    /// runs the import ahead of what the class inherits, so a name added to
+    /// the list moves that file's answer.
+    pub method_imports: Vec<ImportSurface>,
     /// Every class the file names or its values are of, and declares none
     /// of (`FileAnalysis::used_identities`), sorted: the files whose change
     /// can move an answer of this one. Perl needs no `use` to call
@@ -515,6 +529,17 @@ impl Surface {
             .collect();
         imports.sort_unstable();
         imports.dedup();
+        let method_imports = feed
+            .imports
+            .in_own_scopes()
+            .filter(|i| !i.empty_import)
+            .map(|i| ImportSurface {
+                package: i.package.clone(),
+                module: i.module_name.clone(),
+                names: i.explicit_symbols().to_vec(),
+                cleaned: feed.imports.cleaned_of(&i).cloned().collect(),
+            })
+            .collect();
         // Resolved here rather than carried on the fact: `project` runs on the
         // WHOLE analysis before any eviction (`workspace_parts` /
         // `prepare_pack_parts` own that ordering), so the bag is present and
@@ -595,6 +620,7 @@ impl Surface {
             macros,
             includes,
             imports,
+            method_imports,
             uses: sorted_uses,
             exports: sorted(feed.export),
             exports_ok: sorted(feed.export_ok),
@@ -710,13 +736,13 @@ fn structure_fingerprint(s: &Surface) -> u64 {
     let mut w = HashWriter(std::collections::hash_map::DefaultHasher::new());
     // Every field but `uses` and `equations`; a new one is named here or does not compile.
     let Surface {
-        packages, free_values, free_methods, macros, includes, imports, uses: _, exports, exports_ok, loader_shapes,
+        packages, free_values, free_methods, macros, includes, imports, method_imports, uses: _, exports, exports_ok, loader_shapes,
         export_tags, reexports, plugin_bridges, gated, app_surface_consumers, dbic_source_name, equations: _,
     } = s;
     let _ = bincode::serialize_into(
         &mut w,
         &(
-            (packages, free_values, free_methods, macros, includes, imports, exports, exports_ok, loader_shapes),
+            (packages, free_values, free_methods, macros, includes, imports, method_imports, exports, exports_ok, loader_shapes),
             (export_tags, reexports, plugin_bridges, gated, app_surface_consumers, dbic_source_name),
         ),
     );

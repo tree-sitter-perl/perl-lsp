@@ -577,6 +577,10 @@ pub trait LocalParents {
     fn has_dynamic_parents(&self, _package: &str) -> bool {
         false
     }
+    /// Whether `package` is declared a role here.
+    fn is_role(&self, _package: &str) -> bool {
+        false
+    }
 }
 
 fn children_in<'a, V: 'a>(map: impl Iterator<Item = (&'a String, &'a V)>, parents: impl Fn(&V) -> &[String], parent: &str) -> Vec<String> {
@@ -609,6 +613,9 @@ impl LocalParents for HashMap<String, PackageFacts> {
     }
     fn has_dynamic_parents(&self, package: &str) -> bool {
         self.get(package).is_some_and(|f| f.dynamic_parents)
+    }
+    fn is_role(&self, package: &str) -> bool {
+        self.get(package).is_some_and(|f| f.is_role)
     }
 }
 

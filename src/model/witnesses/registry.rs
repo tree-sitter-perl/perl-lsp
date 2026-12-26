@@ -5750,8 +5750,17 @@ impl ReducerRegistry {
                 }
             }
         }
-        // A callable the class defines hides every parent's, typed or not.
-        if let Some(rekey) = ladder.rekey.filter(|_| !class_defines(bag, ctx, q.attachment)) {
+        // A callable the class defines hides every parent's, typed or not,
+        // and so does one it imported: the call runs that module's sub.
+        let defines = class_defines(bag, ctx, q.attachment);
+        let imported = (!defines).then(|| imported_callable(ctx, q.attachment)).flatten();
+        if let Some(att) = &imported {
+            let v = self.query_rec(bag, &ladder.keep_arity(q.derive(att)), state);
+            if let ControlFlow::Break(v) = rungs.offer(ladder, state, (*v).clone()) {
+                return v;
+            }
+        }
+        if let Some(rekey) = ladder.rekey.filter(|_| !defines && imported.is_none()) {
             let v = self.class_ancestry(bag, q, state, ctx, ladder, rekey);
             if let ControlFlow::Break(v) = rungs.offer(ladder, state, v.unwrap_or(ReducedValue::None)) {
                 return v;
@@ -9505,16 +9514,17 @@ impl ReducerRegistry {
     fn resolved_member_ends(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, class: &str, name: &str, want: EndsAsk) -> Option<Ends> {
         const MRO_CAP: usize = 64;
         let ctx = q.context?;
-        let mut seen: Vec<String> = Vec::new();
-        let mut stack: Vec<String> = vec![class.to_string()];
-        while let Some(k) = stack.pop() {
-            if seen.contains(&k) {
+        let mut seen: Vec<(String, String)> = Vec::new();
+        let mut stack: Vec<(String, String)> = vec![(class.to_string(), name.to_string())];
+        while let Some((k, name)) = stack.pop() {
+            let name = name.as_str();
+            if seen.iter().any(|(c, n)| *c == k && n == name) {
                 continue;
             }
             if seen.len() >= MRO_CAP {
                 return None;
             }
-            seen.push(k.clone());
+            seen.push((k.clone(), name.to_string()));
             let att = WitnessAttachment::effects_of(k.clone(), name.to_string());
             let WitnessAttachment::Member { space, .. } = &att else { unreachable!("effects_of is a member") };
             if bag.iter_attachment(&att).next().is_some() || defines_member_here(bag, &k, *space, name) {
@@ -9527,6 +9537,11 @@ impl ReducerRegistry {
                 Some(crate::model::file_analysis::MemberEnds::Unknown) | None if !local => return None,
                 _ => {}
             }
+            let returns = WitnessAttachment::Member { owner: k.clone(), space: *space, name: name.to_string(), aspect: MemberAspect::Returns };
+            if let Some(WitnessAttachment::Member { owner, name, .. }) = imported_callable(ctx, &returns) {
+                stack = vec![(owner, name)];
+                continue;
+            }
             let dynamic = ctx.package_parents.has_dynamic_parents(&k)
                 || ctx.index.lookup().is_some_and(|idx| idx.def_candidates(&k, Acquire::Land).iter().any(|c| c.analysis.has_dynamic_parents(&k)));
             if dynamic {
@@ -9534,7 +9549,7 @@ impl ReducerRegistry {
             }
             let parents = crate::model::file_analysis::parents_of(&k, ctx.package_parents, ctx.index.lookup(), ctx.app_surface_consumers);
             // Depth first, left to right: Perl's default MRO.
-            stack.extend(parents.into_iter().rev());
+            stack.extend(parents.into_iter().rev().map(|p| (p, name.to_string())));
         }
         None
     }
@@ -9799,8 +9814,16 @@ fn class_defines(bag: &WitnessBag, ctx: &BagContext, att: &WitnessAttachment) ->
         || ctx.index.answering().is_some_and(|idx| idx.module_declaring_method_in_package(name, owner).is_some())
 }
 
+/// The return of the sub the class `att` asks has by importing it, where the
+/// class defines none itself.
+fn imported_callable(ctx: &BagContext, att: &WitnessAttachment) -> Option<WitnessAttachment> {
+    let WitnessAttachment::Member { owner, space, name, aspect: MemberAspect::Returns } = att else { return None };
+    let found = crate::model::file_analysis::import_run_as_method(ctx.imports, ctx.package_parents, owner, name, ctx.index.answering()?)?;
+    Some(WitnessAttachment::Member { owner: found.module, space: *space, name: found.remote, aspect: MemberAspect::Returns })
+}
+
 /// Whether the class whose return `att` asks for, or any class above it,
-/// defines the callable.
+/// has the callable: defined, or imported.
 fn defined_up_from(bag: &WitnessBag, ctx: &BagContext, rekey: fn(&WitnessAttachment, String) -> WitnessAttachment, att: &WitnessAttachment) -> bool {
     undefined_up_from(bag, ctx, rekey, att).is_none()
 }
@@ -9822,7 +9845,7 @@ fn undefined_up_from(
     let mut seen = std::collections::HashSet::new();
     let mut ask = vec![att.clone()];
     while let Some(att) = ask.pop() {
-        if class_defines(bag, ctx, &att) {
+        if class_defines(bag, ctx, &att) || imported_callable(ctx, &att).is_some() {
             return None;
         }
         let WitnessAttachment::Member { owner, .. } = &att else { continue };
@@ -10629,6 +10652,7 @@ impl ReducerRegistry {
             scopes: &no_scopes,
             symbols: SymbolTable::empty(),
             pack: &pack,
+            imports: &Default::default(),
             index: super::IndexReads::new(ctx.index.answering()),
             package_parents: &no_packages,
             app_surface_consumers: &[],

@@ -16,6 +16,7 @@ pub mod codes {
     pub const DEREF_MAY_DIE: &str = "deref-may-die";
     pub const NEVER_RUNS: &str = "never-runs";
     pub const ROLE_REQUIRES_UNFULFILLED: &str = "role-requires-unfulfilled";
+    pub const IMPORT_HIDES_METHOD: &str = "import-hides-method";
     pub const HELPER_NOT_LOADED: &str = "helper-not-loaded";
     pub const UNRESOLVED_DISPATCH: &str = "unresolved-dispatch";
     pub const UNKNOWN_HASH_KEY: &str = "unknown-hash-key";
@@ -794,6 +795,23 @@ fn collect_diagnostics_once(
                 ..Default::default()
             });
         }
+    }
+
+    // An import a method call finds ahead of the inherited method of its
+    // name, at the word that brings it (the `use` when none does).
+    for h in analysis.imports_hiding_methods(module_index) {
+        let word = analysis.refs().inside(h.span).find(|r| r.target_name == h.name);
+        diagnostics.push(Diagnostic {
+            range: span_to_range(word.map_or(h.span, |r| r.span)),
+            severity: Some(DiagnosticSeverity::WARNING),
+            code: Some(NumberOrString::String(codes::IMPORT_HIDES_METHOD.into())),
+            source: Some("perl-lsp".into()),
+            message: format!(
+                "'{name}' imported from {} hides the method {}::{name}: calling it on {} runs the import",
+                h.module, h.hidden_on, h.package, name = h.name,
+            ),
+            ..Default::default()
+        });
     }
 
     // 5f: role-requires-unfulfilled — the composer-mismatch contract

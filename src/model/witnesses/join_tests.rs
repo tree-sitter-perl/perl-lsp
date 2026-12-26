@@ -66,6 +66,7 @@ fn read(bag: &WitnessBag, point: Point) -> ReducedValue {
         scopes: &scopes,
         symbols: crate::model::file_analysis::SymbolTable::empty(),
         pack: &Default::default(),
+        imports: &Default::default(),
         index: crate::model::witnesses::IndexReads::new(None),
         package_parents: &packages,
         app_surface_consumers: &[],
