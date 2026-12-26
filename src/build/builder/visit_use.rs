@@ -1297,6 +1297,7 @@ impl<'a> Builder<'a> {
                     ConstFold::Literal(text, span) => self.write_constant_literal(&var, at, text, span),
                     ConstFold::Values(values) => self.write_constant(&var, at, values),
                     ConstFold::Partial(patterns) => self.write_partial_strings(&var, at, patterns),
+                    ConstFold::Test(test) => self.write_constant_test(&var, at, test),
                     ConstFold::Callable(callable) => self.write_constant_callable(&var, at, callable),
                 }
             }
@@ -1385,6 +1386,9 @@ impl<'a> Builder<'a> {
     fn plain_write_fold(&self, var: &str, node: Node<'a>) -> ConstFold<'a> {
         let rhs = self.assignment_rhs(node);
         if var.starts_with('@') {
+            if let Some(grep) = rhs.filter(|r| crate::cst::is_grep(crate::cst::peel_groups(*r))) {
+                return ConstFold::Test(grep);
+            }
             return ConstFold::Values(rhs.map(|r| self.extract_string_names(r)));
         }
         if !var.starts_with('$') {
@@ -1403,6 +1407,7 @@ impl<'a> Builder<'a> {
                     None => ConstFold::Partial(patterns),
                 }
             }
+            Some(right) if super::narrowing::is_test(right, self.source) => ConstFold::Test(right),
             _ => ConstFold::Values(None),
         }
     }
@@ -1729,6 +1734,8 @@ enum ConstFold<'a> {
     Values(Option<Vec<String>>),
     Partial(Vec<StringPattern>),
     Callable(Node<'a>),
+    /// An expression the variable has the truth of (`narrowing::is_test`).
+    Test(Node<'a>),
 }
 
 /// The kinds a sub or method declaration carries.

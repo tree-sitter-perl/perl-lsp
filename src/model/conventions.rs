@@ -768,12 +768,12 @@ pub fn prototype_is_unary(proto: &str) -> bool {
     matches!(prototype_slots(proto)[..], [slot] if slot != PrototypeSlot::Rest) && !block_or_glob
 }
 
-/// Whether a prototype takes a block first (`&`, `&;$`, `&@`): a parenless
+/// Whether a prototype takes a block first (`&`, `&;$`, `;&`): a parenless
 /// call's first argument written `{ … }` is then an anonymous sub, and what
 /// follows it is the rest of the arguments with no comma between
 /// (`try_ok { … } 'name'`). `proto` is the text between the parentheses.
 pub fn prototype_takes_block(proto: &str) -> bool {
-    proto.trim_start().starts_with('&')
+    proto.chars().find(|c| !c.is_whitespace() && *c != ';') == Some('&')
 }
 
 /// `use strict 'vars'` exempts these from declaration on top of the special
@@ -1179,6 +1179,18 @@ pub enum Invocant {
     /// spelling. The place rides here, on the receiver it describes, so
     /// every member ref carries it at no cost to the ones without.
     Place { name: InvocantName, place: Box<crate::model::file_analysis::Place> },
+    /// A receiver whose token can only name a class (php's `Arr::wrap`,
+    /// `parent::x`): the extractor resolved which as it minted the ref, so
+    /// typing it reads nothing else. Boxed like the other rare payloads.
+    Class(Box<SpelledClass>),
+}
+
+/// The class an [`Invocant::Class`] receiver names.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SpelledClass {
+    /// The token as written (`Arr`, `parent`).
+    pub written: InvocantName,
+    pub identity: String,
 }
 
 /// How a [`Bridged`](Invocant::Bridged) token resolves to a class. Strict
@@ -1201,6 +1213,11 @@ impl Invocant {
     /// claim — same contract as [`InvocantName::assume_canonical`]).
     pub fn assume_canonical(s: impl Into<String>) -> Self {
         Invocant::Name(InvocantName::assume_canonical(s))
+    }
+
+    /// The receiver whose token `written` names the class `identity`.
+    pub fn naming_class(written: &str, identity: String) -> Self {
+        Invocant::Class(Box::new(SpelledClass { written: InvocantName::assume_canonical(written), identity }))
     }
 
     /// The receiver the source writes as `text`: a name where one token
@@ -1229,6 +1246,7 @@ impl Invocant {
     pub fn as_name(&self) -> Option<&InvocantName> {
         match self {
             Invocant::Name(n) | Invocant::Place { name: n, .. } => Some(n),
+            Invocant::Class(c) => Some(&c.written),
             Invocant::Expr | Invocant::Bridged { .. } | Invocant::Marked(_) => None,
         }
     }
@@ -1241,7 +1259,7 @@ impl Invocant {
             Invocant::Name(n) | Invocant::Place { name: n, .. } => {
                 matches!(n.classify(), InvocantText::Bareword(_) | InvocantText::Scalar(_))
             }
-            Invocant::Expr => true,
+            Invocant::Expr | Invocant::Class(_) => true,
             Invocant::Bridged { .. } | Invocant::Marked(_) => false,
         }
     }
@@ -1250,7 +1268,7 @@ impl Invocant {
     pub fn place(&self) -> Option<&crate::model::file_analysis::Place> {
         match self {
             Invocant::Place { place, .. } => Some(place),
-            Invocant::Name(_) | Invocant::Expr | Invocant::Bridged { .. } | Invocant::Marked(_) => None,
+            Invocant::Name(_) | Invocant::Expr | Invocant::Class(_) | Invocant::Bridged { .. } | Invocant::Marked(_) => None,
         }
     }
 
