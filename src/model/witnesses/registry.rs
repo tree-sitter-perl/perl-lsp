@@ -4476,6 +4476,16 @@ fn writers_question<'q>(q: &ReducerQuery<'q>, on_own: bool) -> Option<ReducerQue
     (!on_own && q.keyed().receiver.is_some()).then(|| q.uncalled())
 }
 
+/// Whether the sub around `at` may be a method of an object of `owner`: its
+/// package is `owner`'s or one it inherits from, as far as is known.
+fn may_run_on(q: &ReducerQuery, at: Point, owner: &str) -> bool {
+    let Some(ctx) = q.context else { return true };
+    let sub = crate::model::file_analysis::owning_callable(ctx.scopes, ctx.scopes.at(at).map(|s| s.id));
+    let package = sub.and_then(|s| ctx.symbols.get(s.0 as usize)?.package.as_deref());
+    let order = class_order(q);
+    package.is_some_and(|p| order.ancestry(owner).isa(p) || !order.ancestry_closed(owner))
+}
+
 /// The list of values the call `q` entered its callable through passes, its
 /// receiver first.
 fn passed_list(q: &ReducerQuery) -> InferredType {
@@ -6761,7 +6771,9 @@ impl ReducerRegistry {
     #[allow(clippy::too_many_arguments)]
     fn written_when(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, object: &InferredType, owner: &str, w: &Witness) -> Option<InferredType> {
         use super::solver::engine::{mint_aux, AuxOp};
-        let writers = writers_question(q, object.names_invocant());
+        // The object may turn out to be the writer's own, where its method can
+        // be called on an `owner`: only where it cannot is `$self` another's.
+        let writers = writers_question(q, object.names_invocant() || may_run_on(q, w.span.start, owner));
         let writers = writers.as_ref().unwrap_or(q);
         let written = match &w.payload {
             WitnessPayload::Extend(x) => {

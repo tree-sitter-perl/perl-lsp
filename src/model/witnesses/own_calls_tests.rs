@@ -219,6 +219,18 @@ fn a_slot_another_class_writes_with_its_own_object() {
     assert_eq!(returns(&build("/w/U.pm", other), &idx, "there"), "D|…");
 }
 
+/// A write lands on the object its variable holds there, whatever the
+/// variable is given later.
+#[test]
+fn a_slot_is_written_on_the_object_held_at_the_write() {
+    let src = "package A;\nsub new { return bless {}, shift }\nsub held { my $self = shift; return $self->{held} }\n\
+        package B;\nsub new { return bless {}, shift }\nsub held { my $self = shift; return $self->{held} }\n\
+        package T;\nsub put { my $o = A->new; $o->{held} = [1]; $o = B->new; $o->{held} = 'b'; return }\n\
+        sub a { return A->new->held }\nsub b { return B->new->held }\n1;\n";
+    assert_eq!(returned(src, "a"), "Sequence<Numeric|…, unknown…>|…");
+    assert_eq!(returned(src, "b"), "String|…");
+}
+
 /// One pass asks the sub under two argument counts: the second is not
 /// answered with what the first one kept.
 #[test]
