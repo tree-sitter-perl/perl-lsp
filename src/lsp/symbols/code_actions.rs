@@ -1,5 +1,6 @@
 //! Code actions (auto-import) and pack member-operator diagnostics.
 
+use crate::model::checks::Check;
 use super::*;
 
 // ---- Code actions ----
@@ -62,62 +63,35 @@ pub(super) fn find_use_insertion_position(
     }
 }
 
-/// Diagnostic code for a member-access whose operator disagrees with the
-/// receiver's pointer depth (`p.member` on a `Box* p`). The fix is a
-/// single-token swap; `code_actions` reads `data.operator` for the
-/// replacement text and `range` for where to write it.
-const MEMBER_OP_CODE: &str = "member-access-operator";
-
 /// Mode B: the operator-mismatch diagnostics. One WARNING per
 /// `member_op_mismatches()` entry, each self-describing (range = the operator
 /// token, `data.operator` = the correct token) so the quick-fix needs no
 /// re-analysis. Language-agnostic: Perl's `MethodCall` refs carry no
 /// `member_op` (one operator), so the query is empty by construction — no gate.
-pub fn pack_member_op_diagnostics(analysis: &FileAnalysis) -> Vec<Diagnostic> {
+pub fn pack_member_op_diagnostics(analysis: &FileAnalysis) -> Vec<Finding> {
     analysis
         .member_op_mismatches()
         .into_iter()
-        .map(|m| Diagnostic {
-            range: span_to_range(m.op_span),
-            severity: Some(DiagnosticSeverity::WARNING),
-            code: Some(NumberOrString::String(MEMBER_OP_CODE.into())),
-            source: Some("perl-lsp".into()),
-            message: format!(
+        .map(|m| Finding::new(Check::MemberAccessOperator, m.op_span, DiagnosticSeverity::WARNING, format!(
                 "use `{}` here — the receiver's type requires it (you wrote `{}`)",
                 m.expected.as_str(),
                 m.typed.as_str(),
-            ),
-            data: Some(serde_json::json!({ "operator": m.expected.as_str() })),
-            ..Default::default()
-        })
+            )).with_data(serde_json::json!({ "operator": m.expected.as_str() })))
         .collect()
 }
-
-/// Diagnostic code for a member-access whose receiver is too deeply indirected
-/// for a single `.`/`->` — the fix is an expression wrap (`(*pp)->m`), not a
-/// swap, so this carries NO `data.operator` and offers no quick-fix (show-only,
-/// mirroring Mode A's stance for the ambiguous case).
-const MEMBER_OP_PEEL_CODE: &str = "member-access-peel";
 
 /// Mode B (peel half): the DEEP-receiver hints. One WARNING per
 /// `member_op_deep_accesses()` entry — the case a token swap can't express
 /// (`OP** op_p; op_p->m` needs `(*op_p)->m`). Range = the written operator; the
 /// message names the peeled receiver spelling. No auto-fix.
-pub fn pack_member_op_peel_diagnostics(analysis: &FileAnalysis) -> Vec<Diagnostic> {
+pub fn pack_member_op_peel_diagnostics(analysis: &FileAnalysis) -> Vec<Finding> {
     analysis
         .member_op_deep_accesses()
         .into_iter()
-        .map(|p| Diagnostic {
-            range: span_to_range(p.op_span),
-            severity: Some(DiagnosticSeverity::WARNING),
-            code: Some(NumberOrString::String(MEMBER_OP_PEEL_CODE.into())),
-            source: Some("perl-lsp".into()),
-            message: format!(
+        .map(|p| Finding::new(Check::MemberAccessPeel, p.op_span, DiagnosticSeverity::WARNING, format!(
                 "receiver is {}-level indirect — a single `.`/`->` can't reach its members; dereference first: `{}->`",
                 p.depth, p.wrap,
-            ),
-            ..Default::default()
-        })
+            )))
         .collect()
 }
 
@@ -126,18 +100,11 @@ pub fn pack_member_op_peel_diagnostics(analysis: &FileAnalysis) -> Vec<Diagnosti
 /// region + cutoff + honesty gates live on `FileAnalysis` (the edge-driven
 /// moved-from window, gates B/C/E); this is the thin LSP projection. Opt-in
 /// via `DiagnosticOptions.use_after_move`.
-pub fn pack_use_after_move_diagnostics(analysis: &FileAnalysis) -> Vec<Diagnostic> {
+pub fn pack_use_after_move_diagnostics(analysis: &FileAnalysis) -> Vec<Finding> {
     analysis
         .use_after_move_reads()
         .into_iter()
-        .map(|(name, span)| Diagnostic {
-            range: span_to_range(span),
-            severity: Some(DiagnosticSeverity::WARNING),
-            code: Some(NumberOrString::String("use-after-move".into())),
-            source: Some("perl-lsp".into()),
-            message: format!("use of `{name}` after `std::move` (moved-from state)"),
-            ..Default::default()
-        })
+        .map(|(name, span)| Finding::new(Check::UseAfterMove, span, DiagnosticSeverity::WARNING, format!("use of `{name}` after `std::move` (moved-from state)")))
         .collect()
 }
 
@@ -148,6 +115,12 @@ pub fn pack_diagnostics(
     module_index: &ModuleIndex,
     options: DiagnosticOptions,
 ) -> Vec<Diagnostic> {
+    reported(analysis, module_index, pack_findings(analysis, module_index, options), || {
+        pack_findings(analysis, module_index, DiagnosticOptions::every_check())
+    })
+}
+
+fn pack_findings(analysis: &FileAnalysis, module_index: &ModuleIndex, options: DiagnosticOptions) -> Vec<Finding> {
     // One resolution and one pass of answers serve every lint, as a Perl
     // file's do (`collect_diagnostics`).
     let _session = crate::model::witnesses::ResolutionSession::enter_with_receivers(module_index);
@@ -165,7 +138,7 @@ pub fn pack_diagnostics(
     if options.use_after_move {
         diags.extend(pack_use_after_move_diagnostics(analysis));
     }
-    super::diagnostics::in_readable_text(analysis, diags)
+    diags
 }
 
 pub fn code_actions(
@@ -176,100 +149,88 @@ pub fn code_actions(
     let mut actions = Vec::new();
 
     for diag in diagnostics {
-        // Member-access operator swap: replace the operator token (the
-        // diagnostic's range) with the correct one (`data.operator`).
-        if matches!(&diag.code, Some(NumberOrString::String(s)) if s == MEMBER_OP_CODE) {
-            if let Some(op) = diag.data.as_ref().and_then(|d| d.get("operator")).and_then(|v| v.as_str()) {
+        match check_of(diag) {
+            Some(Check::MemberAccessOperator) => actions.extend(make_operator_swap_action(uri, diag)),
+            Some(Check::OptionalDeref | Check::UncheckedIndex | Check::UncheckedKey) => {
+                actions.extend(make_optional_guard_action(uri, diag));
+            }
+            Some(Check::UnresolvedFunction) => actions.extend(make_import_actions(analysis, uri, diag)),
+            _ => {}
+        }
+    }
+
+    actions
+}
+/// Replace the operator token (the diagnostic's range) with the one the
+/// receiver's type needs (`data.operator`).
+fn make_operator_swap_action(uri: &Url, diag: &Diagnostic) -> Option<CodeActionOrCommand> {
+    let op = diag.data.as_ref()?.get("operator")?.as_str()?;
+    let mut changes = HashMap::new();
+    changes.insert(uri.clone(), vec![TextEdit { range: diag.range, new_text: op.to_string() }]);
+    Some(CodeActionOrCommand::CodeAction(CodeAction {
+        title: format!("Change to `{}`", op),
+        kind: Some(CodeActionKind::QUICKFIX),
+        diagnostics: Some(vec![diag.clone()]),
+        edit: Some(WorkspaceEdit { changes: Some(changes), ..Default::default() }),
+        is_preferred: Some(true),
+        ..Default::default()
+    }))
+}
+
+/// Bring an unresolved function in: add it to the `use` that already names
+/// its module, or write a `use` for each module that exports it.
+fn make_import_actions(analysis: &FileAnalysis, uri: &Url, diag: &Diagnostic) -> Vec<CodeActionOrCommand> {
+    let mut actions = Vec::new();
+    let Some(data) = &diag.data else { return actions };
+    let Some(func_name) = data.get("function").and_then(|v| v.as_str()) else { return actions };
+
+    // Case 1: Already-imported module — add function to existing qw() list
+    if let Some(module_name) = data.get("module").and_then(|v| v.as_str()) {
+        return make_add_to_qw_action(analysis, uri, diag, module_name, func_name).into_iter().collect();
+    }
+
+    // Case 2: New import — add `use Module qw(func);` statement
+    if let Some(modules) = data.get("modules").and_then(|v| v.as_array()) {
+        let diag_point = position_to_point(diag.range.start);
+        let mut insert_pos = find_use_insertion_position(analysis, diag_point, None);
+        // If position is after the diagnostic, fall back to nearest import/package above
+        if insert_pos.line > diag.range.start.line {
+            let last_import_above = analysis.imports.iter().rev()
+                .find(|imp| imp.span.start.row < diag_point.row);
+            if let Some(imp) = last_import_above {
+                insert_pos = Position { line: imp.span.end.row as u32 + 1, character: 0 };
+            } else {
+                let last_pkg_above = analysis.symbols().every().rev()
+                    .find(|s| matches!(s.kind, FaSymKind::Package | FaSymKind::Class) && s.selection_span.start.row < diag_point.row);
+                if let Some(pkg) = last_pkg_above {
+                    insert_pos = Position { line: pkg.selection_span.start.row as u32 + 1, character: 0 };
+                }
+            }
+        }
+        for (i, module_val) in modules.iter().enumerate() {
+            if let Some(module_name) = module_val.as_str() {
+                let new_text = format!("use {} qw({});\n", module_name, func_name);
+                let edit = TextEdit {
+                    range: Range {
+                        start: insert_pos,
+                        end: insert_pos,
+                    },
+                    new_text,
+                };
                 let mut changes = HashMap::new();
-                changes.insert(uri.clone(), vec![TextEdit { range: diag.range, new_text: op.to_string() }]);
+                changes.insert(uri.clone(), vec![edit]);
+
                 actions.push(CodeActionOrCommand::CodeAction(CodeAction {
-                    title: format!("Change to `{}`", op),
+                    title: format!("Add 'use {} qw({})'", module_name, func_name),
                     kind: Some(CodeActionKind::QUICKFIX),
                     diagnostics: Some(vec![diag.clone()]),
-                    edit: Some(WorkspaceEdit { changes: Some(changes), ..Default::default() }),
-                    is_preferred: Some(true),
+                    edit: Some(WorkspaceEdit {
+                        changes: Some(changes),
+                        ..Default::default()
+                    }),
+                    is_preferred: Some(i == 0 && modules.len() == 1),
                     ..Default::default()
                 }));
-            }
-            continue;
-        }
-        // D2 guard-insertion quick-fix.
-        if matches!(&diag.code, Some(NumberOrString::String(s)) if [super::diagnostics::codes::OPTIONAL_DEREF, super::diagnostics::codes::UNCHECKED_INDEX, super::diagnostics::codes::UNCHECKED_KEY].contains(&s.as_str())) {
-            if let Some(action) = make_optional_guard_action(uri, diag) {
-                actions.push(action);
-            }
-            continue;
-        }
-
-        let code_matches = matches!(
-            &diag.code,
-            Some(NumberOrString::String(s)) if s == "unresolved-function"
-        );
-        if !code_matches {
-            continue;
-        }
-        let data = match &diag.data {
-            Some(d) => d,
-            None => continue,
-        };
-        let func_name = match data.get("function").and_then(|v| v.as_str()) {
-            Some(f) => f,
-            None => continue,
-        };
-
-        // Case 1: Already-imported module — add function to existing qw() list
-        if let Some(module_name) = data.get("module").and_then(|v| v.as_str()) {
-            if let Some(action) =
-                make_add_to_qw_action(analysis, uri, diag, module_name, func_name)
-            {
-                actions.push(action);
-            }
-            continue;
-        }
-
-        // Case 2: New import — add `use Module qw(func);` statement
-        if let Some(modules) = data.get("modules").and_then(|v| v.as_array()) {
-            let diag_point = position_to_point(diag.range.start);
-            let mut insert_pos = find_use_insertion_position(analysis, diag_point, None);
-            // If position is after the diagnostic, fall back to nearest import/package above
-            if insert_pos.line > diag.range.start.line {
-                let last_import_above = analysis.imports.iter().rev()
-                    .find(|imp| imp.span.start.row < diag_point.row);
-                if let Some(imp) = last_import_above {
-                    insert_pos = Position { line: imp.span.end.row as u32 + 1, character: 0 };
-                } else {
-                    let last_pkg_above = analysis.symbols().every().rev()
-                        .find(|s| matches!(s.kind, FaSymKind::Package | FaSymKind::Class) && s.selection_span.start.row < diag_point.row);
-                    if let Some(pkg) = last_pkg_above {
-                        insert_pos = Position { line: pkg.selection_span.start.row as u32 + 1, character: 0 };
-                    }
-                }
-            }
-            for (i, module_val) in modules.iter().enumerate() {
-                if let Some(module_name) = module_val.as_str() {
-                    let new_text = format!("use {} qw({});\n", module_name, func_name);
-                    let edit = TextEdit {
-                        range: Range {
-                            start: insert_pos,
-                            end: insert_pos,
-                        },
-                        new_text,
-                    };
-                    let mut changes = HashMap::new();
-                    changes.insert(uri.clone(), vec![edit]);
-
-                    actions.push(CodeActionOrCommand::CodeAction(CodeAction {
-                        title: format!("Add 'use {} qw({})'", module_name, func_name),
-                        kind: Some(CodeActionKind::QUICKFIX),
-                        diagnostics: Some(vec![diag.clone()]),
-                        edit: Some(WorkspaceEdit {
-                            changes: Some(changes),
-                            ..Default::default()
-                        }),
-                        is_preferred: Some(i == 0 && modules.len() == 1),
-                        ..Default::default()
-                    }));
-                }
             }
         }
     }
