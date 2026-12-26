@@ -100,7 +100,7 @@ residuals, or (d) explicitly out of scope. Nothing is unaccounted for.
 | `prompt-type-inference-residual.md` Parts 3, 4 | Queued after Epic 4 (same engine, QA pulls decide) |
 | `prompt-type-inference-residual.md` Part 5c residuals (prefetch, `join =>` keys) | Queued; natural follow-on to Epic 2 |
 | `prompt-type-inference-residual.md` Part 7 (Rhai reducers) | **Parked**: wants a second concrete consumer beyond route aggregation |
-| Magic tokens, the cst/conventions backlog | **Landed** (Epic 5, retired 2026-11-19): `__PACKAGE__` / `__SUB__` / `__FILE__` / `__LINE__` are expression witnesses (`adr/bag-canonical.md`); the cst seams are `cst::string_value`, `cst::is_positional_receiver`, `FileAnalysis::invocant_text_type`. The raw-CST long tail and the unbuilt `typed_node!` wrappers are a strangler rule in `PARKED.md` |
+| Magic tokens, the cst/conventions backlog | **Landed** (Epic 5, retired 2026-11-19): `__PACKAGE__` / `__SUB__` / `__FILE__` / `__LINE__` are expression witnesses (`adr/bag-canonical.md`); the cst seams are `cst::string_value`, `cst::is_positional_receiver`, `FileAnalysis::written_receiver_type`. The raw-CST long tail and the unbuilt `typed_node!` wrappers are a strangler rule in `PARKED.md` |
 | `prompt-ref-provenance.md` | **Epic 6** — `Ref.folded_from` and override scoping LANDED; the import-list pin, package→file rename and the override negative pin remain |
 | `prompt-cli-tools.md` — diagnostic framework | **Epic 7** |
 | `prompt-config-schema.md` | **Epic 7** (its named forcing function) |

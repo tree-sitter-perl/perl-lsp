@@ -26,6 +26,9 @@ impl<'a> Builder<'a> {
         // What a `local` gives back lands where its block is left, not where
         // the source writes it.
         let given_back = std::mem::take(&mut self.given_back);
+        // Whoever holds a reference to an array or hash (`f(\%h)`) may write
+        // it at any time from then on: a part write to a later-running body.
+        let handed_on = std::mem::take(&mut self.handed_on);
         // A call's write lands in the variable as a weak arm at the call
         // (`record_call_out_write`) and joins as any rebind does.
         let call_writes = std::mem::take(&mut self.call_writes);
@@ -92,7 +95,7 @@ impl<'a> Builder<'a> {
             // where its expression does.
             let hoisted = self.syntax.parent(body).is_some_and(|d| d.field(Field::Name).is_some());
             let made_before = self.syntax.parent(body).and_then(|made| self.syntax.parent(made)).and_then(|around| self.runs_before(around)).map(|s| s.start);
-            walk.body(node_to_span(body), !body.has_error(), hoisted, made_before);
+            walk.body(body, hoisted, made_before);
             gates.extend(walk.walk(super::control::statements_of(body), source, &gate));
         }
         let mut view = walk.finish();
@@ -142,7 +145,7 @@ impl<'a> Builder<'a> {
             })
             // A part write stores no whole value: past a later-running
             // body the variable may be what the write left.
-            .chain(parts.iter().map(|p| (p.node, &p.var_text, crate::cst::assignment_write_point(self.syntax, p.node))).chain(given_back.iter().map(|(n, var, lands)| (*n, var, *lands))).filter_map(|(node, var, at)| {
+            .chain(parts.iter().map(|p| (p.node, &p.var_text, crate::cst::assignment_write_point(self.syntax, p.node))).chain(given_back.iter().map(|(n, var, lands)| (*n, var, *lands))).chain(handed_on.iter().map(|(n, var)| (*n, var, node_to_span(*n).end))).filter_map(|(node, var, at)| {
                 let scope = self.scope_of(node);
                 match self.binding_of(var, at, scope).0 {
                     Binding::Lexical(sym) => Some(BoundWrite { sym, at, scope, target: None, reassigns: false, value: None, part: true }),
@@ -181,7 +184,7 @@ impl<'a> Builder<'a> {
         let mut proofs: Proofs<'_> = HashMap::new();
         for p in &untaken {
             let disturbed = |over: Span| self.place_disturbed(self.place_disturbances.as_ref(), &p.place, &p.key_vars, p.scope, p.of.end, over);
-            if !crate::model::file_analysis::still_proved(&p.since, disturbed) {
+            if !crate::model::file_analysis::still_proved(&p.since, disturbed) || p.held.as_ref().is_some_and(|h| !self.held_stands(h, &p.place)) {
                 continue;
             }
             proofs.entry(p.of).or_default().entry(&p.place).or_insert(&p.payload);
@@ -459,8 +462,9 @@ fn contains(outer: Span, inner: Span) -> bool {
 }
 
 impl<'a> Builder<'a> {
-    /// Every assignment and increment with each variable it rebinds: a list
-    /// assignment rebinds each variable it lists (`($c, $x) = f()`).
+    /// Every assignment, increment and `bless` with each variable it gives a
+    /// new value: a list assignment rebinds each variable it lists (`($c, $x)
+    /// = f()`).
     pub(super) fn variable_write_sites(&self) -> Vec<(Node<'a>, String)> {
         self.syntax
             .file_nodes_of_kind(&[Kind::AssignmentExpression, Kind::PostincExpression, Kind::PreincExpression])
@@ -481,6 +485,7 @@ impl<'a> Builder<'a> {
                 };
                 vars.into_iter().map(move |var| (n, var))
             })
+            .chain(self.blesses_of_variables.iter().cloned())
             .collect()
     }
 }

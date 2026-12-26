@@ -718,6 +718,8 @@ pub(super) fn collect_direct(
         TargetKind::Handler { owner, name, qualifier } => (owner, name, qualifier),
         _ => return,
     };
+    // The sites of one file share most of what types their receivers.
+    let _pass = analysis.query_pass(module_index);
     let wanted = HandlerKey { owner, name, qualifier: qualifier.as_deref() };
     // A handler's name can be folded from a variable or a constant
     // (`$obj->on($evt)`, `on(EVT)`): a reference, but no literal name token.
