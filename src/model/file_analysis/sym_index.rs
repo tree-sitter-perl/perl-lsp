@@ -34,7 +34,7 @@ impl FileAnalysis {
         cls: &str,
     ) -> Vec<&'a Symbol> {
         let mut found: Vec<&Symbol> = own.chain(unpackaged.filter(|s| self.symbol_in_class(s.id, cls))).collect();
-        found.sort_unstable_by_key(|s| s.id);
+        found.sort_unstable_by_key(|s| (s.flags.stands_behind(), s.id));
         found
     }
 
