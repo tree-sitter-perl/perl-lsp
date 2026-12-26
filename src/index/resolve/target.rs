@@ -3,6 +3,8 @@
 //! the per-feature policy those types carry (rename scope/options, group
 //! member rename rules).
 use super::*;
+use crate::model::file_analysis::ClassSet;
+use std::sync::Arc;
 
 /// How a method that participates in an inheritance hierarchy is scoped for
 /// references + rename — `initializationOptions.rename.overrideScope`.
@@ -13,7 +15,7 @@ use super::*;
 /// * `Dispatch` — precise: only the cursor's own definition + the call sites
 ///   that dispatch to *that* definition (incl. `SUPER::` calls targeting it),
 ///   leaving sibling overrides untouched.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum OverrideScope {
     #[default]
@@ -40,23 +42,23 @@ pub struct RenameOptions {
 }
 
 /// Identifies what we're collecting references to.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TargetRef {
     pub name: String,
     /// The ORIGIN file's name spellings — what its keys are computed with.
     pub names: crate::model::file_analysis::NameSpellings,
     pub kind: TargetKind,
     /// Override-fan-out scope for callable (`Sub`/`Method`) targets — read by
-    /// `collect_from_analysis` to pick family-membership (Hierarchy) vs
+    /// `sites` to pick family-membership (Hierarchy) vs
     /// dispatch-chain (Dispatch) matching. Irrelevant for other kinds.
     pub scope: OverrideScope,
     /// For a `Method` target, the inheritance rename-chain
     /// `[cursor_class, ..., defining_class]` computed ONCE from the
     /// originating analysis (the only file that knows the cursor class's
     /// parents). A `sub NAME` declaration in ANY class on this set is a
-    /// declaration of the same callable — see `symbol_defines_target`.
+    /// declaration of the same callable (`sites::Declared::declares`).
     /// Empty for non-Method kinds (their decl match is the strict scope).
-    pub method_classes: Vec<String>,
+    pub method_classes: ClassSet,
     /// Whether the target's defining symbol is an enum-constant shape — a
     /// name C hoists into the enclosing scope, so BARE unresolved reads
     /// (`case OP_SCOPE:`) are legitimate uses. False for receiver-reached
@@ -77,18 +79,18 @@ pub struct TargetRef {
     /// that define this target AS THE ORIGIN FILE SEES IT (the origin itself,
     /// candidates in its include closure, and candidates whose closure reaches
     /// back to the origin — the header-decl ↔ TU-def link). The backward match
-    /// side (`collect_from_analysis`) accepts a name match in a scanned file
+    /// side (`refs::Gate`) accepts a name match in a scanned file
     /// only when that file can see one of these — the same include-closure
     /// visibility forward resolution (`ScopedLookup`) applies, so gd and gr
     /// stay mirrored on the SAME key: name + visibility. Empty = no gate
     /// (every Perl target: Perl identity is package/sigil, not closure).
-    pub def_paths: Vec<String>,
+    pub def_paths: Arc<Vec<String>>,
     /// For a constructor target, the classes whose constructions may run
     /// it: the class declaring it and its descendants. A construction's
     /// reference is keyed by the class it spells, never by the constructor
     /// (`RefKind::MethodCall::constructs`), so these are where its sites
     /// are retrieved. Empty for every other target.
-    pub constructed_classes: Vec<String>,
+    pub constructed_classes: ClassSet,
 }
 
 impl TargetRef {
@@ -112,19 +114,14 @@ impl TargetRef {
         // Where a construction is keyed by the class it spells, a
         // constructor's sites sit under its class and every descendant
         // that may inherit it, never under its own name.
-        let mut constructed_classes = Vec::new();
+        let mut constructed_classes = ClassSet::default();
         if crate::model::conventions::conventions_of(&origin.language).construction == ConstructionKey::Class {
             let constructor = origin
                 .constructor_of(&class, module_index)
                 .filter(|(_, ctor)| *ctor == name)
                 .map(|(defining, _)| defining);
             if let Some(defining) = constructor {
-                constructed_classes = origin.owned_accessor_family(&defining, module_index);
-                for c in &method_classes {
-                    if !constructed_classes.contains(c) {
-                        constructed_classes.push(c.clone());
-                    }
-                }
+                constructed_classes = origin.owned_accessor_family(&defining, module_index).union(&method_classes);
             }
         }
         TargetRef {
@@ -133,7 +130,7 @@ impl TargetRef {
             kind: TargetKind::Method { class },
             method_classes,
             scope,
-            def_paths: Vec::new(),
+            def_paths: Arc::default(),
             bare_constant: false,
             member_kind,
             constructed_classes,
@@ -159,6 +156,24 @@ impl TargetRef {
         keys
     }
 
+    /// This target spelled as every member of its override family spells it:
+    /// under Hierarchy the family is what a site is judged by, and a class in
+    /// it adds nothing. A sub's own package still does where a file can hold
+    /// it unattributed (`sites::Space::Relative`), which takes a closure.
+    pub(super) fn as_family(&self) -> TargetRef {
+        let mut family = self.clone();
+        if self.scope == OverrideScope::Hierarchy {
+            if let Some(any) = self.method_classes.iter().next() {
+                match &mut family.kind {
+                    TargetKind::Method { class } if self.method_classes.contains(class) => *class = any.clone(),
+                    TargetKind::Sub { package: Some(p) } if self.def_paths.is_empty() && self.method_classes.contains(p) => *p = any.clone(),
+                    _ => {}
+                }
+            }
+        }
+        family
+    }
+
     /// Build a `Method` target for a class-OWNED synthesized accessor (a Moo
     /// `has` reader, a DBIC column/relationship accessor). Its override family
     /// is `owned_accessor_family` — the owning class and its descendants only,
@@ -182,10 +197,10 @@ impl TargetRef {
             kind: TargetKind::Method { class },
             method_classes,
             scope: OverrideScope::Hierarchy,
-            def_paths: Vec::new(),
+            def_paths: Arc::default(),
             bare_constant: false,
             member_kind: Some(member_kind),
-            constructed_classes: Vec::new(),
+            constructed_classes: ClassSet::default(),
         }
     }
 
@@ -206,12 +221,12 @@ impl TargetRef {
             name,
             names: names.clone(),
             kind,
-            method_classes: Vec::new(),
+            method_classes: ClassSet::default(),
             scope: OverrideScope::default(),
-            def_paths: Vec::new(),
+            def_paths: Arc::default(),
             bare_constant: false,
             member_kind: None,
-            constructed_classes: Vec::new(),
+            constructed_classes: ClassSet::default(),
         }
     }
 
@@ -268,7 +283,7 @@ impl TargetRef {
                         module_index,
                         scope,
                     ),
-                    None => Vec::new(),
+                    None => ClassSet::default(),
                 };
                 // Function targets keep empty def_paths HERE: a Sub cursor
                 // is language-neutral (Perl subs mint the same RenameKind)
@@ -284,10 +299,10 @@ impl TargetRef {
                     kind: TargetKind::Sub { package },
                     method_classes,
                     scope,
-                    def_paths: Vec::new(),
+                    def_paths: Arc::default(),
                     bare_constant: false,
                     member_kind: Some(MemberKind::CALLABLE),
-                    constructed_classes: Vec::new(),
+                    constructed_classes: ClassSet::default(),
                 }
             }
             RenameKind::Method { name, class, member } => {
@@ -365,7 +380,7 @@ impl MemberRename {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum TargetKind {
     /// An `our` (package-global) variable. `package` is the declaring
     /// package; `target.name` is the sigil-bearing name (`$debug`). Unlike a

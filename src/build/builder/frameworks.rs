@@ -135,29 +135,34 @@ impl<'a> Builder<'a> {
     /// The per-Symbol answer + provenance is published separately by
     /// `record_framework_accessor_witness`. No-op when `current_package`
     /// is unset (file-scoped accessors have no class slot).
+    ///
+    /// Held until every declaration of the name is known
+    /// (`publish_accessor_unions`): a `has` another declaration replaced says
+    /// nothing of the class's member.
     pub(super) fn publish_class_accessor_union(
         &mut self,
-        name: &str,
+        getter: SymbolId,
         branches: Vec<(crate::model::witnesses::ArgGuard, crate::model::witnesses::ReturnExpr)>,
     ) {
-        if branches.is_empty() {
-            return;
+        if !branches.is_empty() {
+            self.accessor_unions.push((getter, branches));
         }
-        let Some(class) = self.current_package.clone() else { return };
-        let zero = Span {
-            start: Point { row: 0, column: 0 },
-            end: Point { row: 0, column: 0 },
-        };
-        self.push_witness(crate::model::witnesses::Witness {
-            attachment: crate::model::witnesses::WitnessAttachment::returns_of(class, name.to_string()),
-            source: crate::model::witnesses::WitnessSource::Builder(
-                "framework_accessor_returnexpr".into(),
-            ),
-            payload: crate::model::witnesses::WitnessPayload::ReturnExpr(
-                crate::model::witnesses::ReturnExpr::UnionOnArgs { branches },
-            ),
-            span: zero,
-        });
+    }
+
+    pub(super) fn publish_accessor_unions(&mut self) {
+        use crate::model::witnesses::{ReturnExpr, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        let zero = Span { start: Point { row: 0, column: 0 }, end: Point { row: 0, column: 0 } };
+        for (getter, branches) in std::mem::take(&mut self.accessor_unions) {
+            let getter = &self.symbols[getter.0 as usize];
+            let Some(class) = getter.package.clone().filter(|_| !getter.flags.stands_behind()) else { continue };
+            let member = WitnessAttachment::returns_of(class, getter.name.clone());
+            self.push_witness(Witness {
+                attachment: member,
+                source: WitnessSource::Builder("framework_accessor_returnexpr".into()),
+                payload: WitnessPayload::ReturnExpr(ReturnExpr::UnionOnArgs { branches }),
+                span: zero,
+            });
+        }
     }
 
     /// Record a framework-synthesized accessor's per-Symbol answer
@@ -533,7 +538,7 @@ impl<'a> Builder<'a> {
                     // class-scoped union (its name doesn't collide
                     // with the getter's).
                     if let Some(t) = return_type.clone() {
-                        self.publish_class_accessor_union(name, vec![(crate::model::witnesses::ArgGuard::Any, t)]);
+                        self.publish_class_accessor_union(getter_id, vec![(crate::model::witnesses::ArgGuard::Any, t)]);
                     }
                 }
             }
@@ -649,7 +654,7 @@ impl<'a> Builder<'a> {
                         crate::model::witnesses::ReturnExpr::Receiver,
                     );
                     self.publish_class_accessor_union(
-                        name,
+                        getter_id,
                         getter_arm.into_iter().chain(std::iter::once(writer_arm)).collect(),
                     );
                 }
