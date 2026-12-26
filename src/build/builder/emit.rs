@@ -1624,25 +1624,28 @@ impl<'a> Builder<'a> {
         for call in std::mem::take(&mut self.gate_calls) {
             self.emit_expr_witness(call);
         }
-        let queued = std::mem::take(&mut self.unresolved_expr_nodes);
         let classes = self.classes_spelled();
-        for node in queued {
-            // A later pass may have emitted the node since it queued (a gate
-            // names its call once every sub is declared).
-            let span = node_to_span(node);
-            if self.has_expression_witness(span) {
-                continue;
+        // A call's payload emits its arguments, which may queue in their turn.
+        let mut tried = std::collections::HashSet::new();
+        while !self.unresolved_expr_nodes.is_empty() {
+            for node in std::mem::take(&mut self.unresolved_expr_nodes) {
+                // A later pass may have emitted the node since it queued (a gate
+                // names its call once every sub is declared).
+                let span = node_to_span(node);
+                if !tried.insert(node.id()) || self.has_expression_witness(span) {
+                    continue;
+                }
+                let Some(payload) = self.expr_payload(node).or_else(|| self.imported_call_payload(node, &classes))
+                else {
+                    continue;
+                };
+                self.push_witness(Witness {
+                    attachment: WitnessAttachment::Expr(span),
+                    source: WitnessSource::Builder("expression".into()),
+                    payload,
+                    span,
+                });
             }
-            let Some(payload) = self.expr_payload(node).or_else(|| self.imported_call_payload(node, &classes))
-            else {
-                continue;
-            };
-            self.push_witness(Witness {
-                attachment: WitnessAttachment::Expr(span),
-                source: WitnessSource::Builder("expression".into()),
-                payload,
-                span,
-            });
         }
     }
 

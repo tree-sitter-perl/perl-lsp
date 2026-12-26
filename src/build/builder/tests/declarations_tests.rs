@@ -67,6 +67,25 @@ fn a_call_above_a_later_declaration_runs_the_later_one() {
     }
 }
 
+/// A call's arguments are read with it wherever its sub is written, also
+/// in half-typed text, where nothing else visits them.
+#[test]
+fn a_call_in_a_calls_arguments_is_the_sub_it_names() {
+    let idx = ModuleIndex::new_for_test();
+    let lib = build_fa("package Lib;\nuse Exporter 'import';\nour @EXPORT_OK = qw(conf);\nsub conf { return { host => 'h' } }\n1;\n");
+    idx.register_workspace_module("/tmp/declarations_nested_call_lib.pm".into(), Arc::new(lib));
+    for src in [
+        "use Lib qw(conf);\nmy $v = near(conf());\nsub near { my ($x) = @_; return $x }\n",
+        "use Lib qw(conf); sub near { my ($x) = @_; return $x }\n        near(conf())->{\n",
+    ] {
+        let mut fa = build_fa(src);
+        fa.enrich_imported_types_with_keys(Some(&idx));
+        let call = Span { start: Point::new(1, 8), end: Point::new(1, 20) };
+        let t = fa.expr_type_at_span(call, Some(&idx));
+        assert_eq!(t.as_ref().map(format_type_shape).as_deref(), Some("{ host: String }"), "{src}");
+    }
+}
+
 /// One `has` mints a getter and a writer under one name: neither replaces
 /// the other.
 #[test]
