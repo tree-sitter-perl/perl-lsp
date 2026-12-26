@@ -28,23 +28,38 @@ impl Backend {
     /// onto the blocking pool and runs `f` there. Handlers snapshot their
     /// open-doc state (`Arc<FileAnalysis>`, text, language) BEFORE calling —
     /// the guard discipline on `Document::analysis` is unchanged.
-    pub(super) async fn run_query<T, F>(&self, f: F) -> Result<T>
+    ///
+    /// `policy` is what the verb owes its reader. All but an `Interactive`
+    /// verb's reads wait for each dependency they miss, up to the policy's
+    /// limit: a call whose type comes through a class still loading would
+    /// otherwise drop out of the answer without a word.
+    pub(super) async fn run_query<T, F>(&self, policy: WaitPolicy, f: F) -> Result<T>
     where
         F: FnOnce(&QueryCx) -> T + Send + 'static,
         T: Send + 'static,
     {
+        let limit = std::time::Duration::from_millis(self.wait_cap(policy));
         let cx = QueryCx {
             open_docs: Arc::clone(&self.open_docs),
             module_index: Arc::clone(&self.module_index),
         };
-        tokio::task::spawn_blocking(move || {
+        let (answer, missed) = tokio::task::spawn_blocking(move || {
             // One answer memo per request: every reader the verb runs asks
             // the same cross-file key owners (`docs/adr/answer-memo.md`).
             let _answers = crate::model::witnesses::FoldMemoScope::for_request(cx.lookup());
-            f(&cx)
+            if policy == WaitPolicy::Interactive {
+                (f(&cx), Vec::new())
+            } else {
+                cx.index().waiting_for(limit, || f(&cx))
+            }
         })
-            .await
-            .map_err(|_| tower_lsp::jsonrpc::Error::internal_error())
+        .await
+        .map_err(|_| tower_lsp::jsonrpc::Error::internal_error())?;
+        if !missed.is_empty() {
+            log::debug!("answered without {}", missed.join(", "));
+            self.fell_short(policy, Missing::Dependencies).await?;
+        }
+        Ok(answer)
     }
 }
 

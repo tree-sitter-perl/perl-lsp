@@ -2228,3 +2228,26 @@ fn a_test_that_decides_still_says_so_past_a_write() {
     // … and where it failed, the last may not have.
     assert_eq!(reads_of_o("if ($x && ($o = P2->new)) { 1 } else { $o->r1; f($o); }"), ["P2|…"]);
 }
+
+/// A false value is no reference: past `$o = 5 if $o` the hash `$o` held is
+/// gone whichever way the test went, however it is spelled. An object may be
+/// the class's name and an empty array is false, so those stay.
+#[test]
+fn a_failed_truth_test_drops_the_references() {
+    let fa = build_fa(
+        "package A;
+sub new { bless {}, shift }
+sub postfix { my $o = {}; $o = 5 if $o; return $o }
+sub block { my $o = []; if ($o) { $o = 5 } return $o }
+sub word { my $o = sub { 1 }; $o and $o = 5; return $o }
+sub other { my $o = {}; if (!$o) { return $o } return 5 }
+sub object { my $o = A->new; $o = 5 if $o; return $o }
+sub list { my @l = f(); if (!@l) { return \\@l } return 5 }
+",
+    );
+    let cases = [("postfix", "Numeric"), ("block", "Numeric"), ("word", "Numeric"), ("other", "Numeric"), ("object", "Numeric|A"), ("list", "ArrayRef|Numeric")];
+    for (sub, want) in cases {
+        let got = fa.sub_return_type_at_arity(sub, None).as_ref().map(crate::model::file_analysis::format_inferred_type);
+        assert_eq!(got.as_deref(), Some(want), "{sub}");
+    }
+}

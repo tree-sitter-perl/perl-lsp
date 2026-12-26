@@ -111,3 +111,30 @@ fn a_value_no_file_types_comes_out_of_the_test_that_stored_it() {
     let body = "my $over;\nunless ($c and $over = z($c)) { return }\nmy $t = $over->[1]{t};\nmy $s = $over->[1]{s};";
     assert_eq!(read("$over->[1]{", body, "$over->[1]"), "HashRef|…");
 }
+
+/// Each push's kind and place, past more pushes and reads than a read keeps
+/// spelled out.
+#[test]
+fn a_long_list_pushed_onto_keeps_every_slot() {
+    let body = |value: &str| format!("my @l;\n{}push @l, {value};\nk($l[10]);", "push @l, 1; k($l[0]);\n".repeat(10));
+    assert_eq!(read("$h{", &body("'a'"), "$l[10]"), "String");
+    assert_eq!(read("$h{", &body("[]"), "$l[10]"), "ArrayRef");
+    assert_eq!(read("$h{", &format!("{}\nk($l[9]);", body("'a'")), "$l[9]"), "Numeric");
+}
+
+/// More right sides land in the one slot than a union keeps kinds: they are
+/// typed there, and the kinds that agree are one.
+#[test]
+fn a_slot_many_computed_writes_reach_holds_their_kinds() {
+    let body = |last: &str| format!("my %h;\n{}$h{{$k}} = {last};\nk($h{{x}});", "$h{$k} = lc $c;\n".repeat(8));
+    assert_eq!(read("$h{", &body("lc $c"), "$h{x}"), "Hopefully<String>");
+    assert_eq!(read("$h{", &body("[]"), "$h{x}"), "Hopefully<ArrayRef|String>");
+}
+
+/// A write through a computed key reaches the names that share the value,
+/// and none that took a copy before it was made.
+#[test]
+fn a_computed_write_shows_through_a_shared_name_only() {
+    assert_eq!(read("$h{", "my $p = {}; my $q = $p; my $r = { %$p };\n$p->{$k} = 'a';\nk($q->{x});", "$q->{x}"), "Hopefully<String>");
+    assert_eq!(read("$h{", "my $p = {}; my $q = $p; my $r = { %$p };\n$p->{$k} = 'a';\nk($r->{x});", "$r->{x}"), "Undef");
+}

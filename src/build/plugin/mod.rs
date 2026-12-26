@@ -1183,7 +1183,7 @@ pub struct RefTagFunction {
 /// it: `package Types::Standard; sub ArrayRef(;$);` for a sub built at
 /// import, or one written in C. A file that `use`s the module parses a
 /// parenless call of the sub by its prototype, unless it declares a sub of
-/// that name itself. Text that says anything else never becomes a stub, so a
+/// that name itself; a call by the sub's full name needs no `use`. Text that says anything else never becomes a stub, so a
 /// plugin that writes it is refused where it is decoded.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
@@ -1197,6 +1197,8 @@ pub struct Stub {
 pub struct StubSub {
     pub package: String,
     pub name: String,
+    /// `package::name`, as a call from any file may spell it.
+    pub full_name: String,
     pub prototype: String,
 }
 
