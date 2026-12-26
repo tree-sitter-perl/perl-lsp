@@ -484,6 +484,8 @@ spelled! {
         /// (`last OUTER`): a jump with a name leaves the nearest construct
         /// carrying it.
         Label = "label",
+        /// A statement a `goto` lands on by the name it carries (`label`).
+        Landing = "landing",
         /// How many enclosing constructs a jump leaves (php's `break 2`).
         Levels = "levels",
         /// The statement a position's chain is, where that is not the node
@@ -709,6 +711,14 @@ impl ReceiverCap {
     /// The token's value, given the class it resolves to.
     pub fn value(self, class: String) -> crate::model::witnesses::WitnessPayload {
         class_by_site(class, self == ReceiverCap::Called).value()
+    }
+
+    /// Whether the token names the same class whoever runs the code.
+    pub fn is_one_class(self) -> bool {
+        match self {
+            ReceiverCap::Class | ReceiverCap::Enclosing | ReceiverCap::Super | ReceiverCap::Declared => true,
+            ReceiverCap::Called => false,
+        }
     }
 }
 
