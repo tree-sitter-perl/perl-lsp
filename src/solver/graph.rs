@@ -1030,6 +1030,10 @@ pub struct Core {
     pub held: u64,
     pub unknown: N,
     pub hope: N,
+    /// The key of a map a list is (`rest_takes`): here from the start, as
+    /// the other marks are, since a join asks whether a rest is under it and
+    /// may be the first to meet a list.
+    numeric: N,
     pub undef: N,
 }
 
@@ -2092,6 +2096,7 @@ impl Core {
             held: 0,
             unknown: 0,
             hope: 0,
+            numeric: 0,
             undef: 0,
         };
         s.bottom = s.done(Val::default());
@@ -2101,6 +2106,7 @@ impl Core {
         s.unknown = s.done(Val { open: true, ..Val::default() });
         s.hope = s.done(Val { abs: Abs::Unproven, ..Val::default() });
         s.undef = s.done(Val { abs: Abs::MaybeUndef, ..Val::default() });
+        s.numeric = s.atom("Numeric");
         s
     }
 
@@ -2297,6 +2303,12 @@ impl Core {
             out.retain(|&m| m != self.bottom);
             out.sort_unstable();
             out.dedup();
+            if out.len() > MOST_SPELLED {
+                // What a join is found by is what it holds: found by the
+                // members one by one, a slot that gains its last one would
+                // count fewer than it did (`rank`).
+                circle.iter().for_each(|&i| self.forget(joins[i]));
+            }
             let to = self.sealed(c, out);
             for &i in circle {
                 if joins[i] != to {
@@ -2398,7 +2410,7 @@ impl Core {
     /// Whether a reader asks a slot for `m` among its members (`is_hoped`,
     /// `rest_takes`): no join hides one.
     fn is_mark(&self, m: N) -> bool {
-        m == self.hope || self.atom_memo.get("Numeric").is_some_and(|&n| self.resolve(n) == m)
+        m == self.hope || m == self.numeric
     }
 
     /// Whether the value `v`, in a slot or the write of cell `w`, holds `w`
@@ -2962,7 +2974,6 @@ impl Core {
         n
     }
 
-    /// Joins of cells made from `from` on are found by no later join.
     /// Takes `c` out of the memo its equation is found by.
     fn forget(&mut self, c: N) {
         fn drop_from<Q: std::hash::Hash + Eq>(memo: &mut HashMap<Q, N>, key: &Q, c: N) -> bool {
@@ -2998,6 +3009,7 @@ impl Core {
         }
     }
 
+    /// Joins of cells made from `from` on are found by no later join.
     fn forget_joins_from(&mut self, from: N) {
         if (from as usize) == self.ops.len() {
             return;
@@ -3066,6 +3078,79 @@ impl Core {
         // One spelling of a long open list, the one a join of it has.
         v.arms = v.arms.renamed(|a| self.cut_open(a.clone()));
         v
+    }
+
+    /// The literals the value of `n` is one of, each whole though a part of
+    /// it may have no value yet: what a read of one part may look into. A
+    /// literal needs every part, but a read needs only its own. In
+    /// `$q->{id} = one($c, $q)` a call reads `$c` out of `[$c, $q]`, where
+    /// `$q` holds the `id` that same read gives it: waiting for the whole
+    /// list, neither would ever have a value. Each part is one the whole
+    /// value gives too, so a read answers no less once `n` has its value.
+    ///
+    /// Each literal is handed to each cell that is it once, whichever of the
+    /// two is met first: the same answer in any order, and a read that comes
+    /// back round to itself ends.
+    fn literals_at(&mut self, n: N) -> Vec<Val> {
+        /// The read a literal goes through on its way: of which cell, and
+        /// which part.
+        type Pick = Option<(N, Step)>;
+        enum Job {
+            Ask(N),
+            /// What `from` is, `of` is as well, or picks a part of.
+            Feed { from: N, pick: Pick, of: N },
+            Found { at: N, literal: N },
+        }
+        let whole = |s: &Self, literal: N| match &s.ops[literal as usize] {
+            Op::Ctor(arm) => Self::built(arm.clone(), |_| Part::Value),
+            _ => Val::default(),
+        };
+        let at = self.resolve(n);
+        let mut asked: HashSet<N> = HashSet::default();
+        let mut feeds: HashMap<N, Vec<(Pick, N)>> = HashMap::default();
+        let mut found: HashMap<N, Vec<N>> = HashMap::default();
+        let mut jobs = vec![Job::Ask(at)];
+        while let Some(job) = jobs.pop() {
+            let handed = match job {
+                Job::Ask(n) => {
+                    if asked.insert(n) {
+                        match &self.ops[n as usize] {
+                            Op::Ctor(_) => jobs.push(Job::Found { at: n, literal: n }),
+                            Op::Join(of) | Op::Part(of) => jobs.extend(of.iter().map(|&from| Job::Feed { from, pick: None, of: n })),
+                            // the literal, whatever these leave out of another value
+                            Op::Read(b, Step::P(PStep::Unblessed | PStep::Stored | PStep::Present | PStep::Defined)) => jobs.push(Job::Feed { from: *b, pick: None, of: n }),
+                            Op::Read(b, st) if st.reads_part() => jobs.push(Job::Feed { from: *b, pick: Some((*b, st.clone())), of: n }),
+                            _ => {}
+                        }
+                    }
+                    continue;
+                }
+                Job::Feed { from, pick, of } => {
+                    let from = self.resolve(from);
+                    jobs.push(Job::Ask(from));
+                    feeds.entry(from).or_default().push((pick.clone(), of));
+                    found.get(&from).into_iter().flatten().map(|&literal| (literal, pick.clone(), of)).collect::<Vec<_>>()
+                }
+                Job::Found { at, literal } => {
+                    let here = found.entry(at).or_default();
+                    if here.contains(&literal) {
+                        continue;
+                    }
+                    here.push(literal);
+                    feeds.get(&at).into_iter().flatten().map(|(pick, of)| (literal, pick.clone(), *of)).collect()
+                }
+            };
+            for (literal, pick, of) in handed {
+                match pick {
+                    None => jobs.push(Job::Found { at: of, literal }),
+                    Some((base, st)) => {
+                        let (_, parts) = self.read_val(&whole(self, literal), &st, base);
+                        jobs.extend(parts.into_iter().map(|from| Job::Feed { from, pick: None, of }));
+                    }
+                }
+            }
+        }
+        found.remove(&at).unwrap_or_default().into_iter().map(|literal| whole(self, literal)).collect()
     }
 
     /// The one constructor of a container over what each of its parts holds.
@@ -3178,6 +3263,15 @@ impl Core {
                 }
                 // what the read knows inline, joined with the slots it names
                 let (acc, mut ids) = self.read_val(&v, &st, b);
+                // a base with no value yet, for want of a part this read does
+                // not look at, still gives the slots it does: not what else
+                // is known of it (a key it lacks), a fact of a value it may
+                // never have
+                if v.is_bottom() && st.reads_part() {
+                    for literal in self.literals_at(b) {
+                        ids.extend(self.read_val(&literal, &st, b).1);
+                    }
+                }
                 ids.sort_unstable();
                 ids.dedup();
                 let held: Vec<Val> = ids.into_iter().map(|p| self.cur(vals, p)).collect();
@@ -3629,8 +3723,7 @@ impl Core {
     /// name n^2 members, each evaluated every round. Arms join arms only
     /// here (`Underway`).
     fn joining(&mut self, mut acc: Val, put: impl FnOnce(&mut Core, &mut Underway, &mut Val)) -> Val {
-        let number = self.atom_memo.get("Numeric").map(|n| self.resolve(*n));
-        let passing = Passing::begin(self.hope, number);
+        let passing = Passing::begin(self.hope, self.numeric);
         let mut under = Underway::over(std::mem::take(&mut acc.arms), &passing);
         assert!(self.passing.replace(passing).is_none(), "a join of many reads nothing");
         put(self, &mut under, &mut acc);
@@ -4796,7 +4889,7 @@ impl Core {
                         }
                         Arm::Seq { slots, rest, .. } => {
                             let ns: Vec<N> = slots.iter().map(|s| s.n).collect();
-                            ((*rest == 0).then_some(slots.len()), self.atom("Numeric"), self.join(&ns))
+                            ((*rest == 0).then_some(slots.len()), self.numeric, self.join(&ns))
                         }
                         _ => (None, self.unknown, self.unknown),
                     };
@@ -5778,7 +5871,7 @@ impl Core {
         let rest = (r + sf > 0).then(|| {
             let held: Vec<N> = slots[p..].iter().map(|s| self.without_hope(s.n)).collect();
             let v = self.join(&held);
-            (Self::lslot(self.atom("Numeric")), Self::lslot(v))
+            (Self::lslot(self.numeric), Self::lslot(v))
         });
         Arm::Hash { form, keys, rest }
     }
@@ -5818,13 +5911,12 @@ impl Core {
 
     /// Whether a rest under `k` takes numbered keys, and any others.
     fn rest_takes(&self, k: &Slot) -> (bool, bool) {
-        let number = self.atom_memo.get("Numeric").map(|n| self.resolve(*n));
         let n = self.resolve(k.n);
         let members = self.join_base.get(&n).map_or(std::slice::from_ref(&n), |b| b.as_slice());
         if let Some(p) = self.passing.as_ref().filter(|_| is_passing(n)) {
             return p.rest_takes(n);
         }
-        (members.iter().any(|m| Some(self.resolve(*m)) == number), members.iter().any(|m| Some(self.resolve(*m)) != number && *m != self.hope))
+        (members.iter().any(|m| self.resolve(*m) == self.numeric), members.iter().any(|m| self.resolve(*m) != self.numeric && *m != self.hope))
     }
 
     fn is_hoped(&self, s: &Slot) -> bool {
@@ -5863,7 +5955,7 @@ impl Core {
         match a {
             Arm::Seq { form, slots, rest, suffix, .. } => Some(self.as_keyed(*form, slots, *rest as usize, *suffix as usize)),
             Arm::Atom(x) if &**x == "ArrayRef" => {
-                let k = self.atom("Numeric");
+                let k = self.numeric;
                 Some(Arm::Hash { form: 0, keys: Vec::new(), rest: Some((Self::lslot(k), Self::lslot(self.unknown))) })
             }
             _ => None,
