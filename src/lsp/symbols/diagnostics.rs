@@ -689,6 +689,17 @@ fn collect_diagnostics_once(
         }
     }
 
+    // An import a method call finds ahead of the inherited method of its
+    // name, at the word that brings it (the `use` when none does).
+    for h in analysis.imports_hiding_methods(module_index) {
+        let word = analysis.refs().inside(h.span).find(|r| r.target_name == h.name);
+        let message = format!(
+            "'{name}' imported from {} hides the method {}::{name}: calling it on {} runs the import",
+            h.module, h.hidden_on, h.package, name = h.name,
+        );
+        diagnostics.push(Finding::new(Check::ImportHidesMethod, word.map_or(h.span, |r| r.span), DiagnosticSeverity::WARNING, message));
+    }
+
     // 5f: role-requires-unfulfilled — the composer-mismatch contract
     // check (docs/adr/role-contracts.md). WARNING, not HINT: Perl
     // dies at composition time for this. Anchored to the `with 'Role'`
