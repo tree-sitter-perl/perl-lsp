@@ -88,17 +88,32 @@ So `y: Base = Sub()` reads `Sub`, `z: int = 1; z = 'x'` reads `str`
 path = Path(path)` reads `Path`, `Base* p = point()` reads the `Derived`
 it points at, and `Base v = make()` reads `Base`.
 
-**Fit is three-valued** (`Fit`, `fit(v, B)` in `model/file_analysis/types.rs`
-beside `join`). `Yes` when `join(v, B) == join(B, B)` under the query's
-`class_order` (local and cross-file ancestry): there is no second subtype
-check. Otherwise a value is read arm by arm (`receiver_arms`, so `?Iface`
-and `A|B` bound like `Iface`): an arm decidedly outside, or an undefined
-part under a bound that admits none, makes it `No`; it is `Undecided` when
-every arm outside is a class, the bound holds a class arm, and each such
-class has ancestry running past what the order sees
-(`TypeOrder::ancestry_closed`: every class on its isa walk is declared in
-the file or has an index candidate), since an edge the order does not hold
-could put it under the bound; and `No` when the order sees all of it. An undecided value is read as a fit,
+**Fit is three-valued** (`Fit`, `fit(v, B)` in `solver/value/fit.rs`). Value
+and bound are both read as their choices: a union's arms, and undef for one
+that may be. A choice of the value fits when it fits some choice of the
+bound, and is out when it is out of every one; the value fits when all its
+choices do, and is out (`No`) as soon as one is. So a bound that gains a
+choice never refuses what it took (Lean `BoundFit.whole_yes_mono`):
+`{a: 1}` fits `HashRef`, so it fits `Maybe[HashRef]` and `HashRef|Str`.
+
+One choice against one:
+
+- two containers are read part by part: each key against the bound's key of
+  that name or else its rest, each place of a list against the bound's place,
+  then the keys and lengths the bound asks for. The parts' answers join the
+  way choices of a value do, so what is not known inside a container
+  (`[$x]` under `ArrayRef[A]`) is `Undecided`, not a misfit. A bound the join
+  merged (`HashRef|Dict[d => Str]` is one map, with a named key and a rest)
+  takes all that its choices did;
+- anything else fits when `join(v, B) == join(B, B)` under the query's
+  `class_order` (local and cross-file ancestry): there is no second order of
+  classes. A class outside a class is `Undecided` when its ancestry runs past
+  what the order sees (`TypeOrder::ancestry_closed`: every class on its isa
+  walk is declared in the file or has an index candidate), since an edge the
+  order does not hold could put it under the bound, and `No` when the order
+  sees all of it.
+
+A bound nothing types (`Unknown`, or open) takes everything. An undecided value is read as a fit,
 written or proven alike: a checked binding rejected anything that did not
 fit, so a value there that the order cannot place did fit, and the gap is
 the order's. A guard that decidedly does not fit a checked bound proves a

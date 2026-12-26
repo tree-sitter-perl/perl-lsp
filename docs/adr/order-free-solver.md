@@ -51,7 +51,7 @@ engine's equations as the solver's terms: a frame's answer with the frames it
 waited on held by name (`InferredType::Pending`, no copy) is its equation, a
 hold of a part is a read of the unknown. Inside the solve a method invocant
 (`FirstParam`) is a constant atom; which class it is, is the asker's to
-settle (`settle_invocant`), so a frame keyed by its receiver's class hands it
+settle (`settle_self`), so a frame keyed by its receiver's class hands it
 on unsettled. The solver's bottom (a frame that never ends) comes back as no
 answer, the wider reading; the engine's "no answer" never enters as bottom.
 
@@ -165,14 +165,21 @@ things keep a step's cost the step's own:
 - **A question names the parts it does not go into**
   (`solver/value/focus.rs`). The keys no hop goes down stand behind two
   stand-in keys, one there and one maybe missing, and a container no hop goes
-  into behind one stand-in for the whole of it. The answer is told with the
-  parts put back. Where a stand-in comes back holding or beside anything it
+  into behind one stand-in for the whole of it. The slots of a list no hop
+  goes to stand behind one stand-in for each stretch of them, and the question
+  names each place by where it stands in the shorter list; a numbered key is
+  such a place where a list is a map. Lists of several lengths that meet share
+  one numbering: a stretch stops at every list's end, so no two lengths are
+  spelled alike, and a write past a list's end spells each place it makes. The
+  answer is told with the parts put back. Where a stand-in comes back holding or beside anything it
   should not, the question said something of every part and is asked whole.
 - **A call goes to its receiver through the registry alone**, so a chain of N
   calls is N questions, each over the answer before it.
 
 Lean: `OneKey.lean` (`write_named`, `join_same`, `path_read`) for a write
 through named keys, a join of two steps of one value and a read down a path.
+`Places.lean` for the slots of lists cut alike; `Lengths.lean` for several
+lengths, whose lengths and places are proved and whose join is only tested.
 
 ## Joins held as one member
 
@@ -203,6 +210,33 @@ one does, loops included, and the rounds end (Lean: Solver/PartCells.lean,
 `round_same`, `part_current`, `ends`; `lag_wrong` is the late case). That a
 part's value may be as wide as its members is the cost that is left: N
 values of N different classes, never more than the leaves held.
+
+## The writes below a slot
+
+A slot (`$s->{d}` of any object of a class) is the least `S` that holds what
+stands and `extend(S, w)` for each write `w` below it, each run any number of
+times in any order. N writes laid on `S` are N copies of it, so `lay_writes`
+lays on it only what depends on it:
+
+- **Writes under named keys are one hash**, joined in once: a write to `a`
+  says nothing of `b`. A key only some of them make may be missing.
+- **A write that goes by what its key holds** (a push under `a`) makes that
+  key an unknown of its own, over what the slot's hashes hold there
+  (`Step::UnderKey`): nothing where the key is missing, and nothing of the
+  slot's other arms, which the write does not go into.
+- **Writes to one place that is no named key are one write** of either value.
+- **Writes at the places of a list are writes at one place** (`one_place_each`).
+  One past the first place finds nothing there and makes a list of unknown
+  length, so `S` holds one, and a write lands on every place of that list,
+  whichever it names.
+- **Writes under named keys of one list place are one hash there**, joined in
+  as one value.
+- **A write that makes nothing** (a `delete`, an escape) is laid on `S`,
+  those alike but for the key as one.
+
+The first three are proved the same least `S` (Lean: Relay.lean, on the laws
+of a hash's join it lists, which our code is tested for and not proved). The
+two for lists are tested alone.
 
 ## Costs
 
