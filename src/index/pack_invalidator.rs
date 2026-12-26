@@ -578,7 +578,7 @@ impl PackInvalidator {
         // query racing this re-register must not rehydrate the pre-edit
         // generation against the new registration.
         pack.invalidate_derived_copies(path);
-        if landed && !arc.degraded && crate::index::module_resolver::eviction_enabled() {
+        if landed && !arc.degraded {
             // Registration-owned strip (feeds read the whole copy).
             let _ = pack.register_symbols_stripping(path.to_path_buf(), (**arc).clone(), crate::model::file_analysis::Residency::Skeleton);
         } else {

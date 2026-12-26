@@ -1221,7 +1221,7 @@ $obj->totally_unknown_method->{host};
         .filter(|r| r.target_name == "host" && matches!(r.kind, RefKind::HashKeyAccess { .. }))
         .collect();
     assert_eq!(host_refs.len(), 1, "the key is recorded, got {:?}", host_refs);
-    assert!(host_refs[0].value_key_call().is_some(), "bound to its call");
+    assert!(host_refs[0].value_key_of().is_some(), "bound to the value it reads");
     assert_eq!(fa.key_owner(host_refs[0], None).single().cloned(), None, "untyped chain answers no owner");
 }
 

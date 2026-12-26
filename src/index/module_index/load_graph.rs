@@ -56,16 +56,8 @@ impl HeldFiles {
         self.files.get(path)
     }
 
-    pub(crate) fn contains_key(&self, path: &CanonicalPath) -> bool {
-        self.files.contains_key(path)
-    }
-
     pub(crate) fn iter(&self) -> dashmap::iter::Iter<'_, CanonicalPath, Arc<CachedModule>> {
         self.files.iter()
-    }
-
-    pub(crate) fn len(&self) -> usize {
-        self.files.len()
     }
 
     fn forget_graph(&self) {

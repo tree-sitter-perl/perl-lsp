@@ -134,9 +134,7 @@ impl<'a> Builder<'a> {
             return Some(IndirectReading::Method(io));
         }
         let class_named = self.imports.iter().any(|i| i.span.start < at && i.module_name == class)
-            || self.symbols.iter().any(|s| {
-                s.span.start < at && s.name == class && matches!(s.kind, SymKind::Package | SymKind::Class)
-            });
+            || self.symbols.types_named(class).any(|s| s.span.start < at);
         let verb_is_sub = self.sub_declared_before(method, at);
         let exporters: Vec<crate::model::file_analysis::Import> = self
             .imports
@@ -242,28 +240,20 @@ impl<'a> Builder<'a> {
             _ => node.span(),
         };
         let invocant_node = call.invocant();
-        // Canonical sigiled name for variable invocants (`${sner}` records
-        // as `$sner`) so downstream bag lookups hit the variable's key; raw
-        // text for everything else.
-        let invocant_text = invocant_node.and_then(|n| {
-            crate::cst::canonical_var_name(n, self.source)
-                .or_else(|| n.text(self.source).map(|s| s.to_string()))
-        });
-        let receiver_place = invocant_node.and_then(|n| self.place_subject(n));
-        let token_class = invocant_node.and_then(|n| self.token_class(n));
-        let invocant = invocant_text.as_ref().map(|s| {
-            // THE canonical producer for ref invocants: varname spelling
-            // normalized above, a token naming a class resolved to it here.
-            if let Some(class) = token_class.clone() {
-                crate::model::conventions::Invocant::assume_canonical(class)
-            } else if let Some(place) = receiver_place.clone() {
-                crate::model::conventions::Invocant::Place {
-                    name: crate::model::conventions::InvocantName::assume_canonical(s),
-                    place: Box::new(place),
-                }
-            } else {
-                crate::model::conventions::Invocant::assume_canonical(s)
+        // THE canonical producer for ref invocants: a token naming a class is
+        // that class, and a variable's sigiled name is canonical (`${sner}`
+        // records as `$sner`) so downstream bag lookups hit its key.
+        let invocant = invocant_node.and_then(|n| {
+            use crate::model::conventions::{Invocant, InvocantName};
+            if let Some(class) = self.token_class(n) {
+                return Some(Invocant::assume_canonical(class));
             }
+            let text = n.text(self.source)?;
+            if let Some(place) = self.place_subject(n) {
+                let name = InvocantName::assume_canonical(text);
+                return Some(Invocant::Place { name, place: Box::new(place) });
+            }
+            crate::cst::written_invocant(n, self.source)
         });
         // The receiver's span: the call's value reads the receiver's
         // `Expr` witness through it at query time.
@@ -372,7 +362,7 @@ impl<'a> Builder<'a> {
                 // mark the ref so `emit_method_call_return_edges` skips its
                 // standard `Edge(Member)` — that edge would resolve to
                 // plain `resultset` and mask the row-class arg.
-                if let Some(re) = self.extract_resultset_parametric(node) {
+                if let Some(payload) = self.extract_resultset_parametric(node) {
                     self.parametric_emitted_refs.insert(idx);
                     let r_span = self.refs[idx].span;
                     self.push_witness(crate::model::witnesses::Witness {
@@ -382,12 +372,7 @@ impl<'a> Builder<'a> {
                         source: crate::model::witnesses::WitnessSource::Builder(
                             "parametric_resultset".into(),
                         ),
-                        payload: match re {
-                            crate::model::witnesses::ReturnExpr::Concrete(t) => {
-                                crate::model::witnesses::WitnessPayload::InferredType(t)
-                            }
-                            re => crate::model::witnesses::WitnessPayload::ReturnExpr(re),
-                        },
+                        payload,
                         span: r_span,
                     });
                 }
@@ -410,11 +395,8 @@ impl<'a> Builder<'a> {
                     // the FunctionCall ref's `resolved_package` points
                     // at the real definer — otherwise find_definition
                     // and hover_info's package-scoped match miss it.
-                    let matched_pkg = self.symbols.iter().find_map(|s| {
-                        if s.name != bw_text { return None; }
-                        if !matches!(s.kind, SymKind::Sub | SymKind::Method) { return None; }
-                        Some(s.package.clone())
-                    });
+                    let matched_pkg = self.find_callee_symbol(bw_text, inv_node.start_position())
+                        .map(|sid| self.symbols[sid.0 as usize].package.clone());
                     if let Some(pkg) = matched_pkg {
                         self.add_bound_ref(
                             RefKind::FunctionCall,
@@ -557,7 +539,7 @@ impl<'a> Builder<'a> {
                         name: "$val".into(),
                         default: None,
                         pass: ParamPass::Positional,
-                        key: None, is_invocant: false,
+                        key: None, invocant: crate::model::file_analysis::Invocant::No,
                     binding_site: None,
                     }],
                     is_method: true,
@@ -626,14 +608,15 @@ impl<'a> Builder<'a> {
             self.emit_expr_witness(node);
         }
 
-        // A method-call container (`$obj->get_config->{host}`) has no
-        // variable identity to anchor the key on: its key is bound to the
-        // call by the `emit_chained_hash_key_refs` pass, once the call's
-        // ref exists. Emit here only for the variable-container shape.
-        let container_is_method_call = node
-            .named_child(0)
-            .map(|c| c.is(Kind::MethodCallExpression))
-            .unwrap_or(false);
+        // The key of any container but a variable is the key of an
+        // expression's value.
+        let base = crate::cst::nth_element(node, 0);
+        let read_off = base.filter(|b| {
+            node.field(Field::Hash).is_none() && crate::cst::canonical_var_name(*b, self.source).is_none()
+        });
+        if let Some(b) = read_off {
+            self.emit_expr_witness(b);
+        }
 
         // An arrow access through a plain variable is a deref site: through
         // its key ref, or, with no static key to ref, its own site — kept
@@ -645,27 +628,32 @@ impl<'a> Builder<'a> {
 
         // Record the key access
         let mut key_ref = false;
-        if !container_is_method_call {
-            if let Some(key_node) = node.field(Field::Key) {
-                if let Some((key_text, is_dynamic)) = self.extract_key_text(key_node) {
-                    if !is_dynamic {
-                        // Grouped in post-pass (`group_lexical_hash_keys`); owned at query (`key_owner`).
-                        self.add_ref(
-                            RefKind::HashKeyAccess {
-                                var_text: var_text.clone().unwrap_or_default(),
-                                dies_on_undef,
-                                literal: false,
-                            },
-                            node_to_span(key_node),
-                            key_text,
-                            element_access,
-                        );
-                        key_ref = true;
-                        let minted = self.refs.len() - 1;
-                        self.element_key_refs.insert(node.id(), minted);
-                        if let Some(held) = crate::cst::nth_element(node, 0).filter(|c| c.is(Kind::HashElementExpression)) {
-                            self.element_value_keys.push((minted, held.id()));
-                        }
+        if let Some(key_node) = node.field(Field::Key) {
+            if let Some((key_text, false)) = self.extract_key_text(key_node) {
+                // `$h->{a}{b}` starts where `$h->{a}` does, which is the read
+                // of `$h`.
+                if arrow_receiver.is_some() || node.field(Field::Hash).is_some() {
+                    self.keyed_reads.push((node.start_position(), key_text.clone()));
+                }
+                // Grouped in post-pass (`group_lexical_hash_keys`); owned at query (`key_owner`).
+                self.add_ref(
+                    RefKind::HashKeyAccess {
+                        var_text: var_text.filter(|_| read_off.is_none()).unwrap_or_default(),
+                        dies_on_undef,
+                        literal: false,
+                    },
+                    node_to_span(key_node),
+                    key_text,
+                    element_access,
+                );
+                key_ref = true;
+                let minted = self.refs.len() - 1;
+                self.element_key_refs.insert(node.id(), minted);
+                if let Some(of) = read_off {
+                    self.refs[minted].binding =
+                        Some(crate::model::file_analysis::RefBinding::ValueKey { of: node_to_span(of), held_by: None });
+                    if of.is(Kind::HashElementExpression) {
+                        self.element_value_keys.push((minted, of.id()));
                     }
                 }
             }
@@ -805,9 +793,8 @@ impl<'a> Builder<'a> {
     /// First arg must be a string literal — a non-literal
     /// (variable, computed) means the row class is dynamic and
     /// we don't claim.
-    pub(super) fn extract_resultset_parametric(&mut self, node: Node<'a>) -> Option<crate::model::witnesses::ReturnExpr> {
-        use crate::model::file_analysis::ParametricType;
-        use crate::model::witnesses::ReturnExpr;
+    pub(super) fn extract_resultset_parametric(&mut self, node: Node<'a>) -> Option<crate::model::witnesses::WitnessPayload> {
+        use crate::model::witnesses::{ReturnExpr, StatedType, WitnessPayload};
         if !node.is(Kind::MethodCallExpression) {
             return None;
         }
@@ -826,22 +813,19 @@ impl<'a> Builder<'a> {
             )
             .0
             .is_some()
-                || self.symbols.iter().any(|s| {
-                    s.name == row_name && matches!(s.kind, SymKind::Package | SymKind::Class)
-                });
+                || self.symbols.types_named(&row_name).next().is_some();
             if names_class {
-                let row = crate::model::file_analysis::RowSource::Class(row_name);
-                return Some(ReturnExpr::Concrete(InferredType::Parametric(ParametricType::ResultSet { base, row })));
+                return Some(StatedType::result_set(base, row_name).into());
             }
             // A moniker is scoped to the schema the receiver is, which
             // another file may type: read at query time.
             let invocant = node.field(Field::Invocant)?;
             self.emit_expr_witness(invocant);
-            return Some(ReturnExpr::Operator(crate::model::witnesses::ParametricOp::MonikerRows {
+            return Some(WitnessPayload::ReturnExpr(ReturnExpr::Operator(crate::model::witnesses::ParametricOp::MonikerRows {
                 base,
                 moniker: row_name,
                 schema: Box::new(ReturnExpr::Of(crate::model::witnesses::WitnessAttachment::Expr(node_to_span(invocant)))),
-            }));
+            })));
         }
         None
     }
@@ -895,10 +879,7 @@ impl<'a> Builder<'a> {
             return None;
         }
         let candidate = row_class.replacen("::Result::", "::ResultSet::", 1);
-        let exists = self.symbols.iter().any(|s| {
-            s.name == candidate
-                && matches!(s.kind, SymKind::Package | SymKind::Class)
-        });
+        let exists = self.symbols.types_named(&candidate).next().is_some();
         if exists { Some(candidate) } else { None }
     }
 

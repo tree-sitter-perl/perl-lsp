@@ -23,8 +23,8 @@ pub fn index_pack_language(
     progress: Option<&(dyn Fn(usize, usize) + Sync)>,
     // Slice-2 rehydration LRU byte cap (`maxCacheMb * 1 MiB`). The resident
     // pack analyses are bag-stripped after indexing; a type query into an
-    // evicted file rehydrates its exact bag from SQLite into this cap. `0`
-    // disables retention (rehydrate-and-drop). See `docs/adr/memory-slice-2-lru.md`.
+    // evicted file rehydrates its exact bag from SQLite into this cap.
+    // See `docs/adr/memory-slice-2-lru.md`.
     bag_cache_bytes: usize,
 ) -> usize {
     use crate::build::source_files;
@@ -138,12 +138,8 @@ pub fn index_pack_language(
             // written after it so the next warm takes the stub lane.
             let mut pending_stubs: Vec<(PathBuf, Vec<u8>, (i64, i64))> = Vec::new();
             let rows_present = module_cache::paths_with_ref_rows(conn);
-            // A stub's skeleton is stripped by construction; under NO_EVICT
-            // the resident copies must stay whole, so stubs are bypassed.
-            let use_stubs = eviction_enabled();
             let _n = module_cache::warm_pack_stream_with_stubs(
                 conn,
-                use_stubs,
                 // Dead rows (files the current walk no longer includes) are
                 // rejected before any stub/blob bytes are read; stamp-stale
                 // dead rows GC too.
@@ -189,7 +185,7 @@ pub fn index_pack_language(
                         ));
                     }
                     // The ladder that used to be `strip_bag && rows_ok`.
-                    let level = crate::model::file_analysis::Residency::for_strip(eviction_enabled(), rows_ok);
+                    let level = crate::model::file_analysis::Residency::for_strip(rows_ok);
                     let fully_stripped = level == crate::model::file_analysis::Residency::Skeleton;
                     let mut parts = crate::index::module_index::ModuleIndex::prepare_pack_parts(
                         fa,
@@ -280,7 +276,7 @@ pub fn index_pack_language(
         }
         let (fresh_tx, fresh_rx) = bounded_persist_channel::<FreshEntry>();
         let persist = conn.is_some();
-        let strip = persist && eviction_enabled();
+        let strip = persist;
         // Every DELIBERATE whole-copy registration under strip increments
         // this; the post-index tripwire flags any fully-resident copy it
         // can't account for (a silent RAM pin no functional test sees).
@@ -350,8 +346,8 @@ pub fn index_pack_language(
                     // bag/refs are recoverable, i.e. when there is an
                     // encoding to persist (a degraded analysis has none).
                     let payload = if persist {
-                        module_cache::encode_analysis(&analysis).map(|blob| {
-                            (blob, analysis.row_seeds())
+                        module_cache::encode_analysis_projected(&analysis, crate::model::surface::SurfaceDepth::Solved).map(|(blob, surface)| {
+                            (blob, analysis.row_seeds(), surface)
                         })
                     } else {
                         None
@@ -361,8 +357,9 @@ pub fn index_pack_language(
                         // the writer — it registers after the chunk COMMITS,
                         // so an evicted copy is never reachable before its blob
                         // can rehydrate it.
-                        let mut parts = crate::index::module_index::ModuleIndex::prepare_pack_parts(
-                            analysis, crate::model::file_analysis::Residency::Skeleton,
+                        let (blob, seeds, surface) = payload.unwrap();
+                        let mut parts = crate::index::module_index::ModuleIndex::pack_parts(
+                            analysis, crate::model::file_analysis::Residency::Skeleton, surface,
                         );
                         let stub_blob = module_cache::encode_stub(
                             parts.feed(),
@@ -373,7 +370,6 @@ pub fn index_pack_language(
                         // Recording before the writer's COMMIT is safe — the
                         // freshness index is session-local.
                         parts.record_surface(&pack_index, &canon);
-                        let (blob, seeds) = payload.unwrap();
                         let arc = Arc::clone(parts.arc());
                         send_to_writer(&fresh_tx, FreshEntry {
                             path: canon.clone(),
@@ -391,7 +387,7 @@ pub fn index_pack_language(
                         }
                         let arc = Arc::new(analysis);
                         pack_index.register_symbols(path.clone(), arc.clone());
-                        if let Some((blob, seeds)) = payload {
+                        if let Some((blob, seeds, _)) = payload {
                             send_to_writer(&fresh_tx, FreshEntry {
                                 path: canon.clone(),
                                 arc,
@@ -433,16 +429,13 @@ pub fn index_pack_language(
             );
         }
     }
-    if std::env::var_os("PERL_LSP_MEM_REPORT").is_some() {
+    if crate::util::settings::Instrument::MemReport.on() {
         eprintln!("[mem-report] {}", crate::build::cpp_reparse::cache_size_report());
     }
     // Heap-composition of the resident pack `FileAnalysis` set — the Slice-2
     // eviction target (`docs/adr/memory-slice-2-lru.md`). Env-gated, inert by
     // default, no query-path cost.
-    if std::env::var_os("PERL_LSP_HEAP_DUMP").is_some()
-        || std::env::var_os("PERL_LSP_HEAP_JSON").is_some()
-        || std::env::var_os("PERL_LSP_HEAP_JSON_DIR").is_some()
-    {
+    if crate::util::settings::Instrument::HeapDump.on() || crate::util::json_sink::Sink::Heap.requested() {
         let mut agg = crate::model::file_analysis::HeapBreakdown::default();
         let mut hj = crate::model::file_analysis::HeapJson::new();
         index.for_each_registered_file(&mut |cached| {
