@@ -2,7 +2,7 @@
 
 use super::super::join::{fit, Fit};
 use super::super::{Kinds, Value};
-use crate::solver::graph::NeedRep;
+use crate::solver::graph::{Hop, NeedRep};
 use crate::solver::order::TypeOrder;
 
 /// What a value says of being undef where it is read.
@@ -126,5 +126,31 @@ impl<K: Kinds> Value<K> {
                 let above = order.ancestry(class);
                 arms.iter().all(|a| a.class_name().is_some_and(|c| !above.isa(c)))
             }
+    }
+}
+
+impl<K: Kinds> Value<K> {
+    /// Whether a write through `hops` lands in a slot no other index reads:
+    /// every list on the way holds the element at a place of its own.
+    pub fn has_slot_of_its_own(&self, hops: &[Hop]) -> bool {
+        let Some((first, rest)) = hops.split_first() else { return true };
+        match self {
+            Value::Optional(t) | Value::Open(t) | Value::Hopefully(t) => t.has_slot_of_its_own(hops),
+            Value::Branded { base, .. } => base.has_slot_of_its_own(hops),
+            Value::Union(arms) => arms.iter().all(|a| a.has_slot_of_its_own(hops)),
+            Value::Sequence(seq) => match first {
+                Hop::Index(i) => usize::try_from(*i).is_ok_and(|i| match seq.prefix().get(i) {
+                    Some(h) => h.term().has_slot_of_its_own(rest),
+                    None => seq.is_exact() && i == seq.prefix().len(),
+                }),
+                _ => true,
+            },
+            Value::HashWithKeys { keys, .. } => match first {
+                Hop::Hash(k) => keys.held(k).and_then(Option::as_ref).is_none_or(|h| h.term().has_slot_of_its_own(rest)),
+                _ => true,
+            },
+            Value::ArrayRef => !matches!(first, Hop::Index(_)),
+            _ => true,
+        }
     }
 }
