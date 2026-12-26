@@ -471,8 +471,9 @@ impl<'a> Builder<'a> {
                     .collect();
                 if !parents.is_empty() {
                     if let Some(node) = node {
-                        let parent_set: std::collections::HashSet<&str> = parents.iter().map(|s| s.as_str()).collect();
-                        self.emit_refs_for_strings(node, &parent_set, RefKind::PackageRef, None);
+                        for (class, span) in self.argument_words(node).into_iter().filter(|(c, _)| parents.contains(c)) {
+                            self.add_ref(RefKind::PackageRef, span, class, AccessKind::Read);
+                        }
                     }
                     self.package_parents.extend(pkg, parents);
                 }
