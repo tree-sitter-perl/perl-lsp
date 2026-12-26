@@ -374,6 +374,8 @@ fn a_key_handed_to_a_sub_is_written_only_by_a_sub_that_writes_its_arguments() {
 fn a_write_through_a_loop_alias_lands_what_it_wrote() {
     let src = "my $x = Bar->new; for my $a ($x) { $a = Baz->new } return $x;";
     assert_eq!(returns(src), Some(either("Bar", "Baz")), "{src}");
+    let step = "my $x = Bar->new; for my $a ($x) { hi() } continue { $a = Baz->new } return $x;";
+    assert_eq!(returns(step), Some(either("Bar", "Baz")), "{step}");
     let topic = "my $x = Bar->new; $_ = Baz->new for $x; return $x;";
     assert_eq!(returns(topic), Some(either("Bar", "Baz")), "{topic}");
 }

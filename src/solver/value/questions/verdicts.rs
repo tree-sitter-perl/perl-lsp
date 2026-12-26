@@ -1,8 +1,8 @@
 //! What a use, a guard or an expected type asks of a value.
 
-use super::super::join::{fit, Fit};
+use super::super::fit::{fit, Fit};
 use super::super::{Kinds, Value};
-use crate::solver::graph::NeedRep;
+use crate::solver::graph::{Hop, NeedRep};
 use crate::solver::order::TypeOrder;
 
 /// What a value says of being undef where it is read.
@@ -57,6 +57,11 @@ impl<K: Kinds> Value<K> {
     /// mean, never for a warning: an undef arm and an open value's `…` are
     /// passed over, where a proof would stop at them.
     pub fn suits(&self, expected: &Value<K>, order: &dyn TypeOrder) -> bool {
+        // As a bound an open value takes anything, which ranks nothing.
+        let expected = match expected.without_hope() {
+            Value::Open(known) => known,
+            e => e,
+        };
         // An invocant and an object of its class are two arms to a join, and
         // one object to whoever passes it.
         let is_one = |arm: &Value<K>| {
@@ -126,5 +131,31 @@ impl<K: Kinds> Value<K> {
                 let above = order.ancestry(class);
                 arms.iter().all(|a| a.class_name().is_some_and(|c| !above.isa(c)))
             }
+    }
+}
+
+impl<K: Kinds> Value<K> {
+    /// Whether a write through `hops` lands in a slot no other index reads:
+    /// every list on the way holds the element at a place of its own.
+    pub fn has_slot_of_its_own(&self, hops: &[Hop]) -> bool {
+        let Some((first, rest)) = hops.split_first() else { return true };
+        match self {
+            Value::Optional(t) | Value::Open(t) | Value::Hopefully(t) => t.has_slot_of_its_own(hops),
+            Value::Branded { base, .. } => base.has_slot_of_its_own(hops),
+            Value::Union(arms) => arms.iter().all(|a| a.has_slot_of_its_own(hops)),
+            Value::Sequence(seq) => match first {
+                Hop::Index(i) => usize::try_from(*i).is_ok_and(|i| match seq.prefix().get(i) {
+                    Some(h) => h.term().has_slot_of_its_own(rest),
+                    None => seq.is_exact() && i == seq.prefix().len(),
+                }),
+                _ => true,
+            },
+            Value::HashWithKeys { keys, .. } => match first {
+                Hop::Hash(k) => keys.held(k).and_then(Option::as_ref).is_none_or(|h| h.term().has_slot_of_its_own(rest)),
+                _ => true,
+            },
+            Value::ArrayRef => !matches!(first, Hop::Index(_)),
+            _ => true,
+        }
     }
 }

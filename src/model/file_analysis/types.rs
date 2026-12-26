@@ -5,6 +5,7 @@
 
 use super::*;
 pub use crate::solver::shared::Shared;
+pub use crate::solver::value::fit::{fit, written_under, Fit};
 pub use crate::solver::value::join::*;
 pub use crate::solver::value::{ListForm, Mark, MarkScope, RefTagFn, RowSource};
 
@@ -16,9 +17,13 @@ pub struct EngineKinds;
 
 impl crate::solver::value::Kinds for EngineKinds {
     type Attachment = crate::model::witnesses::WitnessAttachment;
-    type Lazy = crate::model::witnesses::LazyRhs;
+    type Lazy = crate::model::witnesses::RightSides;
     type Site = Span;
     type Opener = crate::model::witnesses::Opener;
+
+    fn either_lazy(a: &Self::Lazy, b: &Self::Lazy) -> Self::Lazy {
+        a.or(b)
+    }
 
     fn solver_holds(name: u32) -> bool {
         crate::model::witnesses::solver::engine::solves(name)
