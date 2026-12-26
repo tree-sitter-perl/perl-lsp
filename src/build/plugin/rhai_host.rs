@@ -57,6 +57,17 @@ pub fn make_engine() -> Engine {
         to_dynamic(owner).unwrap_or(Dynamic::UNIT)
     });
 
+    fn given<T: serde::Serialize>(part: T) -> Dynamic {
+        to_dynamic(part).unwrap_or(Dynamic::UNIT)
+    }
+    engine
+        .register_type_with_name::<UseContext>("UseContext")
+        .register_get("module_name", |ctx: &mut UseContext| given(&ctx.module_name))
+        .register_get("args", |ctx: &mut UseContext| given(&*ctx.args))
+        .register_get("negated", |ctx: &mut UseContext| ctx.negated)
+        .register_get("current_package", |ctx: &mut UseContext| given(&ctx.current_package))
+        .register_get("span", |ctx: &mut UseContext| given(ctx.span));
+
     // `InferredType` convenience constructors — scripts can say
     // `type_class("Foo")` instead of nesting enum variants manually.
     engine.register_fn("type_string", || to_dynamic(InferredType::String).unwrap());
@@ -229,6 +240,21 @@ pub fn make_engine() -> Engine {
         },
     );
 
+    // `words(args)` — the texts of an argument list in order, an array
+    // literal's among them: `-except => [qw(a b)]` gives `-except`, `a`, `b`.
+    engine.register_fn("words", |args: Array| -> Array {
+        let mut out = Array::new();
+        for arg in &args {
+            let word = arg_map_field(arg, "string_value");
+            if word.is_string() {
+                out.push(word);
+            } else if let Ok(items) = arg_map_field(&arg_map_field(arg, "value_shape"), "ArrayItems").into_array() {
+                out.extend(items);
+            }
+        }
+        out
+    });
+
     // `classified_pairs(args, start)` — THE shared keyval-pairing primitive
     // over a flat `ctx.args`. Pairs `args[start]`,`args[start+1]` as
     // `(key, value)`, stepping by two — separator-agnostic (`k => v` and
@@ -240,11 +266,6 @@ pub fn make_engine() -> Engine {
     // keyval verb share one implementation. Args reach here already peeled
     // flat (`Builder::flat_call_args`), so the nested `has 'x' => (...)`
     // form pairs the same as the flat `has 'x', k => v` one.
-    fn arg_map_field(d: &Dynamic, key: &str) -> Dynamic {
-        d.read_lock::<rhai::Map>()
-            .and_then(|m| m.get(key).cloned())
-            .unwrap_or(Dynamic::UNIT)
-    }
     engine.register_fn("classified_pairs", |args: Array, start: i64| -> Array {
         let mut out = Array::new();
         if start < 0 {
@@ -285,6 +306,11 @@ pub fn make_engine() -> Engine {
     });
 
     engine
+}
+
+/// A field of a value a plugin was handed, `()` where it has none.
+fn arg_map_field(d: &Dynamic, key: &str) -> Dynamic {
+    d.read_lock::<rhai::Map>().and_then(|m| m.get(key).cloned()).unwrap_or(Dynamic::UNIT)
 }
 
 /// What a decode refused, in the plugin author's words: rhai calls a bad
@@ -853,13 +879,7 @@ impl FrameworkPlugin for RhaiPlugin {
         if !self.has_on_use {
             return Vec::new();
         }
-        match to_dynamic(ctx) {
-            Ok(d) => self.dispatch("on_use", d),
-            Err(e) => {
-                log::warn!("plugin `{}`: use ctx serialize: {}", self.id, e);
-                Vec::new()
-            }
-        }
+        self.dispatch("on_use", Dynamic::from(ctx.clone()))
     }
 }
 

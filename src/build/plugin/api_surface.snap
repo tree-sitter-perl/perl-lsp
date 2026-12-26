@@ -28,18 +28,9 @@ Other(String),
 
 pub struct UseContext {
 pub module_name: String,
-pub imports: Vec<String>,
-pub raw_args: Vec<String>,
-#[serde(default)]
-pub import_words: Vec<ImportWord>,
-#[serde(default)]
+pub args: std::sync::Arc<Vec<ArgInfo>>,
 pub negated: bool,
 pub current_package: Option<String>,
-pub span: Span,
-}
-
-pub struct ImportWord {
-pub text: String,
 pub span: Span,
 }
 
@@ -236,8 +227,6 @@ SyntheticUse {
 module: String,
 #[serde(default)]
 args: Vec<String>,
-#[serde(default)]
-imports: Vec<String>,
 span: Span,
 },
 }

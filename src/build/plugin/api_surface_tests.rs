@@ -1,5 +1,6 @@
-//! The plugin API's tripwire: every serde type in `plugin/mod.rs` is what a
-//! plugin reads (a hook context) or writes (an emission, a manifest entry),
+//! The plugin API's tripwire: every type in `plugin/mod.rs` that is under
+//! serde or registered with the script engine is what a plugin reads (a hook
+//! context) or writes (an emission, a manifest entry),
 //! and so is every model type one of them holds. A change to any of them fails
 //! here until `api_surface.snap` is updated, and the update is where
 //! `PLUGIN_API` gets decided: bump it when an old plugin would read or write
@@ -8,23 +9,27 @@
 use super::PLUGIN_API;
 
 const SOURCE: &str = include_str!("mod.rs");
+const HOST: &str = include_str!("rhai_host.rs");
 const SNAPSHOT_PATH: &str = "src/build/plugin/api_surface.snap";
 
 /// Model types a plugin still passes whole and the snapshot does not open: the
 /// type language, which is the engine's own and moves with it.
 const ENGINE_TYPES: &[&str] = &["InferredType", "ReturnExpr", "WitnessAttachment"];
 
-/// The `pub struct` / `pub enum` items of `source` under a serde derive, by
-/// name: serde's own attributes and the body, comments and blank lines
-/// dropped, so only a shape change moves the text.
-fn serde_items(source: &str) -> Vec<(String, String)> {
+/// The `pub struct` / `pub enum` items of `source` a script can hold, being
+/// under a serde derive or registered with the engine, by name: serde's own
+/// attributes and the body, comments and blank lines dropped, so only a shape
+/// change moves the text.
+fn script_items(source: &str) -> Vec<(String, String)> {
     let lines: Vec<&str> = source.lines().collect();
     let mut out = Vec::new();
     for (i, line) in lines.iter().enumerate() {
         let Some(rest) = line.strip_prefix("pub struct ").or_else(|| line.strip_prefix("pub enum ")) else { continue };
         let above: Vec<&str> =
             lines[..i].iter().rev().copied().take_while(|l| l.starts_with("#[") || l.starts_with("///")).collect();
-        if !above.iter().any(|l| l.starts_with("#[derive(") && (l.contains("Serialize") || l.contains("Deserialize"))) {
+        let name = rest.split(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap_or("");
+        let registered = HOST.contains(&format!("register_type_with_name::<{name}>"));
+        if !registered && !above.iter().any(|l| l.starts_with("#[derive(") && (l.contains("Serialize") || l.contains("Deserialize"))) {
             continue;
         }
         let mut text: String = above.iter().rev().filter(|l| l.starts_with("#[serde(")).map(|l| format!("{l}\n")).collect();
@@ -38,7 +43,6 @@ fn serde_items(source: &str) -> Vec<(String, String)> {
                 break;
             }
         }
-        let name = rest.split(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap_or("");
         out.push((name.to_string(), text));
     }
     out
@@ -48,10 +52,10 @@ fn serde_items(source: &str) -> Vec<(String, String)> {
 /// name. Two model files may each declare a type of one name: the holder means
 /// its own file's.
 fn api_surface() -> String {
-    let own = serde_items(SOURCE);
+    let own = script_items(SOURCE);
     let model: Vec<(String, String, String)> = model_sources()
         .into_iter()
-        .flat_map(|(file, source)| serde_items(&source).into_iter().map(move |(name, text)| (file.clone(), name, text)))
+        .flat_map(|(file, source)| script_items(&source).into_iter().map(move |(name, text)| (file.clone(), name, text)))
         .collect();
     let mut reached = std::collections::BTreeMap::new();
     let mut open: Vec<(&str, &str)> = own.iter().map(|(_, text)| ("", text.as_str())).collect();
@@ -136,6 +140,8 @@ fn every_bundled_plugin_declares_this_api() {
             "bundled plugin `{id}` must declare `fn api() {{ {PLUGIN_API} }}`"
         );
     }
+    let generator = include_str!("../../../perl-gen/lib/App/PerlLSP/PluginGen/ImportBase.pm");
+    assert!(generator.contains(&format!("fn api() {{ {PLUGIN_API} }}")), "perl-gen writes plugins for another API");
 }
 
 #[test]

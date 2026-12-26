@@ -251,7 +251,7 @@ impl crate::build::plugin::FrameworkPlugin for CloveKit {
         if ctx.module_name != "Clove::Test" {
             return Vec::new();
         }
-        vec![crate::build::plugin::EmitAction::SyntheticUse { module: "Test2::V0".into(), args: vec![], imports: vec![], span: ctx.span }]
+        vec![crate::build::plugin::EmitAction::SyntheticUse { module: "Test2::V0".into(), args: vec![], span: ctx.span }]
     }
     fn on_signature_help(&self, _: &crate::build::plugin::SigHelpQueryContext) -> Option<crate::build::plugin::PluginSigHelpAnswer> {
         None

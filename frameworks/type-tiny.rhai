@@ -410,7 +410,7 @@ fn on_use(ctx) {
     // A genuine name list is used verbatim — it's already a subset of vocab,
     // and the caller is entitled to import names from any source; we don't
     // filter by our list so future additions don't break existing code.
-    let requested = ctx.imports;
+    let requested = words(ctx.args);
     let is_meta = requested.is_empty();
     if !is_meta {
         for r in requested {

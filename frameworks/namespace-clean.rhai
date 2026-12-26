@@ -39,5 +39,5 @@ fn on_use(ctx) {
     };
     // `no namespace::clean` spares what is written so far from a later one.
     if reach == () || ctx.negated { return []; }
-    [#{ CleanImports: #{ reach: reach, names: cleaned(ctx.raw_args), span: ctx.span } }]
+    [#{ CleanImports: #{ reach: reach, names: cleaned(words(ctx.args)), span: ctx.span } }]
 }

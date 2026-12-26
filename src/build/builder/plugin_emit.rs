@@ -641,7 +641,7 @@ impl<'a> Builder<'a> {
                 let package = self.import_scope_at(span.start).package().to_string();
                 self.imports.clean(crate::model::file_analysis::ImportClean { package, reach, names, span });
             }
-            plugin::EmitAction::SyntheticUse { module, args, imports, span } => {
+            plugin::EmitAction::SyntheticUse { module, args, span } => {
                 // Route through the same worker `visit_use` uses. Plugin
                 // dispatch re-fires inside; `use_dedup` breaks cycles.
                 // `node: None` skips source-positioned ref emission
@@ -658,7 +658,10 @@ impl<'a> Builder<'a> {
                 // `on_use` hooks, has-synthesizers, etc.) gets its own
                 // emitter's id through the regular `apply_emit_action`
                 // path; the namespace chain works out naturally.
-                self.process_use(module, args, imports, Vec::new(), false, span, span, None, Some(plugin_id));
+                let words = args.iter().map(|w| plugin::ArgInfo::word(w.clone(), span)).collect();
+                // `-base` is a flag of the list, never a name it imports.
+                let imports = args.iter().filter(|a| !a.starts_with('-')).cloned().collect();
+                self.process_use(module, args, imports, words, false, span, span, None, Some(plugin_id));
             }
             plugin::EmitAction::PluginNamespace {
                 id,
