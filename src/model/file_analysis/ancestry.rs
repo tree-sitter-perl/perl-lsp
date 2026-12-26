@@ -4,14 +4,6 @@
 
 use super::*;
 
-/// `PERL_LSP_MEMBER_PREFILTER_EQUIV`: run every candidate scan the member
-/// pre-filter would skip and score the agreement. Costs strictly more than
-/// not filtering, by design — a measurement mode, not a safety net.
-fn member_prefilter_equiv() -> bool {
-    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *V.get_or_init(|| std::env::var("PERL_LSP_MEMBER_PREFILTER_EQUIV").is_ok())
-}
-
 /// The REAL parent edges: the file's own `PackageFacts::parents` ∪
 /// cross-file `parents_cached`. One of `parents_of`'s two component
 /// spellers — the graph's `EdgeKind::Inherits` derivation reads this
@@ -177,58 +169,60 @@ pub fn class_isa(
     )
 }
 
-/// Is every class `class` inherits from, itself included, one `declared`
-/// sees, through the same local+cross-file isa seam as [`class_isa`]? Then
-/// an `isa` that walk answers no to is no.
+/// Is everything `class` inherits from there to be read, through the same
+/// local+cross-file isa seam as [`class_isa`]: each class in its ancestry,
+/// itself included, one `declared` sees, and none given parents at run time
+/// (`extends $base`, `with Role->generate(...)`, `push @ISA, $p`) in this
+/// file or any that declares it? Then an `isa` that walk answers no to is no,
+/// and a method it finds nowhere is nowhere.
 pub fn ancestry_closed(
     class: &str,
     local: &dyn LocalParents,
     module_index: Option<&dyn CrossFileLookup>,
     declared: &dyn Fn(&str) -> bool,
 ) -> bool {
+    let open = |c: &str| {
+        !declared(c)
+            || local.has_dynamic_parents(c)
+            // The packages lane is never evicted.
+            || module_index.is_some_and(|idx| {
+                idx.visible_def_candidates(c, Acquire::Land).iter().any(|m| m.analysis.has_dynamic_parents(c))
+            })
+    };
     !walk_ancestry(
         class,
         crate::model::graph::WalkBound::ISA,
         |cur| isa_parents(cur, local, module_index),
-        |c| if declared(c) { WalkVerdict::Miss } else { WalkVerdict::Hit },
+        |c| if open(c) { WalkVerdict::Hit } else { WalkVerdict::Miss },
     )
 }
 
-/// The one least class every class in `classes` is an instance of, through
-/// the same local+cross-file isa seam as [`class_isa`]. `None` when they
-/// share no ancestor, or when the least shared ancestors are several
-/// (multiple inheritance): the answer must not depend on which parent a
-/// walk happened to reach first, or two processes would join differently.
-pub fn least_common_class(
-    classes: &[&str],
-    local: &dyn LocalParents,
-    module_index: Option<&dyn CrossFileLookup>,
-) -> Option<String> {
-    let (first, rest) = classes.split_first()?;
-    let mut common: Vec<String> = Vec::new();
+/// Whether a class of this name is declared in the file `symbols` are of, or
+/// in one the index has. A `use Foo` (`SymKind::Module`) asks for the class
+/// and declares nothing: the module may not be installed.
+pub fn class_declared(name: &str, symbols: &SymbolTable, module_index: Option<&dyn CrossFileLookup>) -> bool {
+    symbols.types_named(name).next().is_some()
+        || module_index.is_some_and(|idx| idx.holds_class(name, Acquire::Land))
+}
+
+/// Every class `class` inherits from, through the same local+cross-file isa
+/// seam as [`class_isa`]: what a join asks of the class order.
+pub fn ancestry(class: &str, local: &dyn LocalParents, module_index: Option<&dyn CrossFileLookup>) -> Ancestry {
+    let mut above = Vec::new();
     walk_ancestry(
-        first,
+        class,
         crate::model::graph::WalkBound::ISA,
         |cur| isa_parents(cur, local, module_index),
         |c| {
-            if !common.iter().any(|have| have == c) && rest.iter().all(|other| class_isa(other, c, local, module_index)) {
-                common.push(c.to_string());
-            }
+            above.push(c.to_string());
             WalkVerdict::Miss
         },
     );
-    let least: Vec<&String> = common
-        .iter()
-        .filter(|c| !common.iter().any(|d| d != *c && class_isa(d, c, local, module_index)))
-        .collect();
-    match least.as_slice() {
-        [one] => Some((*one).clone()),
-        _ => None,
-    }
+    Ancestry::of(class, above)
 }
 
 /// The type order a join reads: the isa graph (local declared parents plus
-/// the cross-file graph, through [`class_isa`] / [`least_common_class`]) and
+/// the cross-file graph, through [`ancestry`]) and
 /// the bag's language's subsumption rules.
 #[derive(Clone, Copy)]
 pub struct IsaOrder<'a> {
@@ -238,17 +232,19 @@ pub struct IsaOrder<'a> {
 }
 
 impl TypeOrder for IsaOrder<'_> {
-    fn isa(&self, child: &str, ancestor: &str) -> bool {
-        class_isa(child, ancestor, self.local, self.module_index)
-    }
-
-    fn common_class(&self, classes: &[&str]) -> Option<String> {
-        least_common_class(classes, self.local, self.module_index)
+    fn ancestry(&self, class: &str) -> Ancestry {
+        ancestry(class, self.local, self.module_index)
     }
 
     fn holds(&self, rule: Subsumption) -> bool {
         self.rules.holds(rule)
     }
+
+    fn withholds(&self) -> bool {
+        false
+    }
+
+    fn note_early_cut(&self) {}
 }
 
 /// Does `class`, or any of its transitive ancestors (cross-file), satisfy
@@ -516,7 +512,7 @@ impl FileAnalysis {
     /// The shared descendant-walk tail of `member_override_family` and
     /// `owned_accessor_family`; the two differ only in how they choose the
     /// root (contract-root search UP vs the owning class itself).
-    fn descendant_family(
+    pub(super) fn descendant_family(
         &self,
         root: String,
         module_index: Option<&dyn CrossFileLookup>,
@@ -631,22 +627,19 @@ impl FileAnalysis {
         // Variable/Field must be the class's OWN content — a lexical local
         // inside an inline method carries the class as sticky `package` too
         // (`T* data = this->data();` in a member body is NOT member `data`).
-        let local: Vec<SymbolId> = match member {
-            MemberKey::Named(n) => self.symbols_named(n).to_vec(),
-            MemberKey::Constructor => {
-                self.symbols().iter().filter(|s| member.admits(s)).map(|s| s.id).collect()
-            }
+        let local: Vec<&Symbol> = match member {
+            MemberKey::Named(n) => self.named_in_class(n, cls),
+            MemberKey::Constructor => self.constructors_in_class(cls),
         };
-        for sid in local {
-            let sym = self.symbol(sid);
+        for sym in local {
             let member_kind = match sym.kind {
                 SymKind::Sub | SymKind::Method => true,
                 _ => self.symbol_is_class_content(sym),
             };
             // A re-export (`using Base::m;`) is API surface, not a def —
             // fall through so the walk reaches the origin ancestor.
-            if member_kind && want.admits_decl(sym.kind, sym.member_space, namespace) && !sym.is_reexport() && self.symbol_in_class(sid, cls) {
-                return Some(MethodResolution::Local { class: cls.to_string(), sym_id: sid });
+            if member_kind && want.admits_decl(sym.kind, sym.member_space, namespace) && !sym.is_reexport() {
+                return Some(MethodResolution::Local { class: cls.to_string(), sym_id: sym.id });
             }
         }
         // (b) Local plugin-namespace entities bridged to `cls`.
@@ -689,17 +682,14 @@ impl FileAnalysis {
                 // Rows-backed pre-filter (`docs/prompt-relational-iteration.md`):
                 // skip the rehydrate when the row store PROVES this candidate
                 // declares nothing named `method_name` under `cls`. Fail-open
-                // everywhere the store cannot speak; the equiv switch runs the
-                // skipped scan anyway and screams on divergence.
+                // everywhere the store cannot speak.
                 // The rows carry names, not roles: a by-role ask reads the
                 // candidate's symbols.
                 let may_declare = widened
                     || member.name().is_none_or(|n| idx.candidate_may_declare(&cached, n, declared));
                 if !may_declare {
                     crate::util::ghost_stats::count("mroc.candidate_prefiltered");
-                    if !member_prefilter_equiv() {
-                        continue;
-                    }
+                    continue;
                 }
                 // Class-scoped, not file-scoped: a pack file holds MANY
                 // classes, so "some sub of this name exists in cls's file"
@@ -726,10 +716,13 @@ impl FileAnalysis {
                 } else {
                     declared.to_string()
                 };
-                let found = whole.symbols.iter().find(|s| {
-                    member.admits(s)
-                        && s.package.as_deref() == Some(cand_cls.as_str())
-                        && !s.is_reexport()
+                let mut held = match member {
+                    MemberKey::Named(n) => whole.symbols.named_in(n, Some(&cand_cls)).collect(),
+                    MemberKey::Constructor => whole.symbols.constructors_in(Some(&cand_cls)).collect::<Vec<_>>(),
+                }
+                .into_iter();
+                let found = held.find(|s| {
+                    !s.is_reexport()
                         && want.admits_decl(s.kind, s.member_space, namespace)
                         && (matches!(s.kind, SymKind::Sub | SymKind::Method)
                             // On the WHOLE view: the class-content test
@@ -744,23 +737,6 @@ impl FileAnalysis {
                 } else {
                     "mroc.candidate_wasted"
                 });
-                if !may_declare {
-                    // PERL_LSP_MEMBER_PREFILTER_EQUIV: the skipped scan ran —
-                    // score the verdict the gate would have acted on.
-                    crate::util::ghost_stats::count(if has_member {
-                        "memberprefilter.break"
-                    } else {
-                        "memberprefilter.agreed"
-                    });
-                    if has_member {
-                        log::warn!(
-                            "member prefilter equiv: rows said {cls}::{member:?} \
-                             absent in {:?} but the decode found it — the shred \
-                             missed a symbol-minting path",
-                            cached.path
-                        );
-                    }
-                }
                 if let Some(sym) = found {
                     return Some(MethodResolution::CrossFile { class: cand_cls, member: sym.name.clone(), def_module: None, widened, flags: sym.flags });
                 }
@@ -957,10 +933,8 @@ impl FileAnalysis {
         name: &str,
         module_index: Option<&dyn CrossFileLookup>,
     ) -> Option<MethodResolution> {
-        for &sid in self.symbols_named(name) {
-            if self.slot_class_of(self.symbol(sid)) == Some(cls) {
-                return Some(MethodResolution::Local { class: cls.to_string(), sym_id: sid });
-            }
+        if let Some(slot) = self.slot_named(name, cls) {
+            return Some(MethodResolution::Local { class: cls.to_string(), sym_id: slot.id });
         }
         let idx = module_index?;
         for cached in idx.visible_def_candidates(cls, Acquire::Land) {
@@ -968,7 +942,7 @@ impl FileAnalysis {
                 continue;
             }
             let whole = idx.symbols_present(&cached);
-            if let Some(slot) = whole.symbols.iter().find(|s| s.name == name && whole.slot_class_of(s) == Some(cls)) {
+            if let Some(slot) = whole.slot_named(name, cls) {
                 return Some(MethodResolution::CrossFile { class: cls.to_string(), member: name.to_string(), def_module: None, widened: false, flags: slot.flags });
             }
         }
@@ -1000,14 +974,6 @@ impl FileAnalysis {
                     })
             }
         }
-    }
-
-    /// Does THIS file declare `class` as an interface? php's interfaces are
-    /// `SymKind::Class` symbols carrying the "interface" flavor attribute
-    /// (stamped from the `@classattr.interface` capture); Perl never marks
-    /// one. The one speller every interface-deferral walk asks.
-    pub fn declares_interface(&self, class: &str) -> bool {
-        self.declares_class_with(class, SymbolFlags::INTERFACE)
     }
 
     /// Does THIS file declare `class` with the flavor `flag` (an interface,
@@ -1062,73 +1028,18 @@ impl FileAnalysis {
         result.or(iface_fallback)
     }
 
-    /// Does `class` (or any ancestor we CAN reach) name a parent that
-    /// resolves to nothing — not a package/class defined in this file,
-    /// not a cached module in `module_index`/@INC, and not the synthetic
-    /// app-surface edge? If so the ISA chain is incomplete: a method we
-    /// can't find locally might be inherited from the unresolvable parent,
-    /// so consumers (the `unresolved-method` diagnostic) must stay honest-
-    /// silent rather than emit a confident false positive.
-    ///
-    /// The SINGLE source of the "is the inheritance chain incomplete"
-    /// property, so every invocant-typing path (direct `Pkg->m`, `$self`/
-    /// FirstParam, variable-typed) asks the same question and can't drift
-    /// (rule #10). Walks via `for_each_ancestor_class` so the MRO + seen-set
-    /// + depth cap match `resolve_method_in_ancestors` exactly.
+    /// Whether `class_name` may inherit from something nobody can read
+    /// ([`ancestry_closed`]): a method found on none of its known ancestors
+    /// may then be there, so the `unresolved-method` diagnostic stays silent
+    /// rather than claim it is missing. The synthetic app-surface parent is
+    /// a method bridge, no ancestor, and leaves nothing unread.
     pub fn class_has_unresolved_ancestor(
         &self,
         class_name: &str,
         module_index: Option<&dyn CrossFileLookup>,
     ) -> bool {
-        let class_is_known = |name: &str| -> bool {
-            if name == APP_SURFACE_CLASS {
-                return true;
-            }
-            let local = self.symbols.iter().any(|s| {
-                matches!(s.kind, SymKind::Class | SymKind::Package | SymKind::Module)
-                    && s.name == name
-            });
-            if local {
-                return true;
-            }
-            module_index
-                .map(|idx| idx.get_cached(name, Acquire::Land).is_some())
-                .unwrap_or(false)
-        };
-
-        let mut incomplete = false;
-        self.for_each_ancestor_class(class_name, module_index, |cls| {
-            // A parent edge that never folded to a name (runtime-
-            // generated role: `with ReportProxy(type => ...)`) is as
-            // unresolved as a named parent we can't find — the
-            // recorded list isn't the whole ancestry.
-            let dynamic_here = self.has_dynamic_parents(cls)
-                || module_index.is_some_and(|idx| {
-                    // ANY file declaring `cls` may hold the runtime-generated
-                    // parent edge (packages lane — never evicted).
-                    idx.visible_def_candidates(cls, Acquire::Land)
-                        .iter()
-                        .any(|c| c.analysis.has_dynamic_parents(cls))
-                });
-            if dynamic_here {
-                incomplete = true;
-                return std::ops::ControlFlow::Break(());
-            }
-            let parents = parents_of(
-                cls,
-                &self.packages,
-                module_index,
-                &self.plugin.app_surface_consumers,
-            );
-            for p in &parents {
-                if !class_is_known(p) {
-                    incomplete = true;
-                    return std::ops::ControlFlow::Break(());
-                }
-            }
-            std::ops::ControlFlow::Continue(())
-        });
-        incomplete
+        let declared = |c: &str| class_declared(c, self.symbols(), module_index);
+        !ancestry_closed(class_name, &self.packages, module_index, &declared)
     }
 
     /// Collect methods from a class and its ancestors, deduping by name
@@ -1189,7 +1100,7 @@ impl FileAnalysis {
         let there = |path: &crate::util::canonical_path::CanonicalPath| MemberPlace::in_file(module_index, path, depth);
 
         // Local methods in this class
-        for sym in &self.symbols {
+        for sym in self.symbols.every() {
             if matches!(sym.kind, SymKind::Sub | SymKind::Method) {
                 if self.symbol_in_class(sym.id, class_name)
                     && !seen_names.contains(&sym.name)
@@ -1202,7 +1113,7 @@ impl FileAnalysis {
                         label: sym.offered_as(spelled),
                         kind: sym.kind,
                         is_static: sym.flags.contains(SymbolFlags::STATIC),
-                        detail: Some(self.method_detail(original_class, &sym.name, defining, module_index)),
+                        detail: Some(self.method_row(original_class, &sym.name, defining, module_index)),
                         insert_text: None,
                         sort_priority: PRIORITY_LOCAL,
                         additional_edits: vec![],
@@ -1232,7 +1143,7 @@ impl FileAnalysis {
                 label: sym.offered_as(spelled),
                 kind: sym.kind,
                 is_static: sym.flags.contains(SymbolFlags::STATIC),
-                detail: Some(self.method_detail(original_class, &sym.name, defining, module_index)),
+                detail: Some(self.method_row(original_class, &sym.name, defining, module_index)),
                 insert_text: None,
                 sort_priority: PRIORITY_LOCAL,
                 additional_edits: vec![],
@@ -1285,12 +1196,12 @@ impl FileAnalysis {
                     || matches!(detail, Some(SymbolDetail::Sub { is_method: true, .. }));
                 let kind = if is_method { SymKind::Method } else { SymKind::Sub };
                 let defining = if class_name != original_class { Some(class_name) } else { None };
-                let method_detail_str = self.method_detail(original_class, &name, defining, module_index);
+                let row = self.method_row(original_class, &name, defining, module_index);
                 candidates.push(CompletionCandidate {
                     label,
                     kind,
                     is_static,
-                    detail: Some(method_detail_str),
+                    detail: Some(row),
                     insert_text: None,
                     sort_priority: PRIORITY_LOCAL,
                     additional_edits: vec![],
@@ -1304,7 +1215,7 @@ impl FileAnalysis {
             // across the set; `seen_names` keeps child-shadows-parent).
             for cached in idx.visible_def_candidates(class_name, Acquire::Land) {
                 let present = idx.symbols_present(&cached);
-                for sym in present.symbols() {
+                for sym in present.symbols().every() {
                     if !matches!(sym.kind, SymKind::Sub | SymKind::Method) { continue; }
                     if sym.package.as_deref() != Some(class_name) { continue; }
                     if seen_names.contains(&sym.name) { continue; }
@@ -1314,7 +1225,7 @@ impl FileAnalysis {
                         || matches!(sym.detail, SymbolDetail::Sub { is_method: true, .. });
                     let kind = if is_method { SymKind::Method } else { SymKind::Sub };
                     let defining = if class_name != original_class { Some(class_name) } else { None };
-                    let detail = self.method_detail(original_class, &sym.name, defining, module_index);
+                    let detail = self.method_row(original_class, &sym.name, defining, module_index);
                     let display_override = sym.presentation.display;
                     candidates.push(CompletionCandidate {
                         label: sym.offered_as(spelled),
@@ -1334,28 +1245,6 @@ impl FileAnalysis {
         }
     }
 
-}
-
-/// The names of the Sub/Method symbols `class` DEFINES ITSELF — its override
-/// set.
-///
-/// Wherever a parent walk enumerates methods for a child, this set must be
-/// excluded: Perl dispatches to the local sub, so a parent's answer must
-/// never stand in for a name the child overrides. The canonical miscarriage
-/// is a base whose `sub file { undef }` typed every subclass's overriding
-/// `file` as returning undef.
-///
-/// Shared by the writeback's local inheritance edges and enrichment's
-/// cross-file projection, because the rule going out of step between them is
-/// exactly how a child gets one answer locally and another after enrichment.
-pub fn own_method_names<'a>(
-    symbols: &'a [Symbol],
-    class: &'a str,
-) -> impl Iterator<Item = String> + 'a {
-    symbols.iter().filter_map(move |s| {
-        (matches!(s.kind, SymKind::Sub | SymKind::Method) && s.package.as_deref() == Some(class))
-            .then(|| s.name.clone())
-    })
 }
 
 /// The code naming or writing a member: the class it is written in

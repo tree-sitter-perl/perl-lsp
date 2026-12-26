@@ -176,7 +176,7 @@ Open, in execution order:
 | pair | class | seam / note |
 |---|---|---|
 | `completion_items` vs `pack_completion` | 3 | assembly skeleton only (two-half gather, cap, `is_incomplete` composition); entity-content gathering stays out per the CandidateSet ADR's honest boundary. Ranked above its size: two of the six net-era bugs lived in this fork |
-| `prepare_pack_parts` vs `prepare_workspace_parts` | 2/3 | tier-policy parameter; take it only if it falls out of the completion collapse |
+| `prepare_pack_parts` vs `workspace_parts` | 2/3 | tier-policy parameter; take it only if it falls out of the completion collapse |
 | `index_perl` vs `index_pack` | 3 | **parked as a program, not a slice**: H9 bulk-defer coordination lives in the unshared halves, which is exactly where a mistake stays invisible until a corpus is large; no demonstrated bug yield. The persist harness, chunk writer, and residency tripwire are already shared |
 
 The class-4 ledger: enrichment's eager `HashKeyOwner` stamp vs
