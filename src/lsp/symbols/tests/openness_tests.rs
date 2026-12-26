@@ -206,11 +206,13 @@ fn a_method_a_test_found_is_not_reported() {
         ("return unless $self->can('get_x'); $self->get_x;", &none),
         ("P->get_x if P->can('get_x');", &none),
         ("$self->get_x if __PACKAGE__->can('get_x');", &none),
+        ("$self->me->get_x if $self->me->can('get_x');", &none),
+        ("$self->get_x if $self->me->can('get_x');", &vec!["get_x"]),
         ("$self->get_x unless $self->can('get_x');", &vec!["get_x"]),
         ("$self->get_x if $other->can('get_x');", &vec!["get_x"]),
         ("$self->get_x if $self->can($name);", &vec!["get_x"]),
     ] {
-        let source = format!("package P;\nsub new {{ bless {{}}, shift }}\nsub go {{ my ($self, $other, $name) = @_; {code} }}\n1;\n");
+        let source = format!("package P;\nsub new {{ bless {{}}, shift }}\nsub me {{ P->new }}\nsub go {{ my ($self, $other, $name) = @_; {code} }}\n1;\n");
         assert_eq!(&unknown(&source), left, "{code}");
     }
 }

@@ -53,8 +53,8 @@ pub fn inlay_hints(
                 uri: Url::from_file_path(&site.file).ok()?,
                 range: span_to_range(site.span),
             }),
-            LabelTarget::Class(ty) => {
-                let class = analysis.dispatch_class_of(ty, module_index)?;
+            LabelTarget::Class(_) | LabelTarget::Source { .. } => {
+                let class = analysis.class_of_label(target, module_index)?;
                 classes
                     .entry(class)
                     .or_insert_with_key(|class| {
