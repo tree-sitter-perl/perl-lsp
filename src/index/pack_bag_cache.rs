@@ -21,7 +21,7 @@
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use dashmap::DashMap;
 
@@ -44,6 +44,12 @@ struct Entry {
 pub struct PackBagCache {
     /// Rehydrated analyses keyed by canonical path.
     entries: DashMap<PathBuf, Entry>,
+    /// The last copy made for a path, whether or not the LRU kept it, and
+    /// its size. Evicting a copy somebody still holds frees nothing, so a
+    /// miss asks here before it decodes: a file has one live copy, and what
+    /// is keyed by a copy (`FileAnalysis::instance`) is worked out once. Holds
+    /// no analysis alive.
+    live: DashMap<PathBuf, (Weak<FileAnalysis>, usize)>,
     /// Last-touch stamp per retained path — the LRU recency source.
     recency: DashMap<PathBuf, u64>,
     /// The entries of the last scan of `recency`, least recent first, not yet
@@ -99,6 +105,7 @@ impl PackBagCache {
     ) -> Self {
         PackBagCache {
             entries: DashMap::new(),
+            live: DashMap::new(),
             recency: DashMap::new(),
             victims: Mutex::default(),
             clock: AtomicU64::new(0),
@@ -199,6 +206,12 @@ impl PackBagCache {
             crate::util::ghost_stats::count("bagcache.miss_absent");
             crate::util::ghost_stats::count("bagcache_miss");
         }
+        let gen_before = self.generation.get(path).map(|g| *g).unwrap_or(0);
+        if let Some(arc) = self.live_copy(path, want_bag) {
+            crate::util::ghost_stats::count("bagcache.still_held");
+            self.keep(path, &arc, None, retain, gen_before);
+            return Ok(arc);
+        }
         if let Some(g) = &self.ghost {
             g.on_miss(&path.to_string_lossy());
         }
@@ -213,10 +226,9 @@ impl PackBagCache {
         } else {
             "decode.rows_only"
         });
-        let gen_before = self.generation.get(path).map(|g| *g).unwrap_or(0);
         if want_bag {
             if let Some(whole) = self.unpack_resident(path) {
-                self.retain(path, whole.clone(), None, gen_before);
+                self.keep(path, &whole, None, true, gen_before);
                 return Ok(whole);
             }
         }
@@ -237,10 +249,15 @@ impl PackBagCache {
             loaded.evict_to(crate::model::file_analysis::Residency::RowsOnly);
         }
         let fa = Arc::new(loaded);
-        if retain {
-            self.retain(path, fa.clone(), packed_bag, gen_before);
-        }
+        self.keep(path, &fa, packed_bag, retain, gen_before);
         Ok(fa)
+    }
+
+    /// The last copy made of `path`, while someone holds it and it carries
+    /// what is asked.
+    fn live_copy(&self, path: &Path, want_bag: bool) -> Option<Arc<FileAnalysis>> {
+        let (copy, _) = self.live.get(path).map(|e| e.value().clone())?;
+        copy.upgrade().filter(|fa| !want_bag || !fa.bag_is_evicted())
     }
 
     /// The whole copy of a file retained without its type facts, made from
@@ -256,8 +273,9 @@ impl PackBagCache {
         Some(Arc::new(whole))
     }
 
-    fn retain(&self, path: &Path, fa: Arc<FileAnalysis>, packed_bag: Option<PackedBag>, gen_before: u64) {
-        // Retain only if no invalidation landed during the decode — the
+    /// Make `fa` the file's live copy, and with `retain` an entry of the LRU.
+    fn keep(&self, path: &Path, fa: &Arc<FileAnalysis>, packed_bag: Option<PackedBag>, retain: bool, gen_before: u64) {
+        // Keep it only if no invalidation landed during the decode — the
         // decoded copy may be the generation the invalidate was erasing.
         // The caller still gets it (best answer available right now); it
         // just must not be pinned.
@@ -265,14 +283,24 @@ impl PackBagCache {
         if gen_after != gen_before {
             return;
         }
-        let sz = fa.heap_estimate().total() + packed_bag.as_ref().map_or(0, PackedBag::bytes);
+        // A copy that is live already was measured when it was made.
+        let known = self.live.get(path).filter(|l| std::ptr::eq(l.value().0.as_ptr(), Arc::as_ptr(fa))).map(|l| l.value().1);
+        let heap = known.unwrap_or_else(|| {
+            let heap = fa.heap_estimate().total();
+            self.live.insert(path.to_path_buf(), (Arc::downgrade(fa), heap));
+            heap
+        });
+        if !retain {
+            return;
+        }
+        let sz = heap + packed_bag.as_ref().map_or(0, PackedBag::bytes);
         // Debit BEFORE the map write, credit the displaced entry after. Two
         // threads racing to rehydrate one path both insert but only one entry
         // survives, so the loser's charge must be refunded — and refunding it
         // before its own debit landed would refund nothing (the counter reads
         // zero) and strand the charge forever.
         self.bytes.fetch_add(sz, Ordering::Relaxed);
-        let entry = Entry { analysis: fa, packed_bag, charge: sz };
+        let entry = Entry { analysis: fa.clone(), packed_bag, charge: sz };
         if let Some(old) = self.entries.insert(path.to_path_buf(), entry) {
             self.credit(old.charge);
         }
@@ -355,6 +383,7 @@ impl PackBagCache {
             g.on_invalidate(&path.to_string_lossy());
         }
         *self.generation.entry(path.to_path_buf()).or_insert(0) += 1;
+        self.live.remove(path);
         self.recency.remove(path);
         if let Some((_, entry)) = self.entries.remove(path) {
             self.credit(entry.charge);
@@ -404,6 +433,50 @@ mod tests {
         assert!(cache.entries.contains_key(&b));
         assert!(!cache.entries.contains_key(&a));
         assert!(cache.bytes.load(Ordering::Relaxed) <= one);
+    }
+
+    /// Two files under a cap that keeps one. The first is evicted while a
+    /// reader holds it: asking again gives that copy back, and decodes only
+    /// once nobody holds it, or once the file changed.
+    #[test]
+    fn a_copy_still_held_is_not_decoded_again() {
+        let one = empty_fa().heap_estimate().total();
+        let decodes = Arc::new(AtomicUsize::new(0));
+        let d = decodes.clone();
+        let cache = PackBagCache::new(one, move |_p, _want_bag: bool| {
+            d.fetch_add(1, Ordering::Relaxed);
+            Ok(empty_fa())
+        });
+        let (a, b) = (PathBuf::from("/x/a.h"), PathBuf::from("/x/b.h"));
+        let held = cache.bag_for(&a).unwrap();
+        cache.bag_for(&b);
+        assert!(!cache.entries.contains_key(&a), "the cap evicted it");
+        assert!(Arc::ptr_eq(&held, &cache.bag_for(&a).unwrap()));
+        assert_eq!(decodes.load(Ordering::Relaxed), 2, "a and b, once each");
+
+        cache.invalidate(&a);
+        assert!(!Arc::ptr_eq(&held, &cache.bag_for(&a).unwrap()), "the file changed under the held copy");
+        assert_eq!(decodes.load(Ordering::Relaxed), 3);
+
+        cache.bag_for(&b);
+        cache.bag_for(&a);
+        assert_eq!(decodes.load(Ordering::Relaxed), 5, "evicted with nobody holding it: decoded again, each time");
+    }
+
+    /// A copy held without its witness bag cannot answer a reader that wants
+    /// one.
+    #[test]
+    fn a_held_copy_without_its_bag_answers_only_rows() {
+        let cache = PackBagCache::new(1, move |_p, _want_bag: bool| Ok(empty_fa()));
+        let (a, b) = (PathBuf::from("/x/a.h"), PathBuf::from("/x/b.h"));
+        let rows = cache.rows_for(&a).unwrap();
+        cache.bag_for(&b);
+        assert!(Arc::ptr_eq(&rows, &cache.rows_for(&a).unwrap()));
+        cache.bag_for(&b);
+        let whole = cache.bag_for(&a).unwrap();
+        assert!(!whole.bag_is_evicted());
+        cache.bag_for(&b);
+        assert!(Arc::ptr_eq(&whole, &cache.rows_for(&a).unwrap()), "the whole copy answers rows too");
     }
 
     #[test]
