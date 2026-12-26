@@ -21,6 +21,7 @@
 fn id() { "mojo-events" }
 
 fn api() { 2 }
+fn language() { "perl" }
 
 fn triggers() {
     [

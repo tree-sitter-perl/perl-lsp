@@ -14,6 +14,7 @@
 fn id() { "flags" }
 
 fn api() { 2 }
+fn language() { "perl" }
 
 // The declarations and the lookups sit in different files, so the plugin
 // runs everywhere and lets its patterns do the choosing.

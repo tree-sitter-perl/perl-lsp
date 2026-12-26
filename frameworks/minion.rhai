@@ -29,6 +29,7 @@
 fn id() { "minion" }
 
 fn api() { 2 }
+fn language() { "perl" }
 
 // Options accepted in the hash enqueue takes after the task's arguments.
 // Installed in Minion.pm on `sub enqueue`; a call reaches them through its

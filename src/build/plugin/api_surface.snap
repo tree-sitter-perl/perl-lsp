@@ -248,8 +248,6 @@ pub captures: std::collections::HashMap<String, String>,
 
 pub struct PatternSpec {
 pub name: String,
-#[serde(default = "default_pattern_language")]
-pub language: String,
 pub query: String,
 #[serde(default)]
 pub projections: std::collections::HashMap<String, Vec<String>>,

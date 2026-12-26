@@ -44,7 +44,7 @@ pub(crate) fn with_fragment_parser<R>(f: impl FnOnce(&mut tree_sitter::Parser) -
 }
 use crate::build::plugin::{self, PluginRegistry};
 
-pub use crate::build::plugin::default_plugin_registry;
+pub use crate::build::plugin::plugin_registry;
 
 /// Flow-sensitive narrowing: guard recognition + span-scoped emission.
 /// A child module so its `impl Builder` methods keep private-field access

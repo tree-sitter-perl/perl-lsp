@@ -90,7 +90,7 @@ fn a_plugin_for_another_api_is_refused() {
 #[test]
 fn a_plugin_without_api_reads_as_version_one() {
     let engine = std::sync::Arc::new(super::rhai_host::make_engine());
-    let loaded = super::rhai_host::RhaiPlugin::from_source("fn id() { \"old\" }\nfn triggers() { [] }\n", engine);
+    let loaded = super::rhai_host::RhaiPlugin::from_source("fn id() { \"old\" }\nfn language() { \"perl\" }\nfn triggers() { [] }\n", engine);
     assert_eq!(loaded.is_ok(), PLUGIN_API == 1);
 }
 
@@ -100,9 +100,57 @@ fn a_refused_plugin_is_kept_by_the_registry() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("later.rhai"), format!("fn id() {{ \"later\" }}\nfn api() {{ {} }}\nfn triggers() {{ [] }}\n", PLUGIN_API + 1)).unwrap();
     let engine = std::sync::Arc::new(super::rhai_host::make_engine());
-    let (loaded, refused) = super::rhai_host::load_plugin_dir(&dir, engine);
+    let (loaded, refused) = super::rhai_host::load_plugin_dir(&dir, crate::model::conventions::PERL_LANGUAGE, engine);
     std::fs::remove_dir_all(&dir).ok();
     assert!(loaded.is_empty());
     assert_eq!(refused.len(), 1);
     assert!(refused[0].contains("later.rhai") && refused[0].contains("plugin API"), "{refused:?}");
+}
+
+/// Loading a directory holding one plugin with this `language()` line for a
+/// Perl server.
+fn loaded_with_language_line(name: &str, line: &str) -> (usize, Vec<String>) {
+    let dir = std::env::temp_dir().join(format!("perl-lsp-language-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("p.rhai"),
+        format!("fn id() {{ \"p\" }}\nfn api() {{ {PLUGIN_API} }}\n{line}\nfn triggers() {{ [] }}\n"),
+    )
+    .unwrap();
+    let engine = std::sync::Arc::new(super::rhai_host::make_engine());
+    let (loaded, refused) =
+        super::rhai_host::load_plugin_dir(&dir, crate::model::conventions::PERL_LANGUAGE, engine);
+    std::fs::remove_dir_all(&dir).ok();
+    (loaded.len(), refused)
+}
+
+#[test]
+fn a_plugin_says_its_language_or_is_refused() {
+    assert_eq!(loaded_with_language_line("perl", "fn language() { \"perl\" }"), (1, vec![]));
+
+    let (loaded, refused) = loaded_with_language_line("none", "");
+    assert_eq!(loaded, 0);
+    assert!(refused[0].contains("fn language()"), "{refused:?}");
+
+    let (loaded, refused) = loaded_with_language_line("typo", "fn language() { \"Perl\" }");
+    assert_eq!(loaded, 0);
+    assert!(refused[0].contains("for language `Perl`"), "{refused:?}");
+}
+
+/// Another language's plugin is neither loaded nor complained about.
+#[cfg(feature = "cpp")]
+#[test]
+fn a_plugin_for_another_served_language_is_left_out() {
+    assert_eq!(loaded_with_language_line("cpp", "fn language() { \"cpp\" }"), (0, vec![]));
+}
+
+#[test]
+fn patterns_are_only_for_perl_plugins() {
+    let engine = std::sync::Arc::new(super::rhai_host::make_engine());
+    let src = format!(
+        "fn id() {{ \"p\" }}\nfn api() {{ {PLUGIN_API} }}\nfn language() {{ \"cpp\" }}\nfn triggers() {{ [] }}\n\
+         fn patterns() {{ [ #{{ name: \"n\", query: \"(identifier) @i\" }} ] }}\n"
+    );
+    let err = super::rhai_host::RhaiPlugin::from_source(&src, engine).err().expect("refused");
+    assert!(err.contains("patterns()"), "{err}");
 }
