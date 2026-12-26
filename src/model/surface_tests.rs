@@ -578,3 +578,12 @@ fn files_that_use_one_module_do_not_read_each_other() {
     assert_eq!(record(&idx, &a, src("A", "[]")), SurfaceVerdict::Changed);
     assert!(idx.dirty_consumers(&a).is_empty());
 }
+
+/// No other file reaches a sub a later one replaced: only the last one's
+/// edits are seen from outside.
+#[test]
+fn an_edit_to_a_replaced_sub_keeps_the_surface() {
+    let of = |first: &str, last: &str| surface(&format!("package P;\nsub x {{ {first} }}\nsub x {{ {last} }}\n1;\n"));
+    assert_eq!(of("1", "2"), of("[]", "2"));
+    assert_ne!(of("1", "2"), of("1", "[]"));
+}
