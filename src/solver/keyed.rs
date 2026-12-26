@@ -13,7 +13,7 @@
 //! compare list by list, and what is not shared is what differs.
 
 use super::order::TypeOrder;
-use super::shared::{shared_walk, HoldsMark, HoldsShared, NodeMark, Shared};
+use super::shared::{shared_walk, Each, Join, Met, HoldsMark, HoldsShared, NodeMark, Shared};
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 
@@ -607,6 +607,41 @@ impl<T: Keyed + HoldsShared + Clone> KeyedList<T> {
             }
         }
         go(&self.0, layout, order, open).map(KeyedList)
+    }
+
+    /// `Shared::met_once`, a list of items at a time: `meet` changes each item
+    /// by itself and keeps its key.
+    pub fn met_once(&self, with: &T::Joined, order: &dyn TypeOrder, join: Join<T::Joined>, meet: Each<T>) -> Option<Option<Self>>
+    where
+        T::Joined: PartialEq,
+    {
+        fn go<T: Keyed + HoldsShared + Clone>(n: &Node<T>, with: &T::Joined, order: &dyn TypeOrder, join: Join<T::Joined>, meet: Each<T>) -> Option<Met<Node<T>>>
+        where
+            T::Joined: PartialEq,
+        {
+            Some(match n {
+                Node::Items(l) => {
+                    let met = l.met_once(with, order, join, meet)?;
+                    Met { list: met.list.map(Node::Items), stays: met.stays }
+                }
+                Node::Below(l) => {
+                    let kids = |kids: &[Node<T>], _: &T::Joined, order: &dyn TypeOrder| {
+                        let mut out = Met { list: None, stays: true };
+                        for (i, k) in kids.iter().enumerate() {
+                            let met = go(k, with, order, join, meet)?;
+                            out.stays &= met.stays;
+                            if let Some(new) = met.list {
+                                out.list.get_or_insert_with(|| kids.to_vec())[i] = new;
+                            }
+                        }
+                        Some(out)
+                    };
+                    let met = l.met_once(with, order, join, &kids)?;
+                    Met { list: met.list.map(Node::Below), stays: met.stays }
+                }
+            })
+        }
+        Some(go(&self.0, with, order, join, meet)?.list.map(KeyedList))
     }
 
     /// `Shared::joined_once`.
