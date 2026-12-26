@@ -33,8 +33,6 @@ use crate::index::module_resolver;
 // index consumers keep one import site.
 pub use crate::model::file_analysis::{CachedModule, SubInfo};
 
-type InferredTypeOwned = crate::model::file_analysis::InferredType;
-
 /// Rehydration misses on evicted copies this process served degraded
 /// (`rehydrate_or_resident`'s invariant-break arm). Process-global: the
 /// residency story spans every tier, and the flake
@@ -58,7 +56,7 @@ pub fn rehydration_miss_count() -> usize {
 pub(crate) fn collect_linkage_feed(analysis: &FileAnalysis) -> Vec<(String, bool)> {
     let mut index: std::collections::HashMap<std::borrow::Cow<'_, str>, usize> = std::collections::HashMap::new();
     let mut feed: Vec<(String, bool)> = Vec::new();
-    for sym in analysis.symbols() {
+    for sym in analysis.symbols().every() {
         // The C-linkage surface (`FileAnalysis::is_linkage_visible`) —
         // the same predicate completion gathering uses, so every name
         // registered here is also offerable and vice versa.
@@ -82,7 +80,7 @@ pub(crate) fn collect_linkage_feed(analysis: &FileAnalysis) -> Vec<(String, bool
     // Class rank is visibility-INDEPENDENT (the old occupant scan matched
     // any Class symbol): a non-linkage-visible Class sharing a visible
     // value's name still ranks the file as declaring that Class.
-    for sym in analysis.symbols() {
+    for sym in analysis.symbols().every() {
         if matches!(sym.kind, SymKind::Class) {
             if let Some(&i) = index.get(sym.name.as_str()) {
                 feed[i].1 = true;
@@ -232,6 +230,18 @@ pub use registration::{SweepAnswerGuard, SweepMemoGuard, SweepProbeGuard, SweepP
 /// Never empty when present.
 pub type Providers = Vec<Arc<CachedModule>>;
 
+/// What one name puts on the enrichment key of every file that reaches it.
+struct KeyShare {
+    epoch: u64,
+    hash: u64,
+    /// The names a walk goes on to from here.
+    reads: Box<[String]>,
+    /// The name's files, whose own reads a walk goes on to, once per file:
+    /// written out here, each name of a file of N packages would hold the
+    /// reads of all N.
+    files: Box<[crate::util::canonical_path::CanonicalPath]>,
+}
+
 pub struct ModuleIndex {
     /// The shared organs (`IndexCore`): cache, edge indexes, resolve
     /// queue/notify, generation counters, loader shapes, bag-cache cell.
@@ -274,6 +284,10 @@ pub struct ModuleIndex {
     /// (epoch, key) pairs overwrite in place, never accumulate — so the
     /// ceiling is the registered-file count × ~100 bytes.
     enrichment_key_memo: Arc<DashMap<crate::util::canonical_path::CanonicalPath, (u64, u64)>>,
+    /// Each name's share of those keys (`ModuleIndex::key_share`), under the
+    /// same epoch. One entry per name some walk reached, overwritten in
+    /// place.
+    key_shares: Arc<DashMap<String, Arc<KeyShare>>>,
     /// Read-connection opener for the relational ref index
     /// (`docs/adr/relational-ref-index.md`) — set once per index onto the
     /// served language's DB (`modules.db` for Perl, `modules-{lang}.db`
@@ -308,7 +322,7 @@ pub struct ModuleIndex {
 pub fn package_names(analysis: &FileAnalysis) -> Vec<(String, bool)> {
     let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
     let mut out = Vec::new();
-    for sym in analysis.symbols() {
+    for sym in analysis.symbols().every() {
         if matches!(sym.kind, SymKind::Package | SymKind::Class)
             && seen.insert(sym.name.as_str())
         {

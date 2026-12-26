@@ -349,8 +349,7 @@ pub fn resolve_symbol_scoped(
                         let whole = idx.whole_present(cached);
                         whole
                             .symbols()
-                            .iter()
-                            .filter(|s| s.name == r.target_name)
+                            .named(&r.target_name)
                             .find_map(|s| class_or_value(&whole, s))
                     })
                 }),
@@ -420,9 +419,7 @@ pub fn resolve_symbol_scoped(
                         Vec::new()
                     } else {
                         analysis
-                            .refs()
-                            .iter()
-                            .filter(|r| r.target_name == name && matches!(r.kind, RefKind::HashKeyAccess { .. }))
+                            .key_refs_named(&name)
                             .filter(|r| analysis.key_owner(r, module_index).any(|o| local.contains(&o)))
                             .map(|r| r.span)
                             .collect()
@@ -492,11 +489,9 @@ pub(super) fn class_member_bare_constant(
 ) -> Option<bool> {
     let check = |a: &FileAnalysis| {
         a.symbols()
-            .iter()
+            .named_in(name, Some(class))
             .find(|s| {
-                s.name == name
-                    && s.package.as_deref() == Some(class)
-                    && a.symbol_is_class_content(s)
+                a.symbol_is_class_content(s)
             })
             .map(|s| a.class_content_is_bare_constant(s))
     };

@@ -25,6 +25,7 @@ pub mod codes {
     pub const LIST_IN_PAIRS: &str = "list-in-pairs";
     pub const UNCHECKED_INDEX: &str = "unchecked-index";
     pub const UNCHECKED_KEY: &str = "unchecked-key";
+    pub const OVERRIDE_BREAKS_PARENT: &str = "override-breaks-parent";
 }
 
 /// `list-in-pairs`: a call among a call's key/value arguments that gives
@@ -184,6 +185,11 @@ pub struct DiagnosticOptions {
     /// already `Foo` or an unrelated class). Off by default — needs confident
     /// prior types and MRO relatedness, so it earns trust before promotion.
     pub redundant_guard: bool,
+    /// Fire `misspelled-class`: a class test (`$x->isa('Foo::Bar')`,
+    /// `ref $x eq 'Foo::Bar'`) naming a class nothing declares where one
+    /// with nearly that name is declared, so the test can only fail. Off by
+    /// default: a class made at run time is not seen as declared.
+    pub misspelled_class: bool,
     /// Fire the deref lane (D6) over what a deref makes of its receiver:
     /// `deref-shape-mismatch` where every arm dies on it (`$x->{k}` on an
     /// array ref or, under `strict refs`, a string), `deref-may-die` where
@@ -202,6 +208,10 @@ pub struct DiagnosticOptions {
     /// the shape may lack (through a map's rest, or written on some paths
     /// only). Off by default.
     pub unchecked_key: bool,
+    /// Fire `override-breaks-parent`: a class's method returns what the
+    /// parent's own code cannot use (`docs/adr/child-contracts.md`). Off by
+    /// default.
+    pub override_breaks_parent: bool,
 }
 
 impl DiagnosticOptions {
@@ -217,10 +227,12 @@ impl DiagnosticOptions {
             unresolved_method_cross_file: has("--unresolved-method-cross-file"),
             optional_deref: has("--optional-deref"),
             redundant_guard: has("--redundant-guard"),
+            misspelled_class: has("--misspelled-class"),
             deref_shape: has("--deref-shape"),
             disable_missing_declaration: has("--disable-missing-declaration"),
             unchecked_index: has("--unchecked-index"),
             unchecked_key: has("--unchecked-key"),
+            override_breaks_parent: has("--override-breaks-parent"),
         }
     }
 }
@@ -231,11 +243,6 @@ pub fn collect_diagnostics(
     options: DiagnosticOptions,
 ) -> Vec<Diagnostic> {
     let diagnostics = collect_diagnostics_once(analysis, module_index, options);
-    if crate::model::witnesses::fold_memo_equiv_enabled() {
-        crate::model::witnesses::check_pass_equiv("diagnostics", &diagnostics, || {
-            collect_diagnostics_once(analysis, module_index, options)
-        });
-    }
     in_readable_text(analysis, diagnostics)
 }
 
@@ -376,7 +383,7 @@ fn collect_diagnostics_once(
     };
 
     let _g_fn = crate::util::ghost_stats::ScopedNs::start("diag.2_unresolved_fn_loop");
-    for r in analysis.refs() {
+    for r in analysis.refs().every() {
         if !matches!(r.kind, RefKind::FunctionCall { .. }) {
             continue;
         }
@@ -404,7 +411,7 @@ fn collect_diagnostics_once(
         }
 
         // Skip locally defined subs
-        if !analysis.symbols_named(name).is_empty() {
+        if analysis.symbols().declares(name) {
             continue;
         }
 
@@ -550,9 +557,7 @@ fn collect_diagnostics_once(
         // neither local nor cached is external/uninstalled — stay silent, we
         // can't enumerate its methods. The complete-ancestry valve below is
         // the shared honest-silent guard for both.
-        let is_local_class = analysis.symbols().iter().any(|s| {
-            matches!(s.kind, FaSymKind::Class | FaSymKind::Package) && s.name == class_name
-        });
+        let is_local_class = analysis.symbols().types_named(class_name).next().is_some();
         let is_cached_class =
             options.unresolved_method_cross_file && module_index.get_cached(class_name, Acquire::Land).is_some();
         if !is_local_class && !is_cached_class {
@@ -564,7 +569,7 @@ fn collect_diagnostics_once(
         // class is already a real module — its methods live in its analysis,
         // which `resolve_method_in_ancestors` consults below.
         let has_methods = is_cached_class
-            || analysis.symbols().iter().any(|s| {
+            || analysis.symbols().every().any(|s| {
                 matches!(s.kind, FaSymKind::Sub | FaSymKind::Method)
                     && analysis.symbol_in_class(s.id, class_name)
             });
@@ -591,14 +596,11 @@ fn collect_diagnostics_once(
         !analysis.class_has_unresolved_ancestor(class_name, Some(module_index))
     };
     let _g_meth = crate::util::ghost_stats::ScopedNs::start("diag.3_unresolved_method_loop");
-    for r in analysis.refs() {
-        let (invocant, _invocant_span) = match &r.kind {
+    for r in analysis.refs().every() {
+        let invocant = match &r.kind {
             // A plugin-bridged token is plugin-resolved, not a receiver we
             // can flag as an unresolved method — skip it.
-            RefKind::MethodCall { invocant, invocant_span, .. } => match invocant.as_name() {
-                Some(n) => (n, invocant_span),
-                None => continue,
-            },
+            RefKind::MethodCall { invocant, .. } if !invocant.is_bridged() => invocant,
             _ => continue,
         };
         let method_name = &r.target_name;
@@ -615,16 +617,16 @@ fn collect_diagnostics_once(
         // to find a method literally named "SUPER::foo" in the MRO always
         // fails. Caller-side package dispatch (`Class::method`) is intentional
         // and not our job to validate here.
-        use crate::model::conventions::{InvocantText, MethodToken};
+        use crate::model::conventions::MethodToken;
         if !matches!(MethodToken::parse(method_name), MethodToken::Bare(_)) {
             continue;
         }
 
-        // A bareword or scalar receiver is one the code names, so its
-        // classes are checked; and only the classes its value states
-        // (`ReceiverPolicy::Stated`) — an enclosing-class guess would
-        // manufacture warnings on untyped invocants.
-        if !matches!(invocant.classify(), InvocantText::Bareword(_) | InvocantText::Scalar(_)) {
+        // A receiver the code writes has its classes checked, and only the
+        // classes its value states (`ReceiverPolicy::Stated`): an
+        // enclosing-class guess would manufacture warnings on untyped
+        // invocants.
+        if !invocant.is_stated_by_code() {
             continue;
         }
         let classes = analysis.receiver_classes(r, Some(module_index), ReceiverPolicy::Stated);
@@ -638,7 +640,7 @@ fn collect_diagnostics_once(
         }
         let in_classes = missing.join(" or ");
         let message = if classes.single().is_none() {
-            format!("'{}' is not defined in {}, which {} may be", method_name, in_classes, invocant)
+            format!("'{}' is not defined in {}, which {} may be", method_name, in_classes, analysis.receiver_label(r))
         } else {
             format!("'{}' is not defined in {}", method_name, in_classes)
         };
@@ -666,115 +668,110 @@ fn collect_diagnostics_once(
     // `Optional` wherever a `defined`/`blessed` guard dominates, so a
     // surviving `Optional` here is unguarded by construction. "May be undef",
     // not "is" → opt-in, INFORMATION, with a guard-insertion quick-fix.
+    // Both, and a receiver read where nothing proved it present, are the
+    // model's verdict on the site (`deref_verdict`); this only words it.
     for site in analysis.deref_receiver_sites(Some(module_index)) {
-        match &site.receiver_ty {
-            InferredType::Undef if site.dies_on_undef => {
-                diagnostics.push(Diagnostic {
-                    range: span_to_range(site.span),
-                    severity: Some(DiagnosticSeverity::WARNING),
-                    code: Some(NumberOrString::String(codes::UNDEF_DEREF.into())),
-                    source: Some("perl-lsp".into()),
-                    message: format!(
-                        "'{}' is undef here; {} on it dies at runtime",
-                        site.receiver,
-                        site.form.access_phrase(),
-                    ),
-                    ..Default::default()
-                });
+        use crate::model::file_analysis::{HopedRead, UndefAtDeref, UseVerdict};
+        let verdict = analysis.deref_verdict(&site, Some(module_index));
+        let (receiver, access) = (&site.receiver, site.form.access_phrase());
+        // The guard quick-fix reads the receiver back to synthesize
+        // `return unless defined $r;`.
+        let guardable = || Some(serde_json::json!({ "receiver": receiver }));
+        let undef = match verdict.undef {
+            Some(UndefAtDeref::Is) => Some((
+                DiagnosticSeverity::WARNING,
+                codes::UNDEF_DEREF,
+                format!("'{receiver}' is undef here; {access} on it dies at runtime"),
+                None,
+            )),
+            Some(UndefAtDeref::MayBe) if options.optional_deref => Some((
+                DiagnosticSeverity::INFORMATION,
+                codes::OPTIONAL_DEREF,
+                format!("'{receiver}' may be undef here; {access} on it could die — guard with `defined`"),
+                guardable(),
+            )),
+            Some(UndefAtDeref::Unproven(read)) => match read {
+                HopedRead::Index => options.unchecked_index.then_some((codes::UNCHECKED_INDEX, "an index the list may not reach")),
+                HopedRead::Key => options.unchecked_key.then_some((codes::UNCHECKED_KEY, "a key the hash may lack")),
             }
-            InferredType::Optional(_) if options.optional_deref && site.dies_on_undef => {
-                diagnostics.push(Diagnostic {
-                    range: span_to_range(site.span),
-                    severity: Some(DiagnosticSeverity::INFORMATION),
-                    code: Some(NumberOrString::String(codes::OPTIONAL_DEREF.into())),
-                    source: Some("perl-lsp".into()),
-                    // The quick-fix reads the receiver back to synthesize
-                    // `return unless defined $r;`.
-                    data: Some(serde_json::json!({ "receiver": site.receiver })),
-                    message: format!(
-                        "'{}' may be undef here; {} on it could die — guard with `defined`",
-                        site.receiver,
-                        site.form.access_phrase(),
-                    ),
-                    ..Default::default()
-                });
-            }
-            InferredType::Hopefully(_) if site.dies_on_undef => {
-                use crate::model::file_analysis::HopedRead;
-                let lint = match analysis.hoped_read(&site.subject, site.span.start) {
-                    Some(HopedRead::Index) if options.unchecked_index => Some((codes::UNCHECKED_INDEX, "an index the list may not reach")),
-                    Some(HopedRead::Key) if options.unchecked_key => Some((codes::UNCHECKED_KEY, "a key the hash may lack")),
-                    _ => None,
-                };
-                if let Some((code, read)) = lint {
-                diagnostics.push(Diagnostic {
-                    range: span_to_range(site.span),
-                    severity: Some(DiagnosticSeverity::INFORMATION),
-                    code: Some(NumberOrString::String(code.into())),
-                    source: Some("perl-lsp".into()),
-                    data: Some(serde_json::json!({ "receiver": site.receiver })),
-                    message: format!(
-                        "'{}' was read at {}, so it may be undef; {} on it could die — guard with `defined`",
-                        site.receiver,
-                        read,
-                        site.form.access_phrase(),
-                    ),
-                    ..Default::default()
-                });
-                }
-            }
-            _ => {}
+            .map(|(code, read)| {
+                (
+                    DiagnosticSeverity::INFORMATION,
+                    code,
+                    format!("'{receiver}' was read at {read}, so it may be undef; {access} on it could die — guard with `defined`"),
+                    guardable(),
+                )
+            }),
+            Some(UndefAtDeref::MayBe) | None => None,
+        };
+        if let Some((severity, code, message, data)) = undef {
+            diagnostics.push(Diagnostic {
+                range: span_to_range(site.span),
+                severity: Some(severity),
+                code: Some(NumberOrString::String(code.into())),
+                source: Some("perl-lsp".into()),
+                data,
+                message,
+                ..Default::default()
+            });
         }
 
-        // D6 — what the deref makes of its receiver, arm by arm
-        // (`use_verdict`): every arm dies on it (a runtime die), some do (a
-        // path that dies), or no value reaches it (the code never runs).
-        // Open receivers claim nothing.
-        // A use no value reaches is dead code, said whatever the options:
-        // the guard around it already rules out every value it could have.
-        {
-            let arms = |ts: &[InferredType]| ts.iter().map(|t| analysis.render_type(t)).collect::<Vec<_>>().join(" or ");
-            use crate::model::file_analysis::UseVerdict;
-            // The verdict is the top's; a message naming arms reads them whole.
-            let verdict = match analysis.use_verdict(&site) {
-                crate::model::file_analysis::UseVerdict::Dies(_) | crate::model::file_analysis::UseVerdict::MayDie(_) => {
-                    analysis.use_verdict(&analysis.deref_site_whole(&site, Some(module_index)))
-                }
-                v => v,
-            };
-            let found = match verdict {
-                UseVerdict::Takes => None,
-                UseVerdict::Dies(_) | UseVerdict::MayDie(_) if !options.deref_shape => None,
-                UseVerdict::Dies(dropped) => Some((
-                    DiagnosticSeverity::WARNING,
-                    codes::DEREF_SHAPE_MISMATCH,
-                    format!("'{}' is {} here; {} dies at runtime", site.receiver, arms(&dropped), site.form.access_phrase()),
-                    None,
-                )),
-                UseVerdict::MayDie(dropped) => Some((
-                    DiagnosticSeverity::HINT,
-                    codes::DEREF_MAY_DIE,
-                    format!("'{}' may be {} here; {} dies on that path", site.receiver, arms(&dropped), site.form.access_phrase()),
-                    None,
-                )),
-                UseVerdict::NeverRuns => Some((
-                    DiagnosticSeverity::WARNING,
-                    codes::NEVER_RUNS,
-                    format!("this branch never runs: no value of '{}' reaches here", site.receiver),
-                    Some(vec![tower_lsp::lsp_types::DiagnosticTag::UNNECESSARY]),
-                )),
-            };
-            if let Some((severity, code, message, tags)) = found {
-                diagnostics.push(Diagnostic {
-                    range: span_to_range(site.span),
-                    severity: Some(severity),
-                    code: Some(NumberOrString::String(code.into())),
-                    source: Some("perl-lsp".into()),
-                    message,
-                    tags,
-                    ..Default::default()
-                });
-            }
+        // D6 — what the deref makes of its receiver, arm by arm: every arm
+        // dies on it (a runtime die), some do (a path that dies), or no
+        // value reaches it (the code never runs). A use no value reaches is
+        // dead code, said whatever the options: the guard around it already
+        // rules out every value it could have.
+        let found = match verdict.takes {
+            UseVerdict::Takes => None,
+            UseVerdict::Dies(_) | UseVerdict::MayDie(_) if !options.deref_shape => None,
+            UseVerdict::Dies(dropped) => Some((
+                DiagnosticSeverity::WARNING,
+                codes::DEREF_SHAPE_MISMATCH,
+                format!("'{receiver}' is {} here; {access} dies at runtime", render_arms(analysis, &dropped)),
+                None,
+            )),
+            UseVerdict::MayDie(dropped) => Some((
+                DiagnosticSeverity::HINT,
+                codes::DEREF_MAY_DIE,
+                format!("'{receiver}' may be {} here; {access} dies on that path", render_arms(analysis, &dropped)),
+                None,
+            )),
+            UseVerdict::NeverRuns => Some((
+                DiagnosticSeverity::WARNING,
+                codes::NEVER_RUNS,
+                format!("this branch never runs: no value of '{receiver}' reaches here"),
+                Some(vec![tower_lsp::lsp_types::DiagnosticTag::UNNECESSARY]),
+            )),
+        };
+        if let Some((severity, code, message, tags)) = found {
+            diagnostics.push(Diagnostic {
+                range: span_to_range(site.span),
+                severity: Some(severity),
+                code: Some(NumberOrString::String(code.into())),
+                source: Some("perl-lsp".into()),
+                message,
+                tags,
+                ..Default::default()
+            });
+        }
+    }
+
+    if options.override_breaks_parent {
+        for b in analysis.child_contract_breaches(Some(module_index)) {
+            diagnostics.extend(render_contract_breach(analysis, &b));
+        }
+    }
+
+    if options.misspelled_class {
+        for m in analysis.misspelled_class_tests(Some(module_index)) {
+            diagnostics.push(Diagnostic {
+                range: span_to_range(m.span),
+                severity: Some(DiagnosticSeverity::INFORMATION),
+                code: Some(NumberOrString::String("misspelled-class".into())),
+                source: Some("perl-lsp".into()),
+                message: format!("no class is named '{}'; did you mean '{}'?", m.name, m.near.join("' or '")),
+                ..Default::default()
+            });
         }
     }
 
@@ -809,7 +806,7 @@ fn collect_diagnostics_once(
     for u in analysis.unfulfilled_role_requires(Some(module_index)) {
         let span = analysis
             .refs()
-            .iter()
+            .every()
             .find(|r| {
                 matches!(r.kind, RefKind::PackageRef)
                     && analysis.spelled_identity(r) == u.via_parent
@@ -819,11 +816,10 @@ fn collect_diagnostics_once(
             .or_else(|| {
                 analysis
                     .symbols()
-                    .iter()
+                    .named(&u.package)
                     .find(|s| {
                         matches!(s.kind, FaSymKind::Package | FaSymKind::Class)
-                            && s.name == u.package
-                    })
+})
                     .map(|s| s.selection_span)
             });
         let Some(span) = span else { continue };
@@ -850,20 +846,17 @@ fn collect_diagnostics_once(
     // the "downloaded = intended" policy keeps resolution generous and
     // makes precision this lint's job. HINT severity.
     {
-        use crate::model::conventions::{InvocantText, MethodToken};
+        use crate::model::conventions::MethodToken;
         let mut seen: std::collections::HashSet<(String, String)> = Default::default();
         let _g_narrow = crate::util::ghost_stats::ScopedNs::start("diag.4_helper_not_loaded");
-        for r in analysis.refs() {
+        for r in analysis.refs().every() {
             let RefKind::MethodCall { invocant, .. } = &r.kind else { continue };
-            // Plugin-bridged tokens are resolved by their owning plugin,
-            // not a missing-plugin hint candidate.
-            let Some(invocant) = invocant.as_name() else { continue };
             let method_name = &r.target_name;
             if !matches!(MethodToken::parse(method_name), MethodToken::Bare(_)) {
                 continue;
             }
             // The same receivers the unresolved-method lint checks.
-            if !matches!(invocant.classify(), InvocantText::Bareword(_) | InvocantText::Scalar(_)) {
+            if !invocant.is_stated_by_code() {
                 continue;
             }
             let classes = analysis.receiver_classes(r, Some(module_index), ReceiverPolicy::Stated);
@@ -967,6 +960,61 @@ fn collect_diagnostics_once(
     diagnostics
 }
 
+/// The arms of a receiver a message names.
+fn render_arms(analysis: &FileAnalysis, arms: &[InferredType]) -> String {
+    arms.iter().map(|t| analysis.render_type(t)).collect::<Vec<_>>().join(" or ")
+}
+
+/// One finding per place that gives the value, worded from the parent's side:
+/// what its code does with the result, then what this hands it.
+fn render_contract_breach(analysis: &FileAnalysis, b: &crate::model::file_analysis::ContractBreach) -> Vec<Diagnostic> {
+    use crate::model::file_analysis::{ContractGives, ContractNeed};
+    use crate::model::witnesses::RefRep;
+    let caller = format!("{}::{}", b.caller.class, b.caller.method);
+    let uses = match b.needs {
+        ContractNeed::Object => format!("{caller} calls a method on what {} returns", b.method),
+        ContractNeed::Reference(rep) => {
+            let rep = match rep {
+                RefRep::Hash => "a hash",
+                RefRep::Array => "an array",
+                RefRep::Code => "a code reference",
+            };
+            format!("{caller} uses what {} returns as {rep}", b.method)
+        }
+    };
+    let gives = match (&b.gives, b.provider.is_some()) {
+        (ContractGives::Undef { always: true }, _) => "is undef".to_string(),
+        (ContractGives::Undef { always: false }, _) => "may be undef".to_string(),
+        (ContractGives::Arms { arms, all: true }, _) | (ContractGives::Arms { arms, .. }, false) => format!("is {}", render_arms(analysis, arms)),
+        (ContractGives::Arms { arms, all: false }, true) => format!("may be {}", render_arms(analysis, arms)),
+    };
+    let message = match &b.provider {
+        None => format!("{uses} (`{}`), but this {gives}", b.value),
+        Some(p) => format!("{uses} (`{}`), but in {} it comes from {p}, where it {gives}", b.value, b.class),
+    };
+    let severity = match b.gives {
+        ContractGives::Undef { .. } => DiagnosticSeverity::HINT,
+        ContractGives::Arms { .. } => DiagnosticSeverity::WARNING,
+    };
+    let related = b.caller.path.as_ref().and_then(|p| tower_lsp::lsp_types::Url::from_file_path(p).ok()).map(|uri| {
+        vec![tower_lsp::lsp_types::DiagnosticRelatedInformation {
+            location: tower_lsp::lsp_types::Location { uri, range: span_to_range(b.caller.site) },
+            message: format!("{caller} uses it here"),
+        }]
+    });
+    b.at.iter()
+        .map(|at| Diagnostic {
+            range: span_to_range(*at),
+            severity: Some(severity),
+            code: Some(NumberOrString::String(codes::OVERRIDE_BREAKS_PARENT.into())),
+            source: Some("perl-lsp".into()),
+            message: message.clone(),
+            related_information: related.clone(),
+            ..Default::default()
+        })
+        .collect()
+}
+
 /// Render a D3/D4 verdict into its user-facing message. The phrasing lives
 /// here in the adapter, not on the neutral `FileAnalysis` IR — a per-language
 /// concern in the multi-language design (`language_driver.rs`).
@@ -974,13 +1022,14 @@ fn render_guard_message(
     analysis: &FileAnalysis,
     g: &crate::model::file_analysis::GuardRedundancy,
 ) -> String {
-    use crate::model::file_analysis::GuardPredicate;
+    use crate::model::file_analysis::{ClassTest, GuardPredicate};
     let subject = &g.subject;
     let fact = match (g.satisfied, &g.predicate) {
         (true, GuardPredicate::Defined) => format!("'{subject}' is always defined here"),
         (false, GuardPredicate::Defined) => format!("'{subject}' is undef here"),
-        (true, GuardPredicate::IsType(t)) => format!("'{subject}' is already {}", analysis.render_type(t)),
-        (false, GuardPredicate::IsType(t)) => format!("'{subject}' is not {} here", analysis.render_type(t)),
+        (true, GuardPredicate::IsType(t, _)) => format!("'{subject}' is already {}", analysis.render_type(t)),
+        (false, GuardPredicate::IsType(t, ClassTest::InstanceOf)) => format!("'{subject}' is not {} here", analysis.render_type(t)),
+        (false, GuardPredicate::IsType(t, ClassTest::Exactly)) => format!("'{subject}' is never exactly {} here", analysis.render_type(t)),
     };
     let consequence = match g.verdict {
         GuardVerdict::AlwaysTrue => "this guard is redundant",
