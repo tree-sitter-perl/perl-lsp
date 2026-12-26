@@ -6368,6 +6368,51 @@ class A {
     assert_eq!(shown, "array{a: Hopefully<int|float|…>, b: Hopefully<string|…>, …}|…");
 }
 
+/// The test proves a value the declaration takes, so what it ruled out stays
+/// out where a key was read too.
+#[cfg(feature = "php")]
+#[test]
+fn a_null_test_on_a_union_with_an_array_rules_the_null_out() {
+    let src = "<?php
+class Foo {}
+function f(Foo|array|null $x) {
+    if ($x !== null) {
+        $k = $x['name'];
+        $y = $x;
+        return $y;
+    }
+}
+";
+    let fa = php(src);
+    let shown = fa.inferred_type_via_bag("y", tree_sitter::Point { row: 6, column: 8 }).map(|t| fa.render_type(&t)).unwrap_or_default();
+    assert_eq!(shown, "Foo|array{name: unknown, …}");
+}
+
+/// A declaration with more than one choice shows what was written to the one
+/// it lands on, as a declaration of that choice alone does.
+#[cfg(feature = "php")]
+#[test]
+fn a_nullable_or_union_array_property_keeps_the_keys_written_to_it() {
+    let src = "<?php
+class A {
+    private ?array $m = ['host' => 'x'];
+    private array|int $e = ['host' => 'x'];
+    function get() {
+        $m = $this->m;
+        $e = $this->e;
+        $h = $this->m['host'];
+        return $h;
+    }
+}
+";
+    let fa = php(src);
+    let shown = |v: &str| {
+        fa.inferred_type_via_bag(v, tree_sitter::Point { row: 8, column: 8 }).map(|t| fa.render_type(&t)).unwrap_or_default()
+    };
+    let got: Vec<String> = ["m", "e", "h"].iter().map(|v| shown(v)).collect();
+    assert_eq!(got, ["array{host: Hopefully<string|…>, …}|…", "int|float|array{host: Hopefully<string|…>, …}|…", "string|…"]);
+}
+
 #[cfg(feature = "php")]
 #[test]
 fn list_edit_calls_are_deltas() {
