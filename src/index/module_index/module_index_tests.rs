@@ -4731,3 +4731,54 @@ fn a_method_no_class_of_an_inheritance_loop_defines_has_an_unknown_result() {
     let (result, _) = read_through_rows(&[&a, &b], src, "$r", tree_sitter::Point::new(3, 0));
     assert_eq!(result, None);
 }
+
+/// `$r` after `call`, read in a file whose own subs all make a `Kid`, where
+/// `Lib` has `body` and subs of its own that all make a `Kid`: a sub looked
+/// up by its number in the wrong file is one of those. Asked through stored
+/// rows, then of `Lib`'s own facts.
+fn class_across_files(body: &str, call: &str) -> [Option<String>; 2] {
+    let kids = |p: char| (0..12).map(|i| format!("sub {p}{i} {{ return Kid->new }} ")).collect::<String>();
+    let maker = |class: &str| parse_source_to_cached(&format!("package {class};\nsub new {{ return bless {{}}, shift }}\n1;\n"), class);
+    let lib = format!("package Lib;\nuse Exporter 'import';\nour @EXPORT_OK = qw(f);\n{}\nsub f {{ {body} }}\n{}\n1;\n", kids('a'), kids('b'));
+    let deps = [parse_source_to_cached(&lib, "Lib"), maker("Kid"), maker("Folk")];
+    let src = format!("use Lib qw(f);\n{}\nmy $r = {call};\n{}\n1;\n", kids('c'), kids('d'));
+    [index_keeping_rows_in_memory(), ModuleIndex::new_for_test()].map(|idx| {
+        for m in &deps {
+            idx.register_workspace_module(m.path.to_path_buf(), Arc::clone(&m.analysis));
+        }
+        let at = crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(3, 0));
+        let got = build_fa(&src).inferred_type_via_bag_ctx("$r", at, Some(&idx));
+        got.and_then(|t| t.class_name().map(str::to_string))
+    })
+}
+
+/// A sub another file returns is not the reader's sub of the same number.
+#[test]
+fn a_returned_sub_is_not_one_of_the_readers() {
+    for (body, call) in [
+        ("return sub { return Folk->new }", "f()->()"),
+        ("return { mk => sub { return Folk->new } }", "f()->{mk}->()"),
+    ] {
+        assert_eq!(class_across_files(body, call), [None, None], "{call}");
+    }
+}
+
+/// Nor is a sub handed to another file one of that file's.
+#[test]
+fn a_passed_sub_is_not_one_of_the_callees() {
+    for body in ["my ($cb) = @_; return $cb->()", "return &{$_[0]}()"] {
+        assert_eq!(class_across_files(body, "f(sub { return Folk->new })"), [None, None], "{body}");
+    }
+}
+
+/// A sub that comes back from another file is still the reader's own.
+#[test]
+fn a_sub_handed_back_is_still_the_readers() {
+    let folk = || Some("Folk".to_string());
+    for (body, call) in [
+        ("my ($cb) = @_; return $cb", "f(sub { return Folk->new })->()"),
+        ("my ($cb) = @_; return { cb => $cb }", "f(sub { return Folk->new })->{cb}->()"),
+    ] {
+        assert_eq!(class_across_files(body, call), [folk(), folk()], "{call}");
+    }
+}

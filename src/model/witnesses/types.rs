@@ -211,6 +211,44 @@ pub enum WitnessAttachment {
     /// it, and no witness is filed under it. Kept at the END for bincode
     /// variant-index stability.
     RightSides(super::RightSides),
+    /// What calling a sub written as a value returns, as the value names the
+    /// sub wherever it goes. Only a value holds one: the file that wrote the
+    /// sub asks its `Symbol` (`WitnessBag::called`). Kept at the END for
+    /// bincode variant-index stability.
+    HeldSub(HeldSub),
+}
+
+/// Which source text a file's facts were read from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct SourceMark(u64);
+
+impl SourceMark {
+    pub fn of(source: &[u8]) -> Self {
+        use std::hash::Hasher;
+        // Fixed-key, so a stored value names the same file in every process.
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        h.write(source);
+        SourceMark(h.finish())
+    }
+}
+
+/// A sub a value holds. A `SymbolId` counts within one file, and a value
+/// travels to others, so the id comes with the file it counts in and is
+/// handed out only there (`WitnessBag::sub_here`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct HeldSub {
+    file: SourceMark,
+    sub: SymbolId,
+}
+
+impl HeldSub {
+    pub(super) fn new(file: SourceMark, sub: SymbolId) -> Self {
+        HeldSub { file, sub }
+    }
+
+    pub(super) fn within(self, file: SourceMark) -> Option<SymbolId> {
+        (self.file == file).then_some(self.sub)
+    }
 }
 
 impl WitnessAttachment {
@@ -237,6 +275,7 @@ impl WitnessAttachment {
             WitnessAttachment::Uses(_) => "Uses",
             WitnessAttachment::ComesOut(_) => "ComesOut",
             WitnessAttachment::RightSides(_) => "RightSides",
+            WitnessAttachment::HeldSub(_) => "HeldSub",
         }
     }
 }

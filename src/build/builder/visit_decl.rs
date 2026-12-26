@@ -892,7 +892,7 @@ impl<'a> Builder<'a> {
     /// is an anonymous body." The Symbol's `span` matches the scope's
     /// span exactly so `find_sub_symbol_for_scope` resolves by
     /// containment, and `coderef_return_edge_for` can stash a
-    /// `Symbol(sym_id)` edge for the value-side `CodeRef.return_edge`
+    /// `Symbol(sym_id)` edge, which `holding` puts in a value,
     /// on `\&foo`-equivalent invocations.
     ///
     /// Symbol creation goes through `ensure_anon_sub_symbol` which
@@ -1021,7 +1021,7 @@ impl<'a> Builder<'a> {
     /// Ensure an `(anon)` Symbol exists for the given anon-sub node
     /// and return its `SymbolId`. Called by both the rvalue-side
     /// `expr_payload` (so `my $cb = sub {...}`'s TC sees a
-    /// `return_edge: Symbol(_)` from the start) and `visit_anonymous_sub`
+    /// `return_edge: HeldSub(_)` from the start) and `visit_anonymous_sub`
     /// (covers anon subs that aren't on the rhs of an assignment —
     /// `helper(name => sub {...})`, `Carp::confess(sub {...}->())`,
     /// etc.). Keyed by node, so re-entries for the same node

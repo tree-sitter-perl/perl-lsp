@@ -464,7 +464,7 @@ fn build_pass(
         lib_roots: Vec::new(),
         plugin_namespaces: Vec::new(),
         type_provenance: std::collections::HashMap::new(),
-        bag: crate::model::witnesses::WitnessBag::new(),
+        bag: crate::model::witnesses::WitnessBag::of_source(source),
         vars_bound: false,
         unresolved_expr_nodes: Vec::new(),
         gate_calls: Vec::new(),

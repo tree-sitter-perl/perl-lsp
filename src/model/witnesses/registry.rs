@@ -7850,7 +7850,7 @@ impl ReducerRegistry {
         // values whenever it does (`$cb` past a call that may have written
         // it is the callable or anything).
         let holds = value.receiver_arms().iter().any(|arm| match arm.held_callable() {
-            Some(HeldCallable::Symbol(sid)) => sid == callable,
+            Some(HeldCallable::Written(held)) => bag.sub_here(held) == Some(callable),
             Some(HeldCallable::Named { package, name }) => q
                 .context
                 .and_then(|ctx| ctx.symbols.get(callable.0 as usize))
@@ -9075,7 +9075,7 @@ impl ReducerRegistry {
                 vec![(own, recv.clone())]
             }
             Callee::Value(att) => {
-                let target = self.operand_type(bag, q, state, site, att)?.callable_return_edge()?.clone();
+                let target = bag.called(self.operand_type(bag, q, state, site, att)?.callable_return_edge()?)?;
                 // Invoking a method through a coderef passes its invocant as
                 // the first argument (`$cb->($obj, …)` for `\&Class::m`).
                 if recv.is_none() && matches!(target, WitnessAttachment::Member { aspect: crate::model::witnesses::MemberAspect::Returns, .. }) {

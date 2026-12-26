@@ -306,9 +306,10 @@ pub enum Value<K: Kinds> {
     /// witness-bag attachment whose type IS the callable's return
     /// when invoked. Two shapes populate it:
     ///
-    ///   - Anonymous-sub literals (`sub { ... }`) → the anon sub's
-    ///     `Symbol(sub_id)`, whose return arms the bag folds like any
-    ///     named sub's.
+    ///   - Anonymous-sub literals (`sub { ... }`) → `HeldSub`, the
+    ///     anon sub's symbol with the file it is a symbol of. That
+    ///     file's bag folds its return arms like any named sub's; any
+    ///     other has no answer for it.
     ///   - Named-sub references (`\&foo`, `\&Foo::bar`) →
     ///     `Member { package, name }`. Same attachment the
     ///     bag's existing edge-chase uses for method dispatch —
