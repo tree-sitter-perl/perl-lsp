@@ -58,7 +58,7 @@ Rename a sub, method, package, or variable and perl-lsp rewrites every reference
 
 ### Syntax highlighting
 
-Installing this extension also installs [Perl Syntax Caravan](https://marketplace.visualstudio.com/items?itemName=mithaldu.perl-syntax-caravan) by Christian Walde (Mithaldu), built on Jeff Hykin's [Better Perl Syntax](https://marketplace.visualstudio.com/items?itemName=jeff-hykin.better-perl-syntax). It colors regexes, strings, heredocs and comments; perl-lsp colors the names it resolves on top.
+The first time you open a Perl file, perl-lsp offers to install [Perl Syntax Caravan](https://marketplace.visualstudio.com/items?itemName=mithaldu.perl-syntax-caravan) by Christian Walde (Mithaldu), built on Jeff Hykin's [Better Perl Syntax](https://marketplace.visualstudio.com/items?itemName=jeff-hykin.better-perl-syntax). Its grammar gets regexes, strings, heredocs and comments right where VS Code's built-in one often doesn't, and perl-lsp colors the names it resolves on top. perl-lsp works with or without it.
 
 Scalars, arrays and hashes carry their own scopes, so a theme can tell them apart. To pick the colors yourself, in `settings.json`:
 

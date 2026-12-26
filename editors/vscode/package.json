@@ -36,9 +36,6 @@
     "onLanguage:perl"
   ],
   "main": "./out/extension.js",
-  "extensionPack": [
-    "mithaldu.perl-syntax-caravan"
-  ],
   "contributes": {
     "semanticTokenScopes": [
       {
