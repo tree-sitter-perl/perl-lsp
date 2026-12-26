@@ -65,7 +65,9 @@ pub struct BuiltSurface(std::sync::Mutex<Projection>);
 enum Projection {
     /// The pristine analysis, let go once projected.
     Built(Arc<FileAnalysis>),
-    Projected(crate::model::surface::Surface),
+    /// The surface and what the build answers (`edge_digest`), which the next
+    /// edit is compared with.
+    Projected(crate::model::surface::Surface, u64),
 }
 
 impl BuiltSurface {
@@ -75,19 +77,23 @@ impl BuiltSurface {
 
     #[cfg(test)]
     pub fn is_projected(&self) -> bool {
-        matches!(&*self.0.lock().unwrap(), Projection::Projected(_))
+        matches!(&*self.0.lock().unwrap(), Projection::Projected(..))
     }
 
-    /// The surface. The first ask solves what the file answers: take it off
+    /// The surface and its answers. The first ask solves what the file answers: take it off
     /// the store's lock, on a thread that may block.
-    pub fn read(&self) -> crate::model::surface::Surface {
+    pub fn read(&self) -> (crate::model::surface::Surface, u64) {
         // A projection that panicked left the build in place.
         let mut held = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Projection::Built(built) = &*held {
-            *held = Projection::Projected(crate::model::surface::Surface::project(built.as_ref()));
+            // One memo for both: they ask the same questions of the file.
+            let _answer_memo = crate::model::witnesses::FoldMemoScope::enter_unless_open();
+            let surface = crate::model::surface::Surface::project(built.as_ref());
+            let answers = crate::model::surface::edge_digest(built.as_ref());
+            *held = Projection::Projected(surface, answers);
         }
         match &*held {
-            Projection::Projected(surface) => surface.clone(),
+            Projection::Projected(surface, answers) => (surface.clone(), *answers),
             Projection::Built(_) => unreachable!("projected above"),
         }
     }
