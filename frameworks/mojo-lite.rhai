@@ -310,10 +310,8 @@ fn plugin_load_emissions(m) {
     out += #{
         MethodCallRef: #{
             method_name: "register",
-            invocant: camelize(name),
+            receiver: #{ Bridged: #{ token: camelize(name), match_mode: "tail" } },
             span: span,
-            invocant_span: (),
-            bridged: "tail",
         }
     };
     // Each load is what the resolver fetches and the entrypoint lint

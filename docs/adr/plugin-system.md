@@ -91,8 +91,8 @@ site in every file.
 gating fixed point (an emission from one match can grow what a later
 match's trigger sees, so the walk round settles before moving on). Nothing
 a pattern emits waits on the fold: a fact that depends on a value's type is
-recorded as an edge or a read the query resolves (a `MarksFrom` witness, an
-`invocant_mark`, a `Handler` qualifier), never answered while building.
+recorded as an edge or a read the query resolves (a `MarksFrom` witness, a
+`Mark` receiver, a `Handler` qualifier), never answered while building.
 
 Diagnostics ride the identical seam as a new `EmitAction` variant
 (`Diagnostic { message, span, severity, code }`), not a parallel mechanism:

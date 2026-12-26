@@ -65,9 +65,20 @@ Elements(Span),
 After(Span),
 }
 
-pub struct MarkRead {
-pub at: Span,
-pub key: String,
+pub enum CallReceiver {
+Class(String),
+At(Span),
+Bridged {
+token: String,
+#[serde(default)]
+match_mode: crate::model::conventions::BridgedMatch,
+},
+Mark {
+at: Span,
+key: String,
+#[serde(default)]
+match_mode: crate::model::conventions::BridgedMatch,
+},
 }
 
 pub struct QualifierRead {
@@ -176,14 +187,8 @@ namespace: Option<String>,
 },
 MethodCallRef {
 method_name: String,
-invocant: String,
+receiver: CallReceiver,
 span: Span,
-#[serde(default)]
-invocant_span: Option<Span>,
-#[serde(default)]
-bridged: Option<crate::model::conventions::BridgedMatch>,
-#[serde(default)]
-invocant_mark: Option<MarkRead>,
 },
 Diagnostic {
 message: String,
