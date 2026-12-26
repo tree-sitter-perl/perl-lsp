@@ -319,7 +319,7 @@ fn build_once(tree: &Tree, source: &[u8], plugins: Arc<PluginRegistry>, entry: E
         .every()
         .filter(|s| s.kind == SymKind::Module && matches!(s.namespace, Namespace::Framework { .. }))
         .map(|s| s.name.clone())
-        .filter(|m| plugins.prototypes().any(|p| &p.module == m))
+        .filter(|m| plugins.stub_subs().any(|s| &s.package == m))
         .collect();
     if walked.is_empty() {
         return fa;

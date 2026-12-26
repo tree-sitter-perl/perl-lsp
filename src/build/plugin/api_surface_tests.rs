@@ -272,6 +272,19 @@ fn a_refusal_names_the_entry_and_the_key() {
     );
 }
 
+/// A stub says what core reads of one today, and nothing it would drop.
+#[test]
+fn a_stub_that_says_more_refuses_the_plugin() {
+    let refusal = |text: &str| with_manifests(&format!("fn stubs() {{ [`{text}`] }}")).err().expect("refused");
+    assert_eq!(refusal("sub a($);"), "plugin `p` stubs() entry 1: `sub a($);` is in no package");
+    assert_eq!(refusal("package A; sub a;"), "plugin `p` stubs() entry 1: `sub a;` states no prototype");
+    assert_eq!(
+        refusal("package A; sub a($) { 1 }"),
+        "plugin `p` stubs() entry 1: a stub holds `package NAME;` and `sub NAME(PROTOTYPE);`, not `sub a($) { 1 }`",
+    );
+    assert_eq!(refusal("package A;"), "plugin `p` stubs() entry 1: a stub declares no sub");
+}
+
 /// A pattern the grammar cannot match matches nothing, in silence.
 #[test]
 fn a_pattern_that_does_not_compile_refuses_a_projects_plugin() {
