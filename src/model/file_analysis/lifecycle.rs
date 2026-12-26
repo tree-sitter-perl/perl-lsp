@@ -285,6 +285,7 @@ impl FileAnalysis {
             pack, // only what a dispatch reads of it, below
             index: _,             // other files' answers, never the row's
             package_parents: _,   // `packages`, below
+            imports,
             app_surface_consumers,
             // The language's own, the same for each of its files.
             lattice: _,
@@ -295,7 +296,7 @@ impl FileAnalysis {
         let packages = self.packages.every().fold(0u64, |acc, p| acc.wrapping_add(wire_hash(&p)));
         let specializes = pack.specializes.every().fold(0u64, |acc, s| acc.wrapping_add(wire_hash(&s)));
         let templates = pack.template_params.iter().fold(specializes, |acc, t| acc.wrapping_add(wire_hash(&t)));
-        wire_hash(&(self.witnesses.sealed_fingerprint(), scopes, symbols, packages, templates, app_surface_consumers, &self.language))
+        wire_hash(&(self.witnesses.sealed_fingerprint(), scopes, symbols, packages, templates, imports, app_surface_consumers, &self.language))
     }
 
     /// Name the bag this copy holds (`BagId`): run by whatever last wrote
@@ -1013,7 +1014,7 @@ impl FileAnalysis {
             + map_str_vec(&self.export_tags)
             + mcap(&self.type_provenance)
             + scap(&self.reassigned_vars)
-            + scap(&self.column_keyed_verbs)
+            + vcap(&self.column_keyed_verbs)
             + vcap(&self.export)
             + vcap(&self.export_ok)
             + vcap(&self.reexport_modules)

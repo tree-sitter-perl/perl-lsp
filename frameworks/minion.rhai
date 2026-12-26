@@ -29,6 +29,7 @@
 fn id() { "minion" }
 
 fn api() { 2 }
+fn language() { "perl" }
 
 // Options accepted in the hash enqueue takes after the task's arguments.
 // Installed in Minion.pm on `sub enqueue`; a call reaches them through its
@@ -76,7 +77,10 @@ fn dispatch_verbs() {
                  "perform_jobs_in_foreground", "foreground"];
     let out = [];
     for v in verbs {
-        out += #{ verb: v, target_class: "Minion", owner_class: "Minion", name_arg_index: 0 };
+        out += #{
+            slot: #{ target: #{ Method: #{ class: "Minion", name: v } }, place: #{ from_start: 0 } },
+            owner: "Minion",
+        };
     }
     out
 }
@@ -84,23 +88,23 @@ fn dispatch_verbs() {
 fn triggers() {
     [
         // Fire wherever Minion is in play. `use Minion;` covers
-        // standalone scripts; `ClassIsa: "Minion"` handles subclasses.
+        // standalone scripts; `ClassUnder: "Minion"` handles subclasses
+        // and jobs (`Minion::Job`).
         // Mojolicious plugin loads (`$app->plugin('Minion', ...)`)
         // generally don't `use Minion`, but the receiver type will
         // still be Minion once typed, and the per-method receiver
         // check below gates us on that.
         #{ UsesModule: "Minion" },
-        #{ ClassIsa: "Minion" },
+        #{ ClassUnder: "Minion" },
         // Lite apps commonly load Minion via the plugin system — fire
         // there too and rely on method-name + receiver checks.
         #{ UsesModule: "Mojolicious::Lite" },
         #{ UsesModule: "Mojolicious" },
-        #{ ClassIsa: "Mojolicious" },
-        // Tasks are most often registered in a Mojo plugin's `register`
+        // Apps, and plugins: tasks are most often registered in a Mojo plugin's `register`
         // (`$app->minion->add_task(...)`), whose package isn't a Minion
         // or Mojolicious subclass. The receiver-type gate below still
         // confirms it's a Minion call.
-        #{ ClassIsa: "Mojolicious::Plugin" },
+        #{ ClassUnder: "Mojolicious" },
     ]
 }
 
@@ -129,10 +133,10 @@ fn patterns() {
   arguments: (_) @args
 ) @call
 `,
-            bind_args: #{ of: "args", names: ["task", "callback"] },
+            bind_args: #{ of: "args", names: #{ task: #{ from_start: 0 }, callback: #{ from_start: 1 } } },
             projections: #{
                 task: ["str"],
-                callback: ["sub_params", "callable_edge"],
+                callback: ["sub_params"],
             },
             expect: [
                 #{ src: "$minion->add_task(send_email => sub { my ($job) = @_; });", matches: 1,
@@ -206,7 +210,7 @@ fn on_match(pattern, m) {
                     "foreground",
                 ],
                 params: params,
-                callable: if cb == () { () } else { cb.callable_edge },
+                callable: if cb == () { () } else { cb.span },
                 // Extent covers the whole `add_task(name => sub {…})` so the
                 // outline node encloses the task body — editor sticky-scroll /
                 // breadcrumb pin the task while the cursor is inside it.

@@ -247,36 +247,41 @@ impl TypeOrder for IsaOrder<'_> {
     fn note_early_cut(&self) {}
 }
 
-/// Does `class`, or any of its transitive ancestors (cross-file), satisfy
-/// a plugin `ClassIsa(prefix)` trigger? The trigger's PREFIX semantics —
-/// exact match OR a `prefix::`-namespaced descendant — mirror
-/// `plugin::trigger_fires`, so this is the cross-file-aware analog of the
-/// build-time local-only `transitive_parents` gate. Shares [`walk_ancestry`]
-/// (the same local+cross-file seam as `class_isa`), so the graph is walked
-/// in one place; the only difference is the per-node predicate is a prefix
-/// test, not exact equality. Deliberately NOT `parents_of`: the synthetic
-/// `APP_SURFACE_CLASS` edge is a method-dispatch bridge (Mojo helpers), not
-/// an `isa` relation, so a plugin `ClassIsa` gate must not treat an
-/// app-surface consumer as a descendant of the surface. Both isa-walk seams
-/// exclude it by construction.
-pub fn class_isa_prefix(
+/// What a question asks of a class and each class it descends from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AncestorTest {
+    /// It is this class.
+    Is(String),
+    /// Its name is this one or in its namespace, so a base that ships under
+    /// it is recognised by name where its own file is not indexed.
+    Under(String),
+}
+
+impl AncestorTest {
+    pub fn holds(&self, class: &str) -> bool {
+        match self {
+            AncestorTest::Is(name) => class == name,
+            AncestorTest::Under(namespace) => crate::model::conventions::in_namespace(class, namespace),
+        }
+    }
+}
+
+/// Does `class` or a class it descends from pass one of `tests`, through
+/// the same local+cross-file isa seam as [`class_isa`]? Deliberately NOT
+/// `parents_of`: the synthetic `APP_SURFACE_CLASS` edge is a method-dispatch
+/// bridge (Mojo helpers), not an `isa` relation, so no gate may treat an
+/// app-surface consumer as a descendant of the surface.
+pub fn class_descends_from(
     class: &str,
-    prefix: &str,
+    tests: &[AncestorTest],
     local: &dyn LocalParents,
     module_index: Option<&dyn CrossFileLookup>,
 ) -> bool {
-    let ns = format!("{prefix}::");
     walk_ancestry(
         class,
         crate::model::graph::WalkBound::ISA,
         |cur| isa_parents(cur, local, module_index),
-        |c| {
-            if c == prefix || c.starts_with(&ns) {
-                WalkVerdict::Hit
-            } else {
-                WalkVerdict::Miss
-            }
-        },
+        |c| if tests.iter().any(|t| t.holds(c)) { WalkVerdict::Hit } else { WalkVerdict::Miss },
     )
 }
 
@@ -592,7 +597,7 @@ impl FileAnalysis {
     /// typeglob installs, and plugin bridges from other files. Only a
     /// declaration the language's member namespace lets `want` reach
     /// answers (`MemberKind::admits_decl`).
-    fn method_resolution_on_class(
+    pub(super) fn method_resolution_on_class(
         &self,
         cls: &str,
         member: MemberKey<'_>,
@@ -858,53 +863,60 @@ impl FileAnalysis {
         module_index: Option<&dyn CrossFileLookup>,
         want: MemberKind,
     ) -> Option<MethodResolution> {
-        self.resolve_declared_member(class_name, member, module_index, want).or_else(|| {
-            let callable = want.admits_decl(SymKind::Sub, None, self.member_spaces());
-            self.imported_in_ancestors(class_name, member.name().filter(|_| callable)?, module_index?)
-        })
+        self.resolve_member_key_found(class_name, member, module_index, want).map(|(found, _)| found)
     }
 
-    fn resolve_declared_member(
+    /// `resolve_member_key_in_ancestors`, saying how the class had it.
+    fn resolve_member_key_found(
         &self,
         class_name: &str,
         member: MemberKey<'_>,
         module_index: Option<&dyn CrossFileLookup>,
         want: MemberKind,
-    ) -> Option<MethodResolution> {
+    ) -> Option<(MethodResolution, HeldBy)> {
         self.resolve_member_key_walk(class_name, member, module_index, want.legal())
-            .or_else(|| self.resolve_member_key_walk(class_name, member, module_index, want.illegal_only()?))
+            .or_else(|| Some((self.resolve_member_key_walk(class_name, member, module_index, want.illegal_only()?)?.0, HeldBy::Declaration)))
+            .or_else(|| {
+                let callable = want.admits_decl(SymKind::Sub, None, self.member_spaces());
+                let (name, index) = (member.name().filter(|_| callable)?, module_index?);
+                let mut found = None;
+                self.for_each_ancestor_class(class_name, Some(index), |cls| {
+                    found = self.imported_on_class(cls, name, ImportEvidence::Likely, index);
+                    match found {
+                        Some(_) => std::ops::ControlFlow::Break(()),
+                        None => std::ops::ControlFlow::Continue(()),
+                    }
+                });
+                Some((found?, HeldBy::Import))
+            })
     }
 
     /// The package whose sub a call of `name` on `class_name` runs, where
     /// the class has it under that name by importing it from a module that
     /// shows it: the call names that sub, not a member of the class.
     pub fn method_import_origin(&self, class_name: &str, name: &str, module_index: Option<&dyn CrossFileLookup>) -> Option<String> {
-        if self.resolve_declared_member(class_name, MemberKey::Named(name), module_index, MemberKind::CALLABLE).is_some() {
-            return None;
-        }
-        match self.imported_in_ancestors(class_name, name, module_index?)? {
-            MethodResolution::Local { class, sym_id } => (self.symbol(sym_id).name == name).then_some(class),
-            MethodResolution::CrossFile { class, member, .. } => (member == name).then_some(class),
+        match self.resolve_member_key_found(class_name, MemberKey::Named(name), module_index, MemberKind::CALLABLE)? {
+            (_, HeldBy::Declaration) => None,
+            (MethodResolution::Local { class, sym_id }, HeldBy::Import) => (self.symbol(sym_id).name == name).then_some(class),
+            (MethodResolution::CrossFile { class, member, .. }, HeldBy::Import) => (member == name).then_some(class),
         }
     }
 
-    /// The sub `name` a class up `class_name`'s MRO imported: Perl looks a
-    /// method up in the package, where an import lands beside its own subs.
-    /// TODO(import-over-inherited; thread "Unify the solver and engine types"):
-    /// Perl runs a class's import before what
-    /// it inherits, unless the import was cleaned away
-    /// (`namespace::autoclean`, `no Moose`), which nothing records yet. So a
-    /// declared method answers first, wherever in the MRO it is.
-    fn imported_in_ancestors(&self, class_name: &str, name: &str, index: &dyn CrossFileLookup) -> Option<MethodResolution> {
-        let mut found = None;
-        self.for_each_ancestor_class(class_name, Some(index), |cls| {
-            found = self.imported_on_class(cls, name, index);
-            match found {
-                Some(_) => std::ops::ControlFlow::Break(()),
-                None => std::ops::ControlFlow::Continue(()),
-            }
-        });
-        found
+    /// The class whose own `name` a method call on `class_name` runs, where
+    /// that is a sub the class declares and not one it imported.
+    pub(super) fn resolve_method_declared_up_from(&self, class_name: &str, name: &str, index: &dyn CrossFileLookup) -> Option<String> {
+        match self.resolve_member_key_walk(class_name, MemberKey::Named(name), Some(index), MemberKind::CALLABLE.legal())? {
+            (_, HeldBy::Import) => None,
+            (MethodResolution::Local { class, .. } | MethodResolution::CrossFile { class, .. }, HeldBy::Declaration) => Some(class),
+        }
+    }
+
+    /// The import a method call of `name` finds in the package `cls`, over
+    /// every file that writes the package.
+    fn method_import(&self, cls: &str, name: &str, evidence: ImportEvidence, index: &dyn CrossFileLookup) -> Option<ImportedMethod> {
+        let candidates = index.visible_def_candidates(cls, Acquire::Land);
+        let tables = std::iter::once(&self.imports).chain(candidates.iter().map(|c| &c.analysis.imports));
+        imported_method(tables, cls, name, evidence, index)
     }
 
     /// The sub `name` the package `cls` imported, where it is declared: by
@@ -912,20 +924,19 @@ impl FileAnalysis {
     /// none shows it (XS, not installed, or made by the `use` itself:
     /// `use Plack::Util::Accessor qw(app)`), the package still holds it, as
     /// its own.
-    fn imported_on_class(&self, cls: &str, name: &str, index: &dyn CrossFileLookup) -> Option<MethodResolution> {
-        let from = |package: &str, name: &str| {
-            let candidates = index.visible_def_candidates(package, Acquire::Land);
-            let files = std::iter::once(self).chain(candidates.iter().map(|c| &*c.analysis));
-            imported_sub(files, package, name, index)
+    fn imported_on_class(&self, cls: &str, name: &str, evidence: ImportEvidence, index: &dyn CrossFileLookup) -> Option<MethodResolution> {
+        let mut seen: Vec<ImportedMethod> = Vec::new();
+        let first = match evidence {
+            ImportEvidence::Listed => import_run_as_method(&self.imports, &self.packages, cls, name, index),
+            ImportEvidence::Likely => self.method_import(cls, name, evidence, index),
         };
-        let mut seen: Vec<(String, String)> = Vec::new();
-        let mut hop = Some(from(cls, name)?);
-        while let Some((module, remote)) = hop {
-            if let Some(found) = self.method_resolution_on_class(&module, MemberKey::Named(&remote), Some(index), MemberKind::CALLABLE) {
+        let mut hop = Some(first?);
+        while let Some(at) = hop {
+            if let Some(found) = self.method_resolution_on_class(&at.module, MemberKey::Named(&at.remote), Some(index), MemberKind::CALLABLE) {
                 return Some(found);
             }
-            hop = from(&module, &remote).filter(|next| !seen.contains(next));
-            seen.push((module, remote));
+            hop = self.method_import(&at.module, &at.remote, ImportEvidence::Likely, index).filter(|next| !seen.contains(next));
+            seen.push(at);
         }
         Some(MethodResolution::CrossFile { class: cls.to_string(), member: name.to_string(), def_module: None, widened: false, flags: SymbolFlags::empty() })
     }
@@ -936,7 +947,7 @@ impl FileAnalysis {
         member: MemberKey<'_>,
         module_index: Option<&dyn CrossFileLookup>,
         want: MemberKind,
-    ) -> Option<MethodResolution> {
+    ) -> Option<(MethodResolution, HeldBy)> {
         let _t = crate::util::ghost_stats::ScopedNs::start("mroc.total");
         // An instance's own slots answer before any class member, ancestors
         // included in each (`InstanceSlots::BeforeClass`): python reads the
@@ -956,11 +967,12 @@ impl FileAnalysis {
                     None => std::ops::ControlFlow::Continue(()),
                 }
             });
-            if slot.is_some() {
-                return slot;
+            if let Some(slot) = slot {
+                return Some((slot, HeldBy::Declaration));
             }
         }
-        let mut result: Option<MethodResolution> = None;
+        let import = member.name().zip(module_index).filter(|_| want.admits_decl(SymKind::Sub, None, self.member_spaces()));
+        let mut result: Option<(MethodResolution, HeldBy)> = None;
         let mut iface_fallback: Option<MethodResolution> = None;
         self.for_each_ancestor_class(class_name, module_index, |cls| {
             match self.method_resolution_on_class(cls, member, module_index, want) {
@@ -974,14 +986,22 @@ impl FileAnalysis {
                         iface_fallback.get_or_insert(r);
                         std::ops::ControlFlow::Continue(())
                     } else {
-                        result = Some(r);
+                        result = Some((r, HeldBy::Declaration));
                         std::ops::ControlFlow::Break(())
                     }
                 }
-                None => std::ops::ControlFlow::Continue(()),
+                None => {
+                    result = import
+                        .and_then(|(name, index)| self.imported_on_class(cls, name, ImportEvidence::Listed, index))
+                        .map(|found| (found, HeldBy::Import));
+                    match result {
+                        Some(_) => std::ops::ControlFlow::Break(()),
+                        None => std::ops::ControlFlow::Continue(()),
+                    }
+                }
             }
         });
-        result.or(iface_fallback)
+        result.or_else(|| iface_fallback.map(|r| (r, HeldBy::Declaration)))
     }
 
     /// `cls`'s own instance slot `name` (`slot_class_of`): this file's, else
@@ -1382,4 +1402,11 @@ impl<'a> NamingSite<'a> {
         self.descends.borrow_mut().insert(declaring.to_string(), hit);
         hit
     }
+}
+
+/// How the class that answered a member resolution has the member.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HeldBy {
+    Declaration,
+    Import,
 }

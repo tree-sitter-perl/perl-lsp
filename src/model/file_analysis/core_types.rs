@@ -265,16 +265,23 @@ impl ScopeKind {
 
 // ---- Package context ----
 
+/// How loud a plugin's diagnostic is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LintSeverity {
+    Error,
+    Warning,
+    Info,
+    Hint,
+}
+
 /// One plugin-emitted diagnostic — the payload of
 /// `EmitAction::Diagnostic`, stamped with the emitting plugin's id.
-/// `severity` is an open string (`"error"` / `"warning"` / `"info"` /
-/// anything else renders as hint) — the vocabulary is the plugin's,
-/// core only maps it to the LSP enum at render time.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PluginDiagnostic {
     pub message: String,
     pub span: Span,
-    pub severity: String,
+    pub severity: LintSeverity,
     /// Diagnostic code shown in the editor (e.g. `"ddp-debug-left"`).
     pub code: String,
     /// Emitting plugin id — surfaced as the diagnostic source.
@@ -2296,6 +2303,12 @@ pub enum SlotPlace {
 }
 
 impl SlotPlace {
+    /// Whether the place is one argument, rather than any or every one of
+    /// several.
+    pub fn names_one(&self) -> bool {
+        matches!(self, SlotPlace::FromStart(_) | SlotPlace::FromEnd(_))
+    }
+
     /// Whether the argument at `arg` is the one this place names.
     pub fn admits(&self, arg: &ArgPlace) -> bool {
         match *self {
@@ -2315,6 +2328,15 @@ impl SlotPlace {
             SlotPlace::Any(_) => false,
         }
     }
+}
+
+/// The methods of `class` whose argument at `place` is a hash keyed by the
+/// receiver's columns.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ColumnKeyedVerbs {
+    pub class: String,
+    pub place: SlotPlace,
+    pub verbs: Vec<String>,
 }
 
 /// An argument call an [`ArgPlace`] counted as one value.

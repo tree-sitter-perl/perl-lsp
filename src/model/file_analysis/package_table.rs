@@ -75,6 +75,9 @@ impl LocalParents for PackageTable {
     fn has_dynamic_parents(&self, package: &str) -> bool {
         self.get(package).is_some_and(|f| f.dynamic_parents)
     }
+    fn is_role(&self, package: &str) -> bool {
+        self.get(package).is_some_and(|f| f.is_role)
+    }
 }
 
 /// A file's template specializations, `Buf<int>` → `Buf`, read both ways on
