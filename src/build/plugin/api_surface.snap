@@ -720,6 +720,7 @@ NoVivify(VivifyAccess),
 VivifyStrict,
 SymbolicRefs,
 PatternsRunText,
+RedefinesSubs,
 }
 
 #[serde(rename_all = "snake_case")]

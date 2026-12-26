@@ -25,6 +25,18 @@ pub struct CachedModule {
 }
 
 impl CachedModule {
+    /// Whether this is the file `fa` was made from, whichever copy of it `fa`
+    /// is. One file has several analyses at once (as built, with its imports
+    /// typed, as last saved and as edited), each with a bag of its own, so
+    /// what tells files apart is the path. An analysis nobody named a file
+    /// for is told by its bag.
+    pub fn is_file_of(&self, origin: Option<&std::path::Path>, bag: crate::model::witnesses::BagId) -> bool {
+        match origin {
+            Some(file) => file == &*self.path,
+            None => self.analysis.witnesses.id() == bag,
+        }
+    }
+
     pub fn new(path: crate::util::canonical_path::CanonicalPath, analysis: std::sync::Arc<FileAnalysis>) -> Self {
         CachedModule { path, analysis }
     }
@@ -425,6 +437,11 @@ pub trait CrossFileLookup {
     /// were opened on. A handle over an index (`witnesses::IndexReads`)
     /// answers its index's identity, so reading through it keeps those keys.
     fn identity(&self) -> usize;
+
+    /// Which index answers for `class`'s parents and children: two lookups
+    /// that agree here answer alike for it, so what a sweep worked out for
+    /// one is the other's (`SweepFamilies`). An index is its own.
+    fn ancestry_identity(&self, class: &str) -> usize;
 
     /// Monotone validity counter for everything a cross-file walk reads —
     /// registrations, freshness records, cache-slot/loader-shape swaps.
@@ -828,10 +845,9 @@ pub trait CrossFileLookup {
             &Symbol,
         ) -> std::ops::ControlFlow<()>,
     );
-    /// Direct children/composers of `class` as (package, module) pairs
-    /// — the `children_index` inverse, depth 1 (the graph walker
-    /// supplies transitivity).
-    fn direct_children_of(&self, class: &str) -> Vec<(String, String)>;
+    /// Direct children/composers of `class`: the `children_index`
+    /// inverse, depth 1 (the graph walker supplies transitivity).
+    fn direct_children_of(&self, class: &str) -> Vec<String>;
     /// Template specializations of `primary` as (spec, module) pairs — the
     /// cross-file half of the graph's `Specializes` family edge (the local
     /// half reads `FileAnalysis.pack.specializes`). Default: none (the Perl hub
@@ -879,6 +895,11 @@ macro_rules! lookup_defaults {
     (@one identity) => {
         fn identity(&self) -> usize {
             self as *const Self as *const () as usize
+        }
+    };
+    (@one ancestry_identity) => {
+        fn ancestry_identity(&self, _class: &str) -> usize {
+            $crate::model::file_analysis::CrossFileLookup::identity(self)
         }
     };
     (@one resolution_epoch) => {
@@ -1475,7 +1496,7 @@ impl<'a> ScopedLookup<'a> {
     /// The scope `origin` resolves names through: its visibility axis
     /// (`VisibilityAxis::for_origin`, THE derivation) over `inner`. The only
     /// constructor — a scope can't be built with an axis its origin didn't
-    /// derive. `visibility` is the origin language's routing fact
+    /// derive (`for_identities` has no origin at all). `visibility` is the origin language's routing fact
     /// (`LanguageRegistry::pack_visibility`).
     pub fn for_origin(
         inner: &'a dyn CrossFileLookup,
@@ -1485,6 +1506,22 @@ impl<'a> ScopedLookup<'a> {
     ) -> Self {
         let axis = VisibilityAxis::for_origin(origin, self_path.map(|p| p.as_path()), inner, visibility);
         Self::new(inner, origin, self_path, axis)
+    }
+
+    /// The scope a name-keyed language's identities are looked up in: no
+    /// file asks, so no file's use-map ranks or narrows what a name means.
+    /// Two built over one index answer alike.
+    pub fn for_identities(inner: &'a dyn CrossFileLookup, names: &NameSpellings) -> Self {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::hash::DefaultHasher::new();
+        (inner.identity(), "identities", &names.namespace_sep).hash(&mut h);
+        ScopedLookup {
+            inner,
+            visible: std::collections::HashSet::new(),
+            self_path: None,
+            axis: VisibilityAxis::UseMap(std::sync::Arc::new(UseMapPins { names: names.clone(), ..UseMapPins::default() })),
+            identity: h.finish() as usize,
+        }
     }
 
     /// Build the visibility set from a querying file's include closure plus its
@@ -1651,6 +1688,27 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
     // candidates.
     fn identity(&self) -> usize {
         self.identity
+    }
+    fn ancestry_identity(&self, class: &str) -> usize {
+        use std::hash::{Hash, Hasher};
+        // An asker its own rule leaves out of sight reads parents no other
+        // asker can.
+        let sees_itself = self.self_path.as_deref().is_none_or(|p| self.axis.rank(p).is_some());
+        let mut h = std::hash::DefaultHasher::new();
+        self.inner.identity().hash(&mut h);
+        match &self.axis {
+            _ if !sees_itself => return self.identity,
+            VisibilityAxis::Transparent | VisibilityAxis::Flat => {}
+            VisibilityAxis::SearchPath(roots) => roots.hash(&mut h),
+            // An identity is looked up the same way through any use-map; a
+            // bare leaf means what the asking file says it does.
+            VisibilityAxis::UseMap(pins) => match split_qualified(class, &pins.names) {
+                (Some(_), _) => pins.names.sep().hash(&mut h),
+                (None, _) => return self.identity,
+            },
+            VisibilityAxis::IncludeClosure => return self.identity,
+        }
+        h.finish() as usize
     }
     crate::model::file_analysis::lookup_defaults!(
         sweep_consult_answer,
@@ -1984,7 +2042,7 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
         // the row store the name pre-filter reads.
         self.inner.for_each_entity_bridged_to_named(class_name, name, f)
     }
-    fn direct_children_of(&self, class: &str) -> Vec<(String, String)> {
+    fn direct_children_of(&self, class: &str) -> Vec<String> {
         self.inner.direct_children_of(class)
     }
     fn direct_specializations_of(&self, primary: &str) -> Vec<(String, String)> {

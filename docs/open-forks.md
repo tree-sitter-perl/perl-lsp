@@ -64,6 +64,23 @@ Format per entry:
   (`Backend::bounded_wait_with_progress` — silent under 500 ms, so
   Interactive waits never mint a token), so the block is visible in the
   editor rather than reading as a hung request.
+- **What a verb does when its wait runs out** is `Backend::fell_short`, one
+  place for every policy. Symbol search and the call and type trees are
+  `Partial`: they wait as long as hover does, answer with what is indexed,
+  and tell the reader beside the list that it is incomplete
+  (`window/showMessage`), once per index, with a second message when the
+  index lands. LSP's own partial results do not help: a server may stream
+  only to a client that sends a `partialResultToken`, and VS Code's client,
+  Neovim, eglot and Telescope send none on these requests. References and
+  implementations are `Complete`: they wait up to 120 s, then answer and say
+  the same. Rename is `Whole`: it waits as long, then refuses with an error
+  the client shows, and changes nothing.
+- **Dependencies are part of the policy:** `Backend::run_query` takes the
+  verb's policy, and the reads of every verb but an `Interactive` one wait
+  for each dependency they miss (`ModuleIndex::waiting_for`), landing it, up
+  to the policy's limit for all of them together. A call whose receiver is
+  typed by a class nobody loaded was otherwise dropped, at any time after
+  startup and not only during it (Laravel: a rename wrote 20 of 44 edits).
 - **The curl server-context case — RESOLVED 2026-07-16:** server
   references answered 4 sites where the CLI answers 155. Root cause was
   the DEGRADED-OPEN window, not target minting: `did_open` builds pack
