@@ -82,6 +82,8 @@ ring	--heatmap	work.steps
 ring	--heatmap	work.bytes
 shared-writes	--check	work.steps
 shared-writes	--check	work.bytes
+slot-push	--check	work.steps
+slot-push	--check	work.bytes
 slot-relay	--check	work.steps
 slot-relay	--check	work.bytes
 slot-keys	--check	work.steps
@@ -147,3 +149,9 @@ Labels	--check	bag.rebuild_index_witnesses
 Labels	--check	work.steps
 KeptKeys	--check	work.steps
 KeptKeys	--check	hop.
+Elements	--check	focus.asked_size
+Elements	--check	work.steps
+SlotElements	--check	focus.asked_size
+SlotElements	--check	work.steps
+ElementsPhp	--equiv-dump	focus.asked_size
+ElementsPhp	--equiv-dump	work.steps

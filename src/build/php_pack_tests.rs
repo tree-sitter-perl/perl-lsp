@@ -6921,3 +6921,17 @@ fn a_global_the_function_itself_first_names_reads_open_on_entry() {
 fn a_php_static_local_handed_to_a_call_reads_open() {
     assert_eq!(returned("static $s = null; $x = $s; g($s); return $x;").as_deref(), Some("unknown"));
 }
+
+/// A numbered key of a list is a place in it, whatever stands beside it, till
+/// a key that is no next place makes a map of the list.
+#[cfg(feature = "php")]
+#[test]
+fn a_numbered_key_reads_its_place_in_a_long_list() {
+    let row = ["1"; 12].join(", ");
+    let fa = php(&format!(
+        "<?php\nclass A {{}}\nfunction placed() {{ $k = [{row}]; $k[3] = new A(); $k[] = 'x'; return [$k[2], $k[3], $k['4'], $k[12]]; }}\nfunction mapped() {{ $k = [{row}]; $k[3] = new A(); $k['z'] = 'x'; return [$k[2], $k[3], $k['4'], $k['z']]; }}\n"
+    ));
+    let returned = |f: &str| fa.render_type(&fa.sub_return_type_at_arity(f, None).unwrap_or_else(|| panic!("{f} answers")));
+    assert_eq!(returned("placed"), "array{int|float, A, int|float, string}");
+    assert_eq!(returned("mapped"), "array{int|float, A, int|float, string}");
+}

@@ -1034,6 +1034,12 @@ fn open_shape(rest: &mut Option<KeyRest>) -> bool {
     true
 }
 
+/// The keys a write goes under, where it names every one of them.
+pub(crate) fn named_keys(hops: &[WriteKey]) -> Option<Vec<&str>> {
+    let keys = hops.iter().map(|h| if let WriteKey::Hash(k) = h { Some(k.as_str()) } else { None });
+    keys.collect::<Option<Vec<_>>>().filter(|ks| !ks.is_empty())
+}
+
 /// The writes to a class's slot. They run in any order and any number of
 /// times, as a loop's body does, so the slot is one unknown over its own name
 /// and lays them all (`AuxOp::Relay`): one that grows what another left (a push
@@ -1049,46 +1055,52 @@ pub(super) struct SlotWrites<'w> {
     /// Made only where no other write is known, the slot would shrink as
     /// another write's object settles (Lean: `Gate.alone_not_mono`).
     made: Vec<InferredType>,
-    /// Those that may leave more than that.
-    again: Vec<(Vec<WriteKey>, Option<InferredType>)>,
+    /// Some write makes one under a named key: the solver makes those, all of
+    /// them as one hash (`engine::lay_writes`).
+    named: bool,
+    /// The writes to lay, and where the last of them stands.
+    writes: Vec<(Vec<WriteKey>, Option<InferredType>)>,
+    last: Option<usize>,
 }
 
 impl<'w> SlotWrites<'w> {
-    /// `value` written through `hops`; whether the slot holds something then.
-    /// `stands`: something else is known to stand in it.
-    pub(super) fn add(&mut self, hops: &'w [WriteKey], value: Option<InferredType>, stands: bool) -> bool {
+    /// `value` written through `hops`, by the edit at `at`.
+    pub(super) fn add(&mut self, hops: &'w [WriteKey], value: Option<InferredType>, at: usize) {
         if !self.had.insert((hops, value.clone())) {
             crate::util::ghost_stats::count("slot_writes.same");
-            return false;
+            return;
         }
-        let made = vivify(hops, value.as_ref(), true);
-        // What one to a named key leaves of a value is no more than the value
-        // joined with that container.
-        let said = made.is_some() && hops.iter().all(|h| matches!(h, WriteKey::Hash(_)));
-        self.made.extend(made);
-        if !said {
-            self.again.push((hops.to_vec(), value));
+        match hops.first() {
+            Some(WriteKey::Hash(_)) => self.named = self.named || vivify(hops, value.as_ref(), true).is_some(),
+            _ => self.made.extend(vivify(hops, value.as_ref(), true)),
         }
-        stands || !self.made.is_empty()
+        self.writes.push((hops.to_vec(), value));
+        self.last = Some(at);
     }
 
-    /// The slot over `base`, what else stands in it, and whether it is an
-    /// unknown still to be solved.
-    pub(super) fn laid_on(mut self, base: Option<InferredType>, order: &dyn crate::model::file_analysis::TypeOrder) -> Option<(InferredType, bool)> {
+    /// Whether the solver finds a place for some write where nothing stands.
+    pub(super) fn makes_a_named_key(&self) -> bool {
+        self.named
+    }
+
+    /// The slot over `base`, what else stands in it, as an unknown still to be
+    /// solved, and where its last write stands. `None`: no write, or none that
+    /// finds a place.
+    pub(super) fn laid_on(mut self, base: Option<&InferredType>, order: &dyn crate::model::file_analysis::TypeOrder) -> Option<(InferredType, usize)> {
         use crate::model::file_analysis::{join, join_all};
+        let last = self.last?;
         // By halves: one at a time, each join goes over the keys of every one
         // before it.
         while self.made.len() > 1 {
             self.made = self.made.chunks(2).filter_map(|two| join_all(two, order)).collect();
         }
         let slot = match (self.made.pop(), base) {
-            (Some(made), Some(base)) => join(&made, &base, order),
-            (made, base) => made.or(base)?,
+            (Some(made), Some(base)) => join(&made, base, order),
+            (Some(made), None) => made,
+            (None, Some(base)) => base.clone(),
+            (None, None) => return None,
         };
-        Some(match self.again.is_empty() {
-            true => (slot, false),
-            false => (super::solver::engine::mint_aux(slot, super::solver::engine::AuxOp::Relay { writes: self.again }), true),
-        })
+        Some((super::solver::engine::mint_aux(slot, super::solver::engine::AuxOp::Relay { writes: self.writes }), last))
     }
 }
 
