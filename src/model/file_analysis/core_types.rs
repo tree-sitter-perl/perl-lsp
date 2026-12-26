@@ -212,6 +212,9 @@ pub enum LexicalHint {
     /// A pattern runs the code blocks held in the variables it interpolates
     /// (`use re 'eval'`).
     PatternsRunText,
+    /// A sub declared here may take over a name on purpose (`no warnings
+    /// 'redefine'`).
+    RedefinesSubs,
 }
 
 /// An autovivification category: how an element access reaches through
@@ -262,16 +265,23 @@ impl ScopeKind {
 
 // ---- Package context ----
 
+/// How loud a plugin's diagnostic is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LintSeverity {
+    Error,
+    Warning,
+    Info,
+    Hint,
+}
+
 /// One plugin-emitted diagnostic — the payload of
 /// `EmitAction::Diagnostic`, stamped with the emitting plugin's id.
-/// `severity` is an open string (`"error"` / `"warning"` / `"info"` /
-/// anything else renders as hint) — the vocabulary is the plugin's,
-/// core only maps it to the LSP enum at render time.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PluginDiagnostic {
     pub message: String,
     pub span: Span,
-    pub severity: String,
+    pub severity: LintSeverity,
     /// Diagnostic code shown in the editor (e.g. `"ddp-debug-left"`).
     pub code: String,
     /// Emitting plugin id — surfaced as the diagnostic source.
@@ -431,7 +441,7 @@ impl Span {
 /// exactly as a pack declares its (`LangPack::names`); an analysis carries
 /// the ones it was built under (`PackFacts::names`). Borrowed for the
 /// languages the binary declares, owned when read back from a blob.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub struct NameSpellings {
     /// The namespace separator (`::`, `\`); `None` for a language whose
     /// names are never qualified (a flat linkage).
@@ -484,7 +494,7 @@ pub enum ReceiverParam {
 /// instance holds (a class-owned `HashKeyDef`) as well as its class's
 /// members. A language declares it on its spellings; the member walk reads
 /// the value and never asks which language it serves.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum InstanceSlots {
     /// Member access reaches only the class's members. Perl's slots are
     /// reached by `$obj->{key}`, a syntax of their own.
@@ -499,7 +509,7 @@ pub enum InstanceSlots {
 /// Where a language's code finds the class it belongs to — the class
 /// `$self` / `$this` names, the outline container, the package a trigger
 /// view gates on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum EnclosingClass {
     /// The innermost scope a class body names. A namespace only qualifies
     /// names: PHP's `namespace App;` and a Python module hold classes, and
@@ -528,7 +538,7 @@ pub enum ConstructionKey {
 }
 
 /// What a call whose callee names a class means in a language.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum ClassCall {
     /// It is a function call like any other: construction has a syntax of
     /// its own (PHP's `new Foo`, Perl's `Foo->new`), so `Foo()` never
@@ -542,7 +552,7 @@ pub enum ClassCall {
 
 /// A use-map language's import semantics, as data the extractor mints a
 /// row by.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub struct ImportRule {
     pub reach: ImportReach,
     pub prefix: ImportPrefix,
@@ -550,7 +560,7 @@ pub struct ImportRule {
 }
 
 /// What an import at a module's top level makes of the imported name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum ImportBinding {
     /// A spelling local to the importing file (PHP's `use`): no other
     /// file can name the class through it.
@@ -563,7 +573,7 @@ pub enum ImportBinding {
 }
 
 /// Where in its scope a row binds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum ImportReach {
     /// Its whole scope and namespace section, wherever it is written
     /// (PHP's `use`, resolved at compile time).
@@ -576,7 +586,7 @@ pub enum ImportReach {
 
 /// What a relative import's level (the separators an `@import.relative`
 /// capture holds) climbs from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum ImportPrefix {
     /// Nothing: every module path is absolute (PHP's `use \A\B` is `A\B`).
     #[default]
@@ -591,7 +601,7 @@ pub enum ImportPrefix {
 /// gate on. A separator alone does not decide it: Perl qualifies with
 /// `::` and every spelling is its own identity, while a use-map language
 /// resolves a bare leaf through the file's imports and namespace.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum ClassSpelling {
     /// The spelling IS the identity (Perl's `Foo::Bar`, C's flat linkage).
     #[default]
@@ -694,7 +704,7 @@ bitflags::bitflags! {
     /// purpose: every flag so far has a language-generic meaning, and the
     /// set rides the cache blob (`docs/adr/symbol-flags.md`).
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-    pub struct SymbolFlags: u32 {
+    pub struct SymbolFlags: u64 {
         /// A class-level member (`static`), reached through the class, not an instance.
         const STATIC = 1 << 0;
         /// A `Class` symbol that is an interface: its members are contracts, and a
@@ -799,6 +809,23 @@ bitflags::bitflags! {
         /// scalar passed to it may hold anything after the call. Minted from
         /// the body that makes the write, never spelled as an attribute.
         const WRITES_ARGS = 1 << 31;
+        /// Its name is given to it as the file runs (Perl's `*x = sub {…}`,
+        /// a `has`, a plugin's generated method), after every sub the
+        /// compiler installed. What `SymbolTable::settle_declarations` orders
+        /// a name's declarations by, with the two below.
+        const INSTALLED_AT_RUN_TIME = 1 << 32;
+        /// Some paths through the code around it never declare it (an arm of
+        /// an `if`, a loop's body).
+        const ON_SOME_PATHS = 1 << 33;
+        /// It stands only where nothing else declares the name (a sub
+        /// AutoLoader reads from the file's data section).
+        const FALLBACK = 1 << 34;
+        /// A later declaration of this file always holds the name instead,
+        /// so no use of the name reaches this one.
+        const REPLACED = 1 << 35;
+        /// It may hold the name in place of the one that answers for it (a
+        /// redefinition some call makes).
+        const ALTERNATE = 1 << 36;
     }
 }
 
@@ -833,6 +860,11 @@ pub enum FamilyReach {
 }
 
 impl SymbolFlags {
+    /// Whether another declaration of the name answers for it.
+    pub fn stands_behind(self) -> bool {
+        self.intersects(SymbolFlags::REPLACED | SymbolFlags::ALTERNATE)
+    }
+
     /// Where the member these flags describe may be named from: its
     /// declaring class alone when private, its class family when
     /// protected, else anywhere.
@@ -863,8 +895,7 @@ impl SymbolFlags {
     }
 }
 
-/// The wire form is the bare bit set — the same `u32` the cache blob has
-/// always carried, so a flag added at the tail reads old blobs unchanged.
+/// The wire form is the bare bit set, so a flag added at the tail reads old blobs unchanged.
 impl Serialize for SymbolFlags {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         self.bits().serialize(s)
@@ -873,7 +904,7 @@ impl Serialize for SymbolFlags {
 
 impl<'de> Deserialize<'de> for SymbolFlags {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        u32::deserialize(d).map(SymbolFlags::from_bits_retain)
+        u64::deserialize(d).map(SymbolFlags::from_bits_retain)
     }
 }
 
@@ -1627,6 +1658,12 @@ impl Symbol {
         self.presentation.hide_in_outline
     }
 
+    /// A local bound once for every run of the code around it, so a run finds
+    /// what the last one left (Perl's `state`, a function's `static`).
+    pub fn keeps_its_value(&self) -> bool {
+        self.kind == SymKind::Variable && self.flags.contains(SymbolFlags::STATIC)
+    }
+
     /// A global this file only mentions (`DeclKind::Mention`): its uses
     /// bind to it, but it declares nothing here.
     pub fn is_mention(&self) -> bool {
@@ -2270,6 +2307,12 @@ pub enum SlotPlace {
 }
 
 impl SlotPlace {
+    /// Whether the place is one argument, rather than any or every one of
+    /// several.
+    pub fn names_one(&self) -> bool {
+        matches!(self, SlotPlace::FromStart(_) | SlotPlace::FromEnd(_))
+    }
+
     /// Whether the argument at `arg` is the one this place names.
     pub fn admits(&self, arg: &ArgPlace) -> bool {
         match *self {
@@ -2289,6 +2332,15 @@ impl SlotPlace {
             SlotPlace::Any(_) => false,
         }
     }
+}
+
+/// The methods of `class` whose argument at `place` is a hash keyed by the
+/// receiver's columns.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ColumnKeyedVerbs {
+    pub class: String,
+    pub place: SlotPlace,
+    pub verbs: Vec<String>,
 }
 
 /// An argument call an [`ArgPlace`] counted as one value.

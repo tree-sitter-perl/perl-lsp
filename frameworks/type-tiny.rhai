@@ -24,6 +24,7 @@
 fn id() { "type-tiny" }
 
 fn api() { 2 }
+fn language() { "perl" }
 
 // Manifest hooks are global (consulted by name); the triggers gate only the
 // patterns, which read a type library's own declarations.
@@ -48,7 +49,7 @@ fn patterns() {
   arguments: (_) @args
   (#eq? @verb "add_type"))
 `,
-            bind_args: #{ of: "args", names: ["first"] },
+            bind_args: #{ of: "args", names: #{ first: #{ from_start: 0 } } },
             projections: #{ args: ["args"], first: ["elements"] },
             expect: [
                 #{ src: "__PACKAGE__->add_type(name => Foo, parent => Str);", matches: 1 },
@@ -72,7 +73,7 @@ fn patterns() {
 ]
 (#eq? @verb "declare"))
 `,
-            bind_args: #{ of: "args", names: ["name", "spec"] },
+            bind_args: #{ of: "args", names: #{ name: #{ from_start: 0 }, spec: #{ from_start: 1 } } },
             projections: #{ name: ["str"], spec: ["call_name", "call_args"] },
             expect: [
                 #{ src: "declare Foo, as Str, where { 1 };", matches: 1 },
@@ -136,7 +137,7 @@ fn declared_constraint(pkg, name, span, parent) {
             hide_in_outline: false,
             opaque_return: false,
             outline_label: (),
-            return_via_edge: #{ Expr: parent },
+            returns_value: parent,
             attr: (),
         }
     }]
@@ -338,12 +339,13 @@ fn types_common_numeric_exports() {
 
 // Type::Library generates each constraint as `sub X (;$)`: a parenless
 // `ArrayRef[Str], default => …` stops at its one argument, and the options
-// after it stay the caller's.
+// after it stay the caller's. Type::Utils' `where { @$_ }` holds a block.
 fn prototypes() {
     [
         #{ "module": "Types::Standard", prototype: ";$", names: types_standard_bases() },
         #{ "module": "Types::Common::String", prototype: ";$", names: types_common_string_bases() },
         #{ "module": "Types::Common::Numeric", prototype: ";$", names: types_common_numeric_bases() },
+        #{ "module": "Type::Utils", prototype: "&;@", names: ["where", "message", "inline_as", "via"] },
     ]
 }
 

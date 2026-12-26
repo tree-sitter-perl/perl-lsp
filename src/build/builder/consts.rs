@@ -27,6 +27,9 @@ pub(super) enum Folded<'a> {
     Callable(Node<'a>),
     /// A write into a hash, as written.
     Table(super::name_lists::TableWrite<'a>),
+    /// The expression whose truth it has: a test (`my $ok = ref $x`), or a
+    /// `grep` whose count a scalar or an array is true by.
+    Test(Node<'a>),
 }
 
 struct Write<'a> {
@@ -151,7 +154,7 @@ impl<'a> Builder<'a> {
         }
         match self.visible_constant(name, read)?.value.as_ref()? {
             Folded::Strings(values) => Some(values.clone()),
-            Folded::Partial(_) | Folded::Callable(_) | Folded::Table(_) => None,
+            Folded::Partial(_) | Folded::Callable(_) | Folded::Test(_) | Folded::Table(_) => None,
         }
     }
 
@@ -160,7 +163,17 @@ impl<'a> Builder<'a> {
     pub(super) fn resolve_constant_callable(&self, name: &str, read: Node<'a>) -> Option<Node<'a>> {
         match self.visible_constant(name, read)?.value.as_ref()? {
             Folded::Callable(node) => Some(*node),
-            Folded::Strings(_) | Folded::Partial(_) | Folded::Table(_) => None,
+            Folded::Strings(_) | Folded::Partial(_) | Folded::Test(_) | Folded::Table(_) => None,
+        }
+    }
+
+    /// The test `name` holds the outcome of where `read` is, as written. The
+    /// table sees no branches: the reader checks that nothing else could
+    /// have written the name (`Builder::held_test`).
+    pub(super) fn resolve_constant_test(&self, name: &str, read: Node<'a>) -> Option<Node<'a>> {
+        match self.visible_constant(name, read)?.value.as_ref()? {
+            Folded::Test(node) => Some(*node),
+            Folded::Strings(_) | Folded::Partial(_) | Folded::Callable(_) | Folded::Table(_) => None,
         }
     }
 
@@ -324,6 +337,11 @@ impl<'a> Builder<'a> {
     /// After `write`, `name` holds `callable` (an anonymous sub or `\&name`).
     pub(super) fn write_constant_callable(&mut self, name: &str, write: Node<'_>, callable: Node<'a>) {
         self.push_constant(name, write.end_position(), Some(Folded::Callable(callable)), None, false);
+    }
+
+    /// After `write`, `name` is true where `test` held.
+    pub(super) fn write_constant_test(&mut self, name: &str, write: Node<'_>, test: Node<'a>) {
+        self.push_constant(name, write.end_position(), Some(Folded::Test(test)), None, false);
     }
 
     /// A loop's binding of `name`, one value per iteration, from `at` (where

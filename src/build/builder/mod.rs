@@ -44,7 +44,7 @@ pub(crate) fn with_fragment_parser<R>(f: impl FnOnce(&mut tree_sitter::Parser) -
 }
 use crate::build::plugin::{self, PluginRegistry};
 
-pub use crate::build::plugin::default_plugin_registry;
+pub use crate::build::plugin::plugin_registry;
 
 /// Flow-sensitive narrowing: guard recognition + span-scoped emission.
 /// A child module so its `impl Builder` methods keep private-field access
@@ -210,6 +210,16 @@ struct ReturnInfo {
 }
 
 
+/// The receiver of a plugin's `MethodCallRef`, as its ref holds it.
+struct PluginReceiver {
+    invocant: crate::model::conventions::Invocant,
+    /// The receiver's expression, when its value is what the class is read
+    /// off.
+    span: Option<Span>,
+    /// The class the plugin named.
+    class: Option<String>,
+}
+
 /// A plugin's `VarHolds`: `variable`, in the innermost scope holding `at`,
 /// holds the value of the expression at `value`. Resolved once every scope
 /// exists (plugin dispatch runs before a call's arguments are walked).
@@ -304,6 +314,14 @@ struct PartWrite {
     name: String,
     span: Span,
     outer: Option<std::rc::Rc<PartWrite>>,
+}
+
+/// The sub a glob assignment installs under another name.
+enum GlobSource {
+    /// `*a = \&Pkg::b`, as `(package, name)`.
+    Named(String, String),
+    /// `*a = sub {…}`.
+    Written(SymbolId),
 }
 
 struct Builder<'a> {
@@ -436,13 +454,16 @@ struct Builder<'a> {
     /// Known compile-time string values, accumulated during the walk and
     /// keyed by what each name resolves to (`consts.rs`).
     consts: consts::ConstTable<'a>,
-    /// Subs a glob installs from a named sub (`*a = \&b`): the installed
-    /// symbol and the `(package, name)` it reads, joined post-walk because
-    /// the sub it names may be declared later in the file.
-    glob_aliases: Vec<(SymbolId, String, String)>,
-    /// Every sub a glob installs, joined post-walk with the other subs of its
-    /// name (`join_glob_installs`).
-    glob_installs: Vec<SymbolId>,
+    /// The subs a glob installs, each with the one it hands on, joined
+    /// post-walk because a sub it names may be declared later in the file.
+    glob_aliases: Vec<(SymbolId, GlobSource)>,
+    /// Every sub a glob installs (`join_alternates`).
+    glob_installs: std::collections::HashSet<SymbolId>,
+    /// Whether `settle_declarations` ran: which sub a name runs is known.
+    declarations_settled: bool,
+    /// What each `has` accessor pair says of its class's member, by the
+    /// getter: published once its declaration is known to hold the name.
+    accessor_unions: Vec<(SymbolId, Vec<(crate::model::witnesses::ArgGuard, crate::model::witnesses::ReturnExpr)>)>,
     /// Names declared via `use constant` (NAME and block forms), per the
     /// enclosing package. A standalone bareword whose text is in this set is
     /// a usage of the constant sub, so it earns a `FunctionCall` ref back to
@@ -553,6 +574,8 @@ struct Builder<'a> {
     written_around: crate::cst::Climbed<Option<std::rc::Rc<PartWrite>>>,
     /// The scope around each node asked about.
     scopes_around: crate::cst::Climbed<ScopeId>,
+    /// The loops and bodies around each node asked about (`reruns_of`).
+    reruns: crate::cst::Climbed<Option<std::rc::Rc<narrowing::Rerun<'a>>>>,
     current_package: Option<String>,
     next_scope_id: u32,
     next_symbol_id: u32,
@@ -570,11 +593,11 @@ struct Builder<'a> {
     /// process avoid re-compiling the same Rhai scripts.
     plugins: Arc<PluginRegistry>,
 
-    /// Plugin `dispatch_verbs()` manifest, flattened to verb → spec once at
+    /// Plugin `dispatch_verbs()` manifest by method name, read once at
     /// construction (trigger-independent, like overrides). Drives provisional
     /// dispatch collection in the method-call walk.
-    dispatch_manifest: std::collections::HashMap<String, plugin::DispatchVerb>,
-    load_manifest: std::collections::HashMap<String, plugin::LoadVerb>,
+    dispatch_manifest: std::collections::HashMap<String, Vec<plugin::DispatchVerb>>,
+    load_manifest: std::collections::HashMap<String, Vec<plugin::LoadVerb>>,
     /// Constraint-constructor name gate from plugin `type_constraint_names()`
     /// (`InstanceOf`, …), flattened once. A call to one of these is typed as
     /// `TypeConstraintOf` via the plugin's fold rather than its callee return.
@@ -619,7 +642,7 @@ struct Builder<'a> {
     /// enrichment once the receiver's cross-file class is known. See
     /// `file_analysis::ProvisionalDispatch`.
     provisional_dispatches: Vec<crate::model::file_analysis::ProvisionalDispatch>,
-    /// Plugin pattern emissions deferred because a `ClassIsa` trigger
+    /// Plugin pattern emissions deferred because a class trigger
     /// couldn't be confirmed against LOCAL ancestry at build (rule #1). Each
     /// is re-fired at enrichment when the package's ancestry resolves the
     /// gate prefix cross-file. See `file_analysis::GatedEmission`.
@@ -710,6 +733,9 @@ struct Builder<'a> {
     /// `assemble_joins` plans a join past every construct holding one, as
     /// for a rebind.
     part_writes: Vec<PartSite<'a>>,
+    /// Each array or hash a reference is taken to, where no join carries the
+    /// escape (`record_escape_write`).
+    handed_on: Vec<(Node<'a>, String)>,
     /// What each `local` of an element gives back where its block is left:
     /// the code in the block that leaves it, the variable written and where
     /// that lands (`Builder::lay_restored_elements`).
@@ -719,6 +745,10 @@ struct Builder<'a> {
     /// The part writes that are escapes: they open what the variable holds
     /// and never what it is, so no test of the variable sees them.
     escape_writes: std::collections::HashSet<usize>,
+
+    /// Each `bless` of a variable, with the variable: it holds a new object
+    /// past the call.
+    blesses_of_variables: Vec<(Node<'a>, String)>,
 
     /// Each call that may write a scalar it is handed, with the variable
     /// and what it binds to: `assemble_joins` joins it as it joins a rebind.
@@ -876,7 +906,7 @@ struct Builder<'a> {
     /// Recognized narrowings whose region cutoff resolves post-walk against the
     /// minted FlowEdges (`apply_narrowing_cutoffs`) — the edge-driven rebind
     /// truncation that replaced the `cst::rebinds_scalar` grammar scan.
-    pending_narrowings: Vec<narrowing::PendingNarrow>,
+    pending_narrowings: Vec<narrowing::PendingNarrow<'a>>,
     /// Counts the constructs that state narrowing facts, in walk order.
     walk_clock: u32,
     /// The walk-order stamp of the construct whose guard is being read.
@@ -888,12 +918,15 @@ struct Builder<'a> {
     /// Every rebind, as a write of the whole variable it binds; built with
     /// the narrowing cutoffs, once the FlowEdges are minted.
     rebinds: crate::model::file_analysis::PlaceDisturbanceIndex,
+    /// Each variable's part writes, where a held test of a list asks
+    /// (`Builder::held_stands`).
+    value_writes: crate::model::file_analysis::PlaceDisturbanceIndex,
     /// Every disturbance of a narrowed place's root, from the same survey:
     /// where a join for a place with steps stops holding.
     place_disturbances: Option<crate::model::file_analysis::PlaceDisturbanceIndex>,
     /// What each test proves on its construct's untaken path, and the
     /// constructs whose tests prove something: read by `assemble_joins`.
-    untaken_proofs: Vec<narrowing::UntakenProof>,
+    untaken_proofs: Vec<narrowing::UntakenProof<'a>>,
     guard_seeds: Vec<narrowing::GuardSeed<'a>>,
     /// Each arm a test narrows, by the place it narrows there.
     narrowed_arms: crate::model::file_analysis::HeldRegions<Place>,

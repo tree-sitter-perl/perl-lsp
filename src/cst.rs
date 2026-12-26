@@ -824,6 +824,43 @@ pub(crate) fn map_pass_value(call: Node) -> Option<Node> {
     last.elements().next()
 }
 
+/// The test a `grep BLOCK LIST` keeps an element by: the block's last
+/// expression. `None` for a `map`, and for `grep EXPR, LIST`, whose
+/// expression opens no scope to bind `$_` in.
+/// TODO(expression-callback-topic), owner: the false-warnings thread. `$_` in
+/// `map EXPR, LIST` and `grep EXPR, LIST` reads the `$_` around the call,
+/// where Perl reads the list's element: the expression needs a scope of its
+/// own, as the block has.
+pub(crate) fn grep_test(call: Node) -> Option<Node> {
+    let block = call.field(Field::Callback).filter(|c| is_grep(call) && c.is(Kind::Block));
+    block.and(map_pass_value(call))
+}
+
+/// `grep BLOCK LIST` or `grep EXPR, LIST`.
+pub(crate) fn is_grep(call: Node) -> bool {
+    call.is(Kind::MapGrepExpression) && call.child(0).is_some_and(|word| word.kind() == "grep")
+}
+
+/// The kinds that run a part of themselves over and over.
+pub(crate) const LOOP_KINDS: &[Kind] = &[
+    Kind::ForStatement,
+    Kind::CstyleForStatement,
+    Kind::LoopStatement,
+    Kind::PostfixForExpression,
+    Kind::PostfixLoopExpression,
+    Kind::MapGrepExpression,
+    Kind::SortExpression,
+];
+
+/// The test a `grep` callback is, where it is nothing else: the expression,
+/// or the one a block holds. A block that does more may change what it tests.
+pub(crate) fn lone_test(callback: Node) -> Option<Node> {
+    match callback.is(Kind::Block) {
+        true => lone_expression(callback),
+        false => Some(callback),
+    }
+}
+
 /// `\my @z` names the declared variable, not the declaration.
 pub(crate) fn refgen_operand(refgen: Node) -> Option<RefgenOperand> {
     let operand = refgen.elements().next()?;

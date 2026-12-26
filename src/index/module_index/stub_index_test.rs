@@ -7,7 +7,7 @@ use std::sync::Arc;
 /// of `module`.
 pub(crate) fn insert_source(idx: &ModuleIndex, module: &str, source: &str) {
     let tree = crate::build::builder::create_parser().parse(source, None).unwrap();
-    let fa = crate::build::builder::build_with_plugins(&tree, source.as_bytes(), crate::build::plugin::default_plugin_registry());
+    let fa = crate::build::builder::build_with_plugins(&tree, source.as_bytes(), crate::build::plugin::plugin_registry(crate::model::conventions::PERL_LANGUAGE));
     idx.insert_cache(
         module,
         Some(Arc::new(crate::model::file_analysis::CachedModule::new(

@@ -3160,8 +3160,8 @@ template <typename T> struct formatter<T*, char> { int fmt_partial(); };
     assert_eq!(member("fmt_partial").package.as_deref(), Some("formatter<T*, char>"));
     assert_eq!(member("parse").package.as_deref(), Some("formatter"));
     // the family edges (spec → primary), NEVER an inheritance edge
-    assert_eq!(fa.pack.specializes.get("formatter<int, char>").map(String::as_str), Some("formatter"));
-    assert_eq!(fa.pack.specializes.get("formatter<T*, char>").map(String::as_str), Some("formatter"));
+    assert!(fa.pack.specializes.of("formatter").iter().any(|s| s == "formatter<int, char>"));
+    assert!(fa.pack.specializes.of("formatter").iter().any(|s| s == "formatter<T*, char>"));
     assert!(
         fa.declared_parents("formatter<int, char>").is_empty(),
         "specialization is not inheritance — member resolution must not fall through"
@@ -3432,7 +3432,7 @@ template auto thousands_sep_impl(int loc) -> int;
         .iter()
         .any(|s| s.name == "thousands_sep_impl" && matches!(s.kind, SymKind::Sub)));
     // an instantiation is NOT a specialization — no family edge
-    assert!(!fa.pack.specializes.contains_key("Buf<int>"));
+    assert!(fa.pack.specializes.every().all(|(spec, _)| spec != "Buf<int>"));
     // signature params live in a sub-body scope, out of the outline
     for leak in ["n2", "loc"] {
         let sym = fa.symbols().iter().find(|s| s.name == leak).unwrap();
@@ -4482,6 +4482,9 @@ fn a_recovery_pair_names_tokens_of_the_grammar_once() {
     assert!(read(r#"((ERROR) (#recover-pair! "(" "<<<"))"#).unwrap_err().contains("not a token"));
     assert!(read(r#"((ERROR) (#recover-pair! "(" ")") (#recover-pair! "(" "]"))"#).unwrap_err().contains("two closers"));
     assert!(read(r#"((ERROR) (#recover-pair! "("))"#).is_err());
+    assert_eq!(read(r#"((ERROR) (#recover-end! ";"))"#).unwrap().end(), Some(";"));
+    assert!(read(r#"((ERROR) (#recover-end! "<<<"))"#).unwrap_err().contains("not a token"));
+    assert!(read(r#"((ERROR) (#recover-end! ";") (#recover-end! ":"))"#).unwrap_err().contains("two tokens"));
 }
 
 /// As `a_sub_reads_every_value_that_many_subs_write`, for a member that 36

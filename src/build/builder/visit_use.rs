@@ -471,8 +471,9 @@ impl<'a> Builder<'a> {
                     .collect();
                 if !parents.is_empty() {
                     if let Some(node) = node {
-                        let parent_set: std::collections::HashSet<&str> = parents.iter().map(|s| s.as_str()).collect();
-                        self.emit_refs_for_strings(node, &parent_set, RefKind::PackageRef, None);
+                        for (class, span) in self.argument_words(node).into_iter().filter(|(c, _)| parents.contains(c)) {
+                            self.add_ref(RefKind::PackageRef, span, class, AccessKind::Read);
+                        }
                     }
                     self.package_parents.extend(pkg, parents);
                 }
@@ -1214,9 +1215,17 @@ impl<'a> Builder<'a> {
             // Detect custom import() that exports via typeglob manipulation.
             if left.is(Kind::Glob) {
                 if self.enclosing_sub_name().as_deref() == Some("import") {
+                    // One installed under a condition is there for a `use`
+                    // that asks (Exporter's own `import`), not for a bare one.
+                    let import = self.enclosing_sub_scope().map(|s| self.scopes[s.0 as usize].span.start);
+                    let asked_for = [Kind::ConditionalStatement, Kind::PostfixConditionalExpression].into_iter().any(|kind| {
+                        let nearest = self.syntax.around(node, crate::cst::GrammarKind::id(kind)).next();
+                        nearest.is_some_and(|n| Some(n.start_position()) > import)
+                    });
                     for name in self.extract_glob_export_names(left, node) {
-                        if !self.export.contains(&name) {
-                            self.export.push(name);
+                        let list = if asked_for { &mut self.export_ok } else { &mut self.export };
+                        if !list.contains(&name) {
+                            list.push(name);
                         }
                     }
                 }
@@ -1285,6 +1294,7 @@ impl<'a> Builder<'a> {
                     ConstFold::Literal(text, span) => self.write_constant_literal(&var, at, text, span),
                     ConstFold::Values(values) => self.write_constant(&var, at, values),
                     ConstFold::Partial(patterns) => self.write_partial_strings(&var, at, patterns),
+                    ConstFold::Test(test) => self.write_constant_test(&var, at, test),
                     ConstFold::Callable(callable) => self.write_constant_callable(&var, at, callable),
                 }
             }
@@ -1369,6 +1379,9 @@ impl<'a> Builder<'a> {
     fn plain_write_fold(&self, var: &str, node: Node<'a>) -> ConstFold<'a> {
         let rhs = self.assignment_rhs(node);
         if var.starts_with('@') {
+            if let Some(grep) = rhs.filter(|r| crate::cst::is_grep(crate::cst::peel_groups(*r))) {
+                return ConstFold::Test(grep);
+            }
             return ConstFold::Values(rhs.map(|r| self.extract_string_names(r)));
         }
         if !var.starts_with('$') {
@@ -1392,6 +1405,7 @@ impl<'a> Builder<'a> {
                     None => ConstFold::Partial(patterns),
                 }
             }
+            Some(right) if super::narrowing::is_test(right, self.source) => ConstFold::Test(right),
             _ => ConstFold::Values(None),
         }
     }
@@ -1718,6 +1732,8 @@ enum ConstFold<'a> {
     Values(Option<Vec<String>>),
     Partial(Vec<StringPattern>),
     Callable(Node<'a>),
+    /// An expression the variable has the truth of (`narrowing::is_test`).
+    Test(Node<'a>),
 }
 
 /// The kinds a sub or method declaration carries.

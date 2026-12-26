@@ -104,8 +104,11 @@ impl<'a> Builder<'a> {
             // Blocks create scopes (but only standalone blocks, not sub/class/for bodies)
             Kind::Block => {
                 // Only create a Block scope if parent isn't already a scope-creator.
-                let parent_kind = self.syntax.parent(node).map(|p| p.kind_of::<Kind>());
-                if !matches!(parent_kind, Some(
+                let parent = self.syntax.parent(node);
+                let parent_kind = parent.map(|p| p.kind_of::<Kind>());
+                // A loop's scope over two blocks is neither block's own.
+                let shares_loop = parent.is_some_and(|p| p.is(Kind::ForStatement) && p.field(Field::Continue).is_some());
+                if shares_loop || !matches!(parent_kind, Some(
                     Kind::SubroutineDeclarationStatement | Kind::MethodDeclarationStatement |
                     Kind::AnonymousSubroutineExpression |
                     Kind::ClassStatement | Kind::ForStatement |
@@ -115,7 +118,10 @@ impl<'a> Builder<'a> {
                     self.push_scope(ScopeKind::Block, node, None);
                     self.bind_callback_topics(node);
                     self.declare_caught(node);
-                    self.walk_block_package_scoped_then(node, |b| { b.pop_scope(); });
+                    self.walk_block_package_scoped_then(node, move |b| {
+                        b.keep_passed_element(node);
+                        b.pop_scope();
+                    });
                     return;
                 }
                 self.add_fold_range(node);
@@ -1487,7 +1493,10 @@ impl<'a> Builder<'a> {
                 attachment: crate::model::witnesses::WitnessAttachment::Variable { name: variable, scope },
                 source: crate::model::witnesses::WitnessSource::Builder("param_types".into()),
                 payload: crate::model::witnesses::WitnessPayload::Where {
-                    question: Box::new(crate::model::file_analysis::Question::Isa { class: package, ancestor: in_role }),
+                    question: Box::new(crate::model::file_analysis::Question::Descends {
+                        class: package,
+                        tests: vec![crate::model::file_analysis::AncestorTest::Is(in_role)],
+                    }),
                     then: Box::new(StatedType::class(class).into()),
                     otherwise: None,
                 },
@@ -1518,7 +1527,10 @@ impl<'a> Builder<'a> {
             {
                 continue;
             }
-            if let Some(p) = params.get(r.param) {
+            // Each parameter takes one value up to a slurpy one, so a
+            // value's place is its parameter's index.
+            let crate::model::file_analysis::SlotPlace::FromStart(at) = r.param else { continue };
+            if let Some(p) = params.get(at as usize) {
                 if p.name.starts_with('$') {
                     out.push((
                         p.name.clone(),
@@ -1567,7 +1579,7 @@ impl<'a> Builder<'a> {
             .binding_site
             .map(|p| Span { start: p, end: p })
             .unwrap_or(span);
-        let value = WitnessPayload::from(head.clone());
+        let value = WitnessPayload::over_invocant(head.clone());
         self.push_value_witness(invocant.name.clone(), scope, at.start, super::infra::guessed(value, None, guess));
         self.push_witness(Witness {
             attachment: WitnessAttachment::Variable { name: invocant.name.clone(), scope },
@@ -1705,6 +1717,9 @@ impl<'a> Builder<'a> {
             );
             let from = crate::cst::declaration_in_force_from(self.syntax, node);
             self.symbols.edit(sym_id, |s| *s.in_force = Some(from));
+            if decl_kind == DeclKind::State {
+                self.symbols.edit(sym_id, |s| *s.flags |= SymbolFlags::STATIC);
+            }
             // A field's declaration facts ride the closed flag set (rule
             // #12): the attribute spellings become flags here, once, and
             // stay on the symbol as display text.
@@ -1731,9 +1746,9 @@ impl<'a> Builder<'a> {
             }
             // A lexical declared bare starts empty, so the writes that
             // follow grow it from nothing: an array or hash with nothing in
-            // it, a scalar undef. A `state` one holds what the last call
-            // left, so only its first run starts empty.
-            if decl_kind == DeclKind::My && !assigned {
+            // it, a scalar undef. A `state` one starts so on its first run,
+            // and on each later one as the last run left it (`body_joins`).
+            if matches!(decl_kind, DeclKind::My | DeclKind::State) && !assigned {
                 let empty = match sigil {
                     '$' => Some(StatedType::null()),
                     '@' => Some(StatedType::tuple_of(Vec::new(), ListForm::Values)),
@@ -1882,9 +1897,9 @@ impl<'a> Builder<'a> {
             self.queue_list_then_loop(node, Some(list_node), move |b| {
                 let topic = crate::model::conventions::TOPIC_VARIABLE;
                 b.topic_rebinds.push((node, body.start_position(), &[crate::model::conventions::TOPIC_VARIABLE]));
-                b.push_scope(ScopeKind::ForLoop { vars: vec![topic.to_string()] }, body, None);
+                b.open_loop_scope(node, body, vec![topic.to_string()]);
                 b.bind_looped(&[topic], list_node, body.start_position());
-                b.element_aliases.push(super::aliases::ElementAlias { name: topic.to_string(), list: list_node, region: body });
+                b.alias_looped(node, topic, list_node, body);
             });
             return;
         }
@@ -1910,8 +1925,24 @@ impl<'a> Builder<'a> {
         self.queue_sequence(steps);
     }
 
+    /// The scope `for` loop `node` binds `vars` in: its body and the
+    /// `continue` block that ends each pass.
+    fn open_loop_scope(&mut self, node: Node<'a>, body: Node<'a>, vars: Vec<String>) {
+        let scope = self.push_scope(ScopeKind::ForLoop { vars }, body, None);
+        if let Some(step) = node.field(Field::Continue) {
+            self.scopes.edit(scope.0 as usize, |s| s.span.end = step.end_position());
+        }
+    }
+
+    /// `name` is each element of `list` itself, wherever a pass of `node` runs.
+    fn alias_looped(&mut self, node: Node<'a>, name: &str, list: Node<'a>, body: Node<'a>) {
+        for region in std::iter::once(body).chain(node.field(Field::Continue)) {
+            self.element_aliases.push(super::aliases::ElementAlias { name: name.to_string(), list, region });
+        }
+    }
+
     fn open_for_vars(&mut self, node: Node<'a>, vars: Vec<(Node<'a>, String)>, body: Node<'a>) {
-        self.push_scope(ScopeKind::ForLoop { vars: vars.iter().map(|(_, n)| n.clone()).collect() }, body, None);
+        self.open_loop_scope(node, body, vars.iter().map(|(_, n)| n.clone()).collect());
 
         for (var_node, var_name) in &vars {
             let sigil = var_name.chars().next().unwrap_or('$');
@@ -1978,7 +2009,7 @@ impl<'a> Builder<'a> {
             // list is read outside it.
             self.write_iteration(&var_name, body.start_position(), values);
             self.bind_looped(&[&var_name], list_node, body.start_position());
-            self.element_aliases.push(super::aliases::ElementAlias { name: var_name.clone(), list: list_node, region: body });
+            self.alias_looped(node, &var_name, list_node, body);
         }
     }
 

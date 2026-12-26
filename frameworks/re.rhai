@@ -5,6 +5,7 @@
 fn id() { "re" }
 
 fn api() { 2 }
+fn language() { "perl" }
 
 fn triggers() { [ #{ UsesModule: "re" } ] }
 

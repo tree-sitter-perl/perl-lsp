@@ -5,6 +5,7 @@
 fn id() { "test-more" }
 
 fn api() { 2 }
+fn language() { "perl" }
 
 fn triggers() {
     [ #{ UsesModule: "Test::More" }, #{ UsesModule: "Test::Most" }, #{ UsesModule: "ok" } ]

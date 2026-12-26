@@ -135,6 +135,8 @@ pub trait LanguageDriver: Send + Sync {
     /// `completionProvider` slot, so the client auto-fires completion (e.g.
     /// on `.`/`->`).
     fn trigger_chars(&self) -> &[&'static str];
+    /// The language's `comments.scm` (`build::ignore_comments`).
+    fn comments_document(&self) -> &'static str;
     /// The language's `LangPack` — the ONE per-language config (grammar facts
     /// the query engine AND the cursor-completion path both read). `None` for
     /// the native Perl path (it uses `cursor_context`, not the pack). Lets a
@@ -279,6 +281,9 @@ impl LanguageDriver for PerlDriver {
             file_cap: 1_000_000,
             ..Default::default()
         }
+    }
+    fn comments_document(&self) -> &'static str {
+        crate::build::builder::COMMENTS_SCM
     }
     fn trigger_chars(&self) -> &[&'static str] {
         // Sigils open variable completion; `>`/`:`/`{` open
@@ -482,6 +487,9 @@ impl LanguageDriver for PackDriver {
     }
     fn trigger_chars(&self) -> &[&'static str] {
         (self.pack)().trigger_chars
+    }
+    fn comments_document(&self) -> &'static str {
+        (self.pack)().comments_source
     }
     fn analysis_input_fingerprint(&self) -> u64 {
         self.input_fingerprint.map(|f| f()).unwrap_or(0)
@@ -728,7 +736,7 @@ impl PackDriver {
     ) {
         fa.pack.macro_defs = macro_defs;
         fa.pack.file_module = ctx.module.clone();
-        apply_attribute_macros(fa, recovered);
+        apply_attribute_macros(fa, self.id(), recovered);
         // Access-specifier regions: a fresh parse of the ORIGINAL source
         // (spans already in original coords, no remap needed) tags each
         // member symbol private or protected when its declaration falls
@@ -909,12 +917,12 @@ fn cmake_driver() -> PackDriver {
 /// net) — only the SIGNAL is plugin-gated: core owns the recovery mechanism,
 /// the plugin owns what the macro means (rule #10).
 #[cfg(feature = "pack-langs")]
-fn apply_attribute_macros(fa: &mut FileAnalysis, recovered: &[(String, String)]) {
+fn apply_attribute_macros(fa: &mut FileAnalysis, language: &'static str, recovered: &[(String, String)]) {
     use crate::model::file_analysis::SymKind;
     if recovered.is_empty() {
         return;
     }
-    let signals = crate::build::plugin::default_plugin_registry().attribute_macro_signals();
+    let signals = crate::build::plugin::plugin_registry(language).attribute_macro_signals();
     for (class_name, macro_token) in recovered {
         let Some(signal) = signals.get(macro_token) else { continue };
         fa.edit_symbols(|sym| {
@@ -1178,6 +1186,7 @@ fn remap_spans(
         use_rows,
         namespace_ranges,
         unreadable,
+        ignores,
         scope_count: _,
         scopes,
         witnesses,
@@ -1374,6 +1383,9 @@ fn remap_spans(
     for region in unreadable.iter_mut() {
         *region = rspan(*region);
     }
+    for ignore in ignores.iter_mut() {
+        ignore.map_spans(&rspan);
+    }
     // Witness spans (the type tier). A length-changing splice (`PBF op_type` →
     // `unsigned op_type`) shifts every span AFTER it, so a declared-type
     // witness left in transformed coords lands past the original query point
@@ -1404,7 +1416,9 @@ fn remap_spans(
         | WitnessAttachment::Uses(_)
         | WitnessAttachment::ComesOut(_)
         | WitnessAttachment::CallableArgs { .. }
-        | WitnessAttachment::SlotWrites { .. } => {}
+        | WitnessAttachment::SlotWrites { .. }
+        // Made by a query, never by a build.
+        | WitnessAttachment::RightSides(_) => {}
     };
     for (_, token, _, _) in decl_facts.iter_mut() {
         *token = r(*token);

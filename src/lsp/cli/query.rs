@@ -279,7 +279,7 @@ impl<'a> ScopedOpenDoc<'a> {
             baseline_surface: None,
             path: Some(path.to_path_buf()),
             canonical_path: Default::default(),
-            held_callee: Default::default(),
+            cursor: Default::default(),
         };
         ws.insert_open(url.clone(), doc);
         let key = ws.key_of(&url);
@@ -598,7 +598,7 @@ fn run_one(
                 let canon = doc.path.as_ref().map(CanonicalPath::resolve);
                 tphase!("completion_items", backend::pack_completion(
                     ws, &doc.analysis, &doc.text, &doc.tree, point, doc.language,
-                    canon.as_ref(), idx, Some(&doc.held_callee),
+                    canon.as_ref(), idx, Some(&doc.cursor),
                     symbols::MethodTypes::InList))
             } else {
                 tphase!("completion_items", symbols::completion_items(
@@ -1584,7 +1584,7 @@ pub(crate) fn cli_dump_package(root: &str, package_name: &str) {
               for w in analysis.witnesses.iter_attachment(&WitnessAttachment::Place(Box::new(place.clone()))) {
                 if !matches!(
                     w.payload,
-                    WitnessPayload::InferredType(_) | WitnessPayload::Edge(_) | WitnessPayload::Projected { .. }
+                    WitnessPayload::InferredType(_) | WitnessPayload::OverInvocant(_) | WitnessPayload::Edge(_) | WitnessPayload::Projected { .. }
                 ) {
                     continue;
                 }
