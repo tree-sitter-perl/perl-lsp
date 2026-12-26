@@ -6,12 +6,21 @@ use crate::model::conventions::Invocant;
 use crate::model::file_analysis::{MemberOp, ParamArity};
 
 /// The call's arguments in order (the `@arity.arg`s of its match's
-/// `@arity.args` list), each with whether it spreads (an `@arity.spread` on
+/// `@arity.args` list), each with what it unpacks into (the `@arity.spread`s on
 /// the argument's node) and the name it is passed by (an `@arity.label`
 /// inside it); `None` when the match wrote no argument list.
 pub(super) fn call_args(ad: &Adorned, match_id: usize) -> Option<Vec<crate::build::query_extract::WrittenArg>> {
     let list = ad.in_match(match_id, Capture::Arity(ArityCap::Args))?;
-    let spreads = |a: &Event| ad.on(a).any(|s| s.cap == Capture::Arity(ArityCap::Spread));
+    let spreads = |a: &Event| {
+        use crate::model::witnesses::Unpacked;
+        let states = |cap| ad.on(a).any(|s| s.cap == Capture::Arity(cap));
+        match (states(ArityCap::Spread), states(ArityCap::SpreadNames)) {
+            (true, true) => Some(Unpacked::Either),
+            (true, false) => Some(Unpacked::Places),
+            (false, true) => Some(Unpacked::Names),
+            (false, false) => None,
+        }
+    };
     let label = |a: &Event| {
         ad.within(a).map(|i| &ad.events()[i]).find(|t| t.cap == Capture::Arity(ArityCap::Label)).map(|t| t.text.to_string())
     };
@@ -92,7 +101,7 @@ fn arity_of(ad: &Adorned, sig: &Event) -> ParamArity {
 /// (`@arity.either`), narrowed by the separators around it (`@arity.by_name`
 /// before it, `@arity.by_place` after it), by place where it states nothing.
 /// `None` when a parameter has no name.
-fn params_of(ad: &Adorned, sig: &Event) -> Option<Vec<crate::model::file_analysis::ParamInfo>> {
+fn params_of(ad: &Adorned, sig: &Event, shape_name: fn(&str) -> String) -> Option<Vec<SkelParam>> {
     use crate::model::file_analysis::{ParamInfo, ParamPass};
     let mut params = Vec::new();
     let by_place = Capture::Arity(ArityCap::ByPlace);
@@ -141,17 +150,16 @@ fn params_of(ad: &Adorned, sig: &Event) -> Option<Vec<crate::model::file_analysi
             .within(item)
             .map(|i| &ad.events()[i])
             .find(|t| matches!(t.cap, Capture::Def { part: DefPart::Spelled, .. }));
-        params.push(ParamInfo {
+        let written = ad.within(item).map(|i| &ad.events()[i]).find(|t| t.cap == Capture::Arity(ArityCap::Default));
+        let info = ParamInfo {
             name: spelled.unwrap_or(name).text.to_string(),
-            default: (!required && !pass.is_rest()).then(|| {
-                let written = ad.within(item).map(|i| &ad.events()[i]).find(|t| t.cap == Capture::Arity(ArityCap::Default));
-                written.map_or_else(|| "…".to_string(), |d| d.text.to_string())
-            }),
+            default: (!required && !pass.is_rest()).then(|| written.map_or_else(|| "…".to_string(), |d| d.text.to_string())),
             key: (pass.takes_name() && !pass.is_rest() && !receiver).then(|| name.text.to_string()),
             pass,
             invocant: if receiver { crate::model::file_analysis::Invocant::Stated } else { crate::model::file_analysis::Invocant::No },
             binding_site: Some(name.start),
-        });
+        };
+        params.push(SkelParam { info, binds: shape_name(&name.text), default: written.map(Event::span) });
     }
     Some(params)
 }
@@ -180,7 +188,7 @@ pub(super) fn finish(st: &mut ExtractState) {
                     .map(|i| &ad.events()[i])
                     .find(|t| t.cap == Capture::Arity(ArityCap::Sig) && !before(t.start, name_end));
                 st.out.symbols[row].arity = sig.map(|sig| arity_of(ad, sig));
-                st.out.symbols[row].params = sig.and_then(|sig| params_of(ad, sig));
+                st.out.symbols[row].params = sig.and_then(|sig| params_of(ad, sig, st.pack.shape_name));
             }
             SymKind::Class => {
                 st.out.symbols[row].inner =

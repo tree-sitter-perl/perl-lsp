@@ -498,3 +498,31 @@ pub fn imported_names(
     bound
 }
 
+/// The module the package `cls` imported the sub `name` from, and its name
+/// there, read off the `use`s of `files`, the later one first. A keyword a
+/// `use` installed is declared nowhere, so it answers none.
+pub(crate) fn imported_sub<'a>(
+    files: impl Iterator<Item = &'a FileAnalysis>,
+    cls: &str,
+    name: &str,
+    index: &dyn CrossFileLookup,
+) -> Option<(String, String)> {
+    // Many files of one package `use` the same modules bare (FHEM's `main`):
+    // each module's exports are asked for once.
+    let mut asked: HashSet<&str> = HashSet::new();
+    for file in files {
+        for import in file.imports.in_scope(ImportScope::in_package(cls)).rev() {
+            let module = import.module_name();
+            let remote = match import.explicit(name) {
+                Some(s) if s.keyword => continue,
+                Some(s) => Some(s.remote().to_string()),
+                None if import.needs_surface() && (!import.explicit_symbols().is_empty() || asked.insert(module)) => import.binds_through(name, index),
+                None => None,
+            };
+            if let Some(remote) = remote {
+                return Some((module.to_string(), remote));
+            }
+        }
+    }
+    None
+}
