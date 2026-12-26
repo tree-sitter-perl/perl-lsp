@@ -2555,7 +2555,7 @@ fn php_widening(idx: &crate::index::module_index::ModuleIndex, path: &str) -> Ve
     let fa = idx.workspace_file_for_test(std::path::Path::new(path)).unwrap();
     crate::lsp::symbols::widening_diagnostics(&fa, idx)
         .into_iter()
-        .map(|d| (d.range.start.line, d.range.start.character, d.message))
+        .map(|d| (d.range.start.line, d.range.start.character, d.message.clone()))
         .collect()
 }
 
@@ -3092,6 +3092,30 @@ fn readonly_writes_outside_the_class_or_its_constructors_are_reported() {
             at(33, "a", "App\\Pair", Outside),
             at(34, "b", "App\\Pair", Outside),
             at(41, "cache", "App\\Lazy", Outside),
+        ]
+    );
+}
+
+/// PHP's warnings pass the same ignores Perl's do.
+#[cfg(feature = "php")]
+#[test]
+fn an_ignore_comment_hides_a_php_warning() {
+    use crate::lsp::symbols::DiagnosticOptions;
+    let file = (
+        "/fake/php/Point.php",
+        "<?php\nclass Point { public readonly int $x; }\nfunction f(Point $p) {\n    // perl-lsp: ignore(readonly-write) a clone, not shared yet\n    $p->x = 1;\n    $p->x = 2;\n    f($p); // perl-lsp: ignore(readonly-write)\n}\n",
+    );
+    let idx = php_indexed(&[file]);
+    let fa = idx.workspace_file_for_test(std::path::Path::new(file.0)).unwrap();
+    let diags: Vec<_> = crate::lsp::symbols::pack_diagnostics(&fa, &idx, DiagnosticOptions::default())
+        .into_iter()
+        .map(|d| (d.range.start.line, d.message))
+        .collect();
+    assert_eq!(
+        diags,
+        [
+            (5, "`x` of Point cannot be set from outside Point or a subclass".to_string()),
+            (6, "nothing to ignore here: this statement has no `readonly-write`".to_string()),
         ]
     );
 }
@@ -5097,7 +5121,7 @@ fn the_finished_buffer_is_analyzed_only_where_the_written_one_failed_to_parse() 
             driver.analyze(patched)
         };
         let sp = crate::build::cursor_sentinel::sentinel_parse(&mut parser, &php_pack(), src, &tree, cursor).unwrap();
-        let ctx = crate::build::cursor_sentinel::member_completion_ctx(&sp, &php_pack(), &fa, None, &completed).unwrap();
+        let ctx = crate::build::cursor_sentinel::member_completion_ctx(&sp, &php_pack(), &fa, None, &completed, None).unwrap();
         (ctx.receiver_type.and_then(|t| t.class_name().map(str::to_string)), analyzed.get())
     };
     let error = "<?php\nclass Foo { const X = 1; }\nfunction f() {\n  Foo::\n}\n";
@@ -6207,9 +6231,9 @@ fn a_label_reads_the_finished_buffer_only_where_the_written_one_has_no_call() {
 #[test]
 fn an_unclosed_call_holds_its_callee_across_keystrokes() {
     let driver = crate::build::language_driver::LanguageRegistry::compiled().for_path(std::path::Path::new("t.php")).unwrap();
-    let held = crate::build::cursor_sentinel::HeldCallee::default();
+    let held = crate::build::cursor_sentinel::DocCursor::default();
     let decl = "<?php\nfunction connect(string $host, int $timeout = 30) {}\nfunction pick(int $n) {}\n";
-    let ask = |body: &str, held: Option<&crate::build::cursor_sentinel::HeldCallee>| {
+    let ask = |body: &str, held: Option<&crate::build::cursor_sentinel::DocCursor>| {
         let marked = format!("{decl}{body}");
         let cursor = marked.find('|').unwrap();
         let src = marked.replacen('|', "", 1);
@@ -6473,6 +6497,51 @@ class A {
     assert_eq!(shown, "array{a: Hopefully<int|float|…>, b: Hopefully<string|…>, …}|…");
 }
 
+/// The test proves a value the declaration takes, so what it ruled out stays
+/// out once a key is written too: the null the test ruled out used to come back.
+#[cfg(feature = "php")]
+#[test]
+fn a_null_test_on_a_union_with_an_array_rules_the_null_out() {
+    let src = "<?php
+class Foo {}
+function f(Foo|array|null $x) {
+    if ($x !== null) {
+        $x['name'] = 'n';
+        $y = $x;
+        return $y;
+    }
+}
+";
+    let fa = php(src);
+    let shown = fa.inferred_type_via_bag("y", tree_sitter::Point { row: 6, column: 8 }).map(|t| fa.render_type(&t)).unwrap_or_default();
+    assert_eq!(shown, "Foo|array{name: string, …}");
+}
+
+/// A declaration with more than one choice shows what was written to the one
+/// it lands on, as a declaration of that choice alone does.
+#[cfg(feature = "php")]
+#[test]
+fn a_nullable_or_union_array_property_keeps_the_keys_written_to_it() {
+    let src = "<?php
+class A {
+    private ?array $m = ['host' => 'x'];
+    private array|int $e = ['host' => 'x'];
+    function get() {
+        $m = $this->m;
+        $e = $this->e;
+        $h = $this->m['host'];
+        return $h;
+    }
+}
+";
+    let fa = php(src);
+    let shown = |v: &str| {
+        fa.inferred_type_via_bag(v, tree_sitter::Point { row: 8, column: 8 }).map(|t| fa.render_type(&t)).unwrap_or_default()
+    };
+    let got: Vec<String> = ["m", "e", "h"].iter().map(|v| shown(v)).collect();
+    assert_eq!(got, ["array{host: Hopefully<string|…>, …}|…", "int|float|array{host: Hopefully<string|…>, …}|…", "string|…"]);
+}
+
 #[cfg(feature = "php")]
 #[test]
 fn list_edit_calls_are_deltas() {
@@ -6613,7 +6682,7 @@ fn php_stored_variables_open_past_entry_and_each_call() {
     let unknown = Some(crate::model::file_analysis::InferredType::Unknown);
     assert_eq!(ret("<?php\nclass C { static $g = null; function f() { return self::$g; } }\n"), unknown, "a static property");
     assert_eq!(ret("<?php\n$g = null;\nfunction f() { global $g; return $g; }\n"), unknown, "a global");
-    assert_eq!(ret("<?php\nfunction f() { static $n = null; return $n; }\n"), unknown, "a static local keeps the last call's value");
+    assert_eq!(ret("<?php\nfunction f() { static $n = null; $m = $n; $r = &$n; $r = 1; return $m; }\n"), unknown, "a static local another name writes keeps the last call's value");
     let written = "<?php\nclass Bar {}\n$g = null;\nfunction f() { global $g; $g = new Bar(); return $g; }\n";
     assert_eq!(ret(written), Some(bar()), "a write the body follows replaces what came before");
     let called = "<?php\nclass Bar {}\n$g = null;\nfunction f() { global $g; $g = new Bar(); hi(); return $g; }\n";
@@ -6831,4 +6900,107 @@ fn a_rebind_in_one_arm_leaves_the_later_arms_their_fact() {
     let at = |row: usize| fa.inferred_type_via_bag("x", tree_sitter::Point::new(row, 10));
     assert_eq!(at(6), Some(crate::model::file_analysis::InferredType::String), "rebound in this arm");
     assert_eq!(at(8), Some(crate::model::file_analysis::InferredType::Undef), "neither write ran");
+}
+
+/// What `function t()` with this body returns, as shown.
+#[cfg(feature = "php")]
+fn returned(body: &str) -> Option<String> {
+    let fa = php(&format!("<?php\nclass B {{}}\nclass C {{}}\nfunction t($n) {{ {body} }}\n"));
+    fa.sub_return_type_at_arity("t", None).map(|t| fa.render_type(&t))
+}
+
+#[cfg(feature = "php")]
+#[test]
+fn a_php_goto_back_carries_what_was_written_past_the_label() {
+    assert_eq!(returned("$h = null; $x = null; AG: $x = $h; $h = new B; if ($n) goto AG; return $x;").as_deref(), Some("B|null"));
+}
+
+#[cfg(feature = "php")]
+#[test]
+fn a_continue_carries_what_the_finally_it_runs_wrote() {
+    let body = "$h = null; $x = null; foreach ([1, 2] as $i) { try { $x = $h; continue; } finally { $h = new B; } } return $x;";
+    assert_eq!(returned(body).as_deref(), Some("B|null"));
+}
+
+#[cfg(feature = "php")]
+#[test]
+fn a_break_carries_what_the_outermost_finally_it_runs_wrote() {
+    let body = "$h = null; foreach ([1, 2] as $i) { try { try { break; } finally { $h = new C; } } finally { $h = new B; } } return $h;";
+    assert_eq!(returned(body).as_deref(), Some("B|null"));
+}
+
+/// The `finally` writes nothing, so the loop is left with what the body wrote.
+#[cfg(feature = "php")]
+#[test]
+fn a_break_carries_its_own_write_through_a_finally() {
+    let body = "$h = null; foreach ([1, 2] as $i) { try { $h = new B; break; } finally { $z = 1; } } return $h;";
+    assert_eq!(returned(body).as_deref(), Some("B|null"));
+}
+
+/// Open, as code a reference to it is handed to may write it too.
+#[cfg(feature = "php")]
+#[test]
+fn a_php_static_local_holds_a_key_the_last_call_wrote() {
+    let body = "static $s = ['z' => null]; $x = $s['z']; $s['z'] = new B; return $x;";
+    assert_eq!(returned(body).as_deref(), Some("B|…"));
+}
+
+#[cfg(feature = "php")]
+#[test]
+fn a_php_static_local_held_by_reference_in_an_array_reads_open() {
+    let body = "static $s = null; $x = $s; $a = [&$s]; $a[0] = 1; return $x;";
+    assert_eq!(returned(body).as_deref(), Some("unknown"));
+}
+
+#[cfg(feature = "php")]
+#[test]
+fn a_finally_reads_what_was_written_before_a_return() {
+    let body = "$h = null; try { if ($n) { $h = new B; return 1; } } finally { return $h; }";
+    assert_eq!(returned(body).as_deref(), Some("int|float|B|null"));
+}
+
+#[cfg(feature = "php")]
+#[test]
+fn code_past_a_finally_reads_nothing_a_return_carried_off() {
+    let body = "$h = null; try { if ($n) { $h = new B; return 1; } } finally { $z = 1; } return $h;";
+    assert_eq!(returned(body).as_deref(), Some("int|float|null"));
+}
+
+/// The closure returns from itself, so what it may read is no path into the
+/// `finally`.
+#[cfg(feature = "php")]
+#[test]
+fn a_return_in_a_closure_runs_no_finally_around_it() {
+    let body = "$h = null; $x = 1; try { $h = 5; $f = function () use (&$h) { return $h; }; $h = 6; } finally { $x = $h; } $h = new B; return $x;";
+    assert_eq!(returned(body).as_deref(), Some("int|float|null"));
+}
+
+/// `global $g` in the first function that names it declares the file's `$g`,
+/// not a local of that function: another caller may have set it.
+#[cfg(feature = "php")]
+#[test]
+fn a_global_the_function_itself_first_names_reads_open_on_entry() {
+    let body = "global $g; $x = $g; $g = new B; return $x;";
+    assert_eq!(returned(body).as_deref(), Some("unknown"));
+}
+
+/// The callee may take the variable by reference and write it.
+#[cfg(feature = "php")]
+#[test]
+fn a_php_static_local_handed_to_a_call_reads_open() {
+    assert_eq!(returned("static $s = null; $x = $s; g($s); return $x;").as_deref(), Some("unknown"));
+}
+
+/// A numbered key of a list is a place in it, whatever stands beside it, till
+/// a key that is no next place makes a map of the list.
+#[cfg(feature = "php")]
+#[test]
+fn a_numbered_key_reads_its_place_in_a_long_list() {
+    let row = ["1"; 12].join(", ");
+    let fa = php(&format!(
+        "<?php\nclass A {{}}\nfunction placed() {{ $k = [{row}]; $k[3] = new A(); $k[] = 'x'; return [$k[2], $k[3], $k['4'], $k[12]]; }}\nfunction mapped() {{ $k = [{row}]; $k[3] = new A(); $k['z'] = 'x'; return [$k[2], $k[3], $k['4'], $k['z']]; }}\n"
+    ));
+    let returned = |f: &str| fa.render_type(&fa.sub_return_type_at_arity(f, None).unwrap_or_else(|| panic!("{f} answers")));
+    assert_eq!(returned("placed"), "array{int|float, A, int|float, string}");
+    assert_eq!(returned("mapped"), "array{int|float, A, int|float, string}");
 }
