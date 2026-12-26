@@ -206,6 +206,19 @@ fn a_slot_a_sub_writes_with_its_own_argument() {
     assert_eq!(returned(src, "p3"), "Sequence<Numeric|…, unknown…>|…");
 }
 
+/// The `$self` a sub writes into another class's object is its own, whichever
+/// file asks and whether or not the object is known when the slot is read.
+#[test]
+fn a_slot_another_class_writes_with_its_own_object() {
+    let src = "package P;\nsub new { return bless {}, shift }\nsub held { my $self = shift; return $self->{held} }\n\
+        package D;\nsub put { my $self = shift; my $p = P->new; $p->{held} = $self }\n\
+        package P;\nsub here { return P->new->held }\n1;\n";
+    let other = "package U;\nsub there { return P->new->held }\n1;\n";
+    let idx = index(&[("/w/P.pm", src), ("/w/U.pm", other)]);
+    assert_eq!(returns(&build("/w/P.pm", src), &idx, "here"), "D|…");
+    assert_eq!(returns(&build("/w/U.pm", other), &idx, "there"), "D|…");
+}
+
 /// One pass asks the sub under two argument counts: the second is not
 /// answered with what the first one kept.
 #[test]

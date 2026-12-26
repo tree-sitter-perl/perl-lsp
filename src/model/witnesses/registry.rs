@@ -4412,6 +4412,13 @@ fn passes_first(bag: &WitnessBag, q: &ReducerQuery) -> bool {
     list.names_a_pass() || list.slot(0, class_order(q)).is_some_and(|t| t.is_known())
 }
 
+/// The question a write to `q`'s slot is read under, where that is not `q`:
+/// on another object than the one asked about, the writer's `$self` and `@_`
+/// are its own, and no call `q` came through says what they are.
+fn writers_question<'q>(q: &ReducerQuery<'q>, on_own: bool) -> Option<ReducerQuery<'q>> {
+    (!on_own && q.keyed().receiver.is_some()).then(|| q.uncalled())
+}
+
 /// The list of values the call `q` entered its callable through passes, its
 /// receiver first.
 fn passed_list(q: &ReducerQuery) -> InferredType {
@@ -6599,13 +6606,16 @@ impl ReducerRegistry {
         let mut out: Vec<Witness> = Vec::with_capacity(writes.len());
         for SortedWrite { write, on_own } in writes {
             let mut w = Witness { attachment: q.attachment.clone(), ..write.clone() };
+            let Some(writers) = writers_question(q, *on_own) else {
+                out.push(w);
+                continue;
+            };
             match &mut w.payload {
-                _ if *on_own || q.keyed().receiver.is_none() => out.push(w),
                 WitnessPayload::Extend(x) => {
                     x.value = x.value.take().map(|v| super::WrittenValue::ByAnother(Box::new(v)));
                     out.push(w);
                 }
-                _ => out.extend(self.materialize_raw(bag, &q.uncalled(), state, vec![&w], sole)),
+                _ => out.extend(self.materialize_raw(bag, &writers, state, vec![&w], sole)),
             }
         }
         for (object, w) in index.unsettled.iter().filter(|(object, _)| !may_be(object, owner)) {
@@ -6694,12 +6704,14 @@ impl ReducerRegistry {
     #[allow(clippy::too_many_arguments)]
     fn written_when(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, object: &InferredType, owner: &str, w: &Witness) -> Option<InferredType> {
         use super::solver::engine::{mint_aux, AuxOp};
+        let writers = writers_question(q, object.names_invocant());
+        let writers = writers.as_ref().unwrap_or(q);
         let written = match &w.payload {
             WitnessPayload::Extend(x) => {
                 let mut waits = Calls::default();
                 if let Some(call) = &x.written_by {
-                    let ends = self.expr_ends(bag, q, state, call, EndsAsk::ArgWrites);
-                    waits = waits_of(bag, q, std::slice::from_ref(call), EndsAsk::ArgWrites);
+                    let ends = self.expr_ends(bag, writers, state, call, EndsAsk::ArgWrites);
+                    waits = waits_of(bag, writers, std::slice::from_ref(call), EndsAsk::ArgWrites);
                     if ends.is_some_and(|e| !e.contains(super::types::Ends::WRITES_ARGS)) {
                         return None;
                     }
@@ -6708,7 +6720,7 @@ impl ReducerRegistry {
                 // frame's own answer.
                 let pos = state.visited.get(&visited_key(bag, q)).copied()?;
                 let slot = InferredType::pending(state.frame_name(pos), None);
-                let value = x.value.as_ref().and_then(|v| self.laid_value(bag, q, state, &x.hops, Some(&slot), v));
+                let value = x.value.as_ref().and_then(|v| self.laid_value(bag, writers, state, &x.hops, Some(&slot), v));
                 let value = held_if(waits, Default::default(), value);
                 let laid = mint_aux(slot, AuxOp::Extend { hops: x.hops.clone(), value: value.clone(), replaces: false });
                 match super::vivify(&x.hops, value.as_ref(), true) {
@@ -6717,7 +6729,7 @@ impl ReducerRegistry {
                 }
             }
             _ => {
-                let held = self.materialize_raw(bag, q, state, vec![w], false);
+                let held = self.materialize_raw(bag, writers, state, vec![w], false);
                 held.into_iter().find_map(|h| match h.payload {
                     WitnessPayload::InferredType(BagType(t)) => Some(t),
                     _ => None,
