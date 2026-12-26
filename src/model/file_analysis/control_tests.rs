@@ -83,7 +83,7 @@ fn looped(span: Span, cond: Option<Span>, body: Span, label: Option<u32>) -> Con
 }
 
 fn joined(plan: &JoinPlan<'_>, c: &Construct, role: JoinRole) -> Vec<Point> {
-    let joins = plan.loop_joins(c, None, Writes::NONE, false);
+    let joins = plan.loop_joins(c, None, Writes::NONE, Pass::Carries);
     joins.into_iter().find(|j| j.role == role).map_or_else(Vec::new, |j| plan.told_apart(&j.arms, &Some).into_iter().map(|a| a.at).collect())
 }
 
@@ -154,7 +154,7 @@ fn a_write_past_the_branch_that_ends_a_body_ends_the_pass() {
     };
     let head = |v: &ControlView, tokens: Span| {
         let plan = JoinPlan::new(v);
-        let joins = plan.loop_joins(&v.constructs[0], None, Writes::of(&WrittenAt::from(vec![Written { at: end, tokens, opens: false, escapes: false }])), false);
+        let joins = plan.loop_joins(&v.constructs[0], None, Writes::of(&WrittenAt::from(vec![Written { at: end, tokens, opens: false, escapes: false }])), Pass::Carries);
         let arms = joins.into_iter().find(|j| j.role == JoinRole::Head).expect("a head").arms;
         let arms = plan.spelled_out(arms, Writes::of(&WrittenAt::from(vec![Written { at: end, tokens, opens: false, escapes: false }])));
         let mut at: Vec<Point> = arms.into_iter().map(|a| a.at).collect();
@@ -270,7 +270,7 @@ fn a_loops_jumps_are_told_apart_only_where_the_place_changes() {
         raises: Vec::new(),
     };
     let plan = JoinPlan::new(&view);
-    let joins = plan.loop_joins(&view.constructs[0], None, Writes::NONE, false);
+    let joins = plan.loop_joins(&view.constructs[0], None, Writes::NONE, Pass::Carries);
     let head = joins.iter().find(|j| j.role == JoinRole::Head).expect("a head");
     let named = head.arms.iter().filter(|a| a.jumps.is_some()).count();
     let written = Touches::over([], [Point { row: 3, column: 0 }]);

@@ -85,6 +85,7 @@
 (for_statement variable: (_) @ctl.cond) @ctl.loop
 (for_statement variables: (_) @ctl.cond) @ctl.loop
 (for_statement list: (_) @ctl.loop.list) @ctl.loop
+(for_statement continue: (_) @ctl.loop.step) @ctl.loop
 (postfix_loop_expression (do_expression) @ctl.loop.body condition: (_) @ctl.cond) @ctl.loop.once
 (postfix_loop_expression . (_) @ctl.loop.body condition: (_) @ctl.cond) @ctl.loop
 (postfix_loop_expression (do_expression) "until" @ctl.loop.until) @ctl.loop.once
