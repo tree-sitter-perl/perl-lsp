@@ -1028,6 +1028,64 @@ fn a_test_spelled_after_its_statement_reads_none_of_its_writes() {
     }
 }
 
+/// A C-style `for` spells its step ahead of the body but runs it after: the
+/// body reads what the test left. Read from the step, the body read only
+/// itself, and nothing was left. From Font::TTF::Cmap.
+#[test]
+fn a_body_reads_nothing_from_the_step_spelled_before_it() {
+    let src = "sub f { my $h = shift;\n{ $h->[0]; if ($h->[1]) { $h->[3]; $h->[2] } }\nfor (; $h->[1]; $l) { $h->[3]; $h->[2] if $h->[0] }\n}\n1;\n";
+    assert_eq!(never_runs_lines(src), Vec::<u32>::new());
+}
+
+/// `ok my $x = X->new;`: the store is done where the call is. Read there,
+/// what the call left in `$x` hung on itself, and nothing was left.
+#[test]
+fn a_store_that_ends_the_call_it_is_handed_to_leaves_its_value() {
+    for call in [
+        "ok my $x = X->new;",
+        "my $x; ok $x = X->new;",
+        "my $x; ok $x ||= X->new;",
+        "my $x; ok $x //= X->new;",
+        "ok 1, my $x = X->new;",
+        "ok \\(my $x = X->new);",
+        "ok \\my $x;",
+    ] {
+        let src = format!("package X; sub new {{ return bless {{}}, shift }} sub m {{ 1 }}\npackage main;\nsub ok {{ 1 }}\n{call} $x->m;\n");
+        assert_eq!(never_runs_lines(&src), Vec::<u32>::new(), "{call}");
+    }
+}
+
+/// The first argument is guessed to be an object of the class. A test of its
+/// kind that leaves or goes on tests what was passed, as an `if` does: read
+/// against the guess, nothing passed it. From Mason::Request.
+#[test]
+fn a_kind_test_that_leaves_tests_what_was_passed() {
+    for body in [
+        "ref($c) eq 'CODE' or die; $c->();",
+        "die unless ref($c) eq 'HASH'; $c->{a};",
+        "die if ref($c) ne 'ARRAY'; $c->[0];",
+        "return unless defined $c && ref $c eq 'CODE'; $c->();",
+    ] {
+        let src = format!("package A;\nsub new {{ return bless {{}}, shift }}\nsub f {{ my ($c) = @_; {body} }}\n1;\n");
+        assert_eq!(never_runs_lines(&src), Vec::<u32>::new(), "{body}");
+    }
+}
+
+/// The same guess through a join: where one arm hands the argument on, the
+/// other starts from a join, and what it holds is still the guess. From
+/// AI::MXNet::NDArray::Sparse.
+#[test]
+fn a_kind_test_holds_in_the_arm_beside_one_that_hands_the_value_on() {
+    for body in [
+        "if (ref $c eq 'ARRAY') { if ($n) { foo($c); } else { $c->[0] } }",
+        "if (ref $c eq 'ARRAY') { if ($n) { return K->empty($c); } else { if (not ref $c->[0]) { return 1 } } }",
+        "if (ref $c eq 'ARRAY') { my $x = $n ? foo($c) : $c->[0]; }",
+    ] {
+        let src = format!("package K;\nsub new {{ return bless {{}}, shift }}\nsub f {{ my ($c) = @_; {body} }}\n1;\n");
+        assert_eq!(never_runs_lines(&src), Vec::<u32>::new(), "{body}");
+    }
+}
+
 #[test]
 fn a_guard_on_a_guessed_invocant_tests_what_was_passed() {
     // CPAN::Meta::Converter: a sub of a class package, used only as a code

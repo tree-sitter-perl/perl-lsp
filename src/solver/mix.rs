@@ -54,12 +54,12 @@ enum Of {
 
 pub(super) struct Passing {
     hope: N,
-    number: Option<N>,
+    number: N,
     joins: Vec<(Of, Held)>,
 }
 
 impl Passing {
-    pub(super) fn begin(hope: N, number: Option<N>) -> Passing {
+    pub(super) fn begin(hope: N, number: N) -> Passing {
         Passing { hope, number, joins: Vec::new() }
     }
 
@@ -88,7 +88,7 @@ impl Passing {
                 let none = Held { hoped: false, number: false, other: false, sole: Sole::None };
                 of.iter().fold(none, |h, &m| h.with(match m == self.hope {
                     true => Held { hoped: true, ..none },
-                    false => Held { number: Some(m) == self.number, other: Some(m) != self.number, hoped: false, sole: Sole::One(m) },
+                    false => Held { number: m == self.number, other: m != self.number, hoped: false, sole: Sole::One(m) },
                 }))
             }
         };
