@@ -25,17 +25,13 @@ pub fn parse_cpanfile(root_path: &std::path::Path) -> Vec<String> {
 
 /// Use a pre-compiled tree-sitter query to find all `requires 'Module::Name'` calls.
 fn collect_requires(root: tree_sitter::Node, source: &[u8], modules: &mut Vec<String>) {
-    use tree_sitter::{QueryCursor, StreamingIterator};
-
     let query = crate::build::query_cache::cpanfile_requires();
     let module_idx = match query.capture_index_for_name("module") {
         Some(idx) => idx,
         None => return,
     };
 
-    let mut cursor = QueryCursor::new();
-    let mut matches = cursor.matches(query, root, source);
-    while let Some(m) = matches.next() {
+    crate::build::query_run::each_match(query, root, source, crate::build::query_run::From::Tree, |m| {
         for cap in m.captures {
             if cap.index == module_idx {
                 if let Ok(name) = cap.node.utf8_text(source) {
@@ -43,7 +39,7 @@ fn collect_requires(root: tree_sitter::Node, source: &[u8], modules: &mut Vec<St
                 }
             }
         }
-    }
+    });
 }
 
 #[cfg(test)]

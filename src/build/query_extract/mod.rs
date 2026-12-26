@@ -27,14 +27,18 @@
 //! `query_extract_tests.rs` also measures it differentially against the
 //! real Perl builder as an accuracy net.
 
-use crate::model::file_analysis::{InferredType, Span};
-use tree_sitter::{Language, Point, Query, QueryCursor, StreamingIterator, Tree};
+use crate::model::file_analysis::Span;
+use crate::model::witnesses::{StatedReturn, StatedType};
+use tree_sitter::{Language, Point, Query, Tree};
 
 /// A pack's compiled skeleton query and its capture table, indexed by
 /// capture id (`vocab::capture_table`).
 pub(crate) struct CompiledPack {
     pub(crate) query: Query,
     pub(crate) captures: Vec<Option<Capture>>,
+    /// What each pattern asks of the tags the document states, by pattern
+    /// index.
+    pub(crate) tag_asks: Vec<Vec<vocab::TagAsk>>,
     /// What follows a label a call passes an argument under
     /// (`#set! label.written`): what label completion writes.
     pub(crate) label_written: Option<String>,
@@ -145,7 +149,9 @@ fn compile(language: &Language, pack: &LangPack) -> Result<CompiledPack, String>
     let query = Query::new(language, source).map_err(|e| format!("query: {e}"))?;
     crate::build::query_predicates::check_source(source).map_err(|e| format!("query: {e}"))?;
     let captures = vocab::capture_table(query.capture_names(), &pack.member_spaces).map_err(|e| format!("query: {e}"))?;
-    crate::build::query_predicates::check(&query, language, &[RECOVER_PAIR]).map_err(|e| format!("query: {e}"))?;
+    crate::build::query_predicates::check(&query, language, &[&[RECOVER_PAIR], &vocab::TAG_PREDICATES[..]].concat())
+        .map_err(|e| format!("query: {e}"))?;
+    let tag_asks = vocab::tag_asks(&query, &captures).map_err(|e| format!("query: {e}"))?;
     vocab::check_settings(&query).map_err(|e| format!("query: {e}"))?;
     vocab::check_space_marks(source).map_err(|e| format!("query: {e}"))?;
     vocab::check_links(&query, &captures).map_err(|e| match e {
@@ -162,7 +168,7 @@ fn compile(language: &Language, pack: &LangPack) -> Result<CompiledPack, String>
         .find(|s| *s.key == *vocab::SettingKey::LabelWritten.spelling())
         .and_then(|s| s.value.as_deref().map(str::to_string));
     let recovery = Recovery::read(&query, language).map_err(|e| format!("query: {e}"))?;
-    Ok(CompiledPack { query, captures, label_written, recovery })
+    Ok(CompiledPack { query, captures, tag_asks, label_written, recovery })
 }
 
 /// Every capture `pack`'s document mints, through the extractor's own
@@ -204,16 +210,14 @@ pub fn document_matches<'s, V: DocumentVocab>(
     let tree = crate::util::timings::phase("document::parse", || parser.parse(source, None)).ok_or("no parse")?;
     let mut out = Vec::new();
     crate::util::timings::phase("document::match", || {
-        let mut cursor = QueryCursor::new();
-        let mut matches = cursor.matches(&query, tree.root_node(), source.as_bytes());
-        while let Some(m) = matches.next() {
+        crate::build::query_run::each_match(&query, tree.root_node(), source.as_bytes(), crate::build::query_run::From::Tree, |m| {
             out.push(
                 m.captures
                     .iter()
                     .filter_map(|c| Some((vocab[c.index as usize], c.node.utf8_text(source.as_bytes()).ok()?)))
                     .collect(),
             );
-        }
+        });
     });
     Ok(out)
 }

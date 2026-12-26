@@ -192,7 +192,8 @@ impl Backend {
             rename_options: Arc::new(std::sync::Mutex::new(crate::index::resolve::RenameOptions::default())),
             index_ready,
             cold_wait_ms: Arc::new(std::sync::atomic::AtomicU64::new(DEFAULT_COLD_WAIT_MS)),
-            max_cache_mb: Arc::new(std::sync::atomic::AtomicU64::new(max_cache_mb_default())),
+            method_types_per_row: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            max_cache_mb: Arc::new(std::sync::atomic::AtomicUsize::new(max_cache_mb_default())),
             opening: Arc::new(dashmap::DashMap::new()),
             degraded_open: Arc::new(dashmap::DashMap::new()),
             degraded_progress: Arc::new(dashmap::DashMap::new()),
@@ -246,12 +247,11 @@ impl Backend {
             // background gather refresh below. The flag is a thread-local no-op
             // for perl. See docs/open-forks.md.
             let analysis = tokio::task::spawn_blocking(move || {
-                crate::build::cpp_reparse::set_gather_cached_only(true);
-                let a = crate::build::language_driver::LanguageRegistry::compiled()
-                    .for_id(language)
-                    .map(|d| d.analyze_with_path(&text, path.as_deref()));
-                crate::build::cpp_reparse::set_gather_cached_only(false);
-                a
+                crate::build::cpp_reparse::gathering_cached_only(|| {
+                    crate::build::language_driver::LanguageRegistry::compiled()
+                        .for_id(language)
+                        .map(|d| d.analyze_with_path(&text, path.as_deref()))
+                })
             })
             .await
             .ok()
@@ -343,7 +343,11 @@ impl Backend {
             if !latest.still() {
                 return;
             }
-            let recorded = ctx.record_surface(&uri);
+            // The record projects what the edit's build shows (`BuiltSurface`).
+            let recorded = {
+                let (ctx, uri) = (ctx.clone(), uri.clone());
+                tokio::task::spawn_blocking(move || ctx.record_surface(&uri)).await.ok().flatten()
+            };
             ctx.publish(&uri).await;
             // Surface-gated consumer refresh: a body edit stops here
             // (Unchanged → empty dirty set); a contract change republishes
@@ -450,7 +454,7 @@ impl DiagCtx {
         &self,
         uri: &Url,
     ) -> Option<crate::index::module_index::SurfaceDirty> {
-        let surface = {
+        let built = {
             let doc = self.open_docs.get_open(uri)?;
             if !crate::build::language_driver::LanguageRegistry::caps(doc.language)
                 .hub_enrichment
@@ -460,9 +464,11 @@ impl DiagCtx {
             doc.baseline_surface.clone()?
         };
         let canon = self.open_docs.file_path_of(uri)?;
+        let (surface, answers) = built.read();
         Some(self.module_index.record_and_dirty_value(
             &canon,
             surface,
+            || Some(answers),
             crate::index::module_index::SurfaceWrite::OpenDoc,
         ))
     }

@@ -1,7 +1,7 @@
 name: Nightly
 
 # The fuzzes (`fuzz_*`, `.config/nextest.toml`) run here, unbudgeted,
-# beside the whole suite, on main.
+# beside the whole suite, on main; so does the order-freedom sweep.
 on:
   schedule:
     - cron: "17 2 * * *"
@@ -33,3 +33,47 @@ jobs:
 
       - name: Test
         run: PERL5LIB="$RUNNER_TEMP/Mojolicious-9.46/lib" cargo nextest run --profile nightly --features cpp,php,python
+
+  # Every file of a fixed list, dumped twice by one build with debug
+  # assertions on: asked forward and asked in reverse. Any crash, assertion,
+  # timeout or difference fails (`scripts/equiv/sweep.sh`), save for a
+  # difference in a file scripts/equiv/known-order-dependent.txt lists: an
+  # answer that depends on which question came first is a bug. Nothing here runs with a
+  # memo off, so an answer a memo changes in both orders alike passes.
+  order-freedom:
+    name: Order-freedom sweep
+    # The list is perl 5.38.2's library as Ubuntu 24.04 lays it out.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: order-freedom
+
+      - name: Install the swept Perl packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends perl-modules-5.38 debconf libdpkg-perl git adduser \
+            libjson-perl liberror-perl libfile-readbackwards-perl xml-core tigervnc-common \
+            postgresql-client-common autotools-dev
+
+      - name: Build with debug assertions
+        env:
+          CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: "true"
+          CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: "true"
+        run: cargo build --release --bin perl-lsp
+
+      - name: Sweep
+        run: scripts/equiv/sweep.sh target/release/perl-lsp scripts/equiv/core-modules.txt "$RUNNER_TEMP/sweep"
+
+      - name: Keep the failing files' dumps
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: order-freedom-sweep
+          path: ${{ runner.temp }}/sweep
+          retention-days: 14
