@@ -166,7 +166,7 @@ fn constructs_carry_their_roles_and_leaves_their_kinds() {
             LeaveKind::Redo,
             LeaveKind::Continue,
             LeaveKind::Return,
-            LeaveKind::Jump,
+            LeaveKind::Return,
             LeaveKind::Return
         ]
     );

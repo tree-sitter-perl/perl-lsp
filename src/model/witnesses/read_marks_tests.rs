@@ -71,7 +71,7 @@ fn a_read_no_frame_collects_is_reported() {
     assert_eq!(tally.lost, 0, "a binder the query set itself is nobody else's read");
 
     let (_, tally) = read_audit::with_audit(|| {
-        let mut state = QueryState::new();
+        let mut state = QueryState::new(None);
         let derived = asker.derive(&att);
         state.asking(&derived, |_| {
             derived.receiver();

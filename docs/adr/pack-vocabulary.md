@@ -34,7 +34,9 @@ once on its `(ERROR)` pattern: `((ERROR) (#recover-pair! "(" ")"))`. The
 compile resolves each token to its kind id (`query_extract::Recovery`): a
 token the grammar lacks, or a second closer for one open, fails the compile.
 A block brace is never declared: an unclosed `{` is the normal state of a
-body being written.
+body being written. `(#recover-end! ";")` is the same kind of fact: the token
+that ends a statement, for a grammar that reads the line below a half-typed
+statement as the rest of it.
 
 **A Rust `fn` on the pack is right only for text→structure.** Parsing a
 type spelling, a docblock, a module path; shaping a captured name. It
