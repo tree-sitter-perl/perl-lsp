@@ -21,6 +21,7 @@
 fn id() { "mojo-lite" }
 
 fn api() { 2 }
+fn language() { "perl" }
 
 fn triggers() {
     [
@@ -224,7 +225,7 @@ fn patterns() {
 ]
 (#eq? @verb "plugin"))
 `,
-            bind_args: #{ of: "args", names: ["name", "config"] },
+            bind_args: #{ of: "args", names: #{ name: #{ from_start: 0 }, config: #{ from_start: 1 } } },
             projections: #{
                 name: ["str", "strs", "content_span"],
             },
@@ -251,7 +252,7 @@ fn patterns() {
 ]
 (#any-of? @verb "get" "post" "put" "del" "patch" "any" "under" "websocket"))
 `,
-            bind_args: #{ of: "args", names: ["path"] },
+            bind_args: #{ of: "args", names: #{ path: #{ from_start: 0 } } },
             projections: #{
                 path: ["str"],
                 args: ["args"],
@@ -279,7 +280,7 @@ fn patterns() {
   arguments: (_) @args
 ) @call
 `,
-            bind_args: #{ of: "args", names: ["path"] },
+            bind_args: #{ of: "args", names: #{ path: #{ from_start: 0 } } },
             projections: #{
                 path: ["str", "content_span"],
             },
@@ -309,10 +310,8 @@ fn plugin_load_emissions(m) {
     out += #{
         MethodCallRef: #{
             method_name: "register",
-            invocant: camelize(name),
+            receiver: #{ Bridged: #{ token: camelize(name), match_mode: "tail" } },
             span: span,
-            invocant_span: (),
-            bridged: "tail",
         }
     };
     // Each load is what the resolver fetches and the entrypoint lint
@@ -354,7 +353,7 @@ fn route_decl_emissions(m) {
     let args = m.captures.args;
     if args != () {
         for a in args.args {
-            if handler == () && a.callable_return_edge != () { handler = a; }
+            if handler == () && a.is_callable { handler = a; }
         }
     }
     let params = [];
