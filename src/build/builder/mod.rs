@@ -390,8 +390,6 @@ struct Builder<'a> {
     /// One-argument member calls (`$o->m($x)`): a write of `$x` to the slot
     /// `m` keeps, if `m` is a slot's accessor.
     setter_writes: Vec<(String, Span, Span, crate::model::witnesses::WitnessAttachment)>,
-    /// Values that are what a call returns (assignments, `return other()`).
-    call_bindings: Vec<CallBinding>,
     /// Raw POD text blocks collected during the walk (for tail-POD post-pass).
     pod_texts: Vec<String>,
     /// Parent classes for each package (from use parent/base, @ISA, class :isa).
@@ -812,6 +810,9 @@ struct Builder<'a> {
     /// dynamic `$o->$m`), so an assignment or a `return` binds to its
     /// call's refs. **Build-only**.
     call_refs: std::collections::HashMap<usize, Vec<usize>>,
+    /// The bare words a method is called on (`Foo->new`, a half-typed
+    /// `Foo->`), by node.
+    receiver_words: std::collections::HashSet<usize>,
 
     /// Hash-element node id → the ref its static key minted, and each key
     /// ref read off another element's value with that element's node id:

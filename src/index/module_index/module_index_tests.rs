@@ -1213,7 +1213,7 @@ fn an_untyped_override_in_another_file_hides_the_parents() {
 }
 
 #[test]
-fn enrichment_is_transitive_through_the_overlay() {
+fn an_imported_call_answers_through_two_files() {
     let c = parse_source_to_cached(
         "package C;\nour @EXPORT_OK = ('thing');\nsub thing { return bless {}, 'Widget' }\n1;\n",
         "C",
@@ -1234,23 +1234,14 @@ fn enrichment_is_transitive_through_the_overlay() {
     // Precondition: A's RAW bag can't type go (make imported, no index).
     assert_eq!(a.analysis.sub_return_type_at_arity("go", None), None);
 
-    // Enrich A through the overlay; its OWN bag must now answer go → Widget
-    // WITHOUT an index, proving enrichment baked the A→B→C transitive type.
-    let enriched_a = idx.enriched_snapshot(&a).expect("A enriches");
-    let t = enriched_a
-        .sub_return_type_at_arity("go", None)
-        .expect("enrichment must bake make's C-derived return into A");
+    let t = a.analysis.sub_return_type_at_arity_ctx("go", crate::model::witnesses::ArgCount::NoCall, Some(&idx)).expect("go returns what C's thing makes");
     assert_eq!(t.class_name().as_deref(), Some("Widget"), "{t:?}");
 }
 
-/// Seam (c), cycle: mutual imports whose exports type only through each
-/// other exercise the ENRICHING re-entrant guard (enrichment's own import
-/// scan is its first customer). The re-entrant enrich declines to the raw
-/// bag, the cyclic build is tainted → answered as a DECLINE, and the tainted
-/// copy is never cached — so a repeat query re-declines identically and the
-/// call terminates (no hang / stack overflow).
+/// Two subs that only return each other's answer never return: the ask ends
+/// and says so.
 #[test]
-fn transitive_enrichment_mutual_import_terminates_without_poison() {
+fn subs_that_only_return_each_other_across_files_never_return() {
     let a = parse_source_to_cached(
         "package CycA;\nuse CycB 'bfn';\nour @EXPORT_OK = ('afn');\nsub afn { my $x = bfn(); return $x }\n1;\n",
         "CycA",
@@ -1263,12 +1254,9 @@ fn transitive_enrichment_mutual_import_terminates_without_poison() {
     idx.register_workspace_module(a.path.to_path_buf(), Arc::clone(&a.analysis));
     idx.register_workspace_module(b.path.to_path_buf(), Arc::clone(&b.analysis));
 
-    // Terminates: the guard declines the re-entrant enrich, the tainted build
-    // answers as a decline (None), never a cached degraded copy.
-    let snap = idx.enriched_snapshot(&a);
-    assert!(snap.is_none(), "mutually-cyclic enrich declines deterministically");
-    // Deterministic + no poison: a second call re-declines identically.
-    assert!(idx.enriched_snapshot(&a).is_none());
+    let shown = |cm: &CachedModule, sub: &str| cm.analysis.sub_return_type_at_arity_ctx(sub, crate::model::witnesses::ArgCount::NoCall, Some(&idx));
+    assert_eq!(shown(&a, "afn"), Some(InferredType::Never));
+    assert_eq!(shown(&b, "bfn"), Some(InferredType::Never));
 }
 
 /// The rehydration-miss tripwire's observable: an evicted registered copy
@@ -4229,6 +4217,41 @@ fn a_loop_that_calls_a_method_on_a_ref_string_has_a_value_with_rows_on() {
     }
 }
 
+/// `Foo::bar->x` calls Foo's own sub `bar`; `Foo::Bar->new` is the class
+/// `Foo::Bar`, though Foo's parent has a sub `Bar`, which `Foo::Bar()` never
+/// runs either.
+#[test]
+fn a_call_named_by_its_package_runs_that_packages_own_sub_with_rows_on() {
+    let par = parse_source_to_cached("package Par;\nsub Bar { return bless {}, 'Wrong' }\n1;\n", "Par");
+    let foo = parse_source_to_cached("package Foo;\nuse parent 'Par';\nsub bar { return bless {}, 'Thing' }\n1;\n", "Foo");
+    let class = parse_source_to_cached("package Foo::Bar;\nsub new { return bless {}, shift }\n1;\n", "Foo::Bar");
+    let thing = parse_source_to_cached("package Thing;\nsub go { return bless {}, 'Far' }\n1;\n", "Thing");
+    let made = parse_source_to_cached(
+        "package Made;\nsub far { return Foo::bar->go }\nsub class { return Foo::Bar->new }\nsub none { return Foo::Bar() }\n1;\n",
+        "Made",
+    );
+    let read = |sub: &str| {
+        let src = format!("use Made;\nmy $x = Made::{sub}();\n1;\n");
+        read_through_rows(&[&par, &foo, &class, &thing, &made], &src, "$x", tree_sitter::Point::new(2, 0)).0
+    };
+    assert_eq!(read("far"), Some(InferredType::ClassName("Far".into())));
+    assert_eq!(read("class"), Some(InferredType::ClassName("Foo::Bar".into())));
+    assert_eq!(read("none"), None);
+}
+
+/// `Foo` may be a sub `Tool` exports or a class. With no such sub it is the
+/// class, for a reader of the row too.
+#[test]
+fn a_class_an_import_list_names_is_still_a_class_with_rows_on() {
+    let tool = parse_source_to_cached("package Tool;\nsub import { 1 }\n1;\n", "Tool");
+    let made = parse_source_to_cached(
+        "package Foo;\nsub new { return bless {}, shift }\npackage Made;\nuse Tool 'Foo';\nsub mk { return Foo->new }\n1;\n",
+        "Made",
+    );
+    let (t, _) = read_through_rows(&[&tool, &made], "use Made;\nmy $x = Made::mk();\n1;\n", "$x", tree_sitter::Point::new(2, 0));
+    assert_eq!(t, Some(InferredType::ClassName("Foo".into())));
+}
+
 /// `N::first($x)` passes no receiver, kept in a row or not: the row's call
 /// asked it as a method of `N`, so the parameter read the package's name.
 /// From `Encode::find_encoding` called through a second file.
@@ -4627,7 +4650,7 @@ fn a_bare_call_reads_the_imported_sub_past_another_packages_namesake() {
     let (at, end) = (tree_sitter::Point::new(4, 8), tree_sitter::Point::new(5, 2));
 
     assert_eq!(class(fa.inferred_type_via_bag_ctx("$s", crate::model::witnesses::ReadPoint::position(end), Some(&idx))).as_deref(), Some("My::Schema"));
-    assert_eq!(class(fa.invocant_text_type("schema", end, Some(&idx))).as_deref(), Some("My::Schema"));
+    assert_eq!(class(fa.written_receiver_type(&crate::model::file_analysis::WrittenReceiver::name("schema", end), Some(&idx))).as_deref(), Some("My::Schema"));
     let callee = fa.callee_at(at, Some(&idx)).expect("the call names a sub");
     assert_eq!(callee.input, crate::model::file_analysis::HashKeyOwner::named_input(Some("My::DB".into()), "schema"));
     let shown = fa.signatures_for_call("schema", false, None, at, Some(&idx));
