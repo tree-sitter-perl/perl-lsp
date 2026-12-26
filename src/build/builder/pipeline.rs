@@ -561,6 +561,7 @@ fn build_pass(
         guard_seeds: Vec::new(),
         narrowed_arms: Default::default(),
         rebinds: Default::default(),
+        value_writes: Default::default(),
         guard_sites: Vec::new(),
         arrow_deref_sites: Vec::new(),
         anon_sub_symbols: std::collections::HashMap::new(),

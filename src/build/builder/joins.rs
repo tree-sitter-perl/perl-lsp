@@ -181,7 +181,7 @@ impl<'a> Builder<'a> {
         let mut proofs: Proofs<'_> = HashMap::new();
         for p in &untaken {
             let disturbed = |over: Span| self.place_disturbed(self.place_disturbances.as_ref(), &p.place, &p.key_vars, p.scope, p.of.end, over);
-            if !crate::model::file_analysis::still_proved(&p.since, disturbed) {
+            if !crate::model::file_analysis::still_proved(&p.since, disturbed) || p.held.as_ref().is_some_and(|h| !self.held_stands(h, &p.place)) {
                 continue;
             }
             proofs.entry(p.of).or_default().entry(&p.place).or_insert(&p.payload);

@@ -481,3 +481,53 @@ sub renamed { my $r = [$_[0] ? 'x' : 'y']; my $s = $r; die if grep { ref $_ } @$
     assert_eq!(returns(src, "other"), "Sequence<Undef, String>");
     assert_eq!(returns(src, "renamed"), "Sequence<String>|Sequence<String, P>");
 }
+
+/// A test kept in a variable proves the same where the variable is read.
+#[test]
+fn a_kept_test_proves_where_it_is_read() {
+    let src = "\
+sub list { my @xs = (P->new, $_[0] ? undef : 'x'); my @bad = grep { !defined $_ } @xs; die if @bad; return @xs }
+sub size { my @xs = (P->new, $_[0] ? undef : 'x'); my $n = grep { !defined $_ } @xs; if ($n == 0) { return @xs } die }
+sub counted { my @xs = (P->new, $_[0] ? undef : 'x'); my @bad = grep { !defined $_ } @xs; die unless scalar(@bad) == 0; return @xs }
+sub all { my @xs = (P->new, $_[0] ? undef : 'x'); my @good = grep { defined $_ } @xs; die unless @good == @xs; return @xs }
+sub truth { my $x = $_[0] ? P->new : undef; my $ok = defined $x; log_it(); die unless $ok; return $x }
+sub both { my $x = $_[0] ? P->new : undef; my $ok = defined $x && $_[1]; if ($ok) { return $x } die }
+sub inverted { my $x = $_[0] ? P->new : undef; my $bad = !defined $x; return $x unless $bad; die }
+sub learnt { my $x = $_[0] ? P->new : $_[1] ? 'x' : undef; my $ok = defined $x; die unless ref $x; die unless $ok; return $x }
+sub filled { my $h = $_[0] ? { a => 1 } : undef; my $ok = defined $h; $h->{b} = 'x'; die unless $ok; return $h->{b} }
+sub modified { my $x = $_[0] ? P->new : undef; my $ok = defined $x; return $x if $ok; die }
+sub in_loop { my $x = $_[0] ? P->new : undef; my $ok = defined $x; for (1 .. 3) { return $x if $ok } die }";
+    for name in ["list", "size", "counted", "all"] {
+        assert_eq!(returns(src, name), "Sequence<P, String>", "{name}");
+    }
+    for name in ["truth", "both", "inverted", "learnt", "modified", "in_loop"] {
+        assert_eq!(returns(src, name), "P", "{name}");
+    }
+    assert_eq!(returns(src, "filled"), "String|\u{2026}");
+}
+
+/// The variable no longer has the test's outcome, or the value is no longer
+/// the one tested.
+#[test]
+fn a_kept_test_proves_nothing_once_either_side_is_written() {
+    let src = "\
+sub shifted { my @xs = (undef); my @bad = grep { !defined $_ } @xs; shift @bad; die if @bad; return @xs }
+sub pushed { my @xs = ('x'); my @bad = grep { !defined $_ } @xs; push @xs, undef; die if @bad; return @xs }
+sub by_alias { my $r = ['x']; my $s = $r; my @bad = grep { !defined $_ } @$r; push @$s, undef; die if @bad; return $r }
+sub first { my @xs = (undef, 'x'); my ($bad) = grep { !defined $_ } @xs; die if $bad; return @xs }
+sub rebound { my $x = P->new; my $ok = defined $x; $x = undef; die unless $ok; return $x }
+sub branch { my $x = $_[0] ? P->new : undef; my $ok = 1; if ($_[1]) { $ok = defined $x } die unless $ok; return $x }
+sub overwritten { my $x = $_[0] ? P->new : undef; my $ok = defined $x; $ok = 1 if $_[1]; die unless $ok; return $x }
+sub flipped { my $x = $_[0] ? P->new : undef; my $ok = defined $x; $ok++; die unless $ok; return $x }
+sub loop { my $x = $_[0] ? P->new : undef; my $ok = defined $x; for (1 .. 3) { return $x if $ok; $ok = 1 } die }
+sub next_pass { my $x = $_[0] ? P->new : undef; my $ok = defined $x; for (1 .. 3) { return $x if $ok && $_ == 2; $x = undef } die }
+sub maybe_ran { my $x = $_[0] ? P->new : undef; our $ok; $ok = defined $x if $_[1]; die unless $ok; return $x }";
+    assert_eq!(returns(src, "shifted"), "Sequence<Undef>");
+    assert_eq!(returns(src, "pushed"), "Sequence<String, Undef>");
+    assert_eq!(returns(src, "by_alias"), "Sequence<String>|Sequence<String, Undef>");
+    assert_eq!(returns(src, "first"), "Sequence<Undef, String>");
+    assert_eq!(returns(src, "rebound"), "Undef");
+    for name in ["branch", "overwritten", "flipped", "loop", "next_pass", "maybe_ran"] {
+        assert_eq!(returns(src, name), "Maybe<P>", "{name}");
+    }
+}

@@ -311,6 +311,21 @@ callback that is its test alone counts, since a longer block may change what
 it tests. Proved in Lean (`Solver/Each.lean`): sound, monotone, and a
 repeated part none of whose values could pass runs no times.
 
+A variable that holds a test's outcome proves what the test did where the
+variable is read (`my $ok = defined $x; … if ($ok)`, `my @bad = grep …; …
+unless (@bad)`; `Proven::held`). The constant table names the test, but takes
+the latest write in the source and sees no branches, so `held_test` asks for
+more: the assignment is a statement of its own in a block around the read, in
+the same body, so it always ran. From it to the read (and to the end of a loop
+that comes back to the read) nothing may write the variable or the subject,
+and for a `grep`, no value of the list (`held_stands`). The subject is read
+again where the outcome is, so what was learnt of it or written into it since
+the test stands. A test kept in a variable and kept again in another is not
+followed further. Neither is one kept in a hash element or returned by a sub.
+This rule is tested, not proved: the proof of each test is the one it has
+where it is written, and that nothing wrote either side is what the write
+indexes say.
+
 A test of the reference itself has a complement, `Refuses { read, test }`: a
 meet that drops the arms the test always passes (`Use::Failed(RefTest)`,
 `RefTest` being the set of kinds it passes). `ref $x eq 'ARRAY'` failed drops
