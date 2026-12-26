@@ -766,7 +766,8 @@ pub enum EmitAction {
     /// of the expression at `value`: an edge, so the variable has whatever
     /// type that expression has where it is asked, with the index in hand.
     /// What a callee passes its callback is a `callback_contracts()` entry,
-    /// never this: `at` names a scope only for a callback written in place.
+    /// never this: `at` names a scope only for a callback written in place,
+    /// and nothing holds where it is a variable's.
     /// Mojo's emitter passes itself to every handler:
     /// `$app->minion->on(worker => sub ($minion, $worker) {…})` makes
     /// `$minion` hold `$app->minion`.
