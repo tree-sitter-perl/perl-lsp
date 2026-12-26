@@ -16,4 +16,3 @@ ManyConstants	--heatmap	growth	rows.
 ManyPyClasses	--heatmap	growth	rows.
 # A slot's whole value lays each index written there as a list of its own.
 # [Bound solver work on Math::BigFloat].
-SlotElements	--check	growth	work.steps
