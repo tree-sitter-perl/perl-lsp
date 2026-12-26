@@ -456,6 +456,10 @@ fn proj_step(v: &Value) -> PStep {
     if let Some((form, gives)) = v.get("Entries").and_then(|e| Some((e.get("form")?.as_u64()?, serde_json::from_value::<Vec<_>>(e.get("gives")?.clone()).ok()?))) {
         return PStep::Entries(form as u8, gives.into());
     }
+    if let Some(e) = v.get("Every") {
+        let flag = |k: &str| e[k].as_bool().unwrap_or(false);
+        return PStep::Every(crate::solver::graph::EveryPassed { defined: flag("defined"), refers: flag("refers"), admits: needs(&e["admits"]), refuses: need_test(&e["refuses"]) });
+    }
     if let Some(l) = v.get("ListElement") {
         let of = |k: &str| l.get(k).and_then(|n| n.as_u64()).map(|n| n as u32);
         return PStep::ListElement { at: of("at").unwrap_or(0), every: of("every").unwrap_or(1) };
