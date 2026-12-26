@@ -92,7 +92,7 @@ impl<'a> Builder<'a> {
             // where its expression does.
             let hoisted = self.syntax.parent(body).is_some_and(|d| d.field(Field::Name).is_some());
             let made_before = self.syntax.parent(body).and_then(|made| self.syntax.parent(made)).and_then(|around| self.runs_before(around)).map(|s| s.start);
-            walk.body(node_to_span(body), !body.has_error(), hoisted, made_before);
+            walk.body(body, hoisted, made_before);
             gates.extend(walk.walk(super::control::statements_of(body), source, &gate));
         }
         let mut view = walk.finish();
