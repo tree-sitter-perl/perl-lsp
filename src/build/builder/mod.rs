@@ -8,7 +8,7 @@ use std::sync::Arc;
 use tree_sitter::{Node, Point, Tree};
 
 pub(super) use crate::cst::{Field, Kind, NodeExt};
-use crate::cst::{fq_tail_span, node_to_span};
+use crate::cst::{fq_tail_span, node_to_span, Choices, KnownText};
 use crate::model::file_analysis::*;
 use crate::model::witnesses::{RefIdx, ScalarUse, StatedType};
 
@@ -89,6 +89,10 @@ use arity::*;
 mod infra;
 mod plugin_emit;
 mod callback_contracts;
+mod plugin_code;
+pub(crate) use plugin_code::reads_as_sub_body;
+#[cfg(test)]
+mod plugin_code_tests;
 pub(crate) mod walk;
 use walk::WalkTask;
 mod visit_decl;
@@ -102,6 +106,7 @@ mod extract;
 mod fold;
 mod consts;
 mod prototypes;
+pub(crate) use prototypes::stub_subs;
 mod docs;
 
 /// A `MethodCall` ref's call site, minted where the walk emits the ref: the
@@ -217,16 +222,6 @@ struct PluginReceiver {
     class: Option<String>,
 }
 
-/// A plugin's `VarHolds`: `variable`, in the innermost scope holding `at`,
-/// holds the value of the expression at `value`. Resolved once every scope
-/// exists (plugin dispatch runs before a call's arguments are walked).
-struct DeferredVarHolds {
-    variable: String,
-    at: Span,
-    value: Span,
-    plugin_id: String,
-}
-
 /// A named sub of a package, whose first argument is its invocant if it is
 /// called as a method; guessed by `guess_invocants`.
 struct MethodOrHelperSub {
@@ -337,7 +332,8 @@ struct Builder<'a> {
     /// reparse adds at zero width).
     owner_scope: std::collections::HashMap<SymbolId, (ScopeId, Node<'a>)>,
     refs: Table<Ref>,
-    deferred_var_holds: Vec<DeferredVarHolds>,
+    /// What the plugins say of the file as code (`WitnessPayload::Code`).
+    plugin_code: plugin_code::CodeTexts,
     /// Plugin `callback_contracts()`, by the name of the callable each
     /// addresses, with the plugin stating it.
     callback_contracts: std::collections::HashMap<String, Vec<(String, plugin::CallbackContract)>>,
@@ -432,13 +428,6 @@ struct Builder<'a> {
     /// into the constant table when `imports` is extracted, so it's empty
     /// for every such line. Without the span the second statement would
     /// short-circuit and its symbol never register.
-    ///
-    /// `imports` lives in the key because the synthetic shape carries
-    /// `args` and `imports` as separate fields, and real `use Foo qw(a)`
-    /// vs `use Foo qw(b)` is two distinct pieces of work. Without
-    /// `imports` here, `SyntheticUse { args: [], imports: ["a"] }` and
-    /// `SyntheticUse { args: [], imports: ["b"] }` would collide on the
-    /// args-only key and silently drop the second emission.
     use_dedup: std::collections::HashSet<(Span, Option<String>, String, Vec<String>, Vec<String>)>,
     /// (span_start, span_end, dispatcher, target_name) of DispatchCall refs
     /// already emitted. Two plugins can legitimately both claim a dispatch
@@ -591,14 +580,13 @@ struct Builder<'a> {
     /// Plugin `meta_methods()` manifest union, flattened once at build.
     meta_methods: Vec<String>,
 
-    /// Plugin `app_surface_consumers()` manifest union, flattened once.
-    /// Threaded into `BagContext` so the build-time `Member`
-    /// inheritance walk injects the synthetic app-surface parent the same
-    /// way the query-time walks do (`file_analysis::parents_of`).
-    app_surface_consumers: Vec<String>,
+    /// Plugin `rails()` manifest union, flattened once.
+    rails: Vec<crate::model::file_analysis::Rail>,
     /// Plugin `param_types()` manifest, grouped by method name. At a matching
     /// sub declaration in a role-doer, the named param gets a typed TC.
     param_type_manifest: std::collections::HashMap<String, Vec<plugin::ParamType>>,
+    /// The parameters loaders hand a config to, by method name.
+    config_slots: std::collections::HashMap<String, Vec<crate::model::file_analysis::ConfigSlot>>,
 
     /// Caller-side loader facts (`plugin 'X', {...}`) — flushed into
     /// `FileAnalysis.plugin.loads`.
