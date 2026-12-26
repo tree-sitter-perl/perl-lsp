@@ -80,8 +80,9 @@ pub(crate) enum Part {
     /// write's object is), which a write to one of its parts never changes:
     /// a place reads without laying its part writes over it.
     Identity,
-    /// What it holds down these hash keys, outermost first; `AnyKey` last
-    /// for one no write names, which every such key reads alike. The answer
+    /// What it holds down these keys and indexes, outermost first; `AnyKey`
+    /// or `AnyIndex` last for one no write names, which every such one reads
+    /// alike. The answer
     /// is the value as far as they go: it may lack any other key, so only a
     /// read down them looks at it.
     Under(std::sync::Arc<[crate::model::file_analysis::WriteKey]>),
@@ -94,9 +95,17 @@ impl Part {
     /// lies under the first few, which every longer read shares.
     const DEEPEST: usize = 4;
 
-    /// This part of what holds the value at `key`.
-    pub(super) fn below(&self, key: &str) -> Part {
-        let first = crate::model::file_analysis::WriteKey::Hash(key.to_string());
+    /// The key or index `step` reads by, where a part can be named by it.
+    pub(super) fn key(step: &ProjectionStep) -> Option<crate::model::file_analysis::WriteKey> {
+        match step {
+            ProjectionStep::HashKey(k) => Some(crate::model::file_analysis::WriteKey::Hash(k.clone())),
+            ProjectionStep::ArrayIndex(i) => Some(crate::model::file_analysis::WriteKey::Index(*i)),
+            _ => None,
+        }
+    }
+
+    /// This part of what holds the value at `first`.
+    pub(super) fn below(&self, first: crate::model::file_analysis::WriteKey) -> Part {
         let rest: &[crate::model::file_analysis::WriteKey] = match self {
             Part::Under(keys) => keys,
             Part::Whole | Part::Identity => &[],
