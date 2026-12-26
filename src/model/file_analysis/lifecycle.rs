@@ -63,7 +63,6 @@ impl FileAnalysis {
             fold_ranges,
             unreadable,
             imports,
-            call_bindings,
             packages,
             pack,
             plugin,
@@ -97,7 +96,6 @@ impl FileAnalysis {
             fold_ranges,
             unreadable,
             imports,
-            call_bindings,
             namespace_ranges,
             packages,
             export,
@@ -765,7 +763,7 @@ pub struct HeapBreakdown {
     /// The serde-skip reverse indices rebuilt on load (the ref table's
     /// name/target/call lookups, the symbol table's name/scope lookups, … ).
     pub rebuilt_indices: usize,
-    /// `imports` + `call_bindings` + `fold_ranges`.
+    /// `imports` + `fold_ranges`.
     pub bindings: usize,
     /// The pack/cpp flat fact vectors (domain sites, flow edges, macro defs,
     /// guard/deref sites, projections, moved-from, regions, …).
@@ -1002,7 +1000,6 @@ impl FileAnalysis {
 
         // bindings / imports.
         h.bindings = self.imports.heap_bytes()
-            + vcap(&self.call_bindings)
             + vcap(&self.fold_ranges)
             + vcap(&self.unreadable);
 
