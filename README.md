@@ -260,6 +260,32 @@ perl-lsp --workspace-symbol <root> <query>
 perl-lsp --check . --severity warning
 ```
 
+## Ignoring a warning
+
+Name the check in a comment. The name is what the editor and `--check` print
+beside the warning; the rest of the comment is yours.
+
+```perl
+# perl-lsp: ignore(unresolved-method) kids are always nodes here
+push @atoms, @{ $kids[0]->query_atoms },
+    @{ $kids[1]->query_atoms };
+
+return $kids[0]->query_atoms;    # perl-lsp: ignore(unresolved-method)
+```
+
+On its own line the comment covers the next statement, however many lines it
+takes; after code, the statement it follows; beside one item of a list, that
+item. On a `sub`, an `if` or a loop it covers the opening part, not the lines
+inside. `# perl-lsp: ignore-file(unresolved-function)` above the first
+statement covers the file, and `ignore(one, two)` names two checks. PHP, Python
+and C++ comments work the same way.
+
+Your editor's quick fix "Ignore `unresolved-method` here" writes the comment for
+you.
+
+A name that is no check is a warning. An ignore with nothing left to hide is a
+hint, which `--check` does not report by default.
+
 ## Server Options
 
 Editor-agnostic settings, passed to the server via LSP `initializationOptions`

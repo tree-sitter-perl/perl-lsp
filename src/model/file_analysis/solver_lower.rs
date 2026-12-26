@@ -32,8 +32,8 @@ pub fn write_hop(h: &super::WriteKey) -> Hop {
 
 /// An engine projection step as the solver reads it.
 pub fn projection_step(s: &crate::model::witnesses::ProjectionStep) -> PStep {
-    use crate::model::witnesses::{ProjectionStep as P, RefTest, ScalarUse, Use};
-    use crate::solver::graph::NeedTest;
+    use crate::model::witnesses::{Passed, ProjectionStep as P, ScalarUse, Use};
+    use crate::solver::graph::EveryPassed;
     match s {
         P::HashKey(k) => PStep::HashKey(k.clone()),
         P::ArrayIndex(i) => PStep::ArrayIndex(i64::from(*i)),
@@ -48,9 +48,10 @@ pub fn projection_step(s: &crate::model::witnesses::ProjectionStep) -> PStep {
             .into(),
         ),
         P::Admits(Use::Ref(n)) => PStep::Admits(needs(n)),
-        P::Admits(Use::Failed(test)) => {
-            let RefTest { hash, array, code } = *test;
-            PStep::Refuses(NeedTest { hash, array, code })
+        P::Admits(Use::Failed(test)) => PStep::Refuses(need_test(test)),
+        P::Every(passed) => {
+            let Passed { defined, refers, admits, refuses } = passed;
+            PStep::Every(EveryPassed { defined: *defined, refers: *refers, admits: admits.as_ref().map(needs), refuses: refuses.as_ref().map(need_test) })
         }
         P::Admits(Use::Reference) => PStep::Referring,
         P::Deref { hash } => PStep::Deref(*hash),
@@ -67,6 +68,11 @@ pub fn projection_step(s: &crate::model::witnesses::ProjectionStep) -> PStep {
         P::Named => PStep::Named,
         P::ValueHop { .. } | P::Key | P::ParamOf { .. } | P::ConstrainedInner | P::ElementOrKey | P::Splice => PStep::Other(format!("{s:?}")),
     }
+}
+
+fn need_test(test: &crate::model::witnesses::RefTest) -> crate::solver::graph::NeedTest {
+    let crate::model::witnesses::RefTest { hash, array, code } = *test;
+    crate::solver::graph::NeedTest { hash, array, code }
 }
 
 fn need_rep(rep: crate::model::witnesses::RefRep) -> NeedRep {

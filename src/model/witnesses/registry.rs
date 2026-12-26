@@ -462,7 +462,9 @@ pub enum Reads<'a> {
     Top,
     /// The value as far as these keys go, outermost first: whether it is
     /// closed, whether it holds them, and what is there. It may lack any
-    /// other key, and holds the top at those it has.
+    /// other key, and holds the top at those it has. `WriteKey::Remove` last
+    /// asks what a removal would change: whether the part is there, and
+    /// nothing of what it holds.
     Under(&'a [crate::model::file_analysis::WriteKey]),
 }
 
@@ -483,6 +485,8 @@ fn force_under(t: InferredType, keys: &[crate::model::file_analysis::WriteKey], 
     use crate::model::file_analysis::WriteKey;
     fn held_at(t: &InferredType, keys: &[WriteKey], out: &mut Vec<super::RightSides>) {
         match (t, keys) {
+            // Whether it is there, whatever it is.
+            (_, [WriteKey::Remove]) => {}
             (InferredType::Lazy(l), _) => out.push(l.clone()),
             (InferredType::Union(arms), _) => arms.iter().for_each(|t| held_at(t, keys, out)),
             (InferredType::Open(t) | InferredType::Optional(t) | InferredType::Hopefully(t), _) => held_at(t, keys, out),
@@ -2126,6 +2130,8 @@ type SendCases = std::collections::BTreeMap<super::solver::engine::Receiver, Opt
 /// when the top-level query returns, so it never leaks state across
 /// queries whose context (scopes / module_index) differs.
 pub(super) struct QueryState {
+    /// The index state the query began under; `None` when it asks no index.
+    began: Option<super::session::AsOf>,
     rounds: Rounds,
     /// The query's frames and aux unknowns in the solver's tables. Dropped
     /// after `rounds`, which forgets the unknowns of its own nothing read.
@@ -2975,7 +2981,9 @@ impl QueryState {
             ReducedValue::Type(_) | ReducedValue::Effects(_) | ReducedValue::None => Vec::new(),
         };
         if named.is_empty() {
-            super::session::remember_candidate_answer(idx, path, memo_q, value, read, effect, paid.clone());
+            if let Some(began) = self.began {
+                super::session::remember_candidate_answer(idx, began, path, memo_q, value, read, effect, paid.clone());
+            }
             remember_sweep(idx, path, key, value, read, paid);
             return;
         }
@@ -3570,7 +3578,8 @@ impl QueryState {
             answer: None,
             holders: held.iter().map(|&(id, _)| self.holder_names[id as usize].clone()).collect(),
         };
-        let now = crate::model::file_analysis::close_passes(auxes, &values, &naming, closing.order);
+        // Nothing left of a term is the least value (`close_pass_over`).
+        let now = crate::model::file_analysis::close_passes(auxes, &values, &naming, closing.order).into_iter().map(|t| t.unwrap_or_else(least)).collect();
         // what the bodies still hold from outside the batch (a name of the
         // batch is closed with it)
         let outer: Vec<u32> = auxes.iter().filter_map(|(_, b)| b.as_ref()).flat_map(InferredType::passes_named).filter(|p| !names.contains(p)).collect();
@@ -3695,9 +3704,9 @@ impl QueryState {
         let outer = closed.value.as_ref().map(InferredType::passes_named).unwrap_or_default();
         // A term that reads as nothing once the name closes is the least
         // value, never "no answer", which a reader takes for the top.
-        let least_if_none = |t: Option<InferredType>| Some(t.unwrap_or_else(least));
+        let least_if_none = |t: Option<InferredType>| t.unwrap_or_else(least);
         self.settle_holders(&held, closed.holders.into_iter().map(least_if_none).collect(), closing, &outer);
-        least_if_none(closed.value)
+        Some(least_if_none(closed.value))
     }
 
     /// The remembered answers `ids` leave their memos.
@@ -3721,9 +3730,9 @@ impl QueryState {
 
     /// Store each holder's closed value, and file it under the passes it
     /// still holds.
-    fn settle_holders(&mut self, held: &[(u32, std::sync::Arc<ReducedValue>)], now: Vec<Option<InferredType>>, closing: &Closing, outer: &[u32]) {
+    fn settle_holders(&mut self, held: &[(u32, std::sync::Arc<ReducedValue>)], now: Vec<InferredType>, closing: &Closing, outer: &[u32]) {
         for (&(id, _), now) in held.iter().zip(now) {
-            let now = std::sync::Arc::new(now.map_or(ReducedValue::None, ReducedValue::Type));
+            let now = std::sync::Arc::new(ReducedValue::Type(now));
             match &self.holder_table[id as usize] {
                 Holder::Answer(key) => {
                     if let Some(entry) = self.memo.get_mut(key) {
@@ -3740,7 +3749,9 @@ impl QueryState {
                     match (settled, self.unsettled_candidates[*i].take()) {
                         (true, Some(c)) => {
                             if let Some(idx) = closing.index {
-                                super::session::remember_candidate_verdict(idx, &c.path, &c.key, &now, c.keyed, c.effect.clone(), c.paid.clone());
+                                if let Some(began) = self.began {
+                                    super::session::remember_candidate_verdict(idx, began, &c.path, &c.key, &now, c.keyed, c.effect.clone(), c.paid.clone());
+                                }
                                 remember_sweep(idx, &c.path, &c.key, &now, c.keyed, c.paid);
                             }
                         }
@@ -3940,9 +3951,11 @@ impl QueryState {
         }
     }
 
-    pub(super) fn new() -> Self {
+    /// A state for a query asked when the index stood at `began`.
+    pub(super) fn new(began: Option<super::session::AsOf>) -> Self {
         let budget = crate::util::query_budget::enter();
         QueryState {
+            began,
             solver_scope: super::solver::engine::Scope::enter(),
             gave_up: false,
             budget,
@@ -4176,7 +4189,7 @@ impl QueryState {
 
     /// A state whose bottom frame is `q`'s own, so its reads are kept.
     pub(super) fn for_query(q: &ReducerQuery) -> Self {
-        let mut s = Self::new();
+        let mut s = Self::new(q.context.and_then(|ctx| ctx.index.lookup()).map(super::session::AsOf::now));
         s.effects[0].query = query_id(q);
         s.whole_query = true;
         if s.meter_root && crate::util::query_budget::trace_enabled() {
@@ -6177,7 +6190,9 @@ impl ReducerRegistry {
                 .filter(|(_, _, paid)| paid.serve())
             {
                 q.read(read);
-                super::session::remember_candidate_answer(idx, &cached.path, &memo_q, &hit, read, None, paid);
+                if let Some(began) = state.began {
+                    super::session::remember_candidate_answer(idx, began, &cached.path, &memo_q, &hit, read, None, paid);
+                }
                 if let ControlFlow::Break(v) = rungs.offer(ladder, state, (*hit).clone()) {
                     return v;
                 }
@@ -10816,7 +10831,7 @@ impl ReducerRegistry {
         // The answers one residual run computed that a fresh run computes
         // the same (clean, naming no unknown but the free ones and what other
         // files answer) serve the next run over the same bag.
-        let mut own = QueryState::new();
+        let mut own = QueryState::new(ctx.index.lookup().map(super::session::AsOf::now));
         own.earlier = std::mem::take(&mut solved.answers);
         own.earlier_by_reads = std::mem::take(&mut solved.by_reads);
         own.earlier_write_folds = std::mem::take(&mut solved.write_folds);
@@ -11310,6 +11325,7 @@ impl ReducerRegistry {
                         // Built whole by `InferredType::listed`; read here
                         // only as a system's term is filled in.
                         ProjectionStep::Entries { form, .. } => Some(entries_listed(t, step, *form, class_order(q))),
+                        ProjectionStep::Every(_) => Some(super::solver::engine::read_closed(t, step, class_order(q)).unwrap_or_else(|| t.clone())),
                         ProjectionStep::Element => t
                             .any_element(class_order(q))
                             .or_else(|| self.iterated(bag, q, state, t, IteratedPart::Element)),
@@ -11381,7 +11397,7 @@ impl ReducerRegistry {
                 // that unknown's system: read here arm by arm, what the
                 // solver's read adds for the whole value (an open list's any
                 // element) would turn on which arms are settled by now.
-                let part_step = step.reads_a_part() || matches!(step, ProjectionStep::List(_) | ProjectionStep::Entries { .. });
+                let part_step = step.reads_a_part() || matches!(step, ProjectionStep::List(_) | ProjectionStep::Entries { .. } | ProjectionStep::Every(_));
                 if step.solver_reads() && part_step && super::solver::engine::holds_unsolved(&base_ty) {
                     return Some(super::solver::engine::mint_aux(base_ty.clone(), super::solver::engine::AuxOp::read(step.clone())));
                 }
@@ -11451,6 +11467,7 @@ impl ReducerRegistry {
                     // does.
                     ProjectionStep::List(op) => Some(list_made(&base_ty, *op, class_order(q))),
                     ProjectionStep::Entries { form, .. } => Some(entries_listed(&base_ty, step, *form, class_order(q))),
+                    ProjectionStep::Every(_) => Some(super::solver::engine::read_closed(&base_ty, step, class_order(q)).unwrap_or_else(|| base_ty.clone())),
                     // A string names a container out of sight; every other
                     // arm is itself.
                     ProjectionStep::Named => Some(base_ty.named_container(class_order(q)).unwrap_or(base_raw)),

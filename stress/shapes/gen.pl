@@ -250,6 +250,18 @@ for my $n (1000, 4000) {
     emit_as("LongChainPhp$n.php", "<?php\nfunction build(\$q) {\n    return \$q$calls;\n}\n");
 }
 
+# N labels in one sub, each jumped to, over N variables written past one of
+# them: a join at every label for every variable is N times N.
+for my $n (100, 400) {
+    emit("Labels$n", "sub run {\n    my (\$c) = \@_;\n" . join('', map { "    my \$v$_ = $_;\n" } 0 .. $n - 1) . join('', map { "    L$_: \$v$_ = Labels->new if \$c == $_;\n    goto L$_ if \$c > $_;\n" } 0 .. $n - 1) . "    return \$v0;\n}\n");
+}
+
+# A hash one sub keeps between calls, each of its N keys written from
+# another: what the last call left is read by every one of them.
+for my $n (50, 200) {
+    emit("KeptKeys$n", "use feature 'state';\nsub run {\n    my (\$c) = \@_;\n    state \$s;\n" . join('', map { "    \$s->{k$_} = \$s->{k@{[$_ * 7 % $n]}} if \$c == $_;\n" } 0 .. $n - 1) . "    return \$s;\n}\n");
+}
+
 # N elements of one array, each taken out by index, written where a test
 # holds, and read again; and N pushed onto a list of known length, each read
 # after its push. Every read is of one element, whatever stands beside it.
@@ -268,10 +280,12 @@ for my $n (32, 256) {
         . join('', map { "    \$k->[$_] = Elements->new;\n    \$k->[$_]->bar;\n" } 1 .. $n)
         . "    return 1;\n}\n1;\n");
     # The same under a slot of the object, which holds what every index write
-    # of the file leaves there.
+    # of the file leaves there, and under one place of a slot's list.
     emit("SlotElements$n", "sub bar { return 1 }\nsub all { my (\$self) = \@_;\n    my \$l = \$self->{l};\n"
         . join('', map { "    \$l->[$_] = SlotElements$n->new;\n    \$l->[$_]->bar;\n" } 1 .. $n)
-        . "    return 1;\n}\n");
+        . "    return 1;\n}\nsub keys { my (\$self) = \@_;\n"
+        . join('', map { "    \$self->{rows}->[0]{k$_} = SlotElements$n->new;\n" } 1 .. $n)
+        . "    \$self->{rows}->[0]{k1}->bar;\n    return 1;\n}\n");
     emit_as("ElementsPhp$n.php", "<?php\nclass A {\n    public function bar() { return 1; }\n}\nfunction all() {\n    \$k = [];\n"
         . join('', map { "    \$k[] = new A();\n    \$k[@{[$_ - 1]}]->bar();\n" } 1 .. $n)
         . "    return 1;\n}\n");
