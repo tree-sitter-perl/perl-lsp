@@ -206,6 +206,11 @@ pub enum WitnessAttachment {
     /// value on all of them (`docs/adr/cfg-tier.md` §Ways out). Kept at the
     /// END for bincode variant-index stability.
     ComesOut(crate::model::file_analysis::WayPart),
+    /// The right sides one slot may hold, not typed yet: what the slot holds
+    /// once each is (`docs/adr/lazy-right-sides.md`). Only the registry asks
+    /// it, and no witness is filed under it. Kept at the END for bincode
+    /// variant-index stability.
+    RightSides(super::RightSides),
 }
 
 impl WitnessAttachment {
@@ -231,6 +236,7 @@ impl WitnessAttachment {
             WitnessAttachment::CallableArgs { .. } => "CallableArgs",
             WitnessAttachment::Uses(_) => "Uses",
             WitnessAttachment::ComesOut(_) => "ComesOut",
+            WitnessAttachment::RightSides(_) => "RightSides",
         }
     }
 }

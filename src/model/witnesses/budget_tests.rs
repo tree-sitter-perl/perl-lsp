@@ -528,6 +528,6 @@ fn a_write_below_a_slot_costs_the_same_past_any_number_of_writes() {
         let (few, some, many) = (cost(16, write), cost(32, write), cost(64, write));
         ((some - few) as f64 / 16.0, (many - some) as f64 / 32.0)
     };
-    assert_eq!(each(|i| format!("  $s->{{d}}{{k{i}}} = {i};\n")), (17.0, 17.0));
-    assert_eq!(each(|i| format!("  push @{{ $s->{{d}}{{k{i}}} }}, {i};\n")), (322.0, 322.0));
+    assert_eq!(each(|i| format!("  $s->{{d}}{{k{i}}} = {i};\n")), (19.0, 19.0));
+    assert_eq!(each(|i| format!("  push @{{ $s->{{d}}{{k{i}}} }}, {i};\n")), (324.0, 324.0));
 }

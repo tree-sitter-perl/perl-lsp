@@ -64,10 +64,14 @@ the reader learned what `two` gives from its file or from its row.
 
 Table `stored_systems(path, key, source_fingerprint, row)` in the derived
 store, every tier (`index/module_cache/stored_store.rs`,
-`index/stored_rows.rs`). A miss reserves the key (an in-memory set, so two
-asks never solve one key at once; others read the bag meanwhile), records
+`index/stored_rows.rs`). A miss reserves the key for its thread, records
 the residual, writes the row at once and answers from it. A hit reads the
-row and no bag.
+row and no bag. An ask beneath a key's own solve is refused the key and
+reads the file's bag; an ask on another thread solves the key too. Sent to
+the bag instead, it walked the whole file live under its own arguments, and
+two files on two threads that call into Math::BigFloat took 34 s where one
+thread did both in 16 (2026-12-25, 4 cores; 9 s since). Waiting for the
+other thread is no choice, as each could hold the row the other waits for.
 
 A row is stamped with `FileAnalysis::equations_stamp`: a hash of the
 file's bag as sealed at build and of what the query context hands out

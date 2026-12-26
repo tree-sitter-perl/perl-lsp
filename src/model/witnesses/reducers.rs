@@ -440,20 +440,29 @@ impl<'a> ReducerQuery<'a> {
     }
 
     /// This query, of a place no call enters (a slot, a parameter's or an
-    /// alias's type), without the call its asker stands in; `None` where it
-    /// carries none. A callable of `bag` keeps its own: a window there reads
-    /// what its writes were passed (`CallArgs::binds`).
+    /// alias's type), without the call its asker stands in; `None` where there
+    /// is none to leave. What a class's member holds is what every body that
+    /// writes it left there, and one call's arguments bear on what its own body
+    /// wrote alone: with them on the question, each reader would have the place
+    /// answered again. So a callable of `bag` keeps its own where it writes the
+    /// member (`$o->name('x')` returns what it was given), or where the place
+    /// is no member: a window there reads what its writes were passed
+    /// (`CallArgs::binds`).
     pub(super) fn out_of_call(&self, bag: Option<&WitnessBag>) -> Option<Self> {
         let stands = match (&self.args.0, bag) {
             (Frame::None, _) => false,
-            (Frame::Bound(_, (_, of)), Some(bag)) => *of != bag.id(),
+            (Frame::Bound(_, (sid, of)), Some(bag)) if *of == bag.id() => match self.attachment {
+                WitnessAttachment::Member { name, aspect: super::MemberAspect::Holds, .. } => self.context.is_some_and(|c| !bag.writes_member(c.scopes, *sid, name)),
+                _ => false,
+            },
             (Frame::Passed(_) | Frame::Bound(..), _) => true,
         };
         stands.then(|| {
             let mut out = self.derive(self.attachment).at(self.point);
             out.args = CallArgs::default();
-            out.passed = Binders::ALL;
+            out.passed = Binders::ALL.without(Binders::ARGS);
             out.part = self.part.clone();
+            out.forcing = self.forcing;
             out
         })
     }
@@ -655,10 +664,10 @@ impl CallArgsKey {
 /// callable after that — an alias, a default's closure, a bridge into a
 /// sub nobody called — binds nothing, so a window reads only the arguments
 /// of the call that reached it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct CallArgs(Frame);
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Frame {
     /// No call: the question is about what the body states.
     #[default]

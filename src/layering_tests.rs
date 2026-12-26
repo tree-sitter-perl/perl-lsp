@@ -672,11 +672,11 @@ fn only_the_solver_and_presentation_destructure_types() {
         ("model/witnesses/index_reads.rs", 2, "(c) packs and the plugin API's declarations: loader shapes"),
         ("model/witnesses/lazy.rs", 3, "minted payloads and literal types: layer 4 (the bag speaks it)"),
         ("model/witnesses/mod.rs", 2, "minted payloads and literal types: layer 4 (the bag speaks it)"),
-        ("model/witnesses/mutation_extension.rs", 97, "engine value rules: layer 3 (one join, write, part read) (the write; +1 typing the right sides a write looks into)"),
+        ("model/witnesses/mutation_extension.rs", 102, "engine value rules: layer 3 (one join, write, part read) (the write; +1 typing the right sides a write looks into; +5 `SlotWrites`: what the writes to a class's slot leave in it)"),
         ("model/witnesses/query.rs", 9, "engine value rules: layer 3 (one join, write, part read) (+2 the object a sub is asked to be called on, and what is first in its `@_` then)"),
         ("model/witnesses/reducers.rs", 106, "engine value rules: layer 3 (one join, write, part read) (+1 a branch nothing types leaves a call of unknown count open; +2 `PassedArgs`: the receiver a held call is asked with)"),
-        ("model/witnesses/registry.rs", 423, "engine value rules: layer 3 (one join, write, part read); payload reads: layer 4 (+4 `answer_ask`, `call_value`: a held question asked for each of its askers, a callback's call among them; +4 a list only the asker measures, as one entry of a held call; +5 `HeldRun`: the values a run of calls may write, whether one is anything at all, and what stood under them; +2 `Filling`: the body a call's receivers are looked for in, and the case it is given; +14 `RoundCall`: arguments held as unknowns, what a call reads of it, and the top a further one takes; +1 `edge_row`: what takes a row's answer down; +7 `held_at`: what a write put under the keys asked for; +4 the read a later one continues from: what it is told, and whether writes are laid over it; +1 `asks_itself`: a stored system that says nothing but its own question; +1 `force_crowds`: the value whose fullest slots are typed; +4 `slot_writes`: which writes of a slot a hash of named keys makes room for; +1 `answer_residual`: an arm nothing answers, joined as open; +7 `written_as_called`: what a callable writes to a slot out of what it was passed)"),
-        ("model/witnesses/solver/engine.rs", 114, "the typed bridge: deleted at layer 6 (+4 `Asking`, `AskCall::measured`: whether a value reaches a question, and the lists it is asked with; +6 what an answer names: whether it names an open system, which names still settle, the one name many stand as; +2 `Closed::Lazy`: which right sides a write looks into; +1 `opened_closed`: the store read as a type; +2 `lay_writes`: a write that gives no type, and what one makes where nothing stands)"),
+        ("model/witnesses/registry.rs", 421, "engine value rules: layer 3 (one join, write, part read); payload reads: layer 4 (+1 what a slot starts from where only its own writes fill it; +4 `answer_ask`, `call_value`: a held question asked for each of its askers, a callback's call among them; +4 a list only the asker measures, as one entry of a held call; +5 `HeldRun`: the values a run of calls may write, whether one is anything at all, and what stood under them; +2 `Filling`: the body a call's receivers are looked for in, and the case it is given; +14 `RoundCall`: arguments held as unknowns, what a call reads of it, and the top a further one takes; +1 `edge_row`: what takes a row's answer down; +7 `held_at`: what a write put under the keys asked for; +4 the read a later one continues from: what it is told, and whether writes are laid over it; +1 `asks_itself`: a stored system that says nothing but its own question; +1 `force_crowds`: the value whose fullest slots are typed; +1 `answer_residual`: an arm nothing answers, joined as open; +7 `written_as_called`: what a callable writes to a slot out of what it was passed)"),
+        ("model/witnesses/solver/engine.rs", 119, "the typed bridge: deleted at layer 6 (+5 `TypedLazies`: a right side a solve met, and what it reads as; +4 `Asking`, `AskCall::measured`: whether a value reaches a question, and the lists it is asked with; +6 what an answer names: whether it names an open system, which names still settle, the one name many stand as; +2 `Closed::Lazy`: which right sides a write looks into; +1 `opened_closed`: the store read as a type; +2 `lay_writes`: a write that gives no type, and what one makes where nothing stands)"),
         ("model/witnesses/solver/mod.rs", 5, "the typed bridge: deleted at layer 6"),
         ("model/witnesses/solver/equations.rs", 5, "the stored form: layer 6 (what a digest hashes of each equation)"),
         ("model/witnesses/solver/stored.rs", 24, "the stored form: layer 6"),
@@ -2281,6 +2281,26 @@ fn file_roles_are_read_from_the_record() {
         ("index/module_index/lookup.rs", 1, "`for_each_cached_file`: every held file, every role"),
     ];
     drift.extend(allowlist_drift("sweep over the path home", &seen, allow));
+    assert!(drift.is_empty(), "{}", drift.join("\n"));
+}
+
+/// Whether two analyses are of one file is `CachedModule::is_file_of`'s: a
+/// file has several copies at once, each with a bag of its own, and a chase
+/// that compares bags to skip its own file asks that file again through every
+/// other copy. A bag is compared only to tell the copies themselves apart.
+#[test]
+fn a_file_is_told_by_its_path_never_by_its_bag() {
+    let files = layer_files(&[Layer::Solver, Layer::Model, Layer::Index, Layer::Lsp]);
+    let seen = count_lines(&files, &|l| (l.contains("witnesses.id()") || l.contains("bag.id()")) && (l.contains("==") || l.contains("!=")));
+    let allow: &[(&str, usize, &str)] = &[
+        ("model/file_analysis/cross_file.rs", 1, "`is_file_of`, for an analysis nobody named a file for"),
+        ("model/file_analysis/enrichment.rs", 1, "whether the overlay handed back another copy than the whole one"),
+        ("model/witnesses/registry.rs", 5, "whether the enriched copy is another than the one just asked (twice), \
+          which copy a lazy right side was read from (twice), and whether a memo's pass is over this bag"),
+        ("model/witnesses/reducers.rs", 3, "a symbol id is read in the bag that holds it"),
+        ("model/witnesses/solver/engine.rs", 1, "which copy a call of a bag's own runs in"),
+    ];
+    let drift = allowlist_drift("bags compared", &seen, allow);
     assert!(drift.is_empty(), "{}", drift.join("\n"));
 }
 
