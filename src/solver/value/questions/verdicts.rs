@@ -1,6 +1,6 @@
 //! What a use, a guard or an expected type asks of a value.
 
-use super::super::join::{fit, Fit};
+use super::super::fit::{fit, Fit};
 use super::super::{Kinds, Value};
 use crate::solver::graph::{Hop, NeedRep};
 use crate::solver::order::TypeOrder;
@@ -57,6 +57,11 @@ impl<K: Kinds> Value<K> {
     /// mean, never for a warning: an undef arm and an open value's `…` are
     /// passed over, where a proof would stop at them.
     pub fn suits(&self, expected: &Value<K>, order: &dyn TypeOrder) -> bool {
+        // As a bound an open value takes anything, which ranks nothing.
+        let expected = match expected.without_hope() {
+            Value::Open(known) => known,
+            e => e,
+        };
         // An invocant and an object of its class are two arms to a join, and
         // one object to whoever passes it.
         let is_one = |arm: &Value<K>| {

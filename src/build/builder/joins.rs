@@ -97,7 +97,7 @@ impl<'a> Builder<'a> {
             // where its expression does.
             let hoisted = self.syntax.parent(body).is_some_and(|d| d.field(Field::Name).is_some());
             let made_before = self.syntax.parent(body).and_then(|made| self.syntax.parent(made)).and_then(|around| self.runs_before(around)).map(|s| s.start);
-            walk.body(node_to_span(body), !body.has_error(), hoisted, made_before);
+            walk.body(body, hoisted, made_before);
             gates.extend(walk.walk(super::control::statements_of(body), source, &gate));
         }
         let mut view = walk.finish();
@@ -194,7 +194,7 @@ impl<'a> Builder<'a> {
         let mut proofs: Proofs<'_> = HashMap::new();
         for p in &untaken {
             let disturbed = |over: Span| self.place_disturbed(self.place_disturbances.as_ref(), &p.place, &p.key_vars, p.scope, p.of.end, over);
-            if !crate::model::file_analysis::still_proved(&p.since, disturbed) {
+            if !crate::model::file_analysis::still_proved(&p.since, disturbed) || p.held.as_ref().is_some_and(|h| !self.held_stands(h, &p.place)) {
                 continue;
             }
             proofs.entry(p.of).or_default().entry(&p.place).or_insert(&p.payload);
@@ -472,8 +472,9 @@ fn contains(outer: Span, inner: Span) -> bool {
 }
 
 impl<'a> Builder<'a> {
-    /// Every assignment and increment with each variable it rebinds: a list
-    /// assignment rebinds each variable it lists (`($c, $x) = f()`).
+    /// Every assignment, increment and `bless` with each variable it gives a
+    /// new value: a list assignment rebinds each variable it lists (`($c, $x)
+    /// = f()`).
     pub(super) fn variable_write_sites(&self) -> Vec<(Node<'a>, String)> {
         self.syntax
             .file_nodes_of_kind(&[Kind::AssignmentExpression, Kind::PostincExpression, Kind::PreincExpression])
@@ -494,6 +495,7 @@ impl<'a> Builder<'a> {
                 };
                 vars.into_iter().map(move |var| (n, var))
             })
+            .chain(self.blesses_of_variables.iter().cloned())
             .collect()
     }
 }

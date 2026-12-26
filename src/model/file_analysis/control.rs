@@ -186,6 +186,10 @@ pub struct ControlView {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CallableBody {
     pub span: Span,
+    /// The first point inside it, past the brace that opens it. The span's
+    /// start may be where the callable is made: a block a prototype reads as
+    /// a sub has no `sub` written ahead of its brace.
+    pub opens: Point,
     /// Whether the parser read it whole; one it could not states nothing.
     pub readable: bool,
     /// Whether the callable exists from before its text runs (a Perl named
@@ -2694,7 +2698,7 @@ pub fn body_joins(
             let made = scopes[s.0 as usize].span;
             // The body opens past where it is made, so the path read at
             // its making never reads the join it feeds.
-            if body.span.start <= made.start || !seen.insert((sid, s)) {
+            if body.opens <= made.start || !seen.insert((sid, s)) {
                 continue;
             }
             let entry = entries.entry(sid).or_insert_with(|| EntryWrites::of(ws, inner_part, grows));
@@ -2706,7 +2710,7 @@ pub fn body_joins(
             let role = if entry.opened { JoinRole::EntryOpen } else { JoinRole::Entry };
             let join = WitnessAttachment::Join { place: Box::new(Place::variable(Binding::Lexical(sid))), of: body.span, role };
             for payload in [WitnessPayload::Reset, WitnessPayload::Edge(join.clone())] {
-                out.push(Witness { attachment: read_of(sid), source: source(), payload, span: Span { start: body.span.start, end: made.end } });
+                out.push(Witness { attachment: read_of(sid), source: source(), payload, span: Span { start: body.opens, end: made.end } });
             }
             out.push(arm(&join, sid, from, None));
             // The entry's own arms, and those of each run it is first to share.

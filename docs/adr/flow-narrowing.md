@@ -300,12 +300,38 @@ overload says, so a true subject is defined (the same strip as `defined`),
 but a false one may be `0` or `''`, so a failed truth test says nothing of
 definedness, and D3/D4 never judge one.
 
+A `grep` used as a count speaks for every value of the list it counted
+(`every_value_facts`): where it counted none, each value failed its test, and
+where it counted as many as the list holds, each passed. The subject is the
+list (`@l`), or the variable holding it (`@$r`), and the fact is `Every {
+read, passed }`: the list as the test read it, each slot read through what its
+value passed (`ProjectionStep::Every`), so its length and which value stands
+where are kept. A test of the values' type states a list of that type. Only a
+callback that is its test alone counts, since a longer block may change what
+it tests. Proved in Lean (`Solver/Each.lean`): sound, monotone, and a
+repeated part none of whose values could pass runs no times.
+
+A variable that holds a test's outcome proves what the test did where the
+variable is read (`my $ok = defined $x; … if ($ok)`, `my @bad = grep …; …
+unless (@bad)`; `Proven::held`). The constant table names the test, but takes
+the latest write in the source and sees no branches, so `held_test` asks for
+more: the assignment is a statement of its own in a block around the read, in
+the same body, so it always ran. From it to the read (and to the end of a loop
+that comes back to the read) nothing may write the variable or the subject,
+and for a `grep`, no value of the list (`held_stands`). The subject is read
+again where the outcome is, so what was learnt of it or written into it since
+the test stands. A test kept in a variable and kept again in another is not
+followed further. Neither is one kept in a hash element or returned by a sub.
+This rule is tested, not proved: the proof of each test is the one it has
+where it is written, and that nothing wrote either side is what the write
+indexes say.
+
 A test of the reference itself has a complement, `Refuses { read, test }`: a
 meet that drops the arms the test always passes (`Use::Failed(RefTest)`,
 `RefTest` being the set of kinds it passes). `ref $x eq 'ARRAY'` failed drops
-the array references, `ref $x` every unblessed reference. A false `$x` is no
-reference either, but alone it lays nothing: `else` arms of truth tests are
-everywhere and reading a reference there is not.
+the array references, `ref $x` and a false `$x` every unblessed reference. So
+`$o = f() if $o; return $o` gives back what `f` returns, or a value that was
+false, never the reference `$o` held.
 It names nothing: what is untyped stays untyped, and undef and absence stay,
 since no reference test passes them. It never drops a class: the type `Foo`
 holds an object of `Foo` and the name `'Foo'` alike (`my $class = ref($self) ||

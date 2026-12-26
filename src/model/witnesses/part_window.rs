@@ -40,6 +40,9 @@ struct PartNode {
     /// The writes that go down the keys to here and then somewhere no name
     /// says: each touches every part below.
     at: Vec<usize>,
+    /// Those of `at` that say whether anything is here: the writes of this
+    /// very part, and what takes it out of its container.
+    here: Vec<usize>,
     /// Every write that goes down the keys to here.
     through: Vec<usize>,
     /// Whether some write through here lays a value, and does not just hand on
@@ -77,9 +80,14 @@ fn moves(hops: &[WriteKey]) -> bool {
     }
 }
 
-/// `key` as one no write names.
+/// `key` as one no write names. Whether anything is there is asked of the
+/// part above, whatever its writes name below it.
 fn unnamed(key: &WriteKey) -> WriteKey {
-    if matches!(key, WriteKey::Index(_) | WriteKey::AnyIndex) { WriteKey::AnyIndex } else { WriteKey::AnyKey }
+    match key {
+        WriteKey::Index(_) | WriteKey::AnyIndex => WriteKey::AnyIndex,
+        WriteKey::Remove => WriteKey::Remove,
+        _ => WriteKey::AnyKey,
+    }
 }
 
 impl PartOrder {
@@ -118,6 +126,9 @@ impl PartOrder {
         if !matches!(rest, [WriteKey::Admits(_)]) {
             f(&mut self.nodes[n].at);
         }
+        if matches!(rest, [] | [WriteKey::Remove]) {
+            f(&mut self.nodes[n].here);
+        }
         if !lays {
             f(&mut self.escapes);
         }
@@ -135,12 +146,12 @@ impl PartOrder {
         }
         for (node, there) in self.nodes.iter_mut().zip(there) {
             let Some(there) = there.and_then(|n| all.nodes.get(n)) else { continue };
-            *node = PartNode { at: std::mem::take(&mut node.at), through: std::mem::take(&mut node.through), ..*there };
+            *node = PartNode { at: std::mem::take(&mut node.at), here: std::mem::take(&mut node.here), through: std::mem::take(&mut node.through), ..*there };
         }
     }
 
     pub(super) fn lists_mut(&mut self) -> impl Iterator<Item = &mut Vec<usize>> {
-        self.nodes.iter_mut().flat_map(|n| [&mut n.at, &mut n.through]).chain([&mut self.escapes])
+        self.nodes.iter_mut().flat_map(|n| [&mut n.at, &mut n.here, &mut n.through]).chain([&mut self.escapes])
     }
 
     /// What `key` names below `node` to the writes that lay a value (`laid`),
@@ -188,7 +199,7 @@ impl PartOrder {
                     n = below;
                 }
                 Named::Unnamed => {
-                    lists.push(&self.nodes[n].at);
+                    lists.push(if *key == WriteKey::Remove { &self.nodes[n].here } else { &self.nodes[n].at });
                     return lists;
                 }
                 Named::All => break,
@@ -268,7 +279,7 @@ impl PartOrder {
     }
 
     pub(super) fn heap_bytes(&self) -> usize {
-        let held: usize = self.nodes.iter().map(|n| n.at.capacity() + n.through.capacity()).sum();
+        let held: usize = self.nodes.iter().map(|n| n.at.capacity() + n.here.capacity() + n.through.capacity()).sum();
         (held + self.escapes.capacity()) * std::mem::size_of::<usize>()
             + self.nodes.capacity() * std::mem::size_of::<PartNode>()
             + self.below.capacity() * (std::mem::size_of::<((usize, String), usize)>() + 1)
@@ -478,8 +489,10 @@ pub(super) struct Steps<'b> {
 }
 
 impl Landed {
-    /// Those that touch what lies down `keys`.
+    /// Those that touch what lies down `keys`. A write below a part says the
+    /// part is there, so a read that asks only that steps on it too.
     pub(super) fn steps<'b>(&'b self, bag: &'b WitnessBag, writes: &'b SpanOrder, keys: &[WriteKey]) -> Steps<'b> {
+        let keys = keys.strip_suffix(&[WriteKey::Remove]).unwrap_or(keys);
         let lists = writes.parts.touching(keys, false).into_iter().map(Vec::as_slice).collect();
         Steps { ws: &bag.witnesses, landed: self, lists }
     }
@@ -837,6 +850,9 @@ impl WitnessBag {
         }
         let through = &writes.parts.nodes[node].through;
         let first = from.map_or(0, |from| through.partition_point(|&i| site(i) < from));
+        if keys[depth] == WriteKey::Remove {
+            return self.made_below(landed, node, keys, through, first, &writes.parts.nodes[node].here, read, to);
+        }
         let mut upto = through.partition_point(|&i| site(i) <= read.at);
         let sure = loop {
             match landed.settled[node].last_from(upto, Until::At(read.at)).filter(|k| *k >= first) {
@@ -881,6 +897,40 @@ impl WitnessBag {
             ..ws[i].clone()
         };
         Some(Made { witness, stands_for: (!weak).then_some((i, depth)) })
+    }
+}
+
+impl WitnessBag {
+    /// The last write below the part `keys` ask after, as a write of the part
+    /// itself: whatever it puts there, the part is there. None where the part
+    /// was written or taken out after it on every path.
+    #[allow(clippy::too_many_arguments)]
+    fn made_below(&self, landed: &Landed, node: usize, keys: &[WriteKey], through: &[usize], first: usize, here: &[usize], read: ReadPoint, to: Point) -> Option<Made> {
+        let ws = &self.witnesses;
+        let site = |i: usize| ws[i].span.start;
+        let mut upto = through.partition_point(|&i| site(i) <= to);
+        let k = loop {
+            upto = upto.checked_sub(1).filter(|k| *k >= first)?;
+            // The writes of the part itself are laid as they are, and each
+            // after the last one below it answers without it.
+            let i = through[upto];
+            let own = here.binary_search_by_key(&(site(i), i), |&h| (site(h), h)).is_ok();
+            let sure = || landed.settled[node].last_from(upto + 1, Until::At(read.at)) == Some(upto);
+            match own {
+                true if site(i) <= read.at && sure() => return None,
+                false if !read.skips_site(site(i)) => break upto,
+                _ => {}
+            }
+        };
+        let i = through[k];
+        let sure = site(i) <= read.at && landed.settled[node].last_from(k + 1, Until::At(read.at)) == Some(k);
+        let at = if sure { site(i) } else { read.at };
+        let witness = Witness {
+            payload: WitnessPayload::Extend(super::types::KeyExtension { hops: keys[..keys.len() - 1].to_vec(), value: None, replaces: true, weak: !sure, written_by: None }),
+            span: Span { start: at, end: at },
+            ..ws[i].clone()
+        };
+        Some(Made { witness, stands_for: sure.then_some((i, keys.len() - 1)) })
     }
 }
 

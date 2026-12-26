@@ -85,7 +85,8 @@ can run anywhere its variables are bound.
   been written between the two: at any write from the body's making on,
   inside the body or past it (any write at all, for a hoisted body). Where
   such a write exists, the body opens on an `Entry` join, landed as a region
-  over the callable from the body's start, whose arms are the variable where
+  over the callable from just inside the body (`CallableBody::opens`, past
+  its brace, so never where the body is made), whose arms are the variable where
   the body was made and after each of those writes. A guard around the
   making is then one arm among several inside the body, and still holds
   outside it. Where none exists, nothing can change the variable before the

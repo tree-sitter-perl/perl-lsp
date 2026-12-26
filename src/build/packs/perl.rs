@@ -15,6 +15,7 @@ pub fn perl_pack() -> LangPack {
         family_reach: crate::model::conventions::PERL_CONVENTIONS.family_reach,
         file_identity: crate::model::conventions::PERL_CONVENTIONS.file_identity,
         iteration_source: "",
+        comments_source: include_str!("../../../queries/perl/comments.scm"),
         lattice: crate::model::conventions::PERL_CONVENTIONS.lattice.clone(),
         type_display: |_| None,
         carrier_display: crate::model::conventions::perl_carriers,
