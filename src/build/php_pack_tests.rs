@@ -6474,7 +6474,7 @@ class A {
 }
 
 /// The test proves a value the declaration takes, so what it ruled out stays
-/// out where a key was read too.
+/// out once a key is written too: the null the test ruled out used to come back.
 #[cfg(feature = "php")]
 #[test]
 fn a_null_test_on_a_union_with_an_array_rules_the_null_out() {
@@ -6482,7 +6482,7 @@ fn a_null_test_on_a_union_with_an_array_rules_the_null_out() {
 class Foo {}
 function f(Foo|array|null $x) {
     if ($x !== null) {
-        $k = $x['name'];
+        $x['name'] = 'n';
         $y = $x;
         return $y;
     }
@@ -6490,7 +6490,7 @@ function f(Foo|array|null $x) {
 ";
     let fa = php(src);
     let shown = fa.inferred_type_via_bag("y", tree_sitter::Point { row: 6, column: 8 }).map(|t| fa.render_type(&t)).unwrap_or_default();
-    assert_eq!(shown, "Foo|array{name: unknown, …}");
+    assert_eq!(shown, "Foo|array{name: string, …}");
 }
 
 /// A declaration with more than one choice shows what was written to the one
