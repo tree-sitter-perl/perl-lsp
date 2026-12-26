@@ -670,10 +670,8 @@ impl<'a> Builder<'a> {
     /// own declaration span), and a flattening element (`@list`, `%$h`) is
     /// skipped as one unit, so the pairs after it stay aligned.
     pub(super) fn accumulate_constant_block(&mut self, hash: Node<'a>) {
-        let mut children = Vec::new();
-        crate::cst::flatten_list(crate::cst::literal_body(hash), &mut children);
         let mut decls: Vec<(String, Span, Vec<String>)> = Vec::new();
-        for item in crate::cst::pair_items(&children, crate::cst::Spreads::AsUnits, self.source) {
+        for item in crate::cst::pair_units(hash, self.source) {
             let (key, value) = match item {
                 crate::cst::PairItem::Pair(k, v) => (k, Some(v)),
                 crate::cst::PairItem::Dangling(k) => (k, None),
@@ -840,11 +838,7 @@ impl<'a> Builder<'a> {
                     Err(_) => vec![],
                 };
             }
-            // plain bareword / @array: a genuine value — fold via constants.
-            let Ok(text) = n.utf8_text(self.source) else { return vec![] };
-            let Some(values) = self.resolve_constant_strings(text, n) else { return vec![] };
-            let span = node_to_span(n);
-            values.into_iter().map(|v| (v, span)).collect()
+            self.fold_list_item(n)
         })
     }
 
@@ -1166,12 +1160,7 @@ impl<'a> Builder<'a> {
                 residue = true;
                 continue;
             }
-            let (v, r) = crate::cst::string_list_with_residue(value, self.source, &mut |n| {
-                let Ok(text) = n.utf8_text(self.source) else { return vec![] };
-                let Some(values) = self.resolve_constant_strings(text, n) else { return vec![] };
-                let span = node_to_span(n);
-                values.into_iter().map(|v| (v, span)).collect()
-            });
+            let (v, r) = crate::cst::string_list_with_residue(value, self.source, &mut |n| self.fold_list_item(n));
             residue |= r;
             named.extend(v.into_iter().map(|(s, _)| s));
         }
@@ -1389,7 +1378,7 @@ impl<'a> Builder<'a> {
 
     /// The fold a plain `VAR = RHS` binds: a scalar takes one string literal
     /// (keeping its span for rename) or a fully foldable interpolation, an
-    /// array the RHS's string list. Anything else is `Values(None)`, a write
+    /// array the RHS's string list, a hash its literal pairs. Anything else is `Values(None)`, a write
     /// the fold can't name.
     fn plain_write_fold(&self, var: &str, node: Node<'a>) -> ConstFold<'a> {
         let rhs = self.assignment_rhs(node);
