@@ -44,6 +44,7 @@ impl IgnoreComment {
 
 
     /// Every position it holds, moved by `to`.
+    #[cfg(feature = "pack-langs")]
     pub fn map_spans(&mut self, to: &impl Fn(Span) -> Span) {
         let IgnoreComment { span, comment, names, covers } = self;
         *span = to(*span);
