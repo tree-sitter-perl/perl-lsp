@@ -40,6 +40,39 @@ const EXPECT = Object.fromEntries(scenes.map(s => {
   return [s.id, [SHOWN_IN[s.action], e.text]];
 }));
 
+// Whether the scene's answer is on the page now.
+async function shows(page, expected) {
+  if (!Array.isArray(expected)) {
+    return page.evaluate(({ file, line }) => {
+      const current = document.querySelector('nav [aria-current="true"]')?.dataset.path;
+      const editor = window.monaco.editor.getEditors()[0];
+      return current === file && editor.getModel().getLineContent(editor.getPosition().lineNumber).includes(line);
+    }, expected);
+  }
+  const [where, text] = expected;
+  // Monaco draws a space in code as a non-breaking one.
+  const either = page.locator(where).filter({ hasText: text.replaceAll(' ', '\u00a0') }).or(page.locator(where).filter({ hasText: text }));
+  return either.first().isVisible();
+}
+
+// Plays the scene until `holds`, and returns how many times it was asked. It
+// is asked again only once the server owes no answer and the page has had
+// time to draw the last one: asking again earlier throws away the answer on
+// its way, so one slower than the wait would never be seen.
+async function until(holds, page, id) {
+  for (let asks = 1, deadline = Date.now() + 30000; ; asks++) {
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Escape');
+    await page.click(`[data-scene="${id}"]`);
+    for (let quiet = Date.now(); Date.now() - quiet < 500;) {
+      if (await holds()) return asks;
+      if (Date.now() > deadline) throw new Error(`no right answer in 30 s, asked ${asks} times`);
+      if (await page.evaluate(() => window.serverOwes()) > 0) quiet = Date.now();
+      await page.waitForTimeout(50);
+    }
+  }
+}
+
 const site = path.resolve(process.argv[2] ?? 'site');
 const server = await serveDirectory(site, { isolated: false });
 const browser = await chromium.launch();
@@ -71,28 +104,9 @@ try {
         console.log(`  ✓ ${id}`);
         continue;
       }
-      await assert.doesNotReject(async () => {
-        for (const deadline = Date.now() + 30000; ;) {
-          await page.keyboard.press('Escape');
-          await page.keyboard.press('Escape');
-          await page.click(`[data-scene="${id}"]`);
-          try {
-            if (Array.isArray(expected)) {
-              await page.locator(expected[0]).filter({ hasText: expected[1].replaceAll(' ', ' ') }).or(page.locator(expected[0]).filter({ hasText: expected[1] })).first().waitFor({ state: 'visible', timeout: 3000 });
-            } else {
-              await page.waitForFunction(({ file, line }) => {
-                const current = document.querySelector('nav [aria-current="true"]')?.dataset.path;
-                const editor = window.monaco.editor.getEditors()[0];
-                return current === file && editor.getModel().getLineContent(editor.getPosition().lineNumber).includes(line);
-              }, expected, { timeout: 3000 });
-            }
-            return;
-          } catch (e) {
-            if (Date.now() > deadline) throw e;
-          }
-        }
-      });
-      console.log(`  ✓ ${id}`);
+      const asked = Date.now();
+      const asks = await until(() => shows(page, expected), page, id);
+      console.log(`  ✓ ${id} (${Date.now() - asked} ms${asks > 1 ? `, asked ${asks} times` : ''})`);
     } catch (e) {
       failures.push(id);
       console.log(`  ✗ ${id}: ${String(e.message).split('\n')[0]}`);

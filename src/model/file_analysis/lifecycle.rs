@@ -92,7 +92,7 @@ impl FileAnalysis {
             pack,
             plugin,
             scopes,
-            symbols: SymbolTable::from_vec(symbols),
+            symbols,
             refs: RefTable::from_parts(refs, ref_delegates),
             fold_ranges,
             unreadable,
@@ -282,7 +282,7 @@ impl FileAnalysis {
             file: _, // names a recursion's declarations: presentation
             scopes,
             symbols,
-            package_framework: _, // `packages`, below
+            pack, // only what a dispatch reads of it, below
             index: _,             // other files' answers, never the row's
             package_parents: _,   // `packages`, below
             app_surface_consumers,
@@ -291,9 +291,11 @@ impl FileAnalysis {
             member_spaces: _,
             iteration: _,
         } = self.bag_context(None);
-        // Order-free: the table is a map.
+        // Order-free: each table is a map.
         let packages = self.packages.iter().fold(0u64, |acc, p| acc.wrapping_add(wire_hash(&p)));
-        wire_hash(&(self.witnesses.sealed_fingerprint(), scopes, symbols, packages, app_surface_consumers, &self.language))
+        let specializes = pack.specializes.iter().fold(0u64, |acc, s| acc.wrapping_add(wire_hash(&s)));
+        let templates = pack.template_params.iter().fold(specializes, |acc, t| acc.wrapping_add(wire_hash(&t)));
+        wire_hash(&(self.witnesses.sealed_fingerprint(), scopes, symbols, packages, templates, app_surface_consumers, &self.language))
     }
 
     /// Name the bag this copy holds (`BagId`): run by whatever last wrote
@@ -335,7 +337,7 @@ impl FileAnalysis {
     fn seal_unrowed_attachment_names(&mut self) {
         use crate::model::witnesses::WitnessAttachment;
         let mut ref_keys: HashSet<String> = HashSet::new();
-        for r in self.refs().iter() {
+        for r in self.refs().every() {
             ref_keys.insert(r.match_key(self.names()));
         }
         // One pass over the symbols, THEN one over the attachments. The
@@ -344,7 +346,7 @@ impl FileAnalysis {
         // file's bridge writeback mints an attachment per entity per
         // bridged class, against the same file's full symbol table).
         let mut sym_names: HashMap<&str, HashSet<String>> = HashMap::new();
-        for s in self.symbols().iter() {
+        for s in self.symbols().every() {
             if let Some(p) = s.package.as_deref() {
                 let names = sym_names.entry(p).or_default();
                 let key = super::name_match_key(&s.name, self.names());
@@ -399,9 +401,8 @@ impl FileAnalysis {
     /// pays, and what a sweep pays once per file it reads a receiver in
     /// (`SweepReceivers::file_pass`). The cost pins measure it.
     pub(crate) fn resolve_every_receiver(&self, module_index: Option<&dyn CrossFileLookup>) {
-        let _pass = super::ResolvePass::open(self, module_index);
         let _answers = self.query_pass(module_index);
-        let mut order: Vec<&Ref> = self.refs.iter().filter(|r| r.member_site().is_some()).collect();
+        let mut order: Vec<&Ref> = self.refs.every().filter(|r| r.member_site().is_some()).collect();
         order.sort_by_key(|r| (r.span.start, r.span.end));
         for r in order {
             self.resolve_receiver_shared(r, module_index);
@@ -456,13 +457,13 @@ impl FileAnalysis {
     /// Link each owner-resolved key ref not yet linked to the `HashKeyDef`
     /// its owner declares under its name.
     pub(super) fn link_hash_key_defs(&mut self) {
-        let hashkey_defs: HashMap<(&str, &HashKeyOwner), SymbolId> = self.symbols.iter()
+        let hashkey_defs: HashMap<(&str, &HashKeyOwner), SymbolId> = self.symbols.every()
             .filter_map(|sym| match &sym.detail {
                 SymbolDetail::HashKeyDef { owner, .. } => Some(((sym.name.as_str(), owner), sym.id)),
                 _ => None,
             })
             .collect();
-        let links: Vec<(usize, SymbolId)> = self.refs.iter().enumerate()
+        let links: Vec<(usize, SymbolId)> = self.refs.every().enumerate()
             .filter(|(_, r)| r.resolved_symbol().is_none())
             .filter_map(|(i, r)| Some((i, *hashkey_defs.get(&(r.target_name.as_str(), r.hash_key_owner()?))?)))
             .collect();
@@ -475,6 +476,7 @@ impl FileAnalysis {
     /// Idempotent: safe to call on a freshly deserialized `FileAnalysis` whose
     /// index fields were zeroed by `#[serde(skip, default)]`.
     pub fn after_deserialize(&mut self) {
+        self.symbols.rebuild_indices();
         // Clear first in case this is called on a populated FileAnalysis.
         self.export_lookup.clear();
         self.build_indices();
@@ -482,8 +484,6 @@ impl FileAnalysis {
     }
 
     fn build_indices(&mut self) {
-        self.symbols.rebuild_indices();
-
         // Link HashKeyAccess refs to their HashKeyDef symbols whenever the
         // owner is already resolved, so `refs_to_symbol(def_id)` returns all
         // accesses in O(1) — what references, rename, and highlights consume.
@@ -501,14 +501,14 @@ impl FileAnalysis {
         // and rely on `refs_to_symbol` walking all stacked defs separately
         // for features like references/rename. A qualified pair reads its
         // qualifier at query time, so only unqualified ones link here.
-        let handler_defs: HashMap<(&str, &HandlerOwner), SymbolId> = self.symbols.iter()
+        let handler_defs: HashMap<(&str, &HandlerOwner), SymbolId> = self.symbols.every()
             .filter_map(|sym| match &sym.detail {
                 SymbolDetail::Handler { owner, qualifier: None, .. } => Some(((sym.name.as_str(), owner), sym.id)),
                 _ => None,
             })
             .collect();
         let mut handler_resolutions: Vec<(usize, SymbolId)> = Vec::new();
-        for (i, r) in self.refs.iter().enumerate() {
+        for (i, r) in self.refs.every().enumerate() {
             if r.resolved_symbol().is_some() { continue; }
             if let Some(key) = r.handler_key().filter(|k| k.qualifier.is_none()) {
                 if let Some(&sid) = handler_defs.get(&(key.name, key.owner)) {
@@ -517,7 +517,7 @@ impl FileAnalysis {
             }
         }
         for (idx, sid) in handler_resolutions {
-            self.refs[idx].link_owned_symbol(sid);
+            self.refs.link_owned_symbol(idx, sid);
         }
 
         self.refs.rebuild_indices(&self.pack.names);
@@ -579,9 +579,7 @@ impl FileAnalysis {
         // answers for its own `@ISA` and its own `import`, and FHEM's
         // `main` has hundreds of them.
         let declares_here = |cls: &str| {
-            self.symbols_named(IMPORT_SUB).iter().any(|&sid| {
-                matches!(self.symbol(sid).kind, SymKind::Sub | SymKind::Method) && self.symbol_in_class(sid, cls)
-            })
+            !self.callables_in_class(IMPORT_SUB, cls).is_empty()
         };
         let may_declare = |cls: &str| declares_here(cls) || module_index.module_has_symbol(IMPORT_SUB, cls);
         let declares = |cls: &str| {
@@ -989,7 +987,7 @@ impl FileAnalysis {
         self.plugin.heap_add(&mut h);
 
         // scopes.
-        h.scopes = vcap(&self.scopes)
+        h.scopes = self.scopes.heap_bytes()
             + self
                 .scopes
                 .iter()
@@ -1012,10 +1010,10 @@ impl FileAnalysis {
         h.cpp_extras += vcap(&self.provisional_dispatches)
             + vcap(&self.guard_sites)
             + vcap(&self.arrow_deref_sites)
-            + vcap(&self.attr_projections)
+            + self.attr_projections.heap_bytes()
             + vcap(&self.flow_edges)
             + vcap(&self.loader_config_params)
-            + vcap(&self.namespace_ranges);
+            + self.namespace_ranges.heap_bytes();
 
         // per-package small maps/sets + export lists.
         h.misc += pkg_facts(&self.packages)

@@ -112,7 +112,7 @@ pub fn sccs(sys: &System, fv: &mut Fv) -> Vec<Vec<u32>> {
 /// Strongly connected components of the graph `succ` (node -> successors),
 /// each after every component it reaches (Tarjan, iterative, nodes visited
 /// in ascending order).
-fn components(succ: &[Vec<usize>]) -> Vec<Vec<usize>> {
+pub(super) fn components(succ: &[Vec<usize>]) -> Vec<Vec<usize>> {
     let n = succ.len();
     let mut index = vec![usize::MAX; n];
     let mut low = vec![0; n];

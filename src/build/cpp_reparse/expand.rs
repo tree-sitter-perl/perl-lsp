@@ -440,13 +440,11 @@ pub(super) fn exclusion_spans(tree: &Tree, expand_region_bodies: bool) -> Vec<(u
     };
     let query = cached_query(slot, &tree.language(), src);
     let mut spans = Vec::new();
-    let mut cursor = QueryCursor::new();
-    let mut it = cursor.matches(query, tree.root_node(), b"" as &[u8]);
-    while let Some(m) = it.next() {
+    each_match(query, tree.root_node(), b"" as &[u8], From::Tree, |m| {
         for c in m.captures {
             spans.push((c.node.start_byte(), c.node.end_byte()));
         }
-    }
+    });
     spans.sort_unstable();
     let mut merged: Vec<(usize, usize)> = Vec::with_capacity(spans.len());
     for (s, e) in spans {
@@ -470,9 +468,7 @@ pub(super) fn exclusion_spans(tree: &Tree, expand_region_bodies: bool) -> Vec<(u
 fn clean_call_sites(tree: &Tree) -> Vec<usize> {
     let query = cached_query(&CALL_Q, &tree.language(), CALL_QUERY);
     let mut starts = Vec::new();
-    let mut cursor = QueryCursor::new();
-    let mut it = cursor.matches(query, tree.root_node(), b"" as &[u8]);
-    while let Some(m) = it.next() {
+    each_match(query, tree.root_node(), b"" as &[u8], From::Tree, |m| {
         for c in m.captures {
             // The capture is the function identifier; its parent is the
             // `call_expression`. A call the parser flagged as broken is not a
@@ -481,7 +477,7 @@ fn clean_call_sites(tree: &Tree) -> Vec<usize> {
                 starts.push(c.node.start_byte());
             }
         }
-    }
+    });
     starts.sort_unstable();
     starts
 }

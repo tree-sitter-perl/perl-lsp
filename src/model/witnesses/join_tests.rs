@@ -45,7 +45,7 @@ fn bag_with_join(taken_arm: Option<InferredType>) -> WitnessBag {
 }
 
 fn read(bag: &WitnessBag, point: Point) -> ReducedValue {
-    let scopes = vec![Scope {
+    let scopes = crate::model::file_analysis::Nested::from(vec![Scope {
         id: ScopeId(0),
         parent: None,
         kind: ScopeKind::File,
@@ -59,13 +59,13 @@ fn read(bag: &WitnessBag, point: Point) -> ReducedValue {
         captures: Vec::new(),
         direct: false,
         hints: Vec::new(),
-    }];
+    }]);
     let packages: std::collections::HashMap<String, PackageFacts> = Default::default();
     let ctx = BagContext {
         file: None,
         scopes: &scopes,
-        symbols: &[],
-        package_framework: &packages,
+        symbols: crate::model::file_analysis::SymbolTable::empty(),
+        pack: &Default::default(),
         index: crate::model::witnesses::IndexReads::new(None),
         package_parents: &packages,
         app_surface_consumers: &[],

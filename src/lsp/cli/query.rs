@@ -2,6 +2,7 @@
 //! `run_one` — shared verbatim by the single-mode wrappers and `--batch`.
 
 use crate::model::file_analysis::Acquire;
+use crate::model::witnesses::ArgCount;
 use super::*;
 use crate::util::canonical_path::CanonicalPath;
 
@@ -577,12 +578,12 @@ fn run_one(
             let (_s, _t, analysis) = parse_file(file)?;
             resolve_imports_blocking(idx, &analysis);
             if let Some(r) = analysis.ref_at(point) {
-                if let Some(ty) = analysis.inferred_type_via_bag_ctx(&r.target_name, r.read_point(), Some(idx)) {
+                if let Some(ty) = analysis.variable_type_whole(&r.target_name, r.read_point(), Some(idx)) {
                     return Ok(file_analysis::format_inferred_type(&ty));
                 }
             }
             if let Some(sym) = analysis.symbol_at(point) {
-                if let Some(ty) = analysis.inferred_type_via_bag_ctx(&sym.name, crate::model::witnesses::ReadPoint::position(point), Some(idx)) {
+                if let Some(ty) = analysis.variable_type_whole(&sym.name, crate::model::witnesses::ReadPoint::position(point), Some(idx)) {
                     return Ok(file_analysis::format_inferred_type(&ty));
                 }
             }
@@ -597,12 +598,14 @@ fn run_one(
                 let canon = doc.path.as_ref().map(CanonicalPath::resolve);
                 tphase!("completion_items", backend::pack_completion(
                     ws, &doc.analysis, &doc.text, &doc.tree, point, doc.language,
-                    canon.as_ref(), idx, Some(&doc.held_callee)))
+                    canon.as_ref(), idx, Some(&doc.held_callee),
+                    symbols::MethodTypes::InList))
             } else {
                 tphase!("completion_items", symbols::completion_items(
                     ws, &open_docs::FileKey::Path(CanonicalPath::resolve(file)),
                     &doc.analysis, &doc.tree, &doc.text, pos, idx,
-                    Some(doc.stable_outline.package_lines())))
+                    Some(doc.stable_outline.package_lines()),
+                    symbols::MethodTypes::InList))
             };
             let mut out = String::new();
             for it in &items {
@@ -777,7 +780,7 @@ fn run_one(
                 if !analysis.symbols_are_evicted() {
                     covered.insert(path.to_path_buf());
                 }
-                for sym in analysis.symbols().iter().chain(&idx.shown_gated_symbols(cached, &q)) {
+                for sym in analysis.symbols().every().chain(&idx.shown_gated_symbols(cached, &q)) {
                     if sym.hidden_in_outline() {
                         continue;
                     }
@@ -832,7 +835,7 @@ fn outline_json(analysis: &file_analysis::FileAnalysis, idx: &module_index::Modu
     let mut results = Vec::new();
     let mut seen: std::collections::HashSet<(String, String, usize, usize)> =
         std::collections::HashSet::new();
-    for sym in analysis.symbols() {
+    for sym in analysis.symbols().every() {
         match sym.kind {
             file_analysis::SymKind::Sub | file_analysis::SymKind::Method
             | file_analysis::SymKind::Package | file_analysis::SymKind::Class
@@ -1386,10 +1389,7 @@ pub(crate) fn cli_dump_package(root: &str, package_name: &str) {
     let mut matches: Vec<(String, Arc<file_analysis::CachedModule>)> = Vec::new();
     module_index.for_each_registered_file(&mut |cm| {
         let analysis = file_analysis::CrossFileLookup::whole_present(&module_index, cm);
-        let has_package = analysis.symbols().iter().any(|s| {
-            matches!(s.kind, SymKind::Package | SymKind::Class)
-                && s.name == package_name
-        });
+        let has_package = analysis.symbols().types_named(package_name).next().is_some();
         if has_package {
             matches.push((cm.path.display().to_string(), Arc::clone(cm)));
         }
@@ -1440,7 +1440,7 @@ pub(crate) fn cli_dump_package(root: &str, package_name: &str) {
     // Collect subs/methods declared inside this package.
     let mut subs: Vec<&file_analysis::Symbol> = analysis
         .symbols()
-        .iter()
+        .every()
         .filter(|s| {
             matches!(s.kind, SymKind::Sub | SymKind::Method)
                 && s.package.as_deref() == Some(package_name)
@@ -1470,20 +1470,20 @@ pub(crate) fn cli_dump_package(root: &str, package_name: &str) {
         let params = analysis.params_of(sym);
 
         let bag_default = analysis
-            .sub_return_type_at_arity_ctx(&sym.name, None, Some(&module_index))
+            .sub_return_type_at_arity_ctx(&sym.name, ArgCount::NoCall, Some(&module_index))
             .as_ref()
             .map(file_analysis::format_inferred_type);
         // The label reads every keyed shape as `HashRef`; the shape is the
         // keys, the binder of a value that holds itself, and each list the
         // value holds twice by a name.
         let bag_shape = analysis
-            .sub_return_type_at_arity_ctx(&sym.name, None, Some(&module_index))
+            .sub_return_type_at_arity_ctx(&sym.name, ArgCount::NoCall, Some(&module_index))
             .filter(|t| t.any_node(&mut |t| t.is_shape()))
             .as_ref()
             .map(file_analysis::format_type_shape);
         let mut by_arity = serde_json::Map::new();
         for arity in 0u32..=2 {
-            if let Some(t) = analysis.sub_return_type_at_arity_ctx(&sym.name, Some(arity), Some(&module_index)) {
+            if let Some(t) = analysis.sub_return_type_at_arity_ctx(&sym.name, ArgCount::Exactly(arity), Some(&module_index)) {
                 by_arity.insert(arity.to_string(), serde_json::json!(file_analysis::format_inferred_type(&t)));
             }
         }
@@ -1492,7 +1492,7 @@ pub(crate) fn cli_dump_package(root: &str, package_name: &str) {
             .iter()
             .map(|p| {
                 let inferred = analysis
-                    .inferred_type_via_bag_ctx(&p.name, crate::model::witnesses::ReadPoint::position(probe), Some(&module_index))
+                    .variable_type_whole(&p.name, crate::model::witnesses::ReadPoint::position(probe), Some(&module_index))
                     .as_ref()
                     .map(file_analysis::format_inferred_type);
                 serde_json::json!({
@@ -1587,7 +1587,7 @@ pub(crate) fn cli_dump_package(root: &str, package_name: &str) {
                 ) {
                     continue;
                 }
-                let Some(t) = analysis.inferred_type_via_bag_ctx(name, crate::model::witnesses::ReadPoint::position(w.span.start), Some(&module_index)) else { continue };
+                let Some(t) = analysis.variable_type_whole(name, crate::model::witnesses::ReadPoint::position(w.span.start), Some(&module_index)) else { continue };
                 vars_in_scope.push(serde_json::json!({
                     "var": name,
                     "type": file_analysis::format_inferred_type(&t),
@@ -1746,5 +1746,62 @@ mod declaring_file_tests {
             other_way.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(),
             "the order must come from the paths, not from the input's order"
         );
+    }
+}
+
+#[cfg(test)]
+mod override_scope_tests {
+    use super::*;
+    use crate::index::resolve::OverrideScope;
+
+    fn take(args: &[&str]) -> Result<(OverrideScope, Vec<String>), String> {
+        let mut args = args.iter().map(|a| a.to_string()).collect();
+        take_override_scope(&mut args).map(|scope| (scope, args))
+    }
+
+    /// The option is taken from either position and spelling, and leaves the
+    /// arguments the verb reads.
+    #[test]
+    fn the_option_is_taken_out_of_the_arguments() {
+        let rest = vec!["root".to_string(), "go".to_string()];
+        assert_eq!(take(&["root", "go"]), Ok((OverrideScope::Hierarchy, rest.clone())));
+        assert_eq!(take(&["--override-scope", "hierarchy", "root", "go"]), Ok((OverrideScope::Hierarchy, rest.clone())));
+        assert_eq!(take(&["--override-scope", "dispatch", "root", "go"]), Ok((OverrideScope::Dispatch, rest.clone())));
+        assert_eq!(take(&["root", "go", "--override-scope=dispatch"]), Ok((OverrideScope::Dispatch, rest)));
+    }
+
+    #[test]
+    fn a_scope_that_is_neither_word_is_refused() {
+        let wide = take(&["root", "go", "--override-scope", "wide"]).unwrap_err();
+        assert!(wide.contains("`wide`"), "{wide}");
+        assert_eq!(take(&["root", "go", "--override-scope"]).unwrap_err(), "`--override-scope` needs `hierarchy` or `dispatch`");
+    }
+
+    /// Each `--batch` request carries its own scope: the whole override family
+    /// by default, and with `dispatch` the definition asked about and its call.
+    #[test]
+    fn a_batch_rename_follows_the_scope_its_request_names() {
+        let file = std::env::temp_dir().join(format!("perl-lsp-batch-scope-{}.pl", std::process::id()));
+        std::fs::write(
+            &file,
+            "package Base;\nsub run { 1 }\npackage Kid;\nour @ISA = ('Base');\nsub run { 2 }\npackage main;\nBase->run;\nKid->run;\n",
+        )
+        .unwrap();
+        let (ws, idx) = (open_docs::OpenDocs::new(), module_index::ModuleIndex::new_for_test());
+        let renamed = |scope: serde_json::Value| -> Vec<u64> {
+            let mut ask = serde_json::json!({
+                "id": "1", "q": "rename", "file": file.to_str().unwrap(), "line": 1, "col": 4, "newname": "go",
+            });
+            ask.as_object_mut().unwrap().extend(scope.as_object().unwrap().clone());
+            let req: BatchReq = serde_json::from_value(ask).unwrap();
+            let edits: serde_json::Value = serde_json::from_str(&run_one(&ws, &idx, &req, CoordFmt::ZeroBasedByte).unwrap()).unwrap();
+            let mut rows: Vec<u64> =
+                edits.as_object().unwrap().values().flat_map(|f| f.as_array().unwrap()).map(|e| e["line"].as_u64().unwrap()).collect();
+            rows.sort();
+            rows
+        };
+        assert_eq!(renamed(serde_json::json!({})), [1, 4, 6, 7], "both definitions and both calls");
+        assert_eq!(renamed(serde_json::json!({"overrideScope": "dispatch"})), [1, 6], "Base's definition and its call");
+        let _ = std::fs::remove_file(&file);
     }
 }

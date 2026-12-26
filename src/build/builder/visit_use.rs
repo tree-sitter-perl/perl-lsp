@@ -1346,9 +1346,11 @@ impl<'a> Builder<'a> {
                     }
                     if let Some(right) = self.assignment_rhs(node) {
                         let init = self.initializer_of(right);
-                        if let SymbolDetail::Variable { initializer, .. } = &mut self.symbols[first].detail {
+                        self.symbols.edit(SymbolId(first as u32), |s| {
+                            if let SymbolDetail::Variable { initializer, .. } = s.detail {
                             *initializer = init;
-                        }
+                            }
+                        });
                     }
                 }
             }
@@ -1474,7 +1476,7 @@ impl<'a> Builder<'a> {
     /// anon-sub symbols.
     fn assignment_after_rhs(&mut self, node: Node<'a>, left: Node<'a>, right: Node<'a>) {
         let op = crate::cst::assign_op(node);
-        let at = crate::cst::assignment_write_point(node);
+        let at = crate::cst::assignment_write_point(self.syntax, node);
         // A literal assigned to a hash or a hashref variable writes its keys:
         // each is a key access on that variable, grouped with the `$h{k}` /
         // `$h->{k}` reads. The valid RHS is sigil-keyed: `%h = (LIST)` (a
@@ -1583,13 +1585,13 @@ impl<'a> Builder<'a> {
         // the assignment's own value (an aggregate assignment's value is
         // none other), and the write stores that, so a join of the
         // variable's writes (`%by = (%by, %$b)` round a loop) joins hashes.
-        if let Some(it) = inferred.as_ref().filter(|_| self.lhs_list_targets(left).is_none()) {
+        if let Some(it) = inferred.filter(|_| self.lhs_list_targets(left).is_none()) {
             use crate::model::witnesses::{Witness, WitnessAttachment, WitnessSource};
             let span = node_to_span(node);
             self.push_witness(Witness {
                 attachment: WitnessAttachment::Expr(span),
                 source: WitnessSource::Builder("expression".into()),
-                payload: it.clone(),
+                payload: it,
                 span,
             });
             value_span = span;
@@ -1615,10 +1617,6 @@ impl<'a> Builder<'a> {
             // pairing. This guard just keeps the eager arm below from
             // mis-typing a list's first var (`get_var_text_from_lhs`
             // returns only `$a`) as the whole RHS.
-        } else if let Some(it) = inferred {
-            if let Some(vt) = self.get_var_text_from_lhs(left) {
-                self.push_value_witness(vt, self.current_scope(), at, it);
-            }
         }
         // The unresolved single-var case (a cross-file chain that
         // didn't type at walk time) is now minted + lowered by the
@@ -1626,7 +1624,7 @@ impl<'a> Builder<'a> {
         // as a fallback that doesn't override the eager TC above.
         // Always record the call a value comes from (whether or not the
         // bag typed it): a key read off the variable is owned by what the
-        // call's callee returns (`FileAnalysis::returned_keys_owner`).
+        // call's callee returns (`FileAnalysis::sub_returned_keys_owner`).
         let carries_rhs = op.is_some_and(crate::cst::AssignOp::carries_rhs);
         // `.=`/`+=`/…: the target holds the operator's result, so the RHS's
         // call or ternary says nothing about it.
@@ -1707,21 +1705,20 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// Find a local Sub or Method symbol by bare name. Used by
-    /// `expr_payload`'s function/bareword arms — both at walk
-    /// time and post-walk via `resolve_forward_expr_witnesses`'s
-    /// retry. One lookup, two emission paths, byte-identical
-    /// witnesses.
-    pub(super) fn find_callee_symbol(&self, name: &str) -> Option<SymbolId> {
+    /// The sub of this file a call of `name` (as written) at `at` runs: the
+    /// one its qualifier's package declares, or, for a bare name, the package
+    /// in force. A same-named sub of another package is not it, whoever
+    /// declared it: a helper a plugin declares on the controller class is no
+    /// more in reach of `schema()` than a written `sub schema` elsewhere.
+    pub(super) fn find_callee_symbol(&self, name: &str, at: Point) -> Option<SymbolId> {
+        self.declared_callables(name, at).next().map(|s| s.id)
+    }
+
+    /// The subs of this file `name`, as written at `at`, may be.
+    fn declared_callables(&self, name: &str, at: Point) -> crate::model::file_analysis::FoundSymbols<'_> {
         let (qualifier, bare) = crate::model::file_analysis::split_qualified(name, &crate::model::conventions::PERL_SPELLINGS);
-        self.symbols
-            .iter()
-            .find(|s| {
-                s.name == bare
-                    && matches!(s.kind, SymKind::Sub | SymKind::Method)
-                    && qualifier_admits_local_sub(qualifier, s.package.as_deref())
-            })
-            .map(|s| s.id)
+        let package = qualifier.map_or_else(|| self.import_scope_at(at).package(), qualifier_package);
+        self.symbols.qualified_callables(bare, package)
     }
 
     /// Whether Perl has seen a sub named `name` (as written) by `at`. A parse
@@ -1732,16 +1729,11 @@ impl<'a> Builder<'a> {
     /// Perl does: `sub Foo` in another package of the file does not count,
     /// and a sub imported by name into this package does.
     pub(super) fn sub_declared_before(&self, name: &str, at: Point) -> bool {
-        let (qualifier, bare) = crate::model::file_analysis::split_qualified(name, &crate::model::conventions::PERL_SPELLINGS);
-        let qualifier = qualifier.or(Some(self.import_scope_at(at).package()));
-        let declared = self.symbols.iter().any(|s| {
-            s.span.start < at
-                && s.name == bare
-                && matches!(s.kind, SymKind::Sub | SymKind::Method)
-                && qualifier_admits_local_sub(qualifier, s.package.as_deref())
-        });
-        declared
-            || (name == bare && self.imports.binding(self.import_scope_at(at).parsed_before(at), bare).is_some())
+        let imported = || {
+            let (qualifier, bare) = crate::model::file_analysis::split_qualified(name, &crate::model::conventions::PERL_SPELLINGS);
+            qualifier.is_none() && self.imports.binding(self.import_scope_at(at).parsed_before(at), bare).is_some()
+        };
+        self.declared_callables(name, at).any(|s| s.span.start < at) || imported()
     }
 
     /// Locate the SymbolId for a Sub/Method named `name` whose body's
@@ -1752,7 +1744,7 @@ impl<'a> Builder<'a> {
             let s = &self.scopes[sid.0 as usize];
             if let ScopeKind::Sub { name: n } | ScopeKind::Method { name: n } = &s.kind {
                 if n == name {
-                    return self.symbol_of_sub_scope(s, n);
+                    return s.owner;
                 }
             }
             cursor = s.parent;
@@ -1766,28 +1758,18 @@ impl<'a> Builder<'a> {
         let mut cursor = Some(inner_scope);
         while let Some(sid) = cursor {
             let s = &self.scopes[sid.0 as usize];
-            if let ScopeKind::Sub { name } | ScopeKind::Method { name } = &s.kind {
-                return self.symbol_of_sub_scope(s, name);
+            if matches!(s.kind, ScopeKind::Sub { .. } | ScopeKind::Method { .. }) {
+                return s.owner;
             }
             cursor = s.parent;
         }
         None
     }
+}
 
-    /// The symbol a sub scope is the body of: of the callables named
-    /// `name` whose span holds the scope, the innermost. Every anonymous
-    /// sub is named `(anon)`, so one nested in another is held by both.
-    fn symbol_of_sub_scope(&self, s: &crate::model::file_analysis::Scope, name: &str) -> Option<SymbolId> {
-        self.input_index()
-            .callables_named(name)
-            .iter()
-            .copied()
-            .filter(|id| {
-                let sym = &self.symbols[id.0 as usize];
-                sym.span.start <= s.span.start && s.span.end <= sym.span.end
-            })
-            .max_by_key(|id| self.symbols[id.0 as usize].span.start)
-    }
+/// The package a written qualifier names: `::f` is `main`'s.
+fn qualifier_package(qualifier: &str) -> &str {
+    if qualifier.is_empty() { "main" } else { qualifier }
 }
 
 /// Whether a call written with `qualifier` may bind to a sub this file
@@ -1807,7 +1789,7 @@ pub(super) fn qualifier_admits_local_sub(qualifier: Option<&str>, sym_package: O
     let Some(qualifier) = qualifier else {
         return true;
     };
-    let qualifier = if qualifier.is_empty() { "main" } else { qualifier };
+    let qualifier = qualifier_package(qualifier);
     match sym_package {
         Some(pkg) => pkg == qualifier,
         None => qualifier == "main",

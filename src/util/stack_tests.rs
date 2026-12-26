@@ -34,3 +34,39 @@ fn stretches_within_it_add_up_to_any_depth() {
     })
     .expect("no stretch is long");
 }
+
+/// A loop right at the red zone moves onto a segment at every step: all of
+/// them move onto the same one.
+#[cfg(unix)]
+#[test]
+fn a_loop_at_the_edge_maps_one_segment() {
+    #[inline(never)]
+    fn down(frames: usize) -> usize {
+        let frame = std::hint::black_box([1u8; 1024]);
+        if segments::remaining() >= STACK_RED_ZONE {
+            return down(frames + 1) + usize::from(frame[frames % 1024]);
+        }
+        (0..100).map(|step| with_stack_headroom(|| step)).sum()
+    }
+    on_a_large_stack(|| {
+        down(0);
+        assert_eq!(segments::MAPPED.get(), 1);
+    })
+    .expect("one segment");
+}
+
+/// What panics on a segment is caught outside it, and the stack left over is
+/// known again: the next walk goes down as the first did.
+#[cfg(unix)]
+#[test]
+fn a_panic_on_a_segment_comes_back_to_its_caller() {
+    on_a_large_stack(|| {
+        let before = segments::remaining();
+        let caught = std::panic::catch_unwind(|| segments::run(|| panic!("on a segment")));
+        assert_eq!(caught.expect_err("it panicked").downcast_ref::<&str>(), Some(&"on a segment"));
+        assert_eq!(segments::remaining(), before);
+        assert_eq!(segments::run(|| 7), 7);
+        assert_eq!(segments::MAPPED.get(), 1);
+    })
+    .expect("caught");
+}

@@ -166,7 +166,7 @@ fires on facts it never validated (worse) — so they stay off, not faked.
 
 **D8 (`unresolved-method`) has the facts but not the safety.** Unlike the
 narrowing tier, cpp *does* resolve everything D8 needs: a receiver types
-to its class (`Foo f; f.b()` → `expr_type_at_span` = `ClassName("Foo")`,
+to its class (`Foo f; f.b()` → `expr_type_whole` = `ClassName("Foo")`,
 verified), classes mint `SymKind::Class` symbols, and inheritance edges
 ride `PackageFacts::parents`, so `resolve_method_in_ancestors` + the
 `class_has_unresolved_ancestor` honest-silent valve both work — the

@@ -523,7 +523,7 @@ callee decodes its file whole to walk its return arms.
 
 A key read off another key's value (`$n->{next}{job}`) is bound to that
 key (`RefBinding::ElementValueKey`), and its owners are the owners of the
-keys of the values stored there (`FileAnalysis::held_keys_owner`): every
+keys of the values stored there (`FileAnalysis::held_keys_owner_at`): every
 write of a key — a literal's pair, an element assignment — states its
 value (`WitnessAttachment::KeyValue`), and the value names its owners by
 the rule above, then the level itself closes the set. A key read off a

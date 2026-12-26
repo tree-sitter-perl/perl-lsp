@@ -36,7 +36,7 @@ impl FileAnalysis {
         // declarations share (an inherited slot's writes) are derived once.
         let _pass = self.query_pass(module_index);
         let mut hints = Vec::new();
-        for sym in self.symbols() {
+        for sym in self.symbols().every() {
             let at = sym.selection_span.end;
             if !range.contains(&at) {
                 continue;
@@ -73,7 +73,7 @@ impl FileAnalysis {
             return None;
         }
         let at = crate::model::witnesses::ReadPoint::position(sym.span.start);
-        let ty = self.inferred_type_via_bag_ctx(&sym.name, at, module_index).and_then(Shown::known)?;
+        let ty = self.variable_type_whole(&sym.name, at, module_index).and_then(Shown::known)?;
         let spelled = match initializer {
             Some(Initializer::Literal) => true,
             Some(Initializer::NamedClassCall(class)) => ty.is_exactly(class),
@@ -172,8 +172,6 @@ impl FileAnalysis {
         }
         let body = self.scopes.iter().find(|s| s.owner == Some(sym.id))?;
         self.symbols.declared_directly_in(body.id)
-            .iter()
-            .map(|&id| self.symbol(id))
             .find(|s| s.flags.contains(SymbolFlags::RECEIVER))
             .map(|s| s.name.clone())
     }

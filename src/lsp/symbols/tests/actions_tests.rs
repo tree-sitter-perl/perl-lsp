@@ -841,22 +841,44 @@ fn completion_labels_at(source: &str, line: u32, character: u32) -> Vec<String> 
         .collect()
 }
 
+/// Which of `ripple` (the class `f` is in) and `gust` (another one's)
+/// completion offers at the end of `sub f { <written>`: both, where no
+/// class is known for the receiver.
+fn offered_in_pond(written: &str) -> Vec<String> {
+    let line = format!("sub f {{ {written}");
+    let src = format!("package Wind; sub gust {{ 1 }}\npackage Pond; sub ripple {{ 1 }}\n{line} }}\n1;\n");
+    let mut labels = completion_labels_at(&src, 2, line.len() as u32);
+    labels.retain(|l| l == "ripple" || l == "gust");
+    labels.sort();
+    labels
+}
+
+/// The receiver is read where it is written, before the `shift` itself has
+/// taken the object.
+#[test]
+fn completion_after_a_first_shift_offers_the_objects_methods() {
+    assert_eq!(offered_in_pond("shift->"), ["ripple"]);
+}
+
+#[test]
+fn completion_on_the_front_slot_after_a_shift_knows_no_class() {
+    assert_eq!(offered_in_pond("my $self = shift; $_[0]->"), ["gust", "ripple"]);
+}
+
 /// `pet->` offers what the sub's value answers: with two classes, the
-/// methods both have, as after a variable holding it.
+/// methods both have.
 #[test]
 fn a_bareword_calls_methods_complete_from_the_value_it_returns() {
     let head = "package Cat;\nsub new { bless {}, shift }\nsub feed { 1 }\nsub purr { 1 }\n\
                 package Dog;\nsub new { bless {}, shift }\nsub feed { 1 }\n\
                 package main;\nsub pet { return $ENV{CAT} ? Cat->new : Dog->new }\n\
                 sub maybe { return unless $ENV{CAT}; return Cat->new }\n";
-    let after = |call: &str, var: &str| {
-        let bare = completion_labels_at(&format!("{head}{call}->\n"), 10, call.len() as u32 + 2);
-        let held = completion_labels_at(&format!("{head}my {var} = {call}(); {var}->\n"), 10, (call.len() + 2 * var.len() + 12) as u32);
-        assert_eq!(bare, held, "{call}");
-        bare
-    };
-    assert!(after("pet", "$p").iter().any(|l| l == "feed"));
-    assert!(after("maybe", "$m").iter().any(|l| l == "purr"));
+    let offered = |call: &str| completion_labels_at(&format!("{head}{call}->\n"), 10, call.len() as u32 + 2);
+    let pet = offered("pet");
+    assert!(pet.iter().any(|l| l == "feed"), "{pet:?}");
+    assert!(!pet.iter().any(|l| l == "purr"), "only one of the two has it: {pet:?}");
+    let maybe = offered("maybe");
+    assert!(maybe.iter().any(|l| l == "purr"), "{maybe:?}");
 }
 
 #[test]

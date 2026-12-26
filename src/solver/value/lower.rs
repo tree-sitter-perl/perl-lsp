@@ -13,7 +13,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 type SharedSeq<K> = Shared<Held<K>>;
-type SharedKeys<K> = Shared<(String, Option<Held<K>>)>;
+type SharedKeys<K> = super::SharedKeys<K>;
 
 /// Why a value has no term: a hold carrying its copy (`so_far`), or a pass
 /// the system does not solve.
@@ -280,16 +280,6 @@ impl<'a, K: Kinds> Keyer<'a, K> {
         self.shared.push(KTerm::Const(Const::Unknown));
         self.shared[at] = make(self)?;
         Ok(KTerm::X(x))
-    }
-
-    /// `t` as an unknown of its own, for a term that is read more than once.
-    pub fn named(&mut self, t: KTerm<K>) -> KTerm<K> {
-        if let KTerm::X(_) = t {
-            return t;
-        }
-        self.shared.push(t);
-        self.next += 1;
-        KTerm::X(self.next - 1)
     }
 
     /// A value as an equation term: closed, a constant; else the join and
@@ -816,62 +806,52 @@ impl<'s, K: Kinds> Lower<'s, K> {
 }
 
 /// Nodes `t` prints as a tree in the solver's spelling (`Ty::size`): heads,
-/// slots and back-references, a shared list counted wherever it stands.
-/// Linear in the value as held: a shared list is sized once.
+/// slots and back-references, a shared list counted wherever it stands. A
+/// list is sized once, however many values hold it (`Shared::printed`).
 pub fn printed_size<K: Kinds>(t: &Value<K>) -> usize {
-    sized(t, true)
+    fn held<K: Kinds>(h: &Held<K>) -> u64 {
+        let (hoped, t) = held_parts(h);
+        u64::from(hoped).saturating_add(go(t))
+    }
+    fn go<K: Kinds>(t: &Value<K>) -> u64 {
+        use Value as I;
+        1u64.saturating_add(with_stack_headroom(|| match t {
+            I::HashWithKeys { keys, rest, .. } => {
+                let rest = rest.as_ref().map_or(0, |r| held(&r.key).saturating_add(held(&r.value)));
+                keys.printed(&|(_, h)| h.as_ref().map_or(0, held)).saturating_add(rest)
+            }
+            I::Sequence(s) => s.slots().printed(held),
+            I::Optional(x) | I::Hopefully(x) | I::Open(x) => go(x),
+            I::Union(arms) => arms.iter().map(go).fold(0, u64::saturating_add),
+            I::Rec(r) => r.defs().printed(go),
+            _ => 0,
+        }))
+    }
+    usize::try_from(go(t)).unwrap_or(usize::MAX)
 }
 
 /// Nodes `t` holds, a list it shares counted once: what lowering it lays
 /// and reading it back reads.
 pub fn held_size<K: Kinds>(t: &Value<K>) -> usize {
-    sized(t, false)
-}
-
-fn sized<K: Kinds>(t: &Value<K>, as_tree: bool) -> usize {
-    fn go<K: Kinds>(t: &Value<K>, lists: &mut HashMap<usize, usize>, tree: bool) -> usize {
-        with_stack_headroom(|| go_node(t, lists, tree))
+    fn held<K: Kinds>(h: &Held<K>, seen: &mut crate::solver::HashSet<usize>) -> usize {
+        let (hoped, t) = held_parts(h);
+        usize::from(hoped).saturating_add(go(t, seen))
     }
-    fn go_node<K: Kinds>(t: &Value<K>, lists: &mut HashMap<usize, usize>, tree: bool) -> usize {
+    fn go<K: Kinds>(t: &Value<K>, seen: &mut crate::solver::HashSet<usize>) -> usize {
         use Value as I;
-        let held = |h: &Held<K>, lists: &mut HashMap<usize, usize>| {
-            let (hoped, t) = held_parts(h);
-            usize::from(hoped).saturating_add(go(t, lists, tree))
-        };
-        1usize.saturating_add(match t {
+        1usize.saturating_add(with_stack_headroom(|| match t {
             I::HashWithKeys { keys, rest, .. } => {
-                let ks = match lists.get(&keys.addr()) {
-                    Some(n) => if tree { *n } else { 0 },
-                    None => {
-                        let n: usize = keys.iter().filter_map(|(_, h)| h.as_ref()).map(|h| held(h, lists)).fold(0, usize::saturating_add);
-                        lists.insert(keys.addr(), n);
-                        n
-                    }
-                };
-                ks.saturating_add(rest.as_ref().map_or(0, |r| held(&r.key, lists).saturating_add(held(&r.value, lists))))
+                let ks = if seen.insert(keys.addr()) { keys.iter().filter_map(|(_, h)| h.as_ref()).map(|h| held(h, seen)).fold(0, usize::saturating_add) } else { 0 };
+                ks.saturating_add(rest.as_ref().map_or(0, |r| held(&r.key, seen).saturating_add(held(&r.value, seen))))
             }
-            I::Sequence(s) => match lists.get(&s.slots().addr()) {
-                Some(n) => if tree { *n } else { 0 },
-                None => {
-                    let n = s.slots().iter().map(|h| held(h, lists)).fold(0, usize::saturating_add);
-                    lists.insert(s.slots().addr(), n);
-                    n
-                }
-            },
-            I::Optional(x) | I::Hopefully(x) | I::Open(x) => go(x, lists, tree),
-            I::Union(arms) => arms.iter().map(|a| go(a, lists, tree)).fold(0, usize::saturating_add),
-            I::Rec(r) => match lists.get(&r.defs().addr()) {
-                Some(n) => if tree { *n } else { 0 },
-                None => {
-                    let n = r.defs().iter().map(|d| go(d, lists, tree)).fold(0, usize::saturating_add);
-                    lists.insert(r.defs().addr(), n);
-                    n
-                }
-            },
+            I::Sequence(s) if seen.insert(s.slots().addr()) => s.slots().iter().map(|h| held(h, seen)).fold(0, usize::saturating_add),
+            I::Optional(x) | I::Hopefully(x) | I::Open(x) => go(x, seen),
+            I::Union(arms) => arms.iter().map(|a| go(a, seen)).fold(0, usize::saturating_add),
+            I::Rec(r) if seen.insert(r.defs().addr()) => r.defs().iter().map(|d| go(d, seen)).fold(0, usize::saturating_add),
             _ => 0,
-        })
+        }))
     }
-    go(t, &mut HashMap::default(), as_tree)
+    go(t, &mut Default::default())
 }
 
 /// A sequence's layout as the solver reads one: past its slots is exact.

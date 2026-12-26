@@ -286,7 +286,7 @@ pub struct PluginDiagnostic {
 /// the two would force shims (lift `my` past the package "scope", merge
 /// buckets in the outline).
 ///
-/// Written through `OpenSections`, read through `namespace_range_at`.
+/// Written through `OpenSections`, read through `Nested::at`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NamespaceRange {
     pub namespace: String,
@@ -303,41 +303,11 @@ pub enum SectionKind {
     Block,
 }
 
-/// The section in force at `point`: the innermost containing one — the
-/// latest-starting, and on a tie the narrower. `None` outside every
-/// section. The one lookup over a namespace lane, for the model and both
-/// builders alike.
-pub fn namespace_range_at(ranges: &[NamespaceRange], point: Point) -> Option<&NamespaceRange> {
-    ranges
-        .iter()
-        .filter(|r| contains_point(&r.span, point))
-        .max_by_key(|r| (r.span.start, std::cmp::Reverse(r.span.end)))
-}
-
 /// Orders spans that hold one point innermost first: the latest start, then
 /// the earliest end. Nested spans order by containment whatever their size
 /// in rows, so two spans ending on one row never tie.
 pub fn inner_first(span: &Span) -> (std::cmp::Reverse<Point>, Point) {
     (std::cmp::Reverse(span.start), span.end)
-}
-
-/// The innermost scope containing `point`, over a bare slice — the one
-/// answer for the model (`FileAnalysis::scope_at`), the use-map and the
-/// builder alike. Containment, not size: the latest-starting scope, then
-/// the earliest-ending, then the deeper one for an identical span — the
-/// same rule `namespace_range_at` reads its lane by.
-pub fn innermost_scope_at(scopes: &[Scope], point: Point) -> Option<ScopeId> {
-    scopes
-        .iter()
-        .filter(|s| contains_point(&s.span, point))
-        .max_by(|a, b| {
-            a.span
-                .start
-                .cmp(&b.span.start)
-                .then(b.span.end.cmp(&a.span.end))
-                .then_with(|| scope_depth(scopes, a.id).cmp(&scope_depth(scopes, b.id)))
-        })
-        .map(|s| s.id)
 }
 
 /// The callable whose body is `from` or encloses it: the first scope up the
@@ -394,22 +364,21 @@ impl OpenSections {
     /// behind keeps that region's end.
     pub fn open_statement(
         &mut self,
-        lane: &mut Vec<NamespaceRange>,
+        lane: &mut Nested<NamespaceRange>,
         namespace: String,
         start: Point,
         region_end: Point,
         depth: usize,
     ) {
         while let Some(running) = self.0.pop_if(|r| r.depth >= depth) {
-            let end = &mut lane[running.lane_index].span.end;
-            *end = (*end).min(start);
+            lane.edit(running.lane_index, |section| section.span.end = section.span.end.min(start));
         }
         self.0.push(RunningSection { depth, lane_index: lane.len() });
         lane.push(NamespaceRange { namespace, span: Span { start, end: region_end }, kind: SectionKind::Statement });
     }
 
     /// A braced form: its block is its section, and it ends nothing.
-    pub fn push_block(lane: &mut Vec<NamespaceRange>, namespace: String, span: Span) {
+    pub fn push_block(lane: &mut Nested<NamespaceRange>, namespace: String, span: Span) {
         lane.push(NamespaceRange { namespace, span, kind: SectionKind::Block });
     }
 }
@@ -689,6 +658,11 @@ impl NameSpellings {
 
     pub fn is_sigil(&self, c: char) -> bool {
         self.sigils.contains(&c)
+    }
+
+    /// `name` as written, and led by each of the language's sigils.
+    pub fn spellings_of(&self, name: &str) -> Vec<String> {
+        std::iter::once(name.to_string()).chain(self.sigils.iter().map(|c| format!("{c}{name}"))).collect()
     }
 
     /// A typed name without its leading sigils: the bare identity token a
@@ -1336,7 +1310,7 @@ pub struct FlowEdge {
     #[serde(default)]
     pub target_token: Option<Span>,
     /// The source expression's span — resolved to a type at query time via
-    /// `expr_type_at_span`, and the value-provenance anchor.
+    /// `expr_type_whole`, and the value-provenance anchor.
     pub source: Span,
     pub extraction: Extraction,
     /// A plain assignment to a name the scope ALREADY binds (`$x = …`, never
@@ -1440,10 +1414,21 @@ pub struct VariableRegion {
 /// Where what a test proves of a place holds over `region`. The proof is of
 /// the value the test read, so a write in what ran between that read and the
 /// region (`since`: `$x->isa('A') and $x = f()`) leaves nothing of it, and a
-/// write inside the region ends it there. `disturbed` answers the earliest
-/// write of the place in a span.
-pub fn proved_region(region: Span, since: &[Span], disturbed: impl Fn(Span) -> Option<Point>) -> Option<Span> {
-    still_proved(since, &disturbed).then(|| cut_region(region, [disturbed(region)]))?
+/// write inside the region ends it there; but one in an arm of a branch
+/// inside the region never runs before that branch's other arms, so there it
+/// still holds (`paths`). `disturbed` answers the earliest write of the
+/// place in a span.
+pub fn proved_region(region: Span, since: &[Span], paths: &super::Paths, disturbed: impl Fn(Span) -> Option<Point>) -> Vec<Span> {
+    let mut held = Vec::new();
+    let mut left = Vec::from_iter(still_proved(since, &disturbed).then_some(region));
+    while let Some(over) = left.pop() {
+        let cut = disturbed(over);
+        held.extend(cut_region(over, [cut]));
+        if let Some(at) = cut.filter(|at| *at <= over.end) {
+            left.extend(paths.around_write(at, over));
+        }
+    }
+    held
 }
 
 /// Whether nothing that ran `since` a test read a place wrote it.
@@ -1457,7 +1442,7 @@ pub fn still_proved(since: &[Span], disturbed: impl Fn(Span) -> Option<Point>) -
 
 /// The other symbols `sym`'s declaration token minted: the ring
 /// `Symbol::declared_with` links, `sym` left out.
-pub fn declared_together<'s>(symbols: &'s [Symbol], sym: &'s Symbol) -> impl Iterator<Item = &'s Symbol> + 's {
+pub fn declared_together<'s>(symbols: &'s SymbolTable, sym: &'s Symbol) -> impl Iterator<Item = &'s Symbol> + 's {
     let mut at = sym.declared_with;
     let mut left = symbols.len();
     std::iter::from_fn(move || {
@@ -2035,7 +2020,7 @@ pub enum SymbolDetail {
         /// only hash literals write: the keys of what it returns are its
         /// own (`[Sub S]`), stated so a caller in another file answers
         /// without the sub's bag. A cache of the walk's answer, never a
-        /// different one (`FileAnalysis::returned_keys_owner`).
+        /// different one (`FileAnalysis::sub_returned_keys_owner`).
         #[serde(default)]
         returns_own_keys: bool,
     },
@@ -2512,6 +2497,7 @@ impl Ref {
     /// Whether this ref's token can be a macro use: a call left unexpanded,
     /// a bare read (an erased expansion re-mints as one), or a type-position
     /// name. The macro delegation lane applies only to these.
+    #[cfg(feature = "pack-langs")]
     pub fn can_spell_macro_use(&self) -> bool {
         matches!(self.kind, RefKind::FunctionCall { .. } | RefKind::Variable | RefKind::PackageRef)
     }
@@ -2726,10 +2712,6 @@ impl Ref {
         self.binding = Some(RefBinding::Symbol(sym));
     }
 
-    pub fn bind_receiver(&mut self, receiver: FrozenReceiver) {
-        self.binding = Some(RefBinding::Method(receiver));
-    }
-
     pub fn bind_function_package(&mut self, package: String) {
         self.binding = Some(RefBinding::Function { package });
     }
@@ -2763,12 +2745,8 @@ pub struct RefRowSeed {
     /// Retrieval key — `Ref::match_key()`.
     pub key: String,
     pub kind: u8,
-    pub span: Span,
-    pub access: u8,
-    pub flags: u8,
     pub qual_kind: u8,
     pub qual: Option<String>,
-    pub arg_count: Option<i64>,
 }
 
 impl Ref {
@@ -2803,21 +2781,11 @@ impl Ref {
             },
             _ => (0, None),
         };
-        let flags = u8::from(self.folded_from.is_some())
-            | (u8::from(self.resolved_symbol().is_some()) << 1);
         RefRowSeed {
             key: self.match_key(names),
             kind,
-            span: self.span,
-            access: match self.access {
-                AccessKind::Read | AccessKind::Test => 0,
-                AccessKind::Write | AccessKind::WriteIfUnset => 1,
-                AccessKind::Declaration => 2,
-            },
-            flags,
             qual_kind,
             qual,
-            arg_count: self.arg_count.map(|c| c as i64),
         }
     }
 }
@@ -3212,8 +3180,7 @@ pub enum RefKind {
     MethodCall {
         invocant: crate::model::conventions::Invocant,
         /// Span of the invocant node. `resolve_receiver` reads the
-        /// receiver's value at it, and the call spanning it exactly
-        /// (`RefTable::call_spanning`, chain dispatch).
+        /// receiver's value at it.
         invocant_span: Option<Span>,
         /// Span of just the method name (for rename — r.span covers the whole expression).
         method_name_span: Span,

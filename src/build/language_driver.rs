@@ -917,14 +917,11 @@ fn apply_attribute_macros(fa: &mut FileAnalysis, recovered: &[(String, String)])
     let signals = crate::build::plugin::default_plugin_registry().attribute_macro_signals();
     for (class_name, macro_token) in recovered {
         let Some(signal) = signals.get(macro_token) else { continue };
-        for sym in fa.symbols_mut() {
-            if matches!(sym.kind, SymKind::Class)
-                && &sym.name == class_name
-                && !sym.attributes.contains(signal)
-            {
+        fa.edit_symbols(|sym| {
+            if matches!(sym.kind, SymKind::Class) && sym.name == class_name && !sym.attributes.contains(signal) {
                 sym.attributes.push(signal.clone());
             }
-        }
+        });
     }
 }
 
@@ -1085,17 +1082,17 @@ fn stamp_access_regions(fa: &mut FileAnalysis, regions: &[crate::build::cpp_repa
         (o.start.row, o.start.column) <= (i.start.row, i.start.column)
             && (i.end.row, i.end.column) <= (o.end.row, o.end.column)
     };
-    for sym in fa.symbols_mut() {
+    fa.edit_symbols(|sym| {
         if sym.package.is_none() {
-            continue;
+            return;
         }
         let access = regions
             .iter()
-            .filter(|r| contains(&r.span, &sym.span))
+            .filter(|r| contains(&r.span, sym.span))
             .min_by_key(|r| crate::model::file_analysis::inner_first(&r.span))
             .map_or(crate::model::file_analysis::SymbolFlags::empty(), |r| r.access);
         sym.flags.insert(access);
-    }
+    });
 }
 
 /// Emit `TypeName(name) → …` witnesses for the type-alias `#define`s gathered
@@ -1172,6 +1169,8 @@ fn remap_spans(
     let crate::build::query_extract::SkeletonAnalysis {
         // ids, not positions.
         exprs: _,
+        // the transformed text itself, which its byte ranges point into.
+        source: _,
         symbols,
         refs,
         imports: _,
@@ -1266,7 +1265,7 @@ fn remap_spans(
             start,
             end,
             scope: _,
-            invocant,
+            receiver,
             member_op,
             arg_count: _,
             constructs: _,
@@ -1280,11 +1279,11 @@ fn remap_spans(
         for (_, sp) in arg_keys.iter_mut() {
             *sp = rspan(*sp);
         }
-        // The invocant span is consumed via `expr_type_at_span` (member
+        // The invocant span is consumed via `expr_type_whole` (member
         // resolution); the member-op span rides the MethodCall ref. Both
         // die on the spliced line if left in transformed coords.
-        if let Some((sp, _text, _expr)) = invocant {
-            *sp = rspan(*sp);
+        if let Some(recv) = receiver {
+            recv.span = rspan(recv.span);
         }
         if let Some((_op, sp)) = member_op {
             *sp = rspan(*sp);
@@ -1339,7 +1338,7 @@ fn remap_spans(
     for (_, span, _) in class_returns.iter_mut() {
         *span = rspan(*span);
     }
-    // Member writes settle through `expr_type_at_span` on the receiver and an
+    // Member writes settle through `expr_type_whole` on the receiver and an
     // edge to the value's `Expr`, both of which speak original coords.
     for w in member_writes.iter_mut() {
         let crate::build::query_extract::MemberWrite { receiver, member: _, spaces: _, value, value_expr: _, place: _ } = w;
@@ -1357,10 +1356,10 @@ fn remap_spans(
         *receiver = rspan(*receiver);
         *token = rspan(*token);
     }
-    for sc in scopes.iter_mut() {
+    scopes.edit_each(|sc| {
         sc.span.start = r(sc.span.start);
         sc.span.end = r(sc.span.end);
-    }
+    });
     // `#include` path tokens — goto-def on the token is span-keyed.
     for (_, span) in import_sites.iter_mut() {
         *span = rspan(*span);
@@ -1370,9 +1369,7 @@ fn remap_spans(
         row.span = rspan(row.span);
         row.reach = rspan(row.reach);
     }
-    for section in namespace_ranges.iter_mut() {
-        section.span = rspan(section.span);
-    }
+    namespace_ranges.edit_each(|section| section.span = rspan(section.span));
     for region in unreadable.iter_mut() {
         *region = rspan(*region);
     }
@@ -1381,7 +1378,7 @@ fn remap_spans(
     // witness left in transformed coords lands past the original query point
     // and the temporal fold drops it. Remap the witness `.span`, any span-
     // bearing attachment (`Expr`/`BranchArm`), and the same shapes anywhere in
-    // the payload — so `expr_type_at_span` and the temporal ordering all speak
+    // the payload — so `expr_type_whole` and the temporal ordering all speak
     // original coordinates, like refs. Both matches are exhaustive: a new
     // span-bearing shape fails to compile here until it is remapped.
     use crate::model::witnesses::WitnessAttachment;
@@ -1404,6 +1401,7 @@ fn remap_spans(
         | WitnessAttachment::Place(_)
         | WitnessAttachment::PlaceWrites(_)
         | WitnessAttachment::Uses(_)
+        | WitnessAttachment::ComesOut(_)
         | WitnessAttachment::CallableArgs { .. }
         | WitnessAttachment::SlotWrites { .. } => {}
     };

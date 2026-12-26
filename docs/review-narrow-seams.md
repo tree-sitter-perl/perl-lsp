@@ -409,7 +409,7 @@ the decode ratio and rebuild the wall this whole arc exists to avoid.
 `ModuleIndex::unregister_workspace_path` (`registration.rs:692-733`) is a real
 inverse for the Perl workspace tier — `remove_surface`, `all_files`,
 `edges.remove_path_record`, `registered_names` → `all_defs` →
-`rebuild_name_registration` per affected name, with a cache-scan fallback for
+`drop_workspace_candidate` per affected name, with a cache-scan fallback for
 legacy doors. `unregister_file` (`:1248`) is the pack twin. The
 `registered_names` design exists precisely so the inverse is exact under symbol
 eviction (`docs/adr/storage-engine.md`, "Registration inverse under symbol

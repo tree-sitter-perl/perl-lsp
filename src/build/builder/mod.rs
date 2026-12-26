@@ -287,6 +287,22 @@ struct RouteBase {
     on_class: String,
 }
 
+/// An expression that writes parts of a variable.
+struct PartSite<'a> {
+    node: Node<'a>,
+    var_text: String,
+    /// The key writes it makes, by index into `key_writes`.
+    writes: std::ops::Range<usize>,
+}
+
+/// A part write or an edit through the variable `name`, evaluated around a
+/// node, and the ones of other variables further out.
+struct PartWrite {
+    name: String,
+    span: Span,
+    outer: Option<std::rc::Rc<PartWrite>>,
+}
+
 struct Builder<'a> {
     source: &'a [u8],
     /// Every parse this build reads (the main tree and each `s///e`
@@ -294,15 +310,15 @@ struct Builder<'a> {
     /// through `Node::parent`, which rescans from the root.
     syntax: &'a crate::cst::SyntaxForest<'a>,
 
-    scopes: Vec<Scope>,
-    symbols: Vec<Symbol>,
+    scopes: crate::model::file_analysis::Nested<Scope>,
+    symbols: SymbolTable,
     /// Callable symbol → the scope that is its body (`Scope::owner`'s
     /// inverse) and the node declaring it, recorded where the Sub/Method
     /// scope is pushed. The node, not the scope's span: a declaration and
     /// its body can share a span (`try_ok { … }`, whose `sub` the prototype
     /// reparse adds at zero width).
     owner_scope: std::collections::HashMap<SymbolId, (ScopeId, Node<'a>)>,
-    refs: Vec<Ref>,
+    refs: Table<Ref>,
     deferred_var_holds: Vec<DeferredVarHolds>,
     /// Plugin `callback_contracts()`, by the name of the callable each
     /// addresses, with the plugin stating it.
@@ -426,11 +442,6 @@ struct Builder<'a> {
     /// Every sub a glob installs, joined post-walk with the other subs of its
     /// name (`join_glob_installs`).
     glob_installs: Vec<SymbolId>,
-    /// Variable/field declarations by sigiled name, then scope, in walk
-    /// order — the walk-time half of variable visibility, for
-    /// `binding_key_in`. Name first so a lookup borrows the name it is
-    /// given instead of building a key per scope on the chain.
-    var_decls: std::collections::HashMap<String, std::collections::HashMap<ScopeId, Vec<SymbolId>>>,
     /// Names declared via `use constant` (NAME and block forms), per the
     /// enclosing package. A standalone bareword whose text is in this set is
     /// a usage of the constant sub, so it earns a `FunctionCall` ref back to
@@ -524,13 +535,17 @@ struct Builder<'a> {
     /// scope is the nearest one up its arena chain, so no lookup scans
     /// every scope's span.
     scope_opened: Vec<u32>,
+    /// The part writes around each node asked about (`part_writes_around`).
+    written_around: crate::cst::Climbed<Option<std::rc::Rc<PartWrite>>>,
+    /// The scope around each node asked about.
+    scopes_around: crate::cst::Climbed<ScopeId>,
     current_package: Option<String>,
     next_scope_id: u32,
     next_symbol_id: u32,
 
     /// The namespace lane (`FileAnalysis::namespace_ranges`) as the walk
     /// writes it.
-    namespace_ranges: Vec<crate::model::file_analysis::NamespaceRange>,
+    namespace_ranges: crate::model::file_analysis::Nested<crate::model::file_analysis::NamespaceRange>,
     /// The statement-form `package X;` / `class X;` sections still running.
     open_sections: crate::model::file_analysis::OpenSections,
     /// The end of each `{ … }` block enclosing the walk: the regions a
@@ -604,7 +619,7 @@ struct Builder<'a> {
     /// Plugin-declared projection-group members: accessor methods whose
     /// names derive from an attr (`predicate => has_x`). Flushed into
     /// `FileAnalysis.attr_accessors`.
-    attr_projections: Vec<crate::model::file_analysis::AttrProjection>,
+    attr_projections: crate::model::file_analysis::AttrProjections,
 
     /// Places whose escape is already recorded as an open-switching
     /// `KeyWrite`, with the scopes it is recorded in (walk-local dedup: one
@@ -615,9 +630,19 @@ struct Builder<'a> {
     /// escapes at and below it (`place_rewritten`).
     escape_recorded:
         std::collections::HashMap<crate::model::file_analysis::Binding, std::collections::HashMap<Vec<crate::model::file_analysis::WriteKey>, Vec<crate::model::file_analysis::ScopeId>>>,
+    /// The answer of `statement_run_before` past each node a read climbed,
+    /// so a read under a deep `elsif` ladder climbs only what none before it
+    /// did. **Build-only**.
+    run_before: std::cell::RefCell<std::collections::HashMap<crate::cst::NodeId, Option<Span>>>,
     /// The control document's roles per construct node, read on first use
     /// (`control::ControlRoles`).
     control_roles: std::cell::OnceCell<control::ControlRoles<'a>>,
+    /// What each block's early exits leave holding below them, at each of its
+    /// statements.
+    past_exits: std::cell::RefCell<std::collections::HashMap<crate::cst::NodeId, demand::Exits<'a>>>,
+    /// What the edits of `@_` have taken before each statement of a callable's
+    /// body.
+    taken_before: std::cell::RefCell<std::collections::HashMap<crate::cst::NodeId, std::collections::HashMap<usize, Option<visit_calls::ArgsTaken>>>>,
     /// The node each of `flow_edges` writes through, in step with it
     /// (`push_flow_edge` is the one writer): where a rebind cuts is where
     /// control goes on past that node.
@@ -627,12 +652,15 @@ struct Builder<'a> {
     /// copy (`f($h)`, `$o->{k} = $h`, `\$h`, a string eval naming it):
     /// their alias group (`aliases.rs`) stays open.
     whole_escapes: std::collections::HashSet<crate::model::file_analysis::Binding>,
-    /// Each plain copy of a lexical into a lexical (`my $r = $h`), with the
-    /// escape it recorded, if it was the first.
+    /// Each plain copy of a lexical into a lexical (`my $r = $h`).
     lexical_copies: Vec<aliases::LexicalCopy<'a>>,
     /// Each plain copy of a value under a lexical into a lexical
-    /// (`my $o = $args{options}`), with the escape it recorded.
+    /// (`my $o = $args{options}`).
     place_copies: Vec<aliases::PlaceCopy<'a>>,
+    /// The escapes each copy recorded (`key_writes` indices), by the node of
+    /// the name written: of what it copies, where they were the first, and
+    /// of the name itself where the copy is an assignment's value.
+    copy_escapes: std::collections::HashMap<usize, Vec<usize>>,
     /// Places under a lexical whose value is copied out to anything but a
     /// lexical (`f($args{options})`), by the place copied.
     other_copy_outs: std::collections::HashSet<EscapedPlace>,
@@ -664,10 +692,10 @@ struct Builder<'a> {
     /// Flushed into `FileAnalysis.key_writes`.
     key_writes: Vec<crate::model::file_analysis::KeyWrite>,
 
-    /// The expression making each part write and the variable it writes:
+    /// The expression making each part write and what it writes:
     /// `assemble_joins` plans a join past every construct holding one, as
     /// for a rebind.
-    part_writes: Vec<(Node<'a>, String)>,
+    part_writes: Vec<PartSite<'a>>,
     /// What each `local` of an element gives back where its block is left:
     /// the code in the block that leaves it, the variable written and where
     /// that lands (`Builder::lay_restored_elements`).
@@ -790,6 +818,9 @@ struct Builder<'a> {
     /// the walk reaches the outer element first, so the pair is bound once
     /// both refs exist (`bind_element_value_keys`). **Build-only**.
     element_key_refs: std::collections::HashMap<usize, usize>,
+    /// Where each variable read for one named slot of its hash stands, and
+    /// the slot (`Mentions`).
+    keyed_reads: Vec<(tree_sitter::Point, String)>,
     element_value_keys: Vec<(usize, usize)>,
 
     /// Each hash literal stored as the value of a key, with the key that
@@ -848,7 +879,7 @@ struct Builder<'a> {
     untaken_proofs: Vec<narrowing::UntakenProof>,
     guard_seeds: Vec<narrowing::GuardSeed<'a>>,
     /// Each arm a test narrows, by the place it narrows there.
-    narrowed_arms: std::collections::HashSet<(Place, Span)>,
+    narrowed_arms: crate::model::file_analysis::HeldRegions<Place>,
 
     /// Recognized guard conditions, for the redundant/contradictory-guard
     /// diagnostics (D3/D4). Recorded alongside narrowing emission; moved into
@@ -981,28 +1012,20 @@ pub(crate) struct SlotWriteSite {
     pub(crate) receiver: Option<crate::model::witnesses::WitnessAttachment>,
 }
 
-/// The callables this file declares and the keys it declares per input
-/// owner, read off the symbol table as it grows. A scan of every symbol per
-/// call made a file's build quadratic in its calls.
+/// The keys this file declares per input owner, read off the symbol table
+/// as it grows.
 #[derive(Default)]
 pub(crate) struct InputIndex {
-    /// How many symbols each half has read. The callables are read as the
-    /// walk asks; the keys under the registration and alias counts their
-    /// owners were read with, and a later count re-reads every owner.
-    callables_seen: usize,
+    /// How many symbols it has read, under the registration and alias
+    /// counts their owners were read with: a later count re-reads every
+    /// owner.
     keys_seen: usize,
     adoptions: (usize, usize),
-    /// Each sub and method name's declarations, in symbol order.
-    callables: std::collections::HashMap<String, Vec<SymbolId>>,
     /// Each owner's declared key names, the owner as `as_registered` reads it.
     keys: std::collections::HashMap<HashKeyOwner, std::collections::HashSet<String>>,
 }
 
 impl InputIndex {
-    /// The subs and methods named `name`, in symbol order.
-    pub(crate) fn callables_named(&self, name: &str) -> &[SymbolId] {
-        self.callables.get(name).map_or(&[], Vec::as_slice)
-    }
     pub(crate) fn declares_keys_of(&self, owner: &HashKeyOwner) -> bool {
         self.keys.contains_key(owner)
     }

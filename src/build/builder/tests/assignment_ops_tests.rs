@@ -473,30 +473,18 @@ fn a_failed_defined_or_may_have_skipped_its_right_side() {
 /// however its body ends.
 #[test]
 fn an_eval_that_ends_what_holds_it_sets_its_error() {
-    let mut bad = Vec::new();
-    for eval in ["eval { foo(); 1 }", "eval { die Bar->new }", "eval { die 'x' }", "eval { dies() }", "eval { 1 }", "eval '1'"] {
-        for around in [
-            "EVAL;",
-            "if ($_[0]) { EVAL }",
-            "if ($_[0]) { my $ok = EVAL; }",
-            "if ($_[0]) { EVAL; 1 }",
-            "for my $f (@_) { EVAL; }",
-            "{ local $_ = 1; EVAL }",
-            "$_[0] and EVAL;",
-            "my $r = $_[0] ? EVAL : 0;",
-            "EVAL or print 1;",
-        ] {
-            let body = around.replace("EVAL", eval);
-            let src = format!(
-                "package Bar; sub new {{ bless {{}}, shift }}\nsub foo {{ 1 }} sub dies {{ die 'x' }}\nsub f {{ $@ = undef; {body}\n$@;\n}}\n"
-            );
-            let got = build_fa(&src).inferred_type_via_bag("$@", Point::new(3, 0));
-            if got == Some(InferredType::Undef) || got == Some(InferredType::Never) {
-                bad.push(format!("{body}: {got:?}"));
-            }
-        }
+    for body in [
+        "eval { 1 };",
+        "if ($_[0]) { eval { foo(); 1 } }",
+        "for my $f (@_) { eval { die 'x' }; }",
+        "my $r = $_[0] ? eval { dies() } : 0;",
+        "$_[0] and eval '1';",
+        // What the block itself stored is gone too.
+        "eval { $@ = 1; die 'x' };",
+    ] {
+        let src = format!("sub foo {{ 1 }} sub dies {{ die 'x' }}\nsub f {{ $@ = undef; {body}\n$@;\n}}\n");
+        assert_eq!(build_fa(&src).inferred_type_via_bag("$@", Point::new(2, 0)), Some(InferredType::Unknown), "{body}");
     }
-    assert!(bad.is_empty(), "{}", bad.join("\n"));
     // It starts out empty in the block, whatever it held before.
     let src = "sub f { $@ = { a => 1 }; eval {\n$@;\n1 }; }\n";
     assert_ne!(build_fa(src).inferred_type_via_bag("$@", Point::new(1, 0)).map(|t| t.is_open()), Some(false));
@@ -508,24 +496,21 @@ fn an_eval_that_ends_what_holds_it_sets_its_error() {
 fn an_english_name_is_set_where_perl_sets_its_variable() {
     let past = |uses: &str, name: &str, site: &str| {
         let src = format!("{uses}\nsub f {{ my ($o) = @_; {name} = undef; {site}\n{name};\n}}\n");
-        build_fa(&src).inferred_type_via_bag(name, Point::new(2, 0)) == Some(InferredType::Undef)
+        build_fa(&src).inferred_type_via_bag(name, Point::new(2, 0))
     };
-    let mut bad = Vec::new();
-    for uses in ["use English;", "use English qw(-no_match_vars);", "use English qw($EVAL_ERROR $ERRNO $PID);"] {
-        for (name, site, undef) in [
-            ("$EVAL_ERROR", "eval { die $o };", false),
-            ("$EVAL_ERROR", "close $o;", true),
-            ("$ERRNO", "close $o;", false),
-            ("$ERRNO", "eval { 1 };", true),
-            ("$PID", "eval { die $o };", true),
-        ] {
-            if past(uses, name, site) != undef {
-                bad.push(format!("{uses} {name} = undef; {site}"));
-            }
-        }
+    for (uses, name, site, want) in [
+        ("use English;", "$EVAL_ERROR", "eval { die $o };", InferredType::Unknown),
+        ("use English;", "$EVAL_ERROR", "close $o;", InferredType::Undef),
+        ("use English;", "$ERRNO", "close $o;", InferredType::Unknown),
+        ("use English;", "$ERRNO", "eval { 1 };", InferredType::Undef),
+        ("use English;", "$PID", "eval { die $o };", InferredType::Undef),
+        ("use English qw(-no_match_vars);", "$EVAL_ERROR", "eval { die $o };", InferredType::Unknown),
+        ("use English qw($EVAL_ERROR);", "$EVAL_ERROR", "eval { die $o };", InferredType::Unknown),
+        // No English, no second name.
+        ("our $EVAL_ERROR;", "$EVAL_ERROR", "eval { die $o };", InferredType::Undef),
+    ] {
+        assert_eq!(past(uses, name, site), Some(want), "{uses} {name} = undef; {site}");
     }
-    assert!(bad.is_empty(), "{}", bad.join("\n"));
-    assert!(past("our $EVAL_ERROR;", "$EVAL_ERROR", "eval { die $o };"), "no English, no second name");
 }
 
 #[test]

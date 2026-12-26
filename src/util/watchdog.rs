@@ -61,9 +61,18 @@ fn install_term_handler() {
 }
 
 fn rss_kb() -> Option<u64> {
+    status_kb("VmRSS:")
+}
+
+/// The most memory the process has held at once.
+pub(super) fn peak_rss_kb() -> Option<u64> {
+    status_kb("VmHWM:")
+}
+
+fn status_kb(field: &str) -> Option<u64> {
     let s = std::fs::read_to_string("/proc/self/status").ok()?;
     s.lines()
-        .find_map(|l| l.strip_prefix("VmRSS:"))
+        .find_map(|l| l.strip_prefix(field))
         .and_then(|v| v.split_whitespace().next()?.parse().ok())
 }
 

@@ -302,13 +302,18 @@ impl ModuleIndex {
         crate::util::ghost_stats::count("demand.wait");
         crate::util::ghost_stats::timed("demand.waited", || {
             self.core.ask([ask.clone()]);
-            // A one-shot run also waits for what the landed file asked for in
-            // turn: each landing moves the epoch the memos are kept under, so
-            // one that lands behind the reader empties them wherever it
-            // happens to be, and two runs do different work.
-            self.wait_on_resolver(|| self.core.asked_now(&ask) && (!one_shot || self.resolver_idle()));
+            self.wait_on_resolver(|| self.read_may_resume(&ask, one_shot));
         });
         true
+    }
+
+    /// Whether a read that asked for `ask` has what it waits for: its answer
+    /// and, in a one-shot run, what the landed file asked for in turn. Each
+    /// landing moves the epoch the memos are kept under, so one that lands
+    /// behind the reader empties them wherever it happens to be, and two
+    /// runs do different work.
+    pub(super) fn read_may_resume(&self, ask: &crate::build::dependency_map::Ask, one_shot: bool) -> bool {
+        self.core.asked_now(ask) && (!one_shot || self.resolver_idle())
     }
 
     /// Block until `done` holds; the resolver notifies after every answer
@@ -562,7 +567,7 @@ impl ModuleIndex {
     pub fn get_return_type_cached(&self, func_name: &str) -> Option<InferredType> {
         use crate::model::file_analysis::CrossFileLookup;
         let modules = self.core.edges.names.get(func_name)?;
-        for module_name in modules.value() {
+        for module_name in modules.iter() {
             if let Some(cached) = self.get_cached(module_name, Acquire::Land) {
                 // `sub_return_type_local` walks symbols AND resolves through
                 // the bag — two evictable axes, take the whole view.
@@ -590,18 +595,22 @@ impl ModuleIndex {
                 .iter()
                 .any(|c| c.analysis.export_surface_with_index(m, self).exports(func_name))
         };
-        // A bucket member exporting the name through an inherited `import`
-        // is reached from the lender below, so its own lists answer here.
-        let lists = |m: &str| {
-            self.def_candidates(m, Acquire::Land)
-                .iter()
-                .any(|c| c.analysis.listed_export_surface_with_index(self).exports(func_name))
-        };
-        let mut result: Vec<String> = Vec::new();
+        // A file lists its exports for every package it declares and is filed
+        // once, so each file of the bucket answers for all its names. One
+        // exporting the name through an inherited `import` is reached from
+        // the lender below, so its own lists answer here.
+        let mut read: std::collections::HashSet<*const CachedModule> = Default::default();
+        let mut listing: std::collections::BTreeSet<String> = Default::default();
         for m in self.modules_with_symbol(func_name) {
-            if !lists(&m) {
-                continue;
+            for c in self.def_candidates(&m, Acquire::Land) {
+                if read.insert(Arc::as_ptr(&c)) && c.analysis.listed_export_surface_with_index(self).exports(func_name) {
+                    listing.insert(m.clone());
+                    listing.extend(self.core.candidate_names(&c.path));
+                }
             }
+        }
+        let mut result: Vec<String> = Vec::new();
+        for m in listing {
             // A descendant lends `m`'s lists only through an `import` `m`
             // declares itself; one lending an ancestor's lists is found from
             // that ancestor, which lists the name and so is in this bucket.
@@ -637,12 +646,7 @@ impl ModuleIndex {
     /// picking which specific symbols matter to them.
     pub fn modules_with_symbol(&self, name: &str) -> Vec<String> {
         match self.core.edges.names.get(name) {
-            Some(bucket) => {
-                // Unique by construction; sort only, for a stable order.
-                let mut result = bucket.as_slice().to_vec();
-                result.sort();
-                result
-            }
+            Some(bucket) => bucket.to_vec(),
             None => Vec::new(),
         }
     }

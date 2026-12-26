@@ -87,32 +87,46 @@ lookups (`find_method_return_type` / `query_sub_return_type`)
 when no explicit invocant is supplied, so introspection queries
 on the symbol still answer the fluent-writer arm.
 
-### `UnionOnArgs` picks the first guard, joining its arms; `None` falls through Any → Empty
+### `UnionOnArgs` picks by the call's count, joining the arms it may take
 
-Per-call-site dispatch is strict: a concrete `q.arity_hint` runs
-through the branches in declaration order, and the first guard that
-admits it is the band. Every arm under that same guard can return at
-that arity (`return undef unless $h; return join …` after one arity
-exit), so they join: an `undef` arm (`return;`, `return undef`,
-`return ()`, minted as `Concrete(Undef)`) makes the rest `Optional`,
-and an arm that does not type leaves the band with no answer. A broader
-guard further down is a fall-through the band's arms already left by, so
-it does not join.
-`Empty` matches `Some(0)` only; `AtLeast(N)` matches `Some(h ≥
-N)`; `Any` matches anything concrete; `None` matches none of the
-above directly.
+`ArgCount` says how many values the asking call passes: `Exactly(n)`,
+`AtLeast(n)` past a list nothing measured (`f(1, @_)` is at least one), or
+`NoCall`. The last two are different questions. A call of unknown count may
+take any branch from `n` up; no call takes none of them.
 
-A `None` hint arrives from sym introspection (`--dump-package`,
-class-keyed cross-file lookup with no specific call site). The
-union resolves it by preferring `Any` (the catch-all default),
-falling back to `Empty` (the conventional primary for getter +
-writer pairs). Without this, a writer's per-Symbol UnionOnArgs
-would be unmatched at a `None` hint and the query would silently
-return None — sym introspection would lose its answer.
+Dispatch is strict: `Exactly(n)` runs through the branches in declaration
+order, and the first guard that admits it is the band. Every arm under
+that same guard can return at that arity (`return undef unless $h; return
+join …` after one arity exit), so they join: an `undef` arm (`return;`,
+`return undef`, `return ()`, minted as `Concrete(Undef)`) makes the rest
+`Optional`, and an arm that does not type leaves the band with no answer.
+A broader guard further down is a fall-through the band's arms already
+left by, so it does not join.
 
-`symbol_return_type_stated` further defaults `arity_hint` from
-`params.len()` when the caller doesn't pin one, so a writer at
-its native arity finds its own arm.
+`AtLeast(n)` takes the band of every count from `n` up and joins them
+(`ArgCount::picked`): `sub e { return 1 unless @_; return [] }` read
+through `e(@_)` is a number or an array ref. Which guard comes first
+changes only at a guard's own bound, so only those counts are tried. A
+band that has no answer leaves the join open beside the rest. Taking one
+band there is wrong twice over: it drops a value the call can give, and in
+`sub d { return 1 unless @_; return d(@_) }` it leaves only the call
+itself, which reads as `never`.
+
+A method's object is in the callee's `@_` beside what the call writes, so
+the count a guard is matched against is the call's own plus one when it has
+a receiver (`ArgCount::with_object`, applied at the one place guards are
+picked). Whether a sub is a method is never asked: `$o->f` and `R::f($o)`
+both pass one value, and a guard counts values. An `ArgCount` anywhere else
+leaves the object out, as the call is written.
+
+`NoCall` is sym introspection (`--dump-package`, class-keyed cross-file
+lookup with no specific call site). The union resolves it by preferring
+`Any` (the catch-all default), falling back to the arm of the call that
+passes nothing or its object alone (`ArgGuard::takes_a_bare_call`, the
+conventional primary for getter + writer pairs), so introspection keeps an
+answer. A union of one arm (a synthesized writer's own symbol) answers it. A
+sub's parameters say nothing of the count: `my $self = shift; return
+$self->{path} unless @_; …; return $self` lists one and takes two.
 
 ### `Operator(RowOf(_))` evaluates to the value-side parametric
 
@@ -136,15 +150,15 @@ A sub told apart by its argument count still reads only its own arms.
 ### Class-scoped union via `publish_class_accessor_union`
 
 When two symbols with the same name carry distinct per-arity
-returns (Mojo getter + writer at arities 0 and 1), per-Symbol
+returns (Mojo getter + writer), per-Symbol
 attachments aren't enough — class-keyed lookups
 (`Member{package, name}`) need to disambiguate. The helper
 emits one multi-arm `UnionOnArgs` on the class slot:
 
 ```
 publish_class_accessor_union("level", vec![
-    (Empty,        Concrete(String)),    // getter default
-    (AtLeast(1),   Receiver),            // fluent writer
+    (READER,   Concrete(String)),    // the object alone
+    (WRITER,   Receiver),            // a value too: fluent
 ])
 ```
 
@@ -296,6 +310,17 @@ states, exactly as before.
   parameters (`@rest`, `%opts`) are not minted (`TODO(slurpy-parameter)`:
   a `Tail` read of `@_`), nor is a write that reaches the caller's
   variable through an element of `@_`.
+- **The receiver is asked, never spelled.** `$_[0]->m`, `shift->m` and
+  completion after either ask what `@_` holds at that point with an object
+  of the enclosing class passed first (`query_front_argument`), and take its
+  first slot. So the object answers until something moves the front, on one
+  path or all, and a body's `$_[0]` after its `shift` is the first argument.
+  A `splice` written at offset 0 with a literal length is the shifts and the
+  `unshift` it stands for; one past the front leaves the slots before its
+  literal offset (`WriteKey::Insert`), and a computed offset opens the list.
+- **A parameter sits at its argument's place.** `my (undef, $x) = @_`,
+  `shift; my $x = shift` and `$_[1]` each leave a nameless `$` where nothing
+  names the argument, as `sub f ($, $x)` does.
 - **`@_` is an array.** The window is what the call leaves in it at the
   sub's entry, once. A bare `shift` or `pop`, `push @_`, `unshift @_`,
   `splice @_`, `@_ = (…)` and `$_[1] = …` are writes of it like any other
@@ -358,17 +383,19 @@ set is closed: there is one arm type, and a demand the set lacks is no arm.
 Arity guards read the same conditions (`Builder::arity_branch_at`): the
 innermost one in force that tests the argument count, so an early
 `return X unless @_;` guards the rest of the body as `AtLeast(1)`.
-A guard tests what is left of `@_`, and a band counts the arguments past
-the invocant, so each `shift` of `@_` that runs on every path before the
-guard (none under a branch, loop, modifier, ternary, the right side of a
-short-circuit or a nested sub) beyond the invocant's moves the band up by
-one: `my ($self, $name) = (shift, shift); return … unless @_` is
-`Exact(1)`.
+A guard tests what is left of `@_`, and a band counts what the call put
+there, a method's object included. So each value taken off `@_`
+(`Builder::args_taken`: `shift`, `pop`, a `splice` of literal offset and
+length) on every path before the guard (none under a branch, loop, modifier,
+ternary, the right side of a short-circuit or a nested sub) moves the band up
+by one, and each value added moves it down; an edit of unknown length leaves
+no band. Taking from an empty `@_` leaves it empty, so
+`my $self = shift; return … unless @_` is `AtMost(1)`.
 
 A call's `arity_hint` is the length of the list it passes, measured where
 the call is read: a spread argument (`f(@pair)`, `f(%h)`) gives its values
-when its list is exact, and leaves the arity unknown otherwise — never a
-guess. `@_` is one more such list, passed by `f(@_)` and by a call by sigil
+when its list is exact, and otherwise leaves the values before it as the
+least the call passes (`ArgCount::AtLeast`), never a guess. `@_` is one more such list, passed by `f(@_)` and by a call by sigil
 with no parentheses (`&f;`, `goto &f`). The build mints it as
 `CallArg::Window` (the syntax fact: this entry is the callable's own
 argument array); under the call that entered that callable its length is

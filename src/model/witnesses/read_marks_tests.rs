@@ -20,7 +20,7 @@ fn class(name: &str) -> Option<InferredType> {
 #[derive(Default, Clone)]
 struct Ask {
     receiver: Option<InferredType>,
-    arity: Option<u32>,
+    arity: ArgCount,
     demand: Option<CallDemand>,
     args: Option<Vec<InferredType>>,
 }
@@ -42,7 +42,7 @@ fn traced(fa: &FileAnalysis, class: &str, name: &str, ask: Ask) -> (ReducedValue
     let att = WitnessAttachment::returns_of(class.to_string(), name.to_string());
     let q = ReducerQuery::new(&att, Some(&ctx)).with_receiver(ask.receiver).with_arity(ask.arity).with_demand(ask.demand);
     let q = match ask.args {
-        Some(args) => q.with_args({ let n = args.len() as u32; CallArgs::passed(args, Some(n)) }),
+        Some(args) => q.with_args({ let n = args.len() as u32; CallArgs::passed(args, ArgCount::Exactly(n)) }),
         None => q,
     };
     let (value, effect) = ReducerRegistry::with_defaults().query_traced(&fa.witnesses, &q);
@@ -215,7 +215,7 @@ fn fuzz_recorded_reads_cover_every_binder_an_answer_turns_on() {
         for owner in ["C", "D"] {
             for name in names {
                 for receiver in [None, class("C"), class("D")] {
-                    for arity in [None, Some(0), Some(1)] {
+                    for arity in [ArgCount::NoCall, ArgCount::Exactly(0), ArgCount::Exactly(1)] {
                         for demand in [None, Some(CallDemand::Scalar), Some(CallDemand::List)] {
                             for args in [None, Some(Vec::new()), Some(vec![InferredType::String])] {
                                 traced(&fa, owner, name, Ask { receiver: receiver.clone(), arity, demand, args });
@@ -259,7 +259,7 @@ fn a_memo_answer_is_the_fresh_answer_in_any_ask_order() {
         package D;\nour @ISA = ('C');\n1;\n";
     let fa = analyze(SRC);
     let _scope = super::registry::FoldMemoScope::enter();
-    for arity in [Some(0), Some(1), None] {
+    for arity in [ArgCount::Exactly(0), ArgCount::Exactly(1), ArgCount::NoCall] {
         let ctx = fa.bag_context(None);
         let att = WitnessAttachment::returns_of("D".to_string(), "cursor".to_string());
         let q = ReducerQuery::new(&att, Some(&ctx)).with_arity(arity);
@@ -271,10 +271,10 @@ fn a_memo_answer_is_the_fresh_answer_in_any_ask_order() {
 
 #[test]
 fn fuzz_a_memo_answer_is_the_fresh_answer_in_any_ask_order() {
-    memo_answers_are_fresh(&[None, Some(0), Some(1)], true);
+    memo_answers_are_fresh(&[ArgCount::NoCall, ArgCount::Exactly(0), ArgCount::Exactly(1)], true);
 }
 
-fn memo_answers_are_fresh(arities: &[Option<u32>], every_args: bool) {
+fn memo_answers_are_fresh(arities: &[ArgCount], every_args: bool) {
     const SRC: &str = "package C;\n\
         sub new { my $class = shift; return bless {}, $class }\n\
         sub build { my $self = shift; return C->new }\n\
@@ -291,7 +291,7 @@ fn memo_answers_are_fresh(arities: &[Option<u32>], every_args: bool) {
         let att = WitnessAttachment::returns_of(class.to_string(), name.to_string());
         let q = ReducerQuery::new(&att, Some(&ctx)).with_receiver(ask.receiver.clone()).with_arity(ask.arity).with_demand(ask.demand);
         let q = match ask.args.clone() {
-            Some(args) => q.with_args({ let n = args.len() as u32; CallArgs::passed(args, Some(n)) }),
+            Some(args) => q.with_args({ let n = args.len() as u32; CallArgs::passed(args, ArgCount::Exactly(n)) }),
             None => q,
         };
         let (v, mut e) = ReducerRegistry::with_defaults().query_traced(&fa.witnesses, &q);

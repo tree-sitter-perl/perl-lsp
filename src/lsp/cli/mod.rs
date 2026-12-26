@@ -172,7 +172,7 @@ pub(crate) fn cli_lang_analyze(file: &str) {
         fa = driver.analyze_with_path(&src, Some(std::path::Path::new(path)));
     }
     println!("# {file} [{}] — {} symbols", driver.id(), fa.symbols().len());
-    for s in fa.symbols() {
+    for s in fa.symbols().every() {
         let pkg = s.package.as_deref().unwrap_or("");
         let name = crate::model::conventions::join_qualified(pkg, &s.name, fa.names().sep().unwrap_or_default());
         println!(

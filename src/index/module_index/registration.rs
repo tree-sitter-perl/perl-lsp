@@ -529,15 +529,14 @@ impl ModuleIndex {
         // candidate paths through `cached_by_path`, and packageless files
         // (Mojolicious::Lite entrypoints) exist ONLY here.
         self.core.all_files.insert(cached.path.clone(), cached.clone());
-        // A whole copy: the feed inside the rebuild records its name list.
+        // A whole copy: the feed inside the adoption records its name list.
         self.adopt_workspace_candidate(cached, names, prev);
         sd
     }
 
     /// Adopt `cached` as a definition candidate for every package name it
-    /// declares (`names`, extracted from the WHOLE analysis pre-strip), then
-    /// rebuild the name-keyed registrations for every affected name — the
-    /// declared set plus any a previous registration of the same path
+    /// declares (`names`, extracted from the WHOLE analysis pre-strip), and
+    /// take it back from every name a previous registration of the same path
     /// declared and this one dropped (`prev`, what recording `names`
     /// replaced). Perl's package relation is
     /// name → MANY files (a package reopens anywhere), so the candidate
@@ -549,60 +548,44 @@ impl ModuleIndex {
         names: Vec<(String, bool)>,
         prev: Option<Vec<(String, bool)>>,
     ) {
-        let mut affected: Vec<String> = names.iter().map(|(n, _)| n.clone()).collect();
-        for (n, _) in prev.into_iter().flatten() {
-            if !affected.contains(&n) {
-                // Declared before, dropped now: the rebuild below sheds it.
-                if let Some(mut v) = self.core.all_defs.get_mut(&n) {
-                    v.remove_path(&cached.path);
-                }
-                self.core.all_defs.remove_if(&n, |_, v| v.is_empty());
-                affected.push(n);
-            }
+        let kept: std::collections::HashSet<&str> = names.iter().map(|(n, _)| n.as_str()).collect();
+        for (dropped, _) in prev.iter().flatten().filter(|(n, _)| !kept.contains(n.as_str())) {
+            self.drop_workspace_candidate(dropped, &cached.path);
         }
         for (name, _) in &names {
-            let mut v = self.core.all_defs.entry(name.clone()).or_default();
-            v.upsert(cached.clone());
+            self.core.all_defs.entry(name.clone()).or_default().upsert(cached.clone());
         }
-        for name in &affected {
-            self.rebuild_name_registration(name);
+        for (name, _) in &names {
+            self.core.edges.feed(name, &cached.path, &cached.analysis, super::FiledUnder::EachPackage);
+            // `get_cached` answers can move here without a registration-gen
+            // mint — the enrichment epoch must move too.
+            self.core.note_shape_change();
+            self.workspace_modules.insert(name.to_string(), ());
+            self.core.settle_slot(name, &cached);
         }
     }
 
-    /// Recompute everything keyed on `name` from the CURRENT candidate set:
-    /// the edge feeds (purge, then one feed per candidate — a sibling
-    /// file's edges survive any one file's re-registration by
-    /// construction), the name-keyed cache winner (`best_candidate`:
-    /// order-independent, smallest-path tie-break), and the workspace-name
-    /// mark. With no candidates left, a workspace-owned slot empties; an
-    /// occupant the workspace never owned (the @INC tier) is left alone.
-    /// Evicted candidates replay their name feeds from the per-path records.
-    fn rebuild_name_registration(&self, name: &str) {
-        // `get_cached` answers can move here without a registration-gen
-        // mint — the enrichment epoch must move too.
+    /// A workspace file no longer declares `name`: take back its candidacy
+    /// and its edges there, and give the slot to a survivor if it held it.
+    /// With no candidates left a workspace-owned slot empties; an occupant the
+    /// workspace never owned (the @INC tier) is left alone.
+    fn drop_workspace_candidate(&self, name: &str, path: &crate::util::canonical_path::CanonicalPath) {
         self.core.note_shape_change();
-        let cands: Vec<Arc<CachedModule>> = self
-            .core
-            .all_defs
-            .get(name)
-            .map(|v| v.to_vec())
-            .unwrap_or_default();
-        self.core.edges.purge_module(name);
-        for c in &cands {
-            self.core.edges.feed(name, &c.path, &c.analysis);
+        if let Some(mut v) = self.core.all_defs.get_mut(name) {
+            v.remove_path(path);
         }
-        if cands.is_empty() {
-            if self.workspace_modules.remove(name).is_some() {
-                // The slot held the last workspace winner; an @INC
-                // re-resolve refills on demand.
-                self.core.clear_slot(name);
+        self.core.all_defs.remove_if(name, |_, v| v.is_empty());
+        self.core.edges.retract(name, path.as_path());
+        if self.core.all_defs.contains_key(name) {
+            self.workspace_modules.insert(name.to_string(), ());
+            if self.core.slot_is_at(name, path) {
+                self.core.derive_slot(name);
             }
-            return;
+        } else if self.workspace_modules.remove(name).is_some() {
+            // The slot held the last workspace winner; an @INC re-resolve
+            // refills on demand.
+            self.core.clear_slot(name);
         }
-        self.workspace_modules.insert(name.to_string(), ());
-        // The relation is shared with the @INC tier; the winner is ranked by
-        // each candidate's role, then by the map.
-        self.core.derive_slot(name);
     }
 
     /// The freshness gate, single-sourced: record `fa`'s span-free surface
@@ -622,7 +605,8 @@ impl ModuleIndex {
     ) -> SurfaceDirty {
         let canon = crate::util::canonical_path::CanonicalPath::resolve(path);
         let depth = self.core.surface_depth_of(&canon);
-        self.record_and_dirty_value(canon.as_path(), crate::model::surface::Surface::project_at(fa, depth), write)
+        let surface = crate::model::surface::Surface::project_at(fa, depth);
+        self.record_and_dirty_value(canon.as_path(), surface, || Some(crate::model::surface::edge_digest(fa)), write)
     }
 
     /// `record_and_dirty` for an ALREADY-projected surface — the open-doc
@@ -632,10 +616,11 @@ impl ModuleIndex {
         &self,
         path: &std::path::Path,
         surface: crate::model::surface::Surface,
+        answers: impl FnOnce() -> Option<u64>,
         write: SurfaceWrite,
     ) -> SurfaceDirty {
         let canon = crate::util::canonical_path::CanonicalPath::resolve(path).into_path_buf();
-        let verdict = self.record_surface_write(&canon, surface, write);
+        let verdict = self.record_surface_write(&canon, surface, answers, write);
         let dirty = match verdict {
             crate::model::surface::SurfaceVerdict::Changed => self.dirty_consumers(&canon),
             _ => Default::default(),
@@ -657,12 +642,14 @@ impl ModuleIndex {
     ) -> crate::model::surface::SurfaceVerdict {
         let canon = crate::util::canonical_path::CanonicalPath::resolve(path);
         let depth = self.core.surface_depth_of(&canon);
-        self.record_surface_value(canon.as_path(), crate::model::surface::Surface::project_at(fa, depth))
+        let surface = crate::model::surface::Surface::project_at(fa, depth);
+        self.record_surface_write(canon.as_path(), surface, || Some(crate::model::surface::edge_digest(fa)), SurfaceWrite::Background)
     }
 
     /// Record an ALREADY-projected surface (the warm-stub path decodes the
     /// persisted projection; the fresh worker projects once and shares it
-    /// with the stub encoder).
+    /// with the stub encoder). There is no whole analysis to compare the
+    /// answers of, so equations that moved read as a change.
     pub fn record_surface_value(
         &self,
         path: &std::path::Path,
@@ -672,16 +659,53 @@ impl ModuleIndex {
         // lands on one key — a fresh/canon split would make every edit
         // look FirstSeen and the gate never fires.
         let canon = crate::util::canonical_path::CanonicalPath::resolve(path).into_path_buf();
-        self.record_surface_write(&canon, surface, SurfaceWrite::Background)
+        self.record_surface_write(&canon, surface, || None, SurfaceWrite::Background)
     }
 
+    /// The freshness write, with both sides' answers worked out where they
+    /// alone can tell whether an edit is one other files see. A first index
+    /// has nothing to compare and solves nothing; the build it recorded is
+    /// solved here, off the copy still registered, so a caller records
+    /// before it replaces that copy or its row.
     fn record_surface_write(
         &self,
         canon: &std::path::Path,
         surface: crate::model::surface::Surface,
+        answers: impl FnOnce() -> Option<u64>,
         write: SurfaceWrite,
     ) -> crate::model::surface::SurfaceVerdict {
-        self.core.record_surface_write(canon, surface, write)
+        use crate::model::surface::SurfaceMark;
+        let mark = SurfaceMark::of(&surface, None);
+        let held = self.core.compared_with(canon, write);
+        let turns = held.is_some_and(|h| h.turns_on_answers(&mark));
+        let known = held.filter(|_| turns).and_then(|h| {
+            h.answers.or_else(|| {
+                let answers = self.registered_answers(canon, h.equations);
+                self.core.learn_answers(canon, &SurfaceMark { answers, ..h });
+                answers
+            })
+        });
+        // A buffer is registered nowhere, so its answers are kept as it is
+        // recorded: the next edit has no copy to work them out from.
+        let answers = (known.is_some() || write == SurfaceWrite::OpenDoc).then(answers).flatten();
+        self.core.record_surface_write(canon, &surface, answers, write)
+    }
+
+    /// What the registered build of `canon` answers, if that is the one
+    /// `equations` stamps and its whole copy can still be had. Another
+    /// process may have written the row since: then nobody can say.
+    fn registered_answers(&self, canon: &std::path::Path, equations: u64) -> Option<u64> {
+        let canon = crate::util::canonical_path::CanonicalPath::resolve(canon);
+        let cached = self.core.all_files.get(&canon).map(|e| Arc::clone(e.value()))?;
+        let whole = match cached.analysis.is_fully_resident() {
+            true => Arc::clone(&cached.analysis),
+            false => self.bag_cache_ref()?.load_unretained(&cached.path, true).ok()?,
+        };
+        let is_it = !whole.bag_is_evicted() && crate::model::surface::equations_of(&whole) == equations;
+        if !is_it {
+            crate::util::ghost_stats::count("surface.held_build_gone");
+        }
+        is_it.then(|| crate::model::surface::edge_digest(&whole))
     }
 
     /// didOpen: the open-doc path owns `path`'s surface record until
@@ -691,7 +715,7 @@ impl ModuleIndex {
         // Open, but the open-doc lane has recorded nothing yet, so a
         // Background write still lands. A re-open legitimately resets this —
         // `did_close` re-recorded the disk state on the way out.
-        let registered = self.core.freshness.fingerprint_of(&canon);
+        let registered = self.core.freshness.mark_of(&canon);
         self.core.open_doc_paths.insert(canon, super::index_core::OpenDocRecord { recorded: false, registered });
     }
 
@@ -1051,7 +1075,7 @@ impl ModuleIndex {
     /// their overrides, so whoever reads the class reads them.
     fn push_children(&self, class: &str, into: &mut Vec<String>) {
         if let Some(children) = self.core.edges.children.get(class) {
-            into.extend(children.as_slice().iter().cloned());
+            into.extend(children.iter().cloned());
         }
     }
 
@@ -1093,28 +1117,33 @@ impl ModuleIndex {
                 Some(fp) => {
                     1u8.hash(&mut h);
                     fp.hash(&mut h);
-                    reads.extend(self.core.freshness.deps_of_names(&cm.path));
                 }
-                None => {
-                    2u8.hash(&mut h);
-                    // A copy with no record (one that landed
-                    // already stripped): its registration
-                    // generation already rode the key above — a
-                    // re-landing bumps it. No deps_of record; its
-                    // parents ride the analysis itself.
-                    for (_pkg, parents) in cm.analysis.package_parent_edges() {
-                        reads.extend(parents.iter().cloned());
-                    }
-                }
+                // A copy with no record (one that landed already stripped):
+                // its registration generation already rode the key above — a
+                // re-landing bumps it.
+                None => 2u8.hash(&mut h),
             }
         }
         reads.sort_unstable();
         reads.dedup();
-        let share = Arc::new(super::KeyShare { epoch, hash: h.finish(), reads: reads.into() });
+        let files = cands.iter().map(|cm| cm.path.clone()).collect();
+        let share = Arc::new(super::KeyShare { epoch, hash: h.finish(), reads: reads.into(), files });
         if self.enrichment_epoch() == epoch {
             self.key_shares.insert(dep.to_string(), share.clone());
         }
         share
+    }
+
+    /// The names the file at `path` reads across files: what its record says,
+    /// or its parents where it has none.
+    fn for_each_file_read(&self, path: &crate::util::canonical_path::CanonicalPath, mut f: impl FnMut(&str)) {
+        if self.core.freshness.fingerprint_of(path).is_some() {
+            self.core.freshness.for_each_dep_name(path, f);
+        } else if let Some(cached) = self.core.all_files.get(path).map(|c| Arc::clone(&c)) {
+            for (_pkg, parents) in cached.analysis.package_parent_edges() {
+                parents.iter().for_each(|p| f(p));
+            }
+        }
     }
 
     fn enrichment_key(&self, cached: &Arc<CachedModule>, epoch: u64) -> u64 {
@@ -1145,12 +1174,16 @@ impl ModuleIndex {
             self.hash_relations_for(pkg, &mut h);
         }
         let mut seen: std::collections::HashSet<String> = Default::default();
-        let mut frontier: Vec<String> = self.core.freshness.deps_of_names(&cached.path);
+        let mut read: std::collections::HashSet<crate::util::canonical_path::CanonicalPath> = Default::default();
+        read.insert(cached.path.clone());
+        let mut frontier: Vec<String> = Vec::new();
+        self.core.freshness.for_each_dep_name(&cached.path, |n| frontier.push(n.to_string()));
         for pkg in &own {
             self.push_children(pkg, &mut frontier);
         }
         frontier.sort_unstable();
         frontier.dedup();
+        let mut names_read = 0u64;
         // Same bound as `resolve_method_in_ancestors` — enrichment's own
         // walks stop there too.
         for _depth in 0..20 {
@@ -1164,12 +1197,25 @@ impl ModuleIndex {
                 }
                 let share = self.key_share(&dep, epoch);
                 share.hash.hash(&mut h);
+                names_read += share.reads.len() as u64;
                 next.extend(share.reads.iter().filter(|n| !seen.contains(*n)).cloned());
+                for file in share.files.iter() {
+                    if !read.contains(file) {
+                        read.insert(file.clone());
+                        self.for_each_file_read(file, |n| {
+                            names_read += 1;
+                            if !seen.contains(n) {
+                                next.push(n.to_string());
+                            }
+                        });
+                    }
+                }
             }
             next.sort_unstable();
             next.dedup();
             frontier = next;
         }
+        crate::util::ghost_stats::count_by("enrichment_key.names_read", names_read);
         // Every loader's settled loads are read with this index, so each
         // contributor's registration generation moves the key.
         let mut loaders: Vec<_> = self.core.load_contributors.iter().map(|e| e.key().clone()).collect();
@@ -1284,13 +1330,7 @@ impl ModuleIndex {
         };
         self.core.forget_project_answers(&names);
         for (name, _) in &names {
-            if let Some(mut v) = self.core.all_defs.get_mut(name) {
-                v.remove_path(&canon);
-            }
-            self.core.all_defs.remove_if(name, |_, v| v.is_empty());
-            // Survivors keep their edges and re-pick the winner; the
-            // last candidate's departure empties the slot.
-            self.rebuild_name_registration(name);
+            self.drop_workspace_candidate(name, &canon);
         }
     }
 

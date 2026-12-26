@@ -29,7 +29,7 @@ impl<K: Kinds> Value<K> {
             },
             Ty::Class(c) => Value::ClassName(c.clone()),
             Ty::Hash { form, keys, rest } => Value::HashWithKeys {
-                keys: Shared::new(
+                keys: SharedKeys::in_order(
                     keys.iter()
                         .map(|(k, v)| Some((k.clone(), match v { Some(v) => Some(held(v, names)?), None => None })))
                         .collect::<Option<Vec<_>>>()?,
@@ -76,9 +76,9 @@ fn held<K: Kinds>(t: &Ty, names: Option<DefNameOf<'_, K>>) -> Option<Held<K>> {
 /// Reads a minimised graph (`graph::Writer`'s) into values. A node outside
 /// any recursion reads alike wherever it stands, so it is read once and
 /// every later meeting takes the same value, its lists shared. The print
-/// budget is charged as the tree it spells, so a read cuts exactly where
-/// the printer would: a node read before is taken whole only while the
-/// budget left covers what it spelled. A recursion reads through the
+/// budget is charged as the tree it spells, by the count a caller sizes it
+/// with (`lower::printed_size`): a node read before is taken whole only
+/// while the budget left covers what it spelled. A recursion reads through the
 /// printer (`Writer::slot`) and is spelled as `from_solver` spells it.
 pub(crate) struct Reader<'w, 'a, 'n, K: Kinds> {
     w: &'w Writer<'a>,
@@ -192,7 +192,19 @@ impl<'w, 'a, 'n, K: Kinds> Reader<'w, 'a, 'n, K> {
         Some(Held::from_wire(self.slot(s)?))
     }
 
+    /// An arm's value, charged what it spells: a list of anything and a hash
+    /// of anything come out as one name (`ArrayRef`, `HashRef`), so as one
+    /// node, whatever slots the solver held them by.
     fn arm(&self, a: &Arm) -> Option<Value<K>> {
+        let left = self.w.left.get();
+        let v = self.arm_parts(a)?;
+        if matches!(v, Value::HashRef | Value::ArrayRef) && !self.w.cut.get() {
+            self.w.left.set(left);
+        }
+        Some(v)
+    }
+
+    fn arm_parts(&self, a: &Arm) -> Option<Value<K>> {
         Some(match a {
             Arm::Atom(x) => match self.w.opaque.get(&**x) {
                 Some(value) => value.as_ref()?.downcast_ref::<Value<K>>()?.clone(),
@@ -215,7 +227,7 @@ impl<'w, 'a, 'n, K: Kinds> Reader<'w, 'a, 'n, K> {
                     }
                     None => None,
                 };
-                let hash = Value::HashWithKeys { keys: Shared::new(ks), rest, form: ListForm::try_from(*form).ok()? };
+                let hash = Value::HashWithKeys { keys: SharedKeys::in_order(ks), rest, form: ListForm::try_from(*form).ok()? };
                 // the engine's canonical spelling of an untyped hash ref
                 match matches!(hash, Value::HashWithKeys { form: ListForm::Ref, .. }) && hash.is_any_hash() {
                     true => Value::HashRef,

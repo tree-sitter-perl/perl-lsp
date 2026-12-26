@@ -54,7 +54,7 @@ impl<'a> Builder<'a> {
                     if !obj.is(Kind::Scalar) {
                         return;
                     }
-                    let landing = super::extract::past_node(node);
+                    let landing = super::extract::past_node(self.syntax, node);
                     self.push_reset_marker(text.to_string(), self.current_scope(), landing.start);
                     let payload = self.bless_class_value(*class_node);
                     self.push_witness(crate::model::witnesses::Witness {
@@ -76,7 +76,7 @@ impl<'a> Builder<'a> {
             },
         };
         if let (true, Ok(name)) = (obj.is(Kind::Scalar), obj.utf8_text(self.source)) {
-            let landing = super::extract::past_node(node);
+            let landing = super::extract::past_node(self.syntax, node);
             let stated = crate::model::witnesses::StatedType::class(class);
             self.push_type_constraint(TypeConstraint::stated(name.to_string(), self.current_scope(), landing, stated));
         }

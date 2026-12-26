@@ -64,7 +64,7 @@ point and **bakes its conclusions into ordinary `FileAnalysis` fields**:
 - `Ref::arg_count`, `Symbol::arity`, `Symbol::deref_stack`, etc.
 
 After the fold, a **non-open** workspace/dependency file's bag is re-read only
-by *query-time type inference* — `expr_type_at_span` (reads `Expr(span)`
+by *query-time type inference* — `expr_type_whole` (reads `Expr(span)`
 witnesses), `inferred_type_via_bag`, and the cross-file `Member`
 return-type chase (`find_method_return_type`). None of those run while sweeping
 the tree for references/definitions/rename/workspace-symbol; they run only when
@@ -148,7 +148,7 @@ DashMap<PathBuf, Arc<FileAnalysis>>   // full, bag-present, transient
 ```
 
 Query-time flow when a *type* query needs file `F`'s bag (the only consumers
-are the reducers / `expr_type_at_span` / `find_method_return_type` reaching
+are the reducers / `expr_type_whole` / `find_method_return_type` reaching
 cross-file):
 
 1. If the resident index copy of `F` has a non-evicted bag (open doc, or never
@@ -191,7 +191,7 @@ kept as an optional **Slice 3** to chase clangd's ~320 MB, not needed to hit
 | `rename` / `prepareRename` | `refs`, `symbols` | no | complete, resident |
 | `workspace/symbol` | `all_defs` (name→file) | no | complete, resident |
 | `hover` on a def / signature (name, params, doc) | `symbols` | no | complete, resident |
-| `hover`'s return-type line, type-constrained completion | reducers / `expr_type_at_span` / `SubInfo::return_type` | **yes** | rehydrate exact bag from SQLite |
+| `hover`'s return-type line, type-constrained completion | reducers / `expr_type_whole` / `SubInfo::return_type` | **yes** | rehydrate exact bag from SQLite |
 | cross-file method-return chain | `find_method_return_type` → `Member` | **yes** | rehydrate target file's bag |
 
 The whole-tree completeness invariant lives entirely in the first five rows, all bag-free

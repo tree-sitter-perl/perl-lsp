@@ -153,6 +153,57 @@ answers may be equal and serialise differently.
 `store_afresh_tests.rs` asks a used store and an empty one the same random
 questions and compares the wires.
 
+## A question carries only what it touches
+
+`$h{a} = …; $h{b} = …;` has N values, each with every key before it. Three
+things keep a step's cost the step's own:
+
+- **A hash is a tree of short lists** (`solver/keyed.rs`). A step makes the
+  lists on the way to its key and shares the rest; the tree is a function of
+  the keys alone, so equal hashes are the same tree and two hashes are told
+  apart by walking down to what differs.
+- **A question names the parts it does not go into**
+  (`solver/value/focus.rs`). The keys no hop goes down stand behind two
+  stand-in keys, one there and one maybe missing, and a container no hop goes
+  into behind one stand-in for the whole of it. The answer is told with the
+  parts put back. Where a stand-in comes back holding or beside anything it
+  should not, the question said something of every part and is asked whole.
+- **A call goes to its receiver through the registry alone**, so a chain of N
+  calls is N questions, each over the answer before it.
+
+Lean: `OneKey.lean` (`write_named`, `join_same`, `path_read`) for a write
+through named keys, a join of two steps of one value and a read down a path.
+
+## Joins held as one member
+
+`$x = $x->m if ...` on N lines is N joins, each of the one before and a
+value more. Spelled out as leaves they list N squared members, and every
+round reads them. `Core::seal` therefore holds more than `MOST_SPELLED`
+members as one `Op::Part`, and a join that takes the join in takes its part.
+
+- **A part is not cut.** `K1..K5` alone is anything (more than four kinds),
+  but beside `Base`, over `K1` and `K2`, it is `Base|K3|K4|K5`. The join the
+  program reads is cut; its part, which only joins name, is not.
+- **A part is no equation of the rounds.** It is brought up to date with its
+  members, members first, before a round reads it
+  (`Store::bring_parts_current`). Left to the rounds it would tell of them
+  late, and a join that heard of others first may have been cut for good.
+- **A part is valued in the settle it belongs to** (`Readers::values`).
+  Brought up to date with a member that settles before it, it would name
+  joins that settle forgets.
+- **A join is found by the members it holds**, so sealing one that takes a
+  part forgets the spelled set it was made under (`Store::seal`). A slot
+  that gained its last member would else become the join of one part, and
+  the rank, which counts members, would fall.
+- **A step over a join goes to each member** (`part_by_member`): a stored
+  read or an escape of a part is the part of that step of its members.
+
+With these a join over parts answers round for round what the spelled-out
+one does, loops included, and the rounds end (Lean: Solver/PartCells.lean,
+`round_same`, `part_current`, `ends`; `lag_wrong` is the late case). That a
+part's value may be as wide as its members is the cost that is left: N
+values of N different classes, never more than the leaves held.
+
 ## Costs
 
 A store holds one cell per term node plus the cells its reads and writes

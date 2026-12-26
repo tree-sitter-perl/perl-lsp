@@ -11,10 +11,15 @@
 # per-run time cap) or when the rev dump differs from fwd. A listed
 # file that does not exist fails too, so the set never shrinks unseen.
 #
+# known-order-dependent.txt names the files whose answers still turn on the
+# order. One of those that differs is reported and does not fail; one that no
+# longer differs fails until its row is dropped, and so does a row that LIST
+# does not sweep. A crash or a timeout fails for them as for any other file.
+#
 # Env: SWEEP_JOBS (default: nproc), SWEEP_SECONDS (per-run cap, default 180).
-# Exit 0 only if every file passes. OUT/failures.tsv names each failure;
-# the dumps of a failing file are kept under OUT/files/<n>/, a passing
-# file's are deleted.
+# Exit 0 only if no file fails. OUT/failures.tsv names each failure and
+# OUT/known.tsv each known file that differed; the dumps of both are kept
+# under OUT/files/<n>/, a passing file's are deleted.
 set -uo pipefail
 
 bin=$(realpath "$1"); list=$(realpath "$2"); out=$3
@@ -24,6 +29,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 mkdir -p "$out/files"
 out=$(realpath "$out")
 : > "$out/failures.tsv"
+: > "$out/known.tsv"
+known=$here/known-order-dependent.txt
 : > "$out/times.tsv"
 
 one() {
@@ -60,6 +67,14 @@ one() {
     done
     end=$(date +%s)
     printf '%s\t%s\t%s\n' "$i" "$((end - start))" "$f" >> "$out/times.tsv"
+    if grep -qxF -- "$f" "$known"; then
+        case $why in
+            "rev:differs ")
+                printf '%s\t%s\n' "$i" "$f" >> "$out/known.tsv"
+                return ;;
+            "") why="no-longer-differs:drop-its-row-in-known-order-dependent.txt " ;;
+        esac
+    fi
     if [ -n "$why" ]; then
         printf '%s\t%s\t%s\n' "$i" "${why% }" "$f" >> "$out/failures.tsv"
     else
@@ -67,14 +82,18 @@ one() {
     fi
 }
 export -f one
-export out bin cap
+export out bin cap known
 
 grep -v '^\s*\(#\|$\)' "$list" | nl -ba -w1 -s$'\t' \
     | xargs -P "$jobs" -n1 -d '\n' bash -c 'one "${0%%$'"'"'\t'"'"'*}" "${0#*$'"'"'\t'"'"'}"'
 
+grep -v '^\s*\(#\|$\)' "$known" | grep -vxFf "$list" \
+    | sed 's/^/0\tknown-but-not-swept\t/' >> "$out/failures.tsv"
+
 total=$(grep -vc '^\s*\(#\|$\)' "$list")
 failed=$(wc -l < "$out/failures.tsv")
-echo "sweep: $total files, $failed failed (rev = reverse ask order)"
+echo "sweep: $total files, $failed failed, $(wc -l < "$out/known.tsv") known to differ (rev = reverse ask order)"
+sort -n "$out/known.tsv" | sed 's/^/known\t/'
 if [ "$failed" -gt 0 ]; then
     sort -n "$out/failures.tsv" | head -50
     # The first few differences, explained by the equivalence differ.

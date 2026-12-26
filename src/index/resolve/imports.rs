@@ -36,7 +36,7 @@ pub(super) fn import_candidates(
             if !seen.insert(local.clone()) {
                 continue;
             }
-            if !origin.symbols_named(local).is_empty() {
+            if origin.symbols().declares(local) {
                 continue;
             }
             // An imported variable is no sub to call.
@@ -59,7 +59,7 @@ pub(super) fn import_candidates(
                 label: local.clone(),
                 is_static: false,
                 kind: FaSymKind::Sub,
-                detail: Some(detail),
+                detail: Some(detail.into()),
                 insert_text: None,
                 sort_priority: PRIORITY_EXPLICIT_IMPORT,
                 additional_edits: vec![],
@@ -91,7 +91,7 @@ pub(super) fn import_candidates(
                 if !seen.insert(name.clone()) {
                     continue;
                 }
-                if !origin.symbols_named(name).is_empty()
+                if origin.symbols().declares(name)
                     || crate::model::conventions::is_variable_or_glob_spelling(name)
                 {
                     continue;
@@ -130,7 +130,7 @@ pub(super) fn import_candidates(
                     label: name.clone(),
                     is_static: false,
                     kind: FaSymKind::Sub,
-                    detail: Some(detail),
+                    detail: Some(detail.into()),
                     insert_text: None,
                     sort_priority: priority,
                     additional_edits: vec![],
@@ -175,14 +175,14 @@ pub(super) fn unimported_export_candidates(
         let all_exported = surface.default_set().iter().chain(surface.optional_set().iter());
         for name in all_exported {
             // Skip functions already defined locally
-            if !origin.symbols_named(name).is_empty() {
+            if origin.symbols().declares(name) {
                 continue;
             }
             candidates.push(CompletionCandidate {
                 label: name.clone(),
                 is_static: false,
                 kind: FaSymKind::Sub,
-                detail: Some(format!("{} (auto-import)", module_name)),
+                detail: Some(format!("{} (auto-import)", module_name).into()),
                 insert_text: None,
                 sort_priority: PRIORITY_UNIMPORTED,
                 additional_edits: vec![],

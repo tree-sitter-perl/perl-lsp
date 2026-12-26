@@ -4,17 +4,13 @@
 mod parse;
 
 use super::graph::{EngineRules, Store};
-use super::solve::{solve_system, Refusal, Rng, SolveStats, Solver, System};
+use super::solve::{solve_system, Refusal, SolveStats, Solver, System};
 use parse::{Members, Parser};
 use super::ty::Ty;
 use serde_json::{json, Value};
 use super::HashMap;
 
 pub struct Outcome {
-    /// Every unknown's answer, by the id the file gave it (the order check
-    /// compares all of them, aux unknowns included), unsettled: a method
-    /// invocant stays `FirstParam` for the frame that hands it on.
-    pub every: Vec<(u32, Option<Ty>)>,
     /// `[[equiv_key, {"type": T} | null], ...]`, as `--equiv-dump` writes answers.
     pub answers: Vec<(Value, Option<Ty>)>,
     pub solve: SolveStats,
@@ -39,69 +35,6 @@ fn member_of(u: &Value) -> Option<(String, String)> {
     Some((field("owner")?, field("name")?))
 }
 
-/// Shuffle every join's and case's arm order (the order check's other half).
-fn shuffle_json(v: &mut Value, rng: &mut Rng) {
-    match v {
-        Value::Object(m) => {
-            for (k, x) in m.iter_mut() {
-                if (k == "join" || k == "case") && x.is_array() {
-                    rng.shuffle(x.as_array_mut().unwrap());
-                }
-                shuffle_json(x, rng);
-            }
-        }
-        Value::Array(a) => a.iter_mut().for_each(|x| shuffle_json(x, rng)),
-        _ => {}
-    }
-}
-
-/// Rename every unknown by a random permutation (the order check's third
-/// half): no answer may depend on which id an unknown carries.
-fn relabel(doc: &mut Value, rng: &mut Rng) -> HashMap<u64, u64> {
-    let ids: Vec<u64> = doc.get("unknowns").and_then(|u| u.as_array()).into_iter().flatten().filter_map(|u| u["id"].as_u64()).collect();
-    let mut perm = ids.clone();
-    rng.shuffle(&mut perm);
-    let map: HashMap<u64, u64> = ids.into_iter().zip(perm).collect();
-    fn refs(v: &mut Value, map: &HashMap<u64, u64>) {
-        match v {
-            Value::Object(m) => {
-                for (k, x) in m.iter_mut() {
-                    if k == "x" {
-                        if let Some(n) = x.as_u64() {
-                            *x = Value::from(*map.get(&n).unwrap_or(&n));
-                            continue;
-                        }
-                    }
-                    refs(x, map);
-                }
-            }
-            Value::Array(a) => a.iter_mut().for_each(|x| refs(x, map)),
-            _ => {}
-        }
-    }
-    for k in ["equations", "asks"] {
-        if let Some(v) = doc.get_mut(k) {
-            refs(v, &map);
-        }
-    }
-    let ren = |x: &mut Value| {
-        if let Some(n) = x.as_u64() {
-            *x = Value::from(*map.get(&n).unwrap_or(&n));
-        }
-    };
-    for u in doc.get_mut("unknowns").and_then(|u| u.as_array_mut()).into_iter().flatten() {
-        ren(&mut u["id"]);
-    }
-    for c in doc.get_mut("sccs").and_then(|u| u.as_array_mut()).into_iter().flatten() {
-        for k in ["unknowns", "canonical_order", "heads"] {
-            for x in c.get_mut(k).and_then(|u| u.as_array_mut()).into_iter().flatten() {
-                ren(x);
-            }
-        }
-    }
-    map
-}
-
 impl From<String> for Refusal {
     fn from(m: String) -> Refusal {
         Refusal::Refused(m)
@@ -114,21 +47,9 @@ impl From<&str> for Refusal {
     }
 }
 
-/// Run a lab document under the engine's rules `engine` (`seed`: shuffle
-/// its equations and names first, for the order check), charged to the
-/// query it runs in (`Store::charge`).
-pub fn run(doc: &Value, seed: Option<u64>, engine: &'static dyn EngineRules) -> Result<Outcome, Refusal> {
-    // a shuffled run edits its own copy; an unshuffled one reads the caller's
-    let mut rng = seed.map(Rng);
-    // new id -> the id the file gave, so every unknown compares across orders
-    let mut original: HashMap<u32, u32> = HashMap::default();
-    let owned: Option<Value> = rng.as_mut().map(|r| {
-        let mut d = doc.clone();
-        shuffle_json(&mut d, r);
-        original = relabel(&mut d, r).into_iter().map(|(o, n)| (n as u32, o as u32)).collect();
-        d
-    });
-    let doc: &Value = owned.as_ref().unwrap_or(doc);
+/// Run a lab document under the engine's rules `engine`, charged to the query
+/// it runs in (`Store::charge`).
+pub fn run(doc: &Value, engine: &'static dyn EngineRules) -> Result<Outcome, Refusal> {
     // the asker's language rules, which the document carries
     let cfg = super::graph::SolveConfig { rules: super::graph::LangRules::from_json(doc.get("rules")), ..super::graph::SolveConfig::new(engine) };
     let mut store = Store::with_config(cfg);
@@ -184,7 +105,7 @@ pub fn run(doc: &Value, seed: Option<u64>, engine: &'static dyn EngineRules) -> 
     sys.unknowns.sort();
     let mut solver = Solver::new(&mut store);
     solver.labels = labels;
-    let sol = solve_system(&mut solver, &sys, rng.as_mut());
+    let sol = solve_system(&mut solver, &sys, None);
     let solve = solver.stats.clone();
     drop(solver);
     if store.spent() {
@@ -208,27 +129,14 @@ pub fn run(doc: &Value, seed: Option<u64>, engine: &'static dyn EngineRules) -> 
             }
         }
     }
-    let mut roots: Vec<u32> = asks.iter().map(|(x, _)| sol.get(x).copied().unwrap_or(store.unknown)).collect();
-    let mut every_ids: Vec<u32> = sys.unknowns.iter().copied().collect();
-    every_ids.sort();
-    roots.extend(every_ids.iter().map(|x| sol.get(x).copied().unwrap_or(store.unknown)));
-    // Each unknown printed is the value of its own root: what names a def
-    // of a recursion it is (by the file's id, as `every` reports it).
-    let mut tags: Vec<Option<u32>> = vec![None; asks.len()];
-    tags.extend(every_ids.iter().map(|x| Some(*original.get(x).unwrap_or(x))));
-    let mut tys = store.finalize_tagged(&roots, &tags);
+    let roots: Vec<u32> = asks.iter().map(|(x, _)| sol.get(x).copied().unwrap_or(store.unknown)).collect();
+    let tys = store.finalize(&roots);
     // printing settles what the asks made, which the budget may stop
     if store.spent() {
         return Err(Refusal::Spent);
     }
-    let etys = tys.split_off(asks.len());
-    let mut every: Vec<(u32, Option<Ty>)> = every_ids.iter().map(|x| *original.get(x).unwrap_or(x)).zip(etys).collect();
-    every.sort_by_key(|e| e.0);
     let answers = asks.into_iter().zip(tys).map(|((_, k), t)| (k, t.map(|t| t.settled(engine)))).collect();
     let graph = store.stats.clone();
-    Ok(Outcome { answers, every, solve, graph })
+    Ok(Outcome { answers, solve, graph })
 }
 
-pub fn every_json(o: &Outcome) -> Value {
-    Value::Array(o.every.iter().map(|(k, t)| json!([format!("u{k}"), t.as_ref().map(|t| json!({ "type": t.to_json() })).unwrap_or(Value::Null)])).collect())
-}

@@ -2,8 +2,36 @@
 //! packages/classes/subs, parameter extraction, variable decls and loops.
 
 use crate::model::file_analysis::{Invocant, SymbolFlags, Verdict};
+use crate::model::conventions::UNNAMED_PARAM;
 use super::demand::Way;
 use super::*;
+
+/// The most places a body's own unpacking lays out: an index is whatever
+/// the source writes (`$_[1000000]`).
+pub(super) const MAX_UNPACKED_PLACES: usize = 256;
+
+/// Put the parameter `name` at `place` among `params`. The places before it
+/// that nothing names hold a nameless one, as a signature writes them
+/// (`sub f ($, $x)`); a place already named keeps its first name.
+fn place_param(params: &mut Vec<ParamInfo>, place: usize, name: String, default: Option<String>, pass: ParamPass, binding_site: Option<Point>) {
+    if place >= MAX_UNPACKED_PLACES {
+        return;
+    }
+    let nameless = || ParamInfo {
+        name: UNNAMED_PARAM.into(),
+        default: None,
+        pass: ParamPass::Positional,
+        key: None,
+        invocant: Invocant::No,
+        binding_site: None,
+    };
+    if params.len() <= place {
+        params.resize_with(place + 1, nameless);
+    }
+    if params[place].name == UNNAMED_PARAM {
+        params[place] = ParamInfo { name, default, pass, key: None, invocant: Invocant::No, binding_site };
+    }
+}
 
 impl<'a> Builder<'a> {
     // ---- Main visitor ----
@@ -436,10 +464,7 @@ impl<'a> Builder<'a> {
 
             // Dedup: skip if a Sub/Method symbol already lands on this row
             // (recovered structurally above, or by an overlapping ERROR).
-            if self.symbols.iter().any(|s| {
-                matches!(s.kind, SymKind::Sub | SymKind::Method)
-                    && s.selection_span.start.row == row
-            }) {
+            if self.symbols.declared_on(row).any(|s| matches!(s.kind, SymKind::Sub | SymKind::Method)) {
                 continue;
             }
 
@@ -794,7 +819,7 @@ impl<'a> Builder<'a> {
                 );
                 // The receiver `method` supplies: no binding site names it,
                 // so `flag_receiver_symbols` cannot reach it.
-                self.symbols[self_id.0 as usize].flags |= SymbolFlags::RECEIVER;
+                self.symbols.edit(self_id, |s| *s.flags |= SymbolFlags::RECEIVER);
                 self.push_type_constraint(TypeConstraint::stated("$self".to_string(), self.current_scope(), span, StatedType::class(pkg)));
             }
         }
@@ -995,8 +1020,8 @@ impl<'a> Builder<'a> {
             },
         );
         // Not a nameable entity — resolvable, never listed.
-        self.presentation_mut(sym_id).hide_in_outline = true;
-        self.symbols[sym_id.0 as usize].flags |= crate::model::file_analysis::SymbolFlags::ANONYMOUS;
+        self.symbols.edit(sym_id, |s| s.presentation.hide_in_outline = true);
+        self.symbols.edit(sym_id, |s| *s.flags |= crate::model::file_analysis::SymbolFlags::ANONYMOUS);
         if let Some(key) = key {
             self.anon_sub_symbols.insert(key, sym_id);
         }
@@ -1031,18 +1056,20 @@ impl<'a> Builder<'a> {
 
         // Fallback: scan body for shift, @_, and $_[N] patterns
         if let Some(body) = sub_node.field(Field::Body) {
-            let mut shift_params: Vec<ParamInfo> = Vec::new();
+            // Each parameter sits at the place of the argument it binds, as a
+            // call counts them: `pulled` are the ones already shifted off.
+            let mut params: Vec<ParamInfo> = Vec::new();
+            let mut pulled = 0;
 
             for stmt in crate::cst::NodeExt::elements(&body) {
-                let assign = if stmt.is(Kind::ExpressionStatement) {
-                    crate::cst::nth_element(stmt, 0).filter(|n| n.is(Kind::AssignmentExpression))
-                } else if stmt.is(Kind::AssignmentExpression) {
-                    Some(stmt)
-                } else {
-                    None
-                };
-                let assign = match assign {
+                let expr = if stmt.is(Kind::ExpressionStatement) { crate::cst::nth_element(stmt, 0) } else { Some(stmt) };
+                let assign = match expr.filter(|n| n.is(Kind::AssignmentExpression)) {
                     Some(a) => a,
+                    // `shift;` takes an argument nothing names.
+                    None if expr.is_some_and(|e| self.is_shift_call(e)) => {
+                        pulled += 1;
+                        continue;
+                    }
                     // A statement that leaves `@_` alone consumes no argument,
                     // so the next `shift` still binds the same position.
                     None if !self.touches_args(stmt) => continue,
@@ -1057,32 +1084,25 @@ impl<'a> Builder<'a> {
                     let whole = args.is(Kind::Array) && crate::cst::names_arg_array(args, self.source);
                     let rest = crate::cst::collects_arg_rest(right, self.source);
                     let left = assign.field(Field::Left);
-                    let vars = left.map(|l| self.collect_vars_from_decl(l)).unwrap_or_default();
+                    let vars = left.map(|l| self.unpacked_targets(l)).unwrap_or_default();
                     // A scalar takes a list's last element, never the rest.
                     let collects = match (rest, vars.as_slice()) {
                         (Some(crate::cst::ArgRest::Hash), [_]) => true,
-                        (Some(crate::cst::ArgRest::List), [(name, _)]) => {
+                        (Some(crate::cst::ArgRest::List), [Some((name, _))]) => {
                             crate::model::conventions::unpacked_param_pass(name) != ParamPass::Positional
                         }
                         _ => false,
                     };
                     if whole || collects {
-                        let at_params: Vec<ParamInfo> = vars
-                            .into_iter()
-                            .map(|(name, span)| {
-                                let pass = match rest {
-                                    Some(crate::cst::ArgRest::Hash) => ParamPass::RestNamed,
-                                    _ => crate::model::conventions::unpacked_param_pass(&name),
-                                };
-                                ParamInfo { name, default: None, pass, key: None, invocant: Invocant::No, binding_site: Some(span.start) }
-                            })
-                            .collect();
-                        // Combine any preceding shift params with @_ params
-                        if !shift_params.is_empty() {
-                            shift_params.extend(at_params);
-                            return shift_params;
+                        for (i, var) in vars.into_iter().enumerate() {
+                            let Some((name, span)) = var else { continue };
+                            let pass = match rest {
+                                Some(crate::cst::ArgRest::Hash) => ParamPass::RestNamed,
+                                _ => crate::model::conventions::unpacked_param_pass(&name),
+                            };
+                            place_param(&mut params, pulled + i, name, None, pass, Some(span.start));
                         }
-                        return at_params;
+                        return params;
                     }
 
                     // Pattern: my ($a, $b, ...) = (shift, shift, ...) — Mojo's
@@ -1095,48 +1115,27 @@ impl<'a> Builder<'a> {
                         .and_then(|r| self.list_element_nodes(r));
                     let all_shifts = rhs_elems
                         .is_some_and(|elems| !elems.is_empty() && elems.iter().all(|c| self.is_shift_call(*c)));
-                    if all_shifts {
-                        if let Some(left) = assign.field(Field::Left) {
-                            let list_params: Vec<ParamInfo> = self.collect_vars_from_decl(left)
-                                .into_iter()
-                                .map(|(name, span)| {
-                                    let pass = crate::model::conventions::unpacked_param_pass(&name);
-                                    ParamInfo { name, default: None, pass, key: None, invocant: Invocant::No, binding_site: Some(span.start) }
-                                })
-                                .collect();
-                            if !list_params.is_empty() {
-                                shift_params.extend(list_params);
-                                return shift_params;
-                            }
+                    if all_shifts && !vars.is_empty() {
+                        for (i, var) in vars.into_iter().enumerate() {
+                            let Some((name, span)) = var else { continue };
+                            let pass = crate::model::conventions::unpacked_param_pass(&name);
+                            place_param(&mut params, pulled + i, name, None, pass, Some(span.start));
                         }
+                        return params;
                     }
 
                     // Pattern: my $var = shift; or my $var = shift || default; or my $var = shift // default;
                     // The declared variable's own token binds either form.
-                    let binding_site = assign
-                        .field(Field::Left)
-                        .and_then(|l| self.collect_vars_from_decl(l).into_iter().next())
-                        .map(|(_, span)| span.start);
+                    let binding_site = vars.into_iter().next().flatten().map(|(_, span)| span.start);
                     if let Some((var_name, default)) = self.extract_shift_param(assign, right) {
-                        shift_params.push(ParamInfo {
-                            name: var_name,
-                            default,
-                            pass: ParamPass::Positional,
-                            key: None, invocant: Invocant::No,
-                            binding_site,
-                        });
+                        place_param(&mut params, pulled, var_name, default, ParamPass::Positional, binding_site);
+                        pulled += 1;
                         continue;
                     }
 
-                    // Pattern: my $var = $_[N];
-                    if let Some(var_name) = self.extract_subscript_param(assign, right) {
-                        shift_params.push(ParamInfo {
-                            name: var_name,
-                            default: None,
-                            pass: ParamPass::Positional,
-                            key: None, invocant: Invocant::No,
-                            binding_site,
-                        });
+                    // Pattern: my $var = $_[N]; it leaves `@_` as it was.
+                    if let Some((var_name, n)) = self.extract_subscript_param(assign, right) {
+                        place_param(&mut params, pulled + n, var_name, None, ParamPass::Positional, binding_site);
                         continue;
                     }
                 }
@@ -1147,13 +1146,20 @@ impl<'a> Builder<'a> {
                     break;
                 }
             }
-
-            if !shift_params.is_empty() {
-                return shift_params;
-            }
+            return params;
         }
 
         Vec::new()
+    }
+
+    /// The variables a parameter unpack declares, by place: `None` where the
+    /// list drops its argument (`my (undef, $x) = @_`).
+    fn unpacked_targets(&self, left: Node<'a>) -> Vec<Option<(String, Span)>> {
+        let var = |n: Node<'a>| self.collect_vars_from_decl(n).into_iter().next();
+        match self.lhs_list_elements(left) {
+            Some(targets) => targets.into_iter().map(var).collect(),
+            None => var(left).into_iter().map(Some).collect(),
+        }
     }
 
     /// Extract a shift-based parameter: `my $var = shift` or `my $var = shift || default`.
@@ -1186,11 +1192,11 @@ impl<'a> Builder<'a> {
         Some((var_name, default))
     }
 
-    /// Extract a $_[N]-based parameter: `my $var = $_[N]`.
-    pub(super) fn extract_subscript_param(&self, assign: Node<'a>, right: Node<'a>) -> Option<String> {
-        crate::cst::arg_slot_index(right, self.source)?;
+    /// Extract a $_[N]-based parameter: `my $var = $_[N]`, with its `N`.
+    pub(super) fn extract_subscript_param(&self, assign: Node<'a>, right: Node<'a>) -> Option<(String, usize)> {
+        let index = crate::cst::arg_slot_index(right, self.source)?.utf8_text(self.source).ok()?.parse().ok()?;
         let left = assign.field(Field::Left)?;
-        self.get_var_text_from_lhs(left)
+        Some((self.get_var_text_from_lhs(left)?, index))
     }
 
     /// A `shift` of the argument array: bare, `shift()`, or `shift @_`.
@@ -1200,7 +1206,8 @@ impl<'a> Builder<'a> {
 
     /// Whether `node` reads or hands on the sub's argument array: `@_` or
     /// `$_[N]` by name, a bare `shift` / `pop` (which default to it), and
-    /// `&f;` / `goto &f` (which pass it on). Perl has no other way to.
+    /// `&f;` / `goto &f` (which pass it on). Perl has no other way to. A
+    /// callable written in `node` has an argument array of its own.
     fn touches_args(&self, node: Node<'a>) -> bool {
         let mut stack = vec![node];
         while let Some(n) = stack.pop() {
@@ -1213,7 +1220,7 @@ impl<'a> Builder<'a> {
             if hit {
                 return true;
             }
-            stack.extend(crate::cst::NodeExt::elements(&n));
+            stack.extend(crate::cst::NodeExt::elements(&n).filter(|c| !crate::cst::is_callable_boundary(c.kind_of())));
         }
         false
     }
@@ -1301,7 +1308,8 @@ impl<'a> Builder<'a> {
                                     node_to_span(var),
                                     SymbolDetail::Variable { sigil, decl_kind, initializer: crate::model::file_analysis::Initializer::Opaque, keys_of: None },
                                 );
-                                self.symbols[id.0 as usize].in_force = Some(param_node.end_position());
+                                let from = param_node.end_position();
+                                self.symbols.edit(id, |s| *s.in_force = Some(from));
                                 // TODO(slurpy-parameter): a slurpy parameter is the window's
                                 // tail from `slot` on: a `Tail(slot)` read of `@_` minted here,
                                 // never a branch at the reader. Owner: the unification stack.
@@ -1555,7 +1563,7 @@ impl<'a> Builder<'a> {
     /// The names this file calls as methods.
     pub(super) fn method_call_names(&self) -> std::collections::HashSet<&str> {
         self.refs
-            .iter()
+            .every()
             .filter(|r| matches!(r.kind, RefKind::MethodCall { .. }))
             .map(|r| crate::model::conventions::MethodToken::parse(&r.target_name).name())
             .collect()
@@ -1589,8 +1597,6 @@ impl<'a> Builder<'a> {
             let SymbolDetail::Sub { params, .. } = &self.symbols[c.sub_id.0 as usize].detail else {
                 continue;
             };
-            // With no named first parameter the window alone holds the
-            // argument, guessed with the scopes that have none.
             let Some(mut invocant) = params.first().filter(|p| p.name.starts_with('$')).cloned() else { continue };
             // A sub the file says is plain has none. The rest are asked
             // where they are read, so the build places no call's keys by
@@ -1599,10 +1605,16 @@ impl<'a> Builder<'a> {
                 Verdict::No => Invocant::No,
                 Verdict::Yes => Invocant::Guessed,
             };
-            if let SymbolDetail::Sub { params, .. } = &mut self.symbols[c.sub_id.0 as usize].detail {
+            self.symbols.edit(c.sub_id, |s| {
+                if let SymbolDetail::Sub { params, .. } = s.detail {
                 params[0].invocant = invocant.invocant;
+                }
+            });
+            // With no named first parameter the window alone holds the
+            // argument, guessed with the scopes that have none.
+            if invocant.name != UNNAMED_PARAM {
+                self.push_invocant_type(&invocant, c.package, c.scope, c.span, Some(said));
             }
-            self.push_invocant_type(&invocant, c.package, c.scope, c.span, Some(said));
         }
     }
 
@@ -1613,7 +1625,7 @@ impl<'a> Builder<'a> {
     pub(super) fn flag_receiver_symbols(&mut self) {
         let receivers: Vec<(String, Point)> = self
             .symbols
-            .iter()
+            .every()
             .filter_map(|s| match &s.detail {
                 SymbolDetail::Sub { params, .. } => params.first(),
                 _ => None,
@@ -1621,15 +1633,8 @@ impl<'a> Builder<'a> {
             .filter(|p| p.is_invocant())
             .filter_map(|p| Some((p.name.clone(), p.binding_site?)))
             .collect();
-        for (name, at) in receivers {
-            if let Some(sym) = self.symbols.iter_mut().find(|s| {
-                matches!(s.kind, SymKind::Variable)
-                    && s.name == name
-                    && s.span.start <= at
-                    && at <= s.span.end
-            }) {
-                sym.flags |= crate::model::file_analysis::SymbolFlags::RECEIVER;
-            }
+        for id in self.symbols.variables_covering(receivers) {
+            self.symbols.edit(id, |s| *s.flags |= crate::model::file_analysis::SymbolFlags::RECEIVER);
         }
     }
 
@@ -1664,7 +1669,8 @@ impl<'a> Builder<'a> {
                 *var_span,
                 detail,
             );
-            self.symbols[sym_id.0 as usize].in_force = Some(crate::cst::declaration_in_force_from(self.syntax, node));
+            let from = crate::cst::declaration_in_force_from(self.syntax, node);
+            self.symbols.edit(sym_id, |s| *s.in_force = Some(from));
             // A field's declaration facts ride the closed flag set (rule
             // #12): the attribute spellings become flags here, once, and
             // stay on the symbol as display text.
@@ -1674,9 +1680,10 @@ impl<'a> Builder<'a> {
                     .iter()
                     .filter_map(|a| crate::model::conventions::field_attribute_flag(a))
                     .fold(SymbolFlags::empty(), |acc, f| acc | f);
-                let sym = &mut self.symbols[sym_id.0 as usize];
-                sym.flags = flags;
-                sym.attributes = attributes;
+                self.symbols.edit(sym_id, |s| {
+                    *s.flags = flags;
+                    *s.attributes = attributes;
+                });
             }
             self.add_ref(
                 RefKind::Variable,
@@ -2003,19 +2010,21 @@ impl<'a> Builder<'a> {
         };
         let text = var.and_then(|v| v.utf8_text(self.source).ok()).filter(|t| !crate::model::conventions::is_argument_array(t));
         let placed = |i: usize| ProjectionStep::ListElement { at: i as u32, every: names.len() as u32 };
-        let Some(text) = text else {
-            let list = self.emit_outside(iterable);
+        let list = self.emit_outside(iterable);
+        // The array is named outside the scope the loop binds in.
+        let bound = self.scope_stack.pop();
+        let scope = self.current_scope();
+        let array = text.map(|t| self.binding_key_in(t, iterable.start_position(), scope));
+        self.scope_stack.extend(bound);
+        // Where the loop binds that very name (`for (@$_)`), the body has no
+        // name for the array: `$_` there is an element of it.
+        let inner = self.current_scope();
+        let Some(binding) = array.filter(|a| names.iter().all(|n| self.binding_key_in(n, at, inner) != *a)) else {
             for (i, name) in names.iter().enumerate() {
                 self.push_element(name, list.clone(), placed(i), at);
             }
             return;
         };
-        self.emit_outside(iterable);
-        // The array is named outside the scope the loop binds in.
-        let bound = self.scope_stack.pop();
-        let scope = self.current_scope();
-        let binding = self.binding_key_in(text, iterable.start_position(), scope);
-        self.scope_stack.extend(bound);
         // Each pass takes its elements where the body starts, whoever reads
         // the names later.
         let taken = WitnessAttachment::Expr(Span { start: at, end: at });

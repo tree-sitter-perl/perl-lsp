@@ -1,7 +1,7 @@
 //! The shared list a value's parts are held in, and what is learned of
 //! one once per allocation.
 
-use super::order::{Subsumption, TypeOrder};
+use super::order::{Ancestry, Subsumption, TypeOrder};
 use crate::util::stack::with_stack_headroom;
 use serde::{Deserialize, Serialize};
 
@@ -26,8 +26,13 @@ use serde::{Deserialize, Serialize};
 /// passes through a list at each level: the ones written here (comparison,
 /// `Debug`, serde, `Drop`) are where the derived walks re-enter, so each
 /// grows the stack there (`with_stack_headroom`).
-#[derive(Clone)]
 pub struct Shared<T: HoldsShared>(std::mem::ManuallyDrop<std::sync::Arc<SharedList<T>>>);
+
+impl<T: HoldsShared> Clone for Shared<T> {
+    fn clone(&self) -> Self {
+        Shared(self.0.clone())
+    }
+}
 
 /// A shared list and what its walkers have learned of it once: whether it
 /// nests shared lists, and whether any node below it is a pass's hold or a
@@ -37,10 +42,35 @@ pub struct Shared<T: HoldsShared>(std::mem::ManuallyDrop<std::sync::Arc<SharedLi
 /// whole by every frame that returned it).
 pub struct SharedList<T: HoldsShared> {
     items: Vec<T>,
-    facts: std::sync::atomic::AtomicU16,
+    facts: std::sync::atomic::AtomicU32,
+    /// The content's hash.
+    digest: Once64,
+    /// The nodes it prints as (`Shared::printed`).
+    printed: Once64,
+    /// The items under a list of lists (`keyed::Node::Below`).
+    under: Once64,
     /// What is made once of this list ([`ListMemo`]), boxed so a list
     /// nothing asks it of spends one word on it.
     memo: std::sync::OnceLock<Box<ListMemo<T>>>,
+}
+
+/// A number found once, held in one word: zero is one not found yet, and one
+/// that is zero is found again.
+#[derive(Default)]
+struct Once64(std::sync::atomic::AtomicU64);
+
+impl Once64 {
+    fn get(&self, find: impl FnOnce() -> u64) -> u64 {
+        use std::sync::atomic::Ordering::Relaxed;
+        match self.0.load(Relaxed) {
+            0 => {
+                let n = find();
+                self.0.store(n, Relaxed);
+                n
+            }
+            n => n,
+        }
+    }
 }
 
 /// Values made of a [`SharedList`] once, as each is a function of the
@@ -55,12 +85,14 @@ struct ListMemo<T: HoldsShared> {
     opened: std::sync::OnceLock<Kept<Opened<T>>>,
     /// Any one of its items, joined ([`Shared::joined_once`]).
     joined: std::sync::OnceLock<Kept<Option<T::Joined>>>,
+    /// The passes named below it ([`Shared::name_passes`]).
+    passes: std::sync::OnceLock<Box<[u32]>>,
 }
 
 /// A value made once, with the order's answers it was made from.
 struct Kept<V> {
     value: V,
-    answers: Vec<Asked>,
+    answers: Answers,
 }
 
 /// What [`Shared::opened_once`] made of a list: the layout it was opened
@@ -72,19 +104,17 @@ struct Opened<T: HoldsShared> {
 
 impl<T: HoldsShared> SharedList<T> {
     fn fresh(items: Vec<T>) -> Self {
-        SharedList { items, facts: std::sync::atomic::AtomicU16::new(0), memo: std::sync::OnceLock::new() }
+        SharedList { items, facts: std::sync::atomic::AtomicU32::new(0), digest: Once64::default(), printed: Once64::default(), under: Once64::default(), memo: std::sync::OnceLock::new() }
     }
 
     fn memo(&self) -> &ListMemo<T> {
-        self.memo.get_or_init(|| Box::new(ListMemo { opened: std::sync::OnceLock::new(), joined: std::sync::OnceLock::new() }))
+        self.memo.get_or_init(|| Box::new(ListMemo { opened: std::sync::OnceLock::new(), joined: std::sync::OnceLock::new(), passes: std::sync::OnceLock::new() }))
     }
 }
 
 /// One question a [`TypeOrder`] was asked, with its answer.
 #[derive(Clone, PartialEq)]
 enum Asked {
-    Isa(String, String, bool),
-    Common(Vec<String>, Option<String>),
     Holds(Subsumption, bool),
     Closed(String, bool),
 }
@@ -92,11 +122,25 @@ enum Asked {
 impl Asked {
     fn holds_under(&self, order: &dyn TypeOrder) -> bool {
         match self {
-            Asked::Isa(c, a, yes) => order.isa(c, a) == *yes,
-            Asked::Common(cs, out) => order.common_class(&cs.iter().map(String::as_str).collect::<Vec<_>>()) == *out,
             Asked::Holds(rule, yes) => order.holds(*rule) == *yes,
             Asked::Closed(c, yes) => order.ancestry_closed(c) == *yes,
         }
+    }
+}
+
+/// Everything a value was made from.
+struct Answers {
+    /// Each class asked about. A join reads which of these stand above
+    /// which, and nothing of an ancestor no value names.
+    classes: Vec<Ancestry>,
+    asked: Vec<Asked>,
+}
+
+impl Answers {
+    fn hold_under(&self, order: &dyn TypeOrder) -> bool {
+        let named = self.classes.iter().map(Ancestry::class).collect();
+        self.asked.iter().all(|a| a.holds_under(order))
+            && self.classes.iter().all(|told| order.ancestry(told.class()).same_among(told, &named))
     }
 }
 
@@ -109,12 +153,13 @@ const KEPT_ANSWERS: usize = 16;
 pub struct OrderLog<'a> {
     order: &'a dyn TypeOrder,
     asked: std::cell::RefCell<Vec<Asked>>,
+    classes: std::cell::RefCell<Vec<Ancestry>>,
     cut: std::cell::Cell<bool>,
 }
 
 impl<'a> OrderLog<'a> {
     pub fn new(order: &'a dyn TypeOrder) -> Self {
-        OrderLog { order, asked: Default::default(), cut: Default::default() }
+        OrderLog { order, asked: Default::default(), classes: Default::default(), cut: Default::default() }
     }
 
     fn note(&self, a: Asked) {
@@ -126,23 +171,20 @@ impl<'a> OrderLog<'a> {
 
     /// The answers given, or `None` when too many were asked to keep, or a
     /// union was cut early.
-    fn answers(self) -> Option<Vec<Asked>> {
-        let asked = self.asked.into_inner();
-        (asked.len() <= KEPT_ANSWERS && !self.cut.get()).then_some(asked)
+    fn answers(self) -> Option<Answers> {
+        let (asked, classes) = (self.asked.into_inner(), self.classes.into_inner());
+        (asked.len() + classes.len() <= KEPT_ANSWERS && !self.cut.get()).then_some(Answers { classes, asked })
     }
 }
 
 impl TypeOrder for OrderLog<'_> {
-    fn isa(&self, child: &str, ancestor: &str) -> bool {
-        let yes = self.order.isa(child, ancestor);
-        self.note(Asked::Isa(child.to_string(), ancestor.to_string(), yes));
-        yes
-    }
-
-    fn common_class(&self, classes: &[&str]) -> Option<String> {
-        let out = self.order.common_class(classes);
-        self.note(Asked::Common(classes.iter().map(|c| c.to_string()).collect(), out.clone()));
-        out
+    fn ancestry(&self, class: &str) -> Ancestry {
+        let told = self.order.ancestry(class);
+        let mut classes = self.classes.borrow_mut();
+        if classes.len() <= KEPT_ANSWERS && !classes.iter().any(|a| a.class() == class) {
+            classes.push(told.clone());
+        }
+        told
     }
 
     fn holds(&self, rule: Subsumption) -> bool {
@@ -201,10 +243,26 @@ pub enum NodeMark {
     /// A reference back into the recursion around it (`RecVar`), which
     /// means nothing read outside that recursion.
     Back,
+    /// A union of more kinds than a join leaves (`focus::is_wide`), which
+    /// the next join cuts though both its sides hold it.
+    Wide,
+    /// A union of more values still to be typed than a join leaves kinds
+    /// (`focus::is_crowded`): no width counts them, so nothing else ends it.
+    Crowded,
+    /// A pass's hold that says more than its name: a part of its value, or
+    /// what it is so far.
+    PassPart,
+    /// A key of the hash itself, none of one it holds, that is proven there:
+    /// a join with a hash that lacks it leaves it maybe missing.
+    Sure,
+    /// A key or slot of the container itself whose value holds itself (`Rec`):
+    /// the container may be one turn of that value, which a write to it can
+    /// close or open.
+    Loops,
 }
 
 impl NodeMark {
-    fn bits(self) -> (u16, u16) {
+    fn bits(self) -> (u32, u32) {
         match self {
             NodeMark::Pass => (1, 2),
             NodeMark::Invocant => (4, 8),
@@ -212,6 +270,11 @@ impl NodeMark {
             NodeMark::Lazy => (64, 128),
             NodeMark::Never => (256, 512),
             NodeMark::Back => (1024, 2048),
+            NodeMark::Wide => (4096, 8192),
+            NodeMark::Sure => (16384, 32768),
+            NodeMark::Loops => (65536, 131072),
+            NodeMark::Crowded => (262144, 524288),
+            NodeMark::PassPart => (1048576, 2097152),
         }
     }
 }
@@ -264,7 +327,7 @@ impl<T: Clone + HoldsShared> Shared<T> {
     /// opens to one allocation too.
     pub fn opened_once(&self, layout: u64, order: &dyn TypeOrder, open: impl FnOnce(&[T], &dyn TypeOrder) -> Option<Vec<T>>) -> Option<Shared<T>> {
         let kept = self.0.memo.get().and_then(|m| m.opened.get());
-        if let Some(done) = kept.filter(|k| k.value.layout == layout && k.answers.iter().all(|a| a.holds_under(order))) {
+        if let Some(done) = kept.filter(|k| k.value.layout == layout && k.answers.hold_under(order)) {
             crate::util::ghost_stats::count("list_memo.opened.hit");
             return done.value.list.clone();
         }
@@ -280,7 +343,7 @@ impl<T: Clone + HoldsShared> Shared<T> {
     /// kept on the list ([`ListMemo`]).
     pub fn joined_once(&self, order: &dyn TypeOrder, join: impl FnOnce(&[T], &dyn TypeOrder) -> Option<T::Joined>) -> Option<T::Joined> {
         let kept = self.0.memo.get().and_then(|m| m.joined.get());
-        if let Some(done) = kept.filter(|k| k.answers.iter().all(|a| a.holds_under(order))) {
+        if let Some(done) = kept.filter(|k| k.answers.hold_under(order)) {
             crate::util::ghost_stats::count("list_memo.joined.hit");
             return done.value.clone();
         }
@@ -299,6 +362,7 @@ impl<T: Clone + HoldsShared> Shared<T> {
         let list = std::sync::Arc::make_mut(&mut self.0);
         // What it holds is about to change: every fact found is void.
         *list.facts.get_mut() = 0;
+        (list.digest, list.printed) = Default::default();
         list.memo = std::sync::OnceLock::new();
         &mut list.items
     }
@@ -336,21 +400,27 @@ impl<'a, T: HoldsShared> IntoIterator for &'a Shared<T> {
 /// of allocations once per path to it, and a write of one meets the same
 /// allocation likewise. Each table lives from the outermost entry to its
 /// exit (`Walk`), so an address in it is of an allocation the walk holds.
-mod shared_walk {
+pub(crate) mod shared_walk {
     use std::cell::{Cell, RefCell};
     use crate::solver::{HashMap, HashSet};
 
     #[derive(Default)]
-    pub(super) struct Tables {
+    pub(in crate::solver) struct Tables {
         depth: Cell<u32>,
         /// Pairs found equal.
         pub equal: RefCell<HashSet<(usize, usize)>>,
         /// Allocations written, by the number the wire form names them.
         pub written: RefCell<HashMap<usize, u32>>,
+        /// Whether lists are written by what they hold ([`by_value`]).
+        by_value: Cell<bool>,
+        /// Whether a list is being named, its items' lists by their names.
+        naming: Cell<bool>,
+        /// Allocations named by what they hold, and those names by the text
+        /// they stand for.
+        named: RefCell<HashMap<usize, usize>>,
+        names: RefCell<HashMap<String, usize>>,
         /// Allocations read back, by that number.
         pub read: RefCell<Vec<std::sync::Arc<dyn std::any::Any + Send + Sync>>>,
-        /// The hash of each allocation hashed whole ([`hashed_whole`]).
-        pub hashed: RefCell<HashMap<usize, u64>>,
         /// Allocations printed.
         pub printed: RefCell<HashSet<usize>>,
     }
@@ -358,30 +428,22 @@ mod shared_walk {
     thread_local! {
         static EQ: Tables = Tables::default();
         static SER: Tables = Tables::default();
-        static HASH: Tables = Tables::default();
         static DE: Tables = Tables::default();
         static FMT: Tables = Tables::default();
     }
 
     #[derive(Clone, Copy)]
-    pub(super) enum Kind {
+    pub(in crate::solver) enum Kind {
         Eq,
         Ser,
-        Hash,
         De,
         Fmt,
-    }
-
-    /// Whether a walk of `kind` is under way.
-    pub(super) fn under_way(kind: Kind) -> bool {
-        table(kind, |t| t.depth.get() > 0)
     }
 
     fn table<R>(kind: Kind, f: impl FnOnce(&Tables) -> R) -> R {
         let key = match kind {
             Kind::Eq => &EQ,
             Kind::Ser => &SER,
-            Kind::Hash => &HASH,
             Kind::De => &DE,
             Kind::Fmt => &FMT,
         };
@@ -391,7 +453,7 @@ mod shared_walk {
     /// Run `f` inside the walk of `kind`, clearing its tables when the
     /// outermost one ends (an unwind included: a table outliving its walk
     /// would name freed allocations).
-    pub(super) fn within<R>(kind: Kind, f: impl FnOnce(&Tables) -> R) -> R {
+    pub(in crate::solver) fn within<R>(kind: Kind, f: impl FnOnce(&Tables) -> R) -> R {
         table(kind, |t| {
             struct Leave<'a>(&'a Tables);
             impl Drop for Leave<'_> {
@@ -401,7 +463,8 @@ mod shared_walk {
                     if d == 0 {
                         self.0.equal.borrow_mut().clear();
                         self.0.written.borrow_mut().clear();
-                        self.0.hashed.borrow_mut().clear();
+                        self.0.named.borrow_mut().clear();
+                        self.0.names.borrow_mut().clear();
                         self.0.read.borrow_mut().clear();
                         self.0.printed.borrow_mut().clear();
                     }
@@ -410,6 +473,71 @@ mod shared_walk {
             t.depth.set(t.depth.get() + 1);
             let _leave = Leave(t);
             f(t)
+        })
+    }
+
+    /// The list at `addr` onto the wire: `items` the first time a value holds
+    /// it, its number after.
+    pub(in crate::solver) fn written_once<S: serde::Serializer>(addr: usize, items: &impl serde::Serialize, s: S) -> Result<S::Ok, S::Error> {
+        within(Kind::Ser, |t| {
+            let addr = match t.by_value.get() {
+                true => name_of(t, addr, items),
+                false => addr,
+            };
+            if t.naming.get() {
+                return s.serialize_newtype_variant("SharedWire", 2, "Name", &addr);
+            }
+            if let Some(n) = t.written.borrow().get(&addr) {
+                return s.serialize_newtype_variant("SharedWire", 1, "Ref", n);
+            }
+            let out = super::with_stack_headroom(|| s.serialize_newtype_variant("SharedWire", 0, "Def", items))?;
+            let mut written = t.written.borrow_mut();
+            let n = written.len() as u32;
+            written.insert(addr, n);
+            Ok(out)
+        })
+    }
+
+    /// A name every list holding `items` has and no other: their text, each
+    /// list among them by its own name, so a shared list is read once.
+    fn name_of(t: &Tables, addr: usize, items: &impl serde::Serialize) -> usize {
+        if let Some(&name) = t.named.borrow().get(&addr) {
+            return name;
+        }
+        let outer = t.naming.replace(true);
+        let text = super::with_stack_headroom(|| serde_json::to_value(items)).expect("a list's items serialize").to_string();
+        t.naming.set(outer);
+        let mut names = t.names.borrow_mut();
+        let next = names.len();
+        let name = *names.entry(text).or_insert(next);
+        t.named.borrow_mut().insert(addr, name);
+        name
+    }
+
+    /// Run `f` with equal lists written alike: which of them are one
+    /// allocation follows how a value was built, and a dump two runs are
+    /// compared by must not say it. What `f` writes is never read back.
+    pub fn by_value<R>(f: impl FnOnce() -> R) -> R {
+        let outer = table(Kind::Ser, |t| t.by_value.replace(true));
+        let out = f();
+        table(Kind::Ser, |t| t.by_value.set(outer));
+        out
+    }
+
+    /// The list `written_once` wrote, `made` of its items where they stand.
+    pub(in crate::solver) fn read_once<'de, T: serde::Deserialize<'de>, L: Clone + Send + Sync + 'static, D: serde::Deserializer<'de>>(d: D, made: impl FnOnce(Vec<T>) -> L) -> Result<L, D::Error> {
+        within(Kind::De, |t| match super::with_stack_headroom(|| <super::SharedWire<T> as serde::Deserialize>::deserialize(d))? {
+            super::SharedWire::Def(v) => {
+                let list = made(v);
+                t.read.borrow_mut().push(std::sync::Arc::new(list.clone()));
+                Ok(list)
+            }
+            super::SharedWire::Ref(n) => t
+                .read
+                .borrow()
+                .get(n as usize)
+                .and_then(|a| a.downcast_ref::<L>().cloned())
+                .ok_or_else(|| serde::de::Error::custom("a shared list referred to before it was written")),
         })
     }
 }
@@ -426,8 +554,32 @@ pub trait HoldsShared {
 /// What a list's element says of mark `m` below it.
 pub trait HoldsMark {
     fn holds_mark_below(&self, m: NodeMark) -> bool;
+    /// Every pass named below it into `out`, each once, in the order met.
+    fn name_passes(&self, out: &mut Vec<u32>);
 }
 impl<T: HoldsShared> Shared<T> {
+    /// [`HoldsMark::name_passes`] of the whole list, found once per
+    /// allocation: a hash grown a key at a time is asked at every key, and
+    /// a walk each time would be its size squared.
+    pub fn name_passes(&self, out: &mut Vec<u32>)
+    where
+        T: HoldsMark,
+    {
+        if !self.holds_mark(NodeMark::Pass) {
+            return;
+        }
+        let below = self.0.memo().passes.get_or_init(|| {
+            let mut below = Vec::new();
+            with_stack_headroom(|| self.0.items.iter().for_each(|t| t.name_passes(&mut below)));
+            below.into()
+        });
+        for p in below {
+            if !out.contains(p) {
+                out.push(*p);
+            }
+        }
+    }
+
     /// Whether any node below this list is of mark `m`, found once per
     /// allocation.
     pub fn holds_mark(&self, m: NodeMark) -> bool
@@ -473,38 +625,29 @@ impl<T: Ord + HoldsShared> Ord for Shared<T> {
     }
 }
 
-/// Consistent with `PartialEq`: by content, except that a list nesting
-/// shared lists hashes only its length, since hashing through shared parts
-/// would walk a shape once per path to it. Such a hash tells two lists apart
-/// only by a comparison that follows; one taken in the place of a comparison
-/// is [`hashed_whole`].
+/// By content, found once per allocation: equal lists hash equal, however
+/// their parts are shared.
 impl<T: std::hash::Hash + HoldsShared> std::hash::Hash for Shared<T> {
     fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
-        self.0.len().hash(h);
-        if !self.nests() {
-            return self.0.hash(h);
-        }
-        if shared_walk::under_way(shared_walk::Kind::Hash) {
-            shared_walk::within(shared_walk::Kind::Hash, |t| {
-                let known = t.hashed.borrow().get(&self.addr()).copied();
-                let whole = known.unwrap_or_else(|| {
-                    let mut own = std::collections::hash_map::DefaultHasher::new();
-                    with_stack_headroom(|| self.0.hash(&mut own));
-                    let whole = std::hash::Hasher::finish(&own);
-                    t.hashed.borrow_mut().insert(self.addr(), whole);
-                    whole
-                });
-                h.write_u64(whole)
-            })
-        }
+        h.write_u64(self.0.digest.get(|| {
+            let mut own = std::collections::hash_map::DefaultHasher::new();
+            with_stack_headroom(|| self.0.items.hash(&mut own));
+            std::hash::Hasher::finish(&own)
+        }));
     }
 }
 
-/// Hash `x` by all it holds, each shared list walked once: what a digest
-/// kept in place of the value takes. Equal values hash equal, however their
-/// lists are shared.
-pub fn hashed_whole<X: std::hash::Hash>(x: &X, h: &mut impl std::hash::Hasher) {
-    shared_walk::within(shared_walk::Kind::Hash, |_| x.hash(h))
+impl<T: HoldsShared> Shared<T> {
+    /// How many items the lists it is of hold, off `count` of each.
+    pub(super) fn under(&self, count: impl Fn(&T) -> usize) -> usize {
+        self.0.under.get(|| self.0.items.iter().map(count).sum::<usize>() as u64) as usize
+    }
+
+    /// How many nodes the list prints as, a list it holds counted wherever it
+    /// stands, off `size` of each item; found once per allocation.
+    pub fn printed(&self, size: impl Fn(&T) -> u64) -> u64 {
+        self.0.printed.get(|| self.0.items.iter().fold(0, |n, t| n.saturating_add(size(t))))
+    }
 }
 
 impl<T: PartialEq + HoldsShared> PartialEq for Shared<T> {
@@ -558,34 +701,12 @@ enum SharedWire<T> {
 
 impl<T: Serialize + HoldsShared> Serialize for Shared<T> {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        shared_walk::within(shared_walk::Kind::Ser, |t| {
-            if let Some(n) = t.written.borrow().get(&self.addr()) {
-                return s.serialize_newtype_variant("SharedWire", 1, "Ref", n);
-            }
-            let out = with_stack_headroom(|| s.serialize_newtype_variant("SharedWire", 0, "Def", &self.0.items))?;
-            let mut written = t.written.borrow_mut();
-            let n = written.len() as u32;
-            written.insert(self.addr(), n);
-            Ok(out)
-        })
+        shared_walk::written_once(self.addr(), &self.0.items, s)
     }
 }
 
 impl<'de, T: serde::Deserialize<'de> + HoldsShared + Send + Sync + 'static> serde::Deserialize<'de> for Shared<T> {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        shared_walk::within(shared_walk::Kind::De, |t| match with_stack_headroom(|| SharedWire::<T>::deserialize(d))? {
-            SharedWire::Def(v) => {
-                let arc = std::sync::Arc::new(SharedList::fresh(v));
-                t.read.borrow_mut().push(arc.clone());
-                Ok(Shared::of(arc))
-            }
-            SharedWire::Ref(n) => t
-                .read
-                .borrow()
-                .get(n as usize)
-                .and_then(|a| a.clone().downcast::<SharedList<T>>().ok())
-                .map(Shared::of)
-                .ok_or_else(|| serde::de::Error::custom("a shared list referred to before it was written")),
-        })
+        shared_walk::read_once(d, Shared::new)
     }
 }

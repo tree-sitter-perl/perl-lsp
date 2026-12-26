@@ -13,7 +13,7 @@ pub(super) fn call_args(ad: &Adorned, match_id: usize) -> Option<Vec<crate::buil
     let list = ad.in_match(match_id, Capture::Arity(ArityCap::Args))?;
     let spreads = |a: &Event| ad.on(a).any(|s| s.cap == Capture::Arity(ArityCap::Spread));
     let label = |a: &Event| {
-        ad.within(a).map(|i| &ad.events()[i]).find(|t| t.cap == Capture::Arity(ArityCap::Label)).map(|t| t.text.clone())
+        ad.within(a).map(|i| &ad.events()[i]).find(|t| t.cap == Capture::Arity(ArityCap::Label)).map(|t| t.text.to_string())
     };
     Some(
         ad.list_items(list)
@@ -36,7 +36,7 @@ pub(super) fn call_labels(ad: &Adorned, match_id: usize) -> Vec<(String, Span)> 
     };
     ad.list_items(list)
         .filter(|a| a.cap == Capture::Arity(ArityCap::Label))
-        .map(|a| (a.text.clone(), a.span()))
+        .map(|a| (a.text.to_string(), a.span()))
         .collect()
 }
 
@@ -60,13 +60,13 @@ pub(super) fn op_of(ad: &Adorned, match_id: usize) -> Option<(MemberOp, Span)> {
 pub(super) fn flatten_recv<'t>(
     node: tree_sitter::Node<'t>,
     cap: MemberCap,
-    source: &[u8],
+    source: &'t [u8],
     match_id: usize,
 ) -> Flattened<'t> {
     let named = cap == MemberCap::RecvName;
-    let text = node.utf8_text(source).unwrap_or("").to_string();
+    let text = node.utf8_text(source).unwrap_or("");
     // A written name (`w`, `Widget`) may spell a class; an expression never does.
-    let invocant = if named { Invocant::assume_canonical(text.clone()) } else { Invocant::expr(text.clone()) };
+    let invocant = if named { Invocant::assume_canonical(text) } else { Invocant::Expr };
     with(Event::at(node, Capture::Member(MemberCap::Recv), text, match_id), Payload::Recv(invocant))
 }
 
@@ -89,15 +89,27 @@ fn arity_of(ad: &Adorned, sig: &Event) -> ParamArity {
 
 /// A signature's parameters, in order. A parameter's name is the def its
 /// node declares; how a call reaches it is what the document states on it
-/// (`@arity.either` and its narrowings), by place where it states nothing.
+/// (`@arity.either`), narrowed by the separators around it (`@arity.by_name`
+/// before it, `@arity.by_place` after it), by place where it states nothing.
 /// `None` when a parameter has no name.
 fn params_of(ad: &Adorned, sig: &Event) -> Option<Vec<crate::model::file_analysis::ParamInfo>> {
     use crate::model::file_analysis::{ParamInfo, ParamPass};
     let mut params = Vec::new();
+    let by_place = Capture::Arity(ArityCap::ByPlace);
+    let mut placed_ahead = ad.list_items(sig).filter(|t| t.cap == by_place).count();
+    let mut named_after = false;
     for item in ad.list_items(sig) {
         let required = match item.cap {
             Capture::Arity(ArityCap::Required) => true,
             Capture::Arity(ArityCap::Optional) | Capture::Arity(ArityCap::Variadic) => false,
+            Capture::Arity(ArityCap::ByName) => {
+                named_after = true;
+                continue;
+            }
+            Capture::Arity(ArityCap::ByPlace) => {
+                placed_ahead -= 1;
+                continue;
+            }
             _ => continue,
         };
         let stated = |cap| ad.on(item).any(|t| t.cap == Capture::Arity(cap));
@@ -109,9 +121,9 @@ fn params_of(ad: &Adorned, sig: &Event) -> Option<Vec<crate::model::file_analysi
             } else {
                 ParamPass::Rest
             }
-        } else if stated(ArityCap::ByName) {
+        } else if named_after {
             ParamPass::Named
-        } else if stated(ArityCap::ByPlace) {
+        } else if placed_ahead > 0 {
             ParamPass::Positional
         } else if stated(ArityCap::Either) {
             ParamPass::Either
@@ -130,12 +142,12 @@ fn params_of(ad: &Adorned, sig: &Event) -> Option<Vec<crate::model::file_analysi
             .map(|i| &ad.events()[i])
             .find(|t| matches!(t.cap, Capture::Def { part: DefPart::Spelled, .. }));
         params.push(ParamInfo {
-            name: spelled.unwrap_or(name).text.clone(),
+            name: spelled.unwrap_or(name).text.to_string(),
             default: (!required && !pass.is_rest()).then(|| {
                 let written = ad.within(item).map(|i| &ad.events()[i]).find(|t| t.cap == Capture::Arity(ArityCap::Default));
-                written.map_or_else(|| "…".to_string(), |d| d.text.clone())
+                written.map_or_else(|| "…".to_string(), |d| d.text.to_string())
             }),
-            key: (pass.takes_name() && !pass.is_rest() && !receiver).then(|| name.text.clone()),
+            key: (pass.takes_name() && !pass.is_rest() && !receiver).then(|| name.text.to_string()),
             pass,
             invocant: if receiver { crate::model::file_analysis::Invocant::Stated } else { crate::model::file_analysis::Invocant::No },
             binding_site: Some(name.start),

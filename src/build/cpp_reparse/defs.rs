@@ -97,9 +97,7 @@ pub(super) fn walk_macro_defs(
     let names: Vec<&str> = query.capture_names().to_vec();
     // Bodies are re-derived from raw source (comment truncation), not node text.
     let source = std::str::from_utf8(src).unwrap_or("");
-    let mut cursor = QueryCursor::new();
-    let mut it = cursor.matches(query, tree.root_node(), src);
-    while let Some(m) = it.next() {
+    each_match(query, tree.root_node(), src, From::Tree, |m| {
         let mut oname = None;
         let mut obody = None;
         let mut bname = None;
@@ -161,7 +159,7 @@ pub(super) fn walk_macro_defs(
         if let (Some(n), Some(p), Some(b)) = (fname, fparams, fbody) {
             emit(n, Macro { params: Some(p), body: b, guards, def_line, variant_delegates: Vec::new() }, name_span);
         }
-    }
+    });
 }
 
 pub fn collect_macros(tree: &Tree, src: &[u8]) -> BTreeMap<String, Macro> {
@@ -432,9 +430,7 @@ pub fn macro_body_name_refs(
     let src = source.as_bytes();
     let query = cached_query(&MACRO_DEF_Q, &tree.language(), MACRO_DEF_QUERY);
     let names: Vec<&str> = query.capture_names().to_vec();
-    let mut cursor = QueryCursor::new();
-    let mut it = cursor.matches(query, tree.root_node(), src);
-    while let Some(m) = it.next() {
+    each_match(query, tree.root_node(), src, From::Tree, |m| {
         let mut body: Option<tree_sitter::Node> = None;
         let mut params: Vec<String> = Vec::new();
         for c in m.captures {
@@ -453,9 +449,9 @@ pub fn macro_body_name_refs(
                 _ => {}
             }
         }
-        let Some(body) = body else { continue };
+        let Some(body) = body else { return };
         scan_body_name_refs(src, body, known, &params, &mut out);
-    }
+    });
     out
 }
 

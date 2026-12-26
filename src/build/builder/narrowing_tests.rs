@@ -534,9 +534,7 @@ fn an_arm_spelled_away_from_its_test_starts_from_it() {
 #[test]
 fn a_join_never_lands_on_an_inner_variable_of_its_name() {
     let body = "my $x = [Leaf->new]; for my $x (@$x) { next if !r($x); next if !$x->{n}; $x->go }";
-    assert_ne!(leaf_or_nothing_at_go(body).as_deref(), Some("Never"));
-    let renamed = body.replacen("$x", "$y", 1).replace("(@$x)", "(@$y)");
-    assert_eq!(leaf_or_nothing_at_go(body), leaf_or_nothing_at_go(&renamed));
+    assert_eq!(leaf_or_nothing_at_go(body).as_deref(), Some("HashRef|Leaf"));
 }
 
 /// Where a chain tests a place, writes it and tests it again, the later test
@@ -563,14 +561,21 @@ fn a_test_after_a_write_holds_where_the_one_before_it_ended() {
 /// the test's own reads never come from there, whatever it starts from.
 #[test]
 fn a_test_written_after_its_arm_never_reads_the_arm() {
-    for body in ["return $i->{m} if $i && $i->{m};", "$h->{g} = $i->{m} if $i && exists $i->{m};", "return '' unless $h ? $i->{w} : ($i->{w} //= 1); $i->go;"] {
-        let src = format!("package P;\nour %INFO;\nsub f {{\n    my ($h) = @_;\n    my $i = $INFO{{$h}};\n    {body}\n}}");
-        let fa = build_fa(&src);
-        for (n, line) in src.lines().enumerate() {
-            for (col, _) in line.match_indices("$i") {
-                assert_ne!(fa.inferred_type_via_bag("$i", Point::new(n, col)), Some(InferredType::Never), "{body} at {n}:{col}");
-            }
-        }
+    // Each body with the type `$i` reads at each of its spellings, in order.
+    for (body, want) in [
+        ("return $i->{m} if $i && $i->{m};", ["HashRef", "unknown", "unknown"]),
+        ("$h->{g} = $i->{m} if $i && exists $i->{m};", ["HashRef", "unknown", "unknown"]),
+        ("return '' unless $h ? $i->{w} : ($i->{w} //= 1); $i->go;", ["nothing", "unknown", "{ w: Hopefully<Numeric|…>, … }|…"]),
+    ] {
+        let fa = build_fa(&format!("package P;\nour %INFO;\nsub f {{\n    my ($h) = @_;\n    my $i = $INFO{{$h}};\n{body}\n}}"));
+        let reads: Vec<String> = body
+            .match_indices("$i")
+            .map(|(col, _)| {
+                fa.inferred_type_via_bag("$i", Point::new(5, col))
+                    .map_or("nothing".into(), |t| crate::model::file_analysis::format_inferred_type(&t))
+            })
+            .collect();
+        assert_eq!(reads, want, "{body}");
     }
 }
 
@@ -905,6 +910,17 @@ fn narrow_elsif_else_defined_is_undef() {
         Some(InferredType::Undef),
         "then-block is not Undef (defined holds)",
     );
+}
+
+/// A write in one arm ends what the test said of the variable there and
+/// nowhere else: the next arm runs only when the first did not.
+#[test]
+fn a_rebind_in_one_arm_leaves_the_later_arms_their_fact() {
+    let fa = build_fa(
+        "package P;\nsub f {\n    my ($x, $c) = @_;\n    if (defined $x) {\n        $x = 1;\n    } elsif ($c) {\n        $x = 'a';\n        my $b = $x;\n    } else {\n        my $z = $x;\n    }\n}",
+    );
+    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(7, 16)), Some(InferredType::String), "rebound in this arm");
+    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(9, 16)), Some(InferredType::Undef), "neither write ran");
 }
 
 #[test]
@@ -2116,6 +2132,18 @@ fn a_loop_list_reads_the_name_the_loop_variable_shadows() {
 }
 
 #[test]
+fn a_topic_loop_over_the_topics_list_binds_its_elements() {
+    // `for (@$_)`: the list is the outer element's. In the body `$_` is one
+    // of its elements, and no name for the list.
+    let src = "package P;\nsub f {\n    for ([1, 2]) {\n        for (@$_) { my $y = $_; }\n        my $z = $_;\n    }\n}";
+    let fa = build_fa(src);
+    let element = InferredType::Open(Box::new(InferredType::Numeric));
+    assert_eq!(fa.inferred_type_via_bag("$y", Point::new(3, 31)), Some(element));
+    let z = fa.inferred_type_via_bag("$z", Point::new(4, 19));
+    assert!(z.as_ref().is_some_and(|t| t.is_array_shaped()), "past the inner loop, the list again: {z:?}");
+}
+
+#[test]
 fn an_escape_in_one_arm_opens_no_shape_in_another() {
     // The escape of `$o->{$k}` (handed to `f`) stands past the loop, but the
     // hash the first arm narrowed `$o` to is no base the `elsif` reads.
@@ -2186,9 +2214,13 @@ fn a_test_that_decides_still_says_so_past_a_write() {
     assert_eq!(reads_of_o("if (($o = P2->new) && $x) { 1 } else { $o->r1; f($o); }"), ["P2"]);
     // One made of the test's halves comes after every way out of them, as
     // does one a later operand makes.
-    for test in ["$o = ($x && f())", "($x && f()) == ($o = P2->new)", "g($x && f(), $o = P2->new)", "($o = P2->new) == ($x && f())"] {
-        let read = reads_of_o(&format!("$o = 'old';\nif ({test}) {{ 1 }} else {{ $o->r1; $o = 1; }}"));
-        assert!(!read[0].contains("String"), "{test}: {read:?}");
+    for (test, want) in [
+        ("$o = ($x && f())", "unknown"),
+        ("($x && f()) == ($o = P2->new)", "P2"),
+        ("g($x && f(), $o = P2->new)", "P2"),
+        ("($o = P2->new) == ($x && f())", "P2"),
+    ] {
+        assert_eq!(reads_of_o(&format!("$o = 'old';\nif ({test}) {{ 1 }} else {{ $o->r1; $o = 1; }}")), [want], "{test}");
     }
     // Where the test held, every half of it ran.
     assert_eq!(reads_of_o("return unless $x && ($o = P2->new);\n$o->r1;"), ["P2"]);

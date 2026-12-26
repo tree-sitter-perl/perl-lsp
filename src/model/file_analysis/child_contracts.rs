@@ -241,7 +241,7 @@ impl FileAnalysis {
             .with_receiver(Some(InferredType::ClassName(class.to_string())));
         match ReducerRegistry::with_defaults().query_reading(&self.witnesses, &q, Reads::Whole) {
             ReducedValue::Type(t) => Some(t),
-            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+            ReducedValue::Effects(_) | ReducedValue::None => None,
         }
     }
 
@@ -249,13 +249,10 @@ impl FileAnalysis {
     fn where_given(&self, class: &str, provider: &str, u: &OwnUse, gives: &ContractGives, idx: Option<&dyn CrossFileLookup>) -> Vec<Span> {
         use crate::solver::value::questions::verdicts::Undefness;
         let named = |name: &str, callable: bool| {
-            self.symbols().iter().find(|s| {
-                s.name == name
-                    && match callable {
-                        true => matches!(s.kind, SymKind::Sub | SymKind::Method) && s.package.as_deref() == Some(class),
-                        false => matches!(s.kind, SymKind::Package | SymKind::Class),
-                    }
-            })
+            match callable {
+                true => self.symbols().callables_in(name, Some(class)).next(),
+                false => self.symbols().types_named(name).next(),
+            }
         };
         if provider != class {
             return named(class, false).map(|s| s.selection_span).into_iter().collect();
@@ -354,7 +351,7 @@ impl FileAnalysis {
         let q = ReducerQuery::new(&att, Some(&ctx)).at(Some(ReadPoint::position(span.start)));
         match ReducerRegistry::with_defaults().query_value(&self.witnesses, &q, Reads::Top) {
             ReducedValue::Type(t) if t.names_invocant() => self.symbols().get(sid.0 as usize).map(|s| s.name.as_str()),
-            ReducedValue::Type(_) | ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+            ReducedValue::Type(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
         }
     }
 

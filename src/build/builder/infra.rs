@@ -13,6 +13,7 @@ impl<'a> Builder<'a> {
         let id = ScopeId(self.next_scope_id);
         if let Some(n) = self.syntax.lift(node) {
             self.scope_opened[n.id().index()] = id.0;
+            self.scopes_around.forget_inside(n);
         }
         self.next_scope_id += 1;
         let parent = self.scope_stack.last().copied();
@@ -48,9 +49,7 @@ impl<'a> Builder<'a> {
     /// Switch `hint` from the end of `span` on, in the scope `span` sits in.
     pub(super) fn switch_hint(&mut self, span: Span, hint: crate::model::file_analysis::LexicalHint, on: bool) {
         let scope = self.scope_at_point(span.start);
-        self.scopes[scope.0 as usize]
-            .hints
-            .push(crate::model::file_analysis::HintSwitch { at: span.end, hint, on });
+        self.scopes.edit(scope.0 as usize, |s| s.hints.push(crate::model::file_analysis::HintSwitch { at: span.end, hint, on }));
     }
 
     /// Whether a pattern at `node` runs the code its variables hold.
@@ -120,22 +119,32 @@ impl<'a> Builder<'a> {
     // (`$o = Bar->new if do { 1 if $o->alive }`) is evaluated before both
     // statements; a `ReadPoint` skips one, so the outer one still reaches it.
     fn statement_run_before(&self, node: crate::cst::SyntaxNode<'_, 'a>) -> Option<Span> {
-        let mut below: Option<Node<'a>> = None;
+        let mut known = self.run_before.borrow_mut();
+        let mut climbed = Vec::new();
+        let mut answer = None;
+        let mut below: Option<crate::cst::SyntaxNode<'_, 'a>> = None;
         for n in self.syntax.climb_in_file(node) {
             let kind: Kind = n.kind_of();
             if crate::cst::is_callable_boundary(kind) {
-                return None;
+                break;
             }
             if crate::cst::MODIFIER_KINDS.contains(&kind) {
                 if let Some((stmt, head)) = crate::cst::modifier_runs_head_first(n.ts()) {
-                    if below == Some(head) {
-                        return Some(node_to_span(stmt));
+                    if below.is_some_and(|b| b.ts() == head) {
+                        answer = Some(node_to_span(stmt));
+                        break;
                     }
                 }
             }
-            below = Some(n.ts());
+            if let Some(&past) = known.get(&n.id()) {
+                answer = past;
+                break;
+            }
+            climbed.push(n.id());
+            below = Some(n);
         }
-        None
+        known.extend(climbed.into_iter().map(|id| (id, answer)));
+        answer
     }
 
     /// The statement a read of `node` is evaluated before, if any.
@@ -187,10 +196,13 @@ impl<'a> Builder<'a> {
     }
 
     fn scope_up_from(&self, node: crate::cst::SyntaxNode<'_, 'a>) -> ScopeId {
-        self.syntax
-            .climb_in_file(node)
-            .find_map(|n| Some(self.scope_opened[n.id().index()]).filter(|&s| s != u32::MAX))
-            .map_or(ScopeId(0), ScopeId)
+        self.scopes_around.from(node, |_| false, |n, above| {
+            let opened = Some(self.scope_opened[n.id().index()]).filter(|&s| s != u32::MAX).map(ScopeId);
+            // An injected parse's root sits in the scope of the node it
+            // stands in for.
+            let hosted = || self.syntax.climb_in_file(n).nth(1).map(|host| self.scope_up_from(host));
+            opened.or(above).or_else(hosted).unwrap_or(ScopeId(0))
+        })
     }
 
     // ---- Symbol/Ref creation ----
@@ -219,7 +231,7 @@ impl<'a> Builder<'a> {
     /// ways (`Scope::owner`, `owner_scope`).
     pub(super) fn push_callable_scope(&mut self, kind: ScopeKind, decl: Node<'a>, owner: SymbolId) -> ScopeId {
         let id = self.push_scope(kind, decl, None);
-        self.scopes[id.0 as usize].owner = Some(owner);
+        self.scopes.edit(id.0 as usize, |s| s.owner = Some(owner));
         self.owner_scope.insert(owner, (id, decl));
         id
     }
@@ -227,8 +239,8 @@ impl<'a> Builder<'a> {
     /// Record that `a` and `b` were minted from one declaration token
     /// (`Symbol::declared_with`), each way.
     pub(super) fn pair_co_declared(&mut self, a: SymbolId, b: SymbolId) {
-        self.symbols[a.0 as usize].declared_with = Some(b);
-        self.symbols[b.0 as usize].declared_with = Some(a);
+        self.symbols.edit(a, |s| *s.declared_with = Some(b));
+        self.symbols.edit(b, |s| *s.declared_with = Some(a));
     }
 
     pub(super) fn add_symbol_ns(
@@ -282,9 +294,6 @@ impl<'a> Builder<'a> {
     ) -> SymbolId {
         let id = SymbolId(self.next_symbol_id);
         self.next_symbol_id += 1;
-        if matches!(kind, SymKind::Variable | SymKind::Field) {
-            self.var_decls.entry(name.clone()).or_default().entry(scope).or_default().push(id);
-        }
         // Perl says "this constructs", "this is internal", "the runtime
         // calls this" and "this is called on the class" with names and
         // nothing else, so the conventions are read here, at the mint, and
@@ -319,16 +328,6 @@ impl<'a> Builder<'a> {
         id
     }
 
-    /// The just-minted symbol's presentation, for the synthesis sites
-    /// that stamp policy (hidden twins, plugin display/label). SymbolId
-    /// is the positional index, so this is O(1).
-    pub(super) fn presentation_mut(
-        &mut self,
-        id: SymbolId,
-    ) -> &mut crate::model::file_analysis::Presentation {
-        &mut self.symbols[id.0 as usize].presentation
-    }
-
     // ---- Namespace-lane tracking ----
 
     /// Record a `package Foo;` / `class Foo;` (statement form): in force to
@@ -354,7 +353,7 @@ impl<'a> Builder<'a> {
     /// far — `FileAnalysis::package_at`'s answer for Perl, before the
     /// analysis exists.
     pub(super) fn package_at_pos(&self, point: Point) -> Option<&str> {
-        crate::model::file_analysis::namespace_range_at(&self.namespace_ranges, point).map(|r| r.namespace.as_str())
+        self.namespace_ranges.at(point).map(|r| r.namespace.as_str())
     }
 
     /// The import scope in force at `point` — the namespace lane's package,

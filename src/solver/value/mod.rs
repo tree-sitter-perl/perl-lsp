@@ -3,6 +3,7 @@
 //! shapes, sequences, unions, recursions, the absence marks) are here, and
 //! an engine kind carries its payload as `K`'s types.
 
+use super::keyed::KeyedList;
 use super::shared::{HoldsShared, Shared};
 use serde::{Deserialize, Serialize};
 
@@ -53,6 +54,7 @@ impl<K: Kinds> Held<K> {
     }
 }
 
+pub mod focus;
 pub mod questions;
 pub mod join;
 pub mod list;
@@ -61,7 +63,7 @@ pub mod readback;
 pub mod recursion;
 pub mod store;
 
-pub type SharedKeys<K> = Shared<(String, Option<Held<K>>)>;
+pub type SharedKeys<K> = KeyedList<(String, Option<Held<K>>)>;
 pub type SharedSeq<K> = Shared<Held<K>>;
 
 /// Whether a container is its values spread into a list (`@a`, `%h`,
@@ -249,6 +251,15 @@ impl<K: Kinds> HoldsShared for (String, Option<Held<K>>) {
     type Joined = Value<K>;
     fn holds_shared(&self) -> bool {
         self.1.as_ref().is_some_and(HoldsShared::holds_shared)
+    }
+}
+
+impl<K: Kinds> crate::solver::keyed::Keyed for (String, Option<Held<K>>) {
+    fn key(&self) -> &str {
+        &self.0
+    }
+    fn order(a: &str, b: &str) -> std::cmp::Ordering {
+        join::key_order(a, b)
     }
 }
 

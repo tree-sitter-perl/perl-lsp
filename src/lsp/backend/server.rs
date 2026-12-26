@@ -89,6 +89,16 @@ impl LanguageServer for Backend {
             .and_then(|g| g.position_encodings.as_ref())
             .is_some_and(|encs| encs.iter().any(|e| *e == PositionEncodingKind::UTF8));
 
+        // A client that cannot fill a row's `detail` in later never asks for
+        // it, so its lists have to carry every method's return type.
+        let method_types_per_row = params
+            .capabilities
+            .text_document
+            .as_ref()
+            .and_then(|t| t.completion.as_ref()?.completion_item.as_ref()?.resolve_support.as_ref())
+            .is_some_and(|r| r.properties.iter().any(|p| p == "detail"));
+        self.method_types_per_row.store(method_types_per_row, std::sync::atomic::Ordering::Relaxed);
+
         // Opt-in diagnostics from `initializationOptions.diagnostics`.
         // The `diagnostics` sub-object deserializes straight into
         // `DiagnosticOptions` (the struct is the schema — camelCase keys,
@@ -191,6 +201,7 @@ impl LanguageServer for Backend {
                             .map(|c| c.to_string())
                             .collect(),
                     ),
+                    resolve_provider: method_types_per_row.then_some(true),
                     ..Default::default()
                 }),
                 signature_help_provider: Some(SignatureHelpOptions {
@@ -373,9 +384,7 @@ impl LanguageServer for Backend {
         // A fast build (< cap) answered those on the first pull; no nudge needed.
         let cap = self.cold_wait_ms.load(std::sync::atomic::Ordering::Relaxed);
         if opened && cap > 0 && build_started.elapsed().as_millis() as u64 > cap {
-            let client = self.client.clone();
-            let pull_refresh = Arc::clone(&self.pull_refresh);
-            tokio::spawn(async move { pull_refresh.nudge(&client).await });
+            self.pull_refresh.nudge(&self.client);
         }
         let mut needs_gather_refresh = false;
         if opened {
@@ -429,8 +438,8 @@ impl LanguageServer for Backend {
                     // recorded and its verdict is `Unchanged` with an empty
                     // set. Dropping it strands the open-after-external-change
                     // case it looks like it defers.
-                    if let Some(sd) = self.diag_ctx().record_surface(&uri) {
-                        self.spawn_republish(sd.dirty);
+                    if let Some(sd) = self.diag.record_surface(&uri) {
+                        self.diag.republish_dirty(&sd.dirty);
                     }
                 }
             }
@@ -543,11 +552,10 @@ impl LanguageServer for Backend {
         // the running loop's next `finish` sees Vacant and stops) and end the
         // degraded-window progress if one is still live.
         self.gather_reg.forget(&uri);
-        // The closed doc's rebuild/diagnostics gates have no further fires to
-        // collapse; an in-flight one holds its own Arc and finishes against
-        // that (its publish then reads a closed doc → empty diagnostics).
+        // The closed doc's rebuild gate has no further fires to collapse; an
+        // in-flight one holds its own Arc and finishes against that.
         self.change_debounce.remove(&uri);
-        self.diag_debounce.remove(&uri);
+        self.diag.forget(&uri);
         if let Some((_, token)) = self.degraded_progress.remove(&uri) {
             progress_end(&self.client, token).await;
         }
@@ -557,8 +565,7 @@ impl LanguageServer for Backend {
         // stale and gets republished here.
         if let Ok(path) = uri.to_file_path() {
             if let Some(sd) = self.module_index.mark_doc_closed(&path) {
-                // Off-pipeline: each republish re-enriches.
-                self.spawn_republish(sd.dirty);
+                self.diag.republish_dirty(&sd.dirty);
             }
         }
     }
@@ -1109,6 +1116,7 @@ impl LanguageServer for Backend {
     ) -> Result<Option<CompletionResponse>> {
         let uri = &params.text_document_position.text_document.uri;
         let pos = params.text_document_position.position;
+        let per_row = self.method_types_per_row.load(std::sync::atomic::Ordering::Relaxed).then(|| uri.clone());
         self.await_open_ready(uri, WaitPolicy::Interactive).await;
         // Snapshot + drop the store guard before completion resolves (both the
         // pack and Perl paths gather cross-file candidates through `resolve()`,
@@ -1146,6 +1154,7 @@ impl LanguageServer for Backend {
                             path.as_ref(),
                             cx.index(),
                             Some(&held_callee),
+                            per_row.as_ref().map_or(symbols::MethodTypes::InList, symbols::MethodTypes::PerRow),
                         )
                     })
                 })
@@ -1180,6 +1189,7 @@ impl LanguageServer for Backend {
                         pos,
                         cx.index(),
                         Some(&package_lines),
+                        per_row.as_ref().map_or(symbols::MethodTypes::InList, symbols::MethodTypes::PerRow),
                     )
                 })
             })
@@ -1204,6 +1214,30 @@ impl LanguageServer for Backend {
         } else {
             CompletionResponse::Array(items)
         }))
+    }
+
+    /// The return type of the one method row the client is showing. It is
+    /// read from the document as it is now, which may be edits past the list.
+    async fn completion_resolve(&self, mut item: CompletionItem) -> Result<CompletionItem> {
+        let Some((uri, row)) = symbols::listed_method_row(&item) else { return Ok(item) };
+        let Some((analysis, language, path)) = self.open_docs.get_open(&uri).map(|doc| {
+            (Arc::clone(&doc.analysis), doc.language, doc.path.as_ref().map(|_| doc.canonical_path.clone()))
+        }) else {
+            return Ok(item);
+        };
+        let typed = self
+            .run_query(move |cx| {
+                let rows = [row];
+                // The list's own lookup, per language (`pack_completion`).
+                if crate::build::language_driver::LanguageRegistry::caps(language).cursor_context {
+                    return analysis.typed_rows(&rows, Some(cx.lookup()));
+                }
+                let scoped = crate::index::resolve::origin_scope(cx.lookup(), &analysis, path.as_ref());
+                analysis.typed_rows(&rows, Some(&scoped))
+            })
+            .await?;
+        item.detail = typed.into_iter().next().or(item.detail);
+        Ok(item)
     }
 
     async fn signature_help(
@@ -1441,7 +1475,7 @@ impl LanguageServer for Backend {
                         covered.insert(p);
                     }
                 }
-                for sym in analysis.symbols().iter().chain(gated) {
+                for sym in analysis.symbols().every().chain(gated) {
                     if sym.name.to_lowercase().contains(&query) {
                         if let Some(info) = symbols::symbol_to_workspace_info(sym, uri.clone()) {
                             results.push(info);
@@ -1661,5 +1695,70 @@ mod position_encoding_tests {
         assert_eq!(r.capabilities.position_encoding, None);
         let r = init_with(Some(vec![PositionEncodingKind::UTF16])).await;
         assert_eq!(r.capabilities.position_encoding, None);
+    }
+}
+
+#[cfg(test)]
+mod method_type_tests {
+    use super::*;
+    use tower_lsp::LspService;
+
+    const SRC: &str = "package Shop;\nsub new { bless {}, shift }\nsub label { return 'x' }\nsub go { my $self = shift; $self-> }\n1;\n";
+
+    /// The `label` row of the list at `$self->`, for a client that can fill
+    /// `properties` in on one row, and that row as the server resolves it.
+    async fn label_row(properties: &[&str]) -> (Option<bool>, CompletionItem, CompletionItem) {
+        let (service, _socket) = LspService::new(Backend::new);
+        let backend = service.inner();
+        let client: ClientCapabilities = serde_json::from_value(serde_json::json!({
+            "textDocument": { "completion": { "completionItem": { "resolveSupport": { "properties": properties } } } }
+        }))
+        .unwrap();
+        let server = backend.initialize(InitializeParams { capabilities: client, ..Default::default() }).await.unwrap();
+        let offered = server.capabilities.completion_provider.unwrap().resolve_provider;
+        let uri = Url::parse("untitled:shop.pl").unwrap();
+        backend
+            .did_open(DidOpenTextDocumentParams {
+                text_document: TextDocumentItem::new(uri.clone(), "perl".into(), 1, SRC.into()),
+            })
+            .await;
+        let list = backend
+            .completion(CompletionParams {
+                text_document_position: TextDocumentPositionParams::new(
+                    TextDocumentIdentifier::new(uri),
+                    Position::new(3, "sub go { my $self = shift; $self->".len() as u32),
+                ),
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+                context: None,
+            })
+            .await
+            .unwrap()
+            .expect("a list");
+        let items = match list {
+            CompletionResponse::Array(items) | CompletionResponse::List(CompletionList { items, .. }) => items,
+        };
+        let row = items.into_iter().find(|i| i.label == "label").expect("`label` is listed");
+        (offered, row.clone(), backend.completion_resolve(row).await.unwrap())
+    }
+
+    /// A client that shows `detail` as it fills it in gets the list with no
+    /// return types, and each one when it asks for that row.
+    #[tokio::test]
+    async fn a_row_gets_its_return_type_when_asked_for() {
+        let (offered, listed, resolved) = label_row(&["documentation", "detail"]).await;
+        assert_eq!(offered, Some(true));
+        assert_eq!(listed.detail.as_deref(), Some("Shop"));
+        assert_eq!(resolved.detail.as_deref(), Some("Shop → String"));
+        assert_eq!(resolved.sort_text, listed.sort_text);
+    }
+
+    /// A client that never asks again for `detail` gets it with the list.
+    #[tokio::test]
+    async fn a_client_that_cannot_ask_gets_every_return_type_listed() {
+        let (offered, listed, _) = label_row(&["documentation"]).await;
+        assert_eq!(offered, None);
+        assert_eq!(listed.detail.as_deref(), Some("Shop → String"));
+        assert_eq!(listed.data, None);
     }
 }
