@@ -179,7 +179,7 @@ fn too_deep_analysis(tree: &Tree, source: &[u8], depth: usize) -> FileAnalysis {
     fa
 }
 
-static COMMENTS_SCM: &str = include_str!("../../../queries/perl/comments.scm");
+pub(crate) static COMMENTS_SCM: &str = include_str!("../../../queries/perl/comments.scm");
 
 fn ignores_of(tree: &Tree, source: &[u8]) -> Vec<crate::model::file_analysis::IgnoreComment> {
     crate::build::ignore_comments::ignore_comments(tree.root_node(), source, COMMENTS_SCM)

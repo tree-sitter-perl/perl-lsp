@@ -1394,7 +1394,10 @@ impl LanguageServer for Backend {
             Some(doc) => doc,
             None => return self.not_ready_or_null(uri),
         };
-        let actions = symbols::code_actions(&params.context.diagnostics, &doc.analysis, uri);
+        let found = &params.context.diagnostics;
+        let mut actions = symbols::code_actions(found, &doc.analysis, uri);
+        let open = symbols::OpenText { uri, text: &doc.text, tree: &doc.tree, language: doc.language, analysis: &doc.analysis };
+        actions.extend(symbols::ignore_actions(found, &open));
         if actions.is_empty() {
             Ok(None)
         } else {

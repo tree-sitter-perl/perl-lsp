@@ -42,7 +42,6 @@ impl IgnoreComment {
         }
     }
 
-
     /// Every position it holds, moved by `to`.
     pub fn map_spans(&mut self, to: &impl Fn(Span) -> Span) {
         let IgnoreComment { span, comment, names, covers } = self;

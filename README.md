@@ -279,6 +279,9 @@ inside. `# perl-lsp: ignore-file(unresolved-function)` above the first
 statement covers the file, and `ignore(one, two)` names two checks. PHP, Python
 and C++ comments work the same way.
 
+Your editor's quick fix "Ignore `unresolved-method` here" writes the comment for
+you.
+
 A name that is no check is a warning. An ignore with nothing left to hide is a
 hint, which `--check` does not report by default.
 

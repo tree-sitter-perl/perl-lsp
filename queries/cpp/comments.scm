@@ -1,5 +1,5 @@
 ; What an ignore comment needs of C++'s grammar (`build::ignore_comments`).
-(comment) @comment
+((comment) @comment (#set! line_comment "//"))
 [(compound_statement) (field_declaration_list) (declaration_list)] @body
 ; Outside a body: under a `case`, an unbraced `if`, an `#ifdef`. Spelled out:
 ; the grammar reaches a `case`'s statements past its `statement` supertype.

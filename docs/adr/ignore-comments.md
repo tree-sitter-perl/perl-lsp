@@ -54,6 +54,19 @@ file is checked once more with every check on, so an ignore for a check that is
 off here stays quiet. It stays quiet too where a module the file uses was not
 found, since the finding may be missing for want of it.
 
+## The quick fixes
+
+"Ignore `<name>` here" is offered on every finding and writes the own-line
+form, the one no formatter moves. It goes above the comments already over the
+statement, which may be another tool's and speak of the next line. It is not
+offered where such a line would not cover the finding: a statement that shares
+its line with the brace of a longer body, or code inside a template's markup.
+On an `unused-ignore`, the fix removes the name, or the comment when it says
+nothing else.
+
+`build::ignore_comments::line_above` places the comment by the same reading of
+the tree that decides what it covers.
+
 ## Not honoured
 
 `## no critic`, `@phpstan-ignore` and `# type: ignore` name other tools'
