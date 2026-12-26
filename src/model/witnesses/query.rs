@@ -50,10 +50,11 @@ pub fn query_sub_return_type(
             //
             // The default stands in for a receiver; no call passed it, so it
             // binds no argument window (`$obj` of a plain `sub` is no
-            // `ClassName(class)` for being asked about by name).
-            let args = match receiver {
-                Some(_) => crate::model::witnesses::CallArgs::passed(Vec::new(), arity_hint),
-                None => crate::model::witnesses::CallArgs::default(),
+            // `ClassName(class)` for being asked about by name), and what it
+            // stands for is the first value the call counted.
+            let (args, arity_hint) = match receiver {
+                Some(_) => (crate::model::witnesses::CallArgs::passed(Vec::new(), arity_hint), arity_hint),
+                None => (crate::model::witnesses::CallArgs::default(), arity_hint.after_first()),
             };
             let effective_receiver = receiver
                 .clone()

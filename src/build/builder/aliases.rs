@@ -14,6 +14,7 @@
 //! on its place, so whole reads, deep reads and iteration see them), and
 //! the guards and joins on its parts are cut by them as by its own.
 
+use super::extract::HeldBefore;
 use super::Builder;
 use crate::cst::{NodeExt, Field, Kind};
 use crate::model::file_analysis::{owning_callable, Binding, SymbolId};
@@ -461,9 +462,9 @@ impl<'a> Builder<'a> {
 /// variable (an element, every element of an array, every value of a hash).
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) enum NamedPlace {
-    /// The scalar as written, and the end of the store where the list hands
-    /// on an assignment to it (`\(my $x = 1)`): it holds the value from there.
-    Whole { var_text: String, binding: Binding, stored: Option<tree_sitter::Point> },
+    /// The scalar as written, and the assignment to it where the list hands
+    /// that on (`\(my $x = 1)`): it holds what that stored.
+    Whole { var_text: String, binding: Binding, stored: Option<crate::model::file_analysis::Span> },
     /// A part below the variable written `var_text`.
     Part { var_text: String, binding: Binding, key: WriteKey, path: Vec<WriteKey> },
 }
@@ -558,7 +559,7 @@ impl<'a> Builder<'a> {
                 Kind::AssignmentExpression => {
                     let Some(target) = crate::cst::scalar_assign_target(n) else { continue };
                     out.extend(self.named_places(target).into_iter().map(|place| match place {
-                        NamedPlace::Whole { var_text, binding, .. } => NamedPlace::Whole { var_text, binding, stored: Some(self.syntax.value_end(n)) },
+                        NamedPlace::Whole { var_text, binding, .. } => NamedPlace::Whole { var_text, binding, stored: Some(crate::cst::node_to_span(n)) },
                         part => part,
                     }));
                 }
@@ -595,7 +596,7 @@ impl<'a> Builder<'a> {
                     Some(call) => crate::model::witnesses::WitnessPayload::ArgWritten { call, arm: Box::new(written.clone()) },
                     None => written.clone(),
                 };
-                self.lay_weak_write(binding.clone(), site, stored.unwrap_or(at), span.end, &written);
+                self.lay_weak_write(binding.clone(), site, stored.map_or(HeldBefore::Read(at), HeldBefore::Stored), span.end, &written);
                 let opens = written == crate::model::witnesses::StatedType::unknown().into();
                 self.name_writes.push(NameWrite { site, var_text, binding, opens });
             }
@@ -915,7 +916,7 @@ impl<'a> Builder<'a> {
                 sites.get(&callable).into_iter().flatten().copied().filter(|(u, _)| u.sets.reaches(&own_name) && !replaced(&binding, u.site)).collect();
             let spans: Vec<(Span, Span)> = own.iter().map(|&(u, holds)| (u.span(), holds)).collect();
             let opening = |b: &mut Self, block: Node<'a>| {
-                b.lay_weak_write(binding.clone(), block, block.start_position(), opened(block), &top);
+                b.lay_weak_write(binding.clone(), block, HeldBefore::Read(block.start_position()), opened(block), &top);
                 b.name_writes.push(NameWrite { site: block, var_text: var_text.clone(), binding: binding.clone(), opens: false });
             };
             for at in crate::model::file_analysis::untraced_points(body.map(crate::cst::node_to_span), &spans, &written) {

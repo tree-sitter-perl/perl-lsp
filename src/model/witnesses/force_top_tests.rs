@@ -3,7 +3,7 @@
 //! container's lazy right sides must never move that, so forcing the top
 //! alone (and dropping the rest) reads what forcing everything reads.
 
-use super::registry::{drop_slot_lazies, force_each_with, force_top_with};
+use super::registry::{drop_slot_lazies, force_each_with, force_top_with, slot_value};
 use super::{CallArgs, LazyRhs, RefRep, UndefAtUse, UseNeeds, WitnessAttachment};
 use crate::model::file_analysis::{join, join_all, Held, InferredType, KeyRest, ListForm, Seq, SharedKeys, Span, Unordered};
 
@@ -54,8 +54,14 @@ fn lazy(id: usize) -> InferredType {
 }
 
 /// A value as a solved system answers one: lazy right sides in its slots,
-/// and at its top where a read opened one.
+/// and at its top where a read opened one. A container needing a part that
+/// has no value is no value itself (`holds_never_part`).
 fn value(rng: &mut Rng, depth: usize, lazies: usize) -> InferredType {
+    let t = any_value(rng, depth, lazies);
+    if t.holds_never_part() { InferredType::Never } else { t }
+}
+
+fn any_value(rng: &mut Rng, depth: usize, lazies: usize) -> InferredType {
     use InferredType as T;
     if depth == 0 {
         return if rng.below(3) == 0 { lazy(rng.below(lazies)) } else { atom(rng) };
@@ -127,7 +133,7 @@ fn fuzz_force_top_keeps_the_top() {
         let forced: Vec<InferredType> = forced.into_iter().map(|t| force_each_with(t, &Unordered, &mut |_| InferredType::Unknown)).collect();
         let x = value(&mut rng, 3, LAZIES);
         let mut force = |l: &LazyRhs| match &l.expr {
-            WitnessAttachment::Expr(s) => forced[s.start.row].clone(),
+            WitnessAttachment::Expr(s) => slot_value(Some(forced[s.start.row].clone())),
             _ => unreachable!(),
         };
         let whole = force_each_with(x.clone(), &Unordered, &mut force);

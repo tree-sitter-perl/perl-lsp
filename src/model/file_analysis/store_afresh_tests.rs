@@ -131,7 +131,8 @@ fn class(c: &str) -> T {
     T::ClassName(c.into())
 }
 
-fn hash(keys: Vec<(String, T)>) -> T {
+fn hash(mut keys: Vec<(String, T)>) -> T {
+    keys.sort_by(|a, b| crate::solver::value::join::key_order(&a.0, &b.0));
     T::HashWithKeys { keys: keys.into_iter().map(|(k, v)| (k, Some(Held::new(v)))).collect(), rest: None, form: Default::default() }
 }
 

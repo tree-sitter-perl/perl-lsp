@@ -1071,8 +1071,10 @@ impl FileAnalysis {
             return per_class;
         }
 
-        // Fallback: any local sub/method with that name
-        if let Some(sym) = self.symbols.callables_named(name).next() {
+        // A method whose receiver says no class is any of that name; a call
+        // is the sub in the package it is written in.
+        let here = if is_method { self.symbols.callables_named(name) } else { self.bare_callables(name, point) };
+        if let Some(sym) = here.into_iter().next() {
             return vec![ResolvedSub::Local(sym)];
         }
 

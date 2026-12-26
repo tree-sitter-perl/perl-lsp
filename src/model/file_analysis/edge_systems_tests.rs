@@ -1,6 +1,6 @@
 use super::*;
 use crate::index::module_index::ModuleIndex;
-use crate::model::surface::{surface_fingerprint, Surface};
+use crate::model::surface::Shown;
 use crate::model::witnesses::{FoldMemoScope, ReducedValue};
 
 fn analyze(src: &str) -> FileAnalysis {
@@ -121,7 +121,7 @@ fn fuzz_an_edit_that_keeps_the_surface_keeps_every_answer() {
     let bases = BASES.map(|src| {
         let fa = analyze(src);
         let said = worlds.map(|w| answers(&fa, w));
-        (src, surface_fingerprint(&Surface::project(&fa)), said)
+        (src, Shown::of(&fa), said)
     });
     let (mut kept, mut broken) = (0, Vec::new());
     for _ in 0..6000 {
@@ -143,7 +143,7 @@ fn fuzz_an_edit_that_keeps_the_surface_keeps_every_answer() {
             continue;
         }
         let edited = analyze(&v.concat());
-        if surface_fingerprint(&Surface::project(&edited)) != *surface {
+        if Shown::of(&edited) != *surface {
             continue;
         }
         kept += 1;
@@ -165,7 +165,7 @@ fn fuzz_an_edit_that_keeps_the_surface_keeps_every_answer() {
 /// calls trade places. Each pair names the same calls and values.
 #[test]
 fn calls_that_trade_places_show_in_the_surface() {
-    let surface = |body: &str| surface_fingerprint(&Surface::project(&analyze(&format!("package P;\n{body}\n1;\n"))));
+    let surface = |body: &str| Shown::of(&analyze(&format!("package P;\n{body}\n1;\n")));
     // `BODY` runs, then `$x` is written.
     let two = |h: &str, f: &str| {
         let sub = |name: &str, body: &str, value: &str| format!("sub {name} {{ my $x = 'a'; if ($_[1]) {{ {body}; $x = {value} }} return $x }}\n");
@@ -243,7 +243,7 @@ fn a_union_cut_before_its_classes_are_ordered_has_no_digest() {
 /// Perl looks a method up in a class's parents in the order they stand.
 #[test]
 fn parents_in_another_order_show_in_the_surface() {
-    let file = |isa: &str| surface_fingerprint(&Surface::project(&analyze(&format!("package K;\nour @ISA = ({isa});\n1;\n"))));
+    let file = |isa: &str| Shown::of(&analyze(&format!("package K;\nour @ISA = ({isa});\n1;\n")));
     assert_ne!(file("'Mid1', 'Mid2'"), file("'Mid2', 'Mid1'"));
     assert_eq!(file("'Mid1', 'Mid2'"), file("'Mid1', 'Mid2', 'Mid1'"));
 }
@@ -326,7 +326,7 @@ fn an_answer_is_counted_by_every_type_it_holds() {
 /// each holds is in the surface.
 #[test]
 fn what_an_edit_puts_in_a_slot_no_read_here_names_shows_in_the_surface() {
-    let surface = |src: String| surface_fingerprint(&Surface::project(&analyze(&src)));
+    let surface = |src: String| Shown::of(&analyze(&src));
     let shapes = [
         "sub new { bless {}, shift }\nsub set { my $s = shift; $s->{a} = VALUE; 1 }\nsub a { $_[0]{a} }",
         "sub new { bless { a => VALUE }, 'P' }\nsub a { $_[0]{a} }",
@@ -373,7 +373,7 @@ fn an_edit_of_a_later_sub_of_a_shared_name_shows_in_the_surface() {
     let calling = |sub: &str, package: &str, second: &str| {
         format!("{package}my $first = sub {{ return 1 }};\nmy $second = sub {{ return {second} }};\nsub f {{ return {sub}->() }}\n1;\n")
     };
-    let surface = |src: String| surface_fingerprint(&Surface::project(&analyze(&src)));
+    let surface = |src: String| Shown::of(&analyze(&src));
     for (what, one, other) in [
         ("second unnamed sub edited", calling("$second", "package P;\n", "2"), calling("$second", "package P;\n", "'a'")),
         ("the other unnamed sub called", calling("$first", "package P;\n", "'a'"), calling("$second", "package P;\n", "'a'")),

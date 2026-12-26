@@ -198,6 +198,10 @@ members as one `Op::Part`, and a join that takes the join in takes its part.
 - **A part is valued in the settle it belongs to** (`Readers::values`).
   Brought up to date with a member that settles before it, it would name
   joins that settle forgets.
+- **A join is found by the members it holds**, so sealing one that takes a
+  part forgets the spelled set it was made under (`Store::seal`). A slot
+  that gained its last member would else become the join of one part, and
+  the rank, which counts members, would fall.
 - **A step over a join goes to each member** (`part_by_member`): a stored
   read or an escape of a part is the part of that step of its members.
 

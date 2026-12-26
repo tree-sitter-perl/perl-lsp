@@ -441,8 +441,11 @@ module_index: Option<&dyn CrossFileLookup>,
             // Route through the arity-aware helper so fluent
             // arity dispatch (`return X unless @_`) can pick the
             // right branch when the caller's arg count is known.
-            analysis.sub_return_type_at_arity_ctx(name, written_count(node, source), module_index)
-                .or_else(|| crate::model::builtins::builtin_returns(name).map(crate::model::witnesses::OneValueKind::ty))
+            let returned = match analysis.imported_past_namesake(name, point, module_index) {
+                Some((module, remote)) => analysis.find_method_return_type(&module, &remote, module_index, None),
+                None => analysis.sub_return_type_at_arity_ctx(name, written_count(node, source), module_index),
+            };
+            returned.or_else(|| crate::model::builtins::builtin_returns(name).map(crate::model::witnesses::OneValueKind::ty))
         }
         Kind::Func1opCallExpression | Kind::Func0opCallExpression => {
             if crate::cst::shifts_arg_array(node, source) {
