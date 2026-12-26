@@ -93,6 +93,11 @@ answer would turn on whether the container was still being solved.
 - **A solver system.** The solver spells only its own types, so before a
   system solves (`solve_frame_system`) its body, every aux unknown's base and
   written value and every frame set aside in it are forced.
+- **A slot holding more terms than a union keeps kinds.** `$h{$k} = {…}` a
+  thousand times leaves one slot with a term from each, and every later write
+  would copy them all. Past `UNION_WIDTH_CAP` the slot's terms are typed where
+  the write is laid (`force_crowds`), so it holds a few kinds however many
+  writes there are. `NodeMark::Crowded` says which values hold such a slot.
 
 A force runs in its own opaque frame. One shared container forced twice in a query forces once (`QueryState::forced`,
 held for the query, only for answers that name no pass): a callable's answer

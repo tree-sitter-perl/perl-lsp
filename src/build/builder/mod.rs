@@ -561,6 +561,8 @@ struct Builder<'a> {
     written_around: crate::cst::Climbed<Option<std::rc::Rc<PartWrite>>>,
     /// The scope around each node asked about.
     scopes_around: crate::cst::Climbed<ScopeId>,
+    /// The loops and bodies around each node asked about (`reruns_of`).
+    reruns: crate::cst::Climbed<Option<std::rc::Rc<narrowing::Rerun<'a>>>>,
     current_package: Option<String>,
     next_scope_id: u32,
     next_symbol_id: u32,
@@ -731,6 +733,10 @@ struct Builder<'a> {
     /// and never what it is, so no test of the variable sees them.
     escape_writes: std::collections::HashSet<usize>,
 
+    /// Each `bless` of a variable, with the variable: it holds a new object
+    /// past the call.
+    blesses_of_variables: Vec<(Node<'a>, String)>,
+
     /// Each call that may write a scalar it is handed, with the variable
     /// and what it binds to: `assemble_joins` joins it as it joins a rebind.
     call_writes: Vec<(Node<'a>, String, crate::model::file_analysis::Binding)>,
@@ -887,7 +893,7 @@ struct Builder<'a> {
     /// Recognized narrowings whose region cutoff resolves post-walk against the
     /// minted FlowEdges (`apply_narrowing_cutoffs`) — the edge-driven rebind
     /// truncation that replaced the `cst::rebinds_scalar` grammar scan.
-    pending_narrowings: Vec<narrowing::PendingNarrow>,
+    pending_narrowings: Vec<narrowing::PendingNarrow<'a>>,
     /// Counts the constructs that state narrowing facts, in walk order.
     walk_clock: u32,
     /// The walk-order stamp of the construct whose guard is being read.
@@ -899,12 +905,15 @@ struct Builder<'a> {
     /// Every rebind, as a write of the whole variable it binds; built with
     /// the narrowing cutoffs, once the FlowEdges are minted.
     rebinds: crate::model::file_analysis::PlaceDisturbanceIndex,
+    /// Each variable's part writes, where a held test of a list asks
+    /// (`Builder::held_stands`).
+    value_writes: crate::model::file_analysis::PlaceDisturbanceIndex,
     /// Every disturbance of a narrowed place's root, from the same survey:
     /// where a join for a place with steps stops holding.
     place_disturbances: Option<crate::model::file_analysis::PlaceDisturbanceIndex>,
     /// What each test proves on its construct's untaken path, and the
     /// constructs whose tests prove something: read by `assemble_joins`.
-    untaken_proofs: Vec<narrowing::UntakenProof>,
+    untaken_proofs: Vec<narrowing::UntakenProof<'a>>,
     guard_seeds: Vec<narrowing::GuardSeed<'a>>,
     /// Each arm a test narrows, by the place it narrows there.
     narrowed_arms: crate::model::file_analysis::HeldRegions<Place>,
