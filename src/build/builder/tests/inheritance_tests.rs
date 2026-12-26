@@ -84,6 +84,18 @@ fn test_use_parent_norequire() {
 }
 
 #[test]
+fn a_bareword_parent_is_the_class_it_spells() {
+    let fa = build_fa(
+        "package Item;\nuse base Shop::Thing;\npackage Pair;\nuse constant ROOT => 'Shop::Root';\nuse parent -norequire, Shop::Left, ROOT;\n",
+    );
+    assert_eq!(fa.declared_parents("Item"), ["Shop::Thing"]);
+    assert_eq!(fa.declared_parents("Pair"), ["Shop::Left", "Shop::Root"]);
+    let named = |class: &str| fa.refs().iter().filter(|r| matches!(r.kind, RefKind::PackageRef) && r.target_name == class).map(|r| r.span.start).collect::<Vec<_>>();
+    assert_eq!(named("Shop::Thing"), [Point::new(1, 9)]);
+    assert_eq!(named("Shop::Left"), [Point::new(4, 23)]);
+}
+
+#[test]
 fn test_use_base() {
     let fa = build_fa(
         "
