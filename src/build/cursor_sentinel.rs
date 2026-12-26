@@ -218,9 +218,14 @@ impl SentinelParse<'_> {
 /// closes, and the retry is kept only when that bracket and the spliced
 /// closer are children of one node that parsed. The pairs are the
 /// document's (`query_extract::Recovery`), and the check never asks which
-/// arm will read the tree. At most two parses per request, at any depth:
-/// outer brackets belong to the constructs around the cursor, and the code
-/// after the cursor may close them.
+/// arm will read the tree. Outer brackets belong to the constructs around
+/// the cursor, and the code after the cursor may close them.
+///
+/// A statement still being typed has no end either, and a grammar may read
+/// the line below as the rest of it (php: `$this->|` above `$x = 1;` is
+/// `$this->$x`), which leaves the sentinel an ERROR. With no bracket to
+/// close, the retry ends the statement there, and is kept when the sentinel
+/// is no longer thrown out. Never more than two parses per request.
 pub fn sentinel_parse<'w>(
     parser: &mut Parser,
     cfg: &crate::build::query_extract::LangPack,
@@ -239,7 +244,19 @@ pub fn sentinel_parse<'w>(
     let Some(rec) = crate::build::query_extract::recovery(&written.language(), cfg).filter(|r| !r.is_empty()) else {
         return Some(plain);
     };
-    let Some(open) = unclosed_open(&plain.tree, cursor, rec) else { return Some(plain) };
+    let Some(open) = unclosed_open(&plain.tree, cursor, rec) else {
+        let Some(end) = rec.end().filter(|_| thrown_out(&plain.tree, cursor)) else { return Some(plain) };
+        crate::util::ghost_stats::count("cursor.recovery.retry");
+        return match reparse_with(parser, src, written, cursor, &format!("{SENTINEL}{end}")) {
+            Some((patched, tree)) if !thrown_out(&tree, cursor) => {
+                Some(SentinelParse { written, src, cursor, patched, tree, closed_open: false, finished: Default::default() })
+            }
+            _ => {
+                crate::util::ghost_stats::count("cursor.recovery.rejected");
+                Some(plain)
+            }
+        };
+    };
     let Some((close, close_text)) = rec.closer_of(open.kind) else { return Some(plain) };
     // The space keeps a closer from fusing with the sentinel into one word.
     let insert = format!("{SENTINEL} {close_text}");
@@ -334,6 +351,12 @@ fn unclosed_open(tree: &Tree, cursor: usize, rec: &crate::build::query_extract::
         }
     }
     None
+}
+
+/// Whether the parser had no place for the sentinel: its token sits right
+/// in an ERROR.
+fn thrown_out(tree: &Tree, cursor: usize) -> bool {
+    path_to(tree.root_node(), cursor, cursor + SENTINEL.len()).iter().rev().nth(1).is_some_and(|n| n.is_error())
 }
 
 /// The nodes from `root` down to the smallest one covering `start..end`.
