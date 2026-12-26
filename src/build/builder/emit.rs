@@ -449,8 +449,14 @@ impl<'a> Builder<'a> {
                         idx as u32,
                     ))));
                 }
-                // `$obj->$cb(…)`: call whatever `$cb` holds, on `$obj`.
+                // `$obj->$cb(…)`: call whatever `$cb` holds, on `$obj`. One
+                // that names a method is read through the call's ref, which
+                // an outer call asking for its receiver comes before.
                 if let Some(cb) = crate::cst::dynamic_method_scalar(node) {
+                    let named = crate::cst::canonical_var_name(cb, self.source);
+                    if named.is_some_and(|m| self.resolve_constant_strings(&m, node).is_some()) {
+                        return None;
+                    }
                     self.emit_expr_witness(cb);
                     let receiver = node.field(Field::Invocant).map(|inv| {
                         self.emit_invocant_witness(inv);
@@ -628,6 +634,7 @@ impl<'a> Builder<'a> {
         match inv.kind_of() {
             Kind::Bareword | Kind::Package => {
                 self.push_invocant_class(span, text.to_string());
+                self.receiver_words.insert(inv.id());
                 self.emit_expr_witness(inv);
             }
             Kind::Scalar => {
@@ -637,7 +644,13 @@ impl<'a> Builder<'a> {
                     self.push_invocant_class(span, class.clone());
                 }
             }
-            _ => self.emit_expr_witness(inv),
+            _ => {
+                self.emit_expr_witness(inv);
+                // `'Far'->new` calls on the class it spells.
+                if let Some(class) = crate::cst::whole_string_value(inv, self.source) {
+                    self.push_invocant_class(span, class);
+                }
+            }
         }
     }
 
@@ -1484,11 +1497,28 @@ impl<'a> Builder<'a> {
     /// callee's exporters, or for a qualified call (`Foo::bar()`) as the
     /// package's member it names. A builtin is not a sub: it answers its
     /// return slot from `model::builtins`.
-    fn imported_call_payload(&mut self, node: Node<'a>) -> Option<crate::model::witnesses::WitnessPayload> {
+    fn imported_call_payload(&mut self, node: Node<'a>, classes: &std::collections::HashSet<String>) -> Option<crate::model::witnesses::WitnessPayload> {
         let calls = match node.kind_of() {
             Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression => true,
-            // `CORE::defined;`, a word no sub of any file can take.
-            Kind::Bareword => node.text(self.source).is_some_and(crate::model::builtins::is_builtin),
+            // A bare word may call another file's sub (`my $v = mk;`): the
+            // `Invoke` answers when one is found. Before an arrow it is the
+            // class it spells unless the sub is known: one its package has
+            // (`Foo::bar->x`), or one an import list names (`mk->go`). A
+            // word this file says is a class is not asked about: a question
+            // only another file can close stays open in every stored answer
+            // that reads it.
+            // TODO(default-import-invocant): `use Lib; mk->go->x`, where
+            // only Lib's own `@EXPORT` names `mk`, and `Foo::mk->go`, where Foo
+            // imported it: ask `declarer_of` (PR 948) once that stack and
+            // this code meet. An unknown name's guess, any module exporting
+            // it, must not answer here.
+            Kind::Bareword => node.text(self.source).is_some_and(|w| {
+                crate::model::builtins::is_builtin(w)
+                    || !self.receiver_words.contains(&node.id())
+                    || crate::model::file_analysis::split_qualified(w, &crate::model::conventions::PERL_SPELLINGS).0.is_some()
+                        && !classes.contains(w)
+                    || self.import_bound_callee(node, w).is_some()
+            }),
             _ => false,
         };
         if !calls || self.is_bless_call(node)
@@ -1503,6 +1533,15 @@ impl<'a> Builder<'a> {
             }
             None => self.imported_function_payload(node),
         }
+    }
+
+    /// The words this file itself says are classes: a package it declares, a
+    /// module it loads, a parent it names.
+    fn classes_spelled(&self) -> std::collections::HashSet<String> {
+        let declared = self.namespace_ranges.iter().map(|r| r.namespace.clone());
+        let loaded = self.imports.iter().map(|i| i.module_name.clone());
+        let parents = self.package_parents.to_map().into_values().flatten();
+        declared.chain(loaded).chain(parents).collect()
     }
 
     /// A free call's value where the callee is no sub of this file.
@@ -1586,6 +1625,7 @@ impl<'a> Builder<'a> {
             self.emit_expr_witness(call);
         }
         let queued = std::mem::take(&mut self.unresolved_expr_nodes);
+        let classes = self.classes_spelled();
         for node in queued {
             // A later pass may have emitted the node since it queued (a gate
             // names its call once every sub is declared).
@@ -1593,7 +1633,7 @@ impl<'a> Builder<'a> {
             if self.has_expression_witness(span) {
                 continue;
             }
-            let Some(payload) = self.expr_payload(node).or_else(|| self.imported_call_payload(node))
+            let Some(payload) = self.expr_payload(node).or_else(|| self.imported_call_payload(node, &classes))
             else {
                 continue;
             };

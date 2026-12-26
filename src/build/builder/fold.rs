@@ -142,88 +142,13 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// Emit a `HashKeyAccess` ref for each key read off a method call's
-    /// value (`$obj->get_config->{host}`), bound to that call
-    /// (`RefBinding::CallValueKey`). Whose keys they are — the `Sub` that
-    /// returns them, or the class of the instance it returns — is read at
-    /// query time, with the index in hand.
-    pub(super) fn emit_chained_hash_key_refs(&mut self) {
-        // The chained shape only: a plain `$var->{key}` is the walk's.
-        let chained: Vec<Node<'a>> = self
-            .syntax
-            .file_nodes_of_kind(&[Kind::HashElementExpression])
-            .into_iter()
-            .map(|n| n.ts())
-            .filter(|n| crate::cst::nth_element(*n, 0).is_some_and(|c| c.is(Kind::MethodCallExpression)))
-            .collect();
-        let mut pending: Vec<(Span, String, AccessKind, RefIdx, Option<Box<Span>>)> = Vec::new();
-        for &node in &chained {
-            let Some(container) = crate::cst::nth_element(node, 0) else { continue };
-            // One call: a `$o->$m` folded to several names has no one value.
-            let Some(&[call]) = self.call_refs.get(&container.id()).map(Vec::as_slice) else { continue };
-            let Some(key_node) = node.field(Field::Key) else { continue };
-            let Some((key_text, is_dynamic)) = self.extract_key_text(key_node) else { continue };
-            if is_dynamic {
-                continue;
-            }
-            pending.push((
-                node_to_span(key_node),
-                key_text,
-                self.determine_access(node),
-                RefIdx(call as u32),
-                self.evaluated_before(key_node),
-            ));
-        }
-        // A function call's value (`pick(1)->{job}`): the walk minted the
-        // key's ref, since a call the walk cannot bind (a builtin's) still
-        // reads a key; one that is a single call's is bound to it here.
-        let called: Vec<(usize, usize)> = self
-            .syntax
-            .file_nodes_of_kind(&[Kind::HashElementExpression])
-            .into_iter()
-            .map(|n| n.ts())
-            .filter_map(|n| {
-                let container = crate::cst::nth_element(n, 0)
-                    .filter(|c| matches!(c.kind_of(), Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression))?;
-                let &[call] = self.call_refs.get(&container.id())?.as_slice() else { return None };
-                Some((*self.element_key_refs.get(&n.id())?, call))
-            })
-            .collect();
-        for (key, call) in called {
-            if self.refs[key].binding.is_none() && matches!(self.refs[call].kind, RefKind::FunctionCall) {
-                self.refs[key].binding = Some(crate::model::file_analysis::RefBinding::CallValueKey { call: RefIdx(call as u32) });
-            }
-        }
-        for (span, key_text, access, call, evaluated_before) in pending {
-            self.refs.push(Ref {
-                kind: RefKind::HashKeyAccess {
-                    var_text: String::new(),
-                    dies_on_undef: false,
-                    literal: false,
-                },
-                span,
-                scope: self.scope_at_point(span.start),
-                target_name: key_text,
-                access,
-                binding: Some(crate::model::file_analysis::RefBinding::CallValueKey { call }),
-                folded_from: None,
-                arg_count: None,
-                evaluated_before,
-            });
-        }
-    }
-
-
-    /// A key read off another element's value (`$n->{next}{job}`) is bound
-    /// to that element's key (`RefBinding::ElementValueKey`): whose keys the
-    /// stored value carries is read at query time, with the index in hand.
+    /// A key read off another element's value (`$n->{next}{job}`) names the
+    /// key that holds that value.
     pub(super) fn bind_element_value_keys(&mut self) {
         for (key, held) in std::mem::take(&mut self.element_value_keys) {
             let Some(&element) = self.element_key_refs.get(&held) else { continue };
-            if self.refs[key].binding.is_none() {
-                self.refs[key].binding = Some(crate::model::file_analysis::RefBinding::ElementValueKey {
-                    element: RefIdx(element as u32),
-                });
+            if let Some(crate::model::file_analysis::RefBinding::ValueKey { held_by, .. }) = &mut self.refs[key].binding {
+                *held_by = Some(RefIdx(element as u32));
             }
         }
     }
