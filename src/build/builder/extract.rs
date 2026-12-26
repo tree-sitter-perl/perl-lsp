@@ -788,9 +788,7 @@ impl<'a> Builder<'a> {
             None => Some(StatedType::unknown()),
         };
         let Some(written) = written.map(WitnessPayload::from) else { return };
-        // A callee whose contract a library declares (a type check, a
-        // ref-tag function) writes nothing: the contract is its summary.
-        if super::narrowing::recognize_type_check(self, call).is_some() || self.ref_tag_call(call).is_some() {
+        if self.only_asks(call) {
             return;
         }
         let binding = binding(self);

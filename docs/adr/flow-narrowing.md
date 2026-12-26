@@ -238,6 +238,10 @@ one slot: distinct constants never do, a key variable may hold anything.
 Rebinding a key variable moves the place, so its narrowing ends there
 (at a rebind of the key variable's binding).
 
+A call that only asks about a value (`Builder::only_asks`: a type check, a
+ref-tag function, `isa`/`DOES`/`can` in any spelling) writes nothing, so it
+cuts no region, the one its own answer opens included.
+
 Accessor places (`$self->name`) are out: an accessor isn't a stable slot
 (it can return a different object per call, with side effects), so
 soundness needs a stricter no-call-between-guard-and-use model.

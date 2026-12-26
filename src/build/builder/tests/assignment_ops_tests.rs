@@ -415,6 +415,14 @@ fn a_package_variable_opens_past_entry_and_each_untraced_write() {
     // A write the body follows, with no call past it, is what it holds.
     let followed = format!("{pre} our $G = Bar->new; return $G;");
     assert_eq!(class(returns(&followed)).as_deref(), Some("Bar"), "{followed}");
+    // Asking an object about its class sets nothing, so the test still
+    // speaks for the variable it asked about.
+    for asked in ["$G->isa('Baz')", "UNIVERSAL::isa($G, 'Bar')", "$G->can('hi')"] {
+        let asks = format!("{pre} our $G = Bar->new; {asked}; return $G;");
+        assert_eq!(class(returns(&asks)).as_deref(), Some("Bar"), "{asks}");
+    }
+    let tested = format!("{pre} my ($o) = @_; $_ = 1; for (@$o) {{ if ($_->isa('Baz')) {{ return $_ }} }} die;");
+    assert_eq!(class(returns(&tested)).as_deref(), Some("Baz"), "{tested}");
     // A topic a loop binds is the element until a call runs.
     let topic = format!("{pre} my @l = (Bar->new); for (@l) {{ return $_ }} return;");
     assert!(!open(&topic), "{topic}");
