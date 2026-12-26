@@ -235,16 +235,11 @@ fn without_operands(x: &InferredType) -> std::borrow::Cow<'_, InferredType> {
 
 /// What in `x` names its file.
 fn local_in(x: &InferredType) -> Option<Unstorable> {
-    let mut why = None;
-    x.any_node(&mut |n| {
-        why = match n {
-            InferredType::Lazy(_) => Some(Unstorable::Lazy),
-            InferredType::Pending { pass, .. } if !engine::is_free(*pass) && !engine::is_aux(*pass) && !engine::is_deferred(*pass) => Some(Unstorable::Frame),
-            _ => None,
-        };
-        why.is_some()
-    });
-    why
+    if x.holds_lazy() {
+        return Some(Unstorable::Lazy);
+    }
+    let local = |p: u32| !engine::is_free(p) && !engine::is_aux(p) && !engine::is_deferred(p);
+    x.passes_named().into_iter().any(local).then_some(Unstorable::Frame)
 }
 
 fn args_of(a: &PassedArgs) -> StoredArgs {

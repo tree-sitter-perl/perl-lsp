@@ -593,6 +593,31 @@ fn a_list_that_becomes_a_map_ranks_higher() {
     }
 }
 
+/// Where a list is a map, a list of any length beside `{ a?: String, ... }`
+/// has every key the map's rest takes, numbers now among them, so `a` may
+/// hold what the list does. A write on the way (`pop`) is what meets the
+/// list first, with no number spelled in the store before it.
+#[test]
+fn a_maybe_key_beside_a_list_takes_what_the_list_holds() {
+    let mut s = Store::with_config(SolveConfig { rules: LangRules { list_into_map: true, ..LangRules::PERL }, ..SolveConfig::new(&super::graph::NoRules) });
+    let (string, foo, bar, hope, unknown) = (s.atom("String"), s.class("Foo"), s.class("Bar"), s.hope, s.unknown);
+    let maybe = s.join(&[string, hope]);
+    let list = s.seq(0, vec![Slot { n: foo }], 1, 0);
+    let map = s.hash(0, vec![("a".into(), Slot { n: maybe })], Some((Slot { n: string }, Slot { n: bar })));
+    let start = s.next_node();
+    let either = s.hole();
+    let popped = s.extend(map, vec![Step::W(Hop::Pop)], unknown);
+    let all = s.join(&[list, popped]);
+    s.fill_hole(either, all);
+    s.seal(start);
+    s.settle();
+    let (foo, bar) = (r#"{"ClassName":"Foo"}"#, r#"{"ClassName":"Bar"}"#);
+    assert_eq!(
+        shown(&mut s, either),
+        format!(r#"{{"HashWithKeys":{{"form":0,"keys":{{"Def":[["a",{{"Hopefully":{{"Union":["String",{bar},{foo}]}}}}]]}},"rest":{{"key":{{"Union":["Numeric","String"]}},"value":{{"Union":[{bar},{foo}]}}}}}}}}"#)
+    );
+}
+
 /// Solves a small random system under `rules`: up to three unknowns,
 /// each the join of values, reads and writes of the others. The debug build
 /// checks what the solve settled (`check_idempotent`).

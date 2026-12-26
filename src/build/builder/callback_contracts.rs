@@ -138,7 +138,7 @@ impl<'a> Builder<'a> {
         if !addressed {
             return None;
         }
-        if let Some(sid) = self.find_callee_symbol(&called) {
+        if let Some(sid) = self.find_callee_symbol(&called, call.start_position()) {
             return Some((leaf.to_string(), ContractCallee::Free(self.symbols[sid.0 as usize].package.clone())));
         }
         if let Some((package, remote)) = imported {
