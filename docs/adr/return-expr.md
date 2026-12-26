@@ -233,6 +233,20 @@ When nothing says whose sub it is, the read takes the answer of a module that
 exports the name, which is a guess. A `main` that a loaded file shares is one
 such case: the read has the asker's index but not the asker's program.
 
+A word before an arrow (`mk->go`) and a name written with its package
+(`Foo::mk()`, `Foo::mk->go`) never take that guess. Both are `Callee::Package
+{ package, name }`, the package being the one written or the one the word is
+in, and both are read through one lookup (`registry.rs::package_sub`): the
+package's own sub, never a parent's, else the one a `use` brings it. When the
+package has none, a word before an arrow is the class it spells. The editor
+asks the same lookup of a receiver at the cursor (`query_package_sub`).
+
+A word the file itself says is a class (a package it declares, a qualified
+module it loads, a parent it names) is stated as the class and not asked
+about: the question would stay open in every stored answer that reads it. A
+module of one word is asked about, because it may export a sub of its own
+name (`use boolean; boolean->isTrue`).
+
 ## Parameters
 
 A read of a callee's parameter answers the argument the call passed, when
