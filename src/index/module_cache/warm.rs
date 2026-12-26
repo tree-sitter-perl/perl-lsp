@@ -136,7 +136,7 @@ pub(crate) fn classify_row_generation(
         Some(_) => return RowGeneration::StampStale,
         None => return RowGeneration::Missing,
     }
-    if row_extract_version != super::extract_version() {
+    if row_extract_version != super::EXTRACT_VERSION {
         return RowGeneration::VersionStale;
     }
     RowGeneration::Current(path)
@@ -158,9 +158,9 @@ mod row_generation_tests {
         let path = file.to_string_lossy().into_owned();
         let (mtime, size) = crate::index::module_cache::file_stamp(&file).unwrap();
         let verdict = |v: i64| classify_row_generation(&path, mtime, size, v);
-        assert!(matches!(verdict(super::extract_version()), RowGeneration::Current(_)));
-        assert!(matches!(verdict(super::extract_version().wrapping_sub(1)), RowGeneration::VersionStale));
-        assert!(matches!(verdict(super::extract_version().wrapping_add(1)), RowGeneration::VersionStale));
+        assert!(matches!(verdict(super::EXTRACT_VERSION), RowGeneration::Current(_)));
+        assert!(matches!(verdict(super::EXTRACT_VERSION.wrapping_sub(1)), RowGeneration::VersionStale));
+        assert!(matches!(verdict(super::EXTRACT_VERSION.wrapping_add(1)), RowGeneration::VersionStale));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
@@ -196,7 +196,6 @@ pub enum WarmDirective {
 /// skipped like a stamp-stale one.
 pub fn warm_pack_stream_with_stubs(
     conn: &Connection,
-    use_stubs: bool,
     admit: &mut dyn FnMut(&std::path::Path) -> bool,
     inputs_current: &mut dyn FnMut(&std::path::Path, &FileAnalysis) -> bool,
     each: &mut dyn FnMut(PathBuf, WarmPayload) -> WarmDirective,
@@ -247,7 +246,7 @@ pub fn warm_pack_stream_with_stubs(
         };
         let Ok(row_deps_stamp) = row.get::<_, i64>(5) else { continue };
         let blob_len = row.get::<_, Option<i64>>(7).ok().flatten().unwrap_or(0);
-        if use_stubs && blob_len > 0 {
+        if blob_len > 0 {
             let stub_blob = row.get::<_, Option<Vec<u8>>>(6).ok().flatten();
             if let Some(stub) = stub_blob.as_deref().and_then(decode_stub) {
                 if closure_stamp(&stub.skeleton.pack.include_closure, &mut stat_memo)
@@ -310,7 +309,7 @@ pub fn load_dependency_row(conn: &Connection, path: &std::path::Path) -> Option<
 pub fn dependency_row_is_current(conn: &Connection, path: &std::path::Path, stamp: (i64, i64)) -> bool {
     conn.query_row(
         sql::DEPENDENCY_ROW_CURRENT.registered(),
-        params![path.to_string_lossy(), DEPENDENCY_SOURCE, stamp.0, stamp.1, super::extract_version()],
+        params![path.to_string_lossy(), DEPENDENCY_SOURCE, stamp.0, stamp.1, super::EXTRACT_VERSION],
         |_| Ok(()),
     )
     .is_ok()

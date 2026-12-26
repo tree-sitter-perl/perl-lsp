@@ -65,8 +65,9 @@ fn main() {
     // A persisted `Surface` outlives the `Surface::project` that wrote it, so
     // it needs a version that moves when the projection does — the same class
     // as a derivation outliving its source, and the same reason a
-    // hand-bumped constant is the wrong instrument. Scoped to `src/model/`
-    // because that is what determines a projection's OUTPUT, and because the
+    // hand-bumped constant is the wrong instrument. Scoped to the model and
+    // the layers under it because they determine a projection's OUTPUT (the
+    // solver computes the types it holds), and because the
     // whole-tree fingerprint above would invalidate every persisted surface on
     // an edit to an LSP handler, paying a corpus-wide re-projection for a
     // change that cannot alter one.
@@ -74,7 +75,9 @@ fn main() {
     // Cargo.lock rides along: a grammar bump reshapes the CST, which reshapes
     // the analysis a surface is projected from.
     let mut model = Vec::new();
-    collect(Path::new("src/model"), &mut model);
+    for layer in ["src/model", "src/solver", "src/util"] {
+        collect(Path::new(layer), &mut model);
+    }
     if Path::new("Cargo.lock").is_file() {
         model.push(PathBuf::from("Cargo.lock"));
     }

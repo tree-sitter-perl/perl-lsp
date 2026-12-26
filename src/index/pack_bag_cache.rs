@@ -9,8 +9,7 @@
 //!
 //! The cap is BYTE-based (`maxCacheMb`), not count-based: cpp bags average
 //! ~700 KB/file (10–100× a Perl module), so a count cap would either thrash or
-//! blow the footprint. `cap_bytes == 0` disables retention (rehydrate-and-drop)
-//! for the most aggressive footprint.
+//! blow the footprint.
 //!
 //! Concurrency: a `DashMap` + atomic recency clock. `bag_for` never holds a
 //! shard guard across the SQLite decode (it reads/inserts under short per-shard
@@ -51,7 +50,7 @@ pub struct PackBagCache {
     /// only under `PERL_LSP_GHOST_STATS`; this one is always live so the
     /// alarm is assertable.
     resyncs: AtomicUsize,
-    /// `maxCacheMb * 1 MiB`. `0` ⇒ never retain (rehydrate-and-drop).
+    /// `maxCacheMb * 1 MiB`.
     /// Monotone after construction (`raise_cap`): a batch sweep sizes the
     /// cache up to its working set, never down — a cap that shrinks below
     /// one entry is the `evict_to_cap` collapse (`docs/adr/memory-slice-2-lru.md`).
@@ -122,6 +121,7 @@ impl PackBagCache {
     /// the exact persisted blob from SQLite into the LRU and return it. Returns
     /// `None` only when the loader can't produce the file (no row / decode
     /// failure) — the caller then degrades to the bag-less resident copy.
+    #[cfg(test)]
     pub fn bag_for(&self, path: &Path) -> Option<Arc<FileAnalysis>> {
         self.bag_for_diag(path).ok()
     }
@@ -150,6 +150,7 @@ impl PackBagCache {
     /// one budget, one recency clock, one invalidation. A whole entry already
     /// resident answers as-is (superset); a stripped entry never satisfies a
     /// later `bag_for` (it re-decodes whole and replaces the entry).
+    #[cfg(test)]
     pub fn rows_for(&self, path: &Path) -> Option<Arc<FileAnalysis>> {
         self.get_or_load(path, false, true).ok()
     }
@@ -217,8 +218,8 @@ impl PackBagCache {
             loaded.evict_to(crate::model::file_analysis::Residency::RowsOnly);
         }
         let fa = Arc::new(loaded);
-        if !retain || self.cap_bytes() == 0 {
-            return Ok(fa); // rehydrate-and-drop
+        if !retain {
+            return Ok(fa);
         }
         // Retain only if no invalidation landed during the decode — the
         // decoded copy may be the generation the invalidate was erasing.
@@ -253,9 +254,7 @@ impl PackBagCache {
     /// a wrap guard — every credited size was debited before its entry became
     /// visible, so the total can't legitimately go negative.
     fn credit(&self, sz: usize) {
-        let _ = self.bytes.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |b| {
-            Some(b.saturating_sub(sz))
-        });
+        self.bytes.update(Ordering::Relaxed, Ordering::Relaxed, |b| b.saturating_sub(sz));
     }
 
     /// Drop LRU-tail entries until the retained byte total is within cap. Never
@@ -334,22 +333,6 @@ mod tests {
         let mut parser = crate::build::builder::create_parser();
         let tree = parser.parse(src, None).unwrap();
         crate::build::builder::build(&tree, src.as_bytes())
-    }
-
-    #[test]
-    fn cap_zero_never_retains() {
-        let calls = Arc::new(AtomicUsize::new(0));
-        let c = calls.clone();
-        let cache = PackBagCache::new(0, move |_p, _want_bag: bool| {
-            c.fetch_add(1, Ordering::Relaxed);
-            Ok(empty_fa())
-        });
-        let p = PathBuf::from("/x/a.h");
-        assert!(cache.bag_for(&p).is_some());
-        assert!(cache.bag_for(&p).is_some());
-        // Every access re-decodes; nothing is retained.
-        assert_eq!(calls.load(Ordering::Relaxed), 2);
-        assert_eq!(cache.entries.len(), 0);
     }
 
     #[test]

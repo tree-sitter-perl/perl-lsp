@@ -2,7 +2,6 @@
 //! completion query methods and their helpers.
 
 use super::*;
-use crate::model::conventions::{CarrierKind, CarrierSpelling};
 
 // ---- Completion priority constants ----
 //
@@ -50,7 +49,6 @@ pub struct UnfulfilledRequire {
 
 /// Result of resolving a method through the inheritance chain.
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
 pub enum MethodResolution {
     /// Found in a local class within this file.
     Local { class: String, sym_id: SymbolId },
@@ -94,7 +92,6 @@ pub enum ResolvedSub<'a> {
         params: Vec<ParamInfo>,
         /// Inferred type per param (parallel to `params`); `None` if unknown.
         param_types: Vec<Option<InferredType>>,
-        is_method: bool,
         /// The names the callable takes as named arguments.
         input_keys: Vec<String>,
     },
@@ -214,6 +211,48 @@ impl MemberRank {
     }
 }
 
+/// The text beside a candidate's label.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum CandidateDetail {
+    Text(String),
+    /// A method, whose text ends in its return type. Naming the method is a
+    /// table lookup and typing it is a solve, so a list names every row and
+    /// `FileAnalysis::typed_rows` types the ones a reader asks for.
+    Method(MethodRow),
+}
+
+impl From<String> for CandidateDetail {
+    fn from(text: String) -> Self {
+        CandidateDetail::Text(text)
+    }
+}
+
+impl From<&str> for CandidateDetail {
+    fn from(text: &str) -> Self {
+        CandidateDetail::Text(text.to_string())
+    }
+}
+
+/// A method as a member list names it: found on `class`, declared by `from`
+/// when an ancestor declares it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct MethodRow {
+    pub class: String,
+    pub method: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+}
+
+impl MethodRow {
+    /// The row's text with no return type.
+    pub fn place(&self) -> String {
+        match &self.from {
+            Some(from) => format!("{} (from {})", self.class, from),
+            None => self.class.clone(),
+        }
+    }
+}
+
 /// A completion candidate from FileAnalysis resolution (pure table lookup).
 #[derive(Debug, Clone)]
 pub struct CompletionCandidate {
@@ -222,7 +261,7 @@ pub struct CompletionCandidate {
     /// The member is declared `static` (the extraction's "static"
     /// attribute): what a scoped access (`Foo::`) offers.
     pub is_static: bool,
-    pub detail: Option<String>,
+    pub detail: Option<CandidateDetail>,
     pub insert_text: Option<String>,
     pub sort_priority: u8,
     /// Additional text edits applied when this candidate is accepted.
@@ -245,11 +284,9 @@ pub struct CompletionCandidate {
 
 /// Signature info for a sub/method, resolved from the symbol table.
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
 pub struct SignatureInfo {
     pub name: String,
     pub params: Vec<ParamInfo>,
-    pub is_method: bool,
     /// End of the sub body — used to query inferred types for params.
     pub body_end: Point,
     /// Pre-resolved param types (for cross-file subs where body_end is meaningless).
@@ -383,7 +420,7 @@ impl FileAnalysis {
         // always valid candidates regardless of receiver.
         let mut seen = HashSet::<String>::new();
         self.symbols
-            .iter()
+            .every()
             .filter(|s| matches!(s.kind, SymKind::Sub | SymKind::Method))
             // An anonymous sub (name `(anon)`) has no callable name — never a
             // method candidate. Gate on callability, not the `(anon)` spelling.
@@ -403,7 +440,7 @@ impl FileAnalysis {
                     } else {
                         "sub"
                     }
-                    .to_string(),
+                    .into(),
                 ),
                 insert_text: None,
                 sort_priority: PRIORITY_FILE_WIDE,
@@ -453,7 +490,7 @@ impl FileAnalysis {
                 label: def.name.clone(),
                 kind: SymKind::Variable,
                 is_static: false,
-                detail: Some(detail),
+                detail: Some(detail.into()),
                 insert_text: None,
                 sort_priority: if is_dynamic { PRIORITY_DYNAMIC } else { PRIORITY_FILE_WIDE },
                 additional_edits: vec![],
@@ -465,20 +502,20 @@ impl FileAnalysis {
 
         // A written key is a known key even with no def: a keyed access is an
         // open container, so a literal's keys and later writes join the set.
-        let written = self.refs.iter().filter(|r| {
-            r.access.is_write()
-                && matches!(r.kind, RefKind::HashKeyAccess { .. })
-                && self.key_owner(r, module_index).any(|o| o.found_by(owner))
-        });
+        let _pass = self.sweep_pass(module_index);
+        let written = self.refs.every().filter(|r| r.access.is_write() && matches!(r.kind, RefKind::HashKeyAccess { .. }));
         for r in written {
-            if !seen.insert(r.target_name.clone()) {
+            // A listed key is listed whoever else writes it: only a new one
+            // asks whose it is.
+            if seen.contains(&r.target_name) || !self.key_owner(r, module_index).any(|o| o.found_by(owner)) {
                 continue;
             }
+            seen.insert(r.target_name.clone());
             candidates.push(CompletionCandidate {
                 label: r.target_name.clone(),
                 kind: SymKind::Variable,
                 is_static: false,
-                detail: Some(detail_of(&r.target_name)),
+                detail: Some(detail_of(&r.target_name).into()),
                 insert_text: None,
                 sort_priority: PRIORITY_FILE_WIDE,
                 additional_edits: vec![],
@@ -500,7 +537,7 @@ impl FileAnalysis {
                             label: key.clone(),
                             kind: SymKind::Variable,
                             is_static: false,
-                            detail: Some(format!("{}()->{{{}}}", name, key)),
+                            detail: Some(format!("{}()->{{{}}}", name, key).into()),
                             insert_text: None,
                             sort_priority: PRIORITY_FILE_WIDE,
                             additional_edits: vec![],
@@ -577,11 +614,9 @@ impl FileAnalysis {
                 }
             }
         };
-        for sym in &self.symbols {
-            if (sym.kind == SymKind::Sub || sym.kind == SymKind::Method) && sym.name == sub_name {
-                let owners = self.sub_returned_keys_owner(sym.id, module_index);
-                push_unique(self.complete_hash_keys_for_owners(&owners, module_index), &mut out, &mut seen);
-            }
+        for sym in self.symbols.callables_named(sub_name) {
+            let owners = self.sub_returned_keys_owner(sym.id, module_index);
+            push_unique(self.complete_hash_keys_for_owners(&owners, module_index), &mut out, &mut seen);
         }
         let imported_owner = HashKeyOwner::Sub { package: None, name: sub_name.to_string() };
         push_unique(self.complete_hash_keys_for_owner(&imported_owner, module_index), &mut out, &mut seen);
@@ -591,19 +626,17 @@ impl FileAnalysis {
         // key accesses in the body reveal the expected option names.
         // Mirror of `complete_keyval_args` but for the nested-hash-literal
         // call shape (`foo($x, { | })`) routed through HashKey context.
-        for sym in &self.symbols {
-            if sym.name != sub_name { continue; }
-            if !matches!(sym.kind, SymKind::Sub | SymKind::Method) { continue; }
-            let params = match &sym.detail {
-                SymbolDetail::Sub { params, .. } => params,
-                _ => continue,
-            };
+        for sym in self.symbols.callables_named(sub_name) {
+            if !matches!(sym.detail, SymbolDetail::Sub { .. }) {
+                continue;
+            }
+            let params = self.params_of(sym);
             let hashish = params
                 .iter()
                 .find(|p| p.pass == ParamPass::RestNamed)
                 .or_else(|| params
                     .last()
-                    .filter(|p| !p.is_invocant && p.name.starts_with('$')));
+                    .filter(|p| !p.is_invocant() && p.name.starts_with('$')));
             let bare_name = match hashish {
                 Some(p) if p.name.len() > 1 => &p.name[1..],
                 _ => continue,
@@ -615,7 +648,7 @@ impl FileAnalysis {
                         label: k,
                         kind: SymKind::Variable,
                         is_static: false,
-                        detail: Some(format!("{}() option", sub_name)),
+                        detail: Some(format!("{}() option", sub_name).into()),
                         insert_text: None,
                         sort_priority: PRIORITY_FILE_WIDE,
                         additional_edits: vec![],
@@ -639,7 +672,7 @@ impl FileAnalysis {
     /// name and are invisible cross-file); this lane is their one source.
     pub fn complete_lexical_methods_at(&self, point: Point) -> Vec<CompletionCandidate> {
         let mut out = Vec::new();
-        for sym in &self.symbols {
+        for sym in self.symbols.every() {
             if !matches!(sym.kind, SymKind::Method) {
                 continue;
             }
@@ -660,7 +693,7 @@ impl FileAnalysis {
                 label: format!("&{}", sym.name),
                 kind: SymKind::Method,
                 is_static: false,
-                detail: Some("my method".to_string()),
+                detail: Some("my method".into()),
                 insert_text: Some(format!("&{}", sym.name)),
                 sort_priority: PRIORITY_LOCAL,
                 additional_edits: vec![],
@@ -694,7 +727,7 @@ impl FileAnalysis {
         }
 
         // Subs
-        for sym in &self.symbols {
+        for sym in self.symbols.every() {
             if matches!(sym.kind, SymKind::Sub | SymKind::Method)
                 && crate::model::conventions::is_callable_sub_name(&sym.name, self.names())
             {
@@ -726,7 +759,7 @@ impl FileAnalysis {
                         } else {
                             "sub"
                         }
-                        .to_string(),
+                        .into(),
                     ),
                     insert_text: None,
                     sort_priority: PRIORITY_FILE_WIDE,
@@ -739,7 +772,7 @@ impl FileAnalysis {
         }
 
         // Packages/classes
-        for sym in &self.symbols {
+        for sym in self.symbols.every() {
             if matches!(sym.kind, SymKind::Package | SymKind::Class) {
                 candidates.push(CompletionCandidate {
                     label: sym.name.clone(),
@@ -751,7 +784,7 @@ impl FileAnalysis {
                         } else {
                             "package"
                         }
-                        .to_string(),
+                        .into(),
                     ),
                     insert_text: None,
                     sort_priority: PRIORITY_LESS_RELEVANT,
@@ -780,7 +813,7 @@ impl FileAnalysis {
                 label: format!("{}{}", k, sep.trim_end()),
                 kind: SymKind::Variable,
                 is_static: false,
-                detail: Some(format!("{}({}{}…)", name, k, sep)),
+                detail: Some(format!("{}({}{}…)", name, k, sep).into()),
                 insert_text: Some(format!("{}{}", k, sep)),
                 sort_priority: PRIORITY_LOCAL,
                 additional_edits: vec![],
@@ -827,10 +860,10 @@ impl FileAnalysis {
     fn call_key_candidates(&self, call_name: &str, resolved: ResolvedSub<'_>, used_keys: &HashSet<String>) -> Vec<CompletionCandidate> {
         match resolved {
             ResolvedSub::Local(sub_sym) => {
-                let params = match &sub_sym.detail {
-                    SymbolDetail::Sub { params, .. } => params,
-                    _ => return Vec::new(),
-                };
+                if !matches!(sub_sym.detail, SymbolDetail::Sub { .. }) {
+                    return Vec::new();
+                }
+                let params = self.params_of(sub_sym);
 
                 // Pick the param that carries key=>value pairs:
                 //   * slurpy `%opts` is the classic shape
@@ -844,7 +877,7 @@ impl FileAnalysis {
                     .find(|p| p.pass == ParamPass::RestNamed)
                     .or_else(|| params
                         .last()
-                        .filter(|p| !p.is_invocant && p.name.starts_with('$')));
+                        .filter(|p| !p.is_invocant() && p.name.starts_with('$')));
                 let slurpy_name = match hashish {
                     Some(p) => {
                         if p.name.starts_with('%') || p.name.starts_with('$') || p.name.starts_with('@') {
@@ -873,7 +906,7 @@ impl FileAnalysis {
                         label: format!("{} =>", k),
                         kind: SymKind::Variable,
                         is_static: false,
-                        detail: Some(format!("{}(%{})", call_name, slurpy_name)),
+                        detail: Some(format!("{}(%{})", call_name, slurpy_name).into()),
                         insert_text: Some(format!("{} => ", k)),
                         sort_priority: PRIORITY_LOCAL,
                         additional_edits: vec![],
@@ -890,7 +923,7 @@ impl FileAnalysis {
                         label: format!("{} =>", k),
                         kind: SymKind::Variable,
                         is_static: false,
-                        detail: Some(format!("{}()", call_name)),
+                        detail: Some(format!("{}()", call_name).into()),
                         insert_text: Some(format!("{} => ", k)),
                         sort_priority: PRIORITY_LOCAL,
                         additional_edits: vec![],
@@ -915,35 +948,43 @@ impl FileAnalysis {
     ) -> Vec<SignatureInfo> {
         self.find_subs_for_call(name, is_method, invocant, point, module_index)
             .into_iter()
-            .filter_map(|resolved| self.signature_of(name, is_method, resolved))
+            .filter_map(|resolved| self.signature_of(name, resolved))
             .collect()
     }
 
-    fn signature_of(&self, name: &str, is_method: bool, resolved: ResolvedSub<'_>) -> Option<SignatureInfo> {
+    /// The type the parameter at `i` of a call's signature takes: what its
+    /// declaration states, else what the body makes of it by its end. A sub
+    /// of another file answered both in its own file.
+    pub fn taken_type(&self, sig: &SignatureInfo, i: usize, module_index: Option<&dyn CrossFileLookup>) -> Option<InferredType> {
+        match &sig.param_types {
+            Some(types) => types.get(i).cloned().flatten(),
+            None => {
+                let param = sig.params.get(i)?;
+                self.param_declared_type(param, module_index).or_else(|| {
+                    self.variable_type_whole(&param.name, crate::model::witnesses::ReadPoint::position(sig.body_end), module_index)
+                })
+            }
+        }
+    }
+
+    fn signature_of(&self, name: &str, resolved: ResolvedSub<'_>) -> Option<SignatureInfo> {
         match resolved {
             ResolvedSub::Local(sub_sym) => {
-                let (params, sym_is_method) = match &sub_sym.detail {
-                    SymbolDetail::Sub { params, is_method, .. } => (params.clone(), *is_method),
-                    _ => return None,
-                };
+                if !matches!(sub_sym.detail, SymbolDetail::Sub { .. }) {
+                    return None;
+                }
 
-                let mut params = params;
-                let is_method = is_method
-                    || sym_is_method
-                    || params.first().is_some_and(|p| p.is_invocant);
-
-                // Strip the implicit invocant from the display list.
-                // `is_invocant` covers both Perl-native `$self`/`$class`
-                // (flagged by the builder at extract time) and plugin-
-                // marked framework invocants (`$c` for helpers, etc.).
-                if !params.is_empty() && params[0].is_invocant {
+                let mut params = self.params_of(sub_sym).into_owned();
+                // Strip the implicit invocant from the display list: a
+                // `method`'s, a plugin-marked framework invocant (`$c` for
+                // helpers), or a guessed head.
+                if params.first().is_some_and(ParamInfo::is_invocant) {
                     params.remove(0);
                 }
 
                 Some(SignatureInfo {
                     name: name.to_string(),
                     params,
-                    is_method,
                     body_end: sub_sym.span.end,
                     param_types: None, // local — use inferred_type() with body_end
                 })
@@ -951,22 +992,14 @@ impl FileAnalysis {
             ResolvedSub::CrossFile {
                 params: cross_params,
                 param_types: cross_param_types,
-                is_method: cf_is_method,
                 ..
             } => {
                 let mut params: Vec<ParamInfo> = cross_params;
                 let mut param_types: Vec<Option<InferredType>> = cross_param_types;
 
-                let is_method = is_method
-                    || cf_is_method
-                    || params.first().is_some_and(|p| p.is_invocant);
-
-                // Same invocant-strip as the local branch — by flag,
-                // not by name. Cross-file ParamInfo carries the flag
-                // through the cache (set by the plugin or builder at
-                // build time), so `$c` on a helper is dropped the
-                // same way `$self` on a Perl method is.
-                if !params.is_empty() && params[0].is_invocant {
+                // Same invocant-strip as the local branch, settled by the
+                // callee's own file (`SubInfo::params`).
+                if params.first().is_some_and(ParamInfo::is_invocant) {
                     params.remove(0);
                     if !param_types.is_empty() {
                         param_types.remove(0);
@@ -976,7 +1009,6 @@ impl FileAnalysis {
                 Some(SignatureInfo {
                     name: name.to_string(),
                     params,
-                    is_method,
                     body_end: Point::new(0, 0),
                     param_types: Some(param_types),
                 })
@@ -1039,12 +1071,11 @@ impl FileAnalysis {
             return per_class;
         }
 
-        // Fallback: any local sub/method with that name
-        for &sid in self.symbols_named(name) {
-            let sym = self.symbol(sid);
-            if matches!(sym.kind, SymKind::Sub | SymKind::Method) {
-                return vec![ResolvedSub::Local(sym)];
-            }
+        // A method whose receiver says no class is any of that name; a call
+        // is the sub in the package it is written in.
+        let here = if is_method { self.symbols.callables_named(name) } else { self.bare_callables(name, point) };
+        if let Some(sym) = here.into_iter().next() {
+            return vec![ResolvedSub::Local(sym)];
         }
 
         // Fallback: imported function via ModuleIndex. Resolution routes
@@ -1080,7 +1111,7 @@ impl FileAnalysis {
     /// variable no declaration in view resolves.
     fn key_group_spelled(&self, var_text: &str) -> Option<HashKeyOwner> {
         let bare_name = self.names().strip_sigils(var_text);
-        self.symbols.iter().find_map(|sym| match &sym.detail {
+        self.symbols.every().find_map(|sym| match &sym.detail {
             SymbolDetail::HashKeyDef { owner: owner @ HashKeyOwner::Variable { name, .. }, .. }
                 if self.names().strip_sigils(name) == bare_name =>
             {
@@ -1097,7 +1128,7 @@ impl FileAnalysis {
         used_keys: &HashSet<String>,
     ) -> Vec<CompletionCandidate> {
         let mut candidates = Vec::new();
-        for sym in &self.symbols {
+        for sym in self.symbols.every() {
             if matches!(sym.kind, SymKind::Field) {
                 if let SymbolDetail::Field { .. } = sym.detail {
                     if sym.flags.contains(SymbolFlags::PARAM) {
@@ -1109,7 +1140,7 @@ impl FileAnalysis {
                                     label: format!("{} =>", key),
                                     kind: SymKind::Variable,
                                     is_static: false,
-                                    detail: Some(format!("{}->new(:param)", class_name)),
+                                    detail: Some(format!("{}->new(:param)", class_name).into()),
                                     insert_text: Some(format!("{} => ", key)),
                                     sort_priority: PRIORITY_LOCAL,
                     additional_edits: vec![],
@@ -1132,7 +1163,7 @@ impl FileAnalysis {
         let mut keys = Vec::new();
         let mut seen = HashSet::new();
 
-        for r in self.refs() {
+        for r in self.refs().every() {
             if let RefKind::HashKeyAccess { ref var_text, .. } = r.kind {
                 // Check the var_text's bare name matches
                 let ref_bare = if var_text.starts_with('$')
@@ -1165,6 +1196,7 @@ fn generate_cross_sigil_candidates(
     priority: u8,
     out: &mut Vec<CompletionCandidate>,
 ) {
+    let detail = detail.map(CandidateDetail::from);
     match requested_sigil {
         '$' => {
             if decl_sigil == '$' {
@@ -1186,7 +1218,7 @@ fn generate_cross_sigil_candidates(
                     label: format!("${}[]", bare_name),
                     kind: SymKind::Variable,
                     is_static: false,
-                    detail: detail.clone().or(Some(format!("@{}", bare_name))),
+                    detail: detail.clone().or(Some(format!("@{}", bare_name).into())),
                     insert_text: Some(format!("{}[", bare_name)),
                     sort_priority: priority,
                     additional_edits: vec![],
@@ -1200,7 +1232,7 @@ fn generate_cross_sigil_candidates(
                     is_static: false,
                     detail: detail
                         .clone()
-                        .or(Some(format!("last index of @{}", bare_name))),
+                        .or(Some(format!("last index of @{}", bare_name).into())),
                     insert_text: Some(format!("#{}", bare_name)),
                     sort_priority: priority.saturating_add(1),
                     additional_edits: vec![],
@@ -1214,7 +1246,7 @@ fn generate_cross_sigil_candidates(
                     label: format!("${}{{}}", bare_name),
                     kind: SymKind::Variable,
                     is_static: false,
-                    detail: detail.clone().or(Some(format!("%{}", bare_name))),
+                    detail: detail.clone().or(Some(format!("%{}", bare_name).into())),
                     insert_text: Some(format!("{}{{", bare_name)),
                     sort_priority: priority,
                     additional_edits: vec![],
@@ -1242,7 +1274,7 @@ fn generate_cross_sigil_candidates(
                     label: format!("@{}[]", bare_name),
                     kind: SymKind::Variable,
                     is_static: false,
-                    detail: Some("array slice".to_string()),
+                    detail: Some("array slice".into()),
                     insert_text: Some(format!("{}[", bare_name)),
                     sort_priority: priority.saturating_add(1),
                     additional_edits: vec![],
@@ -1256,7 +1288,7 @@ fn generate_cross_sigil_candidates(
                     label: format!("@{}{{}}", bare_name),
                     kind: SymKind::Variable,
                     is_static: false,
-                    detail: detail.clone().or(Some("hash slice".to_string())),
+                    detail: detail.clone().or(Some("hash slice".into())),
                     insert_text: Some(format!("{}{{", bare_name)),
                     sort_priority: priority,
                     additional_edits: vec![],
@@ -1284,7 +1316,7 @@ fn generate_cross_sigil_candidates(
                     label: format!("%{}{{}}", bare_name),
                     kind: SymKind::Variable,
                     is_static: false,
-                    detail: Some("hash kv slice".to_string()),
+                    detail: Some("hash kv slice".into()),
                     insert_text: Some(format!("{}{{", bare_name)),
                     sort_priority: priority.saturating_add(1),
                     additional_edits: vec![],
@@ -1298,7 +1330,7 @@ fn generate_cross_sigil_candidates(
                     label: format!("%{}[]", bare_name),
                     kind: SymKind::Variable,
                     is_static: false,
-                    detail: Some("array kv slice".to_string()),
+                    detail: Some("array kv slice".into()),
                     insert_text: Some(format!("{}[", bare_name)),
                     sort_priority: priority,
                     additional_edits: vec![],
@@ -1324,7 +1356,7 @@ pub(crate) fn contains_point(span: &Span, point: Point) -> bool {
 pub(super) fn display_handler_params(params: &[ParamInfo]) -> Vec<String> {
     params
         .iter()
-        .filter(|p| !p.is_invocant)
+        .filter(|p| !p.is_invocant())
         .map(|p| p.name.clone())
         .collect()
 }
@@ -1354,682 +1386,6 @@ fn cross_file_resolved(sub_info: &SubInfo<'_>, idx: Option<&dyn CrossFileLookup>
     ResolvedSub::CrossFile {
         params,
         param_types,
-        is_method: sub_info.is_method(),
         input_keys: sub_info.input_keys().to_vec(),
-    }
-}
-
-/// A language's words for a rendering, consulted per part at render time
-/// instead of re-tokenizing the rendered label (rule #13).
-pub trait TypeWords {
-    /// The language's spelling for an engine type tag
-    /// (`LanguageConventions::type_label`): `Some` renders the language's
-    /// own word, `None` keeps the engine's. Class names never pass through
-    /// it — they are identities, not vocabulary.
-    fn tag(&self, tag: &str) -> Option<String>;
-
-    /// How a label writes a reference back to the recursion's shape that
-    /// `name` is the value of (`LanguageConventions::back_reference`);
-    /// `None` writes the formal binder (`μT1. … T1`).
-    fn back_reference(&self, _name: &super::RecName) -> Option<String> {
-        None
-    }
-
-    /// How the language writes a container of this kind
-    /// (`LanguageConventions::carrier_spelling`); `None` keeps the
-    /// engine's spelling.
-    fn carrier(&self, _kind: CarrierKind) -> Option<CarrierSpelling> {
-        None
-    }
-}
-
-/// A tag map alone: back-references stay formal.
-impl<F: Fn(&str) -> Option<String>> TypeWords for F {
-    fn tag(&self, tag: &str) -> Option<String> {
-        self(tag)
-    }
-}
-
-pub type TypeVocab<'a> = &'a dyn TypeWords;
-
-/// The engine's own words: every tag as the engine names it, every
-/// back-reference formal.
-pub struct EngineWords;
-
-impl TypeWords for EngineWords {
-    fn tag(&self, _: &str) -> Option<String> {
-        None
-    }
-}
-
-/// The engine's own rendering — every tag spelled as the engine names it.
-pub(crate) fn format_inferred_type(ty: &InferredType) -> String {
-    format_type_with(ty, &EngineWords)
-}
-
-pub(crate) fn format_type_with(ty: &InferredType, vocab: TypeVocab) -> String {
-    format_type_in(ty, vocab, TypeDetail::Label)
-}
-
-pub(crate) fn format_type_in(ty: &InferredType, vocab: TypeVocab, detail: TypeDetail) -> String {
-    type_label_in(ty, vocab, detail).to_string()
-}
-
-/// A type's rendering as its parts: the text of `format_type_in`, with each
-/// piece that names something declared carrying what it names.
-pub(crate) fn type_label_in(ty: &InferredType, vocab: TypeVocab, detail: TypeDetail) -> TypeLabel {
-    TypeRender::new(vocab, detail).render(ty)
-}
-
-/// A rendered type, in the order it reads: what a human surface writes,
-/// piece by piece. Its text is its parts' text in order (`Display`).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct TypeLabel(Vec<LabelPart>);
-
-/// A piece of a [`TypeLabel`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum LabelPart {
-    Text(String),
-    /// Text that names something declared: a class, or the variable or
-    /// callable a recursion's back-reference is the value of.
-    Named { text: String, target: LabelTarget },
-}
-
-/// What a [`LabelPart::Named`] names.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum LabelTarget {
-    /// The declaration a recursion's back-reference is written by
-    /// (`DefName`), as the pass that closed it saw it.
-    Site(super::DeclSite),
-    /// The class a value of this type dispatches on
-    /// (`FileAnalysis::dispatch_class_of`): a `ClassName`, or a `Row`
-    /// whose moniker the index resolves.
-    Class(InferredType),
-}
-
-impl TypeLabel {
-    pub fn text(text: impl Into<String>) -> TypeLabel {
-        TypeLabel(vec![LabelPart::Text(text.into())])
-    }
-
-    pub fn named(text: impl Into<String>, target: LabelTarget) -> TypeLabel {
-        TypeLabel(vec![LabelPart::Named { text: text.into(), target }])
-    }
-
-    /// A class's name, naming the class.
-    fn class(name: &str) -> TypeLabel {
-        TypeLabel::named(name, LabelTarget::Class(InferredType::ClassName(name.to_string())))
-    }
-
-    pub fn parts(&self) -> &[LabelPart] {
-        &self.0
-    }
-
-    /// Whether any piece names something.
-    pub fn names_any(&self) -> bool {
-        self.0.iter().any(|p| matches!(p, LabelPart::Named { .. }))
-    }
-
-    pub fn push_str(&mut self, text: &str) {
-        match self.0.last_mut() {
-            Some(LabelPart::Text(t)) => t.push_str(text),
-            _ => self.0.push(LabelPart::Text(text.to_string())),
-        }
-    }
-
-    pub fn push(&mut self, other: TypeLabel) {
-        let mut parts = other.0.into_iter();
-        if let Some(first) = parts.next() {
-            match first {
-                LabelPart::Text(t) => self.push_str(&t),
-                named => self.0.push(named),
-            }
-        }
-        self.0.extend(parts);
-    }
-
-    /// `self`, then `other`.
-    pub fn then(mut self, other: TypeLabel) -> TypeLabel {
-        self.push(other);
-        self
-    }
-
-    /// `self`, then `text`.
-    pub fn then_str(mut self, text: &str) -> TypeLabel {
-        self.push_str(text);
-        self
-    }
-
-    fn join(labels: impl IntoIterator<Item = TypeLabel>, sep: &str) -> TypeLabel {
-        let mut out = TypeLabel::default();
-        for (i, l) in labels.into_iter().enumerate() {
-            if i > 0 {
-                out.push_str(sep);
-            }
-            out.push(l);
-        }
-        out
-    }
-
-    /// `open`, the `inner` labels joined by `sep`, `close`.
-    fn wrapped(open: &str, inner: impl IntoIterator<Item = TypeLabel>, sep: &str, close: &str) -> TypeLabel {
-        TypeLabel::text(open).then(TypeLabel::join(inner, sep)).then_str(close)
-    }
-}
-
-impl std::fmt::Display for TypeLabel {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        for p in &self.0 {
-            match p {
-                LabelPart::Text(t) | LabelPart::Named { text: t, .. } => f.write_str(t)?,
-            }
-        }
-        Ok(())
-    }
-}
-
-/// How much of a shape a rendering writes.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum TypeDetail {
-    /// Every key at every depth (`--dump-package`).
-    Whole,
-    /// A label beside code (hover, signatures, completion detail): a
-    /// shape's first `KEYS_SHOWN` keys with their values, `SHAPES_NESTED`
-    /// levels deep.
-    Label,
-    /// A hint inside the line (inlay): a shape's keys without their
-    /// values, so it fits the width an editor gives a hint. Hover on the
-    /// same name carries the values.
-    Brief,
-}
-
-/// A type with every key of every shape written out, however deep:
-/// `{ type: String, of: T1 }`. What `--dump-package` prints beside the
-/// label, which elides.
-pub(crate) fn format_type_shape(ty: &InferredType) -> String {
-    TypeRender::new(&EngineWords, TypeDetail::Whole).render(ty).to_string()
-}
-
-/// One rendering of a type. A value that holds itself is never unrolled: a
-/// label writes a reference back to a shape by what the shape is the value
-/// of, where the recursion knows and the language spells it
-/// (`{ head: Numeric, tail: $n }`), and otherwise — and always written
-/// whole — with its binder (`μT1. { head: Numeric, tail: T1 }`).
-///
-/// Written whole, a shape the value holds more than once is written once
-/// and named (`S1`, listed after `where`), so the text is linear in the
-/// value however it shares. A label is one line beside code, so it writes
-/// a shape's first `KEYS_SHOWN` keys and `SHAPES_NESTED` levels of shapes,
-/// and `…` for the rest: `{ name: String, limits: { depth: Numeric, burst: {…} }, … }`.
-struct TypeRender<'v> {
-    vocab: TypeVocab<'v>,
-    detail: TypeDetail,
-    /// How many written shapes enclose the type being written.
-    depth: usize,
-    /// The shapes of a recursion being written, outermost first.
-    open: Vec<(usize, u32)>,
-    /// How many times the rendering reaches each shared list, and each
-    /// shape of a recursion (by its defs and its place in them).
-    reached: std::collections::HashMap<(usize, u32), u32>,
-    /// The name of each one reached more than once, once it has one.
-    names: std::collections::HashMap<(usize, u32), TypeLabel>,
-    defs: Vec<(String, TypeLabel)>,
-    /// The recursions the rendering is inside, innermost last: what a
-    /// back-reference refers into.
-    inside: Vec<super::Recursion>,
-    /// Each recursion's shapes by value, and where each one seen lies
-    /// (`def_key`).
-    defs_by_value: std::collections::HashMap<super::types::Shared<InferredType>, usize>,
-    same_defs: std::collections::HashMap<usize, usize>,
-    recursions: usize,
-    /// Each back-reference written by what its shape is the value of, by
-    /// the text: two shapes written alike would read as one.
-    friendly: std::collections::HashMap<String, (usize, u32)>,
-}
-
-/// Written slots, then any number of values nothing types: a tuple code
-/// out of sight may have added to.
-fn open_tuple(seq: &super::Seq) -> bool {
-    !seq.prefix().is_empty() && seq.suffix().is_empty() && matches!(seq.rest(), [one] if matches!(*one.term(), InferredType::Unknown))
-}
-
-/// A shared list's key in the tables: no recursion has this many shapes.
-const LIST: u32 = u32::MAX;
-
-impl<'v> TypeRender<'v> {
-    fn new(vocab: TypeVocab<'v>, detail: TypeDetail) -> Self {
-        TypeRender {
-            vocab,
-            detail,
-            depth: 0,
-            open: Vec::new(),
-            reached: Default::default(),
-            names: Default::default(),
-            defs: Vec::new(),
-            inside: Vec::new(),
-            defs_by_value: Default::default(),
-            same_defs: Default::default(),
-            recursions: 0,
-            friendly: Default::default(),
-        }
-    }
-
-    fn render(mut self, ty: &InferredType) -> TypeLabel {
-        // A value that is a recursion read one level out is written as the
-        // recursion.
-        let held = super::types::Held::new(ty.clone());
-        self.count(held.term());
-        let mut out = self.fmt_held(&held);
-        if !self.defs.is_empty() {
-            let defs = std::mem::take(&mut self.defs);
-            out.push_str(" where ");
-            out.push(TypeLabel::join(defs.into_iter().map(|(n, d)| TypeLabel::text(format!("{n} = ")).then(d)), "; "));
-        }
-        out
-    }
-
-    fn tag(&self, t: &str) -> String {
-        self.vocab.tag(t).unwrap_or_else(|| t.to_string())
-    }
-
-    fn tag_label(&self, t: &str) -> TypeLabel {
-        TypeLabel::text(self.tag(t))
-    }
-
-    /// The language's spelling for a container a type is, when it has one.
-    fn carrier_of(&self, ty: &InferredType) -> Option<(CarrierKind, CarrierSpelling)> {
-        let kind = match ty {
-            InferredType::Sequence(seq) if seq.prefix().is_empty() && seq.suffix().is_empty() && seq.rest().len() == 1 => {
-                CarrierKind::List
-            }
-            InferredType::Sequence(seq) if seq.rest().is_empty() || open_tuple(seq) => CarrierKind::Tuple,
-            InferredType::HashWithKeys { keys, rest: Some(rest), .. }
-                if keys.is_empty()
-                    && !(matches!(rest.key.term(), InferredType::Unknown)
-                        && matches!(rest.value.term(), InferredType::Unknown)) =>
-            {
-                CarrierKind::Map
-            }
-            InferredType::HashWithKeys { keys, .. } if !keys.is_empty() => CarrierKind::Shape,
-            _ => return None,
-        };
-        self.vocab.carrier(kind).map(|sp| (kind, sp))
-    }
-
-    fn first_reach(&mut self, key: (usize, u32)) -> bool {
-        let n = self.reached.entry(key).or_insert(0);
-        *n += 1;
-        *n == 1
-    }
-
-    /// Count what the rendering will go through, each one's parts once.
-    fn count(&mut self, ty: &InferredType) {
-        crate::model::stack::with_stack_headroom(|| self.count_node(ty))
-    }
-
-    fn count_node(&mut self, ty: &InferredType) {
-        match ty {
-            // A label's shapes are bounded by its elision and never named,
-            // so each is gone through wherever it is written.
-            InferredType::HashWithKeys { rest: Some(rest), .. } if self.carrier_of(ty).is_some_and(|(k, _)| k == CarrierKind::Map) => {
-                let (_, sp) = self.carrier_of(ty).expect("guarded");
-                if sp.writes_key {
-                    self.count(rest.key.term());
-                }
-                self.count(rest.value.term());
-            }
-            InferredType::HashWithKeys { keys, .. } => {
-                if self.writes_values() && !self.elided() && (!self.whole() || self.first_reach((keys.addr(), LIST))) {
-                    self.depth += 1;
-                    keys.iter().take(self.keys_shown()).filter_map(|(_, v)| v.as_ref()).for_each(|t| self.count(t.term()));
-                    self.depth -= 1;
-                }
-            }
-            InferredType::Sequence(seq) => {
-                let elems = seq.slots();
-                if self.first_reach((elems.addr(), LIST)) {
-                    elems.iter().take(SEQUENCE_SHOWN).for_each(|t| self.count(t.term()));
-                }
-            }
-            InferredType::Parametric(ParametricType::Instance { args, .. }) => args.iter().for_each(|t| self.count(t)),
-            InferredType::Union(arms) => arms.iter().for_each(|t| self.count(t)),
-            InferredType::TypeConstraintOf(Some(t))
-            | InferredType::Optional(t)
-            | InferredType::Open(t)
-            | InferredType::Hopefully(t) => self.count(t),
-            InferredType::Branded { base, .. } => self.count(base),
-            InferredType::Rec(r) => self.count_def(r.clone(), r.root()),
-            InferredType::RecVar(i) => {
-                if let Some(r) = self.inside.last().cloned() {
-                    self.count_def(r, i.get());
-                }
-            }
-            _ => {}
-        }
-    }
-
-    /// The key of a recursion's shape: a recursion is known by its value,
-    /// so two that are equal are one in the text wherever each lies. Which
-    /// answers share their storage is the memo's business, not the label's.
-    fn def_key(&mut self, r: &super::Recursion, i: u32) -> (usize, u32) {
-        let addr = r.defs().addr();
-        let known = match self.same_defs.get(&addr) {
-            Some(&known) => known,
-            None => {
-                let known = *self.defs_by_value.entry(r.defs().clone()).or_insert(addr);
-                self.same_defs.insert(addr, known);
-                known
-            }
-        };
-        (known, i)
-    }
-
-    fn count_def(&mut self, r: super::Recursion, i: u32) {
-        let key = self.def_key(&r, i);
-        if self.elided() && !self.open.contains(&key) {
-            return;
-        }
-        if self.first_reach(key) {
-            let def = r.defs()[i as usize].clone();
-            self.inside.push(r);
-            self.open.push(key);
-            self.count(&def);
-            self.open.pop();
-            self.inside.pop();
-        }
-    }
-
-    /// Whether a label has no room left for a shape here. A reference back
-    /// to a shape being written is its name, at any depth.
-    fn elided(&self) -> bool {
-        !self.whole() && self.depth >= SHAPES_NESTED
-    }
-
-    fn whole(&self) -> bool {
-        self.detail == TypeDetail::Whole
-    }
-
-    fn writes_values(&self) -> bool {
-        self.detail != TypeDetail::Brief
-    }
-
-    fn keys_shown(&self) -> usize {
-        if self.whole() { usize::MAX } else { KEYS_SHOWN }
-    }
-
-    /// A list's text: in place where the value holds it once, else its name.
-    fn shared(&mut self, addr: usize, nests: bool, text: impl FnOnce(&mut Self) -> TypeLabel) -> TypeLabel {
-        if !nests || self.reached.get(&(addr, LIST)).copied().unwrap_or(0) < 2 {
-            return text(self);
-        }
-        if let Some(name) = self.names.get(&(addr, LIST)) {
-            return name.clone();
-        }
-        let name = format!("S{}", self.defs.len() + 1);
-        self.names.insert((addr, LIST), TypeLabel::text(name.clone()));
-        // Listed in the order the names are first written, outermost first.
-        let at = self.defs.len();
-        self.defs.push((name.clone(), TypeLabel::default()));
-        self.defs[at].1 = text(self);
-        TypeLabel::text(name)
-    }
-
-    /// A shape of a recursion: written out where the text first reaches
-    /// it, and by its name after — in a label the name of what the shape is
-    /// the value of, with no binder, naming its declaration where the
-    /// recursion knows it; else a binder's. One the text reaches once has
-    /// no name to give.
-    fn fmt_def(&mut self, r: super::Recursion, i: u32) -> TypeLabel {
-        let key = self.def_key(&r, i);
-        if self.elided() && !self.open.contains(&key) {
-            return TypeLabel::text("…");
-        }
-        if let Some(name) = self.names.get(&key) {
-            return name.clone();
-        }
-        let named = self.reached.get(&key).copied().unwrap_or(0) > 1;
-        let friendly = (named && !self.whole())
-            .then(|| r.name_of(i).and_then(|n| self.vocab.back_reference(&n.name).map(|text| (text, n.site.clone()))))
-            .flatten()
-            .filter(|(f, _)| self.friendly.get(f).is_none_or(|k| *k == key));
-        let binder = match friendly {
-            Some((f, site)) => {
-                self.friendly.insert(f.clone(), key);
-                let name = match site {
-                    Some(site) => TypeLabel::named(f, LabelTarget::Site(site)),
-                    None => TypeLabel::text(f),
-                };
-                self.names.insert(key, name);
-                None
-            }
-            None => named.then(|| {
-                self.recursions += 1;
-                let name = format!("T{}", self.recursions);
-                self.names.insert(key, TypeLabel::text(name.clone()));
-                name
-            }),
-        };
-        let def = r.defs()[i as usize].clone();
-        self.inside.push(r);
-        self.open.push(key);
-        let body = self.fmt(&def);
-        self.open.pop();
-        self.inside.pop();
-        match binder {
-            Some(name) => TypeLabel::text(format!("μ{name}. ")).then(body),
-            None => body,
-        }
-    }
-
-    /// A slot's value as written: its term, and the mark of a slot not
-    /// proven present around it.
-    fn fmt_held(&mut self, held: &super::types::Held) -> TypeLabel {
-        let label = self.fmt(held.term());
-        match held.is_hoped() {
-            true => TypeLabel::wrapped(&format!("{}<", self.tag("Hopefully")), [label], "", ">"),
-            false => label,
-        }
-    }
-
-    fn fmt(&mut self, ty: &InferredType) -> TypeLabel {
-        crate::model::stack::with_stack_headroom(|| self.fmt_node(ty))
-    }
-
-    fn fmt_node(&mut self, ty: &InferredType) -> TypeLabel {
-        match ty {
-            InferredType::ClassName(name) => TypeLabel::class(name),
-            InferredType::FirstParam { package } => TypeLabel::class(package),
-            InferredType::HashRef => self.tag_label("HashRef"),
-            InferredType::HashWithKeys { rest: Some(rest), .. } if self.carrier_of(ty).is_some_and(|(k, _)| k == CarrierKind::Map) => {
-                let (_, sp) = self.carrier_of(ty).expect("guarded");
-                let mut parts = Vec::new();
-                if sp.writes_key {
-                    parts.push(self.fmt_held(&rest.key));
-                }
-                parts.push(self.fmt_held(&rest.value));
-                TypeLabel::wrapped(sp.open, parts, ", ", sp.close)
-            }
-            // A label with no key to write names the kind of value.
-            InferredType::HashWithKeys { keys, .. } if !self.whole() && keys.is_empty() => self.tag_label("HashRef"),
-            InferredType::HashWithKeys { .. } if self.elided() => TypeLabel::text("{…}"),
-            InferredType::HashWithKeys { keys, rest, .. } => {
-                let nests = self.whole() && keys.iter().any(|(_, v)| v.as_ref().is_some_and(|t| holds_list(t.term())));
-                self.shared(keys.addr(), nests, |r| {
-                    let shown = r.keys_shown();
-                    r.depth += 1;
-                    let mut parts: Vec<TypeLabel> = keys
-                        .iter()
-                        .take(shown)
-                        .map(|(k, v)| match v {
-                            Some(t) if r.writes_values() => {
-                                TypeLabel::text(format!("{k}: ")).then(r.fmt_held(t))
-                            }
-                            _ => TypeLabel::text(k.clone()),
-                        })
-                        .collect();
-                    r.depth -= 1;
-                    if rest.is_some() || keys.len() > shown {
-                        parts.push(TypeLabel::text("…"));
-                    }
-                    match r.vocab.carrier(CarrierKind::Shape) {
-                        Some(sp) => TypeLabel::wrapped(sp.open, parts, ", ", sp.close),
-                        None => TypeLabel::wrapped("{ ", parts, ", ", " }"),
-                    }
-                })
-            }
-            InferredType::ArrayRef => self.tag_label("ArrayRef"),
-            InferredType::CodeRef { .. } => self.tag_label("CodeRef"),
-            InferredType::Regexp => self.tag_label("Regexp"),
-            InferredType::Numeric => self.tag_label("Numeric"),
-            InferredType::String | InferredType::RefTagOf { .. } => self.tag_label("String"),
-            InferredType::Parametric(p) => parametric_label(p, self.vocab),
-            InferredType::Sequence(seq) => {
-                let carrier = self.carrier_of(ty);
-                let elems = seq.slots();
-                // Angle brackets, not `[...]` — markdown renderers treat
-                // bracketed text as link syntax and either swallow it
-                // or render it as a broken link. Matches the
-                // `Parametric<T1, T2>` style.
-                // Elide long tuples — a 64-slot literal's hover shouldn't be
-                // a wall of element types.
-                let nests = elems.iter().take(SEQUENCE_SHOWN).any(|t| holds_list(t.term()));
-                self.shared(elems.addr(), nests, |r| {
-                    // A list of one type writes the type once, no `…`.
-                    if let Some((CarrierKind::List, sp)) = carrier {
-                        return TypeLabel::wrapped(sp.open, [r.fmt_held(&seq.rest()[0])], "", sp.close);
-                    }
-                    let rest = seq.prefix().len()..seq.prefix().len() + seq.rest().len();
-                    // A tuple with room past its slots ends as the
-                    // language's open shape does.
-                    let open_end = carrier.is_some() && open_tuple(seq);
-                    let mut parts: Vec<TypeLabel> = elems
-                        .iter()
-                        .take(SEQUENCE_SHOWN)
-                        .enumerate()
-                        .map(|(i, e)| {
-                            if open_end && i + 1 == rest.end {
-                                return TypeLabel::text("…");
-                            }
-                            let label = r.fmt_held(e);
-                            if !rest.is_empty() && i + 1 == rest.end {
-                                // An open rest slot ends in its own `…`:
-                                // grouped, so the rest's reads apart from it.
-                                let label = match e.term() {
-                                    InferredType::Open(_) => TypeLabel::wrapped("(", [label], "", ")"),
-                                    _ => label,
-                                };
-                                label.then_str("…")
-                            } else {
-                                label
-                            }
-                        })
-                        .collect();
-                    // The slots left out are counted, so the elision never
-                    // reads as an open end; one among them ends the count.
-                    if elems.len() > SEQUENCE_SHOWN {
-                        let open = !rest.is_empty() && rest.end > SEQUENCE_SHOWN;
-                        parts.push(TypeLabel::text(format!("{} more{}", elems.len() - SEQUENCE_SHOWN, if open { "…" } else { "" })));
-                    }
-                    match carrier {
-                        Some((_, sp)) => TypeLabel::wrapped(sp.open, parts, ", ", sp.close),
-                        None => TypeLabel::wrapped(&format!("{}<", r.tag("Sequence")), parts, ", ", ">"),
-                    }
-                })
-            }
-            InferredType::TypeConstraintOf(inner) => match inner {
-                Some(i) => TypeLabel::wrapped(&format!("{}<", self.tag("TypeConstraint")), [self.fmt(i)], "", ">"),
-                None => self.tag_label("TypeConstraint"),
-            },
-            InferredType::Branded { base, marks } => {
-                let marks: Vec<String> = marks.iter().map(|m| format!("{}={}", m.key, m.value)).collect();
-                self.fmt(base).then_str(&format!("<{}>", marks.join(", ")))
-            }
-            // A language with its own word for the null value writes an
-            // optional as a union with it (php `?string` reads `string|null`).
-            InferredType::Optional(inner) => match self.vocab.tag("Undef") {
-                Some(null) => self.fmt(inner).then_str(&format!("|{null}")),
-                None => TypeLabel::wrapped(&format!("{}<", self.tag("Maybe")), [self.fmt(inner)], "", ">"),
-            },
-            // Printed whether or not the lint that reads the mark is on: a
-            // setting never changes a type.
-            InferredType::Hopefully(inner) => TypeLabel::wrapped(
-                &format!("{}<", self.tag("Hopefully")),
-                [self.fmt(inner)],
-                "",
-                ">",
-            ),
-            InferredType::Undef => self.tag_label("Undef"),
-            InferredType::Bool => self.tag_label("Bool"),
-            InferredType::Unknown | InferredType::Pending { .. } | InferredType::Lazy(_) => self.tag_label("unknown"),
-            InferredType::Never => self.tag_label("never"),
-            InferredType::Union(arms) => {
-                let arms: Vec<TypeLabel> = arms.iter().map(|a| self.fmt(a)).collect();
-                TypeLabel::join(arms, "|")
-            }
-            InferredType::Open(known) => self.fmt(known).then_str("|…"),
-            InferredType::Rec(r) => self.fmt_def(r.clone(), r.root()),
-            InferredType::RecVar(i) => match self.inside.last().cloned() {
-                Some(r) => self.fmt_def(r, i.get()),
-                None => self.tag_label("unknown"),
-            },
-        }
-    }
-}
-
-/// How many of a tuple's slots a rendering writes.
-const SEQUENCE_SHOWN: usize = 4;
-
-/// How many of a shape's keys a label writes, and how many levels of
-/// shapes inside one another.
-const KEYS_SHOWN: usize = 4;
-const SHAPES_NESTED: usize = 2;
-
-fn holds_list(t: &InferredType) -> bool {
-    t.any_node(&mut |t| matches!(t, InferredType::HashWithKeys { .. } | InferredType::Sequence(_)))
-}
-
-/// The outermost constructor of a type's rendering — the class for a
-/// class, the base for a parametric, the engine tag for a container
-/// (`Sequence`, `Maybe`, …) — asked of the type, never peeled back out of
-/// its label. What `native_type_spellings` is keyed by.
-pub(crate) fn format_type_root(ty: &InferredType) -> String {
-    match ty {
-        InferredType::ClassName(name) => name.clone(),
-        InferredType::FirstParam { package } => package.clone(),
-        InferredType::Parametric(ParametricType::ResultSet { base, .. })
-        | InferredType::Parametric(ParametricType::Instance { base, .. }) => base.clone(),
-        InferredType::Parametric(ParametricType::Row { moniker, .. }) => moniker.clone(),
-        InferredType::Branded { base, .. } => format_type_root(base),
-        InferredType::Sequence(_) => "Sequence".to_string(),
-        InferredType::HashWithKeys { .. } => "HashRef".to_string(),
-        InferredType::Rec(r) => format_type_root(&r.defs()[r.root() as usize]),
-        InferredType::TypeConstraintOf(_) => "TypeConstraint".to_string(),
-        InferredType::Optional(_) => "Maybe".to_string(),
-        InferredType::Hopefully(_) => "Hopefully".to_string(),
-        other => format_inferred_type(other),
-    }
-}
-
-pub(super) fn format_parametric_type(p: &ParametricType) -> String {
-    parametric_label(p, &EngineWords).to_string()
-}
-
-/// Presentation keeps the args (`b: Box<Widget>`) even though dispatch
-/// projects the base; the args render through the same vocabulary. The
-/// dispatch KEY is `exact_spelling`, which never takes a vocabulary.
-pub(super) fn parametric_label(p: &ParametricType, vocab: TypeVocab) -> TypeLabel {
-    match p {
-        ParametricType::ResultSet { base, row } => {
-            let row = TypeLabel::named(row.to_string(), LabelTarget::Class(row.row_type()));
-            TypeLabel::class(base).then_str("<").then(row).then_str(">")
-        }
-        ParametricType::Row { moniker, .. } => {
-            let row = TypeLabel::named(moniker.clone(), LabelTarget::Class(InferredType::Parametric(p.clone())));
-            TypeLabel::text("Row<").then(row).then_str(">")
-        }
-        ParametricType::Instance { base, args } => {
-            let args = args.iter().map(|a| type_label_in(a, vocab, TypeDetail::Label));
-            TypeLabel::class(base).then(TypeLabel::wrapped("<", args, ", ", ">"))
-        }
     }
 }

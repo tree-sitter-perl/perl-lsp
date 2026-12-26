@@ -2,7 +2,7 @@
 //! gated emissions, dispatch/guard resolution, enrichment indices.
 
 use super::*;
-use crate::model::witnesses::Reads;
+use crate::model::witnesses::{BagType, Reads};
 
 /// How many copies (`my $y = $x`) `hoped_read` follows back to the read.
 const MAX_HOPED_COPIES: usize = 8;
@@ -24,7 +24,7 @@ impl FileAnalysis {
         // (name, leaf): a loader may name a package by either.
         let my_packages: Vec<(String, String)> = self
             .symbols
-            .iter()
+            .every()
             .filter(|s| matches!(s.kind, SymKind::Package | SymKind::Class))
             .map(|s| (s.name.clone(), split_qualified(&s.name, self.names()).1.to_string()))
             .collect();
@@ -51,10 +51,9 @@ impl FileAnalysis {
             // Every caller's shape, joined: keyed hashes keep every key any
             // caller passes. Callers that agree on no one shape leave the
             // rule's static type.
-            let agreed = match crate::model::file_analysis::join_all(&shapes, &self.type_order(module_index)) {
-                Some(InferredType::Union(_) | InferredType::Open(_) | InferredType::Unknown) | None => m.fallback.clone(),
-                Some(t) => t,
-            };
+            let agreed = crate::model::file_analysis::join_all(&shapes, &self.type_order(module_index))
+                .filter(InferredType::is_settled)
+                .unwrap_or_else(|| m.fallback.0.clone());
             // Anchored at the parameter's binding token (a write marker at
             // its declaration retires what lies strictly before it), else
             // the scope's start.
@@ -67,7 +66,7 @@ impl FileAnalysis {
                 variable: m.variable.clone(),
                 scope: m.scope,
                 constraint_span: span,
-                inferred_type: agreed,
+                inferred_type: BagType(agreed),
             });
         }
     }
@@ -112,8 +111,8 @@ impl FileAnalysis {
     /// Whether the value at `gate.at` isa `gate.class` under `module_index`:
     /// any arm of its type passing does. An untyped value does not.
     pub fn receiver_isa(&self, gate: &ReceiverIsa, module_index: Option<&dyn CrossFileLookup>) -> bool {
-        let Some(t) = self.expr_type_at_span(gate.at, module_index) else { return false };
-        self.dispatch_classes_of(&t, module_index)
+        let Some(t) = self.expr_top(gate.at, module_index) else { return false };
+        t.classes(&self.classes_in_reach(module_index))
             .iter()
             .any(|c| !c.is_empty() && self.class_isa(c, &gate.class, module_index))
     }
@@ -129,17 +128,18 @@ impl FileAnalysis {
             .filter(|l| l.receiver.as_ref().is_none_or(|r| self.receiver_isa(r, module_index)))
             .map(|l| SettledLoad {
                 name: l.name.clone(),
-                config: l.config_span.and_then(|at| self.expr_type_at_span(at, module_index)),
+                config: l.config_span.and_then(|at| self.expr_type_whole(at, module_index)),
             })
             .collect()
     }
 
     fn receiver_class_at(&self, span: Span, module_index: Option<&dyn CrossFileLookup>) -> Option<String> {
-        self.expr_type_at_span(span, module_index).and_then(|t| t.class_name_lenient().map(str::to_string))
+        self.expr_top(span, module_index).and_then(|t| t.class_name_lenient().map(str::to_string))
     }
 
     /// Both halves of a reader's copy under `module_index`: the gates, and
     /// the receiver owners settled.
+    #[cfg(test)]
     pub fn view_verdicts(&self, module_index: Option<&dyn CrossFileLookup>) -> ViewVerdicts {
         ViewVerdicts { gates: self.gate_verdicts(module_index), receivers: Some(self.receiver_owner_classes(module_index)) }
     }
@@ -226,6 +226,7 @@ impl FileAnalysis {
         let mut copy = self.clone();
         copy.apply_view_verdicts(verdicts);
         copy.rebuild_enrichment_indices();
+        copy.settle_bag(true);
         copy
     }
 
@@ -256,6 +257,7 @@ impl FileAnalysis {
     fn mint_gated(&self, verdict: impl Fn(usize) -> GateVerdict) -> GatedMint {
         use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
         let mut mint = GatedMint::default();
+        let mut minted: HashSet<(&str, SymKind, Option<String>, &str)> = HashSet::new();
         for (i, em) in self.plugin.gated_emissions.iter().enumerate() {
             let verdict = verdict(i);
             if !verdict.fires() {
@@ -266,10 +268,8 @@ impl FileAnalysis {
             let ns = Namespace::framework(em.plugin_id.clone());
             for gs in symbols {
                 let pkg = gs.on_class.clone().or_else(|| Some(em.package.clone()));
-                let same = |s: &Symbol| {
-                    s.name == gs.name && s.kind == gs.kind && s.package == pkg && s.namespace == ns
-                };
-                if self.symbols.iter().any(same) || mint.symbols.iter().any(same) {
+                let held = self.symbols.named_in(&gs.name, pkg.as_deref()).any(|s| s.kind == gs.kind && s.namespace == ns);
+                if held || !minted.insert((&gs.name, gs.kind, pkg.clone(), &em.plugin_id)) {
                     continue;
                 }
                 let id = SymbolId((self.symbols.len() + mint.symbols.len()) as u32);
@@ -303,7 +303,7 @@ impl FileAnalysis {
                     mint.witnesses.push(Witness {
                         attachment: WitnessAttachment::Symbol(id),
                         source: WitnessSource::Plugin(em.plugin_id.clone()),
-                        payload: WitnessPayload::InferredType(rt.clone()),
+                        payload: WitnessPayload::InferredType(BagType(rt.clone())),
                         span: gs.span,
                     });
                     if matches!(gs.kind, SymKind::Method | SymKind::Sub) {
@@ -376,6 +376,11 @@ impl FileAnalysis {
     /// The type half of enrichment alone: what the overlay's copies, read
     /// only by type queries, need.
     pub fn enrich_types(&mut self, module_index: Option<&dyn CrossFileLookup>) {
+        self.push_enriched_types(module_index);
+        self.settle_bag(true);
+    }
+
+    fn push_enriched_types(&mut self, module_index: Option<&dyn CrossFileLookup>) {
         crate::util::ghost_stats::count("enrich_imported_types_with_keys");
         // Enrichment is a walk (`docs/adr/resolution-session.md`): every
         // caller gets the candidate memo and the budget, nested callers ride
@@ -513,7 +518,7 @@ impl FileAnalysis {
                 // guarded, so a mutual A↔B import declines to the raw bag rather
                 // than looping, and the tainted copy is never cached.
                 let mut enriched: Option<std::sync::Arc<FileAnalysis>> = None;
-                for sym in &whole.symbols {
+                for sym in whole.symbols.every() {
                     if !matches!(sym.kind, SymKind::Sub | SymKind::Method) {
                         continue;
                     }
@@ -540,7 +545,7 @@ impl FileAnalysis {
                                         || idx.enriched_present(&cached),
                                     )
                                 });
-                                if !std::sync::Arc::ptr_eq(en, &whole) {
+                                if en.witnesses.id() != whole.witnesses.id() {
                                     ty = en.symbol_return_type_stated(sym.id, None);
                                 }
                             }
@@ -560,7 +565,7 @@ impl FileAnalysis {
         let mut to_push: Vec<TypeConstraint> = Vec::new();
         for (variable, func, binding) in self.variable_function_calls(module_index) {
             if self.sub_return_type_local(func).is_some()
-                || crate::model::builtins::builtin_return_type(func).is_some()
+                || crate::model::builtins::builtin_returns(func).is_some()
             {
                 continue;
             }
@@ -569,7 +574,7 @@ impl FileAnalysis {
                     variable: variable.to_string(),
                     scope: binding.scope,
                     constraint_span: binding.span,
-                    inferred_type: rt.clone(),
+                    inferred_type: BagType(rt.clone()),
                 });
             }
         }
@@ -580,65 +585,6 @@ impl FileAnalysis {
         // No synthetic HashKeyDef is materialized for imported keys: the
         // producer's real def is the single source, reached at query time
         // through `key_owner` with the index in hand.
-
-        // Cross-file inheritance edges. Local writeback emits
-        // `Member(child, m) → Edge(Member(parent, m))`
-        // for every method `m` declared on a *local* parent. When
-        // the parent class lives in another file (or its methods
-        // do, via further parent chaining), we read the cached
-        // analysis here and project the same edge shape into the
-        // local bag. The registry's edge-chase then follows
-        // `Member(child, m) → Member(parent_cross, m)`
-        // and re-enters the cached parent's bag via the existing
-        // cross-file primary lookup in `query_rec`.
-        if let Some(idx) = module_index {
-            use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
-            let zero = Span {
-                start: Point { row: 0, column: 0 },
-                end: Point { row: 0, column: 0 },
-            };
-            // Snapshot to avoid double-mutable-borrow when pushing.
-            let parents_snapshot: Vec<(String, Vec<String>)> = self
-                .package_parent_edges()
-                .map(|(c, ps)| (c.clone(), ps.to_vec()))
-                .collect();
-            for (child, parents) in &parents_snapshot {
-                // First-parent-wins per method, mirroring Perl's
-                // default DFS-MRO. Aligned with the local-parent
-                // edge emission in `write_back_sub_return_types`.
-                // Same override seed as the local writeback — see
-                // `own_method_names`. The two must agree, or a child gets one
-                // answer at build and another after enrichment.
-                let mut emitted_for_child: std::collections::HashSet<String> =
-                    super::own_method_names(self.symbols(), child).collect();
-                for parent in parents {
-                    if parent == child {
-                        continue;
-                    }
-                    // The parent's methods may span its candidate files.
-                    for cached in idx.visible_def_candidates(parent, Acquire::Land) {
-                    let whole = idx.whole_present(&cached);
-                    for sym in &whole.symbols {
-                        if sym.package.as_deref() != Some(parent.as_str()) {
-                            continue;
-                        }
-                        if !matches!(sym.kind, SymKind::Sub | SymKind::Method) {
-                            continue;
-                        }
-                        if !emitted_for_child.insert(sym.name.clone()) {
-                            continue;
-                        }
-                        self.witnesses.push(Witness {
-                            attachment: WitnessAttachment::returns_of(child.clone(), sym.name.clone()),
-                            source: WitnessSource::Enrichment("inheritance_cross".to_string()),
-                            payload: WitnessPayload::Edge(WitnessAttachment::returns_of(parent.clone(), sym.name.clone())),
-                            span: zero,
-                        });
-                    }
-                    }
-                }
-            }
-        }
 
         self.rebuild_enrichment_indices();
     }
@@ -651,14 +597,7 @@ impl FileAnalysis {
     /// witness construction. Builder has a parallel helper that does
     /// the same thing during the walk.
     pub(crate) fn push_type_constraint(&mut self, tc: TypeConstraint) {
-        use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
-        let TypeConstraint { variable, scope, constraint_span: span, inferred_type: ty } = tc;
-        let mut w = Witness {
-            attachment: WitnessAttachment::Variable { name: variable, scope },
-            source: WitnessSource::Builder("type_constraint".into()),
-            payload: WitnessPayload::InferredType(ty),
-            span: Span { start: span.start, end: span.start },
-        };
+        let mut w = tc.witness(crate::model::witnesses::WitnessSource::Builder("type_constraint".into()));
         bind_variable_witness(&mut w, &self.scopes, |n, at, sc| self.variable_binding_of(n, at, sc));
         self.witnesses.push(w);
     }
@@ -699,14 +638,14 @@ impl FileAnalysis {
     ) -> ReceiverClasses {
         if let Some(span) = gated.receiver() {
             return self
-                .expr_type_at_span(span, module_index)
-                .map(|t| self.dispatch_classes_of(&t, module_index))
+                .expr_top(span, module_index)
+                .map(|t| t.classes(&self.classes_in_reach(module_index)))
                 .unwrap_or_default();
         }
         let call_span = gated.call_span();
         let dispatcher = gated.dispatcher();
         self.refs
-            .iter()
+            .starting_at(call_span.start)
             .find(|r| {
                 r.span == call_span
                     && r.target_name == dispatcher
@@ -731,7 +670,7 @@ impl FileAnalysis {
         // as a real `DispatchCall` ref (files whose triggers fired).
         let materialized: HashSet<(Point, Point, String)> = self
             .refs
-            .iter()
+            .every()
             .filter_map(|r| match &r.kind {
                 RefKind::DispatchCall { dispatcher, .. } => {
                     Some((r.span.start, r.span.end, dispatcher.clone()))
@@ -859,7 +798,7 @@ impl FileAnalysis {
     ) -> Vec<DerefSite> {
         use crate::model::conventions::InvocantText;
         let mut out = Vec::new();
-        for r in self.refs() {
+        for r in self.refs().every() {
             let (receiver, form, place, dies_on_undef) = match &r.kind {
                 RefKind::MethodCall { invocant, .. } | RefKind::FieldAccess { invocant, .. } => {
                     // Only a scalar invocant can be undef/Optional; a
@@ -878,7 +817,7 @@ impl FileAnalysis {
                         continue;
                     }
                     let place = invocant.place().cloned();
-                    (invocant.text().to_string(), DerefForm::Method(r.target_name.clone()), place, true)
+                    (name.to_string(), DerefForm::Method(r.target_name.clone()), place, true)
                 }
                 // A scalar `var_text` is the arrow form `$x->{k}`; the direct
                 // `$h{k}` form's base is the named hash, which can't be an
@@ -927,25 +866,63 @@ impl FileAnalysis {
         out
     }
 
-    /// True if `ancestor` is on `descendant`'s inheritance chain (or they are
-    /// the same class) — the relatedness test D4 uses to avoid flagging a
-    /// legitimate downcast as a contradiction.
-    fn is_ancestor_of(
-        &self,
-        ancestor: &str,
-        descendant: &str,
-        module_index: Option<&dyn CrossFileLookup>,
-    ) -> bool {
-        let mut found = false;
-        self.for_each_ancestor_class(descendant, module_index, |c| {
-            if c == ancestor {
-                found = true;
-                std::ops::ControlFlow::Break(())
-            } else {
-                std::ops::ControlFlow::Continue(())
+    /// Each class test ([`AccessKind::Test`]) naming a class nothing
+    /// declares, where a class that is declared has nearly its name: the
+    /// same but for case (`B::Special`, `B::SPECIAL`), or the same last part
+    /// at the same depth under the same top (`PPI::Token::Subscript`,
+    /// `PPI::Structure::Subscript`). An undeclared name with no such
+    /// neighbour is most often a module not installed or a class made at run
+    /// time, so it says nothing (`docs/adr/class-tests.md`).
+    pub fn misspelled_class_tests(&self, module_index: Option<&dyn CrossFileLookup>) -> Vec<MisspelledClass> {
+        use super::split_qualified;
+        use crate::model::conventions::nearly_same_name;
+        use std::collections::{BTreeMap, HashMap};
+        let names = self.names();
+        let declared = |c: &str| super::ancestry::class_declared(c, self.symbols(), module_index);
+        // The namespace is asked first: its file is often what declares the
+        // class, and asking lands it.
+        let missing: Vec<&Ref> = self
+            .refs()
+            .every()
+            .filter(|r| r.access == AccessKind::Test)
+            .filter(|r| split_qualified(&r.target_name, names).0.is_some_and(|ns| !ns.is_empty() && declared(ns)))
+            .filter(|r| !declared(&r.target_name))
+            .collect();
+        let Some(index) = module_index.filter(|_| !missing.is_empty()) else { return Vec::new() };
+        let leaf = |name: &str| split_qualified(name, names).1.to_lowercase();
+        // One pass over the names, however many tests ask. A class given its
+        // parents by name (`@B::SPECIAL::ISA = ...`) has no `package` to be
+        // declared by, and is there all the same.
+        let mut alike: HashMap<String, BTreeMap<String, bool>> =
+            missing.iter().map(|r| (leaf(&r.target_name), Default::default())).collect();
+        let mut meet = |name: &str, extends: bool| {
+            if let Some(alike) = alike.get_mut(&leaf(name)) {
+                *alike.entry(name.to_string()).or_default() |= extends;
             }
-        });
-        found
+        };
+        index.for_each_class_name(&mut |name| meet(name, false));
+        let mut extending = |fa: &FileAnalysis| {
+            fa.package_parent_edges().filter(|(_, parents)| !parents.is_empty()).for_each(|(c, _)| meet(c, true))
+        };
+        extending(self);
+        index.for_each_cached_file(&mut |file| extending(&file.analysis));
+        missing
+            .into_iter()
+            .filter_map(|r| {
+                let alike = alike.get(&leaf(&r.target_name))?;
+                // Installed though nothing landed it, or made by its `@ISA`.
+                if alike.contains_key(&r.target_name) {
+                    return None;
+                }
+                let near: Vec<String> = alike
+                    .iter()
+                    .filter(|(c, _)| nearly_same_name(&r.target_name, c, names))
+                    .filter(|(c, extends)| **extends || declared(c))
+                    .map(|(c, _)| c.clone())
+                    .collect();
+                (!near.is_empty()).then(|| MisspelledClass { span: r.span, name: r.target_name.clone(), near })
+            })
+            .collect()
     }
 
     /// D3/D4: each recorded guard whose outcome is constant given its
@@ -959,6 +936,7 @@ impl FileAnalysis {
         &self,
         module_index: Option<&dyn CrossFileLookup>,
     ) -> Vec<GuardRedundancy> {
+        use crate::solver::value::questions::verdicts::{IsA, Undefness};
         let mut out = Vec::new();
         let ctx = self.bag_context(module_index);
         for g in &self.guard_sites {
@@ -974,44 +952,47 @@ impl FileAnalysis {
                 }
             }
             let Some(prior) = self
-                .subject_value_at(&g.subject, crate::model::witnesses::ReadPoint::position(g.before_point), module_index)
-                .filter(InferredType::is_known)
+                .subject_value_top(&g.subject, crate::model::witnesses::ReadPoint::position(g.read_at), module_index)
+                .filter(Top::is_known)
             else {
                 continue;
             };
             // A method's own invocant is a guess until a caller says what
             // it passes: the sub may be called as a plain function
             // (`&$sorter($a, $b)`), and a subclass may answer any `isa`.
-            if prior.names_invocant() {
+            if prior.is_invocant() {
                 continue;
             }
             // (definitely satisfies the raw predicate, definitely contradicts it)
             let (satisfied, contradicted) = match &g.predicate {
-                GuardPredicate::Defined => match &prior {
-                    InferredType::Undef => (false, true),
-                    // The genuine "maybe undef" (or a slot not proven
-                    // present) — the guard is doing its job.
-                    InferredType::Optional(_) | InferredType::Hopefully(_) => continue,
-                    // An open value's `…` may be undef: its known arms
-                    // (a string use's `String|…`) are possibilities, no proof.
-                    InferredType::Open(_) => continue,
-                    // Any other concrete type is definitely defined.
-                    _ => (true, false),
+                GuardPredicate::Defined => match prior.undefness() {
+                    Undefness::Undef => (false, true),
+                    Undefness::Defined => (true, false),
+                    // The guard is doing its job.
+                    Undefness::MayBeUndef | Undefness::MayBeMissing | Undefness::Unsaid => continue,
                 },
-                GuardPredicate::IsType(InferredType::ClassName(target)) => {
-                    let Some(prior_cls) = prior.class_name() else { continue };
-                    if prior_cls == target
-                        || self.is_ancestor_of(target, prior_cls, module_index)
-                    {
-                        (true, false) // prior is-a target
-                    } else if self.is_ancestor_of(prior_cls, target, module_index) {
-                        continue; // target is a subclass of prior — a legit downcast
-                    } else {
-                        (false, true) // unrelated concrete classes
+                // Rep `ref…eq` guards (HASH/ARRAY/CODE) name no class — residual.
+                GuardPredicate::IsType(BagType(tested), ClassTest::InstanceOf) => {
+                    let Some(target) = tested.class_name() else { continue };
+                    let classes = prior.classes(&self.classes_in_reach(module_index));
+                    if self.answers_isa_itself(&classes, module_index) {
+                        continue;
+                    }
+                    match prior.isa(target, &ctx) {
+                        IsA::Always => (true, false),
+                        // Its own class may be one below, under both.
+                        IsA::Never if self.one_below_isa(&classes, target, module_index) => continue,
+                        IsA::Never => (false, true),
+                        IsA::Unsaid => continue,
                     }
                 }
-                // Rep `ref…eq` guards (HASH/ARRAY/CODE) — residual.
-                GuardPredicate::IsType(_) => continue,
+                GuardPredicate::IsType(BagType(tested), ClassTest::Exactly) => {
+                    let Some(target) = tested.class_name() else { continue };
+                    if !prior.is_never_exactly(target, &ctx) {
+                        continue;
+                    }
+                    (false, true)
+                }
             };
             let always_true =
                 (satisfied && g.asserts_when_true) || (contradicted && !g.asserts_when_true);
@@ -1035,30 +1016,57 @@ impl FileAnalysis {
         out
     }
 
-    /// What the deref at `site` makes of its receiver: the arms it dies on
-    /// (`InferredType::admitted`), judged on the defined part (an undef
-    /// receiver is D1/D2's), and never on an open value, whose `…` may be
-    /// anything the use takes. A string names a package variable inside `no
-    /// strict 'refs'`, so there it dies on nothing.
-    /// `site` with its receiver read whole: what a message showing the
-    /// receiver's arms renders. The verdict it gives is the top's.
-    pub fn deref_site_whole(&self, site: &DerefSite, module_index: Option<&dyn CrossFileLookup>) -> DerefSite {
-        let receiver_ty = self.subject_type_at(&site.subject, site.point, module_index).unwrap_or_else(|| site.receiver_ty.clone());
-        DerefSite { receiver_ty, ..site.clone() }
+    /// Whether some known class below one of `classes` inherits from `class`.
+    fn one_below_isa(&self, classes: &super::ReceiverClasses, class: &str, module_index: Option<&dyn CrossFileLookup>) -> bool {
+        classes
+            .iter()
+            .flat_map(|c| self.descendant_family(c.to_string(), module_index))
+            .any(|below| self.class_isa(&below, class, module_index))
     }
 
-    pub fn use_verdict(&self, site: &DerefSite) -> UseVerdict {
-        use crate::model::witnesses::{RefRep, UndefAtUse, UseNeeds};
-        let ty = &site.receiver_ty;
+    /// Whether one of `classes` has its own `isa` or `DOES`, so its parents
+    /// don't say what the method answers.
+    fn answers_isa_itself(&self, classes: &super::ReceiverClasses, module_index: Option<&dyn CrossFileLookup>) -> bool {
+        classes.iter().any(|c| {
+            crate::model::conventions::INSTANCE_TESTS
+                .iter()
+                .any(|m| self.resolve_method_in_ancestors(c, m, module_index).is_some())
+        })
+    }
+
+    /// What the deref at `site` makes of its receiver ([`DerefVerdict`]):
+    /// whether it is undef there, and which of its arms the use dies on.
+    pub fn deref_verdict(&self, site: &DerefSite, module_index: Option<&dyn CrossFileLookup>) -> DerefVerdict {
+        use crate::solver::value::questions::verdicts::Undefness;
+        let undef = match site.receiver_ty.undefness() {
+            _ if !site.dies_on_undef => None,
+            Undefness::Undef => Some(UndefAtDeref::Is),
+            Undefness::MayBeUndef => Some(UndefAtDeref::MayBe),
+            Undefness::MayBeMissing => self.hoped_read(&site.subject, site.span.start).map(UndefAtDeref::Unproven),
+            Undefness::Defined | Undefness::Unsaid => None,
+        };
+        // The top decides whether there is anything to say; the arms a
+        // message names are read whole.
+        let takes = match self.arms_taking(site, &site.receiver_ty) {
+            top @ (UseVerdict::Dies(_) | UseVerdict::MayDie(_)) => {
+                self.place_type_whole(&site.subject, site.point, module_index).map_or(top, |whole| self.arms_taking(site, &whole))
+            }
+            v @ (UseVerdict::Takes | UseVerdict::NeverRuns) => v,
+        };
+        DerefVerdict { undef, takes }
+    }
+
+    /// The arms of `ty` the deref at `site` dies on
+    /// (`InferredType::admitted`), judged on the defined part (an undef
+    /// receiver is [`UndefAtDeref`]'s), and never on an open value, whose
+    /// `…` may be anything the use takes. A string names a package variable
+    /// inside `no strict 'refs'`, so there it dies on nothing.
+    fn arms_taking(&self, site: &DerefSite, ty: &InferredType) -> UseVerdict {
+        use crate::model::witnesses::{UndefAtUse, UseNeeds};
         if ty.is_never() {
             return UseVerdict::NeverRuns;
         }
-        let rep = match site.form.demands_rep() {
-            Some(RepKind::Hash) => RefRep::Hash,
-            Some(RepKind::Array) => RefRep::Array,
-            Some(RepKind::Code) => RefRep::Code,
-            None => return UseVerdict::Takes,
-        };
+        let Some(rep) = site.form.demands_rep() else { return UseVerdict::Takes };
         if ty.receiver_is_open() || !ty.is_known() {
             return UseVerdict::Takes;
         }
@@ -1066,7 +1074,7 @@ impl FileAnalysis {
         let strings = self.hint_at(scope, site.span.start, crate::model::file_analysis::LexicalHint::SymbolicRefs);
         let needs = UseNeeds { rep, strings, undef: UndefAtUse::Vivifies, objects: true };
         let arms = ty.receiver_arms();
-        let dropped: Vec<InferredType> = arms.iter().filter(|a| a.admitted(needs, &super::Unordered).is_never()).cloned().collect();
+        let dropped: Vec<_> = arms.iter().filter(|a| a.admitted(needs, &super::Unordered).is_never()).cloned().collect();
         match dropped.len() {
             0 => UseVerdict::Takes,
             n if n == arms.len() => UseVerdict::Dies(dropped),
@@ -1098,7 +1106,7 @@ impl FileAnalysis {
     }
 
 
-    /// Rebuild the indices affected by enrichment (symbols, the ref
+    /// Rebuild the indices affected by enrichment (the ref
     /// name/target lookups, HashKeyAccess linkage).
     ///
     /// Enrichment re-owns HashKeyAccess refs (dropping their stale
@@ -1107,11 +1115,9 @@ impl FileAnalysis {
     /// `build_indices` uses, so the ref→target index stays accurate after a
     /// cross-file hash-key binding resolves.
     fn rebuild_enrichment_indices(&mut self) {
-        self.symbols.rebuild_indices();
-
         self.link_hash_key_defs();
 
-        self.refs.refresh_name_target_indices(&self.pack.names);
+        self.refs.rebuild_indices(&self.pack.names);
     }
 
 

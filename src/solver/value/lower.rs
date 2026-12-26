@@ -1,0 +1,992 @@
+//! The one lowering from a value into the solver's store: a closed value
+//! straight into a cell, a value holding passes still being solved into an
+//! equation term over the system's unknowns. The inverse of `readback`,
+//! with no text in between.
+
+use super::{Held, Kinds, ParametricType, Read, Value};
+use crate::solver::graph::{Guard, PStep, SlotAt, Slot, Step, Store, N};
+use crate::solver::shared::{NodeMark, Shared};
+use crate::solver::term::{self, Term, T};
+use crate::util::stack::with_stack_headroom;
+use crate::solver::HashMap;
+use std::rc::Rc;
+use std::sync::Arc;
+
+type SharedSeq<K> = Shared<Held<K>>;
+type SharedKeys<K> = super::SharedKeys<K>;
+
+/// Why a value has no term: a hold carrying its copy (`so_far`), or a pass
+/// the system does not solve.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unlowered {
+    Copy,
+    Foreign(u32),
+}
+
+/// A system's equation as a value: the solver's term with each closed part
+/// held as the engine's value. It keys the system memo (two systems that
+/// lower alike are one key), and `Lower` makes the term from it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum KTerm<K: Kinds> {
+    /// A closed value.
+    Value(Value<K>),
+    /// One of the solver's own constants.
+    Const(Const),
+    /// An unknown of the system.
+    X(u32),
+    Read(Box<KTerm<K>>, Vec<Step>),
+    Join(Vec<KTerm<K>>),
+    Hash { form: u8, keys: Vec<(String, KTerm<K>)>, rest: Option<Box<(KTerm<K>, KTerm<K>)>> },
+    Seq { form: u8, slots: Vec<KTerm<K>>, rest: u32, suffix: u32 },
+    Extend(Box<KTerm<K>>, Vec<Step>, Box<KTerm<K>>),
+    When(Box<KTerm<K>>, Guard, Box<KTerm<K>>),
+}
+
+/// As `Term`'s: each level hands its children to a stack with room.
+impl<K: Kinds> Drop for KTerm<K> {
+    fn drop(&mut self) {
+        let mut kids: Vec<KTerm<K>> = Vec::new();
+        match self {
+            KTerm::Const(_) | KTerm::X(_) | KTerm::Value(_) => return,
+            KTerm::Join(ts) => kids = std::mem::take(ts),
+            KTerm::Hash { keys, rest, .. } => {
+                kids.extend(std::mem::take(keys).into_iter().map(|(_, t)| t));
+                if let Some(r) = rest.take() {
+                    let (a, b) = *r;
+                    kids.push(a);
+                    kids.push(b);
+                }
+            }
+            KTerm::Seq { slots, .. } => kids = std::mem::take(slots),
+            KTerm::Read(b, _) => kids.push(std::mem::replace(&mut **b, KTerm::X(0))),
+            KTerm::Extend(b, _, v) | KTerm::When(b, _, v) => {
+                kids.push(std::mem::replace(&mut **b, KTerm::X(0)));
+                kids.push(std::mem::replace(&mut **v, KTerm::X(0)));
+            }
+        }
+        with_stack_headroom(|| drop(kids));
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Const {
+    /// The top: a value nothing types.
+    Unknown,
+    /// A slot that may be absent.
+    Hope,
+    Undef,
+    /// A write with no value typed.
+    NoValue,
+}
+
+impl<K: Kinds> KTerm<K> {
+    /// Whether a closed part holds a lazy right side, which the solver
+    /// names by its number in this query's table (`lazy.rs`).
+    pub fn holds_lazy(&self) -> bool {
+        match self {
+            KTerm::Value(t) => t.holds_lazy(),
+            KTerm::Const(_) | KTerm::X(_) => false,
+            KTerm::Read(b, _) => b.holds_lazy(),
+            KTerm::Join(ts) | KTerm::Seq { slots: ts, .. } => ts.iter().any(KTerm::holds_lazy),
+            KTerm::Hash { keys, rest, .. } => keys.iter().any(|(_, t)| t.holds_lazy()) || rest.as_ref().is_some_and(|r| r.0.holds_lazy() || r.1.holds_lazy()),
+            KTerm::Extend(b, _, v) | KTerm::When(b, _, v) => b.holds_lazy() || v.holds_lazy(),
+        }
+    }
+
+    /// Whether the term runs a list operator (`graph::print_room`).
+    pub fn runs_list_op(&self) -> bool {
+        match self {
+            KTerm::Value(_) | KTerm::Const(_) | KTerm::X(_) => false,
+            KTerm::Read(b, path) => crate::solver::graph::runs_list_op(path) || b.runs_list_op(),
+            KTerm::Join(ts) | KTerm::Seq { slots: ts, .. } => ts.iter().any(KTerm::runs_list_op),
+            KTerm::Hash { keys, rest, .. } => keys.iter().any(|(_, t)| t.runs_list_op()) || rest.as_ref().is_some_and(|r| r.0.runs_list_op() || r.1.runs_list_op()),
+            KTerm::Extend(b, _, v) | KTerm::When(b, _, v) => b.runs_list_op() || v.runs_list_op(),
+        }
+    }
+
+    pub fn join2(a: KTerm<K>, c: Const) -> KTerm<K> {
+        KTerm::Join(vec![a, KTerm::Const(c)])
+    }
+
+    /// Type nodes the term holds, what a memo entry keyed by it holds: a
+    /// shared list once within one closed value, and again in each other
+    /// value or term that holds it (an over-count, never an under-count).
+    pub fn nodes(&self) -> u64 {
+        self.nodes_by(&|_| 1)
+    }
+
+    /// `nodes`, an unknown `x` counted as the `of(x)` nodes it stands for.
+    pub fn nodes_by(&self, of: &dyn Fn(u32) -> u64) -> u64 {
+        match self {
+            KTerm::Value(t) => {
+                let mut n = 0u64;
+                t.any_node(&mut |_| {
+                    n += 1;
+                    false
+                });
+                n
+            }
+            KTerm::Const(_) => 1,
+            KTerm::X(x) => of(*x),
+            KTerm::Read(b, _) => 1 + b.nodes_by(of),
+            KTerm::Join(ts) => 1 + ts.iter().map(|t| t.nodes_by(of)).fold(0, u64::saturating_add),
+            KTerm::Hash { keys, rest, .. } => {
+                1 + keys.iter().map(|(_, t)| t.nodes_by(of)).fold(0, u64::saturating_add) + rest.as_ref().map_or(0, |r| r.0.nodes_by(of) + r.1.nodes_by(of))
+            }
+            KTerm::Seq { slots, .. } => 1 + slots.iter().map(|t| t.nodes_by(of)).fold(0, u64::saturating_add),
+            KTerm::Extend(b, _, v) | KTerm::When(b, _, v) => 1 + b.nodes_by(of) + v.nodes_by(of),
+        }
+    }
+}
+
+/// A list by its allocation, kind and form, and layout (`Keyer::lists`), and
+/// the recursion its references back are of, where it holds any.
+type ListKey = (usize, u8, u32, u32, usize);
+
+/// The recursion whose shapes are being read: its allocation, and the
+/// unknown its first shape is.
+#[derive(Clone, Copy)]
+struct Inside {
+    defs: usize,
+    first: u32,
+}
+
+/// A system's values as equation terms: each hold of a pass the system
+/// solves becomes its unknown.
+pub struct Keyer<'a, K: Kinds> {
+    unknowns: &'a HashMap<u32, u32>,
+    /// A pass the system does not solve is a name the value holds, not a
+    /// hold it cannot lower (`Keyer::leaving_free`).
+    free: bool,
+    /// How often the values hold each list holding a pass, by its
+    /// allocation (`Keyer::count_lists`): a list held in more than one place
+    /// is an unknown of its own, its equation one of `shared_eqs`. A value
+    /// is a graph of shared lists; spelled as a tree it is exponential.
+    lists: HashMap<ListKey, (u32, Option<u32>)>,
+    /// The first unknown a shared list may take, and the equations taken.
+    next: u32,
+    shared: Vec<KTerm<K>>,
+    /// The first unknown of each recursion holding a pass met so far: its
+    /// shapes are equations, each reference back the shape's unknown.
+    recs: HashMap<usize, u32>,
+    inside: Option<Inside>,
+    kinds: std::marker::PhantomData<K>,
+}
+
+/// The kind a recursion's shapes are counted as (`ListKey`).
+const REC: u8 = 4;
+
+impl<'a, K: Kinds> Keyer<'a, K> {
+    /// A keyer for a system that closes every pass its values hold, which
+    /// are counted (`count_lists`): a list held in more than one place takes
+    /// an unknown from `first` on (past every pass of the system).
+    pub fn sharing(unknowns: &'a HashMap<u32, u32>, first: u32) -> Keyer<'a, K> {
+        Keyer { free: false, ..Keyer::leaving_free(unknowns, first) }
+    }
+
+    /// A keyer for a system that closes some passes inside values that hold
+    /// others still open: those stay names, the values' own atoms.
+    /// Shared lists take unknowns from `first` on (past every pass and
+    /// holder of the system).
+    pub fn leaving_free(unknowns: &'a HashMap<u32, u32>, first: u32) -> Keyer<'a, K> {
+        Keyer { unknowns, free: true, lists: HashMap::default(), next: first, shared: Vec::new(), recs: HashMap::default(), inside: None, kinds: std::marker::PhantomData }
+    }
+
+    /// The equations of the shared lists the values lowered named, the
+    /// first of them unknown `first` (`leaving_free`).
+    pub fn shared_eqs(self) -> Vec<KTerm<K>> {
+        self.shared
+    }
+
+    /// Count the lists holding a pass that `values` hold, each list's
+    /// parts once, as `tmpl` meets them.
+    pub fn count_lists(&mut self, values: &[&Value<K>]) {
+        for v in values {
+            self.count(v);
+        }
+    }
+
+    /// Whether `t` says all it is by itself: it holds no pass, and no
+    /// reference back to the recursion being read.
+    fn is_closed(&self, t: &Value<K>) -> bool {
+        !t.holds_mark(NodeMark::Pass) && !(self.inside.is_some() && t.holds_mark(NodeMark::Back))
+    }
+
+    /// The recursion a list's references back are of; 0 where it holds none.
+    fn around(&self, back: bool) -> usize {
+        self.inside.filter(|_| back).map_or(0, |i| i.defs)
+    }
+
+    fn count(&mut self, t: &Value<K>) {
+        use Value as I;
+        if self.is_closed(t) {
+            return;
+        }
+        with_stack_headroom(|| {
+            let met = |p: &mut Self, key: ListKey| {
+                let c = &mut p.lists.entry(key).or_insert((0, None)).0;
+                *c += 1;
+                *c == 1
+            };
+            match t {
+                I::HashWithKeys { keys, rest, form } => {
+                    if rest.is_some() || met(self, (keys.addr(), u8::from(*form) * 2, 0, 0, self.around(keys.holds_mark(NodeMark::Back)))) {
+                        for (_, h) in keys.iter() {
+                            if let Some(h) = h {
+                                self.count(held_parts(h).1);
+                            }
+                        }
+                        if let Some(r) = rest {
+                            self.count(held_parts(&r.key).1);
+                            self.count(held_parts(&r.value).1);
+                        }
+                    }
+                }
+                I::Sequence(q) => {
+                    if met(self, (q.slots().addr(), u8::from(q.form) * 2 + 1, q.rest().len() as u32, q.suffix().len() as u32, self.around(q.slots().holds_mark(NodeMark::Back)))) {
+                        for h in q.slots().iter() {
+                            self.count(held_parts(h).1);
+                        }
+                    }
+                }
+                I::Union(arms) => arms.iter().for_each(|a| self.count(a)),
+                I::Optional(x) | I::Hopefully(x) | I::Open(x) => self.count(x),
+                I::Rec(r) => {
+                    let defs = r.defs();
+                    if met(self, (defs.addr(), REC, 0, 0, 0)) {
+                        let around = self.inside.replace(Inside { defs: defs.addr(), first: 0 });
+                        defs.iter().for_each(|d| self.count(d));
+                        self.inside = around;
+                    }
+                }
+                _ => {}
+            }
+        })
+    }
+
+    /// A list held in more than one place is an unknown of its own,
+    /// whose equation is the template; one held once is its template.
+    fn list(&mut self, key: ListKey, make: impl FnOnce(&mut Self) -> Result<KTerm<K>, Unlowered>) -> Result<KTerm<K>, Unlowered> {
+        let x = match self.lists.get_mut(&key) {
+            Some((n, Some(x))) if *n > 1 => return Ok(KTerm::X(*x)),
+            Some((n, x @ None)) if *n > 1 => {
+                *x = Some(self.next);
+                self.next += 1;
+                self.next - 1
+            }
+            _ => return make(self),
+        };
+        let at = self.shared.len();
+        self.shared.push(KTerm::Const(Const::Unknown));
+        self.shared[at] = make(self)?;
+        Ok(KTerm::X(x))
+    }
+
+    /// A value as an equation term: closed, a constant; else the join and
+    /// the wrappers operators, any other constructor holding a pass a
+    /// template.
+    pub fn term(&mut self, t: &Value<K>) -> Result<KTerm<K>, Unlowered> {
+        with_stack_headroom(|| self.term_node(t))
+    }
+
+    fn term_node(&mut self, t: &Value<K>) -> Result<KTerm<K>, Unlowered> {
+        use Value as I;
+        if !t.holds_mark(NodeMark::Pass) {
+            return Ok(KTerm::Value(t.clone()));
+        }
+        Ok(match t {
+            I::Pending { .. } => self.hold(t)?,
+            I::Union(arms) => KTerm::Join(arms.iter().map(|a| self.term(a)).collect::<Result<_, _>>()?),
+            I::Open(x) => KTerm::join2(self.term(x)?, Const::Unknown),
+            I::Hopefully(x) => KTerm::join2(self.term(x)?, Const::Hope),
+            I::Optional(x) => KTerm::join2(self.term(x)?, Const::Undef),
+            t => self.tmpl(t)?,
+        })
+    }
+
+    /// A hold of a pass: its unknown, read through the part it holds.
+    pub fn hold(&mut self, t: &Value<K>) -> Result<KTerm<K>, Unlowered> {
+        let Value::Pending { pass, so_far, part } = t else { unreachable!("a hold is a Pending") };
+        let x = self.unknowns.get(pass).copied();
+        if x.is_none() && self.free {
+            return Ok(KTerm::Value(t.clone()));
+        }
+        // A reader's copy is the pass as far as it was solved when read:
+        // below the pass's solution, so in a system that solves the pass
+        // it is the pass itself.
+        if so_far.is_some() && !self.free {
+            return Err(Unlowered::Copy);
+        }
+        let x = x.ok_or(Unlowered::Foreign(*pass))?;
+        Ok(match part.is_empty() {
+            true => KTerm::X(x),
+            false => KTerm::Read(Box::new(KTerm::X(x)), part.iter().map(read_step).collect()),
+        })
+    }
+
+    /// The recursion `r`, which holds a pass, as the unknown its root is:
+    /// each of its shapes an equation, once however often it is held.
+    fn recursion(&mut self, r: &super::Recursion<K>) -> Result<KTerm<K>, Unlowered> {
+        let defs = r.defs();
+        let first = match self.recs.get(&defs.addr()) {
+            Some(&first) => first,
+            None => {
+                let first = self.next;
+                self.recs.insert(defs.addr(), first);
+                self.next += defs.len() as u32;
+                let at = self.shared.len();
+                self.shared.resize_with(at + defs.len(), || KTerm::Const(Const::Unknown));
+                let around = self.inside.replace(Inside { defs: defs.addr(), first });
+                for (i, d) in defs.iter().enumerate() {
+                    self.shared[at + i] = self.tmpl(d)?;
+                }
+                self.inside = around;
+                first
+            }
+        };
+        Ok(KTerm::X(first + r.root()))
+    }
+
+    /// A value holding a pass as constructor terms.
+    fn tmpl(&mut self, t: &Value<K>) -> Result<KTerm<K>, Unlowered> {
+        with_stack_headroom(|| self.tmpl_node(t))
+    }
+
+    fn tmpl_node(&mut self, t: &Value<K>) -> Result<KTerm<K>, Unlowered> {
+        use Value as I;
+        if let I::Pending { .. } = t {
+            return self.hold(t);
+        }
+        if self.is_closed(t) {
+            return Ok(KTerm::Value(t.clone()));
+        }
+        let slot = |p: &mut Self, h: &Held<K>| -> Result<KTerm<K>, Unlowered> {
+            let (hoped, t) = held_parts(h);
+            let n = p.tmpl(t)?;
+            Ok(match hoped {
+                true => KTerm::join2(n, Const::Hope),
+                // A slot proven present holds undef where its value turns
+                // out to be missing.
+                false => KTerm::Read(Box::new(n), vec![Step::P(PStep::Stored)]),
+            })
+        };
+        Ok(match t {
+            I::HashWithKeys { keys, rest, form } => {
+                let hash = |p: &mut Self| -> Result<KTerm<K>, Unlowered> {
+                    let mut ks = Vec::with_capacity(keys.len());
+                    for (k, h) in keys.iter() {
+                        let s = match h {
+                            None => KTerm::Const(Const::Unknown),
+                            Some(h) => slot(p, h)?,
+                        };
+                        ks.push((k.clone(), s));
+                    }
+                    let rest = match rest {
+                        None => None,
+                        Some(r) => Some(Box::new((slot(p, &r.key)?, slot(p, &r.value)?))),
+                    };
+                    Ok(KTerm::Hash { form: u8::from(*form), keys: ks, rest })
+                };
+                match rest {
+                    None => self.list((keys.addr(), u8::from(*form) * 2, 0, 0, self.around(keys.holds_mark(NodeMark::Back))), hash)?,
+                    Some(_) => hash(self)?,
+                }
+            }
+            I::Sequence(s) => {
+                let (r, x) = (s.rest().len() as u32, s.suffix().len() as u32);
+                self.list((s.slots().addr(), u8::from(s.form) * 2 + 1, r, x, self.around(s.slots().holds_mark(NodeMark::Back))), |p| {
+                    let slots = s.slots().iter().map(|h| slot(p, h)).collect::<Result<Vec<_>, _>>()?;
+                    let (rest, suffix) = layout(r, x, slots.len());
+                    Ok(KTerm::Seq { form: u8::from(s.form), slots, rest, suffix })
+                })?
+            }
+            I::Optional(x) => KTerm::join2(self.tmpl(x)?, Const::Undef),
+            I::Hopefully(x) => KTerm::join2(self.tmpl(x)?, Const::Hope),
+            I::Open(x) => KTerm::join2(self.tmpl(x)?, Const::Unknown),
+            I::Union(arms) => KTerm::Join(arms.iter().map(|a| self.tmpl(a)).collect::<Result<_, _>>()?),
+            I::Rec(r) => self.recursion(r)?,
+            I::RecVar(i) => match self.inside {
+                Some(inside) => KTerm::X(inside.first + i.get()),
+                None => KTerm::Value(t.clone()),
+            },
+            // A constructor the solver has no rule for holds the pass as
+            // nothing it can read: the value is the top. Its holds still
+            // say whether the system can be solved at all.
+            t => {
+                self.check_holds(t)?;
+                KTerm::Const(Const::Unknown)
+            }
+        })
+    }
+
+    /// The first hold under `t` the system cannot solve, met in the order
+    /// the value's fields are spelled (a hash's keys before its rest).
+    fn check_holds(&mut self, t: &Value<K>) -> Result<(), Unlowered> {
+        use Value as I;
+        if !t.holds_mark(NodeMark::Pass) {
+            return Ok(());
+        }
+        with_stack_headroom(|| match t {
+            I::Pending { .. } => self.hold(t).map(|_| ()),
+            I::HashWithKeys { keys, rest, .. } => {
+                for h in keys.iter().filter_map(|(_, h)| h.as_ref()) {
+                    self.check_holds(h.term())?;
+                }
+                match rest {
+                    Some(r) => {
+                        self.check_holds(r.key.term())?;
+                        self.check_holds(r.value.term())
+                    }
+                    None => Ok(()),
+                }
+            }
+            I::Sequence(s) => s.slots().iter().try_for_each(|h| self.check_holds(h.term())),
+            I::Union(arms) => arms.iter().try_for_each(|a| self.check_holds(a)),
+            I::Parametric(ParametricType::Instance { args, .. }) => args.iter().try_for_each(|a| self.check_holds(a)),
+            I::Optional(x) | I::Open(x) | I::Hopefully(x) | I::TypeConstraintOf(Some(x)) => self.check_holds(x),
+            I::Branded { base, .. } => self.check_holds(base),
+            I::Rec(r) => r.defs().iter().try_for_each(|d| self.check_holds(d)),
+            _ => Ok(()),
+        })
+    }
+}
+
+/// The cells named recursions' defs were laid into, with their names: a
+/// set, in one order. Values share their parts, so the same names are met
+/// down every path to them: a set two holders agree on is one allocation.
+pub(super) struct CellNames<K: Kinds>(Option<Arc<Vec<(N, super::DefName<K>)>>>);
+
+impl<K: Kinds> Clone for CellNames<K> {
+    fn clone(&self) -> Self {
+        CellNames(self.0.clone())
+    }
+}
+
+impl<K: Kinds> Default for CellNames<K> {
+    fn default() -> Self {
+        CellNames(None)
+    }
+}
+
+impl<K: Kinds> PartialEq for CellNames<K> {
+    fn eq(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a == b,
+            (a, b) => a.is_none() && b.is_none(),
+        }
+    }
+}
+
+impl<K: Kinds> std::ops::Deref for CellNames<K> {
+    type Target = [(N, super::DefName<K>)];
+    fn deref(&self) -> &Self::Target {
+        self.0.as_ref().map_or(&[], |v| &v[..])
+    }
+}
+
+impl<K: Kinds> CellNames<K> {
+    fn of(mut names: Vec<(N, super::DefName<K>)>) -> Self {
+        names.sort();
+        names.dedup();
+        CellNames((!names.is_empty()).then(|| Arc::new(names)))
+    }
+
+    fn add(&mut self, more: &CellNames<K>) {
+        if more.is_empty() || self == more {
+            return;
+        }
+        if self.is_empty() {
+            *self = more.clone();
+            return;
+        }
+        if more.iter().all(|x| self.binary_search(x).is_ok()) {
+            return;
+        }
+        if self.iter().all(|x| more.binary_search(x).is_ok()) {
+            *self = more.clone();
+            return;
+        }
+        *self = CellNames::of(self.iter().chain(more.iter()).cloned().collect());
+    }
+}
+
+/// The shared lists a store holds lowered: each once per recursion
+/// environment, so a list held in many places (an unrolled iterate) is one
+/// list there too. An entry holds its list, so the address it is keyed by
+/// names that list for as long as the entry stands.
+pub struct LowerMemo<K: Kinds> {
+    slots: HashMap<(usize, Vec<N>), (SharedSeq<K>, Vec<Slot>, CellNames<K>)>,
+    keys: HashMap<(usize, Vec<N>), (SharedKeys<K>, Vec<(String, Slot)>, CellNames<K>)>,
+    /// The names of the recursions the question being lowered holds: what
+    /// its answer names its own by. One question's alone (`Lower::with_memo`
+    /// clears them), so no answer shows a name an earlier question brought.
+    names: CellNames<K>,
+    /// Each recursion lowered, by its defs' allocation: the cells its defs
+    /// were laid into. A recursion's lowering reads only its own defs (a
+    /// back-reference names its own recursion), so it is the same cells
+    /// wherever it is met; the entry holds the defs, so the address names
+    /// them for as long as it stands. The names are of the recursions its
+    /// defs hold: two that share their defs may go by names of their own.
+    recs: HashMap<usize, (Shared<Value<K>>, Vec<N>, CellNames<K>)>,
+    /// Bytes the entries hold, an estimate (`LowerMemo::bytes`).
+    bytes: u64,
+}
+
+impl<K: Kinds> LowerMemo<K> {
+    /// Bytes the memo holds: per entry its key, the cells it answers with
+    /// and the list it keeps alive, each list counted at its own entry (a
+    /// list nested in another is lowered, and so entered, on its own). An
+    /// entry may be all that keeps its list, so the store's cap counts it.
+    pub fn bytes(&self) -> u64 {
+        self.bytes
+    }
+
+    pub(super) fn names(&self) -> &CellNames<K> {
+        &self.names
+    }
+
+    fn keep(&mut self, held: usize) {
+        self.bytes = self.bytes.saturating_add(held as u64);
+    }
+
+    fn keep_slots(&mut self, key: (usize, Vec<N>), list: &SharedSeq<K>, s: &[Slot], names: CellNames<K>) {
+        use std::mem::size_of;
+        self.keep(size_of::<N>() * key.1.len() + list.len() * (size_of::<Held<K>>() + size_of::<Slot>()) + size_of_val(&names[..]));
+        self.slots.insert(key, (list.clone(), s.to_vec(), names));
+    }
+
+    fn keep_keys(&mut self, key: (usize, Vec<N>), list: &SharedKeys<K>, s: &[(String, Slot)], names: CellNames<K>) {
+        use std::mem::size_of;
+        let spelled: usize = list.iter().map(|(k, _)| k.len()).sum();
+        self.keep(size_of::<N>() * key.1.len() + 2 * spelled + list.len() * (size_of::<(String, Option<Held<K>>)>() + size_of::<(String, Slot)>()) + size_of_val(&names[..]));
+        self.keys.insert(key, (list.clone(), s.to_vec(), names));
+    }
+
+    fn keep_rec(&mut self, defs: &Shared<Value<K>>, holes: &[N], names: CellNames<K>) {
+        use std::mem::size_of;
+        self.keep(defs.len() * (size_of::<Value<K>>() + size_of::<N>()) + size_of_val(&names[..]));
+        self.recs.insert(defs.addr(), (defs.clone(), holes.to_vec(), names));
+    }
+
+    /// Starts an entry: the names met from here on are its own. Hands back
+    /// the ones met before it, for `entry_names`.
+    fn enter(&mut self) -> CellNames<K> {
+        std::mem::take(&mut self.names)
+    }
+
+    /// The names of the entry `enter` started, joined to those before it.
+    fn entry_names(&mut self, before: CellNames<K>) -> CellNames<K> {
+        let own = std::mem::replace(&mut self.names, before);
+        self.names.add(&own);
+        own
+    }
+}
+
+impl<K: Kinds> Default for LowerMemo<K> {
+    fn default() -> Self {
+        LowerMemo { slots: HashMap::default(), keys: HashMap::default(), names: CellNames::default(), recs: HashMap::default(), bytes: 0 }
+    }
+}
+
+/// One lowering into the solver's store: a system's, or a value store's
+/// (`store::ValueStore`), whose memo outlives it.
+pub struct Lower<'s, K: Kinds> {
+    pub store: &'s mut Store,
+    memo: LowerMemo<K>,
+    /// A value had no spelling (`opaque_text`): what was lowered is not
+    /// the value asked about.
+    pub refused: bool,
+}
+
+impl<'s, K: Kinds> Lower<'s, K> {
+    pub fn new(store: &'s mut Store) -> Lower<'s, K> {
+        Lower::with_memo(store, LowerMemo::default())
+    }
+
+    /// A lowering into `store` that serves the lists `memo` already holds
+    /// lowered there.
+    pub fn with_memo(store: &'s mut Store, memo: LowerMemo<K>) -> Lower<'s, K> {
+        let mut memo = memo;
+        memo.names = CellNames::default();
+        Lower { store, memo, refused: false }
+    }
+
+    /// The memo, for the next lowering into the same store. Its names are a
+    /// set (`CellNames`): the read that follows takes each as a root.
+    pub fn into_memo(self) -> LowerMemo<K> {
+        self.memo
+    }
+
+    /// An equation's term, its closed parts as cells.
+    pub fn term(&mut self, k: &KTerm<K>) -> T {
+        with_stack_headroom(|| self.term_node(k))
+    }
+
+    fn term_node(&mut self, k: &KTerm<K>) -> T {
+        match k {
+            KTerm::Value(t) => term::val(self.closed(t)),
+            KTerm::Const(c) => term::val(match c {
+                Const::Unknown => self.store.unknown,
+                Const::Hope => self.store.hope,
+                Const::Undef => self.store.undef,
+                Const::NoValue => self.store.novalue,
+            }),
+            KTerm::X(i) => term::x(*i),
+            KTerm::Read(b, st) => Rc::new(Term::Read(self.term(b), st.clone())),
+            KTerm::Join(ts) => term::join(ts.iter().map(|t| self.term(t)).collect()),
+            KTerm::Hash { form, keys, rest } => {
+                let keys = keys.iter().map(|(k, t)| (k.clone(), self.term(t))).collect();
+                let rest = rest.as_ref().map(|r| (self.term(&r.0), self.term(&r.1)));
+                Rc::new(Term::Hash { form: *form, keys, rest })
+            }
+            KTerm::Seq { form, slots, rest, suffix } => {
+                Rc::new(Term::Seq { form: *form, slots: slots.iter().map(|t| self.term(t)).collect(), rest: *rest, suffix: *suffix })
+            }
+            KTerm::Extend(b, p, v) => {
+                let b = self.term(b);
+                Rc::new(Term::Extend(b, p.clone(), self.term(v)))
+            }
+            KTerm::When(s, g, t) => {
+                let s = self.term(s);
+                Rc::new(Term::When(s, g.clone(), self.term(t)))
+            }
+        }
+    }
+
+    /// A closed value as a cell.
+    pub fn closed(&mut self, t: &Value<K>) -> N {
+        self.closed_in(t, &[])
+    }
+
+    fn closed_in(&mut self, t: &Value<K>, env: &[N]) -> N {
+        with_stack_headroom(|| self.closed_node(t, env))
+    }
+
+    fn closed_node(&mut self, t: &Value<K>, env: &[N]) -> N {
+        use Value as I;
+        match t {
+            I::ClassName(c) => self.store.class(c),
+            I::HashWithKeys { keys, rest, form } => {
+                let ks = self.key_slots(keys, env);
+                for (k, _) in &ks {
+                    self.store.note_key(k);
+                }
+                let rest = rest.as_ref().map(|r| (self.slot(&r.key, env), self.slot(&r.value, env)));
+                self.store.closed_hash(u8::from(*form), ks, rest)
+            }
+            I::Sequence(s) => {
+                let slots = self.seq_slots(s.slots(), env);
+                self.store.note_len(slots.len());
+                let (r, sf) = layout(s.rest().len() as u32, s.suffix().len() as u32, slots.len());
+                self.store.closed_seq(u8::from(s.form), slots, r, sf)
+            }
+            I::Optional(x) => {
+                let n = self.closed_in(x, env);
+                let u = self.store.undef;
+                self.store.join(&[n, u])
+            }
+            I::Hopefully(x) => {
+                let n = self.closed_in(x, env);
+                self.store.closed_hoped(n)
+            }
+            I::Open(x) => {
+                let n = self.closed_in(x, env);
+                let u = self.store.unknown;
+                self.store.join(&[n, u])
+            }
+            I::Union(arms) => {
+                let ns: Vec<N> = arms.iter().map(|a| self.closed_in(a, env)).collect();
+                self.store.join(&ns)
+            }
+            I::Rec(r) => {
+                let defs = r.defs();
+                if let Some((_, holes, names)) = self.memo.recs.get(&defs.addr()) {
+                    let holes = holes.clone();
+                    self.memo.names.add(names);
+                    return self.named(r, &holes);
+                }
+                let before = self.memo.enter();
+                let start = self.store.next_node();
+                let holes: Vec<N> = defs.iter().map(|_| self.store.hole()).collect();
+                for (i, d) in defs.iter().enumerate() {
+                    let n = self.closed_in(d, &holes);
+                    self.store.fill_hole(holes[i], n);
+                }
+                self.store.seal(start);
+                let names = self.memo.entry_names(before);
+                self.memo.keep_rec(defs, &holes, names);
+                self.named(r, &holes)
+            }
+            // a def's back-reference read outside its recursion names nothing
+            // the store holds: the value is not closed
+            I::RecVar(i) => match env.get(i.get() as usize) {
+                Some(&n) => n,
+                None => {
+                    self.refused = true;
+                    self.store.unknown
+                }
+            },
+            t => match unit_name(t) {
+                Some(u) => self.store.atom(u),
+                None => match opaque_text(t) {
+                    Some(a) => self.store.opaque_with(&a, || Arc::new(t.clone())),
+                    None => {
+                        self.refused = true;
+                        self.store.unknown
+                    }
+                },
+            },
+        }
+    }
+
+    /// The cell of `r`, its defs laid into `holes`, each noted by the name
+    /// `r` gives it.
+    fn named(&mut self, r: &super::Recursion<K>, holes: &[N]) -> N {
+        let named = holes.iter().enumerate().filter_map(|(i, &h)| Some((self.store.resolve(h), r.name_of(i as u32)?.clone())));
+        let named = CellNames::of(named.collect());
+        self.memo.names.add(&named);
+        match holes.get(r.root() as usize) {
+            Some(&h) => self.store.resolve(h),
+            None => self.store.bottom,
+        }
+    }
+
+    fn slot(&mut self, h: &Held<K>, env: &[N]) -> Slot {
+        let (hoped, t) = held_parts(h);
+        let n = self.closed_in(t, env);
+        Slot { n: if hoped { self.store.closed_hoped(n) } else { n } }
+    }
+
+    fn seq_slots(&mut self, list: &SharedSeq<K>, env: &[N]) -> Vec<Slot> {
+        let key = (list.addr(), env.to_vec());
+        if let Some((_, s, names)) = self.memo.slots.get(&key) {
+            let s = s.clone();
+            self.memo.names.add(names);
+            return s;
+        }
+        let before = self.memo.enter();
+        let refused = std::mem::replace(&mut self.refused, false);
+        let s: Vec<Slot> = list.iter().map(|h| self.slot(h, env)).collect();
+        // a list that named something the store does not hold is no
+        // lowering a later join may take whole
+        let names = self.memo.entry_names(before);
+        if !self.refused {
+            self.memo.keep_slots(key, list, &s, names);
+        }
+        self.refused |= refused;
+        s
+    }
+
+    fn key_slots(&mut self, list: &SharedKeys<K>, env: &[N]) -> Vec<(String, Slot)> {
+        let key = (list.addr(), env.to_vec());
+        if let Some((_, s, names)) = self.memo.keys.get(&key) {
+            let s = s.clone();
+            self.memo.names.add(names);
+            return s;
+        }
+        let before = self.memo.enter();
+        let refused = std::mem::replace(&mut self.refused, false);
+        let s: Vec<(String, Slot)> = list
+            .iter()
+            .map(|(k, h)| {
+                let s = match h {
+                    None => Slot { n: self.store.unknown },
+                    Some(h) => self.slot(h, env),
+                };
+                (k.clone(), s)
+            })
+            .collect();
+        let names = self.memo.entry_names(before);
+        if !self.refused {
+            self.memo.keep_keys(key, list, &s, names);
+        }
+        self.refused |= refused;
+        s
+    }
+}
+
+/// Nodes `t` prints as a tree in the solver's spelling (`Ty::size`): heads,
+/// slots and back-references, a shared list counted wherever it stands. A
+/// list is sized once, however many values hold it (`Shared::printed`).
+pub fn printed_size<K: Kinds>(t: &Value<K>) -> usize {
+    fn held<K: Kinds>(h: &Held<K>) -> u64 {
+        let (hoped, t) = held_parts(h);
+        u64::from(hoped).saturating_add(go(t))
+    }
+    fn go<K: Kinds>(t: &Value<K>) -> u64 {
+        use Value as I;
+        1u64.saturating_add(with_stack_headroom(|| match t {
+            I::HashWithKeys { keys, rest, .. } => {
+                let rest = rest.as_ref().map_or(0, |r| held(&r.key).saturating_add(held(&r.value)));
+                keys.printed(&|(_, h)| h.as_ref().map_or(0, held)).saturating_add(rest)
+            }
+            I::Sequence(s) => s.slots().printed(held),
+            I::Optional(x) | I::Hopefully(x) | I::Open(x) => go(x),
+            I::Union(arms) => arms.iter().map(go).fold(0, u64::saturating_add),
+            I::Rec(r) => r.defs().printed(go),
+            _ => 0,
+        }))
+    }
+    usize::try_from(go(t)).unwrap_or(usize::MAX)
+}
+
+/// Nodes `t` holds, a list it shares counted once: what lowering it lays
+/// and reading it back reads.
+pub fn held_size<K: Kinds>(t: &Value<K>) -> usize {
+    fn held<K: Kinds>(h: &Held<K>, seen: &mut crate::solver::HashSet<usize>) -> usize {
+        let (hoped, t) = held_parts(h);
+        usize::from(hoped).saturating_add(go(t, seen))
+    }
+    fn go<K: Kinds>(t: &Value<K>, seen: &mut crate::solver::HashSet<usize>) -> usize {
+        use Value as I;
+        1usize.saturating_add(with_stack_headroom(|| match t {
+            I::HashWithKeys { keys, rest, .. } => {
+                let ks = if seen.insert(keys.addr()) { keys.iter().filter_map(|(_, h)| h.as_ref()).map(|h| held(h, seen)).fold(0, usize::saturating_add) } else { 0 };
+                ks.saturating_add(rest.as_ref().map_or(0, |r| held(&r.key, seen).saturating_add(held(&r.value, seen))))
+            }
+            I::Sequence(s) if seen.insert(s.slots().addr()) => s.slots().iter().map(|h| held(h, seen)).fold(0, usize::saturating_add),
+            I::Optional(x) | I::Hopefully(x) | I::Open(x) => go(x, seen),
+            I::Union(arms) => arms.iter().map(|a| go(a, seen)).fold(0, usize::saturating_add),
+            I::Rec(r) if seen.insert(r.defs().addr()) => r.defs().iter().map(|d| go(d, seen)).fold(0, usize::saturating_add),
+            _ => 0,
+        }))
+    }
+    go(t, &mut Default::default())
+}
+
+/// A sequence's layout as the solver reads one: past its slots is exact.
+fn layout(rest: u32, suffix: u32, len: usize) -> (u32, u32) {
+    if rest > 0 && (rest + suffix) as usize <= len {
+        (rest, suffix)
+    } else {
+        (0, 0)
+    }
+}
+
+/// A slot's term and whether it is hoped for (a `Hopefully` term counts
+/// as one, as the wire spells both alike).
+fn held_parts<K: Kinds>(h: &Held<K>) -> (bool, &Value<K>) {
+    match (h.is_hoped(), h.term()) {
+        (true, t) => (true, t),
+        (false, Value::Hopefully(x)) => (true, x),
+        (false, t) => (false, t),
+    }
+}
+
+fn read_step(r: &Read) -> Step {
+    match r {
+        Read::Key(k) => Step::EKey(k.clone()),
+        Read::RestKey => Step::ERestKey,
+        Read::RestValue => Step::ERestValue,
+        Read::Slot(form, at) => Step::ESlot(
+            u8::from(*form),
+            match *at {
+                super::SlotAt::Prefix(i) => SlotAt::Prefix(i),
+                super::SlotAt::Rest { at, of } => SlotAt::Rest { at, of },
+                super::SlotAt::Suffix { at, of } => SlotAt::Suffix { at, of },
+            },
+        ),
+    }
+}
+
+/// The variants that are their name alone.
+fn unit_name<K: Kinds>(t: &Value<K>) -> Option<&'static str> {
+    use Value as I;
+    Some(match t {
+        I::HashRef => "HashRef",
+        I::ArrayRef => "ArrayRef",
+        I::Regexp => "Regexp",
+        I::Numeric => "Numeric",
+        I::String => "String",
+        I::Undef => "Undef",
+        I::Bool => "Bool",
+        I::Unknown => "Unknown",
+        I::Never => "Never",
+        _ => return None,
+    })
+}
+
+/// What a value the solver lowers can be told apart by where a call is
+/// dispatched on it (`Guard::Isa`, `Guard::Atom`).
+pub enum Dispatched<'a, K: Kinds> {
+    /// A class, by its name.
+    Class(&'a str),
+    /// A value the solver holds as an atom (`opaque_text`), whole: what is
+    /// inside it is no value the call is made on.
+    Atom(&'a Value<K>),
+}
+
+/// Each class and atom `t` holds, walked as `Lower::closed` walks it: into
+/// unions, wrappers, slots and recursions, never into an atom.
+pub fn dispatched_in<'a, K: Kinds>(t: &'a Value<K>, f: &mut dyn FnMut(Dispatched<'a, K>)) {
+    fn walk<'a, K: Kinds>(t: &'a Value<K>, f: &mut dyn FnMut(Dispatched<'a, K>), seen: &mut crate::solver::HashSet<usize>) {
+        with_stack_headroom(|| walk_node(t, f, seen))
+    }
+    fn walk_node<'a, K: Kinds>(t: &'a Value<K>, f: &mut dyn FnMut(Dispatched<'a, K>), seen: &mut crate::solver::HashSet<usize>) {
+        use Value as I;
+        match t {
+            I::ClassName(c) => f(Dispatched::Class(c)),
+            I::HashWithKeys { keys, rest, .. } => {
+                if seen.insert(keys.addr()) {
+                    for h in keys.iter().filter_map(|(_, h)| h.as_ref()) {
+                        walk(held_parts(h).1, f, seen);
+                    }
+                }
+                if let Some(r) = rest {
+                    walk(held_parts(&r.key).1, f, seen);
+                    walk(held_parts(&r.value).1, f, seen);
+                }
+            }
+            I::Sequence(s) => {
+                if seen.insert(s.slots().addr()) {
+                    for h in s.slots().iter() {
+                        walk(held_parts(h).1, f, seen);
+                    }
+                }
+            }
+            I::Optional(x) | I::Hopefully(x) | I::Open(x) => walk(x, f, seen),
+            I::Union(arms) => arms.iter().for_each(|a| walk(a, f, seen)),
+            I::Rec(r) => r.defs().iter().for_each(|d| walk(d, f, seen)),
+            // A name: what it holds is reached through the name's equation.
+            I::RecVar(_) | I::Pending { .. } => {}
+            t if unit_name(t).is_some() => {}
+            t => f(Dispatched::Atom(t)),
+        }
+    }
+    walk(t, f, &mut Default::default())
+}
+
+/// The classes and atoms `t` itself may be, `named` taking each name it may
+/// stand as: `dispatched_in` short of a container's parts, which are values
+/// of their own and never the one a call or a read is made on.
+pub fn dispatched_as<'a, K: Kinds>(t: &'a Value<K>, f: &mut dyn FnMut(Dispatched<'a, K>), named: &mut dyn FnMut(u32)) {
+    use Value as I;
+    match t {
+        I::ClassName(c) => f(Dispatched::Class(c)),
+        I::Optional(x) | I::Hopefully(x) | I::Open(x) => dispatched_as(x, f, named),
+        I::Union(arms) => arms.iter().for_each(|a| dispatched_as(a, f, named)),
+        // Every def, not the root alone: an arm may stand as another def.
+        I::Rec(r) => r.defs().iter().for_each(|d| dispatched_as(d, f, named)),
+        I::Pending { pass, .. } => named(*pass),
+        I::HashWithKeys { .. } | I::Sequence(_) | I::RecVar(_) => {}
+        t if unit_name(t).is_some() => {}
+        t => f(Dispatched::Atom(t)),
+    }
+}
+
+/// A variant the solver holds as an atom, named by its whole serde form
+/// with its shared lists written out, so two equal values name one atom.
+/// `None` where the value has no serde form here (a lazy right side
+/// outside a query).
+pub fn opaque_text<K: Kinds>(t: &Value<K>) -> Option<String> {
+    use crate::solver::ty;
+    // A union of unknowns is lowered and sorted arm by arm, so a bare name is
+    // spelled without the trip through its tree.
+    if let Value::Pending { pass, so_far: None, part } = t {
+        if part.is_empty() {
+            return Some(format!("{{\"Pending\":{{\"part\":[],\"pass\":{pass},\"so_far\":null}}}}"));
+        }
+    }
+    serde_json::to_value(t).ok().and_then(|v| ty::expand_shared(&v).ok()).map(|v| v.to_string())
+}
+

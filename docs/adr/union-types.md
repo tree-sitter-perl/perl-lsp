@@ -46,11 +46,15 @@ still stands, and a declared bound still caps what is left
 (`docs/adr/declared-bounds.md`). A member's class-wide writes are arms of
 one value and join, as do any regions that tie on extent.
 
-`TypeOrder` is the only inheritance the join sees: `isa` for
-subsumption, `common_class` for widening. In-file folds without a bag
-context use `Unordered` (a class is an instance only of itself); a
-`BagContext` answers through the local + cross-file isa seam
-(`class_isa`, `least_common_class`).
+`TypeOrder` is the only inheritance the join sees, and it answers about
+one class at a time: `ancestry` tells a class with everything above it, and
+`Ancestry::is_under` says whether one stands under another. It has no way to
+ask about a pair, because a join that could would ask about every pair of
+classes in a value. The join looks up instead: an object finds the arms its
+class stands under, and those it stands over, by name (`Arms`). In-file
+folds without a bag context use `Unordered` (a class inherits from nothing);
+a `BagContext` answers through the local + cross-file isa seam
+(`ancestry.rs::ancestry`).
 
 ## Open unions
 
@@ -134,27 +138,53 @@ spellings of one type serialize to the same bytes (the engine hashes
 bincode bytes; there is no `HashSet` in the type).
 `file_analysis/join_law_tests.rs` holds it to the laws over generated
 values. Each value has one spelling for that: a shape's keys stand in
-`key_order` (`SharedKeys::in_order`, whoever makes the shape), a proven key
-nothing types is `None`, an array nothing is known of is `ArrayRef`.
+`key_order` (`SharedKeys::in_order`, whoever makes the shape), a union's arms
+in `arm_order` (`UnionArms::of`), a proven key nothing types is `None`, an
+array nothing is known of is `ArrayRef`. A container that needs a part with
+no value is `Never`, joined alone or beside another, and handed to the solver
+it goes through the literal's own constructor (`Core::built`).
 
-Two gaps are named there: where a list is a map (`ListIntoMap`) a list's
-positions are kept or dropped by whether it met a map first
-(`TODO(list-into-map-laws)`), and a recursion can come back opened one
-level (`TODO(recursion-normal-form)`).
+One gap is named there: a recursion can come back opened one level
+(`TODO(recursion-normal-form)`).
+
+Where a list is a map (`ListIntoMap`), a map's rest that takes numbers
+takes in every numbered key that may be missing, and any past the ones a
+computed list keeps (`Core::keys_beside_rest`, and the same rule on the
+values in `value/join.rs`). Two lists that merge forget their positions past
+the shorter one, so a map that kept such a position would answer by whether
+the lists met each other before they met it. A key the rest does not take
+says nothing of the rest's values: `['k' => 1]` beside a built list of
+strings says `k` is a number. A rest that takes numbers and other keys too
+has one value for both, so every key that may be missing beside it holds
+that value as well (`TODO(one-rest-per-map)`: two rests, one for numbers,
+would keep them apart).
 
 ## Widening
 
 The cap is no part of the join. A union cut to `Unknown` half way through a
 fold has forgotten arms a later value would have absorbed (`A1|A2|Int|Str|
 Regexp` is over the cap; with their parent `Base` it is `Base|Int|Str|
-Regexp`), so no capped join is associative. The join is exact at every
-depth and its answer is widened once, when the outermost join returns
+Regexp`), so no capped join is associative. The join is exact at every depth
+and its answer is widened once, when the outermost join returns
 (`as_one_join`, `InferredType::widened`): every union wider than the cap,
-wherever it lies in the value. Whatever joins more than two values to one
-answer (`join_all`, a list's slots merged, a graph node's members) is one
-join, so the same values widen to the same answer in any order. A widened
-answer joined again is a new join: `join(join(a, b), c)` and `join(a,
-join(b, c))` may differ where one of them crossed the cap.
+wherever it lies in the value. A step answered by the value store is a step
+like any other, so the store caps only a join nothing stands around. Whatever
+joins more than two values to one answer (`join_all`, a list's slots merged, a
+graph node's members) is one join, so the same values widen to the same answer
+in any order. A widened answer joined again is a new join: `join(join(a, b),
+c)` and `join(a, join(b, c))` may differ where one of them crossed the cap.
+
+Two strings `ref`/`blessed` gave (`RefTagOf`) name different subjects, so
+they stay two arms, as two lists of different lengths do; merging them to
+`String` as they meet would forget the class one of them names, which a
+later member may be (`ref $x` with `Foo`, then a `Foo`). They count as one
+kind at the cap and merge to `String` past it, and they print as one
+`String`. A string that names a class is taken in by that class and by its
+ancestors.
+
+A class takes in another only where the order goes one way
+(`Ancestry::is_under`): two classes that inherit from each other stay two
+arms, or the join would keep whichever it met last.
 
 Inside one outermost join, a pair of shared parts is joined once: two
 keyed shapes or two lists that meet the same pair of shared part lists
@@ -162,15 +192,14 @@ again take the first answer (`SharedJoins`). A recursion's values share
 their parts, so without that a join walks every path through them, and
 a path count grows with each level the values hold.
 
-Past the cap, the class arms collapse to their one least common class
-(`TypeOrder::common_class`), and the sequence arms of one list form merge
-structurally into one (`sequence-types.md`); if there is none, or several (multiple
-inheritance — the answer must not depend on which parent a walk reached
-first), or the union is still too wide, the value is `Unknown`.
+Past the cap, the sequence arms of one list form merge structurally into
+one (`sequence-types.md`); a union still too wide is `Unknown`.
 
-Two related classes stay `A|B` below the cap rather than collapsing to
-their parent: goto-def reaches both overrides, and the collapse would
-cost a cross-file ancestry read on every join.
+No union, wide or narrow, becomes a class none of its members is: two
+classes under one parent stay `A|B`, so goto-def reaches both overrides.
+A class is weighed against others by the names it answers with
+(`TypeOrder::ancestry`), looked up among the members, so a join of many
+classes asks about each once and never about a pair.
 
 ## Consumers
 
