@@ -369,7 +369,11 @@
 ; every argument of every list, the list tagged too so a list nested in an
 ; argument holds its own
 (argument_list (_) @arity.arg) @arity.args
-(argument_list [(list_splat) (dictionary_splat)] @arity.spread)
+(argument_list (list_splat) @arity.spread)
+(argument_list (dictionary_splat) @arity.spread_names)
+; A starred argument and one passed by name hold the value written in them.
+(argument_list [(list_splat (_) @expr.wrapper.inner) (dictionary_splat (_) @expr.wrapper.inner)] @expr.wrapper)
+(argument_list (keyword_argument value: (_) @expr.wrapper.inner) @expr.wrapper)
 (call
   function: (attribute attribute: (identifier) @ref.method))
 
@@ -413,6 +417,11 @@
 ; Parentheses hold the value they wrap.
 ((parenthesized_expression (_) @expr.wrapper.inner) @expr.wrapper
  (#not-is-kind? @expr.wrapper.inner comment))
+; `a = b = f()` gives every target the one value, and `(m := f())` is the
+; value it binds.
+((assignment right: (_) @expr.wrapper.inner) @expr.wrapper
+ (#not-has-parent? @expr.wrapper expression_statement))
+(named_expression value: (_) @expr.wrapper.inner) @expr.wrapper
 (string) @expr.lit.string
 (integer) @expr.lit.number
 (float) @expr.lit.number
@@ -583,6 +592,16 @@
 (for_statement right: (_) @ctl.loop.list) @ctl.loop
 (while_statement alternative: (else_clause body: (_) @ctl.else)) @ctl.loop
 (for_statement alternative: (else_clause body: (_) @ctl.else)) @ctl.loop
+; A comprehension runs its element once per item, past what its first `for`
+; iterates; no jump is written in one.
+[(list_comprehension body: (_) @ctl.loop.body)
+ (set_comprehension body: (_) @ctl.loop.body)
+ (dictionary_comprehension body: (_) @ctl.loop.body)
+ (generator_expression body: (_) @ctl.loop.body)] @ctl.loop.through
+[(list_comprehension body: (_) . (for_in_clause right: (_) @ctl.loop.list))
+ (set_comprehension body: (_) . (for_in_clause right: (_) @ctl.loop.list))
+ (dictionary_comprehension body: (_) . (for_in_clause right: (_) @ctl.loop.list))
+ (generator_expression body: (_) . (for_in_clause right: (_) @ctl.loop.list))] @ctl.loop.through
 ; A try runs its body; where the body unwinds, an except; where it
 ; completes, its else; past them all, its finally.
 (try_statement body: (_) @ctl.try.body) @ctl.try

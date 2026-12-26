@@ -24,6 +24,9 @@ pub(super) enum Folded<'a> {
     /// The hash literal written into it, as written: a pair list or `{…}`.
     /// Kept whole and read when asked, since few hashes are listed by name.
     Hash(Node<'a>),
+    /// The expression whose truth it has: a test (`my $ok = ref $x`), or a
+    /// `grep` whose count a scalar or an array is true by.
+    Test(Node<'a>),
 }
 
 struct Write<'a> {
@@ -148,7 +151,7 @@ impl<'a> Builder<'a> {
         }
         match self.visible_constant(name, read)?.value.as_ref()? {
             Folded::Strings(values) => Some(values.clone()),
-            Folded::Callable(_) | Folded::Hash(_) => None,
+            Folded::Callable(_) | Folded::Hash(_) | Folded::Test(_) => None,
         }
     }
 
@@ -157,7 +160,7 @@ impl<'a> Builder<'a> {
     pub(super) fn resolve_constant_callable(&self, name: &str, read: Node<'a>) -> Option<Node<'a>> {
         match self.visible_constant(name, read)?.value.as_ref()? {
             Folded::Callable(node) => Some(*node),
-            Folded::Strings(_) | Folded::Hash(_) => None,
+            Folded::Strings(_) | Folded::Hash(_) | Folded::Test(_) => None,
         }
     }
 
@@ -165,7 +168,17 @@ impl<'a> Builder<'a> {
     pub(super) fn resolve_constant_hash(&self, name: &str, read: Node<'a>) -> Option<Node<'a>> {
         match self.visible_constant(name, read)?.value.as_ref()? {
             Folded::Hash(node) => Some(*node),
-            Folded::Strings(_) | Folded::Callable(_) => None,
+            Folded::Strings(_) | Folded::Callable(_) | Folded::Test(_) => None,
+        }
+    }
+
+    /// The test `name` holds the outcome of where `read` is, as written. The
+    /// table sees no branches: the reader checks that nothing else could
+    /// have written the name (`Builder::held_test`).
+    pub(super) fn resolve_constant_test(&self, name: &str, read: Node<'a>) -> Option<Node<'a>> {
+        match self.visible_constant(name, read)?.value.as_ref()? {
+            Folded::Test(node) => Some(*node),
+            Folded::Strings(_) | Folded::Callable(_) | Folded::Hash(_) => None,
         }
     }
 
@@ -230,6 +243,11 @@ impl<'a> Builder<'a> {
     /// After `write`, `name` holds the hash `literal` writes out.
     pub(super) fn write_constant_hash(&mut self, name: &str, write: Node<'_>, literal: Node<'a>) {
         self.push_constant(name, write.end_position(), Some(Folded::Hash(literal)), None, false);
+    }
+
+    /// After `write`, `name` is true where `test` held.
+    pub(super) fn write_constant_test(&mut self, name: &str, write: Node<'_>, test: Node<'a>) {
+        self.push_constant(name, write.end_position(), Some(Folded::Test(test)), None, false);
     }
 
     /// A loop's binding of `name`, one value per iteration, from `at` (where
