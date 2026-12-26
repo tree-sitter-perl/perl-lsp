@@ -88,7 +88,9 @@ pub enum Slot {
     /// language has no sigil. The variable candidates' labels carry the
     /// sigil, so the list narrows by `sigil` + `prefix`. `declaring` when
     /// it is a new lexical's name (`my $|`), which no runtime variable is.
-    Variable { sigil: char, prefix: String, declaring: bool },
+    /// `replaces` is a caret name's span (`${^MA|}`), which only the runtime's
+    /// own caret variables fill.
+    Variable { sigil: char, prefix: String, declaring: bool, replaces: Option<crate::model::file_analysis::Span> },
     /// `f(ti|` / `f(a: 1, |` — a bare word written as a call's argument,
     /// which may be a value OR the label of a named argument: the
     /// identifier universe plus the callee's named inputs. `prefix` is as
@@ -98,6 +100,13 @@ pub enum Slot {
     Label { prefix: String, labels: Vec<crate::model::file_analysis::CompletionCandidate> },
     /// `use Foo qw(|` — the named module's import surface.
     Import { module: Option<String> },
+    /// `use feature '|'` — a word of the runtime's own closed vocabulary,
+    /// which the language's conventions list.
+    RuntimeWord(cursor_context::RuntimeWordAt),
+    /// `use parent '|'` — a class the package can inherit from.
+    Parent(cursor_context::ParentAt),
+    /// `next |` — the labels the jump reaches, the nearest first.
+    Jump { labels: Vec<String> },
     /// `use |` (typing the module name) or `Foo::|` (a qualified-path
     /// drill; pack languages' `ns::|` detects here too) — loadable modules
     /// and/or the qualifier's members/sub-packages. The two behaviors this
@@ -141,6 +150,9 @@ pub enum DetectorArm {
     Member,
     HashKey,
     ImportList,
+    RuntimeWord,
+    Parent,
+    Jump,
     /// `use Foo::|` / pack `use Vendor\Pa|` — typing a loadable module name.
     UseModule,
     /// `Foo::|` / pack `ns::|` — a qualified-path drill into an owner.
@@ -324,19 +336,20 @@ fn detect_slot_tree_native(
     point: Point,
     module_index: Option<&dyn CrossFileLookup>,
 ) -> DetectedSlot {
-    let ctx = cursor_context::detect_cursor_context_tree_with_index(
-        tree, source.as_bytes(), point, analysis, module_index,
-    )
-    .or_else(|| cursor_context::use_context_at(tree, source.as_bytes(), point))
-    .unwrap_or_else(|| cursor_context::detect_cursor_context(source, point, Some(analysis), module_index));
+    let bytes = source.as_bytes();
+    let ctx = cursor_context::doc_command_at(source, point)
+        .or_else(|| cursor_context::jump_at(tree, bytes, point))
+        .or_else(|| cursor_context::detect_cursor_context_tree_with_index(tree, bytes, point, analysis, module_index))
+        .or_else(|| cursor_context::use_context_at(tree, bytes, point))
+        .unwrap_or_else(|| cursor_context::detect_cursor_context(source, point, Some(analysis), module_index));
     let typed = identifier_prefix(source, crate::build::cursor_sentinel::point_to_byte(source, point));
     slot_from_cursor_context(ctx, typed)
 }
 
 fn slot_from_cursor_context(ctx: CursorContext, typed: &str) -> DetectedSlot {
     let (slot, arm) = match ctx {
-        CursorContext::Variable { sigil, prefix, declaring } => {
-            (Slot::Variable { sigil, prefix, declaring }, DetectorArm::Variable)
+        CursorContext::Variable { sigil, prefix, declaring, replaces } => {
+            (Slot::Variable { sigil, prefix, declaring, replaces }, DetectorArm::Variable)
         }
         CursorContext::Method { invocant_type, invocant_text, invocant_start } => (
             Slot::Member {
@@ -365,6 +378,9 @@ fn slot_from_cursor_context(ctx: CursorContext, typed: &str) -> DetectedSlot {
                 (Slot::ModulePath { prefix: module_prefix }, DetectorArm::UseModule)
             }
         }
+        CursorContext::RuntimeWord(at) => (Slot::RuntimeWord(at), DetectorArm::RuntimeWord),
+        CursorContext::Parent(at) => (Slot::Parent(at), DetectorArm::Parent),
+        CursorContext::Jump { labels } => (Slot::Jump { labels }, DetectorArm::Jump),
         CursorContext::QualifiedPath { package } => {
             (Slot::ModulePath { prefix: package }, DetectorArm::QualifiedPath)
         }
