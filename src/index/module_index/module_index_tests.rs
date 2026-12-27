@@ -5054,3 +5054,35 @@ fn a_method_another_file_writes_into_a_class_answers_its_calls() {
         assert_eq!(held.each_ref().map(Option::as_deref), [Some("Toy"), Some("Toy"), Some("Folk")], "rows {rows}");
     }
 }
+
+/// An object made in another file keeps what it holds through a chain of
+/// calls there: `Art->cds` is a box of CDs, so `first` on it is a CD, and
+/// `arts` of that is a box of Arts.
+#[test]
+fn a_chain_in_another_file_keeps_what_its_objects_hold() {
+    let files = [
+        (
+            "Box",
+            "package Box;\nsub of { my ($class, $row) = @_; return bless { row => $row }, $class }\n\
+             sub first { my $self = shift; return $self->{row} }\nsub same { return $_[0] }\n\
+             sub twice { my $self = shift; return $self->same->first }\n\
+             sub deep { my $self = shift; return $self->first->cds->first }\n1;\n",
+        ),
+        (
+            "Art",
+            "package Art;\nuse Box;\nuse CD;\nsub new { return bless {}, shift }\nsub cds { return Box->of(CD->new) }\n\
+             sub one { return $_[0]->cds->first }\nsub back { return $_[0]->cds->first->artist }\n1;\n",
+        ),
+        (
+            "CD",
+            "package CD;\nuse Box;\nuse Art;\nsub new { return bless {}, shift }\nsub artist { return Art->new }\n\
+             sub arts { return Box->of(Art->new) }\n1;\n",
+        ),
+    ];
+    let caller = "use Box;\nuse Art;\nuse CD;\nmy $box = Box->of(Art->new);\nmy $twice = $box->twice;\nmy $deep = $box->deep;\n\
+                  my $on = $box->deep->arts->first;\nmy $one = Art->new->one;\nmy $back = Art->new->back;\n";
+    for rows in [false, true] {
+        let held = classes_of_vars(&files, caller, ["$twice", "$deep", "$on", "$one", "$back"], rows);
+        assert_eq!(held.each_ref().map(Option::as_deref), [Some("Art"), Some("CD"), Some("Art"), Some("CD"), Some("Art")], "rows {rows}");
+    }
+}
