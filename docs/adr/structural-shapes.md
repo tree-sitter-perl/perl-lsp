@@ -343,13 +343,13 @@ Three rules keep it one value however it was reached
 (`model/file_analysis/recursion.rs`):
 
 - **It is settled as a graph.** Closing a cycle (`close_pass`) and joining
-  through one (`join_slots`) build the graph of the shapes involved, merge
-  the nodes no read can tell apart (partition refinement), and read the
-  cycles back as equations in an order that depends on the graph alone. So
+  through one (`join`) are asked of the solver's store, which holds the
+  shapes involved as cells, merges the cells no read can tell apart
+  (partition refinement), and reads the cycles back as equations in an order that depends on the graph alone. So
   equal recursions are equal values with the fewest binders, whichever sub
   was asked first: a ring of forty subs returning the same shape is `μT1. {
   next: T1, v: Numeric }`, and `==` on types stays structural. A join never
-  recurses through a recursion; it adds nodes to a finite graph, which is
+  recurses through a recursion; it adds cells to a finite store, which is
   what ends it.
 - **Only a slot holds one.** A value at large is never a `Rec` at its head:
   it is a shape whose slots (`Held`) hold recursions, so every reader of a
@@ -396,11 +396,6 @@ chase. A chain of subs of any length, asked from the top with nothing
 remembered, is answered whole. `stress/shapes/` and `shape_stress_tests.rs` hold the
 adversarial cases (chains, diamonds, rings, growing loops, recursion through
 the index) to a wall, a work and a size bound.
-
-Known limit: a callable that reads INTO its own answer (`my $r =
-$self->f; return { below => $r, copy => $r->{below} }`) reads nothing of it,
-because a callable is chased once and a join's passes are what say what such
-a read adds. The answer is sound and one level short of the fixed point.
 
 ### A label writes the keys; the whole shape is the dump's
 

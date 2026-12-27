@@ -1,7 +1,6 @@
 //! Closed values as regular trees: a graph of canonical value nodes.
 //!
-//! A value is `{open, abs, arms}`, the engine's join normal form
-//! (`types.rs::join_arms` / `from_arms`): `open` = an arm nothing names was
+//! A value is `{open, abs, arms}`, the join's normal form: `open` = an arm nothing names was
 //! joined (`X|…`), `abs` = the weakest presence any arm claimed (Hopefully /
 //! Optional), `arms` = constructor or atom arms, no two of which join
 //! precisely. Join is the union of arms with the precise merges, so it is
@@ -1236,6 +1235,29 @@ impl Store {
     /// `closed_hash`, for a list.
     pub fn closed_seq(&mut self, form: u8, slots: Vec<Slot>, rest: u32, suffix: u32) -> N {
         self.closed_ctor(Arm::seq(form, slots, rest, suffix))
+    }
+
+    /// One list of their form that holds each of `lists`, final cells that
+    /// are each one list, where their join keeps lists of several lengths
+    /// side by side.
+    pub fn one_list(&mut self, lists: &[N]) -> N {
+        let mut form = 0;
+        let mut seqs = Vec::with_capacity(lists.len());
+        for &n in lists {
+            for a in self.core.get(&self.vals, n).arms.iter() {
+                if let Arm::Seq { form: f, slots, rest, suffix, .. } = a {
+                    form = *f;
+                    seqs.push((slots.clone(), *rest, *suffix));
+                }
+            }
+        }
+        match seqs.is_empty() {
+            true => self.core.bottom,
+            false => {
+                let one = self.core.merge_seqs(form, &seqs);
+                self.closed_ctor(one)
+            }
+        }
     }
 
     fn closed_ctor(&mut self, arm: Arm) -> N {
@@ -3939,7 +3961,7 @@ impl Core {
     /// (`arm_le`) and a call's case holds by (`guard_may_hold`).
     ///
     /// One class spelled two ways (a parametric flavor, a mark) stays two
-    /// arms, as in `types.rs::join_precise` (TODO(brand-join)). So do two
+    /// arms, (TODO(brand-join): until the join agrees on the base and keeps the shared marks, docs/adr/brands.md). So do two
     /// strings that name different subjects: a class takes in the one that
     /// names it, so making `String` of the two would leave a string beside
     /// the class or none by which pair met first.
@@ -4056,7 +4078,7 @@ impl Core {
                 Some(Hash { form, keys, rest })
             }
             // where a list is a map, a list meets every map as the map its
-            // positions make (`types.rs::join_precise`)
+            // positions make
             _ if self.cfg.rules.list_into_map && ((is_list(a) && is_map(b)) || (is_map(a) && is_list(b))) => {
                 for (list, map) in [(a, b), (b, a)] {
                     let Some(keyed) = self.list_as_map(list) else { continue };
@@ -4103,7 +4125,7 @@ impl Core {
         matches!(a, Arm::Seq { slots, rest, suffix, .. } if *rest > 0 && slots.len() - (*rest + *suffix) as usize >= COMPUTED_SLOTS + *rest as usize)
     }
 
-    /// `types.rs::merge_seqs` (layout from the sides' layouts alone).
+    /// Lists of one form as one (layout from the sides' layouts alone).
     fn merge_seqs(&mut self, form: u8, seqs: &[(Vec<Slot>, u32, u32)]) -> Arm {
         let n0 = seqs[0].0.len();
         // one n-ary join: the pairwise fold made a join cell per prefix of

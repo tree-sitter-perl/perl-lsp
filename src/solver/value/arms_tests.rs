@@ -1,9 +1,9 @@
-//! What the arms of one join are weighed against (`Arms`).
+//! Which arms of one join are left standing.
 
 use super::*;
 use crate::model::file_analysis::InferredType;
 use crate::model::file_analysis::{RefTagFn, Span};
-use crate::solver::order::Unordered;
+use crate::solver::order::{Ancestry, Subsumption, Unordered};
 
 /// Classes under the ones each is given, and how often the order was asked.
 struct Tree(Vec<(String, Vec<String>)>, std::cell::Cell<usize>);
@@ -42,8 +42,9 @@ fn tag(row: usize, class: Option<&str>) -> InferredType {
     InferredType::RefTagOf { subject: None, site: Span { start: p, end: p }, via: RefTagFn::Ref, of: None, names: class.map(|c| Box::new(object(c))) }
 }
 
-/// The arms left of `held` and then `arms`, in every order `arms` can come.
-fn left(held: &[InferredType], arms: &[InferredType], order: &Tree) -> Vec<InferredType> {
+/// The arms left of `arms`, one join of them all and one step at a time,
+/// in every order they can come.
+fn left(arms: &[InferredType], order: &Tree) -> Vec<InferredType> {
     let mut seen: Option<Vec<InferredType>> = None;
     for turn in 0..arms.len() {
         for flip in [false, true] {
@@ -52,9 +53,10 @@ fn left(held: &[InferredType], arms: &[InferredType], order: &Tree) -> Vec<Infer
             if flip {
                 arms.reverse();
             }
-            let mut out = Arms::settled(held.to_vec(), order);
-            arms.into_iter().for_each(|t| out.insert(t, order, &mut |_| {}));
-            let mut out = out.into_vec();
+            let at_once = join_part(&arms, order).expect("some arm");
+            let stepped = arms.iter().fold(Value::Never, |acc, t| join_step(&acc, t, order));
+            assert_eq!(at_once, stepped, "turned {turn}, flipped {flip}");
+            let mut out = at_once.receiver_arms().to_vec();
             out.sort();
             assert_eq!(seen.get_or_insert_with(|| out.clone()), &out, "turned {turn}, flipped {flip}");
         }
@@ -62,21 +64,16 @@ fn left(held: &[InferredType], arms: &[InferredType], order: &Tree) -> Vec<Infer
     seen.expect("some order")
 }
 
-fn weighed(arms: Vec<InferredType>) -> (InferredType, u64) {
-    let _query = crate::util::query_budget::enter();
-    let (joined, cost) = crate::util::query_budget::measure(|| from_arms(Vec::new(), arms, Absence::Proven, &Unordered, &mut |_| {}));
-    (joined, cost.work)
-}
-
-/// A value still to come joins nothing but a copy of itself: N calls
-/// under way are weighed against no other arm, and one asked for twice
-/// against its first copy alone.
+/// A value still to come joins nothing but a copy of itself.
 #[test]
-fn values_still_to_come_are_weighed_against_copies_alone() {
+fn values_still_to_come_stand_beside_every_other() {
     let calls = |n: u32| (0..n).map(|pass| InferredType::pending(pass));
-    let (joined, work) = weighed(calls(50).chain(calls(50)).chain([InferredType::String]).collect());
-    assert_eq!(joined, Value::Union(v::UnionArms::unjoined(calls(50).chain([InferredType::String]).collect())));
-    assert_eq!(work, 50);
+    let all: Vec<_> = calls(50).chain(calls(50)).chain([InferredType::String]).collect();
+    let mut arms = join_all(&all, &Unordered).expect("some arm").receiver_arms().to_vec();
+    arms.sort();
+    let mut want: Vec<_> = calls(50).chain([InferredType::String]).collect();
+    want.sort();
+    assert_eq!(arms, want);
 }
 
 /// N unrelated classes are N asks of the order, and N under one parent are
@@ -85,9 +82,8 @@ fn values_still_to_come_are_weighed_against_copies_alone() {
 fn a_join_of_many_classes_asks_about_each_once() {
     let names: Vec<String> = (0..200).map(|i| format!("K{i:03}")).collect();
     let join = |order: &Tree, more: Option<&str>| {
-        let mut out = Arms::settled(Vec::new(), order);
-        names.iter().map(String::as_str).chain(more).for_each(|c| out.insert(object(c), order, &mut |_| {}));
-        let mut out = out.into_vec();
+        let arms: Vec<_> = names.iter().map(String::as_str).chain(more).map(object).collect();
+        let mut out = join_part(&arms, order).expect("some arm").receiver_arms().to_vec();
         out.sort();
         (out, order.1.take())
     };
@@ -103,8 +99,8 @@ fn a_join_of_many_classes_asks_about_each_once() {
 fn an_object_takes_in_what_stands_below_its_class() {
     let order = Tree::of(&[("Twig", &["Leaf", "Node"]), ("Leaf", &["Node"]), ("Sib", &["Node"])]);
     let arms = [object("Twig"), invocant("Leaf"), tag(1, Some("Twig")), tag(2, Some("Node")), tag(3, Some("Other")), object("Node"), object("Sib")];
-    assert_eq!(left(&[], &arms, &order), [object("Node"), tag(3, Some("Other"))]);
-    assert_eq!(left(&[object("Leaf"), object("Sib")], &[object("Twig"), object("Node")], &order), [object("Node")]);
+    assert_eq!(left(&arms, &order), [object("Node"), tag(3, Some("Other"))]);
+    assert_eq!(left(&[object("Leaf"), object("Sib"), object("Twig"), object("Node")], &order), [object("Node")]);
 }
 
 /// One class spelled two ways is two arms, and two classes that inherit
@@ -113,8 +109,8 @@ fn an_object_takes_in_what_stands_below_its_class() {
 fn classes_that_tie_stand_side_by_side() {
     let order = Tree::of(&[("Ring1", &["Ring2", "Top"]), ("Ring2", &["Ring1", "Top"])]);
     let ring = [object("Ring1"), object("Ring2"), invocant("Ring1")];
-    assert_eq!(left(&[], &ring, &order), ring);
-    assert_eq!(left(&ring, &[object("Top")], &order), [object("Top")]);
+    assert_eq!(left(&ring, &order), ring);
+    assert_eq!(left(&[&ring[..], &[object("Top")]].concat(), &order), [object("Top")]);
 }
 
 /// `String` takes in every string that says what it names.
@@ -122,5 +118,5 @@ fn classes_that_tie_stand_side_by_side() {
 fn a_plain_string_takes_in_every_tag() {
     let order = Tree::of(&[]);
     let arms = [tag(1, None), tag(2, Some("A")), InferredType::String, object("B")];
-    assert_eq!(left(&[], &arms, &order), [object("B"), InferredType::String]);
+    assert_eq!(left(&arms, &order), [object("B"), InferredType::String]);
 }

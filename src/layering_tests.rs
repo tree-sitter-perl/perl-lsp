@@ -3177,7 +3177,6 @@ fn thread_flags_are_held_by_a_guard() {
     const SET_BY_HAND: &[(&str, usize, &str)] = &[
         ("index/module_resolver/thread.rs", 1, "set once, for the resolver thread's life"),
         ("model/witnesses/registry.rs", 2, "TOUCHED_EXPR, a counter's own mark, cleared by each query that starts"),
-        ("solver/value/join.rs", 5, "IN_STORE and ONE_JOIN, put back by guards of their own"),
     ];
     let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut seen = HashMap::new();
