@@ -1011,6 +1011,66 @@ fn a_block_first_argument_sees_what_is_written_after_the_call() {
     }
 }
 
+/// `grep` may find nothing, and an index or a key may not be there: a false
+/// test of the value leaves undef. Read as a value always there, it left
+/// nothing, and the branch never ran. From Webmin.
+#[test]
+fn a_false_test_of_a_value_that_may_be_missing_leaves_undef() {
+    let src = r#"use strict;
+my @jobs = map { { command => $_ } } @ARGV;
+my ($job) = grep { $_->{command} eq 'x' } @jobs;
+if (!$job) {
+    $job->{user} = 'root';
+}
+my $first = $jobs[0];
+unless ($first) {
+    print $first->{command};
+}
+my $fixed = { command => 1 };
+if (!$fixed) {
+    print $fixed->{command};
+}
+"#;
+    assert_eq!(never_runs_lines(src), vec![12], "only the hash written out is always there");
+    let analysis = parse_analysis(src);
+    let held = |name: &str, line| analysis.variable_type_whole(name, crate::model::witnesses::ReadPoint::position(Point::new(line, 4)), None);
+    assert_eq!(held("$job", 4), Some(InferredType::Undef));
+    assert_eq!(held("$first", 8), Some(InferredType::Undef));
+}
+
+/// A test kept in a variable speaks of an argument, an element or a key as
+/// it does of a variable. The value there was read as none at all, so both
+/// branches never ran. From Webmin.
+#[test]
+fn a_kept_test_of_an_element_leaves_both_branches() {
+    for part in ["$_[0]", "$_[0]{a}", "$_[0]->{a}[1]", "$l[1]", "$h{a}", "$h{a}{b}", "$r->{a}", "$r->{$k}"] {
+        let src = format!(
+            "my (@l, %h, $r, $k) = @ARGV;\nsub f {{\nmy $new = !{part};\nif ($new) {{\nprint {part}->{{x}} }} else {{\nprint {part}->{{x}} }} }}\nf({{ a => {{ b => {{}} }} }}); f();\n"
+        );
+        assert_eq!(never_runs_lines(&src), Vec::<u32>::new(), "{part}");
+    }
+    let always = "my @l = ({ x => 1 });\nmy $new = !$l[0];\nif ($new) {\nprint $l[0]->{x} } else {\nprint $l[0]->{x} }\n";
+    assert_eq!(never_runs_lines(always), vec![3], "the element is always there");
+}
+
+/// Using an undef as a hash or an array makes one, so where the kept test
+/// is read the variable holds a value the test never saw.
+#[test]
+fn a_kept_test_says_nothing_of_a_value_made_since() {
+    for (test, made) in [
+        ("!$v", "$v->{k} = 1"),
+        ("!$v", "print $v->{k}"),
+        ("!$v->{a}", "$v->{a}{k} = 1"),
+        ("!$v->{a}", "push @{$v->{a}{l}}, 2"),
+        ("!ref $v", "$v->{k} = 1"),
+        ("!defined $v", "$v->{k} = 1"),
+    ] {
+        let used = if test.contains("{a}") { "$v->{a}" } else { "$v" };
+        let src = format!("my $v = @ARGV ? {{ a => {{ k => 1 }} }} : undef;\nmy $new = {test};\n{made};\nif ($new) {{\nprint {used}->{{k}} }}\n");
+        assert_eq!(never_runs_lines(&src), Vec::<u32>::new(), "{test}; {made}");
+    }
+}
+
 /// The `continue` block fills `$prev` for the next pass.
 #[test]
 fn a_variable_filled_in_a_continue_block_is_filled_on_the_next_pass() {

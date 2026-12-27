@@ -83,8 +83,8 @@ fn list_wrong(t: &InferredType, held: &[Holds]) -> Option<String> {
         return seq.prefix().iter().zip(held).find_map(|(s, h)| slot_wrong(s, h).map(|w| format!("element {w}")));
     }
     // An open list whose every element is one type claims that type of each.
-    match (seq.prefix(), seq.rest(), seq.suffix()) {
-        ([], [each], []) => held.iter().find_map(|h| slot_wrong(each, h).map(|w| format!("every element {w}"))),
+    match (seq.prefix(), seq.rest()) {
+        ([], [each]) => held.iter().find_map(|h| slot_wrong(each, h).map(|w| format!("every element {w}"))),
         _ => None,
     }
 }

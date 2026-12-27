@@ -210,6 +210,10 @@ impl<'a> Builder<'a> {
     /// start), with the receiver's full type substituted. A plugin-emitted
     /// ref has no walked invocant; its declared class is the lookup and
     /// receiver.
+    // TODO(replaced-methods): `Foo->new` above `*Foo::new = sub {…}` runs the
+    // sub the name held then, and is answered by the last. Rule: `held_by`,
+    // asked of the class the receiver's value turns out to be, by a callee
+    // that names its file (a call read elsewhere must not look here).
     fn method_call_invoke(&self, i: usize) -> Option<crate::model::witnesses::WitnessPayload> {
         use crate::model::conventions::MethodToken;
         use crate::model::witnesses::{Callee, Lookup, WitnessAttachment, WitnessPayload};

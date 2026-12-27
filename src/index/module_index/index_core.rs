@@ -100,7 +100,21 @@ pub(crate) struct IndexCore {
     /// at and its outcome. An ask current here is not asked again; a miss
     /// lives only here, never in the name slot or the store.
     pub(crate) asked: DashMap<crate::build::dependency_map::Ask, (u64, Outcome)>,
-    pub(crate) queue: ResolveQueue,
+    /// Modules imported (literally or via SyntheticUse) by ANY
+    /// workspace file, entrypoint scripts included. Powers the
+    /// entrypoint-scan helper lint's "does anything load M" question.
+    /// Fed by `register_workspace_module` only — the workspace scan
+    /// re-runs every startup, so no warm-rebuild feed is needed.
+    pub(crate) loaded_modules: DashMap<String, ()>,
+    /// Primary package names of workspace-registered files. The lint
+    /// fires only for WORKSPACE plugin modules (in-project plugins you
+    /// forgot to load); installed CPAN plugins keep the generous
+    /// "downloaded = intended" resolution.
+    pub(crate) workspace_modules: DashMap<String, ()>,
+    pub(crate) queue: Arc<ResolveQueue>,
+    /// Held by each registration of a project file: `replacing` can't undo a
+    /// newer one, and `take_moved` sees none half done.
+    pub(crate) registering: Mutex<()>,
     pub(crate) resolved: ResolveNotify,
     pub(crate) workspace_root: WorkspaceRootChannel,
     /// Monotonic per-path registration generation — the ABA-proof identity
@@ -209,6 +223,8 @@ impl IndexCore {
     }
 
     pub(crate) fn new() -> Self {
+        let served = crate::build::language_driver::LanguageRegistry::served();
+        let queue = Arc::new(ResolveQueue::new(FrontDoor::of(served) == FrontDoor::Hub));
         IndexCore {
             cache: DashMap::new(),
             edges: ModuleEdgeIndexes::new(),
@@ -219,13 +235,16 @@ impl IndexCore {
             leaf_defs: DashMap::new(),
             records: FileRecords::default(),
             known_roots: Default::default(),
-            all_files: load_graph::HeldFiles::new(),
+            all_files: load_graph::HeldFiles::new(Arc::clone(&queue)),
             dependency_map: std::sync::RwLock::new(None),
             map_read: Mutex::new(()),
             map_gen: std::sync::atomic::AtomicU64::new(0),
             map_moving: std::sync::atomic::AtomicBool::new(false),
             asked: DashMap::new(),
-            queue: ResolveQueue::new(),
+            loaded_modules: DashMap::new(),
+            workspace_modules: DashMap::new(),
+            queue,
+            registering: Mutex::new(()),
             resolved: ResolveNotify { mu: Mutex::new(()), cv: Condvar::new() },
             workspace_root: WorkspaceRootChannel {
                 root: Mutex::new(None),
@@ -534,21 +553,7 @@ impl IndexCore {
         crate::util::ghost_stats::count("epoch.shape.insert_resolved");
         self.note_shape_change();
         for m in &providers {
-            if let Some(bc) = self.bag_cache.read().ok().and_then(|g| g.clone()) {
-                bc.invalidate(&m.path);
-            }
-            self.mint_registration_gen(&m.path);
-            self.record_landed_surface(m, surfaces.remove(&m.path));
-            match door {
-                FrontDoor::Hub => {
-                    self.edges.feed(module_name, &m.path, &m.analysis, FiledUnder::OneName);
-                    self.record_load_contributor(&m.path, &m.analysis);
-                }
-                FrontDoor::Pack => {
-                    let (_, specs) = ModuleIndex::prepare_pack_feed(&m.analysis);
-                    self.publish_pack_edges(&m.path, &m.analysis, &specs);
-                }
-            }
+            self.project_landed(m, [module_name], surfaces.remove(&m.path), door);
         }
         let stored: Providers = providers
             .iter()
@@ -571,6 +576,72 @@ impl IndexCore {
             self.set_slot(module_name, stored.first().cloned());
         }
         Some(stored)
+    }
+
+    /// What a landed file's whole copy tells the index under `names`, before
+    /// it is stripped.
+    fn project_landed<'n>(
+        &self,
+        m: &Arc<CachedModule>,
+        names: impl IntoIterator<Item = &'n str>,
+        surface: Option<crate::model::surface::Surface>,
+        door: FrontDoor,
+    ) {
+        if let Some(bc) = self.bag_cache.read().ok().and_then(|g| g.clone()) {
+            bc.invalidate(&m.path);
+        }
+        self.mint_registration_gen(&m.path);
+        self.record_landed_surface(m, surface);
+        match door {
+            FrontDoor::Hub => {
+                for name in names {
+                    self.edges.feed(name, &m.path, &m.analysis, FiledUnder::OneName);
+                }
+                self.record_load_contributor(&m.path, &m.analysis);
+            }
+            FrontDoor::Pack => {
+                let (_, specs) = ModuleIndex::prepare_pack_feed(&m.analysis);
+                self.publish_pack_edges(&m.path, &m.analysis, &specs);
+            }
+        }
+    }
+
+    /// The files that moved, once the registration that moved the last of
+    /// them is whole: its names and exports answer for it.
+    pub(crate) fn take_moved(&self) -> super::rereads::Moved {
+        let _one = self.registering.lock().unwrap_or_else(|e| e.into_inner());
+        self.queue.rereads.take_moved()
+    }
+
+    /// Run `replace` if `held` is still the copy at its path, with no
+    /// registration of a project file able to land in between.
+    pub(crate) fn replacing(&self, held: &Arc<CachedModule>, replace: impl FnOnce()) -> bool {
+        let _one = self.registering.lock().unwrap_or_else(|e| e.into_inner());
+        let holds = self.all_files.get(&held.path).is_some_and(|now| Arc::ptr_eq(&now, held));
+        if holds {
+            replace();
+        }
+        holds
+    }
+
+    /// Put `whole`, a dependency read again with other prototypes, in place of
+    /// the copy held, under every name it is placed under. Run inside
+    /// `replacing`, by the resolver thread as every landing is.
+    pub(crate) fn replace_dependency_reading(
+        &self,
+        whole: &Arc<CachedModule>,
+        persisted: bool,
+        surface: Option<crate::model::surface::Surface>,
+    ) {
+        let names = self.candidate_names(&whole.path);
+        self.project_landed(whole, names.iter().map(String::as_str), surface, FrontDoor::Hub);
+        let stored = strip_import_copy_one(whole, persisted, true);
+        self.all_files.replace_reading(stored.clone(), crate::model::file_analysis::FileRole::Dependency);
+        for name in &names {
+            self.all_defs.entry(name.clone()).or_default().upsert(name, stored.clone());
+            self.derive_slot(name);
+        }
+        self.note_shape_change();
     }
 
     /// Record a landed file's surface, as every tier records its files: the
@@ -817,6 +888,10 @@ impl IndexCore {
         write: SurfaceWrite,
     ) -> crate::model::surface::SurfaceVerdict {
         let mark = crate::model::surface::SurfaceMark::of(surface, answers);
+        // The held copy is what other files read; a buffer is not held.
+        if write == SurfaceWrite::Background && !self.compared_with(canon, write).is_some_and(|b| b.names_the_same(&mark)) {
+            self.queue.rereads.says_other(canon);
+        }
         // Held over the record below, so a close waits for this write and its
         // own record of the disk copy lands last.
         let mut open = self.open_doc_paths.get_mut(canon);
