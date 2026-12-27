@@ -206,6 +206,12 @@ impl PackBagCache {
             crate::util::ghost_stats::count("bagcache.miss_absent");
             crate::util::ghost_stats::count("bagcache_miss");
         }
+        // A type question reads files too, and decoding one takes as much
+        // stack as asking did to get here: each has the headroom to itself.
+        crate::util::stack::with_stack_headroom(|| self.load(path, want_bag, retain))
+    }
+
+    fn load(&self, path: &Path, want_bag: bool, retain: bool) -> Result<Arc<FileAnalysis>, RehydrateMiss> {
         let gen_before = self.generation.get(path).map(|g| *g).unwrap_or(0);
         if let Some(arc) = self.live_copy(path, want_bag) {
             crate::util::ghost_stats::count("bagcache.still_held");
@@ -710,6 +716,35 @@ mod tests {
             cache.resyncs.load(Ordering::Relaxed) > 0,
             "a real drift must still fire the alarm"
         );
+    }
+
+    /// Calls `f` once at least `bytes` of stack stand between it and `top`,
+    /// whatever a frame of this build takes.
+    #[inline(never)]
+    fn below<R>(top: usize, bytes: usize, f: &dyn Fn() -> R) -> R {
+        let frame = std::hint::black_box([1u8; 1024]);
+        let here = &frame as *const _ as usize;
+        let r = if top.saturating_sub(here) >= bytes { f() } else { below(top, bytes, f) };
+        std::hint::black_box(&frame);
+        r
+    }
+
+    fn deep_in<R>(bytes: usize, f: &dyn Fn() -> R) -> R {
+        let top = 0u8;
+        below(std::hint::black_box(&top) as *const u8 as usize, bytes, f)
+    }
+
+    /// 150 KiB of question, then 150 KiB of decode that goes on in a stretch
+    /// of its own (a plugin's code inside the file): neither counts against
+    /// the other's headroom.
+    #[test]
+    fn a_file_is_read_with_headroom_of_its_own() {
+        use crate::util::stack::with_stack_headroom;
+        let cache = PackBagCache::new(128 * 1024 * 1024, move |_p, _want_bag: bool| {
+            deep_in(150 << 10, &|| with_stack_headroom(|| Ok(empty_fa())))
+        });
+        let read = with_stack_headroom(|| deep_in(150 << 10, &|| cache.bag_for(Path::new("/x/a.pm")).is_some()));
+        assert!(read);
     }
 
     #[test]
