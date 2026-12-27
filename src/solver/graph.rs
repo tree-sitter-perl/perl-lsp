@@ -7,10 +7,11 @@
 //! ACI by construction. A recursion is a cycle in the graph.
 //!
 //! The store is a table `S: cell -> Val` beside the cells' equations. A
-//! round is `S'[c] = S[c] | op_c(S)` for every cell of the SCC being
-//! settled; evaluating a cell reads `S` only (`Core::eval` cannot see the
-//! round's own results), so the answer is the least fixed point of the
-//! cells' equations, reached when a round changes nothing. A cell made
+//! step is `S[c] := S[c] | op_c(S)` for a cell of the SCC being settled,
+//! and a round takes one of each cell that read something new, in the order
+//! values flow (`Turns`). The equations are monotone and the join ACI, so
+//! whatever order the steps come in the answer is the least fixed point of
+//! the cells' equations, reached when no step changes anything. A cell made
 //! while evaluating is named by where in the program it was made (a write
 //! below its base by its site, a slot join by its set), so an SCC has a
 //! finite set of cells and every change raises a bounded rank (`rank`):
@@ -1403,12 +1404,12 @@ impl Store {
         self.rounds(cells)
     }
 
-    /// Synchronous rounds over `cells`, and every cell a round makes, from
-    /// their values now: `S'[c] = S[c] | op_c(S)`, all against one `S`. Stops
-    /// when a round changes no cell the system reaches (`==` on values: no
-    /// change means `S' == S` on them exactly). Every change raises the
-    /// cell's rank, which is bounded, so the rounds end; a change that does
-    /// not is a broken join, and panics with both values.
+    /// Settles `cells`, and every cell a step makes, from their values now:
+    /// `S[c] := S[c] | op_c(S)`, one cell after another, each reading what
+    /// the ones before it left. Ends when no cell the system reaches has read
+    /// something that changed since. Every change raises the cell's rank,
+    /// which is bounded, so the steps end; a change that does not is a broken
+    /// join, and panics with both values.
     ///
     /// The system is `cells` and every cell their equations and values name
     /// or their last evaluation read.
@@ -1417,9 +1418,9 @@ impl Store {
     /// value, and its changes are no change of the system. Counting them
     /// would make the round count depend on the order of ids.
     ///
-    /// A round evaluates only the cells that read a cell the round before
-    /// changed (and the cells it makes), and of those only the ones the
-    /// system reaches: an evaluation is a function of the values it read, so
+    /// A round takes the cells that wait in the order values flow (`Turns`).
+    /// Only a cell that read a changed cell waits, and only one the system
+    /// reaches is taken: an evaluation is a function of the values it read, so
     /// a cell none of whose reads changed gives no change, and a cell the
     /// system no longer names (a list's slot before the list grew) gives it
     /// nothing. Such a cell stays due, and is evaluated once something names
@@ -1449,10 +1450,7 @@ impl Store {
         let check_mono = self.core.cfg.check_mono;
         let mut last_op: HashMap<N, Val> = HashMap::default();
         let mut rd = Readers::of(&self.core, &cells);
-        // a cell's place in `cells`: the worklist keeps that order, so the
-        // cells a round makes get the ids full rounds give them
-        let mut pos: HashMap<N, usize> = cells.iter().enumerate().map(|(i, &c)| (c, i)).collect();
-        let mut dirty: Vec<usize> = (0..cells.len()).filter(|&i| !self.core.is_part(cells[i])).collect();
+        let mut turns = Turns::of(&self.core, &cells);
         // the cells a change made due while nothing reached them
         let mut due: HashSet<N> = HashSet::default();
         // evaluation work since the last walk of what is reached, and what
@@ -1468,33 +1466,41 @@ impl Store {
         // Lean's Solver/Incremental.lean proves, and the I1 check at the
         // end evaluates every cell whole against the settled store.
         let incremental = !check_mono;
-        let mut rounds = 0u64;
+        let mut rounds = 1u64;
         self.bring_parts_current(&[], &cells.clone(), &mut rd, &mut cells);
-        (pos.len()..cells.len()).for_each(|i| {
-            pos.insert(cells[i], i);
-            dirty.extend((!self.core.is_part(cells[i])).then_some(i));
-        });
+        cells[roots..].iter().for_each(|&m| turns.made(m, None));
+        cells.iter().filter(|&&c| !self.core.is_part(c)).for_each(|&c| turns.wake(c));
         loop {
-            rounds += 1;
-            let made = self.core.ops.len();
-            let order: Vec<N> = dirty.iter().map(|&i| cells[i]).collect();
-            let mut pending: Vec<(N, Val)> = vec![];
-            let mut i = 0;
-            loop {
-                if self.core.spent {
-                    break;
-                }
-                let c = if i < order.len() {
-                    order[i]
-                } else {
-                    let m = made + (i - order.len());
-                    if m >= self.core.ops.len() {
-                        break;
+            // The walk is paid by the evaluations since the last one, so
+            // walks at most double the rounds' work: a change that wakes a
+            // few cells evaluates them all, whoever names them.
+            if worked >= walk_cost || turns.none_waits() {
+                let reach = self.reached(&cells[..roots], &rd.deps);
+                (worked, walk_cost) = (0, reach.cost);
+                due.extend(turns.set_aside(|c| !reach.has(c)));
+                due.retain(|&c| {
+                    let named = reach.has(c);
+                    if named {
+                        turns.wake(c);
                     }
-                    m as N
-                };
-                i += 1;
-                if !self.live(c) || self.core.is_part(c) {
+                    !named
+                });
+                self.marks = reach;
+            }
+            let Some((c, round)) = turns.next() else { break };
+            rounds = round;
+            // A cell made here (by the evaluation, or by the join that adds
+            // it to what its maker held) reads the table its maker read:
+            // each is evaluated before anything commits.
+            let (first, made) = (cells.len(), self.core.ops.len());
+            let mut evaluated = vec![c];
+            let mut parts: Vec<N> = vec![];
+            let mut now: Vec<(N, Val)> = vec![];
+            let (mut m, mut at) = (made, 0);
+            while at < evaluated.len() && !self.core.spent {
+                let c = evaluated[at];
+                at += 1;
+                if !self.live(c) {
                     continue;
                 }
                 let (op, work) = match (&self.core.ops[c as usize], incremental) {
@@ -1532,65 +1538,37 @@ impl Store {
                     }
                     last_op.insert(c, op.clone());
                 }
-                let old = self.core.get(&self.vals, c);
-                let mut acc = old.clone();
+                let mut acc = self.core.get(&self.vals, c).clone();
                 self.core.join_cell_into(c, &mut acc, &op);
                 if &acc != self.core.get(&self.vals, c) {
-                    pending.push((c, acc));
+                    now.push((c, acc));
+                }
+                while m < self.core.ops.len() {
+                    match self.core.is_part(m as N) {
+                        true => parts.push(m as N),
+                        false => evaluated.push(m as N),
+                    }
+                    m += 1;
                 }
             }
             if self.core.spent {
                 self.core.stats.rounds += rounds;
                 return rounds;
             }
-            // a cell made this round is evaluated in it, and is the SCC's from now on
-            for m in made..self.core.ops.len() {
-                if self.live(m as N) {
-                    pos.insert(m as N, cells.len());
-                    cells.push(m as N);
-                }
-            }
+            // a cell made here is the SCC's from now on
+            cells.extend((made as N..m as N).filter(|&m| self.live(m)));
             self.flush();
-            pending.sort_by_key(|(c, _)| *c);
-            // an evaluation that changed nothing may still read, for the
-            // first time, a cell that is due
-            let made: Vec<N> = (made as N..self.core.ops.len() as N).filter(|&m| self.core.is_part(m)).collect();
-            if pending.is_empty() && due.is_empty() && made.is_empty() {
-                break;
-            }
-            let mut woken: Vec<N> = Vec::new();
-            let moved: Vec<N> = pending.iter().map(|(c, _)| *c).collect();
-            for (c, v) in pending {
+            let moved: Vec<N> = now.iter().map(|(c, _)| *c).collect();
+            let mut woken: Vec<N> = vec![];
+            for (c, v) in now {
                 woken.extend(self.commit(c, v, &mut rd));
             }
-            let more = cells.len();
-            woken.extend(self.bring_parts_current(&moved, &made, &mut rd, &mut cells).readers);
-            (more..cells.len()).for_each(|i| {
-                pos.insert(cells[i], i);
-            });
-            let mut readers: Vec<N> = woken.into_iter().filter(|r| pos.contains_key(r)).collect();
-            readers.sort_unstable();
-            readers.dedup();
-            // The walk is paid by the evaluations since the last one, so
-            // walks at most double the rounds' work: a round that wakes a
-            // few cells evaluates them all, whoever names them.
-            if worked >= walk_cost || readers.is_empty() {
-                let reach = self.reached(&cells[..roots], &rd.deps);
-                (worked, walk_cost) = (0, reach.cost);
-                due.extend(readers);
-                dirty = due.iter().filter(|c| reach.has(**c)).map(|c| pos[c]).collect();
-                due.retain(|c| !reach.has(*c));
-                self.marks = reach;
-            } else {
-                readers.iter().for_each(|c| {
-                    due.remove(c);
-                });
-                dirty = readers.iter().map(|c| pos[c]).collect();
+            woken.extend(self.bring_parts_current(&moved, &parts, &mut rd, &mut cells).readers);
+            cells[first..].iter().for_each(|&m| turns.made(m, Some(c)));
+            for r in woken {
+                due.remove(&r);
+                turns.wake(r);
             }
-            if dirty.is_empty() {
-                break;
-            }
-            dirty.sort_unstable();
         }
         self.judge_mono(unmono);
         let reach = self.reached(&cells[..roots], &rd.deps);
@@ -1772,7 +1750,7 @@ impl Store {
     /// is evaluated, and each pass takes the cells in a shuffled order.
     /// Under monotone equations and an ACI join every fair schedule reaches
     /// the same least fixed point, so an answer that differs from the
-    /// synchronous one is a broken law, never a legitimate difference. A
+    /// one in order is a broken law, never a legitimate difference. A
     /// cell made by an evaluation is evaluated next, from the values its
     /// maker read, and both commit together (I1 holds as in the rounds).
     fn chaotic_rounds(&mut self, mut cells: Vec<N>, rng: &mut super::solve::Rng) -> u64 {
@@ -2000,6 +1978,100 @@ impl JoinsTold {
 struct Moved {
     cells: Vec<N>,
     readers: Vec<N>,
+}
+
+/// Whose turn it is in a settle. A round takes the cells that wait in the
+/// order values flow, each after what it reads, so all that a loop's body
+/// writes goes round the loop together, once a round. In any other order a
+/// value may go one step a round and each key of a hash make the trip on its
+/// own: a loop of N writes to N keys is then N² steps.
+///
+/// The one way a settle picks a cell, so no order but this can be asked for.
+/// It is the same for the same equations, and no answer turns on it
+/// (`Store::chaotic_rounds`).
+struct Turns {
+    /// Each cell's place: its own, or for a cell an evaluation makes, right
+    /// after the one evaluated.
+    place: HashMap<N, (u32, N)>,
+    waits: std::collections::BTreeSet<((u32, N), N)>,
+    /// Those whose turn this round has passed.
+    later: std::collections::BTreeSet<((u32, N), N)>,
+    /// The turn being taken.
+    at: Option<((u32, N), N)>,
+    round: u64,
+}
+
+impl Turns {
+    fn of(core: &Core, cells: &[N]) -> Self {
+        // depth first through what each reads, a cell placed after all of it
+        // but what the walk is on (a cycle's way back)
+        let (mut place, mut met) = (HashMap::default(), HashSet::default());
+        let ours: HashSet<N> = cells.iter().copied().collect();
+        for &root in cells {
+            if !met.insert(root) {
+                continue;
+            }
+            let mut walk = vec![(root, core.ops[root as usize].operands(&core.sites))];
+            while let Some((c, reads)) = walk.last_mut() {
+                match reads.pop() {
+                    Some(r) => {
+                        let r = core.resolve(r);
+                        if ours.contains(&r) && met.insert(r) {
+                            walk.push((r, core.ops[r as usize].operands(&core.sites)));
+                        }
+                    }
+                    None => {
+                        place.insert(*c, (place.len() as u32, 0));
+                        walk.pop();
+                    }
+                }
+            }
+        }
+        Turns { place, waits: Default::default(), later: Default::default(), at: None, round: 1 }
+    }
+
+    /// `c` is the settle's from now on, made by the evaluation of `by`, or
+    /// before the first.
+    fn made(&mut self, c: N, by: Option<N>) {
+        let after = by.and_then(|b| self.place.get(&b)).map_or(u32::MAX, |p| p.0);
+        self.place.entry(c).or_insert((after, c));
+    }
+
+    /// `c` read something that changed: its turn is this round's if still to
+    /// come. A cell another settle values never waits here.
+    fn wake(&mut self, c: N) {
+        let Some(&p) = self.place.get(&c) else { return };
+        match self.at.is_some_and(|at| (p, c) <= at) {
+            true => self.later.insert((p, c)),
+            false => self.waits.insert((p, c)),
+        };
+    }
+
+    fn none_waits(&self) -> bool {
+        self.waits.is_empty() && self.later.is_empty()
+    }
+
+    /// The cells waiting that `drop` picks no longer wait.
+    fn set_aside(&mut self, drop: impl Fn(N) -> bool) -> Vec<N> {
+        let mut out = vec![];
+        for set in [&mut self.waits, &mut self.later] {
+            out.extend(set.extract_if(.., |(_, c)| drop(*c)).map(|(_, c)| c));
+        }
+        out
+    }
+
+    /// The next cell, and the round it is taken in.
+    fn next(&mut self) -> Option<(N, u64)> {
+        if self.waits.is_empty() {
+            if self.later.is_empty() {
+                return None;
+            }
+            std::mem::swap(&mut self.waits, &mut self.later);
+            self.round += 1;
+        }
+        self.at = self.waits.pop_first();
+        self.at.map(|(_, c)| (c, self.round))
+    }
 }
 
 /// Who read what in a settle's rounds.
@@ -3239,8 +3311,8 @@ impl Core {
 
     // ---------- evaluation ----------
 
-    /// `op_c(S)`: the cell's equation over the last round's values. It may
-    /// make cells; one made this round reads as its own equation over `S`
+    /// `op_c(S)`: the cell's equation over the table as it stands. It may
+    /// make cells; one it made reads as its own equation over `S`
     /// (`cur`), whose operands are older than it, so the reading ends.
     /// `Op::Join` at `c` over just `members` (resolved), as `eval` would
     /// fold them; the reads go unlogged, the caller names the whole set. Not
