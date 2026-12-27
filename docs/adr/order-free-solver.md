@@ -14,6 +14,12 @@ Lean development (formalisms, `Full.lean`; checklist in
 here. The solver's tests check it: a shuffled schedule (`SolveConfig::chaos`)
 must give the same answers.
 
+One case is outside the proof: the join is a least upper bound only up to the
+union's cap. Past four classes it answers "anything", and the classes it met
+are forgotten, so a later round that brings their common parent comes too
+late (`TODO(cap-forgets-classes)` at `graph::Turns`; Lean: `cut_order_wrong`
+in `InnerLoops.lean`).
+
 The order decides the cost. A round takes the cells that wait **in the order
 values flow** (`graph::Turns`): each after what it reads, the way back round
 a loop last. All that a loop's body writes then goes round together, and the
