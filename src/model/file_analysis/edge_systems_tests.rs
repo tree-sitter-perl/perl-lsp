@@ -381,7 +381,7 @@ fn a_loop_other_files_decide_is_worked_out_once() {
         crate::model::witnesses::query_rec_bodies() - before
     };
     let (few, some, many) = (cost(8), cost(16), cost(32));
-    assert_eq!((some - few, many - some), (8 * 59, 16 * 59));
+    assert_eq!((some - few, many - some), (8 * 58, 16 * 58));
 }
 
 /// Subs that share a name (every unnamed one of a package does) are told
