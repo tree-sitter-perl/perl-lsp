@@ -466,10 +466,35 @@ pub enum Acquire {
 /// stand in for each other, and the project files that only add to an
 /// installed module. A project file hides an installed one only where a load
 /// of the name finds it (`CachedModule::loads_as`); any other that declares
-/// the package adds to it, so it goes behind the installed file. With no
-/// installed file, or with a project file that hides it, every candidate is
-/// an alternative.
+/// the package only opens it, so it goes behind the module's own files.
 pub type SplitCandidates = (Vec<std::sync::Arc<CachedModule>>, Vec<std::sync::Arc<CachedModule>>);
+
+/// The files declaring one package, by what an asker knows of which one it
+/// runs.
+#[derive(Default)]
+pub struct Declarers {
+    /// Copies of the module itself, best first: a load finds one of them, so
+    /// the first that answers is the answer.
+    pub copies: Vec<std::sync::Arc<CachedModule>>,
+    /// The files that only open the package (`package Bar;` in a script), in
+    /// groups, nearest first: those that run with the asker, then the others.
+    /// Nothing says which file of a group the asker runs, so a group answers
+    /// with everything its files say.
+    pub openers: Vec<Vec<std::sync::Arc<CachedModule>>>,
+}
+
+impl Declarers {
+    /// Every file, in the order to ask.
+    pub fn into_files(self) -> Vec<std::sync::Arc<CachedModule>> {
+        self.copies.into_iter().chain(self.openers.into_iter().flatten()).collect()
+    }
+
+    /// Every file in the order to ask, with the opener group it is in.
+    pub fn each(&self) -> impl Iterator<Item = (Option<usize>, &std::sync::Arc<CachedModule>)> {
+        let openers = self.openers.iter().enumerate().flat_map(|(g, files)| files.iter().map(move |f| (Some(g), f)));
+        self.copies.iter().map(|f| (None, f)).chain(openers)
+    }
+}
 
 /// What the index answers a cross-file read. No method has a default: an
 /// implementor spells each one or names it in `lookup_defaults!`, and a
@@ -579,6 +604,12 @@ pub trait CrossFileLookup {
     /// through — Perl's own visibility tier plugs into `CandidateSet::scoped`
     /// when it lands, never into a second mechanism here.
     fn visible_def_candidates(&self, name: &str, acquire: Acquire) -> Vec<std::sync::Arc<CachedModule>>;
+    /// `visible_def_candidates`, and in the same order, by what the asker
+    /// knows of which file it runs.
+    fn visible_declarers(&self, name: &str, acquire: Acquire) -> Declarers;
+    /// `files` in the groups `Declarers::openers` holds: those that run with
+    /// the asker, then the others. One group where no asker is known.
+    fn by_program(&self, files: Vec<std::sync::Arc<CachedModule>>) -> Vec<Vec<std::sync::Arc<CachedModule>>>;
     /// `visible_def_candidates` with its verdict: `Widened` when the name is
     /// an identity nothing indexed declares and the candidates are the
     /// same-leaf classes of other namespaces — the over-approximation dirty
@@ -1043,6 +1074,17 @@ macro_rules! lookup_defaults {
     (@one visible_def_candidates) => {
         fn visible_def_candidates(&self, name: &str, acquire: $crate::model::file_analysis::Acquire) -> Vec<std::sync::Arc<$crate::model::file_analysis::CachedModule>> {
             self.def_candidates(name, acquire)
+        }
+    };
+    (@one visible_declarers) => {
+        fn visible_declarers(&self, name: &str, acquire: $crate::model::file_analysis::Acquire) -> $crate::model::file_analysis::Declarers {
+            let (copies, openers) = self.def_candidates_split(name, acquire);
+            $crate::model::file_analysis::Declarers { copies, openers: self.by_program(openers) }
+        }
+    };
+    (@one by_program) => {
+        fn by_program(&self, files: Vec<std::sync::Arc<$crate::model::file_analysis::CachedModule>>) -> Vec<Vec<std::sync::Arc<$crate::model::file_analysis::CachedModule>>> {
+            vec![files]
         }
     };
     (@one visible_def_candidates_widening) => {
@@ -1991,7 +2033,12 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
         self.inner.def_candidates_split(name, acquire)
     }
     fn declaring_files(&self, package: &str, name: &str) -> Vec<std::sync::Arc<CachedModule>> {
-        self.by_search_path(self.sharing(package, self.inner.declaring_files(package, name)))
+        let files = self.by_search_path(self.sharing(package, self.inner.declaring_files(package, name)));
+        if files.len() < 2 {
+            return files;
+        }
+        let (copies, openers) = files.into_iter().partition(|f| f.loads_as(package));
+        Declarers { copies, openers: self.by_program(openers) }.into_files()
     }
     fn files_computing_subs(&self, package: &str) -> Vec<std::sync::Arc<CachedModule>> {
         let mut files = self.sharing(package, self.inner.files_computing_subs(package));
@@ -2043,9 +2090,7 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
     }
     fn visible_def_candidates(&self, name: &str, acquire: Acquire) -> Vec<std::sync::Arc<CachedModule>> {
         match &self.axis {
-            VisibilityAxis::Transparent | VisibilityAxis::Flat => {
-                self.inner.def_candidates(name, acquire)
-            }
+            VisibilityAxis::Flat => self.inner.def_candidates(name, acquire),
             VisibilityAxis::UseMap(pins) => self.use_map_candidates(pins, name, acquire).0,
             VisibilityAxis::IncludeClosure => {
                 // Flat linkage: keep candidates CONNECTED to the asker —
@@ -2076,14 +2121,28 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
                 }
                 out
             }
-            // The asker's own @INC picks among the alternatives; what only
-            // adds to an installed module follows it.
-            VisibilityAxis::SearchPath(_) => {
-                let (alternatives, additions) = self.inner.def_candidates_split(name, acquire);
-                let mut out = self.by_search_path(self.sharing(name, alternatives));
-                out.extend(self.by_search_path(self.sharing(name, additions)));
-                out
+            // The asker's own @INC picks among the module's copies; what
+            // only opens the package follows them.
+            VisibilityAxis::Transparent | VisibilityAxis::SearchPath(_) => self.visible_declarers(name, acquire).into_files(),
+        }
+    }
+    fn visible_declarers(&self, name: &str, acquire: Acquire) -> Declarers {
+        if matches!(self.axis, VisibilityAxis::Flat | VisibilityAxis::UseMap(_) | VisibilityAxis::IncludeClosure) {
+            return Declarers { copies: self.visible_def_candidates(name, acquire), openers: Vec::new() };
+        }
+        let (copies, openers) = self.inner.def_candidates_split(name, acquire);
+        Declarers {
+            copies: self.by_search_path(self.sharing(name, copies)),
+            openers: self.by_program(self.by_search_path(self.sharing(name, openers))),
+        }
+    }
+    fn by_program(&self, files: Vec<std::sync::Arc<CachedModule>>) -> Vec<Vec<std::sync::Arc<CachedModule>>> {
+        match &self.program {
+            Some(program) if files.len() > 1 => {
+                let (near, far) = files.into_iter().partition(|f| program.runs(&f.path));
+                vec![near, far]
             }
+            _ => vec![files],
         }
     }
     fn bag_present(

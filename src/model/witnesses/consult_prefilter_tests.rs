@@ -45,6 +45,8 @@ impl CrossFileLookup for RowsSay {
         def_candidates_split, leaf_def_candidates,
         module_member_target,
         visible_def_candidates,
+        visible_declarers,
+        by_program,
         visible_def_candidates_widening,
         candidate_defining_sub,
         candidate_defining_sub_in_package,

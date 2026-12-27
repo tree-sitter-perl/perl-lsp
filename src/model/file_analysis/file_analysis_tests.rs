@@ -2180,9 +2180,9 @@ sub name {
         "one argument falls through to default branch (Numeric return)"
     );
     assert_eq!(
-        td,
-        Some(InferredType::Numeric),
-        "no arity hint also falls through to default"
+        td.map(|t| fa.render_type(&t)).as_deref(),
+        Some("Numeric|String"),
+        "asked with no call, either"
     );
 }
 
@@ -4308,7 +4308,7 @@ fn a_scope_asks_its_index_for_facts_the_same_whoever_asks() {
         program_of,
         imported_elsewhere,
             identity, ancestry_identity, resolution_epoch, callable_ends, callable_never_completes, member_ends, get_cached_scoped,
-            def_candidates, def_candidates_split, leaf_def_candidates, module_member_target, visible_def_candidates,
+            def_candidates, def_candidates_split, leaf_def_candidates, module_member_target, visible_def_candidates, visible_declarers, by_program,
             visible_def_candidates_widening, candidate_defining_sub,
             candidate_defining_sub_in_package, bag_present, enriched_present, serves_enriched,
             whole_present, symbols_present, sweep_consult_answer, remember_sweep_consult,

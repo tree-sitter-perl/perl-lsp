@@ -526,7 +526,7 @@ impl FileAnalysis {
                         let arms: Vec<Span> = self
                             .witnesses
                             .iter_attachment(arms)
-                            .filter_map(|w| match &w.payload {
+                            .filter_map(|w| match w.payload.written() {
                                 WitnessPayload::Edge(WitnessAttachment::Expr(arm))
                                 | WitnessPayload::ScalarOf { reads: crate::model::witnesses::ScalarReads::Of(arm), .. } => Some(*arm),
                                 _ => None,
@@ -672,7 +672,8 @@ impl FileAnalysis {
         }
         let arms: Vec<Span> = self
             .witnesses
-            .iter_attachment(&WitnessAttachment::SymbolReturnArm(sid))
+            .return_arms(sid)
+            .into_iter()
             .filter_map(|w| match w.payload.written() {
                 WitnessPayload::Edge(WitnessAttachment::Expr(arm)) => Some(*arm),
                 _ => None,

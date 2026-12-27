@@ -7,7 +7,7 @@ use super::*;
 fn inlay_label_parts_carry_their_declarations() {
     let mut lib = parse_analysis(
         "package Foo;\nuse Exporter 'import';\nour @EXPORT_OK = qw(tree hire);\n\
-         sub tree { return @_ ? [ 1, tree() ] : [] }\n\
+         sub tree { return $ENV{DEEP} ? [ 1, tree() ] : [] }\n\
          sub hire { return Shop::Item->new }\n\
          package Shop::Item;\nsub new { bless {}, shift }\n1;\n",
     );
