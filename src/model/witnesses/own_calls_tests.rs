@@ -49,7 +49,7 @@ fn a_sub_that_calls_itself_with_its_arguments_moved_round() {
     let src = "package T;\n\
         sub rot { my ($x, $y, $z, $n) = @_; return $x if !$n; return rot($y, $z, $x, $n - 1); }\n\
         sub start { return rot('a', [1], { b => 1 }, 2) }\n1;\n";
-    assert_eq!(returned(src, "start"), "{ b: Hopefully<Numeric|…>, … }|Sequence<Numeric|…, unknown…>|'a'");
+    assert_eq!(returned(src, "start"), "{ b?: Numeric|…, … }|Sequence<Numeric|…, unknown…>|'a'");
 }
 
 /// The row's own question is not the one its body asks when the method calls
@@ -127,7 +127,7 @@ fn an_edited_file_answers_from_its_own_text() {
 fn a_sub_reads_the_variables_around_it() {
     let src = "package T;\nmy $limit = { max => 1 };\n\
         sub limit { return $limit }\nsub start { return limit() }\n1;\n";
-    assert_eq!(returned(src, "start"), "{ max: Hopefully<Numeric|…>, … }");
+    assert_eq!(returned(src, "start"), "{ max?: Numeric|…, … }");
 }
 
 /// A callback is the caller's: the row of the sub that calls it holds the

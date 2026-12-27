@@ -518,7 +518,9 @@ impl FileAnalysis {
                 }
                 RefKind::MethodCall { method_name_span, .. } => {
                     // Use method_name_span for precise highlighting of just the method name
-                    let mods = 0; // TODO: readonly for ro accessors, static for class methods
+                    // TODO(method-token-modifiers): `readonly` where the
+                    // name is a read-only accessor, `static` on a class method.
+                    let mods = 0;
                     tokens.push(PerlSemanticToken { span: *method_name_span, token_type: TOK_METHOD, modifiers: mods });
                 }
                 RefKind::FieldAccess { member_name_span, .. } => {

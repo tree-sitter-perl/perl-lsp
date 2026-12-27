@@ -3245,7 +3245,7 @@ pub fn write_closed(
     // `array_splice($a, 1, 0, ['x'])` inserts the array's elements; both
     // sides spread a reference here. Rule: the edit says which it adds (the
     // pack's capture, as `Extend` does), and the solver's `Hop::Insert`
-    // spreads only a list of values. Owner: the solver port thread.
+    // spreads only a list of values.
     let spread;
     let value = match (hops.last(), value) {
         (Some(crate::model::file_analysis::WriteKey::Insert(_)), Some(v)) => {
@@ -3366,7 +3366,7 @@ fn lay_closed(base: &InferredType, value: Option<&InferredType>, hops: &[crate::
         // (literals each holding the one before twice) unfolds as 2^n on the
         // way in and again on the way out; past a bound the write is declined.
         // TODO(shared-print): take and print shared lists as the wire's `Ref`s
-        // so a shared value is one node. Owner: the solver port thread.
+        // so a shared value is one node.
         let size = printed_size(base).saturating_add(value.map_or(0, printed_size));
         if size > WRITE_SIZE_BOUND {
             crate::util::ghost_stats::count("extend.native_too_big");

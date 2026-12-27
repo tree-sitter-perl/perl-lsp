@@ -493,7 +493,7 @@ fn an_invocant_escapes_at_the_call() {
     use crate::model::file_analysis::format_type_shape;
     let fa = build_fa("sub t { my $obj = { a => 1 }; my $o2 = $obj->set(1); return $obj }\n");
     let t = fa.sub_return_type_at_arity("t", None).expect("typed");
-    assert_eq!(format_type_shape(&t), "{ a: Hopefully<Numeric|…>, … }");
+    assert_eq!(format_type_shape(&t), "{ a?: Numeric|…, … }");
 }
 
 /// An escape reaches everything the value holds: a key read through the
@@ -645,7 +645,7 @@ fn a_write_after_a_closure_keeps_what_the_closure_may_write() {
     // write on an open value keeps its keys hoped. What the closure hands
     // back is what `$h{a}` holds, so whoever takes it may write there too:
     // `a` holds anything, which the open rest says already.
-    assert_eq!(format_type_shape(&t), "{ b: Hopefully<Numeric|…>, … }");
+    assert_eq!(format_type_shape(&t), "{ b?: Numeric|…, … }");
 }
 
 #[test]
@@ -2697,7 +2697,7 @@ fn a_failed_reference_test_drops_what_it_passes_inside_a_loop() {
         "return $refs }\n",
     ));
     let ret = |n: &str| format_type_shape(&fa.sub_return_type_at_arity(n, None).expect(n));
-    assert_eq!(ret("f"), "Maybe<{ a: Hopefully<Sequence<Numeric|…, unknown…>|…>, … }|'done'>");
+    assert_eq!(ret("f"), "Maybe<{ a?: Sequence<Numeric|…, unknown…>|…, … }|'done'>");
     assert_eq!(ret("g"), "Numeric|Sequence<Numeric|'done'|…, unknown…>");
 }
 
@@ -2956,7 +2956,7 @@ fn a_guard_on_a_carried_key_reads_the_passes_that_set_it() {
     let ret = |s: &str| fa.sub_return_type_at_arity(s, None).map(|t| format_type_shape(&t)).unwrap_or_default();
     for s in ["p", "w"] {
         let t = ret(s);
-        assert!(t.contains("a: ") && !t.contains("Maybe") && !t.contains("Undef"), "{s}: only a pass that set $k reaches the guard: {t}");
+        assert!(t.contains("a?: ") && !t.contains("Maybe") && !t.contains("Undef"), "{s}: only a pass that set $k reaches the guard: {t}");
     }
     // `$k` written in the pass before the guard: its entry is not the key.
     let q = ret("q");

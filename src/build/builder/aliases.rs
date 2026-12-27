@@ -866,7 +866,6 @@ impl<'a> Builder<'a> {
     /// can reach in.
     // TODO(closed-stored-reads): a package variable stays closed past these
     // points once the whole program vouches for every file naming it.
-    // Owner: the whole-program epic.
     fn lay_package_untraced_writes(&mut self, untraced: &[Untraced<'a>], replaced: &dyn Fn(&Binding, Node<'a>) -> bool) {
         use crate::model::file_analysis::{AccessKind, RefKind, Span};
         use tree_sitter::Point;
@@ -939,8 +938,7 @@ impl<'a> Builder<'a> {
     // TODO(imported-variable-binding): the two names still bind apart, so a
     // write through one is not seen through the other (`$@ = Foo->new;
     // $EVAL_ERROR->m`). Rule: `binding_key_in` and `variable_binding_of`
-    // both bind an imported name to the variable the row names. Owner: the
-    // whole-program epic, with imported `our` variables of other files.
+    // both bind an imported name to the variable the row names.
     fn imported_variable(&self, name: &str, at: tree_sitter::Point) -> Option<String> {
         let scope = self.import_scope_at(at);
         let named = |n: &str| self.imports.binding(scope, n).and_then(|(_, sym)| sym.remote_name.clone());

@@ -91,6 +91,6 @@ fn a_part_a_closure_writes_opens_the_variable_past_it() {
     let fa = build(CALLBACK);
     // The class stands.
     assert_eq!(last_read(&fa, CALLBACK, "$self").as_deref(), Some("Foo"));
-    assert_eq!(last_read(&fa, CALLBACK, "$h").as_deref(), Some("{ n: Hopefully<Numeric|…>, … }"));
+    assert_eq!(last_read(&fa, CALLBACK, "$h").as_deref(), Some("{ n?: Numeric|…, … }"));
     assert_eq!(last_read(&fa, CALLBACK, "$hn").as_deref(), Some("Numeric|…"));
 }

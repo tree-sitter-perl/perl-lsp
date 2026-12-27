@@ -2413,7 +2413,7 @@ pub(super) fn eval_return_expr(re: &ReturnExpr, q: &ReducerQuery) -> Option<Infe
             // answer and picks one arm by convention. Rule (Veesh
             // 2026-12-10): answer a case term over arity, one arm per band
             // (`0 args: String; 1+: Mojo::Parameters`), once the receiver
-            // algebra's case terms exist. Owner: array-types stack.
+            // algebra's case terms exist.
             for (guard, sub) in branches {
                 if matches!(guard, ArgGuard::Any) {
                     return eval_return_expr(sub, q);
