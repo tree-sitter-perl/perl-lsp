@@ -162,3 +162,4 @@ SlotElements	--check	focus.asked_size
 SlotElements	--check	work.steps
 ElementsPhp	--equiv-dump	focus.asked_size
 ElementsPhp	--equiv-dump	work.steps
+FieldReads	--check	work.steps

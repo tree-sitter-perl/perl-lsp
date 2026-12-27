@@ -273,6 +273,22 @@ for my $n (1000, 4000) {
     }
 }
 
+# A field N methods write, read in another file by N calls that each pass an
+# object of a class of their own: what the field holds is one question, not one
+# for each thing passed.
+for my $n (16, 64) {
+    mkdir "$lib/FieldReads$n" or die $!;
+    my %files = (
+        'Item.pm' => "package Item;\nsub new { my (\$c, \$n) = \@_; return bless { n => \$n }, \$c }\nsub part { my (\$s) = \@_; return \$s }\n1;\n",
+        'Box.pm' => "package Box;\nsub new { return bless {}, shift }\n" . join('', map { "sub w$_ { my (\$s) = \@_; \$s->{k} = Item->new($_)->part; return }\n" } 1 .. $n) . "sub get { my (\$s, \$x) = \@_; return \$s->{k} }\n1;\n",
+        'calls.pl' => "use Box;\nuse Item;\n" . join('', map { "package A$_;\nsub new { return bless {}, shift }\n" } 1 .. $n) . "package main;\nmy \$b = Box->new;\n" . join('', map { "my \$v$_ = \$b->get(A$_->new);\n\$v$_->part;\n" } 1 .. $n),
+    );
+    for my $file (sort keys %files) {
+        open my $fh, '>', "$lib/FieldReads$n/$file" or die $!;
+        print $fh $files{$file};
+    }
+}
+
 # N labels in one sub, each jumped to, over N variables written past one of
 # them: a join at every label for every variable is N times N.
 for my $n (100, 400) {
