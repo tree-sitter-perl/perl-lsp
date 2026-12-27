@@ -369,6 +369,7 @@ impl<'a> Builder<'a> {
                 self.ensure_anon_sub_symbol(node, &params);
                 Some(self.holding(self.coderef_return_edge_for(node)).into())
             }
+            Kind::Func1opCallExpression if self.sub_in_place_of_unary(node).is_some() => self.local_function_payload(node),
             // A bare `shift` or `pop` gives the end of `@_` it takes off.
             _ if crate::cst::bare_list_end_taken(node, self.source).is_some() => Some(WitnessPayload::Projected {
                 base: WitnessAttachment::Variable {
@@ -1579,6 +1580,9 @@ impl<'a> Builder<'a> {
         if !self.declarations_settled {
             return None;
         }
+        if self.forward_callee_name(node).is_some_and(|written| self.runs_over_own_sub(&written, node)) {
+            return None;
+        }
         match self.called_sub_at(&called, node) {
             super::HeldBy::Sub(sid) => Some(self.call_invoke(node, called, Some(sid))),
             super::HeldBy::Unknown => Some(StatedType::unknown().into()),
@@ -1668,7 +1672,7 @@ impl<'a> Builder<'a> {
     /// return slot from `model::builtins`.
     fn imported_call_payload(&mut self, node: Node<'a>, classes: &std::collections::HashSet<String>) -> Option<crate::model::witnesses::WitnessPayload> {
         let calls = match node.kind_of() {
-            Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression => true,
+            Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression | Kind::Func1opCallExpression => true,
             // A bare word may call another file's sub (`my $v = mk;`): the
             // `Invoke` answers when one is found. Before an arrow it is the
             // class it spells unless its package has a sub of the name,
@@ -1717,7 +1721,7 @@ impl<'a> Builder<'a> {
         let package = match qualifier {
             // A builtin's value is its own return slot, the same one the
             // named-unary arm reads; a builtin with none says nothing.
-            _ if crate::model::builtins::is_builtin(&written) => {
+            _ if self.runs_builtin(&written, node) => {
                 return crate::model::builtins::builtin_returns(&written)
                     .map(|kind| StatedType::from(kind).into());
             }
@@ -1763,7 +1767,7 @@ impl<'a> Builder<'a> {
                 node.field(Field::Function)?.utf8_text(self.source).ok()?
             }
             Kind::Bareword => node.utf8_text(self.source).ok()?,
-            _ => return None,
+            _ => self.sub_in_place_of_unary(node)?,
         };
         Some(raw.to_string())
     }

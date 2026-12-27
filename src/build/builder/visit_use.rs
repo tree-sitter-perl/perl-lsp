@@ -1634,6 +1634,35 @@ impl<'a> Builder<'a> {
         self.held_by(bare, qualifier.map_or_else(|| at.package(), qualifier_package), call)
     }
 
+    /// Whether a call whose callee is written `written` runs Perl's own
+    /// function rather than a sub: a name Perl owns, unless a `use` put a sub
+    /// in its place. One that gives way to the package's own sub counts here,
+    /// and is asked with [`Self::runs_over_own_sub`]. `&push` and `Foo::push`
+    /// are not names Perl owns.
+    pub(super) fn runs_builtin(&self, written: &str, call: Node<'a>) -> bool {
+        crate::model::builtins::is_builtin(written)
+            && self.import_bound_callee(call, written).is_none_or(|(module, _)| crate::model::conventions::turns_on_features(&module))
+    }
+
+    /// `runs_builtin`, where the package may declare a sub of the name too.
+    // TODO(enabled-features): `say` runs Perl's own under any `use` that turns
+    // the feature on; only `use feature 'say'` is read. Rule: a scope states
+    // the features in force, as it states strict's (`Scope::declaration_rules`),
+    // from `use VERSION` and a plugin's word for a module that turns them on.
+    // Owner: [Find false warnings across all codebases].
+    pub(super) fn runs_over_own_sub(&self, written: &str, call: Node<'a>) -> bool {
+        self.runs_builtin(written, call)
+            && (crate::model::builtins::runs_over_a_sub(written) || self.import_bound_callee(call, written).is_some())
+    }
+
+    /// The sub a named unary runs where its word gives way to one Perl has
+    /// seen by then (`sub lock {…}` above `lock($f)`).
+    pub(super) fn sub_in_place_of_unary(&self, node: Node<'a>) -> Option<&'a str> {
+        let word = node.is(Kind::Func1opCallExpression).then(|| crate::cst::callee_word(node, self.source)).flatten()?;
+        let gives_way = crate::model::builtins::is_builtin(word) && !crate::model::builtins::runs_over_a_sub(word);
+        (gives_way && !self.runs_over_own_sub(word, node) && self.sub_declared_before(word, node.start_position())).then_some(word)
+    }
+
     /// The subs of this file `name`, as written at `at`, may be.
     fn declared_callables(&self, name: &str, at: Point) -> crate::model::file_analysis::FoundSymbols<'_> {
         let (qualifier, bare) = crate::model::file_analysis::split_qualified(name, &crate::model::conventions::PERL_SPELLINGS);

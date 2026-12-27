@@ -437,8 +437,8 @@ impl<'a> Builder<'a> {
         let here = local
             .get(bare)
             .is_some_and(|subs| subs.iter().any(|(_, pkg)| super::visit_use::qualifier_admits_local_sub(qualifier, pkg.as_deref())));
-        here
-            || !crate::model::builtins::is_builtin(&name)
+        (here && !self.runs_over_own_sub(&name, node))
+            || !self.runs_builtin(&name, node)
             || crate::model::builtins::builtin_ends(&name).is_some_and(|e| !e.completes())
     }
 
