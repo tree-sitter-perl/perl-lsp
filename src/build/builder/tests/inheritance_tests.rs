@@ -830,7 +830,7 @@ fn an_override_never_inherits_the_parents_return_type() {
     );
     assert_eq!(
         fa.find_method_return_type("Child", "file", None, Some(0)),
-        Some(InferredType::String),
+        Some(InferredType::text("path")),
         "the child's own definition must answer for an overridden name",
     );
     // The inheritance edge itself still works for names the child does NOT
@@ -863,7 +863,7 @@ fn an_override_that_types_nothing_still_hides_the_parents() {
         let shown = |class: &str| fa.find_method_return_type(class, "conf", None, Some(0)).filter(|t| t.is_known());
         assert_eq!(shown("Kid"), None, "{shape}: the class that defines it");
         assert_eq!(shown("Below"), None, "{shape}: a class below it, whose next parent types it");
-        assert_eq!(shown("Plain"), Some(InferredType::String), "{shape}: a class that inherits");
+        assert_eq!(shown("Plain"), Some(InferredType::text("path")), "{shape}: a class that inherits");
     }
 }
 

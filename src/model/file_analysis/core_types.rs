@@ -1366,7 +1366,7 @@ impl FlowEdge {
     /// the FlowEdge itself still records the provenance).
     pub fn lower_to_witness(&self) -> Option<crate::model::witnesses::Witness> {
         use crate::model::witnesses::{
-            ProjectionStep, Witness, WitnessAttachment, WitnessPayload, WitnessSource,
+            Composite, HashPart, ProjectionStep, Witness, WitnessAttachment, WitnessPayload, WitnessSource,
         };
         let payload = match &self.extraction {
             // The whole source value flows in.
@@ -1378,7 +1378,7 @@ impl FlowEdge {
                 step: ProjectionStep::Slot(*n as u32),
             },
             // `my (@all) = …` IS the source, and a later slurpy array is
-            // its tail; a hash is not the list.
+            // its tail; a hash is what is left read as pairs.
             Extraction::Slurpy(0) if self.target_name.starts_with('@') => {
                 WitnessPayload::Edge(WitnessAttachment::Expr(self.source))
             }
@@ -1386,7 +1386,10 @@ impl FlowEdge {
                 base: WitnessAttachment::Expr(self.source),
                 step: ProjectionStep::Tail(*n as u32),
             },
-            Extraction::Slurpy(_) => return None,
+            Extraction::Slurpy(n) => WitnessPayload::Composite(Box::new(Composite::Hash {
+                parts: vec![HashPart::Spread { of: WitnessAttachment::Expr(self.source), past: *n as u32 }],
+                form: super::ListForm::Values,
+            })),
             // The value at a literal key of the source — a keyed
             // destructure (`['k' => $v] = f()`) projecting through the
             // source's keyed shape (`HashWithKeys`) at query time.
@@ -2219,6 +2222,11 @@ pub enum Invocant {
 }
 
 impl ParamInfo {
+    /// Whether the name as written already says it holds a `container`.
+    pub fn name_states(&self, container: super::BareContainer) -> bool {
+        crate::model::conventions::name_states(&self.name, container)
+    }
+
     /// Whether the callable states this param is its receiver. A guessed
     /// head is not: a call binds it by what it passes, and a reader with
     /// no call settles it first (`FileAnalysis::params_of`).
