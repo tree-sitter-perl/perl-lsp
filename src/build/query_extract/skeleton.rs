@@ -1854,11 +1854,12 @@ impl SkeletonAnalysis {
             bag.push(w);
         }
         // The `(identifier) @expr.read.var` catch-all also fires on a call's
-        // function-name (`foo` in `foo()`) and on a def's OWN name (`compute`
-        // in `int compute(...)`), neither of which is a bare value read — the
-        // first already carries a FunctionCall ref, the second IS the
-        // declaration. Don't shadow either with a stray unresolved Variable
-        // ref (it would displace the decl from references/highlight). Claims
+        // function-name (`foo` in `foo()`) and on the name of a def that is
+        // itself a variable (`#define LIMIT 3`), neither of which is a bare
+        // value read — the first already carries a FunctionCall ref, the
+        // second IS the declaration. Don't shadow either with a stray
+        // unresolved Variable ref (it would displace the decl from
+        // references/highlight). Claims
         // are NAME-keyed (a ref by its unqualified TAIL, so a qualified
         // call's name token still claims the read at its own start): a read
         // spelling a DIFFERENT name at the same start is a different token —

@@ -86,6 +86,9 @@ fn skeleton_witness(attachment: WitnessAttachment, source: &str, payload: Witnes
 }
 
 pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
+    if e.cap == Capture::Expr(ExprCap::ReadVar) && st.names_no_variable(e) {
+        return;
+    }
     let pack = st.pack;
     let ad = st.adorned;
     let cur_scope = st.cur_scope;

@@ -235,6 +235,9 @@ struct Minted {
     /// The name token of a def that declares it: a ref inside is the
     /// declaration, not a use.
     declares: bool,
+    /// The name token of a def that declares a variable: a read on it
+    /// denotes that variable (what a write lands on, what a capture takes).
+    names_variable: bool,
     /// The identity a class def filed itself under.
     class: Option<Box<str>>,
     /// A member read: what a place written here projects, so a write
@@ -385,6 +388,18 @@ impl ExtractState<'_, '_> {
     /// its own node: the ones a fact "around this token" is stated by.
     fn around<'a>(&'a self, e: &Event) -> impl Iterator<Item = usize> + 'a {
         self.adorned.around(e)
+    }
+
+    /// Whether `e` stands in a declaration's own name.
+    fn in_declared_name(&self, e: &Event) -> bool {
+        self.around(e).any(|a| self.minted[a].declares)
+    }
+
+    /// Whether `e` is a declared name that is no variable's (a function's, a
+    /// class's). The name is written inside the scope its def opens, so a
+    /// read there would find a local of the body that shares it.
+    fn names_no_variable(&self, e: &Event) -> bool {
+        self.in_declared_name(e) && !self.around(e).any(|a| self.minted[a].names_variable)
     }
 
     /// The section of the namespace lane in force at `at`, as written so

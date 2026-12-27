@@ -136,6 +136,7 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
     let through = mine(Capture::Def { kind, part: DefPart::Receiver }).map(|r| r.text.to_string());
     if let (None, Some(n)) = (&through, name_ix) {
         st.minted[n].declares = true;
+        st.minted[n].names_variable |= kind.sym_kind() == crate::model::file_analysis::SymKind::Variable;
     }
     let qualifier = mine(Capture::Qualifier);
     let scope = st.def_scope(kind);
