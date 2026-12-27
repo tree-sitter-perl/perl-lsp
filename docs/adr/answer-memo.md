@@ -293,7 +293,10 @@ about what a class's member holds therefore leaves the call before it is asked
 (`ReducerQuery::leaving_call`): it carries the arguments only where the
 callable they were passed to writes that member itself
 (`WitnessBag::writes_member`), as a setter does. 64 methods in a ring:
-573,906 steps to 76,681 (2026-12-25).
+573,906 steps to 76,681 (2026-12-25). An answer stored for another file asks
+its members with its asker's arguments still on their way (`Frame::Passed`),
+and those are left too: `Math::BigRat` alone, 25.1 M steps to 10.9 M
+(2026-12-27).
 
 The demand is the exception: an answer is shared only under the demand it
 was asked under, read or not. Two members of one call cycle answer by

@@ -1301,6 +1301,19 @@ fn call_args_bind_to_the_callee_the_call_reaches_and_no_other() {
     assert_eq!(CallArgs::passed(Vec::new(), crate::model::witnesses::ArgCount::NoCall).entering(&bag, SymbolId(1), false), Some(CallArgs::default()));
 }
 
+/// What a class's member holds is asked without what the asker's call passed;
+/// what its method returns is asked with it.
+#[test]
+fn a_member_is_asked_for_without_its_askers_arguments() {
+    let bag = WitnessBag::new();
+    let on_the_way = CallArgs::passed(vec![InferredType::ClassName("Cart".into())], crate::model::witnesses::ArgCount::Exactly(1));
+    let holds = WitnessAttachment::holds_of("Box", crate::model::file_analysis::NamespaceId::default(), "k");
+    let returns = WitnessAttachment::returns_of("Box", "k");
+    let asked_with = |att: &WitnessAttachment, args: &CallArgs| ReducerQuery::new(att, None).with_args(args.clone()).leaving_call(&bag).map(|q| q.args().clone());
+    assert_eq!(asked_with(&holds, &on_the_way), Some(CallArgs::default()));
+    assert_eq!(asked_with(&returns, &on_the_way), None);
+}
+
 #[test]
 fn call_args_key_by_value() {
     let a = CallArgs::passed(vec![InferredType::ClassName("Cart".into())], crate::model::witnesses::ArgCount::Exactly(1));
