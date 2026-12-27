@@ -153,8 +153,7 @@ pub struct FileAnalysis {
     pub pack: PackFacts,
 
     /// Everything the plugin registry contributed — declared namespaces,
-    /// loader facts, emitted diagnostics, deferred emissions, app-surface
-    /// consumers.
+    /// loader facts, emitted diagnostics, deferred emissions, rails.
     #[serde(default)]
     pub plugin: PluginFacts,
 
@@ -193,10 +192,8 @@ pub struct FileAnalysis {
     /// `local/lib/perl5`. Stored unresolved because the analysis must stay
     /// location-independent to ride the cache; relative entries resolve
     /// against the workspace root and the file's own directory at query
-    /// time, and an entry that names no directory (an interpolated
-    /// `"$FindBin::Bin/../lib"`) drops out THERE. Nothing is filtered here:
-    /// a text test for "looks interpolated" would be a guess, while
-    /// "resolves to a real directory" is the question that actually matters.
+    /// time, and an entry that names no directory drops out there. A root
+    /// only a run can spell (`"$FindBin::Bin/../lib"`) is not here.
     #[serde(default)]
     pub lib_roots: Vec<String>,
 
@@ -343,7 +340,7 @@ pub struct FileAnalysis {
     pub dynamic_dispatch_sites: u32,
 
     /// Callee-side markers: params whose type arrives from loader
-    /// config (the `from_loader_config` ParamType flavor).
+    /// config (a load verb's `config_to`).
     #[serde(default)]
     pub loader_config_params: Vec<LoaderConfigParam>,
     /// Value-flow edges: every assignment/binding's `source → target` +
@@ -510,7 +507,7 @@ impl PackageFacts {
 impl FileAnalysis {
     /// `pkg`'s locally declared parents (empty when it declares none) —
     /// the LOCAL half of the ancestry seam; `parents_of` adds the
-    /// cross-file and app-surface edges.
+    /// cross-file parents and the rails.
     pub fn declared_parents(&self, pkg: &str) -> &[String] {
         self.packages.declared_parents(pkg)
     }
@@ -561,6 +558,7 @@ impl FileAnalysis {
         for w in self.witnesses.all() {
             w.payload.for_each_class_name(&mut |c| out.push(c.to_string()));
         }
+        out.extend(self.plugin.code.used_identities());
         out.retain(|id| !id.is_empty() && !self.packages.contains_key(id) && self.find_type_decl(id).is_none());
         out.sort();
         out.dedup();
@@ -726,12 +724,29 @@ pub struct NominalDomain {
     pub confidence: f32,
 }
 
-/// "This file loads plugin `name`, passing the config value at
-/// `config_span`" — the caller half of loader-config param typing.
+/// Where a load hands on the config it is given: the parameter of a method
+/// every loaded class has. `place` leaves the object out.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ConfigSlot {
+    pub class: String,
+    pub method: String,
+    pub place: u32,
+}
+
+/// The config a load passes, and where it goes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoadConfig {
+    pub at: Span,
+    pub to: ConfigSlot,
+}
+
+/// "This file loads plugin `name`, passing it `config`": the caller half of
+/// loader-config param typing.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PluginLoadFact {
     pub name: String,
-    pub config_span: Option<Span>,
+    #[serde(default)]
+    pub config: Option<LoadConfig>,
     /// The module the load names (`PluginLoadFact::new`). A file's
     /// demand: the plugin's `register` runs at load.
     #[serde(default)]
@@ -749,34 +764,34 @@ pub struct PluginLoadFact {
 #[derive(Debug, Clone, PartialEq)]
 pub struct SettledLoad {
     pub name: String,
-    pub config: Option<InferredType>,
+    pub config: Option<(ConfigSlot, InferredType)>,
 }
 
 impl PluginLoadFact {
     /// A load of `name`: a bare name loads from `namespace` where the
     /// loader has one (`plugin 'Minion'`), any other loads itself
     /// (`start_app('MyApp')`).
-    pub fn new(name: String, config_span: Option<Span>, namespace: Option<&str>, receiver: Option<ReceiverIsa>) -> Self {
+    pub fn new(name: String, config: Option<LoadConfig>, namespace: Option<&str>, receiver: Option<ReceiverIsa>) -> Self {
         let spellings = &crate::model::conventions::PERL_SPELLINGS;
         let module = match (crate::model::conventions::split_qualified(&name, spellings), namespace) {
             ((Some(_), _), _) => name.clone(),
             (_, Some(ns)) => crate::model::conventions::join_qualified(ns, &name, crate::model::conventions::PERL_SEP),
             (_, None) => name.clone(),
         };
-        PluginLoadFact { name, config_span, module, receiver }
+        PluginLoadFact { name, config, module, receiver }
     }
 }
 
 /// "This param's type arrives from whoever loads me" — the callee
-/// half. `in_role` re-gates at enrichment (the package must still
-/// isa the declaring role/class); `fallback` is the rule's static type,
-/// asserted when no caller agrees on a shape.
+/// half. The sub's package must be a `slot.class`, asked at enrichment;
+/// `fallback` is what `param_types` states of the same parameter, asserted
+/// when no caller agrees on a shape.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LoaderConfigParam {
     pub variable: String,
     pub scope: ScopeId,
-    pub in_role: String,
-    pub fallback: crate::model::witnesses::BagType,
+    pub slot: ConfigSlot,
+    pub fallback: Option<crate::model::witnesses::Code>,
 }
 
 /// One projection of a field/attr decl — the entity that encodes group
