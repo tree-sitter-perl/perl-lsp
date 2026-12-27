@@ -1,5 +1,5 @@
 //! The constant-fold table: the literals a name holds (strings, or one
-//! callable as written), keyed by what the name resolves to rather than
+//! callable or hash as written), keyed by what the name resolves to rather than
 //! how it is spelled: `my $m` in two subs, `our @ISA` in two packages, and
 //! `use constant M` in two packages are distinct entries. Reads are
 //! positional (the latest write reaching the read), so a post-walk
@@ -25,7 +25,8 @@ pub(super) enum Folded<'a> {
     /// The one callable written into it, as written: `sub {...}` or
     /// `\&name`. A reader takes it as if written at the read.
     Callable(Node<'a>),
-    /// A write into a hash, as written.
+    /// A write into a hash, as written, by its own name (`%h`) or through
+    /// the scalar that refers to it.
     Table(super::name_lists::TableWrite<'a>),
     /// The expression whose truth it has: a test (`my $ok = ref $x`), or a
     /// `grep` whose count a scalar or an array is true by.
@@ -324,14 +325,15 @@ impl<'a> Builder<'a> {
             .into_iter()
             .flatten()
             .filter(|w| at.reaches(w.at))
-            .filter_map(|w| match w.value {
-                Some(Folded::Table(edit)) => Some((w.at, edit)),
-                _ => None,
+            .map(|w| match w.value {
+                Some(Folded::Table(edit)) => (w.at, Some(edit)),
+                _ => (w.at, None),
             })
             .collect();
         writes.sort_by_key(|(at, _)| *at);
-        let whole = writes.iter().rposition(|(_, edit)| matches!(edit, super::name_lists::TableWrite::Whole(_)));
-        writes.into_iter().skip(whole.unwrap_or(0)).map(|(_, edit)| edit).collect()
+        // A write that is no table edit leaves nothing to read (`$h = f()`).
+        let whole = writes.iter().rposition(|(_, edit)| matches!(edit, None | Some(super::name_lists::TableWrite::Whole(_))));
+        writes.into_iter().skip(whole.unwrap_or(0)).filter_map(|(_, edit)| edit).collect()
     }
 
     /// After `write`, `name` holds `callable` (an anonymous sub or `\&name`).
