@@ -662,6 +662,7 @@ impl WitnessPayload {
             | WitnessPayload::TagGuard(_)
             | WitnessPayload::PassedIn(_)
             | WitnessPayload::Receives { .. }
+            | WitnessPayload::Code(_)
             | WitnessPayload::Parameter(_)
             | WitnessPayload::MayBe(_) => false,
             WitnessPayload::Gated { arm, .. } => arm.as_ref().is_some_and(|a| a.is_windowed()),
@@ -703,19 +704,13 @@ impl WitnessPayload {
             WitnessPayload::Invoke { callee, receiver, args, .. } => {
                 match callee {
                     Callee::Value(t) => f(t),
-                    Callee::Method { .. } | Callee::Function { .. } | Callee::Construct { .. } | Callee::Package { .. } => {}
+                    Callee::Method { .. } | Callee::Function { .. } | Callee::Construct { .. } | Callee::Package { .. } | Callee::Bare { .. } | Callee::Code(_) => {}
                 }
                 if let Some(t) = receiver {
                     f(t);
                 }
                 for arg in args.iter_mut().flatten() {
-                    let (CallArg::One(t)
-                    | CallArg::Spread(t)
-                    | CallArg::MayGiveList(ListEntry { value: t, .. })
-                    | CallArg::Named { value: t, .. }
-                    | CallArg::Unpack { value: t, .. }
-                    | CallArg::Window { value: t, .. }) = arg;
-                    f(t);
+                    f(arg.value_mut());
                 }
             }
             WitnessPayload::InferredType(BagType(t)) | WitnessPayload::OverInvocant(BagType(t)) => t.for_each_attachment_mut(f),
@@ -746,7 +741,7 @@ impl WitnessPayload {
                 if let Some((receiver, _)) = &mut p.receiver {
                     f(receiver);
                 }
-                p.passes.iter_mut().flatten().for_each(|t| t.for_each_attachment_mut(f));
+                p.args.iter_mut().for_each(|a| f(a.value_mut()));
             }
             WitnessPayload::Parameter(p) => {
                 if let Some(default) = &mut p.default {
@@ -754,6 +749,7 @@ impl WitnessPayload {
                 }
             }
             WitnessPayload::Receives { .. }
+            | WitnessPayload::Code(_)
             | WitnessPayload::Fact { .. }
             | WitnessPayload::Derivation
             | WitnessPayload::Custom { .. }
@@ -830,6 +826,7 @@ impl WitnessPayload {
             WitnessPayload::ScalarOf { .. } => {}
             WitnessPayload::PassedIn(p) => p.place.as_one.iter_mut().for_each(|c| f(&mut c.span)),
             WitnessPayload::Receives { .. }
+            | WitnessPayload::Code(_)
             | WitnessPayload::Parameter(_)
             | WitnessPayload::InferredType(_)
             | WitnessPayload::OverInvocant(_)
@@ -1196,6 +1193,12 @@ pub enum WitnessPayload {
     /// read's own payload; no reducer claims it. Kept at the END for bincode
     /// variant-index stability.
     EvaluatedAfter(crate::model::file_analysis::Span),
+    /// What a plugin says in the file's language: text `n` of the file's
+    /// `PluginCode`, read as a call to it with the asker's receiver,
+    /// arguments and demand. The value it states is what that sub gives,
+    /// so a plugin's claim is typed by whatever types written code. Kept at
+    /// the END for bincode variant-index stability.
+    Code(Box<Code>),
     /// The attachment's variable is a parameter: it holds what the call that
     /// entered its callable passes it (`docs/adr/return-expr.md`
     /// §Parameters). The registry opens it per read against the query's
@@ -1377,8 +1380,11 @@ pub struct PassedIn {
     /// (`SlotPlace::reads_counted_calls`).
     pub slot: crate::model::file_analysis::SlotPlace,
     pub place: crate::model::file_analysis::ArgPlace,
+    /// What the call passes, the callable among it: what the callee's code
+    /// reads (`$_[0]` the receiver of a member call).
+    pub args: Vec<CallArg>,
     /// What the callee passes, by the callable's parameter position.
-    pub passes: Vec<Option<InferredType>>,
+    pub passes: Vec<Option<Code>>,
 }
 
 /// The closed rules a `WitnessPayload::Composite` builds a value by.
@@ -1747,17 +1753,28 @@ pub enum Callee {
     /// `CONSTRUCTOR` in its MRO, whose name the site never spells. Kept at
     /// the END for bincode variant-index stability (bump `EXTRACT_VERSION`).
     Construct { lookup: Lookup },
-    /// A function named by its package (`Foo::bar(…)`): that package's
-    /// `name`, called with the arguments as written and no receiver. Kept at
-    /// the END for bincode variant-index stability.
+    /// A function named by its package (`Foo::bar(…)`, or the word before an
+    /// arrow, `mk->go`, by the package it is written in): what that package
+    /// has under `name`, its own or imported, called with the arguments as
+    /// written and no receiver. No other package's sub of the name answers.
+    /// Kept at the END for bincode variant-index stability.
     Package { package: String, name: String },
+    /// A bare call (`foo(…)`) this file declares no sub for, written in
+    /// `package`: what that package's `name` is, by its `use` lines or by
+    /// another file that fills it. Kept at the END for bincode variant-index
+    /// stability.
+    Bare { package: String, name: String },
+    /// A plugin's code: a sub of the file's `PluginCode`, handed the call's
+    /// receiver and arguments. Kept at the END for bincode variant-index
+    /// stability.
+    Code(Code),
 }
 
 impl Callee {
     /// Does the call name its callee the same in every file (by name, by
     /// class), so a reader without the calling file's bag can dispatch it?
     pub fn is_portable(&self) -> bool {
-        !matches!(self, Callee::Value(_) | Callee::Function { local: Some(_), .. })
+        !matches!(self, Callee::Value(_) | Callee::Code(_) | Callee::Function { local: Some(_), .. })
     }
 
     /// The question a call of the method on a receiver of `class` puts to
@@ -1855,6 +1872,19 @@ pub enum Takes {
 }
 
 impl CallArg {
+    /// Where its value is read.
+    #[cfg(feature = "pack-langs")]
+    pub fn value_mut(&mut self) -> &mut WitnessAttachment {
+        match self {
+            CallArg::One(t)
+            | CallArg::Spread(t)
+            | CallArg::MayGiveList(ListEntry { value: t, .. })
+            | CallArg::Named { value: t, .. }
+            | CallArg::Unpack { value: t, .. }
+            | CallArg::Window { value: t, .. } => t,
+        }
+    }
+
     /// How many values it passes at the least, by its syntax alone: a list
     /// may be empty, a call nothing types counts as the one value written.
     pub fn least_passed(&self) -> usize {
@@ -2601,4 +2631,20 @@ pub enum FrameworkFact {
 }
 
 impl FrameworkFact {
+}
+
+/// A text of the file's `PluginCode`, and how it is called.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Code {
+    pub text: u32,
+    /// The class whose method the text states: its `$_[0]` is the object, an
+    /// instance of this class where the asker names none (a question about
+    /// the method itself, a method imported as a function).
+    pub method_of: Option<String>,
+}
+
+impl From<Code> for WitnessPayload {
+    fn from(code: Code) -> WitnessPayload {
+        WitnessPayload::Code(Box::new(code))
+    }
 }

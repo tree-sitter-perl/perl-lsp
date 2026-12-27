@@ -160,6 +160,13 @@ impl<'a> Builder<'a> {
                 }
                 self.queue_children(node);
             }
+            Kind::EvalExpression => {
+                match crate::cst::do_file_path(node) {
+                    Some(path) => self.record_file_load(path),
+                    None => self.record_string_eval_declarations(node),
+                }
+                self.queue_children(node);
+            }
             Kind::ConditionalExpression => {
                 self.narrow_after_children(node, Builder::narrow_ternary);
             }
@@ -194,6 +201,7 @@ impl<'a> Builder<'a> {
                 if let Some(edit) = crate::cst::callee_word(node, self.source).and_then(crate::model::builtins::list_end_edit) {
                     self.visit_array_edit_call(node, edit);
                 }
+                self.guard_asked_sub(node);
                 self.visit_func1op(node);
             }
             Kind::MethodCallExpression => {
@@ -1435,7 +1443,7 @@ impl<'a> Builder<'a> {
     /// Called inside the sub scope (like `detect_first_param_type`).
     pub(super) fn apply_param_type_manifest(&mut self, method: &str, params: &[ParamInfo], node: Node<'a>) {
         // No rules → skip the alloc every sub declaration would otherwise pay.
-        if self.param_type_manifest.is_empty() && self.param_type_wildcards.is_empty() {
+        if self.param_type_manifest.is_empty() && self.param_type_wildcards.is_empty() && self.config_slots.is_empty() {
             return;
         }
         // Action attributes (`:Local`, `:Chained`, `:Args`, …) are the only
@@ -1447,9 +1455,9 @@ impl<'a> Builder<'a> {
                 .field(Field::Attributes)
                 .map_or(false, |a| a.named_child_count() > 0);
 
-        // Collect (variable, gate-class, type-class, from_loader) before
+        // Collect (variable, gate-class, value) before
         // mutating self — can't hold the manifest borrow while pushing.
-        let mut to_gate: Vec<(String, String, String, bool)> = Vec::new();
+        let mut to_gate: Vec<(String, String, plugin::Code)> = Vec::new();
 
         // Named rules: only those keyed to exactly this method name.
         if let Some(rules) = self.param_type_manifest.get(method) {
@@ -1462,7 +1470,19 @@ impl<'a> Builder<'a> {
         self.param_type_wildcards = wildcards;
 
         let scope = self.current_scope();
-        for (variable, in_role, class, from_loader) in to_gate {
+        // A parameter loaders hand their config to is typed at enrichment,
+        // from every load; what the manifest states of it is held back for
+        // when no load answers. A bag holding both would let the stated
+        // class outvote the gathered shape.
+        for slot in self.config_slots.get(method).cloned().unwrap_or_default() {
+            // The object comes first among the parameters.
+            let Some(param) = params.get(slot.place as usize + 1).filter(|p| p.name.starts_with('$')) else { continue };
+            let stated = to_gate.iter().position(|(v, role, _)| *v == param.name && *role == slot.class);
+            let fallback = stated.map(|i| to_gate.remove(i).2).map(|ty| self.plugin_code.value(&ty, None));
+            self.loader_config_params.push(crate::model::file_analysis::LoaderConfigParam { variable: param.name.clone(), scope, slot, fallback });
+        }
+        for (variable, in_role, ty) in to_gate {
+            let value = self.plugin_code.value(&ty, None);
             // Anchored at the parameter's binding token, like every other
             // parameter assertion: the declaration's own write marker
             // retires only what lies strictly before it.
@@ -1472,14 +1492,6 @@ impl<'a> Builder<'a> {
                 .and_then(|p| p.binding_site)
                 .map(|p| Span { start: p, end: p })
                 .unwrap_or_else(|| node_to_span(node));
-            if from_loader {
-                // The real type arrives at enrichment from the callers'
-                // PluginLoad facts, which then also decide whether the
-                // static type is needed at all: a bag holding both would
-                // let the class claim outvote the gathered shape.
-                self.loader_config_params.push(crate::model::file_analysis::LoaderConfigParam::stated(variable, scope, in_role, StatedType::class(class)));
-                continue;
-            }
             let Some(package) = self.current_package.clone() else { continue };
             self.push_witness(crate::model::witnesses::Witness {
                 attachment: crate::model::witnesses::WitnessAttachment::Variable { name: variable, scope },
@@ -1489,7 +1501,7 @@ impl<'a> Builder<'a> {
                         class: package,
                         tests: vec![crate::model::file_analysis::AncestorTest::Is(in_role)],
                     }),
-                    then: Box::new(StatedType::class(class).into()),
+                    then: Box::new(value.into()),
                     otherwise: None,
                 },
                 span: Span { start: span.start, end: span.start },
@@ -1498,7 +1510,7 @@ impl<'a> Builder<'a> {
     }
 
     /// Inner fold for `apply_param_type_manifest`: collect matching
-    /// (variable_name, in_role, type_class) triples into `out`. Pure — no self
+    /// (variable_name, in_role, value) triples into `out`. Pure — no self
     /// borrow, so it can be called while `param_type_wildcards` is temporarily
     /// moved out. The `in_role` gate rides each triple; ancestry is checked at
     /// query time, not here.
@@ -1507,7 +1519,7 @@ impl<'a> Builder<'a> {
         params: &[ParamInfo],
         has_action_attr: bool,
         sub_name: &str,
-        out: &mut Vec<(String, String, String, bool)>,
+        out: &mut Vec<(String, String, plugin::Code)>,
     ) {
         for r in rules {
             // Attribute-gated rule: fires on attributed actions plus the
@@ -1527,8 +1539,7 @@ impl<'a> Builder<'a> {
                     out.push((
                         p.name.clone(),
                         r.in_role.clone(),
-                        r.type_class.clone(),
-                        r.from_loader_config,
+                        r.ty.clone(),
                     ));
                 }
             }
@@ -1956,7 +1967,7 @@ impl<'a> Builder<'a> {
         // Accumulate loop variable values for constant folding
         // for my $x (qw(a b c)) → $x => ["a", "b", "c"]
         if let Some(list_node) = node.field(Field::List) {
-            let mut values = self.extract_string_names(list_node);
+            let mut values = self.known_names(list_node);
             // CG-3a: `for my $tag (_all_html_tags()) { *$tag = sub {...} }`
             // (CGI.pm). When the loop source is a call to a same-file sub
             // whose body is a literal qw/list return, fold that sub's
@@ -2156,7 +2167,7 @@ impl<'a> Builder<'a> {
         // `... for (LIST)` form (the child_by_field_name paren gotcha), so the
         // list payload is read off the second named child instead — `[call,
         // list]`. `extract_string_list` folds qw / paren-list / constants.
-        let mut topic_values: Vec<String> = Vec::new();
+        let mut topic_values = Vec::new();
         if let (Some(call), Some(list_node)) = (crate::cst::nth_element(node, 0), crate::cst::nth_element(node, 1)) {
             let names = self.extract_string_list(list_node);
             if !names.is_empty() && self.is_class_accessor_loop_body(call) {
