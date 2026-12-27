@@ -7,9 +7,8 @@
 //! actual matches only, and dispatches `on_match`. Emissions flow
 //! through the same `apply_emit_action` path as the emit hooks.
 //!
-//! Runs post-walk (scopes, package ranges, constant folds complete) but
-//! BEFORE the deferred `VarHolds` flush, so pattern
-//! emissions land in the same downstream machinery as hook emissions.
+//! Runs post-walk (scopes, package ranges, constant folds complete), and
+//! its emissions land in the same downstream machinery as hook emissions.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
@@ -877,9 +876,9 @@ impl<'a> Builder<'a> {
                             display,
                             listing: crate::model::file_analysis::Presentation::listing(outline_label, verb),
                         },
+                        return_type: return_type.map(|c| self.plugin_code.value(&c, on_class.as_deref().or(self.current_package.as_deref()))),
                         installed: self.installed_when(span),
                         on_class,
-                        return_type,
                     });
                 }
                 EmitAction::HashKeyDef { name, owner, span, selection_span } => {
@@ -942,7 +941,7 @@ impl<'a> Builder<'a> {
                         },
                         installed: Default::default(),
                         on_class: None,
-                        return_type,
+                        return_type: return_type.map(|c| self.plugin_code.value(&c, None)),
                     });
                 }
                 EmitAction::DispatchCall { name, dispatcher, owner, span, qualifier, .. } => {

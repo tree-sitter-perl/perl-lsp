@@ -49,7 +49,7 @@ fn input_keys() {
 // in a task written in place, held in a variable or named by `\&name`.
 fn callback_contracts() {
     [ #{ slot: #{ target: #{ Method: #{ class: "Minion", name: "add_task" } }, place: #{ from_start: 1 } },
-         passes: [ #{ ClassName: "Minion::Job" } ],
+         passes: [ "Minion::Job->new" ],
          when: () } ]
 }
 

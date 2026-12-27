@@ -63,6 +63,68 @@ pub struct PluginFacts {
     pub receiver_owners: Vec<Span>,
 }
 
+/// What the plugins say of this file in its own language, analysed as the
+/// language's own builder reads any file: one sub for each text, so a
+/// plugin's answer to a call is that sub's answer to it
+/// (`WitnessPayload::Code`), and nothing here is a second reading of a type.
+/// It stands apart from the file, since none of its tokens are in it. Only a
+/// witness names a text of it, so it is part of the bag: a copy that holds
+/// the one holds the other.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PluginCode {
+    #[serde(deserialize_with = "read_nested")]
+    analysis: Option<Box<FileAnalysis>>,
+    subs: Vec<SymbolId>,
+}
+
+/// A whole analysis read in the middle of another one: it goes on with a
+/// file's worth of stack of its own.
+fn read_nested<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Box<FileAnalysis>>, D::Error> {
+    crate::util::stack::with_stack_headroom(|| Deserialize::deserialize(d))
+}
+
+impl PluginCode {
+    /// `subs[n]` is the sub in `analysis` whose body is text `n`.
+    pub fn new(analysis: FileAnalysis, subs: Vec<SymbolId>) -> Self {
+        PluginCode { analysis: Some(Box::new(analysis)), subs }
+    }
+
+    /// The code text `n` is in, and its sub there.
+    pub fn sub(&self, n: u32) -> Option<(&FileAnalysis, SymbolId)> {
+        Some((self.analysis.as_deref()?, *self.subs.get(n as usize)?))
+    }
+
+    /// The classes the texts name: demand of the file, as its own are.
+    pub fn used_identities(&self) -> Vec<String> {
+        self.analysis.as_ref().map_or_else(Vec::new, |fa| fa.used_identities())
+    }
+
+    /// What its answers turn on (`FileAnalysis::equations_stamp`).
+    pub fn equations_stamp(&self) -> Option<u64> {
+        self.analysis.as_ref().and_then(|fa| fa.equations_stamp())
+    }
+
+    /// The analysis it holds is one like any other, read back with its file.
+    pub(crate) fn after_deserialize(&mut self) {
+        if let Some(fa) = &mut self.analysis {
+            fa.after_deserialize();
+        }
+    }
+
+    /// Name its bag by the bag of the file it stands in.
+    pub(crate) fn settle_beside(&mut self, about: crate::model::witnesses::BagId) {
+        if let Some(fa) = &mut self.analysis {
+            fa.witnesses.settle_beside(about);
+        }
+    }
+
+    pub(crate) fn heap_bytes(&self) -> usize {
+        self.analysis.as_ref().map_or(0, |fa| std::mem::size_of::<FileAnalysis>() + fa.heap_estimate().total())
+    }
+
+    pub const NONE: &'static PluginCode = &PluginCode { analysis: None, subs: Vec::new() };
+}
+
 impl PluginFacts {
     /// Add this lane's footprint to a heap probe: the emission vectors and
     /// the declared-name lists. See [`HeapBreakdown`].

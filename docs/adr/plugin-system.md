@@ -238,7 +238,8 @@ Members today:
   an `on_sub` hook) because a plugin can't walk nodes (rule #1) and the
   selector is pure data; the core does the single sub-declaration observation
   and applies every plugin's rules at the declaration walk. `param` counts as
-  a contract's `passes` does, from the first value the sub receives.
+  a contract's `passes` does, from the first value the sub receives; `type`
+  is code.
 - **`callback_contracts()` → `[CallbackContract]`** — what a callable passes
   to a callback it is handed: `#{ slot: #{ target, place }, passes: [...],
   when }`. The plugin names the callee's argument, never a variable, a site
@@ -299,12 +300,49 @@ what calling it gives (type-tiny's `declare X, as PARENT`: calling `X` yields
 the parent constraint).
 
 A plugin holds spans, never bag attachments: a span is something it was
-handed, and what a reader asks of the expression there is core's. The one
-exception is `return_via_edge`, for a target no span in the file spells: Moo
-`handles` names the remote method, `Member{owner, remote}`. Class-scoped synth
-gets the edge mirrored to `Member{owner, name}` by
+handed, and what a reader asks of the expression there is core's. Class-scoped
+synth gets the edge mirrored to `Member{owner, name}` by
 `write_back_sub_return_types` so cross-file `find_method_return_type`
 queries reach it via the class-keyed attachment.
+
+### Types a plugin states are code
+
+A type the plugin itself knows, rather than one it read off the file, is
+written in the language the plugin is for: the body of a sub that returns it
+(`plugin::Code`). It is the one spelling in a method's or symbol's
+`return_type`, an override's `returns`, a contract's `passes` and a
+`param_types()` entry's `type`:
+
+```rhai
+returns: "Mojolicious::Controller->new"     // an instance
+type:    "\\%Mojolicious::config"           // any hash
+passes:  ["$_[0]"]                          // the object the call is made on
+return_type: "$_[0]->logger->debug"         // what Moo's `handles` runs
+```
+
+Perl already says a union, a list against a scalar and "whatever it was called
+on", so none of them needs a word of ours, and a new kind of type in the engine
+is no change to a plugin. Types the USER's code spells (`isa => Maybe[Str]`)
+are read by the constraint vocabulary and never pass through this.
+
+- **What it is.** The texts a file's plugins state are analysed once, at the
+  end of its build, by the same builder with no plugins, a sub each, and the
+  analysis is stored with the file (`PluginCode`). The fact holds the text's
+  number (`WitnessPayload::Code`). Every file carries only the texts said of
+  it, and equal texts are one sub.
+- **How it is asked.** As a sub of another file is: with the call's receiver,
+  arguments and demand (`ReducerRegistry::plugin_code`), so the answer is the
+  sub's own and there is no second typer. `$_[0]` is the object the method is
+  called on; where a method is asked about with no call, an instance of its
+  class. A contract's `passes` reads the call it is about.
+- **Where it stands.** The code declares no class, so a question about one is
+  asked of the file it is said of, which then goes on to the index
+  (`BagContext::stands_in`). A class the file declares beside the call is seen
+  with no index at all. Its answers read that file, so its bag is named after
+  the file's (`WitnessBag::settle_beside`) and never shared between two.
+- **What is refused.** A text that is not the whole body of a sub refuses the
+  plugin at load. The grammar closes an open bracket itself, so a closer of no
+  width counts as unfinished too.
 
 Every expression an emission points at gets its `Expr` witness at the match
 (`EmitAction::named_exprs`, an arm per action), so a reader finds it whether or

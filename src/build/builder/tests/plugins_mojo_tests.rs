@@ -2592,18 +2592,31 @@ sub setup {
     assert_eq!(first_param_type(&fa, "$job", 6, 8), Some(InferredType::Unknown));
 }
 
-/// An emitter passes itself to its handlers, whose parameter is named here
-/// as the emitter is. Taken for the caller's variable, `$job` held only
-/// itself, and every use of it read as one that never runs.
+/// `var` at the start of `row` of a class of emitters whose method `f`
+/// holds `body`, from row 3 on.
+fn in_emitter(body: &str, var: &str, row: usize) -> Option<String> {
+    let fa = build_fa(&format!("package Shop;\nuse parent 'Mojo::EventEmitter';\nsub f {{ my $job = shift;\n{body}\n}}\n1;\n"));
+    fa.inferred_type_via_bag(var, Point::new(row, 0)).as_ref().map(crate::model::file_analysis::format_inferred_type)
+}
+
 #[test]
-fn a_handler_held_in_a_variable_leaves_the_emitters_variable_alone() {
-    let job = |handler: &str, row: usize| {
-        let src = format!("package Shop;\nuse parent 'Mojo::EventEmitter';\nsub f {{ my $job = shift;\n{handler}\n1;\n}}\n1;\n");
-        build_fa(&src).inferred_type_via_bag("$job", Point::new(row, 0)).as_ref().map(crate::model::file_analysis::format_inferred_type)
-    };
-    let held = "my $done = sub { my ($job) = @_;\n1 };\n$job->on(done => $done);";
-    assert_eq!(job(held, 6).as_deref(), Some("Shop"));
-    // Written in place, it still takes the emitter.
-    let in_place = "$job->on(done => sub { my ($job) = @_;\n1 });";
-    assert_eq!(job(in_place, 4).as_deref(), Some("Shop"));
+fn an_emitter_passes_itself_to_a_handler_held_in_a_variable() {
+    let body = "my $done = sub { my ($e) = @_;\n1 };\n$job->on(done => $done);";
+    assert_eq!(in_emitter(body, "$e", 4).as_deref(), Some("Shop"));
+}
+
+#[test]
+fn a_handlers_parameter_named_as_the_emitter_is_its_own() {
+    // The handler's `$job` was taken for the outer one, which then held
+    // only itself: every use of it read as one that never runs.
+    let body = "my $done = sub { my ($job) = @_;\n1 };\n$job->on(done => $done);\n1;";
+    assert_eq!(in_emitter(body, "$job", 4).as_deref(), Some("Shop"));
+    assert_eq!(in_emitter(body, "$job", 6).as_deref(), Some("Shop"));
+}
+
+#[test]
+fn a_method_named_on_of_another_class_passes_nothing_known() {
+    let fa = build_fa("package Lamp;\nsub on { }\npackage main;\nmy $lamp = bless {}, 'Lamp';\n$lamp->on(dusk => sub { my ($e) = @_;\n1 });\n");
+    let e = fa.inferred_type_via_bag("$e", Point::new(5, 0)).as_ref().map(crate::model::file_analysis::format_inferred_type);
+    assert_eq!(e.as_deref(), Some("unknown"));
 }

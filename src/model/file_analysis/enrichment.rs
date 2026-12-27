@@ -2,7 +2,7 @@
 //! gated emissions, dispatch/guard resolution, enrichment indices.
 
 use super::*;
-use crate::model::witnesses::{BagType, Reads};
+use crate::model::witnesses::{BagType, Reads, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
 
 /// How many copies (`my $y = $x`) `hoped_read` follows back to the read.
 const MAX_HOPED_COPIES: usize = 8;
@@ -49,11 +49,11 @@ impl FileAnalysis {
                 }
             });
             // Every caller's shape, joined: keyed hashes keep every key any
-            // caller passes. Callers that agree on no one shape leave the
-            // rule's static type.
+            // caller passes. Callers that agree on no one shape leave what
+            // the rule states.
             let agreed = crate::model::file_analysis::join_all(&shapes, &self.type_order(module_index))
                 .filter(InferredType::is_settled)
-                .unwrap_or_else(|| m.fallback.0.clone());
+                .map_or_else(|| m.fallback.clone().into(), |t| WitnessPayload::InferredType(BagType(t)));
             // Anchored at the parameter's binding token (a write marker at
             // its declaration retires what lies strictly before it), else
             // the scope's start.
@@ -62,11 +62,11 @@ impl FileAnalysis {
                 .or_else(|| self.scopes.get(m.scope.0 as usize).map(|sc| sc.span.start))
                 .unwrap_or(Point { row: 0, column: 0 });
             let span = Span { start: at, end: at };
-            self.push_type_constraint(TypeConstraint {
-                variable: m.variable.clone(),
-                scope: m.scope,
-                constraint_span: span,
-                inferred_type: BagType(agreed),
+            self.push_bound_witness(Witness {
+                attachment: WitnessAttachment::Variable { name: m.variable.clone(), scope: m.scope },
+                source: WitnessSource::Builder("type_constraint".into()),
+                payload: agreed,
+                span,
             });
         }
     }
@@ -325,7 +325,7 @@ impl FileAnalysis {
                     in_force: None,
                 });
                 if let Some(rt) = &gs.return_type {
-                    // Plugin-priority `Symbol(sid) → InferredType`, matching
+                    // Plugin-priority `Symbol(sid) → Code`, matching
                     // the builder's Method emit, plus the
                     // `Member{package,name}` mirror the fold writeback
                     // would have pushed so cross-file return-type queries
@@ -333,7 +333,7 @@ impl FileAnalysis {
                     mint.witnesses.push(Witness {
                         attachment: WitnessAttachment::Symbol(id),
                         source: WitnessSource::Plugin(em.plugin_id.clone()),
-                        payload: WitnessPayload::InferredType(BagType(rt.clone())),
+                        payload: rt.clone().into(),
                         span: gs.span,
                     });
                     if matches!(gs.kind, SymKind::Method | SymKind::Sub) {
@@ -484,15 +484,13 @@ impl FileAnalysis {
         self.rebuild_enrichment_indices();
     }
 
-    /// Push a `TypeConstraint` shape into the witness bag — a Variable
-    /// `InferredType` witness plus a class-assertion observation when
-    /// the type is a class identity. The bag is the single store; this
-    /// helper exists so callers can keep the legible "I'm seeding a
-    /// type constraint on $X" call shape rather than open-coding the
-    /// witness construction. Builder has a parallel helper that does
-    /// the same thing during the walk.
+    #[cfg(test)]
     pub(crate) fn push_type_constraint(&mut self, tc: TypeConstraint) {
-        let mut w = tc.witness(crate::model::witnesses::WitnessSource::Builder("type_constraint".into()));
+        self.push_bound_witness(tc.witness(WitnessSource::Builder("type_constraint".into())));
+    }
+
+    /// Push a witness, a variable's keyed to its binding.
+    fn push_bound_witness(&mut self, mut w: Witness) {
         bind_variable_witness(&mut w, &self.scopes, |n, at, sc| self.variable_binding_of(n, at, sc));
         self.witnesses.push(w);
     }

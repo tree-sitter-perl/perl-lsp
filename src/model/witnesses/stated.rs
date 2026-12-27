@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::{BoundType, OneValueKind, ParametricOp, ReturnExpr, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
-use crate::model::file_analysis::{ClassTest, EngineKinds, GuardPredicate, InferredType, LoaderConfigParam, ScopeId, Span, TypeConstraint};
+use crate::model::file_analysis::{ClassTest, EngineKinds, GuardPredicate, InferredType, ScopeId, Span, TypeConstraint};
 use crate::solver::value::questions::stated::{Stated, TemplateReader};
 
 /// The type a source site states, over the engine's kinds: what a pack's
@@ -108,12 +108,6 @@ impl TypeConstraint {
             payload: WitnessPayload::InferredType(self.inferred_type),
             span: Span { start: at, end: at },
         }
-    }
-}
-
-impl LoaderConfigParam {
-    pub fn stated(variable: String, scope: ScopeId, in_role: String, fallback: StatedType) -> LoaderConfigParam {
-        LoaderConfigParam { variable, scope, in_role, fallback: fallback.into() }
     }
 }
 

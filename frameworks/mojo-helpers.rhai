@@ -50,7 +50,7 @@ fn app_surface_consumers() {
 // variable, or `\&name`. The Lite verb is the same method, bound as a
 // function by mojo-lite's import.
 fn callback_contracts() {
-    let passes = [ #{ ClassName: "Mojolicious::Controller" } ];
+    let passes = [ "Mojolicious::Controller->new" ];
     [
         #{ slot: #{ target: #{ Method: #{ class: "Mojolicious", name: "helper" } }, place: #{ from_start: 1 } },
            passes: passes, when: () },
@@ -257,7 +257,7 @@ fn helper_emissions(m, name, params, name_span, cb) {
             selection_span: name_span,
             params: [],
             is_method: true,
-            return_type: #{ ClassName: first_proxy },
+            return_type: first_proxy + "->new",
             doc: (),
             on_class: app_surface,
             display: "Helper",
@@ -279,7 +279,7 @@ fn helper_emissions(m, name, params, name_span, cb) {
                 selection_span: name_span,
                 params: [],
                 is_method: true,
-                return_type: #{ ClassName: proxy_path },
+                return_type: proxy_path + "->new",
                 doc: (),
                 on_class: owner_class,
                 display: "Helper",

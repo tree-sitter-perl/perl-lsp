@@ -120,7 +120,7 @@ fn overrides() {
            return_type: #{ ByDemand: #{ list: rows, scalar: "Receiver" } },
            reason: "search yields its rows in list context, a same-row resultset in scalar" },
         #{ target: #{ Method: #{ class: rs, name: "search_rs" } },
-           return_type: "Receiver",
+           returns: "$_[0]",
            reason: "search_rs is a same-row resultset in any context" },
         #{ target: #{ Method: #{ class: rs, name: "all" } },
            return_type: #{ ByDemand: #{ list: rows, scalar: #{ Concrete: "Numeric" } } },
@@ -144,13 +144,13 @@ fn overrides() {
            return_type: row,
            reason: "create is the row it inserted" },
         #{ target: #{ Method: #{ class: rs, name: "count" } },
-           return_type: #{ Concrete: "Numeric" },
+           returns: "0",
            reason: "count is a number" },
         #{ target: #{ Method: #{ class: rs, name: "page" } },
-           return_type: "Receiver",
+           returns: "$_[0]",
            reason: "page is a same-row resultset" },
         #{ target: #{ Method: #{ class: rs, name: "slice" } },
-           return_type: "Receiver",
+           returns: "$_[0]",
            reason: "slice is a same-row resultset" },
         #{ target: #{ Method: #{ class: rs, name: "search_literal" } },
            return_type: #{ ByDemand: #{ list: rows, scalar: "Receiver" } },
@@ -159,10 +159,10 @@ fn overrides() {
            return_type: #{ ByDemand: #{ list: rows, scalar: "Receiver" } },
            reason: "search_like is search over a like condition" },
         #{ target: #{ Method: #{ class: rs, name: "as_subselect_rs" } },
-           return_type: "Receiver",
+           returns: "$_[0]",
            reason: "as_subselect_rs is a same-row resultset over this one as a subquery" },
         #{ target: #{ Method: #{ class: rs, name: "reset" } },
-           return_type: "Receiver",
+           returns: "$_[0]",
            reason: "reset rewinds the resultset and returns it" },
         #{ target: #{ Method: #{ class: rs, name: "new_result" } },
            return_type: row,
@@ -180,40 +180,40 @@ fn overrides() {
            return_type: row,
            reason: "update_or_new is the row it updated or a new one" },
         #{ target: #{ Method: #{ class: rs, name: "get_column" } },
-           return_type: #{ ClassName: "DBIx::Class::ResultSetColumn" },
+           returns: "DBIx::Class::ResultSetColumn->new",
            reason: "get_column is a column of the resultset" },
         #{ target: #{ Method: #{ class: rs, name: "count_rs" } },
-           return_type: #{ ClassName: "DBIx::Class::ResultSetColumn" },
+           returns: "DBIx::Class::ResultSetColumn->new",
            reason: "count_rs is the count column of a counting resultset" },
         #{ target: #{ Method: #{ class: rs, name: "pager" } },
-           return_type: #{ ClassName: "DBIx::Class::ResultSet::Pager" },
+           returns: "DBIx::Class::ResultSet::Pager->new",
            reason: "pager is the paged resultset's pager" },
         #{ target: #{ Method: #{ class: rs, name: "update_all" } },
-           return_type: #{ Concrete: "Numeric" },
+           returns: "0",
            reason: "update_all answers 1 once every row is done" },
         #{ target: #{ Method: #{ class: rs, name: "delete_all" } },
-           return_type: #{ Concrete: "Numeric" },
+           returns: "0",
            reason: "delete_all answers 1 once every row is done" },
         #{ target: #{ Method: #{ class: row_class, name: "insert" } },
-           return_type: "Receiver",
+           returns: "$_[0]",
            reason: "insert is the row, now stored" },
         #{ target: #{ Method: #{ class: row_class, name: "update" } },
-           return_type: "Receiver",
+           returns: "$_[0]",
            reason: "update is the row, now updated" },
         #{ target: #{ Method: #{ class: row_class, name: "delete" } },
-           return_type: "Receiver",
+           returns: "$_[0]",
            reason: "delete is the row, now deleted" },
         #{ target: #{ Method: #{ class: row_class, name: "set_columns" } },
-           return_type: "Receiver",
+           returns: "$_[0]",
            reason: "set_columns is the row it set" },
         #{ target: #{ Method: #{ class: row_class, name: "insert_or_update" } },
-           return_type: "Receiver",
+           returns: "$_[0]",
            reason: "insert_or_update is the row after insert or update" },
         #{ target: #{ Method: #{ class: row_class, name: "update_or_insert" } },
-           return_type: "Receiver",
+           returns: "$_[0]",
            reason: "update_or_insert is the row after update or insert" },
         #{ target: #{ Method: #{ class: row_class, name: "copy" } },
-           return_type: "Receiver",
+           returns: "$_[0]",
            reason: "copy is a new row of the same class" },
     ]
 }
@@ -310,12 +310,12 @@ fn on_match(pattern, m) {
         if is_resultset_rel(verb) {
             // The related rows' resultset, the type `resultset('X')` has.
             ret = if names.len() >= 2 {
-                #{ Parametric: #{ ResultSet: #{ base: "DBIx::Class::ResultSet", row: #{ Class: names[1][0] } } } }
+                "DBIx::Class::Schema->resultset('" + names[1][0] + "')"
             } else {
-                #{ ClassName: "DBIx::Class::ResultSet" }
+                "DBIx::Class::ResultSet->new"
             };
         } else if names.len() >= 2 {
-            ret = #{ ClassName: names[1][0] };
+            ret = names[1][0] + "->new";
         }
         out += relationship_method(acc[0], acc[1], ret);
         return out;

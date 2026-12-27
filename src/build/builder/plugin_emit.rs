@@ -325,7 +325,6 @@ impl<'a> Builder<'a> {
                 verb,
                 attr,
                 returns_value,
-                return_via_edge,
                 callable,
             } => {
                 let detail = SymbolDetail::Sub {
@@ -400,13 +399,11 @@ impl<'a> Builder<'a> {
                 // so the per-class slot is populated for class-scoped
                 // synth too. Bridges remain the dispatch mechanism for
                 // plugin namespaces (CLAUDE.md rule #8).
-                use crate::model::witnesses::{Callee, StatedType, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+                use crate::model::witnesses::{Callee, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
                 let payload = if let Some(rt) = return_type {
-                    Some(StatedType::from_plugin(rt).into())
+                    Some(self.plugin_code.value(&rt, target_pkg.as_deref().filter(|_| is_method)).into())
                 } else if let Some(at) = returns_value {
                     Some(WitnessPayload::Edge(WitnessAttachment::Expr(at)))
-                } else if let Some(target) = return_via_edge {
-                    Some(WitnessPayload::Edge(target))
                 } else {
                     // The value is read at query time: whatever callable it
                     // holds there, the method returns what calling it does.
@@ -584,12 +581,13 @@ impl<'a> Builder<'a> {
                 self.symbols.edit(sid, |s| *s.presentation = presentation);
                 if let Some(rt) = return_type {
                     use crate::model::witnesses::{
-                        StatedType, Witness, WitnessAttachment, WitnessSource,
+                        Witness, WitnessAttachment, WitnessSource,
                     };
+                    let payload = self.plugin_code.value(&rt, None).into();
                     self.push_witness(Witness {
                         attachment: WitnessAttachment::Symbol(sid),
                         source: WitnessSource::Plugin(plugin_id),
-                        payload: StatedType::from_plugin(rt).into(),
+                        payload,
                         span,
                     });
                 }
@@ -640,9 +638,6 @@ impl<'a> Builder<'a> {
             plugin::EmitAction::CleanImports { reach, names, span } => {
                 let package = self.import_scope_at(span.start).package().to_string();
                 self.imports.clean(crate::model::file_analysis::ImportClean { package, reach, names, span });
-            }
-            plugin::EmitAction::VarHolds { variable, at, value } => {
-                self.deferred_var_holds.push(DeferredVarHolds { variable, at, value, plugin_id: plugin_id.clone() });
             }
             plugin::EmitAction::SyntheticUse { module, args, imports, span } => {
                 // Route through the same worker `visit_use` uses. Plugin
