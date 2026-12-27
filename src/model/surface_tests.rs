@@ -94,6 +94,9 @@ fn surface_changing_edits_are_unequal() {
     assert_ne!(k, surface(&named.replace("size", "size trim")), "an imported name must change the surface");
     assert_ne!(k, surface(&named.replace("use namespace::clean;", "use namespace::clean -except => 'size';")), "what is cleaned must change the surface");
     assert_eq!(k, surface(&named.replace("use Txt", "\n\nuse Txt")), "a moved line must not");
+    // Two lines may bring one name, and the later one holds it.
+    let two = |first: &str, second: &str| surface(&format!("package K;\nuse {first};\nuse {second};\n1;\n"));
+    assert_ne!(two("E1", "E2"), two("E2", "E1"), "the order of two `use` lines must change the surface");
 
     // How a call ends: a sub that dies turned into one that comes back.
     let dies = "package Acme::W;\nsub fatal { die 'x' }\n1;\n";
