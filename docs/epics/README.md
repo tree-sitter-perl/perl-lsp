@@ -56,14 +56,14 @@ Status as of the 2026-11-19 audit (see "Audit at every release" below).
 |---|---|---|---|---|
 | 1 | [Provider identity — retire the single-winner assumption](01-provider-identity.md) | M | — | A, B.2, E landed; B.1/B.3, C, D open (30 `get_cached` sites) |
 | 2 | [DBIC out of core, phases 2–3](02-dbic-out-of-core.md) | M | — | A landed; B–F open (no `parametric_bases` / `parametric_mints`) |
-| 3 | [Openness — one answer to "is this name real?"](03-openness.md) | M | — | not started |
+| 3 | [Openness — one answer to "is this name real?"](03-openness.md) | M | — | A and B landed |
 | 4 | [Value provenance, tier 1](04-value-provenance.md) | L | — | not started |
 | 6 | [Rename provenance (residual)](06-rename-provenance.md) | S–M | 1 gates Phase B | C's mechanism landed (negative pin owed); A, B open |
 | 7 | [Diagnostic framework: codes, config, SARIF](07-diagnostic-framework.md) | L | after 3's promotions | not started |
 | 8 | [Heatmap residuals: Handlers + plugin-owned reachability](08-heatmap-residuals.md) | M | interlocks with 7 | not started |
 | 9 | [Mojo polish: routes, stash, hooks, chains](09-mojo-polish.md) | L | — | A landed except Lite auto-names; B–E open |
 | 10 | [CLI analysis subcommands + `--migrate`](10-cli-analysis-and-migrate.md) | L | 7/8 for two lint aliases | A.1 landed (`--completion`); rest open |
-| 11 | [Program boundaries + MAIN-1](11-program-boundaries.md) | M | brands-half waits on 4 | not started |
+| 11 | [Program boundaries + MAIN-1](11-program-boundaries.md) | M | brands-half waits on 4 | landed (`adr/program-boundaries.md`); the brands half is left |
 | 13 | [Pack-language ceiling: diagnostics, framework tier, calibration](13-pack-language-ceiling.md) | L | — | A open (PHP real-project corpora only, no pack gold rows) and D open; B's first codes shipped with PHP; C is the PHP arc's framework work, 0.11 |
 | 14 | [The per-file stall — C++ beta → GA](14-per-file-stall.md) | M | — | not started; only `is_context_free_safe` of the ranked fixes landed |
 | 15 | [Query paths at scale — Tier 1 residual](15-query-paths-at-scale.md) | L | 1 interlocks (candidate sets) | open; its 138k board dates from 2026-08-17 |
@@ -100,7 +100,7 @@ residuals, or (d) explicitly out of scope. Nothing is unaccounted for.
 | `prompt-type-inference-residual.md` Parts 3, 4 | Queued after Epic 4 (same engine, QA pulls decide) |
 | `prompt-type-inference-residual.md` Part 5c residuals (prefetch, `join =>` keys) | Queued; natural follow-on to Epic 2 |
 | `prompt-type-inference-residual.md` Part 7 (Rhai reducers) | **Parked**: wants a second concrete consumer beyond route aggregation |
-| Magic tokens, the cst/conventions backlog | **Landed** (Epic 5, retired 2026-11-19): `__PACKAGE__` / `__SUB__` / `__FILE__` / `__LINE__` are expression witnesses (`adr/bag-canonical.md`); the cst seams are `cst::string_value`, `cst::is_positional_receiver`, `FileAnalysis::invocant_text_type`. The raw-CST long tail and the unbuilt `typed_node!` wrappers are a strangler rule in `PARKED.md` |
+| Magic tokens, the cst/conventions backlog | **Landed** (Epic 5, retired 2026-11-19): `__PACKAGE__` / `__SUB__` / `__FILE__` / `__LINE__` are expression witnesses (`adr/bag-canonical.md`); the cst seams are `cst::string_value`, `cst::is_positional_receiver`, `FileAnalysis::written_receiver_type`. The raw-CST long tail and the unbuilt `typed_node!` wrappers are a strangler rule in `PARKED.md` |
 | `prompt-ref-provenance.md` | **Epic 6** — `Ref.folded_from` and override scoping LANDED; the import-list pin, package→file rename and the override negative pin remain |
 | `prompt-cli-tools.md` — diagnostic framework | **Epic 7** |
 | `prompt-config-schema.md` | **Epic 7** (its named forcing function) |
@@ -108,9 +108,8 @@ residuals, or (d) explicitly out of scope. Nothing is unaccounted for.
 | `prompt-mojo-todo.md` | **Epic 9** (route names + `url_for` landed; Lite auto-names remain) |
 | `prompt-cli-tools.md` — analysis subcommands + `--migrate` | **Epic 10** |
 | `prompt-entrypoint-analysis.md` | **Epic 11** (brands-half stays parked) |
-| `open-problems.md` §"`main::` aggregation across `require`" | **Epic 11** (phase C) |
 | Type::Tiny check-guards | **Landed** (Epic 12, retired 2026-11-19): `type_check_functions` / `type_check_methods` in `frameworks/type-tiny.rhai`, the import-scoped name gate and `Maybe[T]` → `Optional<T>` (`adr/type-constraints.md`); `completion-typetiny-imported-blessed` is `gold`. Residuals (coercions, `Enum`/`Dict`/`Tuple`, `ArrayRef[T]` elements) are in `PARKED.md` |
-| `open-problems.md` §"Cross-file `ClassIsa`-trigger emissions" | **LANDED** — `plugin.gated_emissions` + `class_isa_prefix` + `enrichment::apply_gated_emissions`; the doc section is stale and Epic 3 Phase A retires it |
+| `open-problems.md` §"Cross-file `ClassIsa`-trigger emissions" | **LANDED** — `plugin.gated_emissions` + `class_descends_from` + `enrichment::apply_gated_emissions`; the doc section is stale and Epic 3 Phase A retires it |
 | `prompt-enrichment-inheritance-residual.md` | Landed with the above; only the `ClassIsa`/`param_types` applicability matrix rows remain, verified in **Epic 3** |
 | `prompt-helper-consumption.md` | Phases 1–2 landed (`helper-not-loaded`); phase 3 (per-app surfaces) **parked** with instance brands |
 | `prompt-long-distance.md` | Landed; open-world caller gather **parked** on Epic 3's enumerability witness |

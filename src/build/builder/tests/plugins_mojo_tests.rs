@@ -251,7 +251,7 @@ sub run {
                 name: "ready".to_string(),
                 qualifier: None,
             },
-            method_classes: Vec::new(), scope: crate::index::resolve::OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+            method_classes: Default::default(), scope: crate::index::resolve::OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), main_of: None, bare_constant: false, member_kind: None,
         },
         RoleMask::EDITABLE,
     );
@@ -314,8 +314,8 @@ $app->helper(current_user => sub {
     let helper = helpers[0];
     assert_eq!(
         helper.package.as_deref(),
-        Some(crate::model::file_analysis::APP_SURFACE_CLASS),
-        "canonical home is the fictional app surface"
+        Some("mojo-app rail"),
+        "canonical home is the app's rail"
     );
 
     if let SymbolDetail::Sub { params, .. } = &helper.detail {
@@ -337,7 +337,7 @@ $app->helper(current_user => sub {
     );
 
     // The PluginNamespace owns the bridge visibility: a SINGLE bridge
-    // to the fictional app surface (docs/adr/plugin-system.md). The
+    // to the app's rail (docs/adr/plugin-system.md). The
     // consumer classes reach it via the synthetic-parent edge in core,
     // not via a per-helper bridge list.
     let ns = fa
@@ -345,15 +345,10 @@ $app->helper(current_user => sub {
         .iter()
         .find(|n| n.plugin_id == "mojo-helpers" && n.entities.contains(&helper.id))
         .expect("helper belongs to a mojo-helpers namespace");
-    let bridge_classes: std::collections::HashSet<&str> = ns
-        .bridges
-        .iter()
-        .map(|Bridge::Class(c)| c.as_str())
-        .collect();
     assert_eq!(
-        bridge_classes,
-        std::iter::once(crate::model::file_analysis::APP_SURFACE_CLASS).collect(),
-        "namespace bridges ONLY the app surface — open consumer set lives in core"
+        ns.bridges,
+        [crate::model::file_analysis::Home::Rail("mojo-app".into())],
+        "namespace bridges ONLY the app's rail: `rails()` says which classes reach it"
     );
 
     // The synthetic-ancestor edge: the helper resolves from BOTH the
@@ -365,7 +360,7 @@ $app->helper(current_user => sub {
             Some(crate::model::file_analysis::MethodResolution::Local { sym_id, .. }) => {
                 assert_eq!(
                     sym_id, helper.id,
-                    "{consumer}->current_user must resolve to the helper via the app surface"
+                    "{consumer}->current_user must resolve to the helper via the app's rail"
                 );
             }
             other => panic!(
@@ -520,7 +515,7 @@ $app->helper('thing.there' => sub { my ($c, $arg_b) = @_; });
 "#;
     let fa = build_fa(src);
 
-    // Exactly one `thing` method on the app surface (the chain root's
+    // Exactly one `thing` method on the app's rail (the chain root's
     // home; consumer classes reach it via the synthetic-parent edge),
     // despite two dotted helpers sharing that prefix.
     let thing_syms: Vec<&Symbol> = fa
@@ -529,7 +524,7 @@ $app->helper('thing.there' => sub { my ($c, $arg_b) = @_; });
         .filter(|s| {
             s.name == "thing"
                 && s.kind == SymKind::Method
-                && s.package.as_deref() == Some(crate::model::file_analysis::APP_SURFACE_CLASS)
+                && s.package.as_deref() == Some("mojo-app rail")
         })
         .collect();
     assert_eq!(
@@ -596,9 +591,9 @@ $app->helper('admin.users.purge' => sub { my ($c, $force) = @_; });
         .find(|s| {
             s.name == "admin"
                 && s.kind == SymKind::Method
-                && s.package.as_deref() == Some(crate::model::file_analysis::APP_SURFACE_CLASS)
+                && s.package.as_deref() == Some("mojo-app rail")
         })
-        .expect("admin on app surface (chain root)");
+        .expect("admin on app's rail (chain root)");
     let users = fa
         .symbols()
         .iter()
@@ -1503,22 +1498,22 @@ use parent 'Mojolicious::Controller';
     idx.register_workspace_module(std::path::PathBuf::from("/tmp/MyApp.pm"), lite_fa.clone());
 
     // bridges_index knows MyApp.pm declares a namespace bridged to the
-    // app surface (mojo-helpers' app namespace).
-    let mods = idx.modules_bridging_to(crate::model::file_analysis::APP_SURFACE_CLASS);
+    // app's rail (mojo-helpers' app namespace).
+    let mods = idx.modules_bridging_to("mojo-app rail");
     assert!(
         mods.iter().any(|m| m == "MyApp"),
-        "MyApp module should be listed as bridged to the app surface; got: {:?}",
+        "MyApp module should be listed as bridged to the app's rail; got: {:?}",
         mods
     );
 
     // Completion on MyApp::Controller::Home inheriting from
     // Mojolicious::Controller should walk up to the controller, cross
-    // the synthetic-parent edge to the app surface, and find `greet`.
+    // the rail, and find `greet`.
     let candidates = ctrl_fa.complete_methods_for_class("MyApp::Controller::Home", Some(&idx));
     let labels: Vec<&str> = candidates.iter().map(|c| c.label.as_str()).collect();
     assert!(
         labels.contains(&"greet"),
-        "helper `greet` on the app surface in MyApp.pm should complete on \
+        "helper `greet` on the app's rail in MyApp.pm should complete on \
              controller subclasses via the synthetic-parent edge; got: {:?}",
         labels
     );
@@ -1526,7 +1521,7 @@ use parent 'Mojolicious::Controller';
 
 /// mojo-helpers cross-file: when a Lite script registers a helper
 /// `greet`, the resulting Method symbol's `package` is the fictional
-/// app surface. Any consumer file — controller subclass, the app, or
+/// app's rail. Any consumer file — controller subclass, the app, or
 /// otherwise — finds it via the standard workspace walk + the
 /// synthetic-parent edge, without a single mojo-helpers-aware line in
 /// the consumer-side code path.
@@ -1550,21 +1545,21 @@ app->helper(greet => sub {
         .expect("helper must emit a Method named greet");
     assert_eq!(
         greet.package.as_deref(),
-        Some(crate::model::file_analysis::APP_SURFACE_CLASS),
-        "helper Method is packaged on the app surface; the synthetic-parent \
+        Some("mojo-app rail"),
+        "helper Method is packaged on the app's rail; the synthetic-parent \
              edge lets every consumer class pick it up via the inheritance walk"
     );
     assert!(matches!(&greet.namespace, Namespace::Framework { id } if id == "mojo-helpers"));
 }
 
-/// Synthetic-ancestor app surface (docs/adr/plugin-system.md): a helper
+/// The app's rail (docs/adr/plugin-system.md): a helper
 /// that returns a concrete class resolves its RETURN type identically
 /// from the app, the controller, AND a user-written app subclass —
 /// proving the single bridge target + synthetic-parent edge composes with
 /// the Member type-resolution walk and that subclasses inherit the
 /// surface for free.
 #[test]
-fn plugin_mojo_helpers_return_type_via_app_surface() {
+fn plugin_mojo_helpers_return_type_via_the_apps_rail() {
     let src = r#"
 package MyApp;
 use Mojolicious::Lite;
@@ -1585,18 +1580,18 @@ $app->helper(model => sub { my ($c) = @_; return MyApp::Model->new; });
         assert_eq!(
             rt,
             Some(crate::model::file_analysis::InferredType::ClassName("MyApp::Model".into())),
-            "`{class}->model` must return MyApp::Model via the app surface; got {rt:?}",
+            "`{class}->model` must return MyApp::Model via the app's rail; got {rt:?}",
         );
     }
 }
 
-/// App surface (docs/adr/plugin-system.md): `$app->minion->enqueue`
+/// The app's rail (docs/adr/plugin-system.md): `$app->minion->enqueue`
 /// resolves once `$app` is typed. The `minion` helper (return type a
 /// Minion subclass) is reached from the locally-typed `$app` via the app
 /// surface; enrichment then resolves the `->enqueue` receiver and promotes
 /// the dispatch. Proves the surface composes with dispatch-verb promotion.
 #[test]
-fn plugin_app_surface_minion_enqueue_resolves_when_app_typed() {
+fn plugin_minion_enqueue_resolves_when_app_typed() {
     use crate::model::file_analysis::HandlerOwner;
     use std::path::PathBuf;
     let idx = crate::index::module_index::ModuleIndex::new_for_test();
@@ -1607,7 +1602,7 @@ fn plugin_app_surface_minion_enqueue_resolves_when_app_typed() {
 
     // `$app` is locally typed (Mojolicious->new); the `minion` helper
     // returns an Acme::Minion. `$app->minion` reaches the helper via the
-    // synthetic app-surface edge, so its return type is Acme::Minion.
+    // rail, so its return type is Acme::Minion.
     let mut fa = build_fa(
         "package MyApp;\nuse Mojolicious::Lite;\n\
          my $app = Mojolicious->new;\n\
@@ -2590,4 +2585,33 @@ sub setup {
 "#;
     let fa = build_fa(src);
     assert_eq!(first_param_type(&fa, "$job", 6, 8), Some(InferredType::Unknown));
+}
+
+/// `var` at the start of `row` of a class of emitters whose method `f`
+/// holds `body`, from row 3 on.
+fn in_emitter(body: &str, var: &str, row: usize) -> Option<String> {
+    let fa = build_fa(&format!("package Shop;\nuse parent 'Mojo::EventEmitter';\nsub f {{ my $job = shift;\n{body}\n}}\n1;\n"));
+    fa.inferred_type_via_bag(var, Point::new(row, 0)).as_ref().map(crate::model::file_analysis::format_inferred_type)
+}
+
+#[test]
+fn an_emitter_passes_itself_to_a_handler_held_in_a_variable() {
+    let body = "my $done = sub { my ($e) = @_;\n1 };\n$job->on(done => $done);";
+    assert_eq!(in_emitter(body, "$e", 4).as_deref(), Some("Shop"));
+}
+
+#[test]
+fn a_handlers_parameter_named_as_the_emitter_is_its_own() {
+    // The handler's `$job` was taken for the outer one, which then held
+    // only itself: every use of it read as one that never runs.
+    let body = "my $done = sub { my ($job) = @_;\n1 };\n$job->on(done => $done);\n1;";
+    assert_eq!(in_emitter(body, "$job", 4).as_deref(), Some("Shop"));
+    assert_eq!(in_emitter(body, "$job", 6).as_deref(), Some("Shop"));
+}
+
+#[test]
+fn a_method_named_on_of_another_class_passes_nothing_known() {
+    let fa = build_fa("package Lamp;\nsub on { }\npackage main;\nmy $lamp = bless {}, 'Lamp';\n$lamp->on(dusk => sub { my ($e) = @_;\n1 });\n");
+    let e = fa.inferred_type_via_bag("$e", Point::new(5, 0)).as_ref().map(crate::model::file_analysis::format_inferred_type);
+    assert_eq!(e.as_deref(), Some("unknown"));
 }

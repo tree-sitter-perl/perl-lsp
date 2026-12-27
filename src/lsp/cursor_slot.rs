@@ -17,7 +17,7 @@
 use tree_sitter::{Point, Tree};
 
 use crate::lsp::cursor_context::{self, CursorContext};
-use crate::model::file_analysis::{CrossFileLookup, FileAnalysis, InferredType, MemberOp, Span};
+use crate::model::file_analysis::{CrossFileLookup, FileAnalysis, InferredType, MemberOp, Span, WrittenReceiver};
 
 /// A call/method context enclosing the cursor — Perl only; pack languages
 /// have no call/arg-position slot today (no sig-help for them). Alias of
@@ -25,18 +25,16 @@ use crate::model::file_analysis::{CrossFileLookup, FileAnalysis, InferredType, M
 /// carries it directly rather than re-shaping the same fields twice.
 pub type CalleeCtx = cursor_context::CallContext;
 
-/// The receiver of a `Slot::Member` — its resolved type, source text when
-/// the detector captured one (Perl always does; the pack sentinel
-/// resolves a span, not text, so this is `None` there), and — pack
+/// The receiver of a `Slot::Member` — its resolved type, how it is written
+/// (Perl's detector says; the pack sentinel resolves it itself, so this is
+/// `None` there), and — pack
 /// languages only — the single-token `.`/`->` operator-swap fix a
 /// mismatched pointer depth wants. Perl's `->` is always correct, so
 /// `op_fix` is always `None` there.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReceiverCtx {
     pub receiver_type: Option<InferredType>,
-    pub receiver_text: Option<String>,
-    /// Where that text starts: where a receiver known by it alone is read.
-    pub receiver_start: Option<tree_sitter::Point>,
+    pub written: Option<WrittenReceiver>,
     pub op_fix: Option<(Span, String)>,
     /// What the operator reaches (`None`: every namespace), and the words
     /// it may be followed by that name no member (php's `Foo::class`).
@@ -197,7 +195,7 @@ impl Slot {
         // What the slot takes whichever sub the call dispatches to: the join of
         // each one's param type.
         let types: Vec<_> = analysis
-            .signatures_for_call(&c.name, c.is_method, c.invocant.as_deref(), c.invocant_point(point), module_index)
+            .signatures_for_call(&c.name, c.is_method, c.receiver.as_ref(), point, module_index)
             .iter()
             .filter(|sig| sig.params.get(*index).is_some_and(|p| !p.is_invocant()))
             .filter_map(|sig| analysis.taken_type(sig, *index, module_index))
@@ -236,7 +234,7 @@ pub fn detect_slot(
     language: &str,
     path: Option<&std::path::Path>,
     module_index: Option<&dyn CrossFileLookup>,
-    held: Option<&crate::build::cursor_sentinel::HeldCallee>,
+    doc: Option<&crate::build::cursor_sentinel::DocCursor>,
 ) -> DetectedSlot {
     let reg = crate::build::language_driver::LanguageRegistry::compiled();
     let cursor = crate::build::cursor_sentinel::point_to_byte(source, point);
@@ -254,18 +252,20 @@ pub fn detect_slot(
         return bare_identifier();
     };
     let mut parser = driver.make_parser();
-    let completed = |patched: &str| driver.analyze_with_path(patched, path);
+    // A keystroke never waits for a cold include gather; the document's own
+    // rebuild makes the same bargain (`spawn_debounced_rebuild`).
+    let completed =
+        |patched: &str| crate::build::cpp_reparse::gathering_cached_only(|| driver.analyze_with_path(patched, path));
     // One sentinel reparse serves every arm that reads the finished buffer.
     let sp = crate::build::cursor_sentinel::sentinel_parse(&mut parser, &lang_pack, source, tree, cursor);
     if let Some(ctx) = sp.as_ref().and_then(|sp| {
-        crate::build::cursor_sentinel::member_completion_ctx(sp, &lang_pack, analysis, module_index, &completed)
+        crate::build::cursor_sentinel::member_completion_ctx(sp, &lang_pack, analysis, module_index, &completed, doc)
     }) {
         return DetectedSlot {
             slot: Slot::Member {
                 receiver: ReceiverCtx {
                     receiver_type: ctx.receiver_type,
-                    receiver_text: None,
-                    receiver_start: None,
+                    written: None,
                     op_fix: ctx.op_fix,
                     offers: ctx.offers,
                     words: ctx.words,
@@ -299,7 +299,7 @@ pub fn detect_slot(
     // identifier universe still answers, the callee's named inputs join it.
     if let Some(labels) = sp
         .as_ref()
-        .and_then(|sp| crate::build::cursor_sentinel::call_labels(sp, &lang_pack, analysis, module_index, &completed, held))
+        .and_then(|sp| crate::build::cursor_sentinel::call_labels(sp, &lang_pack, analysis, module_index, &completed, doc))
     {
         return DetectedSlot {
             slot: Slot::Label { prefix: identifier_prefix(source, cursor).to_string(), labels },
@@ -348,12 +348,11 @@ fn slot_from_cursor_context(ctx: CursorContext, typed: &str) -> DetectedSlot {
         CursorContext::Variable { sigil, prefix, declaring, replaces } => {
             (Slot::Variable { sigil, prefix, declaring, replaces }, DetectorArm::Variable)
         }
-        CursorContext::Method { invocant_type, invocant_text, invocant_start } => (
+        CursorContext::Method { invocant_type, receiver } => (
             Slot::Member {
                 receiver: ReceiverCtx {
                     receiver_type: invocant_type,
-                    receiver_text: Some(invocant_text),
-                    receiver_start: Some(invocant_start),
+                    written: Some(receiver),
                     op_fix: None,
                     offers: None,
                     words: Vec::new(),

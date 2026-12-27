@@ -189,16 +189,16 @@ impl<'a> CandidateSet<'a> {
     }
 
     /// typeHierarchy/supertypes: the DIRECT parents of the class at the
-    /// cursor — one `GraphView` level over the same `INHERITS | APP_SURFACE`
+    /// cursor — one `GraphView` level over the same `INHERITS | RAIL`
     /// mask every full-MRO walk passes (the client recurses per level).
-    /// Parents whose definition can't be located (the synthetic app-surface
-    /// class, an uninstalled module) mint no item: honest miss, not a guess.
+    /// Parents whose definition can't be located (a rail, an
+    /// uninstalled module) mint no item: honest miss, not a guess.
     pub fn supertypes(&self) -> Vec<HierarchyItem> {
         let Some(class) = self.cursor_class() else {
             return Vec::new();
         };
         self.direct_edges(&class, crate::model::graph::EdgeKindMask::INHERITS
-            | crate::model::graph::EdgeKindMask::APP_SURFACE)
+            | crate::model::graph::EdgeKindMask::RAIL)
     }
 
     /// typeHierarchy/subtypes: the DIRECT children — one level of the same

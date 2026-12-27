@@ -197,6 +197,11 @@ This collapses a third shape into the same attachment family.
 Anon-closures with arity arms dispatch through their `Symbol`
 edge exactly like named subs.
 
+A value travels to other files and a `SymbolId` counts within one, so
+the value holds the sub as `HeldSub`: the id with a mark of the file's
+source. Only that file's bag hands the id out (`WitnessBag::here`);
+in any other file, calling the value has no known type.
+
 ## One evaluator across every call shape
 
 A parametric flavor's projections are a property of the type:
@@ -217,6 +222,35 @@ shape uniformity:
 - `\&MyRS::find; $cb->($rs, ...)` projects through `RowOf`.
 - `$obj->$cb()` routes through the CodeRef edge with the right
   receiver substitution.
+
+## Who answers a bare call
+
+`foo()` with no `sub foo` in the file is stated as `Callee::Bare { package,
+name }`: which package it is written in is a fact, whose sub it is only the
+index knows. The read asks in Perl's order (`BagContext::declarer_of`): the
+file's own `use` lines, the last one that brings the name first; then the
+package itself, where another file declares the sub; then a `use` line of
+another file that fills the package. The package found is followed to the one
+that declares the sub, and that sub answers. What the call returns and how it
+ends (`die`, `exit`) are read from the same sub.
+
+When nothing says whose sub it is, the read takes the answer of a module that
+exports the name, which is a guess. A `main` that a loaded file shares is one
+such case: the read has the asker's index but not the asker's program.
+
+A word before an arrow (`mk->go`) and a name written with its package
+(`Foo::mk()`, `Foo::mk->go`) never take that guess. Both are `Callee::Package
+{ package, name }`, the package being the one written or the one the word is
+in, and both are read through one lookup (`registry.rs::package_sub`): the
+package's own sub, never a parent's, else the one a `use` brings it. When the
+package has none, a word before an arrow is the class it spells. The editor
+asks the same lookup of a receiver at the cursor (`query_package_sub`).
+
+A word the file itself says is a class (a package it declares, a qualified
+module it loads, a parent it names) is stated as the class and not asked
+about: the question would stay open in every stored answer that reads it. A
+module of one word is asked about, because it may export a sub of its own
+name (`use boolean; boolean->isTrue`).
 
 ## Parameters
 
@@ -250,6 +284,27 @@ states, exactly as before.
   bound call (`registry.rs::passed_window`) only when the window's scope
   is owned by the bound callable; otherwise it stays unresolved and the
   stated `Sequence` answers.
+- **A pack states the binding per parameter.** PHP and Python have no
+  window, so each parameter's declaration carries a
+  `WitnessPayload::Parameter { callable, takes, default }` on its variable,
+  minted from the signature's `ParamInfo`s (`skeleton.rs::parameters`).
+  `Takes` is one value (by place, by name, or either), the places from one
+  on (`...$rest`, `*xs`), or the names no other parameter takes (`**kw`).
+  The registry opens it against the bound call exactly as it does `Passed`,
+  and `CallArgs::given` has three answers: the value, nothing (the default
+  stands), or untold (an unmeasured spread may fill it), which types
+  nothing. The receiver is no parameter here: it is the call's receiver.
+  A call known to pass nothing binds too (`f()` holds each default), which
+  a question asked by name alone does not.
+- **A named value rides past the places.** `PassedArgs` holds the values by
+  place, then those by name in the order of the names, and `PassedAs` says
+  which is which, so two calls that write their names in another order share
+  an answer and a name never counts toward the arity. A spread fills places,
+  names or whichever its keys say (`Unpacked`); one whose keys are not all
+  proven leaves both open.
+  What a file answers is told to other files by place, so its surface says
+  which place each name fills (`MethodSurface::names`), and asks once with
+  nothing passed where a parameter has a default (`edge_systems::Shapes`).
 - **Method index rule.** A call passes `[receiver?] ++ args`. Under a
   receiver, the window's stated head (`known`: the `FirstParam` a method
   is minted with) stands for slot 0 — receiver handling is unchanged —
@@ -306,7 +361,9 @@ states, exactly as before.
     take in the inner ones (`round_sound`) and false otherwise
     (`round_wrong`), and the top is always sound (`top_sound`).
 - **Limits.** A closure reading its outer sub's parameter does not get the
-  outer call's arguments: the call binds the closure. Slurpy signature
+  outer call's arguments: the call binds the closure. A pack's call through a
+  value (`$fn(new A())`, a lambda in a variable) has no type at all, so its
+  parameters are never asked (`TODO(callable-values)`). Slurpy signature
   parameters (`@rest`, `%opts`) are not minted (`TODO(slurpy-parameter)`:
   a `Tail` read of `@_`), nor is a write that reaches the caller's
   variable through an element of `@_`.

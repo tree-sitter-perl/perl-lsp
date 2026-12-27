@@ -18,6 +18,7 @@
 fn id() { "mojo-routes" }
 
 fn api() { 2 }
+fn language() { "perl" }
 
 // Mojo's `Mojo::Util::camelize`, the convention that turns a route
 // controller TOKEN into a class-name tail: `-` segments become `::`,
@@ -48,8 +49,8 @@ fn triggers() {
     [
         #{ UsesModule: "Mojolicious::Lite" },
         #{ UsesModule: "Mojolicious" },
-        #{ ClassIsa: "Mojolicious" },
-        #{ ClassIsa: "Mojolicious::Controller" },
+        // Apps, controllers, plugins and commands all reach routes.
+        #{ ClassUnder: "Mojolicious" },
     ]
 }
 
@@ -81,7 +82,7 @@ fn triggers() {
 fn route_method_override(class, name, return_class, reason) {
     #{
         target: #{ Method: #{ class: class, name: name }},
-        return_type: #{ ClassName: return_class },
+        returns: return_class + "->new",
         reason: reason,
     }
 }
@@ -102,12 +103,11 @@ fn overrides() {
     // On a Route the verbs return the receiver (`$self` for `to`, a child
     // for the rest), marks included: a child inherits its parent's
     // defaults by carrying its brand. The router is the unbranded root,
-    // so its verbs hand back a plain Route. `ReceiverOr` keeps the
-    // receiver-less call (the lite `under(...)` import) typed as Route.
+    // so its verbs hand back a plain Route.
     for v in route_verbs {
         out += #{
             target: #{ Method: #{ class: "Mojolicious::Routes::Route", name: v }},
-            return_type: #{ ReceiverOr: #{ ClassName: "Mojolicious::Routes::Route" } },
+            returns: "$_[0]",
             reason: reason,
         };
         out += route_method_override("Mojolicious::Routes", v, "Mojolicious::Routes::Route", reason);
@@ -157,30 +157,29 @@ fn overrides() {
 }
 
 // `register($self, $app, $conf)` — the contract method every
-// Mojolicious plugin implements; the framework passes the app. $conf's
-// call-site shape is future work (long-distance param typing).
+// Mojolicious plugin implements; the framework passes the app, and the
+// config the load was given.
 // `$app->plugin('X')` LOADS X — recognized core-side, trigger-
 // independently (the cascade is in Mojolicious::Plugin files no Mojo
-// trigger matches). A load holds until its receiver isa receiver_class,
+// trigger matches). A load holds until its receiver isa the slot's class,
 // read at query time.
 fn load_verbs() {
     [
-        #{ verb: "plugin", receiver_class: "Mojolicious", name_arg_index: 0, namespace: "Mojolicious::Plugin" },
+        #{ slot: #{ target: #{ Method: #{ class: "Mojolicious", name: "plugin" } }, place: #{ from_start: 0 } },
+           namespace: "Mojolicious::Plugin",
+           config_to: #{ target: #{ Method: #{ class: "Mojolicious::Plugin", name: "register" } }, place: #{ from_start: 1 } } },
         // A full app's generated script: `Mojolicious::Commands->start_app('MyApp')`.
-        #{ verb: "start_app", receiver_class: "Mojolicious::Commands", name_arg_index: 0 },
+        #{ slot: #{ target: #{ Method: #{ class: "Mojolicious::Commands", name: "start_app" } }, place: #{ from_start: 0 } } },
     ]
 }
 
 fn param_types() {
     [
-        #{ method: "register", in_role: "Mojolicious::Plugin", param: 1,
-           type_class: "Mojolicious" },
-        // $conf: typed from whatever the loader call passed
-        // (`plugin 'X', {...}` — the PluginLoad fact carries the arg
-        // span). HashRef is the no-caller static fallback;
-        // structure-dominates-rep prefers the gathered shape.
-        #{ method: "register", in_role: "Mojolicious::Plugin", param: 2,
-           type_class: "HashRef", from_loader_config: true },
+        #{ method: "register", in_role: "Mojolicious::Plugin", param: #{ from_start: 1 },
+           type: "Mojolicious->new" },
+        // $conf, where no load says what it passes (`config_to`).
+        #{ method: "register", in_role: "Mojolicious::Plugin", param: #{ from_start: 2 },
+           type: "\\%Mojolicious::config" },
     ]
 }
 
@@ -219,16 +218,13 @@ fn route_emissions(action, written, at, span, current_package, verb) {
     // (a) cross-file method reference. The controller is a route TOKEN
     // (`'users'`, `'integrations-ads_api'`), not a Perl receiver; its
     // camelized class-name tail is the `controller_class` mark, matched
-    // by `::`-tail (`bridged: "tail"`): the token drops the controller
+    // by `::`-tail (`match_mode: "tail"`): the token drops the controller
     // namespace, so an exact match wouldn't find it.
     items += #{
         MethodCallRef: #{
             method_name: action,
-            invocant: "",
-            invocant_mark: #{ at: at, key: "controller_class" },
+            receiver: #{ Mark: #{ at: at, key: "controller_class", match_mode: "tail" } },
             span: span,
-            invocant_span: (),
-            bridged: "tail",
         }
     };
 
@@ -440,9 +436,9 @@ fn patterns() {
   arguments: (_) @args
 ) @call
 `,
-            bind_args: #{ of: "args", names: ["name"] },
+            bind_args: #{ of: "args", names: #{ name: #{ from_start: 0 } } },
             projections: #{
-                name: ["str", "content_span"],
+                name: ["strs", "content_span"],
             },
             expect: [
                 #{ src: "$app->plugin('Minion');", matches: 1 },
@@ -462,9 +458,9 @@ fn patterns() {
 ) @call
 `,
             // `->name` with more than one argument is not the route's name.
-            bind_args: #{ of: "args", names: ["rname", "more"] },
+            bind_args: #{ of: "args", names: #{ rname: #{ from_start: 0 }, more: #{ from_start: 1 } } },
             projections: #{
-                rname: ["str", "content_span"],
+                rname: ["strs", "content_span"],
             },
             expect: [
                 #{ src: "$r->get('/x')->name('users_list');", matches: 1 },
@@ -495,19 +491,18 @@ fn on_match(pattern, m) {
     if pattern == "plugin_load" {
         let name_cap = m.captures.name;
         if name_cap == () { return out; }
-        let name = name_cap.str;
-        if name == () || name == "" { return out; }
         let span = name_cap.content_span;
         if span == () { span = name_cap.span; }
-        out += #{
-            MethodCallRef: #{
-                method_name: "register",
-                invocant: camelize(name),
-                span: span,
-                invocant_span: (),
-                bridged: "tail",
-            }
-        };
+        for name in name_cap.strs {
+            if name == "" { continue; }
+            out += #{
+                MethodCallRef: #{
+                    method_name: "register",
+                    receiver: #{ Bridged: #{ token: camelize(name), match_mode: "tail" } },
+                    span: span,
+                }
+            };
+        }
         // The load itself — what the resolver fetches and the
         // entrypoint lint reads — is recorded core-side, trigger-
         // independently, from `load_verbs()` (`Builder::record_plugin_loads`):
@@ -520,8 +515,6 @@ fn on_match(pattern, m) {
     let name_cap = m.captures.rname;
     if m.captures.more != () { return out; }
     if name_cap == () { return out; }
-    let name = name_cap.str;
-    if name == () || name == "" { return out; }
     // Use the string_content span — captured from the `string_content`
     // tree node, so it's already quote-free regardless of literal
     // flavor (`'x'`, `"x"`, `q{x}`, `qq!x!`, heredoc). `content_span`
@@ -529,7 +522,10 @@ fn on_match(pattern, m) {
     // back to full span in that case.
     let inner_span = name_cap.content_span;
     if inner_span == () { inner_span = name_cap.span; }
-    emit_route_name(m, name, inner_span)
+    for name in name_cap.strs {
+        if name != "" { out += emit_route_name(m, name, inner_span); }
+    }
+    out
 }
 
 fn to_route_emissions(m) {

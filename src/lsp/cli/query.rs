@@ -216,7 +216,7 @@ fn cli_open_document(file: &str, idx: &module_index::ModuleIndex) -> Result<docu
         return tphase!("Document::new_routed", document::Document::new_routed(text, driver, Some(std::path::PathBuf::from(file))))
             .ok_or_else(|| format!("Parse failed: {}", file));
     }
-    let mut doc = tphase!("Document::new (parse+build)", document::Document::new(text))
+    let mut doc = tphase!("Document::new (parse+build)", document::Document::new(text, Some(std::path::PathBuf::from(file))))
         .ok_or_else(|| format!("Parse failed: {}", file))?;
     tphase!("enrich_imported_types", std::sync::Arc::make_mut(&mut doc.analysis).enrich_imported_types_with_keys(Some(idx)));
     Ok(doc)
@@ -279,7 +279,7 @@ impl<'a> ScopedOpenDoc<'a> {
             baseline_surface: None,
             path: Some(path.to_path_buf()),
             canonical_path: Default::default(),
-            held_callee: Default::default(),
+            cursor: Default::default(),
         };
         ws.insert_open(url.clone(), doc);
         let key = ws.key_of(&url);
@@ -598,7 +598,7 @@ fn run_one(
                 let canon = doc.path.as_ref().map(CanonicalPath::resolve);
                 tphase!("completion_items", backend::pack_completion(
                     ws, &doc.analysis, &doc.text, &doc.tree, point, doc.language,
-                    canon.as_ref(), idx, Some(&doc.held_callee),
+                    canon.as_ref(), idx, Some(&doc.cursor),
                     symbols::MethodTypes::InList))
             } else {
                 tphase!("completion_items", symbols::completion_items(
@@ -1423,8 +1423,8 @@ pub(crate) fn cli_dump_package(root: &str, package_name: &str) {
     };
 
     // The enrichment overlay (R4): the same derived, fingerprint-keyed
-    // enriched copy the diagnostics sweep reads — imported return types
-    // visible, shared Arc untouched. Degrade to the whole view when the
+    // enriched copy the diagnostics sweep reads,
+    // shared Arc untouched. Degrade to the whole view when the
     // overlay declines (cycle guard).
     let analysis = module_index.enriched_snapshot(&cached).unwrap_or_else(|| {
         // Overlay declined (serde break / byte-cap giant / cycle taint):
@@ -1448,6 +1448,7 @@ pub(crate) fn cli_dump_package(root: &str, package_name: &str) {
         .collect();
     subs.sort_by_key(|s| (s.span.start.row, s.span.start.column));
 
+    let open: Vec<String> = analysis.open_causes(package_name, Some(&module_index)).iter().map(|c| c.to_string()).collect();
     let framework = analysis.package_framework(package_name).map(|f| format!("{:?}", f));
 
     let mut sub_entries = Vec::with_capacity(subs.len());
@@ -1583,7 +1584,7 @@ pub(crate) fn cli_dump_package(root: &str, package_name: &str) {
               for w in analysis.witnesses.iter_attachment(&WitnessAttachment::Place(Box::new(place.clone()))) {
                 if !matches!(
                     w.payload,
-                    WitnessPayload::InferredType(_) | WitnessPayload::Edge(_) | WitnessPayload::Projected { .. }
+                    WitnessPayload::InferredType(_) | WitnessPayload::OverInvocant(_) | WitnessPayload::Edge(_) | WitnessPayload::Projected { .. }
                 ) {
                     continue;
                 }
@@ -1674,6 +1675,8 @@ pub(crate) fn cli_dump_package(root: &str, package_name: &str) {
         "package": package_name,
         "file": path,
         "framework": framework,
+        // Why a name of this package that nothing declares is not reported.
+        "open": open,
         "parents": parents,
         "total_witnesses_in_file": analysis.witnesses.len(),
         "subs": sub_entries,

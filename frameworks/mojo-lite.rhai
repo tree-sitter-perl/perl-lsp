@@ -21,6 +21,7 @@
 fn id() { "mojo-lite" }
 
 fn api() { 2 }
+fn language() { "perl" }
 
 fn triggers() {
     [
@@ -111,7 +112,7 @@ fn on_use(ctx) {
             },
             display: "Function",
             hide_in_outline: true,
-            return_type: #{ ClassName: "Mojolicious" },
+            return_type: "Mojolicious->new",
         }
     };
 
@@ -195,7 +196,7 @@ fn callback_contracts() {
     for verb in ["get", "post", "put", "patch", "options", "any", "under", "websocket", "delete"] {
         out += #{
             slot: #{ target: #{ Sub: #{ "package": "Mojolicious::Routes::Route", name: verb } }, place: #{ any: true } },
-            passes: [ #{ ClassName: "Mojolicious::Controller" } ],
+            passes: [ "Mojolicious::Controller->new" ],
             when: (),
         };
     }
@@ -224,9 +225,9 @@ fn patterns() {
 ]
 (#eq? @verb "plugin"))
 `,
-            bind_args: #{ of: "args", names: ["name", "config"] },
+            bind_args: #{ of: "args", names: #{ name: #{ from_start: 0 }, config: #{ from_start: 1 } } },
             projections: #{
-                name: ["str", "strs", "content_span"],
+                name: ["strs", "content_span"],
             },
             expect: [
                 #{ src: "plugin 'Minion';", matches: 1, captures: #{ name: "'Minion'" } },
@@ -251,9 +252,9 @@ fn patterns() {
 ]
 (#any-of? @verb "get" "post" "put" "del" "patch" "any" "under" "websocket"))
 `,
-            bind_args: #{ of: "args", names: ["path"] },
+            bind_args: #{ of: "args", names: #{ path: #{ from_start: 0 } } },
             projections: #{
-                path: ["str"],
+                path: ["strs"],
                 args: ["args"],
             },
             expect: [
@@ -279,9 +280,9 @@ fn patterns() {
   arguments: (_) @args
 ) @call
 `,
-            bind_args: #{ of: "args", names: ["path"] },
+            bind_args: #{ of: "args", names: #{ path: #{ from_start: 0 } } },
             projections: #{
-                path: ["str", "content_span"],
+                path: ["strs", "content_span"],
             },
             expect: [
                 #{ src: "$c->redirect_to('/login');", matches: 1 },
@@ -302,42 +303,46 @@ fn plugin_load_emissions(m) {
     let out = [];
     let name_cap = m.captures.name;
     if name_cap == () { return out; }
-    let name = name_cap.str;
-    if name == () || name == "" { return out; }
     let span = name_cap.content_span;
     if span == () { span = name_cap.span; }
-    out += #{
-        MethodCallRef: #{
-            method_name: "register",
-            invocant: camelize(name),
-            span: span,
-            invocant_span: (),
-            bridged: "tail",
-        }
-    };
     // Each load is what the resolver fetches and the entrypoint lint
     // reads: a bare name loads from Mojolicious::Plugin. Multi-value:
     // a lite `plugin($_) for qw/A B/` and a folded constant both
     // surface in `strs`, so record every name.
     let cfg = ();
     let config_cap = m.captures.config;
-    if config_cap != () { cfg = config_cap.span; }
+    if config_cap != () {
+        cfg = #{
+            at: config_cap.span,
+            to: #{ target: #{ Method: #{ class: "Mojolicious::Plugin", name: "register" } }, place: #{ from_start: 1 } },
+        };
+    }
     for nm in name_cap.strs {
-        out += #{ "PluginLoad": #{ "name": nm, "config_span": cfg, "namespace": "Mojolicious::Plugin" }};
+        if nm == "" { continue; }
+        out += #{
+            MethodCallRef: #{
+                method_name: "register",
+                receiver: #{ Bridged: #{ token: camelize(nm), match_mode: "tail" } },
+                span: span,
+            }
+        };
+        out += #{ "PluginLoad": #{ "name": nm, "config": cfg, "namespace": "Mojolicious::Plugin" }};
     }
     out
 }
 
 fn route_decl_emissions(m) {
     let out = [];
-    let fname = m.captures.verb.text;
-
     let path_cap = m.captures.path;
     if path_cap == () { return out; }
+    // A path the engine can't read gives no route.
+    for path in path_cap.strs { out += route_emissions(m, path_cap, path); }
+    out
+}
 
-    // Path is the first literal string. Dynamic patterns skip.
-    let path = path_cap.str;
-    if path == () { return out; }
+fn route_emissions(m, path_cap, path) {
+    let out = [];
+    let fname = m.captures.verb.text;
 
     // Owner: the current package is the Lite app's namespace (often
     // `main` for Lite scripts). That's what url_for resolves against
@@ -354,7 +359,7 @@ fn route_decl_emissions(m) {
     let args = m.captures.args;
     if args != () {
         for a in args.args {
-            if handler == () && a.callable_return_edge != () { handler = a; }
+            if handler == () && a.is_callable { handler = a; }
         }
     }
     let params = [];
@@ -412,12 +417,15 @@ fn route_decl_emissions(m) {
 
 fn url_dispatch_emissions(m) {
     let out = [];
-    let mname = m.captures.verb.text;
-
     let path_cap = m.captures.path;
     if path_cap == () { return out; }
-    let path = path_cap.str;
-    if path == () { return out; }
+    for path in path_cap.strs { out += dispatch_emissions(m, path_cap, path); }
+    out
+}
+
+fn dispatch_emissions(m, path_cap, path) {
+    let out = [];
+    let mname = m.captures.verb.text;
 
     // Owner: routes are registered under the Lite app's own package.
     // The match-site package is usually `main` (Lite) or whichever

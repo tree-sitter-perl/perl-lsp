@@ -100,13 +100,13 @@ sub session { my ($self, $key) = @_; }
     );
 
     // The workspace knows the Lite file declares a namespace bridged
-    // to the app surface (the mojo-helpers app namespace emits
-    // `Bridge::Class(APP_SURFACE_CLASS)`). The controller reaches it
+    // to the app's rail (the mojo-helpers app namespace emits
+    // `Home::Rail("mojo-app")`). The controller reaches it
     // through the synthetic-parent edge in the ancestor walk.
-    let mods = idx.modules_bridging_to(crate::model::file_analysis::APP_SURFACE_CLASS);
+    let mods = idx.modules_bridging_to("mojo-app rail");
     assert!(
         mods.iter().any(|m| m == "MyApp"),
-        "workspace index must list MyApp.pm bridged to the app surface; got: {:?}",
+        "workspace index must list MyApp.pm bridged to the app's rail; got: {:?}",
         mods
     );
 
@@ -190,7 +190,7 @@ sub session { my ($self, $key) = @_; }
     for helper in ["users", "admin", "current_user"] {
         assert!(
             fa.resolve_method_in_ancestors("Users", helper, Some(&*idx)).is_some(),
-            "helper `{}` must resolve on Users through the app-surface bridge",
+            "helper `{}` must resolve on Users through the rail",
             helper
         );
     }
@@ -752,7 +752,7 @@ sub to { my $self = shift; return $self; }
     // This is the single most important observable — without it,
     // every `$r->...` downstream loses intelligence (precisely
     // the user's report). `inferred_type` is the same query
-    // invocant_classes_in_scope uses for method resolution, so if
+    // `receiver_value` uses for method resolution, so if
     // this says None, nothing on line 71 can work.
     let r_point = probe(row_r_get_to, col_of(line_r_get_to, "$r"));
     let r_type = fa.inferred_type_via_bag_ctx("$r", crate::model::witnesses::ReadPoint::position(r_point), Some(&idx));
@@ -853,6 +853,24 @@ fn enqueue_sighelp_line_118_of_demo() {
             "past `]`: task sig must not leak; got {lbl:?}"
         );
     }
+}
+
+/// A subclass of Minion under a name of its own is a Minion: the options of
+/// its `enqueue` are no place for the task's parameters.
+#[test]
+fn a_minion_is_known_by_what_it_inherits() {
+    let src = "package Queue;\nuse parent 'Minion';\npackage main;\nuse Minion;\nmy $q = Queue->new;\n$q->add_task(mail => sub { my ($job, $to) = @_ });\n$q->enqueue(mail => ['bob'], { d });\n";
+    let mut parser = tree_sitter::Parser::new();
+    parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
+    let tree = parser.parse(src, None).unwrap();
+    let fa = build_fa(src);
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    let label = |character| {
+        let at = tower_lsp::lsp_types::Position { line: 6, character };
+        crate::lsp::symbols::signature_help(&fa, &tree, src, at, &idx).map(|s| s.signatures[0].label.clone())
+    };
+    assert_eq!(label(24).as_deref(), Some("enqueue('mail', $to)"));
+    assert_eq!(label(32), None);
 }
 
 /// Pinned invariant for the real-nvim Minion sig-help bug:
@@ -1269,13 +1287,13 @@ $minion->enqueue(task_x => ['a'], { priority => 10,  });
 }
 
 /// mojo-helpers emits a PluginNamespace for the app, bridging to the
-/// single fictional app surface (docs/adr/plugin-system.md). Each
+/// single app's rail (docs/adr/plugin-system.md). Each
 /// registered helper's name is an entity. The consumer classes reach
 /// the surface via the synthetic-parent edge in core. Multi-app
 /// workspaces get one namespace per app.
 #[test]
 fn mojo_helpers_emits_app_plugin_namespace() {
-    use crate::model::file_analysis::Bridge;
+    use crate::model::file_analysis::Home;
     let src = r#"package MyApp;
 use Mojolicious::Lite;
 my $app = Mojolicious->new;
@@ -1284,9 +1302,9 @@ $app->helper('users.create' => sub { my ($c) = @_; });
 "#;
     let fa = build_fa(src);
 
-    // Identify by semantic shape (kind + bridge to the app surface),
+    // Identify by semantic shape (kind + bridge to the app's rail),
     // not by plugin id — the contract is "there's an 'app' namespace
-    // bridging to the app surface", not "a plugin literally called
+    // bridging to the app's rail", not "a plugin literally called
     // mojo-helpers emits it".
     let ns = fa
         .plugin.namespaces
@@ -1294,9 +1312,9 @@ $app->helper('users.create' => sub { my ($c) = @_; });
         .find(|n| {
             n.kind == "app"
                 && n.bridges
-                    .contains(&Bridge::Class(crate::model::file_analysis::APP_SURFACE_CLASS.into()))
+                    .contains(&Home::Rail("mojo-app".into()))
         })
-        .expect("an `app` namespace must bridge the app surface");
+        .expect("an `app` namespace must bridge the app's rail");
 
     // Entities cover both registered helpers, through the
     // name-keyed resolution that expands fan-out Methods.
@@ -1432,7 +1450,7 @@ sub register {
 /// so future app-scoping has per-app buckets to narrow to.
 #[test]
 fn mojo_routes_emits_app_plugin_namespace() {
-    use crate::model::file_analysis::Bridge;
+    use crate::model::file_analysis::Home;
     let src = r#"package MyApp;
 use Mojo::Base 'Mojolicious';
 sub startup {
@@ -1465,7 +1483,7 @@ sub startup {
         .find(|n| {
             n.kind == "routes"
                 && n.bridges
-                    .contains(&Bridge::Class("Mojolicious::Controller".into()))
+                    .contains(&Home::Class("Mojolicious::Controller".into()))
                 && n.entities
                     .iter()
                     .any(|id| spelled(*id).contains('#'))
@@ -1506,7 +1524,7 @@ sub startup {
 /// id (`mojo-lite:<pkg>`) for future app-scoping.
 #[test]
 fn mojo_lite_emits_app_plugin_namespace() {
-    use crate::model::file_analysis::Bridge;
+    use crate::model::file_analysis::Home;
     let src = r#"package main;
 use Mojolicious::Lite;
 get '/users' => sub { my $c = shift; };
@@ -1520,7 +1538,7 @@ post '/login' => sub { my $c = shift; };
         .find(|n| {
             n.kind == "routes"
                 && n.bridges
-                    .contains(&Bridge::Class("Mojolicious::Controller".into()))
+                    .contains(&Home::Class("Mojolicious::Controller".into()))
                 && n.entities
                     .iter()
                     .any(|id| fa.symbol(*id).name.starts_with('/'))
@@ -1554,7 +1572,7 @@ post '/login' => sub { my $c = shift; };
 /// consolidation of the task-lookup path.)
 #[test]
 fn minion_emits_tasks_plugin_namespace() {
-    use crate::model::file_analysis::Bridge;
+    use crate::model::file_analysis::Home;
     let src = r#"package MyApp;
 use Minion;
 my $minion = Minion->new;
@@ -1566,7 +1584,7 @@ $minion->add_task(resize_image => sub { my ($job) = @_; });
     let ns = fa
         .plugin.namespaces
         .iter()
-        .find(|n| n.kind == "tasks" && n.bridges.contains(&Bridge::Class("Minion".into())))
+        .find(|n| n.kind == "tasks" && n.bridges.contains(&Home::Class("Minion".into())))
         .expect("a `tasks` namespace must bridge Minion");
 
     let entity_names: Vec<&str> = ns

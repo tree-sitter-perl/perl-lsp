@@ -271,6 +271,19 @@ fn note_limit(tag: &str, n: u64) {
     }
 }
 
+/// What `body` returns, and how often it bumped `tag`. Turns the counters on,
+/// so nothing in the test may have asked for them before: nextest gives each
+/// test a process of its own.
+#[cfg(test)]
+pub fn counted<T>(tag: &str, body: impl FnOnce() -> T) -> (T, u64) {
+    Instrument::GhostStats.turn_on();
+    assert!(enabled(), "the counters were read before they were turned on");
+    let read = || merged().counters.get(tag).copied().unwrap_or(0);
+    let before = read();
+    let out = body();
+    (out, read() - before)
+}
+
 /// Process-start reference for the re-emit clock. An `Instant` cannot live in
 /// an atomic, so elapsed-millis-since-this is what the atomic holds.
 fn run_started() -> std::time::Instant {
@@ -684,33 +697,6 @@ pub fn count_distinct(tag: &str, key: &str) {
     let set = d.get_mut(tag).expect("inserted above");
     if !set.contains(key) {
         set.insert(key.to_string());
-    }
-}
-
-thread_local! {
-    /// Set while a region wants its downstream cache traffic attributed to it.
-    /// A hit rate is only actionable per CALLER: a 99% global rate hides a
-    /// caller that misses a third of the time, and that caller is the one to fix.
-    static ATTRIB: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
-}
-
-/// Attribute downstream `count_attributed` events to `tag` for this scope.
-pub struct Attribute(#[expect(dead_code, reason = "held for its drop")] super::hold::Held<Option<&'static str>>);
-
-impl Attribute {
-    pub fn start(tag: &'static str) -> Self {
-        Attribute(super::hold::hold(&ATTRIB, Some(tag)))
-    }
-}
-
-/// Bump `<caller>.<event>` when inside an `Attribute` scope, else `<event>`.
-pub fn count_attributed(event: &str) {
-    if !enabled() {
-        return;
-    }
-    match ATTRIB.with(|a| a.get()) {
-        Some(t) => count(&format!("{t}.{event}")),
-        None => count(&format!("unattributed.{event}")),
     }
 }
 

@@ -2,7 +2,7 @@
 //! each arm read at its own site.
 
 use super::*;
-use crate::model::file_analysis::{Binding, PackageFacts, Place, Scope, ScopeId, ScopeKind};
+use crate::model::file_analysis::{Binding, Place, Scope, ScopeId, ScopeKind};
 
 fn at(row: usize, column: usize) -> Point {
     Point { row, column }
@@ -60,15 +60,18 @@ fn read(bag: &WitnessBag, point: Point) -> ReducedValue {
         direct: false,
         hints: Vec::new(),
     }]);
-    let packages: std::collections::HashMap<String, PackageFacts> = Default::default();
+    let packages: crate::model::file_analysis::PackageTable = Default::default();
     let ctx = BagContext {
         file: None,
         scopes: &scopes,
         symbols: crate::model::file_analysis::SymbolTable::empty(),
         pack: &Default::default(),
+        imports: &Default::default(),
         index: crate::model::witnesses::IndexReads::new(None),
         package_parents: &packages,
-        app_surface_consumers: &[],
+        rails: &[],
+        plugin_code: crate::model::file_analysis::PluginCode::NONE,
+        stands_in: None,
         lattice: &crate::model::conventions::PERL_CONVENTIONS.lattice,
         member_spaces: &crate::model::file_analysis::MemberSpaces::PER_FAMILY,
         iteration: &crate::model::conventions::IterationProtocol::NONE,

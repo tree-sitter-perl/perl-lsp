@@ -36,7 +36,7 @@ diligence, N times per axis. Diligence always misses one.
 The **witness bag** is single-sourced by decree ("production is push,
 consumption is query through the registry, there is no second source") —
 and the type tier has never had a cross-feature asymmetry. Same for
-`parents_of` (one parent-enumeration seam: the app-surface edge injected
+`parents_of` (one parent-enumeration seam: the rails added
 once, visible everywhere) and `cst.rs` (each grammar trap encoded once).
 Single-seam tiers flow; N-path tiers leak. The resolution tier never got
 its bag. `resolve_symbol`/`refs_to` (docs/adr/file-store-and-resolve.md)
@@ -150,7 +150,7 @@ Deliberately NOT on the set (the seam's edge, kept honest):
 
 - The set lives in `resolve.rs`, extending the existing
   `resolve_symbol`/`refs_to` seam — not a parallel module. `refs_to`,
-  `group_refs`, `references_mask_for` are now the set's internals; handlers
+  `SharedWalks`, `references_mask_for` are now the set's internals; handlers
   and CLI mirrors construct the set and project.
 - Completion constructs the same set (`completion_items` → `resolve` →
   `complete`/`complete_modules`); identity minting stays lazy, so slots

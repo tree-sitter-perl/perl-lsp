@@ -16,6 +16,8 @@ mod use_map;
 pub use use_map::*;
 mod core_types;
 pub use core_types::*;
+mod package_table;
+pub use package_table::*;
 mod nested;
 pub use nested::*;
 mod attrs;
@@ -55,6 +57,10 @@ mod dispatch;
 pub use dispatch::*;
 mod imports;
 pub use imports::*;
+mod loads;
+pub use loads::*;
+mod openness;
+pub use openness::*;
 mod outline;
 pub use outline::*;
 mod lifecycle;
@@ -63,6 +69,8 @@ mod surface_feed;
 pub use surface_feed::*;
 mod ancestry;
 pub use ancestry::*;
+mod class_set;
+pub use class_set::*;
 mod deferral;
 pub use deferral::*;
 mod place;
@@ -84,6 +92,8 @@ mod cursor_queries;
 mod invocants;
 pub use invocants::DispatchTarget;
 mod hover;
+mod ignores;
+pub use ignores::*;
 mod type_hints;
 pub use type_hints::ReturnRelation;
 pub(crate) use hover::markdown_prose;
@@ -123,8 +133,10 @@ pub struct FileAnalysis {
     /// (`unreadable_at`, `docs/adr/error-recovery.md`).
     #[serde(default)]
     pub unreadable: Vec<Span>,
+    /// The file's `perl-lsp: ignore(...)` comments, in source order.
+    #[serde(default)]
+    pub ignores: Vec<IgnoreComment>,
     pub imports: ImportTable,
-    pub call_bindings: Vec<CallBinding>,
 
     /// The namespace lane: which namespace is in force over each range of
     /// the file (`namespace_at`) — Perl's packages, PHP's namespace
@@ -141,8 +153,7 @@ pub struct FileAnalysis {
     pub pack: PackFacts,
 
     /// Everything the plugin registry contributed — declared namespaces,
-    /// loader facts, emitted diagnostics, deferred emissions, app-surface
-    /// consumers.
+    /// loader facts, emitted diagnostics, deferred emissions, rails.
     #[serde(default)]
     pub plugin: PluginFacts,
 
@@ -151,7 +162,7 @@ pub struct FileAnalysis {
     /// fold and the role lanes all read the same entry, so a per-package
     /// join is a single lookup.
     #[serde(default)]
-    pub packages: HashMap<String, PackageFacts>,
+    pub packages: PackageTable,
 
     /// Exported function names from `@EXPORT = ...` assignments.
     pub export: Vec<String>,
@@ -181,12 +192,28 @@ pub struct FileAnalysis {
     /// `local/lib/perl5`. Stored unresolved because the analysis must stay
     /// location-independent to ride the cache; relative entries resolve
     /// against the workspace root and the file's own directory at query
-    /// time, and an entry that names no directory (an interpolated
-    /// `"$FindBin::Bin/../lib"`) drops out THERE. Nothing is filtered here:
-    /// a text test for "looks interpolated" would be a guess, while
-    /// "resolves to a real directory" is the question that actually matters.
+    /// time, and an entry that names no directory drops out there. A root
+    /// only a run can spell (`"$FindBin::Bin/../lib"`) is not here.
     #[serde(default)]
     pub lib_roots: Vec<String>,
+
+    /// Files this one runs by path (`do FILE`, `require FILE`), one per
+    /// path the operand may spell. A path nothing in the source narrows
+    /// down is not here.
+    #[serde(default)]
+    pub file_loads: Vec<FileLoad>,
+
+    /// Subs this file installs that no symbol stands for.
+    #[serde(default)]
+    pub computed_subs: Vec<ComputedSub>,
+
+    /// Which of the export lists hold a name the source does not fix.
+    #[serde(default)]
+    pub unread_exports: UnreadExports,
+
+    /// Where a test says a sub or method exists.
+    #[serde(default)]
+    pub name_guards: Vec<NameGuard>,
 
     /// The file this is the analysis of, when it was built from one
     /// (`set_origin`): what a recursion closed in this file's bag names its
@@ -296,11 +323,11 @@ pub struct FileAnalysis {
     #[serde(default)]
     pub dbic_source_name: Option<String>,
 
-    /// Method verbs whose first hashref arg is keyed by the receiver class's
-    /// columns (DBIC `search`/`create`/…). The plugin-declared verb set, baked
-    /// here so query-time owner resolution can mint the column owner cross-file.
+    /// The arguments whose hash is keyed by the receiver's columns (DBIC
+    /// `search`/`create`/…), plugin-declared and baked here so query-time
+    /// owner resolution can mint the column owner cross-file.
     #[serde(default)]
-    pub column_keyed_verbs: HashSet<String>,
+    pub column_keyed_verbs: Vec<ColumnKeyedVerbs>,
     /// Number of dynamic method-dispatch sites (`$obj->$method(...)`) in
     /// this file — calls whose method name is a scalar, not a bareword.
     /// They produce no nameable `MethodCall` ref (unless const-folding
@@ -313,7 +340,7 @@ pub struct FileAnalysis {
     pub dynamic_dispatch_sites: u32,
 
     /// Callee-side markers: params whose type arrives from loader
-    /// config (the `from_loader_config` ParamType flavor).
+    /// config (a load verb's `config_to`).
     #[serde(default)]
     pub loader_config_params: Vec<LoaderConfigParam>,
     /// Value-flow edges: every assignment/binding's `source → target` +
@@ -480,7 +507,7 @@ impl PackageFacts {
 impl FileAnalysis {
     /// `pkg`'s locally declared parents (empty when it declares none) —
     /// the LOCAL half of the ancestry seam; `parents_of` adds the
-    /// cross-file and app-surface edges.
+    /// cross-file parents and the rails.
     pub fn declared_parents(&self, pkg: &str) -> &[String] {
         self.packages.declared_parents(pkg)
     }
@@ -489,7 +516,7 @@ impl FileAnalysis {
     /// — the inheritance-edge enumeration for reverse-index builds and
     /// dependency sweeps.
     pub fn package_parent_edges(&self) -> impl Iterator<Item = (&String, &[String])> {
-        self.packages.iter().map(|(pkg, f)| (pkg, f.parents.as_slice()))
+        self.packages.every().map(|(pkg, f)| (pkg, f.parents.as_slice()))
     }
 
     /// Every identity this file names across files, first-named first: what
@@ -531,6 +558,7 @@ impl FileAnalysis {
         for w in self.witnesses.all() {
             w.payload.for_each_class_name(&mut |c| out.push(c.to_string()));
         }
+        out.extend(self.witnesses.code().used_identities());
         out.retain(|id| !id.is_empty() && !self.packages.contains_key(id) && self.find_type_decl(id).is_none());
         out.sort();
         out.dedup();
@@ -567,60 +595,24 @@ impl FileAnalysis {
 /// which side holds the facts.
 pub trait LocalParents {
     fn declared_parents(&self, package: &str) -> &[String];
-    /// Names the parent graph's content, like the bag's generation: a memo
-    /// that outlives one query keys on it. A store that cannot change while
-    /// it is read answers a constant.
-    fn generation(&self) -> u64;
     /// The packages here naming `parent` as a parent, sorted.
-    fn local_children(&self, parent: &str) -> Vec<String>;
+    fn local_children(&self, parent: &str) -> &[String];
     /// Whether `package`'s parents are set at run time beyond those named.
     fn has_dynamic_parents(&self, _package: &str) -> bool {
         false
     }
-}
-
-fn children_in<'a, V: 'a>(map: impl Iterator<Item = (&'a String, &'a V)>, parents: impl Fn(&V) -> &[String], parent: &str) -> Vec<String> {
-    let mut out: Vec<String> = map.filter(|(_, v)| parents(v).iter().any(|p| p == parent)).map(|(k, _)| k.clone()).collect();
-    out.sort();
-    out
-}
-
-impl LocalParents for HashMap<String, Vec<String>> {
-    fn declared_parents(&self, package: &str) -> &[String] {
-        self.get(package).map_or(&[], |v| v.as_slice())
-    }
-    fn generation(&self) -> u64 {
-        0
-    }
-    fn local_children(&self, parent: &str) -> Vec<String> {
-        children_in(self.iter(), |v| v.as_slice(), parent)
-    }
-}
-
-impl LocalParents for HashMap<String, PackageFacts> {
-    fn declared_parents(&self, package: &str) -> &[String] {
-        self.get(package).map_or(&[], |f| f.parents.as_slice())
-    }
-    fn generation(&self) -> u64 {
-        0
-    }
-    fn local_children(&self, parent: &str) -> Vec<String> {
-        children_in(self.iter(), |f| f.parents.as_slice(), parent)
-    }
-    fn has_dynamic_parents(&self, package: &str) -> bool {
-        self.get(package).is_some_and(|f| f.dynamic_parents)
+    /// Whether `package` is declared a role here.
+    fn is_role(&self, _package: &str) -> bool {
+        false
     }
 }
 
 /// The builder's parent graph while the walk and plugins still extend it.
-/// Every write goes through a method that draws a fresh generation, so the
-/// fold memo sees a parent added mid-build without anyone remembering to
-/// tell it.
+/// No type query reads it: the finished file's `PackageTable` answers those.
 #[derive(Debug, Default)]
 pub struct PackageParents {
     parents: HashMap<String, Vec<String>>,
     dynamic: HashSet<String>,
-    generation: u64,
 }
 
 impl PackageParents {
@@ -641,7 +633,6 @@ impl PackageParents {
     }
 
     pub fn extend(&mut self, package: String, parents: impl IntoIterator<Item = String>) {
-        self.generation = crate::model::witnesses::next_generation();
         self.parents.entry(package).or_default().extend(parents);
     }
 
@@ -649,8 +640,7 @@ impl PackageParents {
     /// not the list it names.
     pub fn mark_dynamic(&mut self, package: String) {
         if !self.dynamic.contains(&package) {
-            self.generation = crate::model::witnesses::next_generation();
-            self.dynamic.insert(package);
+                self.dynamic.insert(package);
         }
     }
 
@@ -660,23 +650,7 @@ impl PackageParents {
 
     /// `@ISA = (...)` replaces rather than appends.
     pub fn replace(&mut self, package: String, parents: Vec<String>) {
-        self.generation = crate::model::witnesses::next_generation();
         self.parents.insert(package, parents);
-    }
-}
-
-impl LocalParents for PackageParents {
-    fn declared_parents(&self, package: &str) -> &[String] {
-        self.parents.declared_parents(package)
-    }
-    fn generation(&self) -> u64 {
-        self.generation
-    }
-    fn local_children(&self, parent: &str) -> Vec<String> {
-        self.parents.local_children(parent)
-    }
-    fn has_dynamic_parents(&self, package: &str) -> bool {
-        self.dynamic.contains(package)
     }
 }
 
@@ -699,9 +673,9 @@ pub struct FileAnalysisParts {
     pub ref_delegates: RefDelegates,
     pub fold_ranges: Vec<FoldRange>,
     pub unreadable: Vec<Span>,
+    pub ignores: Vec<IgnoreComment>,
     pub imports: ImportTable,
-    pub call_bindings: Vec<CallBinding>,
-    pub packages: HashMap<String, PackageFacts>,
+    pub packages: PackageTable,
     pub pack: PackFacts,
     pub plugin: PluginFacts,
     pub export: Vec<String>,
@@ -709,6 +683,10 @@ pub struct FileAnalysisParts {
     pub export_tags: HashMap<String, Vec<String>>,
     pub reexport_modules: Vec<String>,
     pub lib_roots: Vec<String>,
+    pub file_loads: Vec<FileLoad>,
+    pub computed_subs: Vec<ComputedSub>,
+    pub unread_exports: UnreadExports,
+    pub name_guards: Vec<NameGuard>,
     pub type_provenance: HashMap<SymbolId, TypeProvenance>,
     pub namespace_ranges: Nested<NamespaceRange>,
     pub witnesses: crate::model::witnesses::WitnessBag,
@@ -718,7 +696,7 @@ pub struct FileAnalysisParts {
     pub attr_projections: AttrProjections,
     pub reassigned_vars: HashSet<SymbolId>,
     pub dbic_source_name: Option<String>,
-    pub column_keyed_verbs: HashSet<String>,
+    pub column_keyed_verbs: Vec<ColumnKeyedVerbs>,
     pub dynamic_dispatch_sites: u32,
     pub loader_config_params: Vec<LoaderConfigParam>,
     pub flow_edges: Vec<FlowEdge>,
@@ -746,12 +724,29 @@ pub struct NominalDomain {
     pub confidence: f32,
 }
 
-/// "This file loads plugin `name`, passing the config value at
-/// `config_span`" — the caller half of loader-config param typing.
+/// Where a load hands on the config it is given: the parameter of a method
+/// every loaded class has. `place` leaves the object out.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ConfigSlot {
+    pub class: String,
+    pub method: String,
+    pub place: u32,
+}
+
+/// The config a load passes, and where it goes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoadConfig {
+    pub at: Span,
+    pub to: ConfigSlot,
+}
+
+/// "This file loads plugin `name`, passing it `config`": the caller half of
+/// loader-config param typing.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PluginLoadFact {
     pub name: String,
-    pub config_span: Option<Span>,
+    #[serde(default)]
+    pub config: Option<LoadConfig>,
     /// The module the load names (`PluginLoadFact::new`). A file's
     /// demand: the plugin's `register` runs at load.
     #[serde(default)]
@@ -769,34 +764,34 @@ pub struct PluginLoadFact {
 #[derive(Debug, Clone, PartialEq)]
 pub struct SettledLoad {
     pub name: String,
-    pub config: Option<InferredType>,
+    pub config: Option<(ConfigSlot, InferredType)>,
 }
 
 impl PluginLoadFact {
     /// A load of `name`: a bare name loads from `namespace` where the
     /// loader has one (`plugin 'Minion'`), any other loads itself
     /// (`start_app('MyApp')`).
-    pub fn new(name: String, config_span: Option<Span>, namespace: Option<&str>, receiver: Option<ReceiverIsa>) -> Self {
+    pub fn new(name: String, config: Option<LoadConfig>, namespace: Option<&str>, receiver: Option<ReceiverIsa>) -> Self {
         let spellings = &crate::model::conventions::PERL_SPELLINGS;
         let module = match (crate::model::conventions::split_qualified(&name, spellings), namespace) {
             ((Some(_), _), _) => name.clone(),
             (_, Some(ns)) => crate::model::conventions::join_qualified(ns, &name, crate::model::conventions::PERL_SEP),
             (_, None) => name.clone(),
         };
-        PluginLoadFact { name, config_span, module, receiver }
+        PluginLoadFact { name, config, module, receiver }
     }
 }
 
 /// "This param's type arrives from whoever loads me" — the callee
-/// half. `in_role` re-gates at enrichment (the package must still
-/// isa the declaring role/class); `fallback` is the rule's static type,
-/// asserted when no caller agrees on a shape.
+/// half. The sub's package must be a `slot.class`, asked at enrichment;
+/// `fallback` is what `param_types` states of the same parameter, asserted
+/// when no caller agrees on a shape.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LoaderConfigParam {
     pub variable: String,
     pub scope: ScopeId,
-    pub in_role: String,
-    pub fallback: crate::model::witnesses::BagType,
+    pub slot: ConfigSlot,
+    pub fallback: Option<crate::model::witnesses::Code>,
 }
 
 /// One projection of a field/attr decl — the entity that encodes group

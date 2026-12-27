@@ -5,7 +5,7 @@
 use super::*;
 
 pub fn build(tree: &Tree, source: &[u8]) -> FileAnalysis {
-    build_with_plugins(tree, source, default_plugin_registry())
+    build_with_plugins(tree, source, plugin_registry(crate::model::conventions::PERL_LANGUAGE))
 }
 
 /// Parse `source` as Perl reads it: the first parse, then the reparse phase
@@ -24,7 +24,7 @@ pub fn parse_as_read(
     let corrected = if depth > MAX_CST_DEPTH {
         None
     } else {
-        reparse_for_prototypes(&first, source, &prototypes, &default_plugin_registry())
+        reparse_for_prototypes(&first, source, &prototypes, &plugin_registry(crate::model::conventions::PERL_LANGUAGE))
     };
     drop(prototypes);
     Some(corrected.map_or(first, |(tree, _)| tree))
@@ -32,7 +32,7 @@ pub fn parse_as_read(
 
 /// [`build`] for a tree [`parse_as_read`] made: the reparse phase has run.
 pub fn build_as_read(tree: &Tree, source: &[u8]) -> FileAnalysis {
-    build_with_plugins_inner(tree, source, default_plugin_registry(), Entry { as_read: true, extra_re_fold: false })
+    build_with_plugins_inner(tree, source, plugin_registry(crate::model::conventions::PERL_LANGUAGE), Entry { as_read: true, extra_re_fold: false })
 }
 
 /// How a build was entered.
@@ -127,7 +127,7 @@ fn parse_eval_replacements(ranges: Vec<tree_sitter::Range>, source: &[u8]) -> Ve
 /// Honest degradation for a tree too deep to walk: no analysis, and a
 /// first-line diagnostic saying so. Killing the server (the alternative)
 /// is never the right trade for one generated/non-Perl file.
-fn too_deep_analysis(tree: &Tree, depth: usize) -> FileAnalysis {
+fn too_deep_analysis(tree: &Tree, source: &[u8], depth: usize) -> FileAnalysis {
     log::warn!(
         "CST depth {} exceeds MAX_CST_DEPTH ({}); skipping analysis of this file \
          (deeply nested generated or non-Perl content)",
@@ -162,8 +162,8 @@ fn too_deep_analysis(tree: &Tree, depth: usize) -> FileAnalysis {
                     start: Point { row: 0, column: 0 },
                     end: Point { row: 1, column: 0 },
                 },
-                severity: "warning".to_string(),
-                code: "cst-too-deep".to_string(),
+                severity: crate::model::file_analysis::LintSeverity::Warning,
+                code: crate::model::checks::Check::CstTooDeep.name().to_string(),
                 plugin_id: "core".to_string(),
             }],
             ..Default::default()
@@ -172,10 +172,17 @@ fn too_deep_analysis(tree: &Tree, depth: usize) -> FileAnalysis {
             names: crate::model::conventions::PERL_SPELLINGS,
             ..Default::default()
         },
+        ignores: ignores_of(tree, source),
         ..Default::default()
     });
     fa.finalize_post_walk();
     fa
+}
+
+pub(crate) static COMMENTS_SCM: &str = include_str!("../../../queries/perl/comments.scm");
+
+fn ignores_of(tree: &Tree, source: &[u8]) -> Vec<crate::model::file_analysis::IgnoreComment> {
+    crate::build::ignore_comments::ignore_comments(tree.root_node(), source, COMMENTS_SCM)
 }
 
 /// The compiled `@flow` query (`queries/perl/flow.scm`), compiled once.
@@ -319,7 +326,7 @@ fn build_once(tree: &Tree, source: &[u8], plugins: Arc<PluginRegistry>, entry: E
         .every()
         .filter(|s| s.kind == SymKind::Module && matches!(s.namespace, Namespace::Framework { .. }))
         .map(|s| s.name.clone())
-        .filter(|m| plugins.prototypes().any(|p| &p.module == m))
+        .filter(|m| plugins.stub_subs().any(|s| &s.package == m))
         .collect();
     if walked.is_empty() {
         return fa;
@@ -370,7 +377,7 @@ fn build_pass(
     });
     prototypes.add_modules(walked);
     if depth > MAX_CST_DEPTH {
-        return too_deep_analysis(tree, depth);
+        return too_deep_analysis(tree, source, depth);
     }
     // The reparse phase: every reader below sees the tree the file's
     // prototypes imply (`docs/adr/reparse-stratification.md`).
@@ -389,7 +396,7 @@ fn build_pass(
                 }
             });
             if *depth > MAX_CST_DEPTH {
-                return too_deep_analysis(corrected, *depth);
+                return too_deep_analysis(corrected, source, *depth);
             }
             corrected
         }
@@ -416,7 +423,7 @@ fn build_pass(
         symbols: Default::default(),
         owner_scope: std::collections::HashMap::new(),
         refs: Default::default(),
-        deferred_var_holds: Vec::new(),
+        plugin_code: Default::default(),
         callback_contracts: std::collections::HashMap::new(),
         runs_now: Vec::new(),
         method_or_helper_subs: Vec::new(),
@@ -436,7 +443,6 @@ fn build_pass(
         slot_write_rhs_span: std::collections::HashMap::new(),
         literal_slot_writes: Vec::new(),
         setter_writes: Vec::new(),
-        call_bindings: Vec::new(),
         pod_texts: Vec::new(),
         package_parents: Default::default(),
         package_uses: std::collections::HashMap::new(),
@@ -445,18 +451,28 @@ fn build_pass(
         framework_modes: std::collections::HashMap::new(),
         consts: Default::default(),
         glob_aliases: Vec::new(),
-        glob_installs: Vec::new(),
+        glob_installs: Default::default(),
+        taken_subs: Default::default(),
+        name_histories: Default::default(),
+        declarations_settled: false,
+        accessor_unions: Vec::new(),
         declared_constants: std::collections::HashMap::new(),
         export_member_sites: Vec::new(),
         exported_subs: Default::default(),
         export: Vec::new(),
         export_ok: Vec::new(),
         export_tags: std::collections::HashMap::new(),
+        export_tag_lists: Vec::new(),
+        export_writes: Vec::new(),
         reexport_modules: Vec::new(),
         lib_roots: Vec::new(),
+        file_loads: Vec::new(),
+        computed_subs: Vec::new(),
+        unread_exports: Default::default(),
+        name_guards: Vec::new(),
         plugin_namespaces: Vec::new(),
         type_provenance: std::collections::HashMap::new(),
-        bag: crate::model::witnesses::WitnessBag::new(),
+        bag: crate::model::witnesses::WitnessBag::of_source(source),
         vars_bound: false,
         unresolved_expr_nodes: Vec::new(),
         gate_calls: Vec::new(),
@@ -466,6 +482,7 @@ fn build_pass(
         scope_opened: vec![u32::MAX; syntax.len()],
         written_around: Default::default(),
         scopes_around: Default::default(),
+        reruns: Default::default(),
         // Perl's implicit top-level package. Without this seed,
         // top-level scripts (`Mojolicious::Lite` apps, one-off
         // `.pl` files) have `current_package = None` until they
@@ -484,9 +501,10 @@ fn build_pass(
         load_manifest: std::collections::HashMap::new(),
         type_constraint_names: std::collections::HashSet::new(),
         ref_tag_functions: Vec::new(),
-        app_surface_consumers: Vec::new(),
+        rails: Vec::new(),
         meta_methods: Vec::new(),
         param_type_manifest: std::collections::HashMap::new(),
+        config_slots: std::collections::HashMap::new(),
         param_type_wildcards: Vec::new(),
         plugin_loads: Vec::new(),
         loader_config_params: Vec::new(),
@@ -530,9 +548,11 @@ fn build_pass(
         reassigning_refs: Vec::new(),
         key_writes: Vec::new(),
         part_writes: Vec::new(),
+        handed_on: Vec::new(),
         given_back: Vec::new(),
         vivified: Default::default(),
         escape_writes: Default::default(),
+        blesses_of_variables: Vec::new(),
         call_writes: Vec::new(),
         name_writes: Vec::new(),
         text_runs: Vec::new(),
@@ -543,6 +563,7 @@ fn build_pass(
         method_call_args: std::collections::HashMap::new(),
         method_call_demand: std::collections::HashMap::new(),
         call_refs: std::collections::HashMap::new(),
+        receiver_words: std::collections::HashSet::new(),
         element_key_refs: std::collections::HashMap::new(),
         keyed_reads: Vec::new(),
         held_literals: Vec::new(),
@@ -561,6 +582,7 @@ fn build_pass(
         guard_seeds: Vec::new(),
         narrowed_arms: Default::default(),
         rebinds: Default::default(),
+        value_writes: Default::default(),
         guard_sites: Vec::new(),
         arrow_deref_sites: Vec::new(),
         anon_sub_symbols: std::collections::HashMap::new(),
@@ -568,26 +590,14 @@ fn build_pass(
         expr_type_depth: 0,
         walk_stack: Vec::new(),
     };
-    b.dispatch_manifest = b
-        .plugins
-        .dispatch_verbs()
-        .map(|d| (d.verb.clone(), d.clone()))
-        .collect();
-    b.load_manifest = b
-        .plugins
-        .load_verbs()
-        .map(|d| (d.verb.clone(), d.clone()))
-        .collect();
+    b.dispatch_manifest = by_method(b.plugins.dispatch_verbs(), |v| &v.slot);
+    b.load_manifest = by_method(b.plugins.load_verbs(), |v| &v.slot);
     b.type_constraint_names = b
         .plugins
         .type_constraint_names()
         .map(|s| s.to_string())
         .collect();
-    b.app_surface_consumers = b
-        .plugins
-        .app_surface_consumers()
-        .map(|s| s.to_string())
-        .collect();
+    b.rails = b.plugins.rails().cloned().collect();
     b.meta_methods = b.plugins.meta_methods().map(|s| s.to_string()).collect();
     b.ref_tag_functions = b.plugins.ref_tag_functions().cloned().collect();
     b.role_maker_modules
@@ -621,6 +631,12 @@ fn build_pass(
             None => b.param_type_wildcards.push(pt.clone()),
         }
     }
+    for slot in b.plugins.load_verbs().filter_map(|v| v.config_to.as_ref()?.config().ok()) {
+        let named = b.config_slots.entry(slot.method.clone()).or_default();
+        if !named.contains(&slot) {
+            named.push(slot);
+        }
+    }
     for (plugin_id, contract) in b.plugins.callback_contracts() {
         let (plugin::OverrideTarget::Method { name, .. } | plugin::OverrideTarget::Sub { name, .. }) = &contract.slot.target;
         b.callback_contracts.entry(name.clone()).or_default().push((plugin_id.to_string(), contract.clone()));
@@ -648,9 +664,7 @@ fn build_pass(
     // Query-declared plugin capture (SPIKE): dispatch plugin patterns
     // against the finished tree. Post-walk so package ranges, uses,
     // and constant folds are complete; still inside the file scope
-    // (emissions need an open scope stack) and BEFORE the `VarHolds`
-    // flush below so pattern emissions ride the same machinery as
-    // walk-interleaved hook emissions.
+    // (emissions need an open scope stack).
     bphase!("pattern_dispatch", b.dispatch_pattern_plugins());
     b.link_topic_route_bases();
     // After every walk- and pattern-time parent, so the framework base
@@ -660,22 +674,10 @@ fn build_pass(
     b.pop_scope();
     let _ = file_scope;
     b.bind_walk_witnesses();
+    b.settle_declarations();
 
-    // Plugin `VarHolds` edges, now that every scope has been pushed: the
-    // innermost one holding the anchor is the callback's body.
-    for d in std::mem::take(&mut b.deferred_var_holds) {
-        use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
-        let scope = b.scopes.at(d.at.start).map_or(ScopeId(0), |s| s.id);
-        // Anchored at the variable's binding site: a write marker at the
-        // declaration must not retire the plugin's claim about it.
-        let at = b.binding_site_of(&d.variable, scope).unwrap_or(d.at.start);
-        b.push_witness(Witness {
-            attachment: WitnessAttachment::Variable { name: d.variable, scope },
-            source: WitnessSource::Plugin(d.plugin_id),
-            payload: WitnessPayload::Edge(WitnessAttachment::Expr(d.value)),
-            span: Span { start: at, end: at },
-        });
-    }
+    // Before the invocants: an exported sub is called without one.
+    b.fold_export_writes();
     b.bind_callback_contracts();
     b.guess_invocants();
     b.flag_receiver_symbols();
@@ -714,11 +716,6 @@ fn build_pass(
     // member naming a local sub gets a FunctionCall ref back to it. Runs
     // post-walk because subs are usually declared after the export list.
     b.emit_export_member_refs();
-
-    // Pin forward-reference calls (call above its `sub`) to the local def's
-    // package — order-independent, so goto-def/references/rename match them
-    // like backward calls (the walk-time pin only saw subs declared earlier).
-    b.pin_unresolved_call_packages();
 
     // Post-pass 2: each key on a lexical's hash joins that lexical's group.
     b.group_lexical_hash_keys();
@@ -783,9 +780,8 @@ fn build_pass(
     // reads each ref's call site.
     bphase!("emit_mc_arg_keys", b.emit_method_call_arg_keys(&call_sites));
 
-    // Post-pass: chained hashref-key accesses (`$obj->get_config->{host}`),
-    // each bound to its call; the owner is read at query time.
-    bphase!("emit_chained_hk_refs", b.emit_chained_hash_key_refs());
+    let name_guards = b.settle_name_guards(&call_sites);
+
     b.bind_element_value_keys();
     // Every holding key's ref exists by now: a call's argument keys are
     // the last minted, just above.
@@ -850,21 +846,25 @@ fn build_pass(
         ref_delegates: Default::default(),
         fold_ranges: b.fold_ranges,
         unreadable: b.unreadable,
+        ignores: ignores_of(tree, source),
         imports: b.imports,
-        call_bindings: b.call_bindings,
-        packages,
+        packages: packages.into(),
         export: b.export,
         export_ok: b.export_ok,
         export_tags: b.export_tags,
         reexport_modules: b.reexport_modules,
         lib_roots: b.lib_roots,
+        file_loads: b.file_loads,
+        computed_subs: b.computed_subs,
+        unread_exports: b.unread_exports,
+        name_guards,
         plugin: crate::model::file_analysis::PluginFacts {
             namespaces: b.plugin_namespaces,
             loads: b.plugin_loads,
             diagnostics: b.plugin_diagnostics,
             receiver_owners,
             gated_emissions: b.gated_emissions,
-            app_surface_consumers: b.app_surface_consumers,
+            rails: b.rails,
             meta_methods: b.meta_methods,
         },
         // The pack lane is empty for Perl: no macros, no include graph,
@@ -875,7 +875,7 @@ fn build_pass(
         },
         type_provenance: b.type_provenance,
         namespace_ranges: b.namespace_ranges,
-        witnesses: b.bag,
+        witnesses: b.bag.with_code(b.plugin_code.analysed()),
         provisional_dispatches: b.provisional_dispatches,
         guard_sites: b.guard_sites,
         arrow_deref_sites: b.arrow_deref_sites,
@@ -883,7 +883,7 @@ fn build_pass(
         reassigned_vars,
         dynamic_dispatch_sites: b.dynamic_dispatch_sites,
         dbic_source_name: b.dbic_source_name,
-        column_keyed_verbs: b.plugins.column_keyed_verbs().map(|s| s.to_string()).collect(),
+        column_keyed_verbs: b.plugins.column_keyed_verbs(),
         loader_config_params: b.loader_config_params,
         flow_edges: b.flow_edges,
     });
@@ -1062,20 +1062,24 @@ impl<'a> Builder<'a> {
     ///
     /// Method-call return edges (`Expression(refidx) → Edge(Member{package, method})`)
     /// are emitted later, by `emit_method_call_return_edges` in the fold.
-    /// A sub a glob installs from a named sub is that sub: calling it
-    /// returns what the sub returns and ends as it ends. Only a sub this
-    /// file declares is followed; any other source leaves the installed
+    /// A sub a glob installs is the sub it is handed, named or written in
+    /// place: calling it returns what that one returns and ends as it ends.
+    /// Only a sub this file declares is followed; any other source leaves the installed
     /// name stating nothing.
     fn seed_glob_aliases(&mut self) {
         use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
         let every = super::ArmDemand::runs(crate::model::witnesses::DemandSet::ALL);
         let aliases = std::mem::take(&mut self.glob_aliases);
-        let installed: std::collections::HashSet<SymbolId> = aliases.iter().map(|(a, _, _)| *a).collect();
-        for (alias, pkg, name) in &aliases {
-            let Some(source) = self.symbols.callables_in(name, Some(pkg)).find(|s| !installed.contains(&s.id)) else {
-                continue;
+        for (alias, source) in &aliases {
+            let source = match source {
+                super::GlobSource::Written(sub) => Some(*sub),
+                super::GlobSource::Named(pkg, name, at) => match self.held_by(name, pkg, *at) {
+                    super::HeldBy::Sub(sub) if sub != *alias => Some(sub),
+                    _ => None,
+                },
             };
-            let (source, span) = (source.id, self.symbols[alias.0 as usize].span);
+            let Some(source) = source else { continue };
+            let span = self.symbols[alias.0 as usize].span;
             self.push_return_arm(*alias, span, WitnessPayload::Edge(WitnessAttachment::Symbol(source)), every);
             self.push_witness(Witness {
                 attachment: WitnessAttachment::SymbolEffects(*alias),
@@ -1086,33 +1090,73 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// A name the file gives its sub more than once (`sub f {…}` beside
-    /// `*f = sub {…}`, or two installs) runs whichever was given last, and
-    /// when that was is not ours to order: a call reaches the first symbol of
-    /// the name, so every later install is one more way out of it. An install
-    /// that states nothing leaves the answer open, never what the others say.
-    fn join_glob_installs(&mut self) {
-        use crate::model::witnesses::{Effect, Ends, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
-        let mut first: std::collections::HashMap<(Option<String>, String), SymbolId> = std::collections::HashMap::new();
-        for s in self.symbols.every().filter(|s| matches!(s.kind, SymKind::Sub | SymKind::Method)) {
-            first.entry((s.package.clone(), s.name.clone())).or_insert(s.id);
+    /// Which declaration of each sub's name answers for it, now that the
+    /// file has been read to its end.
+    fn settle_declarations(&mut self) {
+        let when: Vec<(SymbolId, crate::model::file_analysis::SymbolFlags)> = self
+            .symbols
+            .every()
+            .filter(|s| matches!(s.kind, SymKind::Sub | SymKind::Method))
+            .map(|s| (s.id, self.installed_when(s.span)))
+            .filter(|(_, when)| !when.is_empty())
+            .collect();
+        for (id, when) in when {
+            self.symbols.edit(id, |s| *s.flags |= when);
         }
-        let every = super::ArmDemand::runs(crate::model::witnesses::DemandSet::ALL);
-        let installs = std::mem::take(&mut self.glob_installs);
-        let by_glob: std::collections::HashSet<SymbolId> = installs.iter().copied().collect();
-        for installed in installs {
-            let s = &self.symbols[installed.0 as usize];
-            let (named, span) = (first[&(s.package.clone(), s.name.clone())], s.span);
-            if named == installed {
+        self.symbols.settle_declarations(&self.scopes);
+        self.declarations_settled = true;
+        self.name_histories = self.symbols.histories(&self.scopes, |sub| self.glob_installs.contains(&sub));
+        self.bind_held_calls();
+    }
+
+    /// Say on each free call that runs a sub its name does not keep which
+    /// one that is.
+    fn bind_held_calls(&mut self) {
+        use crate::model::file_analysis::split_qualified;
+        if self.name_histories.is_empty() {
+            return;
+        }
+        let spellings = &crate::model::conventions::PERL_SPELLINGS;
+        let mut held = Vec::new();
+        for (i, r) in self.refs.every().enumerate().filter(|(_, r)| matches!(r.kind, RefKind::FunctionCall)) {
+            let (qualifier, name) = split_qualified(&r.target_name, spellings);
+            let package = match r.resolved_package() {
+                Some(package) => package,
+                None => qualifier.map_or_else(|| self.import_scope_at(r.span.start).package(), super::visit_use::qualifier_package),
+            };
+            if !self.name_histories.contains_key(&(package.to_string(), name.to_string())) {
                 continue;
             }
-            let arms = WitnessAttachment::SymbolReturnArm(named);
-            if by_glob.contains(&named) && self.bag.iter_attachment(&arms).next().is_none() {
-                self.push_return_arm(named, self.symbols[named.0 as usize].span, crate::model::witnesses::StatedType::unknown().into(), every);
+            let Some(at) = self.syntax.covering(r.span.start, r.span.end) else { continue };
+            let left_with = self.symbols.qualified_callables(name, package).next().map(|s| s.id);
+            if let super::HeldBy::Sub(sub) = self.held_by(name, package, at.ts()) {
+                if left_with != Some(sub) {
+                    held.push((i, package.to_string(), sub));
+                }
             }
-            self.push_return_arm(named, span, WitnessPayload::Edge(WitnessAttachment::Symbol(installed)), every);
+        }
+        for (i, package, sub) in held {
+            self.refs[i].bind_held_sub(package, sub);
+        }
+    }
+
+    /// A name more than one declaration may hold (`sub f {…}` and a `*f =
+    /// sub {…}` some call makes) runs whichever was given last, and when that
+    /// was is not ours to order: a call reaches the callable that answers for
+    /// the name, so each alternate is one more way out of it. An install that
+    /// states nothing leaves the answer open, never what the others say.
+    fn join_alternates(&mut self) {
+        use crate::model::witnesses::{Effect, Ends, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        let every = super::ArmDemand::runs(crate::model::witnesses::DemandSet::ALL);
+        for (held, other) in self.symbols.alternates() {
+            let arms = WitnessAttachment::SymbolReturnArm(held);
+            if self.glob_installs.contains(&held) && self.bag.iter_attachment(&arms).next().is_none() {
+                self.push_return_arm(held, self.symbols[held.0 as usize].span, crate::model::witnesses::StatedType::unknown().into(), every);
+            }
+            let span = self.symbols[other.0 as usize].span;
+            self.push_return_arm(held, span, WitnessPayload::Edge(WitnessAttachment::Symbol(other)), every);
             self.push_witness(Witness {
-                attachment: WitnessAttachment::SymbolEffects(named),
+                attachment: WitnessAttachment::SymbolEffects(held),
                 source: WitnessSource::Builder("glob_install".into()),
                 payload: WitnessPayload::Effect(Effect::Ends(Ends::all())),
                 span,
@@ -1166,7 +1210,8 @@ impl<'a> Builder<'a> {
         };
         self.seed_arg_windows();
         self.seed_glob_aliases();
-        self.join_glob_installs();
+        self.join_alternates();
+        self.publish_accessor_unions();
         let bindings: Vec<_> =
             self.key_writes.iter().map(|w| self.binding_of(&w.var_text, w.span.start, w.scope)).collect();
         crate::model::witnesses::emit_mutation_extension_witnesses(
@@ -1350,12 +1395,11 @@ impl<'a> Builder<'a> {
 
         let mut found: Vec<Node> = Vec::new();
         collect_data_section_subs(sub_tree.root_node(), &mut found);
-        let mut synth_names: std::collections::HashSet<String> = std::collections::HashSet::new();
         for sub_node in found {
             let Some(name_node) = sub_node.field(Field::Name) else { continue };
             let Ok(name) = name_node.utf8_text(sub_src) else { continue };
             let params = extract_data_section_params(sub_node, sub_src);
-            self.add_symbol(
+            let id = self.add_symbol(
                 name.to_string(),
                 SymKind::Sub,
                 offset_span(node_to_span(sub_node)),
@@ -1370,29 +1414,10 @@ impl<'a> Builder<'a> {
                     returns_own_keys: false,
                 },
             );
-            synth_names.insert(name.to_string());
+            self.symbols.edit(id, |s| *s.flags |= crate::model::file_analysis::SymbolFlags::FALLBACK);
         }
 
         self.current_package = prev_pkg;
-
-        // Bareword calls to these subs were visited during the walk before the
-        // synthesized symbols existed, so `resolve_call_package` left their
-        // `FunctionCall` ref unpinned (no `Function` binding). Pin any such
-        // ref — within the owning package's source region and naming a sub we
-        // just synthesized — to `pkg`, so goto-def lands on the data-section
-        // definition. Scoped to autoload-backed packages: we only touch refs
-        // whose target is one of the freshly minted names.
-        for r in self.refs.every_mut() {
-            if matches!(r.kind, RefKind::FunctionCall | RefKind::Bareword) {
-                if r.binding.is_none() && synth_names.contains(&r.target_name) {
-                    let in_pkg = self.namespace_ranges.at(r.span.start)
-                        .is_some_and(|pr| pr.namespace == pkg);
-                    if in_pkg {
-                        r.bind_function_package(pkg.clone());
-                    }
-                }
-            }
-        }
     }
 
     /// True when `pkg` pulls in AutoLoader or SelfLoader — either via a `use`
@@ -1408,4 +1433,19 @@ impl<'a> Builder<'a> {
                 .get(pkg)
                 .map_or(false, |ps| ps.iter().any(|p| is_loader(p)))
     }
+}
+
+/// A verb manifest by the method name each entry's slot is on: two classes
+/// may each have a verb of one name.
+fn by_method<'v, V: Clone + 'v>(
+    verbs: impl Iterator<Item = &'v V>,
+    slot: impl Fn(&V) -> &crate::build::plugin::Slot,
+) -> std::collections::HashMap<String, Vec<V>> {
+    let mut out: std::collections::HashMap<String, Vec<V>> = Default::default();
+    for v in verbs {
+        if let Some((_, name)) = slot(v).method() {
+            out.entry(name.to_string()).or_default().push(v.clone());
+        }
+    }
+    out
 }

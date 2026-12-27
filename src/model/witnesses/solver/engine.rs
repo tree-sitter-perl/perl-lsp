@@ -868,6 +868,12 @@ pub fn waits_for(name: u32, frame: u32) {
 /// its questions are answered (`set_aside_closed`), and kept standing it would
 /// be worked out again in every run it was handed to.
 pub fn stand(name: u32, body: &InferredType) -> bool {
+    // Asked of the body alone first: nearly every frame set aside is set
+    // aside for one open above, met a few names in, and its system is as
+    // large as all that was set aside before it.
+    if holds_frame_open_above(name, body) {
+        return false;
+    }
     let mut inside = system(name, body);
     inside.push(name);
     let own: HashSet<u32> = inside.iter().copied().collect();
@@ -1175,8 +1181,8 @@ fn rewrite_in(x: &mut InferredType, order: &dyn TypeOrder, at: At) -> bool {
 }
 
 /// The lazy right sides in the set-aside equations the names of `t` reach.
-pub fn lazies_reached(t: &InferredType) -> Vec<crate::model::witnesses::LazyRhs> {
-    let mut out: Vec<crate::model::witnesses::LazyRhs> = Vec::new();
+pub fn lazies_reached(t: &InferredType) -> Vec<crate::model::witnesses::RightSides> {
+    let mut out: Vec<crate::model::witnesses::RightSides> = Vec::new();
     if !t.names_a_pass() {
         return out;
     }
@@ -1189,7 +1195,7 @@ pub fn lazies_reached(t: &InferredType) -> Vec<crate::model::witnesses::LazyRhs>
                     &mut |n| {
                         if let InferredType::Lazy(l) = n {
                             if !out.contains(l) {
-                                out.push((**l).clone());
+                                out.push(l.clone());
                             }
                         }
                         None
@@ -1208,21 +1214,63 @@ pub fn read_reached(t: &InferredType, order: &dyn TypeOrder, at: At) {
     rewrite_equations(aux_reached(t), order, at);
 }
 
+/// The right sides a system's solve looked into (`type_lazies`), from its
+/// first solve to its last.
+#[derive(Default)]
+pub struct TypedLazies {
+    /// How many right sides more than the ones looked into are typed next.
+    more: usize,
+    /// What each reads as where it is met.
+    read: HashMap<crate::model::witnesses::RightSides, Read>,
+}
+
+enum Read {
+    /// Met once: the value it typed as.
+    As(InferredType),
+    /// Met again, so the value it typed as may lead back to it: the unknown
+    /// it is.
+    Named(InferredType),
+}
+
+impl TypedLazies {
+    /// What `l`, met anew, reads as. A right side can type as a value that
+    /// holds it again (`$h->{k} = [f()]` in `f`, which answers `$h->{k}`), and
+    /// read as that value each time it would be written out without end: met
+    /// again, it is an unknown whose equation is the value.
+    fn met(&mut self, l: &crate::model::witnesses::RightSides, order: &dyn TypeOrder, force: &mut dyn FnMut(&crate::model::witnesses::RightSides) -> InferredType) -> InferredType {
+        let v = match self.read.get(l) {
+            None => {
+                let v = force(l);
+                self.read.insert(l.clone(), Read::As(v.clone()));
+                return v;
+            }
+            Some(Read::Named(x)) => return x.clone(),
+            Some(Read::As(v)) => v.clone(),
+        };
+        let itself = InferredType::pending(next_aux(), None);
+        let mut v = v;
+        rewrite_in(&mut v, order, &|n| matches!(n, InferredType::Lazy(m) if m == l).then(|| itself.clone()));
+        let x = mint_aux(v, AuxOp::Relay { writes: Vec::new() });
+        self.read.insert(l.clone(), Read::Named(x.clone()));
+        x
+    }
+}
+
 /// The body `t` and the equations of the system of frame `name`, with each
-/// right side spelled in `names`, and up to `more` others, read as what
-/// `force` types it as. `None` where the system holds none of `names`.
+/// right side spelled in `names`, and some others, read as what `force`
+/// types it as. `None` where the system holds none of `names`.
 ///
 /// What a right side types as can hold equations with right sides of their
-/// own, so a solve that looks into one may next look into those. The asker
-/// doubles `more` each time the solve comes back (`solve_frame_untyped`):
-/// after `r` solves at least `2^r - 1` are typed or none is left, so a system
-/// that ever holds `n` of them is solved at most `log2(n + 1) + 1` times.
-/// The ones a typed value brought in go first, being the ones the solve was
-/// on its way to.
-pub fn type_lazies(name: u32, t: &InferredType, names: &[String], more: usize, order: &dyn TypeOrder, force: &mut dyn FnMut(&crate::model::witnesses::LazyRhs) -> InferredType) -> Option<InferredType> {
+/// own, so a solve that looks into one may next look into those. Each time
+/// the solve comes back twice as many are typed: after `r` solves at least
+/// `2^r - 1` are typed or none is left, so a system that ever holds `n` of
+/// them is solved at most `log2(n + 1) + 1` times. The ones a typed value
+/// brought in go first, being the ones the solve was on its way to.
+pub fn type_lazies(name: u32, t: &InferredType, names: &[String], typed: &mut TypedLazies, order: &dyn TypeOrder, force: &mut dyn FnMut(&crate::model::witnesses::RightSides) -> InferredType) -> Option<InferredType> {
     let mut seen: std::collections::HashSet<u32> = Default::default();
     let mut t = t.clone();
-    let mut left = more;
+    let mut left = typed.more;
+    typed.more = 2 * typed.more + 1;
     // Right sides met and not typed yet, the last met first.
     let mut waiting: Vec<InferredType> = Vec::new();
     let mut first = true;
@@ -1258,14 +1306,14 @@ pub fn type_lazies(name: u32, t: &InferredType, names: &[String], more: usize, o
             return (!first).then_some(t);
         }
         first = false;
-        let typed: Vec<(InferredType, InferredType)> = now
+        let now: Vec<(InferredType, InferredType)> = now
             .into_iter()
             .filter_map(|n| match &n {
-                InferredType::Lazy(l) => Some((n.clone(), force(l))),
+                InferredType::Lazy(l) => Some((n.clone(), typed.met(l, order, force))),
                 _ => None,
             })
             .collect();
-        let read = |n: &InferredType| typed.iter().find(|(l, _)| l == n).map(|(_, v)| v.clone());
+        let read = |n: &InferredType| now.iter().find(|(l, _)| l == n).map(|(_, v)| v.clone());
         rewrite_equations(equations, order, &read);
         rewrite_in(&mut t, order, &read);
         if left == 0 {
@@ -1277,6 +1325,19 @@ pub fn type_lazies(name: u32, t: &InferredType, names: &[String], more: usize, o
 /// The aux equation of `name`, while its system stands.
 pub fn aux_of(name: u32) -> Option<Aux> {
     AUX.with(|a| a.borrow().get(&name).cloned())
+}
+
+/// `t` answering `before` where it is a call the reader's index answers
+/// nothing; `None` where `t` waits on no such call, or already says what it
+/// answers then.
+pub fn or_else(t: &InferredType, before: &InferredType) -> Option<InferredType> {
+    let InferredType::Pending { pass, so_far: None, part } = t else { return None };
+    let aux = aux_of(*pass).filter(|_| part.is_empty())?;
+    let AuxOp::Ask(ask) = aux.op else { return None };
+    if ask.otherwise.is_some() || !matches!(ask.question, Question::Call(_)) {
+        return None;
+    }
+    Some(mint_aux(aux.base, AuxOp::Ask(Box::new(AskCall { otherwise: Some(before.clone()), ..*ask }))))
 }
 
 /// The aux unknowns `t` reaches, through each aux's base and value, in the
@@ -1408,9 +1469,7 @@ impl Making {
                     d.clone().new_object().into_iter().for_each(&mut file);
                 }
                 if tag {
-                    let at = tree_sitter::Point::new(0, 0);
-                    let site = crate::model::file_analysis::Span { start: at, end: at };
-                    file(d.ref_tag(crate::model::file_analysis::RefTagFn::Ref, site, None, &crate::model::file_analysis::Unordered));
+                    d.classes_named(&crate::model::file_analysis::Unordered).into_iter().for_each(file);
                 }
             }
         }
@@ -2025,6 +2084,147 @@ fn escape_paths(by: &Escapes) -> Vec<Vec<crate::solver::graph::Step>> {
     crate::solver::graph::one_write_each(by.ways().iter().map(|(hops, replaces)| write_path(hops, *replaces)).collect())
 }
 
+/// A write of a slot: where it goes, and what it lays there.
+type SlotWrite<'w> = (&'w [crate::model::file_analysis::WriteKey], Option<KTerm>);
+
+/// The writes of one slot with those at the places of one list as writes at
+/// one place: `$l->[1] = v` and `$l->[2] = w` leave a list of either, as laid
+/// one by one, for each is a copy of the list.
+///
+/// They run in any order and any number of times, and one past the first place
+/// finds nothing there and makes a list of unknown length. Written into that
+/// list every write lands on each of its places, whichever it names. A write
+/// that makes nothing (an escape, a `delete`) does not make the list so, and
+/// one from the end is another place.
+fn one_place_each(writes: &mut [(Vec<crate::model::file_analysis::WriteKey>, Option<KTerm>)]) {
+    use crate::model::file_analysis::WriteKey;
+    let deepest = writes.iter().map(|(hops, _)| hops.len()).max().unwrap_or(0);
+    for at in 0..deepest {
+        let grown: HashSet<Vec<WriteKey>> = writes
+            .iter()
+            .filter(|(hops, value)| matches!(hops.get(at), Some(WriteKey::Index(i)) if *i > 0) && makes(hops, value))
+            .map(|(hops, _)| hops[..at].to_vec())
+            .collect();
+        if grown.is_empty() {
+            continue;
+        }
+        for (hops, _) in writes.iter_mut() {
+            if matches!(hops.get(at), Some(WriteKey::Index(i)) if *i >= 0) && grown.contains(&hops[..at]) {
+                hops[at] = WriteKey::Index(1);
+            }
+        }
+    }
+}
+
+/// Whether a write makes something where nothing stands, by its path alone.
+fn makes(hops: &[crate::model::file_analysis::WriteKey], value: &Option<KTerm>) -> bool {
+    crate::model::witnesses::mutation_extension::vivify(hops, value.as_ref().map(|_| &InferredType::Unknown), true).is_some()
+}
+
+/// The arms the writes add to the value `me` they are laid on, each any number
+/// of times and in any order.
+///
+/// A write under a named key says nothing of the other keys, so all of them
+/// are one hash: under each key what its own writes leave, an unknown of its
+/// own where one of them goes by what stands there. Laid on the whole value,
+/// each would be a copy of it. `open`: the hash may be the one another write
+/// fills, so its other keys hold anything.
+fn lay_writes(k: &mut Keyer, me: &KTerm, writes: Vec<SlotWrite>, open: bool) -> Vec<KTerm> {
+    crate::util::stack::with_stack_headroom(|| lay_writes_here(k, me, writes, open))
+}
+
+fn lay_writes_here(k: &mut Keyer, me: &KTerm, writes: Vec<SlotWrite>, open: bool) -> Vec<KTerm> {
+    use crate::model::file_analysis::{ListForm, SolverConst as C, WriteKey};
+    use crate::model::witnesses::mutation_extension::named_keys;
+    use crate::solver::graph::Step;
+    let any = || KTerm::Const(C::Unknown);
+    let one = |mut ts: Vec<KTerm>| if ts.len() == 1 { ts.remove(0) } else { KTerm::Join(ts) };
+    let mut under: std::collections::BTreeMap<&str, Vec<SlotWrite>> = Default::default();
+    // Those under named keys of one place of a list: one hash there, as those
+    // under named keys of the slot are.
+    let mut listed: Vec<(&WriteKey, Vec<SlotWrite>)> = Vec::new();
+    let mut listed_at: HashMap<&WriteKey, usize> = HashMap::default();
+    // The others, one for each place: what two leave in one is what either
+    // value would.
+    let mut placed: Vec<(Vec<Step>, Vec<KTerm>)> = Vec::new();
+    let mut at: HashMap<Vec<Step>, usize> = HashMap::default();
+    let mut place = |path: Vec<Step>, value: KTerm| {
+        let i = *at.entry(path.clone()).or_insert_with(|| {
+            placed.push((path, Vec::new()));
+            placed.len() - 1
+        });
+        placed[i].1.push(value);
+    };
+    let mut edits = Vec::new();
+    for (hops, value) in writes {
+        match (hops.split_first(), value) {
+            (Some((WriteKey::Hash(key), below)), value) if makes(hops, &value) => under.entry(key.as_str()).or_default().push((below, value)),
+            (Some((hop @ (WriteKey::Index(_) | WriteKey::AnyIndex), below)), value) if named_keys(below).is_some() && makes(below, &value) => {
+                let i = *listed_at.entry(hop).or_insert_with(|| {
+                    listed.push((hop, Vec::new()));
+                    listed.len() - 1
+                });
+                listed[i].1.push((below, value));
+            }
+            (_, None) => edits.push(write_path(hops, false)),
+            (_, Some(value)) => place(write_path(hops, false), value),
+        }
+    }
+    for (hop, below) in listed {
+        // one of them alone is written into what stands there
+        if below.iter().all(|(hops, _)| *hops == below[0].0) {
+            for (hops, value) in below {
+                let path = [std::slice::from_ref(hop), hops].concat();
+                place(write_path(&path, false), value.unwrap_or(KTerm::Const(C::NoValue)));
+            }
+            continue;
+        }
+        let made = one(lay_writes(k, me, below, false));
+        place(write_path(std::slice::from_ref(hop), false), made);
+    }
+    let edits = crate::solver::graph::one_write_each(edits).into_iter().map(|path| (path, KTerm::Const(C::NoValue)));
+    let laid = placed.into_iter().map(|(path, values)| (path, one(values))).chain(edits);
+    let mut arms: Vec<KTerm> = laid.map(|(path, value)| KTerm::Extend(Box::new(me.clone()), path, Box::new(value))).collect();
+    if under.is_empty() {
+        return arms;
+    }
+    // A key only some of the writes make may be missing, or hold what the
+    // hash the others make does there, which other writes may fill too.
+    let some = under.len() > 1;
+    let mut keys = Vec::with_capacity(under.len());
+    for (key, writes) in under {
+        let (set, below): (Vec<SlotWrite>, Vec<SlotWrite>) = writes.into_iter().partition(|(hops, _)| hops.is_empty());
+        let mut held: Vec<KTerm> = set.into_iter().map(|(_, v)| v.unwrap_or_else(any)).collect();
+        if below.iter().all(|(hops, _)| named_keys(hops).is_some()) {
+            held.extend((!below.is_empty()).then(|| lay_writes(k, me, below, open)).into_iter().flatten());
+        } else {
+            for (hops, value) in below.iter().filter(|(hops, _)| !matches!(hops.first(), Some(WriteKey::Hash(_)))) {
+                if !makes(hops, value) {
+                    held.push(any());
+                    continue;
+                }
+                // what it holds is the write's own value, on nothing
+                held.push(KTerm::Extend(Box::new(KTerm::Const(C::Hope)), write_path(hops, false), Box::new(value.clone().unwrap_or(KTerm::Const(C::NoValue)))));
+                // a computed key makes a hash, which other writes may fill
+                if let Some(WriteKey::AnyKey) = hops.first() {
+                    held.push(KTerm::Hash { form: u8::from(ListForm::Ref), keys: Vec::new(), rest: Some(Box::new((any(), any()))) });
+                }
+            }
+            let (here, slot) = k.own_unknown();
+            held.push(KTerm::Read(Box::new(me.clone()), vec![Step::UnderKey(key.to_string())]));
+            held.extend(lay_writes(k, &here, below, open));
+            k.is(slot, KTerm::Join(held));
+            held = vec![here];
+        }
+        if some {
+            held.extend(open.then(any).into_iter().chain([KTerm::Const(C::Hope)]));
+        }
+        keys.push((key.to_string(), one(held)));
+    }
+    arms.push(KTerm::Hash { form: u8::from(ListForm::Ref), keys, rest: open.then(|| Box::new((any(), any()))) });
+    arms
+}
+
 impl SysKey {
     /// The system of `eqs` (`lab/IR.md`: one SCC of every equation).
     pub fn of(eqs: &[Equation<'_>], rules: LangRules) -> Result<SysKey, Unspelled> {
@@ -2056,14 +2256,15 @@ impl SysKey {
                         }
                         AuxOp::Relay { writes } => {
                             let me = k.term(&itself)?;
-                            let mut arms = vec![base];
+                            let mut laid = Vec::with_capacity(writes.len());
                             for (hops, value) in writes {
-                                let value = match value {
-                                    Some(v) => stored(k.term(v)?),
-                                    None => KTerm::Const(C::NoValue),
-                                };
-                                arms.push(KTerm::Extend(Box::new(me.clone()), write_path(hops, false), Box::new(value)));
+                                let value = value.as_ref().map(|v| k.term(v).map(stored)).transpose()?;
+                                laid.push((hops.clone(), value));
                             }
+                            one_place_each(&mut laid);
+                            let laid = laid.iter_mut().map(|(hops, value)| (&hops[..], value.take())).collect();
+                            let mut arms = vec![base];
+                            arms.extend(lay_writes(&mut k, &me, laid, true));
                             KTerm::Join(arms)
                         }
                         AuxOp::Opened { by } => {
@@ -2311,10 +2512,10 @@ pub enum Closed {
 
 /// Types a right side put off (`LazyRhs`) for a write that looks into it
 /// (`Closed::Lazy`): the asker's chase forcing it.
-pub type TypeLazy<'a> = &'a mut dyn FnMut(&crate::model::witnesses::LazyRhs) -> InferredType;
+pub type TypeLazy<'a> = &'a mut dyn FnMut(&crate::model::witnesses::RightSides) -> InferredType;
 
 /// The right side `x` is, where it is one of `names` (`Closed::Lazy`).
-pub fn lazy_named<'t>(x: &'t InferredType, names: &[String]) -> Option<&'t crate::model::witnesses::LazyRhs> {
+pub fn lazy_named<'t>(x: &'t InferredType, names: &[String]) -> Option<&'t crate::model::witnesses::RightSides> {
     match x {
         InferredType::Lazy(l) if crate::model::file_analysis::opaque_text(x).is_some_and(|t| names.contains(&t)) => Some(l),
         _ => None,
@@ -2341,7 +2542,7 @@ fn lay_closed(base: &InferredType, value: Option<&InferredType>, hops: &[crate::
     use crate::solver::value::store::{charge, ValueStores, Written};
     let cfg = crate::solver::graph::SolveConfig { width_cap: usize::MAX, rules, ..crate::solver::graph::SolveConfig::new(&crate::model::file_analysis::SOLVER_RULES) };
     let mut looks_into = Vec::new();
-    let out = crate::solver::value::focus::written(base, &path, value, cfg.rules.list_into_map, &mut |base, value| {
+    let out = crate::solver::value::focus::written(base, path, value, cfg.rules.list_into_map, &mut |base, path, value| {
         // The solver holds a value as a tree, so a value the registry holds
         // shared (literals each holding the one before twice) unfolds as 2^n on
         // the way in and again on the way out; past a bound that write stays the
@@ -2354,7 +2555,7 @@ fn lay_closed(base: &InferredType, value: Option<&InferredType>, hops: &[crate::
             return None;
         }
         let budget = size + path.len() + crate::solver::graph::PRINT_BUDGET;
-        let written = crate::model::witnesses::registry::with_scope_held(|stores: &mut ValueStores<crate::model::file_analysis::EngineKinds>| stores.with(cfg.clone(), |store| store.write(base, path.clone(), value, budget)));
+        let written = crate::model::witnesses::registry::with_scope_held(|stores: &mut ValueStores<crate::model::file_analysis::EngineKinds>| stores.with(cfg.clone(), |store| store.write(base, path.to_vec(), value, budget)));
         let out = match written {
             Written::Value(v) => v,
             Written::Refused => None,

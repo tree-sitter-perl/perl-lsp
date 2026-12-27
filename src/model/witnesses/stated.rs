@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::{BoundType, OneValueKind, ParametricOp, ReturnExpr, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
-use crate::model::file_analysis::{ClassTest, EngineKinds, GuardPredicate, InferredType, LoaderConfigParam, ScopeId, Span, TypeConstraint};
+use crate::model::file_analysis::{ClassTest, EngineKinds, GuardPredicate, InferredType, ListForm, ScopeId, Span, TypeConstraint};
 use crate::solver::value::questions::stated::{Stated, TemplateReader};
 
 /// The type a source site states, over the engine's kinds: what a pack's
@@ -77,19 +77,39 @@ impl GuardPredicate {
 }
 
 impl StatedType {
-    /// A type a plugin declares.
-    // TODO(plugin-stated-types): the plugin API's payloads (`ConstraintParam`,
-    // `CallContext::isa`, a declared return) hold a `StatedType` and this pair
-    // goes; until then its callers are counted
-    // (`layering_tests::stated_types_cross_the_plugin_api_at_counted_sites`). Owner: plugin
-    // API v2.
-    pub fn from_plugin(declared: crate::solver::value::Value<EngineKinds>) -> StatedType {
-        StatedType::from_bag_value(declared, Opener(()))
+    /// A tuple entry by entry ([`InferredType::declared_tuple`]).
+    pub fn declared_tuple(entries: Vec<StatedType>, form: ListForm) -> StatedType {
+        let entries = entries.into_iter().map(|t| t.into_bag_value(Opener(()))).collect();
+        StatedType::from_bag_value(InferredType::declared_tuple(entries, form), Opener(()))
     }
+}
 
-    /// The type as a plugin's callback is handed it.
-    pub fn for_plugin(self) -> crate::solver::value::Value<EngineKinds> {
-        self.into_bag_value(Opener(()))
+/// A type crosses to a plugin as bytes, which a script can hold, hand back
+/// and ask the host's questions of. There is nothing in it to read: a script
+/// that matched on its shape would break, in silence, when the shape moved.
+impl Serialize for StatedType {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        let bytes = bincode::serialize(&BagType::from(self.clone())).map_err(serde::ser::Error::custom)?;
+        to.serialize_bytes(&bytes)
+    }
+}
+
+impl<'de> Deserialize<'de> for StatedType {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<StatedType, D::Error> {
+        struct Handed;
+        impl serde::de::Visitor<'_> for Handed {
+            type Value = StatedType;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a type the host gave (`type_string()`, `type_list(…)`)")
+            }
+
+            fn visit_bytes<E: serde::de::Error>(self, bytes: &[u8]) -> Result<StatedType, E> {
+                let held: BagType = bincode::deserialize(bytes).map_err(E::custom)?;
+                Ok(StatedType::from_bag_value(held.0, Opener(())))
+            }
+        }
+        from.deserialize_bytes(Handed)
     }
 }
 
@@ -111,12 +131,6 @@ impl TypeConstraint {
     }
 }
 
-impl LoaderConfigParam {
-    pub fn stated(variable: String, scope: ScopeId, in_role: String, fallback: StatedType) -> LoaderConfigParam {
-        LoaderConfigParam { variable, scope, in_role, fallback: fallback.into() }
-    }
-}
-
 /// What a type written as a declaration puts in the bag: a bare class is an
 /// edge into the alias graph (the spelling may be a typedef's), which reads
 /// as that class where no alias is declared; any other type is a leaf.
@@ -128,9 +142,14 @@ fn alias_edge(t: StatedType) -> Result<WitnessAttachment, StatedType> {
 }
 
 impl WitnessPayload {
+    /// `t`, the invocant it names the object the sub is called on.
+    pub fn over_invocant(t: StatedType) -> WitnessPayload {
+        WitnessPayload::OverInvocant(t.into())
+    }
+
     /// The payload is a type a site stated, not a way to one.
     pub fn is_stated(&self) -> bool {
-        matches!(self, WitnessPayload::InferredType(_))
+        matches!(self, WitnessPayload::InferredType(_) | WitnessPayload::OverInvocant(_))
     }
 
     /// A declared type, read through the alias graph.

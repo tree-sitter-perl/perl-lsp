@@ -78,7 +78,7 @@ impl<'a> Builder<'a> {
                 }
             }
             for name in names {
-                let pkg = self.resolve_call_package(&name, name_span.start);
+                let pkg = qualifier_of(&name);
                 self.add_bound_ref(
                     RefKind::FunctionCall,
                     name_span,
@@ -121,11 +121,17 @@ impl<'a> Builder<'a> {
         let at = node.start_position();
         let method = io.method.utf8_text(self.source).ok()?;
         let class = io.class.utf8_text(self.source).ok()?;
-        if crate::model::builtins::is_builtin(method)
+        // `import Foo LIST` is `Foo->import(LIST)` even where this package
+        // took an `import` of its own from Exporter: `Foo` is loaded by then.
+        let imports = method == crate::model::conventions::IMPORT_SUB;
+        if (crate::model::builtins::is_builtin(method) && !imports)
             || crate::model::builtins::is_builtin(class)
             || self.sub_declared_before(class, at)
         {
             return None;
+        }
+        if imports {
+            return Some(IndirectReading::Method(io));
         }
         let class_named = self.imports.iter().any(|i| i.span.start < at && i.module_name == class)
             || self.symbols.types_named(class).any(|s| s.span.start < at);
@@ -168,6 +174,9 @@ impl<'a> Builder<'a> {
             return;
         };
         let (method, class) = (method.to_string(), class.to_string());
+        if method == crate::model::conventions::IMPORT_SUB {
+            self.record_import_call(node, io.class, io.arguments);
+        }
         let class_span = node_to_span(io.class);
         let args: Vec<Node<'a>> = match io.arguments {
             Some(a) if crate::cst::is_list_literal(a) => crate::cst::NodeExt::elements(&a).collect(),
@@ -208,7 +217,7 @@ impl<'a> Builder<'a> {
         args: Option<Node<'a>>,
     ) {
         if let Some(id) = self.syntax.lift(call).map(|n| n.id()) {
-            self.call_sites.push((id, CallSite { ref_idx, args }));
+            self.call_sites.push((id, CallSite { ref_idx, args, receiver: crate::cst::MethodCall::cast(call).and_then(|c| c.invocant()) }));
         }
         if let Some(demand) = self.call_demand(call) {
             self.method_call_demand.insert(ref_idx, demand);
@@ -235,7 +244,7 @@ impl<'a> Builder<'a> {
         // that class, and a variable's sigiled name is canonical (`${sner}`
         // records as `$sner`) so downstream bag lookups hit its key.
         let invocant = invocant_node.and_then(|n| {
-            use crate::model::conventions::{Invocant, InvocantName, PERL_SPELLINGS};
+            use crate::model::conventions::{Invocant, InvocantName};
             if let Some(class) = self.token_class(n) {
                 return Some(Invocant::assume_canonical(class));
             }
@@ -244,10 +253,7 @@ impl<'a> Builder<'a> {
                 let name = InvocantName::assume_canonical(text);
                 return Some(Invocant::Place { name, place: Box::new(place) });
             }
-            Some(match crate::cst::canonical_var_name(n, self.source) {
-                Some(var) => Invocant::assume_canonical(var),
-                None => Invocant::written(text, &PERL_SPELLINGS),
-            })
+            crate::cst::written_invocant(n, self.source)
         });
         // The receiver's span: the call's value reads the receiver's
         // `Expr` witness through it at query time.
@@ -287,7 +293,7 @@ impl<'a> Builder<'a> {
                                 constructs: false,
                             },
                             node_to_span(node),
-                            rname,
+                            rname.into(),
                             AccessKind::Read,
                         );
                         self.refs[idx].folded_from = folded_src;
@@ -327,6 +333,12 @@ impl<'a> Builder<'a> {
                 {
                     if let Some(args) = node.field(Field::Arguments) {
                         self.detect_exporter_setup_call(name, args);
+                    }
+                }
+
+                if name == crate::model::conventions::IMPORT_SUB {
+                    if let Some(class) = invocant_node {
+                        self.record_import_call(node, class, args_node);
                     }
                 }
 
@@ -439,7 +451,7 @@ impl<'a> Builder<'a> {
                     }
                 }
                 // DBIC column/relationship synthesis lives in the `dbic`
-                // plugin (`ClassIsa("DBIx::Class")`), fed `ctx.arg_names`.
+                // plugin (`ClassUnder("DBIx::Class")`), fed `ctx.arg_names`.
                 // Class::Accessor::Grouped accessor synthesis. Not DBIC-gated:
                 // any package can `use parent 'Class::Accessor::Grouped'`. The
                 // call shape is the signal — `mk_*_accessors('group', @names)`
@@ -487,7 +499,7 @@ impl<'a> Builder<'a> {
             _ => vec![args],
         };
 
-        let mut names: Vec<(String, Span)> = Vec::new();
+        let mut names: Vec<(KnownText, Span)> = Vec::new();
         for child in arg_nodes.iter().skip(skip_first as usize) {
             match (crate::cst::literal_shape(*child), child.kind_of()) {
                 (Some(LiteralShape::Str), _) => {
@@ -496,9 +508,7 @@ impl<'a> Builder<'a> {
                     }
                 }
                 (None, Kind::Bareword | Kind::AutoquotedBareword) => {
-                    if let Ok(text) = child.utf8_text(self.source) {
-                        names.push((text.to_string(), node_to_span(*child)));
-                    }
+                    names.extend(KnownText::word(*child, self.source).map(|word| (word, node_to_span(*child))));
                 }
                 (Some(LiteralShape::Qw | LiteralShape::ArrayRef), _) => {
                     self.extract_array_attr_names(*child, &mut names);
@@ -515,10 +525,10 @@ impl<'a> Builder<'a> {
     /// statement-modifier loop path (`mk_classdata($_) for qw/.../`); `def_node`
     /// anchors the definition span (the call), each name carries its own select
     /// span so rename/goto land on the source token.
-    pub(super) fn emit_class_accessor_symbols(&mut self, def_node: Node<'a>, names: &[(String, Span)]) {
+    pub(super) fn emit_class_accessor_symbols(&mut self, def_node: Node<'a>, names: &[(KnownText, Span)]) {
         for (name, sel_span) in names {
             self.add_symbol(
-                name.clone(),
+                name.to_string(),
                 SymKind::Method,
                 node_to_span(def_node),
                 *sel_span,
@@ -596,14 +606,15 @@ impl<'a> Builder<'a> {
             self.emit_expr_witness(node);
         }
 
-        // A method-call container (`$obj->get_config->{host}`) has no
-        // variable identity to anchor the key on: its key is bound to the
-        // call by the `emit_chained_hash_key_refs` pass, once the call's
-        // ref exists. Emit here only for the variable-container shape.
-        let container_is_method_call = node
-            .named_child(0)
-            .map(|c| c.is(Kind::MethodCallExpression))
-            .unwrap_or(false);
+        // The key of any container but a variable is the key of an
+        // expression's value.
+        let base = crate::cst::nth_element(node, 0);
+        let read_off = base.filter(|b| {
+            node.field(Field::Hash).is_none() && crate::cst::canonical_var_name(*b, self.source).is_none()
+        });
+        if let Some(b) = read_off {
+            self.emit_expr_witness(b);
+        }
 
         // An arrow access through a plain variable is a deref site: through
         // its key ref, or, with no static key to ref, its own site — kept
@@ -615,32 +626,32 @@ impl<'a> Builder<'a> {
 
         // Record the key access
         let mut key_ref = false;
-        if !container_is_method_call {
-            if let Some(key_node) = node.field(Field::Key) {
-                if let Some((key_text, is_dynamic)) = self.extract_key_text(key_node) {
-                    if !is_dynamic {
-                        // `$h->{a}{b}` starts where `$h->{a}` does, which
-                        // is the read of `$h`.
-                        if arrow_receiver.is_some() || node.field(Field::Hash).is_some() {
-                            self.keyed_reads.push((node.start_position(), key_text.clone()));
-                        }
-                        // Grouped in post-pass (`group_lexical_hash_keys`); owned at query (`key_owner`).
-                        self.add_ref(
-                            RefKind::HashKeyAccess {
-                                var_text: var_text.clone().unwrap_or_default(),
-                                dies_on_undef,
-                                literal: false,
-                            },
-                            node_to_span(key_node),
-                            key_text,
-                            element_access,
-                        );
-                        key_ref = true;
-                        let minted = self.refs.len() - 1;
-                        self.element_key_refs.insert(node.id(), minted);
-                        if let Some(held) = crate::cst::nth_element(node, 0).filter(|c| c.is(Kind::HashElementExpression)) {
-                            self.element_value_keys.push((minted, held.id()));
-                        }
+        if let Some(key_node) = node.field(Field::Key) {
+            if let Some((key_text, false)) = self.extract_key_text(key_node) {
+                // `$h->{a}{b}` starts where `$h->{a}` does, which is the read
+                // of `$h`.
+                if arrow_receiver.is_some() || node.field(Field::Hash).is_some() {
+                    self.keyed_reads.push((node.start_position(), key_text.clone()));
+                }
+                // Grouped in post-pass (`group_lexical_hash_keys`); owned at query (`key_owner`).
+                self.add_ref(
+                    RefKind::HashKeyAccess {
+                        var_text: var_text.filter(|_| read_off.is_none()).unwrap_or_default(),
+                        dies_on_undef,
+                        literal: false,
+                    },
+                    node_to_span(key_node),
+                    key_text,
+                    element_access,
+                );
+                key_ref = true;
+                let minted = self.refs.len() - 1;
+                self.element_key_refs.insert(node.id(), minted);
+                if let Some(of) = read_off {
+                    self.refs[minted].binding =
+                        Some(crate::model::file_analysis::RefBinding::ValueKey { of: node_to_span(of), held_by: None });
+                    if of.is(Kind::HashElementExpression) {
+                        self.element_value_keys.push((minted, of.id()));
                     }
                 }
             }
@@ -845,7 +856,7 @@ impl<'a> Builder<'a> {
         // takes several strings) doesn't have a single row class to
         // emit. Future sum-types work could lift this.
         if folded.len() == 1 {
-            folded.into_iter().next()
+            folded.into_iter().next().map(String::from)
         } else {
             None
         }
@@ -883,12 +894,12 @@ impl<'a> Builder<'a> {
         // bare-string case first, then recurse into wrappers.
         match crate::cst::literal_shape(args) {
             Some(LiteralShape::Str) => {
-                return crate::cst::string_content_text(args, self.source);
+                return crate::cst::string_content_text(args, self.source).map(String::from);
             }
             Some(LiteralShape::List) => {
                 let child = crate::cst::nth_element(args, 0)?;
                 return match crate::cst::literal_shape(child) {
-                    Some(LiteralShape::Str) => crate::cst::string_content_text(child, self.source),
+                    Some(LiteralShape::Str) => crate::cst::string_content_text(child, self.source).map(String::from),
                     Some(LiteralShape::List) => self.first_string_literal_arg(child),
                     _ => None,
                 };

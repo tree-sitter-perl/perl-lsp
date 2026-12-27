@@ -6,7 +6,7 @@
 //!
 //!   * `--plugin-check <file.rhai>` — load the script, surface compile
 //!     errors, lint a few well-known footguns (reserved-keyword
-//!     dot-access on `ctx.call`, missing `id()`/`triggers()`).
+//!     dot-access on `ctx.call`, missing `id()`/`language()`/`triggers()`).
 //!   * `--plugin-run <file.rhai> --on <fixture.pl>` — apply ONLY this
 //!     plugin to a Perl fixture, dump the plugin's emissions as JSON.
 //!     Diff against a baseline build (no plugins) so the output reflects
@@ -29,7 +29,8 @@ use crate::build::builder::build_with_plugins;
 use crate::model::file_analysis::{FileAnalysis, Namespace, Symbol};
 use crate::index::module_resolver;
 use crate::build::plugin::rhai_host::{make_engine, RhaiPlugin};
-use crate::build::plugin::{FrameworkPlugin, PluginRegistry};
+use crate::build::language_driver::LanguageRegistry;
+use crate::build::plugin::{plugin_registry, FrameworkPlugin, PluginRegistry};
 
 // ---- Public entry points ----
 
@@ -166,11 +167,20 @@ pub fn cli_plugin_test(args: &[String]) {
 
 // ---- Plugin loading ----
 
+/// The plugin at `path`, to run on a Perl fixture.
 fn load_single_plugin(path: &Path) -> Result<RhaiPlugin, String> {
     let source = std::fs::read_to_string(path)
         .map_err(|e| format!("read {}: {}", path.display(), e))?;
     let engine = Arc::new(make_engine());
-    RhaiPlugin::from_source(&source, engine)
+    let plugin = RhaiPlugin::from_source(&source, engine)?;
+    if plugin.language() != crate::model::conventions::PERL_LANGUAGE {
+        return Err(format!(
+            "plugin `{}` is for language `{}`, and fixtures are read as Perl",
+            plugin.id(),
+            plugin.language()
+        ));
+    }
+    Ok(plugin)
 }
 
 fn run_plugin_on_fixture(plugin: RhaiPlugin, fixture: &Path) -> Value {
@@ -419,6 +429,7 @@ fn import_key(i: &crate::model::file_analysis::Import) -> String {
 #[derive(Default)]
 pub struct CheckReport {
     pub plugin_id: Option<String>,
+    pub language: Option<String>,
     pub triggers: Vec<String>,
     pub hooks: Vec<String>,
     pub overrides_count: usize,
@@ -433,6 +444,7 @@ impl CheckReport {
     pub fn to_json(&self) -> Value {
         json!({
             "id": self.plugin_id,
+            "language": self.language,
             "triggers": self.triggers,
             "hooks": self.hooks,
             "overrides": self.overrides_count,
@@ -446,6 +458,9 @@ impl CheckReport {
         match &self.plugin_id {
             Some(id) => eprintln!("  id:        {}", id),
             None => eprintln!("  id:        <not loaded>"),
+        }
+        if let Some(language) = &self.language {
+            eprintln!("  language:  {}", language);
         }
         if !self.triggers.is_empty() {
             eprintln!("  triggers:  {}", self.triggers.join(", "));
@@ -486,6 +501,15 @@ fn check_plugin_file(path: &Path) -> CheckReport {
     match RhaiPlugin::from_source(&source, engine) {
         Ok(p) => {
             report.plugin_id = Some(p.id().to_string());
+            report.language = Some(p.language().to_string());
+            if let Err(e) = p.language_is_served() {
+                report.errors.push(e);
+            }
+            if let Some(served) = LanguageRegistry::compiled().for_id(p.language()) {
+                if let Err(e) = plugin_registry(served.id()).checks_are_its_own(&p) {
+                    report.errors.push(e);
+                }
+            }
             report.triggers = p.triggers().iter().map(|t| format!("{:?}", t)).collect();
             report.overrides_count = p.overrides().len();
             // Hooks are inferred from the source listing — RhaiPlugin
@@ -574,6 +598,9 @@ fn lint_source(source: &str, report: &mut CheckReport) {
     // the error messages are easier to read when we say what's missing.
     if !source.contains("fn id(") {
         report.warnings.push("no `fn id()` defined".to_string());
+    }
+    if !source.contains("fn language(") {
+        report.warnings.push("no `fn language()` defined".to_string());
     }
     if !source.contains("fn triggers(") {
         report.warnings.push("no `fn triggers()` defined".to_string());
@@ -852,6 +879,7 @@ mod tests {
             r#"
                 fn id() { "demo" }
                 fn api() { 2 }
+                fn language() { "perl" }
                 fn triggers() { [ #{ Always: () } ] }
                 fn on_use(ctx) { [] }
             "#,
@@ -870,6 +898,7 @@ mod tests {
             r#"
                 fn id() { "demo" }
                 fn api() { 2 }
+                fn language() { "perl" }
                 fn triggers() { [] }
                 fn on_signature_help(ctx) {
                     let frame = ctx.call;
@@ -895,6 +924,7 @@ mod tests {
             r#"
                 fn id() { "demo" }
                 fn api() { 2 }
+                fn language() { "perl" }
                 fn triggers() { [] }
                 fn on_completion(ctx) {
                     let s = ctx.call_span;
@@ -930,6 +960,7 @@ mod tests {
             r#"
                 fn id() { "widget" }
                 fn api() { 2 }
+                fn language() { "perl" }
                 fn triggers() { [ #{ Always: () } ] }
                 fn patterns() {
                     [
@@ -941,7 +972,7 @@ mod tests {
     arguments: (_) @args) @call
 (#eq? @fname "widget"))
 `,
-                            bind_args: #{ of: "args", names: ["arg"] },
+                            bind_args: #{ of: "args", names: #{ arg: #{ from_start: 0 } } },
                             projections: #{ arg: ["str"] },
                             expect: [
                                 #{ src: "widget('x');", matches: 1, captures: #{ arg: "x" } },
@@ -964,7 +995,7 @@ mod tests {
                                 is_method: false,
                                 return_type: (),
                                 doc: (),
-                                on_class: (),
+                                owner: (),
                                 display: (),
                                 hide_in_outline: false,
                                 opaque_return: false,

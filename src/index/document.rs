@@ -45,15 +45,16 @@ pub struct Document {
     /// invalidator's disk-side gate.
     pub baseline_surface: Option<Arc<BuiltSurface>>,
     /// The file's path, for cross-file analysis (C++ resolves #include'd
-    /// macros relative to it). `None` for Perl / unrouted docs.
+    /// macros relative to it, Perl the files that share its `main`). `None`
+    /// for a buffer that is no file.
     pub path: Option<std::path::PathBuf>,
     /// The file's canonical spelling, stamped by `OpenDocs` as the document
     /// enters the store, so a query reads it instead of resolving the URL.
     pub canonical_path: crate::util::canonical_path::CanonicalPath,
-    /// What the cursor tier holds across this document's keystrokes. `Arc`
-    /// for the same reason as `analysis`: a handler clones it out of the
-    /// store guard.
-    pub held_callee: Arc<crate::build::cursor_sentinel::HeldCallee>,
+    /// What the cursor tier asks this document besides its text, tree and
+    /// analysis. A handler clones it out of the store guard with those, so
+    /// all four are of one moment.
+    pub cursor: crate::build::cursor_sentinel::DocCursor,
 }
 
 /// What a build shows to other files, projected when the freshness record
@@ -121,11 +122,13 @@ impl Document {
             baseline_surface: None,
             path,
             canonical_path: Default::default(),
-            held_callee: Default::default(),
+            cursor: Default::default(),
         })
     }
 
-    pub fn new(text: String) -> Option<Self> {
+    /// A Perl document. `path` is the file it is: whose `main` it shares and
+    /// what its `do` lines load are asked by it.
+    pub fn new(text: String, path: Option<std::path::PathBuf>) -> Option<Self> {
         let mut parser = create_parser();
         let t0 = std::time::Instant::now();
         let tree = builder::parse_as_read(&mut parser, text.as_bytes(), None)?;
@@ -141,7 +144,8 @@ impl Document {
                 text.len()
             );
         }
-        let analysis = crate::util::timings::phase("build()", || builder::build_as_read(&tree, text.as_bytes()));
+        let mut analysis = crate::util::timings::phase("build()", || builder::build_as_read(&tree, text.as_bytes()));
+        analysis.set_origin(path.as_deref());
         let stable_outline =
             crate::util::timings::phase("stable_outline", || StableOutline::from_analysis(&analysis));
         let analysis = Arc::new(analysis);
@@ -153,9 +157,9 @@ impl Document {
             stable_outline,
             language: "perl",
             baseline_surface,
-            path: None,
+            path,
             canonical_path: Default::default(),
-            held_callee: Default::default(),
+            cursor: Default::default(),
         })
     }
 
@@ -178,13 +182,15 @@ impl Document {
             if let Some(tree) = parser.parse(&new_text, None) {
                 self.tree = tree;
             }
+            self.cursor.analysis_behind |= self.text != new_text;
             self.text = new_text;
         }
     }
 
-    /// Write back an analysis built off-lock (from a text snapshot) +
+    /// Write back the analysis built off-lock from `text`, a snapshot, +
     /// refresh the outline. Pairs with a `spawn_blocking` rebuild.
-    pub fn apply_rebuilt(&mut self, analysis: crate::model::file_analysis::FileAnalysis) {
+    pub fn apply_rebuilt(&mut self, text: &str, analysis: crate::model::file_analysis::FileAnalysis) {
+        self.cursor.analysis_behind = self.text != text;
         let analysis = Arc::new(analysis);
         // The build-time Surface record is the hub freshness lane's input;
         // other languages' freshness is the invalidator's disk-side gate.
@@ -209,6 +215,7 @@ impl Document {
             let reg = crate::build::language_driver::LanguageRegistry::compiled();
             if let Some(driver) = reg.for_id(self.language) {
                 self.analysis = Arc::new(driver.analyze_with_path(&self.text, self.path.as_deref()));
+                self.cursor.analysis_behind = false;
                 self.stable_outline.update(&self.analysis, &self.text);
             }
             return;
@@ -264,7 +271,9 @@ impl Document {
             log::warn!("Slow parse (update): {:?} for {} bytes", elapsed, new_text.len());
         }
         self.text = new_text;
-        self.analysis = Arc::new(builder::build_as_read(&self.tree, self.text.as_bytes()));
+        let mut analysis = builder::build_as_read(&self.tree, self.text.as_bytes());
+        analysis.set_origin(self.path.as_deref());
+        self.analysis = Arc::new(analysis);
         self.baseline_surface = BuiltSurface::of(&self.analysis);
         self.stable_outline.update(&self.analysis, &self.text);
     }

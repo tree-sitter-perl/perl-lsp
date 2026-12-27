@@ -523,7 +523,7 @@ fn a_whole_read_says_why() {
         ("build/cursor_sentinel.rs", 1, "cursor time: member completion goes on into the value"),
         ("index/resolve/hierarchy.rs", 1, "a member's receiver, whose slot the member may be"),
         ("lsp/cli/query.rs", 4, "`--type-at` and `--dump-package` print the type"),
-        ("lsp/cursor_context.rs", 4, "cursor time: key completion offers the slots"),
+        ("lsp/cursor_context.rs", 2, "cursor time: key completion offers the slots"),
         ("lsp/symbols/completion.rs", 1, "whether a variable suits a parameter's type, slots included"),
         ("lsp/symbols/hover.rs", 1, "hover shows the receiver's own arguments"),
         ("model/file_analysis/callee.rs", 1, "a list's length, which a slot that never finishes moves"),
@@ -577,7 +577,6 @@ fn the_build_reads_no_type() {
         "symbol_return_type_via_bag_ctx",
         "expr_type_whole",
         "expr_top",
-        "call_top",
         "find_method_return_type",
     ];
     const SITES: &[(&str, usize, &str)] = &[
@@ -641,8 +640,6 @@ fn only_the_solver_and_presentation_destructure_types() {
         &["model/file_analysis/types.rs", "model/file_analysis/list_reads.rs", "model/file_analysis/shown.rs"];
     const SITES: &[(&str, usize, &str)] = &[
         ("build/cursor_sentinel.rs", 4, "(a) receivers and dispatch: the pack cursor's receiver; the domain slot is (d) completion by expected type"),
-        ("build/plugin/mod.rs", 11, "(c) packs and the plugin API's declarations"),
-        ("build/plugin/rhai_host.rs", 33, "(c) packs and the plugin API's declarations: the type constructors the plugin engine registers"),
         ("index/module_index/lookup.rs", 1, "(c) packs and the plugin API's declarations: loader shapes"),
         ("index/module_index/queries.rs", 1, "(a) receivers and dispatch: a cached sub return"),
         ("index/module_index/mod.rs", 1, "(a) receivers and dispatch: the test-only cached sub return's import"),
@@ -658,10 +655,10 @@ fn only_the_solver_and_presentation_destructure_types() {
         ("model/file_analysis/class_queries.rs", 8, "(a) receivers and dispatch; misplaced writes and field domains are (b) key owners, narrowing and the lints they decide"),
         ("model/file_analysis/completion.rs", 5, "(d) completion by expected type: signature param types and what a parameter takes"),
         ("model/file_analysis/cross_file.rs", 4, "(a) receivers and dispatch: a cross-file sub's return; loader shapes are (c) packs and the plugin API's declarations"),
-        ("model/file_analysis/dispatch.rs", 4, "(b) key owners, narrowing and the lints they decide: deref verdicts and guard predicates; receiver owners are (a) receivers and dispatch"),
-        ("model/file_analysis/enrichment.rs", 5, "(b) key owners, narrowing and the lints they decide: guard redundancy, deref verdicts; loader config params are (c) packs and the plugin API's declarations"),
+        ("model/file_analysis/dispatch.rs", 3, "(b) key owners, narrowing and the lints they decide: deref verdicts and guard predicates; receiver owners are (a) receivers and dispatch"),
+        ("model/file_analysis/enrichment.rs", 4, "(b) key owners, narrowing and the lints they decide: guard redundancy, deref verdicts; loader config params are (c) packs and the plugin API's declarations"),
         ("model/file_analysis/hover.rs", 1, "hover applies the use to the read (`used`): (b) key owners, narrowing and the lints they decide"),
-        ("model/file_analysis/invocants.rs", 21, "(a) receivers and dispatch: the invocant ladder and dispatch projections (+1 the object `shift` and `$_[0]` read while it is still first)"),
+        ("model/file_analysis/invocants.rs", 19, "(a) receivers and dispatch: the invocant ladder and dispatch projections (+1 the object `shift` and `$_[0]` read while it is still first)"),
         ("model/file_analysis/mod.rs", 5, "the `DefNameOf`, `KTerm`, `Keyer` and `Lower` aliases and plugin loader config ((c) packs and the plugin API's declarations)"),
         ("model/file_analysis/queries.rs", 20, "(a) receivers and dispatch: the query front doors shape their answers"),
         ("model/file_analysis/top.rs", 4, "(a) receivers and dispatch: `Top` holds an answer and passes its questions on"),
@@ -672,16 +669,16 @@ fn only_the_solver_and_presentation_destructure_types() {
         ("model/witnesses/index_reads.rs", 2, "(c) packs and the plugin API's declarations: loader shapes"),
         ("model/witnesses/lazy.rs", 3, "minted payloads and literal types: layer 4 (the bag speaks it)"),
         ("model/witnesses/mod.rs", 2, "minted payloads and literal types: layer 4 (the bag speaks it)"),
-        ("model/witnesses/mutation_extension.rs", 97, "engine value rules: layer 3 (one join, write, part read) (the write; +1 typing the right sides a write looks into)"),
-        ("model/witnesses/query.rs", 9, "engine value rules: layer 3 (one join, write, part read) (+2 the object a sub is asked to be called on, and what is first in its `@_` then)"),
-        ("model/witnesses/reducers.rs", 105, "engine value rules: layer 3 (one join, write, part read) (+1 a branch nothing types leaves a call of unknown count open)"),
-        ("model/witnesses/registry.rs", 404, "engine value rules: layer 3 (one join, write, part read); payload reads: layer 4 (+5 `HeldRun`: the values a run of calls may write, whether one is anything at all, and what stood under them; +2 `Filling`: the body a call's receivers are looked for in, and the case it is given; +14 `RoundCall`: arguments held as unknowns, what a call reads of it, and the top a further one takes; +1 `edge_row`: what takes a row's answer down; +7 `held_at`: what a write put under the keys asked for; +4 the read a later one continues from: what it is told, and whether writes are laid over it; +1 `asks_itself`: a stored system that says nothing but its own question; +1 `force_crowds`: the value whose fullest slots are typed)"),
-        ("model/witnesses/solver/engine.rs", 107, "the typed bridge: deleted at layer 6 (+6 what an answer names: whether it names an open system, which names still settle, the one name many stand as; +2 `Closed::Lazy`: which right sides a write looks into; +1 `opened_closed`: the store read as a type)"),
+        ("model/witnesses/mutation_extension.rs", 102, "engine value rules: layer 3 (one join, write, part read) (the write; +1 typing the right sides a write looks into; +5 `SlotWrites`: what the writes to a class's slot leave in it)"),
+        ("model/witnesses/query.rs", 10, "engine value rules: layer 3 (one join, write, part read) (+2 the object a sub is asked to be called on, and what is first in its `@_` then) (+1 what a package's sub returns, handed on)"),
+        ("model/witnesses/reducers.rs", 113, "engine value rules: layer 3 (one join, write, part read) (+9 `PassedArgs` and `Given`: the values a call passes by name, and what a parameter finds among them; +1 a branch nothing types leaves a call of unknown count open)"),
+        ("model/witnesses/registry.rs", 414, "engine value rules: layer 3 (one join, write, part read); payload reads: layer 4 (+1 `plugin_code`: what a plugin's code answers, as the witness its text stands for; +5 `HeldRun`: the values a run of calls may write, whether one is anything at all, and what stood under them; +2 `Filling`: the body a call's receivers are looked for in, and the case it is given; +14 `RoundCall`: arguments held as unknowns, what a call reads of it, and the top a further one takes; +1 `edge_row`: what takes a row's answer down; +7 `held_at`: what a write put under the keys asked for; +4 the read a later one continues from: what it is told, and whether writes are laid over it; +1 `asks_itself`: a stored system that says nothing but its own question; +9 `unpacked` and `Parameter`: what a collection unpacked into a call gives, and what a parameter holds; +1 `receiver_under`: the object a method asked again is asked on; +1 what a slot starts from where only its own writes fill it)"),
+        ("model/witnesses/solver/engine.rs", 115, "the typed bridge: deleted at layer 6 (+2 `or_else`: what a call answers when the reader finds nothing; +6 what an answer names: whether it names an open system, which names still settle, the one name many stand as; +2 `Closed::Lazy`: which right sides a write looks into; +1 `opened_closed`: the store read as a type; +5 `TypedLazies`: a right side a solve met, and what it reads as; +1 `makes`: a write with no type to give yet)"),
         ("model/witnesses/solver/mod.rs", 5, "the typed bridge: deleted at layer 6"),
         ("model/witnesses/solver/equations.rs", 5, "the stored form: layer 6 (what a digest hashes of each equation)"),
         ("model/witnesses/solver/stored.rs", 24, "the stored form: layer 6"),
         ("model/witnesses/stated.rs", 10, "the form the bag holds a type in (`BagType`) and what opens a stated one: layer 6"),
-        ("model/witnesses/types.rs", 28, "minted payloads and literal types: layer 4 (the bag speaks it) (the payload enum)"),
+        ("model/witnesses/types.rs", 27, "minted payloads and literal types: layer 4 (the bag speaks it) (the payload enum)"),
     ];
 
     let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -744,37 +741,6 @@ fn a_shown_type_has_no_way_back() {
     assert!(out.is_empty(), "a type leaves the display form: {out:#?}");
 }
 
-/// A type a source site states (`Stated`), and the form the bag holds it in
-/// (`BagType`), are closed to everything outside the model: the compiler
-/// refuses an opener. The plugin API still speaks the raw value, so its two
-/// crossings are public, and every caller of one is counted here:
-/// count-exact, shrink-only (`TODO(plugin-stated-types)`).
-#[test]
-fn stated_types_cross_the_plugin_api_at_counted_sites() {
-    const PLUGIN: &[(&str, usize, &str)] = &[
-        ("build/builder/frameworks.rs", 3, "a constraint's inner type as the plugin's vocabulary answers it, bare and under parameters; a nested constraint handed to it as a parameter"),
-        ("build/builder/narrowing.rs", 1, "the type a plugin says a passed check proves"),
-        ("build/builder/pattern_dispatch.rs", 1, "an accessor's `isa`, handed to the plugin"),
-        ("build/builder/plugin_emit.rs", 2, "the return a plugin declares for a method, and for a sub"),
-        ("build/plugin/mod.rs", 1, "the return an override states"),
-    ];
-    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut crossings: HashMap<String, usize> = HashMap::new();
-    for (path, _layer, stem) in source_files() {
-        let rel = path.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/");
-        if stem == "tests" || rel.contains("/tests/") || rel == "layering_tests.rs" || rel == "model/witnesses/stated.rs" {
-            continue;
-        }
-        let code = without_test_modules(&code_only(&fs::read_to_string(&path).unwrap()));
-        let n = code.matches("for_plugin").count() + code.matches("from_plugin").count();
-        if n > 0 {
-            crossings.insert(rel, n);
-        }
-    }
-    let drift = allowlist_drift("stated types crossing the plugin API", &crossings, PLUGIN);
-    assert!(drift.is_empty(), "{}", drift.join("\n"));
-}
-
 /// `Never` is a projection of the effect lane, made where the registry
 /// answers an expression or a call and nowhere else (`docs/adr/cfg-tier.md`
 /// §Effects, §Unbinding). A builtin row, a declared type, a plugin override or a
@@ -783,7 +749,7 @@ fn stated_types_cross_the_plugin_api_at_counted_sites() {
 #[test]
 fn never_is_made_only_by_the_registry() {
     const SITES: &[(&str, usize, &str)] = &[
-        ("model/witnesses/registry.rs", 5, "an expression that states it leaves; a join's arm that no path comes out of; a call whose callee cannot come back; a read of a name a write unbound; the solver's least value an equation set aside reads for a name that answered nothing"),
+        ("model/witnesses/registry.rs", 6, "an expression that states it leaves; a join's arm that no path comes out of; a call whose callee cannot come back; a read of a name a write unbound; the solver's least value an equation set aside reads for a name that answered nothing; what a slot starts from where only its own writes fill it"),
     ];
     let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut found: Vec<(String, usize)> = Vec::new();
@@ -859,7 +825,6 @@ fn a_narrow_axis_view_is_never_asked_a_bag_question() {
         "variable_top",
         "sub_return_type_at_arity",
         "find_method_return_type",
-        "call_top",
         "expr_type_whole",
         "expr_top",
         "mutated_keys_on_class",
@@ -1418,9 +1383,11 @@ fn persist_queue_producers_are_allowlisted() {
 /// Nothing else in the tree records the intended mapping, so this table is it:
 /// a policy change is deliberate or it is a test failure.
 ///
-/// The rule the table encodes: an ACT-ON-ABLE answer (rename edits, a
-/// references sweep, a hierarchy) waits `Complete`; a latency-critical
-/// interactive answer that heals via a refresh channel stays `Interactive`.
+/// The rule the table encodes: an answer that writes (rename) is `Whole` or an
+/// error; a references sweep waits `Complete`; a list worth having early
+/// (symbol search, a hierarchy) answers `Partial` and says so; a
+/// latency-critical answer that heals via a refresh channel stays
+/// `Interactive`.
 #[test]
 fn verb_readiness_policies_are_enumerated() {
     // (verb, gate, policy)
@@ -1430,16 +1397,28 @@ fn verb_readiness_policies_are_enumerated() {
         ("goto_implementation", "await_index_ready", "Complete"),
         ("goto_implementation", "await_open_full", "Complete"),
         ("goto_implementation", "await_open_ready", "Complete"),
-        ("prepare_call_hierarchy", "await_index_ready", "Complete"),
+        ("prepare_call_hierarchy", "await_index_ready", "Partial"),
+        ("prepare_call_hierarchy", "await_open_full", "Partial"),
         ("prepare_call_hierarchy", "await_open_ready", "Complete"),
-        ("prepare_type_hierarchy", "await_index_ready", "Complete"),
+        ("prepare_type_hierarchy", "await_index_ready", "Partial"),
+        ("prepare_type_hierarchy", "await_open_full", "Partial"),
         ("prepare_type_hierarchy", "await_open_ready", "Complete"),
         ("references", "await_index_ready", "Complete"),
         ("references", "await_open_full", "Complete"),
         ("references", "await_open_ready", "Complete"),
-        ("rename", "await_index_ready", "Complete"),
-        ("rename", "await_open_full", "Complete"),
-        ("rename", "await_open_ready", "Complete"),
+        ("rename", "await_index_ready", "Whole"),
+        ("rename", "await_open_full", "Whole"),
+        ("rename", "await_open_ready", "Whole"),
+        // Worth having early, and the reader is told what is missing.
+        ("incoming_calls", "await_index_ready", "Partial"),
+        ("incoming_calls", "await_open_full", "Partial"),
+        ("outgoing_calls", "await_index_ready", "Partial"),
+        ("outgoing_calls", "await_open_full", "Partial"),
+        ("subtypes", "await_index_ready", "Partial"),
+        ("subtypes", "await_open_full", "Partial"),
+        ("supertypes", "await_index_ready", "Partial"),
+        ("supertypes", "await_open_full", "Partial"),
+        ("symbol", "await_index_ready", "Partial"),
         // Latency-critical: best-effort now, healed by a refresh channel.
         ("code_action", "await_open_ready", "Interactive"),
         ("completion", "await_open_ready", "Interactive"),
@@ -1944,7 +1923,7 @@ fn language_spellings_have_one_home() {
         ("model/file_analysis/completion.rs", 7, "Perl sigils re-derived outside conventions.rs — legacy, shrink-only"),
         ("model/file_analysis/cursor_queries.rs", 2, "Perl sigil sites (legacy)"),
         ("model/file_analysis/enrichment.rs", 1, "Perl sigil on a hash-key access (legacy)"),
-        ("model/file_analysis/invocants.rs", 3, "Perl sigil sites (legacy)"),
+        ("model/file_analysis/invocants.rs", 2, "Perl sigil sites (legacy)"),
         ("model/file_analysis/outline.rs", 1, "Perl sigil default (legacy)"),
         ("model/file_analysis/queries.rs", 1, "Perl sigil probe (legacy)"),
         ("lsp/cursor_context.rs", 3, "the sanctioned Perl cursor detector (rule #6): Perl's sigils in source text at the cursor"),
@@ -2104,19 +2083,18 @@ fn one_table_maps_spellings_to_flags() {
     assert!(drift.is_empty(), "{}", drift.join("\n"));
 }
 
-/// `app_surface_parent` is the one speller of the app-surface edge
-/// condition. A consumer-membership test anywhere else drops its
-/// `APP_SURFACE_CLASS` guard, and the edge it answers drifts from the one
-/// the walks take.
+/// `rails_reached_from` is the one speller of the edge from a class to a
+/// rail. A second test of `reached_from` answers an edge that drifts from the
+/// one the walks take.
 #[test]
-fn app_surface_edge_has_one_speller() {
+fn rail_edge_has_one_speller() {
     let files = layer_files(&[Layer::Solver, Layer::Model, Layer::Build, Layer::Index, Layer::Lsp]);
     let seen = count_lines(&files, &|l| {
-        l.contains("consumers") && (l.contains(".any(") || l.contains(".contains("))
+        l.contains("reached_from") && (l.contains(".any(") || l.contains(".contains("))
     });
     let allow: &[(&str, usize, &str)] =
-        &[("model/file_analysis/ancestry.rs", 1, "`app_surface_parent` itself")];
-    let drift = allowlist_drift("app-surface edge spellers", &seen, allow);
+        &[("model/file_analysis/ancestry.rs", 1, "`rails_reached_from` itself")];
+    let drift = allowlist_drift("rail edge spellers", &seen, allow);
     assert!(drift.is_empty(), "{}", drift.join("\n"));
 }
 
@@ -2235,8 +2213,8 @@ fn query_paths_never_canonicalize() {
     let files = layer_files(&[Layer::Util, Layer::Solver, Layer::Model, Layer::Cst, Layer::Build, Layer::Index, Layer::Lsp]);
     let seen = count_lines(&files, &|l| l.contains("CanonicalPath::from_stored("));
     let allow: &[(&str, usize, &str)] = &[
-        ("index/module_index/lookup.rs", 4, "ref-row retrieval hands back the paths registration shredded the rows under; \
-          the included-by and module-member edges hold registered paths"),
+        ("index/module_index/lookup.rs", 5, "ref-row retrieval hands back the paths registration shredded the rows under; \
+          the included-by and module-member edges and the package fill hold registered paths"),
         ("index/resolve/definitions.rs", 1, "an include target is the canonical spelling the build minted"),
         ("model/witnesses/registry.rs", 1, "a right side names the file whose bag laid it by the path that file is registered under"),
     ];
@@ -2258,11 +2236,13 @@ fn file_roles_are_read_from_the_record() {
     let seen = count_lines(&files, &|l| l.contains("role_of(") || l.contains(".file_role("));
     let allow: &[(&str, usize, &str)] = &[
         ("index/module_index/file_records.rs", 1, "the accessor"),
-        ("index/module_index/lookup.rs", 1, "`CrossFileLookup::file_role` for the index"),
-        ("model/file_analysis/cross_file.rs", 1, "`ScopedLookup` delegates to the index it scopes"),
+        ("index/module_index/lookup.rs", 3, "`CrossFileLookup::file_role` for the index; `program_of` relates the \
+          project's files only"),
+        ("model/file_analysis/cross_file.rs", 2, "`ScopedLookup` delegates to the index it scopes; an installed \
+          module's own imports, which no program holds"),
         ("model/witnesses/index_reads.rs", 1, "`IndexReads` delegates to the index it reads through"),
-        ("index/module_index/index_core.rs", 4, "the name slot ranks a workspace candidate first (`derive_slot`, \
-          a landing's shadow check), the tier never lands a file the project registered (`tier_providers`), and \
+        ("index/module_index/index_core.rs", 5, "the name slot ranks a workspace candidate first (`derive_slot`, \
+          a landing's shadow check), an installed file's root needs no naming (`loadable`), the tier never lands a file the project registered (`tier_providers`), and \
           a dependency's surface keeps its equations (`surface_depth_of`)"),
         ("index/module_index/registration.rs", 2, "`for_each_registered_file` is the workspace sweep; \
           `mark_doc_closed` re-records only the front door's copy"),
@@ -2285,6 +2265,25 @@ fn file_roles_are_read_from_the_record() {
     assert!(drift.is_empty(), "{}", drift.join("\n"));
 }
 
+/// Whether two analyses are of one file is `CachedModule::is_file_of`'s: a
+/// file has several copies at once, each with a bag of its own, and a chase
+/// that compares bags to skip its own file asks that file again through every
+/// other copy. A bag is compared only to tell the copies themselves apart.
+#[test]
+fn a_file_is_told_by_its_path_never_by_its_bag() {
+    let files = layer_files(&[Layer::Solver, Layer::Model, Layer::Index, Layer::Lsp]);
+    let seen = count_lines(&files, &|l| (l.contains("witnesses.id()") || l.contains("bag.id()")) && (l.contains("==") || l.contains("!=")));
+    let allow: &[(&str, usize, &str)] = &[
+        ("model/file_analysis/cross_file.rs", 1, "`is_file_of`, for an analysis nobody named a file for"),
+        ("model/witnesses/registry.rs", 5, "whether the enriched copy is another than the one just asked (twice), \
+          which copy a lazy right side was read from (twice), and whether a memo's pass is over this bag"),
+        ("model/witnesses/reducers.rs", 2, "a symbol id is read in the bag that holds it"),
+        ("model/witnesses/solver/engine.rs", 1, "which copy a call of a bag's own runs in"),
+    ];
+    let drift = allowlist_drift("bags compared", &seen, allow);
+    assert!(drift.is_empty(), "{}", drift.join("\n"));
+}
+
 /// A chase reaches the index only through `IndexReads`, which records each
 /// question as an exit: `BagContext` carries the handle, never the index.
 /// A raw `CrossFileLookup` in the witnesses module is a way around it, so
@@ -2304,7 +2303,8 @@ fn the_chase_reads_the_index_through_its_handle() {
           handle's own `lookup()`, among them the two that remember a candidate's answer once its \
           passes have closed, the sweep filing that refuses a walk a spent budget may have stopped, \
           and the candidate walk beneath the wrapper that holds its reads aside"),
-        ("model/witnesses/session.rs", 17, "resolution sessions keyed by the index's identity, the query \
+        ("model/witnesses/session.rs", 20, "resolution sessions keyed by the index's identity, the epoch an answer began \
+          under and is kept under (`AsOf`), the query \
           budget meters read off it, and the sweep's receiver memo keyed by its identity and epoch; \
           the consult passes the handle's `lookup()`"),
         ("model/witnesses/reducers.rs", 1, "the facts a deferred question is decided by: the handle's own `lookup()`"),
@@ -2415,17 +2415,17 @@ fn positional_reads_skip_grammar_extras() {
         ("build/builder/extract.rs", 6, "legacy: inside nodes that hold no extra, or kind-gated"),
         ("build/builder/frameworks.rs", 3, "legacy: inside nodes that hold no extra, or kind-gated"),
         ("build/builder/narrowing.rs", 1, "legacy: inside nodes that hold no extra, or kind-gated"),
-        ("build/builder/visit_calls.rs", 40, "legacy: inside nodes that hold no extra, or kind-gated"),
+        ("build/builder/visit_calls.rs", 33, "legacy: inside nodes that hold no extra, or kind-gated"),
         ("build/builder/visit_decl.rs", 16, "legacy: inside nodes that hold no extra, or kind-gated"),
-        ("build/builder/visit_method.rs", 4, "legacy: inside nodes that hold no extra, or kind-gated"),
-        ("build/builder/visit_use.rs", 16, "legacy: inside nodes that hold no extra, or kind-gated"),
+        ("build/builder/visit_method.rs", 3, "legacy: inside nodes that hold no extra, or kind-gated"),
+        ("build/builder/visit_use.rs", 9, "legacy: inside nodes that hold no extra, or kind-gated"),
         ("build/cpp_reparse/defs.rs", 7, "C++ reparse spike: legacy"),
         ("build/cpp_reparse/synthetic.rs", 2, "C++ reparse spike: legacy"),
         ("build/cpp_reparse/validate.rs", 2, "C++ reparse spike: legacy"),
         ("build/cursor_sentinel.rs", 3, "the domain-comparison operands and the receiver peel over the sentinel reparse: legacy"),
         ("build/pod.rs", 21, "the POD grammar: legacy"),
-        ("cst.rs", 16, "the typed view: `elements()` itself, reads inside nodes that hold no extra, and `braced_varname`'s scan of every child for the brace token (not positional)"),
-        ("lsp/cursor_context.rs", 4, "the Perl cursor detector (rule #6): legacy"),
+        ("cst.rs", 13, "the typed view: `elements()` itself, reads inside nodes that hold no extra, and `braced_varname`'s scan of every child for the brace token (not positional)"),
+        ("lsp/cursor_context.rs", 2, "the Perl cursor detector (rule #6): legacy"),
     ];
     let drift = allowlist_drift("positional reads (NodeExt::elements)", &seen, allow);
     assert!(drift.is_empty(), "{}", drift.join("\n"));
@@ -2450,7 +2450,7 @@ fn callables_are_read_through_passed_callable() {
         ("build/builder/frameworks.rs", 1, "Sub::Exporter generator values to skip: a value-shape list"),
         ("build/builder/infra.rs", 1, "`coderef_return_edge_for`, reached with the passed callable"),
         ("build/builder/plugin_emit.rs", 1, "params of the callable `passed_callable` returned"),
-        ("build/builder/visit_calls.rs", 1, "Exporter::Declare pair-form signal: any reference value, not a callable read"),
+        ("build/builder/visit_calls.rs", 2, "Exporter::Declare pair-form signal: any reference value, not a callable read; the written sub a glob takes, out of what `passed_callable` returned"),
         ("build/builder/visit_decl.rs", 2, "walk dispatch and the scope-creator list"),
     ];
     let drift = allowlist_drift("callable kind checks (Builder::passed_callable)", &seen, allow);
@@ -2490,13 +2490,13 @@ fn node_kinds_are_read_by_id() {
         ("build/builder/extract.rs", 1, "the declarator keyword (`my` / `our` / `state` / `field`): a token"),
         ("build/builder/frameworks.rs", 1, "the kind's name, handed to a plugin as text"),
         ("build/builder/narrowing.rs", 1, "the `until` keyword: a token"),
-        ("build/builder/visit_decl.rs", 1, "the `sub` keyword: a token"),
+        ("build/builder/visit_decl.rs", 2, "the `sub` keyword, and the arrow or bracket a half-typed access opens with: tokens"),
         ("build/cpp_reparse/defs.rs", 11, "the C++ reparse compiles in builds that do not link its grammar: legacy"),
         ("build/cpp_reparse/synthetic.rs", 7, "the C++ reparse compiles in builds that do not link its grammar: legacy"),
         ("build/cpp_reparse/validate.rs", 9, "the C++ reparse compiles in builds that do not link its grammar: legacy"),
         ("build/cursor_sentinel.rs", 5, "kinds a pack declares by name, for any grammar"),
         ("build/query_predicates.rs", 2, "kinds a query document names, for any grammar"),
-        ("cst.rs", 4, "tokens: the assignment operator, a binary operator, `no` and `{`"),
+        ("cst.rs", 5, "tokens: the assignment operator, a binary operator, `no`, `grep`, `{`, and a func1op's keyword"),
         ("cst/syntax.rs", 2, "`SyntaxNode::kind`, the name itself, and its Debug"),
         ("lsp/cli/mod.rs", 1, "`--parse` prints the kind's name"),
         ("lsp/cursor_context.rs", 5, "the Perl cursor detector (rule #6): `->`, brackets and commas are tokens"),
@@ -3294,12 +3294,12 @@ fn whole_table_reads_are_listed() {
             ("build/builder/joins.rs", 4, "once per pass of the build"),
             ("build/builder/pipeline.rs", 7, "once per pass of the build"),
             ("build/builder/plugin_emit.rs", 3, "once per pass of the build"),
-            ("build/builder/visit_calls.rs", 1, "once per pass of the build"),
             ("build/builder/visit_decl.rs", 2, "once per pass of the build"),
             ("build/query_extract/skeleton.rs", 13, "once per pass of the build"),
             ("index/document.rs", 1, "once per file landed or listed"),
             ("index/module_index/mod.rs", 3, "once per file landed or listed"),
-            ("index/module_index/parts.rs", 1, "once per file landed or listed"),
+            ("index/module_index/parts.rs", 2, "once per file landed or listed"),
+            ("index/module_index/registration.rs", 1, "once per file landed or listed"),
             ("index/resolve/completion.rs", 1, "once per file a request reads"),
             ("index/resolve/hierarchy.rs", 1, "once per file a request reads"),
             ("lsp/backend/server.rs", 1, "once per request or per listing"),
@@ -3320,17 +3320,17 @@ fn whole_table_reads_are_listed() {
             ("model/file_analysis/cross_file.rs", 1, "once per file, for a pass or a listing"),
             ("model/file_analysis/cursor_queries.rs", 1, "once per cursor"),
             ("model/file_analysis/dispatch.rs", 2, "once per file, for a pass or a listing"),
-            ("model/file_analysis/edge_systems.rs", 2, "once per file, for a pass or a listing"),
-            ("model/file_analysis/enrichment.rs", 5, "once per enrichment or view"),
-            ("model/file_analysis/invocants.rs", 1, "once per file, for a pass or a listing"),
-            ("model/file_analysis/lifecycle.rs", 7, "once per file, as its tables are indexed and sealed"),
-            ("model/file_analysis/mod.rs", 1, "once per file, for a pass or a listing"),
+            ("model/file_analysis/edge_systems.rs", 3, "once per file, for a pass or a listing"),
+            ("model/file_analysis/enrichment.rs", 4, "once per enrichment or view"),
+            ("model/file_analysis/invocants.rs", 2, "once per file, for a pass or a listing"),
+            ("model/file_analysis/lifecycle.rs", 9, "once per file, as its tables are indexed and sealed"),
+            ("model/file_analysis/mod.rs", 2, "once per file, for a pass or a listing"),
             ("model/file_analysis/outline.rs", 5, "once per listing"),
             ("model/file_analysis/queries.rs", 4, "once per file, for a pass or a listing"),
             ("model/file_analysis/ref_table.rs", 1, "its test spelling"),
-            ("model/file_analysis/symbol_table.rs", 6, "an index over the table, or its test spelling"),
+            ("model/file_analysis/symbol_table.rs", 9, "an index over the table, its settling, its alternates and its histories once per build, or its test spelling"),
             ("model/file_analysis/type_hints.rs", 1, "once per listing"),
-            ("model/surface.rs", 4, "once per projection"),
+            ("model/surface.rs", 5, "once per projection"),
             ("model/witnesses/comes_back.rs", 1, "once per solve of a file's ends"),
             ("model/witnesses/index_reads.rs", 1, "once per file, as its keys are held as equations"),
         ],

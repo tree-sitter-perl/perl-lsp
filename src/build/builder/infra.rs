@@ -86,7 +86,7 @@ impl<'a> Builder<'a> {
         let stated = window_of(&window);
         // Where the guess does not hold the window states no head.
         let otherwise = (!window.is_empty()).then(|| window_of(&[]).into());
-        self.push_value_witness("@_".into(), scope, span.start, guessed(stated.clone().into(), otherwise, guess));
+        self.push_value_witness("@_".into(), scope, span.start, guessed(WitnessPayload::over_invocant(stated.clone()), otherwise, guess));
         // No caller passed what the sub states, so it is also an assumed
         // bound: a guard on `$_[0]` tests what a caller passed, never the
         // guess (docs/adr/declared-bounds.md §Assumed bounds).
@@ -211,17 +211,6 @@ impl<'a> Builder<'a> {
         self.add_symbol_ns(name, kind, span, selection_span, detail, Namespace::Language)
     }
 
-    /// Where parameter `var` of the callable owning `scope` is bound — the
-    /// site its `ParamInfo` carries. `None` when the scope owns no callable
-    /// or the callable declares no such parameter (a `$_[0]` read).
-    pub(super) fn binding_site_of(&self, var: &str, scope: ScopeId) -> Option<Point> {
-        let owner = self.scopes.get(scope.0 as usize)?.owner?;
-        match &self.symbols[owner.0 as usize].detail {
-            SymbolDetail::Sub { params, .. } => params.iter().find(|p| p.name == var)?.binding_site,
-            _ => None,
-        }
-    }
-
     /// The callable whose body holds `at`, a named sub or an anonymous one.
     pub(super) fn enclosing_callable(&self, at: Point) -> Option<SymbolId> {
         crate::model::file_analysis::owning_callable(&self.scopes, Some(self.scope_at_point(at)))
@@ -254,6 +243,62 @@ impl<'a> Builder<'a> {
     ) -> SymbolId {
         let pkg = self.current_package.clone();
         self.add_symbol_in_package(name, kind, span, selection_span, detail, namespace, pkg)
+    }
+
+    /// When the declaration written at `span` installs its callable, as
+    /// `SymbolTable::settle_declarations` orders a name's declarations: a
+    /// `sub`, a `use` line, a field and what a `BEGIN` block does install
+    /// theirs as the file is compiled, every other statement as it runs.
+    pub(super) fn installed_when(&self, span: Span) -> crate::model::file_analysis::SymbolFlags {
+        use crate::model::file_analysis::SymbolFlags;
+        let Some(at) = self.syntax.covering(span.start, span.end) else { return SymbolFlags::empty() };
+        let mut when = SymbolFlags::empty();
+        let compiled = std::iter::successors(Some(at), |n| n.up())
+            .take_while(|n| n.id() == at.id() || !crate::cst::is_callable_boundary(n.kind_of()))
+            .find_map(|n| match n.kind_of() {
+                // The subs an ERROR holds are read off its text.
+                Kind::SubroutineDeclarationStatement | Kind::MethodDeclarationStatement | Kind::UseStatement | Kind::Error => Some(None),
+                Kind::PhaserStatement if n.ts().child(0).is_some_and(|word| word.utf8_text(self.source) == Ok("BEGIN")) => Some(Some(n)),
+                _ => None,
+            });
+        match compiled {
+            Some(None) => return when,
+            Some(Some(_)) => {}
+            None => when |= SymbolFlags::INSTALLED_AT_RUN_TIME,
+        }
+        when.set(SymbolFlags::ON_SOME_PATHS, !super::control::always_runs(self.syntax, self.control_roles(), at.ts()));
+        when
+    }
+
+    /// What `package::name` holds as `node` is run (`NameHistory::held_at`),
+    /// once the file's declarations are settled.
+    pub(super) fn held_by(&self, name: &str, package: &str, node: Node<'a>) -> HeldBy {
+        use crate::model::file_analysis::{NameHolds, SymbolFlags};
+        let last = || self.symbols.qualified_callables(name, package).next().map_or(HeldBy::Elsewhere, |s| HeldBy::Sub(s.id));
+        if self.name_histories.is_empty() {
+            return last();
+        }
+        let Some(history) = self.name_histories.get(&(package.to_string(), name.to_string())) else { return last() };
+        if self.sub_scope_of(node).is_some() {
+            return last();
+        }
+        // A phaser other than `BEGIN` runs when the file is all read.
+        let phaser = std::iter::successors(self.syntax.lift(node), |n| n.up())
+            .find(|n| n.kind_of::<Kind>() == Kind::PhaserStatement)
+            .and_then(|n| n.ts().child(0)?.utf8_text(self.source).ok());
+        if phaser.is_some_and(|word| word != "BEGIN") {
+            return last();
+        }
+        let compiling = !self.installed_when(node_to_span(node)).contains(SymbolFlags::INSTALLED_AT_RUN_TIME);
+        match history.held_at(node.start_position(), compiling) {
+            NameHolds::Last => last(),
+            NameHolds::Then(sub) => HeldBy::Sub(sub),
+            NameHolds::AnyOf => HeldBy::Unknown,
+            // `\&x` above `sub x {…}` is that sub, which fills in what was
+            // taken. A glob replaces whatever another file put there.
+            NameHolds::Before(first) if self.glob_installs.contains(&first) => HeldBy::Elsewhere,
+            NameHolds::Before(first) => HeldBy::Sub(first),
+        }
     }
 
     /// `add_symbol` with an explicit package override. Cross-package
@@ -298,7 +343,10 @@ impl<'a> Builder<'a> {
         // calls this" and "this is called on the class" with names and
         // nothing else, so the conventions are read here, at the mint, and
         // consumers ask the flags.
-        let flags = crate::model::conventions::sub_flags(kind, &name, &detail);
+        let mut flags = crate::model::conventions::sub_flags(kind, &name, &detail);
+        if self.declarations_settled && matches!(kind, SymKind::Sub | SymKind::Method) {
+            flags |= self.installed_when(span);
+        }
         // Every symbol attaches to the current lexical scope. Package
         // context lives separately in `namespace_ranges`; the variable
         // resolver gates `our` decls by package match at lookup time
@@ -324,7 +372,7 @@ impl<'a> Builder<'a> {
             // reads them. No pack-minted arity here.
             arity: None,
             in_force: None,
-        });
+        }, &self.scopes);
         id
     }
 
@@ -474,6 +522,25 @@ impl<'a> Builder<'a> {
         out.into_iter().filter(|n| n.is_named()).collect()
     }
 
+    /// The value holding the callable whose return edge is `edge`. A sub of
+    /// this file is named with the file, since any other can read the value.
+    pub(super) fn holding(&self, edge: Option<crate::model::witnesses::WitnessAttachment>) -> StatedType {
+        use crate::model::witnesses::WitnessAttachment;
+        StatedType::callable(edge.and_then(|edge| match edge {
+            WitnessAttachment::Symbol(sid) => self.bag.held_sub(sid),
+            edge => Some(edge),
+        }))
+    }
+
+    /// The `(package, name)` the sub reference `\&name` takes.
+    pub(super) fn taken_sub(&self, node: Node<'a>) -> Option<(String, String)> {
+        let raw = self.extract_names_from_refgen(node).into_iter().next()?;
+        Some(match crate::model::file_analysis::split_qualified(&raw, &crate::model::conventions::PERL_SPELLINGS) {
+            (Some(c), n) => (c.to_string(), n.to_string()),
+            (None, _) => (self.current_package.clone()?, raw),
+        })
+    }
+
     /// Single derivation site for a CodeRef-shaped value's
     /// `return_edge`, given the source node. Used by `expr_payload`
     /// when emitting the bag witness for `anonymous_subroutine_expression`
@@ -513,13 +580,22 @@ impl<'a> Builder<'a> {
                     .map(|sym_id| crate::model::witnesses::WitnessAttachment::Symbol(*sym_id))
             }
             Kind::RefgenExpression => {
-                let names = self.extract_names_from_refgen(node);
-                let raw = names.into_iter().next()?;
-                let (class, name) = match crate::model::file_analysis::split_qualified(&raw, &crate::model::conventions::PERL_SPELLINGS) {
-                    (Some(c), n) => (c.to_string(), n.to_string()),
-                    (None, _) => (self.current_package.clone()?, raw),
-                };
-                Some(crate::model::witnesses::WitnessAttachment::returns_of(class, name))
+                let (class, name) = self.taken_subs.get(&node.id()).cloned().or_else(|| self.taken_sub(node))?;
+                let member = || Some(crate::model::witnesses::WitnessAttachment::returns_of(class.clone(), name.clone()));
+                if !self.declarations_settled {
+                    return member();
+                }
+                let answers = self.symbols.qualified_callables(&name, &class).next().map(|s| s.id);
+                match self.held_by(&name, &class, node) {
+                    HeldBy::Sub(sub) if Some(sub) != answers => Some(crate::model::witnesses::WitnessAttachment::Symbol(sub)),
+                    // TODO(replaced-elsewhere): what another file gave the
+                    // name before this one replaced it. Rule: the name as
+                    // every file but this one declares it. Until then the
+                    // sub is unknown, never its own replacement.
+                    HeldBy::Elsewhere if answers.is_some() => None,
+                    HeldBy::Unknown => None,
+                    HeldBy::Sub(_) | HeldBy::Elsewhere => member(),
+                }
             }
             // `__SUB__` is the callable it runs in — that symbol itself, so a
             // same-named sub elsewhere can never answer for it.
@@ -534,46 +610,6 @@ impl<'a> Builder<'a> {
             }
             _ => None,
         }
-    }
-
-    /// Resolve a bare `foo()` call to the package whose `sub foo` it
-    /// refers to. Order mirrors Perl's name-lookup rule:
-    ///
-    ///   1. Explicit qualifier (`Foo::bar()` → `Foo`).
-    ///   2. Enclosing package that declares `sub <name>` locally (so
-    ///      `package Foo { sub bar {} bar(); }` resolves to `Foo`).
-    ///   3. The latest `use` in the current package that names it
-    ///      (`use Bler qw/hi/` → `Bler`) — Perl's later `use` shadows
-    ///      an earlier one, and another package's `use` binds nothing here.
-    ///
-    /// Returns `None` when none of those pin a package. Downstream
-    /// class/package-scoped queries treat `None` as no-match rather
-    /// than falling back to name-only union.
-    pub(super) fn resolve_call_package(&self, call_name: &str, at: Point) -> Option<String> {
-        // (1) Qualified: `Foo::bar` → `Foo`.
-        if let (Some(pkg), _) = crate::model::file_analysis::split_qualified(call_name, &crate::model::conventions::PERL_SPELLINGS) {
-            return Some(pkg.to_string());
-        }
-        // (2) Enclosing package defines the sub locally.
-        if let Some(ref pkg) = self.current_package {
-            if !self.callables_declared(Some(pkg.as_str()), call_name).is_empty() {
-                return Some(pkg.clone());
-            }
-        }
-        // (3) The package's imports — a later `use` wins.
-        let scope = self.import_scope_at(at);
-        let (imp, sym) = self.imports.binding(scope, call_name)?;
-        // A renaming import (`use Exp beta => { -as => 'rb' }`) binds a
-        // LOCAL alias the module doesn't define under that name. The
-        // alias belongs to the CONSUMING package — keying its calls
-        // there keeps rename/references local (and off the exporter's
-        // unrelated symbols, e.g. a stray `Exp::rb`). goto-def still
-        // reaches `Exp::beta` via the import binding's remote name,
-        // which `resolve_imported_function` reads independently.
-        if sym.remote_name.is_some() {
-            return Some(scope.package().to_string());
-        }
-        Some(imp.module_name.clone())
     }
 }
 

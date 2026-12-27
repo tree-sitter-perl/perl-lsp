@@ -5,10 +5,11 @@
 fn id() { "re" }
 
 fn api() { 2 }
+fn language() { "perl" }
 
 fn triggers() { [ #{ UsesModule: "re" } ] }
 
 fn on_use(ctx) {
-    if ctx.module_name != "re" || !("eval" in ctx.imports) { return []; }
+    if ctx.module_name != "re" || !("eval" in words(ctx.args)) { return []; }
     [ #{ Hint: #{ hint: "PatternsRunText", on: !ctx.negated, span: ctx.span } } ]
 }

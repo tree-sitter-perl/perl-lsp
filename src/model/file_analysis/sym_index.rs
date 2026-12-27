@@ -34,13 +34,18 @@ impl FileAnalysis {
         cls: &str,
     ) -> Vec<&'a Symbol> {
         let mut found: Vec<&Symbol> = own.chain(unpackaged.filter(|s| self.symbol_in_class(s.id, cls))).collect();
-        found.sort_unstable_by_key(|s| s.id);
+        found.sort_unstable_by_key(|s| (s.flags.stands_behind(), s.id));
         found
     }
 
     /// The instance slot `cls` holds as `name` (`slot_class_of`).
     pub fn slot_named(&self, name: &str, cls: &str) -> Option<&Symbol> {
         self.symbols.slots_of(name, cls).find(|s| self.slot_class_of(s).is_some())
+    }
+
+    /// The sub of this file the free call `r` runs.
+    pub(super) fn called_here(&self, r: &Ref, index: Option<&dyn CrossFileLookup>) -> Option<SymbolId> {
+        r.held_sub().or_else(|| self.package_scoped_callable(r.unqualified_target_name(self.names()), self.call_package(r, index).as_deref()))
     }
 
     /// The local callable a package-scoped `FunctionCall` targets: the

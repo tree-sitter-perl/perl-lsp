@@ -378,6 +378,7 @@ fn a_workspace_file_still_shadows_an_inc_provider_of_the_same_name() {
     std::fs::write(&ws_pm, ws_src).unwrap();
 
     let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    idx.set_search_roots_for_test(&[ws.clone(), inc.clone()]);
     let mut parser = create_parser();
     let mut build = |src: &str| {
         let tree = parser.parse(src, None).unwrap();
@@ -416,9 +417,9 @@ package App;
     let fa = crate::build::builder::build(&tree, src.as_bytes());
     assert_eq!(
         fa.lib_roots,
-        vec!["t/lib", "lib", "local/lib/perl5", "$FindBin::Bin/../lib"],
-        "both the single-string and qw spellings count; roots are stored as \
-         written, and one that names no directory drops out at resolution",
+        vec!["t/lib", "lib", "local/lib/perl5"],
+        "both the single-string and qw spellings count; a root whose text \
+         only a run knows is none",
     );
     // `use strict` is not a search-path declaration.
     assert!(!fa.lib_roots.iter().any(|r| r == "strict"));
@@ -898,7 +899,7 @@ fn a_vendor_class_lands_through_the_pack_door_from_composer_s_map() {
     assert_eq!(idx.file_role(&base), Some(FileRole::Dependency));
     assert_eq!(idx.get_cached("Acme\\Base", Acquire::Land).map(|m| m.path.clone()), Some(base));
     assert!(
-        idx.direct_children_of("Acme\\Root").iter().any(|(child, _)| child == "Acme\\Base"),
+        idx.direct_children_of("Acme\\Root").iter().any(|child| child == "Acme\\Base"),
         "a landed class's parent edge is published"
     );
     assert!(idx.land_pack_module(&map, "App\\User", php).1.is_none(), "the project's own class is the walk's");

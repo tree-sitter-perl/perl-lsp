@@ -130,15 +130,9 @@ my $val = $p->x;
     assert!(!local_spans.is_empty(), "field var spellings present");
     assert_eq!(members.len(), 2, "reader + ctor-key members: {:?}", members);
 
-    let locs = group_refs(
-        &store,
-        Some(&idx),
-        &FileKey::Path(crate::util::canonical_path::CanonicalPath::resolve(point_path.clone())),
-        &local_spans,
-        &pinned_spans,
-        &members,
-        None,
-    );
+    let origin = FileKey::Path(crate::util::canonical_path::CanonicalPath::resolve(point_path.clone()));
+    let set = resolve(&store, &origin_fa, origin, tree_sitter::Point { row: 2, column: 11 }, Some(&idx), OverrideScope::default());
+    let locs = set.references();
     let in_user: Vec<_> = locs
         .iter()
         .filter(|l| matches!(&l.key, FileKey::Path(p) if *p == crate::util::canonical_path::CanonicalPath::resolve(&user_path)))
@@ -470,58 +464,6 @@ fn package_var_rename_writes_the_name_past_a_typed_sigil() {
     assert!(edits.iter().all(|(_, text)| text == "verbose"), "{edits:?}");
 }
 
-/// A `main` package global unifies its spellings *within its file* — decl, bare
-/// reads, `$main::x`, `$::x` all rename together — but stays FILE-LOCAL: `main`
-/// is the shared namespace of unrelated package-less scripts, so it resolves to
-/// a flat origin-file `Group`, not a cross-file `PackageVar` (which would sweep
-/// a different script's `main::x`). See the entrypoint-analysis note in resolve.
-#[test]
-fn package_var_main_global_is_file_local_group() {
-    let src = "our $gv = 1;\nprint $gv;\nsub f { return $gv + 1 }\nprint $main::gv;\nprint $::gv;\n";
-    let fa = parse(src);
-    let ResolvedTarget::Group { local_spans, members, .. } =
-        resolve_symbol(&fa, tree_sitter::Point { row: 0, column: 5 }, None).unwrap()
-    else {
-        panic!("a `main` global should resolve to a file-local Group, not a cross-file target")
-    };
-    assert!(members.is_empty(), "a flat package-var group has no projection members");
-    let mut rows: Vec<usize> = local_spans.iter().map(|s| s.start.row).collect();
-    rows.sort_unstable();
-    // decl(0) + bare $gv(1) + bare $gv in sub(2) + $main::gv(3) + $::gv(4).
-    assert_eq!(rows, vec![0, 1, 2, 3, 4], "every in-file spelling renames: {local_spans:?}");
-}
-
-/// Two unrelated package-less scripts both declare `our $config` (both in
-/// `main`). Renaming one must NOT rewrite the other — `main` globals are
-/// file-local until entrypoint analysis can prove two files are one program.
-#[test]
-fn package_var_main_global_does_not_cross_scripts() {
-    let store = OpenDocs::new();
-    let idx = crate::index::module_index::ModuleIndex::new_for_test();
-    let a = PathBuf::from("/tmp/pvm_a.pl");
-    let b = PathBuf::from("/tmp/pvm_b.pl");
-    let a_src = "our $config = 1;\nprint $config;\n";
-    idx.insert_workspace_for_test(a.clone(), parse(a_src));
-    idx.insert_workspace_for_test(b.clone(), parse("our $config = 2;\nprint $config;\n"));
-
-    let a_fa = idx.workspace_file_for_test(&a).unwrap();
-    let ResolvedTarget::Group { local_spans, pinned_spans, members, .. } =
-        resolve_symbol(&a_fa, tree_sitter::Point { row: 0, column: 5 }, None).unwrap()
-    else {
-        panic!("main global should be a file-local Group")
-    };
-    let edits = group_rename_edits(
-        &store, Some(&idx), &FileKey::Path(crate::util::canonical_path::CanonicalPath::resolve(a.clone())), &local_spans, &pinned_spans, &members, "settings",
-        RoleMask::EDITABLE,
-    )
-    .expect("no union sites");
-    assert!(
-        edits.iter().all(|(l, _)| matches!(&l.key, FileKey::Path(p) if *p == crate::util::canonical_path::CanonicalPath::resolve(&a))),
-        "rename must stay in a.pl, never touch b.pl: {edits:?}",
-    );
-    assert_eq!(edits.len(), 2, "a.pl decl + bare read only: {edits:?}");
-}
-
 /// `OverrideScope` toggle: a method overridden in a child resolves to the
 /// whole override family under `Hierarchy` (the default IDE refactor) but only
 /// its own dispatch chain under `Dispatch`. Membership is edge-gated (`@ISA`),
@@ -605,7 +547,7 @@ fn test_renaming_import_remote_joins_source_alias_stays_local() {
         names: crate::model::conventions::PERL_SPELLINGS,
         name: "beta".to_string(),
         kind: TargetKind::Sub { package: Some("Exp".to_string()) },
-        method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+        method_classes: Default::default(), scope: OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), main_of: None, bare_constant: false, member_kind: None,
     };
     let src_refs = refs_to(&store, Some(&idx), &src, RoleMask::EDITABLE);
     assert!(hit(&src_refs, &exp), "source def missing: {:?}", src_refs);
@@ -616,7 +558,7 @@ fn test_renaming_import_remote_joins_source_alias_stays_local() {
         names: crate::model::conventions::PERL_SPELLINGS,
         name: "rb".to_string(),
         kind: TargetKind::Sub { package: Some("Consumer".to_string()) },
-        method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+        method_classes: Default::default(), scope: OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), main_of: None, bare_constant: false, member_kind: None,
     };
     let alias_refs = refs_to(&store, Some(&idx), &alias, RoleMask::EDITABLE);
     assert!(hit(&alias_refs, &cons), "alias `-as` value + call missing: {:?}", alias_refs);
@@ -1111,6 +1053,31 @@ fn dbic_custom_sub_shadowing_verb_is_not_column_keyed() {
     );
 }
 
+/// The verbs are DBIC's own: a class that is no result class or resultset
+/// links no key of a `create` it inherits to its accessors.
+#[test]
+fn a_verb_name_on_another_class_is_not_column_keyed() {
+    let row = |base: &str, make: &str| {
+        let src = format!(
+            "package Tag;\nuse base '{base}';\n__PACKAGE__->{make};\n\
+             sub go {{ my $self = shift; $self->create({{ name => 'x' }}); }}\n1;\n"
+        );
+        let fa = parse(&src);
+        let key = fa
+            .refs()
+            .iter()
+            .find(|r| r.target_name == "name" && matches!(r.kind, RefKind::HashKeyAccess { .. }))
+            .expect("the key is a ref")
+            .clone();
+        fa.key_owner(&key, None).any(|o| matches!(o, crate::model::file_analysis::HashKeyOwner::Bridged { .. } | crate::model::file_analysis::HashKeyOwner::Class(_)))
+    };
+    assert!(row("DBIx::Class::Core", "add_columns(qw/id name/)"));
+    // A result class built from the row component itself, without `Core`.
+    assert!(row("DBIx::Class::Row", "add_columns(qw/id name/)"));
+    assert!(row("DBIx::Class", "load_components(qw/Row Table/);\n__PACKAGE__->add_columns(qw/id name/)"));
+    assert!(!row("Class::Accessor::Grouped", "mk_group_accessors(simple => qw/id name/)"));
+}
+
 /// Over-reach guard: column-keying narrows to POSITIONAL arg 0. A
 /// `search($cond, \%attrs)` (scalar cond) has no inline column keys — the
 /// trailing `\%attrs` hash must never be walked as if it were the conditions.
@@ -1270,6 +1237,8 @@ fn test_event_handler_refs_mark_folded_site_non_rewritable() {
          my $e = 'connect';\n\
          $self->on($e, sub { 1 });\n\
          $self->on(EVT, sub { 1 });\n\
+         my $n = 'nect';\n\
+         $self->on(\"con$n\", sub { 1 });\n\
          $self->emit('connect');\n\
          }\n1;\n";
     idx.insert_workspace_for_test(path.clone(), parse(src));
@@ -1282,7 +1251,7 @@ fn test_event_handler_refs_mark_folded_site_non_rewritable() {
             name: "connect".to_string(),
             qualifier: None,
         },
-        method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+        method_classes: Default::default(), scope: OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), main_of: None, bare_constant: false, member_kind: None,
     };
     assert!(target.supports_cross_file_rename(), "Handler renames cross-file now");
 
@@ -1303,8 +1272,8 @@ fn test_event_handler_refs_mark_folded_site_non_rewritable() {
     assert_eq!(rewritable, 2, "the two literal `'connect'` sites: {refs:?}");
     assert_eq!(
         frozen,
-        ["$e", "EVT"].iter().map(|s| s.to_string()).collect(),
-        "the variable AND constant folds are frozen (kept, not rewritten): {refs:?}",
+        ["$e", "EVT", "\"con$n\""].iter().map(|s| s.to_string()).collect(),
+        "the variable, constant and interpolated folds are frozen (kept, not rewritten): {refs:?}",
     );
 }
 
@@ -1517,7 +1486,7 @@ fn test_implementations_of_role_requires_fans_out_to_composers() {
         names: crate::model::conventions::PERL_SPELLINGS,
         name: "fetch".to_string(),
         kind: TargetKind::Method { class: "My::Role".to_string() },
-        method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+        method_classes: Default::default(), scope: OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), main_of: None, bare_constant: false, member_kind: None,
     };
     let origin = parse("package Probe;\n1;\n");
     let results = implementations_of(&origin, Some(&idx), &target);
@@ -1571,7 +1540,7 @@ fn test_implementations_finds_mixin_sibling_override() {
         names: crate::model::conventions::PERL_SPELLINGS,
         name: "save".to_string(),
         kind: TargetKind::Method { class: "Base".to_string() },
-        method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+        method_classes: Default::default(), scope: OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), main_of: None, bare_constant: false, member_kind: None,
     };
     let origin = parse("package Probe;\n1;\n");
     let files: Vec<String> = implementations_of(&origin, Some(&idx), &target)
@@ -1681,7 +1650,7 @@ fn test_implementations_on_sub_decl_target_finds_overrides() {
         names: crate::model::conventions::PERL_SPELLINGS,
         name: "save".to_string(),
         kind: TargetKind::Sub { package: Some("Base".to_string()) },
-        method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+        method_classes: Default::default(), scope: OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), main_of: None, bare_constant: false, member_kind: None,
     };
     let origin = parse("package Probe;\n1;\n");
     let files: Vec<String> = implementations_of(&origin, Some(&idx), &target)

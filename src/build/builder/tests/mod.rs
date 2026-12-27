@@ -35,6 +35,7 @@ mod plugins_queries_tests;
 mod plugins_more_tests;
 mod synthetic_isa_tests;
 mod exports_runtime_tests;
+mod file_loads_tests;
 mod globs_accessors_tests;
 mod slots_hashkeys_tests;
 mod assignment_ops_tests;
@@ -44,6 +45,7 @@ mod const_fold_tests;
 mod union_tests;
 mod alias_groups_tests;
 mod eval_returns_tests;
+mod rails_tests;
 mod runs_now_tests;
 mod shared_end_tests;
 mod signature_defaults_tests;
@@ -51,8 +53,10 @@ mod list_reads_tests;
 mod list_operations_tests;
 mod effect_gate_tests;
 mod try_arms_tests;
+mod declarations_tests;
 mod args_count_tests;
 mod args_front_tests;
+mod comes_round_tests;
 mod arity_guards_tests;
 
 #[path = "../narrowing_tests.rs"]

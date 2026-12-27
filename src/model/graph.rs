@@ -2,7 +2,7 @@
 //!
 //! A DERIVED view, no stored graph. Edges materialize on demand from
 //! the stores that already exist (`PackageFacts::parents` ∪ `parents_of`'s
-//! synthetic app-surface edge, the `ModuleEdgeIndexes` children map,
+//! rail edges, the `ModuleEdgeIndexes` children map,
 //! plugin-namespace bridges); `walk` is the single traversal — seen-
 //! set, depth cap, edge-kind mask — that the ancestry/bridge/descendant
 //! queries route through. Design: `docs/adr/graph-walking.md`.
@@ -30,17 +30,15 @@ pub enum EdgeKind {
     /// class → parent class/role (`use parent`/`@ISA`/`with`/…).
     /// `real_parents_of` is the single derivation — the inheritance
     /// consumers share it, so they can't disagree on the MRO. The
-    /// synthetic app-surface edge is its own kind (`AppSurface`) so
-    /// walks that must not treat a consumer as a descendant of the
-    /// surface (isa gates, trigger views) can mask it off; full-MRO
-    /// walks pass `INHERITS | APP_SURFACE`.
+    /// way to a rail is its own kind (`Rail`) so walks that must not
+    /// treat a class as a descendant of the rail it looks in (isa gates,
+    /// trigger views) can mask it off; full-MRO walks pass `INHERITS | RAIL`.
     Inherits,
-    /// class → the synthetic `APP_SURFACE_CLASS` parent for
-    /// manifest-declared app-surface consumers (the Mojo helper/plugin
-    /// "app surface", `docs/adr/plugin-system.md`). Split from
-    /// `Inherits` so it is maskable; `app_surface_parent` is the one
-    /// speller of the edge condition.
-    AppSurface,
+    /// class → a rail it looks in (a plugin's `rails()`: Mojo's helpers,
+    /// `docs/adr/plugin-system.md`). Split from `Inherits` so it is
+    /// maskable; `rails_reached_from` is the one speller of the edge
+    /// condition.
+    Rail,
     /// parent → direct child/composer (the `children_index` inverse;
     /// `walk` supplies the transitivity).
     InheritsInv,
@@ -61,7 +59,7 @@ impl EdgeKind {
     /// its `flag()` arm + match arm are compile errors meanwhile).
     pub const ALL: [EdgeKind; 5] = [
         Self::Inherits,
-        Self::AppSurface,
+        Self::Rail,
         Self::InheritsInv,
         Self::Bridges,
         Self::Specializes,
@@ -70,7 +68,7 @@ impl EdgeKind {
     fn flag(self) -> EdgeKindMask {
         match self {
             EdgeKind::Inherits => EdgeKindMask::INHERITS,
-            EdgeKind::AppSurface => EdgeKindMask::APP_SURFACE,
+            EdgeKind::Rail => EdgeKindMask::RAIL,
             EdgeKind::InheritsInv => EdgeKindMask::INHERITS_INV,
             EdgeKind::Bridges => EdgeKindMask::BRIDGES,
             EdgeKind::Specializes => EdgeKindMask::SPECIALIZES,
@@ -88,7 +86,7 @@ bitflags::bitflags! {
         const INHERITS_INV = 1 << 1;
         const BRIDGES      = 1 << 2;
         const SPECIALIZES  = 1 << 3;
-        const APP_SURFACE  = 1 << 4;
+        const RAIL  = 1 << 4;
     }
 }
 
@@ -269,13 +267,10 @@ impl<'a> GraphView<'a> {
                         out.push(Node::Class(p));
                     }
                 }
-                EdgeKind::AppSurface => {
-                    if let Some(s) = crate::model::file_analysis::app_surface_parent(
-                        class,
-                        &self.fa.plugin.app_surface_consumers,
-                    ) {
-                        out.push(Node::Class(s));
-                    }
+                EdgeKind::Rail => {
+                    out.extend(
+                        crate::model::file_analysis::rails_reached_from(class, &self.fa.plugin.rails).map(Node::Class),
+                    );
                 }
                 EdgeKind::InheritsInv => {
                     // Local children: a class in THIS file naming `class` as a
@@ -283,15 +278,9 @@ impl<'a> GraphView<'a> {
                     // member-block role macro, a single-file Perl `@ISA` chain).
                     // Symmetric with `parents_of` (local ∪ cross-file); the walk's
                     // seen-set dedups against the cross-file index below.
-                    for (child, parents) in self.fa.package_parent_edges() {
-                        if parents.iter().any(|p| p == class) {
-                            out.push(Node::Class(child.clone()));
-                        }
-                    }
+                    out.extend(self.fa.packages.children_of(class).iter().cloned().map(Node::Class));
                     if let Some(idx) = self.idx {
-                        for (pkg, _module) in idx.direct_children_of(class) {
-                            out.push(Node::Class(pkg));
-                        }
+                        out.extend(idx.direct_children_of(class).into_iter().map(Node::Class));
                     }
                 }
                 EdgeKind::Bridges => {
@@ -306,19 +295,7 @@ impl<'a> GraphView<'a> {
                     }
                 }
                 EdgeKind::Specializes => {
-                    // Local specs: this file's (spec → primary) map, inverted.
-                    // Deterministic order — HashMap iteration is randomized.
-                    let mut local: Vec<&String> = self
-                        .fa
-                        .pack.specializes
-                        .iter()
-                        .filter(|(_, primary)| primary.as_str() == class)
-                        .map(|(spec, _)| spec)
-                        .collect();
-                    local.sort();
-                    for spec in local {
-                        out.push(Node::Class(spec.clone()));
-                    }
+                    out.extend(self.fa.pack.specializes.of(class).iter().cloned().map(Node::Class));
                     if let Some(idx) = self.idx {
                         for (spec, _module) in idx.direct_specializations_of(class) {
                             out.push(Node::Class(spec));

@@ -62,8 +62,8 @@ impl FileAnalysis {
             ref_delegates,
             fold_ranges,
             unreadable,
+            ignores,
             imports,
-            call_bindings,
             packages,
             pack,
             plugin,
@@ -72,6 +72,10 @@ impl FileAnalysis {
             export_tags,
             reexport_modules,
             lib_roots,
+            file_loads,
+            computed_subs,
+            unread_exports,
+            name_guards,
             type_provenance,
             namespace_ranges,
             mut witnesses,
@@ -96,8 +100,8 @@ impl FileAnalysis {
             refs: RefTable::from_parts(refs, ref_delegates),
             fold_ranges,
             unreadable,
+            ignores,
             imports,
-            call_bindings,
             namespace_ranges,
             packages,
             export,
@@ -105,6 +109,10 @@ impl FileAnalysis {
             export_tags,
             reexport_modules,
             lib_roots,
+            file_loads,
+            computed_subs,
+            unread_exports,
+            name_guards,
             origin: None,
             referenced_identities: Vec::new(),
             type_provenance,
@@ -285,17 +293,20 @@ impl FileAnalysis {
             pack, // only what a dispatch reads of it, below
             index: _,             // other files' answers, never the row's
             package_parents: _,   // `packages`, below
-            app_surface_consumers,
+            imports,
+            rails,
+            plugin_code,
+            stands_in: _,         // only code has one, and this is a file
             // The language's own, the same for each of its files.
             lattice: _,
             member_spaces: _,
             iteration: _,
         } = self.bag_context(None);
         // Order-free: each table is a map.
-        let packages = self.packages.iter().fold(0u64, |acc, p| acc.wrapping_add(wire_hash(&p)));
-        let specializes = pack.specializes.iter().fold(0u64, |acc, s| acc.wrapping_add(wire_hash(&s)));
+        let packages = self.packages.every().fold(0u64, |acc, p| acc.wrapping_add(wire_hash(&p)));
+        let specializes = pack.specializes.every().fold(0u64, |acc, s| acc.wrapping_add(wire_hash(&s)));
         let templates = pack.template_params.iter().fold(specializes, |acc, t| acc.wrapping_add(wire_hash(&t)));
-        wire_hash(&(self.witnesses.sealed_fingerprint(), scopes, symbols, packages, templates, app_surface_consumers, &self.language))
+        wire_hash(&(self.witnesses.sealed_fingerprint(), scopes, symbols, packages, templates, imports, rails, plugin_code.equations_stamp(), &self.language))
     }
 
     /// Name the bag this copy holds (`BagId`): run by whatever last wrote
@@ -312,6 +323,7 @@ impl FileAnalysis {
     /// Put back the bag this analysis was stored with.
     pub(crate) fn restore_bag(&mut self, bag: crate::model::witnesses::WitnessBag) {
         self.witnesses = bag;
+        self.bag_evicted = false;
         self.settle_bag(false);
     }
 
@@ -549,6 +561,7 @@ impl FileAnalysis {
             optional_set: None,
             tags: None,
             all_names: None,
+            unread: self.unread_exports,
         }
     }
 
@@ -562,7 +575,7 @@ impl FileAnalysis {
         &self,
         module: &str,
         module_index: &dyn CrossFileLookup,
-    ) -> Option<(Vec<String>, Vec<String>)> {
+    ) -> Option<(Vec<String>, Vec<String>, UnreadExports)> {
         use crate::model::conventions::IMPORT_SUB;
         // Only a parent edge lends an `import`; most packages (`main`
         // above all) declare none.
@@ -589,9 +602,9 @@ impl FileAnalysis {
                     .iter()
                     .any(|c| module_index.symbols_present(c).has_sub_in_package(IMPORT_SUB, cls))
         };
-        let lists_of = |cls: &str| -> Option<(Vec<String>, Vec<String>)> {
+        let lists_of = |cls: &str| -> Option<(Vec<String>, Vec<String>, UnreadExports)> {
             let listing = |fa: &FileAnalysis| {
-                (!fa.export.is_empty() || !fa.export_ok.is_empty()).then(|| (fa.export.clone(), fa.export_ok.clone()))
+                (!fa.export.is_empty() || !fa.export_ok.is_empty()).then(|| (fa.export.clone(), fa.export_ok.clone(), fa.unread_exports))
             };
             if declares_here(cls) || self.find_type_decl(cls).is_some() {
                 return listing(self);
@@ -601,7 +614,7 @@ impl FileAnalysis {
         use crate::model::graph::{EdgeKindMask, GraphView, Node, WalkControl};
         let graph = GraphView::new(self, Some(module_index));
         // `Some(answer)` once a class whose `import` runs is reached.
-        let mut answer: Option<Option<(Vec<String>, Vec<String>)>> = None;
+        let mut answer: Option<Option<(Vec<String>, Vec<String>, UnreadExports)>> = None;
         {
             let mut visit = |cls: &str| {
                 if cls == module || !may_declare(cls) {
@@ -676,16 +689,17 @@ impl FileAnalysis {
 
     fn surface_with_reexports(
         &self,
-        inherited: Option<(Vec<String>, Vec<String>)>,
+        inherited: Option<(Vec<String>, Vec<String>, UnreadExports)>,
         module_index: &dyn CrossFileLookup,
     ) -> ExportSurface<'_> {
         if self.reexport_modules.is_empty() && inherited.is_none() {
             return self.export_surface();
         }
 
-        let (mut default_set, mut optional_set) =
-            inherited.unwrap_or_else(|| (self.export.clone(), self.export_ok.clone()));
+        let (mut default_set, mut optional_set, mut unread) =
+            inherited.unwrap_or_else(|| (self.export.clone(), self.export_ok.clone(), self.unread_exports));
         let mut tags: HashMap<String, Vec<String>> = self.export_tags.clone();
+        unread.add(self.unread_exports);
 
         // Merge every re-exported module's surface, walking the edges through the
         // one shared traversal (cycle-bounded + fan-out-capped). Own surface is
@@ -694,6 +708,7 @@ impl FileAnalysis {
             self.reexport_modules.to_vec(),
             &mut |cached| {
                 let a = &cached.analysis;
+                unread.add(a.unread_exports);
                 for n in &a.export {
                     if !default_set.contains(n) {
                         default_set.push(n.clone());
@@ -716,6 +731,9 @@ impl FileAnalysis {
             },
         );
 
+        // What it takes from a module nobody has can't be told.
+        unread.default |= self.reexport_modules.iter().any(|m| module_index.get_cached(m, Acquire::Held).is_none());
+
         let mut all_names: HashSet<String> = HashSet::new();
         all_names.extend(default_set.iter().cloned());
         all_names.extend(optional_set.iter().cloned());
@@ -728,6 +746,7 @@ impl FileAnalysis {
             default_set: Some(default_set),
             optional_set: Some(optional_set),
             tags: Some(tags),
+            unread,
             all_names: Some(all_names),
         }
     }
@@ -765,7 +784,7 @@ pub struct HeapBreakdown {
     /// The serde-skip reverse indices rebuilt on load (the ref table's
     /// name/target/call lookups, the symbol table's name/scope lookups, … ).
     pub rebuilt_indices: usize,
-    /// `imports` + `call_bindings` + `fold_ranges`.
+    /// `imports` + `fold_ranges`.
     pub bindings: usize,
     /// The pack/cpp flat fact vectors (domain sites, flow edges, macro defs,
     /// guard/deref sites, projections, moved-from, regions, …).
@@ -954,15 +973,6 @@ impl FileAnalysis {
         // The per-package table: flat entries + key strings + the name
         // vecs each entry owns. The `bool`/`Option` lanes ride the entry
         // struct, already counted by `mcap`.
-        fn pkg_facts(m: &HashMap<String, PackageFacts>) -> usize {
-            let mut b = mcap(m);
-            for (k, f) in m {
-                b += k.capacity()
-                    + (f.parents.capacity() + f.uses.capacity() + f.requires.capacity())
-                        * std::mem::size_of::<String>();
-            }
-            b
-        }
 
         let mut h = HeapBreakdown {
             files: 1,
@@ -1002,9 +1012,13 @@ impl FileAnalysis {
 
         // bindings / imports.
         h.bindings = self.imports.heap_bytes()
-            + vcap(&self.call_bindings)
             + vcap(&self.fold_ranges)
-            + vcap(&self.unreadable);
+            + vcap(&self.file_loads)
+            + vcap(&self.computed_subs)
+            + vcap(&self.name_guards)
+            + vcap(&self.unreadable)
+            + vcap(&self.ignores)
+            + self.ignores.iter().map(IgnoreComment::heap_bytes).sum::<usize>();
 
         // flat fact vectors. The pack and plugin lanes add their own.
         h.cpp_extras += vcap(&self.provisional_dispatches)
@@ -1016,11 +1030,11 @@ impl FileAnalysis {
             + self.namespace_ranges.heap_bytes();
 
         // per-package small maps/sets + export lists.
-        h.misc += pkg_facts(&self.packages)
+        h.misc += self.packages.heap_bytes()
             + map_str_vec(&self.export_tags)
             + mcap(&self.type_provenance)
             + scap(&self.reassigned_vars)
-            + scap(&self.column_keyed_verbs)
+            + vcap(&self.column_keyed_verbs)
             + vcap(&self.export)
             + vcap(&self.export_ok)
             + vcap(&self.reexport_modules)

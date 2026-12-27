@@ -102,13 +102,21 @@ separate, more refined layer than plain expand-if-harmless — see
 **Perl prototypes are production, in the builder's pre-walk
 (`src/build/builder/prototypes.rs`).** A parenless call of a named unary
 operator (`sub f($)`, `sub f :prototype($)`, or a sub a module generates at
-import, declared by a plugin's `prototypes()` table: Type::Library's
+import or writes in C, declared in a plugin's `stubs()`: Type::Library's
 `ArrayRef (;$)`, Scalar::Util's XS `blessed ($)`) takes one argument, where the grammar reads the whole list
 to its right. The pass that screens the tree before the walk collects the
 prototypes in force and every parenless call, plans `(` after the callee and
 `)` after its one argument, and parses the text with them in, incrementally
 from the first tree. The corrected tree is kept only if it has no more
 ERROR+MISSING nodes than the first.
+
+A block-first callee (`&`, `&;@`) gets `sub ` before its block and a comma
+past it. A `try` a module provides (`frameworks/try-blocks.rhai`: Try::Tiny,
+Error) is such a callee, though the grammar reads it as Perl's own `try`
+statement: `::` before the word makes it a name, so `try { … } catch { … };`
+reads as `::try sub { … }, catch sub { … };`. Each block then has its own
+`@_`, and a `return` in it leaves the block. `try { … } catch ($e) { … }` is
+the language's, module or not.
 
 **It needs no span map.** Each insertion is then edited back out of the tree
 (`Tree::edit`, last first), so every node reports the bytes and points it has

@@ -1,3 +1,4 @@
+use crate::model::checks::Check;
 use super::*;
 use crate::build::builder;
 
@@ -992,6 +993,31 @@ fn never_runs_lines(source: &str) -> Vec<u32> {
         .collect()
 }
 
+/// A block a prototype reads as a sub runs when its callee calls it, so it
+/// sees what the code past the call wrote, as `cv sub { … }` does. Read as
+/// opening where the sub is made, it saw `@res` as it stood there, empty,
+/// and its loop never ran. From AnyEvent::Socket.
+#[test]
+fn a_block_first_argument_sees_what_is_written_after_the_call() {
+    let run = "my @res;\nmy $done = CALL { for my $r (@res) { print $r->[0] } };\npush @res, [1];\n$done->();\n";
+    for (declared, call) in [
+        ("sub cv(&) { $_[0] }", "cv"),
+        ("sub cv(;&) { $_[0] }", "cv"),
+        ("sub cv { $_[0] }", "cv sub"),
+        ("use AnyEvent;", "AE::cv"),
+    ] {
+        let src = format!("{declared}\n{}", run.replace("CALL", call));
+        assert_eq!(never_runs_lines(&src), Vec::<u32>::new(), "{declared} {call}");
+    }
+}
+
+/// The `continue` block fills `$prev` for the next pass.
+#[test]
+fn a_variable_filled_in_a_continue_block_is_filled_on_the_next_pass() {
+    let src = "sub f { my $prev;\nfor my $x (@_) { if ($prev) {\nprint $prev->{n} } } continue { $prev = { n => $x } } }\n1;\n";
+    assert_eq!(never_runs_lines(src), Vec::<u32>::new());
+}
+
 /// `d(@_)` may pass nothing, and then answers the object. Read as passing
 /// something, only the call itself was left, and its use never ran.
 #[test]
@@ -1052,6 +1078,22 @@ fn a_store_that_ends_the_call_it_is_handed_to_leaves_its_value() {
     ] {
         let src = format!("package X; sub new {{ return bless {{}}, shift }} sub m {{ 1 }}\npackage main;\nsub ok {{ 1 }}\n{call} $x->m;\n");
         assert_eq!(never_runs_lines(&src), Vec::<u32>::new(), "{call}");
+    }
+}
+
+/// A hash or array handed on by reference is filled by whoever holds it, and
+/// a sub runs after that wherever it is written. From Astro::Coord::ECI.
+#[test]
+fn a_hash_handed_on_below_the_sub_that_reads_it_is_filled_there() {
+    for (hash, read, after) in [
+        ("my %s;", "$s{sun} and $s{sun}->clone;", "fill(\\%s);"),
+        ("my %s = (a => 1);", "ref $s{sun} and $s{sun}->clone;", "sub get { my ($r) = @_; fill(\\%s); }"),
+        ("my %s = (a => 1);", "if (ref $s{sun}) { $s{sun}->clone; }", "sub get { my $r = \\%s; $r->{sun} = shift; }"),
+        ("my @s;", "$s[0] and $s[0]->clone;", "push @q, \\@s;"),
+        ("my $s = {};", "$s->{sun} and $s->{sun}->clone;", "fill($s);"),
+    ] {
+        let src = format!("{hash}\nsub n {{ {read} }}\n{after}\n1;\n");
+        assert_eq!(never_runs_lines(&src), Vec::<u32>::new(), "{src}");
     }
 }
 
@@ -1655,7 +1697,7 @@ fn pragma_index() -> crate::index::module_index::ModuleIndex {
 fn missing_declarations(diags: &[Diagnostic]) -> Vec<(u32, String)> {
     diags
         .iter()
-        .filter(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == codes::MISSING_DECLARATION))
+        .filter(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == Check::MissingDeclaration.name()))
         .map(|d| (d.range.start.line, d.message.clone()))
         .collect()
 }
@@ -1675,7 +1717,7 @@ fn missing_declaration_flags_each_undeclared_use() {
     assert!(found[0].1.contains("'$abel'"), "{found:?}");
     let d = diags
         .iter()
-        .find(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == codes::MISSING_DECLARATION))
+        .find(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == Check::MissingDeclaration.name()))
         .unwrap();
     assert_eq!(d.severity, Some(DiagnosticSeverity::WARNING));
 }
@@ -1747,6 +1789,38 @@ fn missing_declaration_silent_while_a_bare_import_is_unresolved() {
     let module_index = pragma_index();
     let found = missing_declarations(&collect_diagnostics(&analysis, &module_index, Default::default()));
     assert!(found.is_empty(), "{found:?}");
+}
+
+/// `use CGI;` with CGI nowhere: `header()` may be CGI's, so it is quiet, and
+/// the `use` line says what is missing, once. A line that lists its names, or
+/// takes none, explains nothing and still reports the call. While the ask is
+/// open, no hint.
+#[test]
+fn a_module_nobody_installed_is_said_at_its_use_line() {
+    use crate::build::dependency_map::Ask;
+    use crate::model::checks::Check;
+    let read = |source: &str, idx: &ModuleIndex| {
+        let found = collect_diagnostics(&parse_analysis(source), idx, Default::default());
+        let of = |check: Check| {
+            let is = |d: &&Diagnostic| matches!(&d.code, Some(NumberOrString::String(c)) if c == check.name());
+            found.iter().filter(is).map(|d| (d.range.start.line, d.range.start.character)).collect::<Vec<_>>()
+        };
+        (of(Check::ModuleNotInstalled), of(Check::UnresolvedFunction))
+    };
+    let bare = "use NotHere;\nuse NotHere qw(:all);\nprint header();\n";
+
+    let idx = ModuleIndex::new_for_test();
+    idx.set_search_roots_for_test(&[std::env::temp_dir()]);
+    idx.set_workspace_root(None);
+    assert_eq!(read(bare, &idx), (vec![], vec![]), "nobody looked yet");
+    idx.request(Ask::Name("NotHere".into()));
+    idx.wait_idle();
+    assert_eq!(read(bare, &idx), (vec![(0, 4)], vec![]));
+    assert_eq!(read("use strict;\nuse NotHere;\n$header = 1;\n", &idx).0, [(1, 4)], "a variable too");
+    assert_eq!(read("use NotHere;\nNotHere->new;\n", &idx), (vec![], vec![]), "it explains nothing here");
+    assert_eq!(read("use NotHere qw(param);\nprint header();\n", &idx), (vec![], vec![(1, 6)]));
+    assert_eq!(read("use NotHere ();\nprint header();\n", &idx), (vec![], vec![(1, 6)]));
+    assert_eq!(read("package A;\nuse NotHere;\npackage B;\nprint header();\n", &idx).1, [(3, 6)], "another package's line");
 }
 
 /// `disableMissingDeclaration` turns the default-on lint off.
@@ -2386,4 +2460,24 @@ fn roles_and_diamonds_bind_through_the_class_that_puts_them_together() {
         override_diags(diamond),
         ["Both: Left::go uses what kind returns as a hash (`$k`), but in Both it comes from Right, where it is String"],
     );
+}
+
+/// Each sub that never runs is named at its own definition, with the line
+/// that takes its name over next.
+#[test]
+fn a_sub_defined_again_warns_at_the_one_that_never_runs() {
+    let analysis = parse_analysis("sub x { 1 }\nsub x { 2 }\nsub y { 1 }\nsub x { 3 }\n");
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    let found = |options| -> Vec<(u32, String)> {
+        collect_diagnostics(&analysis, &idx, options)
+            .into_iter()
+            .filter(|d| d.severity == Some(DiagnosticSeverity::WARNING))
+            .map(|d| (d.range.start.line, d.message))
+            .collect()
+    };
+    assert_eq!(
+        found(DiagnosticOptions::default()),
+        [(0, "this 'x' never runs: line 2 defines it again".to_string()), (1, "this 'x' never runs: line 4 defines it again".to_string())]
+    );
+    assert!(found(DiagnosticOptions { disable_sub_defined_again: true, ..Default::default() }).is_empty());
 }

@@ -34,9 +34,14 @@ fn id() { "my-helpers" }
 // The plugin API this file is written for (see "API versions").
 fn api() { 2 }
 
+// Required: the language of the code this plugin is about. Its hooks run
+// only when perl-lsp serves that language.
+fn language() { "perl" }
+
 // Required: when does this plugin fire?
 //   - UsesModule(M) — current package has `use M`
-//   - ClassIsa(P)   — current package has parent equal to or under P::
+//   - ClassIsa(C)   — current package inherits class C
+//   - ClassUnder(N) — current package inherits N or a class named N::…
 //   - Always        — every package; filter inside on_match
 fn triggers() {
     [ #{ UsesModule: "MyApp::Helpers" } ]
@@ -62,14 +67,15 @@ fn patterns() {
             // never matches inside `arguments:` — whether the call wrote one
             // argument or a list, `=>` or `,`, or a paren around a value is
             // core's to read, and a pattern that tries fails to load.
-            bind_args: #{ of: "args", names: ["name"] },
-            // Ask core for the constant-folded string value of @name.
-            projections: #{ name: ["str"] },
+            // `from_end` counts from the last argument instead.
+            bind_args: #{ of: "args", names: #{ name: #{ from_start: 0 } } },
+            // Ask core for the strings @name may be, constants folded.
+            projections: #{ name: ["strs"] },
             // Self-verification — `--plugin-check` parses these against
             // the real grammar and asserts the match counts. Without
             // expects, a wrong query silently matches nothing.
             expect: [
-                #{ src: "register_widget('gadget');", matches: 1, captures: #{ name: "gadget" } },
+                #{ src: "register_widget('gadget');", matches: 1, captures: #{ name: "'gadget'" } },
                 #{ src: "register_other('gadget');", matches: 0 },
             ],
         }
@@ -80,13 +86,12 @@ fn patterns() {
 // declared. Returns an array of emissions — `[]` means "nothing here".
 fn on_match(pattern, m) {
     if pattern != "register_widget" { return []; }
-    let name = m.captures.name.str;
-    if name == () { return []; }   // dynamic name — can't synthesize
-
-    // Synthesize a method on the current package whose name comes from
-    // the first string arg. After this, `$obj->name(...)` completes,
-    // hovers, and gotos-def back to the match's span.
-    [
+    // Synthesize a method on the current package for each name the first
+    // arg may be: one for `'gadget'` or `"${type}_gadget"`, several in a loop
+    // over a list, none for a name core can't read. After this,
+    // `$obj->name(...)` completes, hovers, and gotos-def back to the match's
+    // span.
+    m.captures.name.strs.map(|name|
         #{
             Method: #{
                 name: name,
@@ -96,7 +101,7 @@ fn on_match(pattern, m) {
                 is_method: true,
                 return_type: (),
                 doc: (),
-                on_class: (),
+                owner: (),
                 display: (),
                 hide_in_outline: false,
                 opaque_return: false,
@@ -104,7 +109,7 @@ fn on_match(pattern, m) {
                 verb: (),
             }
         }
-    ]
+    )
 }
 ```
 
@@ -155,7 +160,7 @@ error, so a field that changes shape breaks nothing loudly on its own.
 | Version | What changed |
 |---|---|
 | 1 | The first versioned API: everything this guide describes. |
-| 2 | Patterns all run with the walk: the `phase` key, the fold phase and its `brand` / `topic_base` projections are gone: marks are read off values at query time. `SetRouteBase` names the base VALUE (`at`, `on_class`); a `MethodCallRef` may name its invocant by `invocant_mark` and a `Handler` its `qualifier`, both read off a value's marks at query time; a `DispatchCall` may carry a `qualifier`. A pattern never matches inside a call's `arguments:`; it captures them whole (`arguments: (_) @args`) and names them by place with `bind_args: #{ of: "args", names: [...] }`. Core reads how the call wrote them (one argument or a list, `=>` or `,`, a redundant paren). New projections `elements` (a `{…}`/`[…]` literal's elements) and `call_args` (a call's arguments). `DispatchCall` takes no `var_text`: a dispatch on a function call has no receiver to name. | New manifest `input_keys()` (`[#{ slot: #{ target, place }, keys: [#{ name, doc }] }]`): the keys a method reads from the hash in a slot, installed with their docs in the file that declares the method. A slot's `place` is `#{ from_start: N }`, `#{ from_end: N }` or `#{ any: true }`, counted over the call's values with the receiver left out; `#{ names_after: N }` on a `Sub` target names a keyword the package's `import` installs with no sub any source declares (Moo's `has`): it takes names from its Nth value, its keys sit on the package's line, and a call of the keyword in a package whose `use` granted it binds to that package. New manifest `callback_contracts()` (`[#{ slot: #{ target, place }, passes: [<type or ()>, ...], when: () | #{ place, "is": "<literal>" } }]`): what the callee passes, by parameter position, to whatever callable reaches the slot (`sub {…}`, `\&name`, a variable holding one), read at query time; a `Method` target is the slot for every class that inherits it, a `Sub` target for a call the file binds to that package (write `"package"` and `"is"` quoted: they are Rhai keywords). A contract's `runs: "once" | "maybe" | "many"` says the callee runs a `sub {…}` written in the slot before it returns (once, at most once, any number of times), so what its body writes holds past the call and a `return` in it comes out there; left out, the callable runs at some later call. `catches: true` says a death in that body ends there and the call goes on, as an `eval` block's does. Neither applies to a callable held by a name. The actions `VarType` and `NamedSubParamType` are gone: a callback's parameter types are a contract. `param_types()` counts `param` as `passes` does, 0 the first value the sub receives. A handler owner can be `#{ Receiver: #{ at: <recv span> } }`: the class of the call's receiver, read where the file is read with the index in hand, so a plugin never guesses an owner from the enclosing package. New action `VarHolds` (`#{ variable, at, value: <span> }`): the variable holds the value of the expression at `value`, typed where it is asked. Core types no value while a file is read: the `ty` projection and `args[N].inferred_type` are gone, and a receiver's class is a gate (`#receiver-isa?`) settled at query time. `callable_edge` / `callable_return_edge` (and `sub_params`) is set only for a callable as written (`sub {…}`, `\&name`), in the slot or in the write a scalar's constant fold reaches (`my $h = sub {…}; get '/x' => $h`); a `Method` returns what calling a value returns with `return_via_call: #{ Expr: <span> }`, which reads the value where it is asked. `classified_pairs` no longer carries `value_return_edge`. A constraint constructor's nested param is folded from its spelling: `Maybe[$T]` is a constraint with no inner. The manifests `fluent_verbs()` and `list_fluent_verbs()` are gone: an `overrides()` entry on a `Method` target states what the method returns by demand, `return_type: #{ ByDemand: #{ list: #{ Operator: #{ ListOf: <ReturnExpr> } }, scalar: <ReturnExpr> } }` (either arm may be left out, and is then no claim; no other key loads). The list arm is read where a list destructure takes the call's values, the scalar arm where the call's one value is read. The action `FrameworkImport` is gone: a keyword a `use` installs is an `Import` symbol with `keyword: true` on a row for the `use`d module, emitted from `on_use`. |
+| 2 | A `Method` or `Handler` names the callback it runs by the callback's span, `callable: cb.span`: a method then returns what calling it returns, and an anonymous callback's keys are its named inputs. `returns_value: <span>` is for a method that returns the value written at a span. These replace `return_via_call` and the `callable_edge` projection; `args[N].is_callable` says whether an argument is a callable as written (`sub {…}`, `\&name`, or a scalar holding one), and replaces `args[N].callable_return_edge`. `ClassIsa` asks whether the package inherits that one class. It used to match a name prefix too; `ClassUnder` is the trigger for that (`#{ ClassUnder: "DBIx::Class" }` fires on a `DBIx::Class::Core` subclass). `dispatch_verbs()`, `load_verbs()` and `column_keyed_verbs()` name their argument with the slot `input_keys()` and `callback_contracts()` use: `#{ slot: #{ target: #{ Method: #{ class: "Minion", name: "enqueue" } }, place: #{ from_start: 0 } }, owner: #{ Class: "Minion" } }` for a dispatch verb, a `slot` and a `namespace` for a load verb, and a list of slots for the column-keyed ones, which used to be bare names and now hold on a receiver of the slot's class only. An argument's position is a place everywhere, counted over the values a call passes: `bind_args` names map to places (`#{ event: #{ from_start: 0 }, callback: #{ from_end: 0 } }`), and `param_types()`'s `param` is `#{ from_start: N }`. An argument after an array of unknown length has no place from the start, and is left unbound. `HashKeyAccess` takes no `var_text`: the access names its `owner`, and the text of a receiver said nothing more. A manifest entry core cannot read refuses the plugin and says which entry (it used to be left out with a log line). That covers a key core does not know: "unknown key projction". In what a hook returns, such a key drops that one action, with an error in the log. So is a name or place that could never hold anything: a `receiver`, a `bind_args.of` or a projected capture the query does not make, a place written `any: false`, `names_after` on a `Method`, and a hook that never runs for the plugin's language. The words a pattern's `projections` may name and a `Diagnostic`'s `severity` are fixed: a misspelt projection refuses the plugin, a misspelt severity drops that diagnostic with an error in the log, and `"hint"` is now a severity you write. New manifest `checks()` (`[ #{ name: "todo-left" } ]`): the names a plugin's diagnostics report. A `Diagnostic` whose `code` is not in it is dropped with an error in the log, and a name that is perl-lsp's own or another plugin's refuses the plugin. `fn language()` is required: a plugin names the language it is for (`"perl"`), is left out when perl-lsp serves another one, and is refused when it names none or one this build does not serve. A pattern's own `language` key is gone; `attribute_macros()` is for plugins of the other languages, every other hook for Perl ones. Patterns all run with the walk: the `phase` key, the fold phase and its `brand` / `topic_base` projections are gone: marks are read off values at query time. `SetRouteBase` names the base VALUE (`at`, `on_class`); a `MethodCallRef` names its `receiver` as one of `Class`, `At`, `Bridged` or `Mark` (the `invocant` text, `invocant_span` and `bridged` are gone); a `Mark` receiver and a `Handler`'s `qualifier` are read off a value's marks at query time; a `DispatchCall` may carry a `qualifier`. A pattern never matches inside a call's `arguments:`; it captures them whole (`arguments: (_) @args`) and names them by place with `bind_args: #{ of: "args", names: #{ name: #{ from_start: 0 } } }`. Core reads how the call wrote them (one argument or a list, `=>` or `,`, a redundant paren). New projections `elements` (a `{…}`/`[…]` literal's elements) and `call_args` (a call's arguments). `DispatchCall` takes no `var_text`: a dispatch on a function call has no receiver to name. New manifest `input_keys()` (`[#{ slot: #{ target, place }, keys: [#{ name, doc }] }]`): the keys a method reads from the hash in a slot, installed with their docs in the file that declares the method. A slot's `place` is `#{ from_start: N }`, `#{ from_end: N }` or `#{ any: true }`, counted over the call's values with the receiver left out; `#{ names_after: N }` on a `Sub` target names a keyword the package's `import` installs with no sub any source declares (Moo's `has`): it takes names from its Nth value, its keys sit on the package's line, and a call of the keyword in a package whose `use` granted it binds to that package. New manifest `callback_contracts()` (`[#{ slot: #{ target, place }, passes: [<Perl or ()>, ...], when: () \| #{ place, "is": "<literal>" } }]`): what the callee passes, by parameter position, to whatever callable reaches the slot (`sub {…}`, `\&name`, a variable holding one), read at query time; a `Method` target is the slot for every class that inherits it, a `Sub` target for a call the file binds to that package (write `"package"` and `"is"` quoted: they are Rhai keywords). A contract's `runs: "once" \| "maybe" \| "many"` says the callee runs a `sub {…}` written in the slot before it returns (once, at most once, any number of times), so what its body writes holds past the call and a `return` in it comes out there; left out, the callable runs at some later call. `catches: true` says a death in that body ends there and the call goes on, as an `eval` block's does. Neither applies to a callable held by a name. The actions `VarType` and `NamedSubParamType` are gone: a callback's parameter types are a contract. `param_types()` counts `param` as `passes` does, the first value the sub receives first. A handler owner can be `#{ Receiver: #{ at: <recv span> } }`: the class of the call's receiver, read where the file is read with the index in hand, so a plugin never guesses an owner from the enclosing package. Core types no value while a file is read: the `ty` projection and `args[N].inferred_type` are gone, and a receiver's class is a gate (`#receiver-isa?`) settled at query time. `sub_params` is set only for a callable as written, in the slot or in the write a scalar's constant fold reaches (`my $h = sub {…}; get '/x' => $h`). `classified_pairs` no longer carries `value_return_edge`. A constraint constructor's nested param is folded from its spelling: `Maybe[$T]` is a constraint with no inner. The manifests `fluent_verbs()` and `list_fluent_verbs()` are gone: an `overrides()` entry on a `Method` target states what the method returns by demand, `return_type: #{ ByDemand: #{ list: #{ Operator: #{ ListOf: <ReturnExpr> } }, scalar: <ReturnExpr> } }` (either arm may be left out, and is then no claim; no other key loads). The list arm is read where a list destructure takes the call's values, the scalar arm where the call's one value is read. A type a plugin states is Perl, written as the body of a sub that returns it: `return_type` of a `Method` or `Symbol`, `returns` of an `overrides()` entry, each of a contract's `passes`, and `type` of a `param_types()` entry (which was `type_class`). `"Minion::Job->new"` is an instance, `"''"` a string, `"0"` a number, `"\\%Some::name"` any hash, `"$_[0]"` the object the method is called on, `"$_[0]->logger->debug"` what that call returns, `"wantarray ? @x : $_[0]"` one answer for each context. A text that isn't a whole sub body refuses the plugin. `return_via_edge` is gone: the method it named is a call in that Perl. Whatever names an owner says which kind: `#{ Class: "Minion" }`, or `#{ Rail: "mojo-app" }` for a rail, a place that is no class. That is `owner` on a `Method` (which was `on_class`), a dispatch verb and the cursor answers `ShowHandler` and `dispatch_targets_for` (which were plain strings, `owner_class` in the last two), and `Rail` beside `Class` in `bridges` and in a `MethodCallRef`'s `receiver`. New manifest `rails()` (`[#{ name: "mojo-app", reached_from: ["Mojolicious::Controller", "Mojolicious"] }]`): the classes, and their subclasses, that look on the rail after their own ancestors. Rail names are shared by every plugin; one no class reaches refuses the plugin. It replaces `app_surface_consumers()`, and the class `Mojolicious::_AppSurface` is gone. `on_use` is handed the list of the `use` as `args`, the way a pattern's `args` projection hands a call's: `imports`, `raw_args` and `import_words` are gone, and `words(ctx.args)` gives the texts they gave. A word of a `qw` is an entry with its own span, and a sub or a hash in the list is the entry a call would have. `SyntheticUse` takes `args` alone. `prototypes()` is gone: `stubs()` says what a module's source leaves out in Perl, ``[`package List::Util; sub first(&@);`]``. A stub holds `package NAME;` and `sub NAME(PROTOTYPE);`; anything else refuses the plugin. The action `FrameworkImport` is gone: a keyword a `use` installs is an `Import` symbol with `keyword: true` on a row for the `use`d module, emitted from `on_use`. New action `CleanImports` (`#{ reach: "all" \| "above", names: #{ AllBut: [...] } \| #{ Only: [...] }, span }`): the `use` removes names the package imported, so no method call finds them (`namespace::autoclean`, `namespace::clean`). A string handed to a plugin is one core knows whole: escapes read, constants folded (`my $type = 'user'; … "copy_$type"` is `copy_user`). `strs` (a capture's, or `args[N].string_values`) has every string the value may be, and `str` / `args[N].string_value` is set only where there is one. Where any part is unknown both are empty; the source as written is in `text` only. `content_span` is unset for a string that interpolates. A load verb whose call passes a config says where it goes, `config_to: #{ target: #{ Method: #{ class: "Mojolicious::Plugin", name: "register" } }, place: #{ from_start: 1 } }`, and a `PluginLoad` says the same beside the value's span (`config: #{ at: <span>, to: <slot> }`, for a slot some load verb names): the parameter there has the type of what every load passes. This replaces `param_types()`'s `from_loader_config` and `PluginLoad`'s `config_span`. A type is closed: a script holds one, nests it with the `type_*` helpers and hands it back, and reading into it (`t.ClassName`) is an error. The call a cursor answer is asked about says `receiver_isa`, every class its receiver may be with every class each inherits (`"Minion" in call.receiver_isa`), in place of `receiver_type`. The `isa` projection is gone: core types an accessor by its `isa` itself. An `overrides()` entry's `return_type` takes no bare type; `returns` says it in Perl. |
 
 ### Cache invalidation
 
@@ -209,12 +214,13 @@ the compile step.
 ## Trigger model
 
 Triggers are filters: the LSP only invokes your hooks for packages
-that match. Three shapes:
+that match. Four shapes:
 
 | Trigger | Fires when… |
 |---|---|
 | `#{ UsesModule: "M" }` | the current package has `use M` |
-| `#{ ClassIsa: "P" }` | any parent equals or is prefixed by `P::` |
+| `#{ ClassIsa: "C" }` | the current package inherits the class `C`, directly or through others |
+| `#{ ClassUnder: "N" }` | a class it inherits is `N` or is named `N::…`: a framework's shipped bases count even where the framework is not installed |
 | `#{ Always: () }` | every package; gate inside the hook |
 
 `on_use` is the exception — it runs for **every** package regardless of
@@ -231,7 +237,7 @@ shapes, and `src/plugin/mod.rs::EmitAction` for the full enum.
 | Hook | Fires on |
 |---|---|
 | `patterns()` + `on_match(pattern, m)` | any shape you declare as a tree-sitter query — call verbs (`bar(...)`, `$x->bar(...)`), declarations, hash literals, chained receivers. The query is the filter; `on_match` returns the emissions. See `docs/adr/plugin-system.md`. |
-| `on_use(ctx)` | `use Foo qw(...)` |
+| `on_use(ctx)` | `use Foo qw(...)`: `ctx.module_name`, and `ctx.args`, the list as a call's arguments are given, with an entry for each word of a `qw` |
 
 `patterns()` replaces the old per-call `on_function_call` / `on_method_call`
 hooks: instead of core pre-capturing a `CallContext` for every call and
@@ -244,7 +250,9 @@ walk's framework-gated native behavior.
 The most common emissions:
 
 - **`Method`** — synthesizes a method symbol on the current package
-  (or `on_class` to attach to another class). After emission,
+  (or on its `owner`: `#{ Class: "Foo::Bar" }`, a full name, or
+  `#{ Rail: "mojo-app" }`, a place `rails()` declares and several classes
+  look in). After emission,
   `$obj->name` completes and goto-defs to your span.
 - **`Handler`** — a string-dispatched callable (event names, route
   names, task names). `dispatchers` lists the method names that
@@ -261,6 +269,13 @@ The most common emissions:
 - **`MethodCallRef`** — emit a method-call ref at an arbitrary span,
   letting goto-def/rename treat string DSL like
   `->to('Users#list')` as if the user had typed `Users->list()`.
+  `receiver` is one of `#{ Class: "Users" }` (that class),
+  `#{ At: span }` (whatever the expression at `span` would be as a
+  method call's receiver: an object's class, or the class `Worker`
+  names), `#{ Bridged: #{ token, match_mode } }` (a key you made from the
+  framework's own spelling: `"tail"` matches any class ending in it,
+  `"exact"` the whole name) or `#{ Mark: #{ at, key, match_mode } }`
+  (such a key, read off your mark on the value at `at`).
 - **`PackageParent`** — register an inheritance edge.
 - **`Import`** — `#{ module_name, imported_symbols, span }`: names a
   `use` brings in, as if written in its list (`ctx.span` for the
@@ -274,17 +289,30 @@ The most common emissions:
   module is the one the `use` names.
 - **`PackageVariable`** — declare a package global of the current
   package at a span, as `our` would (`frameworks/vars.rhai`). Anchor it
-  on the word that names it: `ctx.import_words` carries each use-list
-  word's `text` and `span`.
+  on the word that names it: each entry of `ctx.args` has a `span`, and
+  a `content_span` inside its quotes.
 - **`RequireDeclaration`** — `#{ required, span }`: from the end of
   `span` to the end of its enclosing block, undeclared variables are
   (or, with `required: false`, are no longer) an error — what
   `strict 'vars'` does (`frameworks/strict.rhai`). `ctx.negated` is true
   on `no Module LIST`, so a plugin can tell `no strict` from `use strict`.
 - **`Hint`** — `#{ hint, on, span }`: the same lexical switch for any
-  pragma bit. `hint` is `"RequireDeclaration"`, `"VivifyStrict"`, or
+  pragma bit. `hint` is `"RequireDeclaration"`, `"RedefinesSubs"` (a second
+  definition of a sub is meant, `frameworks/warnings.rhai`), `"VivifyStrict"`, or
   `#{ NoVivify: "Fetch" | "Store" | "Exists" | "Delete" }` — the
   `autovivification` categories (`frameworks/autovivification.rhai`).
+- **`Diagnostic`** — `#{ message, span, severity, code }`: a warning of
+  your own. `code` is a name your `checks()` lists
+  (`fn checks() { [ #{ name: "todo-left" } ] }`); it is what a person
+  writes to silence it, `# perl-lsp: ignore(todo-left)`. `frameworks/data-printer.rhai`
+  is a worked example.
+- **`CleanImports`** — `#{ reach, names, span }`: names the current
+  package imported are gone from it once the file is compiled, so a plain
+  call still runs them and a method call does not find them
+  (`frameworks/namespace-clean.rhai`). `reach` is `"all"` for every import
+  of the package, or `"above"` for the ones written above `span`. `names`
+  is `#{ AllBut: ["import"] }` for every name but those, or
+  `#{ Only: ["croak"] }` for just those.
 
 ### Query hooks (cursor time)
 
@@ -302,6 +330,31 @@ The query context exposes the innermost call frame as `ctx["call"]`
 (array/hash literal), and `current_use_module` for use-line option
 completion.
 
+## Rules that are easy to get wrong
+
+- **A class is written in full.** `#{ Class: "My::App::Worker" }`, never
+  `"Worker"`. `m.package` is the package the match is in, as a full name; a
+  name read off the user's code may be short for something, so hand it on by
+  its span (`receiver: #{ At: span }`) and let core resolve it.
+- **A rail's name belongs to everyone.** `rails()` names are shared by all
+  plugins: two that say `"mojo-app"` mean the same place. That is how a plugin
+  adds helpers to a framework another plugin describes, so pick a name no
+  other framework would.
+- **Places count what the call writes; `$_[N]` counts what the sub receives.**
+  In `$minion->add_task(greet => sub {...})` the callback is `from_start: 1`.
+  Inside `add_task` it is `$_[2]`, because `$_[0]` is the object. For a plain
+  function the two numbers are the same. `param_types()` types a parameter, so
+  its `param` counts as `$_[N]` does.
+- **What a framework passes on comes after what it passes itself.**
+  `$minion->enqueue(greet => ['Ann'])` reaches the task
+  `sub { my ($job, $who) = @_ }` as `$who`: the job is first, and the
+  forwarded values follow.
+- **A stub or a contract says what happens, never what doesn't.** Core reads
+  nothing into what you leave out. A callback contract says what the callback
+  is given when it runs, not that it always runs; a stub that says nothing of
+  a stored callback doesn't promise it isn't stored. If something matters,
+  such as a callback that only runs when it was passed, say it.
+
 ## Helper functions
 
 Registered on the engine; available in every plugin without import.
@@ -311,13 +364,19 @@ Registered on the engine; available in every plugin without import.
 | `owner_sub(pkg, name)` | `HashKeyOwner::Sub` — keys owned by `Pkg::name` |
 | `owner_sub_unscoped(name)` | `HashKeyOwner::Sub` with `package: None` |
 | `owner_class(class)` | `HashKeyOwner::Class` — keys owned by a class |
-| `type_string()` | `InferredType::String` |
-| `type_numeric()` | `InferredType::Numeric` |
-| `type_hashref()`, `type_arrayref()`, `type_coderef()`, `type_regexp()` | matching primitives |
-| `type_class("Foo")` | `InferredType::ClassName("Foo")` |
+| `type_string()`, `type_numeric()`, `type_bool()`, `type_undef()`, `type_hashref()`, `type_arrayref()`, `type_coderef()`, `type_regexp()` | the type of that name, for a `type_constraint_inner` fold |
+| `type_class("Foo")` | an instance of `Foo` |
+| `type_list(t)`, `type_map(k, v)`, `type_tuple([…])`, `type_shape([[key, t], …])`, `type_values(t)` | a container of types; `()` for a part is anything |
+| `type_optional(t)`, `type_hoped(t)` | `t` or undef (`Maybe`); a slot that may be missing (`Optional`) |
+| `type_constraint(t)`, `constrained_inner(t)` | the constraint that checks for `t` (`()`: for nothing a type says); what a constraint checks for |
 | `as_invocant_params(params)` | mark first param as the implicit invocant (drops it from sig help) |
 | `subspan_cols(base, start_delta, end_delta)` | narrow a span to a column range — useful for picking the method-name half of `"Ctrl#action"` |
+| `words(args)` | the texts of an argument list in order, an array literal's among them: `-except => [qw(a b)]` gives `-except`, `a`, `b` |
 | `classified_pairs(args, start)` | pair a flat arg list into `[#{ key, value, key_span, value_span, value_content_span }, …]` from `args[start]` on (separator-agnostic); each `value` is a `value_shape`. `start` skips a leading positional head (route target / attr name) |
+
+A type is a value to hold, nest and hand back. It has nothing inside a script
+can read (`t.ClassName` is an error), so a change to how the engine stores one
+can't make a plugin quietly wrong.
 
 A capture with the `args` projection yields an array of arg views, each
 carrying `value_shape` — the arg classified one level deep as `#{ Str }`
@@ -340,6 +399,7 @@ plugin "isn't doing anything" — most loading failures show up here.
 perl-lsp --plugin-check my-helpers.rhai
 # my-helpers.rhai
 #   id:        my-helpers
+#   language:  perl
 #   triggers:  UsesModule("MyApp::Helpers")
 #   hooks:     on_match
 #   ok

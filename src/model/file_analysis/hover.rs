@@ -165,7 +165,7 @@ impl FileAnalysis {
                     )
                 ))
             }
-            Some(MethodResolution::CrossFile { ref class, ref def_module, .. }) => {
+            Some(MethodResolution::CrossFile { ref class, ref def_module, member: ref mname, .. }) => {
                 let idx = module_index?;
                 // Bridged helper lives in `def_module`; real inherited method
                 // in `class`'s own module. Either name maps to a SET of files —
@@ -257,9 +257,7 @@ impl FileAnalysis {
                     // package matches what the ref resolved to. Qualified
                     // calls match on the bare tail (symbols are keyed by
                     // bare name); the `Function` binding pins the package.
-                    if let Some(sid) = self
-                        .package_scoped_callable(r.unqualified_target_name(self.names()), r.resolved_package())
-                    {
+                    if let Some(sid) = self.called_here(r, module_index) {
                         return Some(self.format_symbol_hover(self.symbol(sid), source, module_index));
                     }
                 }
@@ -413,10 +411,9 @@ impl FileAnalysis {
         module_index: Option<&dyn CrossFileLookup>,
     ) -> String {
         let owner = key.owner;
-        // A rail, or a receiver no index typed, has no class to gather
-        // stacked registrations under; the header renders and the
-        // class-keyed gathers below find nothing.
-        let class = owner.class().unwrap_or("");
+        // A receiver no index typed has no name; the header renders and the
+        // gathers below find nothing.
+        let home = owner.node().unwrap_or_default();
 
         // Gather stacked registrations from this file first, then any
         // additional ones in the workspace/dependency cache. Each entry
@@ -471,7 +468,7 @@ impl FileAnalysis {
         dispatchers.dedup();
 
         let mut text = String::new();
-        text.push_str(&format!("**handler `{}`** on `{}`\n\n", name, class));
+        text.push_str(&format!("**handler `{}`** on `{}`\n\n", name, home));
 
         if registrations.is_empty() {
             text.push_str("*no handler registered in this workspace — dispatch will be a no-op*");

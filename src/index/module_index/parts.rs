@@ -2,6 +2,7 @@
 //! the pre-strip Pack/Workspace registration parts, and the surface-write types.
 
 use super::*;
+use crate::model::file_analysis::{DeclKind, SymbolDetail};
 
 /// The files declaring one name, held in path order.
 ///
@@ -11,31 +12,51 @@ use super::*;
 /// tree whose files all declare into `main`) the hottest thing in a run.
 /// One entry per path — a re-registered file replaces its own candidate.
 #[derive(Default, Clone)]
-pub struct DefCandidates(Vec<Arc<CachedModule>>);
+pub struct DefCandidates {
+    files: Vec<Arc<CachedModule>>,
+    /// How many of `files` a load of the name finds
+    /// (`CachedModule::loads_as`). Counted at the write, so a read of a name
+    /// hundreds of files declare and none loads as (`main`) compares no path.
+    loading: usize,
+}
 
 impl DefCandidates {
-    pub fn upsert(&mut self, cand: Arc<CachedModule>) {
-        match self.0.binary_search_by(|c| c.path.cmp(&cand.path)) {
-            Ok(i) => self.0[i] = cand,
-            Err(i) => self.0.insert(i, cand),
+    /// Add `cand`, which declares `name`, the name this set is filed under.
+    pub fn upsert(&mut self, name: &str, cand: Arc<CachedModule>) {
+        match self.files.binary_search_by(|c| c.path.cmp(&cand.path)) {
+            Ok(i) => {
+                self.loading -= usize::from(self.files[i].loads_as(name));
+                self.loading += usize::from(cand.loads_as(name));
+                self.files[i] = cand;
+            }
+            Err(i) => {
+                self.loading += usize::from(cand.loads_as(name));
+                self.files.insert(i, cand);
+            }
         }
     }
 
-    pub fn remove_path(&mut self, path: &std::path::Path) {
-        if let Ok(i) = self.0.binary_search_by(|c| c.path.as_path().cmp(path)) {
-            self.0.remove(i);
+    pub fn remove_path(&mut self, name: &str, path: &std::path::Path) {
+        if let Ok(i) = self.files.binary_search_by(|c| c.path.as_path().cmp(path)) {
+            self.loading -= usize::from(self.files.remove(i).loads_as(name));
         }
     }
 
     pub fn to_vec(&self) -> Vec<Arc<CachedModule>> {
-        self.0.clone()
+        self.files.clone()
+    }
+
+    /// Whether a load of the name may find some of these files and not
+    /// others, whichever roots are known.
+    pub fn may_have_additions(&self) -> bool {
+        self.loading != 0 && self.files.len() > 1
     }
 }
 
 impl std::ops::Deref for DefCandidates {
     type Target = [Arc<CachedModule>];
     fn deref(&self) -> &Self::Target {
-        &self.0
+        &self.files
     }
 }
 
@@ -149,7 +170,7 @@ impl ModuleBucket {
 ///   functions with no Perl body). Callers wanting narrower semantics
 ///   filter via per-module inspection.
 /// - `bridges`: class → modules declaring a `PluginNamespace` whose
-///   `bridges` list contains `Bridge::Class(class)`. The one reverse
+///   `bridges` list contains `Home::Class(class)`. The one reverse
 ///   index for plugin-synthesized content; queried through
 ///   `for_each_entity_bridged_to`.
 /// - `children`: parent class/role → modules containing a package
@@ -199,6 +220,8 @@ pub struct ModuleEdgeIndexes {
     /// anywhere), and a name-keyed record would file one file's names for its
     /// siblings. `remove_path_record` drops it when the file itself goes.
     name_records: DashMap<std::path::PathBuf, Arc<FileEdges>>,
+    /// The shared names of those records by the package they fill.
+    fill: super::package_fill::PackageFill,
     /// module name → what each file under it filed there: the record a
     /// file's edges are taken back by, so a file that changes or goes costs
     /// its own edges and no other file's.
@@ -274,7 +297,10 @@ pub(crate) enum FiledUnder {
 /// What one file files under one module name, per map.
 #[derive(Default, Clone, PartialEq)]
 struct Filed {
+    /// Every name that is not one of `callables`.
     names: Vec<String>,
+    /// The subs and methods the package holds.
+    callables: Vec<String>,
     providers: Vec<String>,
     bridges: Vec<String>,
     children: Vec<String>,
@@ -288,7 +314,9 @@ struct Filed {
 
 impl Filed {
     fn seal(&mut self) {
-        for keys in [&mut self.names, &mut self.providers, &mut self.bridges, &mut self.children, &mut self.specs] {
+        let callables: std::collections::HashSet<&str> = self.callables.iter().map(String::as_str).collect();
+        self.names.retain(|n| !callables.contains(n.as_str()));
+        for keys in [&mut self.names, &mut self.callables, &mut self.providers, &mut self.bridges, &mut self.children, &mut self.specs] {
             keys.sort_unstable();
             keys.dedup();
             keys.shrink_to_fit();
@@ -302,17 +330,34 @@ impl Filed {
 /// package of the file, a file of a thousand packages holds each of its names
 /// a thousand times.
 #[derive(Default)]
-struct FileEdges {
+pub(crate) struct FileEdges {
     /// What names no package the file declares (an export list, a bridge, a
     /// sub installed into another file's package) is under the first one:
     /// one name is enough to reach the file.
     by_package: std::collections::HashMap<String, Arc<Filed>>,
+    /// What each package gets past the callables filed under it: those of a
+    /// package the file does not declare (`sub Other::f`, a sub installed
+    /// there), which are among the first package's `names`, and the variables
+    /// declared for a whole package, which no edge map holds.
+    fills: std::collections::BTreeMap<String, Vec<String>>,
     /// The analysis content these were read from: a file fed under each of
     /// its packages is read once.
     content: Option<crate::model::file_analysis::Content>,
 }
 
 impl FileEdges {
+    /// The names the file shares, by the package they land in.
+    fn shared(&self) -> super::package_fill::Declared<'_> {
+        let mut out: super::package_fill::Declared<'_> = Default::default();
+        for (p, own) in self.by_package.iter().filter(|(_, own)| !own.callables.is_empty()) {
+            out.entry(p).or_default()[0] = &own.callables;
+        }
+        for (p, names) in &self.fills {
+            out.entry(p).or_default()[1] = names;
+        }
+        out
+    }
+
     fn under(&self, module_name: &str, scope: FiledUnder) -> Arc<Filed> {
         if let (FiledUnder::EachPackage, Some(own)) = (scope, self.by_package.get(module_name)) {
             return Arc::clone(own);
@@ -320,6 +365,7 @@ impl FileEdges {
         let mut all = Filed::default();
         for own in self.by_package.values() {
             all.names.extend_from_slice(&own.names);
+            all.callables.extend_from_slice(&own.callables);
             all.providers.extend_from_slice(&own.providers);
             all.bridges.extend_from_slice(&own.bridges);
             all.children.extend_from_slice(&own.children);
@@ -347,6 +393,7 @@ impl ModuleEdgeIndexes {
             includers: DashMap::new(),
             members: DashMap::new(),
             name_records: DashMap::new(),
+            fill: Default::default(),
             filed: DashMap::new(),
             ends: DashMap::new(),
         }
@@ -356,18 +403,13 @@ impl ModuleEdgeIndexes {
     /// filed there before. With `file_pack_class`, the only write path into
     /// the maps `retract` takes back from.
     pub(crate) fn feed(&self, module_name: &str, path: &std::path::Path, analysis: &FileAnalysis, scope: FiledUnder) {
-        let held = self.name_records.get(path).map(|r| Arc::clone(&r));
         let edges = if analysis.symbols_are_evicted() {
             // No record: a stripped copy never read whole. It should not
             // happen; its export names are better than nothing.
+            let held = self.name_records.get(path).map(|r| Arc::clone(&r));
             held.unwrap_or_else(|| Arc::new(Self::file_edges(analysis, std::iter::empty())))
         } else {
-            let content = analysis.content_generation();
-            held.filter(|r| content.is_some() && r.content == content).unwrap_or_else(|| {
-                let read = Arc::new(Self::file_edges(analysis, crate::model::surface::callable_ends(analysis).into_iter()));
-                self.name_records.insert(path.to_path_buf(), Arc::clone(&read));
-                read
-            })
+            self.record_whole(path, analysis)
         };
         self.file(module_name, path, edges.under(module_name, scope));
     }
@@ -394,7 +436,7 @@ impl ModuleEdgeIndexes {
     }
 
     fn file(&self, module_name: &str, path: &std::path::Path, now: Arc<Filed>) {
-        crate::util::ghost_stats::count_by("edges.names_fed", (now.names.len() + now.providers.len()) as u64);
+        crate::util::ghost_stats::count_by("edges.names_fed", (now.names.len() + now.callables.len() + now.providers.len()) as u64);
         let before = self
             .filed
             .entry(module_name.to_string())
@@ -446,10 +488,11 @@ impl ModuleEdgeIndexes {
 
     /// Each map with the keys `filed` holds for it. The destructuring makes a
     /// new kind of edge say which map it goes to.
-    fn maps_of<'a>(&'a self, filed: &'a Filed) -> [(&'a DashMap<String, ModuleBucket>, &'a [String]); 5] {
-        let Filed { names, providers, bridges, children, specs, ends: _ } = filed;
+    fn maps_of<'a>(&'a self, filed: &'a Filed) -> [(&'a DashMap<String, ModuleBucket>, &'a [String]); 6] {
+        let Filed { names, callables, providers, bridges, children, specs, ends: _ } = filed;
         [
             (&self.names, names),
+            (&self.names, callables),
             (&self.providers, providers),
             (&self.bridges, bridges),
             (&self.children, children),
@@ -508,8 +551,36 @@ impl ModuleEdgeIndexes {
     /// the bag that says so.
     pub fn record_names(&self, path: &std::path::Path, analysis: &FileAnalysis, surface: &crate::model::surface::Surface) {
         debug_assert!(!analysis.symbols_are_evicted());
-        self.name_records
-            .insert(path.to_path_buf(), Arc::new(Self::file_edges(analysis, surface.callable_ends())));
+        self.record(path, Arc::new(Self::file_edges(analysis, surface.callable_ends())));
+    }
+
+    /// The record of a whole copy, read once per content.
+    pub(crate) fn record_whole(&self, path: &std::path::Path, analysis: &FileAnalysis) -> Arc<FileEdges> {
+        let held = self.name_records.get(path).map(|r| Arc::clone(&r));
+        let content = analysis.content_generation();
+        held.filter(|r| content.is_some() && r.content == content).unwrap_or_else(|| {
+            let read = Arc::new(Self::file_edges(analysis, crate::model::surface::callable_ends(analysis).into_iter()));
+            self.record(path, Arc::clone(&read));
+            read
+        })
+    }
+
+    /// The one write of a file's record.
+    fn record(&self, path: &std::path::Path, now: Arc<FileEdges>) {
+        let before = self.name_records.insert(path.to_path_buf(), Arc::clone(&now));
+        let before = before.as_deref().map(FileEdges::shared).unwrap_or_default();
+        self.fill.note(path, &before, &now.shared());
+    }
+
+    /// The files declaring `name`, a callable or a variable of the whole
+    /// package, in `package`, in path order.
+    pub(crate) fn declaring(&self, package: &str, name: &str) -> Vec<std::path::PathBuf> {
+        self.fill.declaring(package, name, |path, read| {
+            if let Some(rec) = self.name_records.get(path) {
+                let own = rec.by_package.get(package).map_or(&[][..], |own| &own.callables);
+                own.iter().chain(rec.fills.get(package).into_iter().flatten()).for_each(|name| read(name));
+            }
+        })
     }
 
     /// Whether some module's callable named `name` never comes back.
@@ -576,7 +647,9 @@ impl ModuleEdgeIndexes {
 
     /// Drop `path`'s recorded name list (the file itself is gone).
     pub fn remove_path_record(&self, path: &std::path::Path) {
-        self.name_records.remove(path);
+        if let Some((_, gone)) = self.name_records.remove(path) {
+            self.fill.note(path, &gone.shared(), &Default::default());
+        }
     }
 
     /// Everything `feed` files of `analysis`, by package.
@@ -588,7 +661,8 @@ impl ModuleEdgeIndexes {
     fn file_edges<'s>(analysis: &FileAnalysis, ends: impl Iterator<Item = crate::model::surface::CallableEnds<'s>>) -> FileEdges {
         use crate::model::witnesses::Ends;
         let declared = super::package_names(analysis);
-        let first = declared.first().map_or("", |(p, _)| p.as_str());
+        // A file with no `package` line fills `main`, under no module name.
+        let first = declared.first().map_or(crate::model::conventions::PERL_ROOT_PACKAGE, |(p, _)| p.as_str());
         let mut by_package: std::collections::HashMap<&str, Filed> =
             declared.iter().map(|(p, _)| (p.as_str(), Filed::default())).collect();
         by_package.entry(first).or_default();
@@ -600,15 +674,29 @@ impl ModuleEdgeIndexes {
             };
         }
 
+        let mut fills: std::collections::BTreeMap<String, Vec<String>> = Default::default();
         let gated = analysis.gated_candidates();
         for sym in analysis.symbols().every().chain(&gated.symbols) {
             let package = match sym.kind {
                 SymKind::Package | SymKind::Class => Some(sym.name.as_str()),
+                SymKind::Variable => {
+                    if let (SymbolDetail::Variable { decl_kind: DeclKind::PackageWide, .. }, Some(p)) = (&sym.detail, &sym.package) {
+                        fills.entry(p.clone()).or_default().push(sym.name.clone());
+                    }
+                    continue;
+                }
                 SymKind::Sub | SymKind::Method | SymKind::Module | SymKind::HashKeyDef | SymKind::Handler => {
                     sym.package.as_deref()
                 }
                 _ => continue,
             };
+            if let (SymKind::Sub | SymKind::Method, Some(p)) = (sym.kind, package) {
+                if known.contains(p) {
+                    own!(package).callables.push(sym.name.clone());
+                    continue;
+                }
+                fills.entry(p.to_string()).or_default().push(sym.name.clone());
+            }
             own!(package).names.push(sym.name.clone());
         }
         own!(None).names.extend(analysis.export.iter().chain(&analysis.export_ok).cloned());
@@ -622,7 +710,7 @@ impl ModuleEdgeIndexes {
         for (package, parents) in analysis.package_parent_edges() {
             own!(Some(package.as_str())).children.extend_from_slice(parents);
         }
-        for (class, primary) in &analysis.pack.specializes {
+        for (class, primary) in analysis.pack.specializes.every() {
             own!(Some(class.as_str())).specs.push(primary.clone());
         }
 
@@ -643,11 +731,16 @@ impl ModuleEdgeIndexes {
         }
         for own in by_package.values_mut() {
             own.seal();
-            for name in own.names.iter().filter(|n| by_name.contains_key(n.as_str())) {
+            for name in own.names.iter().chain(&own.callables).filter(|n| by_name.contains_key(n.as_str())) {
                 own.ends.entry(name.clone()).or_default();
             }
         }
+        for names in fills.values_mut() {
+            names.sort_unstable();
+            names.dedup();
+        }
         FileEdges {
+            fills,
             by_package: by_package.into_iter().map(|(p, own)| (p.to_string(), Arc::new(own))).collect(),
             content: analysis.content_generation(),
         }
@@ -776,8 +869,8 @@ impl WorkspaceRegistrationParts {
 pub enum SurfaceWrite {
     /// The open-doc editor path — owns the record while the doc is open.
     OpenDoc,
-    /// Everything else (indexers, watcher, warm lanes) — yields to an open
-    /// doc's record, wins otherwise.
+    /// Everything else (indexers, warm lanes) — yields to an open doc's
+    /// record, wins otherwise.
     Background,
 }
 
@@ -787,8 +880,31 @@ pub enum SurfaceWrite {
 /// caller that records a surface always holds the consumer answer from the
 /// same path.
 pub struct SurfaceDirty {
-    /// For a caller that gates on FirstSeen: a file the index first hears of
-    /// changes answers that never named it, so `dirty` alone misses them.
+    /// What was recorded; `register_workspace_resident` reads FirstSeen off it.
     pub verdict: crate::model::surface::SurfaceVerdict,
-    pub dirty: std::collections::HashSet<std::path::PathBuf>,
+    pub dirty: Stale,
+}
+
+/// Who may answer differently because files changed what others read in them.
+#[derive(Default)]
+pub struct Stale {
+    /// The changed files, which are refreshed on their own.
+    pub(super) changed: std::collections::HashSet<crate::util::canonical_path::CanonicalPath>,
+    /// The files that name a package of theirs, and whoever names those.
+    pub(super) dependents: std::collections::HashSet<crate::util::canonical_path::CanonicalPath>,
+    /// The packages all of these fill: another file of one sees their names
+    /// without naming anything.
+    pub(super) packages: std::collections::HashSet<String>,
+}
+
+impl Stale {
+    pub fn is_empty(&self) -> bool {
+        self.changed.is_empty()
+    }
+
+    pub fn extend(&mut self, more: Stale) {
+        self.changed.extend(more.changed);
+        self.dependents.extend(more.dependents);
+        self.packages.extend(more.packages);
+    }
 }
