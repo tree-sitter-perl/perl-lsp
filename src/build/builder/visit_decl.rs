@@ -201,6 +201,7 @@ impl<'a> Builder<'a> {
                 if let Some(edit) = crate::cst::callee_word(node, self.source).and_then(crate::model::builtins::list_end_edit) {
                     self.visit_array_edit_call(node, edit);
                 }
+                self.guard_asked_sub(node);
                 self.visit_func1op(node);
             }
             Kind::MethodCallExpression => {

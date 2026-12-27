@@ -217,7 +217,7 @@ impl<'a> Builder<'a> {
         args: Option<Node<'a>>,
     ) {
         if let Some(id) = self.syntax.lift(call).map(|n| n.id()) {
-            self.call_sites.push((id, CallSite { ref_idx, args }));
+            self.call_sites.push((id, CallSite { ref_idx, args, receiver: crate::cst::MethodCall::cast(call).and_then(|c| c.invocant()) }));
         }
         if let Some(demand) = self.call_demand(call) {
             self.method_call_demand.insert(ref_idx, demand);

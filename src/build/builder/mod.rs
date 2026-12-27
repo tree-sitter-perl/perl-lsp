@@ -141,6 +141,7 @@ struct CallSite<'a> {
     /// expects a flat positional list; nested wrappers want unwrapping
     /// at the call site, not in the arg-walker.
     args: Option<Node<'a>>,
+    receiver: Option<Node<'a>>,
 }
 
 /// Every call site the walk minted, as facts on the main tree.
@@ -496,6 +497,8 @@ struct Builder<'a> {
     computed_subs: Vec<crate::model::file_analysis::ComputedSub>,
     /// Flushed into `FileAnalysis.unread_exports`.
     unread_exports: crate::model::file_analysis::UnreadExports,
+    /// Settled into `FileAnalysis.name_guards` (`settle_name_guards`).
+    name_guards: Vec<narrowing::PendingNameGuard>,
     /// Plugin-declared namespaces collected during the walk via
     /// `EmitAction::PluginNamespace`. Flushed into the final
     /// `FileAnalysis.plugin.namespaces`.

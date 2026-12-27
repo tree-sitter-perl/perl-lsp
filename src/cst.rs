@@ -660,6 +660,23 @@ pub(crate) fn hands_args_on(call: Node<'_>, src: &[u8]) -> bool {
         && !call.utf8_text(src).is_ok_and(|t| t.ends_with(')'))
 }
 
+/// The sub `defined &f` / `exists &f` asks about.
+pub(crate) struct AskedSub<'t, 's> {
+    pub(crate) node: Node<'t>,
+    pub(crate) name: &'s str,
+}
+
+pub(crate) fn asked_sub<'t, 's>(call: Node<'t>, src: &'s [u8]) -> Option<AskedSub<'t, 's>>
+where
+    't: 's,
+{
+    crate::model::builtins::asks_of_operand(callee_word(call, src)?)?;
+    let node = peel_groups(call.elements().next()?);
+    // `defined &f()` calls it.
+    let name = sub_by_sigil(node, src).filter(|_| hands_args_on(node, src))?;
+    Some(AskedSub { node, name })
+}
+
 /// The word a call names its callee by (`f(..)`, `f ..`, a named unary);
 /// `None` for a method, a coderef call or a use line, whose callee is a
 /// value or a class's `import`.
