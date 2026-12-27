@@ -64,8 +64,9 @@ fn after(span, other) {
 }
 
 fn on_use(ctx) {
-    if ctx.module_name != "ok" || ctx.negated || ctx.imports.len() == 0 { return []; }
-    let names = ctx.imports;
+    if ctx.module_name != "ok" || ctx.negated { return []; }
+    let names = words(ctx.args);
+    if names.len() == 0 { return []; }
     let loaded = names.shift();
     [import_row(loaded, names, ctx.span)]
 }

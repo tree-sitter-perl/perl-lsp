@@ -836,6 +836,35 @@ has 'secret' => (is => 'bare', predicate => 'has_secret');
 }
 
 #[test]
+fn a_delegated_method_returns_what_the_remote_one_does() {
+    let fa = build_fa("
+package Line; sub new { bless {}, shift }
+package Log; sub new { bless {}, shift } sub write { Line->new }
+package Foo;
+use Moose;
+use Types::Standard qw(InstanceOf Maybe ArrayRef);
+has log => (is => 'ro', isa => InstanceOf['Log'], handles => { put => 'write' });
+has maybe => (is => 'ro', isa => Maybe[InstanceOf['Log']], handles => { try_put => 'write' });
+has names => (traits => ['Array'], is => 'bare', isa => ArrayRef, handles => { names => 'elements' });
+has rows => (traits => ['Array'], is => 'ro', isa => ArrayRef, handles => { all_rows => 'elements' });
+package main;
+my $foo = Foo->new;
+my $line = $foo->put;
+my $tried = $foo->try_put;
+my $names = $foo->names;
+my $rows = $foo->all_rows;
+1;
+");
+    let holds = |var| fa.variable_type_whole(var, crate::model::witnesses::ReadPoint::position(Point::new(16, 0)), None);
+    let line = Some(InferredType::ClassName("Line".into()));
+    assert_eq!(holds("$line"), line);
+    assert_eq!(holds("$tried"), line);
+    // `traits` gives a plain list methods the engine doesn't know.
+    assert_eq!(holds("$names"), None);
+    assert_eq!(holds("$rows"), None);
+}
+
+#[test]
 fn test_moo_has_handles_hashref() {
     let fa = build_fa(
         "

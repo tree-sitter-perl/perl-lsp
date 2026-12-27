@@ -110,15 +110,19 @@ fn a_choice_between_paths_loads_each() {
     assert_eq!(paths("my $d = $c ? 'a' : 'b'; require \"./$d/x.pl\";"), ["./a/x.pl", "./b/x.pl"]);
 }
 
-/// Each choice doubles the spellings of a string that holds it, and each
+/// Each choice doubles the spellings of a string that reads it, and each
 /// append of a string to itself its length. The part that would pass a limit
 /// (1,024 spellings, 4,096 bytes) is unknown and the rest is still read; an
 /// append past it leaves the variable unknown.
 #[test]
 fn a_string_of_many_choices_is_read_as_far_as_the_limit() {
-    let spelled = paths(&format!("my $c = $x ? 'a' : 'b'; do \"{}.pl\";", "$c".repeat(11)));
+    let chosen = |n: usize| (0..n).map(|i| format!("my $c{i} = $x ? 'a' : 'b'; ")).collect::<String>();
+    let read = |n: usize| (0..n).map(|i| format!("$c{i}")).collect::<String>();
+    let spelled = paths(&format!("{} do \"{}.pl\";", chosen(11), read(11)));
     assert_eq!(spelled.len(), 1024);
     assert_eq!((spelled[0].as_str(), spelled[1023].as_str()), ("aaaaaaaaaa….pl", "bbbbbbbbbb….pl"));
+    // One choice read twice is the same string in both places.
+    assert_eq!(paths(&format!("{} do \"$c0$c0.pl\";", chosen(1))), ["aa.pl", "bb.pl"]);
     let appended = |times| paths(&format!("my $s = './'; {} do $s;", "$s .= $x ? 'a' : 'b'; ".repeat(times)));
     assert_eq!((appended(10).len(), appended(10)[0].as_str()), (1024, "./aaaaaaaaaa"));
     assert_eq!(appended(11), [""; 0]);
