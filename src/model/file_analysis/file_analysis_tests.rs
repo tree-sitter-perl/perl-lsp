@@ -1060,14 +1060,6 @@ sub get_config { return { host => 'h', port => 1 }; }
     );
 }
 
-/// Enrichment's imported-name scan is NEED-driven (call-bindings-keyed):
-/// an imported sub the file never calls contributes nothing to enrichment
-/// — and must not COST anything either. This pins both halves against a
-/// producer exporting a called sub and a never-called one:
-/// the called binding still gets its TC + owner stamp and its hash-key
-/// completion, while the never-called import leaves zero artifacts (no TC,
-/// no owner stamp — there is no receiver variable a completion or rename
-/// could even start from, so nothing user-visible can depend on scanning it).
 /// A delta enrichment adds sits after the build's in the bag, whatever its
 /// line: the shapes a read folds are in source order, so the closed shape
 /// an imported value retypes at line 3 does not outrank the shape the

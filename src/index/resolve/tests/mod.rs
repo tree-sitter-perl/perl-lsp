@@ -6,6 +6,7 @@ use refs_tests::parse;
 mod rename_tests;
 mod groups_tests;
 mod program_tests;
+mod bare_call_tests;
 mod candidate_set_tests;
 
 mod projection_consistency_tests;

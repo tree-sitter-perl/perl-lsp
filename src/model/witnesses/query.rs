@@ -13,19 +13,44 @@ use super::*;
 /// (resolved via the `symbols` table to a `Symbol` attachment) and
 /// imported / cross-file subs (resolved through
 /// `BagContext.module_index`'s exporter index → recurse into the cached
-/// module's bag). Callers don't branch on "is this local".
+/// module's bag). Callers don't branch on "is this local". `written_in`:
+/// the package the call is written in, which says whose `sub_name` it is;
+/// `None` where only the name is known.
 pub fn query_sub_return_type(
     bag: &WitnessBag,
     symbols: &crate::model::file_analysis::SymbolTable,
     sub_name: &str,
+    written_in: Option<&str>,
     arity_hint: ArgCount,
     receiver: Option<InferredType>,
     context: Option<&BagContext>,
 ) -> Option<InferredType> {
     let reg = ReducerRegistry::with_defaults();
-    // Local-symbol query first — `ReturnExprReducer` picks up any
-    // arity-discriminated `UnionOnArgs` on the matching sym.
-    let local_sym = symbols.callables_named(sub_name).next();
+    // What the package the call is written in has the name from: its own
+    // sub, then what declares it for the package, and a namesake of another
+    // package here only where nothing says.
+    let own = written_in.and_then(|package| symbols.qualified_callables(sub_name, package).next());
+    let declared = || {
+        let ctx = context.filter(|c| c.index.answering().is_some())?;
+        let (owner, remote) = ctx.declarer_of(written_in?, sub_name)?;
+        let att = WitnessAttachment::returns_of(owner, remote);
+        let q = ReducerQuery::new(&att, context)
+            .with_arity(arity_hint)
+            .with_receiver(receiver.clone())
+            .with_args(crate::model::witnesses::CallArgs::passed(Vec::new(), arity_hint));
+        Some(match reg.query(bag, &q) {
+            ReducedValue::Type(t) => Some(t),
+            ReducedValue::Effects(_) | ReducedValue::None => None,
+        })
+    };
+    if own.is_none() {
+        if let Some(answer) = declared() {
+            return answer;
+        }
+    }
+    let local_sym = own.or_else(|| symbols.callables_named(sub_name).next());
+    // `ReturnExprReducer` picks up any arity-discriminated `UnionOnArgs` on
+    // the matching sym.
     if let Some(sym) = local_sym {
         let att = WitnessAttachment::Symbol(sym.id);
         let q = ReducerQuery::new(&att, context)
@@ -69,9 +94,12 @@ pub fn query_sub_return_type(
             }
         }
     }
-    // Cross-file: the exporters, then a pack's include closure — the same
-    // ladder an unresolved `Callee::Function` walks.
+    // Cross-file: the package that declares it, else the exporters, then a
+    // pack's include closure — the same ladder an unresolved call walks.
     let ctx = context?;
+    if let Some(answer) = own.and_then(|_| declared()) {
+        return answer;
+    }
     let ask = super::registry::FreeAsk::Returns { constructs: None };
     let mut state = QueryState::new(ctx.index.lookup().map(super::session::AsOf::now));
     let t = reg.free_name_cross_file(ctx, &[sub_name], &ask, arity_hint, super::reducers::Handed { demand: None, forwarded: false }, receiver, &super::reducers::PassedArgs::default(), &mut state);

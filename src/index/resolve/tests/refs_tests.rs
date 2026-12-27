@@ -1664,7 +1664,7 @@ $b->touch();
     assert_eq!(
         b_type.as_ref().and_then(|t| t.class_name()),
         Some("B"),
-        "precondition: enrichment must type $$b as B; got {:?}",
+        "precondition: the index must type $$b as B; got {:?}",
         b_type,
     );
 
@@ -1798,7 +1798,7 @@ $x->ping();
     let mut consumer_fa = parse(consumer_src);
     consumer_fa.enrich_imported_types_with_keys(Some(&idx));
 
-    // Sanity: enrichment typed $x as C.
+    // Sanity: $x types as C through the index.
     let x_type = consumer_fa.inferred_type_via_bag_ctx(
         "$x",
         crate::model::witnesses::ReadPoint::position(tree_sitter::Point { row: 4, column: 0 }),
@@ -1807,7 +1807,7 @@ $x->ping();
     assert_eq!(
         x_type.as_ref().and_then(|t| t.class_name()),
         Some("C"),
-        "precondition: enrichment must type $$x as C; got {:?}",
+        "precondition: the index must type $$x as C; got {:?}",
         x_type,
     );
 
@@ -1974,7 +1974,7 @@ $x->makeFoo()->ping();
     let mut consumer_fa = parse(consumer_src);
     consumer_fa.enrich_imported_types_with_keys(Some(&idx));
 
-    // Sanity: $x types as P via enrichment.
+    // Sanity: $x types as P through the index.
     let x_type = consumer_fa.inferred_type_via_bag_ctx(
         "$x",
         crate::model::witnesses::ReadPoint::position(tree_sitter::Point { row: 4, column: 0 }),
@@ -1983,7 +1983,7 @@ $x->makeFoo()->ping();
     assert_eq!(
         x_type.as_ref().and_then(|t| t.class_name()),
         Some("P"),
-        "precondition: enrichment must type $$x as P; got {:?}",
+        "precondition: the index must type $$x as P; got {:?}",
         x_type,
     );
 

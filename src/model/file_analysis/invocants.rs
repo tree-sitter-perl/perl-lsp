@@ -837,10 +837,7 @@ impl FileAnalysis {
     /// declared here.
     fn bareword_call(&self, word: &str, point: Point, idx: Option<&dyn CrossFileLookup>) -> Option<InferredType> {
         let returned = match split_qualified(word, self.names()) {
-            (None, name) => match self.imported_past_namesake(name, point, idx) {
-                Some((module, remote)) => self.find_method_return_type(&module, &remote, idx, Some(0)),
-                None => self.sub_return_type_at_arity_ctx(name, ArgCount::Exactly(0), idx),
-            },
+            (None, name) => self.call_return_type_at(name, point, 0, idx),
             (Some(package), name) => match self.symbols.callables_in(name, Some(package)).next() {
                 Some(s) => self.symbol_return_type_with_receiver(s.id, Some(0), idx, None),
                 None => idx

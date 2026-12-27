@@ -2170,13 +2170,11 @@ fn an_answer_refused_a_consult_is_not_remembered_past_its_walk() {
 #[test]
 fn an_evicted_copy_still_answers_its_export_surface() {
     use crate::model::file_analysis::Residency;
-    // The enrichment provider chase skips a candidate that exports none of the
-    // names the consumer needs, and it asks the RESIDENT copy so the skip costs
-    // no rehydrate. That is only sound while the export surface survives the
-    // strip: if eviction ever took `export`/`export_ok`/`export_lookup` with it,
-    // every candidate would answer "exports nothing", the chase would skip
-    // providers it must visit, and imported return types would quietly stop
-    // resolving — no panic, no error, just types going missing.
+    // What a module exports is asked of the RESIDENT copy (`exports_of`), so
+    // it costs no rehydrate. That is only sound while the export surface
+    // survives the strip: if eviction ever took `export`/`export_ok`/
+    // `export_lookup` with it, every candidate would answer "exports nothing",
+    // and imports would quietly stop resolving — no panic, no error.
     let src = "package Widget;\nour @EXPORT = ('make');\nour @EXPORT_OK = ('helper');\n\
                sub make { my $c = shift; return bless {}, $c; }\nsub helper { return 1 }\n1;\n";
     let full = parse_source_to_cached(src, "Widget");
