@@ -3280,7 +3280,7 @@ fn a_call_asks_the_children_only_where_the_object_may_be_one() {
         ("o = Kid()\n    r = o.go()", "Numeric"),
         ("o = Kid()\n    if c:\n        o = Lib()\n    r = o.mk()", "Numeric|String"),
         ("r = y.mk()", "Numeric|String"),
-        ("assert isinstance(c, Lib)\n    r = c.mk()", "Numeric|String"),
+        ("if not isinstance(c, Lib):\n        return 'x'\n    r = c.mk()", "Numeric|String"),
     ] {
         let src = format!(
             "class Lib:\n    def mk(self):\n        return 'x'\n    def go(self):\n        return self.mk()\n\

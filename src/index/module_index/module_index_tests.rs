@@ -929,6 +929,8 @@ fn enriched_present_default_is_the_raw_bag() {
             def_candidates_split, leaf_def_candidates,
             module_member_target,
             visible_def_candidates,
+            visible_declarers,
+            by_program,
             visible_def_candidates_widening,
             candidate_defining_sub,
             candidate_defining_sub_in_package,
@@ -3353,7 +3355,7 @@ fn only_a_file_at_the_module_s_path_hides_an_installed_one() {
     let alone = register("proj/patched/Only/Here.pm", "package Only::Here;\nsub h { 1 }\n1;\n");
     let adds = register("proj/a/Adds.pm", "package Only::Here;\nsub more { 1 }\n1;\n");
     assert_eq!(idx.get_cached("Only::Here", Acquire::Land).map(|c| c.path.clone()), Some(alone.clone()));
-    assert_eq!(paths(idx.def_candidates("Only::Here", Acquire::Land)), [adds, alone], "neither stands behind the other");
+    assert_eq!(paths(idx.def_candidates("Only::Here", Acquire::Land)), [alone, adds], "the copy comes before a file that only opens the package");
     let _ = std::fs::remove_dir_all(&base);
 }
 
