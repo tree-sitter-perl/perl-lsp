@@ -5833,8 +5833,6 @@ function i(H $h) { $h->inst->last(); }
 
 /// What a parameter takes is its declaration, asked where the call binds it:
 /// a rebinding in the body moves what the body holds, not what callers pass.
-/// The pack mints no `ParamInfo` yet (`TODO(pack-params)`), so the test
-/// states the one a signature would carry: the parameter's token.
 #[cfg(feature = "php")]
 #[test]
 fn a_parameter_takes_its_declared_type_whatever_the_body_rebinds() {
@@ -6473,7 +6471,7 @@ class Item {}
         fa.inferred_type_via_bag(v, tree_sitter::Point { row: 18, column: 4 }).map(|t| fa.render_type(&t)).unwrap_or_default()
     };
     let got: Vec<String> = ["c", "l", "q", "m", "n", "r", "t"].iter().map(|v| shown(v)).collect();
-    assert_eq!(got, ["array{host: string|Item, port: int|float}", "array{int|float, string}", "list<Item>", "array{a: int|float|string, …}", "array{int|float, string}", "array{a: Hopefully<int|float|…>, …}", "array{a: array{b: int|float, c: string}}"]);
+    assert_eq!(got, ["array{host: string|Item, port: int|float}", "array{int|float, string}", "list<Item>", "array{a: int|float|string, …}", "array{int|float, string}", "array{a?: int|float|…, …}", "array{a: array{b: int|float, c: string}}"]);
 }
 
 #[cfg(feature = "php")]
@@ -6492,7 +6490,7 @@ class A {
     // leaves room for writes this file does not see, as a read out of
     // any property does. A write on a value that may be anything makes
     // what it wrote there too, so even `a` may be missing.
-    assert_eq!(shown, "array{a: Hopefully<int|float|…>, b: Hopefully<string|…>, …}|…");
+    assert_eq!(shown, "array{a?: int|float|…, b?: string|…, …}|…");
 }
 
 /// The test proves a value the declaration takes, so what it ruled out stays
@@ -6537,7 +6535,7 @@ class A {
         fa.inferred_type_via_bag(v, tree_sitter::Point { row: 8, column: 8 }).map(|t| fa.render_type(&t)).unwrap_or_default()
     };
     let got: Vec<String> = ["m", "e", "h"].iter().map(|v| shown(v)).collect();
-    assert_eq!(got, ["array{host: Hopefully<string|…>, …}|…", "int|float|array{host: Hopefully<string|…>, …}|…", "string|…"]);
+    assert_eq!(got, ["array{host?: string|…, …}|…", "int|float|array{host?: string|…, …}|…", "string|…"]);
 }
 
 #[cfg(feature = "php")]
@@ -6642,7 +6640,7 @@ class F {
     // tuple ends as an open shape does; a static one is the class's, set
     // past whatever ran before, so the whole value is open too.
     let open: Vec<String> = ["s", "b", "m"].iter().map(|v| shown(v)).collect();
-    assert_eq!(open, ["array{string|…, string|…, …}|…", "array{string|…, string|…, …}", "array{k: Hopefully<int|float|…>, …}"]);
+    assert_eq!(open, ["array{string|…, string|…, …}|…", "array{string|…, string|…, …}", "array{k?: int|float|…, …}"]);
 }
 
 /// A property's default is one write among those other files may make, so a
@@ -6698,9 +6696,9 @@ fn a_list_a_loop_turns_into_a_map_settles() {
     };
     // One rest holds the values under numbers and under other keys, so `a`,
     // missing where the loop never ran, may hold any of them.
-    assert_eq!(ret("$h[$k] = 1; $h['a'] = 1;"), "array{a: Hopefully<int|float>, …}", "a computed key, then a named one");
+    assert_eq!(ret("$h[$k] = 1; $h['a'] = 1;"), "array{a?: int|float, …}", "a computed key, then a named one");
     assert_eq!(ret("unset($h['a']);"), "array", "a key taken out");
-    assert_eq!(ret("$h[$k] = 1; if ($k) { $h['a'] = 1; }"), "array{a: Hopefully<int|float>, …}", "a named key on one path");
+    assert_eq!(ret("$h[$k] = 1; if ($k) { $h['a'] = 1; }"), "array{a?: int|float, …}", "a named key on one path");
 }
 
 /// What the file holds beside a sub changes nothing it returns: two lists and
@@ -6722,7 +6720,7 @@ fn a_list_and_a_map_join_the_same_beside_another_function() {
         let fa = php(&src);
         fa.sub_return_type_at_arity(name, None).map(|t| fa.render_type(&t)).unwrap_or_default()
     };
-    for (name, says) in [("f", "array{k: Hopefully<int|float>, …}"), ("at", "Hopefully<int|float|string>")] {
+    for (name, says) in [("f", "array{k?: int|float, …}"), ("at", "Hopefully<int|float|string>")] {
         assert_eq!(returns(format!("<?php\nclass A {{{f}"), name), says, "{name}");
         assert_eq!(returns(format!("<?php\nclass A {{\n{e}{f}"), name), says, "{name}, beside `e`");
     }

@@ -1,5 +1,34 @@
 PLUGIN_API 2
 
+hooks
+patterns
+on_match
+on_use
+on_signature_help
+on_completion
+overrides
+dispatch_verbs
+load_verbs
+param_types
+type_constraint_names
+type_constraint_inner
+rails
+role_makers
+framework_mode_makers
+ref_tag_functions
+stubs
+type_check_functions
+type_check_methods
+constraint_libraries
+column_keyed_verbs
+containers
+input_keys
+callback_contracts
+checks
+meta_methods
+topic_route_dsl
+attribute_macros
+
 pub struct ArgInfo {
 pub text: String,
 pub string_value: Option<KnownText>,
