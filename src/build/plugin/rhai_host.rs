@@ -396,7 +396,7 @@ fn language_is_served(id: &str, language: &str) -> Result<(), String> {
 
 /// The hooks core calls only while it reads Perl: the pattern and use hooks,
 /// the cursor hooks, and the manifests about Perl's subs, classes and types.
-const PERL_HOOKS: &[&str] = &[
+pub(super) const PERL_HOOKS: &[&str] = &[
     "patterns", "on_match", "on_use", "on_signature_help", "on_completion",
     "overrides", "dispatch_verbs", "load_verbs", "param_types",
     "type_constraint_names", "type_constraint_inner", "rails",
@@ -407,7 +407,20 @@ const PERL_HOOKS: &[&str] = &[
 ];
 
 /// The hook the pack analyze path reads for its own language.
-const PACK_HOOK: &str = "attribute_macros";
+pub(super) const PACK_HOOK: &str = "attribute_macros";
+
+/// Functions core once called in a plugin and no longer does, with what says
+/// the same thing now. Read as a helper of the plugin's own, one would load
+/// and do nothing.
+pub(super) const GONE_HOOKS: &[(&str, &str)] = &[
+    ("on_function_call", "match the call in `patterns()` and answer in `on_match`"),
+    ("on_method_call", "match the call in `patterns()` and answer in `on_match`"),
+    ("arg_name_verbs", "read the names with the `list` or `args` projection of a pattern"),
+    ("fluent_verbs", "say it in `overrides()`: `returns: \"$_[0]\"` for each method"),
+    ("list_fluent_verbs", "say it in `overrides()`: `returns: \"wantarray ? @x : $_[0]\"` for each method"),
+    ("app_surface_consumers", "name the place and the classes that look there in `rails()`"),
+    ("prototypes", "declare the subs in `stubs()`: `sub first(&@);`"),
+];
 
 /// Whether core ever calls `function` in a plugin for `language`. A function
 /// that is no hook is the plugin's own helper.
@@ -481,6 +494,9 @@ impl RhaiPlugin {
             .iter_functions()
             .map(|f| f.name.to_string())
             .collect();
+        if let Some((hook, instead)) = GONE_HOOKS.iter().find(|(gone, _)| signatures.iter().any(|f| f == gone)) {
+            return Err(format!("plugin `{id}` defines `{hook}()`, which the plugin API no longer has: {instead}"));
+        }
         if let Some(hook) = signatures.iter().find(|f| !hook_runs_for(f, &language)) {
             return Err(format!("plugin `{id}` defines `{hook}`, which never runs for language `{language}`"));
         }

@@ -751,6 +751,23 @@ impl Lengths {
         }
     }
 
+    /// Whether every list of `least` values or more passes.
+    pub fn admits_from(self, least: u32) -> bool {
+        match self {
+            Lengths::AtMost(_) | Lengths::Exactly(_) => false,
+            Lengths::AtLeast(n) => least >= n,
+            Lengths::Except(n) => least > n,
+        }
+    }
+
+    /// How many values known to stand there are all a test can tell from.
+    pub fn told_by(self) -> usize {
+        match self {
+            Lengths::AtLeast(n) => n as usize,
+            Lengths::AtMost(n) | Lengths::Exactly(n) | Lengths::Except(n) => n as usize + 1,
+        }
+    }
+
     /// Whether a list of `fixed` values passes, or, where `open`, one of
     /// that many or more.
     pub fn may_admit(self, fixed: u32, open: bool) -> bool {

@@ -233,6 +233,6 @@ fn a_recursive_sub_passed_a_text_in_a_hash_keeps_its_keys() {
         r#"sub walk { my ($n) = @_; return $n if rand; return walk({ op => $n->{op}, sub => $n }) }
 my $r = walk({ op => 'list' });
 "#,
-        &[("$r", "{ op: 'list', sub: Hopefully<{ op: Hopefully<'list'|…>, sub: Hopefully<μT1. { op: Hopefully<'list'|…>, sub: Hopefully<T1>, … }|…>, … }> }")],
+        &[("$r", "{ op: 'list', sub?: { op?: 'list'|…, sub?: μT1. { op?: 'list'|…, sub?: T1, … }|…, … } }")],
     );
 }

@@ -620,7 +620,7 @@ before the store, so in `$q->{id} = f($q)` it finds `$q` without `id`.
 TODO(returned-argument): where `f` gives its argument back, the slot holds the
 hash as `f` found it, and `$q->{id}{id}` reads unknown. Rule: a reference is
 told by the place it names, so what is read through it is read where the read
-stands. Owner: the unification stack's locations. Left out: a store whose value ends in a `?:` or `&&` with
+stands. Left out: a store whose value ends in a `?:` or `&&` with
 a part write of the same place in an arm (`$h->{v} = $c && push @{$h->{v}},
 1`); the join past it hides the store.
 

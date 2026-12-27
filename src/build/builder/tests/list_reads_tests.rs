@@ -313,7 +313,7 @@ while ($k) { while ($j) { $data{x} = 1; } }
 my $n = $data{NEW};
 ";
     let fa = build_fa(src);
-    assert_eq!(at(&fa, "%data", 4), "{ x: Hopefully<Numeric> }");
+    assert_eq!(at(&fa, "%data", 4), "{ x?: Numeric }");
 }
 
 /// A push under a branch, or in a loop of its own, inside a loop is run
@@ -535,11 +535,11 @@ fn openness_travels_with_the_value_read_out() {
     let fa = build_fa(STORED);
     // `$db` and `$h->{db}` hold one hash and nothing else takes it: what
     // `db` holds stays as written, open only as the slot's value is.
-    assert_eq!(at(&fa, "$h", 13), "{ a: Hopefully<Numeric|…>, db: Hopefully<{ x: Numeric }|…>, … }");
+    assert_eq!(at(&fa, "$h", 13), "{ a?: Numeric|…, db?: { x: Numeric }|…, … }");
     // A part of an open value is opened where it is read.
-    assert_eq!(at(&fa, "$db", 13), "{ x: Hopefully<Numeric|…>, … }|…");
+    assert_eq!(at(&fa, "$db", 13), "{ x?: Numeric|…, … }|…");
     // A package variable is open past the sub's entry, as well as inside.
-    assert_eq!(at(&fa, "%G", 13), "{ a: Hopefully<Numeric|…>, … }|…");
+    assert_eq!(at(&fa, "%G", 13), "{ a?: Numeric|…, … }|…");
     // A getter returns what the slot holds, open as the slot is.
     assert_eq!(at(&fa, "$got", 13), "Sequence<(Numeric|'a'|…)…>");
     assert_eq!(at(&fa, "$got_past", 13), "Numeric|'a'|…");
@@ -567,7 +567,7 @@ return }
 fn a_write_through_an_accessors_result_lands_on_its_slot() {
     let fa = build_fa(THROUGH);
     assert_eq!(at(&fa, "$i", 12), "Item|…");
-    assert_eq!(at(&fa, "$c", 12), "{ a: Hopefully<Numeric|…>, b: Hopefully<Item|…>, … }|…");
+    assert_eq!(at(&fa, "$c", 12), "{ a?: Numeric|…, b?: Item|…, … }|…");
 }
 
 #[test]
