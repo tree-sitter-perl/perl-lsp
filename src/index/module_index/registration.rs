@@ -553,7 +553,7 @@ impl ModuleIndex {
             self.drop_workspace_candidate(dropped, &cached.path);
         }
         for (name, _) in &names {
-            self.core.all_defs.entry(name.clone()).or_default().upsert(cached.clone());
+            self.core.all_defs.entry(name.clone()).or_default().upsert(name, cached.clone());
         }
         for (name, _) in &names {
             self.core.edges.feed(name, &cached.path, &cached.analysis, super::FiledUnder::EachPackage);
@@ -572,7 +572,7 @@ impl ModuleIndex {
     fn drop_workspace_candidate(&self, name: &str, path: &crate::util::canonical_path::CanonicalPath) {
         self.core.note_shape_change();
         if let Some(mut v) = self.core.all_defs.get_mut(name) {
-            v.remove_path(path);
+            v.remove_path(name, path);
         }
         self.core.all_defs.remove_if(name, |_, v| v.is_empty());
         self.core.edges.retract(name, path.as_path());
@@ -1797,7 +1797,7 @@ impl ModuleIndex {
             // stale analysis, and duplicate paths never stack.
             {
                 let mut v = self.core.all_defs.entry(sym_name.clone()).or_default();
-                v.upsert(cached.clone());
+                v.upsert(sym_name, cached.clone());
             }
             // A TYPE wins the cache slot over a callable/value of the same
             // name. C reuses names freely — a `#define OP(x)` macro in one
@@ -1826,8 +1826,8 @@ impl ModuleIndex {
         // relation only — no slot, no `all_defs` entry, so the leaf never
         // competes with a declaration of the identity.
         for leaf in super::widening_leaves(analysis.names(), feed) {
-            let mut v = self.core.leaf_defs.entry(leaf).or_default();
-            v.upsert(cached.clone());
+            let mut v = self.core.leaf_defs.entry(leaf.clone()).or_default();
+            v.upsert(&leaf, cached.clone());
         }
         // Specialization, inverse-inheritance and include edges. They ride
         // every strip and the warm-stub skeleton, so fresh, warm and whole
@@ -1859,13 +1859,13 @@ impl ModuleIndex {
         self.core.forget_project_answers(&names);
         for leaf in super::widening_leaves(old.analysis.names(), &names) {
             if let Some(mut v) = self.core.leaf_defs.get_mut(&leaf) {
-                v.remove_path(&canon);
+                v.remove_path(&leaf, &canon);
             }
             self.core.leaf_defs.remove_if(&leaf, |_, v| v.is_empty());
         }
         for (name, _) in &names {
             if let Some(mut v) = self.core.all_defs.get_mut(name) {
-                v.remove_path(&canon);
+                v.remove_path(name, &canon);
             }
             self.core.all_defs.remove_if(name, |_, v| v.is_empty());
             let survivor = self

@@ -551,10 +551,10 @@ impl IndexCore {
                 crate::index::module_cache::file_stamp(&m.path),
             );
             self.all_files.insert(m.path.clone(), m.clone());
-            self.all_defs.entry(module_name.to_string()).or_default().upsert(m.clone());
+            self.all_defs.entry(module_name.to_string()).or_default().upsert(module_name, m.clone());
         }
         // The map's first file takes the slot — what `require` would load —
-        // unless a workspace file holds it: project code shadows an
+        // unless a workspace file loads as the name and so shadows an
         // installed copy (`derive_slot`'s rank).
         if !self.project_answers(module_name) {
             self.set_slot(module_name, stored.first().cloned());
@@ -625,16 +625,27 @@ impl IndexCore {
         }
     }
 
-    /// Whether a project file holds `name`'s slot. Project code shadows an
-    /// installed copy, so an ask for such a name is answered without the
-    /// tier: locating and parsing a twin the slot would never pick costs a
-    /// parse per vendored module and answers nothing.
+    /// Whether a project file loads as `name`. Such a file shadows an
+    /// installed copy, so an ask for the name is answered without the tier:
+    /// locating and parsing a twin the slot would never pick costs a parse
+    /// per vendored module and answers nothing.
     pub(crate) fn project_answers(&self, name: &str) -> bool {
         self.project_answer(name).is_some()
     }
 
-    /// The project file holding `name`'s slot, when one does.
+    /// The project file that loads as `name`, when one does.
     pub(crate) fn project_answer(&self, name: &str) -> Option<Arc<CachedModule>> {
+        self.project_slot(name).filter(|c| c.loads_as(name))
+    }
+
+    /// The project file holding `name`'s slot only because it reopens the
+    /// package: it hides no installed copy, so the tier is still asked.
+    pub(crate) fn project_reopens(&self, name: &str) -> Option<Arc<CachedModule>> {
+        self.project_slot(name).filter(|c| !c.loads_as(name))
+    }
+
+    /// The project file holding `name`'s slot, when one does.
+    fn project_slot(&self, name: &str) -> Option<Arc<CachedModule>> {
         match self.cache.get(name).as_deref() {
             Some(Some(c)) if self.records.role_of(&c.path) == Some(crate::model::file_analysis::FileRole::Workspace) => {
                 Some(Arc::clone(c))
@@ -666,11 +677,13 @@ impl IndexCore {
         (!providers.is_empty()).then_some(providers)
     }
 
-    /// Re-derive `name`'s slot from its candidates, ranked by role then the
-    /// map: a workspace file shadows an installed one, and among workspace
-    /// files the class-rank/path tie-break decides; among dependencies the
-    /// map's precedence does (what `require` would load). No candidate
-    /// leaves the slot alone — a remembered miss, or a name nothing landed.
+    /// Re-derive `name`'s slot from its candidates: a workspace file that
+    /// loads as `name` shadows an installed one, and an installed one stands
+    /// ahead of a workspace file that only reopens the package. Among
+    /// workspace files the class-rank/path tie-break decides; among
+    /// dependencies the map's precedence does (what `require` would load).
+    /// No candidate leaves the slot alone — a remembered miss, or a name
+    /// nothing landed.
     pub(crate) fn derive_slot(&self, name: &str) {
         use crate::model::file_analysis::FileRole;
         let Some(cands) = self.all_defs.get(name).map(|v| v.to_vec()) else {
@@ -680,13 +693,16 @@ impl IndexCore {
             .iter()
             .filter(|c| self.placed_now(&c.path, name))
             .partition(|c| self.records.role_of(&c.path) == Some(FileRole::Workspace));
-        let winner = if !workspace.is_empty() {
-            best_candidate(&workspace, name, &|m, n| self.defines_class(m, n))
-        } else {
-            deps.into_iter()
-                .min_by_key(|c| (self.records.precedence(&c.path, name).unwrap_or(usize::MAX), c.path.clone()))
-                .cloned()
-        };
+        let (loaded, reopening): (Vec<&Arc<CachedModule>>, Vec<&Arc<CachedModule>>) =
+            workspace.into_iter().partition(|c| c.loads_as(name));
+        let best = |files: &[&Arc<CachedModule>]| best_candidate(files, name, &|m, n| self.defines_class(m, n));
+        let winner = best(&loaded)
+            .or_else(|| {
+                deps.into_iter()
+                    .min_by_key(|c| (self.records.precedence(&c.path, name).unwrap_or(usize::MAX), c.path.clone()))
+                    .cloned()
+            })
+            .or_else(|| best(&reopening));
         if let Some(w) = winner {
             let held = matches!(self.cache.get(name).as_deref(), Some(Some(c)) if Arc::ptr_eq(c, &w));
             if !held {
@@ -709,15 +725,23 @@ impl IndexCore {
 
     /// `cand`, a workspace file, is now a candidate under `name`. The held
     /// winner beats every other candidate already, so only the two are
-    /// compared: ranking the whole set for each file that joins a package of
-    /// N files is N squared. The whole set is ranked when the slot holds no
-    /// other workspace file, `cand`'s own earlier copy included.
+    /// compared, by `derive_slot`'s rank: ranking the whole set for each file
+    /// that joins a package of N files is N squared. The whole set is ranked
+    /// when the slot is empty or holds `cand`'s own earlier copy.
     pub(crate) fn settle_slot(&self, name: &str, cand: &Arc<CachedModule>) {
-        let Some(held) = self.project_answer(name).filter(|h| h.path != cand.path) else {
+        let held = self.cache.get(name).and_then(|slot| (*slot).clone());
+        let Some(held) = held.filter(|h| h.path != cand.path && self.placed_now(&h.path, name)) else {
             return self.derive_slot(name);
         };
-        let winner = best_candidate(&[&held, cand], name, &|m, n| self.defines_class(m, n));
-        if winner.is_some_and(|w| Arc::ptr_eq(&w, cand)) {
+        let project = self.project_slot(name).is_some();
+        let takes = match (project && held.loads_as(name), cand.loads_as(name)) {
+            (false, true) => true,
+            (true, false) => false,
+            // An installed file stands ahead of one that only reopens the package.
+            (false, false) if !project => false,
+            _ => best_candidate(&[&held, cand], name, &|m, n| self.defines_class(m, n)).is_some_and(|w| Arc::ptr_eq(&w, cand)),
+        };
+        if takes {
             self.set_slot(name, Some(cand.clone()));
         }
     }
@@ -828,7 +852,7 @@ impl IndexCore {
     /// back and re-derive the name's slot from the survivors.
     pub(crate) fn drop_candidate(&self, name: &str, path: &crate::util::canonical_path::CanonicalPath) {
         if let Some(mut v) = self.all_defs.get_mut(name) {
-            v.remove_path(path);
+            v.remove_path(name, path);
         }
         self.all_defs.remove_if(name, |_, v| v.is_empty());
         self.edges.retract(name, path.as_path());
@@ -938,7 +962,7 @@ impl IndexCore {
         map_gen: u64,
     ) {
         if self.records.place(path, file_records::Placement { name: name.to_string(), placed_as, precedence, map_gen }) {
-            self.all_defs.entry(name.to_string()).or_default().upsert(held.clone());
+            self.all_defs.entry(name.to_string()).or_default().upsert(name, held.clone());
             self.derive_slot(name);
         }
     }

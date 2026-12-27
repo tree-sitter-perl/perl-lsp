@@ -333,6 +333,10 @@ impl CrossFileLookup for IndexReads<'_> {
         self.asked("def_candidates", &[name]);
         self.inner().map_or_else(Vec::new, |i| i.def_candidates(name, acquire))
     }
+    fn def_candidates_split(&self, name: &str, acquire: Acquire) -> crate::model::file_analysis::SplitCandidates {
+        self.asked("def_candidates_split", &[name]);
+        self.inner().map_or_else(Default::default, |i| i.def_candidates_split(name, acquire))
+    }
     fn leaf_def_candidates(&self, leaf: &str) -> Vec<Arc<CachedModule>> {
         self.asked("leaf_def_candidates", &[leaf]);
         self.inner().map_or_else(Vec::new, |i| i.leaf_def_candidates(leaf))
