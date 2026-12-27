@@ -4,12 +4,17 @@ use crate::model::file_analysis::{FileAnalysis, SymKind};
 
 /// The corrected tree of `src`, or the first tree when nothing is planned.
 fn planned(src: &str) -> (Tree, Insertions) {
+    planned_with(src, &[])
+}
+
+/// `planned`, with prototypes other files give the subs `src` calls.
+fn planned_with(src: &str, imported: &[PrototypeRow]) -> (Tree, Insertions) {
     let mut parser = create_parser();
     let first = parser.parse(src, None).unwrap();
     let bytes = src.as_bytes();
     let mut survey = PrototypeSurvey::default();
     crate::build::builder::pipeline::survey(first.root_node(), |n| survey.visit(n, bytes));
-    let ins = survey.plan(bytes, &plugin_registry(crate::model::conventions::PERL_LANGUAGE));
+    let ins = survey.plan(bytes, &plugin_registry(crate::model::conventions::PERL_LANGUAGE), imported);
     drop(survey);
     if ins.is_empty() {
         return (first, ins);
@@ -20,7 +25,11 @@ fn planned(src: &str) -> (Tree, Insertions) {
 
 /// The source with the planned parentheses written in.
 fn rewritten(src: &str) -> String {
-    let (_, ins) = planned(src);
+    rewritten_with(src, &[])
+}
+
+fn rewritten_with(src: &str, imported: &[PrototypeRow]) -> String {
+    let (_, ins) = planned_with(src, imported);
     let mut out = String::new();
     let mut prev = 0;
     for (at, text) in ins {
@@ -183,6 +192,56 @@ fn a_half_typed_constraint_still_builds() {
     let src = "package P;\nuse Moo;\nuse Types::Standard -types;\nhas tags => (isa => ArrayRef[Str], predicate => 'has_tags');\nsub after_it { 1 }\nhas x => (isa => ArrayRef[\n";
     let fa = build(&create_parser().parse(src, None).unwrap(), src.as_bytes());
     assert!(methods(&fa).iter().any(|n| n == "after_it"), "{:?}", methods(&fa));
+}
+
+fn row(package: &str, name: &str, prototype: &str) -> PrototypeRow {
+    PrototypeRow { package: package.into(), name: name.into(), prototype: prototype.into() }
+}
+
+#[test]
+fn another_files_prototype_reads_the_calls_of_its_package() {
+    let src = "package A;\nuse Lib;\nmy @a = (one $x, 2);\ncv { $x = 1 } 'n';\npackage B;\nmy @b = (one $x, 2);\n";
+    assert_eq!(
+        rewritten_with(src, &[row("A", "cv", "&;$"), row("A", "one", "$")]),
+        "package A;\nuse Lib;\nmy @a = (one( $x), 2);\ncv sub { $x = 1 }, 'n';\npackage B;\nmy @b = (one $x, 2);\n",
+    );
+    // A package statement lasts to the end of its block.
+    assert_eq!(
+        rewritten_with("{ package A; one $x, 2; }\none $x, 2;\n", &[row("A", "one", "$")]),
+        "{ package A; one( $x), 2; }\none $x, 2;\n",
+    );
+    assert_eq!(
+        rewritten_with("package A { one $x, 2; }\none $x, 2;\n", &[row("A", "one", "$")]),
+        "package A { one( $x), 2; }\none $x, 2;\n",
+    );
+    // A call by full name is of that sub wherever it is written.
+    assert_eq!(rewritten_with("Lib::cv { $x = 1 };\n", &[row("main", "Lib::cv", "&")]), "Lib::cv sub { $x = 1 };\n");
+}
+
+#[test]
+fn the_files_own_sub_then_a_plugin_come_before_another_files_prototype() {
+    // Its own `one` takes a list.
+    let own = "sub one { 1 }\nmy @a = (one $x, 2);\n";
+    assert_eq!(rewritten_with(own, &[row("main", "one", "$")]), own);
+    // The plugin says `blessed` is unary.
+    assert_eq!(
+        rewritten_with("use Scalar::Util qw(blessed);\nmy @a = (blessed $x, 2);\n", &[row("main", "blessed", "$$")]),
+        "use Scalar::Util qw(blessed);\nmy @a = (blessed( $x), 2);\n",
+    );
+}
+
+/// What a file says of prototypes is off its text, whatever it was read with.
+#[test]
+fn a_file_says_the_same_of_prototypes_however_it_was_read() {
+    let src = "package P;\nsub mine($) { 1 }\nsub plain { 2 }\nmine 1, 2;\nplain 1, 2;\ncv { 1 } 'n';\nother(3);\nLib::one $x, 2;\n1;\n";
+    let tree = create_parser().parse(src, None).unwrap();
+    let with = [row("P", "cv", "&;$")];
+    let fa = crate::build::builder::build_with_prototypes(&tree, src.as_bytes(), &with);
+    assert_eq!(fa.prototypes.declared, vec![row("P", "mine", "$")]);
+    let calls: Vec<(&str, Vec<&str>)> =
+        fa.prototypes.calls.iter().map(|p| (p.package.as_str(), p.names.iter().map(|c| &*c.name).collect())).collect();
+    assert_eq!(calls, vec![("P", vec!["Lib::one", "cv"])]);
+    assert_eq!(fa.prototypes.read_with, with);
 }
 
 /// An XS module's prototypes are in no Perl source; its plugin states them.

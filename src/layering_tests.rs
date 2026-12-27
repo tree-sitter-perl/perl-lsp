@@ -2247,6 +2247,8 @@ fn file_roles_are_read_from_the_record() {
           `mark_doc_closed` re-records only the front door's copy"),
         ("index/resolve/refs.rs", 1, "`index_role`: the role as a `RoleMask`, the one projection resolve's \
           consumers read"),
+        ("index/module_resolver/reread.rs", 1, "a file read again is saved and held as the front door or the tier \
+          that brought it does"),
         ("index/module_resolver/prepare.rs", 1, "`prepare_batch` leaves a file the index holds, in either role, to \
           its landing"),
         ("model/file_analysis/completion.rs", 1, "`MemberPlace::in_file`: a member ranks by the role of the file \
