@@ -360,7 +360,7 @@ impl<'a> Builder<'a> {
 
     /// `cond` coming out as `holds`, where it counts a list.
     pub(super) fn counted_outcome(&self, cond: Node<'a>, holds: bool) -> Option<CountedOutcome<'a>> {
-        (!super::arity::length_tests(cond, holds, self.source).is_empty()).then_some(CountedOutcome { cond, holds })
+        (!super::arity::length_tests(cond, holds, self.source, |_, _| false).is_empty()).then_some(CountedOutcome { cond, holds })
     }
 
     /// The innermost condition that counts a list in force at `node`.

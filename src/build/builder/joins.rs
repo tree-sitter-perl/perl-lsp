@@ -103,13 +103,7 @@ impl<'a> Builder<'a> {
         let conds = walk.conds();
         let mut view = walk.finish();
         drop(local);
-        let mut counted = Vec::new();
-        for (cond, holds) in conds.into_iter().flat_map(|c| [(c, true), (c, false)]) {
-            let tests = self.length_tests(cond, holds);
-            if !tests.is_empty() {
-                counted.push((node_to_span(cond), holds, tests));
-            }
-        }
+        let counted = self.counted_conds(conds);
         view.counted = CountedPaths::of(&view.constructs, counted);
         self.gate_calls = gates;
         if !bodies.is_empty() {

@@ -53,6 +53,10 @@ pub enum WitnessAttachment {
     /// list came out as `holds`: together one arm of the sub's, or of the set
     /// under the condition around it (`docs/adr/return-expr.md` §Counts).
     ReturnArmsUnder { sub: SymbolId, cond: Span, holds: bool },
+    /// `cond` coming out as `holds`: a value where the lists it counts let
+    /// it, `Never` where they do not, so that a longer condition names it
+    /// instead of repeating its tests (`docs/adr/return-expr.md` §Counts).
+    Outcome { cond: Span, holds: bool },
     /// Per-arm collector for a ternary `$c ? A : B`, keyed by the
     /// conditional expression's span. Each arm pushes one
     /// `Edge(Expr(arm_span))` here; the ternary's own `Expr(span)`
@@ -273,6 +277,7 @@ impl WitnessAttachment {
             WitnessAttachment::Expr(_) => "Expr",
             WitnessAttachment::SymbolReturnArm(_) => "SymbolReturnArm",
             WitnessAttachment::ReturnArmsUnder { .. } => "ReturnArmsUnder",
+            WitnessAttachment::Outcome { .. } => "Outcome",
             WitnessAttachment::BranchArm(_) => "BranchArm",
             WitnessAttachment::TypeName(_) => "TypeName",
             WitnessAttachment::Param { .. } => "Param",
@@ -523,6 +528,7 @@ impl WitnessAttachment {
                 | WitnessAttachment::BranchArm(_)
                 | WitnessAttachment::SymbolReturnArm(_)
                 | WitnessAttachment::ReturnArmsUnder { .. }
+                | WitnessAttachment::Outcome { .. }
         )
     }
 
