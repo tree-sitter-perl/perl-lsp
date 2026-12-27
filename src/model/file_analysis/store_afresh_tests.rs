@@ -145,7 +145,7 @@ fn list(slots: Vec<T>, repeats: bool) -> T {
 /// What `ref $x` gives at a site of its own, naming a class where it knows one.
 fn ref_string(row: usize, names: Option<&str>) -> T {
     let p = Point { row, column: 0 };
-    T::RefTagOf { subject: None, site: Span { start: p, end: p }, via: RefTagFn::Ref, of: None, names: names.map(|c| Box::new(class(c))) }
+    T::RefTagOf { subject: None, site: crate::model::witnesses::HeldSite::new(crate::model::witnesses::SourceMark::of(b""), Span { start: p, end: p }), via: RefTagFn::Ref, of: None, names: names.map(|c| Box::new(class(c))) }
 }
 
 fn variable(name: &str) -> Option<DefName<EngineKinds>> {
@@ -154,8 +154,8 @@ fn variable(name: &str) -> Option<DefName<EngineKinds>> {
 
 /// `{ next: itself, v: Numeric }`, the value of the variable `name` or of no one variable.
 fn links(name: Option<&str>) -> T {
-    let body = hash(vec![("next".into(), T::pending(PASS, None)), ("v".into(), T::Numeric)]);
-    let holder = T::pending(PASS, None);
+    let body = hash(vec![("next".into(), T::pending(PASS)), ("v".into(), T::Numeric)]);
+    let holder = T::pending(PASS);
     let order = PERL;
     let (passes, _) = ValueStores::default().close(&[(PASS, Some(&body))], &[&holder], &[name.and_then(variable), None], &order, WIDE).expect("closed");
     passes[0].clone().expect("a value")
@@ -252,7 +252,7 @@ fn below(rng: &mut Rng, n: u64) -> u64 {
 /// A value of depth at most `depth`, sometimes one an earlier answer gave.
 fn value(order: Order, rng: &mut Rng, pool: &[T], depth: u32, holds_pass: bool) -> T {
     if holds_pass && below(rng, 5) == 0 {
-        return T::pending(PASS, None);
+        return T::pending(PASS);
     }
     if !pool.is_empty() && below(rng, 3) == 0 {
         return pool[below(rng, pool.len() as u64) as usize].clone();

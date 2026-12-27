@@ -97,10 +97,10 @@ A cyclic group is answered by the solver alone; there are no rounds.
 - **Spelling.** A solved frame reads back off its minimised graph, absence
   on the slot and outermost (`Ty::hope_outermost`), so one value has one
   spelling whichever system solved it.
-- **Deleted.** Pass rounds, loop-head rounds, round stops, the nesting bound.
+- **Deleted.** Pass rounds, loop-head rounds, round stops, the nesting
+  bound, and with them the answer so far a pass's name used to carry.
 
-Still rounds-like: the slot-writes iteration of extension lowering
-(`MAX_LOOP_PASSES`). Precision given up for now: a spread of a held list
+Precision given up for now: a spread of a held list
 (`TODO(held-list-splice)`) and a read that meets an open frame with no name
 held (`TODO(solver-cycle-none)`) both read the top.
 

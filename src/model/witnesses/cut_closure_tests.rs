@@ -150,7 +150,7 @@ fn a_chain_of_set_aside_systems_closes_without_growing_the_stack() {
     const LINKS: u32 = 800;
     let mut state = QueryState::new(None);
     for k in 1..=LINKS {
-        eng::defer_frame(k, InferredType::pending(k - 1, None));
+        eng::defer_frame(k, InferredType::pending(k - 1));
     }
     let closing = Closing { order: &crate::model::file_analysis::Unordered, index: None };
     state.close_aux_over(vec![(0, Some(InferredType::Numeric))], &closing);
