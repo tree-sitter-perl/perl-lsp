@@ -1,7 +1,9 @@
 # Epic 3 — Openness: one answer to "is this unresolved name real?"
 
-> **Status:** not started (audited 2026-11-19: no `Openness` / `OpenCause`
-> type; `deferral.rs` holds only the `Descends` question decider).
+> **Status:** Phases A and B landed: `docs/adr/openness.md` owns the verdict,
+> its causes and what they cover. Phase B's audit found the string set was the
+> smaller half of the unknown-function noise; the program and import work it
+> needed is in `docs/adr/program-boundaries.md`. Phases C, D and E are open.
 > **Design owner-docs:** `docs/prompt-graph-walking.md` §"Deferred:
 > Scope nodes", `docs/open-problems.md` §"Qualified-name resolution
 > suppression is coarse", `docs/adr/graph-walking.md` (the landed walker
@@ -52,7 +54,7 @@ gained to flip diagnostic flags default-on per the promotion path.
 | `SUPER::`/qualified-name syntactic skip | `lsp/symbols/diagnostics.rs` | `grep -n 'SUPER::' src/lsp/symbols/` — replace with real resolution (Phase C) |
 | Open-world dispatch noise | `model/file_analysis/` | `grep -rn 'fn guard_redundancies' src/model/` |
 | Role-ness (already an openness fact) | `PackageFacts::is_role` | roles are Open by definition (`docs/adr/role-contracts.md`) |
-| Plugin namespaces / app surface | `plugin_facts.rs` | `for_each_entity_bridged_to`, `app_surface_consumers` |
+| Plugin namespaces / rails | `plugin_facts.rs` | `for_each_entity_bridged_to`, `rails` |
 | Gated emissions (a class may gain content at query time) | `model/file_analysis/enrichment.rs` | `grep -n 'gated_emissions\|apply_gated_emissions' src/` — **landed**; a package with pending gated emissions is Open until its gate resolves |
 | Descendant fan-out | `children_index` via `GraphView` INHERITS_INV | reuse for "is this method overridden below me" |
 
@@ -66,60 +68,19 @@ gained to flip diagnostic flags default-on per the promotion path.
   inputs, not competitors.
 - Do NOT make the walk recursive over arbitrary lexical scopes. Perl
   lexical scopes do not affect method resolution; the chain is package
-  → ancestry (+ bridges + app surface), which `parents_of` already
+  → ancestry (+ bridges + rails), which `parents_of` already
   enumerates. `Node::Scope` is justified ONLY if the implementation
   genuinely needs lexical nodes — the expected outcome is that it does
   not. **Record the decision either way in the ADR.**
 
 ## Phase breakdown
 
-### Phase A — the openness verdict, as data
+### Phases A and B — landed
 
-1. New Model-layer API (`src/model/graph.rs` or a sibling — check
-   `src/layering_tests.rs`' layer map and assign the file if new; an
-   `.rs` outside a layer directory fails the walk):
-   ```rust
-   pub enum Openness { Open(OpenCause), Closed }
-   pub enum OpenCause { Autoload, Role, UnresolvedAncestor,
-                        PluginNamespace, AppSurface, DynamicParent,
-                        PendingGatedEmission }
-   ```
-   `openness_of(class, analysis, module_index) -> Openness` walks
-   ancestry via the existing `parents_of` seam — **never a second
-   parent enumeration** — and answers Open on the FIRST open fact.
-2. `OpenCause` exists for diagnostics text and tests: a verdict should
-   be able to say WHY it stayed silent.
-3. **Also verify the applicability matrix** in
-   `prompt-enrichment-inheritance-residual.md` here: `gated_emissions`
-   landed, so the doc's "two real gaps" header is stale. Confirm which
-   matrix rows are closed, update the doc, and add
-   `PendingGatedEmission` above only if a package can genuinely still
-   be awaiting a gate at diagnostic time. If it cannot, drop the
-   variant and say so — a cause nothing produces is dead weight.
-4. **Take the member name.** `prompt-catch-all-surface.md` narrows a
-   catch-all to the names it answers, so `Autoload` openness is per
-   name and per member family, not per class. Give `openness_of` the
-   name and family now, even while every cause ignores them; adding
-   them after the lanes call it is a retrofit across every caller.
-5. **Acceptance:** unit tests per cause, plus a Closed case (plain
-   class, full local MRO, no bridges) that stays Closed.
-
-### Phase B — unresolved-method/function rewired
-
-1. In the diagnostics block: after the universal/meta-method skips and
-   the local/workspace gates, replace the AUTOLOAD skip and the
-   unresolved-ancestor skip with one `openness_of(class) == Open →
-   continue`.
-2. unresolved-function: replace the `framework_imports.contains` skip
-   with openness of the ENCLOSING package. Keep `framework_imports` as
-   the implementation detail *behind* the verdict if that is the honest
-   mapping — but the diagnostic consults ONE function.
-3. **Behavior must not regress:** substrate audit before and after.
-   `unresolved-method` / `unresolved-function` counts may only go DOWN
-   or stay equal; always-on `undef-deref` at exact parity.
-4. **Acceptance:** existing diagnostics tests green unchanged; new
-   tests asserting AUTOLOAD suppression now reports through the same
-   path (message/absence identical to before).
+`docs/adr/openness.md`. The verdict takes the name, as A.4 asked, because a
+computed name opens only what its fixed part fits. Roles, rails
+and pending gated emissions are not causes: a role's `requires` is its own
+fact, and plugin content is declared, so it answers the name lookup itself.
 
 ### Phase C — qualified names resolve instead of hiding
 
@@ -201,7 +162,7 @@ What that means for the design:
 
 1. **`openness_of` must not be reachable from a language-agnostic path
    that assumes Perl's causes.** `Autoload` and `Role` are Perl facts;
-   `PluginNamespace` and `AppSurface` are plugin facts; `DynamicParent`
+   `PluginNamespace` and `Rail` are plugin facts; `DynamicParent`
    is a runtime-`@ISA` fact. A C++ class is Open for entirely different
    reasons — virtual dispatch through a base pointer, a member injected
    by a macro the extractor blanked, a symbol declared only in a

@@ -1,5 +1,6 @@
-//! The plugin API's tripwire: every serde type in `plugin/mod.rs` is what a
-//! plugin reads (a hook context) or writes (an emission, a manifest entry),
+//! The plugin API's tripwire: every type in `plugin/mod.rs` that is under
+//! serde or registered with the script engine is what a plugin reads (a hook
+//! context) or writes (an emission, a manifest entry),
 //! and so is every model type one of them holds. A change to any of them fails
 //! here until `api_surface.snap` is updated, and the update is where
 //! `PLUGIN_API` gets decided: bump it when an old plugin would read or write
@@ -8,23 +9,27 @@
 use super::PLUGIN_API;
 
 const SOURCE: &str = include_str!("mod.rs");
+const HOST: &str = include_str!("rhai_host.rs");
 const SNAPSHOT_PATH: &str = "src/build/plugin/api_surface.snap";
 
 /// Model types a plugin still passes whole and the snapshot does not open: the
 /// type language, which is the engine's own and moves with it.
 const ENGINE_TYPES: &[&str] = &["InferredType", "ReturnExpr", "WitnessAttachment"];
 
-/// The `pub struct` / `pub enum` items of `source` under a serde derive, by
-/// name: serde's own attributes and the body, comments and blank lines
-/// dropped, so only a shape change moves the text.
-fn serde_items(source: &str) -> Vec<(String, String)> {
+/// The `pub struct` / `pub enum` items of `source` a script can hold, being
+/// under a serde derive or registered with the engine, by name: serde's own
+/// attributes and the body, comments and blank lines dropped, so only a shape
+/// change moves the text.
+fn script_items(source: &str) -> Vec<(String, String)> {
     let lines: Vec<&str> = source.lines().collect();
     let mut out = Vec::new();
     for (i, line) in lines.iter().enumerate() {
         let Some(rest) = line.strip_prefix("pub struct ").or_else(|| line.strip_prefix("pub enum ")) else { continue };
         let above: Vec<&str> =
             lines[..i].iter().rev().copied().take_while(|l| l.starts_with("#[") || l.starts_with("///")).collect();
-        if !above.iter().any(|l| l.starts_with("#[derive(") && (l.contains("Serialize") || l.contains("Deserialize"))) {
+        let name = rest.split(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap_or("");
+        let registered = HOST.contains(&format!("register_type_with_name::<{name}>"));
+        if !registered && !above.iter().any(|l| l.starts_with("#[derive(") && (l.contains("Serialize") || l.contains("Deserialize"))) {
             continue;
         }
         let mut text: String = above.iter().rev().filter(|l| l.starts_with("#[serde(")).map(|l| format!("{l}\n")).collect();
@@ -38,7 +43,6 @@ fn serde_items(source: &str) -> Vec<(String, String)> {
                 break;
             }
         }
-        let name = rest.split(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap_or("");
         out.push((name.to_string(), text));
     }
     out
@@ -48,10 +52,10 @@ fn serde_items(source: &str) -> Vec<(String, String)> {
 /// name. Two model files may each declare a type of one name: the holder means
 /// its own file's.
 fn api_surface() -> String {
-    let own = serde_items(SOURCE);
+    let own = script_items(SOURCE);
     let model: Vec<(String, String, String)> = model_sources()
         .into_iter()
-        .flat_map(|(file, source)| serde_items(&source).into_iter().map(move |(name, text)| (file.clone(), name, text)))
+        .flat_map(|(file, source)| script_items(&source).into_iter().map(move |(name, text)| (file.clone(), name, text)))
         .collect();
     let mut reached = std::collections::BTreeMap::new();
     let mut open: Vec<(&str, &str)> = own.iter().map(|(_, text)| ("", text.as_str())).collect();
@@ -136,6 +140,8 @@ fn every_bundled_plugin_declares_this_api() {
             "bundled plugin `{id}` must declare `fn api() {{ {PLUGIN_API} }}`"
         );
     }
+    let generator = include_str!("../../../perl-gen/lib/App/PerlLSP/PluginGen/ImportBase.pm");
+    assert!(generator.contains(&format!("fn api() {{ {PLUGIN_API} }}")), "perl-gen writes plugins for another API");
 }
 
 #[test]
@@ -214,16 +220,22 @@ fn patterns_are_only_for_perl_plugins() {
     assert!(err.contains("`patterns`"), "{err}");
 }
 
+fn plugin_source(manifests: &str) -> String {
+    format!(
+        "fn id() {{ \"p\" }}\nfn api() {{ {PLUGIN_API} }}\nfn language() {{ \"perl\" }}\n\
+         fn triggers() {{ [] }}\n{manifests}\n"
+    )
+}
+
+/// Loading a plugin that declares `manifests`.
+fn with_manifests(manifests: &str) -> Result<super::rhai_host::RhaiPlugin, String> {
+    let engine = std::sync::Arc::new(super::rhai_host::make_engine());
+    super::rhai_host::RhaiPlugin::from_source(&plugin_source(manifests), engine)
+}
+
 /// Loading a plugin whose `patterns()` is `patterns`.
 fn with_patterns(patterns: &str) -> Result<super::rhai_host::RhaiPlugin, String> {
-    let engine = std::sync::Arc::new(super::rhai_host::make_engine());
-    super::rhai_host::RhaiPlugin::from_source(
-        &format!(
-            "fn id() {{ \"p\" }}\nfn api() {{ {PLUGIN_API} }}\nfn language() {{ \"perl\" }}\n\
-             fn triggers() {{ [] }}\nfn patterns() {{ {patterns} }}\n"
-        ),
-        engine,
-    )
+    with_manifests(&format!("fn patterns() {{ {patterns} }}"))
 }
 
 #[test]
@@ -234,6 +246,73 @@ fn a_misspelt_projection_refuses_the_plugin() {
     assert!(with_patterns(&pattern("content_span")).is_ok());
     let err = with_patterns(&pattern("contentspan")).err().expect("refused");
     assert!(err.contains("patterns() entry 1") && err.contains("contentspan"), "{err}");
+}
+
+/// A refusal is read by whoever is writing the plugin: which hook, which
+/// entry, which key, and what is wrong with it.
+#[test]
+fn a_refusal_names_the_entry_and_the_key() {
+    let refusal = |manifests: &str| with_manifests(manifests).err().expect("refused");
+    let on = |rest: &str| format!("#{{ target: #{{ Method: #{{ class: \"A\", name: \"m\" }} }}, reason: \"r\", {rest} }}");
+    assert_eq!(
+        refusal(&format!("fn overrides() {{ [ {}, {} ] }}", on("returns: \"A->new\""), on("returns: \"A->new(\""))),
+        "plugin `p` overrides() entry 2: `returns`: `A->new(` is not Perl code",
+    );
+    assert_eq!(
+        refusal("fn param_types() { [ #{ class: \"A\", method: \"m\", param: 0, type: \"A->new\" } ] }"),
+        "plugin `p` param_types() entry 1: `param`: expected SlotPlace, got i64",
+    );
+    assert_eq!(
+        refusal("fn framework_mode_makers() { [ #{ \"module\": \"A\" } ] }"),
+        "plugin `p` framework_mode_makers() entry 1: missing field `flavor`",
+    );
+    assert_eq!(
+        refusal("fn rails() { [ #{ name: \"hub\", reached_from: [] } ] }"),
+        "plugin `p` rails(): no class reaches `hub`: list the classes in `reached_from`",
+    );
+}
+
+/// A stub says what core reads of one today, and nothing it would drop.
+#[test]
+fn a_stub_that_says_more_refuses_the_plugin() {
+    let refusal = |text: &str| with_manifests(&format!("fn stubs() {{ [`{text}`] }}")).err().expect("refused");
+    assert_eq!(refusal("sub a($);"), "plugin `p` stubs() entry 1: `sub a($);` is in no package");
+    assert_eq!(refusal("package A; sub a;"), "plugin `p` stubs() entry 1: `sub a;` states no prototype");
+    assert_eq!(
+        refusal("package A; sub a($) { 1 }"),
+        "plugin `p` stubs() entry 1: a stub holds `package NAME;` and `sub NAME(PROTOTYPE);`, not `sub a($) { 1 }`",
+    );
+    assert_eq!(refusal("package A;"), "plugin `p` stubs() entry 1: a stub declares no sub");
+}
+
+/// A config goes to one parameter of a method, or nowhere.
+#[test]
+fn a_config_that_goes_to_no_parameter_refuses_the_plugin() {
+    let load = |target: &str, place: &str| {
+        let slot = |target: &str, place: &str| format!("#{{ target: {target}, place: {place} }}");
+        let named = slot("#{ Method: #{ class: \"App\", name: \"plugin\" } }", "#{ from_start: 0 }");
+        with_manifests(&format!("fn load_verbs() {{ [#{{ slot: {named}, config_to: {} }}] }}", slot(target, place)))
+    };
+    let register = "#{ Method: #{ class: \"Plugin\", name: \"register\" } }";
+    assert!(load(register, "#{ from_start: 1 }").is_ok());
+    for (target, place) in [(register, "#{ any: true }"), (register, "#{ from_end: 0 }"), ("#{ Sub: #{ name: \"register\" } }", "#{ from_start: 1 }")] {
+        let refusal = load(target, place).err().expect("refused");
+        assert!(refusal.starts_with("plugin `p` load_verbs(): a config goes to a `Method`'s parameter"), "{refusal}");
+    }
+}
+
+/// A pattern the grammar cannot match matches nothing, in silence.
+#[test]
+fn a_pattern_that_does_not_compile_refuses_a_projects_plugin() {
+    let dir = std::env::temp_dir().join(format!("perl-lsp-pattern-refuse-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = plugin_source("fn patterns() { [ #{ name: \"find\", query: \"(no_such_node) @x\" } ] }");
+    std::fs::write(dir.join("p.rhai"), source).unwrap();
+    let engine = std::sync::Arc::new(super::rhai_host::make_engine());
+    let (loaded, refused) = super::rhai_host::load_plugin_dir(&dir, crate::model::conventions::PERL_LANGUAGE, engine);
+    std::fs::remove_dir_all(&dir).ok();
+    assert!(loaded.is_empty());
+    assert!(refused[0].contains("plugin `p` pattern `find`: ") && refused[0].contains("no_such_node"), "{refused:?}");
 }
 
 #[test]
@@ -387,7 +466,7 @@ fn a_verb_slot_names_a_method() {
     let load = |family: &str, target: &str, place: &str| {
         let slot = format!("#{{ target: {target}, place: {place} }}");
         let entry = match family {
-            "dispatch_verbs" => format!("#{{ slot: {slot}, owner: \"C\" }}"),
+            "dispatch_verbs" => format!("#{{ slot: {slot}, owner: #{{ Class: \"C\" }} }}"),
             "load_verbs" => format!("#{{ slot: {slot} }}"),
             _ => slot,
         };
