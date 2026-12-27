@@ -197,6 +197,11 @@ This collapses a third shape into the same attachment family.
 Anon-closures with arity arms dispatch through their `Symbol`
 edge exactly like named subs.
 
+A value travels to other files and a `SymbolId` counts within one, so
+the value holds the sub as `HeldSub`: the id with a mark of the file's
+source. Only that file's bag hands the id out (`WitnessBag::here`);
+in any other file, calling the value has no known type.
+
 ## One evaluator across every call shape
 
 A parametric flavor's projections are a property of the type:

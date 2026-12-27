@@ -235,14 +235,17 @@ impl<'a> Builder<'a> {
                 }
                 self.ref_tag_sites.push((node_to_span(node), subject.clone(), via, node_to_span(operand)));
             }
-            let of = via.can_name_a_class().then(|| {
-                let att = WitnessAttachment::Expr(node_to_span(operand));
-                if self.bag.for_attachment(&att).is_empty() {
-                    self.emit_expr_witness(operand);
+            let of = match via.can_name_a_class() {
+                true => {
+                    let read = node_to_span(operand);
+                    if self.bag.for_attachment(&WitnessAttachment::Expr(read)).is_empty() {
+                        self.emit_expr_witness(operand);
+                    }
+                    self.bag.local(read)
                 }
-                att
-            });
-            return Some(StatedType::ref_tag(subject, node_to_span(node), via, of).into());
+                false => None,
+            };
+            return Some(StatedType::ref_tag(subject, self.bag.local(node_to_span(node))?, via, of).into());
         }
         match node.kind_of() {
             // Closed-under-syntax — bake.
@@ -332,9 +335,17 @@ impl<'a> Builder<'a> {
             // `\%h` / `\@a` take a container's reference; only `\&name` is
             // code. A `\$x` or `\(...)` is a scalar ref nothing models.
             Kind::RefgenExpression => match crate::cst::refgen_operand(node) {
+                // Which sub a name holds here is known once the file is read,
+                // what a folded name spells only as it is walked: the node
+                // queues with its name.
                 Some(crate::cst::RefgenOperand::Code) => {
-                    let return_edge = self.coderef_return_edge_for(node);
-                    Some(StatedType::callable(return_edge).into())
+                    if !self.declarations_settled {
+                        if let Some(taken) = self.taken_sub(node) {
+                            self.taken_subs.entry(node.id()).or_insert(taken);
+                        }
+                        return None;
+                    }
+                    Some(self.holding(self.coderef_return_edge_for(node)).into())
                 }
                 Some(op @ (crate::cst::RefgenOperand::Hash | crate::cst::RefgenOperand::Array)) => {
                     self.reference_payload(node, matches!(op, crate::cst::RefgenOperand::Hash))
@@ -354,8 +365,7 @@ impl<'a> Builder<'a> {
                 // site through Symbol-attached witnesses.
                 let params = self.extract_params(node);
                 self.ensure_anon_sub_symbol(node, &params);
-                let return_edge = self.coderef_return_edge_for(node);
-                Some(StatedType::callable(return_edge).into())
+                Some(self.holding(self.coderef_return_edge_for(node)).into())
             }
             // A bare `shift` or `pop` gives the end of `@_` it takes off.
             _ if crate::cst::bare_list_end_taken(node, self.source).is_some() => Some(WitnessPayload::Projected {
@@ -1461,8 +1471,16 @@ impl<'a> Builder<'a> {
         if !self.declarations_settled {
             return None;
         }
-        let sid = self.find_callee_symbol(&called, node.start_position())?;
-        Some(self.call_invoke(node, called, Some(sid)))
+        match self.called_sub_at(&called, node) {
+            super::HeldBy::Sub(sid) => Some(self.call_invoke(node, called, Some(sid))),
+            super::HeldBy::Unknown => Some(StatedType::unknown().into()),
+            // What another file gave the name: its import says, where one
+            // does. A qualified name says nothing but whose it is left as.
+            super::HeldBy::Elsewhere => match self.find_callee_symbol(&called, node.start_position()) {
+                Some(_) if self.import_bound_callee(node, &called).is_none() => Some(StatedType::unknown().into()),
+                _ => None,
+            },
+        }
     }
 
     /// `meth Class(ARGS)` read as `Class->meth(ARGS)`: a constructor bakes
@@ -1808,7 +1826,7 @@ impl<'a> Builder<'a> {
                         return self.package_at_pos(node.start_position()).map(StatedType::class);
                     }
                     Some(CompileTimeToken::Sub) => {
-                        return Some(StatedType::callable(Some(self.coderef_return_edge_for(node)?)));
+                        return Some(self.holding(Some(self.coderef_return_edge_for(node)?)));
                     }
                     Some(CompileTimeToken::File) => return Some(StatedType::string()),
                     Some(CompileTimeToken::Line) => return Some(StatedType::number()),

@@ -209,6 +209,7 @@ fn gate(s: &Symbol) -> Option<&str> {
 }
 
 /// A declaration of a callable's name, as `settle_declarations` orders it.
+#[derive(Debug)]
 struct Declaration {
     id: SymbolId,
     at: Span,
@@ -253,6 +254,75 @@ impl Declaration {
         self.at != earlier.at
             && (earlier.rank == InstalledAt::Never
                 || (!self.sometimes && (self.within.is_none() || self.within == earlier.within)))
+    }
+}
+
+/// What a callable's name holds where the file's own code uses it
+/// (`NameHistory::held_at`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NameHolds {
+    /// Whatever the name is left with: nothing certain is installed after.
+    Last,
+    /// This declaration, which a later one takes the name from.
+    Then(SymbolId),
+    /// Which of several is not certain.
+    AnyOf,
+    /// None of this file's yet; this is the first to come.
+    Before(SymbolId),
+}
+
+/// One name's declarations in the order they install it.
+#[derive(Debug)]
+pub struct NameHistory {
+    installs: Vec<Declaration>,
+    /// For each install, the first from it on that the file's own code makes.
+    own_from: Vec<Option<usize>>,
+    /// Whether a sub's body installs one, whenever it is called.
+    some_in_a_call: bool,
+}
+
+impl NameHistory {
+    fn of(mut installs: Vec<Declaration>) -> Self {
+        installs.sort_by_key(|d| (d.rank, d.at.start, d.id));
+        let mut own_from = vec![None; installs.len()];
+        let mut next = None;
+        for (i, d) in installs.iter().enumerate().rev() {
+            if d.within.is_none() && d.rank != InstalledAt::Never {
+                next = Some(i);
+            }
+            own_from[i] = next;
+        }
+        let some_in_a_call = installs.iter().any(|d| d.within.is_some());
+        NameHistory { installs, own_from, some_in_a_call }
+    }
+
+    /// What the name holds for a use the file's own code makes at `at`,
+    /// `compiling` where that is as it is compiled (a `BEGIN`). A sub's body
+    /// runs whenever it is called, so a use in one is not this one's to ask:
+    /// it reaches what the name is left with.
+    pub fn held_at(&self, at: Point, compiling: bool) -> NameHolds {
+        let used = (if compiling { InstalledAt::CompileTime } else { InstalledAt::RunTime }, at);
+        // An assignment reads its value first, so one written around the use
+        // is later than it.
+        let by_then = self.installs.partition_point(|d| (d.rank, d.at.end) <= used);
+        let Some(next) = self.own_from.get(by_then).copied().flatten() else { return NameHolds::Last };
+        if self.some_in_a_call {
+            return NameHolds::AnyOf;
+        }
+        let mut holds: Option<&Declaration> = None;
+        for d in self.installs[..by_then].iter().rev() {
+            match holds {
+                // What one declaration mints under one name stands together.
+                Some(h) if h.at != d.at => break,
+                _ => holds = Some(d),
+            }
+        }
+        match holds {
+            // What it left standing where it did not run may be held too.
+            Some(d) if d.sometimes => NameHolds::AnyOf,
+            Some(d) => NameHolds::Then(d.id),
+            None => NameHolds::Before(self.installs[next].id),
+        }
     }
 }
 
@@ -546,6 +616,22 @@ impl SymbolTable {
                 self.edit(id, |s| *s.flags = (*s.flags - STANDS) | now);
             }
         }
+    }
+
+    /// The names a later declaration may take from the sub that holds them,
+    /// each by its package, with what they hold in turn. `replaces` says of
+    /// a lone declaration whether it takes the name from another file's.
+    pub fn histories(&self, scopes: &[Scope], replaces: impl Fn(SymbolId) -> bool) -> HashMap<(String, String), NameHistory> {
+        let mut names: HashMap<(String, String), Vec<Declaration>> = HashMap::new();
+        for s in self.every() {
+            if s.flags.stands_behind() || replaces(s.id) || self.callables_in(&s.name, s.package.as_deref()).nth(1).is_some() {
+                if let Some(d) = Declaration::of(s, scopes) {
+                    let package = s.package.clone().unwrap_or_else(|| "main".to_string());
+                    names.entry((package, s.name.clone())).or_default().push(d);
+                }
+            }
+        }
+        names.into_iter().map(|(name, found)| (name, NameHistory::of(found))).collect()
     }
 
     /// Each callable that may hold a name another answers for, after the one
