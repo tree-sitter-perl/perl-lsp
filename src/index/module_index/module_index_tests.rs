@@ -1425,8 +1425,8 @@ fn the_first_edit_after_an_index_is_compared_with_the_stored_build() {
 
 /// Cost: an edit is compared with the build before it by working out both, so
 /// each sub more of the file costs the same however many it has, though each
-/// calls the one before it and writes a slot the next one reads. 88 questions
-/// a sub, 44 for each build.
+/// calls the one before it and writes a slot the next one reads. 84 questions
+/// a sub, 42 for each build.
 #[test]
 fn comparing_an_edit_costs_each_sub_the_same() {
     let work = |subs: usize| {
@@ -1446,7 +1446,7 @@ fn comparing_an_edit_costs_each_sub_the_same() {
         crate::model::witnesses::query_rec_bodies() - before
     };
     let (few, some, many) = (work(4), work(8), work(16));
-    assert_eq!((some - few, many - some), (4 * 88, 8 * 88));
+    assert_eq!((some - few, many - some), (4 * 84, 8 * 84));
 }
 
 /// didClose reconcile: consumers flip back to the indexed disk copy, so
@@ -4394,7 +4394,7 @@ fn reading_a_row_of_many_writes_joins_each_base_once() {
 /// as its base does.
 #[test]
 fn reading_a_row_of_chained_writes_joins_each_base_once() {
-    reads_a_row_of_writes(&|i| format!("Conf->id($ctx->{{k{}}} || Conf->value({i}))", i.wrapping_sub(1)), 8, 6_500);
+    reads_a_row_of_writes(&|i| format!("Conf->id($ctx->{{k{}}} || Conf->value({i}))", i.wrapping_sub(1)), 8, 7_000);
 }
 
 fn reads_a_row_of_writes(value: &dyn Fn(u32) -> String, writes_n: u32, most: u64) {

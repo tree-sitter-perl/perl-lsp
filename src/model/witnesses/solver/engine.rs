@@ -325,7 +325,6 @@ struct AuxTable {
     /// Who holds whom: for each name, the aux whose equation names it.
     held_by: HashMap<u32, Holders>,
     by_shape: HashMap<u64, Vec<u32>>,
-    dispatched: DispatchedOn,
     /// The names this question gave a value (`forget_solved`).
     solved: HashSet<u32>,
     /// The calls and member reads given cases (`set_send_cases`).
@@ -351,37 +350,10 @@ struct DeferredTable {
     waited: HashMap<u32, Holders>,
     names: HashMap<u32, Vec<u32>>,
     held_by: HashMap<u32, Holders>,
-    dispatched: DispatchedOn,
-}
-
-/// What a walk for receivers (`send_receivers`) reads off each equation of a
-/// table, kept until the equation is written: a system's calls walk the same
-/// equations, once for each call and again as each is filled.
-#[derive(Default)]
-pub struct DispatchedOn(std::cell::RefCell<HashMap<u32, Vec<(MetAs, std::rc::Rc<Met>)>>>);
-
-/// How a walk comes to an equation.
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct MetAs {
-    /// How much of its value it takes, and what the steps on the way in make
-    /// of that.
-    reach: Reach,
-    making: Making,
-    /// Whether the walk is a call's or a member read's.
-    calls: bool,
-    /// Whether the cases of the equation are being filled: they are read
-    /// where they are kept, apart from the rest of it.
-    filling: bool,
-}
-
-/// The cases of a call still being filled, and what walks read off them.
-pub struct BeingFilled<'f> {
-    pub cases: Box<dyn Iterator<Item = &'f InferredType> + 'f>,
-    pub read: &'f DispatchedOn,
 }
 
 /// What a call can be dispatched on where one equation is read, and the
-/// unknowns the walk goes on to.
+/// unknowns it is read off further.
 #[derive(Default)]
 struct Met {
     receivers: Receivers,
@@ -411,22 +383,6 @@ impl Met {
             }
         }
         met
-    }
-}
-
-impl DispatchedOn {
-    fn read(&self, k: u32, at: MetAs, walk: impl FnOnce() -> Met) -> std::rc::Rc<Met> {
-        let kept = self.0.borrow().get(&k).and_then(|of| of.iter().find(|(x, _)| *x == at).map(|(_, met)| met.clone()));
-        kept.unwrap_or_else(|| {
-            let met = std::rc::Rc::new(walk());
-            self.0.borrow_mut().entry(k).or_default().push((at, met.clone()));
-            met
-        })
-    }
-
-    /// The equation of `k` is written.
-    pub fn written(&mut self, k: u32) {
-        self.0.get_mut().remove(&k);
     }
 }
 
@@ -468,7 +424,6 @@ impl DeferredTable {
     #[must_use = "a name no longer held is let go"]
     fn unindex(&mut self, k: u32) -> Vec<u32> {
         retest(k);
-        self.dispatched.written(k);
         let ns = self.names.remove(&k).unwrap_or_default();
         unhold(&mut self.held_by, k, &ns);
         ns
@@ -483,9 +438,8 @@ impl DeferredTable {
 
     /// Forget every frame but those `kept`, and who holds or waits for whom.
     fn keep(&mut self, kept: impl Fn(&u32) -> bool) {
-        self.map.retain(|k, _| kept(k));
+        self.map.retain(|k, _| kept(k) || { note_written(*k); false });
         self.names.retain(|k, _| kept(k));
-        self.dispatched = DispatchedOn::default();
         self.held_by.clear();
         self.waits.clear();
         self.waited.clear();
@@ -556,7 +510,6 @@ impl AuxTable {
     #[must_use = "a name no longer held is let go"]
     fn unindex(&mut self, k: u32) -> Vec<u32> {
         retest(k);
-        self.dispatched.written(k);
         if let Some(old) = self.map.get(&k) {
             let h = shape_hash(old);
             if let Some(v) = self.by_shape.get_mut(&h) {
@@ -641,6 +594,7 @@ thread_local! {
     /// query's table.
     static FRAMES_OPEN: std::cell::RefCell<HashSet<u32>> = Default::default();
     static CLOSED: std::cell::RefCell<ClosedNames> = Default::default();
+    static WRITTEN: std::cell::RefCell<Written> = Default::default();
     /// The stored rows now being read, outermost first (`RowReading`).
     static READING: std::cell::RefCell<Reading> = Default::default();
 }
@@ -649,7 +603,27 @@ thread_local! {
 /// be another name now. Called by the tables' own writes, so no writer has
 /// to remember it.
 fn retest(k: u32) {
+    note_written(k);
     RETEST.with(|r| r.borrow_mut().insert(k));
+}
+
+/// The equations written while anybody follows them (`Receivers`), in the
+/// order they were.
+#[derive(Default)]
+struct Written {
+    names: Vec<u32>,
+    followers: usize,
+}
+
+/// The equation of `k` is written, or goes. Called by the tables' own writes,
+/// so no writer has to remember it.
+fn note_written(k: u32) {
+    WRITTEN.with(|w| {
+        let w = &mut *w.borrow_mut();
+        if w.followers > 0 {
+            w.names.push(k);
+        }
+    });
 }
 
 /// An equation that held `held` holds `now` instead: what a row being read
@@ -699,6 +673,7 @@ struct Tables {
     ready: std::collections::BTreeSet<u32>,
     frames: HashSet<u32>,
     closed: ClosedNames,
+    written: Written,
     reading: Reading,
 }
 
@@ -712,6 +687,7 @@ impl Tables {
             ready: READY.with(|r| std::mem::take(&mut *r.borrow_mut())),
             frames: FRAMES_OPEN.with(|f| std::mem::take(&mut *f.borrow_mut())),
             closed: CLOSED.with(|c| std::mem::take(&mut *c.borrow_mut())),
+            written: WRITTEN.with(|w| std::mem::take(&mut *w.borrow_mut())),
             reading: READING.with(|r| std::mem::take(&mut *r.borrow_mut())),
         }
     }
@@ -724,6 +700,7 @@ impl Tables {
         READY.with(|r| *r.borrow_mut() = self.ready);
         FRAMES_OPEN.with(|f| *f.borrow_mut() = self.frames);
         CLOSED.with(|c| *c.borrow_mut() = self.closed);
+        WRITTEN.with(|w| *w.borrow_mut() = self.written);
         READING.with(|r| *r.borrow_mut() = self.reading);
     }
 }
@@ -884,6 +861,26 @@ impl OpenAbove {
                 false
             }
             false => frame_open(at),
+        })
+    }
+}
+
+/// What turns on something the solver does not hold here, asked of many
+/// unknowns between writes: a free name, which a row's reader binds, or a
+/// frame open above.
+#[derive(Default)]
+pub struct TurnsOnAnother(HashMap<u32, bool>);
+
+impl TurnsOnAnother {
+    pub fn any_in(&mut self, t: &InferredType) -> bool {
+        t.passes_named().into_iter().any(|k| {
+            walk_meets(k, &mut self.0, &mut 0, &mut |at, next| match is_unknown(at) && !frame_open(at) {
+                true => {
+                    with_names(at, |ns| next.extend_from_slice(ns));
+                    false
+                }
+                false => true,
+            })
         })
     }
 }
@@ -1513,6 +1510,166 @@ pub fn next_aux() -> u32 {
     AUX_NEXT.get()
 }
 
+/// The first values of the list `t`, up to `most`: those that stand there
+/// whatever the unknowns it names turn out to be. `my $self = shift` on
+/// `($self, @r)` takes `$self` however many values `@r` gives.
+fn front(t: &InferredType, most: usize) -> Vec<InferredType> {
+    use crate::model::file_analysis::WriteKey;
+    use crate::model::witnesses::ProjectionStep;
+    let slots = |s: &crate::model::file_analysis::Seq| s.prefix().iter().take(most).map(|h| h.open().into_owned()).collect::<Vec<_>>();
+    let mut found = Vec::new();
+    let mut at = t.clone();
+    while found.len() < most {
+        let pass = match &at {
+            InferredType::Sequence(s) => {
+                found.extend(slots(s));
+                break;
+            }
+            InferredType::Pending { pass } => *pass,
+            _ => break,
+        };
+        let further = with_aux(pass, |a| match (&a.op, &a.base) {
+            (AuxOp::Project(ProjectionStep::Entries { gives, .. }), InferredType::Sequence(entries)) => {
+                found.extend(slots(entries).into_iter().zip(gives).take_while(|(_, g)| g.is_one()).map(|(t, _)| t));
+                None
+            }
+            (AuxOp::Extend { hops, value: Some(InferredType::Sequence(added)), replaces: false }, base) if hops[..] == [WriteKey::Prepend] && added.is_exact() && !added.slots().is_empty() => {
+                found.extend(slots(added));
+                Some(base.clone())
+            }
+            _ => None,
+        });
+        match further.flatten() {
+            Some(base) => at = base,
+            None => break,
+        }
+    }
+    found.truncate(most);
+    found
+}
+
+/// The list `t` less its first value, where that one stands there whatever
+/// the unknowns it names turn out to be ([`front`]).
+fn past_first(t: &InferredType) -> Option<InferredType> {
+    use crate::model::file_analysis::{InferredType as T, ListForm, Seq, Unordered, WriteKey};
+    use crate::model::witnesses::ProjectionStep;
+    match t {
+        T::Sequence(s) if s.is_exact() || !s.prefix().is_empty() => Some(T::Sequence(s.tail(1, &Unordered))),
+        T::Pending { pass } => {
+            let a = with_aux(*pass, |a| matches!(a.op, AuxOp::Project(ProjectionStep::Entries { .. }) | AuxOp::Extend { .. }).then(|| a.clone()))??;
+            match (a.op, a.base) {
+                (AuxOp::Project(ProjectionStep::Entries { form, gives }), T::Sequence(entries)) if gives.first().is_some_and(|g| g.is_one()) => {
+                    let rest = entries.slots().iter().zip(gives).skip(1).map(|(h, g)| (h.open().into_owned(), g)).collect();
+                    Some(T::listed(rest, form, &Unordered))
+                }
+                (AuxOp::Extend { hops, value: Some(T::Sequence(added)), replaces: false }, base) if hops[..] == [WriteKey::Prepend] && added.is_exact() => match added.slots().len() {
+                    0 => None,
+                    1 => Some(base),
+                    _ => {
+                        let left: Vec<_> = added.slots().iter().skip(1).cloned().collect();
+                        Some(mint_aux(base, AuxOp::Extend { hops, value: Some(T::Sequence(Seq::tuple(left.into(), ListForm::Values))), replaces: false }))
+                    }
+                },
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Whether the list `t` stands for its values, so a test counts them.
+fn is_list_of_values(t: &InferredType) -> bool {
+    use crate::model::file_analysis::ListForm;
+    use crate::model::witnesses::ProjectionStep;
+    let mut at = t.clone();
+    loop {
+        let pass = match &at {
+            InferredType::Sequence(s) => return s.form == ListForm::Values,
+            InferredType::Pending { pass } => *pass,
+            _ => return false,
+        };
+        let below = with_aux(pass, |a| match &a.op {
+            AuxOp::Project(ProjectionStep::Entries { form, .. }) => Err(*form == ListForm::Values),
+            AuxOp::Extend { hops, .. } if hops[..] == [crate::model::file_analysis::WriteKey::Prepend] => Ok(a.base.clone()),
+            _ => Err(false),
+        });
+        match below {
+            Some(Ok(base)) => at = base,
+            Some(Err(is)) => return is,
+            None => return false,
+        }
+    }
+}
+
+/// Any of `reads`, where no class order is asked for it: two values already
+/// known may be of a class and one above it, which only the asker's order
+/// joins, so there it is `None`.
+fn one_of(reads: &[InferredType]) -> Option<InferredType> {
+    let mut known = reads.iter().filter(|t| t.passes_named().is_empty());
+    let first = known.next();
+    if known.any(|t| Some(t) != first) {
+        return None;
+    }
+    crate::model::file_analysis::join_all(reads, &crate::model::file_analysis::Unordered)
+}
+
+/// What `op` reads of the list `base` where the front of it alone says.
+pub fn read_off_front(base: &InferredType, op: &AuxOp) -> Option<InferredType> {
+    use crate::model::file_analysis::WriteKey;
+    use crate::model::witnesses::{Holds, ProjectionStep};
+    let arms: &[InferredType] = match base {
+        InferredType::Union(arms) => arms,
+        one => std::slice::from_ref(one),
+    };
+    let nth = match op {
+        AuxOp::Project(ProjectionStep::ArrayIndex(i)) => usize::try_from(*i).ok(),
+        AuxOp::Project(ProjectionStep::Slot(i)) => Some(*i as usize),
+        _ => None,
+    };
+    if let Some(n) = nth {
+        let read: Vec<_> = arms.iter().map(|a| front(a, n + 1).into_iter().nth(n)).collect::<Option<_>>()?;
+        return one_of(&read);
+    }
+    match op {
+        AuxOp::Extend { hops, value: None, .. } if hops[..] == [WriteKey::Shift] => {
+            let left: Vec<_> = arms.iter().map(past_first).collect::<Option<_>>()?;
+            one_of(&left)
+        }
+        AuxOp::When { holds: Holds::Length(lengths), value } => {
+            // Of each arm, whether its length passes: `None` is not known.
+            let passes = |a: &InferredType| match a {
+                InferredType::Sequence(_) => Some(a.may_have_length(*lengths)),
+                InferredType::Pending { .. } => {
+                    let n = front(a, lengths.told_by()).len() as u32;
+                    match (lengths.admits_from(n), lengths.may_admit(n, true)) {
+                        (true, _) => Some(true),
+                        (_, false) if is_list_of_values(a) => Some(false),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
+            let told: Vec<_> = arms.iter().map(passes).collect();
+            if told.contains(&Some(true)) {
+                return Some(value.clone());
+            }
+            told.iter().all(|p| *p == Some(false)).then_some(InferredType::Never)
+        }
+        _ => None,
+    }
+}
+
+/// What the unknown `k` is, where the front of the list it reads says
+/// ([`read_off_front`]), once names in its equation have their values.
+pub fn told_by_front(k: u32) -> Option<InferredType> {
+    use crate::model::witnesses::{Holds, ProjectionStep};
+    let a = with_aux(k, |a| {
+        let reads = matches!(&a.op, AuxOp::Project(ProjectionStep::ArrayIndex(_) | ProjectionStep::Slot(_)) | AuxOp::When { holds: Holds::Length(_), .. } | AuxOp::Extend { value: None, .. });
+        reads.then(|| a.clone())
+    })??;
+    read_off_front(&a.base, &a.op).filter(|v| !v.passes_named().contains(&k))
+}
+
 /// A fresh aux unknown for `op` on `base`, held by name.
 pub fn mint_aux(base: InferredType, op: AuxOp) -> InferredType {
     // One operation on one value is one unknown, however often the chase
@@ -1523,6 +1680,9 @@ pub fn mint_aux(base: InferredType, op: AuxOp) -> InferredType {
         if is_aux(*pass) && op.once_is_enough() && aux_of(*pass).is_some_and(|a| a.op == op) {
             return base;
         }
+    }
+    if let Some(read) = read_off_front(&base, &op) {
+        return read;
     }
     let h = shape_hash(&Aux { base: base.clone(), op: op.clone() });
     if let Some(name) = AUX.with(|a| a.borrow().find(&same, h)) {
@@ -1995,58 +2155,271 @@ fn value_terms<'a>(a: &'a Aux, cases: Option<Vec<&'a InferredType>>, reach: Reac
     }
 }
 
-/// Every receiver the call or member read `send` can be dispatched on: each
-/// one its receiver's value can be, read off the terms that value is made of
-/// through every unknown it reaches (`value_terms`). A class the receiver
-/// only holds in a part, or that only another call of the system reaches,
-/// is no case of this one: the solver reads a case only where the receiver
-/// is that class (`Guard::Isa`).
-/// The walk follows the lowering's terms, so the two read the same value.
-/// `frame` is the frame whose system is being filled, with its body (it
-/// is no set-aside unknown, so its equation is not in the tables);
-/// `filling` gives the cases of a call still being filled.
-pub fn send_receivers<'f>(send: u32, frame: Option<(u32, &InferredType)>, filling: &dyn Fn(u32) -> Option<BeingFilled<'f>>) -> Receivers {
-    // Both tables are read in place for the whole walk, as `system_indexed`
-    // reads them: a fill walks from every call of its system.
-    AUX.with(|a| {
-        DEFERRED.with(|d| {
-            let (auxes, frames) = (a.borrow(), d.borrow());
-            let mut out = Receivers::new();
-            let Some(a) = auxes.get(&send) else { return out };
-            let calls = matches!(a.op, AuxOp::Send(_));
-            let mut seen: HashSet<(u32, Reach, Making)> = HashSet::default();
-            let mut stack: Vec<(u32, Reach, Making)> = Vec::new();
-            let mut take = |met: &Met, stack: &mut Vec<(u32, Reach, Making)>| {
-                stack.extend(&met.next);
-                for (key, d) in &met.receivers {
-                    if !out.contains_key(key) {
-                        out.insert(key.clone(), d.clone());
-                    }
-                }
-            };
-            take(&Met::of([(&a.base, Reach::Itself)], Making::default(), calls), &mut stack);
-            while let Some((n, reach, making)) = stack.pop() {
-                if !seen.insert((n, reach, making)) {
-                    continue;
-                }
-                let filled = filling(n);
-                let at = MetAs { reach, making, calls, filling: filled.is_some() };
-                if let Some(a) = auxes.get(&n) {
-                    let making = making.through(&a.op);
-                    let cases = filled.is_some().then(Vec::new);
-                    take(&auxes.dispatched.read(n, at, || Met::of(value_terms(a, cases, reach), making, calls)), &mut stack);
-                    if let Some(BeingFilled { cases, read }) = filled {
-                        take(&read.read(n, at, || Met::of(cases.map(|t| (t, reach)), making, calls)), &mut stack);
-                    }
-                } else if let Some(b) = frames.get(&n) {
-                    take(&frames.dispatched.read(n, at, || Met::of([(b, reach)], making, calls)), &mut stack);
-                } else if let Some((_, body)) = frame.filter(|(f, _)| *f == n) {
-                    take(&Met::of([(body, reach)], making, calls), &mut stack);
-                }
-            }
-            out
+/// Every receiver each call or member read of a system can be dispatched on:
+/// each one its receiver's value can be, read off the terms that value is
+/// made of through every unknown it reaches (`value_terms`). A class the
+/// receiver only holds in a part, or that only another call of the system
+/// reaches, is no case of this one: the solver reads a case only where the
+/// receiver is that class (`Guard::Isa`). The terms are the lowering's, so
+/// the two read the same value.
+///
+/// Each equation is read once, and again only when it is written: what it
+/// then gives more travels to the calls that read it, and to nothing else. A
+/// walk per call, taken again after each case, goes over the whole system as
+/// often as the system has cases.
+#[derive(Default)]
+pub struct Dispatched {
+    reads: Vec<ReceiverRead>,
+    /// Where each read stands in `reads`, and the reads of each unknown.
+    at: HashMap<ReadAs, usize>,
+    of: HashMap<u32, Vec<usize>>,
+    /// Every receiver met, and where it stands: a set of them is their bits.
+    receivers: Vec<(Receiver, InferredType)>,
+    known: HashMap<Receiver, usize>,
+    /// Unknowns written since they were read.
+    written: Vec<u32>,
+    /// Cases calls being filled were given since, each by its call.
+    gained: Vec<(u32, InferredType)>,
+    follows: Option<Follows>,
+}
+
+/// How much of `WRITTEN` was taken in. It is kept while anybody has one.
+struct Follows(usize);
+
+impl Follows {
+    fn from_now() -> Self {
+        WRITTEN.with(|w| {
+            let w = &mut *w.borrow_mut();
+            w.followers += 1;
+            Follows(w.names.len())
         })
-    })
+    }
+}
+
+impl Drop for Follows {
+    fn drop(&mut self) {
+        WRITTEN.with(|w| {
+            let w = &mut *w.borrow_mut();
+            w.followers -= 1;
+            if w.followers == 0 {
+                w.names.clear();
+            }
+        });
+    }
+}
+
+/// How an equation is read: how much of its value, what the steps on the way
+/// to it make of that, and for a call or a member read. The receiver of one
+/// (`None`) is read off its base alone.
+type ReadAs = (u32, Option<(Reach, Making)>, bool);
+
+struct ReceiverRead {
+    as_: ReadAs,
+    /// What the equation gives itself, and with all it reads.
+    own: Bits,
+    all: Bits,
+    next: Vec<usize>,
+    /// The reads that take what this one gives.
+    into: std::collections::BTreeSet<usize>,
+    /// What was answered of `all` before.
+    told: Bits,
+}
+
+#[derive(Default, Clone, PartialEq, Eq)]
+struct Bits(Vec<u64>);
+
+impl Bits {
+    fn insert(&mut self, i: usize) {
+        if self.0.len() <= i / 64 {
+            self.0.resize(i / 64 + 1, 0);
+        }
+        self.0[i / 64] |= 1 << (i % 64);
+    }
+
+    /// Take `other` in; whether this held less.
+    fn take(&mut self, other: &Bits) -> bool {
+        if self.0.len() < other.0.len() {
+            self.0.resize(other.0.len(), 0);
+        }
+        self.0.iter_mut().zip(&other.0).fold(false, |grew, (a, b)| {
+            let was = std::mem::replace(a, *a | b);
+            grew || was != *a
+        })
+    }
+
+    fn holds(&self, other: &Bits) -> bool {
+        other.0.iter().enumerate().all(|(i, b)| b & !self.0.get(i).copied().unwrap_or(0) == 0)
+    }
+
+    fn iter(&self) -> impl Iterator<Item = usize> + '_ {
+        self.0.iter().enumerate().flat_map(|(i, w)| (0..64).filter(move |b| w >> b & 1 == 1).map(move |b| i * 64 + b))
+    }
+}
+
+/// The equations a read is off, where the tables don't hold them: the frame
+/// whose system is being filled, with its body (it is no set-aside unknown),
+/// and the cases of the calls still being filled.
+pub struct InHand<'f> {
+    pub frame: Option<(u32, &'f InferredType)>,
+    pub filling: &'f dyn Fn(u32) -> Option<Vec<&'f InferredType>>,
+}
+
+impl Dispatched {
+    /// Of equations still being written: what the tables write is read
+    /// again by itself, what is in hand once `written` says so.
+    pub fn following() -> Self {
+        Dispatched { follows: Some(Follows::from_now()), ..Default::default() }
+    }
+
+    /// The equation of `k`, held in hand, is another now.
+    pub fn written(&mut self, k: u32) {
+        self.written.push(k);
+    }
+
+    /// `case` is one more case of the call `k`, being filled.
+    pub fn gains(&mut self, k: u32, case: InferredType) {
+        self.gained.push((k, case));
+    }
+
+    /// The receivers of the call or member read `send`, how many they are,
+    /// and those not answered before.
+    pub fn of(&mut self, send: u32, in_hand: &InHand) -> (usize, Receivers) {
+        self.catch_up(in_hand);
+        let calls = with_aux(send, |a| matches!(a.op, AuxOp::Send(_))).unwrap_or(false);
+        let mut new = Vec::new();
+        let i = self.read((send, None, calls), &mut new);
+        self.new_reads(new, in_hand, Vec::new());
+        let r = &mut self.reads[i];
+        if r.told.holds(&r.all) {
+            return (r.all.iter().count(), Receivers::new());
+        }
+        let news = r.all.iter().filter(|b| r.told.0.get(b / 64).is_none_or(|w| w >> (b % 64) & 1 == 0));
+        let out = news.map(|b| self.receivers[b].clone()).collect();
+        r.told = r.all.clone();
+        (r.all.iter().count(), out)
+    }
+
+    /// Read again what was written since the last look.
+    fn catch_up(&mut self, in_hand: &InHand) {
+        let mut written = std::mem::take(&mut self.written);
+        if let Some(seen) = &mut self.follows {
+            WRITTEN.with(|w| {
+                let w = w.borrow();
+                written.extend(&w.names[seen.0..]);
+                seen.0 = w.names.len();
+            });
+        }
+        written.sort_unstable();
+        written.dedup();
+        let (mut new, mut grown, mut less) = (Vec::new(), Vec::new(), Vec::new());
+        for i in written.iter().filter_map(|k| self.of.get(k)).flatten().copied().collect::<Vec<_>>() {
+            let (own, next) = (std::mem::take(&mut self.reads[i].own), std::mem::take(&mut self.reads[i].next));
+            let met = self.read_off(self.reads[i].as_, in_hand);
+            self.link(i, met, &mut new);
+            let r = &self.reads[i];
+            let kept: HashSet<usize> = r.next.iter().copied().collect();
+            let gone: Vec<usize> = next.into_iter().filter(|n| !kept.contains(n)).collect();
+            match gone.is_empty() && r.own.holds(&own) {
+                true => grown.push(i),
+                false => less.push(i),
+            }
+            for n in gone {
+                self.reads[n].into.remove(&i);
+            }
+        }
+        for (k, case) in std::mem::take(&mut self.gained) {
+            for i in self.of.get(&k).cloned().unwrap_or_default() {
+                let (_, Some((reach, making)), calls) = self.reads[i].as_ else { continue };
+                self.link(i, Met::of([(&case, reach)], making, calls), &mut new);
+                grown.push(i);
+            }
+        }
+        // What an equation gives no more, those that read it may have from
+        // another still: they are worked out afresh, each from what it reads.
+        let mut afresh: HashSet<usize> = HashSet::default();
+        while let Some(i) = less.pop() {
+            if afresh.insert(i) {
+                self.reads[i].all = Bits::default();
+                less.extend(&self.reads[i].into);
+            }
+        }
+        grown.extend(afresh);
+        self.new_reads(new, in_hand, grown);
+    }
+
+    /// Give the read `i` what `met` says beside what it has.
+    fn link(&mut self, i: usize, met: Met, new: &mut Vec<usize>) {
+        for (key, t) in met.receivers {
+            let at = *self.known.entry(key.clone()).or_insert(self.receivers.len());
+            if at == self.receivers.len() {
+                self.receivers.push((key, t));
+            }
+            self.reads[i].own.insert(at);
+        }
+        let mut seen: HashSet<usize> = self.reads[i].next.iter().copied().collect();
+        for (n, reach, making) in met.next {
+            let n = self.read((n, Some((reach, making)), self.reads[i].as_.2), new);
+            if seen.insert(n) {
+                self.reads[i].next.push(n);
+                self.reads[n].into.insert(i);
+            }
+        }
+    }
+
+    /// Where the read `as_` stands, filed in `new` where it is not made yet.
+    fn read(&mut self, as_: ReadAs, new: &mut Vec<usize>) -> usize {
+        *self.at.entry(as_).or_insert_with(|| {
+            self.reads.push(ReceiverRead { as_, own: Bits::default(), all: Bits::default(), next: Vec::new(), into: Default::default(), told: Bits::default() });
+            let i = self.reads.len() - 1;
+            self.of.entry(as_.0).or_default().push(i);
+            new.push(i);
+            i
+        })
+    }
+
+    /// Make the reads `new` and all they come to, then hand what they and
+    /// the reads `grown` give to those that take it.
+    fn new_reads(&mut self, mut new: Vec<usize>, in_hand: &InHand, mut grown: Vec<usize>) {
+        while let Some(i) = new.pop() {
+            let met = self.read_off(self.reads[i].as_, in_hand);
+            self.link(i, met, &mut new);
+            grown.push(i);
+        }
+        for &i in &grown {
+            let mut all = std::mem::take(&mut self.reads[i].all);
+            all.take(&self.reads[i].own);
+            self.reads[i].next.iter().for_each(|n| { all.take(&self.reads[*n].all); });
+            self.reads[i].all = all;
+        }
+        let mut steps = grown.len() as u64;
+        while let Some(i) = grown.pop() {
+            let into = std::mem::take(&mut self.reads[i].into);
+            let all = std::mem::take(&mut self.reads[i].all);
+            steps += into.len() as u64;
+            // One that reads itself holds all it gives.
+            grown.extend(into.iter().copied().filter(|&n| n != i && self.reads[n].all.take(&all)));
+            self.reads[i].into = into;
+            self.reads[i].all = all;
+        }
+        crate::util::query_budget::charge_work(steps);
+    }
+
+    /// What the equation `as_` reads says as it stands.
+    fn read_off(&self, (k, taken, calls): ReadAs, in_hand: &InHand) -> Met {
+        AUX.with(|a| {
+            DEFERRED.with(|d| {
+                let (auxes, frames) = (a.borrow(), d.borrow());
+                let (a, Some((reach, making))) = (auxes.get(&k), taken) else {
+                    return auxes.get(&k).map_or_else(Met::default, |a| Met::of([(&a.base, Reach::Itself)], Making::default(), calls));
+                };
+                if let Some(a) = a {
+                    return Met::of(value_terms(a, (in_hand.filling)(k), reach), making.through(&a.op), calls);
+                }
+                let body = frames.get(&k).or_else(|| in_hand.frame.filter(|(f, _)| *f == k).map(|(_, body)| body));
+                body.map_or_else(Met::default, |b| Met::of([(b, reach)], making, calls))
+            })
+        })
+    }
 }
 
 /// Each value a call can be dispatched on, by its case key.
@@ -2274,11 +2647,13 @@ fn no_longer_held_open(look: &mut Look, mut up: Vec<u32>) -> std::collections::B
 }
 
 /// Whether every call and member read among the unknowns `inside` has a case
-/// for each receiver it can be dispatched on (`send_receivers`): one missing any
+/// for each receiver it can be dispatched on (`Dispatched`): one missing any
 /// has no equation the solver can read without dispatching it.
 pub fn sends_filled(inside: &[u32]) -> bool {
+    let mut on = Dispatched::default();
+    let none = InHand { frame: None, filling: &|_| None };
     inside.iter().all(|k| match aux_of(*k).as_ref().and_then(|a| a.op.cases()) {
-        Some(cases) => send_receivers(*k, None, &|_| None).keys().all(|r| cases.iter().any(|(on, _)| on == r)),
+        Some(cases) => on.of(*k, &none).1.keys().all(|r| cases.iter().any(|(on, _)| on == r)),
         None => true,
     })
 }
@@ -3335,23 +3710,48 @@ mod tests {
         let _scope = Scope::enter();
         let a = send_on(InferredType::ClassName("Calc".into()), vec![InferredType::ClassName("Arg".into())]);
         let b = send_on(InferredType::ClassName("BigFloat".into()), vec![]);
-        assert_eq!(classes(&send_receivers(pass_of(&a), None, &|_| None)), vec!["Calc"]);
-        assert_eq!(classes(&send_receivers(pass_of(&b), None, &|_| None)), vec!["BigFloat"]);
+        let none = |_| None;
+        let mut on = Dispatched::following();
+        assert_eq!(classes(&on.of(pass_of(&a), &InHand { frame: None, filling: &none }).1), vec!["Calc"]);
+        assert_eq!(classes(&on.of(pass_of(&b), &InHand { frame: None, filling: &none }).1), vec!["BigFloat"]);
         // A receiver read through an operation and through the frame being
         // solved (`$x = $x->m` round a loop) is reached through their terms;
         // a case filled so far adds what it answers.
         let frame = 7;
         let body = ty(json!({ "Union": [{ "ClassName": "Loop" }, hold(frame)] }));
         let c = send_on(InferredType::pending(frame), vec![]);
-        assert_eq!(classes(&send_receivers(pass_of(&c), Some((frame, &body)), &|_| None)), vec!["Loop"]);
+        assert_eq!(classes(&on.of(pass_of(&c), &InHand { frame: Some((frame, &body)), filling: &none }).1), vec!["Loop"]);
         // `$x->m->n`: `n`'s receiver is what `m` answers, not `m`'s receiver.
         let d = send_on(c.clone(), vec![]);
-        assert!(send_receivers(pass_of(&d), Some((frame, &body)), &|_| None).is_empty());
+        assert!(classes(&on.of(pass_of(&d), &InHand { frame: Some((frame, &body)), filling: &none }).1).is_empty());
         let answer = InferredType::ClassName("Answer".into());
-        let read = DispatchedOn::default();
-        let filling = |k: u32| (k == pass_of(&c)).then(|| BeingFilled { cases: Box::new(std::iter::once(&answer)), read: &read });
-        assert_eq!(classes(&send_receivers(pass_of(&d), Some((frame, &body)), &filling)), vec!["Answer"]);
+        on.gains(pass_of(&c), answer.clone());
+        let filling = |k: u32| (k == pass_of(&c)).then(|| vec![&answer]);
+        assert_eq!(classes(&on.of(pass_of(&d), &InHand { frame: Some((frame, &body)), filling: &filling }).1), vec!["Answer"]);
         forget_aux(&[pass_of(&a), pass_of(&b), pass_of(&c), pass_of(&d)]);
+    }
+
+    /// A class put before a list still being solved: what is at the front, and
+    /// what a shift leaves, are read without the rest. Where two lists may
+    /// stand there, whose classes only the asker's order joins, the read waits.
+    #[test]
+    fn the_front_of_a_list_is_read_whatever_follows_it() {
+        use crate::model::file_analysis::{ListForm, WriteKey};
+        use crate::model::witnesses::ProjectionStep;
+        let _scope = Scope::enter();
+        let class = |c: &str| InferredType::ClassName(c.into());
+        let rest = InferredType::pending(7);
+        let after = |c: &str| {
+            let added = InferredType::tuple_of(vec![class(c)], None, ListForm::Values);
+            mint_aux(rest.clone(), AuxOp::Extend { hops: vec![WriteKey::Prepend], value: Some(added), replaces: false })
+        };
+        let first = || AuxOp::Project(ProjectionStep::ArrayIndex(0));
+        let shift = || AuxOp::Extend { hops: vec![WriteKey::Shift], value: None, replaces: false };
+        assert_eq!(mint_aux(after("A"), first()), class("A"));
+        assert_eq!(mint_aux(after("A"), shift()), rest);
+        let either = crate::model::file_analysis::join_all(&[after("A"), after("B")], &crate::model::file_analysis::Unordered).unwrap();
+        let waits = mint_aux(either, first());
+        assert!(waits.is_pending(), "{waits:?}");
     }
 
     /// `set_aside_closed` by its definition, over every unknown set aside.

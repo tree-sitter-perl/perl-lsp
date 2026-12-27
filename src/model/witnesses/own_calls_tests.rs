@@ -267,10 +267,14 @@ fn a_php_method_reads_a_member_it_wrote_with_its_object() {
 }
 
 /// The questions answered to say what `start` of `user` returns, beside what
-/// it does. `W` is a class of another file, whose `far` takes ten calls.
+/// it does. `W` is a class of another file, each of whose `far0` to `far7`
+/// takes thirty calls to answer.
 fn asked_for(files: &str, user: &str) -> (String, u64) {
-    let steps: String = (0..10).map(|i| format!("sub m{i} {{ my $s = shift; return $s->m{} }}\n", i + 1)).collect();
-    let w = format!("package W;\nsub far {{ my $s = shift; return $s->m0 }}\n{steps}sub m10 {{ return [1] }}\n1;\n");
+    let chain = |i: usize| -> String {
+        let steps: String = (0..30).map(|j| format!("sub m{i}_{j} {{ my $s = shift; return $s->m{i}_{} }}\n", j + 1)).collect();
+        format!("sub far{i} {{ my $s = shift; return $s->m{i}_0 }}\n{steps}sub m{i}_30 {{ return [1] }}\n")
+    };
+    let w = format!("package W;\n{}1;\n", (0..8).map(chain).collect::<String>());
     let idx = index(&[("/w/W.pm", &w), ("/w/T.pm", files), ("/w/U.pm", user)]);
     let user = build("/w/U.pm", user);
     let before = crate::model::witnesses::query_rec_bodies();
@@ -286,23 +290,54 @@ fn what_is_written_into_an_object_is_not_asked_for() {
         let t = format!("package T;\nsub new {{ my ($c, $x) = @_; my $o = bless {{}}, $c; {writes} return $o }}\n1;\n");
         asked_for(&t, "package U;\nsub start { return T->new(1) }\n1;\n")
     };
-    let keys: String = (0..8).map(|i| format!("$o->{{k{i}}} = W->far({i}, $x); ")).collect();
+    let keys: String = (0..8).map(|i| format!("$o->{{k{i}}} = W->far{i}($x); ")).collect();
     let ((said, plain), (also, written)) = (made(""), made(&keys));
     assert_eq!((said.as_str(), also.as_str()), ("T", "T"));
-    assert!(written <= plain + 8, "{written} questions where the object without the writes takes {plain}");
+    // What the row itself says of each write, and none of its thirty calls.
+    assert!(written < plain + 8 * 10, "{written} questions where the object without the writes takes {plain}");
 }
 
 /// An answer that reads none of the arguments it was called with is every
 /// call's, whatever they pass.
 #[test]
 fn an_answer_that_reads_no_argument_is_worked_out_once() {
-    let t = "package T;\nsub fixed { return W->far }\n1;\n";
+    let t = "package T;\nsub fixed { return W->far0 }\n1;\n";
     let called = |calls: usize| {
-        let of = ["1", "'a'", "[1]", "{ a => 1 }", "W->far", "sub { 1 }", "[[1]]", "{ b => [1] }"];
+        let of = ["1", "'a'", "[1]", "{ a => 1 }", "[[1]]", "sub { 1 }", "{ b => [1] }", "[{ a => 1 }]"];
         let list: String = of[..calls].iter().map(|a| format!("T::fixed({a}), ")).collect();
         asked_for(t, &format!("package U;\nsub start {{ return [{list}] }}\n1;\n"))
     };
     let ((_, one), (said, eight)) = (called(1), called(8));
-    assert_eq!(said, format!("Sequence<{}>", ["Sequence<Numeric>"; 8].join(", ")));
-    assert!(eight <= one + 7 * 10, "{eight} questions for eight calls, {one} for one");
+    assert_eq!(said, "Sequence<Sequence<Numeric>, Sequence<Numeric>, Sequence<Numeric>, Sequence<Numeric>, 4 more>");
+    assert!(eight < one + 7 * 10, "{eight} questions for eight calls, {one} for one");
+}
+
+/// What the front of a list holds waits for nothing behind it, however many
+/// arguments the call passes.
+#[test]
+fn what_is_shifted_off_the_front_is_known_whatever_follows() {
+    let src = "package T;\n\
+        sub made { unshift @_, 'T'; my $class = shift; return bless {}, $class }\n\
+        sub second { my ($first, @rest) = @_; unshift @rest, [1]; shift @rest; return shift @rest }\n\
+        sub a { return made(1, 2) }\n\
+        sub b { return second(1, { k => 1 }) }\n1;\n";
+    assert_eq!(returned(src, "a"), "T");
+    assert_eq!(returned(src, "b"), "{ k: Numeric }");
+}
+
+/// Cost: a sub that calls itself on N lines is read once for all the calls
+/// that come back round, not once for each: a call read in place and one a
+/// stored row holds are the same sub.
+#[test]
+fn a_line_that_calls_its_own_sub_costs_the_same_past_any_number_of_lines() {
+    let bodies = |lines: usize| {
+        let calls: String = (0..lines).map(|i| format!("  $h->{{k}} = slot($h->{{k}}, {i}) if $n == {i};\n")).collect();
+        let src = format!("package T;\nsub slot {{ my ($h, $n) = @_; $h = {{ k => 1 }} unless $h;\n{calls}  return $h->{{k}} }}\nsub start {{ return slot() }}\n1;\n");
+        let before = crate::model::witnesses::query_rec_bodies();
+        returned(&src, "start");
+        crate::model::witnesses::query_rec_bodies() - before
+    };
+    let (few, some, many) = (bodies(8), bodies(16), bodies(24));
+    // Some 27 questions a line.
+    assert!(some - few < 8 * 30 && many - some < 8 * 30, "{few}, {some}, {many}");
 }
