@@ -2706,6 +2706,12 @@ impl Ref {
         }
     }
 
+    /// Whether the call runs one of Perl's own functions, which no sub of the
+    /// name declares and nothing renames.
+    pub fn runs_builtin(&self) -> bool {
+        self.resolved_package() == Some(crate::model::conventions::PERL_CORE)
+    }
+
     pub fn resolved_package(&self) -> Option<&str> {
         match self.binding.as_ref()? {
             RefBinding::Function { package } | RefBinding::HeldFunction { package, .. } => Some(package),

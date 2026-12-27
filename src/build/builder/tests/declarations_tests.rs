@@ -250,3 +250,57 @@ fn a_saved_sub_of_another_file_is_not_the_one_that_replaced_it() {
         assert_eq!(t.as_ref().map_or_else(|| "-".into(), format_type_shape), gives, "{src}");
     }
 }
+
+/// Where a file declares a sub named like one of Perl's own functions, a bare
+/// call runs Perl's: the sub is reached as a method, through `&` and by its
+/// full name. The answers are perl 5.38's.
+#[test]
+fn a_bare_call_runs_perls_own_function_over_a_sub_of_its_name() {
+    let src = "package Q;\nsub push { my $s = shift; push @{$s->{a}}, @_; 5 }\nsub join { return [] }\n\
+               my $method = Q->push(1);\nmy $bare = join('-', 1, 2);\nmy $amp = &join('-', 1);\nmy $full = Q::join('-', 1);\n";
+    let fa = build_fa(src);
+    assert_eq!(["$method", "$bare", "$amp", "$full"].map(|var| shown(src, &fa, var)), ["Numeric", "String", "Sequence<>", "Sequence<>"]);
+    let lands = |row, col| fa.find_definition(Point::new(row, col), None).map(|s| s.start.row);
+    assert_eq!([lands(1, 27), lands(3, 18), lands(4, 12), lands(5, 12), lands(6, 15)], [None, Some(1), None, Some(2), Some(2)]);
+    let call = |row, col| fa.callee_of(fa.ref_at(Point::new(row, col)).unwrap(), None).unwrap().at.is_some();
+    assert_eq!([call(4, 12), call(5, 12)], [false, true]);
+    assert!(fa.rename_kind_at(Point::new(4, 12), None).is_none(), "Perl owns the name");
+}
+
+/// `lock`, and a word a feature turns on, is Perl's only while no sub of the
+/// name is known; `use feature` makes the second Perl's whatever is declared.
+#[test]
+fn a_word_that_gives_way_to_a_sub_runs_the_sub() {
+    let subs = "sub lock { return [] }\nsub say { return [] }\n";
+    let src = format!("{subs}my $l = lock(my $x);\nmy $s = say(1);\n");
+    let fa = build_fa(&src);
+    assert_eq!(["$l", "$s"].map(|var| shown(&src, &fa, var)), ["Sequence<>", "Sequence<>"]);
+    let lands = |fa: &FileAnalysis, row, col| fa.find_definition(Point::new(row, col), None).map(|s| s.start.row);
+    assert_eq!([lands(&fa, 2, 9), lands(&fa, 3, 9)], [Some(0), Some(1)]);
+    let src = format!("use feature 'say';\n{subs}my $s = say(1);\n");
+    let fa = build_fa(&src);
+    assert_eq!((shown(&src, &fa, "$s").as_str(), lands(&fa, 3, 9)), ("-", None));
+}
+
+/// A sub a `use` names replaces Perl's own: another module's, or the file's
+/// where `use subs` says so.
+#[test]
+fn an_imported_sub_replaces_perls_own_function() {
+    let idx = ModuleIndex::new_for_test();
+    let lib = build_fa("package Lib;\nuse Exporter 'import';\nour @EXPORT_OK = qw(join);\nsub join { return [] }\n1;\n");
+    idx.register_workspace_module("/tmp/replaces_builtin_lib.pm".into(), Arc::new(lib));
+    for src in ["use Lib 'join';\nmy $v = join('-', 1);\n", "use subs 'join';\nsub join { return [] }\nmy $v = join('-', 1);\n"] {
+        let mut fa = build_fa(src);
+        fa.enrich_imported_types_with_keys(Some(&idx));
+        let t = fa.variable_type_whole("$v", crate::model::witnesses::ReadPoint::position(Point::new(src.lines().count(), 0)), Some(&idx));
+        assert_eq!(t.as_ref().map_or_else(|| "-".into(), format_type_shape), "Sequence<>", "{src}");
+    }
+}
+
+/// `push` inside a `sub push` comes back, so what follows it does too: read as
+/// a call of the sub it is in, the sub never returned and `%seen` was empty.
+#[test]
+fn a_sub_named_like_the_function_it_calls_comes_back() {
+    let src = "package Q;\nsub push { my $s = shift; push @{$s->{a}}, @_ }\nmy %seen;\nfor my $k (qw(a b)) { $seen{$k} = 1; Q->push($k) }\nmy $v = $seen{a};\n";
+    assert_eq!(shown(src, &build_fa(src), "$v"), "Hopefully<Numeric>");
+}
