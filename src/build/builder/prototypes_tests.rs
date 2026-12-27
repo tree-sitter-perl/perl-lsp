@@ -229,6 +229,8 @@ fn a_block_first_prototype_reads_the_block_as_a_sub() {
     );
     // Braces the grammar reads as statements, not a hash.
     assert_eq!(rewritten("use Test2::V0;\nwarns { return; $x = 1 };\n"), "use Test2::V0;\nwarns sub { return; $x = 1 };\n");
+    // Its full name says which sub it is, whichever `use` loaded it.
+    assert_eq!(rewritten("Test2::V0::lives { $x = 1 };\n"), "Test2::V0::lives sub { $x = 1 };\n");
     // Not in force without the module.
     assert_eq!(rewritten("ok lives { $x = 1 };\n"), "ok lives { $x = 1 };\n");
 }
@@ -297,7 +299,7 @@ impl crate::build::plugin::FrameworkPlugin for CloveKit {
         if ctx.module_name != "Clove::Test" {
             return Vec::new();
         }
-        vec![crate::build::plugin::EmitAction::SyntheticUse { module: "Test2::V0".into(), args: vec![], imports: vec![], span: ctx.span }]
+        vec![crate::build::plugin::EmitAction::SyntheticUse { module: "Test2::V0".into(), args: vec![], span: ctx.span }]
     }
     fn on_signature_help(&self, _: &crate::build::plugin::SigHelpQueryContext) -> Option<crate::build::plugin::PluginSigHelpAnswer> {
         None
