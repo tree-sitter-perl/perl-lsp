@@ -588,6 +588,9 @@ impl RhaiPlugin {
         if let Some(slot) = column_keyed_verbs.iter().find(|s| !matches!(s.place, crate::model::file_analysis::SlotPlace::FromStart(_))) {
             return Err(format!("plugin `{id}` column_keyed_verbs(): the place of {:?} counts `from_start`", slot.target));
         }
+        for slot in load_verbs.iter().filter_map(|v| v.config_to.as_ref()) {
+            slot.config().map_err(|e| format!("plugin `{id}` load_verbs(): {e}"))?;
+        }
         let input_keys: Vec<crate::build::plugin::InputKeys> =
             read_manifest_list(&engine, &ast, &signatures, &id, "input_keys")?;
         let callback_contracts: Vec<crate::build::plugin::CallbackContract> =

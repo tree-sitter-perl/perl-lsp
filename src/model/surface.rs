@@ -171,7 +171,7 @@ pub struct Surface {
     /// the verdict reads Unchanged, no open consumer re-enriches, and every one
     /// of them keeps diagnosing against the old key set for the rest of the
     /// session.
-    pub loader_shapes: Vec<(String, InferredType)>,
+    pub loader_shapes: Vec<(String, crate::model::file_analysis::ConfigSlot, InferredType)>,
     /// `%EXPORT_TAGS` membership, tag → sorted members. A member moving
     /// between tags (or a tag rename) changes what a consumer's
     /// `use Foo qw(:tag)` binds even when the flat `exports_ok` set is
@@ -562,16 +562,17 @@ impl Surface {
         // WHOLE analysis before any eviction (`workspace_parts` /
         // `prepare_pack_parts` own that ordering), so the bag is present and
         // this needs no second copy of the answer to keep in sync.
-        let mut loader_shapes: Vec<(String, InferredType)> = feed
+        let mut loader_shapes: Vec<(String, crate::model::file_analysis::ConfigSlot, InferredType)> = feed
             .plugin_loads
             .iter()
             .filter_map(|f| {
-                let t = fa.expr_type_whole(f.config_span?, None)?;
-                Some((f.name.clone(), despan(&t)))
+                let config = f.config.as_ref()?;
+                let t = fa.expr_type_whole(config.at, None)?;
+                Some((f.name.clone(), config.to.clone(), despan(&t)))
             })
             .collect();
         loader_shapes
-            .sort_by(|a, b| (&a.0, format!("{:?}", a.1)).cmp(&(&b.0, format!("{:?}", b.1))));
+            .sort_by(|a, b| (&a.0, &a.1, format!("{:?}", a.2)).cmp(&(&b.0, &b.1, format!("{:?}", b.2))));
         loader_shapes.dedup();
         let sorted = |v: &[String]| {
             let mut v = v.to_vec();

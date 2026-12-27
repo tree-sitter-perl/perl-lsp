@@ -311,7 +311,12 @@ fn plugin_load_emissions(m) {
     // surface in `strs`, so record every name.
     let cfg = ();
     let config_cap = m.captures.config;
-    if config_cap != () { cfg = config_cap.span; }
+    if config_cap != () {
+        cfg = #{
+            at: config_cap.span,
+            to: #{ target: #{ Method: #{ class: "Mojolicious::Plugin", name: "register" } }, place: #{ from_start: 1 } },
+        };
+    }
     for nm in name_cap.strs {
         if nm == "" { continue; }
         out += #{
@@ -321,7 +326,7 @@ fn plugin_load_emissions(m) {
                 span: span,
             }
         };
-        out += #{ "PluginLoad": #{ "name": nm, "config_span": cfg, "namespace": "Mojolicious::Plugin" }};
+        out += #{ "PluginLoad": #{ "name": nm, "config": cfg, "namespace": "Mojolicious::Plugin" }};
     }
     out
 }

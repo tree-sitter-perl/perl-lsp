@@ -895,13 +895,13 @@ impl CrossFileLookup for ModuleIndex {
         out
     }
 
-    fn for_each_loader_shape(&self, f: &mut dyn FnMut(&str, &crate::model::file_analysis::InferredType)) {
+    fn for_each_loader_shape(&self, f: &mut dyn FnMut(&str, &crate::model::file_analysis::ConfigSlot, &crate::model::file_analysis::InferredType)) {
         let mut loaders: Vec<_> = self.core.load_contributors.iter().map(|e| e.key().clone()).collect();
         loaders.sort();
         for path in &loaders {
             for l in self.settled_loads_of(path) {
-                if let Some(t) = &l.config {
-                    f(&l.name, t);
+                if let Some((slot, t)) = &l.config {
+                    f(&l.name, slot, t);
                 }
             }
         }

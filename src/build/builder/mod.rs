@@ -585,6 +585,8 @@ struct Builder<'a> {
     /// Plugin `param_types()` manifest, grouped by method name. At a matching
     /// sub declaration in a role-doer, the named param gets a typed TC.
     param_type_manifest: std::collections::HashMap<String, Vec<plugin::ParamType>>,
+    /// The parameters loaders hand a config to, by method name.
+    config_slots: std::collections::HashMap<String, Vec<crate::model::file_analysis::ConfigSlot>>,
 
     /// Caller-side loader facts (`plugin 'X', {...}`) — flushed into
     /// `FileAnalysis.plugin.loads`.

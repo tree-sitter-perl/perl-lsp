@@ -496,6 +496,7 @@ fn build_pass(
         rails: Vec::new(),
         meta_methods: Vec::new(),
         param_type_manifest: std::collections::HashMap::new(),
+        config_slots: std::collections::HashMap::new(),
         param_type_wildcards: Vec::new(),
         plugin_loads: Vec::new(),
         loader_config_params: Vec::new(),
@@ -620,6 +621,12 @@ fn build_pass(
                     .push(pt.clone());
             }
             None => b.param_type_wildcards.push(pt.clone()),
+        }
+    }
+    for slot in b.plugins.load_verbs().filter_map(|v| v.config_to.as_ref()?.config().ok()) {
+        let named = b.config_slots.entry(slot.method.clone()).or_default();
+        if !named.contains(&slot) {
+            named.push(slot);
         }
     }
     for (plugin_id, contract) in b.plugins.callback_contracts() {

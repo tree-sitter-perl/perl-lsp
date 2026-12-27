@@ -891,7 +891,6 @@ mod param_types_manifest {
                     ty: "Mojolicious->new".into(),
                     requires_action_attr: false,
                     implicit_action_names: vec![],
-                    from_loader_config: false,
                 }]
             })
         }
@@ -1219,7 +1218,6 @@ mod param_types_manifest {
                     implicit_action_names: ["begin", "end", "auto", "default", "index"]
                         .map(String::from)
                         .to_vec(),
-                    from_loader_config: false,
                 }]
             })
         }
@@ -1443,7 +1441,6 @@ mod param_types_manifest {
                     ty: "Other::Framework->new".into(),
                     requires_action_attr: true,
                     implicit_action_names: vec![],
-                    from_loader_config: false,
                 }]
             })
         }

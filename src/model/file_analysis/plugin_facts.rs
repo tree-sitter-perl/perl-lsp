@@ -19,7 +19,7 @@ pub struct PluginFacts {
     pub namespaces: Vec<PluginNamespace>,
 
     /// Caller-side loader facts: this file loads plugin `name` and
-    /// passes the value at `config_span`. Joined at enrichment with
+    /// passes it a config. Joined at enrichment with
     /// the loaded module's `loader_config_params` markers.
     #[serde(default)]
     pub loads: Vec<PluginLoadFact>,

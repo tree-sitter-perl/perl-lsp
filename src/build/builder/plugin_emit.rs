@@ -159,7 +159,7 @@ impl<'a> Builder<'a> {
     /// fold, OR a folded scalar constant — so `$app->plugin($_) for
     /// qw/A B C/` records A, B, AND C, and `$app->plugin(SOME_CONST)`
     /// records the folded name. The receiver rides on the fact and is
-    /// settled where the load is read; config_span (arg i+1) rides through
+    /// settled where the load is read; the config (arg i+1) rides through
     /// for loader-config `$conf` typing.
     pub(super) fn record_plugin_loads(
         &mut self,
@@ -189,18 +189,19 @@ impl<'a> Builder<'a> {
             self.emit_expr_witness(n);
             crate::model::file_analysis::ReceiverIsa { at: node_to_span(n), class: class.to_string() }
         });
+        let config_to = verb.config_to.as_ref().and_then(|slot| slot.config().ok());
         for (at, names) in named {
             // Emit the config value's Expr witness so a cross-file
-            // `expr_type_whole(config_span)` (the loader-config `$conf`
+            // `expr_type_whole` (the loader-config `$conf`
             // join in `FileAnalysis::settled_loads`) resolves the value's shape.
-            let config_span = args_flat.get(at + 1).map(|&cfg| {
+            let config = config_to.as_ref().zip(args_flat.get(at + 1)).map(|(to, &cfg)| {
                 self.emit_expr_witness(cfg);
-                node_to_span(cfg)
+                crate::model::file_analysis::LoadConfig { at: node_to_span(cfg), to: to.clone() }
             });
             for n in names.into_iter().filter(|n| !n.is_empty()) {
                 self.plugin_loads.push(crate::model::file_analysis::PluginLoadFact::new(
                     n.into(),
-                    config_span,
+                    config.clone(),
                     verb.namespace.as_deref(),
                     receiver.clone(),
                 ));
@@ -497,8 +498,15 @@ impl<'a> Builder<'a> {
                 };
                 self.symbols.edit(sid, |s| *s.presentation = presentation);
             }
-            plugin::EmitAction::PluginLoad { name, config_span, namespace } => {
-                self.plugin_loads.push(crate::model::file_analysis::PluginLoadFact::new(name, config_span, namespace.as_deref(), None));
+            plugin::EmitAction::PluginLoad { name, config, namespace } => {
+                let config = config.and_then(|c| {
+                    let to = c.to.config().ok().filter(|to| self.config_slots.get(&to.method).is_some_and(|s| s.contains(to)));
+                    if to.is_none() {
+                        log::error!("plugin `{plugin_id}`: no load_verbs() row has this `config_to`, so the config of `{name}` goes nowhere: {:?}", c.to);
+                    }
+                    Some(crate::model::file_analysis::LoadConfig { at: c.at, to: to? })
+                });
+                self.plugin_loads.push(crate::model::file_analysis::PluginLoadFact::new(name, config, namespace.as_deref(), None));
             }
             plugin::EmitAction::MethodCallRef { method_name, receiver, span } => {
                 // Standard MethodCall ref — gd/gr/hover/rename route to

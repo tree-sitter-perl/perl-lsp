@@ -476,7 +476,7 @@ impl CrossFileLookup for IndexReads<'_> {
             i.for_each_workspace_file(f)
         }
     }
-    fn for_each_loader_shape(&self, f: &mut dyn FnMut(&str, &InferredType)) {
+    fn for_each_loader_shape(&self, f: &mut dyn FnMut(&str, &crate::model::file_analysis::ConfigSlot, &InferredType)) {
         self.asked("for_each_loader_shape", &[]);
         if let Some(i) = self.inner() {
             i.for_each_loader_shape(f)

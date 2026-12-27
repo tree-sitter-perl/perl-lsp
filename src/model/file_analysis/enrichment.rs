@@ -9,8 +9,8 @@ const MAX_HOPED_COPIES: usize = 8;
 
 impl FileAnalysis {
     /// The enrichment half of loader-config param typing
-    /// (`prompt-long-distance.md`): for each `from_loader_config`
-    /// marker, gather the config-arg shapes from every caller's
+    /// (`prompt-long-distance.md`): for each parameter a
+    /// load's config goes to, gather the config-arg shapes from every caller's
     /// `PluginLoad` facts and push the agreed type as a TC. Honesty
     /// gate: callers here are ENUMERABLE BY CONSTRUCTION (the loader
     /// facts name this module); when they agree on no one shape (or there
@@ -39,21 +39,23 @@ impl FileAnalysis {
             // path checks at query time)
             let pkg = self.scopes.get(m.scope.0 as usize).and_then(|sc| sc.package.clone());
             let Some(pkg) = pkg else { continue };
-            if !self.class_isa(&pkg, &m.in_role, module_index) {
+            if !self.class_isa(&pkg, &m.slot.class, module_index) {
                 continue;
             }
             let mut shapes: Vec<InferredType> = Vec::new();
-            idx.for_each_loader_shape(&mut |load_name, t| {
-                if matches_me(load_name) {
+            idx.for_each_loader_shape(&mut |load_name, slot, t| {
+                if *slot == m.slot && matches_me(load_name) {
                     shapes.push(t.clone());
                 }
             });
             // Every caller's shape, joined: keyed hashes keep every key any
             // caller passes. Callers that agree on no one shape leave what
             // the rule states.
-            let agreed = crate::model::file_analysis::join_all(&shapes, &self.type_order(module_index))
+            let agreed: Option<WitnessPayload> = crate::model::file_analysis::join_all(&shapes, &self.type_order(module_index))
                 .filter(InferredType::is_settled)
-                .map_or_else(|| m.fallback.clone().into(), |t| WitnessPayload::InferredType(BagType(t)));
+                .map(|t| WitnessPayload::InferredType(BagType(t)))
+                .or_else(|| m.fallback.clone().map(Into::into));
+            let Some(agreed) = agreed else { continue };
             // Anchored at the parameter's binding token (a write marker at
             // its declaration retires what lies strictly before it), else
             // the scope's start.
@@ -128,7 +130,7 @@ impl FileAnalysis {
             .filter(|l| l.receiver.as_ref().is_none_or(|r| self.receiver_isa(r, module_index)))
             .map(|l| SettledLoad {
                 name: l.name.clone(),
-                config: l.config_span.and_then(|at| self.expr_type_whole(at, module_index)),
+                config: l.config.as_ref().and_then(|c| Some((c.to.clone(), self.expr_type_whole(c.at, module_index)?))),
             })
             .collect()
     }
