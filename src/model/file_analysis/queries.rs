@@ -674,33 +674,7 @@ impl FileAnalysis {
             &self.witnesses,
             &self.symbols,
             sub_name,
-            None,
             arity,
-            None,
-            Some(&ctx),
-        )
-    }
-
-    /// What a call written `name` at `at` returns: the sub its package has
-    /// the name from (`Callee::Bare`), as `sub_return_type_at_arity_ctx`
-    /// answers it for a name alone.
-    pub(crate) fn call_return_type_at(
-        &self,
-        name: &str,
-        at: Point,
-        arity: u32,
-        module_index: Option<&dyn CrossFileLookup>,
-    ) -> Option<InferredType> {
-        let ctx = self.bag_context(module_index);
-        let (qualifier, bare) = split_qualified(name, self.names());
-        // Only a language with a root package binds imports to a package.
-        let written_in = qualifier.or_else(|| self.names().root_package.is_some().then(|| self.import_scope_at(at).package()));
-        crate::model::witnesses::query_sub_return_type(
-            &self.witnesses,
-            &self.symbols,
-            bare,
-            written_in,
-            ArgCount::Exactly(arity),
             None,
             Some(&ctx),
         )

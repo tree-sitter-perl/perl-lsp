@@ -1680,7 +1680,7 @@ impl<'a> Builder<'a> {
 }
 
 /// The package a written qualifier names: `::f` is `main`'s.
-fn qualifier_package(qualifier: &str) -> &str {
+pub(super) fn qualifier_package(qualifier: &str) -> &str {
     if qualifier.is_empty() { "main" } else { qualifier }
 }
 
