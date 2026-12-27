@@ -196,7 +196,7 @@ pub(crate) fn takes_writes(t: &InferredType) -> bool {
         // A write through no reference vivifies (`extend_in_place`).
         InferredType::Undef | InferredType::Optional(_) | InferredType::Hopefully(_) => true,
         // A name the solver holds takes the write as an aux unknown.
-        InferredType::Pending { pass, so_far: None, part } if part.is_empty() => super::solver::engine::solves(*pass),
+        InferredType::Pending { pass } => super::solver::engine::solves(*pass),
         t => written_as_shape(t).is_some(),
     }
 }
@@ -297,53 +297,7 @@ pub(crate) fn escapes<V>(hops: &[WriteKey], vtype: Option<V>) -> bool {
 /// Whether `t` names a pass, and every pass it names is an unknown the
 /// solver holds bare (`InferredType::holds_solver_name`, at any depth).
 pub(super) fn names_only_held(t: &InferredType) -> bool {
-    t.names_a_pass() && !t.holds_mark(NodeMark::PassPart) && t.passes_named().into_iter().all(super::solver::engine::solves)
-}
-
-/// An append onto the whole value of a loop head still being solved. The
-/// append runs once per pass, so the head holds the list it entered with
-/// followed by any number of what is appended: the least solution of
-/// `x = e | x ++ v` is `e ++ v*` (and of `x = e | v ++ x`, `v* ++ e`). An
-/// exact list keeps its slots and takes the added values as a rest, where
-/// the plain write lengthens the tuple by one each round. `false` (nothing
-/// done) for any other write or value, which the plain write then takes.
-pub(crate) fn append_on_head(
-    shape: &mut InferredType,
-    hops: &[WriteKey],
-    vtype: Option<&InferredType>,
-    order: &dyn crate::model::file_analysis::TypeOrder,
-) -> bool {
-    let (extend, front) = match hops {
-        [WriteKey::Append] => (false, false),
-        [WriteKey::Extend] => (true, false),
-        [WriteKey::Prepend] => (false, true),
-        _ => return false,
-    };
-    let InferredType::Sequence(seq) = shape else { return false };
-    if !seq.is_exact() {
-        return false;
-    }
-    let v = vtype.cloned().unwrap_or(InferredType::Unknown);
-    let v = match (extend, v.dereferenced(false)) {
-        (true, Some(list)) => list,
-        _ => v,
-    };
-    // A value the solver holds by name is the plain write's term.
-    if v.holds_solver_name() {
-        return false;
-    }
-    let elem = match v.spread(order) {
-        // Adding nothing leaves the head as it entered.
-        Some(s) if s.is_exact() && s.slots().is_empty() => return false,
-        Some(s) => s.any_element(order).unwrap_or(InferredType::Unknown),
-        None => v,
-    };
-    let entered = seq.slots().to_vec();
-    *seq = match front {
-        false => Seq::new(entered, vec![Held::new(elem)], Vec::new(), seq.form),
-        true => Seq::new(Vec::new(), vec![Held::new(elem)], entered, seq.form),
-    };
-    true
+    t.names_a_pass() && t.passes_named().into_iter().all(super::solver::engine::solves)
 }
 
 /// The keys a write goes under, where it names every one of them.

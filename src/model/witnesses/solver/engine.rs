@@ -4,9 +4,8 @@
 //! and read back as engine types.
 //!
 //! A frame's equation is its body chased once: a hold of a frame by name is
-//! that frame's unknown, a hold of a part of it (`Pending { part }`) a read
-//! of the unknown, and the join and the wrappers are the solver's operators.
-//! A hold that carries a copy (`so_far`) is a later pass's, not an equation's.
+//! that frame's unknown, and the join and the wrappers are the solver's
+//! operators.
 
 pub use crate::solver::graph::LangRules;
 use crate::solver::solve::Refusal;
@@ -18,8 +17,6 @@ use crate::solver::{HashMap, HashSet};
 /// Why a system could not be spelled as the solver's terms.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Unspelled {
-    /// A hold carries a copy of the answer so far: a later pass's value.
-    Copy,
     /// A hold names a frame outside the system.
     Foreign(u32),
     /// The solver refused the system (its message).
@@ -1037,14 +1034,14 @@ pub fn mint_aux(base: InferredType, op: AuxOp) -> InferredType {
     // meets it, and one that adds nothing to its own answer
     // (`once_is_enough`) leaves that answer as it is.
     let same = |a: &Aux| a.base == base && a.op == op;
-    if let InferredType::Pending { pass, so_far: None, part } = &base {
-        if part.is_empty() && is_aux(*pass) && op.once_is_enough() && aux_of(*pass).is_some_and(|a| a.op == op) {
+    if let InferredType::Pending { pass } = &base {
+        if is_aux(*pass) && op.once_is_enough() && aux_of(*pass).is_some_and(|a| a.op == op) {
             return base;
         }
     }
     let h = shape_hash(&Aux { base: base.clone(), op: op.clone() });
     if let Some(name) = AUX.with(|a| a.borrow().find(&same, h)) {
-        return InferredType::pending(name, None);
+        return InferredType::pending(name);
     }
     let name = AUX_NEXT.with(|n| {
         let v = n.get();
@@ -1063,7 +1060,7 @@ pub fn mint_aux(base: InferredType, op: AuxOp) -> InferredType {
         AuxOp::When { .. } => "solver.aux.when",
     });
     AUX.with(|a| a.borrow_mut().insert(name, Aux { base, op }));
-    InferredType::pending(name, None)
+    InferredType::pending(name)
 }
 
 pub fn is_aux(name: u32) -> bool {
@@ -1076,13 +1073,13 @@ pub const FREE_BASE: u32 = 1 << 29;
 
 /// The free unknown `k` (0 = the receiver, 1 + n = argument n).
 pub fn free(k: u32) -> InferredType {
-    InferredType::pending(FREE_BASE + k, None)
+    InferredType::pending(FREE_BASE + k)
 }
 
 /// The free unknown an exit is answered by while its file alone is read: what
 /// other files say, which nothing here closes.
 pub fn outside() -> InferredType {
-    InferredType::pending(AUX_BASE - 1, None)
+    InferredType::pending(AUX_BASE - 1)
 }
 
 pub fn is_free(name: u32) -> bool {
@@ -1114,7 +1111,7 @@ pub fn bind_aux(k: u32, order: &dyn TypeOrder, bind: Bind) -> Option<Aux> {
 
 fn bound(n: &InferredType, bind: Bind) -> Option<InferredType> {
     match n {
-        InferredType::Pending { pass, so_far: None, part } if part.is_empty() => bind(*pass),
+        InferredType::Pending { pass } => bind(*pass),
         _ => None,
     }
 }
@@ -1247,7 +1244,7 @@ impl TypedLazies {
             Some(Read::Named(x)) => return x.clone(),
             Some(Read::As(v)) => v.clone(),
         };
-        let itself = InferredType::pending(next_aux(), None);
+        let itself = InferredType::pending(next_aux());
         let mut v = v;
         rewrite_in(&mut v, order, &|n| matches!(n, InferredType::Lazy(m) if m == l).then(|| itself.clone()));
         let x = mint_aux(v, AuxOp::Relay { writes: Vec::new() });
@@ -1331,8 +1328,8 @@ pub fn aux_of(name: u32) -> Option<Aux> {
 /// nothing; `None` where `t` waits on no such call, or already says what it
 /// answers then.
 pub fn or_else(t: &InferredType, before: &InferredType) -> Option<InferredType> {
-    let InferredType::Pending { pass, so_far: None, part } = t else { return None };
-    let aux = aux_of(*pass).filter(|_| part.is_empty())?;
+    let InferredType::Pending { pass } = t else { return None };
+    let aux = aux_of(*pass)?;
     let AuxOp::Ask(ask) = aux.op else { return None };
     if ask.otherwise.is_some() || !matches!(ask.question, Question::Call(_)) {
         return None;
@@ -1739,7 +1736,7 @@ pub fn set_aside_closed() -> Option<(u32, Option<InferredType>, Vec<u32>)> {
 /// The unknowns the set-aside `k` reaches: a frame's without itself, whose
 /// body is its own equation, an aux's with it.
 fn reached_from(k: u32) -> Vec<u32> {
-    let mut inside = aux_reached(&InferredType::pending(k, None));
+    let mut inside = aux_reached(&InferredType::pending(k));
     if is_deferred(k) {
         inside.retain(|n| *n != k);
     }
@@ -2061,10 +2058,7 @@ struct Solved {
 
 impl From<Unlowered> for Unspelled {
     fn from(u: Unlowered) -> Unspelled {
-        match u {
-            Unlowered::Copy => Unspelled::Copy,
-            Unlowered::Foreign(p) => Unspelled::Foreign(p),
-        }
+        Unspelled::Foreign(u.0)
     }
 }
 
@@ -2241,7 +2235,7 @@ impl SysKey {
                 EqTerm::Body(t) => (k.term(t)?, false),
                 EqTerm::Aux(a) => {
                     let base = k.term(&a.base)?;
-                    let itself = InferredType::pending(e.name, None);
+                    let itself = InferredType::pending(e.name);
                     let term = match &a.op {
                         AuxOp::Extend { hops, value, replaces } => {
                             let path = write_path(hops, *replaces);
@@ -2596,7 +2590,7 @@ fn unknown_name(name: u32, names: &dyn Fn(u32) -> Option<DefName>) -> Option<Def
             return Some(n);
         }
         match aux_of(at) {
-            Some(Aux { base: InferredType::Pending { pass, so_far: None, part }, op: AuxOp::Extend { .. } }) if part.is_empty() => at = pass,
+            Some(Aux { base: InferredType::Pending { pass }, op: AuxOp::Extend { .. } }) => at = pass,
             _ => return None,
         }
     }
@@ -2777,7 +2771,7 @@ mod tests {
     }
 
     fn hold(pass: u32) -> Value {
-        json!({ "Pending": { "pass": pass, "so_far": null, "part": [] } })
+        json!({ "Pending": { "pass": pass } })
     }
 
     /// `my $n = 'a'; $n = [$n] while ...;` closes as a list nested in itself
@@ -2880,7 +2874,7 @@ mod tests {
 
     fn pass_of(t: &InferredType) -> u32 {
         match t {
-            InferredType::Pending { pass, .. } => *pass,
+            InferredType::Pending { pass } => *pass,
             other => panic!("not a hold: {other:?}"),
         }
     }
@@ -2901,7 +2895,7 @@ mod tests {
         // a case filled so far adds what it answers.
         let frame = 7;
         let body = ty(json!({ "Union": [{ "ClassName": "Loop" }, hold(frame)] }));
-        let c = send_on(InferredType::pending(frame, None), vec![]);
+        let c = send_on(InferredType::pending(frame), vec![]);
         assert_eq!(classes(&send_receivers(pass_of(&c), Some((frame, &body)), &|_| None)), vec!["Loop"]);
         // `$x->m->n`: `n`'s receiver is what `m` answers, not `m`'s receiver.
         let d = send_on(c.clone(), vec![]);
@@ -2939,13 +2933,13 @@ mod tests {
     fn an_equation_written_after_a_close_is_noted() {
         let _query = crate::util::query_budget::enter();
         let _scope = Scope::enter();
-        let inner = send_on(InferredType::pending(7, None), Vec::new());
+        let inner = send_on(InferredType::pending(7), Vec::new());
         forget_aux(&[pass_of(&inner)]);
         let close = |ts: &[&InferredType]| ts.iter().map(|_| InferredType::String).collect();
         close_live(&[(pass_of(&inner), Some(InferredType::String)), (7, Some(InferredType::String))], &close);
         assert_eq!(take_late_closed(), Vec::<u32>::new());
         let outer = send_on(inner.clone(), Vec::new());
-        let frame = send_on(InferredType::pending(7, None), Vec::new());
+        let frame = send_on(InferredType::pending(7), Vec::new());
         let live = send_on(outer.clone(), Vec::new());
         assert_eq!(take_late_closed(), vec![7, pass_of(&inner)]);
         assert_eq!(take_late_closed(), Vec::<u32>::new());
@@ -3006,7 +3000,7 @@ mod tests {
             close(&[3]);
             // A call on 5 answering 6, minted before 5 and 6 are set aside:
             // it holds them, they do not hold it.
-            let aux = pass_of(&mint_aux(InferredType::pending(5, None), call(vec![], vec![(Receiver::Class("C".into()), Some(InferredType::pending(6, None)))])));
+            let aux = pass_of(&mint_aux(InferredType::pending(5), call(vec![], vec![(Receiver::Class("C".into()), Some(InferredType::pending(6)))])));
             defer_frame(5, body(5, 6));
             defer_frame(6, body(6, 5));
             look(&mut seen);
@@ -3082,8 +3076,8 @@ mod tests {
                     5 => rows.iter().for_each(|r| r.holds(vec![names[roll(names.len() as u64) as usize]])),
                     6 => drop(rows.pop()),
                     0 | 1 => {
-                        let arm = InferredType::pending(names[roll(names.len() as u64) as usize], None);
-                        names.push(pass_of(&mint_aux(InferredType::pending(at, None), call(vec![], vec![(Receiver::Class("C".into()), Some(arm))]))));
+                        let arm = InferredType::pending(names[roll(names.len() as u64) as usize]);
+                        names.push(pass_of(&mint_aux(InferredType::pending(at), call(vec![], vec![(Receiver::Class("C".into()), Some(arm))]))));
                     }
                     2 => {
                         let k = open.swap_remove(roll(open.len() as u64) as usize);
@@ -3114,7 +3108,7 @@ mod tests {
     fn two_closed_systems_with_one_holder_each_close() {
         let _scope = Scope::enter();
         let body = |k: u32, other: u32| ty(json!({ "Union": ["Numeric", hold(k), hold(other)] }));
-        let holder = pass_of(&mint_aux(InferredType::pending(1, None), call(vec![], vec![(Receiver::Class("C".into()), Some(InferredType::pending(3, None)))])));
+        let holder = pass_of(&mint_aux(InferredType::pending(1), call(vec![], vec![(Receiver::Class("C".into()), Some(InferredType::pending(3)))])));
         defer_frame(1, body(1, 2));
         defer_frame(3, body(3, 4));
         defer_frame(2, body(2, 1));

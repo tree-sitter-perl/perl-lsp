@@ -564,9 +564,9 @@ fn a_part_of_an_object_held_whole_reads_as_anything() {
 #[test]
 fn a_name_is_spelled_as_its_serde_form() {
     use crate::model::file_analysis::{opaque_text, InferredType};
-    let spelled = |pass| opaque_text(&InferredType::pending(pass, None));
-    assert_eq!(spelled(7).as_deref(), Some(r#"{"Pending":{"part":[],"pass":7,"so_far":null}}"#));
-    assert_eq!(spelled(1 << 30).as_deref(), Some(r#"{"Pending":{"part":[],"pass":1073741824,"so_far":null}}"#));
+    let spelled = |pass| opaque_text(&InferredType::pending(pass));
+    assert_eq!(spelled(7).as_deref(), Some(r#"{"Pending":{"pass":7}}"#));
+    assert_eq!(spelled(1 << 30).as_deref(), Some(r#"{"Pending":{"pass":1073741824}}"#));
 }
 
 /// `Twig` is a `Leaf` and a `Leaf` is a `Node`, but the walk up from `Twig`
