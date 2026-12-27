@@ -216,6 +216,15 @@ pub(crate) fn warm_pattern_queries<'a>(specs: impl Iterator<Item = &'a PatternSp
     });
 }
 
+/// Whether each pattern of the plugin `id` compiles: one that does not
+/// matches nothing, wherever it is asked.
+pub(crate) fn patterns_compile(id: &str, specs: &[PatternSpec]) -> Result<(), String> {
+    specs.iter().try_for_each(|spec| match cached_pattern_query(&spec.query) {
+        Ok(_) => Ok(()),
+        Err(e) => Err(format!("plugin `{id}` pattern `{}`: {e}", spec.name)),
+    })
+}
+
 /// Verify a pattern's `expect` snippets against the real grammar:
 /// parse each snippet, run the query, assert the match count and any
 /// declared capture texts. This is the pattern author's guard against

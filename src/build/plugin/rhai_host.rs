@@ -287,6 +287,17 @@ pub fn make_engine() -> Engine {
     engine
 }
 
+/// What a decode refused, in the plugin author's words: rhai calls a bad
+/// value a syntax error and names a type by its path in this crate.
+fn said(e: &rhai::EvalAltResult) -> String {
+    if let rhai::EvalAltResult::ErrorMismatchOutputType(wanted, got, _) = e {
+        let leaf = wanted.rsplit(|c: char| !c.is_alphanumeric()).next();
+        return format!("expected {}, got {got}", leaf.unwrap_or(wanted));
+    }
+    let text = e.to_string();
+    text.strip_prefix("Syntax error: ").map_or_else(|| text.clone(), str::to_string)
+}
+
 /// Decode what a script handed over: the one door every manifest entry,
 /// emission and answer comes in by. A key nothing reads is an error naming it,
 /// because `selction_span` leaves the field it meant at its default and the
@@ -296,8 +307,14 @@ pub fn make_engine() -> Engine {
 pub(super) fn decode<T: serde::de::DeserializeOwned>(value: &Dynamic) -> Result<T, String> {
     use serde::de::IntoDeserializer;
     let mut unknown = Vec::new();
-    let decoded = serde_ignored::deserialize(value.into_deserializer(), |path| unknown.push(path.to_string()))
-        .map_err(|e: Box<rhai::EvalAltResult>| e.to_string())?;
+    let mut at = serde_path_to_error::Track::new();
+    let mut note = |path: serde_ignored::Path| unknown.push(path.to_string());
+    let read = serde_path_to_error::Deserializer::new(value.into_deserializer(), &mut at);
+    let decoded = serde_ignored::deserialize(read, &mut note);
+    let decoded = decoded.map_err(|e: Box<rhai::EvalAltResult>| match at.path() {
+        path if path.iter().next().is_some() => format!("`{path}`: {}", said(&e)),
+        _ => said(&e),
+    })?;
     match unknown.as_slice() {
         [] => Ok(decoded),
         [key] => Err(format!("unknown key `{key}`")),
@@ -480,9 +497,9 @@ impl RhaiPlugin {
             .map_err(|e| format!("rhai `triggers()`: {}", e))?;
 
         let mut triggers = Vec::with_capacity(trig_dyn.len());
-        for d in trig_dyn {
-            let t: Trigger = decode(&d)
-                .map_err(|e| format!("bad trigger from `{}`: {}", id, e))?;
+        for (i, d) in trig_dyn.iter().enumerate() {
+            let t: Trigger = decode(d)
+                .map_err(|e| format!("plugin `{id}` triggers() entry {}: {e}", i + 1))?;
             triggers.push(t);
         }
 
@@ -653,17 +670,11 @@ impl RhaiPlugin {
                 return Vec::new();
             }
         };
-        arr.into_iter()
-            .filter_map(|d| {
-                decode::<EmitAction>(&d)
-                    .map_err(|e| {
-                        log::error!(
-                            "plugin `{}`::{} bad emission: {}",
-                            self.id,
-                            fn_name,
-                            e
-                        )
-                    })
+        arr.iter()
+            .enumerate()
+            .filter_map(|(i, d)| {
+                decode::<EmitAction>(d)
+                    .map_err(|e| log::error!("plugin `{}` {fn_name}() emission {}: {e}", self.id, i + 1))
                     .ok()
             })
             .collect()
@@ -1104,7 +1115,12 @@ pub fn load_plugin_dir(
                 continue;
             }
         };
-        match load_for(&source, language, engine.clone()) {
+        let loaded = load_for(&source, language, engine.clone()).and_then(|p| {
+            // Only a project's own: the bundled ones are checked by our
+            // tests and compiled side by side (`warm_pattern_queries`).
+            p.map(|p| crate::build::builder::pattern_dispatch::patterns_compile(p.id(), p.patterns()).map(|()| p)).transpose()
+        });
+        match loaded {
             Ok(Some(p)) => {
                 log::info!("loaded plugin {} from {}", p.id(), path.display());
                 out.push(Box::new(p));

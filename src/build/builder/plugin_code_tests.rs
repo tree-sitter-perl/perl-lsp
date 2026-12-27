@@ -1,6 +1,6 @@
 //! What plugin code gives the call that asks.
 
-use super::plugin_code::CodeTexts;
+use super::plugin_code::{reads_as_sub_body, CodeTexts};
 use crate::model::file_analysis::InferredType;
 
 /// What the file alone reads `text` to return, called on nothing.
@@ -10,6 +10,16 @@ fn states(text: &str) -> Option<InferredType> {
     let code = texts.analysed();
     let (fa, sub) = code.sub(0).expect("a sub");
     fa.symbol_return_type_stated(sub, None)
+}
+
+#[test]
+fn a_text_is_the_whole_body_of_a_sub() {
+    for whole in ["Foo->new", "my %h; \\%h", "Foo->new # the app", "if (@_ > 1) { return $_[0] } Foo->new"] {
+        assert!(reads_as_sub_body(whole), "{whole}");
+    }
+    for broken in ["", "  ", "Foo->new(", "[Foo->new", "Foo->new)", "'Foo", "1 } sub x { 2"] {
+        assert!(!reads_as_sub_body(broken), "{broken}");
+    }
 }
 
 #[test]

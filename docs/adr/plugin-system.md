@@ -381,9 +381,10 @@ never gets that far, since its `api()` is checked first.
 A declaration that parses but could never do anything is refused too: a
 capture the query does not make (`PatternSpec::check`), a place no argument is
 at (`Slot::check`), a hook core does not call for the plugin's language
-(`hook_runs_for`). One case is left to the log: a query the grammar rejects
-drops its pattern alone, because queries compile after the registry is
-installed. `--plugin-check` reports it.
+(`hook_runs_for`), a project's pattern whose query the grammar rejects
+(`pattern_dispatch::patterns_compile`; a bundled plugin's queries are held by
+a test). A refusal names the function, the entry and the key, in the plugin's
+own words, because a plugin is written with an editor open on it.
 
 `RhaiPlugin::dispatch` logs failures at `log::error!` and returns empty
 results. A plugin bug (bad emission shape, parse error, kill-switch trigger)

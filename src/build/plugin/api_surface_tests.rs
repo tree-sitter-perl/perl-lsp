@@ -214,16 +214,22 @@ fn patterns_are_only_for_perl_plugins() {
     assert!(err.contains("`patterns`"), "{err}");
 }
 
+fn plugin_source(manifests: &str) -> String {
+    format!(
+        "fn id() {{ \"p\" }}\nfn api() {{ {PLUGIN_API} }}\nfn language() {{ \"perl\" }}\n\
+         fn triggers() {{ [] }}\n{manifests}\n"
+    )
+}
+
+/// Loading a plugin that declares `manifests`.
+fn with_manifests(manifests: &str) -> Result<super::rhai_host::RhaiPlugin, String> {
+    let engine = std::sync::Arc::new(super::rhai_host::make_engine());
+    super::rhai_host::RhaiPlugin::from_source(&plugin_source(manifests), engine)
+}
+
 /// Loading a plugin whose `patterns()` is `patterns`.
 fn with_patterns(patterns: &str) -> Result<super::rhai_host::RhaiPlugin, String> {
-    let engine = std::sync::Arc::new(super::rhai_host::make_engine());
-    super::rhai_host::RhaiPlugin::from_source(
-        &format!(
-            "fn id() {{ \"p\" }}\nfn api() {{ {PLUGIN_API} }}\nfn language() {{ \"perl\" }}\n\
-             fn triggers() {{ [] }}\nfn patterns() {{ {patterns} }}\n"
-        ),
-        engine,
-    )
+    with_manifests(&format!("fn patterns() {{ {patterns} }}"))
 }
 
 #[test]
@@ -234,6 +240,40 @@ fn a_misspelt_projection_refuses_the_plugin() {
     assert!(with_patterns(&pattern("content_span")).is_ok());
     let err = with_patterns(&pattern("contentspan")).err().expect("refused");
     assert!(err.contains("patterns() entry 1") && err.contains("contentspan"), "{err}");
+}
+
+/// A refusal is read by whoever is writing the plugin: which hook, which
+/// entry, which key, and what is wrong with it.
+#[test]
+fn a_refusal_names_the_entry_and_the_key() {
+    let refusal = |manifests: &str| with_manifests(manifests).err().expect("refused");
+    let on = |rest: &str| format!("#{{ target: #{{ Method: #{{ class: \"A\", name: \"m\" }} }}, reason: \"r\", {rest} }}");
+    assert_eq!(
+        refusal(&format!("fn overrides() {{ [ {}, {} ] }}", on("returns: \"A->new\""), on("returns: \"A->new(\""))),
+        "plugin `p` overrides() entry 2: `returns`: `A->new(` is not Perl code",
+    );
+    assert_eq!(
+        refusal("fn param_types() { [ #{ class: \"A\", method: \"m\", param: 0, type: \"A->new\" } ] }"),
+        "plugin `p` param_types() entry 1: `param`: expected SlotPlace, got i64",
+    );
+    assert_eq!(
+        refusal("fn framework_mode_makers() { [ #{ \"module\": \"A\" } ] }"),
+        "plugin `p` framework_mode_makers() entry 1: missing field `flavor`",
+    );
+}
+
+/// A pattern the grammar cannot match matches nothing, in silence.
+#[test]
+fn a_pattern_that_does_not_compile_refuses_a_projects_plugin() {
+    let dir = std::env::temp_dir().join(format!("perl-lsp-pattern-refuse-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = plugin_source("fn patterns() { [ #{ name: \"find\", query: \"(no_such_node) @x\" } ] }");
+    std::fs::write(dir.join("p.rhai"), source).unwrap();
+    let engine = std::sync::Arc::new(super::rhai_host::make_engine());
+    let (loaded, refused) = super::rhai_host::load_plugin_dir(&dir, crate::model::conventions::PERL_LANGUAGE, engine);
+    std::fs::remove_dir_all(&dir).ok();
+    assert!(loaded.is_empty());
+    assert!(refused[0].contains("plugin `p` pattern `find`: ") && refused[0].contains("no_such_node"), "{refused:?}");
 }
 
 #[test]

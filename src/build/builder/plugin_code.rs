@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use crate::model::file_analysis::{PluginCode, SymbolId};
 use crate::build::plugin;
 use crate::cst::NodeExt;
+use tree_sitter::Node;
 use crate::model::witnesses::Code;
 
 /// The texts met so far. The same text is one sub, however many facts say it.
@@ -32,8 +33,16 @@ pub(crate) fn reads_as_sub_body(text: &str) -> bool {
     let source = source_of(&[text.to_string()]);
     super::with_fragment_parser(|p| p.parse(&source, None)).is_some_and(|tree| {
         let root = tree.root_node();
-        !text.trim().is_empty() && !root.has_error() && root.elements().count() == 1
+        !text.trim().is_empty() && !root.has_error() && !closed_for_it(root) && root.elements().count() == 1
     })
+}
+
+/// Did the grammar close a bracket the text leaves open? It does so with a
+/// token of no width, and calls the tree clean.
+fn closed_for_it(node: Node<'_>) -> bool {
+    let mut cursor = node.walk();
+    let closes = node.child_count() == 0 && node.byte_range().is_empty() && !node.is_named();
+    closes || node.children(&mut cursor).any(closed_for_it)
 }
 
 impl CodeTexts {
