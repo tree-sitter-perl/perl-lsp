@@ -257,6 +257,20 @@ for my $n (1000, 4000) {
     emit_as("LongChainPhp$n.php", "<?php\nfunction build(\$q) {\n    return \$q$calls;\n}\n");
 }
 
+# N modules in a directory that N scripts name with `use lib`: the directory
+# becomes known once, and its modules are looked at again once, not per script.
+{
+    my $n = 250;
+    mkdir $_ or die $! for "$lib/LibRoot", "$lib/LibRoot/old";
+    for my $i (1 .. $n) {
+        my %files = ("old/M$i.pm" => "package M$i;\nsub f { $i }\n1;\n", "s$i.pl" => "use lib 'lib/old';\nuse M$i;\nM${i}::f();\n");
+        for my $file (sort keys %files) {
+            open my $fh, '>', "$lib/LibRoot/$file" or die $!;
+            print $fh $files{$file};
+        }
+    }
+}
+
 # N labels in one sub, each jumped to, over N variables written past one of
 # them: a join at every label for every variable is N times N.
 for my $n (100, 400) {

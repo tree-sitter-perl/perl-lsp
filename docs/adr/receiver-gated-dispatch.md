@@ -33,8 +33,8 @@ structural: the type carries the rule, the consumer can't re-decide it.
 `resolve_for` walks the single isa seam — the free `class_isa(class,
 target, local, module_index)` over local `PackageFacts::parents` ∪
 cross-file `parents_cached`. That is real ancestry only — a strict
-subset of what `parents_of` enumerates, which also appends the synthetic
-app-surface edge (see "Still deferred," below). No second ancestry walk
+subset of what `parents_of` enumerates, which also appends the
+rails (see "Still deferred," below). No second ancestry walk
 exists.
 
 The `gate` is one `ClassName` in Phase 1. Widening it to a small set later
@@ -113,8 +113,8 @@ per query through the reader's `BagContext::isa`, so a controller whose
 `Catalyst::Controller` ancestor is reachable only through a cross-file base
 types its `$c` for an index reader, an index-free reader gets no type, and
 every read of the param (its hover, a call on it, a chain through it) sees the
-same verdict in every copy, enriched or not. A `from_loader_config` param is
-the exception: its callers' shapes decide its type at enrichment, with the
+same verdict in every copy, enriched or not. A parameter a load
+verb's `config_to` names is the exception: its loads' shapes decide its type at enrichment, with the
 rule's static type as the fallback, because a bag holding both would let the
 class claim outvote the gathered shape.
 
@@ -164,7 +164,7 @@ it with its index; an untyped receiver holds.
   above like a trigger gate (both must hold when both are present).
 - A `PluginLoadFact` carries `receiver`. Demand and Surface read every load
   as a candidate; the readers that act on one — the `$conf` shapes a
-  `from_loader_config` param joins and the entrypoint lint's "is it loaded"
+  `config_to` parameter joins and the entrypoint lint's "is it loaded"
   — read `FileAnalysis::settled_loads` through `ModuleIndex::settled_loads_of`,
   memoized per file like the receiver owners (`gated_views::Settled`). The
   index keeps only the set of files that load anything
@@ -172,6 +172,6 @@ it with its index; an untyped receiver holds.
 
 Still deferred:
 
-- the app-surface consumer set (already isa-shaped via `parents_of` +
-  `app_surface_consumers`; folding it onto `resolve_for` is a small
+- which classes reach a rail (already isa-shaped via `parents_of` +
+  `rails`; folding it onto `resolve_for` is a small
   consolidation, not a correctness gap).

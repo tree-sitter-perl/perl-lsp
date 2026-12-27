@@ -14,7 +14,7 @@
 use tree_sitter::{Node, Point};
 
 use crate::cst::{node_to_span, Field, Kind, NodeExt};
-use crate::model::file_analysis::{Access, AccessKind, Binding, Place, PlaceDisturbanceIndex, RefKind, ScopeId, Span};
+use crate::model::file_analysis::{Access, AccessKind, Binding, GuardedOn, NameGuard, Place, PlaceDisturbanceIndex, RefKind, ScopeId, Span};
 use crate::model::witnesses::{StatedType, Unstripped};
 
 use super::extract::ListSlot;
@@ -60,20 +60,43 @@ pub(super) enum NarrowSubject {
     /// `$ref eq 'ARRAY'`): the guard is on whatever that tag names, which
     /// only the bag can say once `$ref`'s value has folded.
     TagOf(Place),
+    /// A sub or method by name (`defined &f`, `$o->can('m')`): the guard says
+    /// it exists.
+    Named(String, Holder),
+}
+
+/// What a test asked for a sub or method.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) enum Holder {
+    /// `defined &P::f`, `P->can('f')`.
+    Package(String),
+    /// `$o->can('m')`, the receiver as written.
+    Receiver(String),
+}
+
+/// A test of a name, until the calls it speaks for are all walked
+/// (`Builder::settle_name_guards`).
+pub(super) struct PendingNameGuard {
+    name: String,
+    on: Holder,
+    region: Span,
+    /// [`NameGuard::exit`].
+    exit: Option<Span>,
 }
 
 impl NarrowSubject {
     /// The subject's identity, for dedup across arms and the guard record.
-    fn subject(&self) -> &Place {
+    fn subject(&self) -> Option<&Place> {
         match self {
-            NarrowSubject::Place { place, .. } | NarrowSubject::TagOf(place) => place,
+            NarrowSubject::Place { place, .. } | NarrowSubject::TagOf(place) => Some(place),
+            NarrowSubject::Named(..) => None,
         }
     }
 
     fn spelling(&self) -> &str {
         match self {
             NarrowSubject::Place { spelling, .. } => spelling,
-            NarrowSubject::TagOf(_) => "",
+            NarrowSubject::TagOf(_) | NarrowSubject::Named(..) => "",
         }
     }
 }
@@ -153,6 +176,9 @@ pub(super) enum NarrowOp {
     /// The test failed on the subject: its value at `read` keeps every arm
     /// but the ones that always pass.
     Refuses { read: Span, test: crate::model::witnesses::RefTest },
+    /// A [`NarrowSubject::Named`] exists. Where it does not, nothing is said:
+    /// the sub may be made there.
+    Exists,
     /// Each value of the list the subject is, or refers to, passed: of its
     /// value at `read`, each slot holds only that.
     Every { read: Span, passed: crate::model::witnesses::Passed },
@@ -166,7 +192,7 @@ impl NarrowOp {
     /// wins). See `docs/adr/flow-narrowing.md` negative-polarity rows.
     fn negated(&self) -> Option<NarrowOp> {
         match self {
-            NarrowOp::To(_) | NarrowOp::Exactly(_) | NarrowOp::TagEq(_) | NarrowOp::Constrained { .. } | NarrowOp::Refuses { .. } | NarrowOp::Every { .. } => None,
+            NarrowOp::To(_) | NarrowOp::Exactly(_) | NarrowOp::TagEq(_) | NarrowOp::Constrained { .. } | NarrowOp::Refuses { .. } | NarrowOp::Every { .. } | NarrowOp::Exists => None,
             NarrowOp::ImpliesDefined { read, test, .. } => (*test != crate::model::witnesses::RefTest::NONE).then_some(NarrowOp::Refuses { read: *read, test: *test }),
             NarrowOp::Defined { .. } => Some(NarrowOp::To(StatedType::null())),
             NarrowOp::Admits { read, needs } => Some(NarrowOp::Refuses { read: *read, test: crate::model::witnesses::RefTest::kind(needs.rep) }),
@@ -190,7 +216,7 @@ impl NarrowOp {
             | NarrowOp::Refers { read }
             | NarrowOp::Refuses { read, .. }
             | NarrowOp::Every { read, .. } => Some(read),
-            NarrowOp::To(_) | NarrowOp::Exactly(_) | NarrowOp::TagEq(_) | NarrowOp::Constrained { .. } => None,
+            NarrowOp::To(_) | NarrowOp::Exactly(_) | NarrowOp::TagEq(_) | NarrowOp::Constrained { .. } | NarrowOp::Exists => None,
         }
     }
 
@@ -232,7 +258,7 @@ impl NarrowOp {
                 base: WitnessAttachment::Expr(read),
                 step: ProjectionStep::Every(passed),
             }),
-            NarrowOp::TagEq(_) => None,
+            NarrowOp::TagEq(_) | NarrowOp::Exists => None,
         }
     }
 }
@@ -677,7 +703,7 @@ fn value_proof<'a>(builder: &Builder<'a>, facts: Vec<Proven<'a>>) -> Option<Valu
             NarrowOp::Refers { .. } => passed.refers = true,
             NarrowOp::Admits { needs, .. } => passed.admits = Some(needs),
             NarrowOp::Refuses { test, .. } => passed.refuses = Some(passed.refuses.map_or(test, |t| t.or(test))),
-            NarrowOp::TagEq(_) | NarrowOp::Constrained { .. } | NarrowOp::Every { .. } => any = false,
+            NarrowOp::TagEq(_) | NarrowOp::Constrained { .. } | NarrowOp::Every { .. } | NarrowOp::Exists => any = false,
         }
     }
     any.then_some(ValueProof::Passed(passed))
@@ -767,7 +793,7 @@ fn refusals<'a>(builder: &Builder<'a>, cond: Node<'a>, holds: bool) -> Vec<Refus
                     NarrowOp::Admits { needs, .. } => RefTest::kind(needs.rep),
                     NarrowOp::ImpliesDefined { test, .. } => test,
                     NarrowOp::Defined { .. } | NarrowOp::Refers { .. } => RefTest::ANY,
-                    NarrowOp::To(_) | NarrowOp::Exactly(_) | NarrowOp::TagEq(_) | NarrowOp::Constrained { .. } | NarrowOp::Refuses { .. } | NarrowOp::Every { .. } => return None,
+                    NarrowOp::To(_) | NarrowOp::Exactly(_) | NarrowOp::TagEq(_) | NarrowOp::Constrained { .. } | NarrowOp::Refuses { .. } | NarrowOp::Every { .. } | NarrowOp::Exists => return None,
                 };
                 Some((f.subject, test, f.read))
             })
@@ -785,7 +811,8 @@ fn refused_either_way<'a>(left: Vec<Refusal<'a>>, right: Vec<Refusal<'a>>) -> Ve
     fn of<'s>(side: &'s [Refusal<'_>]) -> HashMap<&'s Place, RefTest> {
         let mut tests: HashMap<&Place, RefTest> = HashMap::new();
         for (s, test, _) in side {
-            let t = tests.entry(s.subject()).or_insert(RefTest::NONE);
+            let Some(place) = s.subject() else { continue };
+            let t = tests.entry(place).or_insert(RefTest::NONE);
             *t = t.or(*test);
         }
         tests
@@ -794,8 +821,9 @@ fn refused_either_way<'a>(left: Vec<Refusal<'a>>, right: Vec<Refusal<'a>>) -> Ve
     let mut out: Vec<Refusal<'a>> = Vec::new();
     for (subject, _, read) in &left {
         // A subject's first refusal speaks for all of them.
-        let Some(test) = each.remove(subject.subject()) else { continue };
-        let test = test.and(other.get(subject.subject()).copied().unwrap_or(RefTest::NONE));
+        let Some(place) = subject.subject() else { continue };
+        let Some(test) = each.remove(place) else { continue };
+        let test = test.and(other.get(place).copied().unwrap_or(RefTest::NONE));
         if test != RefTest::NONE {
             out.push((subject.clone(), test, *read));
         }
@@ -840,12 +868,13 @@ fn recognize_atom<'a>(builder: &Builder<'a>, cond: Node<'a>) -> Option<GuardFact
     let source = builder.source;
     match cond.kind_of() {
         Kind::MethodCallExpression => {
-            recognize_isa_guard(builder, cond).or_else(|| recognize_type_check(builder, cond).map(|(f, _)| f))
+            recognize_can_guard(builder, cond, source).or_else(|| recognize_isa_guard(builder, cond)).or_else(|| recognize_type_check(builder, cond).map(|(f, _)| f))
         }
         Kind::EqualityExpression => recognize_ref_eq_guard(builder, cond, source),
         Kind::RelationalExpression => recognize_isa_guard(builder, cond),
         Kind::Func1opCallExpression | Kind::AmbiguousFunctionCallExpression | Kind::FunctionCallExpression => {
-            recognize_defined_guard(builder, cond, source)
+            recognize_sub_guard(builder, cond)
+                .or_else(|| recognize_defined_guard(builder, cond, source))
                 .or_else(|| recognize_ref_guard(builder, cond))
                 .or_else(|| recognize_isa_guard(builder, cond))
                 .or_else(|| recognize_type_check(builder, cond).map(|(f, _)| f))
@@ -887,7 +916,7 @@ pub(super) fn recognize_type_check<'a>(builder: &Builder<'a>, call: Node<'a>) ->
     let at = call.start_position();
     let (check, arg) = crate::cst::subject_call(call, builder.source, |name| builder.type_check_fn(name, at))?;
     let op = match check.constraint {
-        crate::build::plugin::CheckedConstraint::Proves(ty) => NarrowOp::To(StatedType::from_plugin(ty)),
+        crate::build::plugin::CheckedConstraint::Proves(ty) => NarrowOp::To(ty),
         crate::build::plugin::CheckedConstraint::Declared { library, name } => NarrowOp::Constrained {
             constraint: crate::model::witnesses::WitnessAttachment::returns_of(library, name),
         },
@@ -901,6 +930,35 @@ pub(super) fn recognize_type_check<'a>(builder: &Builder<'a>, call: Node<'a>) ->
         },
         check.asserts,
     ))
+}
+
+/// `defined &f` / `exists &P::f`: the sub exists.
+fn recognize_sub_guard<'a>(builder: &Builder<'a>, call: Node<'a>) -> Option<GuardFact<'a>> {
+    let asked = crate::cst::asked_sub(call, builder.source)?;
+    let written_in = builder.import_scope_at(call.start_position());
+    let (package, name) = match crate::model::file_analysis::split_qualified(asked.name, &crate::model::conventions::PERL_SPELLINGS) {
+        (Some(""), name) => (crate::model::conventions::PERL_ROOT_PACKAGE, name),
+        (Some(package), name) => (package, name),
+        (None, name) => (written_in.package(), name),
+    };
+    let on = Holder::Package(package.to_string());
+    Some(GuardFact { subject: NarrowSubject::Named(name.to_string(), on), op: NarrowOp::Exists, asserts_when_true: true, read: asked.node })
+}
+
+/// `$o->can('m')` / `Foo->can('m')`: the invocant answers `m`.
+fn recognize_can_guard<'a>(builder: &Builder<'a>, call: Node<'a>, source: &[u8]) -> Option<GuardFact<'a>> {
+    let mc = crate::cst::MethodCall::cast(call)?;
+    if mc.method()?.utf8_text(source).ok()? != "can" {
+        return None;
+    }
+    let read = mc.invocant()?;
+    let name = String::from(crate::cst::string_content_text(call.field(Field::Arguments)?, source)?);
+    let on = match builder.current_package_literal(read) {
+        Some(package) => Holder::Package(package),
+        None if matches!(read.kind_of(), Kind::Bareword | Kind::Package) => Holder::Package(read.utf8_text(source).ok()?.to_string()),
+        None => Holder::Receiver(read.utf8_text(source).ok()?.to_string()),
+    };
+    Some(GuardFact { subject: NarrowSubject::Named(name, on), op: NarrowOp::Exists, asserts_when_true: true, read })
 }
 
 /// `defined $x` / `defined($x)` → strip `Optional` off the subject.
@@ -951,7 +1009,8 @@ fn recognize_isa_guard<'a>(builder: &Builder<'a>, test: Node<'a>) -> Option<Guar
     // Beside the operator a bareword is the class; handed to a call it may
     // be a constant's.
     let bare = test.is(Kind::RelationalExpression) && class.is(Kind::Bareword);
-    let class = crate::cst::plain_string_literal_text(class, builder.source)
+    let class = crate::cst::string_content_text(class, builder.source)
+        .map(String::from)
         .or_else(|| builder.folded_class_name_arg(class))
         .or_else(|| builder.current_package_literal(class))
         .or_else(|| bare.then(|| class.utf8_text(builder.source).ok().map(str::to_string))?)?;
@@ -983,7 +1042,7 @@ fn recognize_ref_eq_guard<'a>(builder: &Builder<'a>, eq: Node<'a>, source: &[u8]
     let right = eq.field(Field::Right)?;
     let call = |n: Node<'a>| builder.ref_tag_call(crate::cst::peel_groups(n));
     if let Some(((via, operand), lit)) = call(left).map(|c| (c, right)).or_else(|| call(right).map(|c| (c, left))) {
-        let op = match crate::cst::plain_string_literal_text(lit, source) {
+        let op = match crate::cst::string_content_text(lit, source) {
             Some(s) => ref_tag_proof(via, &s, node_to_span(operand))?,
             None => NarrowOp::Exactly(StatedType::class(builder.current_package_literal(lit)?)),
         };
@@ -1001,10 +1060,10 @@ fn recognize_ref_eq_guard<'a>(builder: &Builder<'a>, eq: Node<'a>, source: &[u8]
         }
         let name = crate::cst::canonical_var_name(var, source)?;
         let place = Place::variable(builder.binding_key_here(&name, var.start_position()));
-        Some((place, crate::cst::plain_string_literal_text(lit, source)?, var))
+        Some((place, crate::cst::string_content_text(lit, source)?, var))
     };
     let (var, lit, read) = tagged(left, right).or_else(|| tagged(right, left))?;
-    Some(GuardFact { subject: NarrowSubject::TagOf(var), op: NarrowOp::TagEq(lit), asserts_when_true, read })
+    Some(GuardFact { subject: NarrowSubject::TagOf(var), op: NarrowOp::TagEq(lit.into()), asserts_when_true, read })
 }
 
 impl<'a> Builder<'a> {
@@ -1017,7 +1076,7 @@ impl<'a> Builder<'a> {
         let Some(class) = self.tested_class(test) else { return };
         let (name, span) = match class.is(Kind::Bareword) {
             true => (class.utf8_text(self.source).ok().map(str::to_string), node_to_span(class)),
-            false => (crate::cst::plain_string_literal_text(class, self.source), crate::cst::string_content_span(class)),
+            false => (crate::cst::string_content_text(class, self.source).map(String::from), crate::cst::string_content_span(class)),
         };
         // A bareword's trailing `::` (`Foo::Bar::`) quotes the name before it.
         let Some(name) = name.filter(|n| !n.ends_with(PERL_SEP)) else { return };
@@ -1176,14 +1235,14 @@ impl<'a> Builder<'a> {
     /// A scalar `isa`/`DOES` argument (`$x->isa($C)`) that the constant
     /// fold pins to exactly one class name. A multi-valued fold can't name
     /// a single dispatch class, so it doesn't narrow. `None` for non-scalar
-    /// args (literals are handled by `plain_string_literal_text`).
+    /// args (literals are handled by `string_content_text`).
     fn folded_class_name_arg(&self, arg: Node<'a>) -> Option<String> {
         if !arg.is(Kind::Scalar) {
             return None;
         }
         let key = crate::cst::canonical_var_name(arg, self.source)?;
         match self.resolve_constant_strings(&key, arg).as_deref() {
-            Some([class]) => Some(class.clone()),
+            Some([class]) => Some(class.to_string()),
             _ => None,
         }
     }
@@ -1223,6 +1282,10 @@ impl<'a> Builder<'a> {
         // The implicit `else` belongs to the last arm's own construct (the
         // final `elsif`, or the statement).
         if let Some(&(Some(_), block, _)) = arms.last() {
+            if let [(Some(cond), _, enter)] = arms[..] {
+                let untaken = facts_for_region(self, cond, !enter);
+                self.guard_names_past(cond_stmt, block, &untaken);
+            }
             let of = self.syntax.parent(block).map_or(node_to_span(cond_stmt), node_to_span);
             for proven in left {
                 self.prove_untaken(proven, of);
@@ -1285,6 +1348,56 @@ impl<'a> Builder<'a> {
         self.seed_joins(construct, false, subjects);
     }
 
+    /// `defined &f` asks about `f` without calling it: the mention is no
+    /// missing sub wherever it is written.
+    pub(super) fn guard_asked_sub(&mut self, call: Node<'a>) {
+        if let Some(GuardFact { subject: NarrowSubject::Named(name, on), read, .. }) = recognize_sub_guard(self, call) {
+            self.name_guards.push(PendingNameGuard { name, on, region: node_to_span(read), exit: None });
+        }
+    }
+
+    /// Every test of a name with the calls it speaks for. A receiver may be
+    /// any expression, and a ref holds no text of one, so the calls on the
+    /// same receiver are found here, where the nodes are at hand.
+    pub(super) fn settle_name_guards(&mut self, sites: &super::CallSites<'a>) -> Vec<NameGuard> {
+        let pending = std::mem::take(&mut self.name_guards);
+        let on_receivers: std::collections::HashSet<&str> =
+            pending.iter().filter(|g| matches!(g.on, Holder::Receiver(_))).map(|g| g.name.as_str()).collect();
+        let mut calls: std::collections::HashMap<(&str, &str), Vec<Span>> = Default::default();
+        for site in sites.all().iter().filter(|_| !on_receivers.is_empty()) {
+            let call = &self.refs[site.ref_idx];
+            let (Some(&name), Some(receiver)) = (on_receivers.get(call.target_name.as_str()), site.receiver) else { continue };
+            if let Ok(written) = receiver.utf8_text(self.source) {
+                calls.entry((name, written)).or_default().push(call.span);
+            }
+        }
+        let settle = |PendingNameGuard { name, on, region, exit }: &PendingNameGuard| {
+            let on = match on {
+                Holder::Package(package) => GuardedOn::Package(package.clone()),
+                Holder::Receiver(written) => {
+                    let held = calls.get(&(name.as_str(), written.as_str()))?.iter().copied().filter(|c| region.contains(c));
+                    GuardedOn::Calls(held.collect())
+                }
+            };
+            Some(NameGuard { name: name.clone(), on, region: *region, exit: *exit })
+        };
+        pending.iter().filter_map(settle).collect()
+    }
+
+    /// Past `construct`, a name its test says exists where no arm of it ran
+    /// (`return unless defined &f;`) is known to exist where `arm` does not
+    /// come back.
+    fn guard_names_past(&mut self, construct: Node<'a>, arm: Node<'a>, facts: &[Proven<'a>]) {
+        let last = if arm.is(Kind::Block) { super::control::statements_of(arm).pop() } else { Some(arm) };
+        let Some(exit) = last.and_then(|n| self.statement_call(n)) else { return };
+        let region = Span { start: construct.end_position(), end: self.scopes[self.current_scope().0 as usize].span.end };
+        for proven in facts {
+            if let NarrowSubject::Named(name, on) = &proven.subject {
+                self.name_guards.push(PendingNameGuard { name: name.clone(), on: on.clone(), region, exit: Some(node_to_span(exit)) });
+            }
+        }
+    }
+
     fn seed_joins(&mut self, construct: Node<'a>, asserts: bool, subjects: Vec<NarrowSubject>) {
         let mut places: Vec<(Place, Vec<String>)> = Vec::new();
         let mut seen = std::collections::HashSet::new();
@@ -1312,13 +1425,14 @@ impl<'a> Builder<'a> {
         let mut literals = Vec::new();
         guard_literals(self, condition, &mut literals);
         for (fact, literal) in literals {
+            let Some(subject) = fact.subject.subject() else { continue };
             let predicate = match &fact.op {
                 NarrowOp::To(ty) => GuardPredicate::is_type(ty.clone(), ClassTest::InstanceOf),
                 NarrowOp::Exactly(ty) => GuardPredicate::is_type(ty.clone(), ClassTest::Exactly),
                 NarrowOp::Defined { .. } => GuardPredicate::Defined,
                 // What it proves is a fold answer; D3/D4 read the prior
                 // type at the guard, which a tag guard has no subject for.
-                NarrowOp::TagEq(_) | NarrowOp::Constrained { .. } => continue,
+                NarrowOp::TagEq(_) | NarrowOp::Constrained { .. } | NarrowOp::Exists => continue,
                 // A truth or `blessed` test is no definedness test: `if
                 // ($n)` on a number always defined still decides something.
                 NarrowOp::ImpliesDefined { .. } | NarrowOp::Refers { .. } | NarrowOp::Refuses { .. } | NarrowOp::Every { .. } => continue,
@@ -1333,7 +1447,7 @@ impl<'a> Builder<'a> {
                 }
             };
             self.guard_sites.push(GuardSite {
-                subject: fact.subject.subject().clone(),
+                subject: subject.clone(),
                 spelling: fact.subject.spelling().to_string(),
                 scope,
                 predicate,
@@ -1377,7 +1491,9 @@ impl<'a> Builder<'a> {
             return;
         }
         let of = node_to_span(postfix);
-        for proven in facts_for_region(self, condition, !runs_when_true) {
+        let untaken = facts_for_region(self, condition, !runs_when_true);
+        self.guard_names_past(postfix, modified, &untaken);
+        for proven in untaken {
             subjects.push(proven.subject.clone());
             self.prove_untaken(proven, of);
         }
@@ -1460,6 +1576,7 @@ impl<'a> Builder<'a> {
                 true => facts_for_region(self, operand, !holds),
                 false => refused_in(refused.clone(), left),
             };
+            self.guard_names_past(node, right, &proved);
             let mut subjects = Vec::new();
             for proven in proved {
                 subjects.push(proven.subject.clone());
@@ -1651,6 +1768,10 @@ impl<'a> Builder<'a> {
     /// truncated at the subject's first disturbance (`proved_region`). A `defined` region's value is the
     /// subject's `read` in the guard, so that read carries its witness.
     fn emit_narrowing_fact(&mut self, proven: Proven<'a>, region: Span) {
+        if let NarrowSubject::Named(name, on) = proven.subject {
+            self.name_guards.push(PendingNameGuard { name, on, region, exit: None });
+            return;
+        }
         let Proven { subject, op, since, held, .. } = self.with_subject_read(proven);
         self.emit_region_fact(&subject, RegionFact::Guard { op, since, held }, region);
     }
@@ -1765,7 +1886,7 @@ impl<'a> Builder<'a> {
             .iter()
             .filter_map(|pn| match &pn.subject {
                 NarrowSubject::Place { place, .. } => Some(place),
-                NarrowSubject::TagOf(_) => None,
+                NarrowSubject::TagOf(_) | NarrowSubject::Named(..) => None,
             })
             .chain(joined)
             .filter(|place| !place.is_variable())
@@ -1821,7 +1942,7 @@ impl<'a> Builder<'a> {
                 }
             };
             for region in held {
-                let subject = pn.subject.subject().clone();
+                let subject = place.clone();
                 if subject.is_variable() && matches!(pn.fact, RegionFact::Guard { op: NarrowOp::Defined { .. } | NarrowOp::ImpliesDefined { .. }, .. }) {
                     self.partition_guards.push((subject.clone(), region));
                 }
