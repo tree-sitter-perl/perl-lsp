@@ -1365,7 +1365,7 @@ fn test_no_numeric_on_array_variable() {
     // its bare declaration states.
     let fa = build_fa("my @arr;\nmy $n = @arr + 1;\nmy $z;");
     let ty = fa.inferred_type_via_bag("@arr", Point::new(2, 0));
-    let empty = InferredType::Sequence(crate::model::file_analysis::Seq::new(Vec::new(), Vec::new(), Vec::new(), ListForm::Values));
+    let empty = InferredType::Sequence(crate::model::file_analysis::Seq::new(Vec::new(), Vec::new(), ListForm::Values));
     assert_eq!(ty, Some(empty), "@arr should not get Numeric constraint");
 }
 

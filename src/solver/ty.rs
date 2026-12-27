@@ -17,8 +17,8 @@ pub enum Ty {
     Class(String),
     /// keys in key order; `None` = a proven key nothing types.
     Hash { form: u8, keys: Vec<(String, Option<Ty>)>, rest: Option<(Box<Ty>, Box<Ty>)> },
-    /// slots = prefix ++ rest group ++ suffix; layout None = exact.
-    Seq { form: u8, slots: Vec<Ty>, layout: Option<(u32, u32)> },
+    /// slots = prefix ++ a group of `rest` slots, 0 = exact.
+    Seq { form: u8, slots: Vec<Ty>, rest: u32 },
     Optional(Box<Ty>),
     Hopefully(Box<Ty>),
     Open(Box<Ty>),
@@ -172,6 +172,15 @@ pub fn expand_shared(v: &Value) -> Result<Value, TyErr> {
     top(v)
 }
 
+/// How many of a written list's last slots repeat: a number, or `null` for
+/// none. Refused when it is missing or past the slots, never read as exact.
+pub fn rest_of(list: &Value, slots: usize) -> Result<u32, TyErr> {
+    match &list["rest"] {
+        Value::Null if list.get("rest").is_some() => Ok(0),
+        r => r.as_u64().filter(|r| (1..=slots as u64).contains(r)).map(|r| r as u32).ok_or_else(|| TyErr(format!("the rest of {list}"))),
+    }
+}
+
 fn list(v: &Value) -> Result<&Vec<Value>, TyErr> {
     v.as_array().ok_or_else(|| TyErr(format!("expected a list, got {v}")))
 }
@@ -218,15 +227,8 @@ impl Ty {
                     "Sequence" => {
                         let form = x["form"].as_u64().unwrap_or(0) as u8;
                         let slots = list(&x["slots"])?.iter().map(Ty::from_json).collect::<Result<Vec<_>, _>>()?;
-                        let layout = match &x["layout"] {
-                            Value::Array(a) if a.len() == 2 => {
-                                let (r, s) = (a[0].as_u64().unwrap_or(0) as u32, a[1].as_u64().unwrap_or(0) as u32);
-                                // As the engine reads a layout: past its slots is exact.
-                                (r > 0 && (r + s) as usize <= slots.len()).then_some((r, s))
-                            }
-                            _ => None,
-                        };
-                        Ok(Ty::Seq { form, slots, layout })
+                        let rest = rest_of(x, slots.len())?;
+                        Ok(Ty::Seq { form, slots, rest })
                     }
                     "Optional" => Ok(Ty::Optional(Box::new(Ty::from_json(x)?))),
                     "Hopefully" => Ok(Ty::Hopefully(Box::new(Ty::from_json(x)?))),
@@ -270,12 +272,9 @@ impl Ty {
                 };
                 json!({ "HashWithKeys": { "form": form, "keys": { "Def": ks }, "rest": rest } })
             }
-            Ty::Seq { form, slots, layout } => {
-                let layout = match layout {
-                    None => Value::Null,
-                    Some((r, s)) => json!([r, s]),
-                };
-                json!({ "Sequence": { "form": form, "layout": layout, "slots": { "Def": slots.iter().map(|t| t.to_json_named(names)).collect::<Vec<_>>() } } })
+            Ty::Seq { form, slots, rest } => {
+                let rest = (*rest > 0).then_some(rest);
+                json!({ "Sequence": { "form": form, "rest": rest, "slots": { "Def": slots.iter().map(|t| t.to_json_named(names)).collect::<Vec<_>>() } } })
             }
             Ty::Optional(t) => json!({ "Optional": t.to_json_named(names) }),
             Ty::Hopefully(t) => json!({ "Hopefully": t.to_json_named(names) }),
@@ -319,19 +318,19 @@ impl std::fmt::Display for Ty {
                 }
                 write!(f, "}}")
             }
-            Ty::Seq { form, slots, layout } => {
+            Ty::Seq { form, slots, rest } => {
                 write!(f, "{}[", if *form == 1 { "@" } else { "" })?;
                 let n = slots.len();
-                let (r, s) = layout.map(|(r, s)| (r as usize, s as usize)).unwrap_or((0, 0));
+                let r = *rest as usize;
                 for (i, t) in slots.iter().enumerate() {
                     if i > 0 {
                         write!(f, ", ")?;
                     }
-                    if r > 0 && i == n - r - s {
+                    if r > 0 && i == n - r {
                         write!(f, "(")?;
                     }
                     write!(f, "{t}")?;
-                    if r > 0 && i == n - s - 1 {
+                    if r > 0 && i == n - 1 {
                         write!(f, ")*")?;
                     }
                 }
@@ -368,7 +367,7 @@ mod tests {
 
     #[test]
     fn roundtrips_engine_json() {
-        let raw: Value = serde_json::from_str(r#"{"HashWithKeys": {"form": 0, "keys": {"Def": [["kids", {"Hopefully": {"Rec": {"defs": {"Def": [{"Sequence": {"form": 0, "layout": null, "slots": {"Def": [{"RecVar": 1}]}}}, {"HashWithKeys": {"form": 0, "keys": {"Def": [["kids", {"Hopefully": {"RecVar": 0}}], ["leaf", {"Hopefully": "Numeric"}]]}, "rest": null}}]}, "names": {"Def": [null, null]}, "root": 0}}}], ["leaf", {"Hopefully": "Numeric"}]]}, "rest": null}}"#).unwrap();
+        let raw: Value = serde_json::from_str(r#"{"HashWithKeys": {"form": 0, "keys": {"Def": [["kids", {"Hopefully": {"Rec": {"defs": {"Def": [{"Sequence": {"form": 0, "rest": null, "slots": {"Def": [{"RecVar": 1}]}}}, {"HashWithKeys": {"form": 0, "keys": {"Def": [["kids", {"Hopefully": {"RecVar": 0}}], ["leaf", {"Hopefully": "Numeric"}]]}, "rest": null}}]}, "names": {"Def": [null, null]}, "root": 0}}}], ["leaf", {"Hopefully": "Numeric"}]]}, "rest": null}}"#).unwrap();
         let t = Ty::parse(&raw).unwrap();
         let back = Ty::parse(&t.to_json()).unwrap();
         assert_eq!(t, back);
@@ -376,7 +375,7 @@ mod tests {
 
     #[test]
     fn expands_refs() {
-        let raw: Value = serde_json::from_str(r#"{"Sequence": {"form": 0, "layout": null, "slots": {"Def": [{"HashWithKeys": {"form": 0, "keys": {"Def": [["a", "Numeric"]]}, "rest": null}}, {"HashWithKeys": {"form": 0, "keys": {"Ref": 0}, "rest": null}}]}}}"#).unwrap();
+        let raw: Value = serde_json::from_str(r#"{"Sequence": {"form": 0, "rest": null, "slots": {"Def": [{"HashWithKeys": {"form": 0, "keys": {"Def": [["a", "Numeric"]]}, "rest": null}}, {"HashWithKeys": {"form": 0, "keys": {"Ref": 0}, "rest": null}}]}}}"#).unwrap();
         let t = Ty::parse(&raw).unwrap();
         match t {
             Ty::Seq { slots, .. } => assert_eq!(slots[0], slots[1]),
@@ -416,7 +415,7 @@ impl Ty {
                     keys: keys.into_iter().map(|(k, t)| (k, t.map(|t| hope_backs(t, which)))).collect(),
                     rest: rest.map(|(k, v)| (b(k), b(v))),
                 },
-                Ty::Seq { form, slots, layout } => Ty::Seq { form, slots: slots.into_iter().map(|t| hope_backs(t, which)).collect(), layout },
+                Ty::Seq { form, slots, rest } => Ty::Seq { form, slots: slots.into_iter().map(|t| hope_backs(t, which)).collect(), rest },
                 Ty::Optional(t) => Ty::Optional(b(t)),
                 Ty::Hopefully(t) => Ty::Hopefully(b(t)),
                 Ty::Open(t) => Ty::Open(b(t)),
@@ -431,7 +430,7 @@ impl Ty {
                 keys: keys.into_iter().map(|(k, t)| (k, t.map(Ty::hope_outermost))).collect(),
                 rest: rest.map(|(k, v)| (b(k), b(v))),
             },
-            Ty::Seq { form, slots, layout } => Ty::Seq { form, slots: slots.into_iter().map(Ty::hope_outermost).collect(), layout },
+            Ty::Seq { form, slots, rest } => Ty::Seq { form, slots: slots.into_iter().map(Ty::hope_outermost).collect(), rest },
             Ty::Optional(t) => Ty::Optional(b(t)),
             Ty::Open(t) => Ty::Open(b(t)),
             // a slot hoped and never written (`{ a: ~never }`) is a key that
@@ -487,7 +486,7 @@ impl Ty {
                 keys: keys.into_iter().map(|(k, t)| (k, t.map(Ty::engine_top))).collect(),
                 rest: rest.map(|(k, v)| (b(k), b(v))),
             },
-            Ty::Seq { form, slots, layout } => Ty::Seq { form, slots: slots.into_iter().map(Ty::engine_top).collect(), layout },
+            Ty::Seq { form, slots, rest } => Ty::Seq { form, slots: slots.into_iter().map(Ty::engine_top).collect(), rest },
             Ty::Optional(t) => Ty::Optional(b(t)),
             Ty::Hopefully(t) => Ty::Hopefully(b(t)),
             Ty::Open(t) => Ty::Open(b(t)),
@@ -516,7 +515,7 @@ impl Ty {
                 keys: keys.into_iter().map(|(k, t)| (k, t.map(|t| t.settled(rules)))).collect(),
                 rest: rest.map(|(k, v)| (b(k), b(v))),
             },
-            Ty::Seq { form, slots, layout } => Ty::Seq { form, slots: slots.into_iter().map(|t| t.settled(rules)).collect(), layout },
+            Ty::Seq { form, slots, rest } => Ty::Seq { form, slots: slots.into_iter().map(|t| t.settled(rules)).collect(), rest },
             Ty::Optional(t) => Ty::Optional(b(t)),
             Ty::Hopefully(t) => Ty::Hopefully(b(t)),
             Ty::Open(t) => Ty::Open(b(t)),

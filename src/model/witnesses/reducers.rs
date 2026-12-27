@@ -736,7 +736,7 @@ impl CallArgs {
                 }
                 let slots = places.iter().skip(*from as usize).cloned().map(Held::new).collect();
                 let rest = if self.whole() { Vec::new() } else { vec![Held::new(InferredType::Unknown)] };
-                Given::Value(Seq::new(slots, rest, Vec::new(), ListForm::Ref).into_value())
+                Given::Value(Seq::new(slots, rest, ListForm::Ref).into_value())
             }
             Takes::Names { but } => {
                 let keys = self.by_name().filter(|(k, _)| !but.iter().any(|b| b == k)).map(|(k, t)| (k.to_string(), Some(Held::new(t.clone())))).collect();

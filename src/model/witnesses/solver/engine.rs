@@ -2474,7 +2474,7 @@ pub fn list_term(
     match op {
         ListOp::Map => {
             let pass = pass.map_or(InferredType::Unknown, values);
-            InferredType::Sequence(Seq::new(vec![Held::new(values(source))], vec![Held::new(pass)], vec![], ListForm::Ref))
+            InferredType::Sequence(Seq::new(vec![Held::new(values(source))], vec![Held::new(pass)], ListForm::Ref))
         }
         ListOp::Keys | ListOp::Values | ListOp::Each | ListOp::EachPair => source.0,
         ListOp::Grep | ListOp::Sort | ListOp::Reverse | ListOp::Repeat(_) => values(source),
@@ -2780,7 +2780,7 @@ mod tests {
     /// or the string: the least solution, not a depth the rounds stopped at.
     #[test]
     fn a_frame_holding_itself_solves_to_its_least_value() {
-        let t = ty(json!({ "Union": ["String", { "Sequence": { "form": 0, "layout": null, "slots": { "Def": [hold(7)] } } }] }));
+        let t = ty(json!({ "Union": ["String", { "Sequence": { "form": 0, "rest": null, "slots": { "Def": [hold(7)] } } }] }));
         let out = solve_frames(&[Equation { name: 7, term: EqTerm::Body(&t) }], &crate::model::file_analysis::Unordered).expect("spelled");
         let (name, v) = &out[0];
         assert_eq!(*name, 7);

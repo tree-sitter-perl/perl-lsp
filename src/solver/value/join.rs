@@ -11,7 +11,7 @@ use crate::util::stack::with_stack_headroom;
 
 /// What [`Value::holds_never_part`] found of each shared list it walked, by
 /// the list and the layout it was read through.
-type NeverParts = crate::solver::HashMap<(usize, u32, u32), bool>;
+type NeverParts = crate::solver::HashMap<(usize, u32), bool>;
 
 /// Where a list ends early: its first slot that may be missing and holds
 /// nothing (`Seq::new`).
@@ -40,104 +40,53 @@ impl<K: Kinds> v::Seq<K> {
     /// An exact tuple of `slots`.
     pub fn tuple(slots: v::SharedSeq<K>, form: ListForm) -> v::Seq<K> {
         match absent_at(&slots) {
-            Some(i) => v::Seq { slots: v::SharedSeq::new(slots[..i].to_vec()), rest: 0, suffix: 0, form },
-            None => v::Seq { slots, rest: 0, suffix: 0, form },
+            Some(i) => v::Seq { slots: v::SharedSeq::new(slots[..i].to_vec()), rest: 0, form },
+            None => v::Seq { slots, rest: 0, form },
         }
     }
 
-    /// A prefix, a rest group (empty for none) and a suffix.
+    /// A prefix and a rest group (empty for none).
     ///
     /// A slot that may be missing and holds nothing is missing, and a list
     /// is contiguous, so the list ends there: in the prefix, it and every
     /// slot after it go; in the rest group, no lap is whole, so the list is
     /// the prefix and at most the group's slots before it (each maybe
-    /// missing); in the suffix, it and the suffix after it go.
-    pub fn new(prefix: Vec<v::Held<K>>, rest: Vec<v::Held<K>>, suffix: Vec<v::Held<K>>, form: ListForm) -> v::Seq<K> {
+    /// missing).
+    pub fn new(mut prefix: Vec<v::Held<K>>, rest: Vec<v::Held<K>>, form: ListForm) -> v::Seq<K> {
         if let Some(i) = absent_at(&prefix) {
-            let mut prefix = prefix;
             prefix.truncate(i);
-            return v::Seq::new(prefix, Vec::new(), Vec::new(), form);
+            return v::Seq { slots: v::SharedSeq::new(prefix), rest: 0, form };
         }
         if let Some(j) = absent_at(&rest) {
             let lap = rest.into_iter().take(j).map(|h| h.hoped(true));
-            return v::Seq::new(prefix.into_iter().chain(lap).collect(), Vec::new(), Vec::new(), form);
-        }
-        if let Some(k) = absent_at(&suffix) {
-            let mut suffix = suffix;
-            suffix.truncate(k);
-            return v::Seq::new(prefix, rest, suffix, form);
-        }
-        // With no rest the length is exact and every slot is the prefix:
-        // one layout per list, so a read or edit from the front finds them.
-        if rest.is_empty() {
-            let slots = prefix.into_iter().chain(suffix).collect::<Vec<_>>();
-            return v::Seq { slots: v::SharedSeq::new(slots), rest: 0, suffix: 0, form };
-        }
-        if !suffix.is_empty() {
-            let h = crate::solver::graph::suffix_period(rest.len() as u32, suffix.len() as u32);
-            return v::Seq::folded(prefix, &rest.into_iter().chain(suffix).collect::<Vec<_>>(), h, form);
+            // hoped for, a slot of the lap that holds nothing is missing too
+            return v::Seq::new(prefix.into_iter().chain(lap).collect(), Vec::new(), form);
         }
         let r = rest.len() as u32;
-        let slots = prefix.into_iter().chain(rest).collect::<Vec<_>>();
-        v::Seq { slots: v::SharedSeq::new(slots), rest: r, suffix: 0, form }
+        prefix.extend(rest);
+        v::Seq { slots: v::SharedSeq::new(prefix), rest: r, form }
     }
 
-    /// An open list keeps a prefix and a repeated part, no suffix: what
-    /// follows the prefix is a group of `period` slots, each any of the
-    /// `tail`'s a lap apart (the solver's rule, `Core::folded`).
-    fn folded(prefix: Vec<v::Held<K>>, tail: &[v::Held<K>], period: u32, form: ListForm) -> v::Seq<K> {
-        let period = period as usize;
-        let lap = (0..period).map(|k| {
-            let one = tail
-                .iter()
-                .skip(k)
-                .step_by(period)
-                .map(|h| h.open().into_owned())
-                .reduce(|a, b| join(&a, &b, &Unordered))
-                .expect("an open list repeats a slot");
-            v::Held::new(one)
-        });
-        let slots = prefix.into_iter().chain(lap).collect::<Vec<_>>();
-        v::Seq { slots: v::SharedSeq::new(slots), rest: period as u32, suffix: 0, form }
-    }
-
-    /// `slots` laid out as a group of `rest` slots and `suffix` slots after
-    /// it, the rest the prefix: for a walker that made the slots of a
-    /// layout it knows (an escape's opening, kept once per allocation).
-    pub fn laid_out(slots: v::SharedSeq<K>, rest: u32, suffix: u32, form: ListForm) -> v::Seq<K> {
-        debug_assert!((rest + suffix) as usize <= slots.len() && (rest > 0 || suffix == 0));
+    /// `slots` laid out as a prefix and a group of `rest` slots: for a walker
+    /// that made the slots of a layout it knows (an escape's opening, kept
+    /// once per allocation).
+    pub fn laid_out(slots: v::SharedSeq<K>, rest: u32, form: ListForm) -> v::Seq<K> {
+        debug_assert!(rest as usize <= slots.len());
         if absent_at(&slots).is_some() {
-            return v::Seq::split(&slots, rest, suffix, form);
+            let (prefix, group) = slots.split_at(slots.len() - rest as usize);
+            return v::Seq::new(prefix.to_vec(), group.to_vec(), form);
         }
-        if suffix > 0 {
-            let p = slots.len() - (rest + suffix) as usize;
-            return v::Seq::folded(slots[..p].to_vec(), &slots[p..], crate::solver::graph::suffix_period(rest, suffix), form);
-        }
-        v::Seq { slots, rest, suffix, form }
+        v::Seq { slots, rest, form }
     }
 
-    /// The value this sequence's layout over other slots is, in the same
-    /// order. The rest group and the suffix are counted from the end, so what
-    /// more or less there is stands in the prefix.
+    /// The value this sequence's rest group over other slots is, in the same
+    /// order. The group is counted from the end, so what more or less there is
+    /// stands in the prefix.
     pub fn with_slots(&self, slots: v::SharedSeq<K>) -> Value<K> {
-        debug_assert!(slots.len() >= (self.rest + self.suffix) as usize);
-        if absent_at(&slots).is_some() {
-            return v::Seq::split(&slots, self.rest, self.suffix, self.form).into_value();
-        }
-        v::Seq { slots, rest: self.rest, suffix: self.suffix, form: self.form }.into_value()
+        v::Seq::laid_out(slots, self.rest, self.form).into_value()
     }
 
-    /// `slots` read as a prefix, a `rest` group and a `suffix`, through
-    /// [`Seq::new`].
-    fn split(slots: &[v::Held<K>], rest: u32, suffix: u32, form: ListForm) -> v::Seq<K> {
-        let (n, r, x) = (slots.len(), rest as usize, suffix as usize);
-        let p = if r == 0 { n } else { n - r - x };
-        let (prefix, tail) = slots.split_at(p);
-        let (group, suffix) = tail.split_at(if r == 0 { 0 } else { r });
-        v::Seq::new(prefix.to_vec(), group.to_vec(), suffix.to_vec(), form)
-    }
-
-    /// Every slot: prefix, rest group, suffix.
+    /// Every slot: prefix, then rest group.
     pub fn slots(&self) -> &v::SharedSeq<K> {
         &self.slots
     }
@@ -147,17 +96,12 @@ impl<K: Kinds> v::Seq<K> {
     }
 
     pub fn prefix(&self) -> &[v::Held<K>] {
-        &self.slots[..self.slots.len() - (self.rest + self.suffix) as usize]
+        &self.slots[..self.slots.len() - self.rest as usize]
     }
 
     /// The group the rest repeats; empty when the length is exact.
     pub fn rest(&self) -> &[v::Held<K>] {
-        let end = self.slots.len() - self.suffix as usize;
-        &self.slots[end - self.rest as usize..end]
-    }
-
-    pub fn suffix(&self) -> &[v::Held<K>] {
-        &self.slots[self.slots.len() - self.suffix as usize..]
+        &self.slots[self.slots.len() - self.rest as usize..]
     }
 
     /// No rest group: the length is the slot count.
@@ -967,7 +911,7 @@ impl<K: Kinds> Value<K> {
         fn strict<K: Kinds>(h: &v::Held<K>, seen: &mut NeverParts) -> bool {
             !h.is_hoped() && (h.term().is_never() || h.term().never_part_in(seen))
         }
-        fn once(nests: bool, list: (usize, u32, u32), seen: &mut NeverParts, find: impl FnOnce(&mut NeverParts) -> bool) -> bool {
+        fn once(nests: bool, list: (usize, u32), seen: &mut NeverParts, find: impl FnOnce(&mut NeverParts) -> bool) -> bool {
             if !nests {
                 return find(seen);
             }
@@ -979,11 +923,11 @@ impl<K: Kinds> Value<K> {
             found
         }
         with_stack_headroom(|| match self {
-            Value::HashWithKeys { keys, .. } => once(keys.nests(), (keys.addr(), 0, 0), seen, |seen| {
+            Value::HashWithKeys { keys, .. } => once(keys.nests(), (keys.addr(), 0), seen, |seen| {
                 keys.iter().any(|(_, v)| v.as_ref().is_some_and(|v| strict(v, seen)))
             }),
-            Value::Sequence(s) => once(s.slots().nests(), (s.slots().addr(), s.rest, s.suffix), seen, |seen| {
-                s.prefix().iter().chain(s.suffix()).any(|v| strict(v, seen))
+            Value::Sequence(s) => once(s.slots().nests(), (s.slots().addr(), s.rest), seen, |seen| {
+                s.prefix().iter().any(|v| strict(v, seen))
             }),
             Value::Union(arms) => arms.iter().all(|a| a.never_part_in(seen)),
             _ => false,
@@ -1693,7 +1637,7 @@ pub(super) fn one_list<K: Kinds>(lists: Vec<v::Seq<K>>, order: &dyn TypeOrder) -
     super::store::charge(&asked, one.as_ref());
     match one {
         Some(Value::Sequence(one)) => one,
-        _ => v::Seq::new(Vec::new(), vec![v::Held::new(Value::Unknown)], Vec::new(), ListForm::Values),
+        _ => v::Seq::new(Vec::new(), vec![v::Held::new(Value::Unknown)], ListForm::Values),
     }
 }
 

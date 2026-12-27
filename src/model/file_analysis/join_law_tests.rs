@@ -118,7 +118,7 @@ fn value(rng: &mut Rng, depth: usize, recs: &[InferredType], order: &dyn TypeOrd
         3..=5 => {
             let mut part = |n: usize| (0..rng.below(n)).map(|_| held(rng, depth - 1, recs, order)).collect::<Vec<_>>();
             let (prefix, rest) = (part(3), part(3));
-            built(T::Sequence(Seq::new(prefix, rest, Vec::new(), form(rng))), order)
+            built(T::Sequence(Seq::new(prefix, rest, form(rng))), order)
         }
         // Past the cap as often as under it.
         6..=7 => {
@@ -351,8 +351,8 @@ fn a_value_joined_with_itself_is_built_as_beside_another() {
         (missing.clone(), hash::<T>(vec![])),
         (hash(vec![("in", missing.clone())]), hash(vec![("in", hash::<T>(vec![]))])),
         (
-            T::Sequence(Seq::new(vec![Held::new(T::String)], vec![never()], vec![], ListForm::Ref)),
-            T::Sequence(Seq::new(vec![Held::new(T::String)], vec![], vec![], ListForm::Ref)),
+            T::Sequence(Seq::new(vec![Held::new(T::String)], vec![never()], ListForm::Ref)),
+            T::Sequence(Seq::new(vec![Held::new(T::String)], vec![], ListForm::Ref)),
         ),
         (hash(vec![("in", hash(vec![("d", T::Never)]))]), T::Never),
     ] {
@@ -397,7 +397,7 @@ fn a_write_to_a_joined_hash_replaces_its_number_key() {
 #[test]
 fn a_union_is_one_value_in_whatever_order_its_arms_were_given() {
     use InferredType as T;
-    let list = T::Sequence(Seq::new(vec![], vec![Held::new(T::String)], vec![], ListForm::Ref));
+    let list = T::Sequence(Seq::new(vec![], vec![Held::new(T::String)], ListForm::Ref));
     let arms = [T::Numeric, T::ClassName("A".into()), hash(vec![("a", T::String)]), list];
     let written = arms.to_vec();
     let shown = |t: &T| match t {
@@ -507,7 +507,7 @@ fn writes_laid_are_monotone(name: &str, order: &dyn TypeOrder) {
     // `A|C` with `C` an `A` is `A`, however the value came to spell it.
     fn norm(t: &InferredType, reading: Reading, order: &dyn TypeOrder) -> InferredType {
         let mut pre = |t: &InferredType| match t {
-            InferredType::ArrayRef => Some(InferredType::Sequence(Seq::new(vec![], vec![Held::new(InferredType::Unknown)], vec![], ListForm::Ref))),
+            InferredType::ArrayRef => Some(InferredType::Sequence(Seq::new(vec![], vec![Held::new(InferredType::Unknown)], ListForm::Ref))),
             InferredType::HashWithKeys { keys, rest: Some(rest), form: ListForm::Ref } if keys.is_empty() && *rest == KeyRest::unknown() => Some(InferredType::HashRef),
             InferredType::Open(_) if reading == Reading::Meanings => Some(InferredType::Unknown),
             // On meanings `HashRef` is a reference to any hash, so it stands
@@ -784,6 +784,18 @@ fn reads_are_monotone(rounds: usize, seed: u64) {
     }
 }
 
+/// A group that can never repeat whole gives at most the values before the
+/// slot that is missing, and one of those that holds nothing is missing too.
+#[test]
+fn a_group_cut_at_its_missing_slot_holds_no_slot_without_a_value() {
+    use InferredType as T;
+    let group = |held: T| vec![Held::new(held), Held::new(T::Hopefully(Box::new(T::Never)))];
+    let list = |rest| Seq::new(vec![Held::new(T::Numeric)], rest, ListForm::Values);
+    let exact = |slots: Vec<T>| Seq::tuple(SharedSeq::new(slots.into_iter().map(Held::new).collect()), ListForm::Values);
+    assert_eq!(list(group(T::Never)), exact(vec![T::Numeric]));
+    assert_eq!(list(group(T::String)), exact(vec![T::Numeric, T::Hopefully(Box::new(T::String))]));
+}
+
 /// What follows a repeated group folds into it position by position: pairs
 /// before pairs, turned round, are pairs, so a list that says no more than
 /// that has nothing the narrower one lacks.
@@ -794,13 +806,12 @@ fn a_reversed_list_of_pairs_is_pairs() {
     use crate::model::witnesses::ProjectionStep as P;
     use InferredType as T;
     let held = |ts: [T; 2]| ts.map(Held::new).to_vec();
-    let list = |prefix, rest, suffix| T::Sequence(Seq::new(prefix, rest, suffix, ListForm::Values));
-    let pairs = list(held([T::String, T::Numeric]), held([T::Bool, T::Regexp]), vec![]);
+    let list = |prefix, rest| T::Sequence(Seq::new(prefix, rest, ListForm::Values));
+    let pairs = list(held([T::String, T::Numeric]), held([T::Bool, T::Regexp]));
     let back = read_closed(&pairs, &P::List(ListOp::Reverse), &Unordered).unwrap();
     let either = |a: T, b: T| join(&a, &b, &Unordered);
     let turned = held([either(T::Regexp, T::Numeric), either(T::Bool, T::String)]);
-    assert_eq!(back, list(vec![], turned.clone(), vec![]));
-    assert_eq!(list(vec![], held([T::Regexp, T::Bool]), held([T::Numeric, T::String])), back, "spelled with the suffix");
+    assert_eq!(back, list(vec![], turned));
 }
 
 /// A loop over a hash binds what each key holds, however many there are.
@@ -964,7 +975,7 @@ fn a_long_list_keeps_its_group_in_step() {
     use InferredType as T;
     let held = |ts: Vec<T>| ts.into_iter().map(Held::new).collect::<Vec<_>>();
     let pairs = |n: usize| [T::String, T::Numeric].into_iter().cycle().take(n).collect::<Vec<_>>();
-    let entry = T::Sequence(Seq::new(held(pairs(66)), held(pairs(2)), vec![], ListForm::Values));
+    let entry = T::Sequence(Seq::new(held(pairs(66)), held(pairs(2)), ListForm::Values));
     let entries = vec![(T::Bool, EntryGives::One), (entry, crate::model::file_analysis::EntryGives::List)];
     let T::Sequence(list) = InferredType::listed(entries, ListForm::Ref, &Unordered) else { panic!("a list") };
     assert_eq!(list.prefix(), held([vec![T::Bool], pairs(64)].concat()));
@@ -1003,7 +1014,7 @@ fn a_name_filled_in_inside_a_recursion_joins_as_if_it_had_been_there() {
     let order: &dyn TypeOrder = &Classes;
     let (hole, me) = (T::pending(77), T::pending(78));
     let class = |s: &str| T::ClassName(s.into());
-    let list = |rest: Vec<T>| T::Sequence(Seq::new(vec![], rest.into_iter().map(Held::new).collect(), vec![], ListForm::Ref));
+    let list = |rest: Vec<T>| T::Sequence(Seq::new(vec![], rest.into_iter().map(Held::new).collect(), ListForm::Ref));
     let hash = |keys: Vec<(&str, T)>| T::HashWithKeys {
         keys: SharedKeys::in_order(keys.into_iter().map(|(k, v)| (k.to_string(), Some(Held::new(v)))).collect()),
         rest: None,

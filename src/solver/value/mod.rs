@@ -102,16 +102,14 @@ impl TryFrom<u8> for ListForm {
 }
 
 /// A positional container: a prefix of slots, then a rest group repeated any
-/// number of times, then a suffix (`docs/adr/sequence-types.md`). The slots
-/// are one shared list, prefix then rest group then suffix, so a walk over a
-/// sequence's slots is one walk over one list. No rest group means the length
-/// is exact.
+/// number of times (`docs/adr/sequence-types.md`). The slots are one shared
+/// list, prefix then rest group, so a walk over a sequence's slots is one walk
+/// over one list. No rest group means the length is exact.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(into = "SeqWire<K>", from = "SeqWire<K>")]
 pub struct Seq<K: Kinds> {
     slots: SharedSeq<K>,
     rest: u32,
-    suffix: u32,
     pub form: ListForm,
 }
 
@@ -120,31 +118,30 @@ pub struct Seq<K: Kinds> {
 #[derive(Serialize, Deserialize)]
 struct SeqWire<K: Kinds> {
     slots: SharedSeq<K>,
-    layout: Option<(u32, u32)>,
+    rest: Option<u32>,
     form: ListForm,
 }
 
 impl<K: Kinds> From<Seq<K>> for SeqWire<K> {
     fn from(s: Seq<K>) -> Self {
-        let layout = (s.rest != 0 || s.suffix != 0).then_some((s.rest, s.suffix));
-        SeqWire { slots: s.slots, layout, form: s.form }
+        SeqWire { slots: s.slots, rest: (s.rest != 0).then_some(s.rest), form: s.form }
     }
 }
 
 impl<K: Kinds> From<SeqWire<K>> for Seq<K> {
     fn from(w: SeqWire<K>) -> Self {
-        Seq::from_wire_parts(w.slots, w.layout, w.form)
+        Seq::from_wire_parts(w.slots, w.rest.unwrap_or(0), w.form)
     }
 }
 
 impl<K: Kinds> Seq<K> {
     /// A sequence as its wire form spells it (`SeqWire`): built as it
     /// stands, no slot read.
-    fn from_wire_parts(slots: SharedSeq<K>, layout: Option<(u32, u32)>, form: ListForm) -> Self {
-        // A layout past its slots is no layout this code wrote: read it exact
+    fn from_wire_parts(slots: SharedSeq<K>, rest: u32, form: ListForm) -> Self {
+        // A rest group past its slots is no layout this code wrote: read it exact
         // rather than slice out of bounds.
-        let (rest, suffix) = layout.filter(|(r, s)| *r > 0 && (*r as usize) + (*s as usize) <= slots.len()).unwrap_or((0, 0));
-        Seq { slots, rest, suffix, form }
+        let rest = if rest as usize <= slots.len() { rest } else { 0 };
+        Seq { slots, rest, form }
     }
 }
 

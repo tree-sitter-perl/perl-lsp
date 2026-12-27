@@ -115,7 +115,7 @@ impl<K: Kinds> Fitting<'_, K> {
                 self.one(&Value::map_of(Value::Numeric, Value::Unknown, ListForm::Ref), b)
             }
             (Value::ArrayRef, Value::Sequence(_)) => {
-                let any = v::Seq::new(Vec::new(), vec![v::Held::raw(Value::Unknown)], Vec::new(), ListForm::Ref);
+                let any = v::Seq::new(Vec::new(), vec![v::Held::raw(Value::Unknown)], ListForm::Ref);
                 self.lists(&any, b)
             }
             // The values of a hash or a list spread out (`%h`, `@a`) are no

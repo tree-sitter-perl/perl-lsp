@@ -467,7 +467,7 @@ fn a_shape_grown_from_a_pass_is_still_the_pass() {
     use crate::model::file_analysis::{Held, ListForm, Seq};
     let values = |slots: &[InferredType]| InferredType::Sequence(Seq::tuple(slots.to_vec().into(), ListForm::Values));
     let one = values(&[InferredType::Numeric]);
-    let any = Seq::new(Vec::new(), vec![Held::new(InferredType::Unknown)], Vec::new(), ListForm::Values);
+    let any = Seq::new(Vec::new(), vec![Held::new(InferredType::Unknown)], ListForm::Values);
     assert_eq!(InferredType::pending(7).spread(&Unordered), Some(any.clone()));
     let unsolved = InferredType::Union(UnionArms::unjoined(vec![one.clone(), InferredType::pending(7)]));
     let spread = unsolved.spread(&Unordered).expect("an arm that may be a list spreads");
@@ -767,7 +767,7 @@ fn a_slot_joined_with_a_value_the_lattice_supplies_stays_in_the_graph() {
         form: ListForm::Ref,
     };
     let each = InferredType::Union(UnionArms::unjoined(vec![hash, InferredType::pending(7)]));
-    let body = InferredType::Sequence(Seq::new(vec![], vec![Held::new(each)], vec![], ListForm::Ref));
+    let body = InferredType::Sequence(Seq::new(vec![], vec![Held::new(each)], ListForm::Ref));
     let php = LatticeRules::new(&[Subsumption::ListIntoMap]);
     let closed = close_pass(7, Some(&body), &[], &Default::default(), &php).value.expect("closed");
     assert!(!closed.names_a_pass(), "{closed:?}");

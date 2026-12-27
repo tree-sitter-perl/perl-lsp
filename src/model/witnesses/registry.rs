@@ -4408,7 +4408,6 @@ fn passed_window(
         crate::model::file_analysis::Seq::new(
             past.prefix().to_vec(),
             vec![crate::model::file_analysis::Held::new(InferredType::Unknown)],
-            Vec::new(),
             crate::model::file_analysis::ListForm::Values,
         )
     };
@@ -8457,7 +8456,7 @@ impl ReducerRegistry {
                                     rest: Some(KeyRest { key: Held::new(part(key).unwrap_or(InferredType::Unknown)), value }),
                                     form: *form,
                                 },
-                                None => Seq::new(Vec::new(), vec![value], Vec::new(), *form).into_value(),
+                                None => Seq::new(Vec::new(), vec![value], *form).into_value(),
                             })
                         }
                         super::Composite::Transform { source, op, pass } => {
