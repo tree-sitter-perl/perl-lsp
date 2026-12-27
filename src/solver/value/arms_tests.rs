@@ -39,7 +39,7 @@ fn invocant(c: &str) -> InferredType {
 /// What `ref $x` gives at a site of its own, naming `class` where it knows one.
 fn tag(row: usize, class: Option<&str>) -> InferredType {
     let p = tree_sitter::Point { row, column: 0 };
-    InferredType::RefTagOf { subject: None, site: Span { start: p, end: p }, via: RefTagFn::Ref, of: None, names: class.map(|c| Box::new(object(c))) }
+    InferredType::RefTagOf { subject: None, site: crate::model::witnesses::HeldSite::new(crate::model::witnesses::SourceMark::of(b""), Span { start: p, end: p }), via: RefTagFn::Ref, of: None, names: class.map(|c| Box::new(object(c))) }
 }
 
 /// The arms left of `arms`, one join of them all and one step at a time,

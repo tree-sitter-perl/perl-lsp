@@ -1466,9 +1466,7 @@ impl Making {
                     d.clone().new_object().into_iter().for_each(&mut file);
                 }
                 if tag {
-                    let at = tree_sitter::Point::new(0, 0);
-                    let site = crate::model::file_analysis::Span { start: at, end: at };
-                    file(d.ref_tag(crate::model::file_analysis::RefTagFn::Ref, site, None, &crate::model::file_analysis::Unordered));
+                    d.classes_named(&crate::model::file_analysis::Unordered).into_iter().for_each(file);
                 }
             }
         }

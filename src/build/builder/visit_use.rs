@@ -1297,7 +1297,7 @@ impl<'a> Builder<'a> {
                 // `my $cb = sub {...}` needs `coderef_return_edge_for`
                 // to see the (anon) Symbol already in
                 // `anon_sub_symbols`, so the TC for `$cb`
-                // carries `CodeRef { return_edge: Symbol(_) }` —
+                // carries `CodeRef { return_edge: HeldSub(_) }` —
                 // uniform attachment shape with named subs, so
                 // `ReturnExprReducer` claims arity-arm and Receiver-
                 // substitution witnesses through the Symbol
@@ -1624,6 +1624,14 @@ impl<'a> Builder<'a> {
     /// more in reach of `schema()` than a written `sub schema` elsewhere.
     pub(super) fn find_callee_symbol(&self, name: &str, at: Point) -> Option<SymbolId> {
         self.declared_callables(name, at).next().map(|s| s.id)
+    }
+
+    /// What a call of `name` (as written) at `call` runs, once the file's
+    /// declarations are settled.
+    pub(super) fn called_sub_at(&self, name: &str, call: Node<'a>) -> super::HeldBy {
+        let (qualifier, bare) = crate::model::file_analysis::split_qualified(name, &crate::model::conventions::PERL_SPELLINGS);
+        let at = self.import_scope_at(call.start_position());
+        self.held_by(bare, qualifier.map_or_else(|| at.package(), qualifier_package), call)
     }
 
     /// The subs of this file `name`, as written at `at`, may be.
