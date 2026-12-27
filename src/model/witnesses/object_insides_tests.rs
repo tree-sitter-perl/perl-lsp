@@ -102,3 +102,17 @@ sub made { return Plain->new(5) }
     let made = fa.sub_return_type_at_arity("made", None).expect("made answers");
     assert_eq!(made, crate::model::file_analysis::InferredType::ClassName(crate::model::file_analysis::ObjectOf::exactly("Plain")));
 }
+
+/// A method called through a reference, or by a name it is spelled by, meets
+/// the object with what it holds.
+#[test]
+fn a_method_met_as_a_value_reads_what_its_object_holds() {
+    let src = format!(
+        r#"{CLASSES}package main;
+sub passed {{ my $row = \&Holder::row; return $row->(Holder->new(Row->new)) }}
+sub invoked {{ my $row = \&Holder::row; my $h = Holder->new(Other->new); return $h->$row }}
+sub spelled {{ my $row = 'row'; my $h = Holder->new(Row->new); return $h->$row }}
+"#
+    );
+    assert_eq!(returned(&src, ["passed", "invoked", "spelled"]), ["Row", "Other", "Row"]);
+}
