@@ -1094,20 +1094,26 @@ impl<'a> Builder<'a> {
                     || !self.builtin_call_name(up).is_some_and(|name| crate::model::builtins::is_builtin(&name)));
             let outer = outer.flatten().filter(|_| !runs_a_sub);
             let below = below.ts();
-            let written = match up.is(Kind::AssignmentExpression) {
-                true if up.field(Field::Right) == Some(below) => up.field(Field::Left).map(crate::cst::localized_target).filter(|l| part(*l)),
-                true => None,
-                false => self.first_handed(up).filter(|(_, name)| crate::model::builtins::modifies_its_array_argument(name)).map(|(first, _)| first),
-            };
-            let Some(name) = written.and_then(|l| self.read_root(l)).and_then(|r| self.root_name(r)) else { return outer };
-            let mut known = outer.as_ref();
-            while let Some(w) = known {
-                if w.name == name {
-                    return outer;
+            let written: Vec<Node<'a>> = match up.is(Kind::AssignmentExpression) {
+                true if up.field(Field::Right) == Some(below) => {
+                    let left = up.field(Field::Left);
+                    let targets = left.map(|l| if crate::cst::is_list_literal(l) { crate::cst::list_elements(l) } else { vec![l] });
+                    targets.into_iter().flatten().map(crate::cst::localized_target).filter(|l| part(*l)).collect()
                 }
-                known = w.outer.as_ref();
-            }
-            Some(std::rc::Rc::new(PartWrite { name, span: node_to_span(up), outer }))
+                true => Vec::new(),
+                false => self.first_handed(up).filter(|(_, name)| crate::model::builtins::modifies_its_array_argument(name)).map(|(first, _)| first).into_iter().collect(),
+            };
+            let names = written.into_iter().filter_map(|l| self.read_root(l)).filter_map(|r| self.root_name(r));
+            names.fold(outer, |outer, name| {
+                let mut known = outer.as_ref();
+                while let Some(w) = known {
+                    if w.name == name {
+                        return outer;
+                    }
+                    known = w.outer.as_ref();
+                }
+                Some(std::rc::Rc::new(PartWrite { name, span: node_to_span(up), outer }))
+            })
         })
     }
 
