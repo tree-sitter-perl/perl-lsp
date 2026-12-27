@@ -797,3 +797,18 @@ fn a_hash_lists_its_keys_in_one_order_however_it_was_filled() {
     assert_eq!(keys("my %f = ('2' => 1, '1.4' => 'a');\n1;\n"), ["2", "1.4"]);
     assert_eq!(keys("my %f = ('2' => 1); $f{'1.4'} = 'a';\n1;\n"), ["2", "1.4"]);
 }
+
+/// Which object a write lands on does not wait on how long a list the object
+/// holds is: a test of that list stands between the two, and the list is
+/// filled by the write. From Pod::Simple::PullParser.
+#[test]
+fn an_object_is_known_past_a_test_of_a_list_it_holds() {
+    let src = r#"package P;
+{ @ISA = ('Q') }
+sub filter { ($self) = @_; $self->new }
+sub new { $class = shift->SUPER::new->{tokens} ||= [] }
+sub get_token { my $self = shift; (@{$self->{tokens}} ? $self->{tokens}[1] : undef) }
+1;
+"#;
+    reads_from_either_end(src, "shift->SUPER::new->{tokens}", Some(InferredType::Open(Box::new(InferredType::ArrayRef))));
+}

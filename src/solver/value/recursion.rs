@@ -334,11 +334,17 @@ impl<K: Kinds> Value<K> {
 /// value on a cycle is held as its recursion wherever it is held.
 pub(super) fn fold<K: Kinds>(value: Value<K>) -> v::Held<K> {
     let mut found = None;
+    // Many slots may hold one recursion, at a root each: all of its roots are
+    // tried where it is first met.
+    let mut tried = crate::solver::HashSet::default();
     value.for_each_slot(&mut |s| {
         if found.is_some() {
             return;
         }
         if let Value::Rec(r) = s.term() {
+            if !tried.insert(r.defs.digest()) {
+                return;
+            }
             found = (0..r.defs.len() as u32)
                 .map(|root| v::Recursion { defs: r.defs.clone(), root, names: r.names.clone() })
                 .find(|r| r.opens_to(&value));

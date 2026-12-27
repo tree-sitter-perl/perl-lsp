@@ -15,7 +15,7 @@ use tree_sitter::{InputEdit, Node, Parser, Point, Tree};
 use crate::build::plugin::{PluginRegistry, StubSub};
 use crate::cst::perl::{Field, Kind};
 use crate::cst::NodeExt;
-use crate::model::builtins::{builtin_kind, BuiltinKind};
+use crate::model::builtins::{builtin_kind, runs_over_a_sub, BuiltinKind};
 use crate::model::conventions::{
     prototype_is_unary, prototype_slots, prototype_takes_block, split_qualified, takes_by_reference, PrototypeSlot, PERL_ROOT_PACKAGE, PERL_SEP,
     PERL_SPELLINGS,
@@ -327,8 +327,9 @@ struct InForce<'s, 't, 'p, 'i> {
 
 impl InForce<'_, '_, '_, '_> {
     /// The prototype a call of `name` written in `package` is read with.
+    /// A sub Perl runs its own function over is read with none of its own.
     fn of(&self, package: &str, name: &str) -> Option<&str> {
-        match self.declared.get(name) {
+        match self.declared.get(name).filter(|_| !runs_over_a_sub(name)) {
             Some(own) => own.prototype(),
             None => self.stubbed.get(name).or_else(|| self.imported.get(&(package, name))).copied(),
         }
@@ -466,15 +467,13 @@ fn operand<'t>(call: Node<'t>, src: &[u8], unary: &dyn Fn(&str) -> bool) -> Opti
 
 /// Where `node` ends once the unary calls on its right edge give back what
 /// they swallowed.
-fn effective_end(node: Node<'_>, src: &[u8], unary: &dyn Fn(&str) -> bool) -> usize {
-    if node.is(Kind::AmbiguousFunctionCallExpression) {
-        if let Some(operand) = operand(node, src, unary) {
-            return effective_end(operand, src, unary);
+fn effective_end(mut node: Node<'_>, src: &[u8], unary: &dyn Fn(&str) -> bool) -> usize {
+    loop {
+        let swallowed = node.is(Kind::AmbiguousFunctionCallExpression).then(|| operand(node, src, unary)).flatten();
+        match swallowed.or_else(|| node.elements().last().filter(|last| last.end_byte() == node.end_byte())) {
+            Some(inner) => node = inner,
+            None => return node.end_byte(),
         }
-    }
-    match node.elements().last() {
-        Some(last) if last.end_byte() == node.end_byte() => effective_end(last, src, unary),
-        _ => node.end_byte(),
     }
 }
 
