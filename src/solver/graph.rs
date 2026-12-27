@@ -747,6 +747,9 @@ pub enum Guard {
     /// one rule with the engine (`Value::dispatches_open`): an open value,
     /// and any arm that does not say its class.
     Uncased,
+    /// The value may be a list of a length these let through, one rule with
+    /// the engine (`Value::may_have_length`).
+    Length(super::value::join::Lengths),
 }
 
 /// Which arm of a value a position is in. A value holds at most one arm of
@@ -3606,6 +3609,13 @@ impl Core {
             Guard::Object(c) => v.arms.iter().any(|a| self.class_of(a).is_some_and(|x| x == *c || self.isa.contains(&(c.as_str().into(), x)))),
             Guard::Atom(c) => self.stands_over(v, &Arm::Atom(c.as_str().into())),
             Guard::Open => v.open,
+            Guard::Length(lengths) => {
+                v.open
+                    || v.arms.iter().any(|a| match a {
+                        Arm::Seq { form: 1, slots, rest, .. } => lengths.may_admit(slots.len() as u32 - rest, *rest > 0),
+                        _ => true,
+                    })
+            }
             Guard::Uncased => {
                 v.open
                     || v.arms.iter().any(|a| match a {
