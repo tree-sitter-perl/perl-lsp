@@ -868,8 +868,8 @@ impl WorkspaceRegistrationParts {
 pub enum SurfaceWrite {
     /// The open-doc editor path — owns the record while the doc is open.
     OpenDoc,
-    /// Everything else (indexers, watcher, warm lanes) — yields to an open
-    /// doc's record, wins otherwise.
+    /// Everything else (indexers, warm lanes) — yields to an open doc's
+    /// record, wins otherwise.
     Background,
 }
 
@@ -879,8 +879,31 @@ pub enum SurfaceWrite {
 /// caller that records a surface always holds the consumer answer from the
 /// same path.
 pub struct SurfaceDirty {
-    /// For a caller that gates on FirstSeen: a file the index first hears of
-    /// changes answers that never named it, so `dirty` alone misses them.
+    /// What was recorded; `register_workspace_resident` reads FirstSeen off it.
     pub verdict: crate::model::surface::SurfaceVerdict,
-    pub dirty: std::collections::HashSet<std::path::PathBuf>,
+    pub dirty: Stale,
+}
+
+/// Who may answer differently because files changed what others read in them.
+#[derive(Default)]
+pub struct Stale {
+    /// The changed files, which are refreshed on their own.
+    pub(super) changed: std::collections::HashSet<crate::util::canonical_path::CanonicalPath>,
+    /// The files that name a package of theirs, and whoever names those.
+    pub(super) dependents: std::collections::HashSet<crate::util::canonical_path::CanonicalPath>,
+    /// The packages all of these fill: another file of one sees their names
+    /// without naming anything.
+    pub(super) packages: std::collections::HashSet<String>,
+}
+
+impl Stale {
+    pub fn is_empty(&self) -> bool {
+        self.changed.is_empty()
+    }
+
+    pub fn extend(&mut self, more: Stale) {
+        self.changed.extend(more.changed);
+        self.dependents.extend(more.dependents);
+        self.packages.extend(more.packages);
+    }
 }

@@ -115,11 +115,14 @@ pub struct MacroSurface {
     pub guards: Vec<String>,
 }
 
-/// One `use` as a method call sees it (`ImportTable::cleaned_of`).
+/// What one `use` brings the package it is in, and what is cleaned of it
+/// again (`ImportTable::cleaned_of`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImportSurface {
     pub package: String,
     pub module: String,
+    /// It calls no `import`.
+    pub empty_import: bool,
     pub names: Vec<ImportedSymbol>,
     pub cleaned: Vec<CleanedNames>,
 }
@@ -147,15 +150,15 @@ pub struct Surface {
     /// DEPENDENCY half of the freshness edge: this file's enrichment
     /// depends on the Surface of each import ∪ parent ∪ bridge.
     pub imports: Vec<String>,
+    /// What each `use` line brings the package it is in: a name another file
+    /// of the package can call, and one a call of the class's method runs
+    /// ahead of what the class inherits. Sorted by package, each package's in
+    /// the order written (the later one wins).
+    pub brought: Vec<ImportSurface>,
     /// Files this file runs by path, each with the package it runs in,
     /// sorted. A load joins two files' packages, so adding or dropping one
     /// changes what a bare name means in both.
     pub file_loads: Vec<(crate::model::file_analysis::StringPattern, String)>,
-    /// What each `use` leaves in its package for a method call to find, in
-    /// source order (the later one wins). A file calling the class's method
-    /// runs the import ahead of what the class inherits, so a name added to
-    /// the list moves that file's answer.
-    pub method_imports: Vec<ImportSurface>,
     /// Every class the file names or its values are of, and declares none
     /// of (`FileAnalysis::used_identities`), sorted: the files whose change
     /// can move an answer of this one. Perl needs no `use` to call
@@ -551,21 +554,27 @@ impl Surface {
             .collect();
         imports.sort_unstable();
         imports.dedup();
+        let mut brought: Vec<_> = feed
+            .imports
+            .in_own_scopes()
+            .map(|i| {
+                let (module, names) = i.brings();
+                ImportSurface {
+                    package: i.package.clone(),
+                    module: module.to_string(),
+                    empty_import: i.empty_import,
+                    names: names.to_vec(),
+                    cleaned: feed.imports.cleaned_of(&i).cloned().collect(),
+                }
+            })
+            .collect();
+        // Stable: where two lines bring one name, the later wins.
+        brought.sort_by(|a, b| a.package.cmp(&b.package));
+        brought.dedup();
         let mut file_loads: Vec<(crate::model::file_analysis::StringPattern, String)> =
             feed.file_loads.iter().map(|l| (l.path.clone(), l.package.clone())).collect();
         file_loads.sort_unstable();
         file_loads.dedup();
-        let method_imports = feed
-            .imports
-            .in_own_scopes()
-            .filter(|i| !i.empty_import)
-            .map(|i| ImportSurface {
-                package: i.package.clone(),
-                module: i.module_name.clone(),
-                names: i.explicit_symbols().to_vec(),
-                cleaned: feed.imports.cleaned_of(&i).cloned().collect(),
-            })
-            .collect();
         // Resolved here rather than carried on the fact: `project` runs on the
         // WHOLE analysis before any eviction (`workspace_parts` /
         // `prepare_pack_parts` own that ordering), so the bag is present and
@@ -649,7 +658,7 @@ impl Surface {
             includes,
             imports,
             file_loads,
-            method_imports,
+            brought,
             uses: sorted_uses,
             exports: sorted(feed.export),
             exports_ok: sorted(feed.export_ok),
@@ -769,14 +778,14 @@ fn structure_fingerprint(s: &Surface) -> u64 {
     let mut w = HashWriter(std::collections::hash_map::DefaultHasher::new());
     // Every field but `uses` and `equations`; a new one is named here or does not compile.
     let Surface {
-        packages, free_values, free_methods, macros, includes, imports, file_loads, method_imports, uses: _, exports, exports_ok, loader_shapes,
+        packages, free_values, free_methods, macros, includes, imports, brought, file_loads, uses: _, exports, exports_ok, loader_shapes,
         export_tags, reexports, plugin_bridges, gated, rails, dbic_source_name, equations: _,
     } = s;
     let _ = bincode::serialize_into(
         &mut w,
         &(
-            (packages, free_values, free_methods, macros, includes, imports, file_loads, method_imports, exports, exports_ok, loader_shapes),
-            (export_tags, reexports, plugin_bridges, gated, rails, dbic_source_name),
+            (packages, free_values, free_methods, macros, includes, imports, file_loads, exports, exports_ok, loader_shapes),
+            (brought, export_tags, reexports, plugin_bridges, gated, rails, dbic_source_name),
         ),
     );
     w.0.finish()
@@ -959,6 +968,16 @@ impl FreshnessIndex {
                 }
             }
         }
+    }
+
+    /// The packages `path` fills (`deps` reads below each), and what the
+    /// record before was reached by and this one dropped.
+    pub fn filled_by(&self, path: &std::path::Path) -> Vec<String> {
+        let now = self.deps_of.get(path);
+        let now = now.iter().flat_map(|deps| deps.iter()).filter(|d| matches!(d, Read::Below(_)));
+        let dropped = self.surfaces.get(path);
+        let dropped = dropped.iter().flat_map(|r| r.stale_reached_by.iter()).filter(|r| matches!(r, Read::Name(_)));
+        now.chain(dropped).map(|r| r.name().to_string()).collect()
     }
 
     /// The transitive dirty closure after `changed_path`'s surface changed:

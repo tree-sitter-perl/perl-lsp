@@ -519,7 +519,12 @@ impl ModuleIndex {
     ) -> SurfaceDirty {
         let path = crate::util::canonical_path::CanonicalPath::resolve(path);
         self.bump_registration_gen(&path);
-        let sd = self.record_and_dirty(&path, &analysis, SurfaceWrite::Background);
+        let mut sd = self.record_and_dirty(&path, &analysis, SurfaceWrite::Background);
+        // One file arrived in a session that ran without it: whoever called
+        // what it declares, or names the class it is, answered without it.
+        if sd.verdict == crate::model::surface::SurfaceVerdict::FirstSeen {
+            sd.dirty = self.stale_after(path.as_path());
+        }
         let cached = Arc::new(CachedModule::new(path, analysis.clone()));
         let names = package_names(&analysis);
         // The record (and its role) before the path home publishes the
@@ -622,10 +627,11 @@ impl ModuleIndex {
         write: SurfaceWrite,
     ) -> SurfaceDirty {
         let canon = crate::util::canonical_path::CanonicalPath::resolve(path).into_path_buf();
+        use crate::model::surface::SurfaceVerdict;
         let verdict = self.record_surface_write(&canon, surface, answers, write);
         let dirty = match verdict {
-            crate::model::surface::SurfaceVerdict::Changed => self.dirty_consumers(&canon),
-            _ => Default::default(),
+            SurfaceVerdict::Changed => self.stale_after(&canon),
+            SurfaceVerdict::FirstSeen | SurfaceVerdict::Unchanged => Default::default(),
         };
         SurfaceDirty { verdict, dirty }
     }
@@ -1246,14 +1252,32 @@ impl ModuleIndex {
         h.finish()
     }
 
-    /// The transitive consumers of `path`'s last-recorded surface — the
-    /// re-enrich set after a `Changed` verdict.
-    pub fn dirty_consumers(
-        &self,
-        path: &std::path::Path,
-    ) -> std::collections::HashSet<std::path::PathBuf> {
-        let canon = crate::util::canonical_path::CanonicalPath::resolve(path).into_path_buf();
-        self.core.freshness.dirty_consumers(&canon)
+    /// Who a `Changed` verdict on `path` makes stale: the transitive
+    /// consumers of its last-recorded surface, and the packages it fills.
+    pub fn stale_after(&self, path: &std::path::Path) -> Stale {
+        use crate::util::canonical_path::CanonicalPath;
+        let canon = CanonicalPath::resolve(path);
+        let freshness = &self.core.freshness;
+        let consumers = freshness.dirty_consumers(canon.as_path());
+        let packages = consumers.iter().map(|p| p.as_path()).chain([canon.as_path()]).flat_map(|p| freshness.filled_by(p));
+        // Whose `main` a file shares is the load graph's to say.
+        let packages = packages.filter(|p| p != crate::model::conventions::PERL_ROOT_PACKAGE).collect();
+        Stale { dependents: consumers.into_iter().map(CanonicalPath::from_stored).collect(), changed: [canon].into(), packages }
+    }
+
+    fn runs_with_any(&self, file: &crate::util::canonical_path::CanonicalPath, others: &std::collections::HashSet<crate::util::canonical_path::CanonicalPath>) -> bool {
+        self.core.all_files.runs_with_any(file, others, |p| self.is_project_file(p), &self.load_roots())
+    }
+
+    /// Whether `file` may answer differently after `stale`. Asked for the
+    /// files whose answers are on screen, so the files that share a package
+    /// with a changed one are never listed: `main` is every script.
+    pub fn is_stale(&self, file: &crate::util::canonical_path::CanonicalPath, stale: &Stale) -> bool {
+        if stale.changed.contains(file) {
+            return false;
+        }
+        let fills = || self.core.freshness.filled_by(file.as_path()).iter().any(|p| stale.packages.contains(p));
+        stale.dependents.contains(file) || fills() || self.runs_with_any(file, &stale.changed) || self.runs_with_any(file, &stale.dependents)
     }
 
     /// The pre-strip half of workspace registration: extract every declared

@@ -73,6 +73,23 @@ fn a_load_is_part_of_the_surface() {
     assert_eq!(seen("sub f { 1 }\n"), []);
 }
 
+/// A package's `use` lines are every file of the package's to call.
+#[test]
+fn what_a_use_brings_is_part_of_the_surface() {
+    let brought = |src: &str| -> Vec<String> {
+        let rows = crate::model::surface::Surface::project(&build_fa(src)).brought;
+        rows.iter()
+            .map(|row| {
+                let names: Vec<_> = row.names.iter().map(|n| n.local_name.as_str()).collect();
+                format!("{}: {} [{}]{}", row.package, row.module, names.join(" "), if row.empty_import { " none" } else { "" })
+            })
+            .collect()
+    };
+    assert_eq!(brought("package P;\n\nuse B;\nuse A 'f';\n1;\n"), ["P: B []", "P: A [f]"], "in the order written: the later wins a name");
+    assert_eq!(brought("package Q;\nuse A 'g';\nuse B ();\n1;\n"), ["Q: A [g]", "Q: B [] none"]);
+    assert_eq!(brought("package Z;\nuse A 'f';\npackage P;\nuse B;\n1;\n"), ["P: B []", "Z: A [f]"]);
+}
+
 /// A file run by `do` sees none of the lexicals in force, where a string
 /// `eval` may write any of them.
 #[test]

@@ -1369,7 +1369,7 @@ fn a_save_dirties_the_files_that_read_the_registered_copy() {
     assert_eq!(idx.record_and_dirty(&widget, &new(), SurfaceWrite::OpenDoc).verdict, SurfaceVerdict::Changed);
     let saved = idx.register_workspace_resident(widget.clone(), Arc::new(new()));
     assert_eq!(saved.verdict, SurfaceVerdict::Changed);
-    assert!(saved.dirty.contains(&reader), "{:?}", saved.dirty);
+    assert!(idx.is_stale(&crate::util::canonical_path::CanonicalPath::resolve(&reader), &saved.dirty));
     assert_eq!(idx.register_workspace_resident(widget.clone(), Arc::new(new())).verdict, SurfaceVerdict::Unchanged);
 }
 
@@ -1392,7 +1392,7 @@ fn the_first_edit_after_an_index_is_compared_with_the_stored_build() {
         let recorded = idx.core.freshness.mark_of(&widget).expect("recorded");
         assert_eq!(recorded.answers, None, "a first index solves nothing");
         let sd = idx.register_workspace_resident(widget.clone(), Arc::new(widget_with(body)));
-        (sd.verdict, sd.dirty.contains(&reader))
+        (sd.verdict, idx.is_stale(&crate::util::canonical_path::CanonicalPath::resolve(&reader), &sd.dirty))
     };
     let noted = "my $n = 1; return $n";
     assert_eq!(edited("return 1", noted), (SurfaceVerdict::Unchanged, false));
@@ -1483,7 +1483,7 @@ fn a_buffer_surface_that_lands_after_the_close_is_dropped() {
 
     let buffer = build_fa("package Late;\nsub base { 1 }\nsub unsaved { 2 }\n1;\n");
     let late = idx.record_and_dirty(&path, &buffer, SurfaceWrite::OpenDoc);
-    assert_eq!((late.verdict, late.dirty.len()), (SurfaceVerdict::Unchanged, 0));
+    assert_eq!((late.verdict, late.dirty.is_empty()), (SurfaceVerdict::Unchanged, true));
     assert_eq!(idx.record_and_dirty(&path, &disk(), SurfaceWrite::Background).verdict, SurfaceVerdict::Unchanged);
 }
 
@@ -2628,7 +2628,7 @@ fn a_background_write_lands_until_the_open_doc_lane_has_recorded() {
          has never seen"
     );
     assert!(
-        idx.dirty_consumers(&provider).contains(&consumer),
+        idx.stale_after(&provider).dependents.contains(&crate::util::canonical_path::CanonicalPath::resolve(&consumer)),
         "the consumer edge must exist as soon as the record does — without \
          it a wave over Prov marks nobody, which is 6a's whole inert lane"
     );
