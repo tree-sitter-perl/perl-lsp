@@ -5,13 +5,23 @@ subs, a slot written from its own read) has to be answered without the
 answer depending on which question was asked first. Asking order showed up
 as different answers for the same file in a shared and an unshared dump.
 The solver (`src/solver/`, a layer of its own below the model) computes the **least fixed point** of
-the group's equations by **synchronous rounds**. Within a round every cell
-reads only the values the previous round committed, so the order a round
-evaluates its cells in cannot change what it commits. The Lean development
-(formalisms, `Full.lean`; checklist in
+the group's equations, one cell of one equation at a time, each step adding
+what the cell's equation says of the values as they stand. Every operation is
+monotone and the join takes its members in any order, so whatever order the
+steps come in, as long as none is left out, they end at the same answer. The
+Lean development (formalisms, `Full.lean`; checklist in
 `design/term-algebra/lean/PORT-CHECKLIST.md`) proves this for every operation
-here. The solver's tests check it: a shuffled one-cell-at-a-time schedule
-(`SolveConfig::chaos`) must give the same answers.
+here. The solver's tests check it: a shuffled schedule (`SolveConfig::chaos`)
+must give the same answers.
+
+The order decides the cost. A round takes the cells that wait **in the order
+values flow** (`graph::Turns`): each after what it reads, the way back round
+a loop last. All that a loop's body writes then goes round together, and the
+rounds are as many as the loops are deep, not as the body is long. Where each
+round reads only what the round before it left, a value moves one step a
+round and each key of a hash makes the trip on its own, so a loop of N writes
+to N keys costs N². ExtUtils::ParseXS's `process_file` (one loop of over 600
+lines over `$self`) takes 8 rounds in order and 336 that way.
 
 ## The lattice
 
