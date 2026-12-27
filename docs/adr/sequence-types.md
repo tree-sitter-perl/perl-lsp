@@ -81,7 +81,7 @@ capped constructor.
 ### Proven and hoped-for slots
 
 `Hopefully<T>` marks a slot not proven present: a key only some join arms
-name (`{id} | {id, name}` reads `{ id: Int, name: Hopefully<Str> }`, joined
+name (`{id} | {id, name}` reads `{ id: Int, name?: Str }`, joined
 with the other side's rest value when it has one), and the reads that go
 past what a length proves. It dispatches, completes and hovers as `T`
 (`class_name`, `receiver_arms`), a `defined` guard strips it
@@ -91,7 +91,9 @@ is a fact beside the value, so neither undef, `…` nor the width cap's
 the strict reading is the opt-in lints `unchecked-index` /
 `unchecked-key`, which read the mark, and the type is the same with the
 lints on or off. An optional shape key (`array{a?: int}`, `NotRequired`) is
-a key whose slot holds `Hopefully<T>`, not a flag.
+a key whose slot holds `Hopefully<T>`, not a flag. A label writes such a key
+`a?: int`, the mark on the key and off its type, and a label of keys alone
+writes `a?`; every other place writes `Hopefully<T>`.
 
 ### Reads
 

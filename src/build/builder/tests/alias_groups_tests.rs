@@ -19,7 +19,7 @@ my $done = 1;
 return }
 ";
     let fa = build_fa(src);
-    assert_eq!(at(&fa, "$h", 4), "{ a: Numeric, k: Hopefully<'x'> }");
+    assert_eq!(at(&fa, "$h", 4), "{ a: Numeric, k?: 'x' }");
 }
 
 #[test]

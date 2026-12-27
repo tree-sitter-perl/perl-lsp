@@ -2965,7 +2965,7 @@ class Item: pass
     let fa = py_in(src, None);
     let shown = |v: &str| fa.inferred_type_via_bag(v, Point::new(16, 4)).map(|t| fa.render_type(&t)).unwrap_or_default();
     let got: Vec<String> = ["c", "q", "l", "m", "e", "t"].iter().map(|v| shown(v)).collect();
-    assert_eq!(got, ["{ host: String|Item, port: Numeric }", "list[Item]", "tuple[Numeric]", "{ a: Numeric|String, … }", "{ a: Hopefully<Numeric|…>, … }", "tuple[Item, String]"]);
+    assert_eq!(got, ["{ host: String|Item, port: Numeric }", "list[Item]", "tuple[Numeric]", "{ a: Numeric|String, … }", "{ a?: Numeric|…, … }", "tuple[Item, String]"]);
 }
 
 #[test]
@@ -2986,7 +2986,7 @@ class A:
     let shown = fa.inferred_type_via_bag("o", Point::new(9, 8)).map(|t| fa.render_type(&t)).unwrap_or_default();
     // `set` may not have run: `b` is hoped for, and a read out of a member
     // is open to writes this file does not see.
-    assert_eq!(shown, "{ a: Hopefully<Numeric|…>, b: Hopefully<String|…>, … }|…");
+    assert_eq!(shown, "{ a?: Numeric|…, b?: String|…, … }|…");
 }
 
 #[test]
@@ -3116,7 +3116,7 @@ class A:
 ";
     let fa = py_in(src, None);
     let shown = |v: &str| fa.inferred_type_via_bag(v, Point::new(8, 8)).map(|t| fa.render_type(&t)).unwrap_or_default();
-    assert_eq!((shown("p"), shown("o")), ("tuple[String|…, Numeric|…, …]|…".to_string(), "{ a: Hopefully<Numeric|…>, … }|…".to_string()));
+    assert_eq!((shown("p"), shown("o")), ("tuple[String|…, Numeric|…, …]|…".to_string(), "{ a?: Numeric|…, … }|…".to_string()));
 }
 
 /// A name's spelling states its role: a leading underscore marks a method
@@ -3181,16 +3181,16 @@ fn list_and_dict_edits_say_what_they_leave() {
     let lines = |ls: &[&str]| ls.iter().map(|l| format!("    {l}\n")).collect::<String>();
     // The caller holds what is returned, so each part reads open beside it.
     let all = [
-        (lines(&["v = {'a': 1}", "v.setdefault('a', 'x')"]), "{ a: Hopefully<Numeric|…>, … }"),
-        (lines(&["v = {'a': 1}", "v.setdefault('b', 'x')"]), "{ a: Hopefully<Numeric|…>, b: Hopefully<String|…>, … }"),
-        (lines(&["v = {}", "if c: v['a'] = 1", "v.setdefault('a', 'x')"]), "{ a: Hopefully<Numeric|String|…>, … }"),
+        (lines(&["v = {'a': 1}", "v.setdefault('a', 'x')"]), "{ a?: Numeric|…, … }"),
+        (lines(&["v = {'a': 1}", "v.setdefault('b', 'x')"]), "{ a?: Numeric|…, b?: String|…, … }"),
+        (lines(&["v = {}", "if c: v['a'] = 1", "v.setdefault('a', 'x')"]), "{ a?: Numeric|String|…, … }"),
         (lines(&["v = [1]", "v.extend(['x'])"]), "tuple[Numeric|…, String|…, …]"),
         (lines(&["v = [1]", "v.extend(ys)"]), "tuple[Numeric|…, …]"),
         (lines(&["v = [1]", "for y in ys: v.extend(['x'])"]), "Sequence<Numeric|…, (String|…)…>"),
         (lines(&["v = ['b', 1]", "v.sort()"]), "tuple[Numeric|String|…, Numeric|String|…, …]"),
-        (lines(&["v = {'a': 1}", "v[k] = 'x'"]), "{ a: Hopefully<Numeric|String|…>, … }"),
+        (lines(&["v = {'a': 1}", "v[k] = 'x'"]), "{ a?: Numeric|String|…, … }"),
         (lines(&["v = [1, 2]", "v[k] = 'x'"]), "Sequence<Numeric|String|…, Numeric|String|…, (String|…)…>"),
-        (lines(&["v = {'p': {}}", "v['p'][k] = 'x'"]), "{ p: Hopefully<dict[String, String]|…>, … }"),
+        (lines(&["v = {'p': {}}", "v['p'][k] = 'x'"]), "{ p?: dict[String, String]|…, … }"),
     ];
     for (body, want) in &all {
         assert_eq!(shown(body), *want, "{body}");

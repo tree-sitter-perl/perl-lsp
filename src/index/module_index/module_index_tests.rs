@@ -4414,7 +4414,7 @@ fn reads_a_row_of_writes(value: &dyn Fn(u32) -> String, writes_n: u32, most: u64
     }
     let mut keys: Vec<String> = (0..writes_n).map(|i| format!("k{i}")).collect();
     keys.sort();
-    let keys: Vec<String> = keys.iter().map(|k| format!("{k}: Hopefully<Numeric|'x'>")).collect();
+    let keys: Vec<String> = keys.iter().map(|k| format!("{k}?: Numeric|'x'")).collect();
     let want = format!("{{ a: Numeric, {} }}", keys.join(", "));
     // Twice: the second question alone is answered from the row.
     for _ in 0..2 {
@@ -4594,7 +4594,7 @@ fn a_reversed_list_is_read_and_shifted_like_any_other() {
 fn a_string_test_takes_in_the_ref_string_it_reads() {
     let src = "$b1 = ref $c1;\n$b1->{n} = walk($d1);\nfor my $i2 (1..3) {\n if (defined $b1 && $b1 eq 'Foo') { $b1->(); }\n}\n$b1;\n";
     let (t, _) = read_through_rows(&[], src, "$b1", tree_sitter::Point::new(3, 37));
-    assert_eq!(t.map(format_type_shape).as_deref(), Some("String|{ n: Hopefully<unknown>, … }|CodeRef|…"));
+    assert_eq!(t.map(format_type_shape).as_deref(), Some("String|{ n?: unknown, … }|CodeRef|…"));
 }
 
 /// A class handed up through `ref($p) || $p` and `SUPER::new` is the caller's
