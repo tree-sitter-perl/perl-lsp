@@ -192,11 +192,10 @@ impl<'a> Builder<'a> {
     /// `base` itself, or where a string is a symbolic reference
     /// (`no strict 'refs'`), the container it names (`$n->{k}` is `${$n}{k}`).
     fn element_container(&mut self, base: Node<'a>) -> crate::model::witnesses::WitnessAttachment {
-        use crate::model::file_analysis::{hint_in, LexicalHint};
         use crate::model::witnesses::{ProjectionStep, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
         self.emit_expr_witness(base);
         let read = WitnessAttachment::Expr(node_to_span(base));
-        if !hint_in(&self.scopes, self.scope_of(base), base.start_position(), LexicalHint::SymbolicRefs) {
+        if !self.names_symbolically(base) {
             return read;
         }
         // The container stands between the reference and its subscript.
@@ -211,6 +210,12 @@ impl<'a> Builder<'a> {
             });
         }
         container
+    }
+
+    /// Whether a string at `base` stands for the container it names there.
+    pub(super) fn names_symbolically(&self, base: Node<'a>) -> bool {
+        use crate::model::file_analysis::{hint_in, LexicalHint};
+        hint_in(&self.scopes, self.scope_of(base), base.start_position(), LexicalHint::SymbolicRefs)
     }
 
     pub(super) fn expr_payload(&mut self, node: Node<'a>) -> Option<crate::model::witnesses::WitnessPayload> {
@@ -230,14 +235,17 @@ impl<'a> Builder<'a> {
                 }
                 self.ref_tag_sites.push((node_to_span(node), subject.clone(), via, node_to_span(operand)));
             }
-            let of = via.can_name_a_class().then(|| {
-                let att = WitnessAttachment::Expr(node_to_span(operand));
-                if self.bag.for_attachment(&att).is_empty() {
-                    self.emit_expr_witness(operand);
+            let of = match via.can_name_a_class() {
+                true => {
+                    let read = node_to_span(operand);
+                    if self.bag.for_attachment(&WitnessAttachment::Expr(read)).is_empty() {
+                        self.emit_expr_witness(operand);
+                    }
+                    self.bag.local(read)
                 }
-                att
-            });
-            return Some(StatedType::ref_tag(subject, node_to_span(node), via, of).into());
+                false => None,
+            };
+            return Some(StatedType::ref_tag(subject, self.bag.local(node_to_span(node))?, via, of).into());
         }
         match node.kind_of() {
             // Closed-under-syntax — bake.
@@ -327,9 +335,17 @@ impl<'a> Builder<'a> {
             // `\%h` / `\@a` take a container's reference; only `\&name` is
             // code. A `\$x` or `\(...)` is a scalar ref nothing models.
             Kind::RefgenExpression => match crate::cst::refgen_operand(node) {
+                // Which sub a name holds here is known once the file is read,
+                // what a folded name spells only as it is walked: the node
+                // queues with its name.
                 Some(crate::cst::RefgenOperand::Code) => {
-                    let return_edge = self.coderef_return_edge_for(node);
-                    Some(StatedType::callable(return_edge).into())
+                    if !self.declarations_settled {
+                        if let Some(taken) = self.taken_sub(node) {
+                            self.taken_subs.entry(node.id()).or_insert(taken);
+                        }
+                        return None;
+                    }
+                    Some(self.holding(self.coderef_return_edge_for(node)).into())
                 }
                 Some(op @ (crate::cst::RefgenOperand::Hash | crate::cst::RefgenOperand::Array)) => {
                     self.reference_payload(node, matches!(op, crate::cst::RefgenOperand::Hash))
@@ -349,8 +365,7 @@ impl<'a> Builder<'a> {
                 // site through Symbol-attached witnesses.
                 let params = self.extract_params(node);
                 self.ensure_anon_sub_symbol(node, &params);
-                let return_edge = self.coderef_return_edge_for(node);
-                Some(StatedType::callable(return_edge).into())
+                Some(self.holding(self.coderef_return_edge_for(node)).into())
             }
             // A bare `shift` or `pop` gives the end of `@_` it takes off.
             _ if crate::cst::bare_list_end_taken(node, self.source).is_some() => Some(WitnessPayload::Projected {
@@ -1064,7 +1079,8 @@ impl<'a> Builder<'a> {
 
     /// The outermost part write or edit through `name` that `node` is
     /// evaluated for: one inside another runs before both store. Code a
-    /// callable around `node` holds runs when called, past the store.
+    /// callable around `node` holds runs when called, past the store, and a
+    /// sub handed `node` runs before it.
     fn part_write_around(&self, node: Node<'a>, name: &str) -> Option<Span> {
         let around = self.part_writes_around(node);
         let mut at = around.as_ref();
@@ -1086,22 +1102,33 @@ impl<'a> Builder<'a> {
         let stops = |up: crate::cst::SyntaxNode<'_, 'a>| crate::cst::is_callable_boundary(up.kind_of());
         self.written_around.from(self.syntax.lift(node)?, stops, |below, outer| {
             let Some(up) = below.up().filter(|up| !stops(*up)).map(|up| up.ts()) else { return None };
-            let outer = outer.flatten();
+            // A sub reads what it is handed while it runs, and it runs before
+            // a store around its call. A builtin hands it on (`bless $n, 'C'`).
+            let runs_a_sub = crate::cst::ARGUMENT_TAKERS.iter().any(|k| up.is(*k))
+                && (matches!(up.kind_of(), Kind::MethodCallExpression | Kind::CoderefCallExpression)
+                    || !self.builtin_call_name(up).is_some_and(|name| crate::model::builtins::is_builtin(&name)));
+            let outer = outer.flatten().filter(|_| !runs_a_sub);
             let below = below.ts();
-            let written = match up.is(Kind::AssignmentExpression) {
-                true if up.field(Field::Right) == Some(below) => up.field(Field::Left).map(crate::cst::localized_target).filter(|l| part(*l)),
-                true => None,
-                false => self.first_handed(up).filter(|(_, name)| crate::model::builtins::modifies_its_array_argument(name)).map(|(first, _)| first),
-            };
-            let Some(name) = written.and_then(|l| self.read_root(l)).and_then(|r| self.root_name(r)) else { return outer };
-            let mut known = outer.as_ref();
-            while let Some(w) = known {
-                if w.name == name {
-                    return outer;
+            let written: Vec<Node<'a>> = match up.is(Kind::AssignmentExpression) {
+                true if up.field(Field::Right) == Some(below) => {
+                    let left = up.field(Field::Left);
+                    let targets = left.map(|l| if crate::cst::is_list_literal(l) { crate::cst::list_elements(l) } else { vec![l] });
+                    targets.into_iter().flatten().map(crate::cst::localized_target).filter(|l| part(*l)).collect()
                 }
-                known = w.outer.as_ref();
-            }
-            Some(std::rc::Rc::new(PartWrite { name, span: node_to_span(up), outer }))
+                true => Vec::new(),
+                false => self.first_handed(up).filter(|(_, name)| crate::model::builtins::modifies_its_array_argument(name)).map(|(first, _)| first).into_iter().collect(),
+            };
+            let names = written.into_iter().filter_map(|l| self.read_root(l)).filter_map(|r| self.root_name(r));
+            names.fold(outer, |outer, name| {
+                let mut known = outer.as_ref();
+                while let Some(w) = known {
+                    if w.name == name {
+                        return outer;
+                    }
+                    known = w.outer.as_ref();
+                }
+                Some(std::rc::Rc::new(PartWrite { name, span: node_to_span(up), outer }))
+            })
         })
     }
 
@@ -1474,8 +1501,16 @@ impl<'a> Builder<'a> {
         if !self.declarations_settled {
             return None;
         }
-        let sid = self.find_callee_symbol(&called, node.start_position())?;
-        Some(self.call_invoke(node, called, Some(sid)))
+        match self.called_sub_at(&called, node) {
+            super::HeldBy::Sub(sid) => Some(self.call_invoke(node, called, Some(sid))),
+            super::HeldBy::Unknown => Some(StatedType::unknown().into()),
+            // What another file gave the name: its import says, where one
+            // does. A qualified name says nothing but whose it is left as.
+            super::HeldBy::Elsewhere => match self.find_callee_symbol(&called, node.start_position()) {
+                Some(_) if self.import_bound_callee(node, &called).is_none() => Some(StatedType::unknown().into()),
+                _ => None,
+            },
+        }
     }
 
     /// `meth Class(ARGS)` read as `Class->meth(ARGS)`: a constructor bakes
@@ -1821,7 +1856,7 @@ impl<'a> Builder<'a> {
                         return self.package_at_pos(node.start_position()).map(StatedType::class);
                     }
                     Some(CompileTimeToken::Sub) => {
-                        return Some(StatedType::callable(Some(self.coderef_return_edge_for(node)?)));
+                        return Some(self.holding(Some(self.coderef_return_edge_for(node)?)));
                     }
                     Some(CompileTimeToken::File) => return Some(StatedType::string()),
                     Some(CompileTimeToken::Line) => return Some(StatedType::number()),

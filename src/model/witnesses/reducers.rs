@@ -589,7 +589,7 @@ impl PassedArgs {
 
     /// The same places, holding the unknowns `names` of the call `round`.
     pub(super) fn held(&self, names: &[u32], round: u32) -> PassedArgs {
-        PassedArgs { values: names.iter().map(|&n| InferredType::pending(n, None)).collect(), passed_as: self.passed_as.clone(), round: Some(round) }
+        PassedArgs { values: names.iter().map(|&n| InferredType::pending(n)).collect(), passed_as: self.passed_as.clone(), round: Some(round) }
     }
 
     /// The first place, taken off as a receiver (`$cb->($obj, …)`).
@@ -736,7 +736,7 @@ impl CallArgs {
                 }
                 let slots = places.iter().skip(*from as usize).cloned().map(Held::new).collect();
                 let rest = if self.whole() { Vec::new() } else { vec![Held::new(InferredType::Unknown)] };
-                Given::Value(Seq::new(slots, rest, Vec::new(), ListForm::Ref).into_value())
+                Given::Value(Seq::new(slots, rest, ListForm::Ref).into_value())
             }
             Takes::Names { but } => {
                 let keys = self.by_name().filter(|(k, _)| !but.iter().any(|b| b == k)).map(|(k, t)| (k.to_string(), Some(Held::new(t.clone())))).collect();
@@ -2139,7 +2139,7 @@ impl WitnessReducer for ReturnExprReducer {
 /// `eval_return_expr` cannot see into.
 fn projects_free_value(re: &ReturnExpr, q: &ReducerQuery) -> bool {
     let free = |inner: &ReturnExpr| {
-        matches!(eval_return_expr(inner, q), Some(InferredType::Pending { pass, .. }) if super::solver::engine::is_free(pass))
+        matches!(eval_return_expr(inner, q), Some(InferredType::Pending { pass }) if super::solver::engine::is_free(pass))
     };
     match re {
         ReturnExpr::Operator(ParametricOp::RowOf(inner) | ParametricOp::ParamOf { of: inner, .. }) | ReturnExpr::New(inner) => {

@@ -530,22 +530,25 @@ impl DiagCtx {
                     crate::util::ghost_stats::count("publish_diagnostics.deferred");
                     return false;
                 }
-                let open_docs = Arc::clone(&self.open_docs);
-                let idx = Arc::clone(&self.module_index);
+                let ctx = self.clone();
                 let uri = uri.clone();
                 tokio::task::spawn_blocking(move || {
+                    let idx = &ctx.module_index;
                     // One session for the stamp and the lints after it, so
                     // they share each receiver's resolution.
                     let _session =
-                        crate::model::witnesses::ResolutionSession::enter_with_receivers(&*idx);
+                        crate::model::witnesses::ResolutionSession::enter_with_receivers(&**idx);
                     // A class a lint reaches that nobody holds is asked
                     // and waited for here (a blocking-pool thread), so a
                     // hint no landing would take back is all that publishes.
-                    idx.waiting(|| match open_docs.enrich_open(&uri, &*idx) {
-                        Some(analysis) => {
-                            symbols::collect_diagnostics(&analysis, &idx, options)
+                    idx.waiting(|| {
+                        let Some(doc) = ctx.open_docs.enrich_open(&uri, &**idx) else { return vec![] };
+                        if doc.read_again {
+                            if let Some(moved) = ctx.record_surface(&uri) {
+                                ctx.republish_dirty(moved.dirty);
+                            }
                         }
-                        None => vec![],
+                        symbols::collect_diagnostics(&doc.analysis, idx, options)
                     })
                 })
                 .await

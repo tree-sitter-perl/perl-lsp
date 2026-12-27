@@ -24,7 +24,7 @@ impl ModuleIndex {
         use crate::model::{conventions::PERL_SPELLINGS, file_analysis::split_qualified};
         let tail = split_qualified(module, &PERL_SPELLINGS).1;
         let names = |n: &str| n == module || split_qualified(n, &PERL_SPELLINGS).1 == tail;
-        if self.loaded_modules.contains_key(module) || self.loaded_modules.iter().any(|e| names(e.key())) {
+        if self.core.loaded_modules.contains_key(module) || self.core.loaded_modules.iter().any(|e| names(e.key())) {
             return true;
         }
         let loaders: Vec<_> = self.core.load_contributors.iter().map(|e| e.key().clone()).collect();
@@ -47,7 +47,7 @@ impl ModuleIndex {
 
     /// Was `module` registered from the workspace tree (vs @INC)?
     pub fn is_workspace_module(&self, module: &str) -> bool {
-        self.workspace_modules.contains_key(module)
+        self.core.workspace_modules.contains_key(module)
     }
 
     /// Modules with a sub/method ATTRIBUTED to `package` — the class-keyed

@@ -3521,29 +3521,24 @@ fn a_gather_names_what_it_read_before_it_landed() {
     std::fs::create_dir_all(base.join("proj")).unwrap();
     let base = CanonicalPath::resolve(base).into_path_buf();
     std::fs::write(base.join("lib").join("Parent.pm"), "package Parent;\nsub p { 1 }\n1;\n").unwrap();
+    std::fs::write(base.join("lib").join("Late.pm"), "package Late;\n1;\n").unwrap();
 
     let idx = ModuleIndex::new_for_test();
     idx.set_search_roots_for_test(&[base.join("lib")]);
-    idx.set_workspace_root(Some(&crate::util::canonical_path::WorkspaceRoot::resolve(base.join("proj"))));
-    idx.wait_idle();
-
-    let (found, pending) = idx.collect_pending(|| idx.get_cached("Parent", Acquire::Land).is_some());
-    assert!(!found);
-    assert_eq!(pending, vec!["Parent".to_string()], "the miss waits on the resolver");
-    idx.wait_idle();
-    let (found, pending) = idx.collect_pending(|| idx.get_cached("Parent", Acquire::Land).is_some());
-    assert!(found, "the gather asked for it, so it landed");
-    assert!(pending.is_empty());
-
-    let (missing, pending) = idx.collect_pending(|| idx.get_cached("Not::Installed", Acquire::Land));
-    assert!(missing.is_none());
-    assert!(pending.is_empty(), "a name the map places nowhere is missing, not partial");
-
+    let gather = |name: &str| idx.collect_pending(|| idx.get_cached(name, Acquire::Land).is_some());
     // A reader that waits, and whose time is up, goes without in the same way.
-    std::fs::write(base.join("lib").join("Late.pm"), "package Late;\n1;\n").unwrap();
     let late = |limit| idx.waiting_for(limit, || idx.get_cached("Late", Acquire::Land).is_some());
+
+    // The resolver lands nothing until it is told the workspace root, so
+    // these reads come before any landing whichever thread runs first.
+    assert_eq!(gather("Parent"), (false, vec!["Parent".to_string()]), "the miss waits on the resolver");
     assert_eq!(late(std::time::Duration::ZERO), (false, vec!["Late".to_string()]));
+
+    idx.set_workspace_root(Some(&crate::util::canonical_path::WorkspaceRoot::resolve(base.join("proj"))));
     assert_eq!(late(std::time::Duration::from_secs(60)), (true, vec![]));
+    idx.wait_idle();
+    assert_eq!(gather("Parent"), (true, vec![]), "the gather asked for it, so it landed");
+    assert_eq!(gather("Not::Installed"), (false, vec![]), "a name the map places nowhere is missing, not partial");
 
     let _ = std::fs::remove_dir_all(&base);
 }
@@ -3934,6 +3929,31 @@ fn a_call_storing_into_the_hash_it_is_passed_reads_another_key_of_it() {
     );
     let (id, _) = read_through_rows(&[&u], "use U;\nmy ($p, $q) = U::mk('x'); my $id = $q->{id};\n1;\n", "$id", tree_sitter::Point::new(2, 0));
     assert_eq!(id, Some(InferredType::Open(Box::new(InferredType::String))));
+}
+
+/// A call runs before the store around it, so what it is passed does not hold
+/// that store: not under a nested key, in a list's slot or in a push, and not
+/// where the store follows another like it, a branch or a loop.
+#[test]
+fn a_call_is_passed_its_container_as_it_stands_before_the_store() {
+    for (body, read, part, gives) in [
+        ("my $q = { a => 1 }; $q->{b} = $c; $q->{o}{id} = nm($c, $q)", "$s->{b}", "$q->{o}{id}", "String"),
+        ("my $q = { o => { b => 1 } }; $q->{o}{id} = nm($c, $q)", "$s->{o}{b}", "$q->{o}{id}", "Numeric"),
+        ("my $q = [ 'x' ]; push @$q, nm($c, $q)", "$s->[0]", "$q->[1]", "String"),
+        ("my $q = [ 'x', 1 ]; $q->[1] = nm($c, $q)", "$s->[0]", "$q->[1]", "String"),
+        ("my $q = { a => 1 }; $q->{id} = nm($c, $q); $q->{id2} = nm($c, $q)", "$s->{a}", "$q->{id2}", "Numeric"),
+        ("my $q = { a => 1 }; $q->{x} = nm($c, $q) if $f; $q->{id} = nm($c, $q)", "$s->{a}", "$q->{id}", "Numeric"),
+        ("my $q = { a => 1 }; for (1..3) { $q->{$_} = nm($c, $q) } $q->{id} = nm($c, $q)", "$s->{a}", "$q->{id}", "Numeric"),
+        ("my $q = { a => 1 }; $q->{id} = U->can('nm')->($c, $q); $q->{id2} = $c->nm($q)", "$s->{a}", "$q->{a}", "Numeric"),
+    ] {
+        let u = parse_source_to_cached(
+            &format!("package U;\nsub mk {{ my ($c, $f) = @_; {body}; return (1, $q) }}\nsub nm {{ my ($c, $s) = @_; return {read} }}\n1;\n"),
+            "U",
+        );
+        let (id, _) = read_through_rows(&[&u], &format!("use U;\nmy ($p, $q) = U::mk('x'); my $id = {part};\n1;\n"), "$id", tree_sitter::Point::new(2, 0));
+        let id = id.map(|t| crate::model::file_analysis::format_inferred_type(&t)).unwrap_or_default();
+        assert_eq!(id.trim_end_matches("|…"), gives, "{body}");
+    }
 }
 
 /// A call on the receiver inside a dependency's sub (`$c->box($v)`) is kept
@@ -4847,4 +4867,88 @@ fn a_method_no_class_of_an_inheritance_loop_defines_has_an_unknown_result() {
     assert_eq!(object.and_then(|t| t.class_name().map(|c| c.to_string())).as_deref(), Some("A"));
     let (result, _) = read_through_rows(&[&a, &b], src, "$r", tree_sitter::Point::new(3, 0));
     assert_eq!(result, None);
+}
+
+/// `$r` after `call`, read in a file whose own subs all make a `Kid`, where
+/// `Lib` has `body` and subs of its own that all make a `Kid`: a sub looked
+/// up by its number in the wrong file is one of those. Asked through stored
+/// rows, then of `Lib`'s own facts.
+fn class_across_files(body: &str, call: &str) -> [Option<String>; 2] {
+    let kids = |p: char| (0..12).map(|i| format!("sub {p}{i} {{ return Kid->new }} ")).collect::<String>();
+    let maker = |class: &str| parse_source_to_cached(&format!("package {class};\nsub new {{ return bless {{}}, shift }}\n1;\n"), class);
+    let lib = format!("package Lib;\nuse Exporter 'import';\nour @EXPORT_OK = qw(f);\n{}\nsub f {{ {body} }}\n{}\n1;\n", kids('a'), kids('b'));
+    let deps = [parse_source_to_cached(&lib, "Lib"), maker("Kid"), maker("Folk")];
+    let src = format!("use Lib qw(f);\n{}\nmy $r = {call};\n{}\n1;\n", kids('c'), kids('d'));
+    [index_keeping_rows_in_memory(), ModuleIndex::new_for_test()].map(|idx| {
+        for m in &deps {
+            idx.register_workspace_module(m.path.to_path_buf(), Arc::clone(&m.analysis));
+        }
+        let at = crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(3, 0));
+        let got = build_fa(&src).inferred_type_via_bag_ctx("$r", at, Some(&idx));
+        got.and_then(|t| t.class_name().map(str::to_string))
+    })
+}
+
+/// A sub another file returns is not the reader's sub of the same number.
+#[test]
+fn a_returned_sub_is_not_one_of_the_readers() {
+    for (body, call) in [
+        ("return sub { return Folk->new }", "f()->()"),
+        ("return { mk => sub { return Folk->new } }", "f()->{mk}->()"),
+    ] {
+        assert_eq!(class_across_files(body, call), [None, None], "{call}");
+    }
+}
+
+/// Nor is a sub handed to another file one of that file's.
+#[test]
+fn a_passed_sub_is_not_one_of_the_callees() {
+    for body in ["my ($cb) = @_; return $cb->()", "return &{$_[0]}()"] {
+        assert_eq!(class_across_files(body, "f(sub { return Folk->new })"), [None, None], "{body}");
+    }
+}
+
+/// A sub that comes back from another file is still the reader's own.
+#[test]
+fn a_sub_handed_back_is_still_the_readers() {
+    let folk = || Some("Folk".to_string());
+    for (body, call) in [
+        ("my ($cb) = @_; return $cb", "f(sub { return Folk->new })->()"),
+        ("my ($cb) = @_; return { cb => $cb }", "f(sub { return Folk->new })->{cb}->()"),
+    ] {
+        assert_eq!(class_across_files(body, call), [folk(), folk()], "{call}");
+    }
+}
+
+/// The type of `var` at `at` in `src`, where the other
+/// files are `deps`, with no stored rows between them.
+fn type_beside(deps: &[(&str, &str)], src: &str, var: &str, at: tree_sitter::Point) -> Option<InferredType> {
+    let idx = ModuleIndex::new_for_test();
+    for (name, text) in deps {
+        let m = parse_source_to_cached(text, name);
+        idx.register_workspace_module(m.path.to_path_buf(), Arc::clone(&m.analysis));
+    }
+    build_fa(src).inferred_type_via_bag_ctx(var, crate::model::witnesses::ReadPoint::position(at), Some(&idx))
+}
+
+/// The string another file's `ref` gave says nothing of the variable this
+/// file asked at the same row and columns.
+#[test]
+fn a_ref_string_of_another_file_does_not_guard_this_files_variable() {
+    let src = "use Lib;\nsub f { my ($y) = @_;\nmy $o = ref $y;\nmy $t = Lib::tag(1);\nif ($t eq 'HASH') {\n$y; } }\n1;\n";
+    let lib = "package Lib;\nsub tag { my ($x) = @_;\nreturn  ref $x; }\n1;\n";
+    assert_eq!(type_beside(&[("Lib", lib)], src, "$y", tree_sitter::Point::new(5, 0)), Some(InferredType::Unknown));
+    // The file's own string does guard it.
+    let own = src.replace("Lib::tag(1)", "$o");
+    assert_eq!(type_beside(&[("Lib", lib)], &own, "$y", tree_sitter::Point::new(5, 0)), Some(InferredType::HashRef));
+}
+
+/// Nor does it build an object of whatever this file holds where the other
+/// file's operand stood.
+#[test]
+fn a_ref_string_of_another_file_does_not_name_this_files_class() {
+    let folk = "package Folk;\nsub new { return bless {}, shift }\n1;\n";
+    let lib = "package Lib;\nuse Folk;\nsub f { my ($c) = @_; return bless {}, $c }\nsub g { my $k = Folk->new; $k }\n1;\n";
+    let src = "use Lib;\nmy $x = shift;\n\n               my $t = ref $x;\nmy $r = Lib::f($t);\n1;\n";
+    assert_eq!(type_beside(&[("Folk", folk), ("Lib", lib)], src, "$r", tree_sitter::Point::new(5, 0)), Some(InferredType::Unknown));
 }
