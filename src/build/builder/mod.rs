@@ -209,7 +209,7 @@ pub(super) enum TailArm<'t> {
 }
 
 /// When a return arm runs, and what it gives where one value is asked
-/// (`docs/adr/return-expr.md` §Counts, §Demand).
+/// (`docs/adr/return-expr.md` §Tests, §Demand).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct ArmRuns<'t> {
     /// The innermost test of a value it runs under.

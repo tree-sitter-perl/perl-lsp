@@ -167,3 +167,5 @@ SlotElements	--check	work.steps
 ElementsPhp	--equiv-dump	focus.asked_size
 ElementsPhp	--equiv-dump	work.steps
 FieldReads	--check	work.steps
+SaidTexts	--check	work.steps
+SaidTexts	--check	hop.

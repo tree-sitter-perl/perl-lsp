@@ -5025,7 +5025,6 @@ impl ReducerRegistry {
         // overlap with the Variable/Expr folds below, so order here is
         // not load-bearing.
         r.register(Box::new(BranchArmFold));
-        r.register(Box::new(OutcomeFold));
         // `Join{..}` is a disjoint attachment shape; order isn't load-bearing.
         r.register(Box::new(JoinFold));
         r.register(Box::new(FrameworkAwareTypeFold));
@@ -8336,6 +8335,8 @@ impl ReducerRegistry {
                 _ => None,
             };
             let runs = tested.is_none_or(|c| {
+                // Every test is asked, also past one that fails: a loop's next
+                // round may ask what this one did not, and starts over for it.
                 c.tests.iter().fold(true, |runs, (value, holds)| {
                     let test = if let WitnessAttachment::Expr(at) = value { at.start } else { w.span.start };
                     let value_q = q.derive(value).at(Some(ReadPoint::position(test))).with_arity(ArgCount::NoCall).with_demand(None);

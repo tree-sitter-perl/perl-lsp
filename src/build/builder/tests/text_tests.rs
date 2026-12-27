@@ -23,6 +23,9 @@ sub named { my (%a) = @_; return R->new if $a{mode} eq 'read'; return W->new }
 sub on { my ($x) = @_; return early($x) }
 sub after { my ($m) = @_; $m = 'write'; return R->new if $m eq 'read'; return W->new }
 sub counted { return 's' if @_ == 1; return R->new if $_[1] eq 'read'; return W->new }
+sub each_of { for my $t (@_) { return R->new if $t eq 'r' } return W->new }
+sub shifted { my @l = @_; while (defined(my $t = shift @l)) { return R->new if $t eq 'r' } return W->new }
+sub turned { my ($t) = @_; for (1, 2) { return R->new if $t eq 'r'; $t = 'r' } return W->new }
 sub known { my ($k) = @_; die 'no' unless $k eq 'a' || $k eq 'b'; return R->new }
 ";
 
@@ -67,6 +70,24 @@ fn a_call_reads_the_ways_its_text_reaches() {
         ("known('c')", "-"),
         ("early(undef)", "-"),
         ("pick()", "W"),
+    ] {
+        assert_eq!(given(&format!("return {call};")), gives, "{call}");
+    }
+}
+
+/// A test inside a loop reads what any round tests, and the loop may run no
+/// round at all: the way past it stays open.
+#[test]
+fn a_test_in_a_loop_reads_what_every_round_tests() {
+    for (call, gives) in [
+        ("each_of()", "W"),
+        ("each_of('r')", "R|W"),
+        ("each_of('w')", "W"),
+        ("each_of('w', 'r')", "R|W"),
+        ("shifted()", "W"),
+        ("shifted('w')", "W"),
+        ("shifted('w', 'r')", "R|W"),
+        ("turned('w')", "R|W"),
     ] {
         assert_eq!(given(&format!("return {call};")), gives, "{call}");
     }

@@ -2053,9 +2053,9 @@ fn narrow_an_open_maybe_keeps_its_unknown_part() {
          \x20   return mystery();\n\
          }\n\
          package main;\n\
-         my $p = Foo->parse('a');\n\
+         my $p = Foo->parse($ARGV[0]);\n\
          print $p if defined $p;\n\
-         my $q = Foo->parse('a') // die;\n\
+         my $q = Foo->parse($ARGV[0]) // die;\n\
          print $q;\n",
     );
     let open = |t: InferredType| Some(InferredType::Open(Box::new(t)));

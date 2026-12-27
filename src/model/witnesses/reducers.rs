@@ -1637,31 +1637,6 @@ impl WitnessReducer for BranchArmFold {
     }
 }
 
-/// Whether a condition may have come out so (`WitnessAttachment::Outcome`):
-/// the join of the ways it could, `Never` where none may.
-pub struct OutcomeFold;
-
-impl WitnessReducer for OutcomeFold {
-    fn name(&self) -> &str {
-        "outcome_fold"
-    }
-
-    fn claims(&self, w: &Witness) -> bool {
-        matches!((&w.attachment, &w.payload), (WitnessAttachment::Outcome { .. }, WitnessPayload::InferredType(_)))
-    }
-
-    fn reduce(&self, ws: &[&Witness], q: &ReducerQuery) -> ReducedValue {
-        let ways: Vec<InferredType> = ws
-            .iter()
-            .filter_map(|w| match &w.payload {
-                WitnessPayload::InferredType(BagType(t)) => Some(t.clone()),
-                _ => None,
-            })
-            .collect();
-        crate::model::file_analysis::join_all(&ways, class_order(q)).map_or(ReducedValue::None, ReducedValue::Type)
-    }
-}
-
 /// The arms one arity band returns, joined: an `undef` arm makes the
 /// others `Optional`, and every arm `undef` is `undef`.
 fn join_band(arms: Vec<InferredType>, order: &dyn crate::model::file_analysis::TypeOrder) -> Option<InferredType> {
@@ -1678,7 +1653,8 @@ fn join_band(arms: Vec<InferredType>, order: &dyn crate::model::file_analysis::T
 /// holds at the end of every arm that reaches the join. Its arms arrive
 /// materialized, an untyped one as `Unknown` (`folds_every_arm`), so one
 /// arm the chase could not type makes the place `Unknown` rather than
-/// letting the others answer for it.
+/// letting the others answer for it. The ways a condition may have come out
+/// so join as paths do (`WitnessAttachment::Outcome`).
 pub struct JoinFold;
 
 impl WitnessReducer for JoinFold {
@@ -1687,7 +1663,7 @@ impl WitnessReducer for JoinFold {
     }
 
     fn claims(&self, w: &Witness) -> bool {
-        matches!(w.attachment, WitnessAttachment::Join { .. })
+        matches!(w.attachment, WitnessAttachment::Join { .. } | WitnessAttachment::Outcome { .. })
             && matches!(w.payload, WitnessPayload::InferredType(_))
     }
 

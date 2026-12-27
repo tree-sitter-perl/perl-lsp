@@ -64,7 +64,7 @@ const PARSE_RETURNS: &str = "μT1. Sequence<Sequence<'group', T1>|Sequence<'word
 /// read: `my @left` came back as a list, and may be more.
 const PARSE_CUT: &str = "ArrayRef|…";
 
-/// Under what `RECURSIVE`'s `parse` costs, about 3,300.
+/// Under what `RECURSIVE`'s `parse` costs, about 4,100.
 const TIGHT: u64 = 1_500;
 
 /// What a person is shown of a returned type.
@@ -83,7 +83,7 @@ const PARSED: &str = "μT1. Sequence<Sequence<'group', T1>|Sequence<'word', Stri
 const PARSED_BUT_THE_LAST: &str = "Sequence<μT1. Sequence<'group', μT2. Sequence<T1…>>|Sequence<'word', String|…, T2>|……>|…";
 
 /// What `Tree::parse` costs, asked whole.
-const PARSE_COST: Cost = Cost { work: 3590, bytes: 81750 };
+const PARSE_COST: Cost = Cost { work: 4075, bytes: 94264 };
 
 fn is_open(v: &ReducedValue) -> bool {
     matches!(v, ReducedValue::Type(InferredType::Unknown) | ReducedValue::Type(InferredType::Open(_)))
@@ -99,7 +99,7 @@ fn a_spent_work_budget_answers_what_was_proven_open() {
     // Past its budget by the lanes the frames cut inside it were asked again
     // on, which it is charged: every cut frame is, beneath an open
     // recurrence or not.
-    assert_eq!(spent.work, 1_603, "{TIGHT} and what the lanes walked");
+    assert_eq!(spent.work, 1_553, "{TIGHT} and what the lanes walked");
 }
 
 #[test]
@@ -138,7 +138,7 @@ fn the_configured_budgets_stop_nothing_here() {
 #[test]
 fn a_byte_budget_stops_a_query_open_at_its_first_charge_and_its_last() {
     let fa = analyze(RECURSIVE);
-    for (allowed, answer) in [(1, "ArrayRef|…"), (PARSE_COST.bytes - 1, PARSED_BUT_THE_LAST)] {
+    for (allowed, answer) in [(1, "unknown"), (PARSE_COST.bytes - 1, PARSED_BUT_THE_LAST)] {
         let (cut, effect, _) = ask(&fa, bytes(allowed));
         assert!(effect.cut, "{allowed} bytes of {}", PARSE_COST.bytes);
         assert_eq!(shown(&cut), answer, "{allowed} bytes");
@@ -210,7 +210,7 @@ fn the_same_query_costs_the_same_every_time() {
         let (value, _, spent) = ask(&fa, Budgets::UNBOUNDED);
         assert_eq!((shown(&value).as_str(), spent), (PARSED, PARSE_COST));
         let (value, _, spent) = ask(&fa, work(PARSE_COST.work / 2));
-        assert_eq!((shown(&value).as_str(), spent), ("ArrayRef|…", Cost { work: 1867, bytes: 61053 }));
+        assert_eq!((shown(&value).as_str(), spent), ("ArrayRef|…", Cost { work: 2124, bytes: 62147 }));
     }
     let there = std::thread::spawn(|| ask(&analyze(RECURSIVE), Budgets::UNBOUNDED).2).join().unwrap();
     assert_eq!(there, PARSE_COST);
@@ -493,8 +493,8 @@ fn an_arm_of_a_fold_costs_the_same_past_any_number_of_arms() {
         cost.work
     };
     let (few, some, many) = (cost(16), cost(24), cost(32));
-    assert_eq!(some - few, 8 * 438);
-    assert_eq!(many - some, 8 * 438);
+    assert_eq!(some - few, 8 * 915);
+    assert_eq!(many - some, 8 * 915);
 }
 
 /// A loop's head is one question, whichever line of the loop reads the place.
