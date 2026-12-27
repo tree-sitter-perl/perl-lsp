@@ -8063,7 +8063,10 @@ impl ReducerRegistry {
                 WitnessPayload::Counted(c) => Some(c),
                 _ => None,
             };
-            let runs = counted.is_none_or(|c| {
+            // What an object is is asked past both ways of a test: the length
+            // tested may be of a list the object holds, which no write fills
+            // until the object is known.
+            let runs = q.identity() || counted.is_none_or(|c| {
                 c.tests.iter().fold(true, |runs, (list, lengths)| {
                     let test = if let WitnessAttachment::Expr(at) = list { at.start } else { w.span.start };
                     let list_q = q.derive(list).at(Some(ReadPoint::position(test))).with_arity(ArgCount::NoCall).with_demand(None);
