@@ -1988,7 +1988,14 @@ struct Moved {
 ///
 /// The one way a settle picks a cell, so no order but this can be asked for.
 /// It is the same for the same equations, and no answer turns on it
-/// (`Store::chaotic_rounds`).
+/// (`Store::chaotic_rounds`) while every union stays within its cap.
+///
+/// TODO(cap-forgets-classes): a union cut at its cap keeps the classes it met,
+/// and is read as "anything" only by whoever reads it, so a parent class met in
+/// a later round still takes them in. Today the cut forgets them. With K1..K5
+/// under Base, `x = K1|..|K5 | (key k of {j: g, k: Base})` and
+/// `g = {v: x} | undef`, `x` is Base where `g`'s cell was made first and
+/// "anything" where its own was.
 struct Turns {
     /// Each cell's place: its own, or for a cell an evaluation makes, right
     /// after the one evaluated.
