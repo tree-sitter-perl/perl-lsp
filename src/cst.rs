@@ -830,7 +830,7 @@ pub(crate) fn map_pass_value(call: Node) -> Option<Node> {
 /// The test a `grep BLOCK LIST` keeps an element by: the block's last
 /// expression. `None` for a `map`, and for `grep EXPR, LIST`, whose
 /// expression opens no scope to bind `$_` in.
-/// TODO(expression-callback-topic), owner: the false-warnings thread. `$_` in
+/// TODO(expression-callback-topic): `$_` in
 /// `map EXPR, LIST` and `grep EXPR, LIST` reads the `$_` around the call,
 /// where Perl reads the list's element: the expression needs a scope of its
 /// own, as the block has.

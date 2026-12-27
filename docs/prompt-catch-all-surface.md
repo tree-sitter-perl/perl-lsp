@@ -229,10 +229,9 @@ readable from `symbols_present`: a bag rehydrate per flagged class on
 
 `OpenCause::Autoload` is this fact. With this brief, openness becomes
 per name: a class with a `Declared` catch-all is Open for its declared
-names and Closed for the rest. Epic 3 Phase A builds `openness_of` to
-take the member name and family for that reason. Whichever lands
-second folds `catch_all_answers` into the verdict as the `Autoload`
-cause, not a parallel rule.
+names and Closed for the rest. The verdict is `method_may_exist`
+(`docs/adr/openness.md`), and it takes the member name for that reason:
+`catch_all_answers` narrows its `Autoload` cause, not a parallel rule.
 
 ## Open questions for Veesh
 

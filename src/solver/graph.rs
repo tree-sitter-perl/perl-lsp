@@ -191,7 +191,7 @@ pub enum Arm {
     /// models: a ref is the site atom, its contents the site's own cell).
     /// Always inhabited; a read opens it to the cell's arms held by
     /// reference, and the printer spells it so, a μ where it meets itself.
-    // TODO(reference-gate) (owner: term-algebra thread): Lean gates the
+    // TODO(reference-gate): Lean gates the
     // location on the container's value where the `\` runs, so a reference
     // to a container no run reaches is nothing; here it is a location.
     // The gate must read the container as it stands before writes that
@@ -1977,7 +1977,14 @@ struct Moved {
 ///
 /// The one way a settle picks a cell, so no order but this can be asked for.
 /// It is the same for the same equations, and no answer turns on it
-/// (`Store::chaotic_rounds`).
+/// (`Store::chaotic_rounds`) while every union stays within its cap.
+///
+/// TODO(cap-forgets-classes): a union cut at its cap keeps the classes it met,
+/// and is read as "anything" only by whoever reads it, so a parent class met in
+/// a later round still takes them in. Today the cut forgets them. With K1..K5
+/// under Base, `x = K1|..|K5 | (key k of {j: g, k: Base})` and
+/// `g = {v: x} | undef`, `x` is Base where `g`'s cell was made first and
+/// "anything" where its own was.
 struct Turns {
     /// Each cell's place: its own, or for a cell an evaluation makes, right
     /// after the one evaluated.
@@ -4043,7 +4050,7 @@ impl Core {
     /// positions (`$s->{pair} = [1, 'a']; $s->{pair}[0]` is `Numeric|String|…`,
     /// because the read makes the slot an empty list where nothing set it).
     /// Rule: the list a read makes is the empty list, so `$s->{pair}[0]` is
-    /// `Hopefully<Numeric>`. Owner: the solver/engine unification.
+    /// `Hopefully<Numeric>`.
     fn spelled_out(&self, a: &Arm) -> Option<Arm> {
         let any = Slot { n: self.unknown };
         match a {
@@ -5839,8 +5846,7 @@ impl Core {
     // TODO(one-rest-per-map): `$h[$k] = 1; $h['a'] = 1;` in one loop reads
     // `$h['a']` as whatever `$k` stored too. Rule: a map keeps two rests,
     // one for numbers and one for other keys, and a named key joins only the
-    // second. Owner: the solver stack's follow-up, thread "Fix crashes on
-    // black and WordPress".
+    // second.
     fn keys_beside_rest(&mut self, form: u8, mut keys: Keys, rest: Option<(Slot, Slot)>) -> Arm {
         let Some((k, v)) = rest else {
             return Arm::Hash { form, keys, rest };

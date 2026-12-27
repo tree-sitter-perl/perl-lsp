@@ -13,7 +13,7 @@
 // any mojo-events-specific branching.
 //
 // The verb set and the arg shape live in the `patterns()` query
-// (docs/prompt-plugin-queries.md); the core only computes the
+// (docs/adr/plugin-system.md); the core only computes the
 // projections this pattern declares, and only for actual matches.
 // `on_match` owns the semantics — no verb if-chain, no positional
 // arg digging.

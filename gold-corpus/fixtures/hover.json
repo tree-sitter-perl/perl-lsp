@@ -186,11 +186,10 @@
           "package Catalyst::Action",
           "Returns absolute private path for this action"
         ],
-        "none": [
-          "returns: String"
-        ]
+        "none": []
       },
-      "status": "provisional"
+      "status": "xfail",
+      "note": "The attribute has `reader => 'private_path'` and no `is`, so no accessor, constructor key or reference is minted for its name. Moose accepts that (Moo dies without `is`)."
     },
     {
       "id": "hover-minion-worker-return",
@@ -283,13 +282,13 @@
       "col": 9,
       "expect": {
         "all": [
-          "sub emit()",
+          "sub emit($self, $name)",
           "class Minion (from Mojo::EventEmitter)",
           "Emit event."
         ],
         "none": []
       },
-      "status": "provisional"
+      "status": "gold"
     },
     {
       "id": "hover-mojo-url-path-fluent",

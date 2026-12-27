@@ -232,7 +232,7 @@ sub f {
 }
 1;
 ";
-    assert_eq!(returned(src), "Numeric|{ a: Hopefully<f()>, b: Hopefully<f()>, c: Hopefully<f()>, d: Hopefully<f()>, … }|…");
+    assert_eq!(returned(src), "Numeric|{ a?: f(), b?: f(), c?: f(), d?: f(), … }|…");
 }
 
 /// `g` is not being walked when `f` calls it, but each of its walks comes

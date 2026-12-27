@@ -1219,8 +1219,7 @@ impl<'a> Builder<'a> {
     // on slot `m`, which is where a `has` accessor keeps its value. Rule: it
     // lands on the slot `m`'s return reads (a `reader => 'get_x'` accessor,
     // a hand-written `sub items { $_[0]{_items} }`), and on nothing when `m`
-    // returns a fresh value. Owner: the whole-program epic (the slot writer
-    // set it certifies).
+    // returns a fresh value.
     fn emit_stored_writes(&mut self, bindings: &[(crate::model::file_analysis::Binding, ScopeId)]) {
         use crate::model::witnesses::{KeyExtension, SlotValue, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
         let values = crate::model::conventions::PERL_CONVENTIONS.member_spaces.values;
