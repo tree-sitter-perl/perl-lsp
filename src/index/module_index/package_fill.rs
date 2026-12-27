@@ -1,4 +1,6 @@
-//! Which files declare which callables of a package.
+//! Which files declare which names of a package: its callables, and the
+//! variables declared for all of it (`use vars`). A variable keeps its sigil,
+//! so the two never meet.
 //!
 //! A package is filled by every file that opens it, and `main` by every file
 //! that opens none. `all_defs` answers "which files", which for `main` can be
@@ -11,10 +13,11 @@ use std::sync::Arc;
 
 use dashmap::DashMap;
 
-/// One file's callables by the package they land in, each package's sorted.
-pub(super) type Declared<'r> = BTreeMap<&'r str, &'r [String]>;
+/// One file's shared names by the package they land in: the callables its
+/// record files there, and what it files nowhere else (`FileEdges::fills`).
+pub(super) type Declared<'r> = BTreeMap<&'r str, [&'r [String]; 2]>;
 
-/// callable name → the files declaring it, as indices into the package's
+/// name → the files declaring it, as indices into the package's
 /// file list.
 struct Names {
     files: Vec<PathBuf>,
@@ -23,10 +26,10 @@ struct Names {
 
 #[derive(Default)]
 pub(super) struct PackageFill {
-    /// package → the files declaring a callable in it. Written with each
+    /// package → the files declaring a name in it. Written with each
     /// file's record.
     files: DashMap<String, Vec<PathBuf>>,
-    /// package → its callables by name, built from the records the first
+    /// package → its names, built from the records the first
     /// time a reader asks and dropped when a file filling the package changes
     /// which names it declares. A bulk index asks nothing, so it builds none:
     /// filing every name of a package once per file that joins it is
@@ -59,7 +62,7 @@ impl PackageFill {
     }
 
     /// The files declaring `name` in `package`, in path order. `record`
-    /// reads one file's callables of the package.
+    /// reads one file's names of the package.
     pub(super) fn declaring(&self, package: &str, name: &str, record: impl Fn(&Path, &mut dyn FnMut(&str))) -> Vec<PathBuf> {
         let names = match self.names.get(package) {
             Some(names) => Arc::clone(&names),

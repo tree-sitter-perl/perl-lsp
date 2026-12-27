@@ -2139,6 +2139,9 @@ pub enum DeclKind {
     /// the identity its uses bind to, but neither a declaration nor this
     /// file's own global, so it is no definition and no outline entry.
     Mention,
+    /// `use vars`: `strict` takes the name wherever its package is written,
+    /// in every file of it, unlike `our`, whose alias ends with its block.
+    PackageWide,
 }
 
 impl DeclKind {
@@ -2146,7 +2149,7 @@ impl DeclKind {
     /// (`Implicit`): reachable as `$Pkg::name`, and a bare use reaches it
     /// only from its own package.
     pub fn is_package_global(self) -> bool {
-        matches!(self, DeclKind::Our | DeclKind::Implicit)
+        matches!(self, DeclKind::Our | DeclKind::PackageWide | DeclKind::Implicit)
     }
 
     /// A variable in a package's symbol table, however this file names it
@@ -2162,6 +2165,7 @@ impl DeclKind {
         match self {
             DeclKind::My => "my",
             DeclKind::Our => "our",
+            DeclKind::PackageWide => "use vars",
             DeclKind::State => "state",
             DeclKind::Field => "field",
             DeclKind::Param => "param",

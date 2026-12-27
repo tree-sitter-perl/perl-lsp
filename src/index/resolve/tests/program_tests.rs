@@ -63,10 +63,15 @@ impl Project {
 
     /// The functions `path` calls that nothing it can see declares.
     fn unknown(&self, path: &str) -> Vec<String> {
+        self.flagged(path, "unresolved-function")
+    }
+
+    /// The names `path`'s `code` diagnostics quote.
+    fn flagged(&self, path: &str, code: &str) -> Vec<String> {
         let analysis = Self::parsed(path, self.source(path));
         collect_diagnostics(&analysis, &self.index, Default::default())
             .into_iter()
-            .filter(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == "unresolved-function"))
+            .filter(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == code))
             .map(|d| d.message.split('\'').nth(1).unwrap().to_string())
             .collect()
     }
@@ -107,6 +112,21 @@ fn a_function_of_main_is_known_across_the_files_of_its_program_only() {
     let landed = p.at("/fn/parts/a.pm", "finish", |set| set.definitions());
     assert_eq!(Project::files_of(landed), ["b.pm"]);
     assert!(p.at("/fn/other.pl", "start", |set| set.definitions()).is_empty());
+}
+
+/// `use vars` declares for the package in every file of it; `our` for its own
+/// block alone.
+#[test]
+fn use_vars_declares_a_variable_for_the_whole_program() {
+    let p = Project::of(&[
+        ("/uv/run.pl", "use v5.12;\nuse vars qw(%modules $quiet);\nour $mine = 1;\ndo './part.pm';\n"),
+        ("/uv/part.pm", "package main;\nuse v5.12;\n$modules{part} = 1;\nprint $mine;\npackage Part;\nprint $quiet;\n"),
+        ("/uv/other.pl", "use v5.12;\nprint $modules{part};\n"),
+    ]);
+    assert_eq!(p.flagged("/uv/part.pm", "missing-declaration"), ["$mine", "$quiet"]);
+    assert_eq!(p.flagged("/uv/other.pl", "missing-declaration"), ["%modules"]);
+    assert_eq!(Project::files_of(p.at("/uv/part.pm", "$modules", |set| set.definitions())), ["run.pl"]);
+    assert_eq!(p.renamed("/uv/part.pm", "$modules"), ["part.pm", "run.pl"]);
 }
 
 #[test]
