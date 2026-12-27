@@ -1165,7 +1165,7 @@ pub fn implementations_of(
     probe.walk(
         crate::model::graph::Node::Class(class.clone()),
         crate::model::graph::EdgeKindMask::INHERITS
-            | crate::model::graph::EdgeKindMask::APP_SURFACE,
+            | crate::model::graph::EdgeKindMask::RAIL,
         &mut |n| {
             if let crate::model::graph::Node::Class(c) = n {
                 contract_line.insert(c.clone());

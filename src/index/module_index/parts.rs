@@ -169,7 +169,7 @@ impl ModuleBucket {
 ///   functions with no Perl body). Callers wanting narrower semantics
 ///   filter via per-module inspection.
 /// - `bridges`: class → modules declaring a `PluginNamespace` whose
-///   `bridges` list contains `Bridge::Class(class)`. The one reverse
+///   `bridges` list contains `Home::Class(class)`. The one reverse
 ///   index for plugin-synthesized content; queried through
 ///   `for_each_entity_bridged_to`.
 /// - `children`: parent class/role → modules containing a package

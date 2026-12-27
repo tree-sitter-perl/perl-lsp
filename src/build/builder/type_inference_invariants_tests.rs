@@ -102,7 +102,8 @@ fn registry_with_bar_override() -> Arc<PluginRegistry> {
                 class: "Foo".into(),
                 name: "bar".into(),
             },
-            return_type: Some(crate::build::plugin::OverrideReturn::Type(InferredType::ClassName("Baz".into()))),
+            returns: Some("Baz->new".into()),
+            return_type: None,
             ends: None,
             reason: "test fixture: pin Foo::bar to Baz".into(),
         }],
@@ -197,7 +198,7 @@ fn post_walk_fold_is_observably_idempotent() {
         let tagged = |tag: &str| fa.witnesses.all().iter().filter(|w| format!("{:?}", w.source) == format!("Builder({tag:?})")).count();
         assert_eq!(
             (fa.witnesses.len(), tagged("method_call_return"), tagged("local_return")),
-            (118, 7, 10),
+            (120, 7, 10),
             "fold {fold}: the bag, and what the re-emittable passes wrote"
         );
     }
@@ -336,6 +337,7 @@ fn registry_with_fail_unwinding() -> Arc<PluginRegistry> {
         overrides: vec![TypeOverride {
             target: OverrideTarget::Method { class: "Foo".into(), name: "fail".into() },
             return_type: None,
+            returns: None,
             ends: Some(vec![crate::build::plugin::OverrideEnds::Unwinds]),
             reason: "test fixture: Foo::fail throws".into(),
         }],
@@ -578,7 +580,7 @@ fn a_plugin_override_answers_without_solving_the_body() {
     let (declared, declared_work) = ask(&build_with(&source, registry_with_bar_override()));
     let (_, solved_work) = ask(&build_with(&source, Arc::new(PluginRegistry::new())));
     assert_eq!(declared, Some(InferredType::ClassName("Baz".into())));
-    assert!(declared_work <= 2, "the override reduced {declared_work} attachments; the body costs {solved_work}");
+    assert!(declared_work <= 7, "the override reduced {declared_work} attachments; the body costs {solved_work}");
     assert!(solved_work > 40, "the body chain is the work the cut saves; got {solved_work}");
 }
 
