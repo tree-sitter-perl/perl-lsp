@@ -415,7 +415,7 @@ fn sequences_absorb_or_stay_arms_below_the_cap() {
     // Neither admits the other: two arms, both lengths intact.
     assert!(matches!(join(&ab, &abc, &Unordered), InferredType::Union(arms) if arms.len() == 2));
     // A list admits a tuple: one of the slots' join is the answer as it is.
-    let list_of = |slot: &InferredType| InferredType::Sequence(Seq::new(vec![], vec![Held::new(slot.clone())], vec![], ListForm::Ref));
+    let list_of = |slot: &InferredType| InferredType::Sequence(Seq::new(vec![], vec![Held::new(slot.clone())], ListForm::Ref));
     let list = list_of(&join(&N, &S, &Unordered));
     assert_eq!(join(&list, &ab, &Unordered), list);
     // By its layout, whatever its slots hold: the tuple's join in.
@@ -451,7 +451,6 @@ fn past_the_cap_sequences_merge_to_a_prefix_and_a_rest() {
         InferredType::Sequence(Seq::new(
             vec![Held::new(N)],
             vec![Held::new(N)],
-            vec![],
             ListForm::Values
         ))
     );
@@ -1060,14 +1059,6 @@ sub get_config { return { host => 'h', port => 1 }; }
     );
 }
 
-/// Enrichment's imported-name scan is NEED-driven (call-bindings-keyed):
-/// an imported sub the file never calls contributes nothing to enrichment
-/// — and must not COST anything either. This pins both halves against a
-/// producer exporting a called sub and a never-called one:
-/// the called binding still gets its TC + owner stamp and its hash-key
-/// completion, while the never-called import leaves zero artifacts (no TC,
-/// no owner stamp — there is no receiver variable a completion or rename
-/// could even start from, so nothing user-visible can depend on scanning it).
 /// A delta enrichment adds sits after the build's in the bag, whatever its
 /// line: the shapes a read folds are in source order, so the closed shape
 /// an imported value retypes at line 3 does not outrank the shape the
@@ -2189,9 +2180,9 @@ sub name {
         "one argument falls through to default branch (Numeric return)"
     );
     assert_eq!(
-        td,
-        Some(InferredType::Numeric),
-        "no arity hint also falls through to default"
+        td.map(|t| fa.render_type(&t)).as_deref(),
+        Some("Numeric|'configured'"),
+        "asked with no call, either"
     );
 }
 
@@ -4310,8 +4301,14 @@ fn a_scope_asks_its_index_for_facts_the_same_whoever_asks() {
     struct Holds;
     impl CrossFileLookup for Holds {
         crate::model::file_analysis::lookup_defaults!(
+        declaring_files,
+        files_computing_subs,
+        project_file_at,
+        exports_of,
+        program_of,
+        imported_elsewhere,
             identity, ancestry_identity, resolution_epoch, callable_ends, callable_never_completes, member_ends, get_cached_scoped,
-            def_candidates, leaf_def_candidates, module_member_target, visible_def_candidates,
+            def_candidates, def_candidates_split, leaf_def_candidates, module_member_target, visible_def_candidates, visible_declarers, by_program,
             visible_def_candidates_widening, candidate_defining_sub,
             candidate_defining_sub_in_package, bag_present, enriched_present, serves_enriched,
             whole_present, symbols_present, sweep_consult_answer, remember_sweep_consult,
@@ -4492,15 +4489,15 @@ fn a_guard_on_a_loop_value_strips_alike_whichever_read_comes_first() {
 /// the name first.
 #[test]
 fn a_rewrite_into_a_wrapper_spells_one_wrapper() {
-    let held = InferredType::Open(Box::new(InferredType::pending(7, None)));
+    let held = InferredType::Open(Box::new(InferredType::pending(7)));
     let solved = InferredType::Open(Box::new(InferredType::String));
     let out = held
-        .rewrite(&Unordered, &mut |_| None, &mut |t| matches!(t, InferredType::Pending { pass: 7, .. }).then(|| solved.clone()))
+        .rewrite(&Unordered, &mut |_| None, &mut |t| matches!(t, InferredType::Pending { pass: 7 }).then(|| solved.clone()))
         .expect("the name was rewritten");
     assert_eq!(out, solved);
-    let maybe = InferredType::Optional(Box::new(InferredType::pending(7, None)));
+    let maybe = InferredType::Optional(Box::new(InferredType::pending(7)));
     let out = maybe
-        .rewrite(&Unordered, &mut |_| None, &mut |t| matches!(t, InferredType::Pending { pass: 7, .. }).then(|| InferredType::Optional(Box::new(InferredType::String))))
+        .rewrite(&Unordered, &mut |_| None, &mut |t| matches!(t, InferredType::Pending { pass: 7 }).then(|| InferredType::Optional(Box::new(InferredType::String))))
         .expect("the name was rewritten");
     assert_eq!(out, InferredType::Optional(Box::new(InferredType::String)));
 }
@@ -4644,7 +4641,7 @@ fn a_constructed_value_is_each_arms_new_object() {
     let class_of = Span { start: at, end: at };
     let tag = InferredType::RefTagOf {
         subject: None,
-        site: class_of,
+        site: fa.witnesses.local(class_of).expect("a source"),
         via: RefTagFn::Ref,
         of: None,
         names: Some(Box::new(InferredType::ClassName("B".into()))),

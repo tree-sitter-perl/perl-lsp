@@ -11,7 +11,7 @@ pub use crate::solver::value::{ListForm, Mark, MarkScope, RefTagFn, RowSource};
 
 /// The engine's kinds of value beyond the lattice's own: a callable's
 /// return is read at a witness attachment, a lazy right side is the
-/// bag's, and a site is a span of this file.
+/// bag's, a site is a span, and a local site one with its file's mark.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct EngineKinds;
 
@@ -19,6 +19,7 @@ impl crate::solver::value::Kinds for EngineKinds {
     type Attachment = crate::model::witnesses::WitnessAttachment;
     type Lazy = crate::model::witnesses::RightSides;
     type Site = Span;
+    type LocalSite = crate::model::witnesses::HeldSite;
     type Opener = crate::model::witnesses::Opener;
 
     fn either_lazy(a: &Self::Lazy, b: &Self::Lazy) -> Self::Lazy {
@@ -63,47 +64,12 @@ pub struct TypeConstraint {
     pub inferred_type: crate::model::witnesses::BagType,
 }
 
-impl ParametricType {
-    /// The canonical full spelling of a template `Instance`
-    /// (`Box<Widget>`, `formatter<int, char>`) — `None` for every other
-    /// flavor. Two consumers: presentation (hover shows the args even
-    /// though dispatch uses the base), and the per-spec dispatch key —
-    /// when a specialization class by this exact spelling exists
-    /// (`template<> struct formatter<int>` minted `formatter<int>`),
-    /// member resolution keys there instead of the base primary
-    /// (`Value::dispatch_ladder`). Canonical by construction:
-    /// args were canonicalized at peel time and joined `", "`, matching
-    /// `canonical_template_spelling`'s output for the source text.
-    pub fn exact_spelling(&self) -> Option<String> {
-        match self {
-            ParametricType::ResultSet { .. } | ParametricType::Row { .. } => None,
-            ParametricType::Instance { base, args } => {
-                let parts: Vec<String> = args
-                    .iter()
-                    .map(|a| match a {
-                        // A leaf arg IS its carried spelling.
-                        InferredType::ClassName(n) => n.clone(),
-                        // A nested instance reconstructs recursively;
-                        // anything else (never minted by the peel, but
-                        // reachable if a future pass substitutes) renders
-                        // through the shared formatter.
-                        InferredType::Parametric(p) => p
-                            .exact_spelling()
-                            .unwrap_or_else(|| format_parametric_type(p)),
-                        other => format_inferred_type(other),
-                    })
-                    .collect();
-                Some(format!("{}<{}>", base, parts.join(", ")))
-            }
-        }
-    }
-}
-
-/// The callable a code value holds: a declaration in this file, or a
-/// named callable by its package and name (`\\&f`).
+/// The callable a code value holds: a sub written as a value, which only
+/// its own file can look up (`WitnessBag::here`), or a named callable by
+/// its package and name (`\\&f`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HeldCallable<'t> {
-    Symbol(SymbolId),
+    Written(crate::model::witnesses::HeldSub),
     Named { package: &'t str, name: &'t str },
 }
 
@@ -112,7 +78,7 @@ impl InferredType {
     pub fn held_callable(&self) -> Option<HeldCallable<'_>> {
         use crate::model::witnesses::{MemberAspect, WitnessAttachment};
         match self {
-            InferredType::CodeRef { return_edge: Some(WitnessAttachment::Symbol(sid)) } => Some(HeldCallable::Symbol(*sid)),
+            InferredType::CodeRef { return_edge: Some(WitnessAttachment::HeldSub(held)) } => Some(HeldCallable::Written(*held)),
             InferredType::CodeRef {
                 return_edge: Some(WitnessAttachment::Member { owner, name, aspect: MemberAspect::Returns, .. }),
             } => Some(HeldCallable::Named { package: owner, name }),

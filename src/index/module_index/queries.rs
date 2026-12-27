@@ -4,12 +4,11 @@ use crate::model::file_analysis::Acquire;
 use super::*;
 
 impl ModuleIndex {
-    /// Wrap a shared core. Everything OUTSIDE the core is per-`ModuleIndex`
-    /// serving state the resolver thread never touches.
-    fn from_core(core: Arc<IndexCore>) -> Self {
+    /// Wrap a shared core. Everything OUTSIDE the core is memos of one
+    /// `ModuleIndex`: the resolver thread's own holds the same facts.
+    pub(crate) fn from_core(core: Arc<IndexCore>) -> Self {
         ModuleIndex {
             core,
-            loaded_modules: Arc::new(DashMap::new()),
             enriched: Arc::new(DashMap::new()),
             enriched_order: Arc::new(std::sync::Mutex::new(Default::default())),
             gated_views: Arc::new(Default::default()),
@@ -17,10 +16,10 @@ impl ModuleIndex {
                 "enriched-overlay".into(),
             ),
             enrichment_key_memo: Arc::new(DashMap::new()),
+            exports_memo: Arc::new(DashMap::new()),
             key_shares: Arc::new(DashMap::new()),
             ref_rows_opener: std::sync::RwLock::new(None),
             ref_rows_conn: crate::index::module_cache::RetainedReader::new(),
-            workspace_modules: Arc::new(DashMap::new()),
         }
     }
 
@@ -169,6 +168,11 @@ impl ModuleIndex {
         self.core.queue.served.load(std::sync::atomic::Ordering::Acquire)
     }
 
+    /// Hold off reading files again for prototypes until the walk is over.
+    pub(crate) fn walking(&self) -> super::Walking {
+        self.core.queue.walking()
+    }
+
     /// Block until the resolver thread has read its map and has nothing
     /// queued, in flight, or owed to a map move — for one-shot callers that
     /// answer from a settled index. Every landing happens on that thread,
@@ -192,6 +196,7 @@ impl ModuleIndex {
             && !q.map_moved.load(Acquire)
             && !q.map_inputs_moved.load(Acquire)
             && !q.busy.load(Acquire)
+            && !q.rereads.owed()
     }
 
     /// A watched file moved: when it is a manifest the dependency map was
@@ -246,14 +251,36 @@ impl ModuleIndex {
             held.filter(|h| self.core.placed_now(&h.path, module_name))
         };
         let found = read();
-        if found.is_some() || acquire == Acquire::Held {
+        if acquire == Acquire::Held || (found.is_some() && !self.owes_landing(module_name)) {
             return found;
         }
-        if self.await_answer(module_name) {
+        // A name answered since the first read may have landed since: read it
+        // again, or the gather goes without it and names nothing pending.
+        if self.await_answer(module_name) || self.answered_since(module_name) {
             return read();
         }
-        self.note_pending(module_name);
-        None
+        found
+    }
+
+    /// Whether `name` is held only by project files that reopen its package
+    /// while the map places it at a file the tier has not answered for: what
+    /// is held is part of the answer, so a read still asks. Cheap for a name
+    /// the map places nowhere (`main`), which it remembers.
+    pub(super) fn owes_landing(&self, name: &str) -> bool {
+        self.core.queue.served.load(std::sync::atomic::Ordering::Acquire)
+            && self.core.project_reopens(name).is_some()
+            && self.core.places(name)
+            && !self.core.asked_now(&crate::build::dependency_map::Ask::Name(name.to_string()))
+    }
+
+    /// Whether `name` was looked for everywhere a load would and is nowhere:
+    /// not while the ask is still open, and not where nobody could say where
+    /// installed modules are (`DependencyMap::without_installed`).
+    pub fn is_not_installed(&self, name: &str) -> bool {
+        use crate::build::dependency_map::Ask;
+        let (map, map_gen) = self.core.current_map();
+        let answer = self.core.asked.get(&Ask::Name(name.to_string())).map(|e| *e);
+        map.sees_installed() && matches!(answer, Some((at, Outcome::Miss)) if at == map_gen)
     }
 
     /// Readers of this index wait in place for what they miss: a one-shot
@@ -303,10 +330,14 @@ impl ModuleIndex {
         if self.core.asked_now(&ask) {
             return false;
         }
-        assert!(
-            !ON_RESOLVER.with(|r| r.get()),
-            "the resolver thread lands what readers wait for; it must not wait itself"
-        );
+        // The resolver thread lands what readers wait for, so its own reads
+        // ask and go on: the landing brings it back to what it was reading.
+        if ON_RESOLVER.with(|r| r.get()) {
+            if self.core.places(name) {
+                self.core.ask([ask]);
+            }
+            return false;
+        }
         // Placeability is judged against the map the thread read.
         if !self.wait_on_resolver(until, || q.started.load(Acquire)) || !self.core.places(name) {
             return false;
@@ -371,18 +402,22 @@ impl ModuleIndex {
         (answer, names)
     }
 
-    fn note_pending(&self, name: &str) {
+    /// Note for the gather under way that it goes without `name`; `true`
+    /// where the resolver has answered it after all.
+    fn answered_since(&self, name: &str) -> bool {
         PENDING.with(|p| {
             let mut p = p.borrow_mut();
-            let Some(pending) = p.as_mut() else { return };
+            let Some(pending) = p.as_mut() else { return false };
             // With no resolver serving the queue, nothing will ever answer.
             if !self.core.queue.served.load(std::sync::atomic::Ordering::Acquire) {
-                return;
+                return false;
             }
-            if !self.core.asked_now(&crate::build::dependency_map::Ask::Name(name.to_string())) {
-                pending.insert(name.to_string());
+            if self.core.asked_now(&crate::build::dependency_map::Ask::Name(name.to_string())) {
+                return true;
             }
-        });
+            pending.insert(name.to_string());
+            false
+        })
     }
 
     /// Like `get_cached`, but scoped to a querying file's VISIBILITY set
@@ -497,12 +532,18 @@ impl ModuleIndex {
         name: &str,
     ) -> Option<Arc<CachedModule>> {
         use std::ops::ControlFlow;
+        // `main` is no module: nothing imports from it or re-exports it, and
+        // which files' `main` the asker shares is the asker's scope to say
+        // (`CrossFileLookup::declaring_files`).
+        if entry == crate::model::conventions::PERL_ROOT_PACKAGE {
+            return None;
+        }
         let mut found = None;
         self.for_each_reexport_module(std::iter::once(entry.to_string()), |cached| {
             use crate::model::file_analysis::CrossFileLookup;
-            // A name every package shares (`main`) has hundreds of
-            // candidates, and rehydrating each to ask evicts the LRU's
-            // working set: the rows rule a file out without a decode.
+            // A name many files register under has many candidates, and
+            // rehydrating each to ask evicts the LRU's working set: the
+            // rows rule a file out without a decode.
             if !self.candidate_may_name(cached, name) {
                 crate::util::ghost_stats::count("defining.candidate_prefiltered");
                 return ControlFlow::Continue(());

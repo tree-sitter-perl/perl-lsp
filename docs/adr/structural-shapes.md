@@ -80,8 +80,9 @@ Perl, and a pair of unknown name may be any key, so a named one may hold its
 value too, whichever stands first.
 
 A list still being solved may yet name its keys, so a pair waits for its key
-place (`Value::key_places_wait`) instead of being filed under `rest` first
-and named later: a shape's keys never move from one to the other.
+place (a write of it is a term the solver applies, and its merge passes over
+a key with no value yet) instead of being filed under `rest` first and named
+later: a shape's keys never move from one to the other.
 
 A hash that takes the rest of a list assignment is the same spread, past the
 places the names ahead of it take: `HashPart::Spread { of, past }`.
@@ -202,11 +203,9 @@ place holds itself (`μT1. { r: T1, … }`, below). A write whose own place
 stands under it as such a name (`$self->{k} ||= {}` beside `$self->{k}{$n}
 = …`) grows nothing from it, and the frame the name belongs to closes over
 the grown arm. A value that may be a pass beside what stands (`{..} | N`)
-grows from what stands and from the pass as far as it is solved, and is
-still the pass afterwards (`InferredType::passes_standing`): the grown
-shape holds a copy of the pass's answer so far, and only the name beside
-it lets the pass close over that copy. Without the name each pass holds
-the last one's copy a level deeper and no two passes agree. A nested write through a hash key is
+grows from what stands and is still the pass afterwards
+(`InferredType::passes_standing`); where the solver holds the pass, the
+write is an operation on its name (`AuxOp::Extend`). A nested write through a hash key is
 also filed under the slot's `SlotWrites` bucket (`SlotValue::Extends`),
 so a root that reads as an object grows `Member{class, slot}`, decided
 at the read. Neither the base nor the value is baked: imported shapes
@@ -370,13 +369,13 @@ Three rules keep it one value however it was reached
 (`model/file_analysis/recursion.rs`):
 
 - **It is settled as a graph.** Closing a cycle (`close_pass`) and joining
-  through one (`join_slots`) build the graph of the shapes involved, merge
-  the nodes no read can tell apart (partition refinement), and read the
-  cycles back as equations in an order that depends on the graph alone. So
+  through one (`join`) are asked of the solver's store, which holds the
+  shapes involved as cells, merges the cells no read can tell apart
+  (partition refinement), and reads the cycles back as equations in an order that depends on the graph alone. So
   equal recursions are equal values with the fewest binders, whichever sub
   was asked first: a ring of forty subs returning the same shape is `μT1. {
   next: T1, v: Numeric }`, and `==` on types stays structural. A join never
-  recurses through a recursion; it adds nodes to a finite graph, which is
+  recurses through a recursion; it adds cells to a finite store, which is
   what ends it.
 - **Only a slot holds one.** A value at large is never a `Rec` at its head:
   it is a shape whose slots (`Held`) hold recursions, so every reader of a
@@ -400,8 +399,8 @@ Three rules keep it one value however it was reached
   ladder's fan-out for a stored member is skipped where it recurs: the
   ladder takes its first rung that answers, so a name there would stand in
   place of what the asking file holds itself.)
-  What holds it holds the name; what reads into it reads the frame's answer
-  so far (`so_far`, the seed of a fixpoint pass). When the frame answers it
+  What holds it holds the name, and an operation on it is a term of the
+  frame's system (`docs/adr/order-free-solver.md`). When the frame answers it
   closes the name (`QueryState::close_pass`) over its own answer and over
   every remembered answer that holds it (the memo tables record their
   holders by name), so no name outlives its frame: `QueryState::leaving`
@@ -409,27 +408,12 @@ Three rules keep it one value however it was reached
   `lattice.pass_name_outlived_pass` in a measured one. A candidate file's
   answer is remembered across queries (the session memo, a sweep's
   verdicts) only once it names nothing.
-- **A read into a pass is a part of the pass.** Reading the answer so far
-  opens it one level (`InferredType::so_far` / `standing`): its head, each
-  slot that holds a shape held as `Pending { pass, part }` — that slot of
-  the pass, by its place in the head (`recursion::Read`: a key, a hash's
-  rest, a list slot by its layout), with the reader's copy beside the name
-  for the next read down. So a spread (`[ @left, @right ]`), a dereference,
-  a key or an element of the answer so far, and the shape a nested write
-  grows from, all hold parts of the pass, and the pass closes over a part
-  by reading the same slot of its own answer (`Source::Read`). A bare copy
-  in a slot is the round before held one level deeper: the rounds never
-  agree, every pass runs to `MAX_LOOP_PASSES`, nested passes multiply, and
-  the answer doubles each round. Only a part that is itself among the
-  values its pass may be (`$n = $n->{prev}` round a loop) is read as the
-  reader's copy, since the pass's head is not known until the part is.
-  A part waits when any head down its reads is still being made
-  (`Graph::waits`: `$n = $n->{a}{b}` waits on the pass through a read
-  that has no copy of its own); a head it is among the values of, or
-  joined into, takes the copy (`Graph::head_of`), and the part's own node
-  is left to read the head once made. So the close answers the same
-  whichever it reaches first: a remembered answer that is the part is a
-  holder, closed over before the pass.
+- **A pass is a name and nothing else.** No reader is given what the frame
+  has found so far: there are no rounds, so there is no answer so far to
+  give. A read, a write or a call on the name is an unknown of its own, over
+  the name (`engine::mint_aux`), and the solver answers them together. A
+  reader with no such operation reads anything
+  (`InferredType::top_where_unsolved`).
 
 There is no size or depth bound on an answer, and none on the depth of a
 chase: the stack grows (`with_stack_headroom`) and the query's work and
@@ -438,11 +422,6 @@ chase. A chain of subs of any length, asked from the top with nothing
 remembered, is answered whole. `stress/shapes/` and `shape_stress_tests.rs` hold the
 adversarial cases (chains, diamonds, rings, growing loops, recursion through
 the index) to a wall, a work and a size bound.
-
-Known limit: a callable that reads INTO its own answer (`my $r =
-$self->f; return { below => $r, copy => $r->{below} }`) reads nothing of it,
-because a callable is chased once and a join's passes are what say what such
-a read adds. The answer is sound and one level short of the fixed point.
 
 ### A label writes the keys; the whole shape is the dump's
 

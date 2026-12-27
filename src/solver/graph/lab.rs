@@ -3,6 +3,7 @@
 //! by meaning they check answers with. Built only with the tests.
 
 use super::*;
+use crate::solver::ty::Ty;
 
 /// Rules for a solve that holds no engine values (a lab document, a law):
 /// it builds nothing on an atom, spells no tag, and reads no spelling.
@@ -101,7 +102,24 @@ impl Store {
     /// are strict in an unsolved bottom), move a slot's hope onto the slot,
     /// minimise (bisimulation), and write each root as a TYPE.
     pub fn finalize(&mut self, roots: &[N]) -> Vec<Option<Ty>> {
-        self.finalize_tagged(roots, &[])
+        let (rep, cls, never_roots) = self.minimised(roots, true);
+        let w = Writer::new(&rep, self.cfg.print_budget, &self.opaque);
+        let mut cut = vec![];
+        let out: Vec<Option<Ty>> = cls
+            .iter()
+            .zip(never_roots)
+            .enumerate()
+            .map(|(i, (&c, never))| {
+                let t = w.top(c).or_else(|| never.then(|| Ty::Unit("Never".into())));
+                if w.cut.get() {
+                    cut.push(i);
+                }
+                t
+            })
+            .collect();
+        self.stats.print_cut += cut.len() as u64;
+        self.stats.cut_roots.extend(cut);
+        out
     }
 
     /// The kinds of a value (Top: past every count). A join never lowers it
@@ -127,8 +145,8 @@ impl Core {
     }
 
     /// A list over slots whose values exist.
-    pub fn seq(&mut self, form: u8, slots: Vec<Slot>, rest: u32, suffix: u32) -> N {
-        let arm = Arm::seq(form, slots, rest, suffix);
+    pub fn seq(&mut self, form: u8, slots: Vec<Slot>, rest: u32) -> N {
+        let arm = Arm::seq(form, slots, rest);
         let arm = self.cut_open(arm);
         self.done(Val { arms: Arms::one(arm), ..Val::default() })
     }
@@ -162,11 +180,10 @@ impl Core {
                 let rest = rest.as_ref().map(|(k, v)| (self.slot_of(k, env), self.slot_of(v, env)));
                 self.hash(*form, keys, rest)
             }
-            Ty::Seq { form, slots, layout } => {
+            Ty::Seq { form, slots, rest } => {
                 self.note_len(slots.len());
                 let slots = slots.iter().map(|s| self.slot_of(s, env)).collect();
-                let (r, s) = layout.unwrap_or((0, 0));
-                self.seq(*form, slots, r, s)
+                self.seq(*form, slots, *rest)
             }
             Ty::Optional(x) => {
                 let n = self.from_ty_in(x, env);
@@ -268,14 +285,8 @@ impl Core {
                     _ => unreachable!(),
                 };
                 self.note_len(slots.len());
-                let (r, sf) = match &x["layout"] {
-                    Value::Array(a) if a.len() == 2 => {
-                        let (r, sf) = (a[0].as_u64().unwrap_or(0) as u32, a[1].as_u64().unwrap_or(0) as u32);
-                        if r > 0 && (r + sf) as usize <= slots.len() { (r, sf) } else { (0, 0) }
-                    }
-                    _ => (0, 0),
-                };
-                self.seq(form, slots, r, sf)
+                let rest = crate::solver::ty::rest_of(x, slots.len()).expect("a list on the wire");
+                self.seq(form, slots, rest)
             }
             "Optional" | "Hopefully" | "Open" => {
                 let n = self.wire_ty(x, env, w, depth);
@@ -568,27 +579,27 @@ impl Store {
                     (Some((ak, av)), Some((bk, bv))) => self.le_in(ak.n, bk.n, assumed) && self.le_in(av.n, bv.n, assumed),
                 }
             }
-            (Arm::Seq { form: fa, slots: sa, rest: ra, suffix: xa, .. }, Arm::Seq { form: fb, slots: sb, rest: rb, suffix: xb, .. }) => {
-                fa == fb && self.seq_le((sa, *ra as usize, *xa as usize), (sb, *rb as usize, *xb as usize), assumed)
+            (Arm::Seq { form: fa, slots: sa, rest: ra, .. }, Arm::Seq { form: fb, slots: sb, rest: rb, .. }) => {
+                fa == fb && self.seq_le((sa, *ra as usize), (sb, *rb as usize), assumed)
             }
             _ => false,
         }
     }
 
-    /// Inclusion of `P G* S` slot languages: walk `a`'s automaton against
+    /// Inclusion of `P G*` slot languages: walk `a`'s automaton against
     /// the set of `b` states it may be in.
-    fn seq_le(&mut self, a: (&Vec<Slot>, usize, usize), b: (&Vec<Slot>, usize, usize), assumed: &mut Assumed) -> bool {
+    fn seq_le(&mut self, a: (&[Slot], usize), b: (&[Slot], usize), assumed: &mut Assumed) -> bool {
         use crate::solver::HashSet;
         // state = index of the next slot; closure adds the skip of an empty group
-        let close = |l: (&Vec<Slot>, usize, usize), q: usize| -> Vec<usize> {
-            let (s, g, x) = l;
-            let p = s.len() - g - x;
-            if g > 0 && q == p { vec![q, p + g] } else { vec![q] }
+        let close = |l: (&[Slot], usize), q: usize| -> Vec<usize> {
+            let (s, g) = l;
+            let p = s.len() - g;
+            if g > 0 && q == p { vec![q, s.len()] } else { vec![q] }
         };
-        let step = |l: (&Vec<Slot>, usize, usize), q: usize| -> usize {
-            let (s, g, x) = l;
-            let p = s.len() - g - x;
-            if g > 0 && q == p + g - 1 { p } else { q + 1 }
+        let step = |l: (&[Slot], usize), q: usize| -> usize {
+            let (s, g) = l;
+            let p = s.len() - g;
+            if g > 0 && q == s.len() - 1 { p } else { q + 1 }
         };
         let start_b: BTreeSet<usize> = close(b, 0).into_iter().collect();
         let mut seen: HashSet<(usize, BTreeSet<usize>)> = HashSet::default();
@@ -623,5 +634,175 @@ impl Store {
             }
         }
         true
+    }
+}
+
+/// The TYPE a node spells, telling the absorbing top (`Top`) from an open
+/// value of nothing known, which the laws need and a value does not say.
+impl Writer<'_> {
+    pub(crate) fn top(&self, c: usize) -> Option<Ty> {
+        let v = &self.g[c];
+        if v.is_bottom() {
+            return None;
+        }
+        self.left.set(self.budget);
+        self.cut.set(false);
+        Some(self.head(c, None))
+    }
+
+    /// The member of `w`'s recursion its defs are read from: the one whose
+    /// reading (the recursion rooted there, defs in `defs_from` order) is
+    /// least. A minimised graph's members are unlike trees, so no two
+    /// readings tie, and the def order depends on the recursion alone,
+    /// never on the slot a read entered it by: every slot into it holds
+    /// the same defs, and unfolding one gives the one another reads.
+    fn least_entry(&self, w: usize) -> usize {
+        let members = self.members_of(w);
+        if members.at.len() < 2 {
+            return w;
+        }
+        // readings are keys, not output: each reads on a budget of its own
+        // (what is past it reads alike from every member), and charges
+        // none of the print's
+        let (left, cut) = (self.left.get(), self.cut.get());
+        // Only a member whose own head reads least (its slots into the
+        // recursion read alike) can start the least reading: a long cycle
+        // of unlike shapes has one, and its reading is the only one taken.
+        let local: Vec<(Ty, usize)> = members
+            .at
+            .iter()
+            .map(|&m| {
+                self.left.set(self.budget);
+                (erase_backs(self.head(m, Some(&members))), m)
+            })
+            .collect();
+        let least_local = local.iter().map(|(k, _)| k).min().cloned().expect("a recursion has members");
+        let starts: Vec<usize> = local.into_iter().filter(|(k, _)| *k == least_local).map(|(_, m)| m).collect();
+        let least = starts
+            .iter()
+            .map(|&m| {
+                self.left.set(self.budget);
+                let defs = self.defs_from(m);
+                let key: Vec<Ty> = defs.at.iter().map(|&d| self.head(d, Some(&defs))).collect();
+                (key, m)
+            })
+            .min()
+            .map(|(_, m)| m)
+            .expect("a recursion has members");
+        self.left.set(left);
+        self.cut.set(cut);
+        least
+    }
+
+    pub(crate) fn slot(&self, s: Slot, ctx: Option<&DefOrder>) -> Ty {
+        let (w, hoped) = (self.base[s.n as usize], self.base[s.n as usize] != s.n as usize);
+        let back = ctx.and_then(|d| d.of.get(&w));
+        // A head charges itself, so only a slot that prints a node of its
+        // own is charged here: one node costs one, as `printed_size` counts.
+        if back.is_some() || self.cyclic[w] {
+            if self.left.get() == 0 {
+                return self.past_budget(s.n as usize);
+            }
+            self.left.set(self.left.get() - 1);
+        }
+        let hope = |t: Ty| if hoped { Ty::Hopefully(Box::new(t)) } else { t };
+        let t = if let Some(&at) = back {
+            hope(Ty::Back(at))
+        } else if self.cyclic[w] {
+            // one def order per recursion, from where the read first met it,
+            // so every slot into it holds the same recursion re-rooted
+            let first = self.entered.borrow().get(&self.scc[w]).cloned();
+            let defs = first.unwrap_or_else(|| {
+                let defs = std::rc::Rc::new(self.defs_from(self.least_entry(w)));
+                self.entered.borrow_mut().insert(self.scc[w], defs.clone());
+                defs
+            });
+            let root = defs.of[&w];
+            if defs.at.len() > self.left.get() {
+                self.left.set(0);
+                return self.past_budget(s.n as usize);
+            }
+            let tys = defs.at.iter().map(|&d| self.head(d, Some(&defs))).collect();
+            hope(Ty::Rec { defs: tys, root })
+        } else {
+            self.head(s.n as usize, None)
+        };
+        t
+    }
+
+    /// The node `c` where the print stops: nothing of its value, and still
+    /// whether it may be missing. A key that may be absent, read as one that
+    /// is there, would claim more than the value it stands for.
+    fn past_budget(&self, c: usize) -> Ty {
+        self.cut.set(true);
+        let t = Ty::Unit("Unknown".into());
+        if self.may_be_missing(c) { Ty::Hopefully(Box::new(t)) } else { t }
+    }
+
+    fn head(&self, c: usize, ctx: Option<&DefOrder>) -> Ty {
+        if self.left.get() == 0 {
+            return self.past_budget(c);
+        }
+        self.left.set(self.left.get() - 1);
+        let v = &self.g[c];
+        let mut arms: Vec<Ty> = v.arms.iter().map(|a| self.arm(a, ctx)).collect();
+        arms.sort();
+        arms.dedup();
+        let inner = match arms.len() {
+            0 => None,
+            1 => arms.pop(),
+            _ => Some(Ty::Union(arms)),
+        };
+        // undef first, absence around it: every flag is written
+        let t = match (v.open, v.abs.undef(), inner) {
+            (true, _, None) if v.top => Ty::Unit("Top".into()),
+            (true, _, None) => Ty::Unit("Unknown".into()),
+            (true, _, Some(t)) => Ty::Open(Box::new(t)),
+            (false, true, None) => Ty::Unit("Undef".into()),
+            (false, true, Some(t)) => Ty::Optional(Box::new(t)),
+            (false, false, None) => Ty::Unit("Never".into()),
+            (false, false, Some(t)) => t,
+        };
+        if v.abs.absent() { Ty::Hopefully(Box::new(t)) } else { t }
+    }
+
+    fn arm(&self, a: &Arm, ctx: Option<&DefOrder>) -> Ty {
+        match a {
+            Arm::Atom(x) if let Some(value) = self.opaque.get(&**x) => Ty::Other(crate::solver::ty::Opaque { text: x.to_string(), value: value.clone() }),
+            Arm::Atom(x) => Ty::Unit(x.to_string()),
+            Arm::Class(c) => Ty::Class(c.to_string()),
+            Arm::Hash { form, keys, rest } => Ty::Hash {
+                form: *form,
+                keys: keys
+                    .iter()
+                    .map(|(k, s)| (k.to_string(), if self.is_unknown(*s) && !self.cyclic[s.n as usize] { None } else { Some(self.slot(*s, ctx)) }))
+                    .collect(),
+                rest: rest.map(|(k, v)| (Box::new(self.slot(k, ctx)), Box::new(self.slot(v, ctx)))),
+            },
+            Arm::Seq { form, slots, rest, .. } => {
+                Ty::Seq { form: *form, slots: slots.iter().map(|s| self.slot(*s, ctx)).collect(), rest: *rest }
+            }
+            // `minimised_now` opens every location to its cell's arms
+            Arm::Loc { hash, .. } => Ty::Unit(if *hash { "HashRef" } else { "ArrayRef" }.into()),
+        }
+    }}
+
+/// `t` with every back-reference one: a head's own shape, whichever
+/// member of its recursion a slot leads to.
+fn erase_backs(t: Ty) -> Ty {
+    let b = |t: Box<Ty>| Box::new(erase_backs(*t));
+    match t {
+        Ty::Back(_) => Ty::Back(0),
+        Ty::Hash { form, keys, rest } => Ty::Hash {
+            form,
+            keys: keys.into_iter().map(|(k, v)| (k, v.map(erase_backs))).collect(),
+            rest: rest.map(|(k, v)| (b(k), b(v))),
+        },
+        Ty::Seq { form, slots, rest } => Ty::Seq { form, slots: slots.into_iter().map(erase_backs).collect(), rest },
+        Ty::Optional(x) => Ty::Optional(b(x)),
+        Ty::Hopefully(x) => Ty::Hopefully(b(x)),
+        Ty::Open(x) => Ty::Open(b(x)),
+        Ty::Union(arms) => Ty::Union(arms.into_iter().map(erase_backs).collect()),
+        t => t,
     }
 }

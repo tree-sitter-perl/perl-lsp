@@ -693,7 +693,8 @@ fn a_slot_with_many_writes_leaves_out_a_key_only_read() {
 
 /// A hash stored in one slot of itself, whose other keys nobody names: the
 /// slot is typed inside the recursion the hash is, which joins no arm that
-/// refers back to it.
+/// refers back to it. A slot that may be missing over a value that may be is
+/// one that may be missing, so the slot is what `f` returns.
 #[test]
 fn a_slot_typed_inside_the_hash_it_holds_is_that_hash() {
     let src = "sub f {
@@ -707,7 +708,7 @@ fn a_slot_typed_inside_the_hash_it_holds_is_that_hash() {
 }
 1;
 ";
-    assert_eq!(returned(src, "f"), "{ k: Hopefully<μT1. Hopefully<{ k: Hopefully<T1>, … }|…>>, … }|…");
+    assert_eq!(returned(src, "f"), "{ k: Hopefully<f()>, … }|…");
 }
 
 /// Sub classes of one parent, each written to the key on a path of its own
@@ -762,4 +763,37 @@ sub g {
 1;
 ";
     assert_eq!(returned(src, "g"), "Hopefully<Sequence<μT1. Maybe<{ m: { k: Numeric } }|Sequence<T1>>>>");
+}
+
+/// A builtin that hands its operand back hands on the reference stored
+/// through, so the slot holds the store; what a sub is passed does not.
+#[test]
+fn a_reference_a_builtin_hands_on_holds_the_store() {
+    let src = "my $n = { a => 1 };\n$n->{me} = bless $n, 'Node';\nmy $m = $n->{me}{me};\n$m;\n";
+    assert_eq!(shown(src, "$m", "$m;"), "HashRef|Node|…");
+}
+
+/// A list assignment stores past its right side, as any other does: what the
+/// right side reads is there from before, and a reference it stores holds the
+/// store.
+#[test]
+fn a_list_assignment_stores_past_its_right_side() {
+    let src = "my $h = { b => 'x' };\n($h->{b}, $h->{c}) = map { my $q = $h->{b}; $q; } 1, 2;\n1;\n";
+    assert_eq!(shown(src, "$q", "$q;"), "'x'");
+    let src = "my $h = { b => 'x' };\n($h->{c}, $h->{b}) = (1, do { my $q = $h->{b}; $q; });\n1;\n";
+    assert_eq!(shown(src, "$q", "$q;"), "'x'");
+    let src = "my $n = { a => 1 };\n($n->{t}, my $x) = ($n, 1);\nmy $m = $n->{t}{t}{a};\n$m;\n";
+    assert_eq!(shown(src, "$m", "$m;"), "Numeric|…");
+}
+
+/// A hash's type lists its keys in one order, whichever way the hash was
+/// filled: `2` is a number and comes before `1.4`, a string.
+#[test]
+fn a_hash_lists_its_keys_in_one_order_however_it_was_filled() {
+    let keys = |src: &str| match analyze(src).inferred_type_via_bag_ctx("%f", crate::model::witnesses::ReadPoint::position(Point::new(1, 0)), None) {
+        Some(InferredType::HashWithKeys { keys, .. }) => keys.iter().map(|(k, _)| k.to_string()).collect::<Vec<_>>(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(keys("my %f = ('2' => 1, '1.4' => 'a');\n1;\n"), ["2", "1.4"]);
+    assert_eq!(keys("my %f = ('2' => 1); $f{'1.4'} = 'a';\n1;\n"), ["2", "1.4"]);
 }

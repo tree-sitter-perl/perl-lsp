@@ -41,6 +41,23 @@ impl CachedModule {
         CachedModule { path, analysis }
     }
 
+    /// Whether a load of `name`, which this file declares, finds this file
+    /// (`FileIdentity::loads_from`): it is a copy of the module, which hides
+    /// another copy, and not a file that only adds to the package.
+    pub fn loads_as(&self, name: &str) -> bool {
+        crate::model::conventions::conventions_of(&self.analysis.language)
+            .file_identity
+            .loads_from(self.path.as_path(), name)
+    }
+
+    /// The search root that load would have to start from
+    /// (`FileIdentity::load_root`).
+    pub fn load_root(&self, name: &str) -> Option<&std::path::Path> {
+        crate::model::conventions::conventions_of(&self.analysis.language)
+            .file_identity
+            .load_root(self.path.as_path(), name)
+    }
+
     // Symbol/bag readers deliberately do NOT live on CachedModule: an index
     // copy may be evicted on any axis, so consumers mint the sibling on a
     // present view (`idx.whole_present(&cached).sub_info_view(..)` etc.) —
@@ -50,6 +67,22 @@ impl CachedModule {
 
 /// A view into a module's metadata for a named sub/method.
 impl FileAnalysis {
+    /// The directories this file's `use lib` lines may name, first to last,
+    /// as joined and not looked up. A relative one starts from the working
+    /// directory in Perl: for a server that is the project's root, then the
+    /// file's own directory, where a script run from its place would see it.
+    pub fn lib_dirs<'a>(
+        &'a self,
+        workspace: Option<&'a std::path::Path>,
+        file_dir: Option<&'a std::path::Path>,
+    ) -> impl Iterator<Item = std::path::PathBuf> + 'a {
+        self.lib_roots.iter().map(std::path::Path::new).flat_map(move |lib| {
+            let absolute = lib.is_absolute().then(|| lib.to_path_buf());
+            let relative = workspace.into_iter().chain(file_dir).filter(|_| lib.is_relative()).map(move |base| base.join(lib));
+            absolute.into_iter().chain(relative)
+        })
+    }
+
     /// The `SubInfo` view over THIS analysis — mint it from a bag-present
     /// copy (`idx.bag_present(&cached)`) when the bag-backed accessors will
     /// be read; an evicted index copy answers those with `None`.
@@ -429,6 +462,40 @@ pub enum Acquire {
     Land,
 }
 
+/// A name's candidates as `(alternatives, additions)`: the files that may
+/// stand in for each other, and the project files that only add to an
+/// installed module. A project file hides an installed one only where a load
+/// of the name finds it (`CachedModule::loads_as`); any other that declares
+/// the package only opens it, so it goes behind the module's own files.
+pub type SplitCandidates = (Vec<std::sync::Arc<CachedModule>>, Vec<std::sync::Arc<CachedModule>>);
+
+/// The files declaring one package, by what an asker knows of which one it
+/// runs.
+#[derive(Default)]
+pub struct Declarers {
+    /// Copies of the module itself, best first: a load finds one of them, so
+    /// the first that answers is the answer.
+    pub copies: Vec<std::sync::Arc<CachedModule>>,
+    /// The files that only open the package (`package Bar;` in a script), in
+    /// groups, nearest first: those that run with the asker, then the others.
+    /// Nothing says which file of a group the asker runs, so a group answers
+    /// with everything its files say.
+    pub openers: Vec<Vec<std::sync::Arc<CachedModule>>>,
+}
+
+impl Declarers {
+    /// Every file, in the order to ask.
+    pub fn into_files(self) -> Vec<std::sync::Arc<CachedModule>> {
+        self.copies.into_iter().chain(self.openers.into_iter().flatten()).collect()
+    }
+
+    /// Every file in the order to ask, with the opener group it is in.
+    pub fn each(&self) -> impl Iterator<Item = (Option<usize>, &std::sync::Arc<CachedModule>)> {
+        let openers = self.openers.iter().enumerate().flat_map(|(g, files)| files.iter().map(move |f| (Some(g), f)));
+        self.copies.iter().map(|f| (None, f)).chain(openers)
+    }
+}
+
 /// What the index answers a cross-file read. No method has a default: an
 /// implementor spells each one or names it in `lookup_defaults!`, and a
 /// "default" in the docs below is that macro's answer.
@@ -508,6 +575,10 @@ pub trait CrossFileLookup {
     /// must weigh candidates themselves (definition-over-prototype). Default:
     /// the winner alone.
     fn def_candidates(&self, name: &str, acquire: Acquire) -> Vec<std::sync::Arc<CachedModule>>;
+
+    /// `def_candidates` in its two parts, in the order it lists them. By
+    /// default every candidate is an alternative.
+    fn def_candidates_split(&self, name: &str, acquire: Acquire) -> SplitCandidates;
     /// Whether any file the index holds declares the class `name`.
     fn holds_class(&self, name: &str, acquire: Acquire) -> bool {
         self.get_cached(name, acquire).is_some() || !self.def_candidates(name, acquire).is_empty()
@@ -533,6 +604,12 @@ pub trait CrossFileLookup {
     /// through — Perl's own visibility tier plugs into `CandidateSet::scoped`
     /// when it lands, never into a second mechanism here.
     fn visible_def_candidates(&self, name: &str, acquire: Acquire) -> Vec<std::sync::Arc<CachedModule>>;
+    /// `visible_def_candidates`, and in the same order, by what the asker
+    /// knows of which file it runs.
+    fn visible_declarers(&self, name: &str, acquire: Acquire) -> Declarers;
+    /// `files` in the groups `Declarers::openers` holds: those that run with
+    /// the asker, then the others. One group where no asker is known.
+    fn by_program(&self, files: Vec<std::sync::Arc<CachedModule>>) -> Vec<Vec<std::sync::Arc<CachedModule>>>;
     /// `visible_def_candidates` with its verdict: `Widened` when the name is
     /// an identity nothing indexed declares and the candidates are the
     /// same-leaf classes of other namespaces — the over-approximation dirty
@@ -560,6 +637,27 @@ pub trait CrossFileLookup {
         pkg: &str,
         member: &str,
     ) -> Option<std::sync::Arc<CachedModule>>;
+    /// The files declaring a callable `name` in `package` itself, in path
+    /// order: the package's own answer, whichever files fill it.
+    fn declaring_files(&self, package: &str, name: &str) -> Vec<std::sync::Arc<CachedModule>>;
+    /// The files that install a sub in `package` under a name the source
+    /// computes (`FileAnalysis::computed_subs`).
+    fn files_computing_subs(&self, package: &str) -> Vec<std::sync::Arc<CachedModule>>;
+    /// Whether a project file sits at `module`'s path. It provides the module
+    /// even where it declares other packages only: `use` loads it, and it
+    /// brings nothing.
+    fn project_file_at(&self, module: &str) -> bool;
+    /// What `module` exports, over every file declaring it. `None` when no
+    /// file of it is held.
+    fn exports_of(&self, module: &str) -> Option<std::sync::Arc<super::ModuleExports>>;
+    /// The files `origin`, read from `path`, runs in one program with: what
+    /// says whose `main` it shares. `None` where this lookup has no load
+    /// graph, or the file is not the project's.
+    fn program_of(&self, _origin: &FileAnalysis, _path: &crate::util::canonical_path::CanonicalPath) -> Option<std::sync::Arc<dyn Program>>;
+    /// What `name` is in `package` by a `use` another file of the package
+    /// writes. For `main`, only a lookup scoped to a file knows which files
+    /// those are.
+    fn imported_elsewhere(&self, package: &str, name: &str) -> Option<super::SharedImport>;
     /// The two-key form of `candidate_defining_sub`: candidates come from
     /// `module_key`'s registration (a bridging/typeglob-installing module
     /// whose NAME differs from the class), package attribution is tested
@@ -586,8 +684,8 @@ pub trait CrossFileLookup {
     ) -> std::sync::Arc<FileAnalysis>;
     /// A cached WORKSPACE module's analysis with cross-file ENRICHMENT
     /// applied (`docs/adr/storage-engine.md`, the always-enriched
-    /// tier): imported return types propagated, synthetic hash-key defs
-    /// injected — derived through the overlay, never in-place. Consumers
+    /// tier): gated emissions, inherited members, hash-key owners —
+    /// derived through the overlay, never in-place. Consumers
     /// are FALLBACK-ON-MISS: call this only after the raw bag answered
     /// None (a miss pays one deep-copy+enrich, then the overlay caches by
     /// dep-surface fingerprint). Default: the bag-present view — impls
@@ -958,6 +1056,11 @@ macro_rules! lookup_defaults {
             self.get_cached(name, acquire).into_iter().collect()
         }
     };
+    (@one def_candidates_split) => {
+        fn def_candidates_split(&self, name: &str, acquire: $crate::model::file_analysis::Acquire) -> $crate::model::file_analysis::SplitCandidates {
+            (self.def_candidates(name, acquire), Vec::new())
+        }
+    };
     (@one leaf_def_candidates) => {
         fn leaf_def_candidates(&self, _leaf: &str) -> Vec<std::sync::Arc<$crate::model::file_analysis::CachedModule>> {
             Vec::new()
@@ -973,6 +1076,17 @@ macro_rules! lookup_defaults {
             self.def_candidates(name, acquire)
         }
     };
+    (@one visible_declarers) => {
+        fn visible_declarers(&self, name: &str, acquire: $crate::model::file_analysis::Acquire) -> $crate::model::file_analysis::Declarers {
+            let (copies, openers) = self.def_candidates_split(name, acquire);
+            $crate::model::file_analysis::Declarers { copies, openers: self.by_program(openers) }
+        }
+    };
+    (@one by_program) => {
+        fn by_program(&self, files: Vec<std::sync::Arc<$crate::model::file_analysis::CachedModule>>) -> Vec<Vec<std::sync::Arc<$crate::model::file_analysis::CachedModule>>> {
+            vec![files]
+        }
+    };
     (@one visible_def_candidates_widening) => {
         fn visible_def_candidates_widening(
             &self,
@@ -980,6 +1094,45 @@ macro_rules! lookup_defaults {
             acquire: $crate::model::file_analysis::Acquire,
         ) -> (Vec<std::sync::Arc<$crate::model::file_analysis::CachedModule>>, $crate::model::file_analysis::CandidateVerdict) {
             (self.visible_def_candidates(name, acquire), $crate::model::file_analysis::CandidateVerdict::Exact)
+        }
+    };
+    (@one declaring_files) => {
+        fn declaring_files(&self, package: &str, name: &str) -> Vec<std::sync::Arc<$crate::model::file_analysis::CachedModule>> {
+            let mut files = self.def_candidates(package, $crate::model::file_analysis::Acquire::Land);
+            files.retain(|c| self.symbols_present(c).has_sub_in_package(name, package));
+            files
+        }
+    };
+    (@one files_computing_subs) => {
+        fn files_computing_subs(&self, package: &str) -> Vec<std::sync::Arc<$crate::model::file_analysis::CachedModule>> {
+            let mut files = self.def_candidates(package, $crate::model::file_analysis::Acquire::Held);
+            files.retain(|c| c.analysis.computed_subs.iter().any(|s| s.fills() == package));
+            files
+        }
+    };
+    (@one project_file_at) => {
+        fn project_file_at(&self, _module: &str) -> bool {
+            false
+        }
+    };
+    (@one exports_of) => {
+        fn exports_of(&self, module: &str) -> Option<std::sync::Arc<$crate::model::file_analysis::ModuleExports>> {
+            let files = self.visible_def_candidates(module, $crate::model::file_analysis::Acquire::Land);
+            (!files.is_empty()).then(|| std::sync::Arc::new($crate::model::file_analysis::ModuleExports::of(module, &files, self)))
+        }
+    };
+    (@one program_of) => {
+        fn program_of(
+            &self,
+            _origin: &$crate::model::file_analysis::FileAnalysis,
+            _path: &$crate::util::canonical_path::CanonicalPath,
+        ) -> Option<std::sync::Arc<dyn $crate::model::file_analysis::Program>> {
+            None
+        }
+    };
+    (@one imported_elsewhere) => {
+        fn imported_elsewhere(&self, _package: &str, _name: &str) -> Option<$crate::model::file_analysis::SharedImport> {
+            None
         }
     };
     (@one candidate_defining_sub) => {
@@ -998,6 +1151,14 @@ macro_rules! lookup_defaults {
             pkg: &str,
             member: &str,
         ) -> Option<std::sync::Arc<$crate::model::file_analysis::CachedModule>> {
+            if let Some(file) = self.declaring_files(pkg, member).into_iter().next().filter(|_| module_key == pkg) {
+                return Some(file);
+            }
+            // `main` is no module, so no file installs a name for it from
+            // another package.
+            if module_key == $crate::model::conventions::PERL_ROOT_PACKAGE {
+                return None;
+            }
             let cands = self.visible_def_candidates(module_key, $crate::model::file_analysis::Acquire::Land);
             cands
                 .iter()
@@ -1248,6 +1409,51 @@ macro_rules! lookup_defaults {
 }
 pub(crate) use lookup_defaults;
 
+/// The package that declares `package::name`: `package` itself, or the one it
+/// has the name from, by a `use` or from a file loaded into it with no package
+/// of its own. A module that exports what it imported hands on a name it
+/// declares nowhere. A name changed on the way has no one spelling to answer
+/// under, so the walk stops there.
+pub(crate) fn declaring_package(index: &dyn CrossFileLookup, package: &str, name: &str) -> Option<String> {
+    let mut seen: Vec<String> = Vec::new();
+    let mut at = package.to_string();
+    while index.declaring_files(&at, name).is_empty() {
+        let from = index.imported_elsewhere(&at, name).filter(|s| !s.keyword && s.remote == name)?;
+        seen.push(std::mem::replace(&mut at, from.module));
+        if seen.contains(&at) {
+            return None;
+        }
+    }
+    Some(at)
+}
+
+/// What `name` is in `package` by a `use` in an installed module's file.
+/// `main` is no installed module.
+pub(crate) fn imported_by_installed(index: &dyn CrossFileLookup, package: &str, name: &str) -> Option<super::SharedImport> {
+    if package == crate::model::conventions::PERL_ROOT_PACKAGE {
+        return None;
+    }
+    let files = index.visible_def_candidates(package, Acquire::Held);
+    files.iter().filter(|file| index.file_role(&file.path) == Some(FileRole::Dependency)).find_map(|file| {
+        let scope = super::ImportScope::in_package(package);
+        file.analysis.imports.in_scope(scope).rev().find_map(|import| import.shared(name, index))
+    })
+}
+
+/// The files one file runs with (`CrossFileLookup::program_of`). Every
+/// package-less script fills `main`, so `main` in one program is not `main`
+/// in another; a package with a name of its own is one package everywhere.
+pub trait Program: Send + Sync {
+    fn runs(&self, path: &crate::util::canonical_path::CanonicalPath) -> bool;
+    /// Whether a project file loads this one.
+    fn is_loaded(&self) -> bool;
+    /// Those of `files` tied to this one: a program runs both, or runs this
+    /// one with another of `files` that is tied to it.
+    fn tied(&self, files: &[crate::util::canonical_path::CanonicalPath]) -> std::collections::HashSet<crate::util::canonical_path::CanonicalPath>;
+    /// What `name` is in `package` by a `use` in another file.
+    fn imported_elsewhere(&self, package: &str, name: &str, index: &dyn CrossFileLookup) -> Option<super::SharedImport>;
+}
+
 /// A `CrossFileLookup` decorator scoped to ONE querying file's include-closure
 /// visibility. Every cross-file resolution routed through it ranks same-name
 /// candidates by reachability (`get_cached` → `inner.get_cached_scoped`), so a
@@ -1264,6 +1470,8 @@ pub struct ScopedLookup<'a> {
     /// The scope carries its own rule, so the decorator never asks what
     /// language it is serving.
     axis: VisibilityAxis,
+    /// The files that share the asker's `main`; `None` when nothing says.
+    program: Option<std::sync::Arc<dyn Program>>,
     /// The index and the analysis this scopes it to. Two scopes built for
     /// one origin answer alike, so what one of them worked out the other
     /// reads: a sweep builds a scope per walk on every worker.
@@ -1429,22 +1637,7 @@ impl VisibilityAxis {
         // The origin's OWN roots first — `use lib 't/lib'` is exactly the
         // statement "for me, this root wins". An entry naming no directory
         // drops out here.
-        for raw in &origin.lib_roots {
-            let p = std::path::Path::new(raw);
-            if p.is_absolute() {
-                push(p.to_path_buf());
-                continue;
-            }
-            // Relative entries are CWD-relative in Perl; for a server that
-            // is the project root, with the file's own directory as the
-            // fallback a script run from its own directory would see.
-            if let Some(ref ws) = ws {
-                push(ws.join(p));
-            }
-            if let Some(ref d) = self_dir {
-                push(d.join(p));
-            }
-        }
+        origin.lib_dirs(ws.as_deref(), self_dir.as_deref()).for_each(&mut push);
         // The index's roots are already canonical — appended, never re-stat'd.
         for r in inc.iter() {
             if !roots.contains(r) {
@@ -1505,7 +1698,11 @@ impl<'a> ScopedLookup<'a> {
         visibility: PackVisibility,
     ) -> Self {
         let axis = VisibilityAxis::for_origin(origin, self_path.map(|p| p.as_path()), inner, visibility);
-        Self::new(inner, origin, self_path, axis)
+        let program = match visibility {
+            PackVisibility::Host => self_path.and_then(|p| inner.program_of(origin, p)),
+            PackVisibility::IncludePaths | PackVisibility::NameKeyed => None,
+        };
+        Self::new(inner, origin, self_path, axis, program)
     }
 
     /// The scope a name-keyed language's identities are looked up in: no
@@ -1520,6 +1717,7 @@ impl<'a> ScopedLookup<'a> {
             visible: std::collections::HashSet::new(),
             self_path: None,
             axis: VisibilityAxis::UseMap(std::sync::Arc::new(UseMapPins { names: names.clone(), ..UseMapPins::default() })),
+            program: None,
             identity: h.finish() as usize,
         }
     }
@@ -1532,6 +1730,7 @@ impl<'a> ScopedLookup<'a> {
         origin: &FileAnalysis,
         self_path: Option<&crate::util::canonical_path::CanonicalPath>,
         axis: VisibilityAxis,
+        program: Option<std::sync::Arc<dyn Program>>,
     ) -> Self {
         let mut visible: std::collections::HashSet<String> =
             origin.pack.include_closure.iter_strs().map(|a| a.as_ref().to_owned()).collect();
@@ -1545,11 +1744,50 @@ impl<'a> ScopedLookup<'a> {
             (inner.identity(), origin.instance.id(), &self_path).hash(&mut h);
             h.finish() as usize
         };
-        ScopedLookup { inner, visible, self_path, axis, identity }
+        ScopedLookup { inner, visible, self_path, axis, program, identity }
     }
 }
 
 impl<'a> ScopedLookup<'a> {
+    /// The files that share the asker's `main`.
+    pub fn program(&self) -> Option<std::sync::Arc<dyn Program>> {
+        self.program.clone()
+    }
+
+    /// Whether the asker is a module nothing in the project loads: which
+    /// program its `main` belongs to can't be told. A script is its own.
+    pub fn is_unloaded_module(&self) -> bool {
+        let module = self.self_path.as_deref().is_some_and(crate::model::conventions::is_perl_module_file);
+        module && self.program.as_ref().is_some_and(|p| !p.is_loaded())
+    }
+
+    /// `files`, which fill `package`, narrowed to those whose `package` is
+    /// the asker's: all of them unless it is `main`.
+    fn sharing(&self, package: &str, mut files: Vec<std::sync::Arc<CachedModule>>) -> Vec<std::sync::Arc<CachedModule>> {
+        if let (crate::model::conventions::PERL_ROOT_PACKAGE, Some(program)) = (package, &self.program) {
+            files.retain(|f| program.runs(&f.path));
+        }
+        files
+    }
+
+    /// The candidates the asker's own @INC reaches, best-ranked root first.
+    /// A candidate under NO root of the asker's is a file this file could
+    /// not load — but dropping every candidate would answer "no such module"
+    /// where the tier simply doesn't know the asker's roots, so when none
+    /// ranks all of them stay.
+    fn by_search_path(&self, cands: Vec<std::sync::Arc<CachedModule>>) -> Vec<std::sync::Arc<CachedModule>> {
+        let ranks: Vec<Option<usize>> = cands.iter().map(|c| self.axis.rank(&c.path)).collect();
+        if ranks.iter().all(Option::is_none) {
+            return cands;
+        }
+        let mut ranked: Vec<(usize, std::sync::Arc<CachedModule>)> =
+            ranks.into_iter().zip(cands).filter_map(|(r, c)| r.map(|r| (r, c))).collect();
+        // Stable within a rank: the candidates arrive path-ordered and every
+        // consumer's tie-break leans on that staying so.
+        ranked.sort_by_key(|(r, _)| *r);
+        ranked.into_iter().map(|(_, c)| c).collect()
+    }
+
     /// The use-map candidate set for `name`, with the widening verdict.
     /// An IDENTITY (a qualified name) is exact: the declarations filed
     /// under it, else the same-leaf declarations whose namespace is its
@@ -1791,6 +2029,49 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
         // OUTSIDE the querying file's closure (a `.c` body nobody includes).
         self.inner.def_candidates(name, acquire)
     }
+    fn def_candidates_split(&self, name: &str, acquire: Acquire) -> SplitCandidates {
+        self.inner.def_candidates_split(name, acquire)
+    }
+    fn declaring_files(&self, package: &str, name: &str) -> Vec<std::sync::Arc<CachedModule>> {
+        let files = self.by_search_path(self.sharing(package, self.inner.declaring_files(package, name)));
+        if files.len() < 2 {
+            return files;
+        }
+        let (copies, openers) = files.into_iter().partition(|f| f.loads_as(package));
+        Declarers { copies, openers: self.by_program(openers) }.into_files()
+    }
+    fn files_computing_subs(&self, package: &str) -> Vec<std::sync::Arc<CachedModule>> {
+        let mut files = self.sharing(package, self.inner.files_computing_subs(package));
+        // The asker reads itself.
+        files.retain(|f| Some(f.path.as_path()) != self.self_path.as_deref());
+        files
+    }
+    fn project_file_at(&self, module: &str) -> bool {
+        self.inner.project_file_at(module)
+    }
+    fn exports_of(&self, module: &str) -> Option<std::sync::Arc<super::ModuleExports>> {
+        let mine = self.visible_def_candidates(module, Acquire::Land);
+        if mine.is_empty() {
+            return None;
+        }
+        // The index remembers the answer over every file of the module; an
+        // asker that sees only some of them has an answer of its own.
+        if mine.len() == self.inner.visible_def_candidates(module, Acquire::Land).len() {
+            return self.inner.exports_of(module);
+        }
+        Some(std::sync::Arc::new(super::ModuleExports::of(module, &mine, self)))
+    }
+    fn program_of(&self, origin: &FileAnalysis, path: &crate::util::canonical_path::CanonicalPath) -> Option<std::sync::Arc<dyn Program>> {
+        self.inner.program_of(origin, path)
+    }
+    fn imported_elsewhere(&self, package: &str, name: &str) -> Option<super::SharedImport> {
+        // The program leaves the asker's own file out: what the index holds
+        // of it may be older than what the asker reads.
+        match &self.program {
+            Some(program) => program.imported_elsewhere(package, name, self).or_else(|| imported_by_installed(self, package, name)),
+            None => self.inner.imported_elsewhere(package, name),
+        }
+    }
     fn leaf_def_candidates(&self, leaf: &str) -> Vec<std::sync::Arc<CachedModule>> {
         self.inner.leaf_def_candidates(leaf)
     }
@@ -1809,9 +2090,7 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
     }
     fn visible_def_candidates(&self, name: &str, acquire: Acquire) -> Vec<std::sync::Arc<CachedModule>> {
         match &self.axis {
-            VisibilityAxis::Transparent | VisibilityAxis::Flat => {
-                self.inner.def_candidates(name, acquire)
-            }
+            VisibilityAxis::Flat => self.inner.def_candidates(name, acquire),
             VisibilityAxis::UseMap(pins) => self.use_map_candidates(pins, name, acquire).0,
             VisibilityAxis::IncludeClosure => {
                 // Flat linkage: keep candidates CONNECTED to the asker —
@@ -1842,27 +2121,28 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
                 }
                 out
             }
-            // Search-path order: keep the candidates the asker's own @INC
-            // reaches, best-ranked root first. A candidate under NO root of
-            // the asker's is a file this file could not load — but dropping
-            // every candidate would answer "no such module" where the tier
-            // simply doesn't know the asker's roots, so an empty result
-            // degrades to the full relation rather than to nothing.
-            VisibilityAxis::SearchPath(_) => {
-                let mut ranked: Vec<(usize, std::sync::Arc<CachedModule>)> = self
-                    .inner
-                    .def_candidates(name, acquire)
-                    .into_iter()
-                    .filter_map(|c| self.axis.rank(&c.path).map(|r| (r, c)))
-                    .collect();
-                if ranked.is_empty() {
-                    return self.inner.def_candidates(name, acquire);
-                }
-                // Stable within a rank: `def_candidates` arrives path-ordered
-                // and every consumer's tie-break leans on that staying so.
-                ranked.sort_by_key(|(r, _)| *r);
-                ranked.into_iter().map(|(_, c)| c).collect()
+            // The asker's own @INC picks among the module's copies; what
+            // only opens the package follows them.
+            VisibilityAxis::Transparent | VisibilityAxis::SearchPath(_) => self.visible_declarers(name, acquire).into_files(),
+        }
+    }
+    fn visible_declarers(&self, name: &str, acquire: Acquire) -> Declarers {
+        if matches!(self.axis, VisibilityAxis::Flat | VisibilityAxis::UseMap(_) | VisibilityAxis::IncludeClosure) {
+            return Declarers { copies: self.visible_def_candidates(name, acquire), openers: Vec::new() };
+        }
+        let (copies, openers) = self.inner.def_candidates_split(name, acquire);
+        Declarers {
+            copies: self.by_search_path(self.sharing(name, copies)),
+            openers: self.by_program(self.by_search_path(self.sharing(name, openers))),
+        }
+    }
+    fn by_program(&self, files: Vec<std::sync::Arc<CachedModule>>) -> Vec<Vec<std::sync::Arc<CachedModule>>> {
+        match &self.program {
+            Some(program) if files.len() > 1 => {
+                let (near, far) = files.into_iter().partition(|f| program.runs(&f.path));
+                vec![near, far]
             }
+            _ => vec![files],
         }
     }
     fn bag_present(
@@ -1959,7 +2239,10 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
         self.inner.find_exporters(func_name)
     }
     fn defining_module_cached(&self, entry: &str, name: &str) -> Option<std::sync::Arc<CachedModule>> {
-        self.inner.defining_module_cached(entry, name)
+        self.inner.defining_module_cached(entry, name).or_else(|| {
+            let owner = declaring_package(self, entry, name)?;
+            self.declaring_files(&owner, name).into_iter().next()
+        })
     }
     fn module_declaring_method_in_package(&self, name: &str, class: &str) -> Option<String> {
         self.inner.module_declaring_method_in_package(name, class)

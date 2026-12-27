@@ -70,12 +70,14 @@ pub(crate) struct IndexCore {
     /// both sides land files — the front doors the project's, the resolver
     /// thread the `@INC` tier's.
     pub(crate) records: FileRecords,
+    /// The roots that decide which project files hide an installed module.
+    pub(crate) known_roots: super::known_roots::KnownRoots,
     /// The path home: every held file, keyed by canonical path, whatever its
     /// role — including files that declare NOTHING registrable (a header-only
     /// `#include` shim, a packageless entrypoint), which the name-keyed views
     /// cannot reach. Written beside `records`, record first, so a sweep never
     /// meets a file without its role.
-    pub(crate) all_files: DashMap<crate::util::canonical_path::CanonicalPath, Arc<CachedModule>>,
+    pub(crate) all_files: load_graph::HeldFiles,
     /// The dependency map this process locates from: the one owner of the
     /// search roots (the visibility rank reads them, the landing locates
     /// through it, the walk skips its tier roots). Read by the served
@@ -98,7 +100,21 @@ pub(crate) struct IndexCore {
     /// at and its outcome. An ask current here is not asked again; a miss
     /// lives only here, never in the name slot or the store.
     pub(crate) asked: DashMap<crate::build::dependency_map::Ask, (u64, Outcome)>,
-    pub(crate) queue: ResolveQueue,
+    /// Modules imported (literally or via SyntheticUse) by ANY
+    /// workspace file, entrypoint scripts included. Powers the
+    /// entrypoint-scan helper lint's "does anything load M" question.
+    /// Fed by `register_workspace_module` only — the workspace scan
+    /// re-runs every startup, so no warm-rebuild feed is needed.
+    pub(crate) loaded_modules: DashMap<String, ()>,
+    /// Primary package names of workspace-registered files. The lint
+    /// fires only for WORKSPACE plugin modules (in-project plugins you
+    /// forgot to load); installed CPAN plugins keep the generous
+    /// "downloaded = intended" resolution.
+    pub(crate) workspace_modules: DashMap<String, ()>,
+    pub(crate) queue: Arc<ResolveQueue>,
+    /// Held by each registration of a project file: `replacing` can't undo a
+    /// newer one, and `take_moved` sees none half done.
+    pub(crate) registering: Mutex<()>,
     pub(crate) resolved: ResolveNotify,
     pub(crate) workspace_root: WorkspaceRootChannel,
     /// Monotonic per-path registration generation — the ABA-proof identity
@@ -169,6 +185,18 @@ pub(crate) struct OpenDocRecord {
     pub(crate) registered: Option<crate::model::surface::SurfaceMark>,
 }
 
+/// The kinds of answer to a name, best first.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum SlotRank {
+    /// A project file a load of the name finds: it hides an installed one.
+    Loaded,
+    Installed,
+    /// A project file at the module's path under a root nobody names: likelier
+    /// what a load meant than one that only reopens the package.
+    Placed,
+    Reopening,
+}
+
 impl IndexCore {
     /// Every name the current map places, listed on the first ask of each
     /// map generation and kept until the map moves.
@@ -180,14 +208,7 @@ impl IndexCore {
                 return Arc::clone(names);
             }
         }
-        let workspace = self
-            .workspace_root
-            .root
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-            .flatten()
-            .map(|r| r.dir().to_path_buf());
+        let workspace = self.workspace_dir();
         let extensions = crate::build::language_driver::LanguageRegistry::served().extensions();
         let mut names: std::collections::HashSet<String> = std::collections::HashSet::new();
         crate::util::ghost_stats::timed("resolver.list_names", || {
@@ -202,6 +223,8 @@ impl IndexCore {
     }
 
     pub(crate) fn new() -> Self {
+        let served = crate::build::language_driver::LanguageRegistry::served();
+        let queue = Arc::new(ResolveQueue::new(FrontDoor::of(served) == FrontDoor::Hub));
         IndexCore {
             cache: DashMap::new(),
             edges: ModuleEdgeIndexes::new(),
@@ -211,13 +234,17 @@ impl IndexCore {
             all_defs: DashMap::new(),
             leaf_defs: DashMap::new(),
             records: FileRecords::default(),
-            all_files: DashMap::new(),
+            known_roots: Default::default(),
+            all_files: load_graph::HeldFiles::new(Arc::clone(&queue)),
             dependency_map: std::sync::RwLock::new(None),
             map_read: Mutex::new(()),
             map_gen: std::sync::atomic::AtomicU64::new(0),
             map_moving: std::sync::atomic::AtomicBool::new(false),
             asked: DashMap::new(),
-            queue: ResolveQueue::new(),
+            loaded_modules: DashMap::new(),
+            workspace_modules: DashMap::new(),
+            queue,
+            registering: Mutex::new(()),
             resolved: ResolveNotify { mu: Mutex::new(()), cv: Condvar::new() },
             workspace_root: WorkspaceRootChannel {
                 root: Mutex::new(None),
@@ -348,8 +375,11 @@ impl IndexCore {
                 true
             }
         };
-        *slot = Some(PublishedMap { map, stamp });
+        let before = slot.replace(PublishedMap { map: Arc::clone(&map), stamp });
         drop(slot);
+        let held = before.as_ref().map(|b| b.map.search_roots()).unwrap_or_default();
+        let now = map.search_roots();
+        self.rederive_under(now.iter().filter(|r| !held.contains(r)).chain(held.iter().filter(|r| !now.contains(r))));
         if moved {
             crate::util::ghost_stats::count("dependency.map_moved");
             self.note_shape_change();
@@ -523,21 +553,7 @@ impl IndexCore {
         crate::util::ghost_stats::count("epoch.shape.insert_resolved");
         self.note_shape_change();
         for m in &providers {
-            if let Some(bc) = self.bag_cache.read().ok().and_then(|g| g.clone()) {
-                bc.invalidate(&m.path);
-            }
-            self.mint_registration_gen(&m.path);
-            self.record_landed_surface(m, surfaces.remove(&m.path));
-            match door {
-                FrontDoor::Hub => {
-                    self.edges.feed(module_name, &m.path, &m.analysis, FiledUnder::OneName);
-                    self.record_load_contributor(&m.path, &m.analysis);
-                }
-                FrontDoor::Pack => {
-                    let (_, specs) = ModuleIndex::prepare_pack_feed(&m.analysis);
-                    self.publish_pack_edges(&m.path, &m.analysis, &specs);
-                }
-            }
+            self.project_landed(m, [module_name], surfaces.remove(&m.path), door);
         }
         let stored: Providers = providers
             .iter()
@@ -550,16 +566,82 @@ impl IndexCore {
                 file_records::Placement { name: module_name.to_string(), placed_as, precedence, map_gen },
                 crate::index::module_cache::file_stamp(&m.path),
             );
-            self.all_files.insert(m.path.clone(), m.clone());
-            self.all_defs.entry(module_name.to_string()).or_default().upsert(m.clone());
+            self.all_files.insert(m.clone(), crate::model::file_analysis::FileRole::Dependency);
+            self.all_defs.entry(module_name.to_string()).or_default().upsert(module_name, m.clone());
         }
         // The map's first file takes the slot — what `require` would load —
-        // unless a workspace file holds it: project code shadows an
+        // unless a workspace file loads as the name and so shadows an
         // installed copy (`derive_slot`'s rank).
         if !self.project_answers(module_name) {
             self.set_slot(module_name, stored.first().cloned());
         }
         Some(stored)
+    }
+
+    /// What a landed file's whole copy tells the index under `names`, before
+    /// it is stripped.
+    fn project_landed<'n>(
+        &self,
+        m: &Arc<CachedModule>,
+        names: impl IntoIterator<Item = &'n str>,
+        surface: Option<crate::model::surface::Surface>,
+        door: FrontDoor,
+    ) {
+        if let Some(bc) = self.bag_cache.read().ok().and_then(|g| g.clone()) {
+            bc.invalidate(&m.path);
+        }
+        self.mint_registration_gen(&m.path);
+        self.record_landed_surface(m, surface);
+        match door {
+            FrontDoor::Hub => {
+                for name in names {
+                    self.edges.feed(name, &m.path, &m.analysis, FiledUnder::OneName);
+                }
+                self.record_load_contributor(&m.path, &m.analysis);
+            }
+            FrontDoor::Pack => {
+                let (_, specs) = ModuleIndex::prepare_pack_feed(&m.analysis);
+                self.publish_pack_edges(&m.path, &m.analysis, &specs);
+            }
+        }
+    }
+
+    /// The files that moved, once the registration that moved the last of
+    /// them is whole: its names and exports answer for it.
+    pub(crate) fn take_moved(&self) -> super::rereads::Moved {
+        let _one = self.registering.lock().unwrap_or_else(|e| e.into_inner());
+        self.queue.rereads.take_moved()
+    }
+
+    /// Run `replace` if `held` is still the copy at its path, with no
+    /// registration of a project file able to land in between.
+    pub(crate) fn replacing(&self, held: &Arc<CachedModule>, replace: impl FnOnce()) -> bool {
+        let _one = self.registering.lock().unwrap_or_else(|e| e.into_inner());
+        let holds = self.all_files.get(&held.path).is_some_and(|now| Arc::ptr_eq(&now, held));
+        if holds {
+            replace();
+        }
+        holds
+    }
+
+    /// Put `whole`, a dependency read again with other prototypes, in place of
+    /// the copy held, under every name it is placed under. Run inside
+    /// `replacing`, by the resolver thread as every landing is.
+    pub(crate) fn replace_dependency_reading(
+        &self,
+        whole: &Arc<CachedModule>,
+        persisted: bool,
+        surface: Option<crate::model::surface::Surface>,
+    ) {
+        let names = self.candidate_names(&whole.path);
+        self.project_landed(whole, names.iter().map(String::as_str), surface, FrontDoor::Hub);
+        let stored = strip_import_copy_one(whole, persisted, true);
+        self.all_files.replace_reading(stored.clone(), crate::model::file_analysis::FileRole::Dependency);
+        for name in &names {
+            self.all_defs.entry(name.clone()).or_default().upsert(name, stored.clone());
+            self.derive_slot(name);
+        }
+        self.note_shape_change();
     }
 
     /// Record a landed file's surface, as every tier records its files: the
@@ -625,16 +707,56 @@ impl IndexCore {
         }
     }
 
-    /// Whether a project file holds `name`'s slot. Project code shadows an
-    /// installed copy, so an ask for such a name is answered without the
-    /// tier: locating and parsing a twin the slot would never pick costs a
-    /// parse per vendored module and answers nothing.
+    /// Whether a project file loads as `name`. Such a file shadows an
+    /// installed copy, so an ask for the name is answered without the tier:
+    /// locating and parsing a twin the slot would never pick costs a parse
+    /// per vendored module and answers nothing.
     pub(crate) fn project_answers(&self, name: &str) -> bool {
         self.project_answer(name).is_some()
     }
 
-    /// The project file holding `name`'s slot, when one does.
+    /// The project file that loads as `name`, when one does.
     pub(crate) fn project_answer(&self, name: &str) -> Option<Arc<CachedModule>> {
+        self.project_slot(name).filter(|c| self.loadable(c, name))
+    }
+
+    /// The project file holding `name`'s slot only because it reopens the
+    /// package: it hides no installed copy, so the tier is still asked.
+    pub(crate) fn project_reopens(&self, name: &str) -> Option<Arc<CachedModule>> {
+        self.project_slot(name).filter(|c| !self.loadable(c, name))
+    }
+
+    /// Whether a load of `name` finds `c`: it sits at the module's path,
+    /// under a root the map searches or a project file names (`KnownRoots`).
+    /// An installed file was found through the map, so its root is known.
+    pub(crate) fn loadable(&self, c: &CachedModule, name: &str) -> bool {
+        c.loads_as(name)
+            && c.load_root(name).is_none_or(|root| {
+                self.known_roots.is_named(root)
+                    || self.current_map().0.search_roots().iter().any(|r| r == root)
+                    || self.records.role_of(&c.path) == Some(crate::model::file_analysis::FileRole::Dependency)
+            })
+    }
+
+    /// These roots became known or unknown: what each decides is derived
+    /// again, and an ask a project file answered or lost is open again.
+    fn rederive_under<'a>(&self, roots: impl IntoIterator<Item = &'a std::path::PathBuf>) {
+        for root in roots {
+            let names = self.known_roots.names_under(root);
+            if names.is_empty() {
+                continue;
+            }
+            self.note_shape_change();
+            crate::util::ghost_stats::count_by("roots.names_rederived", names.len() as u64);
+            for name in &names {
+                self.asked.remove(&crate::build::dependency_map::Ask::Name(name.clone()));
+                self.derive_slot(name);
+            }
+        }
+    }
+
+    /// The project file holding `name`'s slot, when one does.
+    fn project_slot(&self, name: &str) -> Option<Arc<CachedModule>> {
         match self.cache.get(name).as_deref() {
             Some(Some(c)) if self.records.role_of(&c.path) == Some(crate::model::file_analysis::FileRole::Workspace) => {
                 Some(Arc::clone(c))
@@ -645,7 +767,7 @@ impl IndexCore {
 
     /// A project file that answered asks went away: those asks are open
     /// again, so the tier is asked for an installed copy next time.
-    pub(crate) fn forget_project_answers(&self, names: &[(String, bool)]) {
+    fn forget_project_answers(&self, names: &[(String, bool)]) {
         for (name, _) in names {
             self.asked.remove(&crate::build::dependency_map::Ask::Name(name.clone()));
         }
@@ -666,27 +788,40 @@ impl IndexCore {
         (!providers.is_empty()).then_some(providers)
     }
 
-    /// Re-derive `name`'s slot from its candidates, ranked by role then the
-    /// map: a workspace file shadows an installed one, and among workspace
-    /// files the class-rank/path tie-break decides; among dependencies the
-    /// map's precedence does (what `require` would load). No candidate
-    /// leaves the slot alone — a remembered miss, or a name nothing landed.
+    /// Which kind of answer to `name` the candidate `c` is; the least takes
+    /// the slot.
+    fn slot_rank(&self, c: &CachedModule, name: &str) -> SlotRank {
+        if self.records.role_of(&c.path) != Some(crate::model::file_analysis::FileRole::Workspace) {
+            SlotRank::Installed
+        } else if self.loadable(c, name) {
+            SlotRank::Loaded
+        } else if c.loads_as(name) {
+            SlotRank::Placed
+        } else {
+            SlotRank::Reopening
+        }
+    }
+
+    /// Re-derive `name`'s slot from its candidates, by [`SlotRank`]. Among
+    /// workspace files the class-rank/path tie-break decides; among
+    /// dependencies the map's precedence does (what `require` would load).
+    /// No candidate leaves the slot alone — a remembered miss, or a name
+    /// nothing landed.
     pub(crate) fn derive_slot(&self, name: &str) {
-        use crate::model::file_analysis::FileRole;
         let Some(cands) = self.all_defs.get(name).map(|v| v.to_vec()) else {
             return;
         };
-        let (workspace, deps): (Vec<&Arc<CachedModule>>, Vec<&Arc<CachedModule>>) = cands
-            .iter()
-            .filter(|c| self.placed_now(&c.path, name))
-            .partition(|c| self.records.role_of(&c.path) == Some(FileRole::Workspace));
-        let winner = if !workspace.is_empty() {
-            best_candidate(&workspace, name, &|m, n| self.defines_class(m, n))
-        } else {
-            deps.into_iter()
+        let mut ranked: std::collections::BTreeMap<SlotRank, Vec<&Arc<CachedModule>>> = Default::default();
+        for c in cands.iter().filter(|c| self.placed_now(&c.path, name)) {
+            ranked.entry(self.slot_rank(c, name)).or_default().push(c);
+        }
+        let winner = ranked.pop_first().and_then(|(rank, files)| match rank {
+            SlotRank::Installed => files
+                .into_iter()
                 .min_by_key(|c| (self.records.precedence(&c.path, name).unwrap_or(usize::MAX), c.path.clone()))
-                .cloned()
-        };
+                .cloned(),
+            _ => best_candidate(&files, name, &|m, n| self.defines_class(m, n)),
+        });
         if let Some(w) = winner {
             let held = matches!(self.cache.get(name).as_deref(), Some(Some(c)) if Arc::ptr_eq(c, &w));
             if !held {
@@ -709,15 +844,22 @@ impl IndexCore {
 
     /// `cand`, a workspace file, is now a candidate under `name`. The held
     /// winner beats every other candidate already, so only the two are
-    /// compared: ranking the whole set for each file that joins a package of
-    /// N files is N squared. The whole set is ranked when the slot holds no
-    /// other workspace file, `cand`'s own earlier copy included.
+    /// compared, by `derive_slot`'s rank: ranking the whole set for each file
+    /// that joins a package of N files is N squared. The whole set is ranked
+    /// when the slot is empty or holds `cand`'s own earlier copy.
     pub(crate) fn settle_slot(&self, name: &str, cand: &Arc<CachedModule>) {
-        let Some(held) = self.project_answer(name).filter(|h| h.path != cand.path) else {
+        let held = self.cache.get(name).and_then(|slot| (*slot).clone());
+        let Some(held) = held.filter(|h| h.path != cand.path && self.placed_now(&h.path, name)) else {
             return self.derive_slot(name);
         };
-        let winner = best_candidate(&[&held, cand], name, &|m, n| self.defines_class(m, n));
-        if winner.is_some_and(|w| Arc::ptr_eq(&w, cand)) {
+        let takes = match self.slot_rank(cand, name).cmp(&self.slot_rank(&held, name)) {
+            std::cmp::Ordering::Less => true,
+            std::cmp::Ordering::Greater => false,
+            std::cmp::Ordering::Equal => {
+                best_candidate(&[&held, cand], name, &|m, n| self.defines_class(m, n)).is_some_and(|w| Arc::ptr_eq(&w, cand))
+            }
+        };
+        if takes {
             self.set_slot(name, Some(cand.clone()));
         }
     }
@@ -746,6 +888,10 @@ impl IndexCore {
         write: SurfaceWrite,
     ) -> crate::model::surface::SurfaceVerdict {
         let mark = crate::model::surface::SurfaceMark::of(surface, answers);
+        // The held copy is what other files read; a buffer is not held.
+        if write == SurfaceWrite::Background && !self.compared_with(canon, write).is_some_and(|b| b.names_the_same(&mark)) {
+            self.queue.rereads.says_other(canon);
+        }
         // Held over the record below, so a close waits for this write and its
         // own record of the disk copy lands last.
         let mut open = self.open_doc_paths.get_mut(canon);
@@ -828,7 +974,7 @@ impl IndexCore {
     /// back and re-derive the name's slot from the survivors.
     pub(crate) fn drop_candidate(&self, name: &str, path: &crate::util::canonical_path::CanonicalPath) {
         if let Some(mut v) = self.all_defs.get_mut(name) {
-            v.remove_path(path);
+            v.remove_path(name, path);
         }
         self.all_defs.remove_if(name, |_, v| v.is_empty());
         self.edges.retract(name, path.as_path());
@@ -938,7 +1084,7 @@ impl IndexCore {
         map_gen: u64,
     ) {
         if self.records.place(path, file_records::Placement { name: name.to_string(), placed_as, precedence, map_gen }) {
-            self.all_defs.entry(name.to_string()).or_default().upsert(held.clone());
+            self.all_defs.entry(name.to_string()).or_default().upsert(name, held.clone());
             self.derive_slot(name);
         }
     }
@@ -985,7 +1131,31 @@ impl IndexCore {
     ) -> Option<Vec<(String, bool)>> {
         self.retire_dependency(path);
         let identities = analysis.identity_names(&names);
-        self.records.register_workspace(path, names, identities)
+        let workspace = self.workspace_dir();
+        let before = self.records.register_workspace(path, names.clone(), identities);
+        let moved =
+            self.known_roots.register(path, analysis, &names, before.as_deref().unwrap_or_default(), workspace.as_deref());
+        self.rederive_under(&moved);
+        before
+    }
+
+    /// A project file leaves: `claim_for_workspace`'s inverse. The names it
+    /// held, whose asks are open again.
+    pub(crate) fn release_from_workspace(
+        &self,
+        path: &crate::util::canonical_path::CanonicalPath,
+        language: &str,
+    ) -> Option<Vec<(String, bool)>> {
+        let names = self.records.forget_workspace(path)?;
+        let moved = self.known_roots.forget(path, language, &names);
+        self.rederive_under(&moved);
+        self.forget_project_answers(&names);
+        Some(names)
+    }
+
+    fn workspace_dir(&self) -> Option<std::path::PathBuf> {
+        let root = self.workspace_root.root.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        root.flatten().map(|r| r.dir().to_path_buf())
     }
 
     /// Does `m` declare a `Class`/type named `name`? Rank source for the

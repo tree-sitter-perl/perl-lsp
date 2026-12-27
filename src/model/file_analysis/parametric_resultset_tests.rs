@@ -370,7 +370,7 @@ $schema->resultset('Schema::Result::Users')->search({ name => 'X' });
         names: crate::model::conventions::PERL_SPELLINGS,
         name: "name".to_string(),
         kind: TargetKind::HashKeyOfBridged("Schema::Result::Users".to_string()),
-        method_classes: Default::default(), scope: crate::index::resolve::OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), bare_constant: false, member_kind: None,
+        method_classes: Default::default(), scope: crate::index::resolve::OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), main_of: None, bare_constant: false, member_kind: None,
     };
     let refs = refs_to(&store, Some(&idx), &target, RoleMask::WORKSPACE);
     let consumer_hit = refs
@@ -495,7 +495,7 @@ my $name = $schema->resultset('Schema::Result::Users')->find(1)->name;
             kind: TargetKind::Method {
                 class: "Schema::Result::Users".to_string(),
             },
-            method_classes: Default::default(), scope: crate::index::resolve::OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), bare_constant: false, member_kind: None,
+            method_classes: Default::default(), scope: crate::index::resolve::OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), main_of: None, bare_constant: false, member_kind: None,
         },
         RoleMask::EDITABLE,
     );
@@ -841,7 +841,7 @@ sub action {
         names: crate::model::conventions::PERL_SPELLINGS,
         name: "name".to_string(),
         kind: TargetKind::HashKeyOfBridged("Schema::Result::Sner".to_string()),
-        method_classes: Default::default(), scope: crate::index::resolve::OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), bare_constant: false, member_kind: None,
+        method_classes: Default::default(), scope: crate::index::resolve::OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), main_of: None, bare_constant: false, member_kind: None,
     };
     let refs = refs_to(&store, Some(&idx), &target, RoleMask::WORKSPACE);
     let consumer_hit = refs
@@ -912,7 +912,7 @@ sub action {
         names: crate::model::conventions::PERL_SPELLINGS,
         name: "name".to_string(),
         kind: TargetKind::HashKeyOfBridged("Schema::Result::Sner".to_string()),
-        method_classes: Default::default(), scope: crate::index::resolve::OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), bare_constant: false, member_kind: None,
+        method_classes: Default::default(), scope: crate::index::resolve::OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), main_of: None, bare_constant: false, member_kind: None,
     };
     let refs = refs_to(&store, Some(&idx), &target, RoleMask::WORKSPACE);
     let consumer_hit = refs
@@ -1297,8 +1297,7 @@ my $y = $plain->{adhoc};
 // ---- ParametricType::Instance (the template-instance flavor) ----
 // Shape pins per the parametric-types ADR test discipline: one pin per
 // load-bearing variant so a refactor to a single-class encoding can't
-// silently drop the carried args (slice (c)'s substitution witness) or
-// the exact-spelling dispatch key.
+// silently drop the carried args (slice (c)'s substitution witness).
 
 #[test]
 fn instance_peel_carries_base_and_args() {
@@ -1311,7 +1310,7 @@ fn instance_peel_carries_base_and_args() {
     assert_eq!(args, &[InferredType::ClassName("Widget".into())]);
     // dispatch axis = the base; presentation keeps the args
     assert_eq!(p.class_name(), Some("Box"));
-    assert_eq!(p.exact_spelling().as_deref(), Some("Box<Widget>"));
+    assert_eq!(format_inferred_type(&InferredType::Parametric(p.clone())), "Box<Widget>");
 }
 
 #[test]
@@ -1324,10 +1323,7 @@ fn instance_peel_recurses_and_canonicalizes() {
     // base keys unqualified (annot_type's last-`::`-segment discipline);
     // arg spellings stay verbatim, whitespace-canonical
     assert_eq!(p.class_name(), Some("map"));
-    assert_eq!(
-        p.exact_spelling().as_deref(),
-        Some("map<std::string, Buf<unsigned long>>")
-    );
+    assert_eq!(format_inferred_type(&InferredType::Parametric(p.clone())), "map<std::string, Buf<unsigned long>>");
     let ParametricType::Instance { ref args, .. } = p else { unreachable!() };
     assert!(
         matches!(&args[1], InferredType::Parametric(ParametricType::Instance { base, .. }) if base == "Buf"),
@@ -1336,7 +1332,7 @@ fn instance_peel_recurses_and_canonicalizes() {
     );
     // leaf args stay UNINTERPRETED spellings (`int` is not folded to
     // Numeric): substitution is the instantiation-typing slice's job, and
-    // the exact-spelling dispatch key needs the source text back.
+    // a specialization is found by the source text.
     let q = ParametricType::instance_from_spelling("vec<int>").unwrap();
     let ParametricType::Instance { ref args, .. } = q else { unreachable!() };
     assert_eq!(args, &[InferredType::ClassName("int".into())]);
@@ -1350,14 +1346,6 @@ fn instance_peel_rejects_non_template_spellings() {
             "must not peel {s:?}",
         );
     }
-}
-
-#[test]
-fn resultset_flavor_has_no_exact_spelling() {
-    // The exact-spelling dispatch key is an Instance policy; ResultSet's
-    // dual identity dispatches through `base` unconditionally.
-    let p = ParametricType::ResultSet { base: "RS".into(), row: crate::model::file_analysis::RowSource::Class("Row".into()) };
-    assert_eq!(p.exact_spelling(), None);
 }
 
 // ---- slice (c): pattern matching + substitution (Model layer) ----

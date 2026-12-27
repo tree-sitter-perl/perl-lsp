@@ -13,17 +13,19 @@ integration).
 
 ```rust
 pub struct Seq {
-    slots: SharedSeq, // prefix, then the rest group, then the suffix
+    slots: SharedSeq, // prefix, then the rest group
     rest: u32,        // how many slots the rest group is; 0 = exact length
-    suffix: u32,
     pub form: ListForm, // values (`@a`, `(1, 2)`) or a reference (`[…]`)
 }
 ```
 
-A positional container is a prefix, a rest group repeated any number of
-times, and a suffix. The slots are one shared list, so a walk over a
-sequence's parts is one walk over one list; `prefix()`, `rest()` and
-`suffix()` slice it. `form` is set where the value is produced: a list,
+A positional container is a prefix and a rest group repeated any number of
+times. The slots are one shared list, so a walk over a sequence's parts is
+one walk over one list; `prefix()` and `rest()` slice it. Nothing stands
+after the group: with a suffix two lists have no least list over both
+(`order-free-solver.md`, L5), so an operation that puts values after a
+repeated part (`reverse`, `unshift @a, @b`) folds them into the part
+(`Core::folded`). `form` is set where the value is produced: a list,
 `@a` and `return @rows` are values, `[…]` and `\@a` are a reference; it
 is what a list read counts by. `ArrayRef` stays the one spelling of an
 array nothing is known about.
@@ -36,7 +38,7 @@ indices stay stable; new variants always go at the end and bump
 
 The containers follow the union ruling: below the cap of 4, arms that
 nothing sits above stay arms. So two sequences join in three steps
-(`types.rs::join_precise`, `merge_seqs`, `merge_sequence_arms`):
+(`solver/graph.rs`: `Core::precise`, `Core::merge_seqs`, `Core::widened`):
 
 1. **Merge.** A list of no known length takes in every list of its form,
    slot by slot, and two tuples of one length are one tuple (`(Int, Str)`
@@ -51,23 +53,20 @@ nothing sits above stay arms. So two sequences join in three steps
    what each arm answers.
 3. **Past the cap, merge.** Where a union of more than 4 arms widened to
    `Unknown`, its sequence arms of one form merge into one (traced as
-   `Widening::Sequences`), so the answer stays a typed sequence.
+   `Widening::Merged`), so the answer stays a typed sequence.
 
 Which of the three a join takes is read off the layouts alone, never off
-what the slots hold. A recursion's join is solved on its shapes' heads
-first, each slot a placeholder (`recursion.rs::Graph::join_skel`), so a
-head that depended on its slots would be one head there and another once
-the slots are known: the join of two recursions through a list would not
-be the value joining them again gives, and a loop's passes
-(`rechase_recurring`, `pass_round_loop`) would never agree. Every head the
-join builds is a function of its arms' heads.
+what the slots hold. A slot of a joined value is a cell of its own, still
+being solved when the head above it is laid, so a head that depended on its
+slots would be one head there and another once the slots are known: the
+join of two recursions through a list would not be the value joining them
+again gives. Every head the join builds is a function of its arms' heads.
 
 The structural merge: exact tuples of one length merge slot by slot;
-otherwise the common prefix and the common suffix merge slot by slot and
-everything between (a longer side's extra slots, every rest) is the rest,
-group slot by group slot where every side holding anything there is a rest
-of one group size over the same prefix and suffix, else one slot joining
-all of it. A slot nothing types is an `Unknown` slot, so its neighbours keep
+otherwise the shortest prefix merges slot by slot and everything past it (a
+longer side's extra slots, every rest) is the rest, a group as long as the
+greatest common divisor of every group's length and every prefix's overhang,
+each position a lap apart (`Core::merge_seqs`). A slot nothing types is an `Unknown` slot, so its neighbours keep
 their types; a rest of one unknown slot, proven present, and nothing else is `ArrayRef`. A
 list's values and a reference to one (`form`) never merge: they stay two
 arms. A tuple that grows a slot per loop pass or call level (`sub ones {
@@ -99,11 +98,10 @@ a key whose slot holds `Hopefully<T>`, not a flag.
 All of them live in `model/file_analysis/list_reads.rs`.
 
 - **An index** (`Seq::element_at`): a prefix slot is proven `T`; past the
-  prefix the read reaches the rest slot at that place in the group, and
-  every suffix slot that could land there, as `Hopefully<…>`. Past either
-  end of an exact tuple it reads `Undef`. A negative index reads a suffix
-  slot as proven; past the suffix it reaches the rest and the prefix slots
-  that end could fall on, hoped for.
+  prefix the read reaches the rest slot at that place in the group, as
+  `Hopefully<…>`. Past either end of an exact tuple it reads `Undef`. A
+  negative index off a list with a rest reaches the rest and the prefix
+  slots that end could fall on, hoped for.
 - **A key** (`key_value`): a named key is proven; a key the shape does not
   name reads its rest's value, hoped for, where the rest says more than
   `Unknown`.
@@ -117,8 +115,7 @@ All of them live in `model/file_analysis/list_reads.rs`.
   a list its values, a hash its pairs, and any other value, undef and a
   reference included, the list of itself. So `my ($p, @rest) = 0` leaves
   `@rest` empty, never untyped, and `my @a = $x` keeps the undef `$x` may be.
-  Past the prefix a tail's one rest slot holds anything the rest or the
-  suffix may.
+  Past the prefix a tail's one rest slot holds anything the rest may.
 
 `()` gives no values where a list is asked for and undef where one value is.
 Which of the two is syntax, so an arm of a choice (`$c ? () : @l`, the die
@@ -281,7 +278,7 @@ keys where the lattice makes a list a map.
 
 A label asks the language how it writes a container
 (`LanguageConventions::carrier_spelling`, reached by the renderer through
-`TypeWords::carrier`), by kind: a list of one type (no prefix or suffix, a
+`TypeWords::carrier`), by kind: a list of one type (no prefix, a
 one-slot rest), a tuple (exact, non-empty), a map (no named keys, a typed
 rest) and a keyed shape. PHP writes `list<int>`, `array{int, string}`,
 `array<string, int>`, `array{id: int}`; Python `list[int]`,
@@ -299,7 +296,7 @@ Every part write is a delta on its place (`WitnessPayload::Extend`,
 (`Shift`, `Pop`), on a named array, the array a scalar refers to (`@$r`),
 or the one an element holds (`@{ $h->{k} }`, `$h->{k}->@*`), which the
 edit writes below. What a delta does to the list it lands on
-(`extend_in_place`):
+(the solver's `write_one`):
 
 - an append extends an exact list (the values measured, as a list reads
   them) and joins into the rest of one that has one;
@@ -309,7 +306,7 @@ edit writes below. What a delta does to the list it lands on
 - a computed index, or a literal one the list cannot place, joins its
   value into every slot it may be and the rest;
 - `shift` drops the first prefix slot (the `Tail(1)` read), `pop` the
-  last slot of an exact list or the suffix;
+  last slot of an exact list, or of the rest's group;
 - a removal (`WriteKey::Remove`, last on the path: Perl's `delete`, PHP's
   `unset`, Python's `del` and `d.pop('k')`) takes a static key out of the
   shape, leaves every key hoped for under a computed one, and leaves a list

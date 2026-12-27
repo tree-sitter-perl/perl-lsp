@@ -2142,6 +2142,9 @@ pub enum DeclKind {
     /// the identity its uses bind to, but neither a declaration nor this
     /// file's own global, so it is no definition and no outline entry.
     Mention,
+    /// `use vars`: `strict` takes the name wherever its package is written,
+    /// in every file of it, unlike `our`, whose alias ends with its block.
+    PackageWide,
 }
 
 impl DeclKind {
@@ -2149,7 +2152,7 @@ impl DeclKind {
     /// (`Implicit`): reachable as `$Pkg::name`, and a bare use reaches it
     /// only from its own package.
     pub fn is_package_global(self) -> bool {
-        matches!(self, DeclKind::Our | DeclKind::Implicit)
+        matches!(self, DeclKind::Our | DeclKind::PackageWide | DeclKind::Implicit)
     }
 
     /// A variable in a package's symbol table, however this file names it
@@ -2165,6 +2168,7 @@ impl DeclKind {
         match self {
             DeclKind::My => "my",
             DeclKind::Our => "our",
+            DeclKind::PackageWide => "use vars",
             DeclKind::State => "state",
             DeclKind::Field => "field",
             DeclKind::Param => "param",
@@ -2612,7 +2616,17 @@ impl Ref {
             | RefBinding::Receiver(_)
             | RefBinding::CallArgKey { .. }
             | RefBinding::ValueKey { .. }
+            | RefBinding::HeldFunction { .. }
             | RefBinding::CurrentPackage => None,
+        }
+    }
+
+    /// The sub a free call runs, where that is not the one its name is left
+    /// with.
+    pub fn held_sub(&self) -> Option<SymbolId> {
+        match self.binding.as_ref()? {
+            RefBinding::HeldFunction { sub, .. } => Some(*sub),
+            _ => None,
         }
     }
 
@@ -2694,7 +2708,7 @@ impl Ref {
 
     pub fn resolved_package(&self) -> Option<&str> {
         match self.binding.as_ref()? {
-            RefBinding::Function { package } => Some(package),
+            RefBinding::Function { package } | RefBinding::HeldFunction { package, .. } => Some(package),
             _ => None,
         }
     }
@@ -2777,6 +2791,10 @@ impl Ref {
 
     pub fn bind_function_package(&mut self, package: String) {
         self.binding = Some(RefBinding::Function { package });
+    }
+
+    pub fn bind_held_sub(&mut self, package: String, sub: SymbolId) {
+        self.binding = Some(RefBinding::HeldFunction { package, sub });
     }
 
     /// Stamp (or re-stamp) a `HashKeyAccess` owner. Drops any previously
@@ -3189,6 +3207,10 @@ pub enum RefBinding {
     /// package; rename leaves the token (`SiteRewrite::Skip`). Kept at the
     /// END for bincode variant-index stability.
     CurrentPackage,
+    /// `Function`, where the name holds `sub` at this use and another sub
+    /// once the file has run (`x(); *x = sub {…}`). Kept at the END for
+    /// bincode variant-index stability.
+    HeldFunction { package: String, sub: SymbolId },
 }
 
 /// What kind of entity is being renamed — determines single-file vs cross-file scope.
@@ -3329,7 +3351,8 @@ pub enum RefKind {
         spaces: Option<SpaceAsk>,
     },
     /// A name an import binds from another module (python's `from m import
-    /// Foo`): a reference to the def the name resolves to, pinned through
+    /// Foo`), or an export list hands on from one: a reference to the def the
+    /// name resolves to, pinned through
     /// `Ref::binding` as a call to it is, so goto-def, references and
     /// rename reach the import line. It calls nothing: no call hierarchy,
     /// fan-out, arity or unresolved-call lane reads it, and it never runs a

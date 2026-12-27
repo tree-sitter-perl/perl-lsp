@@ -42,17 +42,25 @@ fn an_exact_tuple_reads_undef_past_either_end() {
 }
 
 #[test]
-fn a_negative_index_reads_the_suffix_and_hopes_past_it() {
+fn a_negative_index_reaches_the_rest_and_the_prefix() {
     use crate::model::file_analysis::{Held, ListForm, Seq, Unordered};
-    use crate::solver::value::Value::{Numeric as N, String as S};
-    // (Numeric, then any number of Bool, then String) keeps no suffix: an
-    // open list is a prefix and one repeated slot, so the String joins the
-    // rest. `[-1]` is any of the rest or the Numeric before none of it.
-    let seq = Seq::new(vec![Held::new(N)], vec![Held::new(InferredType::Bool)], vec![Held::new(S)], ListForm::Values);
-    assert_eq!(format_type_shape(&InferredType::Sequence(seq.clone())), "Sequence<Numeric, Bool|String…>");
-    assert_eq!(format_type_shape(&seq.element_at(-1, &Unordered)), "Hopefully<Bool|Numeric|String>");
+    use crate::solver::value::Value::Numeric as N;
+    // `[-1]` is one of the rest, or the Numeric before none of it.
+    let seq = Seq::new(vec![Held::new(N)], vec![Held::new(InferredType::Bool)], ListForm::Values);
+    assert_eq!(format_type_shape(&InferredType::Sequence(seq.clone())), "Sequence<Numeric, Bool…>");
+    assert_eq!(format_type_shape(&seq.element_at(-1, &Unordered)), "Hopefully<Bool|Numeric>");
     assert_eq!(seq.element_at(0, &Unordered), N);
-    assert_eq!(format_type_shape(&seq.element_at(1, &Unordered)), "Hopefully<Bool|String>");
+    assert_eq!(format_type_shape(&seq.element_at(1, &Unordered)), "Hopefully<Bool>");
+}
+
+/// What stands after a part that repeats folds into it: values before a list
+/// of unknown length go on, and pairs before pairs are pairs.
+#[test]
+fn a_list_put_before_another_folds_what_follows_into_its_rest() {
+    let fa = build_fa("sub f { my ($h, @given) = @_;\nmy @one = (1);\nunshift @one, map { 'x' } @given;\nmy @pairs = (k => 1);\nunshift @pairs, map { ($_ => qr/x/) } @given;\nmy $k = $pairs[6];\nmy $v = $pairs[7];\nmy $n = 1;\n}\n");
+    assert_eq!(at(&fa, "@one", 5), "Sequence<Numeric|'x'…>");
+    assert_eq!(at(&fa, "$k", 7), "'k'|…");
+    assert_eq!(at(&fa, "$v", 7), "Hopefully<Numeric|Regexp>");
 }
 
 #[test]
@@ -176,10 +184,10 @@ fn containers_display_in_perls_words() {
     use crate::model::file_analysis::{Held, KeyRest, ListForm, Seq, SharedKeys};
     let fa = build_fa("my $x = 1;\n");
     let held = |t: InferredType| Held::new(t);
-    let list = InferredType::Sequence(Seq::new(vec![], vec![held(InferredType::Numeric)], vec![], ListForm::Ref));
+    let list = InferredType::Sequence(Seq::new(vec![], vec![held(InferredType::Numeric)], ListForm::Ref));
     assert_eq!(fa.render_type(&list), "ArrayRef[Numeric]");
     let tuple =
-        InferredType::Sequence(Seq::new(vec![held(InferredType::Numeric), held(InferredType::String)], vec![], vec![], ListForm::Ref));
+        InferredType::Sequence(Seq::new(vec![held(InferredType::Numeric), held(InferredType::String)], vec![], ListForm::Ref));
     assert_eq!(fa.render_type(&tuple), "Sequence<Numeric, String>");
     let map = InferredType::HashWithKeys {
         keys: SharedKeys::new(vec![]),
@@ -392,7 +400,7 @@ my $n = 1;
 fn an_open_rest_slot_is_grouped() {
     use crate::model::file_analysis::{Held, ListForm, Seq};
     let open = InferredType::Open(Box::new(InferredType::Numeric));
-    let seq = Seq::new(vec![Held::new(InferredType::String)], vec![Held::new(open)], Vec::new(), ListForm::Values);
+    let seq = Seq::new(vec![Held::new(InferredType::String)], vec![Held::new(open)], ListForm::Values);
     assert_eq!(format_type_shape(&InferredType::Sequence(seq)), "Sequence<String, (Numeric|…)…>");
 }
 

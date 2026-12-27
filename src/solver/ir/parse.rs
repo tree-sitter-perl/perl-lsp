@@ -1,6 +1,6 @@
 //! TERM per lab/IR.md, read into the solver's terms.
 
-use crate::solver::graph::{Guard, Hop, NeedRep, NeedTest, NeedUndef, Needs, PStep, SlotAt, Step, Store, N};
+use crate::solver::graph::{Guard, Hop, NeedRep, NeedTest, NeedUndef, Needs, PStep, Step, Store, N};
 use crate::solver::term::{join, val, x, Term, T};
 use crate::solver::ty::{Opaque, Ty};
 use crate::solver::HashMap;
@@ -58,42 +58,41 @@ fn has_hole(v: &Value) -> bool {
     }
 }
 
-fn engine_step(v: &Value) -> Result<Step, String> {
-    match v {
-        Value::String(s) if s == "RestKey" => Ok(Step::ERestKey),
-        Value::String(s) if s == "RestValue" => Ok(Step::ERestValue),
-        Value::Object(m) if m.contains_key("Key") => Ok(Step::EKey(m["Key"].as_str().ok_or("Key")?.to_string())),
-        Value::Object(m) if m.contains_key("Slot") => {
-            let a = m["Slot"].as_array().ok_or("Slot")?;
-            let form = a[0].as_u64().unwrap_or(0) as u8;
-            let at = &a[1];
-            let at = if let Some(i) = at.get("Prefix") {
-                SlotAt::Prefix(i.as_u64().unwrap_or(0) as u32)
-            } else if let Some(r) = at.get("Rest") {
-                SlotAt::Rest { at: r["at"].as_u64().unwrap_or(0) as u32, of: r["of"].as_u64().unwrap_or(0) as u32 }
-            } else if let Some(r) = at.get("Suffix") {
-                SlotAt::Suffix { at: r["at"].as_u64().unwrap_or(0) as u32, of: r["of"].as_u64().unwrap_or(0) as u32 }
-            } else {
-                return Err(format!("slot place {at}"));
-            };
-            Ok(Step::ESlot(form, at))
-        }
-        _ => Err(format!("unknown engine step {v}")),
-    }
+fn steps<X>(v: &Value, step: fn(&Value) -> Option<X>) -> Result<Vec<X>, String> {
+    let a = v.as_array().ok_or("steps must be a list")?;
+    a.iter().map(|s| step(s).ok_or_else(|| format!("unknown step {s}"))).collect()
 }
 
-fn steps(v: &Value) -> Result<Vec<Step>, String> {
-    let a = v.as_array().ok_or("steps must be a list")?;
-    a.iter()
-        .map(|s| match s {
-            Value::String(x) if x == "elem" => Ok(Step::Elem),
-            Value::String(x) if x == "anykey" => Ok(Step::AnyKey),
-            Value::String(x) if x == "deref" => Ok(Step::Deref),
-            Value::Object(m) if m.contains_key("key") => Ok(Step::Key(m["key"].as_str().ok_or("key")?.to_string())),
-            Value::Object(m) if m.contains_key("index") => Ok(Step::Index(m["index"].as_i64().ok_or("index")?)),
-            _ => Err(format!("unknown step {s}")),
-        })
-        .collect()
+/// A step of a v0 read, as the read the engine asks.
+fn read_step(v: &Value) -> Option<Step> {
+    let read = match v {
+        Value::String(x) if x == "elem" => PStep::Element,
+        Value::Object(_) => match (v["key"].as_str(), v["index"].as_i64()) {
+            (Some(k), _) => PStep::HashKey(k.to_string()),
+            (_, Some(i)) => PStep::ArrayIndex(i),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    Some(Step::P(read))
+}
+
+/// A step of a v0 write, as the hop the engine writes through. A deref is
+/// the reference the next hop goes through, so it adds none; `elem` may be
+/// any key or element, or past the end.
+fn write_step(v: &Value) -> Option<Option<Step>> {
+    let hop = match v {
+        Value::String(x) if x == "deref" => return Some(None),
+        Value::String(x) if x == "elem" => Hop::Unknown,
+        Value::String(x) if x == "anykey" => Hop::AnyKey,
+        Value::Object(_) => match (v["key"].as_str(), v["index"].as_i64()) {
+            (Some(k), _) => Hop::Hash(k.to_string()),
+            (_, Some(i)) => Hop::Index(i),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    Some(Some(Step::W(hop)))
 }
 
 fn guard(v: &Value) -> Result<Guard, String> {
@@ -125,11 +124,6 @@ impl Parser<'_> {
                 a => val(self.store.from_wire(a)),
             },
             "x" => x(a.as_u64().ok_or("x id")? as u32),
-            "read" => {
-                let l = a.as_array().ok_or("read")?;
-                let st = l[1].as_array().ok_or("read steps")?.iter().map(engine_step).collect::<Result<Vec<_>, _>>()?;
-                Rc::new(Term::Read(self.term_v1(&l[0])?, st))
-            }
             "join" => join(a.as_array().ok_or("join list")?.iter().map(|t| self.term_v1(t)).collect::<Result<_, _>>()?),
             "open" => join(vec![self.term_v1(a)?, val(self.store.unknown)]),
             "hope" => join(vec![self.term_v1(a)?, val(self.store.hope)]),
@@ -213,14 +207,8 @@ impl Parser<'_> {
             "Sequence" => {
                 let form = a["form"].as_u64().unwrap_or(0) as u8;
                 let slots = a["slots"].as_array().ok_or("tmpl slots")?.iter().map(|x| slot(self, x, recs)).collect::<Result<Vec<_>, _>>()?;
-                let (rest, suffix) = match &a["layout"] {
-                    Value::Array(l) if l.len() == 2 => {
-                        let (r, s) = (l[0].as_u64().unwrap_or(0) as u32, l[1].as_u64().unwrap_or(0) as u32);
-                        if r > 0 && (r + s) as usize <= slots.len() { (r, s) } else { (0, 0) }
-                    }
-                    _ => (0, 0),
-                };
-                Rc::new(Term::Seq { form, slots, rest, suffix })
+                let rest = crate::solver::ty::rest_of(a, slots.len()).map_err(|e| e.0)?;
+                Rc::new(Term::Seq { form, slots, rest })
             }
             "Optional" => join(vec![self.tmpl(a, recs)?, val(self.store.undef)]),
             "Hopefully" => join(vec![self.tmpl(a, recs)?, val(self.store.hope)]),
@@ -292,28 +280,15 @@ impl Parser<'_> {
                         1
                     }
                 };
-                Rc::new(Term::Seq { form, slots, rest, suffix: 0 })
+                Rc::new(Term::Seq { form, slots, rest })
             }
             "read" => {
                 let l = a.as_array().ok_or("read")?;
-                Rc::new(Term::Read(self.term(&l[0])?, steps(&l[1])?))
+                Rc::new(Term::Read(self.term(&l[0])?, steps(&l[1], read_step)?))
             }
             "extend" => {
                 let l = a.as_array().ok_or("extend")?;
-                // v0's step path is the same write as v2's hops: one write
-                // implementation (a deref is the ref the next hop goes through;
-                // `elem` may be any key or element, or past the end)
-                let hops = steps(&l[1])?
-                    .into_iter()
-                    .filter_map(|st| match st {
-                        Step::Key(k) => Some(Step::W(Hop::Hash(k))),
-                        Step::Index(i) => Some(Step::W(Hop::Index(i))),
-                        Step::AnyKey => Some(Step::W(Hop::AnyKey)),
-                        Step::Elem => Some(Step::W(Hop::Unknown)),
-                        Step::Deref => None,
-                        other => Some(Step::W(Hop::Other(format!("{other:?}")))),
-                    })
-                    .collect();
+                let hops = steps(&l[1], write_step)?.into_iter().flatten().collect();
                 Rc::new(Term::Extend(self.term(&l[0])?, hops, self.term(&l[2])?))
             }
             "send" => {

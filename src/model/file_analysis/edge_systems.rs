@@ -179,10 +179,17 @@ impl Shapes {
         let mut collects = false;
         let mut keys = std::collections::BTreeSet::new();
         let mut arities = std::collections::BTreeSet::from([0u32]);
+        // The lengths tests let through, and how far into a list a tail starts.
+        let (mut lengths, mut tail) = (Vec::new(), 0u32);
         for w in fa.witnesses.all() {
             match &w.payload {
+                WitnessPayload::Counted(c) => lengths.extend(c.tests.iter().map(|(_, l)| l.bound())),
                 WitnessPayload::Projected { step, .. } => match step {
-                    ProjectionStep::Slot(n) | ProjectionStep::Tail(n) => index = index.max(*n + 1),
+                    ProjectionStep::Tail(n) => {
+                        tail = tail.max(*n);
+                        index = index.max(*n + 1);
+                    }
+                    ProjectionStep::Slot(n) => index = index.max(*n + 1),
                     ProjectionStep::ArrayIndex(n) => index = index.max(n.unsigned_abs() + 1),
                     ProjectionStep::HashKey(k) => _ = keys.insert(k),
                     _ => {}
@@ -208,7 +215,7 @@ impl Shapes {
                         match g {
                             ArgGuard::Exact(n) | ArgGuard::AtLeast(n) | ArgGuard::AtMost(n) => arities.extend([n.saturating_sub(1), *n, n + 1]),
                             ArgGuard::Empty => arities.extend([0, 1]),
-                            ArgGuard::Any | ArgGuard::Unguarded => {}
+                            ArgGuard::Any => {}
                         }
                     }
                 }
@@ -219,6 +226,12 @@ impl Shapes {
             names.extend(keys.into_iter().cloned());
         }
         let from = shifts.into_values().max().unwrap_or(0);
+        // A counted list may be what is left of the arguments, after what is
+        // shifted off them and what a tail of them leaves out.
+        for n in lengths {
+            arities.extend(n.saturating_sub(1)..=n.saturating_add(from + tail + 1).min(MOST_PLACES + 1));
+            arities.insert(n);
+        }
         let most = arities.last().copied().unwrap_or(0).max(from + index);
         let places = (most <= MOST_PLACES).then_some(from + index);
         Shapes { places, names: names.into_iter().collect(), defaults, arities: arities.into_iter().collect(), written: Default::default(), most: copies * fa.witnesses.len() }
