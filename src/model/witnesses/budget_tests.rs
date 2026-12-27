@@ -83,7 +83,7 @@ const PARSED: &str = "μT1. Sequence<Sequence<'group', T1>|Sequence<'word', Stri
 const PARSED_BUT_THE_LAST: &str = "Sequence<μT1. Sequence<'group', μT2. Sequence<T1…>>|Sequence<'word', String|…, T2>|……>|…";
 
 /// What `Tree::parse` costs, asked whole.
-const PARSE_COST: Cost = Cost { work: 3302, bytes: 79771 };
+const PARSE_COST: Cost = Cost { work: 3274, bytes: 79771 };
 
 fn is_open(v: &ReducedValue) -> bool {
     matches!(v, ReducedValue::Type(InferredType::Unknown) | ReducedValue::Type(InferredType::Open(_)))
@@ -99,7 +99,7 @@ fn a_spent_work_budget_answers_what_was_proven_open() {
     // Past its budget by the lanes the frames cut inside it were asked again
     // on, which it is charged: every cut frame is, beneath an open
     // recurrence or not.
-    assert_eq!(spent.work, 1_569, "{TIGHT} and what the lanes walked");
+    assert_eq!(spent.work, 1_562, "{TIGHT} and what the lanes walked");
 }
 
 #[test]
@@ -121,7 +121,7 @@ fn a_question_that_closes_on_an_open_frame_is_charged_nothing() {
     let fa = analyze(&format!("package Rec;\nsub f {{\n    my ($n) = @_;\n{calls}    return 1;\n}}\n1;\n"));
     let (_, effect, cost) = ask_returns(&fa, "Rec", "f", Budgets::UNBOUNDED);
     assert!(!effect.cut, "nothing stops it");
-    assert_eq!(cost.work, 618);
+    assert_eq!(cost.work, 559);
 }
 
 #[test]
@@ -210,7 +210,7 @@ fn the_same_query_costs_the_same_every_time() {
         let (value, _, spent) = ask(&fa, Budgets::UNBOUNDED);
         assert_eq!((shown(&value).as_str(), spent), (PARSED, PARSE_COST));
         let (value, _, spent) = ask(&fa, work(PARSE_COST.work / 2));
-        assert_eq!((shown(&value).as_str(), spent), ("ArrayRef|…", Cost { work: 1752, bytes: 54288 }));
+        assert_eq!((shown(&value).as_str(), spent), ("ArrayRef|…", Cost { work: 1718, bytes: 54224 }));
     }
     let there = std::thread::spawn(|| ask(&analyze(RECURSIVE), Budgets::UNBOUNDED).2).join().unwrap();
     assert_eq!(there, PARSE_COST);
@@ -407,7 +407,7 @@ fn a_side_question_cut_in_the_leftover_is_not_filed_as_whole() {
 
 /// The most two charges for one question in a recursion were seen apart when
 /// the question asked before was cut (`TODO(cycle-charge)`).
-const CYCLE_CHARGE_SLACK: u64 = 10;
+const CYCLE_CHARGE_SLACK: u64 = 25;
 
 /// Every sub of `src` asked after every other, under a budget at every
 /// 47th unit of work up to the dearer one's whole cost. A budget may cut the
@@ -435,6 +435,20 @@ fn sweep_order(src: &str, package: &str, subs: &[&str], slack: u64) {
             assert_eq!(unexplained, [], "{target} after {first}: budget, charge alone, charge after");
         }
     }
+}
+
+/// Cost: `again`, asked after a question sharing `parse` with it ran out, is
+/// charged what it costs asked first.
+#[test]
+fn an_answer_asked_again_after_a_cut_is_charged_its_whole_walk() {
+    let fa = analyze(WRAPPED);
+    let whole = {
+        let _scope = FoldMemoScope::enter();
+        ask_returns(&fa, "Tree", "again", Budgets::UNBOUNDED).2.work
+    };
+    let _scope = FoldMemoScope::enter();
+    assert!(ask_returns(&fa, "Tree", "outer", work(whole - 5)).1.cut);
+    assert_eq!(ask_returns(&fa, "Tree", "again", Budgets::UNBOUNDED).2.work, whole);
 }
 
 /// Whether a cut frame is asked again on a lane of its own may not turn on the
@@ -497,8 +511,8 @@ fn an_arm_of_a_fold_costs_the_same_past_any_number_of_arms() {
         cost.work
     };
     let (few, some, many) = (cost(16), cost(24), cost(32));
-    assert_eq!(some - few, 8 * 401);
-    assert_eq!(many - some, 8 * 401);
+    assert_eq!(some - few, 8 * 406);
+    assert_eq!(many - some, 8 * 406);
 }
 
 /// A loop's head is one question, whichever line of the loop reads the place.

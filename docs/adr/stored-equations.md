@@ -83,6 +83,62 @@ store forgets go with it (`forget_stored_rows`). The derivation fingerprint
 answer-steering flags, the query budgets) clears the table when it moves;
 blobs are kept.
 
+### The file reads its own rows
+
+A row stops at the file's own callables, as the digests below do: a call to
+another sub of the file is an `Ask` of that sub's key. Walked in place, each
+row held a copy of every sub it reaches, once more for each argument it left
+open (Math::BigInt 5.40: 14.5M steps for one `new`, 48K so held).
+
+- A query of a callable, in its own file, reads the same row
+  (`ReducerRegistry::own_row`) with the receiver and arguments it passes. One
+  body is walked once for each shape it is asked at, whoever asks.
+- All rows of a file are answered over one bag name (`BagId::Row`: file and
+  content), so an answer one row's reader worked out serves the next.
+- A row says what its own file knows. What another file adds is the reader's.
+- A call that comes back round to a callable still open above it, with other
+  arguments, is asked once with unknown arguments (`answer_round`), and those
+  unknowns are solved by the system that waits for them. That this gives no
+  type too narrow is proved (formalisms `Solver/OtherArgs.lean`,
+  `round_sound`, `joined_sound`); that it does not turn on the order of asking
+  is only tested.
+- A question of a place no call enters (what a slot holds, a parameter's
+  declared type, an alias) is asked without the arguments its asker was called
+  with (`ReducerQuery::leaving_call`). A slot holds what its writers put there,
+  whoever reads it. Carrying them made one slot of Math::BigFloat 245
+  questions.
+  That this changes no answer is proved where no equation of the place reads
+  the arguments (formalisms `Solver/OutOfCall.lean`, `drop_args`). One does:
+  a write in the body of the callable being asked (`$s->{n} = $x`). Those
+  writes are part of the row, joined beside the slot's question on the
+  condition that the object is of the class (`written_as_called`).
+- A member read off an object the row leaves open is held like any other step
+  (`ProjectionStep::waits_for_its_base`); its reader's class answers it.
+- An answer read off a row says what the row was picked by: receiver,
+  arguments, their count and the demand. The memo files it under those.
+- A call the row holds is asked the way one read in place is asked
+  (`dispatch_on_each`), once its receiver and arguments are closed, so it meets
+  the callables open above it. In a system of its own it never came back round
+  to them: a method that calls itself on N lines was walked once for each value
+  it was passed. A call that passes nothing (`$o->f`) is a call all the same
+  (`CallArgs::of_a_call`).
+- One callable has one name in what is open above a question (`as_named`),
+  whether it was asked as the sub or as the member of its class.
+- An answer reads its arguments as `Binders::ARG_SHAPE` where only how many
+  there are and how each is passed bears on it, and as `ARGS` where a value
+  does. A solve shares by the same reads (`memo_by_reads`), so a body that
+  only counts its arguments is walked once for each count.
+- What the front of a list holds is known whatever follows it: `shift`, `$_[0]`
+  and a test of the length read past an open tail. A list asked with every
+  place taken is therefore at least that long, so the surface asks each count a
+  length test tells apart for itself (`edge_systems.rs`, `Shapes::answers`).
+- A system reads the classes in each of its equations once for all of its calls
+  (`engine::Dispatched`). Each call walking them for itself was the square of
+  the calls.
+- A written or guarded value is asked only once its base is closed and keeps it
+  (`OpenAbove::wanted`): a write to a key of a blessed object leaves nothing in
+  its type, and those were most of the 36,000 unknowns of BigFloat's `round`.
+
 ### The surface keeps the same form
 
 Two builds of a file are compared by what they answer: for every key another
@@ -200,5 +256,9 @@ file can ask, a digest of the key's system (`surface::edge_digest`,
 - A reader's solve over a large system costs more than a decode on some
   dependencies (Math::BigFloat); rows that fail to answer at read time
   should be decided when recorded.
+- An answer over a row files its arguments as read, whatever it used of them,
+  so siblings with other arguments work it out again: 56,037 of the 80,083
+  answers a check of Moose stores (2026-12-27), 10 to 30% of its time. Reading
+  only what the row's system names would let them share.
 - Rows are never collected beyond their file being forgotten or the
   derivation fingerprint moving.

@@ -291,12 +291,6 @@ pub(crate) fn escapes<V>(hops: &[WriteKey], vtype: Option<V>) -> bool {
     vtype.is_none() && hops.last() == Some(&WriteKey::Unknown)
 }
 
-/// Whether `t` names a pass, and every pass it names is an unknown the
-/// solver holds bare (`InferredType::holds_solver_name`, at any depth).
-pub(super) fn names_only_held(t: &InferredType) -> bool {
-    t.names_a_pass() && t.passes_named().into_iter().all(super::solver::engine::solves)
-}
-
 /// The keys a write goes under, where it names every one of them.
 pub(crate) fn named_keys(hops: &[WriteKey]) -> Option<Vec<&str>> {
     let keys = hops.iter().map(|h| if let WriteKey::Hash(k) = h { Some(k.as_str()) } else { None });
