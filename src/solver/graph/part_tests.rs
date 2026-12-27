@@ -55,6 +55,38 @@ fn wide_joins_that_name_each_other_are_one() {
     assert_eq!(got, [BASE_AND_FIVE; 2]);
 }
 
+/// `$x = K1..K5 | {j => $g, k => Base}->{k}; $g = {v => $x} | undef`: Base
+/// comes round the loop once five classes have met, which is past the cap on
+/// kinds. Whichever of the two is made first, `$x` still holds all six.
+#[test]
+fn a_parent_met_after_five_children_joins_them() {
+    let system = |x_first: bool| {
+        let mut s = store();
+        let k = classes(&mut s);
+        let (base, undef) = (s.class("Base"), s.undef);
+        let got = solved(&mut s, 2, |s, holes| {
+            let (x, g) = if x_first { (holes[0], holes[1]) } else { (holes[1], holes[0]) };
+            let of_x = |s: &mut Store| {
+                let h = s.lit_hash(0, vec![("j".into(), Slot { n: g }), ("k".into(), Slot { n: base })], None);
+                let parent = s.read(h, &[Step::P(PStep::HashKey("k".into()))]);
+                s.join(&k.iter().copied().chain([parent]).collect::<Vec<_>>())
+            };
+            if x_first {
+                let x_is = of_x(s);
+                let h = s.lit_hash(0, vec![("v".into(), Slot { n: x })], None);
+                vec![x_is, s.join(&[h, undef])]
+            } else {
+                let h = s.lit_hash(0, vec![("v".into(), Slot { n: x })], None);
+                let g_is = s.join(&[h, undef]);
+                vec![g_is, of_x(s)]
+            }
+        });
+        got[if x_first { 0 } else { 1 }].clone()
+    };
+    assert_eq!(system(true), BASE_AND_FIVE);
+    assert_eq!(system(false), BASE_AND_FIVE);
+}
+
 /// A hash key that may be missing, over a wide join beside Base: the escape
 /// of the hash opens what the key holds, every member still in it.
 #[test]
