@@ -15,6 +15,10 @@ pub enum Piece {
     Gap,
 }
 
+/// How many bytes of a string put together from parts are kept. A string
+/// appended to itself forty times is a terabyte.
+const SPELLING_BYTES: usize = 4096;
+
 /// A string as far as the source spells it. Never two gaps or two texts in a
 /// row, so equal spellings compare equal.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -44,13 +48,23 @@ impl StringPattern {
         }
     }
 
-    /// `self` followed by `tail`.
+    /// `self` followed by `tail`, which is a gap where it would take the
+    /// string past [`SPELLING_BYTES`].
     pub fn then(&self, tail: &StringPattern) -> StringPattern {
         let mut out = self.clone();
+        if self.spelled_len() + tail.spelled_len() > SPELLING_BYTES {
+            out.push(Piece::Gap);
+            return out;
+        }
         for piece in &tail.0 {
             out.push(piece.clone());
         }
         out
+    }
+
+    /// The bytes the source fixes.
+    pub fn spelled_len(&self) -> usize {
+        self.0.iter().map(|p| if let Piece::Text(t) = p { t.len() } else { 0 }).sum()
     }
 
     /// The string itself, when the source fixes all of it.

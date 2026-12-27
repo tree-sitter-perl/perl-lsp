@@ -1,7 +1,7 @@
 //! A text the source fixes.
 
 use super::*;
-use crate::model::file_analysis::{Piece, StringPattern};
+use crate::model::file_analysis::StringPattern;
 use std::fmt;
 use std::ops::Deref;
 
@@ -64,19 +64,29 @@ pub(crate) fn spelled<'t>(node: Node<'t>, src: &[u8], value: &mut dyn FnMut(Node
     };
     let mut out = StringPattern::default();
     let Some(content) = string_content(node) else { return out };
-    let known = |text: Option<String>| text.map_or(Piece::Gap, Piece::Text);
+    let known = |text: Option<String>| text.map_or_else(StringPattern::gap, StringPattern::text);
     let written = |from: usize, to: usize| known(src.get(from..to).and_then(|s| String::from_utf8(s.to_vec()).ok()));
     let mut at = content.start_byte();
     for part in content.named() {
-        out.push(written(at, part.start_byte()));
+        out = out.then(&written(at, part.start_byte()));
         at = part.end_byte();
         match part.kind_of() {
-            Kind::EscapedDelimiter | Kind::EscapeSequence => out.push(known(escaped(part, src, interpolates))),
+            Kind::EscapedDelimiter | Kind::EscapeSequence => out = out.then(&known(escaped(part, src, interpolates))),
             _ => out = out.then(&value(part)),
         }
     }
-    out.push(written(at, content.end_byte()));
-    out
+    out.then(&written(at, content.end_byte()))
+}
+
+/// How many ways one string is read. Twenty choices in one string are a
+/// million spellings.
+const SPELLINGS: usize = 1024;
+
+/// What a choice is made for: a name, or the expression that picks.
+#[derive(PartialEq, Eq)]
+enum Chooser {
+    Name(String),
+    At(usize),
 }
 
 /// What the variables an expression reads hold, one way at a time. A
@@ -88,7 +98,7 @@ pub(crate) struct Choices {
 }
 
 struct Held {
-    name: String,
+    what: Chooser,
     texts: Vec<StringPattern>,
     at: usize,
 }
@@ -109,8 +119,23 @@ impl Choices {
     /// What `name` holds this time; `texts` says all it may hold, and a name
     /// that holds none of them is a gap.
     pub(crate) fn pick(&mut self, name: &str, texts: impl FnOnce() -> Vec<StringPattern>) -> StringPattern {
-        let i = self.held.iter().position(|h| h.name == name).unwrap_or_else(|| {
-            self.held.push(Held { name: name.to_string(), texts: texts(), at: 0 });
+        self.held_by(Chooser::Name(name.to_string()), texts)
+    }
+
+    /// [`Self::pick`] for an expression that is one of several.
+    pub(crate) fn pick_at(&mut self, chosen: Node, texts: impl FnOnce() -> Vec<StringPattern>) -> StringPattern {
+        self.held_by(Chooser::At(chosen.id()), texts)
+    }
+
+    /// One that would take the ways past the limit is a gap.
+    fn held_by(&mut self, what: Chooser, texts: impl FnOnce() -> Vec<StringPattern>) -> StringPattern {
+        let i = self.held.iter().position(|h| h.what == what).unwrap_or_else(|| {
+            let mut texts = texts();
+            let ways = self.held.iter().map(|h| h.texts.len().max(1)).product::<usize>();
+            if ways > 1 && texts.len() > 1 && ways * texts.len() > SPELLINGS {
+                texts = vec![StringPattern::gap()];
+            }
+            self.held.push(Held { what, texts, at: 0 });
             self.held.len() - 1
         });
         self.held[i].texts.get(self.held[i].at).cloned().unwrap_or_else(StringPattern::gap)

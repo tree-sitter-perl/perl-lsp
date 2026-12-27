@@ -197,8 +197,8 @@ impl<'a> Builder<'a> {
     }
 
     /// The string `expr` is under `choices`. THE reader of a string
-    /// expression: literals, interpolation, `.`-concatenation, and names the
-    /// fold knows; anything else is a gap.
+    /// expression: literals, interpolation, `.`-concatenation, a choice between
+    /// two strings, and names the fold knows; anything else is a gap.
     pub(super) fn pattern_in(&self, expr: Node<'a>, choices: &mut Choices) -> StringPattern {
         let text = |known: Option<KnownText>| known.as_ref().map_or_else(StringPattern::gap, StringPattern::from);
         match (crate::cst::literal_shape(expr), expr.kind_of()) {
@@ -219,7 +219,15 @@ impl<'a> Builder<'a> {
                 let name = expr.utf8_text(self.source).unwrap_or_default();
                 choices.pick(name, || self.resolve_string_patterns(name, expr))
             }
-            _ => StringPattern::gap(),
+            _ => match crate::cst::chosen_operands(expr) {
+                Some(either) => choices.pick_at(expr, || {
+                    let mut values: Vec<_> = either.into_iter().flat_map(|side| self.string_patterns(side)).collect();
+                    values.sort_unstable();
+                    values.dedup();
+                    values
+                }),
+                None => StringPattern::gap(),
+            },
         }
     }
 

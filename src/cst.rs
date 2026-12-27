@@ -438,8 +438,8 @@ pub(crate) fn scalar_assign_target(node: Node) -> Option<Node> {
 /// The operator of an `assignment_expression`, or of a signature parameter's
 /// default. `None` for any other kind, or an operator this table doesn't know.
 pub(crate) fn assign_op(node: Node) -> Option<AssignOp> {
-    let named = |op: Node| {
-        Some(match op.kind() {
+    let named = |op: &str| {
+        Some(match op {
             "=" => AssignOp::Plain,
             "||=" => AssignOp::OrElse,
             "//=" => AssignOp::DefinedOr,
@@ -452,11 +452,11 @@ pub(crate) fn assign_op(node: Node) -> Option<AssignOp> {
         })
     };
     match node.kind_of() {
-        Kind::AssignmentExpression => named(node.field(Field::Operator)?),
+        Kind::AssignmentExpression => named(operator_token(node)?),
         // The grammar names no field for a parameter's: it is the one of
         // its tokens this table knows.
         Kind::OptionalParameter | Kind::NamedParameter => {
-            (0..node.child_count()).filter_map(|i| node.child(i)).filter(|c| !c.is_named()).find_map(named)
+            (0..node.child_count()).filter_map(|i| node.child(i)).filter(|c| !c.is_named()).find_map(|c| named(c.kind()))
         }
         _ => None,
     }
@@ -464,7 +464,18 @@ pub(crate) fn assign_op(node: Node) -> Option<AssignOp> {
 
 /// `LEFT . RIGHT`.
 pub(crate) fn is_concat(node: Node) -> bool {
-    node.is(Kind::BinaryExpression) && node.field(Field::Operator).is_some_and(|op| op.kind() == ".")
+    node.is(Kind::BinaryExpression) && operator_token(node) == Some(".")
+}
+
+/// The operands one of which is the value of `node`: both arms of `C ? A : B`,
+/// both sides of `A || B` and `A // B`.
+pub(crate) fn chosen_operands(node: Node) -> Option<[Node; 2]> {
+    let sides = match node.kind_of() {
+        Kind::ConditionalExpression => [Field::Consequent, Field::Alternative],
+        Kind::BinaryExpression if matches!(operator_token(node), Some("||" | "//")) => [Field::Left, Field::Right],
+        _ => return None,
+    };
+    Some([node.field(sides[0])?, node.field(sides[1])?])
 }
 
 /// The path of a `do FILE`, which the grammar gives the kind of an `eval`.

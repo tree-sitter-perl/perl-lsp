@@ -1379,10 +1379,15 @@ impl<'a> Builder<'a> {
                 None => ConstFold::Values(None),
             },
             Some(right) if crate::cst::is_written_callable(right) => ConstFold::Callable(right),
-            Some(right) if right.is(Kind::InterpolatedStringLiteral) || crate::cst::is_concat(right) => {
+            Some(right)
+                if right.is(Kind::InterpolatedStringLiteral)
+                    || crate::cst::is_concat(right)
+                    || crate::cst::chosen_operands(right).is_some() =>
+            {
                 let patterns = self.string_patterns(right);
                 match KnownText::all(&patterns) {
                     Some(values) => ConstFold::Values(Some(values)),
+                    None if patterns.iter().all(|p| p.spelled_len() == 0) => ConstFold::Values(None),
                     None => ConstFold::Partial(patterns),
                 }
             }
