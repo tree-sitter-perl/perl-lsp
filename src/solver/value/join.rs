@@ -799,6 +799,21 @@ impl<K: Kinds> Value<K> {
         }
     }
 
+    /// Whether every method a call on the plain object `other` may run is one
+    /// a call on this may run too: an object of this one's class or any below
+    /// it, beside one of a class it stands above, or of its class exactly
+    /// (Lean: `drop_same`). A value that says more than its class answers by
+    /// that too, and stands for none.
+    pub fn stands_for(&self, other: &Value<K>, order: &dyn TypeOrder) -> bool {
+        let (Value::ClassName(ObjectOf { class: up, exact: false }) | Value::FirstParam { package: up }, Value::ClassName(of)) = (self, other) else {
+            return false;
+        };
+        match *up == of.class {
+            true => of.exact,
+            false => order.ancestry(&of.class).isa(up),
+        }
+    }
+
     /// The value with each class it names that another it names stands for
     /// left out, for whoever reads the answer: `exactly Kid` beside `Lib or a
     /// child` says nothing more, and neither does the string `ref $x` beside

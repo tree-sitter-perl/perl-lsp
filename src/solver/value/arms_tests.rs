@@ -119,6 +119,31 @@ fn a_reader_is_told_each_class_once() {
     }
 }
 
+/// A call asks `Node or a child`, and not again the classes it covers. An
+/// object of exactly a class covers no other, a child not its parent, and a
+/// generic object, which answers by what it holds too, none.
+#[test]
+fn an_object_or_a_child_stands_for_the_classes_below() {
+    let order = Tree::of(&[("Twig", &["Leaf", "Node"]), ("Leaf", &["Node"])]);
+    let generic = InferredType::Parametric(crate::model::file_analysis::ParametricType::Instance {
+        base: "Node".into(),
+        args: Vec::new(),
+    });
+    for (asked, other, covers) in [
+        (object("Node"), exactly("Node"), true),
+        (object("Node"), exactly("Twig"), true),
+        (object("Node"), object("Leaf"), true),
+        (invocant("Node"), exactly("Twig"), true),
+        (exactly("Node"), exactly("Twig"), false),
+        (exactly("Node"), object("Node"), false),
+        (object("Leaf"), exactly("Node"), false),
+        (object("Node"), exactly("Other"), false),
+        (generic, exactly("Node"), false),
+    ] {
+        assert_eq!(asked.stands_for(&other, &order), covers, "{asked:?} for {other:?}");
+    }
+}
+
 /// Sixteen classes are held, and one more is any object at all, whichever
 /// order they come in and however few kinds they are.
 #[test]

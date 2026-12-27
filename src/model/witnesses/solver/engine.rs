@@ -1324,6 +1324,11 @@ pub fn aux_of(name: u32) -> Option<Aux> {
     AUX.with(|a| a.borrow().get(&name).cloned())
 }
 
+/// `f` of the aux `name`, read in place. `f` mints and rewrites none.
+pub fn with_aux<R>(name: u32, f: impl FnOnce(&Aux) -> R) -> Option<R> {
+    AUX.with(|a| a.borrow().get(&name).map(f))
+}
+
 /// `t` answering `before` where it is a call the reader's index answers
 /// nothing; `None` where `t` waits on no such call, or already says what it
 /// answers then.
@@ -1392,12 +1397,57 @@ fn is_unanswered(a: &Aux) -> bool {
 /// What the question `name` is asked with, its receiver first; `None` where
 /// `name` is no question.
 pub fn asked_with(name: u32) -> Option<Vec<InferredType>> {
-    aux_of(name).filter(|a| matches!(a.op, AuxOp::Ask(_))).map(|a| aux_terms(&a).into_iter().cloned().collect())
+    with_aux(name, |a| matches!(a.op, AuxOp::Ask(_)).then(|| aux_terms(a).into_iter().cloned().collect())).flatten()
 }
 
 /// Whether `t` reaches a question.
 pub fn holds_a_question(t: &InferredType) -> bool {
-    aux_reached(t).iter().any(|k| asked_with(*k).is_some())
+    let mut found = false;
+    walk_names(t, &mut |n| match is_unknown(n) {
+        true if is_question(n) => {
+            found = true;
+            Walk::Stop
+        }
+        true => Walk::Into,
+        false => Walk::Past,
+    });
+    found
+}
+
+/// Which of the names `from` reaches (themselves among them) no system can
+/// close yet: each that reaches a question, or a name that is another's to
+/// supply (`waited_for_by`). One walk over them all, which a reader with many
+/// values to ask about makes instead of one for each.
+pub fn waiting_elsewhere(from: &[u32]) -> HashSet<u32> {
+    let mut holders: HashMap<u32, Vec<u32>> = HashMap::default();
+    let mut met: HashSet<u32> = HashSet::default();
+    let mut stack: Vec<u32> = from.to_vec();
+    let mut open: Vec<u32> = Vec::new();
+    while let Some(n) = stack.pop() {
+        if !met.insert(n) {
+            continue;
+        }
+        let read = is_unknown(n);
+        if is_question(n) || is_standing(n) || !read && (is_free(n) || frame_open(n)) {
+            open.push(n);
+        } else if read {
+            with_names(n, |held| {
+                held.iter().for_each(|h| holders.entry(*h).or_default().push(n));
+                stack.extend_from_slice(held);
+            });
+        }
+    }
+    let mut out: HashSet<u32> = HashSet::default();
+    while let Some(n) = open.pop() {
+        if out.insert(n) {
+            open.extend(holders.get(&n).into_iter().flatten());
+        }
+    }
+    out
+}
+
+fn is_question(n: u32) -> bool {
+    with_aux(n, |a| matches!(a.op, AuxOp::Ask(_))).unwrap_or(false)
 }
 
 /// The most equations a loop is left to its reader with, who solves them

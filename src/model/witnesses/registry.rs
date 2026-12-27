@@ -3363,9 +3363,16 @@ impl QueryState {
                 if receivers.len() > CLASS_CAP {
                     return Err(SendGap::Why("send_classes"));
                 }
-                let todo: Vec<_> = receivers.into_iter().filter(|(k, _)| !filling.sends[i].cases.contains_key(k)).collect();
+                // An object that may be of any class below its own is asked
+                // first: what it answers stands for each class it covers.
+                let mut todo: Vec<_> = receivers.iter().filter(|(k, _)| !filling.sends[i].cases.contains_key(k)).map(|(k, r)| (k.clone(), r.clone())).collect();
+                todo.sort_by_key(|(_, r)| or_below(r).is_none());
                 for (key, receiver) in todo {
                     grew = true;
+                    if let Some(answer) = filling.answered_for(i, &receiver, &receivers, class_order(q)) {
+                        filling.fill(i, key, answer);
+                        continue;
+                    }
                     let send = &mut filling.sends[i];
                     let asked = match &send.op {
                         eng::AuxOp::Send(call) => call.callee.asked_on(receiver.class_name()).map(|att| (att, receiver_key(&self_receiver(Some(receiver.clone()), q.context)))),
@@ -10808,6 +10815,17 @@ impl Filling {
         Some(receivers)
     }
 
+    /// What the call `send` answers on `receiver` by the case of one of
+    /// `others` that stands for it (`Value::stands_for`), so asking this one
+    /// again adds nothing. An object held under both is asked twice
+    /// otherwise, and in a class whose methods all call each other each
+    /// asking walks all of them.
+    fn answered_for(&self, send: usize, receiver: &InferredType, others: &super::solver::engine::Receivers, order: &dyn crate::model::file_analysis::TypeOrder) -> Option<Option<InferredType>> {
+        let send = &self.sends[send];
+        let call = matches!(send.op, super::solver::engine::AuxOp::Send(_));
+        call.then(|| others.iter().filter(|(_, o)| o.stands_for(receiver, order)).find_map(|(k, _)| send.cases.get(k).cloned())).flatten()
+    }
+
     /// Give the call `send` its case for the receiver `key`.
     fn fill(&mut self, send: usize, key: super::solver::engine::Receiver, ret: Option<InferredType>) {
         self.step += 1;
@@ -11197,18 +11215,22 @@ impl ReducerRegistry {
         // system holds no question still to be answered and no frame open
         // above.
         let a_loop_asked_with = |state: &mut QueryState, waiting: &[u32]| {
+            let mut open = eng::waiting_elsewhere(waiting);
+            let mut tried: std::collections::HashSet<Vec<u32>> = Default::default();
             for mut term in waiting.iter().filter_map(|k| eng::asked_with(*k)).flatten() {
-                if eng::holds_a_question(&term) {
+                let names = term.passes_named();
+                if names.is_empty() || names.iter().any(|n| open.contains(n)) || !tried.insert(names) {
                     continue;
                 }
                 let inst = state.name_pass();
-                if state.fill_sends(self, bag, inst, &mut term, q).is_err() || eng::holds_frame_open_above(inst, &term) || eng::holds_a_question(&term) {
-                    continue;
+                if state.fill_sends(self, bag, inst, &mut term, q).is_ok() && !eng::holds_frame_open_above(inst, &term) && !eng::holds_a_question(&term) {
+                    match eng::solve_frame(inst, &term, class_order(q), eng::Untyped::Anything, &|_| None) {
+                        Ok((_, solved)) if !solved.is_empty() => return solved.into_iter().map(|(k, v)| (k, v.unwrap_or_else(least))).collect(),
+                        Ok(_) | Err(_) => {}
+                    }
                 }
-                match eng::solve_frame(inst, &term, class_order(q), eng::Untyped::Anything, &|_| None) {
-                    Ok((_, solved)) if !solved.is_empty() => return solved.into_iter().map(|(k, v)| (k, v.unwrap_or_else(least))).collect(),
-                    Ok(_) | Err(_) => {}
-                }
+                // The calls just filled may have asked more.
+                open = eng::waiting_elsewhere(waiting);
             }
             Default::default()
         };
@@ -11249,16 +11271,25 @@ impl ReducerRegistry {
                 }
                 let k = waiting[at];
                 at += 1;
-                let Some(mut a) = eng::aux_of(k) else { continue };
-                let on_nothing = matches!(&a.base, InferredType::Pending { pass } if nothing.contains(pass));
-                if on_nothing && !matches!(&a.op, eng::AuxOp::Ask(ask) if !ask.on_receiver) {
-                    none_now.push(k);
-                    continue;
-                }
-                let awaited = if by_base { a.base.passes_named() } else { eng::aux_names(&a) };
-                if !awaited.iter().all(|n| closed.contains_key(n)) {
-                    continue;
-                }
+                // Most wait for another, and are looked at once for each that
+                // closes: only one ready to be stepped is taken out of the
+                // tables.
+                let ready = eng::with_aux(k, |a| {
+                    let on_nothing = matches!(&a.base, InferredType::Pending { pass } if nothing.contains(pass));
+                    if on_nothing && !matches!(&a.op, eng::AuxOp::Ask(ask) if !ask.on_receiver) {
+                        return Err(());
+                    }
+                    let awaited = if by_base { a.base.passes_named() } else { eng::aux_names(a) };
+                    Ok(awaited.iter().all(|n| closed.contains_key(n)).then(|| a.clone()))
+                });
+                let mut a = match ready {
+                    Some(Ok(Some(a))) => a,
+                    Some(Ok(None)) | None => continue,
+                    Some(Err(())) => {
+                        none_now.push(k);
+                        continue;
+                    }
+                };
                 if !closed.is_empty() {
                     let Some(now) = eng::bind_aux(k, class_order(q), &|n| closed.get(&n).cloned()) else { continue };
                     a = now;
