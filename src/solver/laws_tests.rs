@@ -696,6 +696,32 @@ fn a_join_nothing_reads_may_lag_when_its_system_settles() {
     assert_eq!(shown(&mut s, chain), hope(&format!(r#"{{"Union":[{foo},{any},{pushed_on_none},{pushed_on_two}]}}"#)));
 }
 
+/// `while (..) { $h->{k0} = Foo; $h->{k1} = Foo; ... }`: each write is over
+/// the one before it, and the first over the last. Every key the body writes
+/// goes round with the others: one round lays them, one takes them round to
+/// the first write, and one finds nothing new, however many there are.
+#[test]
+fn a_loop_takes_every_key_it_writes_round_at_once() {
+    let settled = |writes: usize| {
+        let mut s = Store::new(&super::graph::NoRules);
+        let (foo, empty) = (s.class("Foo"), s.lit_hash(0, vec![], None));
+        let start = s.next_node();
+        let head = s.hole();
+        let last = (0..writes).fold(head, |h, i| s.extend(h, vec![Step::W(Hop::Hash(format!("k{i:02}")))], foo));
+        let all = s.join(&[empty, last]);
+        s.fill_hole(head, all);
+        s.seal(start);
+        let rounds = s.settle();
+        (rounds, shown(&mut s, head))
+    };
+    let held = |writes: usize| {
+        let keys: Vec<String> = (0..writes).map(|i| format!(r#"["k{i:02}",{{"Hopefully":{{"ClassName":"Foo"}}}}]"#)).collect();
+        format!(r#"{{"HashWithKeys":{{"form":0,"keys":{{"Def":[{}]}},"rest":null}}}}"#, keys.join(","))
+    };
+    assert_eq!(settled(4), (3, held(4)));
+    assert_eq!(settled(64), (3, held(64)));
+}
+
 /// How many of `seeds` systems move after they settled, and the first few.
 fn systems_that_move(rules: LangRules, seeds: std::ops::Range<u64>) -> Vec<u64> {
     seeds.filter(|&seed| std::panic::catch_unwind(|| solve_a_random_system(rules, seed)).is_err()).collect()
