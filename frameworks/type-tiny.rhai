@@ -271,8 +271,8 @@ fn type_constraint_inner(name, params) {
 
 // Full export lists by module — authoritative from @EXPORT_OK at the
 // installed version. These cover every name a user can legally import;
-// the on_use hook narrows to exactly what they requested (or expands
-// to all of them for -all / bare use). New type constants added to a
+// `on_use` narrows to what the `use` line asks for (its tags
+// expanded, everything for a bare `use`). New type constants added to a
 // future Types::Standard release land here, nowhere else.
 
 // Types::Standard's base type constants. Each ships is_X / assert_X / to_X
@@ -294,14 +294,8 @@ fn types_standard_bases() {
     ]
 }
 
-fn types_standard_exports() {
-    // Coercion / validation helpers: exported as plain functions, no companions.
-    let standalone = ["slurpy", "MkOpt", "Join", "Split"];
-    let out = [];
-    for t in types_standard_bases() { out += t; out += "is_" + t; out += "assert_" + t; out += "to_" + t; }
-    for t in standalone { out += t; }
-    out
-}
+// Exported as plain functions, no companions.
+fn types_standard_coercions() { ["MkOpt", "Join", "Split"] }
 
 fn types_common_string_bases() {
     [
@@ -314,12 +308,6 @@ fn types_common_string_bases() {
     ]
 }
 
-fn types_common_string_exports() {
-    let out = [];
-    for t in types_common_string_bases() { out += t; out += "is_" + t; out += "assert_" + t; out += "to_" + t; }
-    out
-}
-
 fn types_common_numeric_bases() {
     [
         "PositiveNum", "PositiveOrZeroNum",
@@ -329,12 +317,6 @@ fn types_common_numeric_bases() {
         "SingleDigit",
         "NumRange", "IntRange",
     ]
-}
-
-fn types_common_numeric_exports() {
-    let out = [];
-    for t in types_common_numeric_bases() { out += t; out += "is_" + t; out += "assert_" + t; out += "to_" + t; }
-    out
 }
 
 // Type::Library generates each constraint as `sub X (;$)`: a parenless
@@ -392,58 +374,60 @@ fn type_check_methods() {
     ]
 }
 
-// `use Types::Standard qw/Str Int .../` → emit Import so the named constants
-// are known in this package. The builder's `process_use` already pushes an
-// Import entry for the literal qw-list, but that entry only covers what the
-// user typed; this hook also handles `-all` / `:all` / bare use (where the
-// qw-list is empty or contains a meta-import flag) by expanding to the full
-// vocabulary. The same Import action is the hook that `GenericCo::Types` and other
-// Type::Library re-exporters ride via `SyntheticUse "Types::Standard"` in
-// their own plugin.
+// What a library exports: its constraints, each with its `is_X`, `assert_X`
+// and `to_X`, and the plain functions beside them.
+fn library_exports(name) {
+    let standard = types_standard_bases();
+    let string = types_common_string_bases();
+    let numeric = types_common_numeric_bases();
+    let coercions = types_standard_coercions();
+    if name == "Types::Standard" { return #{ types: standard, coercions: coercions, other: ["slurpy"] }; }
+    if name == "Types::Common::String" { return #{ types: string, coercions: [], other: [] }; }
+    if name == "Types::Common::Numeric" { return #{ types: numeric, coercions: [], other: [] }; }
+    if name == "Types::Common" { return #{ types: standard + string + numeric, coercions: coercions, other: ["slurpy"] }; }
+    ()
+}
+
+fn prefixed(prefix, types) { types.map(|t| prefix + t) }
+
+fn everything(lib) {
+    lib.types + prefixed("is_", lib.types) + prefixed("assert_", lib.types) + prefixed("to_", lib.types)
+        + lib.coercions + lib.other
+}
+
+// The names one word of the `use` line brings. Exporter::Tiny reads `-tag`
+// and `:tag` alike; a `-word` that is no tag is an option (`-lexical`).
+fn brought_by(word, lib) {
+    if word.starts_with("+") {
+        let t = word.sub_string(1);
+        return [t, "is_" + t, "assert_" + t, "to_" + t];
+    }
+    let option = word.starts_with("-");
+    if !option && !word.starts_with(":") { return [word]; }
+    let tag = word.sub_string(1);
+    if tag == "types" { return lib.types; }
+    if tag == "is" || tag == "assert" || tag == "to" { return prefixed(tag + "_", lib.types); }
+    if tag == "coercions" { return lib.coercions; }
+    if option && tag != "all" && tag != "default" { return []; }
+    everything(lib)
+}
+
+// What a `use` line of a library brings, as an Import: these libraries build
+// their export lists at run time. A bare `use` reads as `-all`. Other
+// re-exporters of Types::Standard ride this through `SyntheticUse
+// "Types::Standard"` in a plugin of their own.
 fn on_use(ctx) {
-    let vocab = ();
-
-    if ctx.module_name == "Types::Standard" {
-        vocab = types_standard_exports();
-    } else if ctx.module_name == "Types::Common::String" {
-        vocab = types_common_string_exports();
-    } else if ctx.module_name == "Types::Common::Numeric" {
-        vocab = types_common_numeric_exports();
-    } else if ctx.module_name == "Types::Common" {
-        // Umbrella re-exporter: everything from all three sub-modules.
-        vocab = types_standard_exports();
-        for n in types_common_string_exports() { vocab += n; }
-        for n in types_common_numeric_exports() { vocab += n; }
-    } else {
-        return [];
-    }
-
-    // Determine the effective import list. Meta-imports (-all, :all,
-    // -default) and an empty list (bare `use`) both mean "all of vocab".
-    // A genuine name list is used verbatim — it's already a subset of vocab,
-    // and the caller is entitled to import names from any source; we don't
-    // filter by our list so future additions don't break existing code.
-    let requested = words(ctx.args);
-    let is_meta = requested.is_empty();
-    if !is_meta {
-        for r in requested {
-            if r == "-all" || r == ":all" || r == "-default" || r.starts_with(":") {
-                is_meta = true;
-                break;
-            }
-        }
-    }
-
-    let names = if is_meta { vocab } else { requested };
+    let lib = library_exports(ctx.module_name);
+    if lib == () { return []; }
+    let asked = words(ctx.args);
+    if asked.is_empty() { asked = ["-all"]; }
+    let names = [];
+    for word in asked { names += brought_by(word, lib); }
     if names.is_empty() { return []; }
-
-    let syms = [];
-    for n in names { syms += #{ local_name: n }; }
-
     [#{
         Import: #{
             module_name: ctx.module_name,
-            imported_symbols: syms,
+            imported_symbols: names.map(|n| #{ local_name: n }),
             span: ctx.span,
         }
     }]

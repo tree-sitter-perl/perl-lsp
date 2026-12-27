@@ -55,7 +55,7 @@ impl<K: Kinds> Stated<K> {
     /// The string a reftype builtin (`via`) gives of its operand: `of` is
     /// where the operand's value is read, `None` for a builtin that never
     /// names a class.
-    pub fn ref_tag(subject: Option<String>, site: K::Site, via: RefTagFn, of: Option<K::Attachment>) -> Self {
+    pub fn ref_tag(subject: Option<String>, site: K::LocalSite, via: RefTagFn, of: Option<K::LocalSite>) -> Self {
         Stated(Value::RefTagOf { subject, site, via, of, names: None })
     }
 

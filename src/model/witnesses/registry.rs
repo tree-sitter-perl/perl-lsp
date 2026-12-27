@@ -7948,7 +7948,7 @@ impl ReducerRegistry {
         // values whenever it does (`$cb` past a call that may have written
         // it is the callable or anything).
         let holds = value.receiver_arms().iter().any(|arm| match arm.held_callable() {
-            Some(HeldCallable::Symbol(sid)) => sid == callable,
+            Some(HeldCallable::Written(held)) => bag.here(held) == Some(callable),
             Some(HeldCallable::Named { package, name }) => q
                 .context
                 .and_then(|ctx| ctx.symbols.get(callable.0 as usize))
@@ -8067,7 +8067,7 @@ impl ReducerRegistry {
                 WitnessPayload::TagGuard(g) => {
                     let tag_q = q.derive(&g.tag).at(Some(ReadPoint::position(w.span.start))).with_arity(ArgCount::NoCall).with_demand(None);
                     let read = match &*self.query_rec(bag, &tag_q, state) {
-                        ReducedValue::Type(t) => matches!(t, InferredType::RefTagOf { site, .. } if *site == g.site),
+                        ReducedValue::Type(t) => matches!(t, InferredType::RefTagOf { site, .. } if bag.here(*site) == Some(g.site)),
                         ReducedValue::Effects(_) | ReducedValue::None => false,
                     };
                     read.then(|| g.proves.clone())
@@ -8612,28 +8612,24 @@ impl ReducerRegistry {
                         });
                     }
                 }
-                // Only where the tag is minted (`Expr(site)` in the file
-                // that wrote it): `of` is a span in that file, and a copy
-                // that travelled into another file's bag would ask a
-                // stranger's expression.
+                // Only where the tag is minted: a copy keeps the names it was
+                // given there.
                 WitnessPayload::InferredType(BagType(InferredType::RefTagOf { of: Some(of), names: None, subject, site, via }))
-                    if w.attachment == WitnessAttachment::Expr(*site) =>
+                    if bag.here(*site).map(WitnessAttachment::Expr).as_ref() == Some(&w.attachment) =>
                 {
                     // The class a `ref`/`blessed` string spells is the class
                     // its operand holds, when it holds exactly one
                     // (`InferredType::ref_tag`, the one rule).
-                    let of_q = {
+                    let operand = bag.here(*of).map(WitnessAttachment::Expr).and_then(|of| {
                         // The operand reads in the same body, under the same
                         // call: `ref $self` names the class the call was
                         // made on, not the one `$self` is declared in.
-                        q.derive(of)
-                            .at(Some(super::ReadPoint::position(w.span.start)))
-                            .with_arity(ArgCount::NoCall).with_demand(None)
-                    };
-                    let operand = match &*self.query_rec(bag, &of_q, state) {
-                        ReducedValue::Type(t) => Some(t.clone()),
-                        ReducedValue::Effects(_) | ReducedValue::None => None,
-                    };
+                        let of_q = q.derive(&of).at(Some(super::ReadPoint::position(w.span.start))).with_arity(ArgCount::NoCall).with_demand(None);
+                        match &*self.query_rec(bag, &of_q, state) {
+                            ReducedValue::Type(t) => Some(t.clone()),
+                            ReducedValue::Effects(_) | ReducedValue::None => None,
+                        }
+                    });
                     use super::solver::engine as eng;
                     let payload = match operand {
                         // An operand the solver holds by name, whole or on an
@@ -8648,12 +8644,12 @@ impl ReducerRegistry {
                                 site: *site,
                                 via: *via,
                                 // The operand is read where the string names no class yet.
-                                of: names.is_none().then(|| of.clone()),
+                                of: names.is_none().then_some(*of),
                                 names,
                             },
                             other => other,
                         },
-                        None => InferredType::RefTagOf { subject: subject.clone(), site: *site, via: *via, of: Some(of.clone()), names: None },
+                        None => InferredType::RefTagOf { subject: subject.clone(), site: *site, via: *via, of: Some(*of), names: None },
                     };
                     out.push(Witness {
                         attachment: w.attachment.clone(),
@@ -9206,10 +9202,19 @@ impl ReducerRegistry {
                 vec![(WitnessAttachment::returns_of(owner, remote), recv.clone())]
             }
             Callee::Value(att) => {
-                let target = self.operand_type(bag, q, state, site, att)?.callable_return_edge()?.clone();
+                let target = bag.called(self.operand_type(bag, q, state, site, att)?.callable_return_edge()?)?;
                 // Invoking a method through a coderef passes its invocant as
                 // the first argument (`$cb->($obj, …)` for `\&Class::m`).
-                if recv.is_none() && matches!(target, WitnessAttachment::Member { aspect: crate::model::witnesses::MemberAspect::Returns, .. }) {
+                let named = match &target {
+                    WitnessAttachment::Member { aspect: crate::model::witnesses::MemberAspect::Returns, .. } => true,
+                    WitnessAttachment::Symbol(sub) => q.context.is_some_and(|ctx| {
+                        use crate::model::file_analysis::{SymKind, SymbolFlags};
+                        let sub = ctx.symbols.get(sub.0 as usize);
+                        sub.is_some_and(|s| matches!(s.kind, SymKind::Sub | SymKind::Method) && !s.flags.contains(SymbolFlags::ANONYMOUS))
+                    }),
+                    _ => false,
+                };
+                if recv.is_none() && named {
                     if let Some(first) = arg_types.take_first() {
                         recv = Some(first);
                         arity = arity.after_first();
@@ -11426,8 +11431,16 @@ impl ReducerRegistry {
                     // `ref R` of a value the solver holds by name
                     // names the class `R` will be: the object is
                     // `Constructed(R)`, a term of its system.
-                    if let (ProjectionStep::Constructed, InferredType::RefTagOf { names: None, of: Some(of), site, .. }) = (step, t) {
-                        let of_q = q.derive(of).at(Some(super::ReadPoint::position(site.start))).with_arity(ArgCount::NoCall).with_demand(None);
+                    //
+                    // Another file's string has its operand there, so what
+                    // it names is not known here.
+                    let operand_of = match (step, t) {
+                        (ProjectionStep::Constructed, InferredType::RefTagOf { names: None, of: Some(of), site, .. }) => bag.here(*of).zip(bag.here(*site)),
+                        _ => None,
+                    };
+                    if let Some((of, at)) = operand_of {
+                        let of = WitnessAttachment::Expr(of);
+                        let of_q = q.derive(&of).at(Some(super::ReadPoint::position(at.start))).with_arity(ArgCount::NoCall).with_demand(None);
                         let operand = match &*self.query_rec(bag, &of_q, state) {
                             ReducedValue::Type(t) => Some(t.clone()),
                             ReducedValue::Effects(_) | ReducedValue::None => None,

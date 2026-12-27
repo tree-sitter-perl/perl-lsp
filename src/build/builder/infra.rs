@@ -270,6 +270,37 @@ impl<'a> Builder<'a> {
         when
     }
 
+    /// What `package::name` holds as `node` is run (`NameHistory::held_at`),
+    /// once the file's declarations are settled.
+    pub(super) fn held_by(&self, name: &str, package: &str, node: Node<'a>) -> HeldBy {
+        use crate::model::file_analysis::{NameHolds, SymbolFlags};
+        let last = || self.symbols.qualified_callables(name, package).next().map_or(HeldBy::Elsewhere, |s| HeldBy::Sub(s.id));
+        if self.name_histories.is_empty() {
+            return last();
+        }
+        let Some(history) = self.name_histories.get(&(package.to_string(), name.to_string())) else { return last() };
+        if self.sub_scope_of(node).is_some() {
+            return last();
+        }
+        // A phaser other than `BEGIN` runs when the file is all read.
+        let phaser = std::iter::successors(self.syntax.lift(node), |n| n.up())
+            .find(|n| n.kind_of::<Kind>() == Kind::PhaserStatement)
+            .and_then(|n| n.ts().child(0)?.utf8_text(self.source).ok());
+        if phaser.is_some_and(|word| word != "BEGIN") {
+            return last();
+        }
+        let compiling = !self.installed_when(node_to_span(node)).contains(SymbolFlags::INSTALLED_AT_RUN_TIME);
+        match history.held_at(node.start_position(), compiling) {
+            NameHolds::Last => last(),
+            NameHolds::Then(sub) => HeldBy::Sub(sub),
+            NameHolds::AnyOf => HeldBy::Unknown,
+            // `\&x` above `sub x {…}` is that sub, which fills in what was
+            // taken. A glob replaces whatever another file put there.
+            NameHolds::Before(first) if self.glob_installs.contains(&first) => HeldBy::Elsewhere,
+            NameHolds::Before(first) => HeldBy::Sub(first),
+        }
+    }
+
     /// `add_symbol` with an explicit package override. Cross-package
     /// glob installs (`*{'DateTime::'.$sub} = …`) name a target package
     /// in the glob string that differs from `current_package` (the file
@@ -491,6 +522,25 @@ impl<'a> Builder<'a> {
         out.into_iter().filter(|n| n.is_named()).collect()
     }
 
+    /// The value holding the callable whose return edge is `edge`. A sub of
+    /// this file is named with the file, since any other can read the value.
+    pub(super) fn holding(&self, edge: Option<crate::model::witnesses::WitnessAttachment>) -> StatedType {
+        use crate::model::witnesses::WitnessAttachment;
+        StatedType::callable(edge.and_then(|edge| match edge {
+            WitnessAttachment::Symbol(sid) => self.bag.held_sub(sid),
+            edge => Some(edge),
+        }))
+    }
+
+    /// The `(package, name)` the sub reference `\&name` takes.
+    pub(super) fn taken_sub(&self, node: Node<'a>) -> Option<(String, String)> {
+        let raw = self.extract_names_from_refgen(node).into_iter().next()?;
+        Some(match crate::model::file_analysis::split_qualified(&raw, &crate::model::conventions::PERL_SPELLINGS) {
+            (Some(c), n) => (c.to_string(), n.to_string()),
+            (None, _) => (self.current_package.clone()?, raw),
+        })
+    }
+
     /// Single derivation site for a CodeRef-shaped value's
     /// `return_edge`, given the source node. Used by `expr_payload`
     /// when emitting the bag witness for `anonymous_subroutine_expression`
@@ -530,13 +580,22 @@ impl<'a> Builder<'a> {
                     .map(|sym_id| crate::model::witnesses::WitnessAttachment::Symbol(*sym_id))
             }
             Kind::RefgenExpression => {
-                let names = self.extract_names_from_refgen(node);
-                let raw = names.into_iter().next()?;
-                let (class, name) = match crate::model::file_analysis::split_qualified(&raw, &crate::model::conventions::PERL_SPELLINGS) {
-                    (Some(c), n) => (c.to_string(), n.to_string()),
-                    (None, _) => (self.current_package.clone()?, raw),
-                };
-                Some(crate::model::witnesses::WitnessAttachment::returns_of(class, name))
+                let (class, name) = self.taken_subs.get(&node.id()).cloned().or_else(|| self.taken_sub(node))?;
+                let member = || Some(crate::model::witnesses::WitnessAttachment::returns_of(class.clone(), name.clone()));
+                if !self.declarations_settled {
+                    return member();
+                }
+                let answers = self.symbols.qualified_callables(&name, &class).next().map(|s| s.id);
+                match self.held_by(&name, &class, node) {
+                    HeldBy::Sub(sub) if Some(sub) != answers => Some(crate::model::witnesses::WitnessAttachment::Symbol(sub)),
+                    // TODO(replaced-elsewhere): what another file gave the
+                    // name before this one replaced it. Rule: the name as
+                    // every file but this one declares it. Until then the
+                    // sub is unknown, never its own replacement.
+                    HeldBy::Elsewhere if answers.is_some() => None,
+                    HeldBy::Unknown => None,
+                    HeldBy::Sub(_) | HeldBy::Elsewhere => member(),
+                }
             }
             // `__SUB__` is the callable it runs in — that symbol itself, so a
             // same-named sub elsewhere can never answer for it.
