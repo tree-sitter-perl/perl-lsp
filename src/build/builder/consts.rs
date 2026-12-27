@@ -18,7 +18,7 @@ use crate::model::conventions::{name_match_key, split_qualified, split_qualified
 /// What a write folds to: the literal values written into the name.
 pub(super) enum Folded<'a> {
     /// The strings the name may hold (one per iteration for a loop binding).
-    Strings(Vec<String>),
+    Strings(Vec<KnownText>),
     /// Strings with a part the source does not fix (`"$dir/web-lib.pl"`).
     /// No reader of `Strings` sees one.
     Partial(Vec<StringPattern>),
@@ -55,7 +55,7 @@ pub(super) struct ConstTable<'a> {
     written: std::collections::HashSet<String>,
     /// One iteration of a loop binding, for a read that has to see the
     /// iterations one at a time (`Builder::per_iteration`).
-    pinned: Option<(Binding, String)>,
+    pinned: Option<(Binding, KnownText)>,
 }
 
 impl<'a> ConstTable<'a> {
@@ -145,7 +145,7 @@ impl<'a> Builder<'a> {
     }
 
     /// The constant string values `name` holds where `read` is.
-    pub(super) fn resolve_constant_strings(&self, name: &str, read: Node<'a>) -> Option<Vec<String>> {
+    pub(super) fn resolve_constant_strings(&self, name: &str, read: Node<'a>) -> Option<Vec<KnownText>> {
         if let Some((key, value)) = &self.consts.pinned {
             if self.consts.written.contains(&name_match_key(name, &PERL_SPELLINGS))
                 && self.const_key(name, read.start_position()) == *key
@@ -180,9 +180,9 @@ impl<'a> Builder<'a> {
 
     /// The strings `name` may hold where `read` is, each as far as the source
     /// fixes it: one gap for a name the fold knows nothing about.
-    fn resolve_string_patterns(&self, name: &str, read: Node<'a>) -> Vec<StringPattern> {
+    pub(super) fn resolve_string_patterns(&self, name: &str, read: Node<'a>) -> Vec<StringPattern> {
         if let Some(values) = self.resolve_constant_strings(name, read) {
-            return values.into_iter().map(StringPattern::text).collect();
+            return values.iter().map(StringPattern::from).collect();
         }
         match self.visible_constant(name, read).and_then(|w| w.value.as_ref()) {
             Some(Folded::Partial(patterns)) => patterns.clone(),
@@ -190,60 +190,58 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// The strings `expr` may spell, each as far as the source fixes it.
-    /// THE reader of a string expression: literals, interpolation,
-    /// `.`-concatenation, a choice between two strings, and names the fold
-    /// knows. One value per combination of its parts' values; anything else
-    /// is a gap.
+    /// The strings `expr` may spell, each as far as the source fixes it, one
+    /// for each way the names in it may be set.
     pub(super) fn string_patterns(&self, expr: Node<'a>) -> Vec<StringPattern> {
-        let expr = crate::cst::peel_groups(expr);
-        match expr.kind_of() {
-            Kind::InterpolatedStringLiteral => self.interpolated_patterns(expr),
-            _ if crate::cst::literal_shape(expr) == Some(LiteralShape::Str) => {
-                vec![StringPattern::text(crate::cst::string_content_text(expr, self.source).unwrap_or_default())]
+        Choices::every(|choices| self.pattern_in(expr, choices))
+    }
+
+    /// The string `expr` is under `choices`. THE reader of a string
+    /// expression: literals, interpolation, `.`-concatenation, a choice between
+    /// two strings, and names the fold knows; anything else is a gap.
+    pub(super) fn pattern_in(&self, expr: Node<'a>, choices: &mut Choices) -> StringPattern {
+        let text = |known: Option<KnownText>| known.as_ref().map_or_else(StringPattern::gap, StringPattern::from);
+        match (crate::cst::literal_shape(expr), expr.kind_of()) {
+            (Some(LiteralShape::Str), _) => crate::cst::spelled(expr, self.source, &mut |part| self.scalar_in(part, choices)),
+            (Some(LiteralShape::List), _) => {
+                crate::cst::nth_element(expr, 0).map_or_else(StringPattern::gap, |first| self.pattern_in(first, choices))
             }
-            Kind::BinaryExpression if crate::cst::is_concat(expr) => each_combination(
-                [Field::Left, Field::Right]
-                    .into_iter()
-                    .map(|side| expr.field(side).map_or_else(|| vec![StringPattern::gap()], |o| self.string_patterns(o))),
-            ),
-            Kind::Scalar => match self.scalar_name(expr) {
-                Some(name) => self.resolve_string_patterns(&name, expr),
-                None => vec![StringPattern::gap()],
-            },
-            Kind::Func0opCallExpression if expr.utf8_text(self.source).is_ok_and(crate::model::conventions::is_current_package_token) => {
-                vec![StringPattern::text(self.import_scope_at(expr.start_position()).package())]
+            // A fat comma's key is its text, whatever constant shares its name.
+            (None, Kind::AutoquotedBareword) => text(KnownText::word(expr, self.source)),
+            (None, Kind::BinaryExpression) if crate::cst::is_concat(expr) => {
+                let mut side = |side| expr.field(side).map_or_else(StringPattern::gap, |o| self.pattern_in(o, choices));
+                let head = side(Field::Left);
+                head.then(&side(Field::Right))
             }
-            Kind::Bareword => self.resolve_string_patterns(expr.utf8_text(self.source).unwrap_or_default(), expr),
+            (None, Kind::Scalar) => self.scalar_in(expr, choices),
+            (None, Kind::Func0opCallExpression) => text(self.token_class(expr).map(KnownText::package)),
+            (None, Kind::Array | Kind::Hash | Kind::Bareword) => {
+                let name = expr.utf8_text(self.source).unwrap_or_default();
+                choices.pick(name, || self.resolve_string_patterns(name, expr))
+            }
             _ => match crate::cst::chosen_operands(expr) {
-                Some(either) => {
+                Some(either) => choices.pick_at(expr, || {
                     let mut values: Vec<_> = either.into_iter().flat_map(|side| self.string_patterns(side)).collect();
                     values.sort_unstable();
                     values.dedup();
-                    if values.len() > SPELLINGS { vec![StringPattern::gap()] } else { values }
-                }
-                None => vec![StringPattern::gap()],
+                    values
+                }),
+                None => StringPattern::gap(),
             },
         }
     }
 
-    fn interpolated_patterns(&self, node: Node<'a>) -> Vec<StringPattern> {
-        let Some(content) = crate::cst::string_content(node) else { return vec![StringPattern::default()] };
-        let text = |from: usize, to: usize| {
-            vec![StringPattern::text(String::from_utf8_lossy(&self.source[from..to]).into_owned())]
-        };
-        let mut parts = Vec::new();
-        let mut at = content.start_byte();
-        for part in content.named() {
-            parts.push(text(at, part.start_byte()));
-            parts.push(match part.kind_of() {
-                Kind::Scalar => self.string_patterns(part),
-                _ => vec![StringPattern::gap()],
-            });
-            at = part.end_byte();
+    fn scalar_in(&self, scalar: Node<'a>, choices: &mut Choices) -> StringPattern {
+        match self.scalar_name(scalar).filter(|_| scalar.is(Kind::Scalar)) {
+            Some(name) => choices.pick(&name, || self.resolve_string_patterns(&name, scalar)),
+            None => StringPattern::gap(),
         }
-        parts.push(text(at, content.end_byte()));
-        each_combination(parts)
+    }
+
+    /// The constant strings a scalar holds where it is read, however it is
+    /// braced.
+    pub(super) fn scalar_strings(&self, scalar: Node<'a>) -> Vec<KnownText> {
+        self.scalar_name(scalar).and_then(|name| self.resolve_constant_strings(&name, scalar)).unwrap_or_default()
     }
 
     /// A scalar as the fold keys it: `${name}` is `$name`. `None` for a
@@ -302,7 +300,7 @@ impl<'a> Builder<'a> {
     /// The one write: after `write` (the node the write belongs to), `name`
     /// folds to `values`. `None` (or an empty list) is a write the fold
     /// can't name, which clears it.
-    pub(super) fn write_constant(&mut self, name: &str, write: Node<'_>, values: Option<Vec<String>>) {
+    pub(super) fn write_constant(&mut self, name: &str, write: Node<'_>, values: Option<Vec<KnownText>>) {
         self.push_constant(name, write.end_position(), values.map(Folded::Strings), None, false);
     }
 
@@ -348,7 +346,7 @@ impl<'a> Builder<'a> {
 
     /// A loop's binding of `name`, one value per iteration, from `at` (where
     /// its body starts).
-    pub(super) fn write_iteration(&mut self, name: &str, at: Point, values: Vec<String>) {
+    pub(super) fn write_iteration(&mut self, name: &str, at: Point, values: Vec<KnownText>) {
         self.push_constant(name, at, Some(Folded::Strings(values)), None, true);
     }
 
@@ -360,13 +358,13 @@ impl<'a> Builder<'a> {
 
     /// `write_constant` for a scalar bound to exactly one string literal,
     /// keeping the literal's span for rename.
-    pub(super) fn write_constant_literal(&mut self, name: &str, write: Node<'_>, value: String, source: Span) {
+    pub(super) fn write_constant_literal(&mut self, name: &str, write: Node<'_>, value: KnownText, source: Span) {
         self.push_constant(name, write.end_position(), Some(Folded::Strings(vec![value])), Some(source), false);
     }
 
     /// Bind the topic `$_` to `values` for the extent of `node`; the outer
     /// topic resumes at its end.
-    pub(super) fn with_topic(&mut self, node: Node<'a>, values: Vec<String>) {
+    pub(super) fn with_topic(&mut self, node: Node<'a>, values: Vec<KnownText>) {
         let outer = self.resolve_constant_strings("$_", node);
         self.push_constant("$_", node.start_position(), Some(Folded::Strings(values)), None, true);
         self.push_constant("$_", node.end_position(), outer.map(Folded::Strings), None, false);
@@ -384,29 +382,4 @@ impl<'a> Builder<'a> {
         let key = self.const_key(name, at);
         self.consts.writes.entry(key).or_default().push(Write { at, value, source, iterates });
     }
-}
-
-/// How many spellings one string is read as, and how many bytes one may take.
-/// Twenty choices in one string are a million spellings, and a string appended
-/// to itself forty times is a terabyte.
-const SPELLINGS: usize = 1024;
-const SPELLING_BYTES: usize = 4096;
-
-/// The strings `parts` spell in order, one per combination of their values. A
-/// part that would take them past the limits is a gap.
-pub(super) fn each_combination(parts: impl IntoIterator<Item = Vec<StringPattern>>) -> Vec<StringPattern> {
-    let longest = |of: &[StringPattern]| of.iter().map(StringPattern::spelled_len).max().unwrap_or(0);
-    parts.into_iter().fold(vec![StringPattern::default()], |heads, tails| {
-        let fits = (heads.len() == 1 || tails.len() == 1 || heads.len() * tails.len() <= SPELLINGS)
-            && longest(&heads) + longest(&tails) <= SPELLING_BYTES;
-        let tails = if fits { tails } else { vec![StringPattern::gap()] };
-        heads.iter().flat_map(|head| tails.iter().map(move |tail| head.then(tail))).collect()
-    })
-}
-
-/// The strings themselves, when the source fixes all of every one. An empty
-/// string names nothing.
-pub(super) fn complete_strings(patterns: &[StringPattern]) -> Option<Vec<String>> {
-    let values: Option<Vec<String>> = patterns.iter().map(|p| p.complete().map(str::to_string)).collect();
-    values.map(|v| v.into_iter().filter(|s| !s.is_empty()).collect())
 }

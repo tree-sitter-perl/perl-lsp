@@ -169,6 +169,8 @@ impl FileAnalysis {
     /// query answered).
     pub(super) fn evict_witness_bag(&mut self) {
         self.witnesses = crate::model::witnesses::WitnessBag::default();
+        // Only a witness names a text of it, so no reader is left.
+        self.plugin.code = Default::default();
         self.bag_evicted = true;
         self.settle_bag(false);
     }
@@ -292,7 +294,9 @@ impl FileAnalysis {
             index: _,             // other files' answers, never the row's
             package_parents: _,   // `packages`, below
             imports,
-            app_surface_consumers,
+            rails,
+            plugin_code,
+            stands_in: _,         // only code has one, and this is a file
             // The language's own, the same for each of its files.
             lattice: _,
             member_spaces: _,
@@ -302,7 +306,7 @@ impl FileAnalysis {
         let packages = self.packages.every().fold(0u64, |acc, p| acc.wrapping_add(wire_hash(&p)));
         let specializes = pack.specializes.every().fold(0u64, |acc, s| acc.wrapping_add(wire_hash(&s)));
         let templates = pack.template_params.iter().fold(specializes, |acc, t| acc.wrapping_add(wire_hash(&t)));
-        wire_hash(&(self.witnesses.sealed_fingerprint(), scopes, symbols, packages, templates, imports, app_surface_consumers, &self.language))
+        wire_hash(&(self.witnesses.sealed_fingerprint(), scopes, symbols, packages, templates, imports, rails, plugin_code.equations_stamp(), &self.language))
     }
 
     /// Name the bag this copy holds (`BagId`): run by whatever last wrote
@@ -314,6 +318,7 @@ impl FileAnalysis {
             let enriched = enriched || self.witnesses.len() != self.base_witness_count;
             self.witnesses.settle(self.origin.as_deref(), sealed, enriched.then_some(self.base_witness_count));
         }
+        self.plugin.code.settle_beside(self.witnesses.id());
     }
 
     /// Put back the bag this analysis was stored with.
@@ -488,6 +493,7 @@ impl FileAnalysis {
         // Clear first in case this is called on a populated FileAnalysis.
         self.export_lookup.clear();
         self.build_indices();
+        self.plugin.code.after_deserialize();
         self.settle_bag(false);
     }
 
