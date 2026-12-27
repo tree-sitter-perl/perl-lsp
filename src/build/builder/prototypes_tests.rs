@@ -403,3 +403,13 @@ fn a_kits_use_brings_its_modules_prototypes() {
     let past = fa.inferred_type_via_bag("$c", Point::new(3, 0)).as_ref().map(crate::model::file_analysis::format_type_shape);
     assert_eq!(past.as_deref(), Some("Maybe<Foo>"));
 }
+
+#[test]
+fn each_catch_declares_the_variable_it_names() {
+    let fa = {
+        let src = "try { a() } catch (A $x) { b($x) } catch ($y isa B) { b($y) } catch ($z) { b($z) }\n";
+        build(&create_parser().parse(src, None).unwrap(), src.as_bytes())
+    };
+    let declared: Vec<_> = fa.symbols().iter().filter(|s| s.kind == SymKind::Variable).map(|s| (s.name.to_string(), s.span.start.column)).collect();
+    assert_eq!(declared, [("$x".to_string(), 21), ("$y".to_string(), 42), ("$z".to_string(), 69)]);
+}

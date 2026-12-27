@@ -93,7 +93,7 @@ impl<'a> Builder<'a> {
             Kind::TryStatement => {
                 let mut steps: Vec<Box<dyn FnOnce(&mut Builder<'a>) + 'a>> = Vec::new();
                 for i in 0..node.child_count() {
-                    if let Some(child) = node.child(i).filter(|c| caught_variable(*c).is_none()) {
+                    if let Some(child) = node.child(i).filter(|c| !c.is_named() || c.is_error() || c.is(Kind::Block)) {
                         steps.push(Box::new(move |b| b.queue_node(child)));
                     }
                 }
@@ -2235,7 +2235,11 @@ fn caught_variable(caught: Node<'_>) -> Option<Node<'_>> {
     match caught.kind_of() {
         Kind::Scalar => Some(caught),
         Kind::RelationalExpression => caught.field(Field::Left).filter(|n| n.is(Kind::Scalar)),
-        Kind::AmbiguousFunctionCallExpression => caught.field(Field::Arguments).filter(|n| n.is(Kind::Scalar)),
+        // With a condition after it (`A $e where { … }`) the grammar reads
+        // the variable as the call's object.
+        Kind::AmbiguousFunctionCallExpression => caught
+            .elements()
+            .find_map(|n| if n.is(Kind::IndirectObject) { crate::cst::nth_element(n, 0) } else { Some(n) }.filter(|n| n.is(Kind::Scalar))),
         _ => None,
     }
 }
