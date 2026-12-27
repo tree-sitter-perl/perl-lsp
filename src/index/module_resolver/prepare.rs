@@ -213,7 +213,7 @@ fn release_freed_heap() {
 /// The parse-ahead's own threads. Readers of a one-shot run wait for
 /// landings on the global pool's workers (`ModuleIndex::get_cached`); a
 /// parse queued behind them there would never run.
-fn parse_pool() -> &'static rayon::ThreadPool {
+pub(super) fn parse_pool() -> &'static rayon::ThreadPool {
     static POOL: std::sync::OnceLock<rayon::ThreadPool> = std::sync::OnceLock::new();
     POOL.get_or_init(|| {
         rayon::ThreadPoolBuilder::new()

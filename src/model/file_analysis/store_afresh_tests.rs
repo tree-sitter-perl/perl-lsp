@@ -145,7 +145,7 @@ fn list(slots: Vec<T>, repeats: bool) -> T {
 /// What `ref $x` gives at a site of its own, naming a class where it knows one.
 fn ref_string(row: usize, names: Option<&str>) -> T {
     let p = Point { row, column: 0 };
-    T::RefTagOf { subject: None, site: Span { start: p, end: p }, via: RefTagFn::Ref, of: None, names: names.map(|c| Box::new(class(c))) }
+    T::RefTagOf { subject: None, site: crate::model::witnesses::HeldSite::new(crate::model::witnesses::SourceMark::of(b""), Span { start: p, end: p }), via: RefTagFn::Ref, of: None, names: names.map(|c| Box::new(class(c))) }
 }
 
 fn variable(name: &str) -> Option<DefName<EngineKinds>> {
