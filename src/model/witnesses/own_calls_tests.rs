@@ -174,8 +174,8 @@ fn a_field_is_asked_without_its_askers_arguments() {
 }
 
 /// `_new` on a subclass builds through the parent, which comes back round to
-/// `_new`: that arm gives the parent's object, and the parent stands above
-/// the subclass its other arm blesses into. Class::MOP::Class builds so.
+/// `_new`: that arm gives the parent's object beside the subclass's own its
+/// other arm blesses. Class::MOP::Class builds so.
 #[test]
 fn an_arm_that_comes_back_round_on_another_class_is_kept() {
     let parent = "package P;\n\
@@ -188,7 +188,7 @@ fn an_arm_that_comes_back_round_on_another_class_is_kept() {
     let idx = index(&[("/w/P.pm", parent), ("/w/K.pm", child), ("/w/U.pm", user)]);
     let user = build("/w/U.pm", user);
     assert_eq!(returns(&user, &idx, "direct"), "P");
-    assert_eq!(returns(&user, &idx, "made"), "P");
+    assert_eq!(returns(&user, &idx, "made"), "K|P");
 }
 
 /// A sub that writes a slot with its argument and reads it back.
