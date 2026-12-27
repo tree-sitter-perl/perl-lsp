@@ -67,6 +67,14 @@ pub struct OpenView {
     pub language: &'static str,
 }
 
+/// What `OpenDocs::enrich_open` derived.
+pub struct EnrichedDoc {
+    pub analysis: Arc<FileAnalysis>,
+    /// The document was read again with other prototypes, so its surface
+    /// record is of the reading before.
+    pub read_again: bool,
+}
+
 impl OpenDocs {
     /// A store for the process's served language.
     pub fn new() -> Self {
@@ -104,7 +112,7 @@ impl OpenDocs {
                 None => return false,
             }
         } else {
-            match Document::new(text) {
+            match Document::new(text, path.clone()) {
                 Some(d) => d,
                 None => return false,
             }
@@ -163,6 +171,10 @@ impl OpenDocs {
         self.open.get_mut(url)
     }
 
+    /// A document read with other prototypes than its modules now give the
+    /// subs it calls is read again first (`FileAnalysis::owed_prototypes`),
+    /// text, tree and analysis swapped under the same guard.
+    ///
     /// THE writer of open-doc cross-file enrichment: derives the enriched
     /// analysis as a clone OFF the store lock, swaps it in via a short
     /// ptr-guarded write, and returns it for the caller to read (diagnostics)
@@ -177,16 +189,19 @@ impl OpenDocs {
         &self,
         url: &Url,
         idx: &dyn crate::model::file_analysis::CrossFileLookup,
-    ) -> Option<Arc<FileAnalysis>> {
-        let (base, language) = {
+    ) -> Option<EnrichedDoc> {
+        let (mut base, language) = {
             let doc = self.open.get(url)?;
             (Arc::clone(&doc.analysis), doc.language)
         };
         // Enrichment is the hub lane; other languages answer as-built.
         if !crate::build::language_driver::LanguageRegistry::caps(language).hub_enrichment {
-            return Some(base);
+            return Some(EnrichedDoc { analysis: base, read_again: false });
         }
         crate::util::ghost_stats::count("enrich_open.perl");
+        let again = base.owed_prototypes(idx, &|_| true).and_then(|owed| self.read_again(url, &base, &owed));
+        let read_again = again.is_some();
+        base = again.unwrap_or(base);
         let mut fa = (*base).clone();
         fa.enrich_imported_types_with_keys(Some(idx));
         let enriched = Arc::new(fa);
@@ -195,7 +210,22 @@ impl OpenDocs {
                 doc.analysis = Arc::clone(&enriched);
             }
         }
-        Some(enriched)
+        Some(EnrichedDoc { analysis: enriched, read_again })
+    }
+
+    /// Read the document at `url` again with `imported`, off the store lock.
+    /// `None` when an edit rebuilt it since `base`: that build's own publish
+    /// asks again.
+    fn read_again(&self, url: &Url, base: &Arc<FileAnalysis>, imported: &[crate::model::file_analysis::PrototypeRow]) -> Option<Arc<FileAnalysis>> {
+        let (text, path) = {
+            let doc = self.open.get(url).filter(|d| Arc::ptr_eq(&d.analysis, base))?;
+            (doc.text.clone(), doc.path.clone())
+        };
+        crate::util::ghost_stats::count("enrich_open.read_again");
+        let read = Document::read_with(text, path, imported)?;
+        let mut doc = self.open.get_mut(url).filter(|d| Arc::ptr_eq(&d.analysis, base))?;
+        doc.take_reading(read);
+        Some(Arc::clone(&doc.analysis))
     }
 
     // ---- Iteration ----

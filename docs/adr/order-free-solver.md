@@ -44,9 +44,11 @@ in the meaning order (`Store::le`), which the join order refines.
 
 ## Where it sits
 
-`solver` is model-layer and pure. `ty::Ty` is `InferredType`'s serde
-spelling (`Ty::of_inferred` / `to_inferred`), so an answer goes back to the
-engine as the type the rest of the engine reads. `solver::engine` spells the
+`solver` is a layer of its own and pure. It has one form of a type,
+`solver::value::Value`, and `InferredType` is that form with the engine's
+kinds in it: equations are stated in it, and an answer is read out of the
+cells straight into it (`Store::read_back`). `solver::ty::Ty` is a spelling
+for the tests' documents and laws only. `witnesses::solver::engine` spells the
 engine's equations as the solver's terms: a frame's answer with the frames it
 waited on held by name (`InferredType::Pending`, no copy) is its equation, a
 hold of a part is a read of the unknown. Inside the solve a method invocant
@@ -95,12 +97,12 @@ A cyclic group is answered by the solver alone; there are no rounds.
   `solver.frame.fallback.*` / `solver.head.fallback`). The least value lies
   below it, and it does not depend on which question reached the group.
 - **Spelling.** A solved frame reads back off its minimised graph, absence
-  on the slot and outermost (`Ty::hope_outermost`), so one value has one
+  on the slot and outermost (`readback::Reader`), so one value has one
   spelling whichever system solved it.
-- **Deleted.** Pass rounds, loop-head rounds, round stops, the nesting bound.
+- **Deleted.** Pass rounds, loop-head rounds, round stops, the nesting
+  bound, and with them the answer so far a pass's name used to carry.
 
-Still rounds-like: the slot-writes iteration of extension lowering
-(`MAX_LOOP_PASSES`). Precision given up for now: a spread of a held list
+Precision given up for now: a spread of a held list
 (`TODO(held-list-splice)`) and a read that meets an open frame with no name
 held (`TODO(solver-cycle-none)`) both read the top.
 

@@ -19,7 +19,7 @@ fn skip_without_mojo() {
 /// arbitrary source. `fake_cached` always synthesizes a `package
 /// Fake;` source — useless when the caller needs the cached
 /// module to expose subs under a specific name like `Data::Printer`.
-fn cached_under(name: &str, source: &str) -> std::sync::Arc<crate::index::module_index::CachedModule> {
+pub(super) fn cached_under(name: &str, source: &str) -> std::sync::Arc<crate::index::module_index::CachedModule> {
     let analysis = parse_analysis(source);
     std::sync::Arc::new(crate::index::module_index::CachedModule::new(
         crate::util::canonical_path::CanonicalPath::fixture(std::path::PathBuf::from(format!("/fake/{}.pm", name.replace("::", "/")))),
@@ -792,7 +792,7 @@ my $r = MyApp::Route->new;
 $r->get('/users')->
 "#;
     let analysis = parse_analysis(src);
-    let tree = crate::index::document::Document::new(src.to_string())
+    let tree = crate::index::document::Document::new(src.to_string(), None)
         .unwrap()
         .tree;
     let idx = ModuleIndex::new_for_test();

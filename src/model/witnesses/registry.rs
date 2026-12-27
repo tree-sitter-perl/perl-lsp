@@ -69,6 +69,15 @@ enum FanOut {
     Ends { bag: super::BagId, name: String },
 }
 
+/// A free name as a call or a read spells it: `fallback` when nothing
+/// declares `name` (`Callee::Function::fallback`), `written_in` the package
+/// whose `use` lines say where it is from (`Callee::Bare`).
+struct FreeName<'n> {
+    name: &'n str,
+    fallback: Option<&'n str>,
+    written_in: Option<&'n str>,
+}
+
 /// What a free name's cross-file lookup asks of the declaration it
 /// reaches: the `Returns` / `Holds` split a `Member` attachment makes, for
 /// a name no owner qualifies.
@@ -281,6 +290,69 @@ impl RungAnswers {
     }
 }
 
+/// The answers of a class's candidate files, in the order they are asked.
+/// Copies of the module are rungs: the first that settles answers. The files
+/// that only open the package (`Declarers::openers`) answer by group: which
+/// of them the asker runs is not known, so the group's answer is the join of
+/// what each says, and a group that says something hides the next.
+#[derive(Default)]
+struct CandidateAnswers {
+    rungs: RungAnswers,
+    group: Option<usize>,
+    said: Vec<InferredType>,
+    /// Whether a file of the group may give the member any value.
+    untold: bool,
+}
+
+impl CandidateAnswers {
+    /// The walk is at a file of `group`: `Break` when the group before it
+    /// answered.
+    fn enter(&mut self, ladder: &ClassLadder, q: &ReducerQuery, state: &mut QueryState, group: Option<usize>) -> std::ops::ControlFlow<Option<ReducedValue>> {
+        if self.group == group {
+            return std::ops::ControlFlow::Continue(());
+        }
+        self.group = group;
+        let v = self.group_answer(q);
+        self.rungs.offer(ladder, state, v)
+    }
+
+    /// What the file in hand answered. `defines`: whether it holds the
+    /// member, read only where it answered nothing: a body nothing types may
+    /// return any value, and so may one whose consult was refused.
+    fn offer(&mut self, ladder: &ClassLadder, state: &mut QueryState, v: ReducedValue, defines: impl FnOnce() -> bool) -> std::ops::ControlFlow<Option<ReducedValue>> {
+        if self.group.is_none() {
+            return self.rungs.offer(ladder, state, v);
+        }
+        match v {
+            ReducedValue::Type(t) => self.said.push(t),
+            ReducedValue::None => self.untold |= state.open_effect().effect.refused || defines(),
+            ReducedValue::Effects(_) => {}
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+
+    /// The open group's answer, taken: none where no file of it types one.
+    fn group_answer(&mut self, q: &ReducerQuery) -> ReducedValue {
+        let mut said = std::mem::take(&mut self.said);
+        let untold = std::mem::take(&mut self.untold);
+        if said.is_empty() {
+            return ReducedValue::None;
+        }
+        if untold {
+            said.push(InferredType::Unknown);
+        }
+        crate::model::file_analysis::join_all(&said, class_order(q)).map_or(ReducedValue::None, ReducedValue::Type)
+    }
+
+    fn rest(mut self, ladder: &ClassLadder, q: &ReducerQuery, state: &mut QueryState) -> Option<ReducedValue> {
+        let v = self.group_answer(q);
+        match self.rungs.offer(ladder, state, v) {
+            std::ops::ControlFlow::Break(v) => v,
+            std::ops::ControlFlow::Continue(()) => self.rungs.rest(),
+        }
+    }
+}
+
 /// A demand-guarded arm as a caller under `demand` reads it: dropped where
 /// it does not run, and read by its `ScalarReads` where one value is asked.
 /// A question no call states a demand for reads every arm as written.
@@ -382,12 +454,13 @@ fn visited_key(bag: &WitnessBag, q: &ReducerQuery) -> VisitedKey {
     )
 }
 
-/// `key` of a callable, whatever it was asked for: the arity a call has and
-/// what it wants of the answer pick arms, and what the body reads is walked
-/// the same for all (its questions are keyed by neither). So two calls that
-/// differ in nothing else share the body's frames.
+/// `key` of a callable, whatever it was asked for and on (`EnteredWith`): the
+/// arity a call has and what it wants of the answer pick arms, and what the
+/// body reads is walked the same for all (its questions are keyed by
+/// neither). So two calls that differ in nothing else share the body's frames.
 fn body_key(key: &VisitedKey) -> VisitedKey {
     let mut body = key.clone();
+    body.2 = None;
     body.3 = ArgCount::NoCall;
     body.6 = (None, None);
     body
@@ -2224,7 +2297,7 @@ pub(super) struct QueryState {
     frame_names: super::QueryMap<u32, u32>,
     /// What each open frame of a callable was entered with, by its path
     /// position.
-    entered_with: super::QueryMap<u32, (super::reducers::PassedArgs, bool)>,
+    entered_with: super::QueryMap<u32, EnteredWith>,
     /// The round calls asked, each by the first of its unknowns, and those
     /// whose frame is open, by the question: its name and round call.
     round_named: super::QueryMap<u32, usize>,
@@ -2232,6 +2305,10 @@ pub(super) struct QueryState {
     /// The frames of each callable's body on the path (`body_key`), outermost
     /// first, a round call's left out.
     bodies_open: super::QueryMap<VisitedKey, Vec<u32>>,
+    /// The callables whose walk came back to a frame that stayed open above
+    /// it (`body_key`): that frame, by its path position and serial. A call of
+    /// one is a call of the recursion though its body is not on the path.
+    came_back: super::QueryMap<VisitedKey, (u32, u32)>,
     /// The round calls each question on the path has had, by the names of
     /// their answers.
     rounds_met: super::QueryMap<VisitedKey, Vec<(u32, usize)>>,
@@ -2252,9 +2329,6 @@ pub(super) struct QueryState {
     /// reads hand over (one callable's answer at two call sites) forces to
     /// one value, shared as the eager answer is.
     forced: super::QueryMap<usize, (InferredType, InferredType)>,
-    /// The mark of each named pass's first chase (`round_begins`): what
-    /// it asked of the pass decides whether its answer is an equation.
-    first_rounds: super::QueryMap<u32, u64>,
     /// How many passes this query has named (`name_pass`).
     passes_named: u32,
     /// Remembered answers that hold a pass by name, by the pass, as indices
@@ -2381,7 +2455,7 @@ fn set_aside(name: u32, t: &InferredType, under: Option<u32>) -> ReducedValue {
             eng::stand(name, t);
         }
     }
-    ReducedValue::Type(InferredType::pending(name, None))
+    ReducedValue::Type(InferredType::pending(name))
 }
 
 /// What a frame closes its name over.
@@ -2440,7 +2514,7 @@ fn frame_name(bag: &WitnessBag, q: &ReducerQuery) -> Option<crate::model::file_a
                     None => callee.recursion_name(SymbolTable::empty(), None),
                 }
             }
-            WitnessPayload::Invoke { callee: Callee::Function { name, local: None, .. } | Callee::Method { name, .. }, .. } => {
+            WitnessPayload::Invoke { callee: Callee::Function { name, local: None, .. } | Callee::Bare { name, .. } | Callee::Method { name, .. }, .. } => {
                 Some(DefName::new(RecName::Returns(name.clone()), None))
             }
             _ => None,
@@ -2635,7 +2709,7 @@ impl QueryState {
             Err(at) => {
                 returns?;
                 let name = self.frame_name(at);
-                return Some(ReducedValue::Type(InferredType::pending(name, None)));
+                return Some(ReducedValue::Type(InferredType::pending(name)));
             }
         };
         if let Some(v) = &v {
@@ -2810,7 +2884,7 @@ impl QueryState {
         self.passes_named += 1;
         // Unique on the thread, not only in this query: a query nested in
         // this one (another file's answer) logs its passes in the same
-        // tables (`round_begins`, the solver's frames).
+        // tables (`pass_begins`, the solver's frames).
         PASS_NAMES.with(|n| {
             let v = n.get();
             // Below the free names, as every frame name is.
@@ -2837,8 +2911,8 @@ impl QueryState {
         super::solver::engine::frame_opens(name);
         // The frame's body is chased once: what it asks of the name it was
         // just handed is logged from here (the solver takes it only where
-        // every operation on the name is a term, `round_opaque`).
-        self.first_rounds.insert(name, crate::model::file_analysis::round_begins(name));
+        // every operation on the name is a term, `pass_opaque`).
+        crate::model::file_analysis::pass_begins(name);
         name
     }
 
@@ -2853,7 +2927,7 @@ impl QueryState {
         let round = self.name_pass();
         let held = passed.held(&names, round);
         self.round_named.insert(round, self.rounds.0.len());
-        self.rounds.0.push(RoundCall { names, passed: passed.clone(), whole, with, at: 0 });
+        self.rounds.0.push(RoundCall { names, passed: passed.clone(), met: Default::default(), whole, with, at: 0 });
         held
     }
 
@@ -2873,9 +2947,8 @@ impl QueryState {
                 CallableEntered::Round(asked)
             }
             None => {
-                if !args.is_empty() {
-                    self.entered_with.insert(pos, (args.passed_values(), args.whole()));
-                }
+                let passed = (!args.is_empty()).then(|| (args.passed_values(), args.whole()));
+                self.entered_with.insert(pos, EnteredWith { on: key.2.clone(), passed });
                 let body = body_key(key);
                 self.bodies_open.entry(body.clone()).or_default().push(pos);
                 CallableEntered::Call(pos, body)
@@ -2909,9 +2982,7 @@ impl QueryState {
 
     /// The frame named `name` has answered: its pass asks nothing more.
     fn end_rounds(&mut self, name: u32) {
-        if self.first_rounds.remove(&name).is_some() {
-            crate::model::file_analysis::pass_ends(name);
-        }
+        crate::model::file_analysis::pass_ends(name);
     }
 
     /// Note a remembered answer under each pass it holds by name, whatever
@@ -2931,7 +3002,7 @@ impl QueryState {
             // an unknown a question answers whole is that question's value,
             // whether or not a cycle was entered there
             let whole = match value {
-                ReducedValue::Type(InferredType::Pending { pass, so_far: None, part }) if part.is_empty() => Some(*pass),
+                ReducedValue::Type(InferredType::Pending { pass }) => Some(*pass),
                 ReducedValue::Type(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
             };
             if let (Some(pass), Some(n)) = (whole, self.holder_names[id as usize].clone()) {
@@ -3028,7 +3099,7 @@ impl QueryState {
         use super::solver::engine as eng;
         let name = self.name_pass();
         eng::frame_opens(name);
-        self.first_rounds.insert(name, crate::model::file_analysis::round_begins(name));
+        crate::model::file_analysis::pass_begins(name);
         let solved = self.solve_frame_system(reg, bag, name, ReducedValue::Type(t), q, true, None).unwrap_or_else(|v| v);
         match self.close_named(name, &Closing::of(q), |_| Some(solved)) {
             Some(ReducedValue::Type(t)) => t,
@@ -3127,7 +3198,7 @@ impl QueryState {
         if eng::holds_frame_open_above(name, t) {
             return Ok(set_aside(name, t, None));
         }
-        let opaque = self.first_rounds.get(&name).map_or(Some("no_log"), |round| crate::model::file_analysis::round_opaque(name, *round));
+        let opaque = crate::model::file_analysis::pass_opaque(name);
         let gap = match opaque {
             Some(why) => Some(why.to_string()),
             None => match self.fill_sends(reg, bag, name, t, q) {
@@ -3189,7 +3260,6 @@ impl QueryState {
                     return Ok(set_aside(name, t, None));
                 }
                 Err(eng::Unspelled::Foreign(p)) => format!("foreign.{}", eng::foreign_kind(p)),
-                Err(eng::Unspelled::Copy) => "copy".into(),
                 Err(eng::Unspelled::Refused(_)) => "refused".into(),
                 Err(eng::Unspelled::Spent) => "spent".into(),
             },
@@ -3212,7 +3282,7 @@ impl QueryState {
         group.dedup();
         let in_group = |p: u32| p == name || group.contains(&p);
         let top = |t: &InferredType| match t {
-            InferredType::Pending { pass, .. } if in_group(*pass) => Some(InferredType::Unknown),
+            InferredType::Pending { pass } if in_group(*pass) => Some(InferredType::Unknown),
             _ => None,
         };
         // A spent query rewrites nothing (`rewrite_node`), so it cannot read
@@ -3343,7 +3413,7 @@ impl QueryState {
                         // the top.
                         .map(|t| {
                             let foreign = |n: &InferredType| match n {
-                                InferredType::Pending { pass, .. } if *pass != name && !filling.inside.contains(pass) => Some(InferredType::Unknown),
+                                InferredType::Pending { pass } if *pass != name && !filling.inside.contains(pass) => Some(InferredType::Unknown),
                                 _ => None,
                             };
                             t.rewrite_marked(NodeMark::Pass, class_order(q), &mut |_| None, &mut |n| foreign(n)).unwrap_or(t)
@@ -3386,7 +3456,7 @@ impl QueryState {
             }
         };
         if let Some(name) = covered {
-            return self.settled_case(Some(InferredType::pending(name, None)), q);
+            return self.settled_case(Some(InferredType::pending(name)), q);
         }
         let of = (call.callee.clone(), key.clone(), call.demand);
         let asked: Vec<(u32, usize)> = of_frame.into_iter().chain(self.rounds_sent.get(&of).into_iter().flatten().copied()).collect();
@@ -3457,6 +3527,19 @@ impl QueryState {
     /// (an outer head's solve settles the nested frames deferred into it).
     fn read_settled(&self, result: ReducedValue, q: &ReducerQuery) -> ReducedValue {
         self.value_settled(result, class_order(q)).unwrap_or_else(|| no_answer(q))
+    }
+
+    /// `t`, held while other questions were asked, with each name it holds
+    /// that was settled since read as its value: a write or a join on it is
+    /// of what it names, and nothing solves a name that is closed.
+    fn settle_in_hand(&self, t: &mut InferredType, order: &dyn crate::model::file_analysis::TypeOrder) {
+        if self.settled.is_empty() || !t.names_a_pass() {
+            return;
+        }
+        let held = std::mem::replace(t, InferredType::Unknown);
+        if let Some(ReducedValue::Type(read)) = self.value_settled(ReducedValue::Type(held), order) {
+            *t = read;
+        }
     }
 
     /// `read_settled`, `None` where the value read is nothing.
@@ -3617,7 +3700,7 @@ impl QueryState {
                     left.push(CloseStep::solved(values));
                 }
                 None => {
-                    let t = body.unwrap_or_else(|| InferredType::pending(k, None));
+                    let t = body.unwrap_or_else(|| InferredType::pending(k));
                     let (values, top) = self.group_at_top(k, &t, closing.order);
                     left.push(CloseStep::LeftOver(k, top));
                     left.push(CloseStep::solved(values));
@@ -3801,6 +3884,12 @@ impl QueryState {
         self.low_cut = self.low_cut.min(at);
     }
 
+    /// The frame still open that a walk of the callable of `body` came back to.
+    fn came_back_to(&self, body: &VisitedKey) -> Option<u32> {
+        let &(at, serial) = self.came_back.get(body)?;
+        (at < self.path_len && self.path_frames[at as usize] == serial).then_some(at)
+    }
+
     /// The effect frame just pushed is the path frame at `pos`.
     fn name_path_frame(&mut self, pos: u32) {
         let serial = self.next_serial;
@@ -3981,12 +4070,12 @@ impl QueryState {
             round_named: Default::default(),
             rounds_open: Default::default(),
             bodies_open: Default::default(),
+            came_back: Default::default(),
             rounds_met: Default::default(),
             rounds_sent: Default::default(),
             beneath: Vec::new(),
             unknown_names: Default::default(),
             forced: Default::default(),
-            first_rounds: Default::default(),
             passes_named: 0,
             holders: Default::default(),
             settled: Default::default(),
@@ -4350,15 +4439,15 @@ impl ReducerRegistry {
 /// that has one; a plain call's first argument is its first slot whatever
 /// the callee guessed. Past the values the call was counted to pass the
 /// window ends; past a spread nothing measured it goes on, unknown
-/// (`ArgTypes`). A window of another callable, or a call that passes
-/// nothing past what the callee states, is left a `Passed` no reducer answers, so the window reads as it
-/// does with no call: a read past the arguments sits under a guard no read
-/// narrows (`@_ > 1 ? $_[1] : …`), so `undef` there would be a guess. How
-/// many values it holds is `window_length`'s.
+/// (`ArgTypes`). The window of another callable, or of a call that counts
+/// none of what it passes, is left a `Passed` no reducer answers, so it
+/// reads as it does with no call. How many values it holds is
+/// `window_length`'s.
 fn passed_window(
     bag: &WitnessBag,
     q: &ReducerQuery,
     att: &WitnessAttachment,
+    stated: &[crate::model::file_analysis::Held],
 ) -> ReturnExpr {
     let unresolved = || ReturnExpr::Passed { known: Vec::new() };
     let WitnessAttachment::Place(place) = att else { return unresolved() };
@@ -4372,32 +4461,10 @@ fn passed_window(
     // array argument splices its values in, so places are counted on the
     // measured list. What the sub states its head to be is the read with
     // no call (`ReturnExpr::Passed`'s `known`), never one a call overrides.
-    let passed = passed_list(q);
-    let order = super::reducers::class_order(q);
-    let InferredType::Sequence(seq) = &passed else {
-        // Values the solver holds by name: the window is a term over them.
-        use crate::model::file_analysis::{EntryGives, ListForm};
-        let passed = match q.args().whole() {
-            true => passed,
-            false => InferredType::listed(vec![(passed, EntryGives::List), (InferredType::Unknown, EntryGives::List)], ListForm::Values, order),
-        };
-        return ReturnExpr::Concrete(BagType(passed));
-    };
-    let past = seq.clone();
-    if past.slots().is_empty() {
-        return unresolved();
+    match q.args().by_place().is_empty() && q.receiver().is_none() && q.args().untyped() == super::reducers::Untyped::NOTHING_SAID {
+        true => unresolved(),
+        false => ReturnExpr::Concrete(BagType(passed_list(q, stated))),
     }
-    let past = if q.args().whole() || !past.is_exact() {
-        past
-    } else {
-        crate::model::file_analysis::Seq::new(
-            past.prefix().to_vec(),
-            vec![crate::model::file_analysis::Held::new(InferredType::Unknown)],
-            Vec::new(),
-            crate::model::file_analysis::ListForm::Values,
-        )
-    };
-    ReturnExpr::Concrete(BagType(InferredType::Sequence(past)))
 }
 
 /// Whether the call `q` entered the callable of its place through, one that
@@ -4424,14 +4491,15 @@ fn passes_first(bag: &WitnessBag, q: &ReducerQuery) -> bool {
     }
     // A list still being solved, as one with a call among its values is, has
     // no first value yet, and will.
-    let list = passed_list(q);
+    let list = passed_list(q, &[]);
     list.names_a_pass() || list.slot(0, class_order(q)).is_some_and(|t| t.is_known())
 }
 
 /// The list of values the call `q` entered its callable through passes, its
-/// receiver first.
-fn passed_list(q: &ReducerQuery) -> InferredType {
-    use crate::model::file_analysis::EntryGives;
+/// receiver first: those it holds types of, then a spread nothing measured,
+/// then the ones only counted.
+fn passed_list(q: &ReducerQuery, stated: &[crate::model::file_analysis::Held]) -> InferredType {
+    use crate::model::file_analysis::{EntryGives, ListForm};
     let gives = q
         .args()
         .passed_as()
@@ -4441,8 +4509,17 @@ fn passed_list(q: &ReducerQuery) -> InferredType {
             super::reducers::PassedAs::Name(_) => None,
         })
         .chain(std::iter::repeat(EntryGives::One));
-    let entries = q.receiver().iter().map(|r| (r.clone(), EntryGives::One)).chain(q.args().by_place().iter().cloned().zip(gives)).collect();
-    InferredType::listed(entries, crate::model::file_analysis::ListForm::Values, class_order(q))
+    let mut entries: Vec<_> = q.receiver().iter().map(|r| (r.clone(), EntryGives::One)).chain(q.args().by_place().iter().cloned().zip(gives)).collect();
+    let untyped = q.args().untyped();
+    let ends = |entries: &[_]| !matches!(InferredType::listed(entries.to_vec(), ListForm::Values, class_order(q)), InferredType::Sequence(s) if !s.is_exact());
+    if untyped.open && (untyped.counted > 0 || ends(&entries)) {
+        entries.push((InferredType::Unknown, EntryGives::List));
+    }
+    // Values an asker only counts, with no word of what they are, are what
+    // the callable states of its own (`stated`, its invocant head).
+    let stated = if entries.is_empty() { stated } else { &[] };
+    entries.extend((0..untyped.counted as usize).map(|i| (stated.get(i).map_or(InferredType::Unknown, |h| h.open().into_owned()), EntryGives::One)));
+    InferredType::listed(entries, ListForm::Values, class_order(q))
 }
 
 /// The values a spread argument gives, when its length is known: a list
@@ -4503,7 +4580,7 @@ fn window_length(bag: &WitnessBag, q: &ReducerQuery, site: Point, read: &Witness
     if ws.iter().any(|w| w.span.start > entry && w.span.start <= at && stands_as_value(w)) || edits.iter().any(|w| w.span.start <= at && !is_escape(w)) {
         return None;
     }
-    let InferredType::Sequence(passed) = passed_list(q) else { return None };
+    let InferredType::Sequence(passed) = passed_list(q, &[]) else { return None };
     passed.is_exact().then(|| passed.slots().len())
 }
 
@@ -5201,7 +5278,7 @@ impl ReducerRegistry {
             // second name for it is an equation more, and what is hoped of
             // the first is lost on the way (a hint is no part of a value).
             let name = state.frame_names.get(&pos).copied().or_else(|| match &result {
-                ReducedValue::Type(InferredType::Pending { pass, so_far: None, part }) if part.is_empty() && super::solver::engine::is_unknown(*pass) => None,
+                ReducedValue::Type(InferredType::Pending { pass }) if super::solver::engine::is_unknown(*pass) => None,
                 // The unknowns a round call's arguments are held by are of its
                 // system, so its frame is named whatever it answers.
                 ReducedValue::Type(t) => (q.attachment.answers_a_return()
@@ -5287,9 +5364,12 @@ impl ReducerRegistry {
                 // it reads nothing, as from any value not yet known (a join's
                 // passes then say what a read adds, `rechase_recurring`).
                 let name = state.frame_name(at);
-                return std::sync::Arc::new(ReducedValue::Type(InferredType::pending(name, None)));
+                return std::sync::Arc::new(ReducedValue::Type(InferredType::pending(name)));
             }
         };
+        if taint == Taint::PATH && q.attachment.answers_a_return() {
+            state.came_back.insert(body_key(&key), (cut, state.path_frames[cut as usize]));
+        }
         // A frame a budget cut in what its asker had left stopped where
         // that leftover ran out, which turns on what the asker asked first:
         // it is asked again on a lane of its own, innermost first since each
@@ -5446,12 +5526,19 @@ impl ReducerRegistry {
             state.owe_cut_at(at, Some(q));
             return Some(std::sync::Arc::new(ReducedValue::Type(v)));
         }
-        let bodies = state.bodies_open.get(&body_key(key))?;
-        let answers = |at: &u32| state.entered_with.get(at).is_none_or(|(with, whole)| takes_in(with, *whole, &passed, args.whole(), order));
-        if bodies.iter().any(answers) {
+        let body = body_key(key);
+        let bodies = state.bodies_open.get(&body).map_or(&[][..], |open| open);
+        // What the call passes is still being solved: where its body is part
+        // of the recursion, it is walked once for every such call, not once
+        // for each. Any other call that no open body was entered as is asked
+        // for itself.
+        let solving = passed.iter().any(|t| t.names_a_pass() || t.holds_lazy());
+        let mut its_own = bodies.iter().filter_map(|at| Some((*at, state.entered_with.get(at).filter(|e| e.on == key.2)?)));
+        if its_own.clone().any(|(_, e)| e.passed.as_ref().map_or(!solving, |(with, whole)| takes_in(with, *whole, &passed, args.whole(), order))) {
             return None;
         }
-        let at = *bodies.first()?;
+        let of_another = || solving.then(|| bodies.first().copied().or_else(|| state.came_back_to(&body))).flatten();
+        let at = its_own.next().map(|(at, _)| at).or_else(of_another)?;
         q.read(super::Binders::ARGS);
         let with = state.frame_name(at);
         state.close_cut_at(at);
@@ -5469,7 +5556,7 @@ impl ReducerRegistry {
         let v = self.query_rec(bag, &asked, state);
         state.pop_effect(Some(q));
         match &*v {
-            ReducedValue::Type(InferredType::Pending { pass, .. }) => state.rounds_met.entry(round_key).or_default().push((*pass, round)),
+            ReducedValue::Type(InferredType::Pending { pass }) => state.rounds_met.entry(round_key).or_default().push((*pass, round)),
             ReducedValue::Type(_) | ReducedValue::Effects(_) | ReducedValue::None => {}
         }
         Some(v)
@@ -6046,7 +6133,7 @@ impl ReducerRegistry {
             // class it is already on. Where none of them defines the member
             // that is no answer, not a value waiting on itself: solved as
             // one it would have no value, and its reader never run.
-            if matches!(&*v, ReducedValue::Type(t) if t.is_unsolved_name()) && undefined_round(bag, ctx, rekey, ladder.owner, &parent_att) {
+            if matches!(&*v, ReducedValue::Type(t) if t.is_pending()) && undefined_round(bag, ctx, rekey, ladder.owner, &parent_att) {
                 continue;
             }
             if let std::ops::ControlFlow::Break(v) = rungs.offer(ladder, state, (*v).clone()) {
@@ -6063,8 +6150,8 @@ impl ReducerRegistry {
     }
 
     /// Hops (1) and (3) of `class_fallback`: every file declaring the class,
-    /// or bridging the callable to it, asked in ladder order, first answer
-    /// wins, with the consult pre-filter (`sweep_candidate_may_answer`)
+    /// or bridging the callable to it, asked in ladder order
+    /// (`CandidateAnswers`), with the consult pre-filter (`sweep_candidate_may_answer`)
     /// skipping declarers the rows prove silent.
     ///
     /// Out of line, and `#[inline(never)]`, because of the STACK. This block's
@@ -6108,13 +6195,13 @@ impl ReducerRegistry {
     ) -> Option<ReducedValue> {
         use std::ops::ControlFlow;
         let package = ladder.owner;
-        let mut rungs = RungAnswers::default();
+        let mut answers = CandidateAnswers::default();
         // A bridged entity lives under the plugin's home package, so a
         // bridging file is found by the callable's name, and a file that both
         // declares the class and bridges to it may answer for a member its
         // rows file under another container.
         let candidates = match hop {
-            CandidateHop::Declarers => super::session::visible_def_candidates(idx, package),
+            CandidateHop::Declarers => super::session::visible_declarers(idx, package),
             CandidateHop::Bridging => {
                 let callable = ladder.callable?;
                 let mut bridging: Vec<std::sync::Arc<crate::model::file_analysis::CachedModule>> = Vec::new();
@@ -6127,7 +6214,7 @@ impl ReducerRegistry {
                     }
                     std::ops::ControlFlow::Continue(())
                 });
-                std::sync::Arc::new(bridging)
+                std::sync::Arc::new(crate::model::file_analysis::Declarers { copies: Vec::new(), openers: idx.by_program(bridging) })
             }
         };
         // What the asker hands another file (its receiver, its arguments)
@@ -6150,7 +6237,14 @@ impl ReducerRegistry {
         // workers where a batch sweep opened the store (SweepAnswerGuard).
         let verdict_key = super::ConsultVerdictKey::of(&memo_q);
         let keyed = memo_q.passed().intersect(KEYED_BINDERS);
-        for cached in candidates.iter() {
+        let defines = |cached: &crate::model::file_analysis::CachedModule| {
+            hop == CandidateHop::Bridging
+                || ladder.callable.is_some_and(|name| idx.declaring_files(package, name).iter().any(|f| f.path == cached.path))
+        };
+        for (group, cached) in candidates.each() {
+            if let ControlFlow::Break(v) = answers.enter(ladder, q, state, group) {
+                return v;
+            }
             // The reducers above have asked this file already.
             if cached.is_file_of(q.context.and_then(|c| c.file), bag.id()) {
                 continue;
@@ -6199,7 +6293,7 @@ impl ReducerRegistry {
                 if let Some(effect) = &hit.effect {
                     state.replay(Some(q), effect);
                 }
-                if let ControlFlow::Break(v) = rungs.offer(ladder, state, (*hit.value).clone()) {
+                if let ControlFlow::Break(v) = answers.offer(ladder, state, (*hit.value).clone(), || defines(cached)) {
                     return v;
                 }
                 continue;
@@ -6215,7 +6309,7 @@ impl ReducerRegistry {
                 if let Some(began) = state.began {
                     super::session::remember_candidate_answer(idx, began, &cached.path, &memo_q, &hit, read, None, paid);
                 }
-                if let ControlFlow::Break(v) = rungs.offer(ladder, state, (*hit).clone()) {
+                if let ControlFlow::Break(v) = answers.offer(ladder, state, (*hit).clone(), || defines(cached)) {
                     return v;
                 }
                 continue;
@@ -6233,12 +6327,19 @@ impl ReducerRegistry {
                 });
             if prefilter_denied {
                 crate::util::ghost_stats::count("consult.prefilter_skip");
-                let read = state.open_reads_since_aside(q, keyed);
-                state.remember_candidate(idx, &cached.path, &memo_q, &verdict_key, cand_frame.take().and_then(|f| f.close(cost_key(&(&*cached.path, &verdict_key)), crate::util::query_budget::Walk::Whole)), &ReducedValue::None, read, None);
+                // Remembered for this session only. Across a sweep the row
+                // probe has a memo of its own, by file and member: a verdict
+                // per argument list on top of it is one entry for every file
+                // of a package hundreds of files fill.
+                if let Some(began) = state.began.filter(|_| !state.open_effect().effect.refused && state.open_effect().effect.assumes().is_none()) {
+                    let paid = Paid::of(cand_frame.take().and_then(|f| f.close(cost_key(&(&*cached.path, &verdict_key)), crate::util::query_budget::Walk::Whole)));
+                    super::session::remember_candidate_answer(idx, began, &cached.path, &memo_q, &ReducedValue::None, state.open_reads_since_aside(q, keyed), None, paid);
+                }
                 continue;
             }
             if !super::session::spend_consult(idx) {
                 state.refuse_consult();
+                answers.untold = true;
                 break;
             }
             crate::util::ghost_stats::count("moc.provider_fetched");
@@ -6291,7 +6392,7 @@ impl ReducerRegistry {
                     crate::util::ghost_stats::count("consult.stored_answer");
                     let read = state.open_reads_since_aside(q, keyed);
                     state.remember_candidate(idx, &cached.path, &memo_q, &verdict_key, cand_frame.take().and_then(|f| f.close(cost_key(&(&*cached.path, &verdict_key)), crate::util::query_budget::Walk::Whole)), &v, read, None);
-                    match rungs.offer(ladder, state, v) {
+                    match answers.offer(ladder, state, v, || defines(cached)) {
                         ControlFlow::Break(v) => return v,
                         ControlFlow::Continue(()) => continue,
                     }
@@ -6346,12 +6447,12 @@ impl ReducerRegistry {
             };
             let read = state.open_reads_since_aside(q, keyed);
             state.remember_candidate(idx, &cached.path, &memo_q, &verdict_key, cand_frame.take().and_then(|f| f.close(cost_key(&(&*cached.path, &verdict_key)), crate::util::query_budget::Walk::Whole)), &v, read, walk_effect);
-            if let ControlFlow::Break(v) = rungs.offer(ladder, state, v) {
+            if let ControlFlow::Break(v) = answers.offer(ladder, state, v, || defines(cached)) {
                 return v;
             }
         }
 
-        rungs.rest()
+        answers.rest(ladder, q, state)
     }
 
     /// Resolve every Edge witness on `q.attachment` to an `InferredType`
@@ -6640,7 +6741,7 @@ impl ReducerRegistry {
                 // The write lands on what the slot holds, which is this
                 // frame's own answer.
                 let pos = state.visited.get(&visited_key(bag, q)).copied()?;
-                let slot = InferredType::pending(state.frame_name(pos), None);
+                let slot = InferredType::pending(state.frame_name(pos));
                 let value = x.value.as_ref().and_then(|v| self.laid_value(bag, q, state, &x.hops, Some(&slot), v));
                 let value = held_if(waits, Default::default(), value);
                 let laid = mint_aux(slot, AuxOp::Extend { hops: x.hops.clone(), value: value.clone(), replaces: false });
@@ -6661,7 +6762,7 @@ impl ReducerRegistry {
         // the system the object's name was of.
         let ReducedValue::Type(object) = state.read_settled(ReducedValue::Type(object.clone()), q) else { return None };
         match super::solver::engine::may_be_unsolved(&object) {
-            true => Some(mint_aux(object, AuxOp::When { class: owner.to_string(), value: written })),
+            true => Some(mint_aux(object, AuxOp::When { holds: super::Holds::Object(owner.to_string()), value: written })),
             false => may_be(&object, owner).then_some(written),
         }
     }
@@ -6863,8 +6964,6 @@ impl ReducerRegistry {
         };
         let mut last_effective: Option<usize> = None;
         let mut prev: Option<Point> = None;
-        // The segment grows the whole value a loop head holds so far.
-        let mut on_head = false;
         let mut slot_writes = super::SlotWrites::default();
         // A use that holds at the read holds of the container each write lays
         // on too, when no write of the whole place stands between: part
@@ -6932,7 +7031,6 @@ impl ReducerRegistry {
                     let settled = !own_read
                         && crate::util::query_budget::spent().is_none()
                         && passes.is_none()
-                        && !on_head
                         && state.low_cut == low_before
                         && query_rec_truncations() == truncations_before
                         && effect.cuts.is_empty()
@@ -7015,24 +7113,14 @@ impl ReducerRegistry {
                     grown.push((j, beside(t, &passes)));
                 }
                 current = match self.extension_base(bag, q, state, raw, &grown, at, skip, if reset.is_none_or(|r| r <= at) { &uses } else { &[] }) {
-                    // A pass's value read under the write stands for the
-                    // pass: the place holds it here, whatever the write adds.
-                    Ok((base, true, under, head)) => {
+                    Ok((base, under)) => {
                         passes = under;
-                        on_head = head;
-                        last_effective = base.is_some().then_some(i);
-                        base
-                    }
-                    Ok((base, false, under, head)) => {
-                        passes = under;
-                        on_head = head;
                         base
                     }
                     // Untyped until the loop's passes say what stands here.
                     Err(LoopPass) => {
                         own_read = true;
                         passes = None;
-                        on_head = false;
                         last_effective = Some(i);
                         Some(InferredType::Unknown)
                     }
@@ -7048,6 +7136,10 @@ impl ReducerRegistry {
             // A right side put off that is no expression carries the read's
             // point (`laid_value`).
             own_read |= matches!(&value, Some(InferredType::Lazy(l)) if matches!(l.parts(), super::Parts::One(l) if !matches!(l.expr, WitnessAttachment::Expr(_))));
+            // Typing it may have settled a name the value under it holds.
+            if let Some(base) = &mut current {
+                state.settle_in_hand(base, order);
+            }
             if let (true, true, Some(call), Some(base)) = (temporal, x.weak, waits.only(), current.as_mut()) {
                 let known = run.as_ref().and_then(|r| r.parts.iter().position(|p| p.hops == x.hops && p.replaces == x.replaces && p.value == value));
                 let laid = match (known, &mut run) {
@@ -7093,10 +7185,6 @@ impl ReducerRegistry {
                 }
                 continue;
             };
-            // An append onto the head's own value is written down in its
-            // closed form at once, not one length per round.
-            // Only while the segment holds the head's value as it was
-            // read: past another edit it holds another list.
             let changed = match x.weak {
                 // What the write leaves, joined with what stood: a
                 // write that replaces with a value nothing names leaves
@@ -7108,10 +7196,7 @@ impl ReducerRegistry {
                         true
                     }
                 }
-                false => {
-                    (std::mem::take(&mut on_head) && super::append_on_head(base, &x.hops, value.as_ref(), class_order(q)))
-                        || super::mutation_extension::extend_in_place_typing(base, &x.hops, value.as_ref(), x.replaces, class_order(q), Some(&mut |l| self.force_lazy(bag, q.context, state, l)))
-                }
+                false => super::mutation_extension::extend_in_place_typing(base, &x.hops, value.as_ref(), x.replaces, class_order(q), Some(&mut |l| self.force_lazy(bag, q.context, state, l))),
             };
             if changed {
                 last_effective = Some(i);
@@ -7508,7 +7593,7 @@ impl ReducerRegistry {
         at: Point,
         skip: Option<Span>,
         uses: &[Use],
-    ) -> Result<(Option<InferredType>, bool, Option<InferredType>, bool), LoopPass> {
+    ) -> Result<(Option<InferredType>, Option<InferredType>), LoopPass> {
         let grown = Self::grown_witnesses(q.attachment, raw, grown);
         // The same place in the same body: read under the body's arguments, or
         // a parameter under it reads unbound and the frame answers twice.
@@ -7540,33 +7625,17 @@ impl ReducerRegistry {
         // A cycle closing at the loop head the write is inside stands under
         // it as nothing yet: the read is untyped, and the head's passes say
         // what it holds (`rechase_recurring`).
-        let Some(answer) = answer else { return Ok((None, false, None, false)) };
-        let pass = match &answer {
-            // Only a loop head's pass: a callable's own frame closes over
-            // the grown arm by name.
-            ReducedValue::Type(InferredType::Pending { pass, so_far, .. }) if state.open_joins.last() == Some(&cut) => match so_far {
-                // The head held by name, in the one chase of its body: the
-                // write is an operation on the name, an aux unknown.
-                None if super::solver::engine::solves(*pass) => false,
-                None => {
-                    crate::model::file_analysis::asked_unsolved_at(*pass, "loop_head_read");
-                    return Err(LoopPass);
-                }
-                Some(_) => true,
-            },
-            ReducedValue::Type(_) | ReducedValue::Effects(_) | ReducedValue::None => false,
-        };
-        // A cycle through the write itself (`$self->{k} ||= {}` beside
-        // `$self->{k}{$n} = …`) stands under it as a pass, which the write
-        // grows nothing from: the frame it names closes over the grown arm.
-        // The whole value of a loop head still being solved stands under
-        // the write only when the write is inside that loop.
-        let on_head = match &answer {
-            ReducedValue::Type(InferredType::Pending { pass: p, so_far: Some(_), part }) if part.is_empty() => {
-                state.open_joins.iter().any(|j| state.frame_names.get(j) == Some(p))
+        let Some(answer) = answer else { return Ok((None, None)) };
+        // Only a loop head's pass: a callable's own frame closes over the
+        // grown arm by name. One the solver holds stands: the write is an
+        // operation on the name, an aux unknown.
+        match &answer {
+            ReducedValue::Type(InferredType::Pending { pass }) if state.open_joins.last() == Some(&cut) && !super::solver::engine::solves(*pass) => {
+                crate::model::file_analysis::asked_unsolved_at(*pass, "loop_head_read");
+                return Err(LoopPass);
             }
-            ReducedValue::Type(_) | ReducedValue::Effects(_) | ReducedValue::None => false,
-        };
+            ReducedValue::Type(_) | ReducedValue::Effects(_) | ReducedValue::None => {}
+        }
         Ok(match answer {
             ReducedValue::Type(t) => {
                 // A body made earlier that may run before the write (a
@@ -7580,12 +7649,12 @@ impl ReducerRegistry {
                 match t {
                     Some(t) => {
                         let passes = t.passes_standing();
-                        (t.standing(class_order(q)), pass, passes, on_head)
+                        (t.standing(class_order(q)), passes)
                     }
-                    None => (None, pass, None, on_head),
+                    None => (None, None),
                 }
             }
-            ReducedValue::Effects(_) | ReducedValue::None => (None, pass, None, on_head),
+            ReducedValue::Effects(_) | ReducedValue::None => (None, None),
         })
     }
 
@@ -7686,7 +7755,7 @@ impl ReducerRegistry {
                     _ => None,
                 };
                 let receiver_class = || match q.receiver() {
-                    Some(InferredType::Pending { pass, .. }) if super::solver::engine::is_free(*pass) => answering(),
+                    Some(InferredType::Pending { pass }) if super::solver::engine::is_free(*pass) => answering(),
                     r => r.as_ref().and_then(|r| r.class_name()).map(str::to_string),
                 };
                 let unrelated = |package: &str| {
@@ -7912,7 +7981,7 @@ impl ReducerRegistry {
         // values whenever it does (`$cb` past a call that may have written
         // it is the callable or anything).
         let holds = value.receiver_arms().iter().any(|arm| match arm.held_callable() {
-            Some(HeldCallable::Symbol(sid)) => sid == callable,
+            Some(HeldCallable::Written(held)) => bag.here(held) == Some(callable),
             Some(HeldCallable::Named { package, name }) => q
                 .context
                 .and_then(|ctx| ctx.symbols.get(callable.0 as usize))
@@ -7974,6 +8043,7 @@ impl ReducerRegistry {
                     | WitnessPayload::Receives { .. }
                     | WitnessPayload::Parameter(_)
                     | WitnessPayload::Demanded(_)
+                    | WitnessPayload::Counted(_)
                     | WitnessPayload::ScalarOf { .. }
                     | WitnessPayload::KeyedArm { .. }
                     | WitnessPayload::ArgWritten { .. }
@@ -7982,13 +8052,42 @@ impl ReducerRegistry {
         let mut opened: Vec<Option<Witness>> = Vec::with_capacity(if gated { raw.len() } else { 0 });
         let mut dropped = vec![false; if gated { raw.len() } else { 0 }];
         // The calls each witness holds under, where this file does not say
-        // how they end and the run holds what it does not say.
-        let mut waits: Vec<Calls> = vec![Calls::default(); if gated { raw.len() } else { 0 }];
+        // how they end and the run holds what it does not say, and the tests
+        // of a list still being solved.
+        let mut under: Vec<StandsUnder> = vec![StandsUnder::default(); if gated { raw.len() } else { 0 }];
         for (i, w) in raw.iter().enumerate().take_while(|_| gated) {
-            let payload = match &w.payload {
+            // What a count test guards is opened as any other payload is,
+            // where the test lets it run.
+            let counted = match &w.payload {
+                WitnessPayload::Counted(c) => Some(c),
+                _ => None,
+            };
+            let runs = counted.is_none_or(|c| {
+                c.tests.iter().fold(true, |runs, (list, lengths)| {
+                    let test = if let WitnessAttachment::Expr(at) = list { at.start } else { w.span.start };
+                    let list_q = q.derive(list).at(Some(ReadPoint::position(test))).with_arity(ArgCount::NoCall).with_demand(None);
+                    // A list nothing types may be of any length.
+                    // An unknown call counts as the one value it is written as.
+                    let list_q = list_q.counted_as_written().unwrap_or(list_q);
+                    let ReducedValue::Type(list) = &*self.query_rec(bag, &list_q, state) else { return runs };
+                    match super::solver::engine::may_be_unsolved(list) {
+                        true => {
+                            under[i].tests.push((list.clone(), *lengths));
+                            runs
+                        }
+                        false => runs && list.may_have_length(*lengths),
+                    }
+                })
+            });
+            if !runs {
+                dropped[i] = true;
+                opened.push(None);
+                continue;
+            }
+            let payload = match counted.map_or(&w.payload, |c| &c.arm) {
                 WitnessPayload::Gated { gates, arm } => match (self.closed_gate(bag, q, state, gates), arm) {
                     (None, Some(a)) => {
-                        waits[i] = waits_of(bag, q, gates, EndsAsk::Ends);
+                        under[i].calls = waits_of(bag, q, gates, EndsAsk::Ends);
                         Some((**a).clone())
                     }
                     // Where the calls may yet not come back, what the other
@@ -8001,7 +8100,7 @@ impl ReducerRegistry {
                 },
                 WitnessPayload::ArgWritten { call, arm } => {
                     let ends = self.expr_ends(bag, q, state, call, EndsAsk::ArgWrites);
-                    waits[i] = waits_of(bag, q, std::slice::from_ref(call), EndsAsk::ArgWrites);
+                    under[i].calls = waits_of(bag, q, std::slice::from_ref(call), EndsAsk::ArgWrites);
                     ends.is_none_or(|e| e.contains(super::types::Ends::WRITES_ARGS)).then(|| (**arm).clone())
                 }
                 WitnessPayload::Where { question, then, otherwise } => {
@@ -8031,7 +8130,7 @@ impl ReducerRegistry {
                 WitnessPayload::TagGuard(g) => {
                     let tag_q = q.derive(&g.tag).at(Some(ReadPoint::position(w.span.start))).with_arity(ArgCount::NoCall).with_demand(None);
                     let read = match &*self.query_rec(bag, &tag_q, state) {
-                        ReducedValue::Type(t) => matches!(t, InferredType::RefTagOf { site, .. } if *site == g.site),
+                        ReducedValue::Type(t) => matches!(t, InferredType::RefTagOf { site, .. } if bag.here(*site) == Some(g.site)),
                         ReducedValue::Effects(_) | ReducedValue::None => false,
                     };
                     read.then(|| g.proves.clone())
@@ -8064,8 +8163,8 @@ impl ReducerRegistry {
                     }));
                     continue;
                 }
-                _ => {
-                    opened.push(None);
+                stands => {
+                    opened.push(counted.map(|_| Witness { payload: stands.clone(), ..(*w).clone() }));
                     continue;
                 }
             };
@@ -8081,7 +8180,7 @@ impl ReducerRegistry {
                 && raw.iter().zip(&dropped).any(|(w, d)| *d && matches!(w.payload, WitnessPayload::ArgWritten { .. }));
         let first = raw.first().copied();
         // Most attachments hold no gated witness; they skip the rebuild.
-        let waits: Vec<Calls> = waits.into_iter().zip(&dropped).filter(|(_, d)| !**d).map(|(w, _)| w).collect();
+        let under: Vec<StandsUnder> = under.into_iter().zip(&dropped).filter(|(_, d)| !**d).map(|(w, _)| w).collect();
         let raw: Vec<&Witness> = if gated {
             raw.iter().enumerate().filter(|(i, _)| !dropped[*i]).map(|(i, w)| opened[i].as_ref().unwrap_or(w)).collect()
         } else {
@@ -8091,7 +8190,7 @@ impl ReducerRegistry {
         // none of them, which is not the same as one that brings nothing.
         let names_ways = |att: &WitnessAttachment| matches!(att, WitnessAttachment::Join { role, .. } if role.names_ways());
         let nowhere = |w: &Witness| Witness { payload: WitnessPayload::InferredType(BagType(InferredType::Never)), ..w.clone() };
-        if let (true, Some(w)) = (gated && raw.is_empty() && names_ways(q.attachment), first) {
+        if let (true, Some(w)) = (gated && raw.is_empty() && (names_ways(q.attachment) || matches!(q.attachment, WitnessAttachment::ReturnArmsUnder { .. } | WitnessAttachment::Outcome { .. })), first) {
             return vec![nowhere(w)];
         }
         let window = super::reducers::LiveWindow::at(&raw, q);
@@ -8120,11 +8219,11 @@ impl ReducerRegistry {
         let mut recurring: Vec<Recurring> = Vec::new();
         let mut stood = 0;
         for (i, &w) in raw.iter().enumerate() {
-            hold_since(q, &mut out, &mut stood, i.checked_sub(1).and_then(|i| waits.get(i)), i);
+            hold_since(q, &mut out, &mut stood, i.checked_sub(1).and_then(|i| under.get(i)), i);
             if window.edge_is_dead(&raw, w) {
                 continue;
             }
-            let on = waits.get(i).cloned().unwrap_or_default();
+            let on = under.get(i).cloned().unwrap_or_default();
             match &w.payload {
                 // An edge into the effect lane carries how its target ends,
                 // never a type (the `Member{.., Effects}` mirror).
@@ -8452,7 +8551,7 @@ impl ReducerRegistry {
                                 // One name among its arms leaves the whole
                                 // container unread: what the open arm or a
                                 // sibling holds is joined with it there.
-                                Some(t) if t.receiver_arms().iter().any(|a| a.without_hope().is_unsolved_name() && a.passes_named().into_iter().any(eng::solves)) => {
+                                Some(t) if t.receiver_arms().iter().any(|a| a.without_hope().is_pending() && a.passes_named().into_iter().any(eng::solves)) => {
                                     eng::mint_aux(t, eng::AuxOp::Reference { hash: *hash })
                                 }
                                 Some(t) => t.referenced(*hash, class_order(q)).unwrap_or(rep),
@@ -8468,7 +8567,7 @@ impl ReducerRegistry {
                                     rest: Some(KeyRest { key: Held::new(part(key).unwrap_or(InferredType::Unknown)), value }),
                                     form: *form,
                                 },
-                                None => Seq::new(Vec::new(), vec![value], Vec::new(), *form).into_value(),
+                                None => Seq::new(Vec::new(), vec![value], *form).into_value(),
                             })
                         }
                         super::Composite::Transform { source, op, pass } => {
@@ -8512,10 +8611,14 @@ impl ReducerRegistry {
                     if raw.iter().any(|o| o.span.start > w.span.start && stands_as_value(o)) {
                         continue;
                     }
+                    let stated = raw.iter().find_map(|o| match &o.payload {
+                        WitnessPayload::OverInvocant(BagType(InferredType::Sequence(s))) => Some(s.prefix()),
+                        _ => None,
+                    });
                     out.push(Witness {
                         attachment: w.attachment.clone(),
                         source: w.source.clone(),
-                        payload: WitnessPayload::ReturnExpr(passed_window(bag, q, &w.attachment)),
+                        payload: WitnessPayload::ReturnExpr(passed_window(bag, q, &w.attachment, stated.unwrap_or_default())),
                         span: w.span,
                     });
                 }
@@ -8567,7 +8670,7 @@ impl ReducerRegistry {
                 },
                 WitnessPayload::FreeValue { table, name, fallback } => {
                     let ask = FreeAsk::Holds(*table);
-                    if let Some(t) = self.free_name(bag, q, state, name, fallback.as_deref(), &ask, ArgCount::NoCall, super::reducers::Handed { demand: None, forwarded: false }, None, &super::reducers::PassedArgs::default()) {
+                    if let Some(t) = self.free_name(bag, q, state, FreeName { name, fallback: fallback.as_deref(), written_in: None }, &ask, ArgCount::NoCall, super::reducers::Handed { demand: None, forwarded: false }, None, &super::reducers::PassedArgs::default()) {
                         out.push(Witness {
                             attachment: w.attachment.clone(),
                             source: w.source.clone(),
@@ -8576,28 +8679,24 @@ impl ReducerRegistry {
                         });
                     }
                 }
-                // Only where the tag is minted (`Expr(site)` in the file
-                // that wrote it): `of` is a span in that file, and a copy
-                // that travelled into another file's bag would ask a
-                // stranger's expression.
+                // Only where the tag is minted: a copy keeps the names it was
+                // given there.
                 WitnessPayload::InferredType(BagType(InferredType::RefTagOf { of: Some(of), names: None, subject, site, via }))
-                    if w.attachment == WitnessAttachment::Expr(*site) =>
+                    if bag.here(*site).map(WitnessAttachment::Expr).as_ref() == Some(&w.attachment) =>
                 {
                     // The class a `ref`/`blessed` string spells is the class
                     // its operand holds, when it holds exactly one
                     // (`InferredType::ref_tag`, the one rule).
-                    let of_q = {
+                    let operand = bag.here(*of).map(WitnessAttachment::Expr).and_then(|of| {
                         // The operand reads in the same body, under the same
                         // call: `ref $self` names the class the call was
                         // made on, not the one `$self` is declared in.
-                        q.derive(of)
-                            .at(Some(super::ReadPoint::position(w.span.start)))
-                            .with_arity(ArgCount::NoCall).with_demand(None)
-                    };
-                    let operand = match &*self.query_rec(bag, &of_q, state) {
-                        ReducedValue::Type(t) => Some(t.clone()),
-                        ReducedValue::Effects(_) | ReducedValue::None => None,
-                    };
+                        let of_q = q.derive(&of).at(Some(super::ReadPoint::position(w.span.start))).with_arity(ArgCount::NoCall).with_demand(None);
+                        match &*self.query_rec(bag, &of_q, state) {
+                            ReducedValue::Type(t) => Some(t.clone()),
+                            ReducedValue::Effects(_) | ReducedValue::None => None,
+                        }
+                    });
                     use super::solver::engine as eng;
                     let payload = match operand {
                         // An operand the solver holds by name, whole or on an
@@ -8612,12 +8711,12 @@ impl ReducerRegistry {
                                 site: *site,
                                 via: *via,
                                 // The operand is read where the string names no class yet.
-                                of: names.is_none().then(|| of.clone()),
+                                of: names.is_none().then_some(*of),
                                 names,
                             },
                             other => other,
                         },
-                        None => InferredType::RefTagOf { subject: subject.clone(), site: *site, via: *via, of: Some(of.clone()), names: None },
+                        None => InferredType::RefTagOf { subject: subject.clone(), site: *site, via: *via, of: Some(*of), names: None },
                     };
                     out.push(Witness {
                         attachment: w.attachment.clone(),
@@ -8636,7 +8735,7 @@ impl ReducerRegistry {
                 _ => out.push(w.clone()),
             }
         }
-        hold_since(q, &mut out, &mut stood, raw.len().checked_sub(1).and_then(|i| waits.get(i)), raw.len());
+        hold_since(q, &mut out, &mut stood, raw.len().checked_sub(1).and_then(|i| under.get(i)), raw.len());
         if !recurring.is_empty() {
             crate::util::stack::with_stack_headroom(|| self.rechase_recurring(bag, q, state, recurring, read, sole_witness, &mut out));
         }
@@ -8774,13 +8873,13 @@ impl ReducerRegistry {
         let name = state.frame_name(join);
         state.forget_solved_since(join);
         let aside = state.set_aside_answers_through(join);
-        state.join_seeds.insert(join, InferredType::pending(name, None));
+        state.join_seeds.insert(join, InferredType::pending(name));
         let outer_low = std::mem::replace(&mut state.low_cut, Taint::CLEAN);
         let arms: Vec<Option<InferredType>> = recurring
             .iter()
             .map(|r| {
                 let t = self.chase_edge(bag, q, r.w, r.target, read, sole_witness, state);
-                held_if(r.on.clone(), Default::default(), t)
+                r.on.clone().held(t)
             })
             .collect();
         state.low_cut = outer_low.min(state.low_cut);
@@ -8881,6 +8980,16 @@ impl ReducerRegistry {
         if self.invoke_ends(bag, q, state, site, callee, receiver, EndsAsk::Ends).is_some_and(|e| !e.completes()) {
             return Some(InferredType::Never);
         }
+        if let Callee::Runs(att) = callee {
+            let runs = bag.called(self.operand_type(bag, q, state, site, att)?.callable_return_edge()?)?;
+            // The call is still on its way: it entered a name for the
+            // callable, and the callable is what reads the arguments.
+            let sub_q = q.derive(&runs).with_args(CallArgs::passed_args(q.args().passed_values(), q.arity_hint()));
+            return match &*self.query_rec(bag, &sub_q, state) {
+                ReducedValue::Type(t) => Some(t.clone()),
+                ReducedValue::Effects(_) | ReducedValue::None => None,
+            };
+        }
         let recv = receiver.and_then(|r| self.operand_type(bag, q, state, site, r));
         // The class of an invocant nobody supplied picks the method here:
         // a subclass caller may reach another one.
@@ -8904,8 +9013,8 @@ impl ReducerRegistry {
         let recv = match held_receiver {
             true => None,
             false => recv.map(|t| match hands_on {
-                true => so_far_keeping_held(t, class_order(q)).into_invocant(),
-                false => t.into_so_far(class_order(q)).into_invocant(),
+                true => top_where_not_held(t, class_order(q)).into_invocant(),
+                false => t.into_top_where_unsolved(class_order(q)).into_invocant(),
             }),
         };
         // Positional argument types up to the first spread; an operand that
@@ -9133,7 +9242,18 @@ impl ReducerRegistry {
             }
             Callee::Function { name, local: None, constructs, fallback, .. } => {
                 let ask = FreeAsk::Returns { constructs: constructs.clone() };
-                return self.free_name(bag, q, state, name, fallback.as_deref(), &ask, arity, demand, recv, &arg_types);
+                let free = FreeName { name, fallback: fallback.as_deref(), written_in: None };
+                return self.free_name(bag, q, state, free, &ask, arity, demand, recv, &arg_types);
+            }
+            Callee::Bare { package, name } => {
+                match q.context.filter(|c| c.index.answering().is_some()).and_then(|c| c.declarer_of(package, name)) {
+                    // Known, the call is a qualified one.
+                    Some((owner, remote)) => vec![(WitnessAttachment::returns_of(owner, remote), recv.clone())],
+                    None => {
+                        let free = FreeName { name, fallback: None, written_in: Some(package) };
+                        return self.free_name(bag, q, state, free, &FreeAsk::Returns { constructs: None }, arity, demand, recv, &arg_types);
+                    }
+                }
             }
             Callee::Function { local: Some(sid), .. } => vec![(WitnessAttachment::Symbol(*sid), recv.clone())],
             Callee::Code(code) => {
@@ -9148,19 +9268,31 @@ impl ReducerRegistry {
                 };
             }
             Callee::Package { package, name } => {
-                let own = WitnessAttachment::returns_of(package.clone(), name.clone());
-                // `Foo::bar()` runs Foo's own sub, never a parent's. An index
-                // held for its reader leaves that to the reader.
-                if !q.context.is_some_and(|ctx| ctx.index.holds_exits() || class_defines(bag, ctx, &own)) {
-                    return None;
+                let ctx = q.context?;
+                // An index held for its reader leaves what another file says
+                // to the reader.
+                if ctx.index.holds_exits() && !defines_member_here(bag, package, crate::model::file_analysis::NamespaceId::CALLABLES, name) {
+                    let question = super::solver::engine::Question::Call(callee.clone());
+                    return Some(hold_exit(q, question, recv, arg_types, arity, demand, None));
                 }
-                vec![(own, recv.clone())]
+                let (owner, remote) = package_sub(bag, ctx, package, name)?;
+                vec![(WitnessAttachment::returns_of(owner, remote), recv.clone())]
             }
+            Callee::Runs(_) => unreachable!("answered before a lookup"),
             Callee::Value(att) => {
-                let target = self.operand_type(bag, q, state, site, att)?.callable_return_edge()?.clone();
+                let target = bag.called(self.operand_type(bag, q, state, site, att)?.callable_return_edge()?)?;
                 // Invoking a method through a coderef passes its invocant as
                 // the first argument (`$cb->($obj, …)` for `\&Class::m`).
-                if recv.is_none() && matches!(target, WitnessAttachment::Member { aspect: crate::model::witnesses::MemberAspect::Returns, .. }) {
+                let named = match &target {
+                    WitnessAttachment::Member { aspect: crate::model::witnesses::MemberAspect::Returns, .. } => true,
+                    WitnessAttachment::Symbol(sub) => q.context.is_some_and(|ctx| {
+                        use crate::model::file_analysis::{SymKind, SymbolFlags};
+                        let sub = ctx.symbols.get(sub.0 as usize);
+                        sub.is_some_and(|s| matches!(s.kind, SymKind::Sub | SymKind::Method) && !s.flags.contains(SymbolFlags::ANONYMOUS))
+                    }),
+                    _ => false,
+                };
+                if recv.is_none() && named {
                     if let Some(first) = arg_types.take_first() {
                         recv = Some(first);
                         arity = arity.after_first();
@@ -9198,10 +9330,9 @@ impl ReducerRegistry {
         // A constructor that waits on any question is the call's exit too:
         // what it blesses into where that question says nothing is read off
         // this dispatch.
-        if let (Callee::Method { constructs, .. }, Some(t @ InferredType::Pending { pass, so_far: None, part })) = (callee, &found) {
+        if let (Callee::Method { constructs, .. }, Some(t @ InferredType::Pending { pass })) = (callee, &found) {
             use super::solver::engine as eng;
-            let exit = part.is_empty()
-                && q.context.is_some_and(|c| c.index.holds_exits())
+            let exit = q.context.is_some_and(|c| c.index.holds_exits())
                 && eng::aux_of(*pass).is_some_and(|a| match &a.op {
                     _ if *constructs => eng::holds_a_question(t),
                     eng::AuxOp::Ask(ask) => match &ask.question {
@@ -9316,19 +9447,22 @@ impl ReducerRegistry {
         bag: &WitnessBag,
         q: &ReducerQuery,
         state: &mut QueryState,
-        name: &str,
-        fallback: Option<&str>,
+        free: FreeName<'_>,
         ask: &FreeAsk,
         arity_hint: ArgCount,
         demand: super::reducers::Handed,
         receiver: Option<InferredType>,
         args: &super::reducers::PassedArgs,
     ) -> Option<InferredType> {
+        let FreeName { name, fallback, written_in } = free;
         let Some(ctx) = q.context.filter(|c| c.index.answering().is_some()) else {
             // The exit is a question the reader asks its own index.
             if q.context.is_some_and(|c| c.index.holds_exits()) {
-                let question = super::solver::engine::Question::Call(super::Callee::Function {
-                    name: name.to_string(), local: None, member_of: None, constructs: None, fallback: fallback.map(Into::into),
+                let question = super::solver::engine::Question::Call(match written_in {
+                    Some(package) => super::Callee::Bare { package: package.to_string(), name: name.to_string() },
+                    None => super::Callee::Function {
+                        name: name.to_string(), local: None, member_of: None, constructs: None, fallback: fallback.map(Into::into),
+                    },
                 });
                 return Some(hold_exit(q, question, receiver, args.clone(), arity_hint, demand, None));
             }
@@ -9683,18 +9817,7 @@ impl ReducerRegistry {
                     // is not what the import runs. An exporter whose package
                     // declares no callable of the name re-exports one, which
                     // the exporters that declare it answer for.
-                    None => {
-                        let idx = q.context?.index.lookup()?;
-                        let declared = idx
-                            .find_exporters(name)
-                            .iter()
-                            .filter_map(|m| match idx.member_ends(m, name) {
-                                crate::model::file_analysis::MemberEnds::Declared(e) => Some(e),
-                                _ => None,
-                            })
-                            .reduce(|a, e| a | e);
-                        declared.or_else(|| idx.callable_ends(name))
-                    }
+                    None => self.exported_ends(&q.context?.index, name),
                 }
             }
             // A class the call names runs that class's resolution of the
@@ -9749,6 +9872,19 @@ impl ReducerRegistry {
             }
             // A constructor's effect and a code reference's target are not
             // pinned by the call.
+            // A bare call runs the sub its package has the name from.
+            Callee::Bare { package, name } => {
+                let ctx = q.context?;
+                let idx = ctx.index.lookup()?;
+                let ends = match ctx.declarer_of(package, name) {
+                    Some((owner, remote)) => idx.member_ends(&owner, &remote),
+                    None => return self.exported_ends(&ctx.index, name),
+                };
+                match ends {
+                    crate::model::file_analysis::MemberEnds::Declared(e) => Some(e),
+                    _ => idx.callable_ends(name),
+                }
+            }
             // A qualified call runs the package's own sub: no MRO.
             Callee::Package { package, name } => {
                 let att = WitnessAttachment::effects_of(package.clone(), name.clone());
@@ -9756,13 +9892,26 @@ impl ReducerRegistry {
                 if bag.iter_attachment(&att).next().is_some() || defines_member_here(bag, package, *space, name) {
                     return ask(state, att);
                 }
-                match q.context?.index.lookup()?.member_ends(package, name) {
+                let ctx = q.context?;
+                let (owner, remote) = package_sub(bag, ctx, package, name)?;
+                match ctx.index.lookup()?.member_ends(&owner, &remote) {
                     crate::model::file_analysis::MemberEnds::Declared(e) => Some(e),
                     _ => None,
                 }
             }
-            Callee::Construct { .. } | Callee::Value(_) | Callee::Code(_) => None,
+            Callee::Construct { .. } | Callee::Value(_) | Callee::Runs(_) | Callee::Code(_) => None,
         }
+    }
+
+    /// How the free name `name` ends by the modules that export it, else by
+    /// every callable of the name.
+    fn exported_ends(&self, index: &super::IndexReads<'_>, name: &str) -> Option<Ends> {
+        let idx = index.lookup()?;
+        let declared = idx.find_exporters(name).into_iter().filter_map(|m| match idx.member_ends(&m, name) {
+            crate::model::file_analysis::MemberEnds::Declared(e) => Some(e),
+            _ => None,
+        });
+        declared.reduce(|a, e| a | e).or_else(|| idx.callable_ends(name))
     }
 
     /// The names of the asking bag's file every callable comes back from,
@@ -9829,7 +9978,7 @@ impl ReducerRegistry {
             return None;
         }
         let mut out: Option<Ends> = None;
-        for arm in t.so_far(class_order(q)).receiver_arms() {
+        for arm in t.top_where_unsolved(class_order(q)).receiver_arms() {
             let class = arm.dispatch_class(ctx)?;
             let family = class_family(ctx, &class)?;
             for d in &family {
@@ -10147,6 +10296,26 @@ fn class_defines(bag: &WitnessBag, ctx: &BagContext, att: &WitnessAttachment) ->
         || ctx.index.answering().is_some_and(|idx| idx.module_declaring_method_in_package(name, owner).is_some())
 }
 
+/// The sub `package::name` runs, by the package that declares it and its name
+/// there: the package's own, never a parent's, else the one a `use` brings
+/// it. `None` where the package has none.
+pub(super) fn package_sub(bag: &WitnessBag, ctx: &BagContext, package: &str, name: &str) -> Option<(String, String)> {
+    let own = || Some((package.to_string(), name.to_string()));
+    if defines_member_here(bag, package, crate::model::file_analysis::NamespaceId::CALLABLES, name) {
+        return own();
+    }
+    let idx = ctx.index.lookup()?;
+    // Another script's `main` is no package of this one's.
+    let elsewhere = match package == crate::model::conventions::PERL_ROOT_PACKAGE {
+        true => idx.is_scoped() && !idx.declaring_files(package, name).is_empty(),
+        false => idx.module_declaring_method_in_package(name, package).is_some(),
+    };
+    if elsewhere {
+        return own();
+    }
+    ctx.declarer_of(package, name)
+}
+
 /// The return of the sub the class `att` asks has by importing it, where the
 /// class defines none itself.
 fn imported_callable(ctx: &BagContext, att: &WitnessAttachment) -> Option<WitnessAttachment> {
@@ -10369,7 +10538,7 @@ enum IteratedPart {
 }
 
 /// `t` in the one form every recursion is spelled in: read back off its
-/// minimised graph, as `recursion::close_pass` reads every closed value.
+/// minimised cells, as `recursion::close_pass` reads every closed value.
 fn canonical(t: &InferredType, q: &ReducerQuery) -> InferredType {
     crate::model::file_analysis::close_passes(&[], &[t], &Default::default(), class_order(q)).pop().flatten().unwrap_or_else(|| t.clone())
 }
@@ -10381,7 +10550,7 @@ fn bailed(name: u32, body: ReducedValue, order: &dyn crate::model::file_analysis
     match body {
         ReducedValue::Type(t) => {
             let top = |n: &InferredType| match n {
-                InferredType::Pending { pass, .. } if *pass == name => Some(InferredType::Unknown),
+                InferredType::Pending { pass } if *pass == name => Some(InferredType::Unknown),
                 _ => None,
             };
             ReducedValue::Type(t.rewrite_marked(NodeMark::Pass, order, &mut |_| None, &mut |n| top(n)).unwrap_or(t))
@@ -10392,6 +10561,14 @@ fn bailed(name: u32, body: ReducedValue, order: &dyn crate::model::file_analysis
 
 /// A callee and a receiver the solver dispatches it on.
 type RoundSent = (super::Callee, super::solver::engine::Receiver, super::reducers::Handed);
+
+/// What a callable's body is walked for.
+struct EnteredWith {
+    /// The receiver, as `VisitedKey` tells it.
+    on: Option<String>,
+    /// `None`: no call's arguments.
+    passed: Option<(super::reducers::PassedArgs, bool)>,
+}
 
 /// What `QueryState::leave_callable` puts back.
 enum CallableEntered {
@@ -10405,6 +10582,9 @@ enum CallableEntered {
 struct RoundCall {
     names: Vec<u32>,
     passed: super::reducers::PassedArgs,
+    /// What `passed` has taken in, by place: it may stand there under another
+    /// name (`one_past_few`).
+    met: std::collections::HashSet<(usize, InferredType), super::FixedState>,
     whole: bool,
     /// The path position of its own frame, while that is open.
     at: u32,
@@ -10429,7 +10609,7 @@ impl Rounds {
     /// is always sound (`top_sound`).
     fn read(&mut self, asked: &[(u32, usize)], args: &super::reducers::PassedArgs, whole: bool, order: &dyn crate::model::file_analysis::TypeOrder) -> Option<(usize, InferredType)> {
         if let Some(&(name, round)) = asked.iter().rev().find(|(_, r)| self.0[*r].takes(args, whole, order)) {
-            return Some((round, InferredType::pending(name, None)));
+            return Some((round, InferredType::pending(name)));
         }
         let counts_otherwise = |r: &RoundCall| r.whole != whole || r.passed.len() != args.len();
         let (_, round) = asked.iter().rev().find(|(_, r)| counts_otherwise(&self.0[*r]))?;
@@ -10477,14 +10657,17 @@ impl RoundCall {
         if !self.lines_up(args, whole) {
             return false;
         }
-        let itself = |i: usize, a: &InferredType| matches!(a, InferredType::Pending { pass, .. } if *pass == self.names[i]);
-        let wider: Vec<(usize, &InferredType)> = args.iter().enumerate().filter(|&(i, a)| !itself(i, a) && !is_no_wider(a, &self.passed[i], order)).collect();
+        let itself = |i: usize, a: &InferredType| matches!(a, InferredType::Pending { pass } if *pass == self.names[i]);
+        let wider: Vec<(usize, &InferredType)> = args.iter().enumerate().filter(|&(i, a)| !itself(i, a) && !self.met.contains(&(i, a.clone())) && !is_no_wider(a, &self.passed[i], order)).collect();
         if !wider.iter().all(|&(i, _)| eng::is_deferred(self.names[i])) {
             crate::util::ghost_stats::count("args.round_call.solved");
             return false;
         }
         for (i, a) in wider {
-            self.passed[i] = crate::model::file_analysis::join(&self.passed[i], a, order);
+            // Each call may pass an unknown of its own: past a few, those met so
+            // far go by one name, or the last of N calls would list N.
+            self.passed[i] = one_past_few(crate::model::file_analysis::join(&self.passed[i], a, order));
+            self.met.insert((i, a.clone()));
             eng::defer_frame(self.names[i], self.passed[i].clone());
         }
         true
@@ -10727,22 +10910,22 @@ fn holds_solver_name(t: &InferredType) -> bool {
     t.holds_solver_name()
 }
 
-/// What a read into `t` reads, as `InferredType::into_so_far`, except a
+/// What a read into `t` reads, as `InferredType::top_where_unsolved`, except a
 /// name the solver holds bare, which stays: a read into it is a term of its
 /// system (an aux unknown), never the top read now.
-fn so_far_keeping_held(t: InferredType, order: &dyn crate::model::file_analysis::TypeOrder) -> InferredType {
+fn top_where_not_held(t: InferredType, order: &dyn crate::model::file_analysis::TypeOrder) -> InferredType {
     use crate::model::file_analysis::{join, join_all};
     if !holds_solver_name(&t) {
-        return t.into_so_far(order);
+        return t.into_top_where_unsolved(order);
     }
     match t {
         InferredType::Union(arms) => {
-            let read: Vec<InferredType> = arms.iter().map(|a| so_far_keeping_held(a.clone(), order)).collect();
+            let read: Vec<InferredType> = arms.iter().map(|a| top_where_not_held(a.clone(), order)).collect();
             join_all(&read, order).unwrap_or(InferredType::Unknown)
         }
-        InferredType::Hopefully(inner) => InferredType::hoped(so_far_keeping_held(*inner, order)),
-        InferredType::Optional(inner) => join(&so_far_keeping_held(*inner, order), &InferredType::Undef, order),
-        InferredType::Open(inner) => join(&so_far_keeping_held(*inner, order), &InferredType::Unknown, order),
+        InferredType::Hopefully(inner) => InferredType::hoped(top_where_not_held(*inner, order)),
+        InferredType::Optional(inner) => join(&top_where_not_held(*inner, order), &InferredType::Undef, order),
+        InferredType::Open(inner) => join(&top_where_not_held(*inner, order), &InferredType::Unknown, order),
         t => t,
     }
 }
@@ -10802,8 +10985,8 @@ fn meet_uses(bag: &WitnessBag, q: &ReducerQuery, v: ReducedValue) -> ReducedValu
 fn meet_all(uses: &[Use], q: &ReducerQuery, v: ReducedValue) -> ReducedValue {
     let order = class_order(q);
     let unsolved = |t: &InferredType| {
-        matches!(t.without_hope(), InferredType::Pending { pass, .. } if super::solver::engine::solves(*pass))
-            && t.without_hope().is_unsolved_name()
+        matches!(t.without_hope(), InferredType::Pending { pass } if super::solver::engine::solves(*pass))
+            && t.without_hope().is_pending()
     };
     let held = |by: Use| {
         move |t: &InferredType| {
@@ -10854,10 +11037,18 @@ const UNKNOWNS_LISTED: usize = 4;
 /// or reads out of it then takes one name, not a list as long as all that ran
 /// before it.
 fn named_past_few(v: ReducedValue) -> ReducedValue {
-    use super::solver::engine::{mint_aux, AuxOp};
     match v {
-        ReducedValue::Type(t) if t.passes_named().len() > UNKNOWNS_LISTED => ReducedValue::Type(mint_aux(t, AuxOp::Relay { writes: Vec::new() })),
+        ReducedValue::Type(t) => ReducedValue::Type(one_past_few(t)),
         v => v,
+    }
+}
+
+/// `t` under a name of its own where it lists many unknowns.
+fn one_past_few(t: InferredType) -> InferredType {
+    use super::solver::engine::{mint_aux, AuxOp};
+    match t.passes_named().len() > UNKNOWNS_LISTED {
+        true => mint_aux(t, AuxOp::Relay { writes: Vec::new() }),
+        false => t,
     }
 }
 
@@ -11100,7 +11291,7 @@ impl ReducerRegistry {
                 let k = waiting[at];
                 at += 1;
                 let Some(mut a) = eng::aux_of(k) else { continue };
-                let on_nothing = matches!(&a.base, InferredType::Pending { pass, so_far: None, part } if part.is_empty() && nothing.contains(pass));
+                let on_nothing = matches!(&a.base, InferredType::Pending { pass } if nothing.contains(pass));
                 if on_nothing && !matches!(&a.op, eng::AuxOp::Ask(ask) if !ask.on_receiver) {
                     none_now.push(k);
                     continue;
@@ -11126,7 +11317,7 @@ impl ReducerRegistry {
                     eng::AuxOp::Project(ProjectionStep::Defined(_)) => a.base.without_undef().unwrap_or(InferredType::Never),
                     eng::AuxOp::Project(step) => self.read_step(bag, q, state, a.base.clone(), step).unwrap_or(InferredType::Unknown),
                     eng::AuxOp::Member(read) => self.read_step(bag, q, state, a.base.clone(), &read.step).unwrap_or(InferredType::Unknown),
-                    eng::AuxOp::When { class, value } => match may_be(&a.base, class) {
+                    eng::AuxOp::When { holds, value } => match holds.may_hold(&a.base) {
                         true => value.clone(),
                         false => InferredType::Never,
                     },
@@ -11150,13 +11341,13 @@ impl ReducerRegistry {
                         // term for the whole system's solve below, which
                         // closes it or refuses the row with the reason.
                         let one = state.name_pass();
-                        let mut me = InferredType::Pending { pass: k, so_far: None, part: Default::default() };
+                        let mut me = InferredType::Pending { pass: k };
                         if state.fill_sends(self, bag, one, &mut me, q).is_err() {
                             continue;
                         }
                         // Closed by a dispatch: the send has its value.
                         match eng::solve_frame(one, &me, super::reducers::class_order(q), eng::Untyped::Anything, &|_| None) {
-                            _ if !me.is_unsolved_name() => me,
+                            _ if !me.is_pending() => me,
                             // The solver's no value is the bottom.
                             Ok((_, auxes)) => match auxes.into_iter().find(|(n, _)| *n == k) {
                                 Some((_, v)) => v.unwrap_or(InferredType::Never),
@@ -11235,7 +11426,7 @@ impl ReducerRegistry {
                 // value is undef. Inside another unknown's equation it is
                 // the top too, or a loop whose base is an exit that answered
                 // nothing would read as no value at all.
-                let is_nothing = |x: &InferredType| matches!(x, InferredType::Pending { pass, so_far: None, part } if part.is_empty() && nothing.contains(pass));
+                let is_nothing = |x: &InferredType| matches!(x, InferredType::Pending { pass } if nothing.contains(pass));
                 let without_nothing = match &t {
                     InferredType::Union(arms) if arms.iter().any(is_nothing) && arms.iter().all(|a| is_nothing(a) || a.is_undef()) => {
                         arms.iter().find(|a| is_nothing(a)).cloned()
@@ -11247,7 +11438,7 @@ impl ReducerRegistry {
                 t = without_nothing.unwrap_or(t);
             }
             if closed.is_empty() {
-                if matches!(&t, InferredType::Pending { pass, so_far: None, part } if part.is_empty() && nothing.contains(pass)) {
+                if matches!(&t, InferredType::Pending { pass } if nothing.contains(pass)) {
                     state.solved(nothing.iter().map(|k| (*k, None)).collect(), &Closing::of(q));
                     return Ok(None);
                 }
@@ -11283,7 +11474,6 @@ impl ReducerRegistry {
                 return Ok(Some(t));
             }
             let (_, auxes) = eng::solve_frame(inst, &t, super::reducers::class_order(q), eng::Untyped::Anything, &|_| None).map_err(|e| match e {
-                eng::Unspelled::Copy => "solve_copy",
                 eng::Unspelled::Foreign(_) => "solve_foreign",
                 eng::Unspelled::Refused(_) => "solve_refused",
                 eng::Unspelled::Lazy(_) | eng::Unspelled::Spent => "solve_spent",
@@ -11296,7 +11486,7 @@ impl ReducerRegistry {
             state.solved(auxes, &Closing::of(q));
             // The solver's no value is the bottom.
             let mut sub = |n: &InferredType| match n {
-                InferredType::Pending { pass, so_far: None, part } if part.is_empty() => by.get(pass).map(|v| v.clone().unwrap_or(InferredType::Never)),
+                InferredType::Pending { pass } => by.get(pass).map(|v| v.clone().unwrap_or(InferredType::Never)),
                 _ => None,
             };
             t = t.rewrite_marked(NodeMark::Pass, class_order(q), &mut |_| None, &mut sub).unwrap_or(t);
@@ -11305,7 +11495,7 @@ impl ReducerRegistry {
     }
 
     pub(super) fn read_step(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, base_raw: InferredType, step: &ProjectionStep) -> Option<InferredType> {
-                let base_ty = so_far_keeping_held(base_raw.clone(), class_order(q));
+                let base_ty = top_where_not_held(base_raw.clone(), class_order(q));
                 let project = |t: &InferredType, state: &mut QueryState| -> Option<InferredType> {
                     // A read out of a value held by name (a frame
                     // still being solved) is a term the solver
@@ -11317,14 +11507,22 @@ impl ReducerRegistry {
                     // `ref R` of a value the solver holds by name
                     // names the class `R` will be: the object is
                     // `Constructed(R)`, a term of its system.
-                    if let (ProjectionStep::Constructed, InferredType::RefTagOf { names: None, of: Some(of), site, .. }) = (step, t) {
-                        let of_q = q.derive(of).at(Some(super::ReadPoint::position(site.start))).with_arity(ArgCount::NoCall).with_demand(None);
+                    //
+                    // Another file's string has its operand there, so what
+                    // it names is not known here.
+                    let operand_of = match (step, t) {
+                        (ProjectionStep::Constructed, InferredType::RefTagOf { names: None, of: Some(of), site, .. }) => bag.here(*of).zip(bag.here(*site)),
+                        _ => None,
+                    };
+                    if let Some((of, at)) = operand_of {
+                        let of = WitnessAttachment::Expr(of);
+                        let of_q = q.derive(&of).at(Some(super::ReadPoint::position(at.start))).with_arity(ArgCount::NoCall).with_demand(None);
                         let operand = match &*self.query_rec(bag, &of_q, state) {
                             ReducedValue::Type(t) => Some(t.clone()),
                             ReducedValue::Effects(_) | ReducedValue::None => None,
                         };
                         match operand {
-                            Some(n) if !n.receiver_arms().is_empty() && n.receiver_arms().iter().all(|a| a.without_hope().is_unsolved_name()) => {
+                            Some(n) if !n.receiver_arms().is_empty() && n.receiver_arms().iter().all(|a| a.without_hope().is_pending()) => {
                                 return n.join_over_arms(class_order(q), |a| Some(super::solver::engine::mint_aux(a.clone(), super::solver::engine::AuxOp::Project(step.clone()))));
                             }
                             // Held when the tag was minted, closed now (the
@@ -11342,8 +11540,8 @@ impl ReducerRegistry {
                             None => {}
                         }
                     }
-                    if matches!(t.without_hope(), crate::model::file_analysis::InferredType::Pending { pass, .. } if super::solver::engine::solves(*pass))
-                        && t.without_hope().is_unsolved_name()
+                    if matches!(t.without_hope(), crate::model::file_analysis::InferredType::Pending { pass } if super::solver::engine::solves(*pass))
+                        && t.without_hope().is_pending()
                     {
                         return Some(match step.solver_reads() {
                             true => super::solver::engine::mint_aux(t.clone(), super::solver::engine::AuxOp::read(step.clone())),
@@ -11524,7 +11722,7 @@ impl ReducerRegistry {
                     // whole here, the strip is lost when the name
                     // reads `Optional`, and which frame was solved
                     // first decides the answer.
-                    ProjectionStep::Defined(_) if base_ty.receiver_arms().iter().any(|a| a.without_hope().is_unsolved_name()) => {
+                    ProjectionStep::Defined(_) if base_ty.receiver_arms().iter().any(|a| a.without_hope().is_pending()) => {
                         let arms = base_ty.join_over_arms(class_order(q), |t| match t.defined_part() {
                             None => None,
                             Some(_) => project(t, state),
@@ -11722,8 +11920,31 @@ struct Recurring<'w> {
     w: &'w Witness,
     target: &'w WitnessAttachment,
     cut: u32,
+    on: StandsUnder,
+}
+
+/// What a witness still stands under once it is opened.
+#[derive(Debug, Clone, Default)]
+struct StandsUnder {
     /// The calls it holds under (`waits_of`).
-    on: Calls,
+    calls: Calls,
+    /// Lists still being solved, each with the lengths it holds for.
+    tests: Vec<(InferredType, crate::model::file_analysis::Lengths)>,
+}
+
+impl StandsUnder {
+    fn is_empty(&self) -> bool {
+        self.calls.is_empty() && self.tests.is_empty()
+    }
+
+    /// `value`, held under these: `None` is a value nothing types.
+    fn held(self, value: Option<InferredType>) -> Option<InferredType> {
+        use super::solver::engine::{mint_aux, AuxOp};
+        let tested = self.tests.into_iter().fold(value, |value, (list, lengths)| {
+            Some(mint_aux(list, AuxOp::When { holds: super::Holds::Length(lengths), value: value.unwrap_or(InferredType::Unknown) }))
+        });
+        held_if(self.calls, Default::default(), tested)
+    }
 }
 
 /// In a run of one key (`IndexReads::residual_of`), the calls of `calls` whose
@@ -11793,7 +12014,7 @@ fn waits_on(bag: &WitnessBag, ctx: &BagContext, reads: &super::EdgeReads, call: 
                 _ => continue,
             };
             match callee {
-                Callee::Value(_) | Callee::Construct { .. } | Callee::Code(_) => return None,
+                Callee::Value(_) | Callee::Construct { .. } | Callee::Runs(_) | Callee::Code(_) => return None,
                 Callee::Function { local: Some(sid), member_of: None, .. } => {
                     let own = WitnessAttachment::SymbolEffects(*sid);
                     if bag.iter_attachment(&own).any(|w| matches!(w.payload, WitnessPayload::Gated { .. })) && want == EndsAsk::Ends {
@@ -11807,7 +12028,7 @@ fn waits_on(bag: &WitnessBag, ctx: &BagContext, reads: &super::EdgeReads, call: 
                     receivers.push((r, at));
                     callees.push(format!("{callee:?}"));
                 }
-                Callee::Method { .. } | Callee::Package { .. } | Callee::Function { .. } => callees.push(format!("{callee:?}")),
+                Callee::Method { .. } | Callee::Package { .. } | Callee::Bare { .. } | Callee::Function { .. } => callees.push(format!("{callee:?}")),
             }
         }
         seen.push(c);
@@ -11844,31 +12065,37 @@ fn held_under(under: super::solver::engine::Question, back: super::reducers::Pas
     mint_ask(under, None, back, ArgCount::NoCall, no_call, Some(super::solver::engine::outside()), value)
 }
 
-/// Hold what `out` gained since `stood`, from the `i`-th witness, under the
-/// calls `on` that witness waits on: nothing where it waits on none.
-fn hold_since(q: &ReducerQuery, out: &mut [Witness], stood: &mut usize, on: Option<&Calls>, i: usize) {
+/// Hold what `out` gained since `stood`, from the `i`-th witness, `under`
+/// what that witness stands under: nothing where that is nothing.
+fn hold_since(q: &ReducerQuery, out: &mut [Witness], stood: &mut usize, under: Option<&StandsUnder>, i: usize) {
     let from = std::mem::replace(stood, out.len());
-    let Some(on) = on.filter(|on| !on.is_empty()) else { return };
-    let (Some(ctx), Some(reads)) = (q.context, q.context.and_then(|c| c.index.left_open())) else { return };
+    let Some(under) = under.filter(|under| !under.is_empty()) else { return };
+    let open = q.context.and_then(|ctx| Some((ctx, ctx.index.left_open()?)));
+    let hold = |w: &mut Witness, value: Option<InferredType>| {
+        w.payload = WitnessPayload::InferredType(BagType(under.clone().held(value).expect("a held value")));
+    };
     for w in &mut out[from..] {
         match &w.payload {
             WitnessPayload::InferredType(BagType(t)) => {
-                w.payload = WitnessPayload::InferredType(BagType(held_if(on.clone(), Default::default(), Some(t.clone())).expect("a held value")));
+                let t = t.clone();
+                hold(w, Some(t));
             }
             // An arm nothing types: held with no value.
-            WitnessPayload::Fact { family, .. } if family == super::tags::FACT_UNTYPED_ARM => {
-                w.payload = WitnessPayload::InferredType(BagType(held_if(on.clone(), Default::default(), None).expect("a held value")));
-            }
+            WitnessPayload::Fact { family, .. } if family == super::tags::FACT_UNTYPED_ARM => hold(w, None),
+            WitnessPayload::Fact { family, .. } if family == super::tags::FACT_UNDEF_ARM && !under.tests.is_empty() => hold(w, Some(InferredType::Undef)),
+            _ if under.calls.is_empty() => {}
             // What is gated by it is held under what it waits on (`part_waits`).
             WitnessPayload::Effect(_) if matches!(q.attachment, WitnessAttachment::ComesOut(_)) => {}
             WitnessPayload::Effect(e) => {
+                let Some((ctx, reads)) = open else { continue };
                 let of = match q.attachment {
                     WitnessAttachment::SymbolEffects(sid) => sub_name(ctx, *sid),
                     other => format!("{other:?}"),
                 };
-                reads.ends.borrow_mut().extend(Vec::from(on.clone()).into_iter().map(|n| (format!("{of} {i} {e:?}"), n)));
+                reads.ends.borrow_mut().extend(Vec::from(under.calls.clone()).into_iter().map(|n| (format!("{of} {i} {e:?}"), n)));
             }
             _ => {
+                let Some((_, reads)) = open else { continue };
                 crate::util::ghost_stats::count("edge.wait_unsaid");
                 reads.unsaid.set(true);
             }
@@ -11899,7 +12126,7 @@ fn hold_exit(
 /// makes of the key (`AskCall::otherwise`).
 fn asks_itself(t: &InferredType, q: &ReducerQuery) -> Option<Option<InferredType>> {
     use super::solver::engine as eng;
-    let asked = t.passes_named().into_iter().next().filter(|_| t.is_unsolved_name()).and_then(eng::aux_of)?;
+    let asked = t.passes_named().into_iter().next().filter(|_| t.is_pending()).and_then(eng::aux_of)?;
     let eng::AuxOp::Ask(ask) = &asked.op else { return None };
     let as_passed = (!ask.on_receiver || asked.base == eng::free(0)) && ask.args.iter().zip(1..).all(|(a, k)| *a == eng::free(k));
     let own = ask.question == question_of(q.attachment, q) && as_passed;

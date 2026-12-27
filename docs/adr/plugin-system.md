@@ -127,6 +127,15 @@ application and surfaces as the LSP diagnostic source
 blob like any other plugin fact, so workspace `--check` sees plugin lints
 on cached files with no publish-path special-casing.
 
+A diagnostic's `code` is a name from the plugin's `checks()` manifest. An
+ignore comment names checks (`ignore-comments.md`), and it can be told from a
+typo only if every name is known before anything is found. The list is
+checked where each fact is in hand: a name of core's, or one no comment can
+write, in the manifest's own decode; one another plugin has, at `register`; a
+code that is not listed, where the emission is decoded. The first plugin to
+list a name keeps it: bundled ones first, then each directory's in name order.
+Two plugins with one `id` count as one.
+
 ### Presentation: the outline name leads with the registering verb
 
 A plugin-made symbol is listed as `verb name` — `helper current_user`,
@@ -304,10 +313,11 @@ Plugins synthesize callables (`mojo-helpers` for `$app->helper(name => sub
 { ... })`, similar shapes elsewhere) whose return type lives inside the
 callback. The plugin names the callback VALUE by its span
 (`callable: cb.span`) and the builder pushes
-`Symbol(sid) → Invoke{ callee: Value(Expr(span)) }`: at query time the
+`Symbol(sid) → Invoke{ callee: Runs(Expr(span)) }`: at query time the
 registry reads what the value holds — an anonymous sub written in place, a
 variable bound to one, a `\&Foo::bar` reference — and the method returns
-what calling it returns. Nothing about the value is typed at build. The same
+what it returns for the call the method got, receiver and arguments as
+passed. Nothing about the value is typed at build. The same
 span says whose keys the method's named inputs are: where the value is an
 anonymous sub as written, its keys become the method's.
 

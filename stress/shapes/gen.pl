@@ -184,12 +184,14 @@ for my $n (1000, 4000) {
         "def args(x):\n    h(" . $each->(', ', sub { 'g(x)' }) . ")\n",
         "def params(" . $each->(', ', sub { "p$_[0]" }) . "):\n    pass\n",
         "def joined(x):\n    s = 1 + " . $each->(' + ', sub { 'x' }) . "\n    return s\n",
+        "def summed(x):\n    s = 1 + " . $each->(' + ', sub { 'g(x)' }) . "\n    return s\n",
         "def arms(x):\n    if x == 0:\n        return 0\n" . $each->('', sub { "    elif x == $_[0]:\n        return $_[0]\n" }),
         "class Methods:\n" . $each->('', sub { "    def m$_[0](self):\n        return 1\n" }),
         $each->('', sub { "\@decorated\n" }) . "def last():\n    pass\n"));
     emit_as("LongCpp$n.cpp", join('',
         "int g(int);\nvoid args(int x) { h(" . $each->(', ', sub { 'g(x)' }) . "); }\n",
         "int joined(int x) { int s = " . $each->(' + ', sub { 'x' }) . "; return s; }\n",
+        "int summed(int x) { int s = " . $each->(' + ', sub { 'g(x)' }) . "; return s; }\n",
         "int leaves(int x) {\n" . $each->('', sub { "    if (x == $_[0]) return $_[0];\n" }) . "    return 0;\n}\n"));
 }
 
@@ -255,6 +257,36 @@ for my $n (16, 128) {
 for my $n (1000, 4000) {
     my $calls = join '', map { "\n    ->where('col$_', 'value$_')" } 1 .. $n;
     emit_as("LongChainPhp$n.php", "<?php\nfunction build(\$q) {\n    return \$q$calls;\n}\n");
+}
+
+# N modules in a directory that N scripts name with `use lib`: the directory
+# becomes known once, and its modules are looked at again once, not per script.
+{
+    my $n = 250;
+    mkdir $_ or die $! for "$lib/LibRoot", "$lib/LibRoot/old";
+    for my $i (1 .. $n) {
+        my %files = ("old/M$i.pm" => "package M$i;\nsub f { $i }\n1;\n", "s$i.pl" => "use lib 'lib/old';\nuse M$i;\nM${i}::f();\n");
+        for my $file (sort keys %files) {
+            open my $fh, '>', "$lib/LibRoot/$file" or die $!;
+            print $fh $files{$file};
+        }
+    }
+}
+
+# A field N methods write, read in another file by N calls that each pass an
+# object of a class of their own: what the field holds is one question, not one
+# for each thing passed.
+for my $n (16, 64) {
+    mkdir "$lib/FieldReads$n" or die $!;
+    my %files = (
+        'Item.pm' => "package Item;\nsub new { my (\$c, \$n) = \@_; return bless { n => \$n }, \$c }\nsub part { my (\$s) = \@_; return \$s }\n1;\n",
+        'Box.pm' => "package Box;\nsub new { return bless {}, shift }\n" . join('', map { "sub w$_ { my (\$s) = \@_; \$s->{k} = Item->new($_)->part; return }\n" } 1 .. $n) . "sub get { my (\$s, \$x) = \@_; return \$s->{k} }\n1;\n",
+        'calls.pl' => "use Box;\nuse Item;\n" . join('', map { "package A$_;\nsub new { return bless {}, shift }\n" } 1 .. $n) . "package main;\nmy \$b = Box->new;\n" . join('', map { "my \$v$_ = \$b->get(A$_->new);\n\$v$_->part;\n" } 1 .. $n),
+    );
+    for my $file (sort keys %files) {
+        open my $fh, '>', "$lib/FieldReads$n/$file" or die $!;
+        print $fh $files{$file};
+    }
 }
 
 # N labels in one sub, each jumped to, over N variables written past one of

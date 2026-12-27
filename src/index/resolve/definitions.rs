@@ -504,6 +504,20 @@ impl<'a> CandidateSet<'a> {
         out
     }
 
+    /// Where the files sharing its package declare the global `r` uses.
+    fn global_declarations(&self, r: &crate::model::file_analysis::Ref) -> Vec<RefLocation> {
+        let (Some(idx), Some(var)) = (self.idx(), r.resolved_symbol().map(|id| self.origin.symbol(id))) else { return Vec::new() };
+        let package = var.package.as_deref().unwrap_or(crate::model::conventions::PERL_ROOT_PACKAGE);
+        self.origin
+            .global_declared_in(r, Some(idx))
+            .iter()
+            .filter_map(|file| {
+                let span = idx.symbols_present(file).package_wide_declaration(package, &var.name)?.selection_span;
+                Some(RefLocation::at(FileKey::Path(file.path.clone()), span, AccessKind::Declaration))
+            })
+            .collect()
+    }
+
     /// Forward projection: goto-definition. Returns the winning path's
     /// location(s) — multi-location only for stacked handler registrations;
     /// the never-pruned ranked multi-def is the documented residual the
@@ -705,6 +719,15 @@ impl<'a> CandidateSet<'a> {
             }
         }
 
+        // A global another file declares for the package: this file's first
+        // use of it is no declaration.
+        if let Some(r) = analysis.ref_at(point) {
+            let declared = self.global_declarations(r);
+            if !declared.is_empty() {
+                return declared;
+            }
+        }
+
         // Local definition first — through the decl→def ranking, so a cursor
         // on (or a call resolving to) a bodiless prototype / extern decl
         // offers the bodied definition first, decl kept.
@@ -806,7 +829,7 @@ impl<'a> CandidateSet<'a> {
                     // `ScopedLookup` — the ONE visibility seam; Perl's own
                     // ranking tier plugs in there, never in a second filter
                     // here).
-                    if let Some(cached) = idx.candidate_defining_sub(pkg, bare) {
+                    if let Some(cached) = idx.candidate_defining_sub(&pkg, bare) {
                         if Url::from_file_path(&cached.path).is_ok() {
                             if let Some(line) = idx
                                 .symbols_present(&cached)
@@ -826,7 +849,7 @@ impl<'a> CandidateSet<'a> {
                     // Perl keeps the file-top fallback — landing on the
                     // `.pm` top is meaningful there.
                     if !self.pack {
-                        if let Some(cached) = idx.get_cached(pkg, Acquire::Land) {
+                        if let Some(cached) = idx.get_cached(&pkg, Acquire::Land) {
                             if Url::from_file_path(&cached.path).is_ok() {
                                 return vec![line_loc(cached.path.clone(), 0)];
                             }

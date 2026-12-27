@@ -20,6 +20,8 @@ clique	--check	hop.
 clique	--heatmap	hop.
 fold	--check	hop.
 fold	--equiv-dump	hop.
+fed-back	--check	work.steps
+fed-back	--check	work.bytes
 guarded-hash	--check	hop.
 guarded-scalar	--check	hop.
 key-ring	--check	work.steps
@@ -161,3 +163,4 @@ SlotElements	--check	focus.asked_size
 SlotElements	--check	work.steps
 ElementsPhp	--equiv-dump	focus.asked_size
 ElementsPhp	--equiv-dump	work.steps
+FieldReads	--check	work.steps

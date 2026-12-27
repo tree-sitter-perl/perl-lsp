@@ -39,8 +39,7 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
     // (python's `def f(o): return o.count` ends at `count`). `ref.type`
     // is exempt: one on the very token a kept def is named by is dropped
     // once the defs are settled (`drop_declarations`).
-    let inside_def = ref_kind != RefCap::Type && st.around(e).any(|a| st.minted[a].declares);
-    if inside_def {
+    if ref_kind != RefCap::Type && st.minted[ix].declares {
         return;
     }
     let ad = st.adorned;

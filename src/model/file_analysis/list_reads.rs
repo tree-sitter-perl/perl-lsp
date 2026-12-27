@@ -160,7 +160,7 @@ impl InferredType {
         };
         let unset = || match (needs.undef, needs.rep) {
             (UndefAtUse::Vivifies, RefRep::Hash) => T::HashWithKeys { keys: SharedKeys::in_order(vec![]), rest: None, form: ListForm::Ref },
-            (UndefAtUse::Vivifies, RefRep::Array) => T::Sequence(Seq::new(vec![], vec![], vec![], ListForm::Ref)),
+            (UndefAtUse::Vivifies, RefRep::Array) => T::Sequence(Seq::new(vec![], vec![], ListForm::Ref)),
             (UndefAtUse::Vivifies, RefRep::Code) | (UndefAtUse::Fails, _) => T::Never,
             (UndefAtUse::Stays, _) => T::Undef,
         };

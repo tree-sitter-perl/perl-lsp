@@ -399,12 +399,15 @@ impl Declared {
 
 impl CallSite {
     fn in_scope(&self, target: &TargetRef, scope: Option<&str>) -> bool {
+        // A free name lands in a namespace. One that lands on a method's local
+        // carries the method's class, and is no use of a member of it.
+        if let Some(landed) = &self.landed {
+            let member = matches!(target.kind, TargetKind::Method { .. }) || target.method_classes.contains(landed);
+            return !member && landed == scope.unwrap_or_default();
+        }
         // Under Hierarchy a call into ANY family class matches; Dispatch
         // keeps the strict single scope.
         let in_family = |c: &str| target.scope == OverrideScope::Hierarchy && target.method_classes.contains(c);
-        if let Some(landed) = &self.landed {
-            return landed == scope.unwrap_or_default() || in_family(landed);
-        }
         // Relative lookup is for namespace-scoped subs only: a Method
         // target's scope is a CLASS, which an unqualified call can't look
         // into from outside.
@@ -562,6 +565,7 @@ impl Site {
 struct SiteReader<'a> {
     analysis: &'a FileAnalysis,
     index: Option<&'a dyn CrossFileLookup>,
+    callees: &'a CalleeScope<'a>,
     asked: &'a Asked,
     file: u32,
     /// The rename chain of each class a receiver may be, for the name and
@@ -574,10 +578,11 @@ struct SiteReader<'a> {
 }
 
 impl<'a> SiteReader<'a> {
-    fn new(analysis: &'a FileAnalysis, index: Option<&'a dyn CrossFileLookup>, asked: &'a Asked, file: u32) -> Self {
+    fn new(analysis: &'a FileAnalysis, callees: &'a CalleeScope<'a>, asked: &'a Asked, file: u32) -> Self {
         SiteReader {
             analysis,
-            index,
+            index: callees.index,
+            callees,
             asked,
             file,
             chains: HashMap::new(),
@@ -806,22 +811,21 @@ impl<'a> SiteReader<'a> {
         if !named && class.is_none() && constructs.is_none() {
             return None;
         }
-        let pinned = r.resolved_package().map(str::to_string);
+        let is_pinned = r.resolved_package().is_some();
+        let callees = || self.callees.of(analysis);
         // A use-map language's bare name resolves by the one ladder goto-def
         // walks: the namespace it lands in, not the one it is written in.
-        let landed = (pinned.is_none() && named && analysis.names().use_map_sep().is_some())
+        let landed = (!is_pinned && named && analysis.names().use_map_sep().is_some())
             .then(|| analysis.free_name_declared(r, index))
             .flatten()
             .map(|q| q.namespace);
-        let is_pinned = pinned.is_some();
         // A bare imported call the single-file walk couldn't pin
         // (`use Bank;` auto-imports `@EXPORT`) is re-derived here; a plain
         // call inside `namespace fmt` looks up fmt's.
-        let package = pinned.or_else(|| {
-            (named && landed.is_none())
-                .then(|| analysis.deferred_call_package(r, index).or_else(|| self.relative.then(|| analysis.enclosing_package_of(&r.span)).flatten()))
-                .flatten()
-        });
+        let package = (is_pinned || named && landed.is_none())
+            .then(|| analysis.call_package(r, callees()).map(std::borrow::Cow::into_owned))
+            .flatten()
+            .or_else(|| (!is_pinned && named && landed.is_none() && self.relative).then(|| analysis.enclosing_package_of(&r.span)).flatten());
         // Inline-namespace transparency, BOTH directions: `absl::X` keys on
         // the transparent parent while the def sits under an inline child,
         // and an unqualified use in the child names a def attributed to the
@@ -850,13 +854,34 @@ fn inline_neighbours(analysis: &FileAnalysis, package: &str) -> Vec<String> {
     out.into_iter().collect()
 }
 
+/// What says whose sub a file's calls name: that depends on what the file
+/// runs with (its `main`, the packages it joins, what they import), so it is
+/// asked in the file's own scope, made for the first call that asks.
+struct CalleeScope<'a> {
+    index: Option<&'a dyn CrossFileLookup>,
+    /// The file, where `index` is not in its scope already.
+    unscoped: Option<&'a CanonicalPath>,
+    scope: std::cell::OnceCell<Option<crate::model::file_analysis::ScopedLookup<'a>>>,
+}
+
+impl<'a> CalleeScope<'a> {
+    fn new(index: Option<&'a dyn CrossFileLookup>, unscoped: Option<&'a CanonicalPath>) -> Self {
+        CalleeScope { index, unscoped, scope: Default::default() }
+    }
+
+    fn of(&self, analysis: &FileAnalysis) -> Option<&dyn CrossFileLookup> {
+        let scope = self.scope.get_or_init(|| Some(super::matching_scope(self.index?, analysis, self.unscoped?)));
+        scope.as_ref().map(|s| s as &dyn CrossFileLookup).or(self.index)
+    }
+}
+
 /// The scope a pack file's names are matched under (`matching_scope`), or its
 /// `o->op_type` types against a globally arbitrary same-named candidate and
 /// the site silently drops out.
 /// TODO(perl-scanned-scope): a scanned Perl file stays on the plain index
-/// although the set scopes a Perl ORIGIN by its search path; aligning the two
-/// changes Perl reference answers and costs a scope per scanned file, so it
-/// lands as its own measured change.
+/// although the set scopes a Perl ORIGIN by its search path, except for whose
+/// sub its calls name ([`CalleeScope`]); aligning the rest changes Perl
+/// reference answers, so it lands as its own measured change.
 pub(super) fn scanned_file_scope<'a>(
     module_index: Option<&'a dyn CrossFileLookup>,
     analysis: &FileAnalysis,
@@ -934,9 +959,10 @@ impl NameSites {
         let index = scoped.as_ref().map(|s| s as &dyn CrossFileLookup).or(module_index);
         // The sites of one file share most of what types their receivers.
         let _pass = view.query_pass(index);
+        let callees = CalleeScope::new(index, scoped.is_none().then_some(&file.path));
         let before = self.sites.len();
         for asked in asked {
-            let mut reader = SiteReader::new(view, index, asked, id);
+            let mut reader = SiteReader::new(view, &callees, asked, id);
             let mut sites = Vec::new();
             if asked.declares(view.names()) {
                 reader.declarations(&mut sites);
@@ -1012,6 +1038,6 @@ pub(super) fn declares(target: &TargetRef, lane: Lane, analysis: &FileAnalysis, 
         lane,
     };
     let mut sites = Vec::new();
-    SiteReader::new(analysis, module_index, &asked, 0).declarations(&mut sites);
+    SiteReader::new(analysis, &CalleeScope::new(module_index, None), &asked, 0).declarations(&mut sites);
     sites.iter().any(|s| matches!(&s.fact, Fact::Declares(d) if d.declares(target)))
 }

@@ -17,7 +17,7 @@ reads it, through `join_all` / `join_return_arms`. It is total:
   (`join(Never, T) = T`)
 - an `Undef` or `Optional` arm makes the result `Optional<the rest>`
 - otherwise each arm folds into an arm it joins precisely with
-  (`join_precise`: a class into its ancestor, an object over a hash
+  (`Core::precise`: a class into its ancestor, an object over a hash
   shape, keyed hashes merged, hash/array shapes coarsened,
   `Bool` into `Numeric`), and the rest stand side by side as a union
 
@@ -133,7 +133,7 @@ where it is decided.
 The join is idempotent, commutative and associative, and what it answers
 absorbs what went in (`join(join(a, b), a) = join(a, b)`): the answer is a
 function of the SET of values, so a fold over callers in path order, one
-over arms in source order and one over a graph's node ids agree, and two
+over arms in source order and one over a store's cells agree, and two
 spellings of one type serialize to the same bytes (the engine hashes
 bincode bytes; there is no `HashSet` in the type).
 `file_analysis/join_law_tests.rs` holds it to the laws over generated
@@ -149,8 +149,7 @@ One gap is named there: a recursion can come back opened one level
 
 Where a list is a map (`ListIntoMap`), a map's rest that takes numbers
 takes in every numbered key that may be missing, and any past the ones a
-computed list keeps (`Core::keys_beside_rest`, and the same rule on the
-values in `value/join.rs`). Two lists that merge forget their positions past
+computed list keeps (`Core::keys_beside_rest`). Two lists that merge forget their positions past
 the shorter one, so a map that kept such a position would answer by whether
 the lists met each other before they met it. A key the rest does not take
 says nothing of the rest's values: `['k' => 1]` beside a built list of
@@ -165,12 +164,12 @@ The cap is no part of the join. A union cut to `Unknown` half way through a
 fold has forgotten arms a later value would have absorbed (`A1|A2|Int|Str|
 Regexp` is over the cap; with their parent `Base` it is `Base|Int|Str|
 Regexp`), so no capped join is associative. The join is exact at every depth
-and its answer is widened once, when the outermost join returns
-(`as_one_join`, `InferredType::widened`): every union wider than the cap,
-wherever it lies in the value. A step answered by the value store is a step
-like any other, so the store caps only a join nothing stands around. Whatever
+and its answer is widened once, when the whole is joined: every union wider
+than the cap, wherever it lies in the value. A caller that joins a part of
+what it will answer asks for it with no cap (`join_step`, `join_part`) and
+caps the whole (`joined_whole`). Whatever
 joins more than two values to one answer (`join_all`, a list's slots merged, a
-graph node's members) is one join, so the same values widen to the same answer
+cell's members) is one join, so the same values widen to the same answer
 in any order. A widened answer joined again is a new join: `join(join(a, b),
 c)` and `join(a, join(b, c))` may differ where one of them crossed the cap.
 
@@ -196,11 +195,10 @@ A class takes in another only where the order goes one way
 (`Ancestry::is_under`): two classes that inherit from each other stay two
 arms, or the join would keep whichever it met last.
 
-Inside one outermost join, a pair of shared parts is joined once: two
-keyed shapes or two lists that meet the same pair of shared part lists
-again take the first answer (`SharedJoins`). A recursion's values share
-their parts, so without that a join walks every path through them, and
-a path count grows with each level the values hold.
+Two parts that meet again take the first answer: a join of two cells is
+itself a cell, named by the pair. A recursion's values share their parts,
+so without that a join walks every path through them, and a path count
+grows with each level the values hold.
 
 Past the cap, the sequence arms of one list form merge structurally into
 one (`sequence-types.md`); a union still too wide is `Unknown`.
