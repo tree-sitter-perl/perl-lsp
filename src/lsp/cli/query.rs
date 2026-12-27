@@ -1463,6 +1463,10 @@ pub(crate) fn cli_dump_package(root: &str, package_name: &str) {
         file_analysis::CrossFileLookup::whole_present(&module_index, &cached)
     });
 
+    // The dump's answer memo, as `Backend::run_query` opens one: it asks a
+    // variable at each of its writes, which one loop may hold all of.
+    let _answers = crate::model::witnesses::FoldMemoScope::for_request(&module_index);
+
     // Collect subs/methods declared inside this package.
     let mut subs: Vec<&file_analysis::Symbol> = analysis
         .symbols()

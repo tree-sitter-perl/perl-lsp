@@ -133,7 +133,11 @@ fn arm_key_cmp_is_key_order() {
     use crate::solver::graph::{Arm, Slot};
     use crate::solver::value::ObjectOf;
     let s = |n| Slot { n };
-    let keys = |ks: &[&str]| ks.iter().map(|k| (crate::solver::graph::Name::from(*k), s(1))).collect::<Vec<_>>();
+    let keys = |ks: &[&str]| {
+        let mut ks: Vec<_> = ks.iter().map(|k| (crate::solver::graph::Name::from(*k), s(1))).collect();
+        ks.sort_by(|a, b| <(crate::solver::graph::Name, Slot) as crate::solver::keyed::Keyed>::order(&a.0, &b.0));
+        crate::solver::graph::Keys::new(ks)
+    };
     let mut arms = vec![
         Arm::Atom("Numeric".into()), Arm::Atom("HashRef".into()), Arm::Atom("{\"x\":1}".into()), Arm::Class(ObjectOf::or_below("Foo")), Arm::Class(ObjectOf::or_below("Bar::Baz")), Arm::Class(ObjectOf::exactly("Foo")),
         Arm::Hash { form: 0, keys: keys(&[]), rest: None }, Arm::Hash { form: 0, keys: keys(&["a"]), rest: None },
