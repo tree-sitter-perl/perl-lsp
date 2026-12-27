@@ -961,7 +961,7 @@ fn a_foreach_continue_block_is_the_loops_step() {
     let fa = build_fa("sub f {\nmy $y = 1;\nfor my $x (1, 2) {\n$y;\n$y = {}; next if $x; $y = [];\n} continue {\n$y;\n$y = 'a';\n}\n$y;\n}\n");
     let at = |row| crate::model::file_analysis::format_inferred_type(&fa.inferred_type_via_bag("$y", Point::new(row, 0)).unwrap());
     assert_eq!(at(3), "Numeric|'a'", "a pass starts from the entry or the last step");
-    assert_eq!(at(6), "HashRef|Sequence<>", "the step starts from the body's end or the `next`");
+    assert_eq!(at(6), "ArrayRef|HashRef", "the step starts from the body's end or the `next`");
     assert_eq!(at(9), "Numeric|'a'", "past the loop");
 }
 
@@ -977,7 +977,7 @@ fn a_loops_own_variable_reaches_its_continue_block() {
         let other = read("$q").resolved_symbol().map(|s| fa.symbol(s).span.start.row);
         assert_ne!(other, Some(2), "{head}: `my $q` is the body's own");
         let t = crate::model::file_analysis::format_inferred_type(&fa.inferred_type_via_bag("$x", Point::new(3, 0)).unwrap());
-        assert_eq!(t, "HashRef|Sequence<>", "{head}");
+        assert_eq!(t, "ArrayRef|HashRef", "{head}");
     }
 }
 
