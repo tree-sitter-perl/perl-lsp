@@ -10027,18 +10027,18 @@ impl ReducerRegistry {
                 arity = arity.after_first();
             }
         }
-        let arg_types = args.clone();
+        let this = self_receiver(recv.clone(), q.context);
         let sub_q = q.derive(&target)
             .with_arity(arity)
             .handed(demand)
-            .with_receiver(self_receiver(recv.clone(), q.context))
-            .with_args(CallArgs::passed_args(args, arity));
+            .with_receiver(this.clone())
+            .with_args(CallArgs::passed_args(args.clone().on(&recv, &this), arity));
         let found = match &*self.query_rec(bag, &sub_q, state) {
             ReducedValue::Type(t) => Some(t.clone()),
             ReducedValue::Effects(_) | ReducedValue::None => None,
         };
         let found = found.or_else(|| recv.as_ref()?.as_parametric()?.method_returns(method.as_deref()?));
-        found.map(|t| settle_self(t, &recv, &arg_types, class_order(q)))
+        found.map(|t| settle_self(t, &recv, &args, class_order(q)))
     }
 
     /// An object that may be of any class below the one it names
