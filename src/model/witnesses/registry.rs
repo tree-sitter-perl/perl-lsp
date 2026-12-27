@@ -5418,6 +5418,12 @@ impl ReducerRegistry {
                 None => held,
             }));
         }
+        self.query_rec_here(bag, q, state)
+    }
+
+    /// `query_rec` of a question this run answers itself, another key's
+    /// (`another_key`) or not. What it asks in turn is held as ever.
+    fn query_rec_here(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState) -> std::sync::Arc<ReducedValue> {
         // A call's arguments belong to the callable the call reaches
         // (`CallArgs::entering`).
         // The entered query is another value, so `q`'s own effect frame
@@ -7862,7 +7868,9 @@ impl ReducerRegistry {
         let space = super::reducers::member_spaces(q).values;
         let slot = |state: &mut QueryState, name: &str| {
             let att = WitnessAttachment::holds_of(home.clone(), space, name.to_string());
-            let read = self.query_rec(bag, &q.derive(&att).with_args(q.args().clone()), state);
+            // Under this call: the slot's own row is read in no call, where
+            // what this body writes to it is anything at all.
+            let read = self.query_rec_here(bag, &q.derive(&att).with_args(q.args().clone()), state);
             match &*read {
                 ReducedValue::Type(t) => Some(t.clone()),
                 ReducedValue::Effects(_) | ReducedValue::None => None,

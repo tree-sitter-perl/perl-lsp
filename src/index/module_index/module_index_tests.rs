@@ -4216,8 +4216,8 @@ fn a_declared_answer_over_the_receiver_answers_with_rows_on() {
         }
         if rows {
             let kept = kept.lock().unwrap();
-            let of_rs: Vec<&StoredRow> = kept.iter().filter(|((p, _), _)| p.as_path() == &*rs.path).map(|(_, (_, r))| r).collect();
-            assert!(!of_rs.is_empty() && of_rs.iter().all(|r| matches!(r, StoredRow::System(_))), "the resultset's rows are equations: {of_rs:?}");
+            let of_rs: Vec<&StoredRow> = kept.iter().filter(|((p, k), _)| p.as_path() == &*rs.path && k.windows(3).any(|w| w == b"all")).map(|(_, (_, r))| r).collect();
+            assert!(matches!(of_rs[..], [StoredRow::System(_)]), "the row of `all` is an equation: {of_rs:?}");
         }
     }
 }
