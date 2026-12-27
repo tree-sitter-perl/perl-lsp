@@ -233,10 +233,10 @@ fn does_not_hold() {
     }
 }
 
-// ---- the engine's types and the solver's TYPEs are one spelling ----
+// ---- a value held in the solver's cells reads back as itself ----
 #[test]
-fn engine_types_round_trip_through_the_solver() {
-    use crate::model::file_analysis::InferredType;
+fn a_value_reads_back_from_its_cells_as_itself() {
+    use crate::model::file_analysis::{EngineKinds, InferredType};
     for j in [
         r#""Numeric""#,
         r#"{"Hopefully":"Unknown"}"#,
@@ -246,10 +246,13 @@ fn engine_types_round_trip_through_the_solver() {
         // a class and a key named like the solver's top keep their names
         r#"{"ClassName":"Top"}"#,
         r#"{"HashWithKeys":{"form":0,"keys":{"Def":[["Top","Numeric"]]},"rest":null}}"#,
+        // a tree whose nodes hold lists of nodes, met first at the list
+        r#"{"HashWithKeys":{"form":0,"keys":{"Def":[["kids",{"Hopefully":{"Rec":{"defs":{"Def":[{"HashWithKeys":{"form":0,"keys":{"Def":[["kids",{"Hopefully":{"RecVar":1}}],["leaf","Numeric"]]},"rest":null}},{"Sequence":{"form":0,"rest":1,"slots":{"Def":[{"RecVar":0}]}}}]},"names":null,"root":1}}}],["leaf","Numeric"]]},"rest":null}}"#,
     ] {
         let t: InferredType = serde_json::from_str(j).unwrap();
-        let back = ty::Ty::of_inferred(&t).and_then(|x| x.to_inferred());
-        assert_eq!(back.as_ref(), Some(&t), "{j}");
+        let mut s = graph::Store::new(&SOLVER_RULES);
+        let n = s.from_ty(&ty::Ty::parse(&serde_json::from_str(j).unwrap()).unwrap());
+        assert_eq!(s.read_back::<EngineKinds>(&[n], &[None], &[], None), [Some(t)], "{j}");
     }
 }
 #[test]
