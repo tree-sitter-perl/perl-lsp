@@ -115,8 +115,8 @@ impl FileAnalysis {
         use crate::model::witnesses::{BagType, WitnessAttachment, WitnessPayload};
         let arms: Vec<InferredType> = self
             .witnesses
-            .for_attachment(&WitnessAttachment::SymbolReturnArm(sym))
-            .iter()
+            .return_arms(sym)
+            .into_iter()
             .filter_map(|w| match w.payload.written() {
                 WitnessPayload::InferredType(BagType(t)) => Some(t.clone()),
                 WitnessPayload::Edge(WitnessAttachment::Expr(span)) => self.expr_type_whole(*span, module_index),
@@ -380,7 +380,7 @@ struct TypeRender<'v> {
 /// Written slots, then any number of values nothing types: a tuple code
 /// out of sight may have added to.
 fn open_tuple(seq: &super::Seq) -> bool {
-    !seq.prefix().is_empty() && seq.suffix().is_empty() && matches!(seq.rest(), [one] if matches!(*one.term(), InferredType::Unknown))
+    !seq.prefix().is_empty() && matches!(seq.rest(), [one] if matches!(*one.term(), InferredType::Unknown))
 }
 
 /// A shared list's key in the tables: no recursion has this many shapes.
@@ -429,7 +429,7 @@ impl<'v> TypeRender<'v> {
     /// The language's spelling for a container a type is, when it has one.
     fn carrier_of(&self, ty: &InferredType) -> Option<(CarrierKind, CarrierSpelling)> {
         let kind = match ty {
-            InferredType::Sequence(seq) if seq.prefix().is_empty() && seq.suffix().is_empty() && seq.rest().len() == 1 => {
+            InferredType::Sequence(seq) if seq.prefix().is_empty() && seq.rest().len() == 1 => {
                 CarrierKind::List
             }
             InferredType::Sequence(seq) if seq.rest().is_empty() || open_tuple(seq) => CarrierKind::Tuple,
@@ -786,13 +786,8 @@ fn holds_list(t: &InferredType) -> bool {
     t.any_node(&mut |t| matches!(t, InferredType::HashWithKeys { .. } | InferredType::Sequence(_)))
 }
 
-pub(super) fn format_parametric_type(p: &ParametricType) -> String {
-    parametric_label(p, &EngineWords).to_string()
-}
-
 /// Presentation keeps the args (`b: Box<Widget>`) even though dispatch
-/// projects the base; the args render through the same vocabulary. The
-/// dispatch KEY is `exact_spelling`, which never takes a vocabulary.
+/// projects the base; the args render through the same vocabulary.
 fn parametric_label(p: &ParametricType, vocab: TypeVocab) -> TypeLabel {
     match p {
         ParametricType::ResultSet { base, row } => {

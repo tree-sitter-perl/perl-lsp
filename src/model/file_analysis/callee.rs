@@ -212,6 +212,9 @@ impl FileAnalysis {
         if let Some(held) = self.held_callee(call, index) {
             return Some(held);
         }
+        if let Some(sub) = call.held_sub() {
+            return Some(self.callee_here(self.symbol(sub)));
+        }
         if let Some(class) = self.class_named_by_call(call, index) {
             return self.constructor_callee(&class, index);
         }
@@ -247,6 +250,9 @@ impl FileAnalysis {
         }
         if let Some(package) = call.resolved_package() {
             return Some(self.packaged_callee(package, name, index));
+        }
+        if let Some((package, declared)) = self.package_callable(name, call.span.start, index) {
+            return Some(self.packaged_callee(&package, &declared, index));
         }
         Some(Callee { input: HashKeyOwner::named_input(None, name), at: None, receiver: None })
     }
@@ -290,7 +296,7 @@ impl FileAnalysis {
     fn held_callee(&self, call: &Ref, index: Option<&dyn CrossFileLookup>) -> Option<Callee> {
         let held = self.variable_top(&call.target_name, crate::model::witnesses::ReadPoint::position(call.span.start), index)?;
         match held.held_callable()? {
-            HeldCallable::Symbol(sid) => Some(self.callee_here(self.symbol(sid))),
+            HeldCallable::Written(held) => Some(self.callee_here(self.symbol(self.witnesses.here(held)?))),
             HeldCallable::Named { package, name } => Some(self.packaged_callee(package, name, index)),
         }
     }
@@ -462,7 +468,7 @@ impl FileAnalysis {
 
     /// The module a bare call of `name` at `at` imports it from, and the
     /// name it is declared under there: the package's own `use`s, later
-    /// wins, each binding what `imported_names` says it binds (a bare
+    /// wins, each binding what `ScopedImport::binds` says (a bare
     /// `use M` its exports, a `-as` rename its local name to the remote
     /// one). A split exporter's surface lives across its candidates. A
     /// keyword the `use` installed is declared nowhere, so it answers none.
@@ -473,6 +479,40 @@ impl FileAnalysis {
             }
             import.binds_through(name, index).map(|remote| (import.module_name.clone(), remote))
         })
+    }
+
+    /// What the package a bare call at `at` is written in gives `name`,
+    /// whichever files fill it: its own declaration, else what another file
+    /// of it imports. The package that declares it, and the name there.
+    pub(crate) fn package_callable(&self, name: &str, at: Point, index: Option<&dyn CrossFileLookup>) -> Option<(String, String)> {
+        // The namespace a free name binds in, never an enclosing class: a
+        // bare call in a method body names no method.
+        let package = self.import_scope_at(at).package();
+        if package.is_empty() {
+            return None;
+        }
+        if self.declares_callable(package, name, index) {
+            return Some((package.to_string(), name.to_string()));
+        }
+        // A keyword has no sub behind it for the call to reach.
+        index?.imported_elsewhere(package, name).filter(|s| !s.keyword).map(|s| (s.module, s.remote))
+    }
+
+    /// The `use` at `at` that explains `name`: the last one that brings it,
+    /// as Perl lets a later import replace an earlier, else one whose module
+    /// exports it and that leaves it out. With it, the name the module
+    /// declares it under.
+    pub fn import_of(&self, name: &str, at: Point, index: &dyn CrossFileLookup) -> Option<(ScopedImport<'_>, String, ImportResolution)> {
+        let mut listed = None;
+        for import in self.imports.in_scope(self.import_scope_at(at)).rev() {
+            let exports = index.exports_of(&import.module_name);
+            match import.resolve(name, exports.as_deref()) {
+                Some((ImportResolution::Brought, remote)) => return Some((import, remote.to_string(), ImportResolution::Brought)),
+                Some((verdict, remote)) => listed = Some((import, remote.to_string(), verdict)),
+                None => {}
+            }
+        }
+        listed
     }
 
     /// The kind `r` is read as where calls are asked for: a bare word that
@@ -517,7 +557,9 @@ impl FileAnalysis {
             return true;
         }
         let package = scope.package();
-        !package.is_empty() && self.declares_callable_before(package, name, at, index)
+        !package.is_empty()
+            && (self.declares_callable_before(package, name, at, index)
+                || index.is_some_and(|idx| idx.imported_elsewhere(package, name).is_some()))
     }
 
     /// Whether `package` declares a callable `name` that a bare word at `at`
@@ -535,7 +577,7 @@ impl FileAnalysis {
     /// Whether `package` declares a callable `name`, here or in a file the
     /// index holds.
     pub(super) fn declares_callable(&self, package: &str, name: &str, index: Option<&dyn CrossFileLookup>) -> bool {
-        self.packaged_callee(package, name, index).at.is_some()
+        self.symbols.callables_in(name, Some(package)).next().is_some() || index.is_some_and(|idx| !idx.declaring_files(package, name).is_empty())
     }
 }
 

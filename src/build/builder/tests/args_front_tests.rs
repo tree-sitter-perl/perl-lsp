@@ -149,8 +149,8 @@ fn a_count_test_after_a_splice_counts_what_it_took() {
 }
 
 #[test]
-fn a_count_test_after_a_splice_past_the_front_counts_what_it_took() {
-    assert_eq!(guarded("my $self = shift; splice @_, 1, 1", "1, 2").as_deref(), Some("'s'"));
+fn a_count_test_after_a_splice_past_the_front_may_go_either_way() {
+    assert_eq!(guarded("my $self = shift; splice @_, 1, 1", "1, 2").as_deref(), Some("Dur|'s'"));
 }
 
 #[test]

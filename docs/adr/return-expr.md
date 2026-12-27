@@ -104,6 +104,9 @@ path.
 
 ### `UnionOnArgs` picks by the call's count, joining the arms it may take
 
+A `UnionOnArgs` is a declaration: a plugin's or a generated accessor's. A
+sub the file writes out states its own ways out instead (§Counts).
+
 `ArgCount` says how many values the asking call passes: `Exactly(n)`,
 `AtLeast(n)` past a list nothing measured (`f(1, @_)` is at least one), or
 `NoCall`. The last two are different questions. A call of unknown count may
@@ -209,8 +212,13 @@ guaranteeing the anon symbol exists when consumers read its
 `return_edge`.
 
 This collapses a third shape into the same attachment family.
-Anon-closures with arity arms dispatch through their `Symbol`
+Anon-closures whose returns count `@_` answer through their `Symbol`
 edge exactly like named subs.
+
+A value travels to other files and a `SymbolId` counts within one, so
+the value holds the sub as `HeldSub`: the id with a mark of the file's
+source. Only that file's bag hands the id out (`WitnessBag::here`);
+in any other file, calling the value has no known type.
 
 ## One evaluator across every call shape
 
@@ -219,11 +227,10 @@ A parametric flavor's projections are a property of the type:
 `find`/`first`/… → its row) at the call, with the receiver's full type,
 when `Member{base, method}` declares nothing — never a witness a file
 emits, so a file with no `resultset('X')` of its own still types
-`$rs->first`. Arity dispatch is `ReturnExpr::UnionOnArgs` evaluated by
-`ReturnExprReducer` (`witnesses.rs`), which runs before `SubReturnReducer`
-— the latter claims only a plain `Symbol + InferredType` attachment.
-Walk time only classifies `ArityBranch`; types come from arm-fold at fold
-time (`builder.rs`).
+`$rs->first`. A declared count is `ReturnExpr::UnionOnArgs`, evaluated by
+`ReturnExprReducer`, which runs before `SubReturnReducer` — the latter
+claims only a plain `Symbol + InferredType` attachment. A written one is a
+`Counted` arm (§Counts), opened by the registry.
 
 Three subsumption tests in `return_expr_tests.rs` pin the cross-
 shape uniformity:
@@ -232,6 +239,35 @@ shape uniformity:
 - `\&MyRS::find; $cb->($rs, ...)` projects through `RowOf`.
 - `$obj->$cb()` routes through the CodeRef edge with the right
   receiver substitution.
+
+## Who answers a bare call
+
+`foo()` with no `sub foo` in the file is stated as `Callee::Bare { package,
+name }`: which package it is written in is a fact, whose sub it is only the
+index knows. The read asks in Perl's order (`BagContext::declarer_of`): the
+file's own `use` lines, the last one that brings the name first; then the
+package itself, where another file declares the sub; then a `use` line of
+another file that fills the package. The package found is followed to the one
+that declares the sub, and that sub answers. What the call returns and how it
+ends (`die`, `exit`) are read from the same sub.
+
+When nothing says whose sub it is, the read takes the answer of a module that
+exports the name, which is a guess. A `main` that a loaded file shares is one
+such case: the read has the asker's index but not the asker's program.
+
+A word before an arrow (`mk->go`) and a name written with its package
+(`Foo::mk()`, `Foo::mk->go`) never take that guess. Both are `Callee::Package
+{ package, name }`, the package being the one written or the one the word is
+in, and both are read through one lookup (`registry.rs::package_sub`): the
+package's own sub, never a parent's, else the one a `use` brings it. When the
+package has none, a word before an arrow is the class it spells. The editor
+asks the same lookup of a receiver at the cursor (`query_package_sub`).
+
+A word the file itself says is a class (a package it declares, a qualified
+module it loads, a parent it names) is stated as the class and not asked
+about: the question would stay open in every stored answer that reads it. A
+module of one word is asked about, because it may export a sub of its own
+name (`use boolean; boolean->isTrue`).
 
 ## Parameters
 
@@ -327,6 +363,17 @@ states, exactly as before.
     may not close a round call is another system's solve while the outer
     call is open: its calls would not have been dispatched yet, and it would
     read the top (`engine::waits_for`).
+  - A call whose arguments are themselves still being solved (they hold an
+    unknown, or a right side nothing has typed) reads the round call too,
+    wherever its callee is part of the recursion: its body is on the path, for
+    any receiver, or a walk of it came back to a frame still open
+    (`QueryState::came_back`). `$h->{k} = f($h->{k}, 1) if $c == 1;` on N lines
+    of `f` passes N different unknowns, and a walk for each is N walks of N
+    lines; with `$h` passed whole, each walk hands on a hash no walk had seen,
+    and there was no end of them at four lines. What it costs is telling those
+    calls apart: each answers for what all of them pass. A call whose
+    arguments are known is asked for itself (`stress/shapes/curves/fed-back-*`,
+    2026-12-26).
   - One rule, asked in two places: a call met on the path
     (`ReducerRegistry::answer_round`), and a call the solver dispatches once
     its receiver is known (`QueryState::dispatch_round`), which has left the
@@ -418,17 +465,59 @@ demand (`open_demanded`), dropping an arm that does not run under it. A
 query with no demand reads every arm, so it answers their join. The demand
 set is closed: there is one arm type, and a demand the set lacks is no arm.
 
-Arity guards read the same conditions (`Builder::arity_branch_at`): the
-innermost one in force that tests the argument count, so an early
-`return X unless @_;` guards the rest of the body as `AtLeast(1)`.
-A guard tests what is left of `@_`, and a band counts what the call put
-there, a method's object included. So each value taken off `@_`
-(`Builder::args_taken`: `shift`, `pop`, a `splice` of literal offset and
-length) on every path before the guard (none under a branch, loop, modifier,
-ternary, the right side of a short-circuit or a nested sub) moves the band up
-by one, and each value added moves it down; an edit of unknown length leaves
-no band. Taking from an empty `@_` leaves it empty, so
-`my $self = shift; return … unless @_` is `AtMost(1)`.
+## Counts
+
+An arm of a choice whose condition counts a list (`@_ == 1 ? $_[0] :
+{@_}`, `@$x > 2`, `!@_`, `1 < @x`) runs only where the list has a length
+that outcome leaves. The build records each list the condition counts,
+where it stands, with those lengths (`arity::length_tests`): both sides of
+an `&&` that holds and of an `||` that fails, and nothing of the other
+outcome, which either side may have decided. The arm is
+`WitnessPayload::Counted`, and the reader asks each list what it holds at
+its test: only one whose values are counted drops the arm
+(`Value::may_have_length`), so a list of unknown length reads both.
+
+A write under such a test is read the same way. Each path into a join past
+a branch (`docs/adr/cfg-tier.md`) that runs one of its arms, or none of
+them, is `Counted` by the lengths that way leaves (`CountedPaths`), so past
+`if (@_ == 1) { $x = 's' }` a call with one argument reads the write alone
+and any other reads what came in. A loop's test is not read: how many
+values a list holds as the loop ends is not what it held at the first test.
+
+In a chain (`@a || @b || …`) each operator is a branch, and its test is the
+whole chain before it. The build reads the tests inner first
+(`Builder::counted_conds`), and a longer one names the shorter one's outcome
+(`WitnessAttachment::Outcome { cond, holds }`, `Never` where the lists rule
+it out) instead of repeating its lists, so N operators state N tests.
+
+A list still being solved decides in the solver: the arm's value goes
+under `AuxOp::When { holds: Holds::Length }`, `Guard::Length` there, the
+same filter that reads a slot write by the class of its object. A list's
+arms only grow from round to round, and so do the lengths it may have, so
+an arm let in is never taken back out.
+
+A way out of a sub is such an arm too. Each condition in force at a
+`return` or at the last statement (the arm it stands in, and each early
+exit above it: `return X unless @_;` leaves `@_` with a value for the rest
+of the body) that counts a list puts the ways out under it in a set of
+their own, `ReturnArmsUnder { sub, cond, holds }`, and the set is one
+`Counted` arm of the set around it, up to `SymbolReturnArm(sub)`
+(`Builder::return_arms`). So a sub with N such tests states each test once,
+and a call reads the sets it can reach. A set none of whose arms the call
+can reach is `Never`: nothing comes out of it, which is not an arm nothing
+types.
+
+The test reads `@_` as it stands there, so what was shifted, pushed or
+popped before it is counted by the array's own writes, and an edit whose
+length no value says (`splice @_, 1, 1`) leaves both outcomes. What a call
+passes is a list even where only its count is known (`f(@x, 1)`, an asker
+that states a count): the values nothing types are counted ones
+(`Untyped`). An unknown call counts as the one value it is written as. A
+question with no call behind it knows no count, and reads every arm.
+
+What this does not say: below a block, that a `return` inside a test in it
+was not taken (`if (@_ > 1) { return 1 if @_ == 2 }` leaves `@_ == 2`
+standing below).
 
 A call's `arity_hint` is the length of the list it passes, measured where
 the call is read: a spread argument (`f(@pair)`, `f(%h)`) gives its values
@@ -492,7 +581,7 @@ remaining gate is type-system encoding for axis dispatch.
 `return_expr_tests.rs` is the regression suite — red-pin tests
 covering the three cross-shape routes that used to break
 (coderef-of-method, dynamic-method, anon-closure) plus the
-in-body arity-discriminated sub case.
+sub whose own returns count `@_`.
 
 `witnesses_tests.rs` covers the evaluator: `Concrete` /
 `Receiver` / `UnionOnArgs` / `Operator(RowOf(_))` resolution

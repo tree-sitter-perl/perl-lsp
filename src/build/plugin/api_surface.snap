@@ -231,6 +231,11 @@ span: Span,
 },
 }
 
+pub struct PluginCheck {
+#[serde(deserialize_with = "check_name")]
+pub name: String,
+}
+
 pub struct PatternExpect {
 pub src: String,
 pub matches: usize,
@@ -612,6 +617,7 @@ Param,
 ForVar,
 Implicit,
 Mention,
+PackageWide,
 }
 
 pub struct FieldDetail {

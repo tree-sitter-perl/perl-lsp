@@ -24,8 +24,7 @@
 //!   unless @_; ...`) invoked via `$cb->()` / `$cb->("v")`. The
 //!   anon sub is a first-class symbol (`(anon)` named, kind Sub),
 //!   `coderef_return_edge_for` routes through `Symbol(sym_id)`,
-//!   `emit_arity_return_witnesses` publishes a `UnionOnArgs`
-//!   ReturnExpr on it.
+//!   and its returns hang off it under the counts they test.
 //!
 //! - **F** (`dynamic_method_call_routes_through_coderef_edge`) —
 //!   `$obj->$cb()` (method-call syntax with a scalar method
@@ -180,11 +179,9 @@ $row->{name};
 ///
 /// The anon sub is a first-class Sub symbol (`(anon)`); its
 /// `return_edge` is `Symbol(sym_id)`.
-/// `emit_arity_return_witnesses` publishes a `UnionOnArgs`
-/// ReturnExpr with `(Empty, Concrete(String))` and `(Any,
-/// Concrete(ClassName(_)))` on the symbol. The chain typer's
-/// coderef arm threads `arity_hint = args.len()` into the bag
-/// query so each invocation gets its arm-specific answer.
+/// Its two returns hang off the symbol under the counts they test. The
+/// chain typer's coderef arm threads `arity_hint = args.len()` into the
+/// bag query so each invocation gets its arm-specific answer.
 #[test]
 fn anon_closure_arity_dispatch_via_coderef_call() {
     let src = "\

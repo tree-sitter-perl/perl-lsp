@@ -144,8 +144,8 @@ fn arm_key_cmp_is_key_order() {
         Arm::Hash { form: 0, keys: keys(&["\u{e9}t\u{e9}", "e\u{301}", "\u{301}e", "\u{7f}", "\u{0}", "\u{1F600}"]), rest: Some((s(1), s(2))) },
         Arm::Hash { form: 0, keys: keys(&["\u{200b}", "~"]), rest: None },
     ];
-    for (f, n, r, x) in [(0u8, 0usize, 0u32, 0u32), (0, 9, 1, 0), (0, 10, 1, 0), (1, 2, 0, 0), (0, 12, 2, 1), (0, 1, 1, 0), (0, 100, 0, 0)] {
-        arms.push(Arm::seq(f, vec![s(1); n], r, x));
+    for (f, n, r) in [(0u8, 0usize, 0u32), (0, 9, 1), (0, 10, 1), (1, 2, 0), (0, 12, 2), (0, 12, 10), (0, 1, 1), (0, 100, 0)] {
+        arms.push(Arm::seq(f, vec![s(1); n], r));
     }
     for a in &arms {
         for b in &arms {
@@ -168,10 +168,10 @@ fn le(a: &str, b: &str) -> bool {
     s.le(x, y)
 }
 
-const SEQ_NSN: &str = r#"{"Sequence":{"form":0,"layout":null,"slots":{"Def":["Numeric","String","Numeric"]}}}"#;
-const SEQ_NN: &str = r#"{"Sequence":{"form":0,"layout":null,"slots":{"Def":["Numeric","Numeric"]}}}"#;
-const SEQ_NNN: &str = r#"{"Sequence":{"form":0,"layout":null,"slots":{"Def":["Numeric","Numeric","Numeric"]}}}"#;
-const SEQ_NSTAR: &str = r#"{"Sequence":{"form":0,"layout":[1,0],"slots":{"Def":["Numeric"]}}}"#;
+const SEQ_NSN: &str = r#"{"Sequence":{"form":0,"rest":null,"slots":{"Def":["Numeric","String","Numeric"]}}}"#;
+const SEQ_NN: &str = r#"{"Sequence":{"form":0,"rest":null,"slots":{"Def":["Numeric","Numeric"]}}}"#;
+const SEQ_NNN: &str = r#"{"Sequence":{"form":0,"rest":null,"slots":{"Def":["Numeric","Numeric","Numeric"]}}}"#;
+const SEQ_NSTAR: &str = r#"{"Sequence":{"form":0,"rest":1,"slots":{"Def":["Numeric"]}}}"#;
 const H_A: &str = r#"{"HashWithKeys":{"form":0,"keys":{"Def":[["a","Numeric"]]},"rest":null}}"#;
 const H_AB: &str = r#"{"HashWithKeys":{"form":0,"keys":{"Def":[["a","Numeric"],["b","Numeric"]]},"rest":null}}"#;
 const H_HOPE_A: &str = r#"{"HashWithKeys":{"form":0,"keys":{"Def":[["a",{"Hopefully":"Numeric"}]]},"rest":null}}"#;
@@ -219,8 +219,8 @@ fn does_not_hold() {
         (r#"{"Hopefully":"Never"}"#, r#""Top""#),
         (r#"{"Hopefully":"Top"}"#, r#""Top""#),
         (
-            r#"{"Sequence":{"form":0,"layout":null,"slots":{"Def":[{"Hopefully":"Numeric"}]}}}"#,
-            r#"{"Sequence":{"form":0,"layout":null,"slots":{"Def":["Top"]}}}"#,
+            r#"{"Sequence":{"form":0,"rest":null,"slots":{"Def":[{"Hopefully":"Numeric"}]}}}"#,
+            r#"{"Sequence":{"form":0,"rest":null,"slots":{"Def":["Top"]}}}"#,
         ),
         (r#""Top""#, r#"{"Open":"Numeric"}"#),
         (H_A, H_AB),
@@ -233,23 +233,26 @@ fn does_not_hold() {
     }
 }
 
-// ---- the engine's types and the solver's TYPEs are one spelling ----
+// ---- a value held in the solver's cells reads back as itself ----
 #[test]
-fn engine_types_round_trip_through_the_solver() {
-    use crate::model::file_analysis::InferredType;
+fn a_value_reads_back_from_its_cells_as_itself() {
+    use crate::model::file_analysis::{EngineKinds, InferredType};
     for j in [
         r#""Numeric""#,
         r#"{"Hopefully":"Unknown"}"#,
-        r#"{"Open":{"Sequence":{"form":0,"layout":[1,0],"slots":{"Def":["Numeric","String"]}}}}"#,
+        r#"{"Open":{"Sequence":{"form":0,"rest":1,"slots":{"Def":["Numeric","String"]}}}}"#,
         r#"{"HashWithKeys":{"form":0,"keys":{"Def":[["a",{"Hopefully":"Numeric"}]]},"rest":{"key":"String","value":"String"}}}"#,
         r#"{"Union":["Numeric",{"ClassName":"Foo"}]}"#,
         // a class and a key named like the solver's top keep their names
         r#"{"ClassName":"Top"}"#,
         r#"{"HashWithKeys":{"form":0,"keys":{"Def":[["Top","Numeric"]]},"rest":null}}"#,
+        // a tree whose nodes hold lists of nodes, met first at the list
+        r#"{"HashWithKeys":{"form":0,"keys":{"Def":[["kids",{"Hopefully":{"Rec":{"defs":{"Def":[{"HashWithKeys":{"form":0,"keys":{"Def":[["kids",{"Hopefully":{"RecVar":1}}],["leaf","Numeric"]]},"rest":null}},{"Sequence":{"form":0,"rest":1,"slots":{"Def":[{"RecVar":0}]}}}]},"names":null,"root":1}}}],["leaf","Numeric"]]},"rest":null}}"#,
     ] {
         let t: InferredType = serde_json::from_str(j).unwrap();
-        let back = ty::Ty::of_inferred(&t).and_then(|x| x.to_inferred());
-        assert_eq!(back.as_ref(), Some(&t), "{j}");
+        let mut s = graph::Store::new(&SOLVER_RULES);
+        let n = s.from_ty(&ty::Ty::parse(&serde_json::from_str(j).unwrap()).unwrap());
+        assert_eq!(s.read_back::<EngineKinds>(&[n], &[None], &[], None), [Some(t)], "{j}");
     }
 }
 #[test]
@@ -288,7 +291,7 @@ fn a_lazy_term_is_carried_and_reads_anything() {
     let lazy = s.opaque(&ty::Opaque::of(r#"{"Lazy":0}"#.to_string(), std::sync::Arc::new(value)));
     let num = s.atom("Numeric");
     let j = s.join(&[lazy, num]);
-    let key = s.read(lazy, &[Step::Key("a".into())]);
+    let key = s.read(lazy, &[Step::P(graph::PStep::HashKey("a".into()))]);
     s.settle();
     let tys = s.finalize(&[j, key]);
     let show = |t: &Option<ty::Ty>| t.as_ref().map(|t| t.to_json().to_string()).unwrap_or_default();
@@ -311,7 +314,7 @@ fn constructed_builds_each_arms_object() {
     let at = tree_sitter::Point::new(0, 0);
     let tag = InferredType::RefTagOf {
         subject: None,
-        site: Span { start: at, end: at },
+        site: crate::model::witnesses::HeldSite::new(crate::model::witnesses::SourceMark::of(b""), Span { start: at, end: at }),
         via: RefTagFn::Ref,
         of: None,
         names: Some(Box::new(InferredType::ClassName("B".into()))),
@@ -357,7 +360,7 @@ fn a_ref_tag_spells_the_class_of_a_held_value() {
     use crate::model::file_analysis::{InferredType, RefTagFn, Span};
     use crate::model::witnesses::ProjectionStep;
     let at = tree_sitter::Point::new(3, 4);
-    let site = Span { start: at, end: at };
+    let site = crate::model::witnesses::HeldSite::new(crate::model::witnesses::SourceMark::of(b""), Span { start: at, end: at });
     let step = serde_json::to_value(ProjectionStep::RefTag { via: RefTagFn::Ref, site, subject: None }).unwrap();
     let ty = |t: &InferredType| serde_json::json!({ "ty": serde_json::to_value(t).unwrap() });
     let tag = |x: u32| serde_json::json!({ "project": { "base": { "x": x }, "step": step.clone() } });
@@ -549,7 +552,7 @@ fn a_part_of_an_object_held_whole_reads_as_anything() {
     let mut key_of = |t: InferredType| {
         let text = opaque_text(&t).expect("a closed value has a spelling");
         let held = s.opaque(&ty::Opaque::of(text, std::sync::Arc::new(t)));
-        let part = s.read(held, &[graph::Step::Key("k".into())]);
+        let part = s.read(held, &[graph::Step::P(graph::PStep::HashKey("k".into()))]);
         s.settle();
         s.finalize(&[part]).pop().flatten().map(|t| t.to_json().to_string())
     };
@@ -564,9 +567,9 @@ fn a_part_of_an_object_held_whole_reads_as_anything() {
 #[test]
 fn a_name_is_spelled_as_its_serde_form() {
     use crate::model::file_analysis::{opaque_text, InferredType};
-    let spelled = |pass| opaque_text(&InferredType::pending(pass, None));
-    assert_eq!(spelled(7).as_deref(), Some(r#"{"Pending":{"part":[],"pass":7,"so_far":null}}"#));
-    assert_eq!(spelled(1 << 30).as_deref(), Some(r#"{"Pending":{"part":[],"pass":1073741824,"so_far":null}}"#));
+    let spelled = |pass| opaque_text(&InferredType::pending(pass));
+    assert_eq!(spelled(7).as_deref(), Some(r#"{"Pending":{"pass":7}}"#));
+    assert_eq!(spelled(1 << 30).as_deref(), Some(r#"{"Pending":{"pass":1073741824}}"#));
 }
 
 /// `Twig` is a `Leaf` and a `Leaf` is a `Node`, but the walk up from `Twig`
@@ -599,7 +602,7 @@ fn the_rank_rises_over_every_name_a_join_drops() {
     use crate::model::file_analysis::{opaque_text, Ancestry, InferredType as T, Mark, ParametricType, RefTagFn, Span};
     let tag = |row: usize, names: Option<&str>| {
         let p = tree_sitter::Point { row, column: 0 };
-        T::RefTagOf { subject: None, site: Span { start: p, end: p }, via: RefTagFn::Ref, of: None, names: names.map(|c| Box::new(T::ClassName(c.into()))) }
+        T::RefTagOf { subject: None, site: crate::model::witnesses::HeldSite::new(crate::model::witnesses::SourceMark::of(b""), Span { start: p, end: p }), via: RefTagFn::Ref, of: None, names: names.map(|c| Box::new(T::ClassName(c.into()))) }
     };
     let invocant = |c: &str| T::FirstParam { package: c.into() };
     let instance = |c: &str| T::Parametric(ParametricType::Instance { base: c.into(), args: vec![] });

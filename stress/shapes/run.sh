@@ -61,7 +61,7 @@ stop() {
 # floor's `strict` and `warnings`); a generated case carries neither.
 size_of() {
     local n
-    if [ -d "$1" ]; then n=$(cat "$1"/* | wc -c); else n=$(wc -c <"$1"); fi
+    if [ -d "$1" ]; then n=$(find "$1" -type f -exec cat {} + | wc -c); else n=$(wc -c <"$1"); fi
     case $1 in "$here"/curves/*) n=$((n - $(wc -c <"$here/curves/floor.pm"))) ;; esac
     echo "$n"
 }
@@ -93,7 +93,7 @@ run_case() {
     esac
     local root=$work/roots/$name
     mkdir -p "$root/lib"
-    cp "$@" "$root/lib/"
+    cp -r "$@" "$root/lib/"
     for verb in --check --heatmap --equiv-dump; do
         local max=$(row "$here/ceilings.tsv" "$name" "$verb")
         local ceiling=$(row "$here/ceilings.tsv" "$name" "$verb" 4)
@@ -206,7 +206,7 @@ for family in $(awk '!/^#/ { print $1 }' "$here/growth.tsv" | sort -u); do
     check_growth "$family" "$sn" "$sf" "$bn" "$bf"
 done
 # Every other case: crashes, the wall and its ceiling.
-for f in "$here"/lib/*.* "$here"/curves/*.pm "$work"/gen/*.*; do
+for f in "$here"/lib/*.* "$here"/curves/*.pm "$work"/gen/*; do
     name=$(basename "$f"); name=${name%.*}
     [ -n "${RAN[$name]:-}" ] && continue
     case $name in

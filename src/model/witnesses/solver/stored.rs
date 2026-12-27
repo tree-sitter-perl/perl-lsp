@@ -54,7 +54,7 @@ pub enum StoredOp {
     /// (the equation's `base`), solved once they are bound.
     Frame,
     /// `AuxOp::When`.
-    When { class: String, value: InferredType },
+    When { holds: crate::model::witnesses::Holds, value: InferredType },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -212,10 +212,7 @@ fn rename(x: &InferredType, map: &dyn Fn(u32) -> Option<u32>) -> InferredType {
     x.rewrite(
         &crate::model::file_analysis::Unordered,
         &mut |n| match n {
-            InferredType::Pending { pass, so_far, part } => {
-                let so_far = so_far.as_ref().map(|t| Box::new(rename(t, map)));
-                Some(InferredType::Pending { pass: map(*pass).unwrap_or(*pass), so_far, part: part.clone() })
-            }
+            InferredType::Pending { pass } => Some(InferredType::pending(map(*pass).unwrap_or(*pass))),
             _ => None,
         },
         &mut |_| None,
@@ -287,7 +284,7 @@ pub(super) fn equation(k: u32, to_local: &dyn Fn(&InferredType) -> Result<Inferr
         AuxOp::Project(step) => StoredOp::Project(step),
         AuxOp::Member(read) => StoredOp::Project(read.step),
         AuxOp::Reference { hash } => StoredOp::Reference { hash },
-        AuxOp::When { class, value } => StoredOp::When { class, value: to_local(&value)? },
+        AuxOp::When { holds, value } => StoredOp::When { holds, value: to_local(&value)? },
         AuxOp::Send(call) => match call.home {
             engine::SendHome::Index => StoredOp::Send { callee: call.callee, args: args(&call.args)?, passes: call.passes, demand: demand_of(call.demand) },
             engine::SendHome::Bag(_) => return Err(Unstorable::Send),
@@ -375,7 +372,7 @@ pub fn load(s: &StoredSystem) -> Option<InferredType> {
             StoredOp::Opened { by } => AuxOp::Opened { by: by.clone() },
             StoredOp::Project(step) => AuxOp::read(step.clone()),
             StoredOp::Reference { hash } => AuxOp::Reference { hash: *hash },
-            StoredOp::When { class, value } => AuxOp::When { class: class.clone(), value: read(value) },
+            StoredOp::When { holds, value } => AuxOp::When { holds: holds.clone(), value: read(value) },
             // A loaded call was met at no site of the reader's.
             StoredOp::Send { callee, args: a, passes, demand } => AuxOp::Send(Box::new(engine::SendCall {
                 site: tree_sitter::Point::new(0, 0),

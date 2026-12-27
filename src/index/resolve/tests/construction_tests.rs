@@ -247,3 +247,71 @@ fn a_constructors_fan_in_counts_its_constructions() {
     }
 }
 
+/// A plain call is no use of a method, though another method of the class
+/// has a local of its name: the local is no member.
+#[test]
+fn a_bare_call_is_no_use_of_a_method_of_its_name() {
+    let ws = Ws::new("bare", &[(
+        "pen.py",
+        "\
+class Nav:
+    def speed(self):
+        pass
+    def undo(self):
+        speed = 1
+
+class Pen(Nav):
+    def speed(self, fast):
+        pass
+
+def demo():
+    speed(1)
+
+Pen().speed(2)
+",
+    )]);
+    let store = crate::index::resolve::SharedWalks::new(&ws.store, Some(&ws.idx));
+    for (class, needle) in [("Nav", "speed(self)"), ("Pen", "speed(self, fast)")] {
+        let (walked, shared) = ws.ask("pen.py", needle, 0, OverrideScope::Hierarchy, |set| {
+            (ws.sites(set.references()), ws.sites(set.reference_image(&store).locs.iter().cloned()))
+        });
+        let want = [1, 7, 13].map(|row| ("pen.py".to_string(), row));
+        assert_eq!(walked, want, "{class}: both declarations and the method call");
+        assert_eq!(shared, want, "{class}, as the heatmap asks");
+    }
+}
+
+/// A declared name is the function, method or class, though a variable of
+/// its own body is written with the same word. The variable is the body's.
+#[test]
+fn a_declared_name_is_not_the_variable_its_body_names_alike() {
+    let ws = Ws::new("alike", &[(
+        "car.py",
+        "\
+class Car:
+    def speed(self):
+        speed = 3
+        return speed
+
+def total():
+    total = 1
+    return total
+
+class Mode:
+    Mode = 1
+
+Car().speed()
+total()
+Mode()
+",
+    )]);
+    let at = |needle: &str| {
+        let rows = ws.ask("car.py", needle, 0, OverrideScope::Hierarchy, |set| ws.sites(set.references()));
+        rows.into_iter().map(|(_, row)| row).collect::<Vec<_>>()
+    };
+    assert_eq!(at("speed(self)"), [1, 12], "the method and its call");
+    assert_eq!(at("speed = 3"), [2, 3], "the method's local");
+    assert_eq!(at("total():"), [5, 13], "the function and its call");
+    assert_eq!(at("total = 1"), [6, 7], "the function's local");
+    assert_eq!(at("Mode:"), [9, 14], "the class and its construction");
+}

@@ -49,6 +49,14 @@ pub enum WitnessAttachment {
     /// Distinct from `Symbol(_)` so `SymbolReturnArmFold` claims by
     /// attachment shape, not source-tag exclusion.
     SymbolReturnArm(SymbolId),
+    /// The ways out of a sub that run only where a condition that counts a
+    /// list came out as `holds`: together one arm of the sub's, or of the set
+    /// under the condition around it (`docs/adr/return-expr.md` §Counts).
+    ReturnArmsUnder { sub: SymbolId, cond: Span, holds: bool },
+    /// `cond` coming out as `holds`: a value where the lists it counts let
+    /// it, `Never` where they do not, so that a longer condition names it
+    /// instead of repeating its tests (`docs/adr/return-expr.md` §Counts).
+    Outcome { cond: Span, holds: bool },
     /// Per-arm collector for a ternary `$c ? A : B`, keyed by the
     /// conditional expression's span. Each arm pushes one
     /// `Edge(Expr(arm_span))` here; the ternary's own `Expr(span)`
@@ -211,6 +219,51 @@ pub enum WitnessAttachment {
     /// it, and no witness is filed under it. Kept at the END for bincode
     /// variant-index stability.
     RightSides(super::RightSides),
+    /// What calling a sub written as a value returns, as the value names the
+    /// sub wherever it goes. Only a value holds one: the file that wrote the
+    /// sub asks its `Symbol` (`WitnessBag::called`). Kept at the END for
+    /// bincode variant-index stability.
+    HeldSub(HeldSub),
+}
+
+/// Which source text a file's facts were read from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct SourceMark(u64);
+
+impl SourceMark {
+    pub fn of(source: &[u8]) -> Self {
+        use std::hash::Hasher;
+        // Fixed-key, so a stored value names the same file in every process.
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        h.write(source);
+        SourceMark(h.finish())
+    }
+}
+
+/// A name that means something only in the file that wrote it (a sub's
+/// number, a place in the text), as a value holds it. A value travels to
+/// other files, so the name comes with its file and is handed out only there
+/// (`WitnessBag::here`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct Local<T> {
+    file: SourceMark,
+    name: T,
+}
+
+/// A sub a value holds.
+pub type HeldSub = Local<SymbolId>;
+
+/// A place in the source a value was made at.
+pub type HeldSite = Local<crate::model::file_analysis::Span>;
+
+impl<T> Local<T> {
+    pub fn new(file: SourceMark, name: T) -> Self {
+        Local { file, name }
+    }
+
+    pub(super) fn within(self, file: SourceMark) -> Option<T> {
+        (self.file == file).then_some(self.name)
+    }
 }
 
 impl WitnessAttachment {
@@ -223,6 +276,8 @@ impl WitnessAttachment {
             WitnessAttachment::HashKey { .. } => "HashKey",
             WitnessAttachment::Expr(_) => "Expr",
             WitnessAttachment::SymbolReturnArm(_) => "SymbolReturnArm",
+            WitnessAttachment::ReturnArmsUnder { .. } => "ReturnArmsUnder",
+            WitnessAttachment::Outcome { .. } => "Outcome",
             WitnessAttachment::BranchArm(_) => "BranchArm",
             WitnessAttachment::TypeName(_) => "TypeName",
             WitnessAttachment::Param { .. } => "Param",
@@ -237,6 +292,7 @@ impl WitnessAttachment {
             WitnessAttachment::Uses(_) => "Uses",
             WitnessAttachment::ComesOut(_) => "ComesOut",
             WitnessAttachment::RightSides(_) => "RightSides",
+            WitnessAttachment::HeldSub(_) => "HeldSub",
         }
     }
 }
@@ -458,7 +514,7 @@ impl WitnessAttachment {
         self.is_temporal()
             || matches!(
                 self,
-                WitnessAttachment::SymbolReturnArm(_) | WitnessAttachment::BranchArm(_) | WitnessAttachment::Member { aspect: MemberAspect::Holds, .. }
+                WitnessAttachment::SymbolReturnArm(_) | WitnessAttachment::ReturnArmsUnder { .. } | WitnessAttachment::BranchArm(_) | WitnessAttachment::Member { aspect: MemberAspect::Holds, .. }
             )
     }
     /// Whether this names the evaluation of an expression (its value as it
@@ -471,6 +527,8 @@ impl WitnessAttachment {
                 | WitnessAttachment::Expression(_)
                 | WitnessAttachment::BranchArm(_)
                 | WitnessAttachment::SymbolReturnArm(_)
+                | WitnessAttachment::ReturnArmsUnder { .. }
+                | WitnessAttachment::Outcome { .. }
         )
     }
 
@@ -509,6 +567,7 @@ impl WitnessAttachment {
             self,
             WitnessAttachment::Symbol(_)
                 | WitnessAttachment::SymbolReturnArm(_)
+                | WitnessAttachment::ReturnArmsUnder { .. }
                 | WitnessAttachment::Member { aspect: MemberAspect::Returns, .. }
         )
     }
@@ -546,7 +605,7 @@ impl WitnessAttachment {
                     Binding::Receiver(_) | Binding::Arguments(_) => None,
                 }
             }
-            WitnessAttachment::Symbol(sid) | WitnessAttachment::SymbolReturnArm(sid) => {
+            WitnessAttachment::Symbol(sid) | WitnessAttachment::SymbolReturnArm(sid) | WitnessAttachment::ReturnArmsUnder { sub: sid, .. } => {
                 symbol(sid).and_then(|s| match s.kind {
                     SymKind::Sub | SymKind::Method => Some(declared(s, RecName::Returns(s.name.clone()))),
                     SymKind::Variable => Some(declared(s, RecName::Variable(s.name.clone()))),
@@ -605,6 +664,7 @@ impl WitnessPayload {
         match self {
             WitnessPayload::Edge(to) => Some(to),
             WitnessPayload::Gated { arm: Some(arm), .. } => arm.arm_target(),
+            WitnessPayload::Counted(c) => c.arm.arm_target(),
             _ => None,
         }
     }
@@ -668,6 +728,7 @@ impl WitnessPayload {
             WitnessPayload::Where { then, otherwise, .. } => then.is_windowed() || otherwise.as_ref().is_some_and(|a| a.is_windowed()),
             WitnessPayload::ArgWritten { arm, .. } | WitnessPayload::KeyedArm { arm, .. } => arm.is_windowed(),
             WitnessPayload::Demanded(d) => d.arm.is_windowed(),
+            WitnessPayload::Counted(c) => c.arm.is_windowed(),
             WitnessPayload::ScalarOf { .. } => true,
         }
     }
@@ -701,8 +762,8 @@ impl WitnessPayload {
             WitnessPayload::Extend(x) => x.for_each_attachment_mut(f),
             WitnessPayload::Invoke { callee, receiver, args, .. } => {
                 match callee {
-                    Callee::Value(t) | Callee::Held { method: t, .. } => f(t),
-                    Callee::Method { .. } | Callee::Function { .. } | Callee::Construct { .. } | Callee::Package { .. } | Callee::Code(_) => {}
+                    Callee::Value(t) | Callee::Held { method: t, .. } | Callee::Runs(t) => f(t),
+                    Callee::Method { .. } | Callee::Function { .. } | Callee::Construct { .. } | Callee::Package { .. } | Callee::Bare { .. } | Callee::Code(_) => {}
                 }
                 if let Some(t) = receiver {
                     f(t);
@@ -730,6 +791,10 @@ impl WitnessPayload {
                 arm.for_each_attachment_mut(f);
             }
             WitnessPayload::Demanded(d) => d.arm.for_each_attachment_mut(f),
+            WitnessPayload::Counted(c) => {
+                c.tests.iter_mut().for_each(|(list, _)| f(list));
+                c.arm.for_each_attachment_mut(f)
+            }
             WitnessPayload::PassedIn(p) => {
                 f(&mut p.value);
                 if let Some((receiver, _)) = &mut p.receiver {
@@ -772,12 +837,13 @@ impl WitnessPayload {
         }
     }
 
-    /// The payload as written, whatever demand it runs under: a return arm
-    /// guarded by its caller's demand is still that arm to a reader that
-    /// asks what the sub can hand back (key owners, dumps).
+    /// The payload as written, whatever demand or count it runs under: a
+    /// guarded arm is still that arm to a reader that asks what the sub or
+    /// the choice can hand back (key owners, dumps).
     pub fn written(&self) -> &WitnessPayload {
         match self {
             WitnessPayload::Demanded(d) => d.arm.written(),
+            WitnessPayload::Counted(c) => c.arm.written(),
             other => other,
         }
     }
@@ -814,6 +880,7 @@ impl WitnessPayload {
                 }
                 d.arm.for_each_span_mut(f)
             }
+            WitnessPayload::Counted(c) => c.arm.for_each_span_mut(f),
             WitnessPayload::ScalarOf { reads: ScalarReads::Of(s), .. } => f(s),
             WitnessPayload::ScalarOf { .. } => {}
             WitnessPayload::PassedIn(p) => p.place.as_one.iter_mut().for_each(|c| f(&mut c.span)),
@@ -1197,6 +1264,50 @@ pub enum WitnessPayload {
     /// arguments, and it is no witness at all where no call entered the
     /// callable. Kept at the END for bincode variant-index stability.
     Parameter(Box<Parameter>),
+    /// An arm that runs only where the lists its tests count have a length
+    /// they let through (`docs/adr/return-expr.md` §Counts). Read against
+    /// each list as it stands at its test; one still being solved decides
+    /// in the solver (`AuxOp::When`). Kept at the END for bincode
+    /// variant-index stability.
+    Counted(Box<CountedArm>),
+}
+
+/// A list a test counts, and the lengths one outcome of the test leaves it.
+pub type LengthTest = (WitnessAttachment, crate::model::file_analysis::Lengths);
+
+/// A `WitnessPayload::Counted` arm.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CountedArm {
+    /// Every test the arm runs under.
+    pub tests: Vec<LengthTest>,
+    pub arm: WitnessPayload,
+}
+
+/// What a value must be for what stands on it to hold (`AuxOp::When`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Holds {
+    /// It may be an object of the class.
+    Object(String),
+    /// It may be a list of a length these let through.
+    Length(crate::model::file_analysis::Lengths),
+}
+
+impl Holds {
+    pub fn guard(&self) -> crate::solver::graph::Guard {
+        use crate::solver::graph::Guard;
+        match self {
+            Holds::Object(class) => Guard::Object(class.clone()),
+            Holds::Length(lengths) => Guard::Length(*lengths),
+        }
+    }
+
+    /// `guard`, of a value nothing is left to solve in.
+    pub fn may_hold(&self, t: &crate::model::file_analysis::InferredType) -> bool {
+        match self {
+            Holds::Object(class) => t.receiver_arms().iter().any(|arm| arm.class_name() == Some(class)),
+            Holds::Length(lengths) => t.may_have_length(*lengths),
+        }
+    }
 }
 
 /// What a caller does with a call's value: Perl's context. Closed, and
@@ -1701,14 +1812,26 @@ pub enum Callee {
     /// `CONSTRUCTOR` in its MRO, whose name the site never spells. Kept at
     /// the END for bincode variant-index stability (bump `EXTRACT_VERSION`).
     Construct { lookup: Lookup },
-    /// A function named by its package (`Foo::bar(…)`): that package's
-    /// `name`, called with the arguments as written and no receiver. Kept at
-    /// the END for bincode variant-index stability.
+    /// A function named by its package (`Foo::bar(…)`, or the word before an
+    /// arrow, `mk->go`, by the package it is written in): what that package
+    /// has under `name`, its own or imported, called with the arguments as
+    /// written and no receiver. No other package's sub of the name answers.
+    /// Kept at the END for bincode variant-index stability.
     Package { package: String, name: String },
+    /// A bare call (`foo(…)`) this file declares no sub for, written in
+    /// `package`: what that package's `name` is, by its `use` lines or by
+    /// another file that fills it. Kept at the END for bincode variant-index
+    /// stability.
+    Bare { package: String, name: String },
     /// A plugin's code: a sub of the file's `PluginCode`, handed the call's
     /// receiver and arguments. Kept at the END for bincode variant-index
     /// stability.
     Code(Code),
+    /// The callable this attachment holds, which the method asked about IS
+    /// (a plugin's `callable`): it runs with the call the method got, its
+    /// receiver and arguments as passed. Kept at the END for bincode
+    /// variant-index stability.
+    Runs(WitnessAttachment),
     /// Perl's `$obj->$m(…)`: `method` is the value of `$m`, a callable or
     /// the name of a method, and only a read says which
     /// ([`Callee::spelled`]). `writer` is the package the call is written
@@ -1736,7 +1859,7 @@ impl Callee {
     /// Does the call name its callee the same in every file (by name, by
     /// class), so a reader without the calling file's bag can dispatch it?
     pub fn is_portable(&self) -> bool {
-        !matches!(self, Callee::Value(_) | Callee::Held { .. } | Callee::Code(_) | Callee::Function { local: Some(_), .. })
+        !matches!(self, Callee::Value(_) | Callee::Held { .. } | Callee::Runs(_) | Callee::Code(_) | Callee::Function { local: Some(_), .. })
     }
 
     /// The question a call of the method on a receiver of `class` puts to
@@ -1966,7 +2089,7 @@ pub enum ProjectionStep {
     /// variant-index stability (bump `EXTRACT_VERSION`).
     RefTag {
         via: crate::model::file_analysis::RefTagFn,
-        site: crate::model::file_analysis::Span,
+        site: HeldSite,
         subject: Option<String>,
     },
     /// A list operator over the base (`grep`, `sort`, `keys`, `x N`, ...,
@@ -2258,8 +2381,7 @@ pub enum ReturnExpr {
     /// hint-less query the `Any` branch is preferred, falling back to
     /// `Empty` (so a Mojo `has` getter+writer pair surfaces its primary).
     /// Branch order matters when the hint is concrete — narrow guards
-    /// (`Empty`, `Exact`, `AtLeast`) before `Any`. A branch after
-    /// `Unguarded` joins its guard's band without voting on agreement.
+    /// (`Empty`, `Exact`, `AtLeast`) before `Any`.
     UnionOnArgs { branches: Vec<(ArgGuard, ReturnExpr)> },
     /// The call's `n`-th argument type — the positional mirror of
     /// `Receiver`. A parametric identity/projection macro (`#define ID(x)
@@ -2509,7 +2631,7 @@ impl ArgCount {
         let bounds = guards.clone().flat_map(|g| match g {
             ArgGuard::Empty => [0, 1],
             ArgGuard::Exact(n) | ArgGuard::AtLeast(n) | ArgGuard::AtMost(n) => [n, n.saturating_add(1)],
-            ArgGuard::Any | ArgGuard::Unguarded => [0, 0],
+            ArgGuard::Any => [0, 0],
         });
         let counts: std::collections::BTreeSet<u32> = bounds.filter(|&n| n > least).chain([least]).collect();
         let mut picked = Vec::new();
@@ -2535,11 +2657,6 @@ pub enum ArgGuard {
     /// is the sound necessary condition).
     AtMost(u32),
     Any,
-    /// Every arity no other branch guards, answered only when the guarded
-    /// branches agree (every arm returns the invocant class); when they
-    /// disagree, that arity has no answer. Its branch is the sub's arm join,
-    /// so the ways out no guard names (a fallthrough tail) still count.
-    Unguarded,
 }
 
 impl ArgGuard {
@@ -2562,8 +2679,6 @@ impl ArgGuard {
             ArgGuard::AtLeast(n) => count >= n,
             ArgGuard::AtMost(n) => count <= n,
             ArgGuard::Any => true,
-            // Read only once nothing else matched (`eval_return_expr`).
-            ArgGuard::Unguarded => false,
         }
     }
 }

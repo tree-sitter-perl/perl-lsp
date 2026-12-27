@@ -160,6 +160,13 @@ impl<'a> Builder<'a> {
                 }
                 self.queue_children(node);
             }
+            Kind::EvalExpression => {
+                match crate::cst::do_file_path(node) {
+                    Some(path) => self.record_file_load(path),
+                    None => self.record_string_eval_declarations(node),
+                }
+                self.queue_children(node);
+            }
             Kind::ConditionalExpression => {
                 self.narrow_after_children(node, Builder::narrow_ternary);
             }
@@ -194,6 +201,7 @@ impl<'a> Builder<'a> {
                 if let Some(edit) = crate::cst::callee_word(node, self.source).and_then(crate::model::builtins::list_end_edit) {
                     self.visit_array_edit_call(node, edit);
                 }
+                self.guard_asked_sub(node);
                 self.visit_func1op(node);
             }
             Kind::MethodCallExpression => {
@@ -295,33 +303,16 @@ impl<'a> Builder<'a> {
             // target the construct names, so evaluation never ends here.
             Kind::LoopexExpression | Kind::GotoExpression | Kind::ReturnExpression => {
                 self.push_leave_effect(node);
-                let Some(back) = crate::cst::handed_back(node) else {
+                if crate::cst::handed_back(node).is_none() {
                     self.queue_children(node);
                     return;
-                };
-                let (body_span, undef) = match back {
-                    crate::cst::HandedBack::Value(body) => (
-                        Some(node_to_span(body.unwrap_or(node))),
-                        body.is_none_or(|b| matches!(b.kind_of(), Kind::UndefExpression | Kind::StubExpression)),
-                    ),
-                    crate::cst::HandedBack::Unseen => (None, false),
-                };
+                }
                 // One that ends a block is a way out of that block's value
                 // (`eval_payload`), none of the sub's.
                 let scope = match self.returns_from(node) {
                     Some(super::control::ReturnsFrom::Block(_)) => None,
                     _ => self.enclosing_sub_scope(),
                 };
-                if let Some(scope) = scope {
-                    let (arity_branch, may_pass) = self.arity_branch_at(node);
-                    self.return_infos.push(ReturnInfo {
-                        scope,
-                        arity_branch: Some(arity_branch),
-                        body_span,
-                        undef,
-                        may_pass,
-                    });
-                }
                 self.queue_children_then(node, move |b| {
                     if let Some(scope) = scope {
                         b.publish_return_arm_witnesses(node, scope);
@@ -885,14 +876,13 @@ impl<'a> Builder<'a> {
 
     /// Walk an `anonymous_subroutine_expression` (a `sub { ... }`
     /// arg literal). Ensures a Symbol of kind `Sub` exists with the
-    /// conventional name `(anon)` so the per-scope arity / return
-    /// machinery (`emit_arity_return_witnesses`, plugin-priority
-    /// writeback) finds
-    /// the sub uniformly with named subs — no special-case for "this
+    /// conventional name `(anon)` so whatever reads returns
+    /// (`Builder::return_arms`, plugin-priority writeback) finds the
+    /// sub uniformly with named subs — no special-case for "this
     /// is an anonymous body." The Symbol's `span` matches the scope's
     /// span exactly so `find_sub_symbol_for_scope` resolves by
     /// containment, and `coderef_return_edge_for` can stash a
-    /// `Symbol(sym_id)` edge for the value-side `CodeRef.return_edge`
+    /// `Symbol(sym_id)` edge, which `holding` puts in a value,
     /// on `\&foo`-equivalent invocations.
     ///
     /// Symbol creation goes through `ensure_anon_sub_symbol` which
@@ -981,15 +971,17 @@ impl<'a> Builder<'a> {
                 Kind::ConditionalStatement => {
                     let chain = super::control::branch_chain(self.syntax, self.control_roles(), stmt);
                     let Some(last_arm) = chain.last().copied() else {
-                        arms.push(TailArm::Value(node_to_span(stmt), ArmDemand::runs(self.demands_at(stmt))));
+                        arms.push(TailArm::Value(node_to_span(stmt), self.arm_runs(stmt)));
                         continue;
                     };
                     if let Some(cond) = last_arm.cond {
+                        let runs = self.arm_runs(cond);
+                        let not_taken = ArmRuns { counted: self.counted_outcome(cond, !last_arm.enter).or(runs.counted), ..runs };
                         if chain.len() == 1 && !last_arm.enter {
                             self.emit_expr_witness(cond);
-                            arms.push(TailArm::Value(node_to_span(cond), ArmDemand::runs(self.demands_at(cond))));
+                            arms.push(TailArm::Value(node_to_span(cond), not_taken));
                         } else {
-                            arms.push(TailArm::Undef(node_to_span(cond), UndefArm::Scalar, ArmDemand::runs(self.demands_at(cond))));
+                            arms.push(TailArm::Undef(node_to_span(cond), UndefArm::Scalar, not_taken));
                         }
                     }
                     for arm in chain.iter().rev() {
@@ -998,22 +990,22 @@ impl<'a> Builder<'a> {
                 }
                 Kind::BlockStatement => self.push_block_tail(stmt, &mut pending, &mut arms),
                 Kind::ForStatement | Kind::CstyleForStatement | Kind::LoopStatement => {
-                    arms.push(TailArm::Undef(node_to_span(stmt), UndefArm::Scalar, ArmDemand::runs(self.demands_at(stmt))))
+                    arms.push(TailArm::Undef(node_to_span(stmt), UndefArm::Scalar, self.arm_runs(stmt)))
                 }
-                _ => arms.push(TailArm::Value(node_to_span(stmt), ArmDemand::runs(self.demands_at(stmt)))),
+                _ => arms.push(TailArm::Value(node_to_span(stmt), self.arm_runs(stmt))),
             }
         }
         self.sub_tail.insert(scope, arms);
     }
 
     /// A block's tail joins the worklist; an empty block yields the empty list.
-    fn push_block_tail(&self, block: Node<'a>, pending: &mut Vec<Node<'a>>, arms: &mut Vec<TailArm>) {
+    fn push_block_tail(&self, block: Node<'a>, pending: &mut Vec<Node<'a>>, arms: &mut Vec<TailArm<'a>>) {
         match crate::cst::last_element(block) {
             Some(tail) => pending.push(tail),
             None => arms.push(TailArm::Undef(
                 node_to_span(block),
                 crate::model::witnesses::tags::UndefArm::EmptyList,
-                ArmDemand::runs(self.demands_at(block)),
+                self.arm_runs(block),
             )),
         }
     }
@@ -1021,7 +1013,7 @@ impl<'a> Builder<'a> {
     /// Ensure an `(anon)` Symbol exists for the given anon-sub node
     /// and return its `SymbolId`. Called by both the rvalue-side
     /// `expr_payload` (so `my $cb = sub {...}`'s TC sees a
-    /// `return_edge: Symbol(_)` from the start) and `visit_anonymous_sub`
+    /// `return_edge: HeldSub(_)` from the start) and `visit_anonymous_sub`
     /// (covers anon subs that aren't on the rhs of an assignment —
     /// `helper(name => sub {...})`, `Carp::confess(sub {...}->())`,
     /// etc.). Keyed by node, so re-entries for the same node

@@ -355,7 +355,7 @@ impl Backend {
             // (Unchanged → empty dirty set); a contract change republishes
             // the open docs that can see it.
             if let Some(sd) = recorded {
-                ctx.republish_dirty(&sd.dirty);
+                ctx.republish_dirty(sd.dirty);
             }
         });
     }
@@ -476,19 +476,26 @@ impl DiagCtx {
     }
 
     /// `refresh` every OPEN doc in a dirty closure — the one speller of the
-    /// membership rule (canonical-path match), shared by the in-editor
-    /// verdict path, didClose and the watcher's aggregated closure.
-    pub(super) fn republish_dirty(&self, dirty: &std::collections::HashSet<std::path::PathBuf>) {
+    /// membership rule (`ModuleIndex::is_stale`), shared by the in-editor
+    /// verdict path, didClose and the watcher's aggregated closure. Asked on
+    /// its own task: the first ask after a change builds the load graph, and
+    /// the message pipeline must not wait for that.
+    pub(super) fn republish_dirty(&self, dirty: crate::index::module_index::Stale) {
         if dirty.is_empty() {
             return;
         }
-        let mut to_refresh: Vec<Url> = Vec::new();
-        self.open_docs.for_each_open(|u, doc| {
-            if u.to_file_path().is_ok() && dirty.contains(doc.canonical_path.as_path()) {
-                to_refresh.push(u.clone());
-            }
+        let ctx = self.clone();
+        tokio::spawn(async move {
+            let mut open: Vec<(Url, crate::util::canonical_path::CanonicalPath)> = Vec::new();
+            ctx.open_docs.for_each_open(|u, doc| {
+                if u.to_file_path().is_ok() {
+                    open.push((u.clone(), doc.canonical_path.clone()));
+                }
+            });
+            // Outside the walk over the open files, which holds their locks.
+            open.retain(|(_, path)| ctx.module_index.is_stale(path, &dirty));
+            ctx.refresh(open.into_iter().map(|(uri, _)| uri).collect());
         });
-        self.refresh(to_refresh);
     }
 
     /// Publish `uri`'s diagnostics — a pure read over the derived enriched
@@ -523,22 +530,25 @@ impl DiagCtx {
                     crate::util::ghost_stats::count("publish_diagnostics.deferred");
                     return false;
                 }
-                let open_docs = Arc::clone(&self.open_docs);
-                let idx = Arc::clone(&self.module_index);
+                let ctx = self.clone();
                 let uri = uri.clone();
                 tokio::task::spawn_blocking(move || {
+                    let idx = &ctx.module_index;
                     // One session for the stamp and the lints after it, so
                     // they share each receiver's resolution.
                     let _session =
-                        crate::model::witnesses::ResolutionSession::enter_with_receivers(&*idx);
+                        crate::model::witnesses::ResolutionSession::enter_with_receivers(&**idx);
                     // A class a lint reaches that nobody holds is asked
                     // and waited for here (a blocking-pool thread), so a
                     // hint no landing would take back is all that publishes.
-                    idx.waiting(|| match open_docs.enrich_open(&uri, &*idx) {
-                        Some(analysis) => {
-                            symbols::collect_diagnostics(&analysis, &idx, options)
+                    idx.waiting(|| {
+                        let Some(doc) = ctx.open_docs.enrich_open(&uri, &**idx) else { return vec![] };
+                        if doc.read_again {
+                            if let Some(moved) = ctx.record_surface(&uri) {
+                                ctx.republish_dirty(moved.dirty);
+                            }
                         }
-                        None => vec![],
+                        symbols::collect_diagnostics(&doc.analysis, idx, options)
                     })
                 })
                 .await

@@ -1,8 +1,48 @@
 //! Diagnostics: unresolved names, the narrowing family, `DiagnosticOptions`.
 
 use crate::model::checks::Check;
-use crate::model::file_analysis::Acquire;
+use crate::model::file_analysis::{Acquire, ImportScope, OpenCause};
 use super::*;
+
+/// The names each package of a file uses that a missing module may bring
+/// (`OpenCause::MissingImport`), in place of a warning at each use.
+#[derive(Default)]
+struct MaybeBrought<'a>(std::collections::BTreeMap<&'a str, std::collections::BTreeSet<&'a str>>);
+
+impl<'a> MaybeBrought<'a> {
+    fn note(&mut self, scope: ImportScope<'a>, name: &'a str) {
+        self.0.entry(scope.package()).or_default().insert(name);
+    }
+
+    /// `module-not-installed`: said once per module, at its `use` line. A
+    /// missing module that explains no use is not said: `use DBI;` brings
+    /// methods, which are asked of the class.
+    fn diagnostics(&self, analysis: &FileAnalysis, scoped: &dyn CrossFileLookup, module_index: &ModuleIndex) -> Vec<Finding> {
+        let mut out = Vec::new();
+        for (package, names) in &self.0 {
+            let mut said = std::collections::HashSet::new();
+            let first = names.first().copied().unwrap_or_default();
+            let others = match names.len() - 1 {
+                0 => String::new(),
+                n => format!(" (and {n} more)"),
+            };
+            for import in analysis.missing_imports(ImportScope::in_package(package), scoped) {
+                let module = import.module_name();
+                if !said.insert(module) || !module_index.is_not_installed(module) {
+                    continue;
+                }
+                let spelled = analysis.refs().inside(import.span).find(|r| r.target_name == module);
+                out.push(Finding::new(
+                    Check::ModuleNotInstalled,
+                    spelled.map_or(import.span, |r| r.span),
+                    DiagnosticSeverity::HINT,
+                    format!("'{module}' isn't installed; '{first}'{others} may come from it"),
+                ));
+            }
+        }
+        out
+    }
+}
 
 /// `list-in-pairs`: a call among a call's key/value arguments that gives
 /// other than one value, so a key the code passes lands as a value
@@ -239,93 +279,17 @@ fn collect_diagnostics_once(
     // Plugin lints were decided at build time; here they only render.
     diagnostics.extend(analysis.plugin.diagnostics.iter().map(Finding::of_plugin));
 
-    // Snapshot each `use` once: its bound set (local→remote) and, when the
-    // producer is cached, the names on its (transitive) export surface. The
-    // resolvability verdict for a given call name is then a map lookup against
-    // this snapshot — the same logic as `classify_import`, but the surface walk
-    // and `imported_names` allocation happen once per import instead of once per
-    // (unresolved-ref × import) on every diagnostics publish (every keystroke).
-    // Diagnostics need only the import + verdict, not the producer path or the
-    // remote name `classify_import` also returns — so neither is computed here.
-    // A `use` binds in its own package only, so the snapshot is taken per
-    // package, the first time a ref in that package asks.
-    struct ImportBinding<'a> {
-        import: crate::model::file_analysis::ScopedImport<'a>,
-        /// local → remote for everything this `use` brings into scope.
-        bound: HashMap<String, String>,
-        /// Names on the producer's export surface; `None` when not yet cached.
-        exported: Option<std::collections::HashSet<String>>,
-    }
-    // The tail is ~87% unattributed after decode and hit-path overhead. These
-    // four regions are the whole body of `collect_diagnostics` below the plugin
-    // render, so their sum bounds the per-file cost from the inside rather than
-    // by subtraction — which is the step that produced two wrong per-item costs
-    // today.
-    let snapshot = |scope| -> Vec<ImportBinding> {
-        let _g_imports = crate::util::ghost_stats::ScopedNs::start("diag.1_import_bindings");
-        analysis
-            .imports
-            .in_scope(scope)
-            .map(|import| {
-                // Union the export surface across EVERY candidate file of the
-                // producer — a split exporter's surface (and thus a false
-                // "not exported" verdict) must not hinge on the name-slot winner.
-                let cands = module_index.visible_def_candidates(&import.module_name, Acquire::Land);
-                let (bound, exported) = if !cands.is_empty() {
-                    let mut bound: HashMap<String, String> = HashMap::new();
-                    let mut all: std::collections::HashSet<String> = Default::default();
-                    for c in &cands {
-                        let surface = c.analysis.export_surface_with_index(&import.module_name, module_index);
-                        bound.extend(crate::model::file_analysis::imported_names(import, &surface));
-                        all.extend(surface.all_names());
-                    }
-                    (bound, Some(all))
-                } else {
-                    // Producer not cached yet: only an explicitly-named import can be
-                    // judged `Brought` (tags / bare-use defaults need the surface).
-                    let bound = import
-                        .explicit_symbols()
-                        .iter()
-                        .map(|s| (s.local_name.clone(), s.remote().to_string()))
-                        .collect();
-                    (bound, None)
-                };
-                ImportBinding { import, bound, exported }
-            })
-            .collect()
-    };
-    let by_package: std::cell::RefCell<HashMap<&str, std::rc::Rc<Vec<ImportBinding>>>> =
-        Default::default();
-    let bindings_at = |at: tree_sitter::Point| -> std::rc::Rc<Vec<ImportBinding>> {
-        let scope = analysis.import_scope_at(at);
-        by_package
-            .borrow_mut()
-            .entry(scope.package())
-            .or_insert_with(|| std::rc::Rc::new(snapshot(scope)))
-            .clone()
+    // The file's own view of the index: which other files share its `main`
+    // is a question only the asker's scope answers.
+    let path = analysis.origin().map(crate::util::canonical_path::CanonicalPath::resolve);
+    let scoped = crate::index::resolve::origin_scope(module_index, analysis, path.as_ref());
+
+    let imported_elsewhere = |r: &crate::model::file_analysis::Ref, name: &str| {
+        use crate::model::file_analysis::CrossFileLookup;
+        scoped.imported_elsewhere(analysis.import_scope_at(r.span.start).package(), name).is_some()
     };
 
-    // Best resolution of a call name across the imports in force at `at`:
-    // `Brought` dominates `ExportedNotBrought`. Mirrors
-    // `resolve_imported_function_classified` over the precomputed snapshot.
-    let resolve_name = |name: &str, at: tree_sitter::Point| -> Option<(String, ImportResolution)> {
-        let mut best: Option<(String, ImportResolution)> = None;
-        for b in bindings_at(at).iter() {
-            let res = if b.bound.contains_key(name) {
-                ImportResolution::Brought
-            } else if b.exported.as_ref().is_some_and(|e| e.contains(name)) {
-                ImportResolution::ExportedNotBrought
-            } else {
-                continue;
-            };
-            if matches!(best, Some((_, ImportResolution::Brought))) {
-                continue;
-            }
-            best = Some((b.import.module_name.clone(), res));
-        }
-        best
-    };
-
+    let mut maybe_brought = MaybeBrought::default();
     let _g_fn = crate::util::ghost_stats::ScopedNs::start("diag.2_unresolved_fn_loop");
     for r in analysis.refs().every() {
         if !matches!(r.kind, RefKind::FunctionCall { .. }) {
@@ -372,10 +336,15 @@ fn collect_diagnostics_once(
         // default" from "explicit opt-in" at parse time, so flagging them
         // produced ~684 FPs (Moose::Util::TypeConstraints &c.). Traditional
         // opt-in `@EXPORT_OK` on a bare use is suppressed too — accepted.
-        let resolution = resolve_name(name, r.span.start);
-        match resolution {
-            Some((_, ImportResolution::Brought)) => continue,
-            Some((module, ImportResolution::ExportedNotBrought)) => {
+        let scope = analysis.import_scope_at(r.span.start);
+        if let Some(cause) = analysis.guarded_name(name, scope.package(), r.span, &scoped) {
+            crate::util::ghost_stats::count_by(&format!("diag.open_function.{}", cause.key()), 1);
+            continue;
+        }
+        match analysis.import_of(name, r.span.start, module_index) {
+            Some((_, _, ImportResolution::Brought)) => continue,
+            Some((import, _, ImportResolution::ExportedNotBrought)) => {
+                let module = import.module_name();
                 diagnostics.push(Finding::new(Check::UnresolvedFunction, r.span, DiagnosticSeverity::HINT, format!(
                         "'{}' is exported by {} but not imported",
                         name, module,
@@ -384,7 +353,18 @@ fn collect_diagnostics_once(
                         "function": name,
                     })));
             }
+            // Another file declares it in this call's package.
+            None if analysis.call_package(r, Some(&scoped)).is_some() => continue,
+            // Another file's `use` brings it, a keyword included.
+            None if imported_elsewhere(r, name) => continue,
             None => {
+                if let Some(cause) = analysis.function_may_exist(scope, name, &scoped) {
+                    if matches!(cause, OpenCause::MissingImport { .. }) {
+                        maybe_brought.note(scope, name);
+                    }
+                    crate::util::ghost_stats::count_by(&format!("diag.open_function.{}", cause.key()), 1);
+                    continue;
+                }
                 // Search ALL cached modules for this function.
                 let exporters = module_index.find_exporters(name);
                 if !exporters.is_empty() {
@@ -425,21 +405,24 @@ fn collect_diagnostics_once(
     // import whose producer isn't cached yet may bind any variable, so its
     // package stays silent until it resolves (resolution re-publishes).
     if !options.disable_missing_declaration {
-        for r in analysis.undeclared_variable_uses() {
-            let surface_unknown = bindings_at(r.span.start)
-                .iter()
-                .any(|b| b.exported.is_none() && b.import.needs_surface());
-            if surface_unknown {
+        for r in analysis.undeclared_variable_uses(Some(&scoped)) {
+            let scope = analysis.import_scope_at(r.span.start);
+            if analysis.import_may_bring(scope, &r.target_name, &scoped).is_some() {
+                continue;
+            }
+            if analysis.missing_import(scope, &scoped).is_some() {
+                maybe_brought.note(scope, &r.target_name);
                 continue;
             }
             let glob = crate::model::conventions::glob_of_variable(&r.target_name);
-            let brought = |n: &str| matches!(resolve_name(n, r.span.start), Some((_, ImportResolution::Brought)));
-            if brought(&r.target_name) || brought(&glob) {
+            let brought = |n: &str| matches!(analysis.import_of(n, r.span.start, module_index), Some((_, _, ImportResolution::Brought)));
+            if brought(&r.target_name) || brought(&glob) || imported_elsewhere(r, &r.target_name) || imported_elsewhere(r, &glob) {
                 continue;
             }
             diagnostics.push(Finding::new(Check::MissingDeclaration, r.span, DiagnosticSeverity::WARNING, format!("'{}' is not declared (add `my` or `our`)", r.target_name)));
         }
     }
+    diagnostics.extend(maybe_brought.diagnostics(analysis, &scoped, module_index));
     // A sub no call can reach: Perl compiles every definition of a name, an
     // `if` around them or not, and keeps the last.
     if !options.disable_sub_defined_again {
@@ -502,19 +485,13 @@ fn collect_diagnostics_once(
             return false;
         }
 
-        // A class with `AUTOLOAD` anywhere in its MRO answers ANY method name at
-        // runtime, so the static `sub` set isn't its real surface — stay silent
-        // (the role-contracts diagnostic uses the same skip, file_analysis.rs).
-        if analysis.resolve_method_in_ancestors(class_name, "AUTOLOAD", Some(module_index)).is_some() {
-            return false;
-        }
-
-        // Honest-silent on an incomplete ISA chain: if `class_name` (or any
-        // resolvable ancestor) names a parent we can't resolve in the
-        // workspace or @INC, the method might be inherited from there. One
-        // predicate gates EVERY invocant-typing path (`$self`/FirstParam and
-        // direct `Pkg->m` alike), so they can't drift (rule #10).
-        !analysis.class_has_unresolved_ancestor(class_name, Some(module_index))
+        // The class may hold a method nothing lists: an `AUTOLOAD`, a name
+        // the source computes, a parent nobody can see. One verdict gates
+        // every way an invocant is typed.
+        analysis.method_may_exist(class_name, method_name, Some(&scoped)).is_none_or(|cause| {
+            crate::util::ghost_stats::count_by(&format!("diag.open_method.{}", cause.key()), 1);
+            false
+        })
     };
     let _g_meth = crate::util::ghost_stats::ScopedNs::start("diag.3_unresolved_method_loop");
     for r in analysis.refs().every() {
@@ -557,6 +534,10 @@ fn collect_diagnostics_once(
         // call dies at runtime for exactly those values.
         let missing: Vec<&str> = classes.iter().filter(|cn| class_lacks_method(cn, method_name)).collect();
         if missing.is_empty() {
+            continue;
+        }
+        if let Some(cause) = missing.iter().find_map(|cn| analysis.guarded_name(method_name, cn, r.span, &scoped)) {
+            crate::util::ghost_stats::count_by(&format!("diag.open_method.{}", cause.key()), 1);
             continue;
         }
         let in_classes = missing.join(" or ");

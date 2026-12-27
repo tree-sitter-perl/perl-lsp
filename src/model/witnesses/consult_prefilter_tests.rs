@@ -27,6 +27,12 @@ struct RowsSay(bool);
 
 impl CrossFileLookup for RowsSay {
     crate::model::file_analysis::lookup_defaults!(
+        declaring_files,
+        files_computing_subs,
+        project_file_at,
+        exports_of,
+        program_of,
+        imported_elsewhere,
         stored_rows,
         identity,
         ancestry_identity,
@@ -36,9 +42,11 @@ impl CrossFileLookup for RowsSay {
         member_ends,
         get_cached_scoped,
         def_candidates,
-        leaf_def_candidates,
+        def_candidates_split, leaf_def_candidates,
         module_member_target,
         visible_def_candidates,
+        visible_declarers,
+        by_program,
         visible_def_candidates_widening,
         candidate_defining_sub,
         candidate_defining_sub_in_package,

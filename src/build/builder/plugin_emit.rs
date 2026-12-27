@@ -415,7 +415,7 @@ impl<'a> Builder<'a> {
                     // The value is read at query time: whatever callable it
                     // holds there, the method returns what calling it does.
                     callable.map(|at| WitnessPayload::Invoke {
-                        callee: Callee::Value(WitnessAttachment::Expr(at)),
+                        callee: Callee::Runs(WitnessAttachment::Expr(at)),
                         receiver: None,
                         args: None,
                         demand: None,

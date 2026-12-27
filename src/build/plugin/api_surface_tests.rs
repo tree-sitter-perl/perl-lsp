@@ -391,6 +391,22 @@ fn every_bundled_plugin_loads() {
     }
 }
 
+/// The corpus's own plugins read whole too. A refused one shows up as
+/// thousands of false warnings in the next measurement.
+#[test]
+fn every_house_plugin_loads() {
+    let engine = std::sync::Arc::new(super::rhai_host::make_engine());
+    for src in [
+        include_str!("../../../corpus/house/Conch/db-helpers.rhai"),
+        include_str!("../../../corpus/house/FHEM/fhem-globals.rhai"),
+        include_str!("../../../corpus/house/openfoodfacts/productopener-config.rhai"),
+    ] {
+        if let Err(why) = super::rhai_host::RhaiPlugin::from_source(src, engine.clone()) {
+            panic!("{why}");
+        }
+    }
+}
+
 #[test]
 fn a_capture_the_query_lacks_refuses_the_plugin() {
     let pattern = |rest: &str| {
@@ -486,4 +502,40 @@ fn a_verb_slot_names_a_method() {
         assert!(err.contains(family), "{err}");
     }
     assert!(load("column_keyed_verbs", "#{ Method: #{ class: \"C\", name: \"m\" } }", "#{ any: true }").is_err());
+}
+
+/// Loading a plugin `id` whose `checks()` is `checks`.
+fn with_checks(id: &str, checks: &str) -> Result<super::rhai_host::RhaiPlugin, String> {
+    let engine = std::sync::Arc::new(super::rhai_host::make_engine());
+    super::rhai_host::RhaiPlugin::from_source(
+        &format!(
+            "fn id() {{ \"{id}\" }}\nfn api() {{ {PLUGIN_API} }}\nfn language() {{ \"perl\" }}\nfn triggers() {{ [] }}\n\
+             fn checks() {{ {checks} }}\n"
+        ),
+        engine,
+    )
+}
+
+#[test]
+fn a_check_name_of_ours_refuses_the_plugin() {
+    let err = with_checks("p", "[ #{ name: \"todo-left\" }, #{ name: \"unresolved-method\" } ]").err().expect("refused");
+    assert!(err.contains("checks() entry 2") && err.contains("its own check called `unresolved-method`"), "{err}");
+}
+
+#[test]
+fn a_check_name_no_ignore_can_write_refuses_the_plugin() {
+    let err = with_checks("p", "[ #{ name: \"todo, left\" } ]").err().expect("refused");
+    assert!(err.contains("checks() entry 1") && err.contains("`todo, left`"), "{err}");
+}
+
+#[test]
+fn a_check_is_one_plugins() {
+    let mut reg = super::PluginRegistry::new();
+    reg.register(Box::new(with_checks("first", "[ #{ name: \"todo-left\" } ]").expect("loads")));
+    reg.register(Box::new(with_checks("second", "[ #{ name: \"a\" }, #{ name: \"todo-left\" } ]").expect("loads")));
+    assert_eq!(reg.check_names().collect::<Vec<_>>(), ["todo-left"]);
+    assert_eq!(
+        reg.refused(),
+        ["plugin `second` checks() entry 2: plugin `first` already has a check called `todo-left`"]
+    );
 }

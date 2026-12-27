@@ -1299,8 +1299,12 @@ impl<'a> Builder<'a> {
         let (tail, write) = match edit {
             Some(ContainerEdit { key, write }) => (key, write),
             // The CFG joins past every construct holding the write: the
-            // assignment that makes it, or the element expression itself.
-            None => (None, crate::cst::assignment_targeting(self.syntax, left).unwrap_or(left)),
+            // assignment that makes it, alone or as one of a list's targets,
+            // or the element expression itself.
+            None => {
+                let assigned = crate::cst::assignment_targeting(self.syntax, left).or_else(|| crate::cst::list_assignment_target_of(self.syntax, left));
+                (None, assigned.unwrap_or(left))
+            }
         };
         // It lands once its target and the value it stores are evaluated.
         let lands = past_node(self.syntax, write);

@@ -78,7 +78,7 @@ impl<'a> Builder<'a> {
                 }
             }
             for name in names {
-                let pkg = self.resolve_call_package(&name, name_span.start);
+                let pkg = qualifier_of(&name);
                 self.add_bound_ref(
                     RefKind::FunctionCall,
                     name_span,
@@ -121,11 +121,17 @@ impl<'a> Builder<'a> {
         let at = node.start_position();
         let method = io.method.utf8_text(self.source).ok()?;
         let class = io.class.utf8_text(self.source).ok()?;
-        if crate::model::builtins::is_builtin(method)
+        // `import Foo LIST` is `Foo->import(LIST)` even where this package
+        // took an `import` of its own from Exporter: `Foo` is loaded by then.
+        let imports = method == crate::model::conventions::IMPORT_SUB;
+        if (crate::model::builtins::is_builtin(method) && !imports)
             || crate::model::builtins::is_builtin(class)
             || self.sub_declared_before(class, at)
         {
             return None;
+        }
+        if imports {
+            return Some(IndirectReading::Method(io));
         }
         let class_named = self.imports.iter().any(|i| i.span.start < at && i.module_name == class)
             || self.symbols.types_named(class).any(|s| s.span.start < at);
@@ -168,6 +174,9 @@ impl<'a> Builder<'a> {
             return;
         };
         let (method, class) = (method.to_string(), class.to_string());
+        if method == crate::model::conventions::IMPORT_SUB {
+            self.record_import_call(node, io.class, io.arguments);
+        }
         let class_span = node_to_span(io.class);
         let args: Vec<Node<'a>> = match io.arguments {
             Some(a) if crate::cst::is_list_literal(a) => crate::cst::NodeExt::elements(&a).collect(),
@@ -208,7 +217,7 @@ impl<'a> Builder<'a> {
         args: Option<Node<'a>>,
     ) {
         if let Some(id) = self.syntax.lift(call).map(|n| n.id()) {
-            self.call_sites.push((id, CallSite { ref_idx, args }));
+            self.call_sites.push((id, CallSite { ref_idx, args, receiver: crate::cst::MethodCall::cast(call).and_then(|c| c.invocant()) }));
         }
         if let Some(demand) = self.call_demand(call) {
             self.method_call_demand.insert(ref_idx, demand);
@@ -324,6 +333,12 @@ impl<'a> Builder<'a> {
                 {
                     if let Some(args) = node.field(Field::Arguments) {
                         self.detect_exporter_setup_call(name, args);
+                    }
+                }
+
+                if name == crate::model::conventions::IMPORT_SUB {
+                    if let Some(class) = invocant_node {
+                        self.record_import_call(node, class, args_node);
                     }
                 }
 

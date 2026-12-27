@@ -31,7 +31,7 @@ pub(crate) mod pod;
 mod known_text;
 mod syntax;
 pub use known_text::KnownText;
-pub(crate) use known_text::Choices;
+pub(crate) use known_text::{spelled, Choices};
 pub(crate) use perl::{Field, Kind};
 pub(crate) use syntax::{Climbed, Injection, NodeFacts, NodeId, Structure, SyntaxForest, SyntaxNode};
 
@@ -438,8 +438,8 @@ pub(crate) fn scalar_assign_target(node: Node) -> Option<Node> {
 /// The operator of an `assignment_expression`, or of a signature parameter's
 /// default. `None` for any other kind, or an operator this table doesn't know.
 pub(crate) fn assign_op(node: Node) -> Option<AssignOp> {
-    let named = |op: Node| {
-        Some(match op.kind() {
+    let named = |op: &str| {
+        Some(match op {
             "=" => AssignOp::Plain,
             "||=" => AssignOp::OrElse,
             "//=" => AssignOp::DefinedOr,
@@ -452,14 +452,36 @@ pub(crate) fn assign_op(node: Node) -> Option<AssignOp> {
         })
     };
     match node.kind_of() {
-        Kind::AssignmentExpression => named(node.field(Field::Operator)?),
+        Kind::AssignmentExpression => named(operator_token(node)?),
         // The grammar names no field for a parameter's: it is the one of
         // its tokens this table knows.
         Kind::OptionalParameter | Kind::NamedParameter => {
-            (0..node.child_count()).filter_map(|i| node.child(i)).filter(|c| !c.is_named()).find_map(named)
+            (0..node.child_count()).filter_map(|i| node.child(i)).filter(|c| !c.is_named()).find_map(|c| named(c.kind()))
         }
         _ => None,
     }
+}
+
+/// `LEFT . RIGHT`.
+pub(crate) fn is_concat(node: Node) -> bool {
+    node.is(Kind::BinaryExpression) && operator_token(node) == Some(".")
+}
+
+/// The operands one of which is the value of `node`: both arms of `C ? A : B`,
+/// both sides of `A || B` and `A // B`.
+pub(crate) fn chosen_operands(node: Node) -> Option<[Node; 2]> {
+    let sides = match node.kind_of() {
+        Kind::ConditionalExpression => [Field::Consequent, Field::Alternative],
+        Kind::BinaryExpression if matches!(operator_token(node), Some("||" | "//")) => [Field::Left, Field::Right],
+        _ => return None,
+    };
+    Some([node.field(sides[0])?, node.field(sides[1])?])
+}
+
+/// The path of a `do FILE`, which the grammar gives the kind of an `eval`.
+pub(crate) fn do_file_path(node: Node) -> Option<Node> {
+    let file = node.is(Kind::EvalExpression).then(|| node.named().find(|c| c.is(Kind::Filename)))??;
+    file.elements().next()
 }
 
 /// The shape of a literal, whatever grammar kind spells it. Readers match on
@@ -638,6 +660,23 @@ pub(crate) fn hands_args_on(call: Node<'_>, src: &[u8]) -> bool {
         && !call.utf8_text(src).is_ok_and(|t| t.ends_with(')'))
 }
 
+/// The sub `defined &f` / `exists &f` asks about.
+pub(crate) struct AskedSub<'t, 's> {
+    pub(crate) node: Node<'t>,
+    pub(crate) name: &'s str,
+}
+
+pub(crate) fn asked_sub<'t, 's>(call: Node<'t>, src: &'s [u8]) -> Option<AskedSub<'t, 's>>
+where
+    't: 's,
+{
+    crate::model::builtins::asks_of_operand(callee_word(call, src)?)?;
+    let node = peel_groups(call.elements().next()?);
+    // `defined &f()` calls it.
+    let name = sub_by_sigil(node, src).filter(|_| hands_args_on(node, src))?;
+    Some(AskedSub { node, name })
+}
+
 /// The word a call names its callee by (`f(..)`, `f ..`, a named unary);
 /// `None` for a method, a coderef call or a use line, whose callee is a
 /// value or a class's `import`.
@@ -716,6 +755,18 @@ pub(crate) fn list_elements_or_self<'a>(node: Node<'a>) -> Vec<Node<'a>> {
     }
 }
 
+/// Whether a value is a list written with nothing in it: `()`, `qw()`.
+pub(crate) fn is_empty_list(node: Node, src: &[u8]) -> bool {
+    list_elements_or_self(node).into_iter().all(|n| {
+        let mut words = Vec::new();
+        if n.is(Kind::QuotedWordList) {
+            qw_word_spans(n, src, &mut words);
+            return words.is_empty();
+        }
+        n.is(Kind::StubExpression)
+    })
+}
+
 /// Peel transparent grouping wrappers — a `parenthesized_expression` or a
 /// single-element `list_expression` — down to the expression inside.
 /// These are pure grouping in Perl (`($x)` IS `$x`), so descending changes
@@ -749,6 +800,16 @@ pub(crate) fn is_written_callable(node: Node) -> bool {
         Kind::AnonymousSubroutineExpression => true,
         Kind::RefgenExpression => matches!(refgen_operand(node), Some(RefgenOperand::Code)),
         _ => false,
+    }
+}
+
+/// Whether a value may be a code reference, for all its shape says: a call, a
+/// lookup or a choice may give one, a literal or a reference to data can't.
+pub(crate) fn may_yield_code(node: Node) -> bool {
+    match node.kind_of() {
+        Kind::RefgenExpression => matches!(refgen_operand(node), Some(RefgenOperand::Code)),
+        Kind::Array | Kind::Hash => false,
+        _ => literal_shape(node).is_none(),
     }
 }
 
@@ -2006,11 +2067,13 @@ fn map_built_strings<'t>(
         .into_iter()
         .flat_map(|(element, span)| {
             let texts = Choices::every(|choices| {
-                KnownText::interpolated(cb, src, &mut |part| match part.utf8_text(src).ok()? {
-                    "$_" | "${_}" => Some(element.clone()),
-                    name => choices.pick(name, || fold(part).into_iter().map(|(text, _)| text).collect()),
+                spelled(cb, src, &mut |part| match part.utf8_text(src) {
+                    Ok("$_" | "${_}") => (&element).into(),
+                    Ok(name) => choices.pick(name, || fold(part).iter().map(|(text, _)| text.into()).collect()),
+                    Err(_) => crate::model::file_analysis::StringPattern::gap(),
                 })
             });
+            let texts = KnownText::all(&texts).unwrap_or_default();
             texts.into_iter().map(move |text| (text, span)).collect::<Vec<_>>()
         })
         .collect()
@@ -2051,70 +2114,51 @@ pub(crate) fn string_list_with_residue<'t>(
     src: &[u8],
     fold: &mut dyn FnMut(Node<'t>) -> Vec<(KnownText, Span)>,
 ) -> (Vec<(KnownText, Span)>, bool) {
-    match literal_shape(node) {
-        Some(LiteralShape::Qw) => {
-            let mut results = Vec::new();
-            qw_word_spans(node, src, &mut results);
-            return (results, false);
-        }
-        Some(LiteralShape::Str) => {
-            let values = string_value(node, src).map_or_else(|| fold(node), |v| vec![v]);
-            let residue = values.is_empty();
-            return (values, residue);
-        }
-        Some(_) => {}
-        None => match node.kind_of() {
-            kind if is_folded_by_the_caller(kind) => {
-                let v = fold(node);
-                let residue = v.is_empty();
-                return (v, residue);
-            }
-            Kind::MapGrepExpression => {
-                let v = map_built_strings(node, src, fold);
-                let residue = v.is_empty();
-                return (v, residue);
-            }
-            _ => {}
-        },
-    }
     let mut results = Vec::new();
-    let mut residue = false;
-    for i in 0..node.child_count() {
-        let Some(child) = node.child(i) else { continue };
-        match literal_shape(child) {
-            Some(LiteralShape::Qw) => qw_word_spans(child, src, &mut results),
-            Some(LiteralShape::Str) => {
-                let values = string_value(child, src).map_or_else(|| fold(child), |v| vec![v]);
-                residue |= values.is_empty();
-                results.extend(values);
-            }
-            Some(LiteralShape::List | LiteralShape::ArrayRef) => {
-                let (v, r) = string_list_with_residue(child, src, fold);
-                results.extend(v);
-                residue |= r;
-            }
-            Some(LiteralShape::HashRef) | None => match child.kind_of() {
-                kind if is_folded_by_the_caller(kind) => {
-                    let v = fold(child);
-                    residue |= v.is_empty();
-                    results.extend(v);
-                }
-                Kind::MapGrepExpression => {
-                    let v = map_built_strings(child, src, fold);
-                    residue |= v.is_empty();
-                    results.extend(v);
-                }
-                // Separators and parens are anonymous; anything NAMED we
-                // didn't fold is a real list item we couldn't read.
-                _ => {
-                    if is_list_element(child) {
-                        residue = true;
-                    }
-                }
-            },
-        }
-    }
+    let residue = read_strings(node, src, fold, &mut results);
     (results, residue)
+}
+
+/// Add the strings `node` gives to `out`; whether some of it gave none.
+fn read_strings<'t>(
+    node: Node<'t>,
+    src: &[u8],
+    fold: &mut dyn FnMut(Node<'t>) -> Vec<(KnownText, Span)>,
+    out: &mut Vec<(KnownText, Span)>,
+) -> bool {
+    let found = match literal_shape(node) {
+        Some(LiteralShape::Qw) => {
+            qw_word_spans(node, src, out);
+            return false;
+        }
+        Some(LiteralShape::Str) => string_value(node, src).map_or_else(|| fold(node), |value| vec![value]),
+        Some(LiteralShape::List | LiteralShape::ArrayRef) => {
+            let mut residue = false;
+            for item in node.elements() {
+                residue |= read_strings(item, src, fold, out);
+            }
+            return residue;
+        }
+        Some(LiteralShape::HashRef) => vec![],
+        None => match node.kind_of() {
+            kind if is_folded_by_the_caller(kind) => fold(node),
+            Kind::MapGrepExpression => {
+                let built = map_built_strings(node, src, fold);
+                if built.is_empty() { fold(node) } else { built }
+            }
+            // `our @EXPORT = our @EXPORT_OK = qw(f)`: what it stores.
+            Kind::AssignmentExpression if assign_op(node) == Some(AssignOp::Plain) => {
+                return node.field(Field::Right).is_none_or(|stored| read_strings(stored, src, fold, out));
+            }
+            // `()`
+            Kind::StubExpression => return false,
+            // A call's arguments are not what it gives.
+            _ => vec![],
+        },
+    };
+    let residue = found.is_empty();
+    out.extend(found);
+    residue
 }
 
 /// Where a lexical declared at `decl` comes into force. Perl introduces a

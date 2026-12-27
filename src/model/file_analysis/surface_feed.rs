@@ -20,7 +20,11 @@ pub struct SurfaceFeed<'a> {
     pub symbols: &'a SymbolTable,
     pub packages: &'a PackageTable,
     pub imports: &'a ImportTable,
+    pub file_loads: &'a [FileLoad],
+    pub computed_subs: &'a [ComputedSub],
+    pub unread_exports: &'a UnreadExports,
     pub plugin_loads: &'a [PluginLoadFact],
+    pub prototypes: &'a [PrototypeRow],
     pub export: &'a [String],
     pub export_ok: &'a [String],
     pub export_tags: &'a HashMap<String, Vec<String>>,
@@ -50,9 +54,18 @@ impl FileAnalysis {
             // so a new per-package fact is a compile error there.
             packages,
             imports,
+            prototypes:
+                PrototypeFacts {
+                    declared: prototypes,
+                    calls: _calls,         // which prototypes this file asks others for
+                    read_with: _read_with, // others' prototypes; what they change here shows in the facts read
+                },
             export,
             export_ok,
             export_tags,
+            file_loads,
+            computed_subs,
+            unread_exports,
             reexport_modules,
             dbic_source_name,
 
@@ -113,6 +126,7 @@ impl FileAnalysis {
             unreadable: _unreadable, // where this file fails to parse; no other file reads it
             ignores: _ignores, // which of this file's own findings it hides
             namespace_ranges: _namespace_ranges, // where this file's own code and spellings sit; its classes' identities already carry the namespace
+            name_guards: _name_guards,           // own-file, for the unknown-name hints
             guard_sites: _guard_sites,           // own-file narrowing diagnostics
             arrow_deref_sites: _arrow_deref_sites, // own-file deref diagnostics
             reassigned_vars: _reassigned_vars, // own-file shape trust gate
@@ -149,9 +163,13 @@ impl FileAnalysis {
             packages,
             imports,
             plugin_loads,
+            prototypes,
             export,
             export_ok,
             export_tags,
+            file_loads,
+            computed_subs,
+            unread_exports,
             reexport_modules,
             rails,
             macro_defs,

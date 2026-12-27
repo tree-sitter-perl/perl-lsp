@@ -59,7 +59,8 @@ impl FileAnalysis {
         let ctx = self.bag_context(module_index);
         let q = ReducerQuery::new(&att, Some(&ctx))
             .with_arity(ArgCount::stated(arg_count))
-            .with_receiver(receiver);
+            .with_receiver(receiver)
+            .with_args(crate::model::witnesses::CallArgs::passed(Vec::new(), ArgCount::stated(arg_count)));
         match reg.query(&self.witnesses, &q) {
             ReducedValue::Type(t) => Some(t),
             ReducedValue::Effects(_) | ReducedValue::None => None,
@@ -1050,14 +1051,6 @@ impl FileAnalysis {
             Some(_) => self.symbols.qualified_callables(name, self.import_scope_at(at).package()),
             None => self.symbols.callables_named(name),
         }
-    }
-
-    /// The module, and the name there, an import binds a bare `name` at `at`
-    /// to, where a same-named sub of another package here would be read for
-    /// it by name.
-    pub(crate) fn imported_past_namesake(&self, name: &str, at: Point, index: Option<&dyn CrossFileLookup>) -> Option<(String, String)> {
-        let namesake = self.bare_callables(name, at).next().is_none() && self.symbols.callables_named(name).next().is_some();
-        self.imported_callable(name, at, index.filter(|_| namesake)?)
     }
 
     /// Trigger-matching view for plugin query hooks at `point`: the
