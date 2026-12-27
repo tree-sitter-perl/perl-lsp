@@ -526,7 +526,7 @@ impl FileAnalysis {
                         let arms: Vec<Span> = self
                             .witnesses
                             .iter_attachment(arms)
-                            .filter_map(|w| match &w.payload {
+                            .filter_map(|w| match w.payload.written() {
                                 WitnessPayload::Edge(WitnessAttachment::Expr(arm))
                                 | WitnessPayload::ScalarOf { reads: crate::model::witnesses::ScalarReads::Of(arm), .. } => Some(*arm),
                                 _ => None,
@@ -562,6 +562,15 @@ impl FileAnalysis {
                             Some(call) => self.returned_key_owners(call, module_index, chase),
                             None => KeyOwners::none(),
                         }
+                    }
+                    // `$obj->$m`: a ref over the call for each name `$m` is
+                    // known to hold.
+                    WitnessPayload::Invoke { callee: Callee::Held { .. }, .. } => {
+                        let mut each = KeyOwners::none();
+                        for call in self.refs.starting_at(value.start).filter(|r| r.span == value && matches!(r.kind, RefKind::MethodCall { .. })) {
+                            each.union(self.returned_key_owners(call, module_index, chase));
+                        }
+                        each
                     }
                     WitnessPayload::Edge(WitnessAttachment::Place(place)) if place.is_variable() => {
                         let Binding::Lexical(sid) = place.root else { continue };
@@ -672,7 +681,8 @@ impl FileAnalysis {
         }
         let arms: Vec<Span> = self
             .witnesses
-            .iter_attachment(&WitnessAttachment::SymbolReturnArm(sid))
+            .return_arms(sid)
+            .into_iter()
             .filter_map(|w| match w.payload.written() {
                 WitnessPayload::Edge(WitnessAttachment::Expr(arm)) => Some(*arm),
                 _ => None,

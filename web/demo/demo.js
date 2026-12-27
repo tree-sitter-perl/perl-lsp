@@ -566,7 +566,13 @@ for (const { group, scenes } of SCENES) {
     b.dataset.scene = scene.id;
     b.append(title, note);
     b.onclick = () => runScene(scene);
-    li.append(b);
+    const since = document.createElement('a');
+    since.className = 'since';
+    since.textContent = `since ${scene.since.name}`;
+    since.href = scene.since.url;
+    since.target = '_blank';
+    since.rel = 'noopener';
+    li.append(b, since);
     ol.append(li);
   }
   sceneList.append(heading, ol);

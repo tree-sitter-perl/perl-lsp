@@ -86,6 +86,9 @@ fn skeleton_witness(attachment: WitnessAttachment, source: &str, payload: Witnes
 }
 
 pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
+    if e.cap == Capture::Expr(ExprCap::ReadVar) && st.minted[ix].declares && !st.minted[ix].names_variable {
+        return;
+    }
     let pack = st.pack;
     let ad = st.adorned;
     let cur_scope = st.cur_scope;
@@ -655,7 +658,7 @@ pub(super) fn emit_shapes(st: &mut ExtractState) {
                     // What a spread holds merges in; past one that may hold
                     // positions, the next index is unknown.
                     Entry::Spread(_, v) | Entry::Merge(_, v) => {
-                        parts.push(HashPart::Spread(expr(*v)));
+                        parts.push(HashPart::Spread { of: expr(*v), past: 0 });
                         next = None;
                     }
                 }

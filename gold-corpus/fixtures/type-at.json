@@ -398,8 +398,8 @@
         ],
         "none": []
       },
-      "status": "xfail",
-      "note": "`my $metaclass = $args{metaclass} || 'Moose::Meta::Class'` types as String, so the scalar never becomes a dispatch receiver and `$metaclass->initialize` completes to nothing. Not Moose-specific and not about `||`: `my $x = 'Widget'; $x->new()` has the same gap, on 0.6.1 as well as here. dispatch_class_of already does the right thing GIVEN InferredType::ClassName \u2014 the missing half is the literal's witness carrying it when the value names a known package, which is a property of the value rather than a branch in the completion consumer. Found by bench/sweep; the only only-base row in that run that was not the `(anon)` fix."
+      "status": "gold",
+      "note": "`my $metaclass = $args{metaclass} || 'Moose::Meta::Class'`: a string holds the class it spells, so the scalar is a receiver and `$metaclass->initialize` completes."
     }
   ]
 }

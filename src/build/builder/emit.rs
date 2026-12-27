@@ -3,6 +3,7 @@
 
 use super::demand::Way;
 use super::*;
+use crate::cst::KnownText;
 
 impl<'a> Builder<'a> {
     /// Compute the right `WitnessPayload` shape for an expression node.
@@ -43,7 +44,7 @@ impl<'a> Builder<'a> {
                 // @_)` is the canonical args-with-defaults idiom.
                 crate::cst::PairItem::Spread(s) => {
                     self.emit_expr_witness(s);
-                    parts.push(HashPart::Spread(WitnessAttachment::Expr(node_to_span(s))));
+                    parts.push(HashPart::Spread { of: WitnessAttachment::Expr(node_to_span(s)), past: 0 });
                     continue;
                 }
                 crate::cst::PairItem::Dangling(_) => {
@@ -250,8 +251,9 @@ impl<'a> Builder<'a> {
         match node.kind_of() {
             // Closed-under-syntax — bake.
             // `a => 1` quotes `a`: the key is a string as `'a'` is.
-            Kind::StringLiteral | Kind::InterpolatedStringLiteral | Kind::AutoquotedBareword => {
-                Some(StatedType::string().into())
+            Kind::AutoquotedBareword => Some(StatedType::text(KnownText::word(node, self.source)?).into()),
+            Kind::StringLiteral | Kind::InterpolatedStringLiteral => {
+                Some(KnownText::quoted(node, self.source).map_or_else(StatedType::string, StatedType::text).into())
             }
             Kind::Number => Some(StatedType::number().into()),
             Kind::UndefExpression => Some(StatedType::null().into()),
@@ -326,7 +328,7 @@ impl<'a> Builder<'a> {
                 crate::cst::qw_word_spans(node, self.source, &mut words);
                 Some(
                     StatedType::tuple_of(
-                        words.iter().map(|_| StatedType::string()).collect(),
+                        words.into_iter().map(|(word, _)| Self::word_type(word)).collect(),
                         crate::model::file_analysis::ListForm::Values,
                     )
                     .into(),
@@ -457,36 +459,25 @@ impl<'a> Builder<'a> {
             // is what its dispatch answers (a `new` no class declares still
             // blesses into the class it dispatched on), never the build's.
             Kind::MethodCallExpression => {
-                // A named method, or a `$obj->$m` whose `$m` folded to one
-                // name: the call's ref carries its `Invoke`.
-                if let Some(&[idx]) = self.call_refs.get(&node.id()).map(Vec::as_slice) {
-                    return Some(WitnessPayload::Edge(WitnessAttachment::Expression(RefIdx(
-                        idx as u32,
-                    ))));
-                }
-                // `$obj->$cb(…)`: call whatever `$cb` holds, on `$obj`. One
-                // that names a method is read through the call's ref, which
-                // an outer call asking for its receiver comes before.
-                if let Some(cb) = crate::cst::dynamic_method_scalar(node) {
-                    let named = crate::cst::canonical_var_name(cb, self.source);
-                    if named.is_some_and(|m| self.resolve_constant_strings(&m, node).is_some()) {
-                        return None;
-                    }
-                    self.emit_expr_witness(cb);
+                // `$obj->$m(…)`: whatever `$m` holds, run on `$obj`.
+                if let Some(held) = crate::cst::dynamic_method_scalar(node) {
+                    self.emit_expr_witness(held);
                     let receiver = node.field(Field::Invocant).map(|inv| {
                         self.emit_invocant_witness(inv);
                         WitnessAttachment::Expr(node_to_span(inv))
                     });
                     let args = self.extract_call_args(node);
                     return Some(WitnessPayload::Invoke {
-                        callee: crate::model::witnesses::Callee::Value(WitnessAttachment::Expr(
-                            node_to_span(cb),
-                        )),
+                        callee: crate::model::witnesses::Callee::Held {
+                            method: WitnessAttachment::Expr(node_to_span(held)),
+                            writer: self.package_at_pos(node_to_span(node).start).map(Into::into),
+                        },
                         receiver,
                         args: Some(self.call_operands(&args)),
                         demand: self.call_demand(node),
                     });
                 }
+                // A named method: the call's ref carries its `Invoke`.
                 let idx = *self
                     .call_refs
                     .get(&node.id())?
@@ -766,22 +757,22 @@ impl<'a> Builder<'a> {
         sym_id: SymbolId,
         span: Span,
         spelling: crate::model::witnesses::tags::UndefArm,
-        demand: ArmDemand,
+        runs: ArmRuns<'a>,
     ) {
         use crate::model::witnesses::{
-            tags, Witness, WitnessAttachment, WitnessPayload, WitnessSource,
+            tags, Witness, WitnessPayload, WitnessSource,
         };
+        let attachment = self.return_arms(sym_id, runs.counted, span);
         self.push_witness(Witness {
-            attachment: WitnessAttachment::SymbolReturnArm(sym_id),
+            attachment,
             source: WitnessSource::Builder(tags::FACT_UNDEF_ARM.into()),
-            payload: demand.guard(WitnessPayload::Fact {
+            payload: runs.guard(WitnessPayload::Fact {
                 family: tags::FACT_UNDEF_ARM.into(),
                 key: String::new(),
                 value: spelling.as_fact_value(),
             }),
             span,
         });
-        self.link_return_arms(sym_id, span);
     }
 
     /// Publish one VALUE arm on the sub's return-arm attachment: the edge to
@@ -792,59 +783,87 @@ impl<'a> Builder<'a> {
     /// materialized witnesses BEFORE a reducer sees the list, so an arm whose
     /// expression never types is indistinguishable from an arm that never
     /// existed. The all-undef verdict turns on exactly that distinction.
-    pub(super) fn push_return_value_arm(&mut self, sym_id: SymbolId, span: Span, demand: ArmDemand) {
-        self.push_return_arm(sym_id, span, crate::model::witnesses::WitnessPayload::Edge(crate::model::witnesses::WitnessAttachment::Expr(span)), demand);
+    pub(super) fn push_return_value_arm(&mut self, sym_id: SymbolId, span: Span, runs: ArmRuns<'a>) {
+        self.push_return_arm(sym_id, span, crate::model::witnesses::WitnessPayload::Edge(crate::model::witnesses::WitnessAttachment::Expr(span)), runs);
     }
 
     /// An arm of the sub that hands back `value`.
-    pub(super) fn push_return_arm(&mut self, sym_id: SymbolId, span: Span, value: crate::model::witnesses::WitnessPayload, demand: ArmDemand) {
-        use crate::model::witnesses::{
-            tags, FactValue, Witness, WitnessAttachment, WitnessPayload, WitnessSource,
-        };
+    pub(super) fn push_return_arm(&mut self, sym_id: SymbolId, span: Span, value: crate::model::witnesses::WitnessPayload, runs: ArmRuns<'a>) {
+        let attachment = self.return_arms(sym_id, runs.counted, span);
+        self.push_arm_of(attachment, span, value, runs);
+    }
+
+    /// One way out on `attachment`, a sub's ways out or those under a count.
+    fn push_arm_of(&mut self, attachment: crate::model::witnesses::WitnessAttachment, span: Span, value: crate::model::witnesses::WitnessPayload, runs: ArmRuns<'a>) {
+        use crate::model::witnesses::{tags, FactValue, Witness, WitnessPayload, WitnessSource};
         self.push_witness(Witness {
-            attachment: WitnessAttachment::SymbolReturnArm(sym_id),
+            attachment: attachment.clone(),
             source: WitnessSource::Builder("return_arm".into()),
-            payload: demand.guard(value),
+            payload: runs.guard(value),
             span,
         });
         self.push_witness(Witness {
-            attachment: WitnessAttachment::SymbolReturnArm(sym_id),
+            attachment,
             source: WitnessSource::Builder(tags::FACT_VALUE_ARM.into()),
-            payload: demand.guard(WitnessPayload::Fact {
+            payload: runs.guard(WitnessPayload::Fact {
                 family: tags::FACT_VALUE_ARM.into(),
                 key: String::new(),
                 value: FactValue::Bool(true),
             }),
             span,
         });
-        self.link_return_arms(sym_id, span);
     }
 
-    /// Make the sub's arm-join a candidate answer on `Symbol(sub)`: one
-    /// `Edge(SymbolReturnArm(sub))` per sub, anchored at its first arm.
+    /// Where a way out of `sym_id` that runs under `counted` goes: with the
+    /// others under that outcome, which are together one way out under the
+    /// outcome around it, up to the sub's own ways out. So a way out names
+    /// the nearest test alone, however many it stands behind.
     ///
-    /// The link is a per-sub fact, not a per-arm one — every copy would point
-    /// at the same arm set and materialize the same join, and each extra copy
-    /// re-enters that set on every query of the sub's return. Only the arm
-    /// pushers above call this, so every arm, explicit or fallthrough, is
-    /// linked by construction.
-    fn link_return_arms(&mut self, sym_id: SymbolId, span: Span) {
-        use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
-        let arms = WitnessAttachment::SymbolReturnArm(sym_id);
-        let symbol = WitnessAttachment::Symbol(sym_id);
-        if self
-            .bag
-            .iter_attachment(&symbol)
-            .any(|w| matches!(&w.payload, WitnessPayload::Edge(t) if *t == arms))
-        {
-            return;
+    /// Each set is linked into the one around it once, at its first arm, and
+    /// the sub's onto `Symbol(sub)`: a copy per arm would point at the same
+    /// set and re-enter it on every query of the sub's return.
+    fn return_arms(&mut self, sym_id: SymbolId, counted: Option<super::demand::CountedOutcome<'a>>, span: Span) -> crate::model::witnesses::WitnessAttachment {
+        use crate::model::witnesses::{tags, FactValue, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        let set = |counted: Option<super::demand::CountedOutcome<'a>>| match counted {
+            Some(c) => WitnessAttachment::ReturnArmsUnder { sub: sym_id, cond: node_to_span(c.cond), holds: c.holds },
+            None => WitnessAttachment::SymbolReturnArm(sym_id),
+        };
+        let own = set(counted);
+        let mut linked = !self.bag.for_attachment(&own).is_empty();
+        let mut next = counted;
+        while let Some(outcome) = next.filter(|_| !linked) {
+            let arms = set(next);
+            let at = node_to_span(outcome.cond);
+            let tests = self.length_tests(outcome.cond, outcome.holds);
+            next = self.counted_at(outcome.cond);
+            let around = set(next);
+            linked = !self.bag.for_attachment(&around).is_empty();
+            for (source, payload) in [
+                ("return_arm", WitnessPayload::Edge(arms)),
+                (tags::FACT_VALUE_ARM, WitnessPayload::Fact { family: tags::FACT_VALUE_ARM.into(), key: String::new(), value: FactValue::Bool(true) }),
+            ] {
+                self.push_witness(Witness {
+                    attachment: around.clone(),
+                    source: WitnessSource::Builder(source.into()),
+                    payload: payload.counted(tests.clone()),
+                    span: at,
+                });
+            }
         }
-        self.push_witness(Witness {
-            attachment: symbol,
-            source: WitnessSource::Builder("return_arm_chain".into()),
-            payload: WitnessPayload::Edge(arms),
-            span,
-        });
+        if linked {
+            return own;
+        }
+        let symbol = WitnessAttachment::Symbol(sym_id);
+        let arms = set(None);
+        if !self.bag.iter_attachment(&symbol).any(|w| matches!(&w.payload, WitnessPayload::Edge(t) if *t == arms)) {
+            self.push_witness(Witness {
+                attachment: symbol,
+                source: WitnessSource::Builder("return_arm_chain".into()),
+                payload: WitnessPayload::Edge(arms),
+                span,
+            });
+        }
+        own
     }
 
     /// A local jump (`return`, `next`, `goto`): evaluation leaves to a
@@ -1221,17 +1240,26 @@ impl<'a> Builder<'a> {
         out
     }
 
+    /// What a `qw` word is: the string it spells. A backslash may escape the
+    /// list's own delimiter, so a word holding one is only some string.
+    fn word_type(word: KnownText) -> StatedType {
+        match word.contains('\\') {
+            true => StatedType::string(),
+            false => StatedType::text(word),
+        }
+    }
+
     /// The span whose `Expr` witness holds a pair element's value. A node
     /// is witnessed by the walk; a `qw` word, which the walk never visits,
     /// is the string literal it is, witnessed here at the word's own span.
     pub(super) fn element_value_span(&mut self, elem: &crate::cst::Element<'a>) -> Span {
         use crate::model::witnesses::{Witness, WitnessAttachment, WitnessSource};
         let span = elem.span();
-        if matches!(elem, crate::cst::Element::Word { .. }) && !self.has_expression_witness(span) {
+        if let (crate::cst::Element::Word { text, .. }, false) = (elem, self.has_expression_witness(span)) {
             self.push_witness(Witness {
                 attachment: WitnessAttachment::Expr(span),
                 source: WitnessSource::Builder("expression".into()),
-                payload: StatedType::string().into(),
+                payload: Self::word_type(text.clone()).into(),
                 span,
             });
         }
@@ -1252,12 +1280,12 @@ impl<'a> Builder<'a> {
         let span = node_to_span(node);
         if node.is(Kind::ConditionalExpression) {
             let arm_att = WitnessAttachment::BranchArm(span);
-            let arms = [
-                node.field(Field::Consequent),
-                node.field(Field::Alternative),
-            ];
-            for arm in arms.into_iter().flatten() {
-                self.push_branch_arm(&arm_att, Way::of(arm), arm);
+            let cond = node.field(Field::Condition);
+            let arms = [(node.field(Field::Consequent), true), (node.field(Field::Alternative), false)];
+            for (arm, holds) in arms {
+                let Some(arm) = arm else { continue };
+                let tests = cond.map(|c| self.length_tests(c, holds)).unwrap_or_default();
+                self.push_branch_arm(&arm_att, Way::of(arm), arm, tests);
             }
             // The ternary's value IS the agreed arm type: point its
             // Expr(span) at the BranchArm fold.
@@ -1353,12 +1381,79 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// What `cond`, coming out as `holds`, says of the lists it counts, each
+    /// read where the condition stands.
+    fn length_tests(&mut self, cond: Node<'a>, holds: bool) -> Vec<crate::model::witnesses::LengthTest> {
+        let tests = super::arity::length_tests(cond, holds, self.source, |_, _| false);
+        self.stated_tests(tests)
+    }
+
+    fn stated_tests(&mut self, tests: Vec<(Node<'a>, crate::model::file_analysis::Lengths)>) -> Vec<crate::model::witnesses::LengthTest> {
+        tests
+            .into_iter()
+            .map(|(array, lengths)| {
+                self.emit_expr_witness(array);
+                (crate::model::witnesses::WitnessAttachment::Expr(node_to_span(array)), lengths)
+            })
+            .collect()
+    }
+
+    /// `length_tests` of each of `conds`, both ways, where they say anything.
+    /// A chain (`@a || @b || …`) is a condition per operator, each starting
+    /// with the one before, so each states its own operands' tests and names
+    /// that one ([`WitnessAttachment::Outcome`]): N operators are N tests.
+    pub(super) fn counted_conds(&mut self, mut conds: Vec<Node<'a>>) -> Vec<(Span, bool, Vec<crate::model::witnesses::LengthTest>)> {
+        use crate::model::file_analysis::{Lengths, ListForm};
+        use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        // A condition inside another ends no later than it does.
+        conds.sort_by_key(|c| (c.end_byte(), std::cmp::Reverse(c.start_byte())));
+        let read: std::collections::HashMap<usize, usize> = conds.iter().enumerate().map(|(i, c)| (c.id(), i)).collect();
+        // What each condition's outcomes say: by a list of one test at most,
+        // the condition itself where it says more.
+        let mut said: Vec<[Vec<crate::model::witnesses::LengthTest>; 2]> = Vec::with_capacity(conds.len());
+        let mut out = Vec::new();
+        for (i, &cond) in conds.iter().enumerate() {
+            let mut sides = [Vec::new(), Vec::new()];
+            for holds in [false, true] {
+                let mut inner = Vec::new();
+                let own = super::arity::length_tests(cond, holds, self.source, |part, holds| {
+                    let before = read.get(&part.id()).filter(|&&j| j < i);
+                    inner.extend(before.map(|&j| (j, holds)));
+                    before.is_some()
+                });
+                let mut tests: Vec<_> = inner.into_iter().flat_map(|(j, holds)| said[j][holds as usize].clone()).collect();
+                tests.extend(self.stated_tests(own));
+                if tests.is_empty() {
+                    continue;
+                }
+                let span = node_to_span(cond);
+                out.push((span, holds, tests.clone()));
+                sides[holds as usize] = match tests.len() {
+                    1 => tests,
+                    _ => {
+                        let outcome = WitnessAttachment::Outcome { cond: span, holds };
+                        self.push_witness(Witness {
+                            attachment: outcome.clone(),
+                            source: WitnessSource::Builder("outcome".into()),
+                            payload: WitnessPayload::from(StatedType::tuple_of(Vec::new(), ListForm::Values)).counted(tests),
+                            span,
+                        });
+                        vec![(outcome, Lengths::AtLeast(0))]
+                    }
+                };
+            }
+            said.push(sides);
+        }
+        out
+    }
+
     /// `way` as one of the arms on `of`, a [`WitnessAttachment::BranchArm`].
     /// One with no value of its own (`undef`, `()`, the die path of `eval`)
     /// is marked like a `return undef` arm, so `BranchArmFold` lifts
     /// `{T, undef}` to `Optional<T>`, except that `()` where a list is asked
     /// of the choice, as `asked` stands, gives no values (`tags::UndefArm`).
-    fn push_branch_arm(&mut self, of: &crate::model::witnesses::WitnessAttachment, way: Way<'a>, asked: Node<'a>) {
+    /// It runs only where `tests` hold.
+    fn push_branch_arm(&mut self, of: &crate::model::witnesses::WitnessAttachment, way: Way<'a>, asked: Node<'a>, tests: Vec<crate::model::witnesses::LengthTest>) {
         use crate::model::file_analysis::ListForm;
         use crate::model::witnesses::{tags, CallDemand, SiteDemand, Witness, WitnessPayload, WitnessSource};
         let (source, payload, at) = match way {
@@ -1376,6 +1471,7 @@ impl<'a> Builder<'a> {
                 ("branch_arm", self.slot_value(arm), arm)
             }
         };
+        let payload = payload.counted(tests);
         self.push_witness(Witness {
             attachment: of.clone(),
             source: WitnessSource::Builder(source.into()),
@@ -1396,7 +1492,7 @@ impl<'a> Builder<'a> {
         let arm_att = WitnessAttachment::BranchArm(node_to_span(eval));
         if self.bag.for_attachment(&arm_att).is_empty() {
             for way in ways {
-                self.push_branch_arm(&arm_att, way, eval);
+                self.push_branch_arm(&arm_att, way, eval, Vec::new());
             }
         }
         Some(WitnessPayload::Edge(arm_att))
@@ -1752,20 +1848,20 @@ impl<'a> Builder<'a> {
         // Which undef spelling — see `tags::UndefArm`. A bare `return;` is
         // the EMPTY list in list context, so it groups with `()`, not with
         // `return undef`.
-        let runs = self.demands_at(return_node);
+        let runs = self.arm_runs(return_node);
         let body = match back {
             crate::cst::HandedBack::Value(Some(body)) => body,
             crate::cst::HandedBack::Value(None) => {
-                self.push_return_undef_arm(sym_id, arm_span, tags::UndefArm::EmptyList, ArmDemand::runs(runs));
+                self.push_return_undef_arm(sym_id, arm_span, tags::UndefArm::EmptyList, runs);
                 return;
             }
             crate::cst::HandedBack::Unseen => {
-                self.push_return_arm(sym_id, arm_span, StatedType::unknown().into(), ArmDemand::runs(runs));
+                self.push_return_arm(sym_id, arm_span, StatedType::unknown().into(), runs);
                 return;
             }
         };
         self.emit_expr_witness(body);
-        for (way, demand) in self.ways_out(body, runs) {
+        for (way, demand) in self.ways_out(body, runs.runs) {
             match way {
                 Way::Undef(at, spelling) => self.push_return_undef_arm(sym_id, node_to_span(at), spelling, demand),
                 Way::Value(value) => {

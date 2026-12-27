@@ -232,9 +232,14 @@ impl<'a, 't> Adorned<'a, 't> {
 /// match — that names the same node to ask, instead of re-deriving it.
 #[derive(Default)]
 struct Minted {
-    /// The name token of a def that declares it: a ref inside is the
-    /// declaration, not a use.
+    /// On every event of a def's name, set by the def before the walk is in
+    /// it: a ref there is the declaration, not a use.
     declares: bool,
+    /// As `declares`, for a def of a variable: a read there denotes that
+    /// variable (what a write lands on, what a capture takes). On any other
+    /// name it is the declaration, though a local of the def's own body may
+    /// share it.
+    names_variable: bool,
     /// The identity a class def filed itself under.
     class: Option<Box<str>>,
     /// A member read: what a place written here projects, so a write
@@ -381,12 +386,6 @@ struct ExtractState<'p, 't> {
 pub use crate::model::file_analysis::FileModule;
 
 impl ExtractState<'_, '_> {
-    /// The current event `e`'s enclosing events and the others tagged on
-    /// its own node: the ones a fact "around this token" is stated by.
-    fn around<'a>(&'a self, e: &Event) -> impl Iterator<Item = usize> + 'a {
-        self.adorned.around(e)
-    }
-
     /// The section of the namespace lane in force at `at`, as written so
     /// far. Every section that holds `at` is in by then — a section opens
     /// at or before the code it covers, and a statement form is cut short

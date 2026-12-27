@@ -300,7 +300,12 @@ Members today:
   it as it stands. Rail names are shared by every plugin and by the packs'
   own rails (`route`, `view`). The rails a file was built with are stored on
   `FileAnalysis.plugin.rails`. A rail is one for the workspace: two apps in
-  one workspace see each other's helpers.
+  one workspace see each other's helpers. A rail is also how a plugin says
+  that a string names something many files each declare one of: each file puts
+  a method of that name on the rail, and the call that takes the string is an
+  `overrides()` entry that calls the method it names (`returns: "my ($self,
+  $name) = @_; return Shelf->$name"`). A name no file put there answers
+  nothing.
 
 The recurring rule: **a manifest entry is the plugin naming a property; the core
 asks the value the question** (rule #10). Adding a member is a trait method
@@ -313,10 +318,11 @@ Plugins synthesize callables (`mojo-helpers` for `$app->helper(name => sub
 { ... })`, similar shapes elsewhere) whose return type lives inside the
 callback. The plugin names the callback VALUE by its span
 (`callable: cb.span`) and the builder pushes
-`Symbol(sid) → Invoke{ callee: Value(Expr(span)) }`: at query time the
+`Symbol(sid) → Invoke{ callee: Runs(Expr(span)) }`: at query time the
 registry reads what the value holds — an anonymous sub written in place, a
 variable bound to one, a `\&Foo::bar` reference — and the method returns
-what calling it returns. Nothing about the value is typed at build. The same
+what it returns for the call the method got, receiver and arguments as
+passed. Nothing about the value is typed at build. The same
 span says whose keys the method's named inputs are: where the value is an
 anonymous sub as written, its keys become the method's.
 

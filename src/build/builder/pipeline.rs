@@ -459,7 +459,6 @@ fn build_pass(
         fold_ranges: Vec::new(),
         unreadable,
         imports: Default::default(),
-        return_infos: Vec::new(),
         pending_call_arg_keys: Vec::new(),
         pending_value_call_keys: Vec::new(),
         registered_inputs: Vec::new(),
@@ -546,7 +545,6 @@ fn build_pass(
         run_before: Default::default(),
         control_roles: std::cell::OnceCell::new(),
         past_exits: Default::default(),
-        taken_before: Default::default(),
         flow_edge_sites: Vec::new(),
         whole_escapes: std::collections::HashSet::new(),
         lexical_copies: Vec::new(),
@@ -1097,7 +1095,7 @@ impl<'a> Builder<'a> {
     /// name stating nothing.
     fn seed_glob_aliases(&mut self) {
         use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
-        let every = super::ArmDemand::runs(crate::model::witnesses::DemandSet::ALL);
+        let every = super::ArmRuns::always();
         let aliases = std::mem::take(&mut self.glob_aliases);
         for (alias, source) in &aliases {
             let source = match source {
@@ -1176,7 +1174,7 @@ impl<'a> Builder<'a> {
     /// states nothing leaves the answer open, never what the others say.
     fn join_alternates(&mut self) {
         use crate::model::witnesses::{Effect, Ends, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
-        let every = super::ArmDemand::runs(crate::model::witnesses::DemandSet::ALL);
+        let every = super::ArmRuns::always();
         for (held, other) in self.symbols.alternates() {
             let arms = WitnessAttachment::SymbolReturnArm(held);
             if self.glob_installs.contains(&held) && self.bag.iter_attachment(&arms).next().is_none() {
