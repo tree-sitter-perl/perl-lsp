@@ -20,7 +20,7 @@ and how a broken plugin fails its own emissions without breaking the
 host.
 
 For the design rationale (why Rhai, namespace tagging, query vs. emit
-hooks), read [`prompt-plugin-architecture.md`](prompt-plugin-architecture.md).
+hooks), read [`adr/plugin-system.md`](adr/plugin-system.md).
 This doc is the **author's** view: write, validate, snapshot, ship.
 
 ## Your first plugin in 30 lines
@@ -190,12 +190,14 @@ error, so a field that changes shape breaks nothing loudly on its own.
 - `HashKeyAccess` takes no `var_text`: the access names its `owner`, and the
   text of a receiver said nothing more.
 - A manifest entry core cannot read refuses the plugin and says which entry
-  (it used to be left out with a log line). That covers a key core does not
-  know: "unknown key projction". In what a hook returns, such a key drops that
-  one action, with an error in the log. So is a name or place that could never
-  hold anything: a `receiver`, a `bind_args.of` or a projected capture the
-  query does not make, a place written `any: false`, `names_after` on a
-  `Method`, and a hook that never runs for the plugin's language.
+  (it used to be left out with a log line). So is a plugin that still defines
+  a function the API no longer has, such as `fluent_verbs()`: the refusal says
+  what to write instead. That covers a key core does not know: "unknown key
+  projction". In what a hook returns, such a key drops that one action, with
+  an error in the log. So is a name or place that could never hold anything: a
+  `receiver`, a `bind_args.of` or a projected capture the query does not make,
+  a place written `any: false`, `names_after` on a `Method`, and a hook that
+  never runs for the plugin's language.
 - The words a pattern's `projections` may name and a `Diagnostic`'s `severity`
   are fixed: a misspelt projection refuses the plugin, a misspelt severity
   drops that diagnostic with an error in the log, and `"hint"` is now a

@@ -198,28 +198,26 @@ runs only once control is there, and the leave takes it elsewhere first. A
 narrowing never joins out past a loop: what the place holds
 there is the loop's exit, which no test inside decides.
 
-A loop's recurrence shows up at query time as a cycle through a join, and
-the registry chases it to a fixed point, local to the frame that found the
-cycle (the dispatcher owns termination; no reducer and no fold driver
-iterates). An arm whose chase closes at its own join and comes back untyped
-is chased again with the join answering what its other arms hold, then with
-what that pass joined, until a pass adds nothing (`rechase_recurring`): `$n
-= $n->next` round three classes holds all three. One still untyped after a
-pass (`$p = $p->{up}`) leaves the join open (`X|…`,
-`docs/adr/union-types.md` §Open unions), as any untyped arm does. An arm
-that comes back as the join's own pass and nothing else is chased again
-the same way, wherever its cut closed: a path round the loop that writes
-nothing, or a write under a branch that found nothing standing yet. A
+A loop's recurrence shows up at query time as a cycle through a join. The
+cycle answers the join's name, so an arm that reads the join says what a pass
+round the loop adds in terms of the join, whatever the join comes to: each arm
+is chased once, and the join of the arms is the head's equation, solved for
+its least value (`close_recurring`, `solve_loop_head`): `$n = $n->next` round
+three classes holds all three. An arm that answers nothing (`$p = $p->{up}`)
+leaves the join open (`X|…`, `docs/adr/union-types.md` §Open unions), as any
+untyped arm does. An arm that comes back as the join itself and nothing else
+is one of them too: a path round the loop that writes nothing, or a write under
+a branch that found nothing standing yet. A
 read inside the loop asked first closes the cycle at its own frame instead:
 the arm drops out of the chase, and the
 whole frame is an equation of the loop's group (§How a loop's join is
 solved), so which read of the loop is asked first never decides what either
 holds. A union widens past
-its arm cap, and a pass hands the cycle its seed under the frame's name
+its arm cap, and the cycle is answered by the frame's name
 (`InferredType::Pending`): a body that wraps what it read (`$n = { prev =>
 $n }`, a parser's node holding the node below it) holds the name, and the
 frame's answer closes over it as a recursive type
-(`docs/adr/structural-shapes.md`). So the lattice the passes climb is finite
+(`docs/adr/structural-shapes.md`). So the lattice the solver climbs is finite
 and the solver's least fixed point is reached. Completion reads the same
 joins: a local first written further down a loop's body is offered at its
 top, where a later pass carries it (`FileAnalysis::in_completion_view`).

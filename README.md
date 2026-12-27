@@ -119,6 +119,8 @@ No annotations needed. perl-lsp infers types from how your code uses values:
 - Method chains propagate: `$self->get_config()->{host}` resolves through return types
 - Cross-file: return types and parameter types flow across module boundaries
 
+[Reading and writing types](docs/TYPES.md) explains the types you see in hover and how to give perl-lsp one.
+
 ### Framework Intelligence
 
 | Framework | What perl-lsp understands |

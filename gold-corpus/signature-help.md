@@ -13,8 +13,8 @@ Positions are 0-based on input, 1-based on output. Run via `gold-corpus/run.pl s
 | sig-uri-new-class-p1 | tricky | oo-isa | `URI.pm:89:29` | all: new($uri; active param: 1 ($scheme) | gold | * new($uri: String, $scheme) active param: 1 ($scheme) |
 | sig-stuffer-create-crossfile | tricky | fq | `Email/Stuffer.pm:215:37` | all: create(%args); active param: 0 (%args) | gold | * create(%args) active param: 0 (%args) |
 | sig-gld-norm-imply-function | simple | classic | `Getopt/Long/Descriptive.pm:656:25` | all: _norm_imply($what); active param: 0 ($what) | gold | * _norm_imply($what) active param: 0 ($what) |
-| sig-uri-check-path-function-noinvocant | tricky | classic | `URI/_generic.pm:58:13` | all: _check_path($path, $pre); active param: 0 ($path) | xfail | * _check_path($pre: String) active param: 0 ($pre: String) |
-| sig-typetiny-new-dynamic-args | tricky | type-inference | `Type/Tiny.pm:1246:27` | all: new(); active param: 0 () | provisional | * new() active param: 0 () |
+| sig-uri-check-path-function-noinvocant | tricky | classic | `URI/_generic.pm:58:13` | all: _check_path($path: ; $pre: ; active param: 0 ($path:  | gold | * _check_path($path: String\|…, $pre: String\|…) |
+| sig-typetiny-new-dynamic-args | tricky | type-inference | `Type/Tiny.pm:1246:27` | all: new(%params: { ; constraint: ; active param: 0 (%params:  | gold | * new(%params: { coercion: …, constraint: …, … }) |
 | sig-typetiny-check-shift-style | simple | type-inference | `Type/Tiny.pm:902:30` | all: check(); active param: 0 () | provisional | * check() active param: 0 () |
 | sig-datetime-normalize-nanoseconds-indexarg | simple | classic | `x86_64-linux/DateTime.pm:226:8` | all: _normalize_nanoseconds(); active param: 0 () | provisional | * _normalize_nanoseconds() active param: 0 () |
 

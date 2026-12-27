@@ -125,7 +125,7 @@ fn a_computed_list_past_its_room_folds_into_a_rest() {
 #[test]
 fn a_hash_assigned_a_list_stores_the_hash() {
     let src = "sub f { my %h = (a => 1); if ($_[0]) { %h = (%h, b => 'x') } return \\%h }";
-    assert_eq!(returns(src, "f"), "{ a: Numeric, b: Hopefully<'x'> }");
+    assert_eq!(returns(src, "f"), "{ a: Numeric, b?: 'x' }");
 }
 
 /// `$a[N] = v` writes the slot of the named array.

@@ -1848,6 +1848,37 @@ fn moo_new_returns_the_class_it_is_called_on() {
     );
 }
 
+/// Moose's `new` returns what its class's metaclass builds, by a method that
+/// can also return a metaclass: the plugin says it is an object of the class
+/// `new` was called on, so the object's accessors are found.
+#[test]
+fn moose_new_returns_the_class_it_is_called_on() {
+    use std::sync::Arc;
+    let src = "package Bk;\nuse Moose;\nhas title => (is => 'ro', isa => 'Str');\npackage main;\nmy $b = Bk->new(title => 'x');\nmy $t = $b->title;\n$t;\n";
+    let fa = build_fa(src);
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    let base_src = "package Moose::Object;\n\
+         sub new { my $class = shift; return Class::MOP::Class->initialize($class)->new_object({ @_ }) }\n\
+         package Class::MOP::Class;\n\
+         sub initialize { my $class = shift; return bless {}, $class }\n\
+         sub new_object { my $self = shift; return Class::MOP::Class->initialize if $self->{meta}; return $self->{build}->(@_) }\n1;\n";
+    idx.insert_cache(
+        "Moose::Object",
+        Some(Arc::new(crate::model::file_analysis::CachedModule::new(
+            crate::util::canonical_path::CanonicalPath::fixture(std::path::PathBuf::from("/fake/Moose/Object.pm")),
+            Arc::new(build_fa(base_src)),
+        ))),
+    );
+    assert_eq!(
+        fa.find_method_return_type("Bk", "new", Some(&idx), None),
+        Some(InferredType::ClassName("Bk".into())),
+    );
+    assert_eq!(
+        fa.inferred_type_via_bag_ctx("$t", crate::model::witnesses::ReadPoint::position(Point::new(6, 0)), Some(&idx)),
+        Some(InferredType::String),
+    );
+}
+
 /// An accessor's one-argument call stores in its slot, so a getter whose
 /// default reads the getter back (Mojo::Server's `app`) reads what was set,
 /// and stays open for writers no file shows.

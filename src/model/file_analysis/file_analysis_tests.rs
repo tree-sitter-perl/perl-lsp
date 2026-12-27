@@ -4400,7 +4400,7 @@ fn where_a_list_is_a_map_a_list_joins_a_keyed_shape() {
     };
     // `[1]` is `[0 => 1]`: one array holding both keys, each hoped for.
     let joined = join(&list, &map, &Php);
-    assert_eq!(format_type_shape(&joined), "{ 0: Hopefully<Numeric>, k: Hopefully<String> }");
+    assert_eq!(format_type_shape(&joined), "{ 0?: Numeric, k?: String }");
     // Elsewhere a list and a map stay two arms.
     assert!(matches!(join(&list, &map, &Unordered), InferredType::Union(_)));
 }
@@ -4759,7 +4759,7 @@ fn a_read_through_a_level_vivifies_it() {
 #[test]
 fn an_escape_through_a_maybe_missing_key_makes_it() {
     let rows: &[(&str, &str, &str)] = &[
-        ("f($h{n}{m})", "{ k: Numeric, n: { c: Hopefully<Numeric> } }", "{k=>1,n=>{}} or {k=>1,n=>{c=>1}}"),
+        ("f($h{n}{m})", "{ k: Numeric, n: { c?: Numeric } }", "{k=>1,n=>{}} or {k=>1,n=>{c=>1}}"),
     ];
     let mut wrong = Vec::new();
     for (line, want, _perl) in rows {
@@ -4816,8 +4816,8 @@ fn delete_takes_the_element_out() {
         ("my %h = (k => 1); delete $h{n}{m}", "%h", "{ k: Numeric, n: {  } }", "{k=>1,n=>{}}"),
         ("my %h = (k => 1); delete $h{n}{m}{o}", "%h", "{ k: Numeric, n: { m: {  } } }", "{k=>1,n=>{m=>{}}}"),
         ("my %h = (k => 1, n => {m => 1, z => 'a'}); delete $h{n}{m}", "%h", "{ k: Numeric, n: { z: 'a' } }", "{k=>1,n=>{z=>'a'}}"),
-        ("my %h = (k => 1, n => 2); if ($c) { delete $h{n} }", "%h", "{ k: Numeric, n: Hopefully<Numeric> }", "{k=>1} ($c true), {k=>1,n=>2} ($c false)"),
-        ("my %h = (k => 1, n => 2); delete $h{$q}", "%h", "{ k: Hopefully<Numeric>, n: Hopefully<Numeric> }", "{k=>1} ($q = 'n')"),
+        ("my %h = (k => 1, n => 2); if ($c) { delete $h{n} }", "%h", "{ k: Numeric, n?: Numeric }", "{k=>1} ($c true), {k=>1,n=>2} ($c false)"),
+        ("my %h = (k => 1, n => 2); delete $h{$q}", "%h", "{ k?: Numeric, n?: Numeric }", "{k=>1} ($q = 'n')"),
         ("my $r = {k => 1}; delete $r->{n}{m}", "$r", "{ k: Numeric, n: {  } }", "{k=>1,n=>{}}"),
         ("my $r; delete $r->{n}", "$r", "{  }", "{}"),
         ("my @a = (1, 'x', 2); delete $a[1]", "@a", "Sequence<Numeric, Maybe<Numeric|'x'>…>", "[1,undef,2]"),

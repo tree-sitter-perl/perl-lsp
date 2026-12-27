@@ -149,7 +149,8 @@ impl Binders {
     pub const POINT: Binders = Binders(1);
     pub const ARITY: Binders = Binders(1 << 1);
     pub const RECEIVER: Binders = Binders(1 << 2);
-    pub const ARGS: Binders = Binders(1 << 3);
+    /// The arguments' values, and with them how many there are.
+    pub const ARGS: Binders = Binders(1 << 3 | 1 << 6);
     /// The invocant no caller supplied, answered by name (`FirstParam`).
     /// Free while the answer still names it, since whoever supplies the
     /// receiver settles it; a receiver read where the answer turns it into
@@ -157,7 +158,10 @@ impl Binders {
     /// gets another class (`QueryState::settle_invocant_read`).
     pub const INVOCANT: Binders = Binders(1 << 4);
     pub const DEMAND: Binders = Binders(1 << 5);
-    pub const ALL: Binders = Binders(0b111111);
+    /// How many arguments there are and how each is passed, whatever their
+    /// values: what picks the row a call reads.
+    pub const ARG_SHAPE: Binders = Binders(1 << 6);
+    pub const ALL: Binders = Binders(0b1111111);
 
     pub fn is_empty(self) -> bool {
         self.0 == 0
@@ -412,6 +416,13 @@ impl<'a> ReducerQuery<'a> {
         &self.args
     }
 
+    /// The arguments, for a reader of how many there are and how each is
+    /// passed alone. Their values are read through [`ReducerQuery::args`].
+    pub(super) fn arg_shape(&self) -> &CallArgs {
+        self.mark(Binders::ARG_SHAPE);
+        &self.args
+    }
+
     /// The binders for a memo or cycle key. Not a read.
     pub(crate) fn keyed(&self) -> KeyedBinders<'_> {
         KeyedBinders { point: self.point, arity_hint: self.arity_hint, demand: self.demand, receiver: &self.receiver, args: &self.args }
@@ -440,27 +451,33 @@ impl<'a> ReducerQuery<'a> {
         Some(entered)
     }
 
-    /// This query without the arguments of the call it is asked from, where
-    /// they say nothing of its answer: what a class's member holds is what
-    /// every body that writes it left there, and one call's arguments bear on
-    /// what its own body wrote alone. With them on the question, each reader
-    /// would have the member answered again. `None` where there are none to
-    /// leave, or the call's body writes the member (`$o->name('x')` returns
-    /// what it was given). Arguments still on their way to a callee are no
-    /// writer's: a stored answer asks its members under its asker's.
-    pub(super) fn leaving_call(&self, bag: &WitnessBag) -> Option<Self> {
-        let WitnessAttachment::Member { name, aspect: super::MemberAspect::Holds, .. } = self.attachment else { return None };
-        match &self.args.0 {
-            Frame::None => return None,
-            Frame::Bound(_, (sid, of)) if *of == bag.id() && self.context.is_none_or(|c| bag.writes_member(c.scopes, *sid, name)) => return None,
-            Frame::Bound(..) | Frame::Passed(_) => {}
-        }
-        let mut left = self.derive(self.attachment).at(self.point);
-        left.args = CallArgs::default();
-        left.passed = Binders::ALL.without(Binders::ARGS);
-        left.part = self.part.clone();
-        left.forcing = self.forcing;
-        Some(left)
+    /// This query, of a place no call enters (a slot, a parameter's or an
+    /// alias's type), without the call its asker stands in; `None` where there
+    /// is none to leave. What a class's member holds is what every body that
+    /// writes it left there, and one call's arguments bear on what its own body
+    /// wrote alone: with them on the question, each reader would have the place
+    /// answered again. So a callable of `bag` keeps its own where it writes the
+    /// member (`$o->name('x')` returns what it was given), or where the place
+    /// is no member: a window there reads what its writes were passed
+    /// (`CallArgs::binds`).
+    pub(super) fn leaving_call(&self, bag: Option<&WitnessBag>) -> Option<Self> {
+        let stands = match (&self.args.0, bag) {
+            (Frame::None, _) => false,
+            _ if !super::registry::is_uncalled_place(self.attachment) => false,
+            (Frame::Bound(_, (sid, of)), Some(bag)) if *of == bag.id() => match self.attachment {
+                WitnessAttachment::Member { name, aspect: super::MemberAspect::Holds, .. } => self.context.is_some_and(|c| !bag.writes_member(c.scopes, *sid, name)),
+                _ => false,
+            },
+            (Frame::Passed(_) | Frame::Bound(..), _) => true,
+        };
+        stands.then(|| {
+            let mut out = self.derive(self.attachment).at(self.point);
+            out.args = CallArgs::default();
+            out.passed = Binders::ALL.without(Binders::ARGS);
+            out.part = self.part.clone();
+            out.forcing = self.forcing;
+            out
+        })
     }
 
     /// This query with each unknown call it was passed as the one value a
@@ -599,12 +616,15 @@ impl PassedArgs {
     /// (`RoundCall`) is made on any object of the class.
     pub(super) fn on(mut self, on: &Option<InferredType>, this: &Option<InferredType>) -> PassedArgs {
         if let (Some(inside), Some(this), None) = (on.as_ref().and_then(InferredType::inside), this, self.round) {
-            let object = InferredType::object_with(this.clone(), inside.clone());
-            self.passed_as.resize(self.values.len(), PassedAs::ONE);
-            self.passed_as.push(PassedAs::Object);
-            self.values.push(object);
+            self.push_object(InferredType::object_with(this.clone(), inside.clone()));
         }
         self
+    }
+
+    fn push_object(&mut self, object: InferredType) {
+        self.passed_as.resize(self.values.len(), PassedAs::ONE);
+        self.passed_as.push(PassedAs::Object);
+        self.values.push(object);
     }
 
     /// The object they are passed to, with what is known of its inside.
@@ -671,6 +691,47 @@ impl PassedArgs {
         Some(self.values.remove(0))
     }
 
+    /// These places with each list `measure` tells the values of giving them
+    /// in its places, and whether every place is counted then. `None` where
+    /// it tells none.
+    pub(super) fn measured(&self, measure: &dyn Fn(&InferredType) -> Option<Vec<InferredType>>) -> Option<(Self, bool)> {
+        let passed_as = self.passed_as.iter().cloned().chain(std::iter::repeat(PassedAs::ONE));
+        let mut places = PassedArgs::default();
+        let mut names = Vec::new();
+        let mut object = None;
+        let (mut any, mut all) = (false, true);
+        for (t, passed) in self.values.iter().zip(passed_as) {
+            match passed {
+                PassedAs::Name(name) => names.push((name, t.clone())),
+                PassedAs::Object => object = Some(t.clone()),
+                PassedAs::Place(gives) => match (gives == EntryGives::List).then(|| measure(t)).flatten() {
+                    Some(values) => {
+                        any = true;
+                        places.extend(values);
+                    }
+                    None => {
+                        all &= t.gives(gives) != EntryGives::List;
+                        places.push_entry(t.clone(), gives);
+                    }
+                },
+            }
+        }
+        places.name(names);
+        if let Some(object) = object {
+            places.push_object(object);
+        }
+        any.then_some((places, all))
+    }
+
+    /// These places after one that holds `first` (`take_first` takes it off).
+    pub fn after(mut self, first: InferredType) -> Self {
+        if !self.passed_as.is_empty() {
+            self.passed_as.insert(0, PassedAs::ONE);
+        }
+        self.values.insert(0, first);
+        PassedArgs { round: None, ..self }
+    }
+
     /// How each value is passed, up to the last that is not one value by
     /// place.
     pub fn passed_as(&self) -> &[PassedAs] {
@@ -698,6 +759,11 @@ impl std::ops::DerefMut for PassedArgs {
 }
 
 impl ArgTypes {
+    /// `PassedArgs::round`.
+    pub(super) fn round(&self) -> Option<u32> {
+        self.3
+    }
+
     /// No value, no round call that asks with none, and no word of how many
     /// the call passes.
     fn states_nothing(&self) -> bool {
@@ -767,6 +833,13 @@ impl CallArgs {
     /// The values passed, each place as the call counted it.
     pub(super) fn passed_values(&self) -> PassedArgs {
         PassedArgs { values: self.types().map_or_else(Vec::new, |t| t.0.to_vec()), passed_as: self.passed_as().to_vec(), round: self.round() }
+    }
+
+    /// What a call passes, and whether that is all of it; `None` where no
+    /// call asks. One that passes nothing (`$o->m`) is a call too: its
+    /// callee's body is walked for that, and for no other arguments.
+    pub(super) fn of_a_call(&self) -> Option<(PassedArgs, bool)> {
+        self.types().filter(|t| !t.states_nothing()).map(|_| (self.passed_values(), self.whole()))
     }
 
     /// How each value is passed (`PassedArgs::passed_as`).
@@ -865,7 +938,7 @@ impl CallArgs {
 
     /// `PassedArgs::round`.
     pub(super) fn round(&self) -> Option<u32> {
-        self.types().and_then(|t| t.3)
+        self.types().and_then(ArgTypes::round)
     }
 
     /// Are these every value the call passed (`ArgTypes`)?
@@ -915,8 +988,8 @@ impl CallArgs {
     /// The callable of `bag` these were passed to.
     pub(super) fn bound_in(&self, bag: &WitnessBag) -> Option<crate::model::file_analysis::SymbolId> {
         match &self.0 {
-            Frame::Bound(_, (sid, _)) => self.binds(bag, *sid).then_some(*sid),
-            Frame::None | Frame::Passed(_) => None,
+            Frame::Bound(_, (sid, of)) if *of == bag.id() => Some(*sid),
+            _ => None,
         }
     }
 
@@ -958,6 +1031,15 @@ pub(super) enum Given {
     Nothing,
     /// The call may pass something there; what is not known.
     Untold,
+}
+
+impl CallArgsKey {
+    /// This with every value blanked: what a reader of
+    /// [`Binders::ARG_SHAPE`] alone saw.
+    pub(super) fn shape(&self) -> CallArgsKey {
+        let t = &self.types;
+        CallArgsKey { types: ArgTypes(t.0.iter().map(|_| InferredType::Unknown).collect(), t.1, t.2.clone(), t.3), bound: self.bound }
+    }
 }
 
 impl KeyedBinders<'_> {
@@ -1054,6 +1136,9 @@ pub struct BagContext<'a> {
     /// For code that stands in another file: that file, which answers what
     /// is asked of a class or its members.
     pub stands_in: Option<(&'a super::WitnessBag, &'a BagContext<'a>)>,
+    /// Which equations the bag holds: what a stored row of the file is held
+    /// against. `None` for a bag that was never sealed.
+    pub equations: Option<Equations>,
     /// The bag's language's subsumption rules (`conventions::lattice_for`): which
     /// cross-family types its joins fold into one another.
     pub lattice: &'a crate::model::file_analysis::LatticeRules,
@@ -1084,6 +1169,26 @@ impl BagContext<'_> {
         })?;
         let owner = declaring_package(idx, &from.module, &from.remote).unwrap_or(from.module);
         Some((owner, from.remote))
+    }
+}
+
+/// The equations of a sealed bag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Equations {
+    /// `FileAnalysis::equations_stamp` as the bag was sealed.
+    pub stamp: u64,
+    /// Whether enrichment has added to the bag since.
+    pub added_to: bool,
+}
+
+impl<'a> BagContext<'a> {
+    /// The same context, reaching the index through `index`.
+    pub fn reading<'b>(&self, index: super::IndexReads<'b>) -> BagContext<'b>
+    where
+        'a: 'b,
+    {
+        let BagContext { file, scopes, symbols, index: _, package_parents, rails, containers, plugin_code, stands_in, equations, lattice, member_spaces, iteration, pack, imports } = *self;
+        BagContext { file, scopes, symbols, index, package_parents, rails, containers, plugin_code, stands_in, equations, lattice, member_spaces, iteration, pack, imports }
     }
 }
 
@@ -2355,7 +2460,7 @@ pub(super) fn eval_return_expr(re: &ReturnExpr, q: &ReducerQuery) -> Option<Infe
             // answer and picks one arm by convention. Rule (Veesh
             // 2026-12-10): answer a case term over arity, one arm per band
             // (`0 args: String; 1+: Mojo::Parameters`), once the receiver
-            // algebra's case terms exist. Owner: array-types stack.
+            // algebra's case terms exist.
             for (guard, sub) in branches {
                 if matches!(guard, ArgGuard::Any) {
                     return eval_return_expr(sub, q);
