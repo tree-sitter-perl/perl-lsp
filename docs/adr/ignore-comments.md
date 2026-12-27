@@ -39,7 +39,9 @@ and `pack_diagnostics` end with, so the editor and `--check` hide the same
 findings. A finding is hidden when it starts in covered text.
 
 Every finding is a `Finding`, made from a `Check` or by a plugin, so a check
-that no ignore can name does not compile.
+that no ignore can name does not compile. A plugin's names are the ones its
+`checks()` lists, and a diagnostic under any other is refused
+(`plugin-system.md`).
 
 ## An ignore that hides nothing
 

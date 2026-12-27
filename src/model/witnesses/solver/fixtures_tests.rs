@@ -314,7 +314,7 @@ fn constructed_builds_each_arms_object() {
     let at = tree_sitter::Point::new(0, 0);
     let tag = InferredType::RefTagOf {
         subject: None,
-        site: Span { start: at, end: at },
+        site: crate::model::witnesses::HeldSite::new(crate::model::witnesses::SourceMark::of(b""), Span { start: at, end: at }),
         via: RefTagFn::Ref,
         of: None,
         names: Some(Box::new(InferredType::ClassName("B".into()))),
@@ -360,7 +360,7 @@ fn a_ref_tag_spells_the_class_of_a_held_value() {
     use crate::model::file_analysis::{InferredType, RefTagFn, Span};
     use crate::model::witnesses::ProjectionStep;
     let at = tree_sitter::Point::new(3, 4);
-    let site = Span { start: at, end: at };
+    let site = crate::model::witnesses::HeldSite::new(crate::model::witnesses::SourceMark::of(b""), Span { start: at, end: at });
     let step = serde_json::to_value(ProjectionStep::RefTag { via: RefTagFn::Ref, site, subject: None }).unwrap();
     let ty = |t: &InferredType| serde_json::json!({ "ty": serde_json::to_value(t).unwrap() });
     let tag = |x: u32| serde_json::json!({ "project": { "base": { "x": x }, "step": step.clone() } });
@@ -602,7 +602,7 @@ fn the_rank_rises_over_every_name_a_join_drops() {
     use crate::model::file_analysis::{opaque_text, Ancestry, InferredType as T, Mark, ParametricType, RefTagFn, Span};
     let tag = |row: usize, names: Option<&str>| {
         let p = tree_sitter::Point { row, column: 0 };
-        T::RefTagOf { subject: None, site: Span { start: p, end: p }, via: RefTagFn::Ref, of: None, names: names.map(|c| Box::new(T::ClassName(c.into()))) }
+        T::RefTagOf { subject: None, site: crate::model::witnesses::HeldSite::new(crate::model::witnesses::SourceMark::of(b""), Span { start: p, end: p }), via: RefTagFn::Ref, of: None, names: names.map(|c| Box::new(T::ClassName(c.into()))) }
     };
     let invocant = |c: &str| T::FirstParam { package: c.into() };
     let instance = |c: &str| T::Parametric(ParametricType::Instance { base: c.into(), args: vec![] });
