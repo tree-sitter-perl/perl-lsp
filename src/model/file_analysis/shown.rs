@@ -115,8 +115,8 @@ impl FileAnalysis {
         use crate::model::witnesses::{BagType, WitnessAttachment, WitnessPayload};
         let arms: Vec<InferredType> = self
             .witnesses
-            .for_attachment(&WitnessAttachment::SymbolReturnArm(sym))
-            .iter()
+            .return_arms(sym)
+            .into_iter()
             .filter_map(|w| match w.payload.written() {
                 WitnessPayload::InferredType(BagType(t)) => Some(t.clone()),
                 WitnessPayload::Edge(WitnessAttachment::Expr(span)) => self.expr_type_whole(*span, module_index),

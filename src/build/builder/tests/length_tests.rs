@@ -68,3 +68,36 @@ fn a_list_of_any_length_reads_both_arms() {
     assert_eq!(given("return both(B->new, 1, 2);"), "String|B");
     assert_eq!(given("my @x = @ARGV; return @x == 1 ? 'x' : 7;"), "Numeric|String");
 }
+
+/// Each `return` a count test guards, and what comes after it, is read only
+/// by the calls that reach it; `f` is called with `args`.
+#[test]
+fn a_return_under_a_count_test_is_read_by_the_calls_that_reach_it() {
+    let fa = |body: &str, args: &str| {
+        let fa = build_fa(&format!("package B;\nsub new {{ return bless {{}}, shift }}\npackage A;\nsub f {{ {body} }}\nsub t {{ return f({args}) }}\n1;\n"));
+        fa.sub_return_type_at_arity("t", None).map(|t| fa.render_type(&t)).unwrap_or_default()
+    };
+    let chain = "if (@_ == 0) { return 1 } elsif (@_ == 1) { return 's' } return B->new";
+    let nested = "if (@_ > 1) { return 1 if @_ == 2; return 's' } return B->new";
+    let falls_out = "if (@_ > 1) { return 1 if @_ == 2; } return B->new";
+    let as_tail = "if (@_ == 1) { 's' } else { 1 }";
+    let other_list = "my @x = (1, 2); return 's' if @x == 2; return 1";
+    let other_test = "if (@_ == 1) { return 1 if $main::x; } elsif (@_ == 2) { return 's' } return B->new";
+    for (body, args, gives) in [
+        (chain, "", "Numeric"),
+        (chain, "1", "String"),
+        (chain, "1, 2", "B"),
+        (nested, "1", "B"),
+        (nested, "1, 2", "Numeric"),
+        (nested, "1, 2, 3", "String"),
+        // A `return` inside a block says nothing below the block.
+        (falls_out, "1, 2", "Numeric|B"),
+        (falls_out, "1, 2, 3", "B"),
+        (as_tail, "1", "String"),
+        (as_tail, "", "Numeric"),
+        (other_list, "", "String"),
+        (other_test, "1", "Numeric|B"),
+    ] {
+        assert_eq!(fa(body, args), gives, "{body} called with ({args})");
+    }
+}

@@ -4447,6 +4447,7 @@ fn passed_window(
     bag: &WitnessBag,
     q: &ReducerQuery,
     att: &WitnessAttachment,
+    stated: &[crate::model::file_analysis::Held],
 ) -> ReturnExpr {
     let unresolved = || ReturnExpr::Passed { known: Vec::new() };
     let WitnessAttachment::Place(place) = att else { return unresolved() };
@@ -4460,31 +4461,10 @@ fn passed_window(
     // array argument splices its values in, so places are counted on the
     // measured list. What the sub states its head to be is the read with
     // no call (`ReturnExpr::Passed`'s `known`), never one a call overrides.
-    let passed = passed_list(q);
-    let order = super::reducers::class_order(q);
-    let InferredType::Sequence(seq) = &passed else {
-        // Values the solver holds by name: the window is a term over them.
-        use crate::model::file_analysis::{EntryGives, ListForm};
-        let passed = match q.args().whole() {
-            true => passed,
-            false => InferredType::listed(vec![(passed, EntryGives::List), (InferredType::Unknown, EntryGives::List)], ListForm::Values, order),
-        };
-        return ReturnExpr::Concrete(BagType(passed));
-    };
-    let past = seq.clone();
-    if past.slots().is_empty() && !q.args().whole() {
-        return unresolved();
+    match q.args().by_place().is_empty() && q.receiver().is_none() && q.args().untyped() == super::reducers::Untyped::NOTHING_SAID {
+        true => unresolved(),
+        false => ReturnExpr::Concrete(BagType(passed_list(q, stated))),
     }
-    let past = if q.args().whole() || !past.is_exact() {
-        past
-    } else {
-        crate::model::file_analysis::Seq::new(
-            past.prefix().to_vec(),
-            vec![crate::model::file_analysis::Held::new(InferredType::Unknown)],
-            crate::model::file_analysis::ListForm::Values,
-        )
-    };
-    ReturnExpr::Concrete(BagType(InferredType::Sequence(past)))
 }
 
 /// Whether the call `q` entered the callable of its place through, one that
@@ -4511,14 +4491,15 @@ fn passes_first(bag: &WitnessBag, q: &ReducerQuery) -> bool {
     }
     // A list still being solved, as one with a call among its values is, has
     // no first value yet, and will.
-    let list = passed_list(q);
+    let list = passed_list(q, &[]);
     list.names_a_pass() || list.slot(0, class_order(q)).is_some_and(|t| t.is_known())
 }
 
 /// The list of values the call `q` entered its callable through passes, its
-/// receiver first.
-fn passed_list(q: &ReducerQuery) -> InferredType {
-    use crate::model::file_analysis::EntryGives;
+/// receiver first: those it holds types of, then a spread nothing measured,
+/// then the ones only counted.
+fn passed_list(q: &ReducerQuery, stated: &[crate::model::file_analysis::Held]) -> InferredType {
+    use crate::model::file_analysis::{EntryGives, ListForm};
     let gives = q
         .args()
         .passed_as()
@@ -4528,8 +4509,17 @@ fn passed_list(q: &ReducerQuery) -> InferredType {
             super::reducers::PassedAs::Name(_) => None,
         })
         .chain(std::iter::repeat(EntryGives::One));
-    let entries = q.receiver().iter().map(|r| (r.clone(), EntryGives::One)).chain(q.args().by_place().iter().cloned().zip(gives)).collect();
-    InferredType::listed(entries, crate::model::file_analysis::ListForm::Values, class_order(q))
+    let mut entries: Vec<_> = q.receiver().iter().map(|r| (r.clone(), EntryGives::One)).chain(q.args().by_place().iter().cloned().zip(gives)).collect();
+    let untyped = q.args().untyped();
+    let ends = |entries: &[_]| !matches!(InferredType::listed(entries.to_vec(), ListForm::Values, class_order(q)), InferredType::Sequence(s) if !s.is_exact());
+    if untyped.open && (untyped.counted > 0 || ends(&entries)) {
+        entries.push((InferredType::Unknown, EntryGives::List));
+    }
+    // Values an asker only counts, with no word of what they are, are what
+    // the callable states of its own (`stated`, its invocant head).
+    let stated = if entries.is_empty() { stated } else { &[] };
+    entries.extend((0..untyped.counted as usize).map(|i| (stated.get(i).map_or(InferredType::Unknown, |h| h.open().into_owned()), EntryGives::One)));
+    InferredType::listed(entries, ListForm::Values, class_order(q))
 }
 
 /// The values a spread argument gives, when its length is known: a list
@@ -4590,7 +4580,7 @@ fn window_length(bag: &WitnessBag, q: &ReducerQuery, site: Point, read: &Witness
     if ws.iter().any(|w| w.span.start > entry && w.span.start <= at && stands_as_value(w)) || edits.iter().any(|w| w.span.start <= at && !is_escape(w)) {
         return None;
     }
-    let InferredType::Sequence(passed) = passed_list(q) else { return None };
+    let InferredType::Sequence(passed) = passed_list(q, &[]) else { return None };
     passed.is_exact().then(|| passed.slots().len())
 }
 
@@ -8100,8 +8090,11 @@ impl ReducerRegistry {
                 WitnessPayload::Counted(c) => {
                     let mut runs = true;
                     for (list, lengths) in &c.tests {
-                        let list_q = q.derive(list).at(Some(ReadPoint::position(w.span.start))).with_arity(ArgCount::NoCall).with_demand(None);
+                        let test = if let WitnessAttachment::Expr(at) = list { at.start } else { w.span.start };
+                        let list_q = q.derive(list).at(Some(ReadPoint::position(test))).with_arity(ArgCount::NoCall).with_demand(None);
                         // A list nothing types may be of any length.
+                        // An unknown call counts as the one value it is written as.
+                        let list_q = list_q.counted_as_written().unwrap_or(list_q);
                         let ReducedValue::Type(list) = &*self.query_rec(bag, &list_q, state) else { continue };
                         match super::solver::engine::may_be_unsolved(list) {
                             true => under[i].tests.push((list.clone(), *lengths)),
@@ -8185,7 +8178,7 @@ impl ReducerRegistry {
         // none of them, which is not the same as one that brings nothing.
         let names_ways = |att: &WitnessAttachment| matches!(att, WitnessAttachment::Join { role, .. } if role.names_ways());
         let nowhere = |w: &Witness| Witness { payload: WitnessPayload::InferredType(BagType(InferredType::Never)), ..w.clone() };
-        if let (true, Some(w)) = (gated && raw.is_empty() && names_ways(q.attachment), first) {
+        if let (true, Some(w)) = (gated && raw.is_empty() && (names_ways(q.attachment) || matches!(q.attachment, WitnessAttachment::ReturnArmsUnder { .. })), first) {
             return vec![nowhere(w)];
         }
         let window = super::reducers::LiveWindow::at(&raw, q);
@@ -8606,10 +8599,14 @@ impl ReducerRegistry {
                     if raw.iter().any(|o| o.span.start > w.span.start && stands_as_value(o)) {
                         continue;
                     }
+                    let stated = raw.iter().find_map(|o| match &o.payload {
+                        WitnessPayload::OverInvocant(BagType(InferredType::Sequence(s))) => Some(s.prefix()),
+                        _ => None,
+                    });
                     out.push(Witness {
                         attachment: w.attachment.clone(),
                         source: w.source.clone(),
-                        payload: WitnessPayload::ReturnExpr(passed_window(bag, q, &w.attachment)),
+                        payload: WitnessPayload::ReturnExpr(passed_window(bag, q, &w.attachment, stated.unwrap_or_default())),
                         span: w.span,
                     });
                 }

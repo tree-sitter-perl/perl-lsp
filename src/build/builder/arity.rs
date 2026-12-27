@@ -79,21 +79,6 @@ fn counted_array<'t>(node: Node<'t>, source: &[u8]) -> Option<Node<'t>> {
     }
 }
 
-/// The calls that pass a test of `@_` in `cond` coming out as `holds`, by
-/// how many arguments they pass.
-pub(super) fn arity_tested(cond: Node, holds: bool, source: &[u8]) -> Option<ArityBranch> {
-    length_tests(cond, holds, source)
-        .into_iter()
-        .filter(|(a, _)| crate::cst::names_arg_array(*a, source))
-        .find_map(|(_, lengths)| match lengths {
-            Lengths::Exactly(0) => Some(ArityBranch::Zero),
-            Lengths::Exactly(n) => Some(ArityBranch::Exact(n)),
-            Lengths::AtMost(n) => Some(ArityBranch::AtMost(n)),
-            Lengths::AtLeast(n) => Some(ArityBranch::AtLeast(n)),
-            Lengths::Except(_) => None,
-        })
-}
-
 /// Extract a small unsigned numeric literal from a `number` node.
 fn extract_numeric(node: tree_sitter::Node, source: &[u8]) -> Option<u32> {
     if !node.is(Kind::Number) {
