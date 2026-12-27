@@ -139,10 +139,11 @@ pub enum AuxOp {
     /// of times and in any order: the least `S` with `S = base ⊔ ⋃ open(S, e)`
     /// (`registry::opened_by`).
     Opened { by: Escapes },
-    /// `value` where the base may be an object of `class`, nothing where it
-    /// can't: a slot write whose object the solver holds by name, read as
-    /// the slot of `class` (`registry::written_when`).
-    When { class: String, value: InferredType },
+    /// `value` where the base may be as `holds` says, nothing where it can't:
+    /// a slot write whose object the solver holds by name, read as the slot
+    /// of a class, or an arm a test of a list's length guards
+    /// (`WitnessPayload::Counted`).
+    When { holds: crate::model::witnesses::Holds, value: InferredType },
 }
 
 /// The ways a value's parts may have been changed by whoever holds it: the
@@ -2283,7 +2284,7 @@ impl SysKey {
                             }
                             KTerm::Join(arms)
                         }
-                        AuxOp::When { class, value } => KTerm::When(Box::new(base), Guard::Object(class.clone()), Box::new(k.term(value)?)),
+                        AuxOp::When { holds, value } => KTerm::When(Box::new(base), holds.guard(), Box::new(k.term(value)?)),
                         AuxOp::Reference { hash } => KTerm::Read(Box::new(base), vec![Step::P(PStep::Reference(*hash))]),
                         AuxOp::Send(call) => {
                             let base = KTerm::Read(Box::new(base), vec![Step::P(PStep::Invocant)]);

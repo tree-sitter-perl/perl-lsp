@@ -637,6 +637,22 @@ impl WitnessBag {
         Self::default()
     }
 
+    /// Every way out of `sub` as written, those that run only under a count
+    /// among them.
+    pub fn return_arms(&self, sub: crate::model::file_analysis::SymbolId) -> Vec<&Witness> {
+        let mut out = Vec::new();
+        let mut sets = vec![WitnessAttachment::SymbolReturnArm(sub)];
+        while let Some(set) = sets.pop() {
+            for w in self.iter_attachment(&set) {
+                match w.payload.written() {
+                    WitnessPayload::Edge(under @ WitnessAttachment::ReturnArmsUnder { .. }) => sets.push(under.clone()),
+                    _ => out.push(w),
+                }
+            }
+        }
+        out
+    }
+
     /// The empty bag of the file whose text is `source`.
     pub fn of_source(source: &[u8]) -> Self {
         WitnessBag { source: Some(SourceMark::of(source)), ..Default::default() }
@@ -1352,28 +1368,6 @@ impl WitnessBag {
         self.retain_witnesses(|w| match &w.source {
             WitnessSource::Builder(s) => s != tag,
             _ => true,
-        });
-        let removed = before - self.witnesses.len();
-        if removed > 0 {
-            self.rebuild_index();
-        }
-        removed
-    }
-
-    /// Drop `Builder(tag)`-sourced witnesses on ONE attachment. Targeted
-    /// sibling of `remove_by_source_tag`: an arity-discriminated sub retracts
-    /// its own non-arity `return_arm_chain` fallback (so the arity union is
-    /// the authoritative answer) without disturbing any other symbol's
-    /// witnesses.
-    pub fn remove_attachment_source(
-        &mut self,
-        att: &WitnessAttachment,
-        tag: &str,
-    ) -> usize {
-        let before = self.witnesses.len();
-        self.retain_witnesses(|w| {
-            !(&w.attachment == att
-                && matches!(&w.source, WitnessSource::Builder(s) if s == tag))
         });
         let removed = before - self.witnesses.len();
         if removed > 0 {

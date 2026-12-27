@@ -1,5 +1,5 @@
-//! Post-passes and the fold (`run_fold_passes`): arity unions, call
-//! `Invoke`s, member mirrors, return provenance, bag query wrappers.
+//! Post-passes and the fold (`run_fold_passes`): call `Invoke`s,
+//! member mirrors, return provenance, bag query wrappers.
 
 use super::*;
 
@@ -105,14 +105,12 @@ impl<'a> Builder<'a> {
 
     /// The fold's passes, once each. Every pass publishes edges or reads
     /// the bag, and none feeds an earlier one, so the edge passes run first
-    /// and the readers after them: arity unions, call `Invoke`s and the
-    /// member mirrors.
+    /// and the readers after them: call `Invoke`s and the member mirrors.
     ///
     /// Each pass is clear-and-emit, so running it again over a settled
     /// bag lands the same witnesses (`build_with_plugins_extra_re_fold`).
     pub(super) fn run_fold_passes(&mut self) {
         use crate::util::ghost_stats::timed;
-        timed("fold::arity", || self.emit_arity_return_witnesses());
         timed("fold::mc_edges", || self.emit_method_call_return_edges());
         timed("fold::writeback", || self.write_back_sub_return_types());
     }
@@ -256,193 +254,6 @@ impl<'a> Builder<'a> {
         let sub = crate::model::file_analysis::owning_callable_where(&self.scopes, Some(scope), named)?;
         let sub = &self.symbols[sub.0 as usize];
         Some((sub.package.clone()?, sub.name.clone()))
-    }
-
-    /// Step 2: emit a `UnionOnArgs` `ReturnExpr` per arity-
-    /// discriminated sub on `Symbol(sub_id)` and
-    /// `Member{owner, name}`. The bag's `ReturnExprReducer`
-    /// dispatches the call's `arity_hint` against the union's
-    /// branches.
-    ///
-    /// Walk-time arity classification stays a `Some(_)` enum on
-    /// `ReturnInfo`; per-arm types are read out by querying each
-    /// body's `Expr(span)` against the current bag. Only fires for
-    /// arity-DISCRIMINATED subs (≥ 1 `Zero`/`Exact(_)` arm) — plain
-    /// subs leave the per-Symbol slot empty so SubReturnReducer's
-    /// stored-return read is what answers.
-    ///
-    /// Idempotent across re-runs — clears every prior
-    /// `arity_detection` witness from the bag before re-emitting.
-    pub(super) fn emit_arity_return_witnesses(&mut self) {
-        use crate::model::witnesses::{
-            ArgGuard, ReturnExpr, Witness, WitnessAttachment, WitnessPayload, WitnessSource,
-        };
-
-        self.bag.remove_by_source_tag("arity_detection");
-
-        // Group return arms by scope. Only scopes with at least one
-        // Zero / Exact arm are arity-discriminated.
-        let mut by_scope: std::collections::HashMap<
-            ScopeId,
-            Vec<(ArityBranch, Span, bool, bool)>,
-        > = std::collections::HashMap::new();
-        // A `Vec` + membership set rather than a bare `HashSet`: the emission
-        // loop below walks this in order, and a `HashSet` would walk it in
-        // hash order — different between two builds of the same file, which
-        // makes the bag (and the cache blob minted from it) nondeterministic.
-        // Document order, since `return_infos` is already in walk order.
-        let mut discriminated: Vec<ScopeId> = Vec::new();
-        let mut discriminated_seen: std::collections::HashSet<ScopeId> =
-            std::collections::HashSet::new();
-        // An arm that returns `undef` is that value, not an `Expr` read.
-        let arm = |span: Span, undef: bool| match undef {
-            true => StatedType::null().into(),
-            false => ReturnExpr::Of(WitnessAttachment::Expr(span)),
-        };
-        for ri in &self.return_infos {
-            let Some(branch) = ri.arity_branch else { continue };
-            if matches!(
-                branch,
-                ArityBranch::Zero
-                    | ArityBranch::Exact(_)
-                    | ArityBranch::AtMost(_)
-                    | ArityBranch::AtLeast(_)
-            ) {
-                if discriminated_seen.insert(ri.scope) {
-                    discriminated.push(ri.scope);
-                }
-            }
-            if let Some(span) = ri.body_span {
-                by_scope.entry(ri.scope).or_default().push((branch, span, ri.undef, ri.may_pass));
-            }
-        }
-
-        let mut to_push: Vec<Witness> = Vec::new();
-        // Symbols whose arity union governs: their non-arity `return_arm_chain`
-        // fallback is retracted, so an arity the union doesn't guard answers
-        // what the arms agree on rather than the arm-join's arity-blind merge
-        // (which subsumes `HashRef` under a fluent `$self` return — the leak
-        // that made Mojo::DOM::attr report the invocant class at arity 1).
-        let mut authoritative_syms: Vec<SymbolId> = Vec::new();
-        for scope in &discriminated {
-            let Some(arms) = by_scope.get(scope) else { continue };
-            // A band every lower arity of which another arm takes first
-            // (`return X unless @_; return Y` leaves `AtLeast(1)` below the
-            // exit) is what those arms leave: the fall-through.
-            let points: std::collections::HashSet<u32> = arms
-                .iter()
-                .filter_map(|(b, ..)| match b {
-                    ArityBranch::Zero => Some(0),
-                    ArityBranch::Exact(n) => Some(*n),
-                    _ => None,
-                })
-                .collect();
-            let below = arms.iter().filter_map(|(b, ..)| if let ArityBranch::AtMost(n) = b { Some(*n) } else { None }).max();
-            let arms: Vec<(ArityBranch, Span, bool, bool)> = arms
-                .iter()
-                .map(|&(b, s, u, p)| match b {
-                    ArityBranch::AtLeast(k) if (below.map_or(0, |n| n.saturating_add(1))..k).all(|i| points.contains(&i)) => (ArityBranch::Default, s, u, p),
-                    b => (b, s, u, p),
-                })
-                .collect();
-            let arms = &arms;
-            // Narrow guards sort before broad ones: UnionOnArgs takes the
-            // first guard that admits the arity and joins the arms under it.
-            // Empty / Exact(N) before Default; ties keep source order.
-            let mut sorted: Vec<(ArgGuard, ReturnExpr)> = Vec::new();
-            // Guarded arms hold their arity even when their body doesn't type
-            // yet: the read is lazy (the call's receiver, the index), and an
-            // arm that never answers must leave its arity honestly empty
-            // rather than ceding it to the fluent fall-through.
-            // Pass 1a: exact-match guards (Empty / Exact) — most specific,
-            // must precede the magnitude bands so a point arity claims its own
-            // arm first (`unless @_` before `unless @_ > 1` for an empty `@_`).
-            for &(branch, body_span, undef, _) in arms {
-                match branch {
-                    ArityBranch::Zero => {
-                        sorted.push((ArgGuard::Empty, arm(body_span, undef)));
-                    }
-                    ArityBranch::Exact(n) => {
-                        sorted.push((ArgGuard::Exact(n), arm(body_span, undef)));
-                    }
-                    _ => {}
-                }
-            }
-            // Pass 1b: magnitude bands (AtMost / AtLeast) — narrower than the
-            // fluent Any arm, broader than an exact point.
-            for &(branch, body_span, undef, _) in arms {
-                match branch {
-                    ArityBranch::AtMost(n) => {
-                        sorted.push((ArgGuard::AtMost(n), arm(body_span, undef)));
-                    }
-                    ArityBranch::AtLeast(n) => {
-                        sorted.push((ArgGuard::AtLeast(n), arm(body_span, undef)));
-                    }
-                    _ => {}
-                }
-            }
-            // Pass 2: Default arm(s). Fold to a single fall-through branch
-            // — multiple Default arms with disagreeing types lose
-            // their disagreement signal here; the per-arm fold
-            // (`SymbolReturnArmFold`) is what surfaces ambiguity.
-            let default_arm: Option<(Span, bool)> = arms
-                .iter()
-                .filter(|(branch, ..)| matches!(branch, ArityBranch::Default))
-                .map(|&(_, body_span, undef, _)| (body_span, undef))
-                .last();
-            if let Some((body_span, undef)) = default_arm {
-                sorted.push((ArgGuard::Any, arm(body_span, undef)));
-            }
-            if sorted.is_empty() {
-                continue;
-            }
-            let Some(sym_id) = self.find_sub_symbol_for_scope(*scope) else { continue };
-            // The union governs every arity: an arity no arm guards reads the
-            // arm join through `Unguarded`, which answers only when the
-            // guarded arms agree. So the arity-blind arm join beside it is
-            // retracted.
-            sorted.push((ArgGuard::Unguarded, ReturnExpr::Of(WitnessAttachment::SymbolReturnArm(sym_id))));
-            // A band whose return another test may skip falls through past
-            // it: what the sub returns later joins under the same guard.
-            // After `Unguarded`, which never admits an arity, so it joins
-            // its band without voting on whether the guarded arms agree.
-            let mut passed: Vec<ArgGuard> = Vec::new();
-            for &(branch, .., may_pass) in arms {
-                let guard = match branch {
-                    ArityBranch::Zero => ArgGuard::Empty,
-                    ArityBranch::Exact(n) => ArgGuard::Exact(n),
-                    ArityBranch::AtMost(n) => ArgGuard::AtMost(n),
-                    ArityBranch::AtLeast(n) => ArgGuard::AtLeast(n),
-                    ArityBranch::Default => continue,
-                };
-                if may_pass && !passed.contains(&guard) {
-                    passed.push(guard);
-                }
-            }
-            for guard in passed {
-                sorted.push((guard, ReturnExpr::Of(WitnessAttachment::SymbolReturnArm(sym_id))));
-            }
-            authoritative_syms.push(sym_id);
-            let return_expr = ReturnExpr::UnionOnArgs { branches: sorted };
-            // On the callable alone: a call reaches it through the class's
-            // member (`write_back_sub_return_types`' edge), and its arguments
-            // are the callable's only once it is entered.
-            to_push.push(Witness {
-                attachment: WitnessAttachment::Symbol(sym_id),
-                source: WitnessSource::Builder("arity_detection".into()),
-                payload: WitnessPayload::ReturnExpr(return_expr),
-                span: arms[0].1,
-            });
-        }
-        for sym_id in authoritative_syms {
-            self.bag.remove_attachment_source(
-                &WitnessAttachment::Symbol(sym_id),
-                "return_arm_chain",
-            );
-        }
-        for w in to_push {
-            self.push_witness(w);
-        }
     }
 
     /// Step 7: writeback. Mirror per-sym answers onto
@@ -836,7 +647,7 @@ impl<'a> Builder<'a> {
                 .any(|w| matches!(&w.payload, WitnessPayload::Composite(c) if matches!(**c, Composite::Hash { .. })))
         };
         for w in self.bag.all() {
-            let (WitnessAttachment::SymbolReturnArm(sub), WitnessPayload::Edge(arm @ WitnessAttachment::Expr(_))) =
+            let (WitnessAttachment::SymbolReturnArm(sub) | WitnessAttachment::ReturnArmsUnder { sub, .. }, WitnessPayload::Edge(arm @ WitnessAttachment::Expr(_))) =
                 (&w.attachment, w.payload.written())
             else {
                 continue;
