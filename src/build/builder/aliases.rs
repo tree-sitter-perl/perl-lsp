@@ -999,6 +999,11 @@ impl<'a> Builder<'a> {
         for file in self.syntax.file_nodes_of_kind(&[Kind::RequireExpression]) {
             push(file.ts(), Sets::Anything);
         }
+        for file in self.syntax.file_nodes_of_kind(&[Kind::EvalExpression]) {
+            if crate::cst::do_file_path(file.ts()).is_some() {
+                push(file.ts(), Sets::Anything);
+            }
+        }
         for sort in self.syntax.file_nodes_of_kind(&[Kind::SortExpression]) {
             // A block's own statements are the file's to follow.
             if sort.ts().field(Field::Callback).is_some_and(|by| !by.is(Kind::Block)) {

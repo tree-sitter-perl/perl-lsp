@@ -104,7 +104,7 @@ impl OpenDocs {
                 None => return false,
             }
         } else {
-            match Document::new(text) {
+            match Document::new(text, path.clone()) {
                 Some(d) => d,
                 None => return false,
             }

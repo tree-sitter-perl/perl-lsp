@@ -384,7 +384,7 @@ fn completion_items_untyped(
                 // reimplementing the symbol-table scan.
                 if let Some(req) = answer.dispatch_targets_for {
                     plugin_items.extend(dispatch_target_items_for(
-                        analysis, module_index, &req.owner_class, &req.dispatcher_names,
+                        analysis, module_index, &req.owner.node(), &req.dispatcher_names,
                     ));
                 }
             }

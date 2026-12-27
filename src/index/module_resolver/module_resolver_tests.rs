@@ -378,6 +378,7 @@ fn a_workspace_file_still_shadows_an_inc_provider_of_the_same_name() {
     std::fs::write(&ws_pm, ws_src).unwrap();
 
     let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    idx.set_search_roots_for_test(&[ws.clone(), inc.clone()]);
     let mut parser = create_parser();
     let mut build = |src: &str| {
         let tree = parser.parse(src, None).unwrap();
@@ -416,9 +417,9 @@ package App;
     let fa = crate::build::builder::build(&tree, src.as_bytes());
     assert_eq!(
         fa.lib_roots,
-        vec!["t/lib", "lib", "local/lib/perl5", "$FindBin::Bin/../lib"],
-        "both the single-string and qw spellings count; roots are stored as \
-         written, and one that names no directory drops out at resolution",
+        vec!["t/lib", "lib", "local/lib/perl5"],
+        "both the single-string and qw spellings count; a root whose text \
+         only a run knows is none",
     );
     // `use strict` is not a search-path declaration.
     assert!(!fa.lib_roots.iter().any(|r| r == "strict"));

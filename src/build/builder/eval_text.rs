@@ -47,6 +47,7 @@ pub(super) fn reach_of(text: String, mut patterns_run_text: bool) -> Option<Text
         super::pipeline::survey(root, |n| {
             // The lines a format fills in are code no tree says anything of.
             unseen |= n.is(Kind::FormatContent) || runs_text(&syntax, n, src, || patterns_run_text);
+            reach.calls |= crate::cst::do_file_path(n).is_some();
             reach.calls |= crate::cst::ARGUMENT_TAKERS.iter().any(|k| n.is(*k))
                 && !crate::cst::callee_word(n, src).is_some_and(crate::model::builtins::is_builtin);
             if let Some(name) = crate::cst::variable_named(&syntax, n, src) {
@@ -117,7 +118,8 @@ pub(super) fn runs_text<'t>(
     patterns_run_text: impl FnOnce() -> bool,
 ) -> bool {
     match n.kind_of() {
-        Kind::EvalExpression => !n.elements().next().is_some_and(|o| o.is(Kind::Block)),
+        // `do FILE` runs a file, which sees none of this one's lexicals.
+        Kind::EvalExpression => crate::cst::do_file_path(n).is_none() && !n.elements().next().is_some_and(|o| o.is(Kind::Block)),
         Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression => {
             n.field_text(Field::Function, src).is_some_and(crate::model::builtins::runs_its_text)
         }

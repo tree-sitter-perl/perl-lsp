@@ -91,3 +91,47 @@ fn a_call_on_an_expression_offers_the_keys_its_method_reads() {
         assert_eq!(offered(&format!("{receiver}->set(^);"), &["colour =>", "size =>"]), ["colour =>", "size =>"], "{receiver}");
     }
 }
+
+/// A word before an arrow is the sub its package has under that name, its
+/// own or one a `use` brings with no list, and else the class it spells. A
+/// module nobody loads exports `stray`, which is no answer.
+#[test]
+fn a_word_before_an_arrow_is_a_sub_its_package_has_or_a_class() {
+    let idx = ModuleIndex::new_for_test();
+    let build = |source: &str| {
+        let tree = crate::build::builder::create_parser().parse(source, None).unwrap();
+        crate::build::builder::build(&tree, source.as_bytes())
+    };
+    for (path, source) in [
+        ("/words/Far.pm", "package Far;\nsub new { return bless {}, shift }\nsub go { return 3 }\n1;\n"),
+        ("/words/Lib.pm", "package Lib;\nuse Exporter 'import';\nour @EXPORT = qw(mk);\nsub mk { return Far->new }\n1;\n"),
+        ("/words/Foo.pm", "package Foo;\nuse Lib;\nsub own { return Far->new }\n1;\n"),
+        ("/words/Word.pm", "package Word;\nuse Exporter 'import';\nour @EXPORT = qw(Word);\nsub Word { return Far->new }\n1;\n"),
+        ("/words/Via.pm", "package Via;\nuse Lib;\nsub via { return mk->new }\nsub none { return stray->go }\n1;\n"),
+        ("/words/Stray.pm", "package Stray;\nuse Exporter 'import';\nour @EXPORT = qw(stray);\nsub stray { return Far->new }\n1;\n"),
+        ("/words/other.pl", "sub theirs { return Far->new }\n"),
+    ] {
+        idx.register_workspace_module(std::path::PathBuf::from(path), std::sync::Arc::new(build(source)));
+    }
+    for (word, class) in [
+        ("mk", Some("Far")),
+        ("Foo::mk", Some("Far")),
+        ("Foo::own", Some("Far")),
+        ("Word", Some("Far")),
+        ("Via::via", Some("Far")),
+        ("Far", Some("Far")),
+        ("stray", None),
+        ("Foo::stray", None),
+        ("theirs", None),
+        ("Via::none", None),
+    ] {
+        let source = format!("use Lib;\nuse Word;\nmy $got = {word}->go;\n$got;\n");
+        let analysis = build(&source);
+        let got = analysis.variable_type_whole("$got", crate::model::witnesses::ReadPoint::position(tree_sitter::Point { row: 3, column: 0 }), Some(&idx));
+        assert_eq!(got, class.map(|_| InferredType::Numeric), "{word}->go");
+        let point = tree_sitter::Point { row: 2, column: 10 };
+        let written = crate::model::file_analysis::WrittenReceiver::name(word, point);
+        let classes: Vec<String> = analysis.written_receiver_classes(Some(&written), Some(&idx)).into_iter().collect();
+        assert_eq!(classes, [class.unwrap_or(word)], "{word}->");
+    }
+}
