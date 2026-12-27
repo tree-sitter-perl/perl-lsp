@@ -4644,7 +4644,7 @@ fn a_constructed_value_is_each_arms_new_object() {
     let class_of = Span { start: at, end: at };
     let tag = InferredType::RefTagOf {
         subject: None,
-        site: class_of,
+        site: fa.witnesses.local(class_of).expect("a source"),
         via: RefTagFn::Ref,
         of: None,
         names: Some(Box::new(InferredType::ClassName("B".into()))),

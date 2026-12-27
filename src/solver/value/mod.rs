@@ -19,6 +19,9 @@ pub trait Kinds: Serialize + Clone + std::fmt::Debug + PartialEq + Eq + std::has
 
     type Site: Clone + Copy + std::fmt::Debug + PartialEq + Eq + std::hash::Hash + PartialOrd + Ord + Serialize + for<'de> Deserialize<'de> + Send + Sync + 'static;
 
+    /// A site a value holds beside no file: only the file it is in reads it.
+    type LocalSite: Clone + Copy + std::fmt::Debug + PartialEq + Eq + std::hash::Hash + PartialOrd + Ord + Serialize + for<'de> Deserialize<'de> + Send + Sync + 'static;
+
     /// What opens a [`questions::stated::Stated`]: a value of it can be made
     /// only where the engine's bag is kept, so the compiler refuses every
     /// other opener.
@@ -439,7 +442,7 @@ pub enum Value<K: Kinds> {
     /// The string `ref`/`reftype`/`blessed` returns: it names what its
     /// operand held at `site`. Asked of a variable (`subject`), comparing
     /// it to a literal is a guard on that variable
-    /// (`docs/adr/flow-narrowing.md`). `of` is the operand's value, for a
+    /// (`docs/adr/flow-narrowing.md`). `of` is where the operand is, for a
     /// function whose string can name a class; the registry lowers it into
     /// `names`, the class the string spells, and a class name meets its
     /// class in the join (`Subsumption::ClassNameIsClass`). A `String` to
@@ -448,9 +451,9 @@ pub enum Value<K: Kinds> {
     /// variant-index stability (bump `EXTRACT_VERSION`).
     RefTagOf {
         subject: Option<String>,
-        site: K::Site,
+        site: K::LocalSite,
         via: RefTagFn,
-        of: Option<K::Attachment>,
+        of: Option<K::LocalSite>,
         /// The class the string spells, as a class value: its class marks
         /// ride along, so `(ref $self)->new` builds on the class the call
         /// was made on, `Self` included.

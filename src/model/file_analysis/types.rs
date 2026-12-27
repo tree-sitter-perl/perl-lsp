@@ -11,7 +11,7 @@ pub use crate::solver::value::{ListForm, Mark, MarkScope, RefTagFn, RowSource};
 
 /// The engine's kinds of value beyond the lattice's own: a callable's
 /// return is read at a witness attachment, a lazy right side is the
-/// bag's, and a site is a span of this file.
+/// bag's, a site is a span, and a local site one with its file's mark.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct EngineKinds;
 
@@ -19,6 +19,7 @@ impl crate::solver::value::Kinds for EngineKinds {
     type Attachment = crate::model::witnesses::WitnessAttachment;
     type Lazy = crate::model::witnesses::RightSides;
     type Site = Span;
+    type LocalSite = crate::model::witnesses::HeldSite;
     type Opener = crate::model::witnesses::Opener;
 
     fn either_lazy(a: &Self::Lazy, b: &Self::Lazy) -> Self::Lazy {
@@ -100,7 +101,7 @@ impl ParametricType {
 }
 
 /// The callable a code value holds: a sub written as a value, which only
-/// its own file can look up (`WitnessBag::sub_here`), or a named callable by
+/// its own file can look up (`WitnessBag::here`), or a named callable by
 /// its package and name (`\\&f`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HeldCallable<'t> {

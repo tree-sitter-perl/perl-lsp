@@ -230,14 +230,17 @@ impl<'a> Builder<'a> {
                 }
                 self.ref_tag_sites.push((node_to_span(node), subject.clone(), via, node_to_span(operand)));
             }
-            let of = via.can_name_a_class().then(|| {
-                let att = WitnessAttachment::Expr(node_to_span(operand));
-                if self.bag.for_attachment(&att).is_empty() {
-                    self.emit_expr_witness(operand);
+            let of = match via.can_name_a_class() {
+                true => {
+                    let read = node_to_span(operand);
+                    if self.bag.for_attachment(&WitnessAttachment::Expr(read)).is_empty() {
+                        self.emit_expr_witness(operand);
+                    }
+                    self.bag.local(read)
                 }
-                att
-            });
-            return Some(StatedType::ref_tag(subject, node_to_span(node), via, of).into());
+                false => None,
+            };
+            return Some(StatedType::ref_tag(subject, self.bag.local(node_to_span(node))?, via, of).into());
         }
         match node.kind_of() {
             // Closed-under-syntax — bake.

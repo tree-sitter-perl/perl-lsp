@@ -1243,10 +1243,16 @@ impl<K: Kinds> Value<K> {
     /// others named and the string open (`Fixed|…`), as an open value does:
     /// one more arm never takes a name away. An operand with no value makes
     /// none.
-    pub fn ref_tag(&self, via: RefTagFn, site: K::Site, subject: Option<String>, order: &dyn TypeOrder) -> Value<K> {
+    pub fn ref_tag(&self, via: RefTagFn, site: K::LocalSite, subject: Option<String>, order: &dyn TypeOrder) -> Value<K> {
         if matches!(self, Value::Never) {
             return self.clone();
         }
+        Value::RefTagOf { subject, site, via, of: None, names: self.classes_named(order).map(Box::new) }
+    }
+
+    /// The classes the string `ref` gives of this value spells, as a class
+    /// value ([`Value::ref_tag`]).
+    pub fn classes_named(&self, order: &dyn TypeOrder) -> Option<Value<K>> {
         let value = self.so_far(order);
         let arms = value.receiver_arms();
         let spelled: Vec<Value<K>> = arms
@@ -1261,11 +1267,10 @@ impl<K: Kinds> Value<K> {
         // The arms come from one canonical value, so no class is beside an
         // ancestor of its own: the join only dedups two arms of one class.
         let unnamed = spelled.len() < arms.len();
-        let names = join_all(&spelled, order).map(|named| match unnamed || value.receiver_is_open() {
+        join_all(&spelled, order).map(|named| match unnamed || value.receiver_is_open() {
             true => join(&named, &Value::Unknown, order),
             false => named,
-        });
-        Value::RefTagOf { subject, site, via, of: None, names: names.map(Box::new) }
+        })
     }
 
     pub fn new_object(self) -> Option<Value<K>> {
@@ -1388,17 +1393,6 @@ impl<K: Kinds> Value<K> {
                     let mut a = a.clone();
                     f(&mut a);
                     Some(Value::CodeRef { return_edge: Some(a) })
-                }
-                Value::RefTagOf { subject, site, via, of: Some(a), names } => {
-                    let mut a = a.clone();
-                    f(&mut a);
-                    Some(Value::RefTagOf {
-                        subject: subject.clone(),
-                        site: *site,
-                        via: *via,
-                        of: Some(a),
-                        names: names.clone(),
-                    })
                 }
                 _ => None,
             },

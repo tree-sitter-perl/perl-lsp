@@ -4783,3 +4783,36 @@ fn a_sub_handed_back_is_still_the_readers() {
         assert_eq!(class_across_files(body, call), [folk(), folk()], "{call}");
     }
 }
+
+/// The type of `var` at `at` in `src`, where the other
+/// files are `deps`, with no stored rows between them.
+fn type_beside(deps: &[(&str, &str)], src: &str, var: &str, at: tree_sitter::Point) -> Option<InferredType> {
+    let idx = ModuleIndex::new_for_test();
+    for (name, text) in deps {
+        let m = parse_source_to_cached(text, name);
+        idx.register_workspace_module(m.path.to_path_buf(), Arc::clone(&m.analysis));
+    }
+    build_fa(src).inferred_type_via_bag_ctx(var, crate::model::witnesses::ReadPoint::position(at), Some(&idx))
+}
+
+/// The string another file's `ref` gave says nothing of the variable this
+/// file asked at the same row and columns.
+#[test]
+fn a_ref_string_of_another_file_does_not_guard_this_files_variable() {
+    let src = "use Lib;\nsub f { my ($y) = @_;\nmy $o = ref $y;\nmy $t = Lib::tag(1);\nif ($t eq 'HASH') {\n$y; } }\n1;\n";
+    let lib = "package Lib;\nsub tag { my ($x) = @_;\nreturn  ref $x; }\n1;\n";
+    assert_eq!(type_beside(&[("Lib", lib)], src, "$y", tree_sitter::Point::new(5, 0)), Some(InferredType::Unknown));
+    // The file's own string does guard it.
+    let own = src.replace("Lib::tag(1)", "$o");
+    assert_eq!(type_beside(&[("Lib", lib)], &own, "$y", tree_sitter::Point::new(5, 0)), Some(InferredType::HashRef));
+}
+
+/// Nor does it build an object of whatever this file holds where the other
+/// file's operand stood.
+#[test]
+fn a_ref_string_of_another_file_does_not_name_this_files_class() {
+    let folk = "package Folk;\nsub new { return bless {}, shift }\n1;\n";
+    let lib = "package Lib;\nuse Folk;\nsub f { my ($c) = @_; return bless {}, $c }\nsub g { my $k = Folk->new; $k }\n1;\n";
+    let src = "use Lib;\nmy $x = shift;\n\n               my $t = ref $x;\nmy $r = Lib::f($t);\n1;\n";
+    assert_eq!(type_beside(&[("Folk", folk), ("Lib", lib)], src, "$r", tree_sitter::Point::new(5, 0)), Some(InferredType::Unknown));
+}
