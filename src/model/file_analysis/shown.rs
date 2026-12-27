@@ -673,11 +673,16 @@ impl<'v> TypeRender<'v> {
                     r.depth += 1;
                     let mut parts: Vec<TypeLabel> = shown
                         .iter()
-                        .map(|(k, v)| match v {
-                            Some(t) if r.writes_values() => {
-                                TypeLabel::text(format!("{k}: ")).then(r.fmt_held(t))
+                        .map(|(k, v)| {
+                            // The mark goes on the key: it is the key that
+                            // may be missing, whatever its value is.
+                            let mark = if v.as_ref().is_some_and(|t| t.is_hoped()) { "?" } else { "" };
+                            match v {
+                                Some(t) if r.writes_values() => {
+                                    TypeLabel::text(format!("{k}{mark}: ")).then(r.fmt(t.term()))
+                                }
+                                _ => TypeLabel::text(format!("{k}{mark}")),
                             }
-                            _ => TypeLabel::text(k.clone()),
                         })
                         .collect();
                     r.depth -= 1;

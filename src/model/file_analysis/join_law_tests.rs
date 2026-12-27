@@ -421,9 +421,9 @@ fn escapes_open_a_value_the_same_in_any_order_and_number() {
     let (a, b) = (vec![k("a"), K::Unknown], vec![k("b"), K::Unknown]);
     let (whole, in_a, last_of_b) = (vec![K::Unknown], vec![k("a"), k("in"), K::Unknown], vec![k("b"), K::Index(-1), K::Unknown]);
     let two = || hash(vec![("a", hash(vec![("in", c("A"))])), ("b", hash(vec![("in", c("B"))]))]);
-    let a_open = "{ a: { in: Hopefully<A|…>, … }, b: { in: B } }";
-    let both_open = "{ a: { in: Hopefully<A|…>, … }, b: { in: Hopefully<B|…>, … } }";
-    let b_there = "{ b: Hopefully<unknown>, … }";
+    let a_open = "{ a: { in?: A|…, … }, b: { in: B } }";
+    let both_open = "{ a: { in?: A|…, … }, b: { in?: B|…, … } }";
+    let b_there = "{ b?: unknown, … }";
     // The value, the ways it was handed out as they were met, and what it is
     // past them.
     let cases: Vec<(T, Vec<&Vec<K>>, &str)> = vec![
@@ -431,7 +431,7 @@ fn escapes_open_a_value_the_same_in_any_order_and_number() {
         (two(), vec![&a, &a, &a], a_open),
         (two(), vec![&a, &b, &a], both_open),
         (two(), vec![&b, &a], both_open),
-        (hash(vec![("a", hash(vec![("in", c("A"))]))]), vec![&in_a, &a, &in_a], "{ a: { in: Hopefully<A|…>, … } }"),
+        (hash(vec![("a", hash(vec![("in", c("A"))]))]), vec![&in_a, &a, &in_a], "{ a: { in?: A|…, … } }"),
         // The whole gives way to a key only the other one opens.
         (hash(Vec::<(&str, T)>::new()), vec![&last_of_b, &whole], b_there),
         (hash(Vec::<(&str, T)>::new()), vec![&last_of_b, &whole, &last_of_b], b_there),

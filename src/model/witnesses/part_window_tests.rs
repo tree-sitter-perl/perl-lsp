@@ -71,7 +71,7 @@ fn a_loop_brings_a_write_in_another_arm_to_the_read() {
 fn a_guarded_write_two_keys_down_leaves_the_inner_hash() {
     let body = "my $r = {};\n$r->{h}{m} = [];\nif ($a) { $r->{h}{l} = 'x' }\nmy $v = $r->{h}{l};\nmy $w = $r->{h}{l};";
     assert_eq!(read("$r->{", body, "$r->{h}{l}"), "Hopefully<'x'>");
-    assert_eq!(read("$r->{", body, "$r->{h}"), "{ l: Hopefully<'x'>, m: Sequence<> }");
+    assert_eq!(read("$r->{", body, "$r->{h}"), "{ l?: 'x', m: Sequence<> }");
 }
 
 #[test]

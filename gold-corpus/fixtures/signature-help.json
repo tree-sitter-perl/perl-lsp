@@ -107,7 +107,7 @@
       "expect": {
         "all": [
           "create(%args: { ",
-          "parts: Hopefully<ArrayRef[Email::MIME",
+          "parts?: ArrayRef[Email::MIME",
           "active param: 0 (%args: "
         ],
         "none": []
@@ -157,7 +157,7 @@
       "expect": {
         "all": [
           "new(%params: { ",
-          "constraint: ",
+          "constraint?: ",
           "active param: 0 (%params: "
         ],
         "none": []
