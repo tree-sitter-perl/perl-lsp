@@ -469,6 +469,12 @@ them, is `Counted` by the lengths that way leaves (`CountedPaths`), so past
 and any other reads what came in. A loop's test is not read: how many
 values a list holds as the loop ends is not what it held at the first test.
 
+In a chain (`@a || @b || …`) each operator is a branch, and its test is the
+whole chain before it. The build reads the tests inner first
+(`Builder::counted_conds`), and a longer one names the shorter one's outcome
+(`WitnessAttachment::Outcome { cond, holds }`, `Never` where the lists rule
+it out) instead of repeating its lists, so N operators state N tests.
+
 A list still being solved decides in the solver: the arm's value goes
 under `AuxOp::When { holds: Holds::Length }`, `Guard::Length` there, the
 same filter that reads a slot write by the class of its object. A list's
