@@ -1759,18 +1759,12 @@ impl Store {
         let st = &mut self.core.stats;
         st.rank_max = st.rank_max.max(rank);
         st.rank_share = st.rank_share.max(rank as f64 / bound as f64);
-        let mut dead = false;
         for &c in cells {
             self.core.frozen[c as usize] = true;
             if !reach.has(c) {
                 self.core.stats.cells_dead += 1;
                 self.core.forget(c);
-                dead = true;
             }
-        }
-        if dead {
-            // what two lists came to may name one forgotten
-            self.core.keys_met.forget_runs();
         }
     }
 
@@ -2427,9 +2421,10 @@ impl Core {
 
     /// The members a join of `set` reads: its marks and, where it has more
     /// than `MOST_SPELLED`, one part for the others. All of them while one is
-    /// a hole: what it is comes with the seal, which counts them then.
+    /// a hole, or was: what it is comes with the seal, which counts them
+    /// then, and a part of its old name would never hear it change.
     fn few(&mut self, set: &[N]) -> Vec<N> {
-        if set.len() <= MOST_SPELLED || set.iter().any(|&m| matches!(self.ops[m as usize], Op::Hole)) {
+        if set.len() <= MOST_SPELLED || set.iter().any(|&m| matches!(self.ops[m as usize], Op::Hole | Op::Alias(_))) {
             return set.to_vec();
         }
         let (mut held, rest): (Vec<N>, Vec<N>) = set.iter().partition(|&&m| self.is_mark(m));
@@ -3068,8 +3063,10 @@ impl Core {
         n
     }
 
-    /// Takes `c` out of the memo its equation is found by.
+    /// Takes `c` out of the memo its equation is found by, and what two lists
+    /// came to, which may name it.
     fn forget(&mut self, c: N) {
+        self.keys_met.forget_runs();
         fn drop_from<Q: std::hash::Hash + Eq>(memo: &mut HashMap<Q, N>, key: &Q, c: N) -> bool {
             let held = memo.get(key) == Some(&c);
             if held {
@@ -3105,11 +3102,13 @@ impl Core {
         }
     }
 
-    /// Joins of cells made from `from` on are found by no later join.
+    /// Joins of cells made from `from` on are found by no later join, nor by
+    /// what two lists came to.
     fn forget_joins_from(&mut self, from: N) {
         if (from as usize) == self.ops.len() {
             return;
         }
+        self.keys_met.forget_runs();
         self.join_memo.retain(|_, n| *n < from);
         self.part_memo.retain(|_, n| *n < from);
         self.join2_memo.retain(|_, n| *n < from);
