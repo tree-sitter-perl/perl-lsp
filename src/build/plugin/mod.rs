@@ -13,8 +13,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::cst::KnownText;
 use crate::model::conventions::PERL_LANGUAGE;
+use crate::model::witnesses::StatedType;
 use crate::model::file_analysis::{
-    AccessKind, ConfigSlot, HandlerDisplay, HandlerOwner, HashKeyOwner, Home, InferredType, LintSeverity, ParamInfo, ParamPass, Rail,
+    AccessKind, ConfigSlot, HandlerDisplay, HandlerOwner, HashKeyOwner, Home, LintSeverity, ParamInfo, ParamPass, Rail,
     SlotPlace, Span, SymKind, SymbolDetail,
 };
 
@@ -970,7 +971,6 @@ pub enum Projection {
     CallArgs,
     RefSubName,
     CallName,
-    Isa,
 }
 
 /// Each name in `names` becomes a capture holding the call's argument at
@@ -1058,11 +1058,6 @@ pub struct CaptureData {
     /// A generic syntax fact; plugins match their own DSL verbs.
     #[serde(default)]
     pub call_name: Option<String>,
-    /// Projection `isa` — the resolved `isa` option type in a
-    /// `has`-style option tail (string vocabulary via the framework
-    /// mode, constructor calls via the `type_constraint_*` fold).
-    #[serde(default)]
-    pub isa: Option<InferredType>,
 }
 
 /// A capture's value in a match: scalar for `One`/`ZeroOrOne`
@@ -1247,7 +1242,7 @@ pub struct TypeCheckMethod {
 pub enum CheckedConstraint {
     /// A constraint a plugin's vocabulary owns (Types::Standard's `Int`),
     /// folded to its inner type without reading the library.
-    Proves(crate::model::file_analysis::InferredType),
+    Proves(StatedType),
     /// The constraint `name` the library `library` declares: what it
     /// constrains is answered when asked, from the library's own source.
     Declared { library: String, name: String },
@@ -1365,17 +1360,13 @@ impl OverrideTarget {
     }
 }
 
-/// What an override says a call returns: a type, a `ReturnExpr` that the
-/// call site substitutes into (`#{ ReceiverOr: #{ ClassName: "X" } }` returns
-/// the receiver itself, marks and all), or one arm per caller demand. A type
-/// and an expression are untagged, so a manifest spells a plain type bare;
-/// the two enums' variant names are disjoint.
+/// What an override says a call returns: a `ReturnExpr` that the call site
+/// substitutes into (`#{ ReceiverOr: #{ ClassName: "X" } }` returns the
+/// receiver itself, marks and all), or one arm per caller demand.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum OverrideReturn {
     /// One arm per caller demand: `#{ ByDemand: #{ list: …, scalar: … } }`.
     ByDemand(DemandArms),
-    #[serde(untagged)]
-    Type(InferredType),
     #[serde(untagged)]
     Expr(crate::model::witnesses::ReturnExpr),
 }
@@ -1387,7 +1378,6 @@ impl OverrideReturn {
     pub fn payload(&self) -> Option<crate::model::witnesses::WitnessPayload> {
         use crate::model::witnesses::WitnessPayload;
         match self {
-            OverrideReturn::Type(t) => Some(crate::model::witnesses::StatedType::from_plugin(t.clone()).into()),
             OverrideReturn::Expr(e) => Some(WitnessPayload::ReturnExpr(e.clone())),
             OverrideReturn::ByDemand(_) => None,
         }
@@ -1537,7 +1527,7 @@ pub struct ConstraintParam {
     #[serde(default)]
     pub string: Option<KnownText>,
     #[serde(default)]
-    pub ty: Option<InferredType>,
+    pub ty: Option<StatedType>,
 }
 
 /// A plugin-declared parameter type for a role-contract method: "in a class
@@ -1885,7 +1875,7 @@ pub trait FrameworkPlugin: Send + Sync {
         &self,
         name: &str,
         params: &[ConstraintParam],
-    ) -> Option<InferredType> {
+    ) -> Option<StatedType> {
         None
     }
 
@@ -1984,7 +1974,9 @@ pub struct CallFrame {
     pub is_method: bool,
     pub name: String,
     pub receiver_text: Option<String>,
-    pub receiver_type: Option<InferredType>,
+    /// Every class the receiver may be, and every class each of them
+    /// inherits. Empty where nothing says what it is.
+    pub receiver_isa: Vec<String>,
     pub args: Vec<ArgInfo>,
     /// Zero-indexed top-level arg slot the cursor is at (commas at
     /// the call's own arg list, not nested containers).
@@ -2370,7 +2362,7 @@ impl PluginRegistry {
             .find_map(|f| Some((name.strip_prefix(f.prefix.as_str()).filter(|c| !c.is_empty())?, f.asserts)))?;
         let owned = self.plugins.iter().any(|p| p.constraint_libraries().iter().any(|l| l == library));
         let constraint = match owned.then(|| self.type_constraint_inner(constraint, &[])).flatten() {
-            Some(folded) => CheckedConstraint::Proves(folded.constrained_inner()?.clone()),
+            Some(folded) => CheckedConstraint::Proves(folded.constrained_inner()?),
             None => CheckedConstraint::Declared { library: library.to_string(), name: constraint.to_string() },
         };
         Some(TypeCheck { constraint, asserts })
@@ -2416,7 +2408,7 @@ impl PluginRegistry {
         &self,
         name: &str,
         params: &[ConstraintParam],
-    ) -> Option<InferredType> {
+    ) -> Option<StatedType> {
         self.plugins.iter().find_map(|p| p.type_constraint_inner(name, params))
     }
 

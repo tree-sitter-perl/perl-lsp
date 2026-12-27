@@ -230,7 +230,9 @@ Members today:
   `[ConstraintParam]` and the plugin *folds* them into the constrained inner
   type. The core wraps the result as `TypeConstraintOf(inner)` and the `has`
   isa path projects the inner onto the accessor. Arity lives in the fold, not
-  the core, so a constructor can take 0/1/N params. (`frameworks/type-tiny.rhai`:
+  the core, so a constructor can take 0/1/N params. A type a script is handed
+  is bytes (`StatedType`'s serde): it nests one and hands it back, and has no
+  shape to match on, so the engine's type can change without an API version. (`frameworks/type-tiny.rhai`:
   `InstanceOf`/`ConsumerOf`.)
 - **`stubs()` → `[Stub]`** — what a module's own source leaves unsaid,
   written as that source would say it: `package Types::Standard;
@@ -338,6 +340,8 @@ Perl already says a union, a list against a scalar and "whatever it was called
 on", so none of them needs a word of ours, and a new kind of type in the engine
 is no change to a plugin. Types the USER's code spells (`isa => Maybe[Str]`)
 are read by the constraint vocabulary and never pass through this.
+A cursor answer that turns on a receiver's class is given the class names
+(`receiver_isa`), not its type.
 
 - **What it is.** The texts a file's plugins state are analysed once, at the
   end of its build, by the same builder with no plugins, a sub each, and the

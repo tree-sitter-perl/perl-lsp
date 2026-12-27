@@ -72,7 +72,7 @@ fn patterns() {
             bind_args: #{ of: "args", names: #{ attrs: #{ from_start: 0 } } },
             projections: #{
                 attrs: ["list"],
-                args: ["args", "isa"],
+                args: ["args"],
             },
             expect: [
                 #{ src: "has token => (is => 'ro', predicate => 1);", matches: 1,

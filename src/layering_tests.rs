@@ -640,8 +640,6 @@ fn only_the_solver_and_presentation_destructure_types() {
         &["model/file_analysis/types.rs", "model/file_analysis/list_reads.rs", "model/file_analysis/shown.rs"];
     const SITES: &[(&str, usize, &str)] = &[
         ("build/cursor_sentinel.rs", 4, "(a) receivers and dispatch: the pack cursor's receiver; the domain slot is (d) completion by expected type"),
-        ("build/plugin/mod.rs", 8, "(c) packs and the plugin API's declarations"),
-        ("build/plugin/rhai_host.rs", 33, "(c) packs and the plugin API's declarations: the type constructors the plugin engine registers"),
         ("index/module_index/lookup.rs", 1, "(c) packs and the plugin API's declarations: loader shapes"),
         ("index/module_index/queries.rs", 1, "(a) receivers and dispatch: a cached sub return"),
         ("index/module_index/mod.rs", 1, "(a) receivers and dispatch: the test-only cached sub return's import"),
@@ -741,36 +739,6 @@ fn a_shown_type_has_no_way_back() {
         }
     }
     assert!(out.is_empty(), "a type leaves the display form: {out:#?}");
-}
-
-/// A type a source site states (`Stated`), and the form the bag holds it in
-/// (`BagType`), are closed to everything outside the model: the compiler
-/// refuses an opener. The plugin API still speaks the raw value, so its two
-/// crossings are public, and every caller of one is counted here:
-/// count-exact, shrink-only (`TODO(plugin-stated-types)`).
-#[test]
-fn stated_types_cross_the_plugin_api_at_counted_sites() {
-    const PLUGIN: &[(&str, usize, &str)] = &[
-        ("build/builder/frameworks.rs", 3, "a constraint's inner type as the plugin's vocabulary answers it, bare and under parameters; a nested constraint handed to it as a parameter"),
-        ("build/builder/narrowing.rs", 1, "the type a plugin says a passed check proves"),
-        ("build/builder/pattern_dispatch.rs", 1, "an accessor's `isa`, handed to the plugin"),
-        ("build/plugin/mod.rs", 1, "the return an override states"),
-    ];
-    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut crossings: HashMap<String, usize> = HashMap::new();
-    for (path, _layer, stem) in source_files() {
-        let rel = path.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/");
-        if stem == "tests" || rel.contains("/tests/") || rel == "layering_tests.rs" || rel == "model/witnesses/stated.rs" {
-            continue;
-        }
-        let code = without_test_modules(&code_only(&fs::read_to_string(&path).unwrap()));
-        let n = code.matches("for_plugin").count() + code.matches("from_plugin").count();
-        if n > 0 {
-            crossings.insert(rel, n);
-        }
-    }
-    let drift = allowlist_drift("stated types crossing the plugin API", &crossings, PLUGIN);
-    assert!(drift.is_empty(), "{}", drift.join("\n"));
 }
 
 /// `Never` is a projection of the effect lane, made where the registry

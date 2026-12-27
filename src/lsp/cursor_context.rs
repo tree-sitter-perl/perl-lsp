@@ -1315,15 +1315,17 @@ pub fn build_plugin_query_context(
                 let node = tree.root_node().descendant_for_point_range(r.span.start, r.span.end)?;
                 Some(node.utf8_text(source).ok()?.to_string())
             }),
-            // Every class the receiver may be, joined: a union receiver
-            // reaches the hook as the union it is.
-            receiver_type: {
-                let classes: Vec<_> = analysis
-                    .written_receiver_classes(c.receiver.as_ref(), module_index)
-                    .into_iter()
-                    .map(object_of)
-                    .collect();
-                crate::model::file_analysis::join_all(&classes, &analysis.type_order(None))
+            receiver_isa: {
+                let mut isa: Vec<String> = Vec::new();
+                for class in analysis.written_receiver_classes(c.receiver.as_ref(), module_index) {
+                    analysis.for_each_ancestor_class(&class, module_index, |above| {
+                        if !isa.iter().any(|c| c == above) {
+                            isa.push(above.to_string());
+                        }
+                        std::ops::ControlFlow::Continue(())
+                    });
+                }
+                isa
             },
             args,
             cursor_arg_index: c.active_param,

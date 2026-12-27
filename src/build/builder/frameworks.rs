@@ -711,41 +711,6 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// The `isa` option's resolved type in a `has`-style option tail
-    /// (the `isa` projection): the string-vocabulary + constraint-fold
-    /// resolution over the option pairs, taking the ARGUMENTS node
-    /// directly so the pattern dispatcher can project it per matched
-    /// capture. Falls back to `Moo` when the match-site
-    /// package has no recorded framework mode (a `Dancer2::Plugin` /
-    /// `MooX::Options` package whose `has` is still Moo-backed).
-    pub(crate) fn isa_type_in_option_tail(&mut self, args_node: Node<'a>) -> Option<StatedType> {
-        let mode = self
-            .current_package
-            .as_ref()
-            .and_then(|p| self.framework_modes.get(p))
-            .copied()
-            .unwrap_or(FrameworkMode::Moo);
-        if mode == FrameworkMode::MojoBase {
-            return None;
-        }
-        let args_children: Vec<Node<'a>> = if crate::cst::is_list_literal(args_node) {
-            crate::cst::children_without_trivia(args_node)
-        } else {
-            vec![args_node]
-        };
-        let first = args_children.iter().position(|c| c.is_named())?;
-        for (key, value) in self.has_option_pairs(&args_children[first + 1..]) {
-            if self.extract_element_string(&key).as_deref() != Some("isa") {
-                continue;
-            }
-            return match value {
-                crate::cst::Element::Node(n) => self.isa_spelled(n, mode),
-                crate::cst::Element::Word { text, .. } => self.isa_type_of_string(&text, mode),
-            };
-        }
-        None
-    }
-
     /// Collect a call's option-tail pairs, regardless of surface form —
     /// `has 'n' => (k => v)` (one nested list) or `has 'n', k => v` (flat
     /// siblings). Owned Vec so the caller can run `&self` classifiers over
@@ -1333,7 +1298,7 @@ impl<'a> Builder<'a> {
     pub(super) fn fold_constraint(&mut self, node: Node<'_>, src: &[u8], from: Spelled) -> Option<StatedType> {
         if let Some(name) = bare_identifier_text(node, src) {
             let name = self.owned_constraint_name(name, node.start_position(), from)?;
-            return self.plugins.type_constraint_inner(&name, &[]).map(StatedType::from_plugin);
+            return self.plugins.type_constraint_inner(&name, &[]);
         }
         let call = match from {
             Spelled::InString => constraint_call(node)?,
@@ -1346,10 +1311,10 @@ impl<'a> Builder<'a> {
             .into_iter()
             .map(|el| match crate::cst::string_content_text(el, src).or_else(|| KnownText::word(el, src).filter(|_| el.is(Kind::AutoquotedBareword))) {
                 Some(string) => plugin::ConstraintParam { string: Some(string), ty: None },
-                None => plugin::ConstraintParam { string: None, ty: self.fold_constraint(el, src, from).map(StatedType::for_plugin) },
+                None => plugin::ConstraintParam { string: None, ty: self.fold_constraint(el, src, from) },
             })
             .collect();
-        self.plugins.type_constraint_inner(&name, &params).map(StatedType::from_plugin)
+        self.plugins.type_constraint_inner(&name, &params)
     }
 
     /// The name a constraint spelling asks the vocabulary under. A string is
