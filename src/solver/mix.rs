@@ -152,7 +152,7 @@ mod tests {
         of.iter()
             .map(|(classes, rest)| {
                 let slots = classes.iter().map(|c| Slot { n: s.class(c) }).collect();
-                s.seq(0, slots, *rest, 0)
+                s.seq(0, slots, *rest)
             })
             .collect()
     }

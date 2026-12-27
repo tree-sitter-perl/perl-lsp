@@ -787,7 +787,6 @@ sub a {
     let padded = InferredType::Sequence(crate::model::file_analysis::Seq::new(
         vec![Held::new(InferredType::Numeric)],
         vec![Held::new(InferredType::Optional(Box::new(InferredType::Numeric)))],
-        vec![],
         crate::model::file_analysis::ListForm::Ref,
     ));
     // Made by the write, a list of what it holds.

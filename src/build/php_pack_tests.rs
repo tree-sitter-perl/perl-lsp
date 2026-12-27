@@ -6310,9 +6310,9 @@ fn containers_display_in_phps_words() {
     use crate::model::file_analysis::{Held, InferredType as T, KeyRest, ListForm, Seq, SharedKeys};
     let fa = php("<?php\n");
     let held = |t: T| Held::new(t);
-    let list = T::Sequence(Seq::new(vec![], vec![held(T::Numeric)], vec![], ListForm::Ref));
+    let list = T::Sequence(Seq::new(vec![], vec![held(T::Numeric)], ListForm::Ref));
     assert_eq!(fa.render_type(&list), "list<int|float>");
-    let tuple = T::Sequence(Seq::new(vec![held(T::Numeric), held(T::String)], vec![], vec![], ListForm::Ref));
+    let tuple = T::Sequence(Seq::new(vec![held(T::Numeric), held(T::String)], vec![], ListForm::Ref));
     assert_eq!(fa.render_type(&tuple), "array{int|float, string}");
     let map = T::HashWithKeys {
         keys: SharedKeys::new(vec![]),

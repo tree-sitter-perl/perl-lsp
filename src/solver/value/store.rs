@@ -12,6 +12,7 @@ use super::lower::{held_size, printed_size};
 use super::{Kinds, Value};
 use crate::solver::arms::Arms;
 use crate::solver::graph::{SolveConfig, Step, Store, N};
+use crate::solver::shared::Shared;
 use crate::solver::HashMap;
 
 /// Bytes a store may hold past what its first question left in it before it
@@ -266,6 +267,13 @@ impl<K: Kinds> ValueStore<K> {
     }
 }
 
+/// What a system solved to (`ValueStore::solved`), as `Closed`.
+enum Solved<K: Kinds> {
+    Values(Vec<Option<Value<K>>>),
+    Refused,
+    Cut,
+}
+
 /// A close's answer (`ValueStore::close`).
 pub enum Closed<K: Kinds> {
     /// Each pass's value, then each holder's; `None` for one that is
@@ -296,7 +304,6 @@ impl<K: Kinds> ValueStore<K> {
         order: &dyn crate::solver::order::TypeOrder,
         budget: usize,
     ) -> Closed<K> {
-        use crate::solver::solve::{solve_system, Solver, System};
         let named: Vec<&Value<K>> = passes.iter().filter_map(|p| p.1).chain(holders.iter().copied()).collect();
         if !self.orders(&named, order) {
             return Closed::Reordered;
@@ -314,8 +321,40 @@ impl<K: Kinds> ValueStore<K> {
                 None => None,
             });
         }
-        let terms: Vec<Option<super::lower::KTerm<K>>> = terms.into_iter().chain(keyer.shared_eqs().into_iter().map(Some)).collect();
-        let roots_len = passes.len() + holders.len();
+        let roots = terms.len();
+        terms.extend(keyer.shared_eqs().into_iter().map(Some));
+        let mut read = match self.solved(&terms, roots, names, budget) {
+            Solved::Values(read) => read,
+            Solved::Refused => return Closed::Refused,
+            Solved::Cut => return Closed::Cut,
+        };
+        let holders = read.split_off(passes.len());
+        Closed::Values(read, holders)
+    }
+
+    /// Each shape of a recursion as it stands after `defs` was rewritten:
+    /// two of its shapes may now be the same value, and a union may hold
+    /// arms nobody joined. Each shape is an unknown and each reference back
+    /// the shape's, solved to the least fixed point.
+    pub fn resettled(&mut self, defs: &Shared<Value<K>>, names: &[Option<super::DefName<K>>], order: &dyn crate::solver::order::TypeOrder, budget: usize) -> Closed<K> {
+        if !self.orders(&defs.iter().collect::<Vec<_>>(), order) {
+            return Closed::Reordered;
+        }
+        let none = HashMap::default();
+        let Ok(terms) = super::lower::Keyer::<K>::leaving_free(&none, 0).shapes(defs) else { return Closed::Refused };
+        let terms: Vec<Option<super::lower::KTerm<K>>> = terms.into_iter().map(Some).collect();
+        match self.solved(&terms, defs.len(), names, budget) {
+            Solved::Values(read) => Closed::Values(read, Vec::new()),
+            Solved::Refused => Closed::Refused,
+            Solved::Cut => Closed::Cut,
+        }
+    }
+
+    /// The least fixed point of `terms`, each the equation of the unknown it
+    /// stands at (`None`: nothing), read back for the first `roots_len` of
+    /// them. `names` name what those are the values of.
+    fn solved(&mut self, terms: &[Option<super::lower::KTerm<K>>], roots_len: usize, names: &[Option<super::DefName<K>>], budget: usize) -> Solved<K> {
+        use crate::solver::solve::{solve_system, Solver, System};
         let mut sys = System::default();
         let mut lower = Lower::with_memo(&mut self.store, std::mem::take(&mut self.memo));
         for (i, t) in terms.iter().enumerate() {
@@ -330,7 +369,7 @@ impl<K: Kinds> ValueStore<K> {
         let refused = lower.refused;
         self.memo = lower.into_memo();
         if refused {
-            return Closed::Refused;
+            return Solved::Refused;
         }
         let sol = solve_system(&mut Solver::new(&mut self.store), &sys, None);
         let roots: Vec<N> = (0..roots_len as u32).map(|i| sol.get(&i).copied().unwrap_or(self.store.unknown)).collect();
@@ -352,21 +391,33 @@ impl<K: Kinds> ValueStore<K> {
                 Some(i) => names.get(i as usize).cloned().flatten(),
             }))
         };
-        let mut read = self.store.read_back::<K>(&roots, &tags, &cell_tags, Some(&name));
+        let read = self.store.read_back::<K>(&roots, &tags, &cell_tags, Some(&name));
         if self.store.stats.print_cut > cut_before {
-            return Closed::Cut;
+            return Solved::Cut;
         }
-        // A cycle through a pass this system leaves free is left to the
-        // engine's closer: a solve that does close the pass reads the
-        // recursion's shapes as equations (`Keyer::recursion`).
-        let rec_holds_pass = |v: &Value<K>| {
-            v.any_node(&mut |n| matches!(n, Value::Rec(r) if r.defs().holds_mark(crate::solver::shared::NodeMark::Pass)))
-        };
-        if read.iter().flatten().any(rec_holds_pass) {
-            return Closed::Refused;
+        Solved::Values(read)
+    }
+
+    /// `lists`, each a list of one form, as one list that holds each of them
+    /// (`Store::one_list`).
+    pub fn one_list(&mut self, lists: &[&Value<K>], order: &dyn crate::solver::order::TypeOrder, budget: usize) -> Joined<K> {
+        if !self.orders(lists, order) {
+            return Joined::Reordered;
         }
-        let holders = read.split_off(passes.len());
-        Closed::Values(read, holders)
+        let mut lower = Lower::with_memo(&mut self.store, std::mem::take(&mut self.memo));
+        let ns: Vec<N> = lists.iter().map(|v| lower.closed(v)).collect();
+        let refused = lower.refused;
+        self.memo = lower.into_memo();
+        if refused {
+            return Joined::Refused;
+        }
+        let n = self.store.one_list(&ns);
+        self.store.settle();
+        match self.read(n, budget) {
+            Some(Some(v)) => Joined::Value(v),
+            Some(None) => Joined::Value(Value::Never),
+            None => Joined::Cut,
+        }
     }
 }
 
@@ -444,6 +495,11 @@ impl<K: Kinds> ValueStores<K> {
         self.joined(order, width_cap, &mut |store| store.join(values, order, budget))
     }
 
+    /// `ValueStore::one_list`, as `join`.
+    pub fn one_list(&mut self, lists: &[&Value<K>], order: &dyn crate::solver::order::TypeOrder, budget: usize) -> Option<Value<K>> {
+        self.joined(order, crate::solver::graph::UNION_WIDTH_CAP, &mut |store| store.one_list(lists, order, budget))
+    }
+
     /// `ValueStore::part`, as `join`.
     pub fn part(&mut self, base: &Value<K>, path: &[Step], order: &dyn crate::solver::order::TypeOrder, budget: usize) -> Option<Value<K>> {
         self.joined(order, crate::solver::graph::UNION_WIDTH_CAP, &mut |store| store.part(base, path, order, budget))
@@ -480,9 +536,18 @@ impl<K: Kinds> ValueStores<K> {
         order: &dyn crate::solver::order::TypeOrder,
         budget: usize,
     ) -> Option<(Vec<Option<Value<K>>>, Vec<Option<Value<K>>>)> {
+        self.closed(order, &mut |store| store.close(passes, holders, names, order, budget))
+    }
+
+    /// `ValueStore::resettled`, as `close`.
+    pub fn resettled(&mut self, defs: &Shared<Value<K>>, names: &[Option<super::DefName<K>>], order: &dyn crate::solver::order::TypeOrder, budget: usize) -> Option<Vec<Option<Value<K>>>> {
+        self.closed(order, &mut |store| store.resettled(defs, names, order, budget)).map(|(shapes, _)| shapes)
+    }
+
+    fn closed(&mut self, order: &dyn crate::solver::order::TypeOrder, ask: &mut dyn FnMut(&mut ValueStore<K>) -> Closed<K>) -> Option<(Vec<Option<Value<K>>>, Vec<Option<Value<K>>>)> {
         let cfg = SolveConfig { rules: crate::solver::graph::LangRules::of(order), ..SolveConfig::new(K::engine()) };
         for _ in 0..2 {
-            match self.under(cfg.clone(), order, |store| store.close(passes, holders, names, order, budget)) {
+            match self.under(cfg.clone(), order, &mut *ask) {
                 Closed::Values(b, h) => return Some((b, h)),
                 Closed::Refused | Closed::Cut => return None,
                 Closed::Reordered => {

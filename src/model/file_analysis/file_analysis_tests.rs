@@ -415,7 +415,7 @@ fn sequences_absorb_or_stay_arms_below_the_cap() {
     // Neither admits the other: two arms, both lengths intact.
     assert!(matches!(join(&ab, &abc, &Unordered), InferredType::Union(arms) if arms.len() == 2));
     // A list admits a tuple: one of the slots' join is the answer as it is.
-    let list_of = |slot: &InferredType| InferredType::Sequence(Seq::new(vec![], vec![Held::new(slot.clone())], vec![], ListForm::Ref));
+    let list_of = |slot: &InferredType| InferredType::Sequence(Seq::new(vec![], vec![Held::new(slot.clone())], ListForm::Ref));
     let list = list_of(&join(&N, &S, &Unordered));
     assert_eq!(join(&list, &ab, &Unordered), list);
     // By its layout, whatever its slots hold: the tuple's join in.
@@ -451,7 +451,6 @@ fn past_the_cap_sequences_merge_to_a_prefix_and_a_rest() {
         InferredType::Sequence(Seq::new(
             vec![Held::new(N)],
             vec![Held::new(N)],
-            vec![],
             ListForm::Values
         ))
     );
@@ -4490,15 +4489,15 @@ fn a_guard_on_a_loop_value_strips_alike_whichever_read_comes_first() {
 /// the name first.
 #[test]
 fn a_rewrite_into_a_wrapper_spells_one_wrapper() {
-    let held = InferredType::Open(Box::new(InferredType::pending(7, None)));
+    let held = InferredType::Open(Box::new(InferredType::pending(7)));
     let solved = InferredType::Open(Box::new(InferredType::String));
     let out = held
-        .rewrite(&Unordered, &mut |_| None, &mut |t| matches!(t, InferredType::Pending { pass: 7, .. }).then(|| solved.clone()))
+        .rewrite(&Unordered, &mut |_| None, &mut |t| matches!(t, InferredType::Pending { pass: 7 }).then(|| solved.clone()))
         .expect("the name was rewritten");
     assert_eq!(out, solved);
-    let maybe = InferredType::Optional(Box::new(InferredType::pending(7, None)));
+    let maybe = InferredType::Optional(Box::new(InferredType::pending(7)));
     let out = maybe
-        .rewrite(&Unordered, &mut |_| None, &mut |t| matches!(t, InferredType::Pending { pass: 7, .. }).then(|| InferredType::Optional(Box::new(InferredType::String))))
+        .rewrite(&Unordered, &mut |_| None, &mut |t| matches!(t, InferredType::Pending { pass: 7 }).then(|| InferredType::Optional(Box::new(InferredType::String))))
         .expect("the name was rewritten");
     assert_eq!(out, InferredType::Optional(Box::new(InferredType::String)));
 }

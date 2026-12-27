@@ -4,12 +4,11 @@ use crate::model::file_analysis::Acquire;
 use super::*;
 
 impl ModuleIndex {
-    /// Wrap a shared core. Everything OUTSIDE the core is per-`ModuleIndex`
-    /// serving state the resolver thread never touches.
-    fn from_core(core: Arc<IndexCore>) -> Self {
+    /// Wrap a shared core. Everything OUTSIDE the core is memos of one
+    /// `ModuleIndex`: the resolver thread's own holds the same facts.
+    pub(crate) fn from_core(core: Arc<IndexCore>) -> Self {
         ModuleIndex {
             core,
-            loaded_modules: Arc::new(DashMap::new()),
             enriched: Arc::new(DashMap::new()),
             enriched_order: Arc::new(std::sync::Mutex::new(Default::default())),
             gated_views: Arc::new(Default::default()),
@@ -21,7 +20,6 @@ impl ModuleIndex {
             key_shares: Arc::new(DashMap::new()),
             ref_rows_opener: std::sync::RwLock::new(None),
             ref_rows_conn: crate::index::module_cache::RetainedReader::new(),
-            workspace_modules: Arc::new(DashMap::new()),
         }
     }
 
@@ -170,6 +168,11 @@ impl ModuleIndex {
         self.core.queue.served.load(std::sync::atomic::Ordering::Acquire)
     }
 
+    /// Hold off reading files again for prototypes until the walk is over.
+    pub(crate) fn walking(&self) -> super::Walking {
+        self.core.queue.walking()
+    }
+
     /// Block until the resolver thread has read its map and has nothing
     /// queued, in flight, or owed to a map move — for one-shot callers that
     /// answer from a settled index. Every landing happens on that thread,
@@ -193,6 +196,7 @@ impl ModuleIndex {
             && !q.map_moved.load(Acquire)
             && !q.map_inputs_moved.load(Acquire)
             && !q.busy.load(Acquire)
+            && !q.rereads.owed()
     }
 
     /// A watched file moved: when it is a manifest the dependency map was
@@ -326,10 +330,14 @@ impl ModuleIndex {
         if self.core.asked_now(&ask) {
             return false;
         }
-        assert!(
-            !ON_RESOLVER.with(|r| r.get()),
-            "the resolver thread lands what readers wait for; it must not wait itself"
-        );
+        // The resolver thread lands what readers wait for, so its own reads
+        // ask and go on: the landing brings it back to what it was reading.
+        if ON_RESOLVER.with(|r| r.get()) {
+            if self.core.places(name) {
+                self.core.ask([ask]);
+            }
+            return false;
+        }
         // Placeability is judged against the map the thread read.
         if !self.wait_on_resolver(until, || q.started.load(Acquire)) || !self.core.places(name) {
             return false;

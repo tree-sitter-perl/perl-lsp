@@ -3931,6 +3931,31 @@ fn a_call_storing_into_the_hash_it_is_passed_reads_another_key_of_it() {
     assert_eq!(id, Some(InferredType::Open(Box::new(InferredType::String))));
 }
 
+/// A call runs before the store around it, so what it is passed does not hold
+/// that store: not under a nested key, in a list's slot or in a push, and not
+/// where the store follows another like it, a branch or a loop.
+#[test]
+fn a_call_is_passed_its_container_as_it_stands_before_the_store() {
+    for (body, read, part, gives) in [
+        ("my $q = { a => 1 }; $q->{b} = $c; $q->{o}{id} = nm($c, $q)", "$s->{b}", "$q->{o}{id}", "String"),
+        ("my $q = { o => { b => 1 } }; $q->{o}{id} = nm($c, $q)", "$s->{o}{b}", "$q->{o}{id}", "Numeric"),
+        ("my $q = [ 'x' ]; push @$q, nm($c, $q)", "$s->[0]", "$q->[1]", "String"),
+        ("my $q = [ 'x', 1 ]; $q->[1] = nm($c, $q)", "$s->[0]", "$q->[1]", "String"),
+        ("my $q = { a => 1 }; $q->{id} = nm($c, $q); $q->{id2} = nm($c, $q)", "$s->{a}", "$q->{id2}", "Numeric"),
+        ("my $q = { a => 1 }; $q->{x} = nm($c, $q) if $f; $q->{id} = nm($c, $q)", "$s->{a}", "$q->{id}", "Numeric"),
+        ("my $q = { a => 1 }; for (1..3) { $q->{$_} = nm($c, $q) } $q->{id} = nm($c, $q)", "$s->{a}", "$q->{id}", "Numeric"),
+        ("my $q = { a => 1 }; $q->{id} = U->can('nm')->($c, $q); $q->{id2} = $c->nm($q)", "$s->{a}", "$q->{a}", "Numeric"),
+    ] {
+        let u = parse_source_to_cached(
+            &format!("package U;\nsub mk {{ my ($c, $f) = @_; {body}; return (1, $q) }}\nsub nm {{ my ($c, $s) = @_; return {read} }}\n1;\n"),
+            "U",
+        );
+        let (id, _) = read_through_rows(&[&u], &format!("use U;\nmy ($p, $q) = U::mk('x'); my $id = {part};\n1;\n"), "$id", tree_sitter::Point::new(2, 0));
+        let id = id.map(|t| crate::model::file_analysis::format_inferred_type(&t)).unwrap_or_default();
+        assert_eq!(id.trim_end_matches("|…"), gives, "{body}");
+    }
+}
+
 /// A call on the receiver inside a dependency's sub (`$c->box($v)`) is kept
 /// in the row as the call, and each reader dispatches it on the receiver it
 /// passes: a subclass in another file that overrides `box` answers through
