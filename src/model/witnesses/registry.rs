@@ -4752,10 +4752,9 @@ fn bind_invocant(t: InferredType, receiver: Option<&InferredType>, order: &dyn c
 ///
 /// But when the outer query already carries the invocant's *resolved
 /// value* and that value's class identity IS `class`, prefer the richer
-/// value — it carries parametric structure (`Parametric(ResultSet{base,
-/// row})`) that a bare `ClassName(class)` drops, which is exactly what
-/// `Operator(RowOf(Receiver))` (DBIC `find`) needs to project the row
-/// class. Same class, strictly more information; the value answers the
+/// value — it carries parametric structure (`Box<int>`) that a bare
+/// `ClassName(class)` drops, which is exactly what `Operator(ParamOf(..))`
+/// needs to project an argument. Same class, strictly more information; the value answers the
 /// projection (rule #10), the chase never inspects the shape.
 fn fresh_dispatch_receiver(
     incoming: &Option<InferredType>,
@@ -4994,8 +4993,8 @@ impl ReducerRegistry {
         // Plugin overrides short-circuit before any inferred fold.
         r.register(Box::new(PluginOverrideReducer));
         // ReturnExpr is symbol-declarative — before every value-side
-        // reducer so a sub's declared shape (Mojo `has`'s UnionOnArgs,
-        // DBIC `find`'s Operator(RowOf, Receiver)) wins over per-arity
+        // reducer so a sub's declared shape (Mojo `has`'s UnionOnArgs)
+        // wins over per-arity
         // observations or primary-sym writeback.
         r.register(Box::new(ReturnExprReducer));
         // SymbolReturnArmFold claims the dedicated `SymbolReturnArm(_)`
@@ -9570,14 +9569,6 @@ impl ReducerRegistry {
                 vec![(target, recv.clone())]
             }
         };
-        // A method the receiver's class declares nothing for may still be
-        // one its value's flavor answers (`$rs->first` is the row).
-        let flavor_method = lookups.iter().find_map(|(att, _)| match att {
-            WitnessAttachment::Member { name, aspect: crate::model::witnesses::MemberAspect::Returns, .. } => {
-                Some(name.clone())
-            }
-            _ => None,
-        });
         // SUPER walks the writer's parents in MRO order: the first that
         // answers is the method Perl would run.
         let found = state.first_answering(&lookups, |state, (att, on)| {
@@ -9633,7 +9624,6 @@ impl ReducerRegistry {
             Callee::Method { name, lookup: Lookup::Receiver, .. } => self.with_overrides(bag, q, state, found, name, &recv, arity, demand, &arg_types),
             _ => found,
         };
-        let found = found.or_else(|| recv.as_ref()?.as_parametric()?.method_returns(&flavor_method?));
         let constructs = matches!(callee, Callee::Method { constructs: true, .. });
         // A constructor no class here answers for still blesses into the
         // class it dispatched on. One that runs and says nothing of what it

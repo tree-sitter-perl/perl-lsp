@@ -1575,7 +1575,7 @@ mod tests {
         let plugin = RhaiPlugin::from_source(src, engine).expect("compiles");
         let ovs = plugin.overrides();
         assert_eq!(ovs.len(), 1);
-        assert_eq!(ovs[0].return_type, None);
+        assert_eq!(ovs[0].returns, None);
         assert_eq!(ovs[0].ends, Some(vec![crate::build::plugin::OverrideEnds::Unwinds]));
     }
 
@@ -1596,7 +1596,7 @@ mod tests {
                 [
                     #{
                         target: #{ Method: #{ class: "Foo", name: "bar" } },
-                        return_type: #{ Concrete: #{ ClassName: "Foo" } },
+                        returns: "Foo->new",
                         reason: "test",
                     }
                 ]
@@ -1613,10 +1613,7 @@ mod tests {
             }
             other => panic!("expected Method target, got {:?}", other),
         }
-        assert_eq!(
-            ovs[0].return_type,
-            Some(crate::build::plugin::OverrideReturn::Expr(crate::model::witnesses::ReturnExpr::from(StatedType::class("Foo"))))
-        );
+        assert_eq!(ovs[0].returns.as_ref().map(|c| c.text()), Some("Foo->new"));
         assert_eq!(ovs[0].reason, "test");
     }
 

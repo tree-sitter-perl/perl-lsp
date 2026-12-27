@@ -32,7 +32,6 @@ pub struct SurfaceFeed<'a> {
     pub rails: &'a [Rail],
     pub macro_defs: &'a [MacroDef],
     pub include_directives: &'a [IncludeDirective],
-    pub dbic_source_name: &'a Option<String>,
     /// Derived-query handle — see the struct doc for its narrow license.
     pub analysis: &'a FileAnalysis,
 }
@@ -67,7 +66,6 @@ impl FileAnalysis {
             computed_subs,
             unread_exports,
             reexport_modules,
-            dbic_source_name,
 
             // The pack and plugin lanes, destructured exhaustively for the
             // same reason the outer struct is: a new pack/plugin fact is a
@@ -175,7 +173,6 @@ impl FileAnalysis {
             rails,
             macro_defs,
             include_directives,
-            dbic_source_name,
             analysis: self,
         }
     }

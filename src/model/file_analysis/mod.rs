@@ -317,16 +317,6 @@ pub struct FileAnalysis {
     #[serde(default)]
     pub reassigned_vars: HashSet<SymbolId>,
 
-    /// DBIC `__PACKAGE__->source_name('X')` override for this file's result
-    /// class — the registered SOURCE moniker when it differs from the class
-    /// basename. `None` = the moniker is the basename (the common case).
-    /// Consulted by `resolve_dbic_source_moniker` so a `resultset('X')`
-    /// whose `X` is a source_name (not a basename) still finds its class.
-    /// Per-file: the DBIC one-result-class-per-file convention makes this
-    /// unambiguous in practice.
-    #[serde(default)]
-    pub dbic_source_name: Option<String>,
-
     /// The arguments whose hash is keyed by the receiver's columns (DBIC
     /// `search`/`create`/…), plugin-declared and baked here so query-time
     /// owner resolution can mint the column owner cross-file.
@@ -561,7 +551,7 @@ impl FileAnalysis {
             .collect();
         // A class the type of one of this file's values names is one its
         // chains walk through, whether or not any token spells it
-        // (`->resultset('X')` is a `DBIx::Class::ResultSet`).
+        // (a plugin's `bless {}, 'Shop::Row'`).
         for w in self.witnesses.all() {
             w.payload.for_each_class_name(&mut |c| out.push(c.to_string()));
         }
@@ -703,7 +693,6 @@ pub struct FileAnalysisParts {
     pub arrow_deref_sites: Vec<ArrowDerefSite>,
     pub attr_projections: AttrProjections,
     pub reassigned_vars: HashSet<SymbolId>,
-    pub dbic_source_name: Option<String>,
     pub column_keyed_verbs: Vec<ColumnKeyedVerbs>,
     pub containers: Vec<Container>,
     pub dynamic_dispatch_sites: u32,
@@ -981,8 +970,11 @@ mod join_law_tests;
 mod dispatch_tests;
 
 #[cfg(test)]
-#[path = "parametric_resultset_tests.rs"]
-mod parametric_resultset_tests;
+#[path = "dbic_tests.rs"]
+mod dbic_tests;
+#[cfg(test)]
+#[path = "template_instance_tests.rs"]
+mod template_instance_tests;
 
 #[cfg(test)]
 #[path = "call_demand_tests.rs"]

@@ -1,37 +1,10 @@
 # ADR: `ReturnExpr` — receiver-relative return types
 
-A sub's return type often depends on the call: DBIC `find` returns
-the receiver's row class, Mojo `has`-synthesized writers return the
+A sub's return type often depends on the call: a template's `get` returns
+the receiver's type argument, Mojo `has`-synthesized writers return the
 receiver itself, an arity-discriminated sub returns one type at
 zero args and another at ≥1. Three different answers, one shape:
-"the type is a function of the call." Pre-`ReturnExpr`, each got
-its own machinery.
-
-The pre-existing pieces:
-
-- **Per-method projection** lived call-side. `extract_resultset_
-  parametric` emitted `Parametric(RowOf(self))` directly on each
-  `Expression(refidx)` for `find` / `single` / etc., and
-  `ParametricType::return_projection` was a per-flavor lookup
-  table. Coderef-of-method (`\&MyRS::find; $cb->($rs, ...)`) and
-  dynamic-method (`$rs->$cb()`) routed around the call-site
-  emitter and silently lost the projection.
-- **Arity dispatch** lived in `FluentArityDispatch` — a bespoke
-  reducer claiming `TypeObservation::ArityReturn { arg_count,
-  return_type }` witnesses keyed on `Symbol(_)` and
-  `Member{package, name}`. Each framework's accessor synth
-  pushed its own observations; `SubReturnReducer` had an
-  `arity_hint.is_some()` short-circuit so getter-vs-writer
-  dispatch reached the class-keyed arm.
-- **Two declaration sites per Mojo accessor.** Walk-time push the
-  per-Symbol getter, push the per-Symbol writer, push the per-
-  class arity union. Each duplicated the framework's policy.
-
-All three were the same fact: **the return depends on the call.**
-The encoding made them look different — one as a value-side type
-(`Parametric(RowOf(_))`), one as an observation variant, one as a
-class-keyed union — and the analyzer paid for the pretense at
-every consumer.
+"the type is a function of the call."
 
 ## Decisions worth keeping
 
@@ -47,7 +20,7 @@ pub enum ReturnExpr {
     Concrete(InferredType),
     Receiver,
     ReceiverOr(InferredType),                // fallback when there's no call-site receiver
-    Operator(ParametricOp),                 // RowOf(Box<ReturnExpr>)
+    Operator(ParametricOp),                 // ParamOf, InstanceOf: read off the receiver's type arguments
     UnionOnArgs { branches: Vec<(ArgGuard, ReturnExpr)> },
     Arg(u32),                               // n-th call argument, the positional mirror of Receiver
 }
@@ -146,16 +119,13 @@ answer. A union of one arm (a synthesized writer's own symbol) answers it. A
 sub's parameters say nothing of the count: `my $self = shift; return
 $self->{path} unless @_; …; return $self` lists one and takes two.
 
-### `Operator(RowOf(_))` evaluates to the value-side parametric
+### An operator reads the receiver's type arguments
 
-The operator arm is a recursive ReturnExpr. `Operator(RowOf(
-Receiver))` evaluates `Receiver` first (yielding the call's
-invocant type), then wraps the result in `Parametric(RowOf(_))`.
-The existing value-side accessors (`ParametricType::class_name`,
-`hash_key_class`) handle consumption uniformly — the projection
-rule lives in one place (the parametric ADR's per-flavor
-methods), evaluated whether the value arrives via direct
-emission or through `ReturnExpr` substitution.
+`Operator(ParamOf { .. })` evaluates against the call's receiver: the class
+parameter `T` is what the receiver's `Box<Widget>` puts there
+(`docs/adr/cpp-templates.md`). It is recursive, so it composes with the other
+shapes. What a plugin says of a method in terms of its receiver is Perl
+(`$_[0]->{row}`), solved as a sub's body is, and never a `ReturnExpr`.
 
 ### A name the file gives more than once
 
@@ -182,9 +152,8 @@ publish_class_accessor_union("level", vec![
 
 Moo / Moose accessors share return types between getter and
 writer (the writer returns the same isa-typed value), so they
-emit a single-arm `(Any, Concrete(t))` declaration. DBIC
-relationship accessors and `add_columns` synthesize one Symbol
-per accessor name, so the per-Symbol UnionOnArgs is the only
+emit a single-arm `(Any, Concrete(t))` declaration. A plugin's
+accessors (DBIC relationships) are one Symbol per accessor name, so the per-Symbol UnionOnArgs is the only
 needed declaration — class-keyed lookups fall through to it via
 the standard inheritance walks.
 
@@ -222,21 +191,14 @@ in any other file, calling the value has no known type.
 
 ## One evaluator across every call shape
 
-A parametric flavor's projections are a property of the type:
-`ParametricType::method_returns` answers a method (a ResultSet's
-`find`/`first`/… → its row) at the call, with the receiver's full type,
-when `Member{base, method}` declares nothing — never a witness a file
-emits, so a file with no `resultset('X')` of its own still types
-`$rs->first`. A declared count is `ReturnExpr::UnionOnArgs`, evaluated by
+A declared count is `ReturnExpr::UnionOnArgs`, evaluated by
 `ReturnExprReducer`, which runs before `SubReturnReducer` — the latter
 claims only a plain `Symbol + InferredType` attachment. A written one is a
 `Counted` arm (§Counts), opened by the registry.
 
-Three subsumption tests in `return_expr_tests.rs` pin the cross-
-shape uniformity:
+Tests in `return_expr_tests.rs` pin the cross-shape uniformity:
 
 - `\&Foo::name; $cb->($foo)` resolves to the right Mojo arm.
-- `\&MyRS::find; $cb->($rs, ...)` projects through `RowOf`.
 - `$obj->$cb()` routes through the CodeRef edge with the right
   receiver substitution.
 
@@ -570,12 +532,6 @@ union evaluation. Effects on `Operator` (`Promise<X>`,
 `prompt-sequence-types.md` lattice plugs in here when the
 sequence flavors land.
 
-The DBIC-as-plugin port (`prompt-dbic-as-plugin.md`) was gated
-on this ADR. With a flavor's projections answered by the
-receiver's type, the plugin's emission becomes one `method_returns()`
-answer — no per-call-site walker, no per-method allowlist. The
-remaining gate is type-system encoding for axis dispatch.
-
 ## Test discipline
 
 `return_expr_tests.rs` is the regression suite — red-pin tests
@@ -584,7 +540,7 @@ covering the three cross-shape routes that used to break
 sub whose own returns count `@_`.
 
 `witnesses_tests.rs` covers the evaluator: `Concrete` /
-`Receiver` / `UnionOnArgs` / `Operator(RowOf(_))` resolution
+`Receiver` / `UnionOnArgs` / `Operator(ParamOf)` resolution
 without the bag in the loop, so reducer logic is testable in
 isolation.
 

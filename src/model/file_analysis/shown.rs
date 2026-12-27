@@ -54,16 +54,15 @@ impl FileAnalysis {
     pub fn shown(&self, answer: InferredType, module_index: Option<&dyn CrossFileLookup>) -> Option<Shown> {
         answer.is_known().then(|| {
             let order = self.type_order(module_index);
-            let shown = answer.rewrite(&order, &mut |_| None, &mut |t| self.object_shown(t, module_index)).unwrap_or(answer);
+            // An object is its class, a container's with what is in it.
+            let mut object = |t: &InferredType| {
+                matches!(t, InferredType::Object { .. }).then(|| match (self.contained_in(t, module_index), t.class_name()) {
+                    (Some(held), Some(class)) => InferredType::Parametric(ParametricType::Instance { base: class.to_string(), args: vec![held] }),
+                    _ => t.bare().clone(),
+                })
+            };
+            let shown = answer.rewrite(&order, &mut |_| None, &mut object).unwrap_or(answer);
             Shown(shown.topmost(&order))
-        })
-    }
-
-    /// An object as its class, a container's with what is in it.
-    fn object_shown(&self, t: &InferredType, module_index: Option<&dyn CrossFileLookup>) -> Option<InferredType> {
-        matches!(t, InferredType::Object { .. }).then(|| match (self.contained_in(t, module_index), t.class_name()) {
-            (Some(held), Some(class)) => InferredType::Parametric(ParametricType::Instance { base: class.to_string(), args: vec![held] }),
-            _ => t.bare().clone(),
         })
     }
 }
@@ -161,17 +160,6 @@ impl FileAnalysis {
             .collect()
     }
 
-    /// The class a label's piece names, as this file sees it: the class
-    /// itself, or the one the index says a source's moniker is.
-    pub fn class_of_label(&self, target: &LabelTarget, module_index: Option<&dyn CrossFileLookup>) -> Option<String> {
-        match target {
-            LabelTarget::Site(_) => None,
-            LabelTarget::Class(class) => Some(class.clone()),
-            LabelTarget::Source { moniker, schema } => {
-                self.resolve_dbic_source_moniker(moniker.clone(), schema.as_deref(), module_index)
-            }
-        }
-    }
 }
 
 /// A language's words for a rendering, consulted per part at render time
@@ -258,9 +246,6 @@ pub enum LabelTarget {
     Site(super::DeclSite),
     /// A class, by its name.
     Class(String),
-    /// The result class of a DBIC source, by the moniker the code wrote; the
-    /// index says which class that is (`FileAnalysis::class_of_label`).
-    Source { moniker: String, schema: Option<String> },
 }
 
 impl TypeLabel {
@@ -833,19 +818,6 @@ fn holds_list(t: &InferredType) -> bool {
 /// projects the base; the args render through the same vocabulary.
 fn parametric_label(p: &ParametricType, vocab: TypeVocab) -> TypeLabel {
     match p {
-        ParametricType::ResultSet { base, row } => {
-            let target = match row {
-                RowSource::Class(class) => LabelTarget::Class(class.clone()),
-                RowSource::Moniker { moniker, schema } => LabelTarget::Source { moniker: moniker.clone(), schema: schema.clone() },
-            };
-            let row = TypeLabel::named(row.to_string(), target);
-            TypeLabel::class(base).then_str("<").then(row).then_str(">")
-        }
-        ParametricType::Row { moniker, schema } => {
-            let target = LabelTarget::Source { moniker: moniker.clone(), schema: schema.clone() };
-            let row = TypeLabel::named(moniker.clone(), target);
-            TypeLabel::text("Row<").then(row).then_str(">")
-        }
         ParametricType::Instance { base, args } => {
             let args = args.iter().map(|a| type_label_in(a, vocab, TypeDetail::Label));
             TypeLabel::class(base).then(TypeLabel::wrapped("<", args, ", ", ">"))

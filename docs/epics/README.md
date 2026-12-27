@@ -55,7 +55,6 @@ Status as of the 2026-11-19 audit (see "Audit at every release" below).
 | # | Epic | Size | Depends on | Status |
 |---|---|---|---|---|
 | 1 | [Provider identity — retire the single-winner assumption](01-provider-identity.md) | M | — | A, B.2, E landed; B.1/B.3, C, D open (30 `get_cached` sites) |
-| 2 | [DBIC out of core, phases 2–3](02-dbic-out-of-core.md) | M | — | A landed; B–F open (no `parametric_bases` / `parametric_mints`) |
 | 3 | [Openness — one answer to "is this name real?"](03-openness.md) | M | — | A and B landed |
 | 4 | [Value provenance, tier 1](04-value-provenance.md) | L | — | not started |
 | 6 | [Rename provenance (residual)](06-rename-provenance.md) | S–M | 1 gates Phase B | C's mechanism landed (negative pin owed); A, B open |
@@ -92,13 +91,13 @@ residuals, or (d) explicitly out of scope. Nothing is unaccounted for.
 | Doc / item | Disposition |
 |---|---|
 | `open-problems.md` §"Duplicate-package resolution" | **Epic 1** — the relation (`b32814a0`), the `@INC` tier (#122) and the `parents_cached` union landed; the remaining consumer conversion is the epic |
-| `prompt-dbic-as-plugin.md` | **Epic 2** (phase 1 landed; phase 2's `meta_methods` manifest landed as Epic 2 Phase A) |
+| DBIC out of core | **Landed** (Epic 2, retired 2026-12-27): dbic.rhai says what DBIC's methods return in Perl, over objects that hold their row (`adr/plugin-system.md` §A container and what it holds). Left: `prefetch` / `join` keys name relationships and link to nothing |
 | `prompt-graph-walking.md` — Scope nodes / Openness | **Epic 3** |
 | `prompt-catch-all-surface.md` — what an `AUTOLOAD` / `__call` answers | **Queued** once main carries the catch-all flag and forward-declaration stubs (the brief's prerequisite), **and after Epic 3 Phase B**, so it narrows the one verdict's `Autoload` cause rather than each lane. Epic 3 Phase A takes the member name for it |
 | `prompt-graph-walking.md` — instance brands | **Parked**: unblocks after Epic 4 + constructor/field flow; rebuild ONLY per its birth-site rule, never the syntactic spike |
 | `prompt-type-inference-residual.md` Parts 1, 2, 5a | **Epic 4** |
 | `prompt-type-inference-residual.md` Parts 3, 4 | Queued after Epic 4 (same engine, QA pulls decide) |
-| `prompt-type-inference-residual.md` Part 5c residuals (prefetch, `join =>` keys) | Queued; natural follow-on to Epic 2 |
+| `prompt-type-inference-residual.md` Part 5c residuals (prefetch, `join =>` keys) | Queued |
 | `prompt-type-inference-residual.md` Part 7 (Rhai reducers) | **Parked**: wants a second concrete consumer beyond route aggregation |
 | Magic tokens, the cst/conventions backlog | **Landed** (Epic 5, retired 2026-11-19): `__PACKAGE__` / `__SUB__` / `__FILE__` / `__LINE__` are expression witnesses (`adr/bag-canonical.md`); the cst seams are `cst::string_value`, `cst::is_positional_receiver`, `FileAnalysis::written_receiver_type`. The raw-CST long tail and the unbuilt `typed_node!` wrappers are a strangler rule in `PARKED.md` |
 | `prompt-ref-provenance.md` | **Epic 6** — `Ref.folded_from` and override scoping LANDED; the import-list pin, package→file rename and the override negative pin remain |
@@ -119,8 +118,8 @@ residuals, or (d) explicitly out of scope. Nothing is unaccounted for.
 | `prompt-value-lane.md` (constant folds as values on the bag) | **Design, not ratified.** Rides Epic 16's `Place` and joins; replaces the builder's fold table. Overlaps Epic 4 (keyed returns, hash-key unions) without being it — reconcile the two before either starts |
 | `prompt-type-constraint-flow.md` (the import installs the sub) | **Unscheduled.** Its phase 3 (check-guards) landed with Epic 12; the other phases (retire the name gate, the isa projection on the bag, home minting, per-name import spans) wait for a motivating case |
 | Class identity | **Landed** — promoted to `adr/class-identity.md` (CLAUDE.md's class-identity paragraph); its in-doc residuals are unscheduled |
-| `prompt-type-is-the-gate.md` | **Parked**: waits for the next motivating strict-eq gate; Epic 2's emission work is the likeliest place it surfaces |
-| `prompt-type-system-encoding.md` | **Parked**: Epic 2 decides the manifest-vs-axis question at the boundary |
+| `prompt-type-is-the-gate.md` | **Parked**: waits for the next motivating strict-eq gate; nothing queued is likely to surface it |
+| `prompt-type-system-encoding.md` | **Parked**: DBIC left core through a manifest (`containers()`), with no axis encoding |
 | `prompt-type-system-futures.md` | Pillar 1 (narrowing) LANDED; pillar 2 (effects/throws): the first slice, how a call ends (`Ends`: completes / unwinds / exits), landed in Epic 16's effect lane (`adr/cfg-tier.md` §Effects); the rest of the effect set is aspirational, out of the QA loop by its own charter |
 | `open-problems.md` — untyped param/hash-element boundary | Hard boundary; Epic 4 + constructor/field flow are the approach vector |
 | `open-problems.md` — runtime export generators | Hard boundary; MooseX::Role::Parameterized and Sub::Exporter ride it |

@@ -378,8 +378,8 @@ impl FileAnalysis {
     /// ladder. A qualified method token (`Foo::m` / `::m` / `SUPER::m`)
     /// overrides where lookup starts without changing what the receiver
     /// IS, so the token arm lives here in the projection, not in the value
-    /// ladder (Parametric arg-claiming on `$rs->SUPER::search` still sees
-    /// the resultset). Every other shape projects the ladder's type through
+    /// ladder (`$rs->SUPER::search({ … })` still names the columns of what
+    /// `$rs` holds). Every other shape projects the ladder's type through
     /// `dispatch_classes_of`. Read
     /// through `resolve_receiver_shared`.
     pub(crate) fn resolve_receiver(
@@ -426,75 +426,6 @@ impl FileAnalysis {
     /// may be (`Value::classes`). Empty when no arm is an object.
     pub fn dispatch_classes_of(&self, t: &InferredType, module_index: Option<&dyn CrossFileLookup>) -> ReceiverClasses {
         t.classes(&self.classes_in_reach(module_index))
-    }
-
-    /// Resolve a DBIC source moniker (`Artist`) to the FQ result class
-    /// (`DBICTest::Schema::Artist`). DBIC's `$schema->resultset('Artist')`
-    /// names a row by its registered SOURCE moniker — by convention the
-    /// basename of a result class registered under a schema
-    /// (`load_classes`/`load_namespaces`), or its `source_name` override.
-    /// The row projection (`->find`/`->first`/`->create`) types the value
-    /// as `ClassName(moniker)`, which is not a real class; this maps it
-    /// back so downstream method/column resolution works.
-    ///
-    /// The convention (moniker = last `::` segment / source_name) is DBIC
-    /// knowledge, resolved GENERICALLY here via the cross-file index: a
-    /// candidate is any indexed class that (a) is a DBIC result class
-    /// (transitively isa `DBIx::Class`) and (b) whose basename or declared
-    /// `source_name` equals the moniker. When several match, `schema_hint`
-    /// (the receiver's concrete schema class, when known) scopes to sources
-    /// under it; otherwise the largest source family wins (the workspace's
-    /// primary schema), lexicographic tie-break. The residual — picking a
-    /// source when the `$schema` value is untyped — is the value-provenance
-    /// fork logged in `docs/open-forks.md`.
-    ///
-    /// `cn` passes through unchanged unless it is a single-segment name
-    /// that names no known class (the only moniker shape), so ordinary
-    /// receivers pay only a lookup of that name.
-    pub(crate) fn resolve_dbic_source_moniker(
-        &self,
-        cn: String,
-        schema_hint: Option<&str>,
-        module_index: Option<&dyn CrossFileLookup>,
-    ) -> Option<String> {
-        self.classes_in_reach(module_index).source_class(&cn, schema_hint)
-    }
-
-    /// Is `class` a DBIC result class — transitively `isa DBIx::Class`
-    /// (through the cross-file parent graph) but NOT itself a schema or
-    /// resultset base? Visit-budgeted tighter than the isa walkers. Used to gate
-    /// source-moniker resolution so a stray same-basename non-DBIC class
-    /// can't be mistaken for a row source.
-    fn class_is_dbic_result(class: &str, mi: &dyn CrossFileLookup) -> bool {
-        // A result class descends from DBIx::Class::Core / ::Row (the
-        // row-behavior roots), never from ::Schema or ::ResultSet. The
-        // Core/Row `Hit` is captured (not short-circuited) because a later
-        // ::Schema/::ResultSet ancestor must still be able to disqualify;
-        // `Reject` short-circuits that negative, and `rejected` distinguishes
-        // it from plain exhaustion. Deliberately cross-file-only (no local
-        // `package_parents` seam), visit-budgeted tighter than the isa walkers.
-        let mut isa_dbic = false;
-        let mut rejected = false;
-        walk_ancestry(
-            class,
-            crate::model::graph::WalkBound {
-                max_visits: 40,
-                ..crate::model::graph::WalkBound::ISA
-            },
-            |c| mi.parents_cached(c),
-            |c| {
-                if c == "DBIx::Class::Core" || c == "DBIx::Class::Row" {
-                    isa_dbic = true;
-                    WalkVerdict::Miss
-                } else if c == "DBIx::Class::Schema" || c == "DBIx::Class::ResultSet" {
-                    rejected = true;
-                    WalkVerdict::Reject
-                } else {
-                    WalkVerdict::Miss
-                }
-            },
-        );
-        isa_dbic && !rejected
     }
 
     /// Resolve a plugin-bridged invocant *class key* to the workspace class
@@ -1488,85 +1419,6 @@ impl FileAnalysis {
 
 }
 
-/// The result class a DBIC source moniker names, when the file or the
-/// index holds it.
-fn dbic_row_class(
-    cn: String,
-    schema_hint: Option<&str>,
-    names: &NameSpellings,
-    declared_here: &dyn Fn(&str) -> bool,
-    mi: &dyn CrossFileLookup,
-) -> Option<String> {
-    let class = dbic_source_spelling(cn, schema_hint, names, declared_here, mi);
-    (declared_here(&class) || mi.get_cached(&class, Acquire::Land).is_some()).then_some(class)
-}
-
-fn dbic_source_spelling(
-    cn: String,
-    schema_hint: Option<&str>,
-    names: &NameSpellings,
-    declared_here: &dyn Fn(&str) -> bool,
-    mi: &dyn CrossFileLookup,
-) -> String {
-    if split_qualified(&cn, names).0.is_some() {
-        return cn;
-    }
-    if declared_here(&cn) || mi.get_cached(&cn, Acquire::Land).is_some() {
-        return cn;
-    }
-    // Gather candidate result classes by basename / source_name match.
-    let mut candidates: Vec<String> = Vec::new();
-    mi.for_each_cached(&mut |name, cached| {
-        let basename = split_qualified(name, names).1;
-        let hits = basename == cn
-            || cached.analysis.dbic_source_name.as_deref() == Some(cn.as_str());
-        if hits && FileAnalysis::class_is_dbic_result(name, mi) {
-            candidates.push(name.to_string());
-        }
-    });
-    if candidates.is_empty() {
-        return cn;
-    }
-    // Scope to the receiver's schema when it is a concrete schema whose
-    // namespace actually contains matches.
-    if let Some(sch) = schema_hint {
-        let scoped: Vec<String> = candidates
-            .iter()
-            .filter(|c| c.starts_with(&format!("{sch}::")))
-            .cloned()
-            .collect();
-        if !scoped.is_empty() {
-            candidates = scoped;
-        }
-    }
-    if candidates.len() == 1 {
-        return candidates.into_iter().next().unwrap();
-    }
-    // Ambiguous: prefer the candidate in the largest source family
-    // (the parent namespace shared by the most indexed classes — a
-    // proxy for the workspace's primary schema), lexicographic tie.
-    // Family sizes precomputed in ONE index sweep before the sort —
-    // the comparator otherwise called `for_each_cached` per comparison.
-    let prefixes: Vec<(String, String)> = candidates
-        .iter()
-        .map(|c| {
-            let parent = split_qualified(c, names).0.unwrap_or(c);
-            (c.clone(), format!("{parent}{}", names.sep().unwrap_or_default()))
-        })
-        .collect();
-    let mut fam_size: HashMap<String, usize> =
-        candidates.iter().map(|c| (c.clone(), 0usize)).collect();
-    mi.for_each_cached(&mut |name, _| {
-        for (cand, prefix) in &prefixes {
-            if name.starts_with(prefix) {
-                *fam_size.get_mut(cand).unwrap() += 1;
-            }
-        }
-    });
-    candidates.sort_by(|a, b| fam_size[b].cmp(&fam_size[a]).then_with(|| a.cmp(b)));
-    candidates.into_iter().next().unwrap()
-}
-
 // ---- A sub's receiver ----
 
 impl FileAnalysis {
@@ -1655,10 +1507,6 @@ impl ClassTable for crate::model::witnesses::BagContext<'_> {
         here.or_else(|| indexed_template_params(self.index.lookup()?, class, class)).unwrap_or_default()
     }
 
-    fn source_class(&self, moniker: &str, schema: Option<&str>) -> Option<String> {
-        let declared_here = |name: &str| self.symbols.types_named(name).next().is_some();
-        dbic_row_class(moniker.to_string(), schema, &self.pack.names, &declared_here, self.index.lookup()?)
-    }
 }
 
 /// The parameters `class` declares, from whichever file providing `module`

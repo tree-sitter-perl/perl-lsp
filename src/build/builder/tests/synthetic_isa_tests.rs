@@ -1059,10 +1059,8 @@ mod param_types_manifest {
     /// synthesis.
     #[test]
     fn dbic_class_isa_synthesis_through_two_cross_file_hops() {
-        use crate::index::module_index::ModuleIndex;
         use std::path::PathBuf;
-        let idx = ModuleIndex::new_for_test();
-        idx.set_workspace_root(None);
+        let idx = crate::index::module_index::stub_index::with_dbic_stubs();
         // File 3-ish: the intermediate base whose OWN parent list carries
         // `DBIx::Class::Core` (mirrors `DBICTest::BaseResult`'s
         // `use base qw(DBICTest::Base DBIx::Class::Core)`).
@@ -1105,12 +1103,8 @@ mod param_types_manifest {
                 && matches!(&s.namespace, Namespace::Framework { id } if id == "dbic")
         });
         assert!(rel.is_some(), "the `comments` has_many accessor should synthesize");
-        let rt = fa.symbol_return_type_stated(rel.unwrap().id, None);
-        assert!(
-            rt.as_ref().and_then(|t| t.class_name()) == Some("DBIx::Class::ResultSet"),
-            "has_many accessor must return a ResultSet, got {:?}",
-            rt,
-        );
+        let rt = fa.sub_return_type_at_arity_ctx("comments", crate::model::witnesses::ArgCount::NoCall, Some(&idx));
+        assert_eq!(rt.as_ref().and_then(|t| t.class_name()), Some("DBIx::Class::ResultSet"));
         // Idempotent: a second enrichment must not double the accessors.
         fa.enrich_imported_types_with_keys(Some(&idx));
         assert_eq!(
