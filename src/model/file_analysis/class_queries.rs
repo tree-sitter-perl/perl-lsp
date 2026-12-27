@@ -1064,9 +1064,8 @@ impl FileAnalysis {
         };
         let uses = self.package_uses(&pkg).to_vec();
         // Local-only transitive parents: no index (emit-time never had
-        // cross-file resolution) and the app-surface edge masked off —
-        // a consumer is not a descendant of the synthetic surface for
-        // trigger gating.
+        // cross-file resolution) and rails masked off — a class is not
+        // a descendant of the rail it looks in for trigger gating.
         let mut parents = Vec::new();
         let graph = crate::model::graph::GraphView::new(self, None);
         graph.walk(

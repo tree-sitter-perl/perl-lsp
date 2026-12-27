@@ -326,7 +326,7 @@ fn build_once(tree: &Tree, source: &[u8], plugins: Arc<PluginRegistry>, entry: E
         .every()
         .filter(|s| s.kind == SymKind::Module && matches!(s.namespace, Namespace::Framework { .. }))
         .map(|s| s.name.clone())
-        .filter(|m| plugins.prototypes().any(|p| &p.module == m))
+        .filter(|m| plugins.stub_subs().any(|s| &s.package == m))
         .collect();
     if walked.is_empty() {
         return fa;
@@ -423,7 +423,7 @@ fn build_pass(
         symbols: Default::default(),
         owner_scope: std::collections::HashMap::new(),
         refs: Default::default(),
-        deferred_var_holds: Vec::new(),
+        plugin_code: Default::default(),
         callback_contracts: std::collections::HashMap::new(),
         runs_now: Vec::new(),
         method_or_helper_subs: Vec::new(),
@@ -497,9 +497,10 @@ fn build_pass(
         load_manifest: std::collections::HashMap::new(),
         type_constraint_names: std::collections::HashSet::new(),
         ref_tag_functions: Vec::new(),
-        app_surface_consumers: Vec::new(),
+        rails: Vec::new(),
         meta_methods: Vec::new(),
         param_type_manifest: std::collections::HashMap::new(),
+        config_slots: std::collections::HashMap::new(),
         param_type_wildcards: Vec::new(),
         plugin_loads: Vec::new(),
         loader_config_params: Vec::new(),
@@ -592,11 +593,7 @@ fn build_pass(
         .type_constraint_names()
         .map(|s| s.to_string())
         .collect();
-    b.app_surface_consumers = b
-        .plugins
-        .app_surface_consumers()
-        .map(|s| s.to_string())
-        .collect();
+    b.rails = b.plugins.rails().cloned().collect();
     b.meta_methods = b.plugins.meta_methods().map(|s| s.to_string()).collect();
     b.ref_tag_functions = b.plugins.ref_tag_functions().cloned().collect();
     b.role_maker_modules
@@ -630,6 +627,12 @@ fn build_pass(
             None => b.param_type_wildcards.push(pt.clone()),
         }
     }
+    for slot in b.plugins.load_verbs().filter_map(|v| v.config_to.as_ref()?.config().ok()) {
+        let named = b.config_slots.entry(slot.method.clone()).or_default();
+        if !named.contains(&slot) {
+            named.push(slot);
+        }
+    }
     for (plugin_id, contract) in b.plugins.callback_contracts() {
         let (plugin::OverrideTarget::Method { name, .. } | plugin::OverrideTarget::Sub { name, .. }) = &contract.slot.target;
         b.callback_contracts.entry(name.clone()).or_default().push((plugin_id.to_string(), contract.clone()));
@@ -657,9 +660,7 @@ fn build_pass(
     // Query-declared plugin capture (SPIKE): dispatch plugin patterns
     // against the finished tree. Post-walk so package ranges, uses,
     // and constant folds are complete; still inside the file scope
-    // (emissions need an open scope stack) and BEFORE the `VarHolds`
-    // flush below so pattern emissions ride the same machinery as
-    // walk-interleaved hook emissions.
+    // (emissions need an open scope stack).
     bphase!("pattern_dispatch", b.dispatch_pattern_plugins());
     b.link_topic_route_bases();
     // After every walk- and pattern-time parent, so the framework base
@@ -671,23 +672,6 @@ fn build_pass(
     b.bind_walk_witnesses();
     b.settle_declarations();
 
-    // Plugin `VarHolds` edges, now that every scope has been pushed: the
-    // innermost one holding the anchor is the callback's body, if the
-    // callback is written there. One held in a variable has its body
-    // elsewhere, and the scope around the variable is the caller's own.
-    for d in std::mem::take(&mut b.deferred_var_holds) {
-        use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
-        let Some(scope) = b.scopes.at(d.at.start).filter(|s| d.at.contains(&s.span)).map(|s| s.id) else { continue };
-        // Anchored at the variable's binding site: a write marker at the
-        // declaration must not retire the plugin's claim about it.
-        let at = b.binding_site_of(&d.variable, scope).unwrap_or(d.at.start);
-        b.push_witness(Witness {
-            attachment: WitnessAttachment::Variable { name: d.variable, scope },
-            source: WitnessSource::Plugin(d.plugin_id),
-            payload: WitnessPayload::Edge(WitnessAttachment::Expr(d.value)),
-            span: Span { start: at, end: at },
-        });
-    }
     // Before the invocants: an exported sub is called without one.
     b.fold_export_writes();
     b.bind_callback_contracts();
@@ -871,8 +855,9 @@ fn build_pass(
             loads: b.plugin_loads,
             diagnostics: b.plugin_diagnostics,
             receiver_owners,
+            code: b.plugin_code.analysed(),
             gated_emissions: b.gated_emissions,
-            app_surface_consumers: b.app_surface_consumers,
+            rails: b.rails,
             meta_methods: b.meta_methods,
         },
         // The pack lane is empty for Perl: no macros, no include graph,
