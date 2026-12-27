@@ -6,7 +6,7 @@ use crate::index::document::Document;
 /// `source` after the fix offered for the one finding named `check` is
 /// applied; `None` where none is offered.
 fn fixed(source: &str, check: &str) -> Option<String> {
-    let doc = Document::new(source.to_string()).unwrap();
+    let doc = Document::new(source.to_string(), None).unwrap();
     let index = ModuleIndex::new_for_test();
     let found = collect_diagnostics(&doc.analysis, &index, DiagnosticOptions::default());
     let named: Vec<Diagnostic> = found.into_iter().filter(|d| d.code == Some(NumberOrString::String(check.into()))).collect();
@@ -92,7 +92,7 @@ fn removing_one_name_leaves_the_others() {
 
 #[test]
 fn another_servers_diagnostic_gets_no_fix() {
-    let doc = Document::new("nowhere();\n".to_string()).unwrap();
+    let doc = Document::new("nowhere();\n".to_string(), None).unwrap();
     let theirs = Diagnostic { source: Some("perlcritic".into()), code: Some(NumberOrString::String("ProhibitFoo".into())), ..Default::default() };
     assert_eq!(fix(&doc, &[theirs]), None);
 }

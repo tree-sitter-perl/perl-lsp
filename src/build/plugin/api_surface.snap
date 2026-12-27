@@ -612,6 +612,7 @@ Param,
 ForVar,
 Implicit,
 Mention,
+PackageWide,
 }
 
 pub struct FieldDetail {

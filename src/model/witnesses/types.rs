@@ -702,7 +702,7 @@ impl WitnessPayload {
             WitnessPayload::Invoke { callee, receiver, args, .. } => {
                 match callee {
                     Callee::Value(t) | Callee::Runs(t) => f(t),
-                    Callee::Method { .. } | Callee::Function { .. } | Callee::Construct { .. } | Callee::Package { .. } | Callee::Code(_) => {}
+                    Callee::Method { .. } | Callee::Function { .. } | Callee::Construct { .. } | Callee::Package { .. } | Callee::Bare { .. } | Callee::Code(_) => {}
                 }
                 if let Some(t) = receiver {
                     f(t);
@@ -1701,10 +1701,17 @@ pub enum Callee {
     /// `CONSTRUCTOR` in its MRO, whose name the site never spells. Kept at
     /// the END for bincode variant-index stability (bump `EXTRACT_VERSION`).
     Construct { lookup: Lookup },
-    /// A function named by its package (`Foo::bar(…)`): that package's
-    /// `name`, called with the arguments as written and no receiver. Kept at
-    /// the END for bincode variant-index stability.
+    /// A function named by its package (`Foo::bar(…)`, or the word before an
+    /// arrow, `mk->go`, by the package it is written in): what that package
+    /// has under `name`, its own or imported, called with the arguments as
+    /// written and no receiver. No other package's sub of the name answers.
+    /// Kept at the END for bincode variant-index stability.
     Package { package: String, name: String },
+    /// A bare call (`foo(…)`) this file declares no sub for, written in
+    /// `package`: what that package's `name` is, by its `use` lines or by
+    /// another file that fills it. Kept at the END for bincode variant-index
+    /// stability.
+    Bare { package: String, name: String },
     /// A plugin's code: a sub of the file's `PluginCode`, handed the call's
     /// receiver and arguments. Kept at the END for bincode variant-index
     /// stability.

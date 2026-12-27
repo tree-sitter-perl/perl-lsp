@@ -105,6 +105,8 @@ mod visit_bless;
 mod extract;
 mod fold;
 mod consts;
+mod name_lists;
+mod string_eval;
 mod prototypes;
 pub(crate) use prototypes::stub_subs;
 mod docs;
@@ -139,6 +141,7 @@ struct CallSite<'a> {
     /// expects a flat positional list; nested wrappers want unwrapping
     /// at the call site, not in the arg-walker.
     args: Option<Node<'a>>,
+    receiver: Option<Node<'a>>,
 }
 
 /// Every call site the walk minted, as facts on the main tree.
@@ -474,6 +477,11 @@ struct Builder<'a> {
     /// expansion in `ExportSurface`; `:DEFAULT` is synthesized there from
     /// `export`, so it is not stored here.
     export_tags: std::collections::HashMap<String, Vec<String>>,
+    /// Tags that take one of the package's own lists, whatever it ends up
+    /// holding (`all => \@EXPORT_OK`).
+    export_tag_lists: Vec<(String, name_lists::ExportList)>,
+    /// Every write to an export variable, with the package it is made in.
+    export_writes: Vec<(Option<String>, name_lists::ExportWrite<'a>)>,
     /// Re-export edges minted during the walk: module names whose export
     /// surface this module folds into its own (static `@Other::EXPORT` splice,
     /// loop-push over a resolvable module list, declarative `also => [...]`).
@@ -483,6 +491,14 @@ struct Builder<'a> {
     /// `use lib` arguments, as written. Flushed into
     /// `FileAnalysis.lib_roots` — the per-asker half of module visibility.
     lib_roots: Vec<String>,
+    /// Flushed into `FileAnalysis.file_loads`.
+    file_loads: Vec<crate::model::file_analysis::FileLoad>,
+    /// Flushed into `FileAnalysis.computed_subs`.
+    computed_subs: Vec<crate::model::file_analysis::ComputedSub>,
+    /// Flushed into `FileAnalysis.unread_exports`.
+    unread_exports: crate::model::file_analysis::UnreadExports,
+    /// Settled into `FileAnalysis.name_guards` (`settle_name_guards`).
+    name_guards: Vec<narrowing::PendingNameGuard>,
     /// Plugin-declared namespaces collected during the walk via
     /// `EmitAction::PluginNamespace`. Flushed into the final
     /// `FileAnalysis.plugin.namespaces`.

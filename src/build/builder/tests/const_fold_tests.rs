@@ -176,7 +176,7 @@ fn a_loop_over_a_literal_hash_installs_each_name() {
 
 #[test]
 fn a_computed_key_and_a_hash_written_again_name_nothing() {
-    assert_eq!(installed("my %c = (name() => 1, %h, last => 2); for my $m (keys %c) { *$m = sub { 1 } }"), ["last"]);
+    assert_eq!(installed("my %c = (name() => 1, %h, last => 2); for my $m (keys %c) { *$m = sub { 1 } }"), ["get", "last", "put"]);
     assert!(installed("%h = load(); for my $m (keys %h) { *$m = sub { 1 } }").is_empty());
     assert!(installed("for my $m (scalar keys %h) { *$m = sub { 1 } }").is_empty());
 }

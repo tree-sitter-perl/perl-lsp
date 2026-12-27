@@ -333,6 +333,10 @@ impl CrossFileLookup for IndexReads<'_> {
         self.asked("def_candidates", &[name]);
         self.inner().map_or_else(Vec::new, |i| i.def_candidates(name, acquire))
     }
+    fn def_candidates_split(&self, name: &str, acquire: Acquire) -> crate::model::file_analysis::SplitCandidates {
+        self.asked("def_candidates_split", &[name]);
+        self.inner().map_or_else(Default::default, |i| i.def_candidates_split(name, acquire))
+    }
     fn leaf_def_candidates(&self, leaf: &str) -> Vec<Arc<CachedModule>> {
         self.asked("leaf_def_candidates", &[leaf]);
         self.inner().map_or_else(Vec::new, |i| i.leaf_def_candidates(leaf))
@@ -348,6 +352,29 @@ impl CrossFileLookup for IndexReads<'_> {
     fn visible_def_candidates_widening(&self, name: &str, acquire: Acquire) -> (Vec<Arc<CachedModule>>, CandidateVerdict) {
         self.asked("visible_def_candidates_widening", &[name]);
         self.inner().map_or_else(|| (Vec::new(), CandidateVerdict::Exact), |i| i.visible_def_candidates_widening(name, acquire))
+    }
+    fn declaring_files(&self, package: &str, name: &str) -> Vec<Arc<CachedModule>> {
+        self.asked("declaring_files", &[package, name]);
+        self.inner().map_or_else(Vec::new, |i| i.declaring_files(package, name))
+    }
+    fn files_computing_subs(&self, package: &str) -> Vec<Arc<CachedModule>> {
+        self.asked("files_computing_subs", &[package]);
+        self.inner().map_or_else(Vec::new, |i| i.files_computing_subs(package))
+    }
+    fn project_file_at(&self, module: &str) -> bool {
+        self.asked("project_file_at", &[module]);
+        self.inner().is_some_and(|i| i.project_file_at(module))
+    }
+    fn exports_of(&self, module: &str) -> Option<Arc<crate::model::file_analysis::ModuleExports>> {
+        self.asked("exports_of", &[module]);
+        self.inner().and_then(|i| i.exports_of(module))
+    }
+    fn program_of(&self, origin: &FileAnalysis, path: &CanonicalPath) -> Option<Arc<dyn crate::model::file_analysis::Program>> {
+        self.inner().and_then(|i| i.program_of(origin, path))
+    }
+    fn imported_elsewhere(&self, package: &str, name: &str) -> Option<crate::model::file_analysis::SharedImport> {
+        self.asked("imported_elsewhere", &[package, name]);
+        self.inner().and_then(|i| i.imported_elsewhere(package, name))
     }
     fn candidate_defining_sub(&self, pkg: &str, member: &str) -> Option<Arc<CachedModule>> {
         self.asked("candidate_defining_sub", &[pkg, member]);

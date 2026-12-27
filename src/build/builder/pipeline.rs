@@ -460,8 +460,14 @@ fn build_pass(
         export: Vec::new(),
         export_ok: Vec::new(),
         export_tags: std::collections::HashMap::new(),
+        export_tag_lists: Vec::new(),
+        export_writes: Vec::new(),
         reexport_modules: Vec::new(),
         lib_roots: Vec::new(),
+        file_loads: Vec::new(),
+        computed_subs: Vec::new(),
+        unread_exports: Default::default(),
+        name_guards: Vec::new(),
         plugin_namespaces: Vec::new(),
         type_provenance: std::collections::HashMap::new(),
         bag: crate::model::witnesses::WitnessBag::new(),
@@ -668,6 +674,8 @@ fn build_pass(
     b.bind_walk_witnesses();
     b.settle_declarations();
 
+    // Before the invocants: an exported sub is called without one.
+    b.fold_export_writes();
     b.bind_callback_contracts();
     b.guess_invocants();
     b.flag_receiver_symbols();
@@ -706,11 +714,6 @@ fn build_pass(
     // member naming a local sub gets a FunctionCall ref back to it. Runs
     // post-walk because subs are usually declared after the export list.
     b.emit_export_member_refs();
-
-    // Pin forward-reference calls (call above its `sub`) to the local def's
-    // package — order-independent, so goto-def/references/rename match them
-    // like backward calls (the walk-time pin only saw subs declared earlier).
-    b.pin_unresolved_call_packages();
 
     // Post-pass 2: each key on a lexical's hash joins that lexical's group.
     b.group_lexical_hash_keys();
@@ -774,6 +777,8 @@ fn build_pass(
     // helper-emitted controllers, etc.): a single post-walk pass that
     // reads each ref's call site.
     bphase!("emit_mc_arg_keys", b.emit_method_call_arg_keys(&call_sites));
+
+    let name_guards = b.settle_name_guards(&call_sites);
 
     b.bind_element_value_keys();
     // Every holding key's ref exists by now: a call's argument keys are
@@ -847,6 +852,10 @@ fn build_pass(
         export_tags: b.export_tags,
         reexport_modules: b.reexport_modules,
         lib_roots: b.lib_roots,
+        file_loads: b.file_loads,
+        computed_subs: b.computed_subs,
+        unread_exports: b.unread_exports,
+        name_guards,
         plugin: crate::model::file_analysis::PluginFacts {
             namespaces: b.plugin_namespaces,
             loads: b.plugin_loads,
@@ -1349,7 +1358,6 @@ impl<'a> Builder<'a> {
 
         let mut found: Vec<Node> = Vec::new();
         collect_data_section_subs(sub_tree.root_node(), &mut found);
-        let mut synth_names: std::collections::HashSet<String> = std::collections::HashSet::new();
         for sub_node in found {
             let Some(name_node) = sub_node.field(Field::Name) else { continue };
             let Ok(name) = name_node.utf8_text(sub_src) else { continue };
@@ -1370,29 +1378,9 @@ impl<'a> Builder<'a> {
                 },
             );
             self.symbols.edit(id, |s| *s.flags |= crate::model::file_analysis::SymbolFlags::FALLBACK);
-            synth_names.insert(name.to_string());
         }
 
         self.current_package = prev_pkg;
-
-        // Bareword calls to these subs were visited during the walk before the
-        // synthesized symbols existed, so `resolve_call_package` left their
-        // `FunctionCall` ref unpinned (no `Function` binding). Pin any such
-        // ref — within the owning package's source region and naming a sub we
-        // just synthesized — to `pkg`, so goto-def lands on the data-section
-        // definition. Scoped to autoload-backed packages: we only touch refs
-        // whose target is one of the freshly minted names.
-        for r in self.refs.every_mut() {
-            if matches!(r.kind, RefKind::FunctionCall | RefKind::Bareword) {
-                if r.binding.is_none() && synth_names.contains(&r.target_name) {
-                    let in_pkg = self.namespace_ranges.at(r.span.start)
-                        .is_some_and(|pr| pr.namespace == pkg);
-                    if in_pkg {
-                        r.bind_function_package(pkg.clone());
-                    }
-                }
-            }
-        }
     }
 
     /// True when `pkg` pulls in AutoLoader or SelfLoader — either via a `use`

@@ -69,6 +69,15 @@ enum FanOut {
     Ends { bag: super::BagId, name: String },
 }
 
+/// A free name as a call or a read spells it: `fallback` when nothing
+/// declares `name` (`Callee::Function::fallback`), `written_in` the package
+/// whose `use` lines say where it is from (`Callee::Bare`).
+struct FreeName<'n> {
+    name: &'n str,
+    fallback: Option<&'n str>,
+    written_in: Option<&'n str>,
+}
+
 /// What a free name's cross-file lookup asks of the declaration it
 /// reaches: the `Returns` / `Holds` split a `Member` attachment makes, for
 /// a name no owner qualifies.
@@ -2440,7 +2449,7 @@ fn frame_name(bag: &WitnessBag, q: &ReducerQuery) -> Option<crate::model::file_a
                     None => callee.recursion_name(SymbolTable::empty(), None),
                 }
             }
-            WitnessPayload::Invoke { callee: Callee::Function { name, local: None, .. } | Callee::Method { name, .. }, .. } => {
+            WitnessPayload::Invoke { callee: Callee::Function { name, local: None, .. } | Callee::Bare { name, .. } | Callee::Method { name, .. }, .. } => {
                 Some(DefName::new(RecName::Returns(name.clone()), None))
             }
             _ => None,
@@ -6233,8 +6242,14 @@ impl ReducerRegistry {
                 });
             if prefilter_denied {
                 crate::util::ghost_stats::count("consult.prefilter_skip");
-                let read = state.open_reads_since_aside(q, keyed);
-                state.remember_candidate(idx, &cached.path, &memo_q, &verdict_key, cand_frame.take().and_then(|f| f.close(cost_key(&(&*cached.path, &verdict_key)), crate::util::query_budget::Walk::Whole)), &ReducedValue::None, read, None);
+                // Remembered for this session only. Across a sweep the row
+                // probe has a memo of its own, by file and member: a verdict
+                // per argument list on top of it is one entry for every file
+                // of a package hundreds of files fill.
+                if let Some(began) = state.began.filter(|_| !state.open_effect().effect.refused && state.open_effect().effect.assumes().is_none()) {
+                    let paid = Paid::of(cand_frame.take().and_then(|f| f.close(cost_key(&(&*cached.path, &verdict_key)), crate::util::query_budget::Walk::Whole)));
+                    super::session::remember_candidate_answer(idx, began, &cached.path, &memo_q, &ReducedValue::None, state.open_reads_since_aside(q, keyed), None, paid);
+                }
                 continue;
             }
             if !super::session::spend_consult(idx) {
@@ -8567,7 +8582,7 @@ impl ReducerRegistry {
                 },
                 WitnessPayload::FreeValue { table, name, fallback } => {
                     let ask = FreeAsk::Holds(*table);
-                    if let Some(t) = self.free_name(bag, q, state, name, fallback.as_deref(), &ask, ArgCount::NoCall, super::reducers::Handed { demand: None, forwarded: false }, None, &super::reducers::PassedArgs::default()) {
+                    if let Some(t) = self.free_name(bag, q, state, FreeName { name, fallback: fallback.as_deref(), written_in: None }, &ask, ArgCount::NoCall, super::reducers::Handed { demand: None, forwarded: false }, None, &super::reducers::PassedArgs::default()) {
                         out.push(Witness {
                             attachment: w.attachment.clone(),
                             source: w.source.clone(),
@@ -9143,7 +9158,18 @@ impl ReducerRegistry {
             }
             Callee::Function { name, local: None, constructs, fallback, .. } => {
                 let ask = FreeAsk::Returns { constructs: constructs.clone() };
-                return self.free_name(bag, q, state, name, fallback.as_deref(), &ask, arity, demand, recv, &arg_types);
+                let free = FreeName { name, fallback: fallback.as_deref(), written_in: None };
+                return self.free_name(bag, q, state, free, &ask, arity, demand, recv, &arg_types);
+            }
+            Callee::Bare { package, name } => {
+                match q.context.filter(|c| c.index.answering().is_some()).and_then(|c| c.declarer_of(package, name)) {
+                    // Known, the call is a qualified one.
+                    Some((owner, remote)) => vec![(WitnessAttachment::returns_of(owner, remote), recv.clone())],
+                    None => {
+                        let free = FreeName { name, fallback: None, written_in: Some(package) };
+                        return self.free_name(bag, q, state, free, &FreeAsk::Returns { constructs: None }, arity, demand, recv, &arg_types);
+                    }
+                }
             }
             Callee::Function { local: Some(sid), .. } => vec![(WitnessAttachment::Symbol(*sid), recv.clone())],
             Callee::Code(code) => {
@@ -9158,13 +9184,15 @@ impl ReducerRegistry {
                 };
             }
             Callee::Package { package, name } => {
-                let own = WitnessAttachment::returns_of(package.clone(), name.clone());
-                // `Foo::bar()` runs Foo's own sub, never a parent's. An index
-                // held for its reader leaves that to the reader.
-                if !q.context.is_some_and(|ctx| ctx.index.holds_exits() || class_defines(bag, ctx, &own)) {
-                    return None;
+                let ctx = q.context?;
+                // An index held for its reader leaves what another file says
+                // to the reader.
+                if ctx.index.holds_exits() && !defines_member_here(bag, package, crate::model::file_analysis::NamespaceId::CALLABLES, name) {
+                    let question = super::solver::engine::Question::Call(callee.clone());
+                    return Some(hold_exit(q, question, recv, arg_types, arity, demand, None));
                 }
-                vec![(own, recv.clone())]
+                let (owner, remote) = package_sub(bag, ctx, package, name)?;
+                vec![(WitnessAttachment::returns_of(owner, remote), recv.clone())]
             }
             Callee::Runs(_) => unreachable!("answered before a lookup"),
             Callee::Value(att) => {
@@ -9327,19 +9355,22 @@ impl ReducerRegistry {
         bag: &WitnessBag,
         q: &ReducerQuery,
         state: &mut QueryState,
-        name: &str,
-        fallback: Option<&str>,
+        free: FreeName<'_>,
         ask: &FreeAsk,
         arity_hint: ArgCount,
         demand: super::reducers::Handed,
         receiver: Option<InferredType>,
         args: &super::reducers::PassedArgs,
     ) -> Option<InferredType> {
+        let FreeName { name, fallback, written_in } = free;
         let Some(ctx) = q.context.filter(|c| c.index.answering().is_some()) else {
             // The exit is a question the reader asks its own index.
             if q.context.is_some_and(|c| c.index.holds_exits()) {
-                let question = super::solver::engine::Question::Call(super::Callee::Function {
-                    name: name.to_string(), local: None, member_of: None, constructs: None, fallback: fallback.map(Into::into),
+                let question = super::solver::engine::Question::Call(match written_in {
+                    Some(package) => super::Callee::Bare { package: package.to_string(), name: name.to_string() },
+                    None => super::Callee::Function {
+                        name: name.to_string(), local: None, member_of: None, constructs: None, fallback: fallback.map(Into::into),
+                    },
                 });
                 return Some(hold_exit(q, question, receiver, args.clone(), arity_hint, demand, None));
             }
@@ -9694,18 +9725,7 @@ impl ReducerRegistry {
                     // is not what the import runs. An exporter whose package
                     // declares no callable of the name re-exports one, which
                     // the exporters that declare it answer for.
-                    None => {
-                        let idx = q.context?.index.lookup()?;
-                        let declared = idx
-                            .find_exporters(name)
-                            .iter()
-                            .filter_map(|m| match idx.member_ends(m, name) {
-                                crate::model::file_analysis::MemberEnds::Declared(e) => Some(e),
-                                _ => None,
-                            })
-                            .reduce(|a, e| a | e);
-                        declared.or_else(|| idx.callable_ends(name))
-                    }
+                    None => self.exported_ends(&q.context?.index, name),
                 }
             }
             // A class the call names runs that class's resolution of the
@@ -9760,6 +9780,19 @@ impl ReducerRegistry {
             }
             // A constructor's effect and a code reference's target are not
             // pinned by the call.
+            // A bare call runs the sub its package has the name from.
+            Callee::Bare { package, name } => {
+                let ctx = q.context?;
+                let idx = ctx.index.lookup()?;
+                let ends = match ctx.declarer_of(package, name) {
+                    Some((owner, remote)) => idx.member_ends(&owner, &remote),
+                    None => return self.exported_ends(&ctx.index, name),
+                };
+                match ends {
+                    crate::model::file_analysis::MemberEnds::Declared(e) => Some(e),
+                    _ => idx.callable_ends(name),
+                }
+            }
             // A qualified call runs the package's own sub: no MRO.
             Callee::Package { package, name } => {
                 let att = WitnessAttachment::effects_of(package.clone(), name.clone());
@@ -9767,13 +9800,26 @@ impl ReducerRegistry {
                 if bag.iter_attachment(&att).next().is_some() || defines_member_here(bag, package, *space, name) {
                     return ask(state, att);
                 }
-                match q.context?.index.lookup()?.member_ends(package, name) {
+                let ctx = q.context?;
+                let (owner, remote) = package_sub(bag, ctx, package, name)?;
+                match ctx.index.lookup()?.member_ends(&owner, &remote) {
                     crate::model::file_analysis::MemberEnds::Declared(e) => Some(e),
                     _ => None,
                 }
             }
             Callee::Construct { .. } | Callee::Value(_) | Callee::Runs(_) | Callee::Code(_) => None,
         }
+    }
+
+    /// How the free name `name` ends by the modules that export it, else by
+    /// every callable of the name.
+    fn exported_ends(&self, index: &super::IndexReads<'_>, name: &str) -> Option<Ends> {
+        let idx = index.lookup()?;
+        let declared = idx.find_exporters(name).into_iter().filter_map(|m| match idx.member_ends(&m, name) {
+            crate::model::file_analysis::MemberEnds::Declared(e) => Some(e),
+            _ => None,
+        });
+        declared.reduce(|a, e| a | e).or_else(|| idx.callable_ends(name))
     }
 
     /// The names of the asking bag's file every callable comes back from,
@@ -10156,6 +10202,26 @@ fn class_defines(bag: &WitnessBag, ctx: &BagContext, att: &WitnessAttachment) ->
     let WitnessAttachment::Member { owner, space, name, aspect: MemberAspect::Returns } = att else { return false };
     defines_member_here(bag, owner, *space, name)
         || ctx.index.answering().is_some_and(|idx| idx.module_declaring_method_in_package(name, owner).is_some())
+}
+
+/// The sub `package::name` runs, by the package that declares it and its name
+/// there: the package's own, never a parent's, else the one a `use` brings
+/// it. `None` where the package has none.
+pub(super) fn package_sub(bag: &WitnessBag, ctx: &BagContext, package: &str, name: &str) -> Option<(String, String)> {
+    let own = || Some((package.to_string(), name.to_string()));
+    if defines_member_here(bag, package, crate::model::file_analysis::NamespaceId::CALLABLES, name) {
+        return own();
+    }
+    let idx = ctx.index.lookup()?;
+    // Another script's `main` is no package of this one's.
+    let elsewhere = match package == crate::model::conventions::PERL_ROOT_PACKAGE {
+        true => idx.is_scoped() && !idx.declaring_files(package, name).is_empty(),
+        false => idx.module_declaring_method_in_package(name, package).is_some(),
+    };
+    if elsewhere {
+        return own();
+    }
+    ctx.declarer_of(package, name)
 }
 
 /// The return of the sub the class `att` asks has by importing it, where the
@@ -11818,7 +11884,7 @@ fn waits_on(bag: &WitnessBag, ctx: &BagContext, reads: &super::EdgeReads, call: 
                     receivers.push((r, at));
                     callees.push(format!("{callee:?}"));
                 }
-                Callee::Method { .. } | Callee::Package { .. } | Callee::Function { .. } => callees.push(format!("{callee:?}")),
+                Callee::Method { .. } | Callee::Package { .. } | Callee::Bare { .. } | Callee::Function { .. } => callees.push(format!("{callee:?}")),
             }
         }
         seen.push(c);

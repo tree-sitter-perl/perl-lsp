@@ -1,5 +1,5 @@
-//! Plugin namespaces, bridges, receiver-gated dispatch, call bindings
-//! and deref/guard site records.
+//! Plugin namespaces, bridges, receiver-gated dispatch, and
+//! deref/guard site records.
 
 use super::*;
 
@@ -994,8 +994,6 @@ impl HashKeyOwner {
     }
 }
 
-
-// ---- Call binding ----
 
 /// One `$var->{key} = …` write observed at walk time. The mutation-
 /// extension pass (`witnesses::emit_mutation_extension_witnesses`)

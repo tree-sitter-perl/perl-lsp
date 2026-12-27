@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn test_incremental_preserves_packages() {
     let original = std::fs::read_to_string("test_files/frameworks.pl").unwrap();
-    let mut doc = Document::new(original.clone()).unwrap();
+    let mut doc = Document::new(original.clone(), None).unwrap();
 
     // Count packages in clean parse
     let clean_pkgs: Vec<String> = doc
@@ -56,7 +56,7 @@ fn test_incremental_preserves_packages() {
     println!("MojoApp survived incremental: {}", has_mojo);
 
     // For comparison, do a FRESH parse of the same dirty text
-    let fresh = Document::new(dirty_lines.join("\n")).unwrap();
+    let fresh = Document::new(dirty_lines.join("\n"), None).unwrap();
     let fresh_pkgs: Vec<String> = fresh
         .analysis
         .symbols()

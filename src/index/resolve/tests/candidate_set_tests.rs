@@ -373,6 +373,7 @@ fn collect_from_analysis_still_finds_sub_refs_after_scope_hardening() {
         scope: OverrideScope::Dispatch,
         def_paths: Default::default(),
         constructed_classes: Default::default(),
+        main_of: None,
         bare_constant: false, member_kind: None,
     };
     let store = OpenDocs::new();

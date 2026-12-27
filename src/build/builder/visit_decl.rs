@@ -160,6 +160,13 @@ impl<'a> Builder<'a> {
                 }
                 self.queue_children(node);
             }
+            Kind::EvalExpression => {
+                match crate::cst::do_file_path(node) {
+                    Some(path) => self.record_file_load(path),
+                    None => self.record_string_eval_declarations(node),
+                }
+                self.queue_children(node);
+            }
             Kind::ConditionalExpression => {
                 self.narrow_after_children(node, Builder::narrow_ternary);
             }
@@ -194,6 +201,7 @@ impl<'a> Builder<'a> {
                 if let Some(edit) = crate::cst::callee_word(node, self.source).and_then(crate::model::builtins::list_end_edit) {
                     self.visit_array_edit_call(node, edit);
                 }
+                self.guard_asked_sub(node);
                 self.visit_func1op(node);
             }
             Kind::MethodCallExpression => {

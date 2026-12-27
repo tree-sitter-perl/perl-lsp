@@ -57,6 +57,10 @@ mod dispatch;
 pub use dispatch::*;
 mod imports;
 pub use imports::*;
+mod loads;
+pub use loads::*;
+mod openness;
+pub use openness::*;
 mod outline;
 pub use outline::*;
 mod lifecycle;
@@ -192,6 +196,24 @@ pub struct FileAnalysis {
     /// only a run can spell (`"$FindBin::Bin/../lib"`) is not here.
     #[serde(default)]
     pub lib_roots: Vec<String>,
+
+    /// Files this one runs by path (`do FILE`, `require FILE`), one per
+    /// path the operand may spell. A path nothing in the source narrows
+    /// down is not here.
+    #[serde(default)]
+    pub file_loads: Vec<FileLoad>,
+
+    /// Subs this file installs that no symbol stands for.
+    #[serde(default)]
+    pub computed_subs: Vec<ComputedSub>,
+
+    /// Which of the export lists hold a name the source does not fix.
+    #[serde(default)]
+    pub unread_exports: UnreadExports,
+
+    /// Where a test says a sub or method exists.
+    #[serde(default)]
+    pub name_guards: Vec<NameGuard>,
 
     /// The file this is the analysis of, when it was built from one
     /// (`set_origin`): what a recursion closed in this file's bag names its
@@ -661,6 +683,10 @@ pub struct FileAnalysisParts {
     pub export_tags: HashMap<String, Vec<String>>,
     pub reexport_modules: Vec<String>,
     pub lib_roots: Vec<String>,
+    pub file_loads: Vec<FileLoad>,
+    pub computed_subs: Vec<ComputedSub>,
+    pub unread_exports: UnreadExports,
+    pub name_guards: Vec<NameGuard>,
     pub type_provenance: HashMap<SymbolId, TypeProvenance>,
     pub namespace_ranges: Nested<NamespaceRange>,
     pub witnesses: crate::model::witnesses::WitnessBag,

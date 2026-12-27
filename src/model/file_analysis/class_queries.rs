@@ -1052,14 +1052,6 @@ impl FileAnalysis {
         }
     }
 
-    /// The module, and the name there, an import binds a bare `name` at `at`
-    /// to, where a same-named sub of another package here would be read for
-    /// it by name.
-    pub(crate) fn imported_past_namesake(&self, name: &str, at: Point, index: Option<&dyn CrossFileLookup>) -> Option<(String, String)> {
-        let namesake = self.bare_callables(name, at).next().is_none() && self.symbols.callables_named(name).next().is_some();
-        self.imported_callable(name, at, index.filter(|_| namesake)?)
-    }
-
     /// Trigger-matching view for plugin query hooks at `point`: the
     /// modules `use`d inside the enclosing package plus the transitive
     /// parent chain. Mirrors what the builder assembles at emit time so

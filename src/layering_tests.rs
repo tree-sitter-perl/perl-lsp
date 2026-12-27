@@ -670,7 +670,7 @@ fn only_the_solver_and_presentation_destructure_types() {
         ("model/witnesses/lazy.rs", 3, "minted payloads and literal types: layer 4 (the bag speaks it)"),
         ("model/witnesses/mod.rs", 2, "minted payloads and literal types: layer 4 (the bag speaks it)"),
         ("model/witnesses/mutation_extension.rs", 102, "engine value rules: layer 3 (one join, write, part read) (the write; +1 typing the right sides a write looks into; +5 `SlotWrites`: what the writes to a class's slot leave in it)"),
-        ("model/witnesses/query.rs", 9, "engine value rules: layer 3 (one join, write, part read) (+2 the object a sub is asked to be called on, and what is first in its `@_` then)"),
+        ("model/witnesses/query.rs", 10, "engine value rules: layer 3 (one join, write, part read) (+2 the object a sub is asked to be called on, and what is first in its `@_` then) (+1 what a package's sub returns, handed on)"),
         ("model/witnesses/reducers.rs", 113, "engine value rules: layer 3 (one join, write, part read) (+9 `PassedArgs` and `Given`: the values a call passes by name, and what a parameter finds among them; +1 a branch nothing types leaves a call of unknown count open)"),
         ("model/witnesses/registry.rs", 414, "engine value rules: layer 3 (one join, write, part read); payload reads: layer 4 (+1 `plugin_code`: what a plugin's code answers, as the witness its text stands for; +5 `HeldRun`: the values a run of calls may write, whether one is anything at all, and what stood under them; +2 `Filling`: the body a call's receivers are looked for in, and the case it is given; +14 `RoundCall`: arguments held as unknowns, what a call reads of it, and the top a further one takes; +1 `edge_row`: what takes a row's answer down; +7 `held_at`: what a write put under the keys asked for; +4 the read a later one continues from: what it is told, and whether writes are laid over it; +1 `asks_itself`: a stored system that says nothing but its own question; +9 `unpacked` and `Parameter`: what a collection unpacked into a call gives, and what a parameter holds; +1 `receiver_under`: the object a method asked again is asked on; +1 what a slot starts from where only its own writes fill it)"),
         ("model/witnesses/solver/engine.rs", 115, "the typed bridge: deleted at layer 6 (+2 `or_else`: what a call answers when the reader finds nothing; +6 what an answer names: whether it names an open system, which names still settle, the one name many stand as; +2 `Closed::Lazy`: which right sides a write looks into; +1 `opened_closed`: the store read as a type; +5 `TypedLazies`: a right side a solve met, and what it reads as; +1 `makes`: a write with no type to give yet)"),
@@ -2212,8 +2212,8 @@ fn query_paths_never_canonicalize() {
     let files = layer_files(&[Layer::Util, Layer::Solver, Layer::Model, Layer::Cst, Layer::Build, Layer::Index, Layer::Lsp]);
     let seen = count_lines(&files, &|l| l.contains("CanonicalPath::from_stored("));
     let allow: &[(&str, usize, &str)] = &[
-        ("index/module_index/lookup.rs", 4, "ref-row retrieval hands back the paths registration shredded the rows under; \
-          the included-by and module-member edges hold registered paths"),
+        ("index/module_index/lookup.rs", 5, "ref-row retrieval hands back the paths registration shredded the rows under; \
+          the included-by and module-member edges and the package fill hold registered paths"),
         ("index/resolve/definitions.rs", 1, "an include target is the canonical spelling the build minted"),
         ("model/witnesses/registry.rs", 1, "a right side names the file whose bag laid it by the path that file is registered under"),
     ];
@@ -2235,11 +2235,13 @@ fn file_roles_are_read_from_the_record() {
     let seen = count_lines(&files, &|l| l.contains("role_of(") || l.contains(".file_role("));
     let allow: &[(&str, usize, &str)] = &[
         ("index/module_index/file_records.rs", 1, "the accessor"),
-        ("index/module_index/lookup.rs", 1, "`CrossFileLookup::file_role` for the index"),
-        ("model/file_analysis/cross_file.rs", 1, "`ScopedLookup` delegates to the index it scopes"),
+        ("index/module_index/lookup.rs", 3, "`CrossFileLookup::file_role` for the index; `program_of` relates the \
+          project's files only"),
+        ("model/file_analysis/cross_file.rs", 2, "`ScopedLookup` delegates to the index it scopes; an installed \
+          module's own imports, which no program holds"),
         ("model/witnesses/index_reads.rs", 1, "`IndexReads` delegates to the index it reads through"),
-        ("index/module_index/index_core.rs", 4, "the name slot ranks a workspace candidate first (`derive_slot`, \
-          a landing's shadow check), the tier never lands a file the project registered (`tier_providers`), and \
+        ("index/module_index/index_core.rs", 5, "the name slot ranks a workspace candidate first (`derive_slot`, \
+          a landing's shadow check), an installed file's root needs no naming (`loadable`), the tier never lands a file the project registered (`tier_providers`), and \
           a dependency's surface keeps its equations (`surface_depth_of`)"),
         ("index/module_index/registration.rs", 2, "`for_each_registered_file` is the workspace sweep; \
           `mark_doc_closed` re-records only the front door's copy"),
@@ -2412,10 +2414,10 @@ fn positional_reads_skip_grammar_extras() {
         ("build/builder/extract.rs", 6, "legacy: inside nodes that hold no extra, or kind-gated"),
         ("build/builder/frameworks.rs", 3, "legacy: inside nodes that hold no extra, or kind-gated"),
         ("build/builder/narrowing.rs", 1, "legacy: inside nodes that hold no extra, or kind-gated"),
-        ("build/builder/visit_calls.rs", 36, "legacy: inside nodes that hold no extra, or kind-gated"),
+        ("build/builder/visit_calls.rs", 33, "legacy: inside nodes that hold no extra, or kind-gated"),
         ("build/builder/visit_decl.rs", 16, "legacy: inside nodes that hold no extra, or kind-gated"),
         ("build/builder/visit_method.rs", 3, "legacy: inside nodes that hold no extra, or kind-gated"),
-        ("build/builder/visit_use.rs", 14, "legacy: inside nodes that hold no extra, or kind-gated"),
+        ("build/builder/visit_use.rs", 9, "legacy: inside nodes that hold no extra, or kind-gated"),
         ("build/cpp_reparse/defs.rs", 7, "C++ reparse spike: legacy"),
         ("build/cpp_reparse/synthetic.rs", 2, "C++ reparse spike: legacy"),
         ("build/cpp_reparse/validate.rs", 2, "C++ reparse spike: legacy"),
@@ -2493,7 +2495,7 @@ fn node_kinds_are_read_by_id() {
         ("build/cpp_reparse/validate.rs", 9, "the C++ reparse compiles in builds that do not link its grammar: legacy"),
         ("build/cursor_sentinel.rs", 5, "kinds a pack declares by name, for any grammar"),
         ("build/query_predicates.rs", 2, "kinds a query document names, for any grammar"),
-        ("cst.rs", 5, "tokens: the assignment operator, a binary operator, `no`, `grep` and `{`"),
+        ("cst.rs", 5, "tokens: the assignment operator, a binary operator, `no`, `grep`, `{`, and a func1op's keyword"),
         ("cst/syntax.rs", 2, "`SyntaxNode::kind`, the name itself, and its Debug"),
         ("lsp/cli/mod.rs", 1, "`--parse` prints the kind's name"),
         ("lsp/cursor_context.rs", 5, "the Perl cursor detector (rule #6): `->`, brackets and commas are tokens"),
@@ -3288,9 +3290,8 @@ fn whole_table_reads_are_listed() {
             ("build/builder/docs.rs", 1, "once per pass of the build"),
             ("build/builder/fold.rs", 6, "once per pass of the build"),
             ("build/builder/joins.rs", 4, "once per pass of the build"),
-            ("build/builder/pipeline.rs", 7, "once per pass of the build"),
+            ("build/builder/pipeline.rs", 6, "once per pass of the build"),
             ("build/builder/plugin_emit.rs", 3, "once per pass of the build"),
-            ("build/builder/visit_calls.rs", 1, "once per pass of the build"),
             ("build/builder/visit_decl.rs", 2, "once per pass of the build"),
             ("build/query_extract/skeleton.rs", 13, "once per pass of the build"),
             ("index/document.rs", 1, "once per file landed or listed"),
