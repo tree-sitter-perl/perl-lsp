@@ -69,7 +69,7 @@ sub parse_option {
 }
 1;
 "#;
-    assert_eq!(shown(src, "$o", "$o->{style} = $1"), "{ style: Hopefully<'X'|…>, … }");
+    assert_eq!(shown(src, "$o", "$o->{style} = $1"), "{ style?: 'X'|…, … }");
 }
 
 /// A loop entered with a value nothing types still has an entry, so what the
@@ -91,7 +91,7 @@ sub f {
 }
 1;
 "#;
-    assert_eq!(shown(src, "%opts", "template_mode}) ."), "{ template_mode: Hopefully<unknown>, … }|…");
+    assert_eq!(shown(src, "%opts", "template_mode}) ."), "{ template_mode?: unknown, … }|…");
 }
 
 /// A call handed an object and one of its parts may write either. What it
@@ -133,8 +133,8 @@ sub _resolv {
 }
 1;
 "#;
-    assert_eq!(shown(src, "$ip", "$ip;"), "{ host: Hopefully<String|{ host: Hopefully<$name>, … }|…>, … }");
-    assert_eq!(returned(src, "_resolv"), "{ host: Hopefully<String|…>, … }");
+    assert_eq!(shown(src, "$ip", "$ip;"), "{ host?: String|{ host?: $name, … }|…, … }");
+    assert_eq!(returned(src, "_resolv"), "{ host?: String|…, … }");
 }
 
 /// `local $h->{k} = V` runs `V` before it stores, as `$h->{k} = V` does. Read
@@ -276,8 +276,8 @@ sub f2 {
 }
 1;
 "#;
-    assert_eq!(returned(src, "f1"), "ArrayRef[μT1. { k: Hopefully<ArrayRef[T1]|…>, … }|…]");
-    assert_eq!(shown(src, "%h", "1;"), "{ k: Hopefully<μT1. ArrayRef[{ k: Hopefully<T1>, … }|…]|…>, … }");
+    assert_eq!(returned(src, "f1"), "ArrayRef[μT1. { k?: ArrayRef[T1]|…, … }|…]");
+    assert_eq!(shown(src, "%h", "1;"), "{ k?: μT1. ArrayRef[{ k?: T1, … }|…]|…, … }");
 }
 
 /// `$x = f0($c)` asks for one value of the list `f1` gives: how many it
@@ -688,7 +688,7 @@ fn a_slot_with_many_writes_leaves_out_a_key_only_read() {
     let start = at(src, "$self->{c}{b}) {");
     let end = Point::new(start.row, start.column + "$self->{c}".len());
     let read = fa.expr_type_at_span(Span { start, end }, None).map(|t| fa.render_type(&t));
-    assert_eq!(read.as_deref(), Some("{ a: Hopefully<unknown>, b: Hopefully<unknown>, … }|…"));
+    assert_eq!(read.as_deref(), Some("{ a?: unknown, b?: unknown, … }|…"));
 }
 
 /// A hash stored in one slot of itself, whose other keys nobody names: the
@@ -708,7 +708,7 @@ fn a_slot_typed_inside_the_hash_it_holds_is_that_hash() {
 }
 1;
 ";
-    assert_eq!(returned(src, "f"), "{ k: Hopefully<f()>, … }|…");
+    assert_eq!(returned(src, "f"), "{ k?: f(), … }|…");
 }
 
 /// Sub classes of one parent, each written to the key on a path of its own

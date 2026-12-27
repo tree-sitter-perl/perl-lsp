@@ -1575,7 +1575,7 @@ fn type_tiny_containers_state_their_elements() {
     assert_eq!(shown("pair"), "Sequence<String, Numeric>");
     assert_eq!(shown("head"), "Sequence<String, Numeric…>");
     assert_eq!(shown("maybe_two"), "Sequence<String, Numeric…>");
-    assert_eq!(shown("conf"), "{ host: String, port: Hopefully<Numeric> }");
+    assert_eq!(shown("conf"), "{ host: String, port?: Numeric }");
     assert_eq!(shown("open_conf"), "{ host: String, … }");
 }
 

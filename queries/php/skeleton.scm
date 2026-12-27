@@ -382,7 +382,7 @@
 ; the whole spelling while rewriting only its leaf.
 ; TODO(trait-method-alias): `use T { m as go; }` names T's `m` as the
 ; class's `go`; mint the member alias so `->go(...)` resolves to `T::m`,
-; and its named arguments reach m's parameters (owner: PHP 0.12 thread).
+; and its named arguments reach m's parameters.
 (class_declaration
   name: (name) @def.class.name
   (base_clause
@@ -762,7 +762,7 @@
 ; what their right side or an arm writes reads as if it always ran. Rule:
 ; `A ?? B` and `A ??= B` run `B` only where `A` is null or unset
 ; (`@ctl.else.unset`, as Perl's `//`); a `match` runs one arm, or throws where
-; none matches and there is no `default`. Owner: the PHP 0.12 thread.
+; none matches and there is no `default`.
 ; A loop runs its body while its test holds (a `foreach` while items
 ; remain), a `for`'s update after each pass. `break` and `continue` leave a
 ; `switch` as they leave a loop, and `break 2` the second around them.
