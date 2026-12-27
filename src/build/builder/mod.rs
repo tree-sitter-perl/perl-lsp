@@ -923,6 +923,9 @@ struct Builder<'a> {
     /// Each variable's part writes, where a held test of a list asks
     /// (`Builder::held_stands`).
     value_writes: crate::model::file_analysis::PlaceDisturbanceIndex,
+    /// Every use that makes a container of an undef, where a held test an
+    /// undef gives the outcome of asks (`Builder::held_stands`).
+    filled_undefs: crate::model::file_analysis::PlaceDisturbanceIndex,
     /// Every disturbance of a narrowed place's root, from the same survey:
     /// where a join for a place with steps stops holding.
     place_disturbances: Option<crate::model::file_analysis::PlaceDisturbanceIndex>,
