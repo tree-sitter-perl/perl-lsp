@@ -440,9 +440,9 @@ fn what_perl_or_run_text_sets_opens_a_package_variable() {
         build_fa(&src).inferred_type_via_bag(var, Point::new(3, 0)).as_ref().map_or_else(|| "-".into(), crate::model::file_analysis::format_type_shape)
     };
     for (body, var, want) in [
-        ("$@ = ''; eval { die { code => 1 } };", "$@", "String|…"),
-        ("$@ = ''; eval 'die';", "$@", "String|…"),
-        ("$@ = ''; my $t = eval { 1 } || $@;", "$@", "String|…"),
+        ("$@ = ''; eval { die { code => 1 } };", "$@", "''|…"),
+        ("$@ = ''; eval 'die';", "$@", "''|…"),
+        ("$@ = ''; my $t = eval { 1 } || $@;", "$@", "''|…"),
         ("$! = 0; open(my $f, '<', 'x');", "$!", "Numeric|…"),
         ("$? = 0; my $o = `ls`;", "$?", "Numeric|…"),
         ("$. = 0; my $l = <STDIN>;", "$.", "Numeric|…"),
@@ -460,9 +460,9 @@ fn what_perl_or_run_text_sets_opens_a_package_variable() {
         ("$G = 1; require 5.010;", "$G", "Numeric"),
         ("$G = 1; eval { die };", "$G", "Numeric"),
         ("$G = 1; open(my $f, '<', 'x');", "$G", "Numeric"),
-        ("$@ = ''; open(my $f, '<', 'x');", "$@", "String"),
+        ("$@ = ''; open(my $f, '<', 'x');", "$@", "''"),
         ("$! = 0; my $d = defined $!;", "$!", "Numeric"),
-        ("eval { die }; $@ = '';", "$@", "String"),
+        ("eval { die }; $@ = '';", "$@", "''"),
     ] {
         assert_eq!(v(body, var), want, "{body}");
     }
@@ -749,13 +749,13 @@ sub picked_used { my $x = picked(\\&g); return 'x' }
     );
     for (sub, want) in [
         ("f", "Numeric"),
-        ("early", "Numeric|String"),
+        ("early", "Numeric|'x'"),
         ("by_ref", "Numeric"),
         ("picked", "unknown"),
         ("again", "Numeric"),
         ("used", "Numeric"),
-        ("after", "String"),
-        ("picked_used", "String"),
+        ("after", "'x'"),
+        ("picked_used", "'x'"),
     ] {
         let got = fa.sub_return_type_at_arity(sub, None).as_ref().map_or_else(|| "-".into(), crate::model::file_analysis::format_type_shape);
         assert_eq!(got, want, "{sub}");
@@ -791,7 +791,7 @@ sub word_three { return by_word(1, 2, 3) }
     for sub in ["bare", "parens", "empty", "qualified", "held", "block"] {
         assert_eq!(of(sub), "Mk", "{sub}");
     }
-    assert_eq!(of("not_builtin"), "String");
+    assert_eq!(of("not_builtin"), "'mine'");
     assert_eq!(of("rest_three"), of("word_three"));
     assert_eq!(of("over_three"), of("word_three"));
     assert_ne!(of("rest_two"), of("rest_three"));
@@ -830,9 +830,9 @@ sub calls_alone { my $x = alone(); return $x }
         assert!(!matches!(held(sub), None | Some(InferredType::Never)), "{sub}");
     }
     assert_eq!(of("pet"), "Sequence<>");
-    assert_eq!(of("either"), "String|Sequence<>");
-    assert_eq!(of("first_open"), "Numeric|String");
-    assert_eq!(of("last_open"), "Numeric|String");
+    assert_eq!(of("either"), "Sequence<>|'Rex'");
+    assert_eq!(of("first_open"), "Numeric|'Rex'");
+    assert_eq!(of("last_open"), "Numeric|'Rex'");
 }
 
 /// A paren round the stored value moves no store: the construct whose last

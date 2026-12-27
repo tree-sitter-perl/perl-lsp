@@ -235,6 +235,7 @@ impl<K: Kinds> HoldsShared for Value<K> {
                 | Value::Regexp
                 | Value::Numeric
                 | Value::String
+                | Value::Text(_)
                 | Value::Undef
                 | Value::Bool
                 | Value::Unknown
@@ -514,6 +515,13 @@ pub enum Value<K: Kinds> {
     /// every answer it hands out is forced (`ReducerRegistry::query`). Kept
     /// at the END for bincode variant-index stability.
     Lazy(K::Lazy),
+    /// A string whose text the source says (`'Row'`, the `mode` of `mode =>
+    /// 1`): `String` to a reader that asks for a string, and the class of
+    /// that name to a call made on it ([`Value::into_invocant`]). Unlike a
+    /// `ref` string, an object of the class it spells does not take it in:
+    /// `$x ? 'Foo' : Foo->new` may be the word. Kept at the END for bincode
+    /// variant-index stability.
+    Text(String),
 }
 
 /// Which builtin minted a [`Value::RefTagOf`] — what its string can

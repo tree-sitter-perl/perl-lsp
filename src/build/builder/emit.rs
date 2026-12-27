@@ -3,6 +3,7 @@
 
 use super::demand::Way;
 use super::*;
+use crate::cst::KnownText;
 
 impl<'a> Builder<'a> {
     /// Compute the right `WitnessPayload` shape for an expression node.
@@ -250,8 +251,9 @@ impl<'a> Builder<'a> {
         match node.kind_of() {
             // Closed-under-syntax — bake.
             // `a => 1` quotes `a`: the key is a string as `'a'` is.
-            Kind::StringLiteral | Kind::InterpolatedStringLiteral | Kind::AutoquotedBareword => {
-                Some(StatedType::string().into())
+            Kind::AutoquotedBareword => Some(StatedType::text(KnownText::word(node, self.source)?).into()),
+            Kind::StringLiteral | Kind::InterpolatedStringLiteral => {
+                Some(KnownText::quoted(node, self.source).map_or_else(StatedType::string, StatedType::text).into())
             }
             Kind::Number => Some(StatedType::number().into()),
             Kind::UndefExpression => Some(StatedType::null().into()),
@@ -326,7 +328,7 @@ impl<'a> Builder<'a> {
                 crate::cst::qw_word_spans(node, self.source, &mut words);
                 Some(
                     StatedType::tuple_of(
-                        words.iter().map(|_| StatedType::string()).collect(),
+                        words.into_iter().map(|(word, _)| Self::word_type(word)).collect(),
                         crate::model::file_analysis::ListForm::Values,
                     )
                     .into(),
@@ -1249,17 +1251,26 @@ impl<'a> Builder<'a> {
         out
     }
 
+    /// What a `qw` word is: the string it spells. A backslash may escape the
+    /// list's own delimiter, so a word holding one is only some string.
+    fn word_type(word: KnownText) -> StatedType {
+        match word.contains('\\') {
+            true => StatedType::string(),
+            false => StatedType::text(word),
+        }
+    }
+
     /// The span whose `Expr` witness holds a pair element's value. A node
     /// is witnessed by the walk; a `qw` word, which the walk never visits,
     /// is the string literal it is, witnessed here at the word's own span.
     pub(super) fn element_value_span(&mut self, elem: &crate::cst::Element<'a>) -> Span {
         use crate::model::witnesses::{Witness, WitnessAttachment, WitnessSource};
         let span = elem.span();
-        if matches!(elem, crate::cst::Element::Word { .. }) && !self.has_expression_witness(span) {
+        if let (crate::cst::Element::Word { text, .. }, false) = (elem, self.has_expression_witness(span)) {
             self.push_witness(Witness {
                 attachment: WitnessAttachment::Expr(span),
                 source: WitnessSource::Builder("expression".into()),
-                payload: StatedType::string().into(),
+                payload: Self::word_type(text.clone()).into(),
                 span,
             });
         }

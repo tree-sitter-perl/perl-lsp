@@ -143,7 +143,7 @@ fn parenthesized_string_after_a_comment() {
 #[test]
 fn return_value_after_a_comment() {
     let fa = build_fa("sub f { return # c\n 'x' }\n");
-    assert_eq!(fa.sub_return_type_at_arity("f", None), Some(InferredType::String));
+    assert_eq!(fa.sub_return_type_at_arity("f", None), Some(InferredType::text("x")));
 }
 
 #[test]

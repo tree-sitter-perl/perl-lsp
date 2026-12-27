@@ -3,7 +3,7 @@
 
 use super::*;
 
-/// What `call` gives, `f` being `body`: `'s'` reads `String`, `{}` a hash.
+/// What `call` gives, `f` being `body`: `'s'` reads its text, `{}` a hash.
 fn given(body: &str, call: &str) -> Option<String> {
     given_after(body, "", call)
 }
@@ -16,7 +16,7 @@ fn given_after(body: &str, before: &str, call: &str) -> Option<String> {
     fa.sub_return_type_at_arity("t", None).map(|t| fa.render_type(&t))
 }
 
-const STRING: Option<&str> = Some("String");
+const STRING: Option<&str> = Some("'s'");
 const HASH: Option<&str> = Some("HashRef");
 
 /// The object is not shifted off, so `@_` still holds it.
@@ -104,7 +104,7 @@ fn a_bareword_call_of_a_qualified_sub_passes_nothing() {
 fn a_sub_asked_about_with_no_call_answers_every_arm() {
     let fa = build_fa("package R;\nsub path { my $self = shift; return 's' unless @_; $self->{p} = $_[0]; return $self }\n1;\n");
     let id = fa.symbols().iter().find(|s| s.name == "path").expect("the sub").id;
-    assert_eq!(fa.symbol_return_type_stated(id, None).map(|t| fa.render_type(&t)).as_deref(), Some("String|R"));
+    assert_eq!(fa.symbol_return_type_stated(id, None).map(|t| fa.render_type(&t)).as_deref(), Some("R|'s'"));
 }
 
 #[test]

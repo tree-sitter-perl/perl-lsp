@@ -88,7 +88,7 @@ my $sentinel;
     let ty = fa.inferred_type_via_bag("$x", pt);
     assert_eq!(
         ty,
-        Some(InferredType::Open(Box::new(InferredType::String))),
+        Some(InferredType::Open(Box::new(InferredType::text("default")))),
         "coderef call of Mojo getter (arity 0 after dropping receiver) must \
          resolve through ReturnExpr's UnionOnArgs::Empty arm to String"
     );
@@ -203,7 +203,7 @@ my $sentinel;
     let g_ty = fa.inferred_type_via_bag("$g", pt);
     assert_eq!(
         g_ty,
-        Some(InferredType::String),
+        Some(InferredType::text("getter")),
         "anon-sub called with arity 0 must hit the `unless @_` arm \
          (returning a String literal); chain typer threads arity_hint=0 \
          through the coderef-call edge"

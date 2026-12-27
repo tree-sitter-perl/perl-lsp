@@ -892,13 +892,13 @@ fn folds_that_could_read_a_map_answer_as_written() {
     let named = |rows: &[(&str, &str)]| rows.iter().map(|(n, t)| (n.to_string(), t.to_string())).collect::<Vec<_>>();
     assert_eq!(
         returns("package B;\nsub pick { my $c = shift;\n  if ($c) { return 'x' } else { return 'y' }\n}\nsub num { return 1 + 1 }\n1;\n"),
-        named(&[("num", "Numeric"), ("pick", "String")])
+        named(&[("num", "Numeric"), ("pick", "'x'|'y'")])
     );
     assert_eq!(
         returns("package P;\nsub make { my $c = shift; return bless {}, $c }\npackage C;\nour @ISA = ('P');\nsub run { my $s = shift; return $s->make }\n1;\n"),
         named(&[("make", "P"), ("run", "C")])
     );
-    assert_eq!(returns("package H;\nsub cfg { return { host => 'h', port => 1 } }\n1;\n"), named(&[("cfg", "{ host: String, port: Numeric }")]));
+    assert_eq!(returns("package H;\nsub cfg { return { host => 'h', port => 1 } }\n1;\n"), named(&[("cfg", "{ host: 'h', port: Numeric }")]));
 }
 
 /// `WitnessAttachment` is a PLUGIN-FACING serde contract: Rhai manifests
