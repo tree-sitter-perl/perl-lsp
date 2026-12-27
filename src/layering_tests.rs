@@ -2417,7 +2417,7 @@ fn positional_reads_skip_grammar_extras() {
         ("build/builder/visit_calls.rs", 33, "legacy: inside nodes that hold no extra, or kind-gated"),
         ("build/builder/visit_decl.rs", 16, "legacy: inside nodes that hold no extra, or kind-gated"),
         ("build/builder/visit_method.rs", 3, "legacy: inside nodes that hold no extra, or kind-gated"),
-        ("build/builder/visit_use.rs", 11, "legacy: inside nodes that hold no extra, or kind-gated"),
+        ("build/builder/visit_use.rs", 9, "legacy: inside nodes that hold no extra, or kind-gated"),
         ("build/cpp_reparse/defs.rs", 7, "C++ reparse spike: legacy"),
         ("build/cpp_reparse/synthetic.rs", 2, "C++ reparse spike: legacy"),
         ("build/cpp_reparse/validate.rs", 2, "C++ reparse spike: legacy"),

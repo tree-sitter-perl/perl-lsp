@@ -61,9 +61,27 @@ pub enum OpenCause {
     Computed { package: String, name: StringPattern, by: NamedBy },
     /// A parent of the class is in no file, or is computed.
     UnseenParent,
+    /// The file `use`s a module that is in no file, for whatever it exports.
+    MissingImport { module: String },
+    /// The file asks `module` for part of an export list that can't be read.
+    UnreadImport { module: String },
+    /// The code is in the `main` of a module nothing loads.
+    UnloadedModule,
 }
 
 impl OpenCause {
+    fn computed(package: &str, sub: &ComputedSub) -> Self {
+        OpenCause::Computed { package: package.to_string(), name: sub.name.clone(), by: sub.by }
+    }
+
+    /// Whether `name` is one this leaves open.
+    fn covers(&self, name: &str) -> bool {
+        match self {
+            OpenCause::Computed { name: spelled, .. } => spelled.may_spell(name),
+            _ => true,
+        }
+    }
+
     /// The cause's short name, for counts.
     pub fn key(&self) -> &'static str {
         match self {
@@ -71,6 +89,9 @@ impl OpenCause {
             OpenCause::Computed { by: NamedBy::Glob, .. } => "computed-glob",
             OpenCause::Computed { by: NamedBy::Eval, .. } => "computed-eval",
             OpenCause::UnseenParent => "unseen-parent",
+            OpenCause::MissingImport { .. } => "missing-import",
+            OpenCause::UnreadImport { .. } => "unread-import",
+            OpenCause::UnloadedModule => "unloaded-module",
         }
     }
 }
@@ -82,6 +103,9 @@ impl std::fmt::Display for OpenCause {
             OpenCause::Computed { package, name, by: NamedBy::Glob } => write!(f, "{package} installs subs named {name}"),
             OpenCause::Computed { package, name, by: NamedBy::Eval } => write!(f, "{package} evals a string that declares {name}"),
             OpenCause::UnseenParent => f.write_str("a parent of the class can't be found"),
+            OpenCause::MissingImport { module } => write!(f, "{module} can't be found"),
+            OpenCause::UnreadImport { module } => write!(f, "{module} exports names that can't be read"),
+            OpenCause::UnloadedModule => f.write_str("nothing loads this module, so whose main it runs in is unknown"),
         }
     }
 }
@@ -89,12 +113,55 @@ impl std::fmt::Display for OpenCause {
 const AUTOLOAD: &str = "AUTOLOAD";
 
 impl FileAnalysis {
-    /// Why a call of the function `name` in `package` may be answered by a
-    /// sub nothing lists; `None` where every sub of the package is known.
-    pub fn function_may_exist(&self, package: &str, name: &str, index: &dyn CrossFileLookup) -> Option<OpenCause> {
-        self.computed_as(package, name, Some(index)).or_else(|| {
-            self.declares_callable(package, AUTOLOAD, Some(index)).then(|| OpenCause::Autoload { package: package.to_string() })
-        })
+    /// Why a call of the function `name` in `scope` may be answered by a sub
+    /// nothing lists; `None` where every sub of the package is known.
+    pub fn function_may_exist(&self, scope: ImportScope<'_>, name: &str, index: &ScopedLookup<'_>) -> Option<OpenCause> {
+        let package = scope.package();
+        self.computed_as(package, name, Some(index))
+            .or_else(|| {
+                self.declares_callable(package, AUTOLOAD, Some(index)).then(|| OpenCause::Autoload { package: package.to_string() })
+            })
+            .or_else(|| self.import_may_bring(scope, name, index))
+            .or_else(|| (package == PERL_ROOT_PACKAGE && index.is_unloaded_module()).then_some(OpenCause::UnloadedModule))
+    }
+
+    /// Why a `use` line of `scope` may bring `name`, a sub or a variable,
+    /// though nothing says it does.
+    pub fn import_may_bring(&self, scope: ImportScope<'_>, name: &str, index: &dyn CrossFileLookup) -> Option<OpenCause> {
+        let mut found = None;
+        self.each_open_import(scope, index, &mut |cause| {
+            if !cause.covers(name) {
+                return ControlFlow::Continue(());
+            }
+            found = Some(cause);
+            ControlFlow::Break(())
+        });
+        found
+    }
+
+    /// What the `use` lines of `scope` leave open.
+    fn each_open_import(&self, scope: ImportScope<'_>, index: &dyn CrossFileLookup, visit: &mut dyn FnMut(OpenCause) -> ControlFlow<()>) {
+        let _ = self.imports.in_scope(scope).filter(|import| !import.empty_import).try_for_each(|import| {
+            let module = import.module_name();
+            if index.exports_of(module).is_some_and(|exports| import.asks_unread(&exports)) {
+                visit(OpenCause::UnreadImport { module: module.to_string() })?;
+            }
+            // Its own `import`, or the one it inherits, may install subs in
+            // the package that asks. A name with no fixed part is whatever
+            // the `use` line lists (`use constant X => 1`), so it says
+            // nothing about a missing one.
+            let mut flow = ControlFlow::Continue(());
+            self.for_each_ancestor_class(module, Some(index), |c| {
+                self.each_computed_in(c, Some(index), &mut |sub| {
+                    if sub.package.is_none() && sub.name.has_text() {
+                        flow = visit(OpenCause::computed(c, sub));
+                    }
+                    flow
+                });
+                flow
+            });
+            flow
+        });
     }
 
     /// The same for a method of `class`: every class of its MRO may hold it,
@@ -117,18 +184,21 @@ impl FileAnalysis {
         found.or_else(|| self.class_has_unresolved_ancestor(class, index).then_some(OpenCause::UnseenParent))
     }
 
-    /// Every reason `package` may hold a name nothing lists.
+    /// Every reason `package` may hold a name nothing lists, this file's `use`
+    /// lines among them.
     pub fn open_causes(&self, package: &str, index: Option<&dyn CrossFileLookup>) -> Vec<OpenCause> {
         let mut out = Vec::new();
+        let add = |out: &mut Vec<OpenCause>, cause: OpenCause| {
+            if !out.contains(&cause) {
+                out.push(cause);
+            }
+        };
         if self.resolve_method_in_ancestors(package, AUTOLOAD, index).is_some() {
             out.push(OpenCause::Autoload { package: package.to_string() });
         }
         self.for_each_ancestor_class(package, index, |c| {
             self.each_computed_in(c, index, &mut |sub| {
-                let cause = OpenCause::Computed { package: c.to_string(), name: sub.name.clone(), by: sub.by };
-                if !out.contains(&cause) {
-                    out.push(cause);
-                }
+                add(&mut out, OpenCause::computed(c, sub));
                 ControlFlow::Continue(())
             });
             ControlFlow::Continue(())
@@ -136,7 +206,22 @@ impl FileAnalysis {
         if self.class_has_unresolved_ancestor(package, index) {
             out.push(OpenCause::UnseenParent);
         }
+        if let Some(index) = index {
+            self.each_open_import(ImportScope::in_package(package), index, &mut |cause| {
+                add(&mut out, cause);
+                ControlFlow::Continue(())
+            });
+        }
         out
+    }
+
+    /// A `use` line of `scope` that takes the defaults or a tag of a module no
+    /// file provides.
+    pub fn missing_import(&self, scope: ImportScope<'_>, index: &dyn CrossFileLookup) -> Option<OpenCause> {
+        let mut asking = self.imports.in_scope(scope).filter(|import| !import.empty_import && import.needs_surface());
+        asking
+            .find(|import| index.exports_of(import.module_name()).is_none())
+            .map(|import| OpenCause::MissingImport { module: import.module_name().to_string() })
     }
 
     fn computed_as(&self, package: &str, name: &str, index: Option<&dyn CrossFileLookup>) -> Option<OpenCause> {
@@ -145,7 +230,7 @@ impl FileAnalysis {
             if !sub.name.may_spell(name) {
                 return ControlFlow::Continue(());
             }
-            found = Some(OpenCause::Computed { package: package.to_string(), name: sub.name.clone(), by: sub.by });
+            found = Some(OpenCause::computed(package, sub));
             ControlFlow::Break(())
         });
         found

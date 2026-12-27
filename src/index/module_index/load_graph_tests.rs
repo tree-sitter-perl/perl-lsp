@@ -104,6 +104,7 @@ fn programs_that_share_a_library_stay_apart() {
     assert!(!together(&g, "/p/b.pl", "/p/a.pl"));
     assert!(!together(&g, "/p/alone.pl", "/p/common.pl"));
     assert!(together(&g, "/p/alone.pl", "/p/alone.pl"));
+    assert!(g.is_loaded(&file("/p/common.pl")) && !g.is_loaded(&file("/p/a.pl")));
 }
 
 #[test]

@@ -159,6 +159,8 @@ pub struct Surface {
     /// sorted. A load joins two files' packages, so adding or dropping one
     /// changes what a bare name means in both.
     pub file_loads: Vec<(crate::model::file_analysis::StringPattern, String)>,
+    /// Which export lists hold names that can't be read.
+    pub unread_exports: crate::model::file_analysis::UnreadExports,
     /// Subs installed under computed names, by the package they may fill: a
     /// missing name of that package is not known to be missing.
     pub computed_subs: Vec<(String, crate::model::file_analysis::StringPattern, crate::model::file_analysis::NamedBy)>,
@@ -665,6 +667,7 @@ impl Surface {
             imports,
             file_loads,
             computed_subs,
+            unread_exports: *feed.unread_exports,
             brought,
             uses: sorted_uses,
             exports: sorted(feed.export),
@@ -785,14 +788,14 @@ fn structure_fingerprint(s: &Surface) -> u64 {
     let mut w = HashWriter(std::collections::hash_map::DefaultHasher::new());
     // Every field but `uses` and `equations`; a new one is named here or does not compile.
     let Surface {
-        packages, free_values, free_methods, macros, includes, imports, brought, file_loads, computed_subs, uses: _, exports, exports_ok, loader_shapes,
+        packages, free_values, free_methods, macros, includes, imports, brought, file_loads, computed_subs, unread_exports, uses: _, exports, exports_ok, loader_shapes,
         export_tags, reexports, plugin_bridges, gated, rails, dbic_source_name, equations: _,
     } = s;
     let _ = bincode::serialize_into(
         &mut w,
         &(
             (packages, free_values, free_methods, macros, includes, imports, file_loads, exports, exports_ok, loader_shapes),
-            (brought, computed_subs, export_tags, reexports, plugin_bridges, gated, rails, dbic_source_name),
+            (brought, computed_subs, unread_exports, export_tags, reexports, plugin_bridges, gated, rails, dbic_source_name),
         ),
     );
     w.0.finish()

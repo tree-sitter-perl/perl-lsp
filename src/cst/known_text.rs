@@ -37,6 +37,12 @@ impl KnownText {
         Some(KnownText(node.utf8_text(src).ok().filter(|_| is_word)?.to_string()))
     }
 
+    /// An array's own name, sigil kept, for a list that stands for what the
+    /// array holds once the file has run.
+    pub(crate) fn array_name(node: Node, src: &[u8]) -> Option<KnownText> {
+        Some(KnownText(node.utf8_text(src).ok().filter(|_| node.is(Kind::Array))?.to_string()))
+    }
+
     /// What `__PACKAGE__` says where `name` is the package.
     pub(crate) fn package(name: String) -> KnownText {
         KnownText(name)
