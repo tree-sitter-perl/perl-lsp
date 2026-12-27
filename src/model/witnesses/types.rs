@@ -224,6 +224,12 @@ pub enum WitnessAttachment {
     /// sub asks its `Symbol` (`WitnessBag::called`). Kept at the END for
     /// bincode variant-index stability.
     HeldSub(HeldSub),
+    /// What the callable a stored row is made of writes to `slot` out of what
+    /// it is passed. A question of its own, so every read of the slot in the
+    /// body holds one name for it. Only the registry asks it, and no witness
+    /// is filed under it. Kept at the END for bincode variant-index
+    /// stability.
+    WrittenAsCalled { slot: Box<WitnessAttachment>, callable: SymbolId },
 }
 
 /// Which source text a file's facts were read from.
@@ -293,6 +299,7 @@ impl WitnessAttachment {
             WitnessAttachment::ComesOut(_) => "ComesOut",
             WitnessAttachment::RightSides(_) => "RightSides",
             WitnessAttachment::HeldSub(_) => "HeldSub",
+            WitnessAttachment::WrittenAsCalled { .. } => "WrittenAsCalled",
         }
     }
 }
@@ -2251,11 +2258,17 @@ impl ProjectionStep {
         )
     }
 
-    /// A step the solver reads that an object answers through its class's
-    /// members (its slots, what iterating it gives), which only the
-    /// registry can look up.
+    /// Whether a value held by name can be read this way: the solver keeps
+    /// the read until it has the value. A member read (`ValueHop`) reads
+    /// nothing the solver knows, only what each class answers.
+    pub fn waits_for_its_base(&self) -> bool {
+        self.solver_reads() || matches!(self, ProjectionStep::ValueHop { .. })
+    }
+
+    /// A step an object answers through its class's members (its slots, what
+    /// iterating it gives), which only the registry can look up.
     pub fn asks_the_class(&self) -> bool {
-        matches!(self, ProjectionStep::HashKey(_) | ProjectionStep::Element)
+        matches!(self, ProjectionStep::HashKey(_) | ProjectionStep::Element | ProjectionStep::ValueHop { .. })
     }
 
     /// What the step reads off an object whose class says nothing of it: a

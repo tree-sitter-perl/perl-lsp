@@ -785,6 +785,7 @@ fn query_memo_keeps_inherited_receiver_per_child_in_one_query() {
         rails: &[],
         plugin_code: crate::model::file_analysis::PluginCode::NONE,
         stands_in: None,
+        equations: None,
         lattice: &crate::model::conventions::PERL_CONVENTIONS.lattice,
 
         member_spaces: &crate::model::file_analysis::MemberSpaces::PER_FAMILY,
@@ -1173,6 +1174,7 @@ fn a_parent_class_aliased_position_answers_the_child_dispatch() {
         rails: &[],
         plugin_code: crate::model::file_analysis::PluginCode::NONE,
         stands_in: None,
+        equations: None,
         lattice: &crate::model::conventions::PERL_CONVENTIONS.lattice,
 
         member_spaces: &crate::model::file_analysis::MemberSpaces::PER_FAMILY,

@@ -97,6 +97,19 @@ for my $n (2, 3, 60) {
     emit('ManyUnions', $out);
 }
 
+# N methods in a ring, each passing its two arguments on the other way round,
+# and N readers of what one of them answers: a call comes back round to its
+# callee passing other things, at every one of them.
+for my $n (40, 320) {
+    my $out = '';
+    for my $i (0 .. $n - 1) {
+        my $next = ($i + 1) % $n;
+        $out .= "sub f$i { my (\$self, \$x, \$y) = \@_; return \$y if !\$x; return \$self->f$next(\$y, \$x) }\n";
+        $out .= "sub u$i { my \$self = shift; my \$r = \$self->f$i({ k => 1 }, 1); return \$r->{k} }\n";
+    }
+    emit("CallRing$n", $out);
+}
+
 # One sub of N call statements: each call asks whether it ends its block,
 # which must not cost a walk over the block.
 {

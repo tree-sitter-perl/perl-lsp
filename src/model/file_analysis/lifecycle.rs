@@ -299,6 +299,7 @@ impl FileAnalysis {
             rails,
             plugin_code,
             stands_in: _,         // only code has one, and this is a file
+            equations: _, // this hash
             // The language's own, the same for each of its files.
             lattice: _,
             member_spaces: _,
@@ -333,8 +334,14 @@ impl FileAnalysis {
     /// added to it, since what an enriched bag solves to depends on other
     /// files too (an evicted bag rehydrates sealed).
     pub fn equations_stamp(&self) -> Option<u64> {
-        let enriched = !self.bag_evicted && self.witnesses.len() != self.base_witness_count;
-        self.equations_stamp.filter(|_| !enriched)
+        self.equations().filter(|e| !e.added_to).map(|e| e.stamp)
+    }
+
+    /// The equations this copy was sealed with, and whether enrichment has
+    /// added to them.
+    pub(super) fn equations(&self) -> Option<crate::model::witnesses::Equations> {
+        let added_to = !self.bag_evicted && self.witnesses.len() != self.base_witness_count;
+        self.equations_stamp.map(|stamp| crate::model::witnesses::Equations { stamp, added_to })
     }
 
     /// Derive `unrowed_attachment_names` from the FINAL bag: every

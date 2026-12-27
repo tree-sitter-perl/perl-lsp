@@ -203,6 +203,19 @@ pub struct AskCall {
 }
 
 impl AskCall {
+    /// The question with every list it is asked with that `measure` tells the
+    /// values of giving them in its places, and their count.
+    pub fn measured(&self, measure: &dyn Fn(&InferredType) -> Option<Vec<InferredType>>) -> std::borrow::Cow<'_, AskCall> {
+        use crate::model::witnesses::ArgCount;
+        let Some((args, all)) = self.args.measured(measure) else { return std::borrow::Cow::Borrowed(self) };
+        let on = matches!(self.question, Question::Value { on: true }) as usize;
+        let arity = match (self.arity, all) {
+            (ArgCount::AtLeast(_), true) => ArgCount::Exactly((args.len() - on) as u32),
+            (arity, _) => arity,
+        };
+        std::borrow::Cow::Owned(AskCall { args, arity, ..self.clone() })
+    }
+
     /// `rq` asked as this question was: with its arguments, their count and
     /// its demand, and none of what the asker of the whole answer passes.
     pub fn asked<'q>(&self, rq: crate::model::witnesses::ReducerQuery<'q>) -> crate::model::witnesses::ReducerQuery<'q> {
@@ -218,6 +231,9 @@ impl AskCall {
 pub enum Question {
     Call(crate::model::witnesses::Callee),
     Read(crate::model::witnesses::WitnessAttachment),
+    /// A call of the value it is asked on (`$cb->(…)`, `$cb` the asker's).
+    /// `on`: its first argument is the invocant of the call (`$obj->$cb(…)`).
+    Value { on: bool },
     /// A contract the file states (a plugin's), applied to the receiver
     /// and arguments the asker fills in: what the dispatched callee answers
     /// once they are known, read by the reader with no decode of the file.
@@ -306,6 +322,7 @@ struct AuxTable {
     /// Who holds whom: for each name, the aux whose equation names it.
     held_by: HashMap<u32, Holders>,
     by_shape: HashMap<u64, Vec<u32>>,
+    dispatched: DispatchedOn,
     /// The names this question gave a value (`forget_solved`).
     solved: HashSet<u32>,
     /// The calls and member reads given cases (`set_send_cases`).
@@ -331,10 +348,86 @@ struct DeferredTable {
     waited: HashMap<u32, Holders>,
     names: HashMap<u32, Vec<u32>>,
     held_by: HashMap<u32, Holders>,
+    dispatched: DispatchedOn,
+}
+
+/// What a walk for receivers (`send_receivers`) reads off each equation of a
+/// table, kept until the equation is written: a system's calls walk the same
+/// equations, once for each call and again as each is filled.
+#[derive(Default)]
+pub struct DispatchedOn(std::cell::RefCell<HashMap<u32, Vec<(MetAs, std::rc::Rc<Met>)>>>);
+
+/// How a walk comes to an equation.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct MetAs {
+    /// How much of its value it takes, and what the steps on the way in make
+    /// of that.
+    reach: Reach,
+    making: Making,
+    /// Whether the walk is a call's or a member read's.
+    calls: bool,
+    /// Whether the cases of the equation are being filled: they are read
+    /// where they are kept, apart from the rest of it.
+    filling: bool,
+}
+
+/// The cases of a call still being filled, and what walks read off them.
+pub struct BeingFilled<'f> {
+    pub cases: Box<dyn Iterator<Item = &'f InferredType> + 'f>,
+    pub read: &'f DispatchedOn,
+}
+
+/// What a call can be dispatched on where one equation is read, and the
+/// unknowns the walk goes on to.
+#[derive(Default)]
+struct Met {
+    receivers: Receivers,
+    next: Vec<(u32, Reach, Making)>,
+}
+
+impl Met {
+    fn of<'a>(terms: impl IntoIterator<Item = (&'a InferredType, Reach)>, making: Making, calls: bool) -> Met {
+        use crate::solver::value::lower;
+        let mut met = Met::default();
+        for (t, reach) in terms {
+            let Met { receivers, next, .. } = &mut met;
+            let mut file = |d: lower::Dispatched<'_, _>| match (calls, d) {
+                (true, lower::Dispatched::Class(c)) => making.file_invocants(InferredType::ClassName(c.to_string()), receivers),
+                (true, lower::Dispatched::Atom(t)) => making.file_invocants(t.clone(), receivers),
+                // A member is read off the object, never off a string naming its class.
+                (false, _) if making.tag => {}
+                (false, d) => receiver_of(d, receivers),
+            };
+            match reach {
+                Reach::Itself => lower::dispatched_as(t, &mut file, &mut |n| next.push((n, reach, making))),
+                Reach::Parts => {
+                    lower::dispatched_in(t, &mut file);
+                    next.extend(t.passes_named().into_iter().map(|n| (n, reach, making)));
+                }
+            }
+        }
+        met
+    }
+}
+
+impl DispatchedOn {
+    fn read(&self, k: u32, at: MetAs, walk: impl FnOnce() -> Met) -> std::rc::Rc<Met> {
+        let kept = self.0.borrow().get(&k).and_then(|of| of.iter().find(|(x, _)| *x == at).map(|(_, met)| met.clone()));
+        kept.unwrap_or_else(|| {
+            let met = std::rc::Rc::new(walk());
+            self.0.borrow_mut().entry(k).or_default().push((at, met.clone()));
+            met
+        })
+    }
+
+    /// The equation of `k` is written.
+    pub fn written(&mut self, k: u32) {
+        self.0.get_mut().remove(&k);
+    }
 }
 
 /// The unknowns holding one, read in the order they were named. A look at
-/// them is charged by the step (`no_longer_held_open`), and how many steps it
+/// them is charged by the step (`Look`), and how many steps it
 /// takes turns on the order: hash order moves between runs, and would cut a
 /// question near its limit in one and not in the next.
 type Holders = std::collections::BTreeSet<u32>;
@@ -367,23 +460,28 @@ impl DeferredTable {
         self.names.insert(k, ns);
     }
 
-    fn unindex(&mut self, k: u32) {
+    /// Take the equation of `k` out of the index; the names it held.
+    #[must_use = "a name no longer held is let go"]
+    fn unindex(&mut self, k: u32) -> Vec<u32> {
         retest(k);
-        if let Some(ns) = self.names.remove(&k) {
-            unhold(&mut self.held_by, k, &ns);
-        }
+        self.dispatched.written(k);
+        let ns = self.names.remove(&k).unwrap_or_default();
+        unhold(&mut self.held_by, k, &ns);
+        ns
     }
 
     fn insert(&mut self, k: u32, body: InferredType) {
-        self.unindex(k);
+        let held = self.unindex(k);
         self.map.insert(k, body);
         self.index(k);
+        let_go(held, self.names.get(&k));
     }
 
     /// Forget every frame but those `kept`, and who holds or waits for whom.
     fn keep(&mut self, kept: impl Fn(&u32) -> bool) {
         self.map.retain(|k, _| kept(k));
         self.names.retain(|k, _| kept(k));
+        self.dispatched = DispatchedOn::default();
         self.held_by.clear();
         self.waits.clear();
         self.waited.clear();
@@ -395,7 +493,7 @@ impl DeferredTable {
     }
 
     fn remove(&mut self, k: &u32) -> Option<InferredType> {
-        self.unindex(*k);
+        let_go(self.unindex(*k), None);
         if let Some(frame) = self.waits.remove(k) {
             unhold(&mut self.waited, *k, &[frame]);
         }
@@ -420,11 +518,12 @@ impl DeferredTable {
         if !self.map.contains_key(&k) {
             return;
         }
-        self.unindex(k);
+        let held = self.unindex(k);
         if let Some(b) = self.map.get_mut(&k) {
             f(b);
         }
         self.index(k);
+        let_go(held, self.names.get(&k));
     }
 }
 
@@ -449,8 +548,11 @@ impl AuxTable {
         self.map.get(k)
     }
 
-    fn unindex(&mut self, k: u32) {
+    /// Take the equation of `k` out of the index; the names it held.
+    #[must_use = "a name no longer held is let go"]
+    fn unindex(&mut self, k: u32) -> Vec<u32> {
         retest(k);
+        self.dispatched.written(k);
         if let Some(old) = self.map.get(&k) {
             let h = shape_hash(old);
             if let Some(v) = self.by_shape.get_mut(&h) {
@@ -460,9 +562,9 @@ impl AuxTable {
                 }
             }
         }
-        if let Some(ns) = self.names.remove(&k) {
-            unhold(&mut self.held_by, k, &ns);
-        }
+        let ns = self.names.remove(&k).unwrap_or_default();
+        unhold(&mut self.held_by, k, &ns);
+        ns
     }
 
     fn index(&mut self, k: u32) {
@@ -475,13 +577,14 @@ impl AuxTable {
     }
 
     fn insert(&mut self, k: u32, a: Aux) {
-        self.unindex(k);
+        let held = self.unindex(k);
         self.map.insert(k, a);
         self.index(k);
+        let_go(held, self.names.get(&k));
     }
 
     fn remove(&mut self, k: &u32) -> Option<Aux> {
-        self.unindex(*k);
+        let_go(self.unindex(*k), None);
         self.map.remove(k)
     }
 
@@ -490,11 +593,12 @@ impl AuxTable {
         if !self.map.contains_key(&k) {
             return;
         }
-        self.unindex(k);
+        let held = self.unindex(k);
         if let Some(a) = self.map.get_mut(&k) {
             f(a);
         }
         self.index(k);
+        let_go(held, self.names.get(&k));
     }
 
     /// The live aux whose equation is `a`, if one is.
@@ -542,6 +646,18 @@ thread_local! {
 /// to remember it.
 fn retest(k: u32) {
     RETEST.with(|r| r.borrow_mut().insert(k));
+}
+
+/// An equation that held `held` holds `now` instead: what a row being read
+/// held through it may be held by no row now. Called where the tables write,
+/// so no writer has to remember it.
+fn let_go(held: Vec<u32>, now: Option<&Vec<u32>>) {
+    READING.with(|r| {
+        let Reading { terms, let_go, .. } = &mut *r.borrow_mut();
+        if !terms.is_empty() {
+            let_go.extend(held.into_iter().filter(|n| !now.is_some_and(|now| now.contains(n))));
+        }
+    });
 }
 
 /// The names a query has closed (`close_live`).
@@ -608,14 +724,78 @@ impl Tables {
     }
 }
 
+/// Every live unknown the rows reached at the last look, by the one it was
+/// reached through. One that loses another holder is held still, and only
+/// what was reached through one that is let go is looked at again.
+type HeldByRows = HashMap<u32, HeldBy>;
+
+#[derive(Clone, Copy)]
+struct HeldBy {
+    /// A row's term (`None`), or an unknown reached before this one.
+    through: Option<u32>,
+    /// How many rows were being read when it was reached: never fewer than
+    /// for what it was reached through. So one reached at fewer rows than
+    /// this was not reached through this, and may take its holder's place.
+    rows: usize,
+}
+
 /// The stored rows being read, and what they hold open.
 #[derive(Default)]
 struct Reading {
     /// The names each row's term holds, as its reader has it now.
     terms: Vec<Vec<u32>>,
-    /// The unknowns the rows held at the last look. Letting go of one writes
-    /// nothing, so the next look finds those let go by what is missing.
-    held: Holders,
+    /// How many of `terms` hold each name.
+    holding: HashMap<u32, u32>,
+    held: HeldByRows,
+    /// The names that gained a row, or lost a holder, since the last look.
+    gained: Holders,
+    let_go: Holders,
+}
+
+impl Reading {
+    /// The row at `depth` holds `names` in place of what it held.
+    fn hold(&mut self, depth: usize, names: Vec<u32>) {
+        self.take_up(&names);
+        for n in std::mem::replace(&mut self.terms[depth], names) {
+            let left = self.holding.get_mut(&n).expect("a name held is counted");
+            *left -= 1;
+            if *left == 0 {
+                self.holding.remove(&n);
+                self.let_go.insert(n);
+            }
+        }
+    }
+
+    /// Whether no row holds an unknown, and none has let one go since the
+    /// last look.
+    fn holds_nothing(&self) -> bool {
+        self.holding.is_empty() && self.held.is_empty() && self.gained.is_empty() && self.let_go.is_empty()
+    }
+
+    fn take_up(&mut self, names: &[u32]) {
+        for n in names {
+            *self.holding.entry(*n).or_default() += 1;
+        }
+        self.gained.extend(names);
+    }
+}
+
+/// `read` a stored row. The names its answer still holds are the row's
+/// around it until that one's term is said again, with the answer in it:
+/// let go between the two, a chain of rows would drop all it holds and take
+/// it up again at each.
+pub fn reading_row<E>(read: impl FnOnce(&RowReading) -> Result<Option<InferredType>, E>) -> Result<Option<InferredType>, E> {
+    let row = RowReading::enter();
+    let answer = read(&row);
+    if let (Ok(Some(t)), Some(around)) = (&answer, row.depth.checked_sub(2)) {
+        let names = t.passes_named();
+        READING.with(|r| {
+            let mut r = r.borrow_mut();
+            r.take_up(&names);
+            r.terms[around].extend(names);
+        });
+    }
+    answer
 }
 
 /// A stored row being read: until this drops, every unknown the row's term
@@ -628,7 +808,7 @@ pub struct RowReading {
 }
 
 impl RowReading {
-    pub fn enter() -> RowReading {
+    fn enter() -> RowReading {
         READING.with(|r| {
             let terms = &mut r.borrow_mut().terms;
             terms.push(Vec::new());
@@ -638,28 +818,322 @@ impl RowReading {
 
     /// The row's term now holds `names`.
     pub fn holds(&self, names: Vec<u32>) {
-        READING.with(|r| r.borrow_mut().terms[self.depth - 1] = names);
+        READING.with(|r| r.borrow_mut().hold(self.depth - 1, names));
     }
 }
 
 impl Drop for RowReading {
     fn drop(&mut self) {
-        READING.with(|r| r.borrow_mut().terms.truncate(self.depth - 1));
+        READING.with(|r| {
+            let mut r = r.borrow_mut();
+            r.hold(self.depth - 1, Vec::new());
+            r.terms.truncate(self.depth - 1);
+        });
     }
 }
 
-/// Every live unknown the rows being read reach. Followed when a close asks,
-/// not kept from the reader's last step: a question the step asks can give a
-/// held unknown a name it did not hold then.
-fn held_by_rows() -> Holders {
-    let mut stack: Vec<u32> = READING.with(|r| r.borrow().terms.iter().flatten().copied().collect());
-    let mut held = Holders::new();
-    while let Some(k) = stack.pop() {
-        if is_live(k) && held.insert(k) {
-            with_names(k, |ns| stack.extend(ns));
+/// Whether a walk from `k` comes to an unknown `met` answers true of; `met`
+/// hands on where the walk goes from each. `found` keeps what a walk settled:
+/// every unknown on the way to such a one, or every one it visited if it met
+/// none.
+fn walk_meets(k: u32, found: &mut HashMap<u32, bool>, walked: &mut u64, met: &mut dyn FnMut(u32, &mut Vec<u32>) -> bool) -> bool {
+    if let Some(&open) = found.get(&k) {
+        return open;
+    }
+    let mut from: HashMap<u32, u32> = HashMap::from_iter([(k, k)]);
+    let mut stack = vec![k];
+    let mut next: Vec<u32> = Vec::new();
+    while let Some(at) = stack.pop() {
+        *walked += 1;
+        let mut open = met(at, &mut next);
+        for n in next.drain(..) {
+            open |= found.get(&n) == Some(&true);
+            if !open && !found.contains_key(&n) && !from.contains_key(&n) {
+                from.insert(n, at);
+                stack.push(n);
+            }
+        }
+        if open {
+            let mut on_the_way = at;
+            while found.insert(on_the_way, true) != Some(true) && on_the_way != k {
+                on_the_way = from[&on_the_way];
+            }
+            return true;
         }
     }
-    held
+    found.extend(from.into_keys().map(|n| (n, false)));
+    false
+}
+
+/// What reaches a frame open above, asked of many unknowns between writes:
+/// each is walked once.
+#[derive(Default)]
+pub struct OpenAbove(HashMap<u32, bool>);
+
+impl OpenAbove {
+    /// Whether `k` reaches a frame open above: `holds_frame_open_above` of it.
+    pub fn reached_from(&mut self, k: u32) -> bool {
+        walk_meets(k, &mut self.0, &mut 0, &mut |at, next| match is_unknown(at) {
+            true if is_aux(at) && frame_open(at) => true,
+            true => {
+                with_names(at, |ns| next.extend_from_slice(ns));
+                false
+            }
+            false => frame_open(at),
+        })
+    }
+}
+
+/// Which unknowns were there before the one asking began and wait for a frame
+/// open above it. They are that frame's to step and to solve, and it stays
+/// open all the while, so no step taken meanwhile frees one: each is walked
+/// for once, however often the asker looks at what is left to it.
+pub struct AnothersOwn {
+    aux: u32,
+    pass: u32,
+    waits: HashMap<u32, bool>,
+}
+
+impl AnothersOwn {
+    /// What stands now: `pass` is the name the next pass is given.
+    pub fn so_far(pass: u32) -> AnothersOwn {
+        AnothersOwn { aux: next_aux(), pass, waits: HashMap::default() }
+    }
+
+    fn holds(&mut self, k: u32) -> bool {
+        let there = if is_aux(k) { k < self.aux } else { k < self.pass };
+        if !there {
+            return false;
+        }
+        if let Some(waits) = self.waits.get(&k) {
+            return *waits;
+        }
+        let mut walked = OpenAbove(std::mem::take(&mut self.waits));
+        let waits = walked.reached_from(k);
+        self.waits = walked.0;
+        waits
+    }
+
+    /// The unknowns `t` reaches, but for these and what only they reach.
+    pub fn left_out(&mut self, t: &InferredType) -> Vec<u32> {
+        let mut out: Vec<u32> = Vec::new();
+        walk_names(t, &mut |n| match is_unknown(n) && !self.holds(n) {
+            true => {
+                out.push(n);
+                Walk::Into
+            }
+            false => Walk::Past,
+        });
+        // One that waits for none may come to: a step taken after this walk
+        // may write it.
+        self.waits.retain(|_, waits| *waits);
+        out
+    }
+
+    /// [`left_out`](Self::left_out), but for what only a value reaches that
+    /// what it is written to, or guarded by, may leave out: such a value is
+    /// wanted once that is closed and `keeps` it (a blessed object takes no
+    /// writes, whatever its slots are given).
+    pub fn wanted(&mut self, t: &InferredType, keeps: &dyn Fn(&AuxOp, &InferredType) -> bool) -> Vec<u32> {
+        // What the first of a chain of writes is written to: the rest go by it.
+        let mut first: HashMap<u32, InferredType> = HashMap::default();
+        let mut written_to = |k: u32| -> InferredType {
+            let mut chain = vec![k];
+            let base = loop {
+                let at = chain[chain.len() - 1];
+                if let Some(base) = first.get(&at) {
+                    break base.clone();
+                }
+                let Some(base) = with_aux(at, |a| a.base.clone()) else { break InferredType::Unknown };
+                match base {
+                    InferredType::Pending { pass } if with_aux(pass, |a| matches!(a.op, AuxOp::Extend { .. })) == Some(true) && !chain.contains(&pass) => chain.push(pass),
+                    base => break base,
+                }
+            };
+            first.extend(chain.into_iter().map(|k| (k, base.clone())));
+            base
+        };
+        let mut out: Vec<u32> = Vec::new();
+        let mut seen: HashSet<u32> = HashSet::default();
+        let mut stack = t.passes_named();
+        while let Some(k) = stack.pop() {
+            if !is_unknown(k) || self.holds(k) || !seen.insert(k) {
+                continue;
+            }
+            out.push(k);
+            let only_base = match with_aux(k, |a| match a.op {
+                AuxOp::Extend { value: Some(_), .. } => Some(true),
+                AuxOp::When { .. } => Some(false),
+                _ => None,
+            }) {
+                Some(Some(write)) => {
+                    let base = if write { written_to(k) } else { with_aux(k, |a| a.base.clone()).unwrap_or(InferredType::Unknown) };
+                    !base.passes_named().is_empty() || with_aux(k, |a| keeps(&a.op, &base)) != Some(true)
+                }
+                Some(None) | None => false,
+            };
+            match only_base {
+                true => stack.extend(with_aux(k, |a| a.base.passes_named()).into_iter().flatten()),
+                false => with_names(k, |ns| stack.extend_from_slice(ns)),
+            }
+        }
+        self.waits.retain(|_, waits| *waits);
+        out
+    }
+}
+
+/// What reaches a question, asked of many values between writes: each unknown
+/// is walked once.
+#[derive(Default)]
+pub struct Asking(HashMap<u32, bool>);
+
+impl Asking {
+    /// Whether `t` reaches a question: `holds_a_question` of it.
+    pub fn reached_from(&mut self, t: &InferredType) -> bool {
+        t.passes_named().into_iter().any(|k| {
+            walk_meets(k, &mut self.0, &mut 0, &mut |at, next| {
+                with_names(at, |ns| next.extend_from_slice(ns));
+                with_aux(at, |a| matches!(a.op, AuxOp::Ask(_))) == Some(true)
+            })
+        })
+    }
+}
+
+/// One look at what is held open, over tables nothing writes meanwhile.
+struct Look {
+    held: HeldByRows,
+    found: HashMap<u32, bool>,
+    walked: u64,
+}
+
+impl Look {
+    /// What the rows hold brought up to date with what was `written` since
+    /// the last look; what they let go.
+    fn over(written: &[u32]) -> (Look, Vec<u32>) {
+        let (held, gained, let_go) = READING.with(|r| {
+            let r = &mut *r.borrow_mut();
+            (std::mem::take(&mut r.held), std::mem::take(&mut r.gained), std::mem::take(&mut r.let_go))
+        });
+        let mut look = Look { held, found: HashMap::default(), walked: 0 };
+        let mut reached: Vec<(u32, Option<u32>)> = gained.into_iter().map(|k| (k, None)).collect();
+        for &k in written {
+            if !is_live(k) {
+                look.held.remove(&k);
+            } else if look.held.contains_key(&k) {
+                reached_by_rows_through(k, &mut reached);
+            } else {
+                reached.extend(look.reached_through(k).map(|by| (k, by)));
+            }
+        }
+        look.take_in(reached, &let_go);
+        let mut lost: Vec<u32> = let_go.into_iter().filter(|k| !look.stands(*k)).collect();
+        let mut dropped: Vec<u32> = Vec::new();
+        while let Some(k) = lost.pop() {
+            if look.held.remove(&k).is_some() {
+                look.walked += 1;
+                dropped.push(k);
+                with_names(k, |ns| lost.extend(ns.iter().filter(|n| look.held.get(n).is_some_and(|by| by.through == Some(k)))));
+            }
+        }
+        let again = dropped.iter().filter_map(|k| look.reached_through(*k).map(|by| (*k, by))).collect();
+        look.take_in(again, &Holders::new());
+        dropped.retain(|k| !look.held.contains_key(k));
+        (look, dropped)
+    }
+
+    /// Take in what was `reached`, and what it reaches. One of `let_go` held
+    /// by nothing it was reached through before is held by this instead, and
+    /// what was reached through it stands.
+    fn take_in(&mut self, mut reached: Vec<(u32, Option<u32>)>, let_go: &Holders) {
+        let reading = READING.with(|r| r.borrow().terms.len());
+        while let Some((k, through)) = reached.pop() {
+            let rows = through.map_or(reading, |by| self.held.get(&by).map_or(reading, |by| by.rows));
+            match self.held.get(&k).copied() {
+                Some(by) => {
+                    if let_go.contains(&k) && (through.is_none() || rows < by.rows) && !self.stands(k) {
+                        self.held.insert(k, HeldBy { through, ..by });
+                    }
+                }
+                None if is_live(k) => {
+                    self.held.insert(k, HeldBy { through, rows });
+                    self.walked += 1;
+                    reached_by_rows_through(k, &mut reached);
+                }
+                None => {}
+            }
+        }
+    }
+
+    /// What the rows reach `k` through: a term, or an unknown they hold.
+    fn reached_through(&self, k: u32) -> Option<Option<u32>> {
+        if held_by_a_term(k) {
+            return Some(None);
+        }
+        let mut above = Vec::new();
+        holders_of(k, &mut above);
+        above.into_iter().find(|h| self.held.contains_key(h) && !waits_beneath(*h)).map(Some)
+    }
+
+    /// Whether what `k` was reached through reaches it still.
+    fn stands(&self, k: u32) -> bool {
+        match self.held.get(&k).map(|by| by.through) {
+            None => true,
+            Some(None) => held_by_a_term(k),
+            Some(Some(by)) => self.held.contains_key(&by) && with_names(by, |ns| ns.contains(&k)),
+        }
+    }
+
+    /// Whether the live unknown `k` reaches, through the names it holds and
+    /// the frames it was asked beneath (`waits_for`), one still open, a frame
+    /// name that is no live unknown, or an unknown the rows being read hold.
+    fn held_open(&mut self, k: u32) -> bool {
+        let Look { held, found, walked } = self;
+        walk_meets(k, found, walked, &mut |at, next| held.contains_key(&at) || waits_on_a_frame(at, next))
+    }
+
+    /// The look is over: what the rows hold is kept for the next, and the
+    /// walk charged as the walk it is, so the query's budget sees a run of
+    /// closes.
+    fn end(self) {
+        READING.with(|r| r.borrow_mut().held = self.held);
+        crate::util::query_budget::charge_work(self.walked);
+    }
+}
+
+/// What a row that holds `k` holds through it: nothing where `k` was asked
+/// beneath a frame, whose system then holds all of it open. The arguments of
+/// a round call hold those of the one before, and each row read for one would
+/// take in every round call before it.
+fn reached_by_rows_through(k: u32, reached: &mut Vec<(u32, Option<u32>)>) {
+    if !waits_beneath(k) {
+        with_names(k, |ns| reached.extend(ns.iter().map(|n| (*n, Some(k)))));
+    }
+}
+
+/// Whether `k` was asked beneath a frame (`waits_for`).
+fn waits_beneath(k: u32) -> bool {
+    DEFERRED.with(|d| d.borrow().waits.contains_key(&k))
+}
+
+/// Whether the term of a row being read names `k`.
+fn held_by_a_term(k: u32) -> bool {
+    READING.with(|r| r.borrow().holding.contains_key(&k))
+}
+
+/// Whether the live unknown `at` names, or was asked beneath, a frame no
+/// system set aside solves; `next` takes the live unknowns it does.
+fn waits_on_a_frame(at: u32, next: &mut Vec<u32>) -> bool {
+    let asked_beneath = DEFERRED.with(|d| d.borrow().waits.get(&at).copied());
+    next.extend(asked_beneath.filter(|n| is_live(*n)));
+    frame_open(at) || asked_beneath.is_some_and(frame_open) || with_names(at, |ns| {
+        ns.iter().filter(|n| **n != at).any(|&n| {
+            let live = is_live(n);
+            if live {
+                next.push(n);
+            }
+            !live && !is_aux(n)
+        })
+    })
 }
 
 /// One query's solver tables, from its start to its end. `depth` is how
@@ -808,6 +1282,10 @@ pub fn frame_opens(name: u32) {
 
 pub fn frame_closes(name: u32) {
     FRAMES_OPEN.with(|f| f.borrow_mut().remove(&name));
+    // A call dispatched is an unknown still: what holds it waits for it no more.
+    if is_aux(name) {
+        retest(name);
+    }
     DEFERRED.with(|d| d.borrow().waited.get(&name).into_iter().flatten().for_each(|&w| retest(w)));
 }
 
@@ -837,7 +1315,8 @@ pub fn foreign_kind(name: u32) -> &'static str {
     }
 }
 
-/// Whether `name` is a frame the innermost query is chasing.
+/// Whether `name` is a frame the innermost query is chasing, or a call it is
+/// dispatching.
 pub fn frame_open(name: u32) -> bool {
     FRAMES_OPEN.with(|f| f.borrow().contains(&name))
 }
@@ -902,6 +1381,17 @@ pub fn names_no_open_system(t: &InferredType) -> bool {
 
 pub fn is_deferred(name: u32) -> bool {
     DEFERRED.with(|d| d.borrow().contains_key(&name))
+}
+
+/// The equation of the frame `name`, set aside, where nothing still to run
+/// adds to it: not a frame being chased, nor one asked beneath one that is
+/// (`waits_for`).
+pub fn set_aside_whole(name: u32) -> Option<InferredType> {
+    DEFERRED.with(|d| {
+        let d = d.borrow();
+        let body = d.get(&name).filter(|_| !frame_open(name))?;
+        d.waits.get(&name).is_none_or(|under| !frame_open(*under)).then(|| body.clone())
+    })
 }
 
 /// An unknown set aside for a later system: an aux or a deferred frame.
@@ -977,7 +1467,8 @@ pub fn reached_until(t: &InferredType, known: &HashSet<u32>, stops: &dyn Fn(u32)
     let mut open = false;
     walk_names(t, &mut |n| {
         let unread = is_unknown(n) && !is_standing(n);
-        open |= !unread && stops(n);
+        // An unknown stops it too while it is a call being dispatched.
+        open |= (!unread || is_aux(n) && !known.contains(&n)) && stops(n);
         let go = unread && !known.contains(&n);
         if go {
             out.push(n);
@@ -1101,7 +1592,18 @@ pub fn instantiate(t: &InferredType, order: &dyn TypeOrder, bind: Bind) -> Infer
 /// Read each name `bind` gives a value for as that value, in `t` and in
 /// every equation of its system.
 pub fn bind_names(t: &InferredType, order: &dyn TypeOrder, bind: Bind) -> InferredType {
-    rewrite_system(t, order, &|n| bound(n, bind))
+    bind_names_in(t, aux_reached(t), order, bind)
+}
+
+/// [`bind_names`] in `t` and in the `equations` alone.
+pub fn bind_names_in(t: &InferredType, mut equations: Vec<u32>, order: &dyn TypeOrder, bind: Bind) -> InferredType {
+    // Only one naming what is bound is read, and written, again.
+    equations.retain(|k| with_names(*k, |ns| ns.iter().any(|n| bind(*n).is_some())));
+    let at = |n: &InferredType| bound(n, bind);
+    rewrite_equations(equations, order, &at);
+    let mut now = t.clone();
+    rewrite_in(&mut now, order, &at);
+    now
 }
 
 /// [`bind_names`] in the equation of the aux `k` alone: the equation as it
@@ -1122,14 +1624,6 @@ fn bound(n: &InferredType, bind: Bind) -> Option<InferredType> {
 /// may itself hold what is answered for (a caller's own free receiver), and a
 /// join of what the arms became can be that answer alone.
 type At<'a> = &'a dyn Fn(&InferredType) -> Option<InferredType>;
-
-/// `t` and every equation of its system rewritten by `at`.
-pub fn rewrite_system(t: &InferredType, order: &dyn TypeOrder, at: At) -> InferredType {
-    rewrite_equations(aux_reached(t), order, at);
-    let mut now = t.clone();
-    rewrite_in(&mut now, order, at);
-    now
-}
 
 /// The equations of `names` rewritten by `at`.
 fn rewrite_equations(names: Vec<u32>, order: &dyn TypeOrder, at: At) {
@@ -1325,6 +1819,11 @@ pub fn aux_of(name: u32) -> Option<Aux> {
     AUX.with(|a| a.borrow().get(&name).cloned())
 }
 
+/// `f` of the aux equation of `name`, read in place.
+pub fn with_aux<R>(name: u32, f: impl FnOnce(&Aux) -> R) -> Option<R> {
+    AUX.with(|a| a.borrow().get(&name).map(f))
+}
+
 /// `t` answering `before` where it is a call the reader's index answers
 /// nothing; `None` where `t` waits on no such call, or already says what it
 /// answers then.
@@ -1393,12 +1892,12 @@ fn is_unanswered(a: &Aux) -> bool {
 /// What the question `name` is asked with, its receiver first; `None` where
 /// `name` is no question.
 pub fn asked_with(name: u32) -> Option<Vec<InferredType>> {
-    aux_of(name).filter(|a| matches!(a.op, AuxOp::Ask(_))).map(|a| aux_terms(&a).into_iter().cloned().collect())
+    with_aux(name, |a| matches!(a.op, AuxOp::Ask(_)).then(|| aux_terms(a).into_iter().cloned().collect())).flatten()
 }
 
 /// Whether `t` reaches a question.
 pub fn holds_a_question(t: &InferredType) -> bool {
-    aux_reached(t).iter().any(|k| asked_with(*k).is_some())
+    aux_reached(t).iter().any(|k| with_aux(*k, |a| matches!(a.op, AuxOp::Ask(_))) == Some(true))
 }
 
 /// The most equations a loop is left to its reader with, who solves them
@@ -1513,7 +2012,7 @@ fn value_terms<'a>(a: &'a Aux, cases: Option<Vec<&'a InferredType>>, reach: Reac
 /// `frame` is the frame whose system is being filled, with its body (it
 /// is no set-aside unknown, so its equation is not in the tables);
 /// `filling` gives the cases of a call still being filled.
-pub fn send_receivers<'f>(send: u32, frame: Option<(u32, &InferredType)>, filling: &dyn Fn(u32) -> Option<Vec<&'f InferredType>>) -> Receivers {
+pub fn send_receivers<'f>(send: u32, frame: Option<(u32, &InferredType)>, filling: &dyn Fn(u32) -> Option<BeingFilled<'f>>) -> Receivers {
     // Both tables are read in place for the whole walk, as `system_indexed`
     // reads them: a fill walks from every call of its system.
     AUX.with(|a| {
@@ -1524,36 +2023,32 @@ pub fn send_receivers<'f>(send: u32, frame: Option<(u32, &InferredType)>, fillin
             let calls = matches!(a.op, AuxOp::Send(_));
             let mut seen: HashSet<(u32, Reach, Making)> = HashSet::default();
             let mut stack: Vec<(u32, Reach, Making)> = Vec::new();
-            let take = |t: &InferredType, reach: Reach, making: Making, out: &mut Receivers, stack: &mut Vec<(u32, Reach, Making)>| {
-                let mut met = Receivers::new();
-                match reach {
-                    Reach::Itself => crate::solver::value::lower::dispatched_as(t, &mut |d| receiver_of(d, &mut met), &mut |n| stack.push((n, reach, making))),
-                    Reach::Parts => {
-                        crate::solver::value::lower::dispatched_in(t, &mut |d| receiver_of(d, &mut met));
-                        stack.extend(t.passes_named().into_iter().map(|n| (n, reach, making)));
+            let mut take = |met: &Met, stack: &mut Vec<(u32, Reach, Making)>| {
+                stack.extend(&met.next);
+                for (key, d) in &met.receivers {
+                    if !out.contains_key(key) {
+                        out.insert(key.clone(), d.clone());
                     }
                 }
-                match calls {
-                    true => met.into_values().for_each(|d| making.file_invocants(d, out)),
-                    // a member is read off the object, never off a string naming its class
-                    false if making.tag => {}
-                    false => out.extend(met),
-                }
             };
-            take(&a.base, Reach::Itself, Making::default(), &mut out, &mut stack);
+            take(&Met::of([(&a.base, Reach::Itself)], Making::default(), calls), &mut stack);
             while let Some((n, reach, making)) = stack.pop() {
                 if !seen.insert((n, reach, making)) {
                     continue;
                 }
+                let filled = filling(n);
+                let at = MetAs { reach, making, calls, filling: filled.is_some() };
                 if let Some(a) = auxes.get(&n) {
                     let making = making.through(&a.op);
-                    for (t, reach) in value_terms(a, filling(n), reach) {
-                        take(t, reach, making, &mut out, &mut stack);
+                    let cases = filled.is_some().then(Vec::new);
+                    take(&auxes.dispatched.read(n, at, || Met::of(value_terms(a, cases, reach), making, calls)), &mut stack);
+                    if let Some(BeingFilled { cases, read }) = filled {
+                        take(&read.read(n, at, || Met::of(cases.map(|t| (t, reach)), making, calls)), &mut stack);
                     }
                 } else if let Some(b) = frames.get(&n) {
-                    take(b, reach, making, &mut out, &mut stack);
+                    take(&frames.dispatched.read(n, at, || Met::of([(b, reach)], making, calls)), &mut stack);
                 } else if let Some((_, body)) = frame.filter(|(f, _)| *f == n) {
-                    take(body, reach, making, &mut out, &mut stack);
+                    take(&Met::of([(body, reach)], making, calls), &mut stack);
                 }
             }
             out
@@ -1707,31 +2202,41 @@ pub fn close_live(passes: &[(u32, Option<InferredType>)], close: &dyn Fn(&[&Infe
 /// system it holds. The unknown, a deferred frame's body, and the system's
 /// unknowns (an aux's own name among them).
 ///
-/// Only the unknowns written, solved or let go by a row (`Reading::held`)
-/// since the last call are looked at (`RETEST`), and what holds each: an unknown is held open by the names it
-/// reaches, so one nothing written is reached from is held open still.
+/// Only the unknowns written, solved or let go by a row (`Reading::let_go`)
+/// since the last call are looked at (`RETEST`), and what holds each: an
+/// unknown is held open by the names it reaches, so one nothing written is
+/// reached from is held open still.
 pub fn set_aside_closed() -> Option<(u32, Option<InferredType>, Vec<u32>)> {
+    let written: Vec<u32> = RETEST.with(|r| std::mem::take(&mut *r.borrow_mut())).into_iter().collect();
     // Asked as every frame closes, and most queries set nothing aside. What
-    // is set aside later is written then, and so looked at then.
-    if DEFERRED.with(|d| d.borrow().is_empty()) && REREAD.with(|r| r.borrow().is_empty()) {
+    // is set aside later is written then, and what a later row holds is
+    // walked then, so what was written before is let go here: the next look
+    // would charge it to a question that didn't write it.
+    let none_aside = DEFERRED.with(|d| d.borrow().is_empty()) && REREAD.with(|r| r.borrow().is_empty());
+    if none_aside && READING.with(|r| r.borrow().holds_nothing()) {
         return None;
     }
-    let ready = no_longer_held_open();
+    let (mut look, free) = Look::over(&written);
+    let ready = no_longer_held_open(&mut look, written.into_iter().chain(free).collect());
     // Frames set aside, and the aux a closing name was read into: an aux
     // still being built (no name of it closed yet) is its frame's to solve.
     // Its close writes it, which puts it up for a look again.
     let taken = |k: &u32| is_deferred(*k) || REREAD.with(|r| r.borrow().contains(k));
     READY.with(|r| r.borrow_mut().extend(ready.into_iter().filter(taken)));
+    let mut closed = None;
     while let Some(k) = READY.with(|r| r.borrow().first().copied()) {
-        if is_live(k) && taken(&k) && !now_held_open(k) {
+        // A write since `k` was found ready may hold it open again.
+        if is_live(k) && taken(&k) && !look.held_open(k) {
             let inside = reached_from(k);
             if !waits_for_its_reader(&inside) {
-                return Some((k, deferred_body(k), inside));
+                closed = Some((k, deferred_body(k), inside));
+                break;
             }
         }
         READY.with(|r| r.borrow_mut().remove(&k));
     }
-    None
+    look.end();
+    closed
 }
 
 /// The unknowns the set-aside `k` reaches: a frame's without itself, whose
@@ -1745,27 +2250,21 @@ fn reached_from(k: u32) -> Vec<u32> {
     inside
 }
 
-/// The live unknowns up for a look (`RETEST`, taken) and those holding them
+/// Those of `up`, the live unknowns up for a look, and of those holding them
 /// that reach, through the names they hold, only live unknowns: none is a
 /// frame still open above, whose system would take them, and none is one a
 /// row being read holds (`RowReading`). A holder of one still held open is
 /// held open by it, so the walk to the holders stops there.
-fn no_longer_held_open() -> std::collections::BTreeSet<u32> {
-    let mut look: Vec<u32> = RETEST.with(|r| std::mem::take(&mut *r.borrow_mut())).into_iter().collect();
+fn no_longer_held_open(look: &mut Look, mut up: Vec<u32>) -> std::collections::BTreeSet<u32> {
     let mut seen: HashSet<u32> = HashSet::default();
-    let mut found: HashMap<u32, bool> = HashMap::default();
     let mut ready = std::collections::BTreeSet::new();
-    let held = held_by_rows();
-    let mut walked = held.len() as u64;
-    let before = READING.with(|r| std::mem::replace(&mut r.borrow_mut().held, held.clone()));
-    look.extend(before.into_iter().filter(|k| !held.contains(k)));
-    while let Some(k) = look.pop() {
+    while let Some(k) = up.pop() {
         if !seen.insert(k) {
             continue;
         }
-        walked += 1;
+        look.walked += 1;
         if is_live(k) {
-            if held_open(k, &held, &mut found, &mut walked) {
+            if look.held_open(k) {
                 continue;
             }
             ready.insert(k);
@@ -1775,65 +2274,10 @@ fn no_longer_held_open() -> std::collections::BTreeSet<u32> {
             // open.
             continue;
         }
-        holders_of(k, &mut look);
-        DEFERRED.with(|d| look.extend(d.borrow().waited.get(&k).into_iter().flatten()));
+        holders_of(k, &mut up);
+        DEFERRED.with(|d| up.extend(d.borrow().waited.get(&k).into_iter().flatten()));
     }
-    // Charged as the walk it is, so the query's budget sees a run of closes.
-    crate::util::query_budget::charge_work(walked);
     ready
-}
-
-/// Whether a write since `k` was found ready holds it open again.
-fn now_held_open(k: u32) -> bool {
-    let mut walked = 0;
-    let open = held_open(k, &held_by_rows(), &mut HashMap::default(), &mut walked);
-    crate::util::query_budget::charge_work(walked);
-    open
-}
-
-/// Whether the live unknown `k` reaches, through the names it holds and the
-/// frames it was asked beneath (`waits_for`), one still open, a frame
-/// name that is no live unknown, or an unknown the rows being read hold.
-/// `found` keeps what a walk settled: every unknown on the way to such a
-/// name, or every one it visited if it met none.
-fn held_open(k: u32, held: &Holders, found: &mut HashMap<u32, bool>, walked: &mut u64) -> bool {
-    if let Some(&open) = found.get(&k) {
-        return open;
-    }
-    let mut from: HashMap<u32, u32> = HashMap::from_iter([(k, k)]);
-    let mut stack = vec![k];
-    while let Some(at) = stack.pop() {
-        *walked += 1;
-        let asked_beneath = DEFERRED.with(|d| d.borrow().waits.get(&at).copied());
-        if let Some(n) = asked_beneath.filter(|n| is_live(*n) && !from.contains_key(n)) {
-            from.insert(n, at);
-            stack.push(n);
-        }
-        let open = held.contains(&at) || asked_beneath.is_some_and(frame_open) || with_names(at, |ns| {
-            for &n in ns.iter().filter(|n| **n != at) {
-                match is_live(n) {
-                    true if found.get(&n) == Some(&true) => return true,
-                    true if found.contains_key(&n) || from.contains_key(&n) => {}
-                    true => {
-                        from.insert(n, at);
-                        stack.push(n);
-                    }
-                    false if is_aux(n) => {}
-                    false => return true,
-                }
-            }
-            false
-        });
-        if open {
-            let mut on_the_way = at;
-            while found.insert(on_the_way, true) != Some(true) && on_the_way != k {
-                on_the_way = from[&on_the_way];
-            }
-            return true;
-        }
-    }
-    found.extend(from.into_keys().map(|n| (n, false)));
-    false
 }
 
 /// Whether every call and member read among the unknowns `inside` has a case
@@ -1916,8 +2360,9 @@ fn system_indexed(name: u32, body: &InferredType) -> Vec<u32> {
                 while let Some(at) = stack.pop() {
                     // A question nobody has answered yet waits on its reader:
                     // solved with what it is asked of, it would read as
-                    // anything and never be asked.
-                    let mut out = a.map.get(&at).is_some_and(is_unanswered);
+                    // anything and never be asked. A call being dispatched
+                    // is of the system that dispatches it.
+                    let mut out = a.map.get(&at).is_some_and(is_unanswered) || frame_open(at);
                     for &n in names_of(at).unwrap_or_default().iter().filter(|n| !seed(n)) {
                         match found.get(&n) {
                             Some(true) => out = true,
@@ -2912,7 +3357,13 @@ mod tests {
         let mut keys: Vec<u32> = DEFERRED.with(|d| d.borrow().map.keys().copied().collect());
         REREAD.with(|r| keys.extend(r.borrow().iter().filter(|k| is_live(**k))));
         keys.sort_unstable();
-        let held = held_by_rows();
+        let mut held = HashSet::default();
+        let mut rows: Vec<u32> = READING.with(|r| r.borrow().terms.iter().flatten().copied().collect());
+        while let Some(k) = rows.pop() {
+            if is_live(k) && held.insert(k) {
+                with_names(k, |ns| rows.extend_from_slice(ns));
+            }
+        }
         keys.into_iter().find_map(|k| {
             let (mut reached, mut stack) = (HashSet::default(), vec![k]);
             while let Some(n) = stack.pop() {
@@ -3012,7 +3463,7 @@ mod tests {
         };
         let (aux, seen, work) = run();
         assert_eq!(seen, vec![None, Some((1, vec![2])), None, Some((3, vec![])), Some((5, vec![6])), Some((aux, vec![aux]))]);
-        assert_eq!(work, 43, "charged");
+        assert_eq!(work, 39, "charged");
         assert_eq!(run().2, work, "a second run charges the same");
     }
 
