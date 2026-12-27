@@ -184,12 +184,14 @@ for my $n (1000, 4000) {
         "def args(x):\n    h(" . $each->(', ', sub { 'g(x)' }) . ")\n",
         "def params(" . $each->(', ', sub { "p$_[0]" }) . "):\n    pass\n",
         "def joined(x):\n    s = 1 + " . $each->(' + ', sub { 'x' }) . "\n    return s\n",
+        "def summed(x):\n    s = 1 + " . $each->(' + ', sub { 'g(x)' }) . "\n    return s\n",
         "def arms(x):\n    if x == 0:\n        return 0\n" . $each->('', sub { "    elif x == $_[0]:\n        return $_[0]\n" }),
         "class Methods:\n" . $each->('', sub { "    def m$_[0](self):\n        return 1\n" }),
         $each->('', sub { "\@decorated\n" }) . "def last():\n    pass\n"));
     emit_as("LongCpp$n.cpp", join('',
         "int g(int);\nvoid args(int x) { h(" . $each->(', ', sub { 'g(x)' }) . "); }\n",
         "int joined(int x) { int s = " . $each->(' + ', sub { 'x' }) . "; return s; }\n",
+        "int summed(int x) { int s = " . $each->(' + ', sub { 'g(x)' }) . "; return s; }\n",
         "int leaves(int x) {\n" . $each->('', sub { "    if (x == $_[0]) return $_[0];\n" }) . "    return 0;\n}\n"));
 }
 
