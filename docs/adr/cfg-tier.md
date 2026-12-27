@@ -308,12 +308,11 @@ give up wider than the rounds would end.
   variable past the closure (`WritesOpen`, §Later-running bodies) instead
   of adding an arm that reads back through the closure's entry. Answers
   widen where such a write stored a known value: the place reads open.
-- **Append.** A push, extend or unshift whose base is the whole value of a
-  loop head still being solved runs once per pass, so the head holds what
-  entered followed by any number of what is added: the least solution of
-  `x = e | x ++ v` is `e ++ v*` (`v* ++ e` for an unshift). An exact list
-  takes that form in one write (`append_on_head`) instead of growing by
-  one slot a round until the union cap merges it. Answers are unchanged.
+- **Append.** A push, extend or unshift onto a loop head runs once per
+  pass, so the head holds what entered followed by any number of what is
+  added: the least solution of `x = e | x ++ v` is `e ++ v*` (`v* ++ e` for
+  an unshift). The write is a term on the head's name, and the solver
+  answers that solution.
 
 Joins answer ordinary type queries (hover, completion, narrowing), not only
 diagnostics. A diagnostic that reports on a narrowed type asks

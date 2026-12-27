@@ -451,121 +451,27 @@ fn subs_that_hold_each_other_round_a_loop() {
 /// leaves it that pass too: the grown shape beside the pass's name.
 #[test]
 fn a_shape_grown_from_a_pass_is_still_the_pass() {
-    let n = InferredType::pending(7, Some(tower(1, InferredType::Numeric)));
-    assert_eq!(n.passes_standing(), Some(InferredType::pending(7, None)));
-    let either = InferredType::Union(UnionArms::unjoined(vec![tower(1, InferredType::String), n.clone(), InferredType::pending(9, None)]));
+    let n = InferredType::pending(7);
+    assert_eq!(n.passes_standing(), Some(InferredType::pending(7)));
+    let either = InferredType::Union(UnionArms::unjoined(vec![tower(1, InferredType::String), n.clone(), InferredType::pending(9)]));
     assert_eq!(
         either.passes_standing(),
-        Some(InferredType::Union(UnionArms::unjoined(vec![InferredType::pending(7, None), InferredType::pending(9, None)]))),
+        Some(InferredType::Union(UnionArms::unjoined(vec![InferredType::pending(7), InferredType::pending(9)]))),
     );
     assert_eq!(tower(1, InferredType::Numeric).passes_standing(), None);
-    // What stands is every arm as far as it is solved.
+    // What stands is every arm but the passes.
     let stands = either.standing(&Unordered).expect("stands");
     assert!(!stands.names_a_pass(), "{stands:?}");
-    // A list that may be a pass spreads as far as the pass is solved, never
-    // as one value held by the pass's name; a pass not solved at all gives
-    // any number of values, alone or as an arm.
+    // A pass gives any number of values, alone or as an arm, never one
+    // value held by its name.
     use crate::model::file_analysis::{Held, ListForm, Seq};
     let values = |slots: &[InferredType]| InferredType::Sequence(Seq::tuple(slots.to_vec().into(), ListForm::Values));
     let one = values(&[InferredType::Numeric]);
-    let InferredType::Sequence(seq) = &one else { unreachable!() };
-    assert_eq!(InferredType::pending(7, Some(one.clone())).spread(&Unordered).as_ref(), Some(seq));
     let any = Seq::new(Vec::new(), vec![Held::new(InferredType::Unknown)], Vec::new(), ListForm::Values);
-    assert_eq!(InferredType::pending(7, None).spread(&Unordered), Some(any.clone()));
-    let unsolved = InferredType::Union(UnionArms::unjoined(vec![one.clone(), InferredType::pending(7, None)]));
+    assert_eq!(InferredType::pending(7).spread(&Unordered), Some(any.clone()));
+    let unsolved = InferredType::Union(UnionArms::unjoined(vec![one.clone(), InferredType::pending(7)]));
     let spread = unsolved.spread(&Unordered).expect("an arm that may be a list spreads");
     assert!(!spread.is_exact(), "{spread:?}");
-}
-
-/// A part several reads deep (`$n = $n->{a}{b}` round a loop) is the
-/// reader's copy as a part one read deep is, and the pass closes the same
-/// whether a remembered answer holds the part or none does: the reads
-/// between the pass and the part have no copy of their own.
-#[test]
-fn a_part_several_reads_deep_closes_the_same_from_either_end() {
-    use crate::solver::value::Read;
-    let hash = |key: &str, under: InferredType| InferredType::HashWithKeys {
-        keys: vec![(key.to_string(), Some(Held::new(under)))].into(),
-        rest: None,
-        form: crate::model::file_analysis::ListForm::Ref,
-    };
-    let leaf = tower(1, InferredType::String);
-    for path in [&["a", "b"][..], &["a", "b", "c"][..]] {
-        let whole = path.iter().rev().fold(leaf.clone(), |under, key| hash(key, under));
-        let reads: Vec<Read> = path.iter().map(|k| Read::Key(k.to_string())).collect();
-        let part = InferredType::Pending { pass: 7, so_far: Some(Box::new(leaf.clone())), part: reads.clone() };
-        let body = InferredType::Union(UnionArms::unjoined(vec![whole.clone(), part.clone()]));
-        let alone = close_pass(7, Some(&body), &[], &Default::default(), &Unordered);
-        let held = close_pass(7, Some(&body), &[&part], &Default::default(), &Unordered);
-        let value = alone.value.expect("closed");
-        // the reads of keys the leaf lacks: the pass may be absent
-        assert_eq!(value, InferredType::Hopefully(Box::new(join(&whole, &leaf, &Unordered))), "{}", format_type_shape(&value));
-        assert_eq!(held.value.as_ref(), Some(&value), "{path:?}");
-        // A part the reader took no copy of is the same read of the pass,
-        // and reads the finished pass from either end.
-        let bare = InferredType::Pending { pass: 7, so_far: None, part: reads };
-        let body = InferredType::Union(UnionArms::unjoined(vec![whole.clone(), bare.clone()]));
-        let alone = close_pass(7, Some(&body), &[], &Default::default(), &Unordered);
-        let holder = hash("x", InferredType::pending(7, None));
-        let pass_first = close_pass(7, Some(&body), &[&bare, &holder], &Default::default(), &Unordered);
-        let part_first = close_pass(7, Some(&body), &[&holder, &bare], &Default::default(), &Unordered);
-        assert_eq!(alone.value.as_ref(), Some(&value), "{path:?}");
-        assert_eq!(pass_first.value, alone.value, "{path:?}");
-        assert_eq!(part_first.value, alone.value, "{path:?}");
-        assert_eq!(pass_first.holders[0], Some(InferredType::Hopefully(Box::new(leaf.clone()))), "{path:?}");
-        assert_eq!(part_first.holders[1], pass_first.holders[0], "{path:?}");
-    }
-}
-
-/// A part met where two slots join (`{ a: $n->{a}{b} }` beside
-/// `{ a: { b: … } }`) waits on the read it is a part of, and that read
-/// takes the reader's copy from the join as a pass takes it from its own
-/// arms: the pass closes the same whether a remembered answer is the read
-/// between them or none is.
-#[test]
-fn a_part_joined_into_the_head_it_reads_closes_the_same_from_either_end() {
-    use crate::solver::value::Read;
-    let hash = |key: &str, under: InferredType| InferredType::HashWithKeys {
-        keys: vec![(key.to_string(), Some(Held::new(under)))].into(),
-        rest: None,
-        form: crate::model::file_analysis::ListForm::Ref,
-    };
-    let key = |k: &str| Read::Key(k.to_string());
-    let copy = hash("b", InferredType::String);
-    let part = InferredType::Pending { pass: 7, so_far: Some(Box::new(copy)), part: vec![key("a"), key("b")] };
-    let body = InferredType::Union(UnionArms::unjoined(vec![
-        hash("a", part),
-        hash("a", hash("b", hash("b", InferredType::Numeric))),
-    ]));
-    let between = InferredType::Pending { pass: 7, so_far: None, part: vec![key("a")] };
-    let alone = close_pass(7, Some(&body), &[], &Default::default(), &Unordered);
-    let held = close_pass(7, Some(&body), &[&between], &Default::default(), &Unordered);
-    let value = alone.value.expect("closed");
-    assert_eq!(held.value.as_ref(), Some(&value), "{}", format_type_shape(&value));
-}
-
-/// A part of a pass that is itself among the values the pass may be
-/// (`$n = $n->{prev}` round a loop) is the reader's copy, and the pass's
-/// value is the same whether the close reaches the pass or the part first:
-/// a remembered answer that is the part is closed over before the pass.
-#[test]
-fn a_part_among_its_passes_values_closes_the_same_from_either_end() {
-    use crate::solver::value::Read;
-    let leaf = tower(1, InferredType::String);
-    let whole = InferredType::HashWithKeys {
-        keys: vec![("prev".to_string(), Some(Held::new(leaf.clone())))].into(),
-        rest: None,
-        form: crate::model::file_analysis::ListForm::Ref,
-    };
-    let part = InferredType::Pending { pass: 7, so_far: Some(Box::new(leaf.clone())), part: vec![Read::Key("prev".to_string())] };
-    let body = InferredType::Union(UnionArms::unjoined(vec![whole.clone(), part.clone()]));
-    let alone = close_pass(7, Some(&body), &[], &Default::default(), &Unordered);
-    let held = close_pass(7, Some(&body), &[&part], &Default::default(), &Unordered);
-    let value = alone.value.expect("closed");
-    // `$n->{prev}` of the leaf is a key it lacks: the pass may be absent
-    assert_eq!(value, InferredType::Hopefully(Box::new(join(&whole, &leaf, &Unordered))), "{}", format_type_shape(&value));
-    assert_eq!(held.value.as_ref(), Some(&value));
-    assert_eq!(held.holders, vec![Some(InferredType::Hopefully(Box::new(leaf)))]);
 }
 
 /// Two recursions through a list join into the recursion through the
@@ -580,7 +486,7 @@ fn recursions_through_a_list_join_by_its_layout() {
             Some((
                 "kids".to_string(),
                 Some(Held::new(InferredType::Sequence(Seq::tuple(
-                    vec![Held::unfolded(InferredType::pending(pass, None))].into(),
+                    vec![Held::unfolded(InferredType::pending(pass))].into(),
                     ListForm::Ref,
                 )))),
             )),
@@ -857,10 +763,10 @@ fn a_slot_joined_with_a_value_the_lattice_supplies_stays_in_the_graph() {
     use crate::model::file_analysis::{ListForm, Seq};
     let hash = InferredType::HashWithKeys {
         keys: vec![("value".to_string(), Some(Held::new(InferredType::String)))].into(),
-        rest: Some(KeyRest { key: Held::new(InferredType::Numeric), value: Held::new(InferredType::pending(7, None)) }),
+        rest: Some(KeyRest { key: Held::new(InferredType::Numeric), value: Held::new(InferredType::pending(7)) }),
         form: ListForm::Ref,
     };
-    let each = InferredType::Union(UnionArms::unjoined(vec![hash, InferredType::pending(7, None)]));
+    let each = InferredType::Union(UnionArms::unjoined(vec![hash, InferredType::pending(7)]));
     let body = InferredType::Sequence(Seq::new(vec![], vec![Held::new(each)], vec![], ListForm::Ref));
     let php = LatticeRules::new(&[Subsumption::ListIntoMap]);
     let closed = close_pass(7, Some(&body), &[], &Default::default(), &php).value.expect("closed");
@@ -877,7 +783,7 @@ fn a_slot_joined_with_a_value_the_lattice_supplies_stays_in_the_graph() {
 /// where the pass answered nothing.
 #[test]
 fn a_pass_whose_answer_does_not_hold_it_closes_by_substitution() {
-    let n = InferredType::pending(7, None);
+    let n = InferredType::pending(7);
     let foo = InferredType::ClassName("Foo".into());
     let bar = InferredType::ClassName("Bar".into());
     let either = join(&foo, &n, &Unordered);
@@ -914,7 +820,7 @@ fn a_closed_shape_is_named_by_the_one_value_it_is() {
     let list = |pass: u32| InferredType::HashWithKeys {
         keys: vec![
             ("head".to_string(), Some(Held::new(InferredType::Numeric))),
-            ("tail".to_string(), Some(Held::unfolded(InferredType::pending(pass, None)))),
+            ("tail".to_string(), Some(Held::unfolded(InferredType::pending(pass)))),
         ]
         .into(),
         rest: None,
@@ -973,14 +879,14 @@ fn a_walk_is_as_deep_as_its_value_on_any_stack() {
             assert!(joined != short && joined != short_other);
             assert!(format_type_shape(&joined).len() > JOINED);
 
-            let looped = tower(DEPTH, InferredType::pending(7, None));
+            let looped = tower(DEPTH, InferredType::pending(7));
             let closed = close_pass(7, Some(&looped), &[&looped], &Default::default(), &Unordered);
             let value = closed.value.expect("the pass holds itself");
             assert!(!value.names_a_pass());
             assert!(closed.holders[0].as_ref() == Some(&value));
             assert!(wire(&value) > DEPTH);
             assert!(format_type_shape(&value).len() > DEPTH);
-            let short_loop = tower(JOINED, InferredType::pending(7, None));
+            let short_loop = tower(JOINED, InferredType::pending(7));
             let short_value = close_pass(7, Some(&short_loop), &[], &Default::default(), &Unordered).value.expect("the pass holds itself");
             assert!(join(&short_value, &short, &Unordered).is_known());
 

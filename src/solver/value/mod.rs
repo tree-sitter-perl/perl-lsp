@@ -240,7 +240,7 @@ impl<K: Kinds> HoldsShared for Value<K> {
                 | Value::Unknown
                 | Value::Never
                 | Value::RecVar(_)
-                | Value::Pending { so_far: None, .. }
+                | Value::Pending { .. }
         )
     }
 }
@@ -490,21 +490,11 @@ pub enum Value<K: Kinds> {
     /// Inside a [`Recursion`]'s shape, the slot that holds another shape of
     /// the same recursion.
     RecVar(DefIndex),
-    /// The value of a fixpoint pass the registry is still solving, by the
-    /// pass's name: `so_far` is the pass's answer up to now, which a read
-    /// into it reads (`so_far`), and a slot holds it by the name alone. The
-    /// pass closes over every hold when it ends, so no answer that leaves a
-    /// query has one.
-    ///
-    /// With a `part`, the part of the pass's value those reads take from
-    /// it (`recursion::Read`): what a reader copied out of the answer so
-    /// far, which is that part of the final answer. A slot holds a part
-    /// with its copy, since the copy is all a later read of the slot has.
-    Pending {
-        pass: u32,
-        so_far: Option<Box<Value<K>>>,
-        part: Vec<Read>,
-    },
+    /// The value of a pass the registry is still solving, by the pass's
+    /// name: an operation on it is a term of the pass's system. The pass
+    /// closes over every hold when it ends, so no answer that leaves a query
+    /// has one.
+    Pending { pass: u32 },
     /// A slot not proven present: an index into a list's rest, a key only
     /// some of a join's arms name. It dispatches, completes and hovers as
     /// the inner (`class_name`, `receiver_arms`), a `defined` guard strips it
@@ -789,27 +779,6 @@ impl<K: Kinds> Ord for DefNames<K> {
 
 impl<K: Kinds> std::hash::Hash for DefNames<K> {
     fn hash<H: std::hash::Hasher>(&self, _: &mut H) {}
-}
-
-/// One slot of a value's head, by its place there: the part of a pass a
-/// read into the pass holds (`Value::Pending::part`). The pass
-/// closes over the part by reading the same slot of its answer
-/// (`Graph::expand_node`).
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub enum Read {
-    Key(String),
-    RestKey,
-    RestValue,
-    Slot(ListForm, SlotAt),
-}
-
-/// A slot's place in a list's layout, counted inside its own region; a
-/// rest or suffix slot with the length of the region it was read in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub enum SlotAt {
-    Prefix(u32),
-    Rest { at: u32, of: u32 },
-    Suffix { at: u32, of: u32 },
 }
 
 /// A shape of the enclosing [`Recursion`], by its place in `defs`.

@@ -3,8 +3,8 @@
 //! equation term over the system's unknowns. The inverse of `readback`,
 //! with no text in between.
 
-use super::{Held, Kinds, ParametricType, Read, Value};
-use crate::solver::graph::{Guard, PStep, SlotAt, Slot, Step, Store, N};
+use super::{Held, Kinds, ParametricType, Value};
+use crate::solver::graph::{Guard, PStep, Slot, Step, Store, N};
 use crate::solver::shared::{NodeMark, Shared};
 use crate::solver::term::{self, Term, T};
 use crate::util::stack::with_stack_headroom;
@@ -15,13 +15,9 @@ use std::sync::Arc;
 type SharedSeq<K> = Shared<Held<K>>;
 type SharedKeys<K> = super::SharedKeys<K>;
 
-/// Why a value has no term: a hold carrying its copy (`so_far`), or a pass
-/// the system does not solve.
+/// A value has no term: it holds this pass, which the system does not solve.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Unlowered {
-    Copy,
-    Foreign(u32),
-}
+pub struct Unlowered(pub u32);
 
 /// A system's equation as a value: the solver's term with each closed part
 /// held as the engine's value. It keys the system memo (two systems that
@@ -317,24 +313,15 @@ impl<'a, K: Kinds> Keyer<'a, K> {
         })
     }
 
-    /// A hold of a pass: its unknown, read through the part it holds.
+    /// A hold of a pass: its unknown.
     pub fn hold(&mut self, t: &Value<K>) -> Result<KTerm<K>, Unlowered> {
-        let Value::Pending { pass, so_far, part } = t else { unreachable!("a hold is a Pending") };
+        let Value::Pending { pass } = t else { unreachable!("a hold is a Pending") };
         let x = self.unknowns.get(pass).copied();
         if x.is_none() && self.free {
             return Ok(KTerm::Value(t.clone()));
         }
-        // A reader's copy is the pass as far as it was solved when read:
-        // below the pass's solution, so in a system that solves the pass
-        // it is the pass itself.
-        if so_far.is_some() && !self.free {
-            return Err(Unlowered::Copy);
-        }
-        let x = x.ok_or(Unlowered::Foreign(*pass))?;
-        Ok(match part.is_empty() {
-            true => KTerm::X(x),
-            false => KTerm::Read(Box::new(KTerm::X(x)), part.iter().map(read_step).collect()),
-        })
+        let x = x.ok_or(Unlowered(*pass))?;
+        Ok(KTerm::X(x))
     }
 
     /// The recursion `r`, which holds a pass, as the unknown its root is:
@@ -886,22 +873,6 @@ fn held_parts<K: Kinds>(h: &Held<K>) -> (bool, &Value<K>) {
     }
 }
 
-fn read_step(r: &Read) -> Step {
-    match r {
-        Read::Key(k) => Step::EKey(k.clone()),
-        Read::RestKey => Step::ERestKey,
-        Read::RestValue => Step::ERestValue,
-        Read::Slot(form, at) => Step::ESlot(
-            u8::from(*form),
-            match *at {
-                super::SlotAt::Prefix(i) => SlotAt::Prefix(i),
-                super::SlotAt::Rest { at, of } => SlotAt::Rest { at, of },
-                super::SlotAt::Suffix { at, of } => SlotAt::Suffix { at, of },
-            },
-        ),
-    }
-}
-
 /// The variants that are their name alone.
 fn unit_name<K: Kinds>(t: &Value<K>) -> Option<&'static str> {
     use Value as I;
@@ -980,7 +951,7 @@ pub fn dispatched_as<'a, K: Kinds>(t: &'a Value<K>, f: &mut dyn FnMut(Dispatched
         I::Union(arms) => arms.iter().for_each(|a| dispatched_as(a, f, named)),
         // Every def, not the root alone: an arm may stand as another def.
         I::Rec(r) => r.defs().iter().for_each(|d| dispatched_as(d, f, named)),
-        I::Pending { pass, .. } => named(*pass),
+        I::Pending { pass } => named(*pass),
         I::HashWithKeys { .. } | I::Sequence(_) | I::RecVar(_) => {}
         t if unit_name(t).is_some() => {}
         t => f(Dispatched::Atom(t)),
@@ -995,10 +966,8 @@ pub fn opaque_text<K: Kinds>(t: &Value<K>) -> Option<String> {
     use crate::solver::ty;
     // A union of unknowns is lowered and sorted arm by arm, so a bare name is
     // spelled without the trip through its tree.
-    if let Value::Pending { pass, so_far: None, part } = t {
-        if part.is_empty() {
-            return Some(format!("{{\"Pending\":{{\"part\":[],\"pass\":{pass},\"so_far\":null}}}}"));
-        }
+    if let Value::Pending { pass } = t {
+        return Some(format!("{{\"Pending\":{{\"pass\":{pass}}}}}"));
     }
     serde_json::to_value(t).ok().and_then(|v| ty::expand_shared(&v).ok()).map(|v| v.to_string())
 }

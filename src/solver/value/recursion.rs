@@ -15,8 +15,6 @@ use crate::solver::value as v;
 use crate::solver::HashMap;
 use std::collections::BTreeMap;
 
-
-
 /// Add `name` to `names`, a shape's names by their text: one text is one
 /// name however many sites said it, and keeps a site only while they agree
 /// — the text a label writes never depends on which site was seen first.
@@ -28,159 +26,45 @@ fn add_name<K: Kinds>(names: &mut Vec<v::DefName<K>>, name: &v::DefName<K>) {
     }
 }
 
-
-impl Read {
-    /// What the slot holds in `t`, over each value `t` may be. A value
-    /// that has grown since the slot was read may hold it elsewhere: a key
-    /// in its rest, a list slot wherever its layout merged it.
-    fn of<K: Kinds>(&self, t: &Value<K>, order: &dyn TypeOrder) -> Option<Value<K>> {
-        use Value as T;
-        let value = |h: &v::Held<K>| h.open().into_owned();
-        match (t, self) {
-            (T::Union(arms), _) => {
-                let read: Vec<Value<K>> = arms.iter().filter_map(|a| self.of(a, order)).collect();
-                super::join::join_all(&read, order)
-            }
-            (T::Optional(t) | T::Open(t) | T::Hopefully(t), _) => self.of(t, order),
-            (T::HashWithKeys { keys, rest, .. }, Read::Key(k)) => match keys.iter().find(|(name, _)| name == k) {
-                Some((_, v)) => v.as_ref().map(value),
-                None => rest.as_ref().map(|r| value(&r.value)),
-            },
-            (T::HashWithKeys { rest, .. }, Read::RestKey) => rest.as_ref().map(|r| value(&r.key)),
-            (T::HashWithKeys { rest, .. }, Read::RestValue) => rest.as_ref().map(|r| value(&r.value)),
-            (T::Sequence(seq), Read::Slot(form, at)) if seq.form == *form => seq.slot_at(*at, order),
-            _ => None,
-        }
-    }
-}
-
-/// What the chase of one open pass has asked of the pass's value: whether
-/// its answer is an equation the solver can take (`round_opaque`).
-#[derive(Default)]
-struct Asked {
-    /// A read found the pass with no value yet, and read nothing known: a
-    /// round that hands one out answers otherwise.
-    unsolved: bool,
-}
-
 thread_local! {
-    static ASKED: std::cell::RefCell<HashMap<u32, Asked>> = std::cell::RefCell::new(HashMap::default());
-    static ROUNDS_BEGUN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Each open pass, and whether a read found it with no value yet and read
+    /// nothing known: then its answer is no equation the solver can take
+    /// (`pass_opaque`).
+    static UNSOLVED: std::cell::RefCell<HashMap<u32, bool>> = std::cell::RefCell::new(HashMap::default());
 }
 
-/// A round of `pass` begins: what is asked of its value is logged from
-/// here. Answers the round's mark, which `round_asked` takes back.
-pub fn round_begins(pass: u32) -> u64 {
-    let round = ROUNDS_BEGUN.with(|r| {
-        r.set(r.get() + 1);
-        r.get()
-    });
-    ASKED.with(|a| a.borrow_mut().insert(pass, Asked::default()));
-    round
+/// The chase of `pass` begins: what is asked of its value is logged from
+/// here.
+pub fn pass_begins(pass: u32) {
+    UNSOLVED.with(|a| a.borrow_mut().insert(pass, false));
 }
 
 /// `pass` has closed: nothing asks of it again.
 pub fn pass_ends(pass: u32) {
-    ASKED.with(|a| a.borrow_mut().remove(&pass));
-}
-
-fn asked(pass: u32, note: impl FnOnce(&mut Asked)) {
-    ASKED.with(|a| {
-        if let Some(asked) = a.borrow_mut().get_mut(&pass) {
-            note(asked);
-        }
-    });
+    UNSOLVED.with(|a| a.borrow_mut().remove(&pass));
 }
 
 /// A read of `pass` that found it with no value yet, counted by the read that met the name (`site`).
 pub fn asked_unsolved_at(pass: u32, site: &str) {
     crate::util::ghost_stats::count(&format!("solver.unsolved.{site}"));
-    asked(pass, |a| a.unsolved = true);
+    UNSOLVED.with(|a| {
+        if let Some(unsolved) = a.borrow_mut().get_mut(&pass) {
+            *unsolved = true;
+        }
+    });
 }
 
-/// Why the round marked `round` of `pass` is no equation the solver can
-/// take whole: a reader found the pass with no value and read nothing
-/// (an operation with no term). `None`: every operation on the
-/// pass's name is in the answer as a term.
-pub fn round_opaque(pass: u32, round: u64) -> Option<&'static str> {
-    ASKED.with(|a| {
-        let a = a.borrow();
-        let Some(asked) = a.get(&pass) else {
-            return Some("log_gone");
-        };
-        // A later round of the same pass (a loop head's rounds) logs over
-        // the first: the log is of the chase that made the value at hand.
-        let _ = round;
-        match () {
-            _ if asked.unsolved => Some("unsolved"),
-            _ => None,
-        }
+/// Why the chase of `pass` is no equation the solver can take whole: a
+/// reader found the pass with no value and read nothing (an operation with
+/// no term). `None`: every operation on the pass's name is in the answer as
+/// a term.
+pub fn pass_opaque(pass: u32) -> Option<&'static str> {
+    UNSOLVED.with(|a| match a.borrow().get(&pass) {
+        None => Some("no_log"),
+        Some(true) => Some("unsolved"),
+        Some(false) => None,
     })
 }
-
-impl<K: Kinds> Value<K> {
-    /// This value, the answer so far of `pass` (or the part of it `part`
-    /// reads), as a read into the pass sees it: its head, each slot that
-    /// holds a shape held as that slot of the pass. What the reader does
-    /// with a slot (copies it out, holds it deeper, spreads it into a
-    /// list) is then done to a part of the pass, which the pass closes
-    /// over; a bare copy would be held a level deeper every pass, and no
-    /// two passes would agree. A slot's copy is opened the same way when
-    /// it is read in turn.
-    fn opened_as(&self, pass: u32, part: &[Read]) -> Value<K> {
-        self.opened(pass, part, true)
-    }
-
-    fn opened(&self, pass: u32, part: &[Read], copies: bool) -> Value<K> {
-        use Value as T;
-        fn shaped<K: Kinds>(t: &Value<K>) -> bool {
-            match t {
-                T::HashWithKeys { .. } | T::Sequence(_) => true,
-                T::Union(arms) => arms.iter().any(shaped),
-                T::Optional(t) | T::Open(t) | T::Hopefully(t) => shaped(t),
-                _ => false,
-            }
-        }
-        let named = |h: &v::Held<K>, read: Read| -> v::Held<K> {
-            let copy = h.open();
-            if !shaped(&copy) {
-                return h.clone();
-            }
-            let part = part.iter().cloned().chain([read]).collect();
-            v::Held::new(T::Pending { pass, so_far: copies.then(|| Box::new(copy.into_owned())), part }).hoped(h.is_hoped())
-        };
-        match self {
-            T::HashWithKeys { keys, rest, form } => T::HashWithKeys {
-                keys: keys.iter().map(|(k, v)| (k.clone(), v.as_ref().map(|h| named(h, Read::Key(k.clone()))))).collect(),
-                rest: rest.as_ref().map(|r| v::KeyRest { key: named(&r.key, Read::RestKey), value: named(&r.value, Read::RestValue) }),
-                form: *form,
-            },
-            T::Sequence(seq) => {
-                let (p, r, x) = seq.layout();
-                let slots: Vec<v::Held<K>> = seq
-                    .slots()
-                    .iter()
-                    .enumerate()
-                    .map(|(i, h)| {
-                        let at = match i {
-                            i if i < p => SlotAt::Prefix(i as u32),
-                            i if i < p + r => SlotAt::Rest { at: (i - p) as u32, of: r as u32 },
-                            i => SlotAt::Suffix { at: (i - p - r) as u32, of: x as u32 },
-                        };
-                        named(h, Read::Slot(seq.form, at))
-                    })
-                    .collect();
-                seq.with_slots(slots.into())
-            }
-            T::Union(arms) => T::union_of(arms.iter().map(|a| a.opened(pass, part, copies)).collect()),
-            T::Optional(t) => T::Optional(Box::new(t.opened(pass, part, copies))),
-            T::Open(t) => T::Open(Box::new(t.opened(pass, part, copies))),
-            T::Hopefully(t) => T::Hopefully(Box::new(t.opened(pass, part, copies))),
-            t => t.clone(),
-        }
-    }
-}
-
 
 impl<K: Kinds> v::Recursion<K> {
     pub(crate) fn defs(&self) -> &Shared<Value<K>> {
@@ -335,32 +219,29 @@ impl<K: Kinds> Value<K> {
         passes
     }
 
-    /// What a read into this value reads: a pass's value as far as the pass
-    /// has solved it, beside whatever else the value may be; any other
-    /// value as it is. A pass not yet solved at all reads as nothing known.
-    pub fn so_far(&self, order: &dyn TypeOrder) -> std::borrow::Cow<'_, Value<K>> {
+    /// What a read into this value reads: anything where it is a pass still
+    /// being solved, beside whatever else the value may be; any other value
+    /// as it is.
+    pub fn top_where_unsolved(&self, order: &dyn TypeOrder) -> std::borrow::Cow<'_, Value<K>> {
         use std::borrow::Cow;
         match self {
-            Value::Pending { pass, so_far: Some(t), part } => {
-                Cow::Owned(t.opened_as(*pass, part))
-            }
-            Value::Pending { pass, so_far: None, .. } => {
-                asked_unsolved_at(*pass, "so_far");
+            Value::Pending { pass } => {
+                asked_unsolved_at(*pass, "read_as_top");
                 Cow::Owned(Value::Unknown)
             }
             Value::Union(arms) if arms.iter().any(Value::is_pending) => {
-                let read: Vec<Value<K>> = arms.iter().map(|a| a.so_far(order).into_owned()).collect();
+                let read: Vec<Value<K>> = arms.iter().map(|a| a.top_where_unsolved(order).into_owned()).collect();
                 Cow::Owned(super::join::join_all(&read, order).unwrap_or(Value::Unknown))
             }
-            Value::Optional(inner) => match inner.so_far(order) {
+            Value::Optional(inner) => match inner.top_where_unsolved(order) {
                 Cow::Owned(t) => Cow::Owned(super::join::join(&t, &Value::Undef, order)),
                 Cow::Borrowed(_) => Cow::Borrowed(self),
             },
-            Value::Open(inner) => match inner.so_far(order) {
+            Value::Open(inner) => match inner.top_where_unsolved(order) {
                 Cow::Owned(t) => Cow::Owned(super::join::join(&t, &Value::Unknown, order)),
                 Cow::Borrowed(_) => Cow::Borrowed(self),
             },
-            Value::Hopefully(inner) => match inner.so_far(order) {
+            Value::Hopefully(inner) => match inner.top_where_unsolved(order) {
                 Cow::Owned(t) => Cow::Owned(Value::hoped(t)),
                 Cow::Borrowed(_) => Cow::Borrowed(self),
             },
@@ -368,19 +249,14 @@ impl<K: Kinds> Value<K> {
         }
     }
 
-    /// What a write can grow this value from: a pass as far as it is
-    /// solved, and a pass not solved at all as no value standing there.
-    /// `None` when nothing stands.
+    /// What a write can grow this value from: a pass the solver does not
+    /// hold is no value standing there. `None` when nothing stands.
     pub fn standing(self, order: &dyn TypeOrder) -> Option<Value<K>> {
         match self {
-            // A pass solved inside another stands on what the outer one holds so far.
-            Value::Pending { pass, so_far: Some(t), part } => {
-                t.opened_as(pass, &part).standing(order)
-            }
             // A name the solver holds stands for itself: what a write does
             // to it is an operation on the unknown (an aux).
-            Value::Pending { pass, so_far: None, ref part } if part.is_empty() && K::solver_holds(pass) => Some(self),
-            Value::Pending { pass, so_far: None, .. } => {
+            Value::Pending { pass } if K::solver_holds(pass) => Some(self),
+            Value::Pending { pass } => {
                 asked_unsolved_at(pass, "standing");
                 None
             }
@@ -392,18 +268,14 @@ impl<K: Kinds> Value<K> {
         }
     }
 
-    /// The passes among the values this may be, each by its name alone:
-    /// what a value grown from [`Self::standing`] still may be. The grown
-    /// shape holds a copy of each pass's answer so far, and a copy says
-    /// nothing of the pass: without the name beside it, the next pass holds
-    /// that copy one level deeper and no two passes agree. A name the
-    /// solver holds stands as itself ([`Self::standing`]): the write is an
-    /// operation on it, so the name is not beside the grown shape too (it
-    /// would read the place as maybe never written).
+    /// The passes among the values this may be that [`Self::standing`] left
+    /// out: what a value grown from it still may be. A name the solver holds
+    /// stands as itself: the write is an operation on it, so the name is not
+    /// beside the grown shape too (it would read the place as maybe never
+    /// written).
     pub fn passes_standing(&self) -> Option<Value<K>> {
         let named = |t: &Value<K>| match t {
-            Value::Pending { pass, so_far: None, part } if part.is_empty() && K::solver_holds(*pass) => None,
-            Value::Pending { pass, part, .. } => Some(Value::Pending { pass: *pass, so_far: None, part: part.clone() }),
+            Value::Pending { pass } if !K::solver_holds(*pass) => Some(t.clone()),
             _ => None,
         };
         match self {
@@ -421,50 +293,24 @@ impl<K: Kinds> Value<K> {
         }
     }
 
-    /// A frame still being solved, held by name with no copy of its value:
-    /// what an operation on it must leave to the solver.
-    pub fn is_unsolved_name(&self) -> bool {
-        matches!(self, Value::Pending { so_far: None, part, .. } if part.is_empty())
-    }
-
-    /// [`Self::so_far`], owned.
-    pub fn into_so_far(self, order: &dyn TypeOrder) -> Value<K> {
-        match self.so_far(order) {
+    /// [`Self::top_where_unsolved`], owned.
+    pub fn into_top_where_unsolved(self, order: &dyn TypeOrder) -> Value<K> {
+        match self.top_where_unsolved(order) {
             std::borrow::Cow::Owned(t) => t,
             std::borrow::Cow::Borrowed(_) => self,
         }
     }
 
-    /// The value of the pass `pass`, as far as it is solved (`so_far`): what
-    /// the pass hands the cycle that comes back round to it. What holds it
-    /// holds the pass by name; what reads into it reads `so_far`.
-    pub fn pending(pass: u32, so_far: Option<Value<K>>) -> Value<K> {
-        Value::Pending { pass, so_far: so_far.map(Box::new), part: Vec::new() }
-    }
-
-    /// This value, an answer made while `pass` held another value, as it
-    /// is made while the pass holds `so_far`, where what was asked of the
-    /// two is the same (`round_asked`): each whole hold of the pass with
-    /// its value carries this one.
-    pub fn reseeded(&self, pass: u32, so_far: &Value<K>, order: &dyn TypeOrder) -> Value<K> {
-        self.rewrite(
-            order,
-            &mut |t| match t {
-                Value::Pending { pass: p, so_far: Some(_), part } if *p == pass && part.is_empty() => {
-                    Some(Value::pending(pass, Some(so_far.clone())))
-                }
-                _ => None,
-            },
-            &mut |_| None,
-        )
-        .unwrap_or_else(|| self.clone())
+    /// The value of the pass `pass`, by its name.
+    pub fn pending(pass: u32) -> Value<K> {
+        Value::Pending { pass }
     }
 
     /// This value without the pass `pass` among the values it may be: a
     /// pass's own answer says nothing of itself (`μN. A | N` is `μN. A`).
     /// `None` when it was only that.
     pub fn without_pass(&self, pass: u32) -> Option<Value<K>> {
-        let own = |t: &Value<K>| matches!(t, Value::Pending { pass: p, part, .. } if *p == pass && part.is_empty());
+        let own = |t: &Value<K>| matches!(t, Value::Pending { pass: p } if *p == pass);
         match self {
             t if own(t) => None,
             Value::Union(arms) if arms.iter().any(own) => {
@@ -490,37 +336,6 @@ impl<K: Kinds> Value<K> {
         }
     }
 
-    /// A value about to be held: a pass among the values it may be is held
-    /// by name, not as the pass has solved it so far. A part of one keeps
-    /// its copy (`InferredType::Pending`).
-    fn held(self) -> Value<K> {
-        fn seeded<K: Kinds>(t: &Value<K>) -> bool {
-            match t {
-                Value::Pending { so_far, part, .. } => so_far.is_some() && part.is_empty(),
-                Value::Union(arms) => arms.iter().any(seeded),
-                Value::Optional(t) | Value::Open(t) | Value::Hopefully(t) => {
-                    seeded(t)
-                }
-                _ => false,
-            }
-        }
-        if !seeded(&self) {
-            return self;
-        }
-        match self {
-            Value::Pending { pass, part, .. } if part.is_empty() => Value::Pending { pass, so_far: None, part },
-            Value::Union(arms) => {
-                let mut arms: Vec<Value<K>> = arms.0.into_iter().map(Value::held).collect();
-                arms.sort();
-                arms.dedup();
-                Value::union_of(arms)
-            }
-            Value::Optional(t) => Value::Optional(Box::new(t.held())),
-            Value::Open(t) => Value::Open(Box::new(t.held())),
-            Value::Hopefully(t) => Value::Hopefully(Box::new(t.held())),
-            t => t,
-        }
-    }
 }
 
 /// `value` as a slot holds it. Its own slots are canonical already, so the
@@ -529,7 +344,6 @@ impl<K: Kinds> Value<K> {
 /// by the same recursion. Only a recursion held directly can be that: a
 /// value on a cycle is held as its recursion wherever it is held.
 pub(super) fn fold<K: Kinds>(value: Value<K>) -> v::Held<K> {
-    let value = value.held();
     let mut found = None;
     value.for_each_slot(&mut |s| {
         if found.is_some() {
@@ -576,7 +390,7 @@ const PAIR: u32 = NODE | 1 << 30;
 /// The value of a pass that answered nothing, as a node of the graph: no
 /// value at all, which no slot holds and no join gains from.
 fn nothing<K: Kinds>() -> Value<K> {
-    Value::Pending { pass: u32::MAX, so_far: None, part: Vec::new() }
+    Value::Pending { pass: u32::MAX }
 }
 
 fn placeholder<K: Kinds>(pass: u32) -> v::Held<K> {
@@ -584,7 +398,7 @@ fn placeholder<K: Kinds>(pass: u32) -> v::Held<K> {
 }
 
 fn placeholder_value<K: Kinds>(pass: u32) -> Value<K> {
-    Value::Pending { pass, so_far: None, part: Vec::new() }
+    Value::Pending { pass }
 }
 
 fn placeholder_of<K: Kinds>(s: &v::Held<K>) -> Option<u32> {
@@ -598,7 +412,7 @@ pub(super) fn is_placeholder<K: Kinds>(t: &Value<K>) -> bool {
 
 fn placeholder_in<K: Kinds>(t: &Value<K>) -> Option<u32> {
     match t {
-        Value::Pending { pass, .. } if pass & NODE != 0 && *pass != u32::MAX => Some(*pass),
+        Value::Pending { pass } if pass & NODE != 0 && *pass != u32::MAX => Some(*pass),
         _ => None,
     }
 }
@@ -607,19 +421,7 @@ fn placeholder_in<K: Kinds>(t: &Value<K>) -> Option<u32> {
 /// the slots it reads (`Graph::expand_node`), and their join is a node of
 /// the graph, as it is where two slots join (`join_held`). `None` outside
 /// a skeleton join, or for any other pair.
-pub(super) fn join_placeholders<K: Kinds>(a: &Value<K>, b: &Value<K>, order: &dyn TypeOrder) -> Option<Value<K>> {
-    // One part of one pass, copied twice, is that part with either copy.
-    if let (
-        Value::Pending { pass, so_far: Some(x), part },
-        Value::Pending { pass: other, so_far: Some(y), part: other_part },
-    ) = (a, b)
-    {
-        return (pass == other && part == other_part && !part.is_empty()).then(|| Value::Pending {
-            pass: *pass,
-            so_far: Some(Box::new(super::join::join(x, y, order))),
-            part: part.clone(),
-        });
-    }
+pub(super) fn join_placeholders<K: Kinds>(a: &Value<K>, b: &Value<K>) -> Option<Value<K>> {
     let (a, b) = (placeholder_in(a)?, placeholder_in(b)?);
     with_pairs::<K, _>(|pairs| {
         let mut pairs = pairs.borrow_mut();
@@ -872,49 +674,6 @@ enum Source<K: Kinds> {
     Def(Shared<Value<K>>, u32),
     /// The join of other nodes.
     Join(Vec<usize>),
-    /// What a read takes from a node.
-    Read(usize, Read),
-}
-
-/// The copies the readers of one part took, joined, and the copies that
-/// join was found to leave as it stood. A slot that holds a copy is met
-/// once per path to it, and joining two whole values is the dearest step a
-/// graph takes: a copy that changed nothing changes nothing again while the
-/// join stands, so it is joined in once. Found by making the join, never
-/// assumed, since a join does not always absorb what went into it; and
-/// compared as written, since equality leaves a recursion's names out and
-/// the join may carry them over.
-struct Copies<K: Kinds> {
-    joined: Value<K>,
-    /// `joined` as written, once a copy has been compared against it.
-    written: Option<Vec<u8>>,
-    absorbed: Vec<Vec<u8>>,
-}
-
-impl<K: Kinds> Copies<K> {
-    fn of(copy: &Value<K>) -> Copies<K> {
-        Copies { joined: copy.clone(), written: None, absorbed: Vec::new() }
-    }
-
-    fn take(&mut self, copy: &Value<K>, order: &dyn TypeOrder) {
-        // The join of a value with itself is that value, as it stands.
-        if self.joined == *copy {
-            return;
-        }
-        let copy_written = bincode::serialize(copy).ok();
-        if copy_written.as_ref().is_some_and(|c| self.absorbed.contains(c)) {
-            return;
-        }
-        let joined = super::join::join(&self.joined, copy, order);
-        if self.written.is_none() {
-            self.written = bincode::serialize(&self.joined).ok();
-        }
-        let now = bincode::serialize(&joined).ok();
-        match (copy_written, &now) {
-            (Some(copy), Some(_)) if now == self.written => self.absorbed.push(copy),
-            _ => *self = Copies { joined, written: now, absorbed: Vec::new() },
-        }
-    }
 }
 
 struct Node<K: Kinds> {
@@ -956,9 +715,6 @@ struct Graph<'o, 't, K: Kinds> {
     same_as: HashMap<usize, Shared<Value<K>>>,
     written: HashMap<Vec<u8>, Shared<Value<K>>>,
     joins: HashMap<Vec<usize>, usize>,
-    reads: HashMap<(usize, Read), usize>,
-    /// What each read's reader took, as far as its pass was solved then.
-    copies: HashMap<usize, Copies<K>>,
     /// Every value a skeleton was made of. `terms` knows a slot by where
     /// its term lies, and a copy's rest slots lie in the copy: freed, the
     /// next value to lie there would be taken for the same node.
@@ -1002,8 +758,6 @@ impl<'o, 't, K: Kinds> Graph<'o, 't, K> {
             same_as: Default::default(),
             written: Default::default(),
             joins: Default::default(),
-            reads: Default::default(),
-            copies: Default::default(),
             kept: Vec::new(),
             env: Default::default(),
             recursive: Default::default(),
@@ -1131,34 +885,14 @@ impl<'o, 't, K: Kinds> Graph<'o, 't, K> {
         self.env.contains_key(&pass) || (pass & NODE != 0 && pass != u32::MAX)
     }
 
-    /// The node a name leads to: the closing pass's value, or the part of
-    /// it the name's reads take. The reader's copy is not that part's
-    /// value: joined in, each pass's answer would hold the one before.
+    /// The node a name leads to: the closing pass's value, or the slot's.
     fn closing(&mut self, t: &Value<K>) -> Option<usize> {
-        let Value::Pending { pass, part, so_far } = t else { return None };
+        let Value::Pending { pass } = t else { return None };
         if let Some(p) = placeholder_in(t) {
             debug_assert!(p & PAIR != PAIR, "a pair is made a node before it is read as one");
             return Some((p & !NODE) as usize);
         }
-        let mut node = *self.env.get(pass)?;
-        for read in part {
-            node = self.read_node(node, read);
-        }
-        if let (false, Some(copy)) = (part.is_empty(), so_far) {
-            let order = self.order;
-            self.copies.entry(node).and_modify(|held| held.take(copy, order)).or_insert_with(|| Copies::of(copy));
-        }
-        Some(node)
-    }
-
-    fn read_node(&mut self, of: usize, read: &Read) -> usize {
-        let key = (of, read.clone());
-        if let Some(&id) = self.reads.get(&key) {
-            return id;
-        }
-        let id = self.push(Source::Read(of, read.clone()));
-        self.reads.insert(key, id);
-        id
+        self.env.get(pass).copied()
     }
 
     /// Does `v` hold a recursion, or a pass being closed over, at any depth?
@@ -1170,9 +904,7 @@ impl<'o, 't, K: Kinds> Graph<'o, 't, K> {
         use Value as T;
         match v {
             T::Rec(_) | T::RecVar(_) => true,
-            T::Pending { pass, so_far, .. } => {
-                self.closes(*pass) || so_far.as_deref().is_some_and(|t| self.is_recursive(t))
-            }
+            T::Pending { pass } => self.closes(*pass),
             T::HashWithKeys { keys, rest, .. } => {
                 if rest.as_ref().is_some_and(|r| self.is_recursive(r.key.term()) || self.is_recursive(r.value.term())) {
                     return true;
@@ -1243,7 +975,7 @@ impl<'o, 't, K: Kinds> Graph<'o, 't, K> {
     fn closes_in_head(&self, v: &Value<K>) -> bool {
         use Value as T;
         match v {
-            T::Pending { pass, .. } => self.closes(*pass),
+            T::Pending { pass } => self.closes(*pass),
             T::Union(arms) => arms.iter().any(|a| self.closes_in_head(a)),
             T::Optional(t) | T::Open(t) | T::Hopefully(t) => self.closes_in_head(t),
             T::Branded { base, .. } => self.closes_in_head(base),
@@ -1319,29 +1051,9 @@ impl<'o, 't, K: Kinds> Graph<'o, 't, K> {
         let (skel, atom) = match source {
             Source::Term(v, ctx) => self.expand_term(v, ctx),
             Source::Def(..) => unreachable!("read as its term above"),
-            // The read the reader made of the answer so far, made of the
-            // answer: its slots are this graph's nodes, so what it answers
-            // is a term over them.
-            Source::Read(of, read) => {
-                debug_assert!(!self.waits(id), "a part that waits on a head is not read before the head is made");
-                self.expand(of);
-                let read_of = self.open_skel(of).and_then(|skel| {
-                    let order = self.order;
-                    let outer = with_pairs::<K, _>(|p| p.replace(Some(Vec::new())));
-                    let got = read.of(&skel, order);
-                    let pairs = with_pairs::<K, _>(|p| p.replace(outer)).expect("set above");
-                    Some(self.without_pairs(got?, &pairs))
-                });
-                match read_of {
-                    Some(v) => self.expand_term(v, None),
-                    None => (nothing(), false),
-                }
-            }
             Source::Join(members) => {
                 for &m in &members {
-                    if !self.waits(m) {
-                        self.expand(m);
-                    }
+                    self.expand(m);
                 }
                 if members.iter().all(|&m| self.nodes[m].atom) {
                     let values: Vec<Value<K>> = members.iter().filter_map(|&m| self.nodes[m].skel.clone()).collect();
@@ -1395,43 +1107,11 @@ impl<'o, 't, K: Kinds> Graph<'o, 't, K> {
         (self.join_skels(heads).unwrap_or_else(nothing), false)
     }
 
-    /// Is `id` a part of a head still being made, at any depth of reads?
-    /// It has nothing to read until that head is known.
-    fn waits(&self, id: usize) -> bool {
-        let mut at = id;
-        while let (None, Source::Read(of, _)) = (&self.nodes[at].skel, &self.nodes[at].source) {
-            if self.nodes[*of].expanding {
-                return true;
-            }
-            at = *of;
-        }
-        false
-    }
-
-    /// The head `id` adds to a value it is among the values of. A part of a
-    /// value that is itself among the values that value may be
-    /// (`$n = $n->{prev}` round a loop, `$n = $n->{a}{b}`) waits on the head
-    /// it adds to: there it is the reader's copy, and the pass runs again
-    /// while that grows. The part's own node is left to read the finished
-    /// head, so it is one value whichever of the two the walk came to
-    /// first. A node reached again through nothing but its own arms adds
-    /// nothing to itself.
+    /// The head `id` adds to a value it is among the values of. A node
+    /// reached again through nothing but its own arms adds nothing to itself.
     fn head_of(&mut self, id: usize) -> Option<Value<K>> {
-        if self.waits(id) {
-            return self.copy_skel(id);
-        }
         self.expand(id);
         self.open_skel(id)
-    }
-
-    /// The head of the copy the reader of `read` took. The copy is set
-    /// aside meanwhile: a copy that leads back to its own read adds
-    /// nothing to itself.
-    fn copy_skel(&mut self, read: usize) -> Option<Value<K>> {
-        let copy = self.copies.remove(&read)?;
-        let (skel, atom) = self.expand_term(copy.joined.clone(), None);
-        self.copies.insert(read, copy);
-        (skel != nothing()).then(|| if atom { self.skeleton_of(skel, None) } else { skel })
     }
 
     /// `v` with each join of two nodes a skeleton join asked for the node

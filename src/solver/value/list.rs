@@ -113,26 +113,6 @@ impl<K: Kinds> v::Seq<K> {
             ListValues::Any
         }
     }
-
-    /// The value a read of the slot at `at` gives, where `at` was a place
-    /// in a list this one has since grown from: a place that no longer
-    /// stands alone reads every slot it may have merged into.
-    pub(super) fn slot_at(&self, at: super::SlotAt, order: &dyn TypeOrder) -> Option<Value<K>> {
-        use super::SlotAt;
-        let (p, r, x) = (self.prefix(), self.rest(), self.suffix());
-        let beyond = |from: &[v::Held<K>]| join_all(&from.iter().chain(x).map(value).collect::<Vec<_>>(), order);
-        match at {
-            SlotAt::Prefix(i) => match p.get(i as usize) {
-                Some(h) => Some(value(h)),
-                None => beyond(r),
-            },
-            SlotAt::Rest { at, of } if r.len() == of as usize => Some(value(&r[at as usize])),
-            SlotAt::Rest { .. } => join_all(&r.iter().map(value).collect::<Vec<_>>(), order),
-            SlotAt::Suffix { at, of } if x.len() == of as usize => Some(value(&x[at as usize])),
-            SlotAt::Suffix { .. } => beyond(r),
-        }
-    }
-
 }
 
 impl<K: Kinds> Value<K> {
@@ -158,15 +138,6 @@ impl<K: Kinds> Value<K> {
                     v::Seq::new(Vec::new(), pair.to_vec(), Vec::new(), ListForm::Values)
                 })
             }
-            // A spread reads the list, and a read into a pass still being
-            // solved reads it as far as it is solved: a pass among the
-            // values this may be gives the values it has so far, and one
-            // not solved at all any number of values, as its other reads
-            // read it top (`so_far`). Taken for one value, the list's
-            // values would be held in a slot by the pass's name; taken for
-            // none, the read would depend on whether an earlier query had
-            // solved the pass.
-            Value::Pending { so_far: Some(_), .. } => self.so_far(order).spread(order),
             // a list that may be absent gives no values there; one that may be
             // undef gives that one value (`@{undef}`, which gives none, is
             // `dereferenced`'s)
@@ -191,7 +162,10 @@ impl<K: Kinds> Value<K> {
                     _ => any,
                 })
             }
-            Value::Pending { pass, so_far: None, .. } => {
+            // A pass still being solved gives any number of values, as its
+            // other reads read it top (`top_where_unsolved`). Taken for one
+            // value, the list's would be held in a slot by the pass's name.
+            Value::Pending { pass } => {
                 super::recursion::asked_unsolved_at(*pass, "spread");
                 Some(v::Seq::new(Vec::new(), vec![v::Held::new(Value::Unknown)], Vec::new(), ListForm::Values))
             }
@@ -227,7 +201,7 @@ impl<K: Kinds> Value<K> {
     /// Whether this is, or has as an arm, a value the solver holds bare
     /// by name: how many values it gives is known only once it is solved.
     pub(crate) fn holds_solver_name(&self) -> bool {
-        let held = |a: &Value<K>| matches!(a, Value::Pending { pass, so_far: None, part } if part.is_empty() && K::solver_holds(*pass));
+        let held = |a: &Value<K>| matches!(a, Value::Pending { pass } if K::solver_holds(*pass));
         match self {
             Value::Union(arms) => arms.iter().any(held),
             Value::Optional(inner) | Value::Open(inner) | Value::Hopefully(inner) => inner.holds_solver_name(),
@@ -448,10 +422,7 @@ impl<K: Kinds> Value<K> {
             Value::Union(_) => self.join_over_arms(order, |a| Some(a.referenced(hash, order).unwrap_or_else(|| Self::bare_reference(hash)))),
             // A container never made has no reference taken to it.
             Value::Never => Some(Value::Never),
-            // A reference taken to a pass still being solved holds the
-            // container as far as it is solved, as a spread reads it.
-            Value::Pending { so_far: Some(_), .. } => self.so_far(order).referenced(hash, order),
-            Value::Pending { pass, so_far: None, .. } => {
+            Value::Pending { pass } => {
                 super::recursion::asked_unsolved_at(*pass, "referenced");
                 None
             }

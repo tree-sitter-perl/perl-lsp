@@ -73,7 +73,7 @@ fn weighed(arms: Vec<InferredType>) -> (InferredType, u64) {
 /// against its first copy alone.
 #[test]
 fn values_still_to_come_are_weighed_against_copies_alone() {
-    let calls = |n: u32| (0..n).map(|pass| InferredType::pending(pass, None));
+    let calls = |n: u32| (0..n).map(|pass| InferredType::pending(pass));
     let (joined, work) = weighed(calls(50).chain(calls(50)).chain([InferredType::String]).collect());
     assert_eq!(joined, Value::Union(v::UnionArms::unjoined(calls(50).chain([InferredType::String]).collect())));
     assert_eq!(work, 50);

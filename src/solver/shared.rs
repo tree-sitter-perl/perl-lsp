@@ -253,9 +253,6 @@ pub enum NodeMark {
     /// A union of more kinds than a join leaves (`focus::is_wide`), which
     /// the next join cuts though both its sides hold it.
     Wide,
-    /// A pass's hold that says more than its name: a part of its value, or
-    /// what it is so far.
-    PassPart,
     /// A key of the hash itself, none of one it holds, that is proven there:
     /// a join with a hash that lacks it leaves it maybe missing.
     Sure,
@@ -277,7 +274,6 @@ impl NodeMark {
             NodeMark::Wide => (4096, 8192),
             NodeMark::Sure => (16384, 32768),
             NodeMark::Loops => (65536, 131072),
-            NodeMark::PassPart => (262144, 524288),
         }
     }
 }

@@ -1035,7 +1035,7 @@ fn fuzz_a_list_of_wider_entries_is_wider() {
 fn a_name_filled_in_inside_a_recursion_joins_as_if_it_had_been_there() {
     use InferredType as T;
     let order: &dyn TypeOrder = &Classes;
-    let (hole, me) = (T::pending(77, None), T::pending(78, None));
+    let (hole, me) = (T::pending(77), T::pending(78));
     let class = |s: &str| T::ClassName(s.into());
     let list = |rest: Vec<T>| T::Sequence(Seq::new(vec![], rest.into_iter().map(Held::new).collect(), vec![], ListForm::Ref));
     let hash = |keys: Vec<(&str, T)>| T::HashWithKeys {
@@ -1046,7 +1046,7 @@ fn a_name_filled_in_inside_a_recursion_joins_as_if_it_had_been_there() {
     let at = crate::model::file_analysis::Span { start: Default::default(), end: Default::default() };
     let named = |c: &str| T::RefTagOf { subject: None, site: at, via: crate::model::file_analysis::RefTagFn::Ref, of: None, names: Some(Box::new(class(c))) };
     let close = |t: T| crate::model::file_analysis::close_pass(78, Some(&t), &[], &Default::default(), order).value.expect("a value");
-    let filled = |t: T, v: &T| t.rewrite(order, &mut |_| None, &mut |n| matches!(n, T::Pending { pass: 77, .. }).then(|| v.clone())).expect("the name is there");
+    let filled = |t: T, v: &T| t.rewrite(order, &mut |_| None, &mut |n| matches!(n, T::Pending { pass: 77 }).then(|| v.clone())).expect("the name is there");
     let beside = |t: &T| hash(vec![("next", join(&me, &T::Undef, order)), ("is", t.clone())]);
     let within = |t: &T| hash(vec![("next", join(&join(&me, t, order), &T::Undef, order))]);
     for (arm, v, one) in [(class("B"), class("A"), "A"), (named("B"), class("B"), "B"), (list(vec![]), T::ArrayRef, "ArrayRef")] {

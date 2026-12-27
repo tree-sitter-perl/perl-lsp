@@ -417,7 +417,8 @@ pub enum Step {
     Elem,
     AnyKey,
     Deref,
-    /// The engine's `recursion::Read` (IR v1): a key, else the rest's value.
+    /// A read by place (IR v1, which the recorded systems are in): a key,
+    /// else the rest's value.
     EKey(String),
     /// What the hashes among the base's arms hold under a key, else their
     /// rest's value: what a write below the key goes by. It goes into a hash
@@ -425,7 +426,7 @@ pub enum Step {
     UnderKey(String),
     ERestKey,
     ERestValue,
-    /// A list slot of one form at a place in its layout (`Read::Slot`).
+    /// A list slot of one form at a place in its layout.
     ESlot(u8, SlotAt),
     /// A hop of an engine write (`dispatch.rs::WriteKey`, IR `extend`); a
     /// path holding one is laid by `write_val`.

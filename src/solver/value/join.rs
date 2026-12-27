@@ -164,17 +164,7 @@ impl<K: Kinds> v::Seq<K> {
     pub fn is_exact(&self) -> bool {
         self.rest == 0
     }
-
-    /// How the slots lie: prefix, rest group and suffix lengths. An exact
-    /// length is all prefix.
-    pub(super) fn layout(&self) -> (usize, usize, usize) {
-        match self.is_exact() {
-            true => (self.slots.len(), 0, 0),
-            false => (self.prefix().len(), self.rest as usize, self.suffix as usize),
-        }
-    }
 }
-
 
 impl<K: Kinds> v::KeyRest<K> {
     /// A rest nothing types: the key set is not all known.
@@ -389,12 +379,9 @@ impl<K: Kinds> HoldsMark for Value<K> {
             T::Sequence(seq) => seq.slots().name_passes(out),
             T::Parametric(v::ParametricType::Instance { args, .. }) => args.iter().for_each(|t| t.name_passes(out)),
             T::Union(arms) => arms.iter().for_each(|t| t.name_passes(out)),
-            T::Pending { pass, so_far, .. } => {
+            T::Pending { pass } => {
                 if !out.contains(pass) {
                     out.push(*pass);
-                }
-                if let Some(t) = so_far {
-                    t.name_passes(out);
                 }
             }
             T::Optional(t) | T::Open(t) | T::Hopefully(t) | T::TypeConstraintOf(Some(t)) => t.name_passes(out),
@@ -1247,7 +1234,7 @@ impl<K: Kinds> Value<K> {
         if matches!(self, Value::Never) {
             return self.clone();
         }
-        let value = self.so_far(order);
+        let value = self.top_where_unsolved(order);
         let arms = value.receiver_arms();
         let spelled: Vec<Value<K>> = arms
             .iter()
@@ -2099,9 +2086,6 @@ impl<K: Kinds> Place<K> {
         match t {
             // two nodes of a skeleton join, whichever they are
             _ if super::recursion::is_placeholder(t) => Place::Shape,
-            Value::Pending { pass, so_far: Some(_), part } if !part.is_empty() => {
-                Place::Alone(Value::Pending { pass: *pass, so_far: Some(Box::new(Value::Unknown)), part: part.clone() })
-            }
             Value::RefTagOf { names, .. } => Place::Tag(
                 names.as_ref().filter(|_| order.holds(Subsumption::ClassNameIsClass)).and_then(|c| c.class_name()).map(String::from),
             ),
@@ -2496,7 +2480,7 @@ fn join_precise<K: Kinds>(
     if a == b {
         return Some(a.clone());
     }
-    if let Some(node) = super::recursion::join_placeholders(a, b, order) {
+    if let Some(node) = super::recursion::join_placeholders(a, b) {
         return Some(node);
     }
     if order.holds(Subsumption::ListIntoMap) {
@@ -2998,15 +2982,6 @@ impl<K: Kinds> Value<K> {
                 base: Box::new(base),
                 marks: marks.clone(),
             }),
-            T::Pending {
-                pass,
-                so_far: Some(t),
-                part,
-            } => t.rewrite_in(rw).map(|t| T::Pending {
-                pass: *pass,
-                so_far: Some(Box::new(t)),
-                part: part.clone(),
-            }),
             T::ClassName(_)
             | T::FirstParam { .. }
             | T::HashRef
@@ -3028,7 +3003,7 @@ impl<K: Kinds> Value<K> {
             // A term names no pass (none is laid over a pending binder), so
             // nothing settles inside it.
             | T::Lazy(_)
-            | T::Pending { so_far: None, .. } => None,
+            | T::Pending { .. } => None,
         };
         let out = match (rw.post)(parts.as_ref().unwrap_or(self)) {
             Some(t) => Some(t),
@@ -3080,7 +3055,7 @@ impl<K: Kinds> Value<K> {
             T::Sequence(seq) => seq.slots().holds_mark(m),
             T::Parametric(v::ParametricType::Instance { args, .. }) => args.iter().any(|t| t.holds_mark(m)),
             T::Union(arms) => arms.iter().any(|t| t.holds_mark(m)),
-            T::Optional(t) | T::Open(t) | T::Hopefully(t) | T::TypeConstraintOf(Some(t)) | T::Pending { so_far: Some(t), .. } => t.holds_mark(m),
+            T::Optional(t) | T::Open(t) | T::Hopefully(t) | T::TypeConstraintOf(Some(t)) => t.holds_mark(m),
             T::Branded { base, .. } => base.holds_mark(m),
             // A reference back is the recursion's own; a hold in one is there
             // for whoever reads it (a slot's lazy right side answers later,
@@ -3099,7 +3074,6 @@ impl<K: Kinds> Value<K> {
             NodeMark::Never => self.is_never(),
             NodeMark::Back => matches!(self, Value::RecVar(_)),
             NodeMark::Wide => super::focus::is_wide(self),
-            NodeMark::PassPart => matches!(self, Value::Pending { so_far, part, .. } if so_far.is_some() || !part.is_empty()),
             NodeMark::Sure | NodeMark::Loops => unreachable!("asked of a container's own parts alone"),
         }
     }
@@ -3138,10 +3112,7 @@ impl<K: Kinds> Value<K> {
             T::Optional(t)
             | T::Open(t)
             | T::Hopefully(t)
-            | T::TypeConstraintOf(Some(t))
-            | T::Pending {
-                so_far: Some(t), ..
-            } => t.any_node_in(f, seen),
+            | T::TypeConstraintOf(Some(t)) => t.any_node_in(f, seen),
             T::Branded { base, .. } => base.any_node_in(f, seen),
             _ => false,
         })
