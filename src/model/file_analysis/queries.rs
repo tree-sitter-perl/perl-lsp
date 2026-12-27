@@ -443,7 +443,7 @@ impl FileAnalysis {
             index,
             package_parents: &self.packages,
             rails: &self.plugin.rails,
-            plugin_code: &self.plugin.code,
+            plugin_code: self.witnesses.code(),
             stands_in: None,
             lattice: crate::model::conventions::lattice_for(&self.language),
 
