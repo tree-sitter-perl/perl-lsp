@@ -812,3 +812,28 @@ sub get_token { my $self = shift; (@{$self->{tokens}} ? $self->{tokens}[1] : und
 "#;
     reads_from_either_end(src, "shift->SUPER::new->{tokens}", Some(InferredType::Open(Box::new(InferredType::ArrayRef))));
 }
+
+/// A `splice` met while the loop round it is solved adds what one met on its
+/// own does: the reference it is given, one value of a list whose others
+/// nothing names.
+#[test]
+fn a_splice_in_a_loop_adds_what_it_adds_outside_one() {
+    let src = r#"while ($more) {
+    for my $n (@names) {
+        my $q = $deep ? [@Stack] : 0;
+        splice @Stack, $top, 0, [1];
+    }
+}
+"#;
+    reads_from_either_end(src, "[@Stack]", Some(InferredType::ArrayRef));
+}
+
+#[test]
+fn a_spliced_in_reference_is_one_value() {
+    let src = r#"my @list = ('a');
+splice @list, 1, 0, [1];
+my $put = $list[1];
+my $all = 0;
+"#;
+    assert_eq!(shown(src, "$put", "my $all"), "Hopefully<Sequence<Numeric>>");
+}

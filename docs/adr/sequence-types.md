@@ -345,7 +345,8 @@ edits a list or map in place is an `@edit.<what>` over its `@edit.list`:
 `append` / `prepend` a value at an end, `shift` / `pop` one off, `extend`
 by a list's values, `insert` past the front (`splice`,
 `xs.insert(i, v)`: how many values it holds is unknown after, and the slots before a
-written position, `@edit.at`, stay; a `splice`
+written position, `@edit.at`, stay; `array_splice` adds the values of the
+list it is given, `@edit.values`; a `splice`
 written at the front is the shifts and `unshift` it stands for), `clear`,
 `merge` a map's keys (`d.update(e)`), `default` a literal key
 (`d.setdefault('k', v)`), `remove` one (`d.pop('k')`) and `reorder` (the sorts: the same values, each

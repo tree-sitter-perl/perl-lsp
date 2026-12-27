@@ -36,7 +36,7 @@ diff <(git grep -hoE 'TODO\([a-z][a-z0-9-]+\)' -- src queries frameworks docs/ad
 
 `begin-order`, `chain-depth-cap`, `cut-answer-order`, `cycle-charge`,
 `cycle-close-binders`, `dispatched-arg-writes`, `escape-own-read`,
-`held-list-splice`, `insert-of-a-reference`, `list-any-positions`,
+`held-list-splice`, `list-any-positions`,
 `list-context-builtins`, `list-of-top`, `magic-increment`, `memo-spelling`,
 `no-arity-case-terms`, `one-rest-per-map`, `open-into-binder`,
 `open-stored-rest`, `receiver-string-term`, `recursion-normal-form`,
