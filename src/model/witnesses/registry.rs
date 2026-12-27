@@ -69,6 +69,15 @@ enum FanOut {
     Ends { bag: super::BagId, name: String },
 }
 
+/// A free name as a call or a read spells it: `fallback` when nothing
+/// declares `name` (`Callee::Function::fallback`), `written_in` the package
+/// whose `use` lines say where it is from (`Callee::Bare`).
+struct FreeName<'n> {
+    name: &'n str,
+    fallback: Option<&'n str>,
+    written_in: Option<&'n str>,
+}
+
 /// What a free name's cross-file lookup asks of the declaration it
 /// reaches: the `Returns` / `Holds` split a `Member` attachment makes, for
 /// a name no owner qualifies.
@@ -2440,7 +2449,7 @@ fn frame_name(bag: &WitnessBag, q: &ReducerQuery) -> Option<crate::model::file_a
                     None => callee.recursion_name(SymbolTable::empty(), None),
                 }
             }
-            WitnessPayload::Invoke { callee: Callee::Function { name, local: None, .. } | Callee::Method { name, .. }, .. } => {
+            WitnessPayload::Invoke { callee: Callee::Function { name, local: None, .. } | Callee::Bare { name, .. } | Callee::Method { name, .. }, .. } => {
                 Some(DefName::new(RecName::Returns(name.clone()), None))
             }
             _ => None,
@@ -4238,8 +4247,7 @@ impl QueryState {
 /// name, each gated here from the never-evicted lanes:
 ///   * the attempt walks the candidate's own `declared_parents` (and its
 ///     dynamic-parents marker — undecidable, so it always fails open);
-///   * the synthetic app-surface edge, keyed off the candidate's
-///     `app_surface_consumers`;
+///   * the rails the class looks in, keyed off the candidate's `rails`;
 ///   * declarative attachment names with no backing row — parametric
 ///     method declarations, plugin `Method` overrides, bridged entities
 ///     under a foreign container — carried per file as
@@ -4265,7 +4273,7 @@ pub(super) fn sweep_candidate_may_answer(
     if fa.has_dynamic_parents(class) {
         return true;
     }
-    if crate::model::file_analysis::app_surface_parent(class, &fa.plugin.app_surface_consumers).is_some() {
+    if crate::model::file_analysis::rails_reached_from(class, &fa.plugin.rails).next().is_some() {
         return true;
     }
     if fa
@@ -4627,7 +4635,7 @@ fn is_subclass_of(child: &str, ancestor: &str, ctx: &BagContext) -> bool {
             &c,
             ctx.package_parents,
             ctx.index.lookup(),
-            ctx.app_surface_consumers,
+            ctx.rails,
         ) {
             if p == ancestor {
                 return true;
@@ -5038,6 +5046,9 @@ impl ReducerRegistry {
         if let Some(question) = another_key(q, state) {
             return std::sync::Arc::new(ReducedValue::Type(hold_asked(question, q, None)));
         }
+        if let Some(v) = self.asked_of_the_file(bag, q, state) {
+            return v;
+        }
         // A call's arguments belong to the callable the call reaches
         // (`CallArgs::entering`).
         // The entered query is another value, so `q`'s own effect frame
@@ -5061,6 +5072,24 @@ impl ReducerRegistry {
         let v = crate::util::stack::with_stack_headroom(|| self.query_rec_on_stack(bag, q, state));
         state.answered_beneath(&v);
         v
+    }
+
+    /// What the file `q`'s code stands in answers, where `q` asks of a
+    /// class: the code declares none, and the file may.
+    fn asked_of_the_file(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState) -> Option<std::sync::Arc<ReducedValue>> {
+        let ctx = q.context?;
+        let (home, home_ctx) = ctx.stands_in?;
+        ClassLadder::of(q.attachment)?;
+        let receiver = q.receiver().clone().map(|t| self.force_crossing(bag, q.context, state, t));
+        let args = {
+            let mut hand = |t: &_| self.arg_leaving(bag, q.context, state, Clone::clone(t));
+            q.args().map_types(&mut hand)
+        };
+        let home_q = q.derive(q.attachment).with_context(Some(home_ctx)).with_values_handed(receiver, args);
+        Some(match (*self.query_rec(home, &home_q, state)).clone() {
+            ReducedValue::Type(t) => std::sync::Arc::new(ReducedValue::Type(self.force_all(home, home_q.context, state, t))),
+            v @ (ReducedValue::Effects(_) | ReducedValue::None) => std::sync::Arc::new(v),
+        })
     }
 
     fn query_rec_on_stack(
@@ -5896,12 +5925,12 @@ impl ReducerRegistry {
     ///
     ///   1. the class's candidate files (`class_candidates`) — a reopened
     ///      package's member lives in whichever file defines it;
-    ///   2. the class's ancestry (`parents_of`: local ∪ cross-file ∪ the
-    ///      app-surface edge), the same attachment re-keyed per parent in MRO
+    ///   2. the class's ancestry (`parents_of`: local ∪ cross-file ∪ its
+    ///      rails), the same attachment re-keyed per parent in MRO
     ///      order;
     ///   3. for a callable, the files whose plugin namespaces bridge one by
     ///      that name to the class (`$app->helper(x => sub {...})` makes `x`
-    ///      a method of the app surface), asked like a candidate: their bag
+    ///      a method of the app's rail), asked like a candidate: their bag
     ///      carries `Member{class, name} → Edge(Symbol(entity))`. Last, as
     ///      Perl's dispatch reaches such a helper only after the real MRO
     ///      misses, and listed only when the hops above answered nothing.
@@ -6015,7 +6044,7 @@ impl ReducerRegistry {
             ladder.owner,
             ctx.package_parents,
             ctx.index.lookup(),
-            ctx.app_surface_consumers,
+            ctx.rails,
         );
         let mut rungs = RungAnswers::default();
         for p in parents {
@@ -6213,8 +6242,14 @@ impl ReducerRegistry {
                 });
             if prefilter_denied {
                 crate::util::ghost_stats::count("consult.prefilter_skip");
-                let read = state.open_reads_since_aside(q, keyed);
-                state.remember_candidate(idx, &cached.path, &memo_q, &verdict_key, cand_frame.take().and_then(|f| f.close(cost_key(&(&*cached.path, &verdict_key)), crate::util::query_budget::Walk::Whole)), &ReducedValue::None, read, None);
+                // Remembered for this session only. Across a sweep the row
+                // probe has a memo of its own, by file and member: a verdict
+                // per argument list on top of it is one entry for every file
+                // of a package hundreds of files fill.
+                if let Some(began) = state.began.filter(|_| !state.open_effect().effect.refused && state.open_effect().effect.assumes().is_none()) {
+                    let paid = Paid::of(cand_frame.take().and_then(|f| f.close(cost_key(&(&*cached.path, &verdict_key)), crate::util::query_budget::Walk::Whole)));
+                    super::session::remember_candidate_answer(idx, began, &cached.path, &memo_q, &ReducedValue::None, state.open_reads_since_aside(q, keyed), None, paid);
+                }
                 continue;
             }
             if !super::session::spend_consult(idx) {
@@ -7795,6 +7830,41 @@ impl ReducerRegistry {
         }
     }
 
+    /// What a plugin's `code` answers the call `q` asks for: its sub read
+    /// as a sub of another file is, on the receiver, the arguments and the
+    /// demand the call has.
+    #[inline(never)]
+    fn plugin_code(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, asked: &super::Code) -> ReducedValue {
+        let Some(ctx) = q.context else { return ReducedValue::None };
+        let Some((code, sub)) = ctx.plugin_code.sub(asked.text) else { return ReducedValue::None };
+        let receiver = match q.receiver().clone() {
+            Some(t) => Some(self.force_crossing(bag, q.context, state, t)),
+            None => asked.method_of.clone().map(crate::model::file_analysis::object_of),
+        };
+        let args = {
+            let mut hand = |t: &_| self.arg_leaving(bag, q.context, state, Clone::clone(t));
+            q.args().map_types(&mut hand).passed_on()
+        };
+        let code_ctx = BagContext { stands_in: Some((bag, ctx)), ..code.bag_context_reading(ctx.index.for_code()) };
+        let att = WitnessAttachment::Symbol(sub);
+        // Asked of no call, a method answers as called on its object alone.
+        let (arity, args) = match q.arity_hint() {
+            ArgCount::NoCall if receiver.is_some() => {
+                (ArgCount::Exactly(0), super::CallArgs::passed(Vec::new(), ArgCount::Exactly(0)))
+            }
+            count => (count, args),
+        };
+        let sub_q = q.derive(&att).at(None).with_arity(arity).with_context(Some(&code_ctx)).with_values_handed(receiver, args);
+        let t = match (*self.query_rec(&code.witnesses, &sub_q, state)).clone() {
+            ReducedValue::Type(t) => ReducedValue::Type(self.force_all(&code.witnesses, sub_q.context, state, t)),
+            ReducedValue::None | ReducedValue::Effects(_) => ReducedValue::None,
+        };
+        if code_ctx.index.cut_early() {
+            ctx.index.note_early_cut();
+        }
+        t
+    }
+
     /// What the calls of this file pass to parameter `index` of `callable`:
     /// every `CallableArgs` site whose argument holds the callable and
     /// whose call is its contract's, joined, with the source of the first.
@@ -7811,20 +7881,25 @@ impl ReducerRegistry {
         for bucket in [Some(callable), None] {
             for site in bag.for_attachment(&WitnessAttachment::CallableArgs { callable: bucket }) {
                 let WitnessPayload::PassedIn(passed) = &site.payload else { continue };
-                let Some(Some(ty)) = passed.passes.get(index as usize) else { continue };
+                let Some(Some(code)) = passed.passes.get(index as usize) else { continue };
                 // Whether a call's argument holds the callable is a question
                 // about that argument's value where the call is made: none
                 // of the parameter reader's binders (its receiver, its
                 // arguments, its point) is one of its binders, and asking
                 // under them keys one copy of the answer per reader.
                 let site_q = ReducerQuery::new(q.attachment, q.context).for_identity();
-                let passes = state.asking(&site_q, |state| self.passes_to(bag, &site_q, state, site, passed, callable));
-                if !passes {
-                    continue;
-                }
+                let value = state.asking(&site_q, |state| {
+                    if !self.passes_to(bag, &site_q, state, site, passed, callable) {
+                        return None;
+                    }
+                    let receiver = passed.receiver.as_ref().map(|(object, _)| object);
+                    let callee = Callee::Code(code.clone());
+                    self.invoke(bag, &site_q, state, site.span.start, &callee, receiver, Some(&passed.args), None)
+                });
+                let Some(ty) = value else { continue };
                 found = Some(match found {
-                    None => (ty.clone(), site.source.clone()),
-                    Some((have, source)) => (crate::model::file_analysis::join(&have, ty, class_order(q)), source),
+                    None => (ty, site.source.clone()),
+                    Some((have, source)) => (crate::model::file_analysis::join(&have, &ty, class_order(q)), source),
                 });
             }
         }
@@ -8496,9 +8571,18 @@ impl ReducerRegistry {
                         });
                     }
                 }
+                WitnessPayload::Code(c) => match self.plugin_code(bag, q, state, c) {
+                    ReducedValue::Type(t) => out.push(Witness {
+                        attachment: w.attachment.clone(),
+                        source: w.source.clone(),
+                        payload: WitnessPayload::InferredType(BagType(t)),
+                        span: w.span,
+                    }),
+                    ReducedValue::Effects(_) | ReducedValue::None => {}
+                },
                 WitnessPayload::FreeValue { table, name, fallback } => {
                     let ask = FreeAsk::Holds(*table);
-                    if let Some(t) = self.free_name(bag, q, state, name, fallback.as_deref(), &ask, ArgCount::NoCall, super::reducers::Handed { demand: None, forwarded: false }, None, &super::reducers::PassedArgs::default()) {
+                    if let Some(t) = self.free_name(bag, q, state, FreeName { name, fallback: fallback.as_deref(), written_in: None }, &ask, ArgCount::NoCall, super::reducers::Handed { demand: None, forwarded: false }, None, &super::reducers::PassedArgs::default()) {
                         out.push(Witness {
                             attachment: w.attachment.clone(),
                             source: w.source.clone(),
@@ -9024,7 +9108,7 @@ impl ReducerRegistry {
                         writer,
                         ctx.package_parents,
                         ctx.index.lookup(),
-                        ctx.app_surface_consumers,
+                        ctx.rails,
                     )
                     .into_iter()
                     .map(on)
@@ -9064,17 +9148,41 @@ impl ReducerRegistry {
             }
             Callee::Function { name, local: None, constructs, fallback, .. } => {
                 let ask = FreeAsk::Returns { constructs: constructs.clone() };
-                return self.free_name(bag, q, state, name, fallback.as_deref(), &ask, arity, demand, recv, &arg_types);
+                let free = FreeName { name, fallback: fallback.as_deref(), written_in: None };
+                return self.free_name(bag, q, state, free, &ask, arity, demand, recv, &arg_types);
+            }
+            Callee::Bare { package, name } => {
+                match q.context.filter(|c| c.index.answering().is_some()).and_then(|c| c.declarer_of(package, name)) {
+                    // Known, the call is a qualified one.
+                    Some((owner, remote)) => vec![(WitnessAttachment::returns_of(owner, remote), recv.clone())],
+                    None => {
+                        let free = FreeName { name, fallback: None, written_in: Some(package) };
+                        return self.free_name(bag, q, state, free, &FreeAsk::Returns { constructs: None }, arity, demand, recv, &arg_types);
+                    }
+                }
             }
             Callee::Function { local: Some(sid), .. } => vec![(WitnessAttachment::Symbol(*sid), recv.clone())],
+            Callee::Code(code) => {
+                let sub_q = q.derive(q.attachment)
+                    .with_arity(arity)
+                    .handed(demand)
+                    .with_receiver(recv)
+                    .with_args(CallArgs::passed_args(arg_types, arity));
+                return match self.plugin_code(bag, &sub_q, state, code) {
+                    ReducedValue::Type(t) => Some(t),
+                    ReducedValue::Effects(_) | ReducedValue::None => None,
+                };
+            }
             Callee::Package { package, name } => {
-                let own = WitnessAttachment::returns_of(package.clone(), name.clone());
-                // `Foo::bar()` runs Foo's own sub, never a parent's. An index
-                // held for its reader leaves that to the reader.
-                if !q.context.is_some_and(|ctx| ctx.index.holds_exits() || class_defines(bag, ctx, &own)) {
-                    return None;
+                let ctx = q.context?;
+                // An index held for its reader leaves what another file says
+                // to the reader.
+                if ctx.index.holds_exits() && !defines_member_here(bag, package, crate::model::file_analysis::NamespaceId::CALLABLES, name) {
+                    let question = super::solver::engine::Question::Call(callee.clone());
+                    return Some(hold_exit(q, question, recv, arg_types, arity, demand, None));
                 }
-                vec![(own, recv.clone())]
+                let (owner, remote) = package_sub(bag, ctx, package, name)?;
+                vec![(WitnessAttachment::returns_of(owner, remote), recv.clone())]
             }
             Callee::Value(att) => {
                 let target = self.operand_type(bag, q, state, site, att)?.callable_return_edge()?.clone();
@@ -9236,19 +9344,22 @@ impl ReducerRegistry {
         bag: &WitnessBag,
         q: &ReducerQuery,
         state: &mut QueryState,
-        name: &str,
-        fallback: Option<&str>,
+        free: FreeName<'_>,
         ask: &FreeAsk,
         arity_hint: ArgCount,
         demand: super::reducers::Handed,
         receiver: Option<InferredType>,
         args: &super::reducers::PassedArgs,
     ) -> Option<InferredType> {
+        let FreeName { name, fallback, written_in } = free;
         let Some(ctx) = q.context.filter(|c| c.index.answering().is_some()) else {
             // The exit is a question the reader asks its own index.
             if q.context.is_some_and(|c| c.index.holds_exits()) {
-                let question = super::solver::engine::Question::Call(super::Callee::Function {
-                    name: name.to_string(), local: None, member_of: None, constructs: None, fallback: fallback.map(Into::into),
+                let question = super::solver::engine::Question::Call(match written_in {
+                    Some(package) => super::Callee::Bare { package: package.to_string(), name: name.to_string() },
+                    None => super::Callee::Function {
+                        name: name.to_string(), local: None, member_of: None, constructs: None, fallback: fallback.map(Into::into),
+                    },
                 });
                 return Some(hold_exit(q, question, receiver, args.clone(), arity_hint, demand, None));
             }
@@ -9603,18 +9714,7 @@ impl ReducerRegistry {
                     // is not what the import runs. An exporter whose package
                     // declares no callable of the name re-exports one, which
                     // the exporters that declare it answer for.
-                    None => {
-                        let idx = q.context?.index.lookup()?;
-                        let declared = idx
-                            .find_exporters(name)
-                            .iter()
-                            .filter_map(|m| match idx.member_ends(m, name) {
-                                crate::model::file_analysis::MemberEnds::Declared(e) => Some(e),
-                                _ => None,
-                            })
-                            .reduce(|a, e| a | e);
-                        declared.or_else(|| idx.callable_ends(name))
-                    }
+                    None => self.exported_ends(&q.context?.index, name),
                 }
             }
             // A class the call names runs that class's resolution of the
@@ -9627,7 +9727,7 @@ impl ReducerRegistry {
                     writer,
                     ctx.package_parents,
                     ctx.index.lookup(),
-                    ctx.app_surface_consumers,
+                    ctx.rails,
                 );
                 // The first parent in MRO order that defines it is the one
                 // Perl runs. Only a parent this file shows lacks it is passed
@@ -9669,6 +9769,19 @@ impl ReducerRegistry {
             }
             // A constructor's effect and a code reference's target are not
             // pinned by the call.
+            // A bare call runs the sub its package has the name from.
+            Callee::Bare { package, name } => {
+                let ctx = q.context?;
+                let idx = ctx.index.lookup()?;
+                let ends = match ctx.declarer_of(package, name) {
+                    Some((owner, remote)) => idx.member_ends(&owner, &remote),
+                    None => return self.exported_ends(&ctx.index, name),
+                };
+                match ends {
+                    crate::model::file_analysis::MemberEnds::Declared(e) => Some(e),
+                    _ => idx.callable_ends(name),
+                }
+            }
             // A qualified call runs the package's own sub: no MRO.
             Callee::Package { package, name } => {
                 let att = WitnessAttachment::effects_of(package.clone(), name.clone());
@@ -9676,13 +9789,26 @@ impl ReducerRegistry {
                 if bag.iter_attachment(&att).next().is_some() || defines_member_here(bag, package, *space, name) {
                     return ask(state, att);
                 }
-                match q.context?.index.lookup()?.member_ends(package, name) {
+                let ctx = q.context?;
+                let (owner, remote) = package_sub(bag, ctx, package, name)?;
+                match ctx.index.lookup()?.member_ends(&owner, &remote) {
                     crate::model::file_analysis::MemberEnds::Declared(e) => Some(e),
                     _ => None,
                 }
             }
-            Callee::Construct { .. } | Callee::Value(_) => None,
+            Callee::Construct { .. } | Callee::Value(_) | Callee::Code(_) => None,
         }
+    }
+
+    /// How the free name `name` ends by the modules that export it, else by
+    /// every callable of the name.
+    fn exported_ends(&self, index: &super::IndexReads<'_>, name: &str) -> Option<Ends> {
+        let idx = index.lookup()?;
+        let declared = idx.find_exporters(name).into_iter().filter_map(|m| match idx.member_ends(&m, name) {
+            crate::model::file_analysis::MemberEnds::Declared(e) => Some(e),
+            _ => None,
+        });
+        declared.reduce(|a, e| a | e).or_else(|| idx.callable_ends(name))
     }
 
     /// The names of the asking bag's file every callable comes back from,
@@ -9800,7 +9926,7 @@ impl ReducerRegistry {
             if dynamic {
                 return None;
             }
-            let parents = crate::model::file_analysis::parents_of(&k, ctx.package_parents, ctx.index.lookup(), ctx.app_surface_consumers);
+            let parents = crate::model::file_analysis::parents_of(&k, ctx.package_parents, ctx.index.lookup(), ctx.rails);
             // Depth first, left to right: Perl's default MRO.
             stack.extend(parents.into_iter().rev().map(|p| (p, name.to_string())));
         }
@@ -10052,7 +10178,7 @@ fn file_shows_absent(bag: &WitnessBag, ctx: &BagContext, class: &str, name: &str
             &c,
             ctx.package_parents,
             ctx.index.lookup(),
-            ctx.app_surface_consumers,
+            ctx.rails,
         ));
         seen.push(c);
     }
@@ -10065,6 +10191,26 @@ fn class_defines(bag: &WitnessBag, ctx: &BagContext, att: &WitnessAttachment) ->
     let WitnessAttachment::Member { owner, space, name, aspect: MemberAspect::Returns } = att else { return false };
     defines_member_here(bag, owner, *space, name)
         || ctx.index.answering().is_some_and(|idx| idx.module_declaring_method_in_package(name, owner).is_some())
+}
+
+/// The sub `package::name` runs, by the package that declares it and its name
+/// there: the package's own, never a parent's, else the one a `use` brings
+/// it. `None` where the package has none.
+pub(super) fn package_sub(bag: &WitnessBag, ctx: &BagContext, package: &str, name: &str) -> Option<(String, String)> {
+    let own = || Some((package.to_string(), name.to_string()));
+    if defines_member_here(bag, package, crate::model::file_analysis::NamespaceId::CALLABLES, name) {
+        return own();
+    }
+    let idx = ctx.index.lookup()?;
+    // Another script's `main` is no package of this one's.
+    let elsewhere = match package == crate::model::conventions::PERL_ROOT_PACKAGE {
+        true => idx.is_scoped() && !idx.declaring_files(package, name).is_empty(),
+        false => idx.module_declaring_method_in_package(name, package).is_some(),
+    };
+    if elsewhere {
+        return own();
+    }
+    ctx.declarer_of(package, name)
 }
 
 /// The return of the sub the class `att` asks has by importing it, where the
@@ -10105,7 +10251,7 @@ fn undefined_up_from(
         if !seen.insert(owner.clone()) {
             continue;
         }
-        let parents = crate::model::file_analysis::parents_of(owner, ctx.package_parents, ctx.index.lookup(), ctx.app_surface_consumers);
+        let parents = crate::model::file_analysis::parents_of(owner, ctx.package_parents, ctx.index.lookup(), ctx.rails);
         ask.extend(parents.into_iter().map(|p| rekey(&att, p)));
     }
     Some(seen)
@@ -10911,7 +11057,9 @@ impl ReducerRegistry {
             imports: &Default::default(),
             index: super::IndexReads::new(ctx.index.answering()),
             package_parents: &no_packages,
-            app_surface_consumers: &[],
+            rails: &[],
+            plugin_code: crate::model::file_analysis::PluginCode::NONE,
+            stands_in: None,
             lattice: ctx.lattice,
             member_spaces: ctx.member_spaces,
             iteration: ctx.iteration,
@@ -11711,7 +11859,7 @@ fn waits_on(bag: &WitnessBag, ctx: &BagContext, reads: &super::EdgeReads, call: 
                 _ => continue,
             };
             match callee {
-                Callee::Value(_) | Callee::Construct { .. } => return None,
+                Callee::Value(_) | Callee::Construct { .. } | Callee::Code(_) => return None,
                 Callee::Function { local: Some(sid), member_of: None, .. } => {
                     let own = WitnessAttachment::SymbolEffects(*sid);
                     if bag.iter_attachment(&own).any(|w| matches!(w.payload, WitnessPayload::Gated { .. })) && want == EndsAsk::Ends {
@@ -11725,7 +11873,7 @@ fn waits_on(bag: &WitnessBag, ctx: &BagContext, reads: &super::EdgeReads, call: 
                     receivers.push((r, at));
                     callees.push(format!("{callee:?}"));
                 }
-                Callee::Method { .. } | Callee::Package { .. } | Callee::Function { .. } => callees.push(format!("{callee:?}")),
+                Callee::Method { .. } | Callee::Package { .. } | Callee::Bare { .. } | Callee::Function { .. } => callees.push(format!("{callee:?}")),
             }
         }
         seen.push(c);

@@ -11,6 +11,7 @@ mod actions_tests;
 mod dispatch_tests;
 mod chain_tests;
 mod exports_tests;
+mod openness_tests;
 mod lint_tests;
 mod ignore_actions_tests;
 mod ignore_tests;

@@ -91,6 +91,59 @@ pub struct TargetRef {
     /// (`RefKind::MethodCall::constructs`), so these are where its sites
     /// are retrieved. Empty for every other target.
     pub constructed_classes: ClassSet,
+    /// Whose `main` the target is in, for a target of `main`
+    /// (`CandidateSet::in_program`). `None` = a package with a name of its
+    /// own, one package wherever it is written.
+    pub main_of: Option<MainOf>,
+}
+
+/// The `main` one file runs in. Every package-less script fills `main`, so
+/// a name there is the same name only across files some program runs
+/// together.
+#[derive(Clone)]
+pub struct MainOf {
+    pub(super) file: FileKey,
+    /// `None` when nothing knows what runs with `file`: it is alone.
+    pub(super) program: Option<std::sync::Arc<dyn crate::model::file_analysis::Program>>,
+}
+
+impl std::fmt::Debug for MainOf {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("MainOf").field(&self.file).finish()
+    }
+}
+
+/// One file's `main` is one `main`: its program is the file's to say.
+impl PartialEq for MainOf {
+    fn eq(&self, other: &Self) -> bool {
+        file_key_eq(&self.file, &other.file)
+    }
+}
+
+impl Eq for MainOf {}
+
+impl std::hash::Hash for MainOf {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        key_for_sort(&self.file).hash(state);
+    }
+}
+
+impl MainOf {
+    /// `sites` less the ones in another program's `main`. A name written in
+    /// a file two programs share is one name in both, so the sites reached
+    /// are every one tied to this file by a run of such files: a rename that
+    /// stopped sooner would leave one of the programs calling the old name.
+    pub(super) fn narrow(&self, sites: &mut Vec<RefLocation>) {
+        let path = |s: &RefLocation| s.key.canonical_path().cloned();
+        let tied = match &self.program {
+            Some(program) => {
+                let holding: std::collections::HashSet<CanonicalPath> = sites.iter().filter_map(path).collect();
+                program.tied(&holding.into_iter().collect::<Vec<_>>())
+            }
+            None => Default::default(),
+        };
+        sites.retain(|s| file_key_eq(&s.key, &self.file) || path(s).is_some_and(|p| tied.contains(&p)));
+    }
 }
 
 impl TargetRef {
@@ -134,6 +187,7 @@ impl TargetRef {
             bare_constant: false,
             member_kind,
             constructed_classes,
+            main_of: None,
         }
     }
 
@@ -201,6 +255,7 @@ impl TargetRef {
             bare_constant: false,
             member_kind: Some(member_kind),
             constructed_classes: ClassSet::default(),
+            main_of: None,
         }
     }
 
@@ -227,6 +282,7 @@ impl TargetRef {
             bare_constant: false,
             member_kind: None,
             constructed_classes: ClassSet::default(),
+            main_of: None,
         }
     }
 
@@ -303,6 +359,7 @@ impl TargetRef {
                     bare_constant: false,
                     member_kind: Some(MemberKind::CALLABLE),
                     constructed_classes: ClassSet::default(),
+                    main_of: None,
                 }
             }
             RenameKind::Method { name, class, member } => {
@@ -454,6 +511,39 @@ pub enum TargetKind {
     /// (`FileAnalysis::free_name_declared`) — never a same-leaf constant
     /// of another namespace, nor a function or variable of its name.
     Constant { package: Option<String> },
+}
+
+impl TargetKind {
+    /// The package or class the target belongs to: the one whose file set is
+    /// where it can be written.
+    pub fn package(&self) -> Option<&str> {
+        use crate::model::file_analysis::HashKeyOwner;
+        fn handler(owner: &HandlerOwner) -> Option<&str> {
+            match owner {
+                HandlerOwner::Class(c) => Some(c),
+                HandlerOwner::Rail(_) | HandlerOwner::Receiver(_) => None,
+            }
+        }
+        match self {
+            TargetKind::PackageVar { package } => Some(package),
+            TargetKind::Sub { package }
+            | TargetKind::HashKeyOfSub { package, .. }
+            | TargetKind::HashKeyOfInput { package, .. }
+            | TargetKind::Constant { package } => package.as_deref(),
+            TargetKind::Method { class } | TargetKind::InternalHashKey { class } | TargetKind::HashKeyOfBridged(class) => {
+                Some(class)
+            }
+            TargetKind::HashKeyOfHandler { owner, .. } | TargetKind::Handler { owner, .. } => handler(owner),
+            TargetKind::HashKeyOfHeld(owner) => match owner.root() {
+                HashKeyOwner::Class(class) | HashKeyOwner::Bridged { class } => Some(class),
+                HashKeyOwner::Sub { package, .. } => package.as_deref(),
+                HashKeyOwner::Input { package, .. } => package.as_deref(),
+                HashKeyOwner::Handler { owner, .. } => handler(owner),
+                HashKeyOwner::Variable { .. } | HashKeyOwner::AnonInput { .. } | HashKeyOwner::Held { .. } => None,
+            },
+            TargetKind::Package | TargetKind::FileScopeValue => None,
+        }
+    }
 }
 
 /// A located reference in some file.

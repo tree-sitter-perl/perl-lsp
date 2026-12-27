@@ -403,7 +403,7 @@ pub(super) fn plugin_completion_to_item(p: crate::build::plugin::PluginCompletio
 
 /// Find the enclosing method_call_expression at `point` and return any
 /// `DispatchCall` ref whose span sits inside that call's argument list.
-/// Returns `(handler_name, owner_class, dispatcher)` — all three are
+/// Returns `(handler_name, owner's node, dispatcher)` — all three are
 /// already plugin-resolved, so the caller inherits const-folding and
 /// receiver-type inference without re-deriving them.
 fn dispatch_info_for_enclosing_call(
@@ -430,8 +430,8 @@ fn dispatch_info_for_enclosing_call(
         let RefKind::DispatchCall { dispatcher, .. } = &r.kind else { continue };
         if !span_contains_span(&call_start, &r.span) { continue; }
         let Some(key) = r.handler_key() else { continue };
-        let Some(class) = key.owner.class() else { continue };
-        return Some((r.target_name.clone(), class.to_string(), dispatcher.clone(), key.qualifier.map(str::to_string)));
+        let Some(node) = key.owner.node() else { continue };
+        return Some((r.target_name.clone(), node.into_owned(), dispatcher.clone(), key.qualifier.map(str::to_string)));
     }
     None
 }
@@ -467,7 +467,7 @@ fn string_dispatch_signature_for(
                     sym: &crate::model::file_analysis::Symbol,
                     provenance: Option<&str>| {
         let SymbolDetail::Handler { owner, dispatchers, params, .. } = &sym.detail else { return };
-        let Some(n) = owner.class() else { return };
+        let Some(n) = owner.node() else { return };
         if n != class { return; }
         let dispatcher_ok = dispatchers.is_empty()
             || dispatchers.iter().any(|d| d == dispatcher);
@@ -582,7 +582,7 @@ pub fn signature_help(
                     return None;
                 }
                 Some(crate::build::plugin::PluginSigHelpAnswer::ShowHandler {
-                    owner_class, dispatcher, handler_name, active_param,
+                    owner, dispatcher, handler_name, active_param,
                 }) => {
                     // Core-side Handler lookup — same machinery the
                     // native DispatchCall path uses, just triggered by
@@ -592,7 +592,7 @@ pub fn signature_help(
                     // convention (params[0] is invocant, stripped).
                     if let Some(sig) = string_dispatch_signature_for(
                         analysis, Some(module_index),
-                        &owner_class, &dispatcher, &handler_name, None,
+                        &owner.node(), &dispatcher, &handler_name, None,
                         active_param + 1,
                     ) {
                         return Some(sig);
@@ -643,13 +643,13 @@ pub fn signature_help(
         // knowledge — including const-folding `$dynamic` back to
         // `'connect'` — so sig help inherits folding for free and
         // can't drift from what hover shows.
-        if let Some((handler_name, owner_class, dispatcher, qualifier)) =
+        if let Some((handler_name, owner, dispatcher, qualifier)) =
             dispatch_info_for_enclosing_call(analysis, tree, text.as_bytes(), point)
         {
             if let Some(sig) = string_dispatch_signature_for(
                 analysis,
                 Some(module_index),
-                &owner_class,
+                &owner,
                 &dispatcher,
                 &handler_name,
                 qualifier.as_deref(),
