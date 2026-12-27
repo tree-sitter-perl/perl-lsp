@@ -234,6 +234,13 @@ impl<K: Kinds> Value<K> {
             Value::Never => false,
             Value::Undef => texts.admits(""),
             Value::Text(said) => texts.admits(said),
+            // Its texts, or the classes the operand's objects are of, which
+            // leave out that it may be `undef`, where the string is `''`. An
+            // invocant's class is a guess until a call names it.
+            t @ Value::RefTagOf { names: Some(named), .. } => match t.spelled_class() {
+                Some(c) => c.receiver_is_open() || c.names_invocant() || texts.admits_a_class() || texts.admits(""),
+                None => named.may_be_text(texts),
+            },
             Value::Optional(t) | Value::Hopefully(t) => texts.admits("") || t.may_be_text(texts),
             Value::Union(arms) => arms.iter().any(|a| a.may_be_text(texts)),
             _ => true,

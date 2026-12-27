@@ -403,6 +403,9 @@ fn a_ref_tag_spells_the_class_of_a_held_value() {
     let a_or_more = InferredType::Open(Box::new(InferredType::ClassName("A".into())));
     assert!(matches!(unblessed.ref_tag(RefTagFn::Ref, site, None, &crate::model::file_analysis::Unordered), InferredType::RefTagOf { names: Some(n), .. } if *n == a_or_more));
     assert!(matches!(InferredType::HashRef.ref_tag(RefTagFn::Ref, site, None, &crate::model::file_analysis::Unordered), InferredType::RefTagOf { names: None, .. }));
+    let text = InferredType::Numeric.ref_tag(RefTagFn::Ref, site, None, &crate::model::file_analysis::Unordered);
+    assert!(matches!(&text, InferredType::RefTagOf { names: Some(n), .. } if **n == InferredType::text("")), "a number is no reference: {text:?}");
+    assert_eq!((text.spelled_class().cloned(), text.new_object()), (None, None), "which names no class");
 }
 
 /// `my $n = { a => $v }; $n->{tail} = $n`: the value is the container the
