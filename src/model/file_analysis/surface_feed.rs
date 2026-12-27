@@ -20,12 +20,15 @@ pub struct SurfaceFeed<'a> {
     pub symbols: &'a SymbolTable,
     pub packages: &'a PackageTable,
     pub imports: &'a ImportTable,
+    pub file_loads: &'a [FileLoad],
+    pub computed_subs: &'a [ComputedSub],
+    pub unread_exports: &'a UnreadExports,
     pub plugin_loads: &'a [PluginLoadFact],
     pub export: &'a [String],
     pub export_ok: &'a [String],
     pub export_tags: &'a HashMap<String, Vec<String>>,
     pub reexport_modules: &'a [String],
-    pub app_surface_consumers: &'a [String],
+    pub rails: &'a [Rail],
     pub macro_defs: &'a [MacroDef],
     pub include_directives: &'a [IncludeDirective],
     pub dbic_source_name: &'a Option<String>,
@@ -53,6 +56,9 @@ impl FileAnalysis {
             export,
             export_ok,
             export_tags,
+            file_loads,
+            computed_subs,
+            unread_exports,
             reexport_modules,
             dbic_source_name,
 
@@ -89,7 +95,7 @@ impl FileAnalysis {
                 PluginFacts {
                     namespaces: _plugin_namespaces, // projected as the classes they bridge to (`bridge_classes`)
                     loads: plugin_loads,
-                    app_surface_consumers,
+                    rails,
                     diagnostics: _plugin_diagnostics, // own-file diagnostics presentation
                     gated_emissions: _gated_emissions, // projected as candidates through the derived-query handle (`gated_candidates`), the mint the rows read
                     receiver_owners: _receiver_owners, // own-file expression spans a reader's view settles; the handlers they own are candidates by name
@@ -113,6 +119,7 @@ impl FileAnalysis {
             unreadable: _unreadable, // where this file fails to parse; no other file reads it
             ignores: _ignores, // which of this file's own findings it hides
             namespace_ranges: _namespace_ranges, // where this file's own code and spellings sit; its classes' identities already carry the namespace
+            name_guards: _name_guards,           // own-file, for the unknown-name hints
             guard_sites: _guard_sites,           // own-file narrowing diagnostics
             arrow_deref_sites: _arrow_deref_sites, // own-file deref diagnostics
             reassigned_vars: _reassigned_vars, // own-file shape trust gate
@@ -152,8 +159,11 @@ impl FileAnalysis {
             export,
             export_ok,
             export_tags,
+            file_loads,
+            computed_subs,
+            unread_exports,
             reexport_modules,
-            app_surface_consumers,
+            rails,
             macro_defs,
             include_directives,
             dbic_source_name,

@@ -136,13 +136,12 @@ impl FrameworkPlugin for WidgetPlugin {
             is_method: true,
             return_type: None,
             doc: None,
-            on_class: None,
+            owner: None,
             display: None,
             hide_in_outline: false,
             opaque_return: false,
             outline_label: None,
             verb: None,
-            return_via_edge: None,
             returns_value: None,
             attr: None,
             callable: None,
@@ -355,7 +354,7 @@ impl FrameworkPlugin for QueuePlugin {
             return vec![];
         };
         vec![EmitAction::DispatchCall {
-            name,
+            name: name.into(),
             dispatcher: "enqueue_thing".into(),
             owner: crate::model::file_analysis::HandlerOwner::Class("Widget::Queue".into()),
             span: task.span,
@@ -496,7 +495,7 @@ fn bare_call_of_a_pattern_declared_sub_is_a_function_call() {
         .refs()
         .iter()
         .filter(|r| r.target_name == "throw_io" && fa.is_function_call(r, None))
-        .map(|r| (r.span.start.row, r.resolved_package().map(str::to_string)))
+        .map(|r| (r.span.start.row, fa.call_package(r, None).map(|p| p.into_owned())))
         .collect();
     assert!(
         calls.contains(&(2, Some("App".into()))),

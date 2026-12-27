@@ -18,3 +18,7 @@ merge-4	--check	3300	solver.system_equations
 merge-8	--check	3700	solver.system_equations
 HeldCaller	--check	0	stored.refused
 WideLiteral	--check	4	value_store.reset
+# Names looked at again because their directory became a place to load from:
+# each of the 250 at most once, whichever script names the directory first.
+# How many are filed by then is up to the walk, so no smaller size bounds it.
+LibRoot	--check	250	roots.names_rederived

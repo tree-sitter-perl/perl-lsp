@@ -271,6 +271,19 @@ fn note_limit(tag: &str, n: u64) {
     }
 }
 
+/// What `body` returns, and how often it bumped `tag`. Turns the counters on,
+/// so nothing in the test may have asked for them before: nextest gives each
+/// test a process of its own.
+#[cfg(test)]
+pub fn counted<T>(tag: &str, body: impl FnOnce() -> T) -> (T, u64) {
+    Instrument::GhostStats.turn_on();
+    assert!(enabled(), "the counters were read before they were turned on");
+    let read = || merged().counters.get(tag).copied().unwrap_or(0);
+    let before = read();
+    let out = body();
+    (out, read() - before)
+}
+
 /// Process-start reference for the re-emit clock. An `Instant` cannot live in
 /// an atomic, so elapsed-millis-since-this is what the atomic holds.
 fn run_started() -> std::time::Instant {
