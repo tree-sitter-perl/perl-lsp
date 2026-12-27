@@ -612,8 +612,9 @@ pub enum EmitAction {
     /// diagnostic rides `FileAnalysis.plugin.diagnostics` into the
     /// same publish path as native diagnostics (cache-durable, so
     /// workspace `--check` sees plugin lints on cached files too).
-    /// `severity`: `"error"` / `"warning"` / `"info"` / `"hint"`. `code` is the editor-visible diagnostic code;
-    /// the emitting plugin's id becomes the diagnostic source.
+    /// `severity`: `"error"` / `"warning"` / `"info"` / `"hint"`. `code` is
+    /// a name the plugin's `checks()` lists, or the diagnostic is dropped with
+    /// an error in the log. The emitting plugin's id becomes the source.
     Diagnostic {
         message: String,
         span: Span,
@@ -844,6 +845,29 @@ impl EmitAction {
             | EmitAction::SyntheticUse { .. } => Vec::new(),
         }
     }
+}
+
+/// A check this plugin reports: a name its `Diagnostic`s carry as `code` and
+/// an ignore comment may write.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginCheck {
+    #[serde(deserialize_with = "check_name")]
+    pub name: String,
+}
+
+/// A name an `ignore(...)` can write and core has not taken. Refused here, in
+/// the decode, so the loader's message names the entry as it does for any
+/// other bad manifest value.
+fn check_name<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    use serde::de::Error;
+    let name = String::deserialize(d)?;
+    if name.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_') {
+        return Err(D::Error::custom(format!("`{name}` is no check name: write letters, digits and dashes")));
+    }
+    if crate::model::checks::Check::named(&name).is_some() {
+        return Err(D::Error::custom(format!("perl-lsp has its own check called `{name}`")));
+    }
+    Ok(name)
 }
 
 // ---- Query-declared capture (patterns) ----
@@ -1766,6 +1790,12 @@ pub trait FrameworkPlugin: Send + Sync {
         &[]
     }
 
+    /// The checks this plugin's diagnostics report. One name has one plugin,
+    /// so an ignore comment that names it hides one thing. Default empty.
+    fn checks(&self) -> &[PluginCheck] {
+        &[]
+    }
+
     /// Methods a framework grants every class of its family — DBIC's
     /// `DBIx::Class::Core` surface, Moose's `meta`/`does`. They resolve
     /// through runtime machinery no static walk sees, so the
@@ -2166,7 +2196,12 @@ impl PluginRegistry {
         &self.refused
     }
 
+    /// Take in a plugin, or refuse one whose check another already reports.
     pub fn register(&mut self, plugin: Box<dyn FrameworkPlugin>) {
+        if let Err(why) = self.checks_are_its_own(plugin.as_ref()) {
+            log::error!("{why}");
+            return self.refuse(why);
+        }
         self.demand_arms.extend(plugin.overrides().iter().flat_map(|o| DemandArm::lowered(plugin.id(), o)));
         self.plugins.push(plugin);
         self.type_checks = Default::default();
@@ -2290,6 +2325,27 @@ impl PluginRegistry {
     /// a query-time walk reaches them without the registry.
     pub fn rails(&self) -> impl Iterator<Item = &Rail> + '_ {
         self.plugins.iter().flat_map(|p| p.rails())
+    }
+
+    /// The names of every check a plugin reports.
+    pub fn check_names<'a>(&'a self) -> impl Iterator<Item = &'a str> + 'a {
+        self.plugins.iter().flat_map(|p| p.checks().iter().map(|c| c.name.as_str()))
+    }
+
+    /// Why `plugin` may not list the checks it does: one is another plugin's,
+    /// or is listed twice.
+    pub fn checks_are_its_own(&self, plugin: &dyn FrameworkPlugin) -> Result<(), String> {
+        let listed = plugin.checks();
+        for (i, check) in listed.iter().enumerate() {
+            let entry = format!("plugin `{}` checks() entry {}", plugin.id(), i + 1);
+            if listed[..i].contains(check) {
+                return Err(format!("{entry}: `{}` is listed twice", check.name));
+            }
+            if let Some(other) = self.plugins.iter().find(|p| p.id() != plugin.id() && p.checks().contains(check)) {
+                return Err(format!("{entry}: plugin `{}` already has a check called `{}`", other.id(), check.name));
+            }
+        }
+        Ok(())
     }
 
     pub fn meta_methods<'a>(&'a self) -> impl Iterator<Item = &'a str> + 'a {
