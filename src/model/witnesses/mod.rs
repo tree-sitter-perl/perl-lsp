@@ -49,6 +49,8 @@ mod comes_back_tests;
 #[cfg(test)]
 mod exact_text_tests;
 #[cfg(test)]
+mod held_method_tests;
+#[cfg(test)]
 mod other_args_tests;
 #[cfg(test)]
 mod element_reads_tests;

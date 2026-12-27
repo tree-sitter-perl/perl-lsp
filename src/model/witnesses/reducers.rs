@@ -617,6 +617,14 @@ impl PassedArgs {
         PassedArgs { values: names.iter().map(|&n| InferredType::pending(n)).collect(), passed_as: self.passed_as.clone(), round: Some(round) }
     }
 
+    /// `t` in front of every place.
+    pub fn push_first(&mut self, t: InferredType) {
+        self.values.insert(0, t);
+        if !self.passed_as.is_empty() {
+            self.passed_as.insert(0, PassedAs::ONE);
+        }
+    }
+
     /// The first place, taken off as a receiver (`$cb->($obj, …)`).
     pub fn take_first(&mut self) -> Option<InferredType> {
         if self.places() == 0 {

@@ -3908,9 +3908,24 @@ fn read_built_through_rows(deps: &[&Arc<CachedModule>], fa: &FileAnalysis, var: 
     (t, rows)
 }
 
+/// `$obj->$m` in a dependency's sub, where `$m` is what the caller passes:
+/// the row keeps the call open, and each reader looks its own name up.
+#[test]
+fn a_method_named_by_an_argument_is_looked_up_by_the_reader() {
+    let row = parse_source_to_cached("package Row;\nsub new { bless {}, shift }\nsub age { 1 }\nsub name { 'kim' }\n1;\n", "Row");
+    let lib = parse_source_to_cached("package Lib;\nsub call { my ($obj, $m) = @_; return $obj->$m }\n1;\n", "Lib");
+    let read = |m: &str| {
+        let src = format!("use Row;\nuse Lib;\nmy $got = Lib::call(Row->new, '{m}');\n1;\n");
+        read_through_rows(&[&row, &lib], &src, "$got", tree_sitter::Point::new(3, 0)).0
+    };
+    assert_eq!(read("age"), Some(InferredType::Numeric));
+    assert_eq!(read("name"), Some(InferredType::text("kim")));
+    assert_eq!(read("no_such"), None);
+}
+
 /// `table()` puts the class it is called in on the rail `shelf`, under its
 /// last name. `Shelf` reaches the rail, and `Store::same` answers what it is
-/// handed.
+/// handed, and `Store::row` what the rail has under the name it is handed.
 const SHELF: &str = r#"
 fn id() { "shelf" }
 fn api() { 2 }
@@ -3918,7 +3933,9 @@ fn language() { "perl" }
 fn triggers() { [ #{ Always: () } ] }
 fn rails() { [ #{ name: "shelf", reached_from: ["Shelf"] } ] }
 fn overrides() {
-    [ #{ target: #{ Method: #{ class: "Store", name: "same" } }, returns: "$_[1]", reason: "what it is handed" } ]
+    [ #{ target: #{ Method: #{ class: "Store", name: "same" } }, returns: "$_[1]", reason: "what it is handed" },
+      #{ target: #{ Method: #{ class: "Store", name: "row" } },
+         returns: "my ($self, $name) = @_; return Shelf->$name", reason: "the class of that name" } ]
 }
 fn patterns() {
     [ #{ name: "table", query: `(method_call_expression method: (method) @verb (#eq? @verb "table"))` } ]
@@ -3959,6 +3976,7 @@ fn got_with_shelf(files: &[(&str, &str)], call: &str) -> Option<InferredType> {
 }
 
 const ARTIST: (&str, &str) = ("Artist", "package My::Artist;\nsub new { bless {}, shift }\n__PACKAGE__->table('artist');\n1;\n");
+const DISC: (&str, &str) = ("Disc", "package My::Disc;\nsub new { bless {}, shift }\n__PACKAGE__->table('disc');\n1;\n");
 
 /// What a plugin says a method returns may turn on what the call passes, and
 /// the call may be in another file than the method.
@@ -3977,6 +3995,19 @@ fn a_plugins_answer_reads_the_arguments_of_a_call_in_another_file() {
 fn a_sub_in_another_file_finds_what_is_on_a_rail() {
     let app = ("App", "package App;\nsub first { return Shelf->Artist }\n1;\n");
     assert_eq!(got_with_shelf(&[ARTIST, app], "App::first()"), Some(InferredType::ClassName("My::Artist".into())));
+}
+
+/// A table many files add rows to is a rail: `Store::row` calls the method its
+/// argument names, from a sub in a third file that hands the name on too.
+#[test]
+fn a_rail_is_a_table_every_file_adds_rows_to() {
+    let store = ("Store", "package Store;\nsub new { bless {}, shift }\nsub row { die_or(@_) }\n1;\n");
+    let app = ("App", "package App;\nsub pick { my ($store, $name) = @_; return $store->row($name) }\n1;\n");
+    let read = |call: &str| got_with_shelf(&[ARTIST, DISC, store, app], call);
+    let class = |c: &str| Some(InferredType::ClassName(c.into()));
+    assert_eq!(read("Store->new->row('Artist')"), class("My::Artist"));
+    assert_eq!(read("App::pick(Store->new, 'Disc')"), class("My::Disc"));
+    assert_eq!(read("Store->new->row('Nobody')"), None);
 }
 
 /// `$q->{id} = one($c, $q)` reads one argument out of a list that also holds

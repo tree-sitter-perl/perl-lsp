@@ -1040,6 +1040,21 @@ impl<K: Kinds> Value<K> {
         join_all(&answers, order)
     }
 
+    /// [`Self::join_over_arms`] for a call: open beside what the known arms
+    /// answer where one of the values may run anything
+    /// ([`Self::dispatches_open`]).
+    pub fn dispatch_over_arms(
+        &self,
+        order: &dyn TypeOrder,
+        f: impl FnMut(&Value<K>) -> Option<Value<K>>,
+    ) -> Option<Value<K>> {
+        let known = self.join_over_arms(order, f);
+        match self.dispatches_open() {
+            true => Some(join(&known.unwrap_or(Value::Unknown), &Value::Unknown, order)),
+            false => known,
+        }
+    }
+
     /// [`Self::join_over_arms`] where an arm `f` answers nothing for voids
     /// the whole answer: the join of proofs, where a value that proves
     /// nothing leaves nothing proven.
@@ -1458,6 +1473,14 @@ impl<K: Kinds> Value<K> {
     #[cfg(test)]
     pub fn text(said: &str) -> Self {
         Value::Text(said.into())
+    }
+
+    /// The text of a string written out in full.
+    pub fn written_text(&self) -> Option<&str> {
+        match self.without_hope() {
+            Value::Text(said) => Some(said),
+            _ => None,
+        }
     }
 
     /// A string that says which it is, short of `String`: a written text, or

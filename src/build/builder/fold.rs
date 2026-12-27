@@ -222,24 +222,25 @@ impl<'a> Builder<'a> {
             true => Some(self.named_sub_around(r.scope)?),
             false => None,
         };
-        let name = next.as_ref().map_or(token.name(), |(_, name)| name).to_string();
-        let lookup = match token {
-            _ if next.is_some() => Lookup::Next { writer: next?.0 },
-            MethodToken::Super(_) => Lookup::Super { writer: self.package_at_pos(r.span.start)?.to_string() },
-            MethodToken::Bare(_) if walked.is_some() => Lookup::Receiver,
-            MethodToken::Bare(_) => Lookup::Named(self.method_call_invocant.get(&i)?.clone()),
-            t => Lookup::Named(t.literal_package()?.to_string()),
+        let callee = match (next, token) {
+            (Some((writer, name)), _) => Callee::Method {
+                constructs: crate::model::conventions::is_constructor_name(&name),
+                name,
+                lookup: Lookup::Next { writer },
+            },
+            (None, MethodToken::Bare(name)) if walked.is_none() => Callee::Method {
+                constructs: crate::model::conventions::is_constructor_name(name),
+                name: name.to_string(),
+                lookup: Lookup::Named(self.method_call_invocant.get(&i)?.clone()),
+            },
+            _ => Callee::spelled(&r.target_name, self.package_at_pos(r.span.start))?,
         };
         let receiver = match (&r.kind, walked) {
             (RefKind::MethodCall { invocant_span: Some(sp), .. }, Some(_)) => Some(WitnessAttachment::Expr(*sp)),
             _ => None,
         };
         Some(WitnessPayload::Invoke {
-            callee: Callee::Method {
-                constructs: crate::model::conventions::is_constructor_name(&name),
-                name,
-                lookup,
-            },
+            callee,
             receiver,
             args: walked.cloned(),
             demand: self.method_call_demand.get(&i).copied(),

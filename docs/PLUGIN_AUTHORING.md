@@ -340,6 +340,20 @@ completion.
   plugins: two that say `"mojo-app"` mean the same place. That is how a plugin
   adds helpers to a framework another plugin describes, so pick a name no
   other framework would.
+- **A string that picks from what many files declare is a rail.** Say
+  `$store->row('Artist')` answers the class some file registered as `Artist`.
+  Each registration emits a `Method` named `Artist` on a rail (and a
+  `PluginNamespace` that bridges to it), `rails()` lets a class of your own
+  name reach the rail, and `row` calls the method it is given:
+
+  ```rhai
+  fn rails() { [ #{ name: "shelf", reached_from: ["Shelf"] } ] }
+  fn overrides() {
+      [ #{ target: #{ Method: #{ class: "Store", name: "row" } },
+           returns: "my ($self, $name) = @_; return Shelf->$name",
+           reason: "the class registered under that name" } ]
+  }
+  ```
 - **Places count what the call writes; `$_[N]` counts what the sub receives.**
   In `$minion->add_task(greet => sub {...})` the callback is `from_start: 1`.
   Inside `add_task` it is `$_[2]`, because `$_[0]` is the object. For a plain

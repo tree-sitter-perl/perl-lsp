@@ -563,6 +563,15 @@ impl FileAnalysis {
                             None => KeyOwners::none(),
                         }
                     }
+                    // `$obj->$m`: a ref over the call for each name `$m` is
+                    // known to hold.
+                    WitnessPayload::Invoke { callee: Callee::Held { .. }, .. } => {
+                        let mut each = KeyOwners::none();
+                        for call in self.refs.starting_at(value.start).filter(|r| r.span == value && matches!(r.kind, RefKind::MethodCall { .. })) {
+                            each.union(self.returned_key_owners(call, module_index, chase));
+                        }
+                        each
+                    }
                     WitnessPayload::Edge(WitnessAttachment::Place(place)) if place.is_variable() => {
                         let Binding::Lexical(sid) = place.root else { continue };
                         let var = self.symbol(sid);
