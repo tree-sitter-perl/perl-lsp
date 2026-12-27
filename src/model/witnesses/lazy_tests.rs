@@ -195,3 +195,31 @@ fn a_set_stands_where_its_right_sides_do() {
     assert_eq!(one.sites(), other.sites());
     assert_ne!(one.sites(), called(1, 1).or(&called(3, 1)).sites());
 }
+
+/// The right sides of a set are read from the last one written to the first,
+/// whatever path the file has: an order that turns on the path costs another
+/// amount in every directory.
+#[test]
+fn a_set_is_read_from_the_last_right_side_to_the_first() {
+    let written = |path: &str, row: usize| {
+        let InferredType::Lazy(l) = lazy(row) else { unreachable!() };
+        let Parts::One(term) = l.parts() else { unreachable!() };
+        RightSides::from(LazyRhs { file: Some(std::path::Path::new(path).into()), ..term.clone() })
+    };
+    fn rows(set: &RightSides, out: &mut Vec<usize>) {
+        match set.parts() {
+            Parts::One(LazyRhs { expr: WitnessAttachment::Expr(at), .. }) => out.push(at.start.row),
+            Parts::One(_) => unreachable!(),
+            Parts::Both(low, high) => {
+                rows(low, out);
+                rows(high, out);
+            }
+        }
+    }
+    for path in ["/a/A.pm", "/b/A.pm", "/c/A.pm"] {
+        let set = [40, 7, 300, 8, 1].map(|row| written(path, row)).into_iter().reduce(|all, one| all.or(&one)).unwrap();
+        let mut read = Vec::new();
+        rows(&set, &mut read);
+        assert_eq!(read, [300, 40, 8, 7, 1], "{path}");
+    }
+}
