@@ -4329,6 +4329,27 @@ fn a_function_called_by_its_package_through_two_files_gets_its_own_arguments() {
     }
 }
 
+/// A sub that tests how many arguments it got still returns the one it was
+/// given to a caller in another file, whichever way it names it.
+#[test]
+fn an_argument_returned_under_a_count_test_reaches_a_caller_in_another_file() {
+    let lib = parse_source_to_cached(
+        "package Lib;\nsub slot { if (@_ == 1) { return $_[0] } return 3 }\nsub named { my ($x) = @_; return $x if @_ == 1; return 3 }\n\
+         sub shifted { return shift if @_ == 1; return 3 }\n1;\n",
+        "Lib",
+    );
+    for (call, want) in [
+        ("slot(Item->new)", "Item"),
+        ("named(Item->new)", "Item"),
+        ("shifted(Item->new)", "Item"),
+        ("slot(Item->new, 1)", "Numeric"),
+    ] {
+        let src = format!("use Lib;\nmy $x = Lib::{call};\n1;\npackage Item;\nsub new {{ return bless {{}}, shift }}\n1;\n");
+        let (t, _) = read_through_rows(&[&lib], &src, "$x", tree_sitter::Point::new(2, 0));
+        assert_eq!(t.map(format_type_shape).as_deref(), Some(want), "{call}");
+    }
+}
+
 /// `reverse` of a list of known length is a list of known length. Laid as
 /// "nothing repeated, then n", it had no prefix a reader could count: a
 /// `shift` ran past its start, and a loop turning it round panicked.
