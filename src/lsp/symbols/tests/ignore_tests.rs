@@ -113,3 +113,16 @@ fn an_ignore_may_be_about_ignores() {
     let src = "# perl-lsp: ignore-file(unused-ignore) shared with an older perl-lsp\nsub here { 1 }\nhere(); # perl-lsp: ignore(unresolved-function)\n";
     assert_eq!(by_default(src), [""; 0]);
 }
+
+/// A plugin's check is known by the plugin listing it, not by what it found.
+#[test]
+fn a_plugins_check_is_known_where_it_found_nothing() {
+    assert_eq!(
+        by_default("1; # perl-lsp: ignore(ddp-debug-left)\n"),
+        ["0 [unused-ignore] nothing to ignore here: this statement has no `ddp-debug-left`"]
+    );
+    assert_eq!(
+        by_default("1; # perl-lsp: ignore(ddp-debug-lfet)\n"),
+        ["0 [bad-ignore] no check is called `ddp-debug-lfet`; did you mean `ddp-debug-left`?"]
+    );
+}
