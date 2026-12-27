@@ -11096,8 +11096,10 @@ impl Turns {
 #[derive(Default)]
 struct Stepped {
     values: super::QueryMap<u32, InferredType>,
-    /// The values naming each unknown, some of which may have let it go.
-    naming: super::QueryMap<u32, Vec<u32>>,
+    /// The values naming each unknown, some of which may have let it go. A
+    /// value is put in again each time one it names is stepped: listed once
+    /// more each time, it would be read twice as often at every step.
+    naming: super::QueryMap<u32, std::collections::BTreeSet<u32>>,
     taken: Vec<u32>,
     /// How many of `taken` were looked into.
     looked: usize,
@@ -11145,7 +11147,7 @@ impl Stepped {
 
     fn put(&mut self, k: u32, v: InferredType) {
         for n in v.passes_named() {
-            self.naming.entry(n).or_default().push(k);
+            self.naming.entry(n).or_default().insert(k);
         }
         self.values.insert(k, v);
     }
