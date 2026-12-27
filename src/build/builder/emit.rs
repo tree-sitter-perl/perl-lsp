@@ -328,8 +328,7 @@ impl<'a> Builder<'a> {
             // code. A `\$x` or `\(...)` is a scalar ref nothing models.
             Kind::RefgenExpression => match crate::cst::refgen_operand(node) {
                 Some(crate::cst::RefgenOperand::Code) => {
-                    let return_edge = self.coderef_return_edge_for(node);
-                    Some(StatedType::callable(return_edge).into())
+                    Some(self.holding(self.coderef_return_edge_for(node)).into())
                 }
                 Some(op @ (crate::cst::RefgenOperand::Hash | crate::cst::RefgenOperand::Array)) => {
                     self.reference_payload(node, matches!(op, crate::cst::RefgenOperand::Hash))
@@ -349,8 +348,7 @@ impl<'a> Builder<'a> {
                 // site through Symbol-attached witnesses.
                 let params = self.extract_params(node);
                 self.ensure_anon_sub_symbol(node, &params);
-                let return_edge = self.coderef_return_edge_for(node);
-                Some(StatedType::callable(return_edge).into())
+                Some(self.holding(self.coderef_return_edge_for(node)).into())
             }
             // A bare `shift` or `pop` gives the end of `@_` it takes off.
             _ if crate::cst::bare_list_end_taken(node, self.source).is_some() => Some(WitnessPayload::Projected {
@@ -1803,7 +1801,7 @@ impl<'a> Builder<'a> {
                         return self.package_at_pos(node.start_position()).map(StatedType::class);
                     }
                     Some(CompileTimeToken::Sub) => {
-                        return Some(StatedType::callable(Some(self.coderef_return_edge_for(node)?)));
+                        return Some(self.holding(Some(self.coderef_return_edge_for(node)?)));
                     }
                     Some(CompileTimeToken::File) => return Some(StatedType::string()),
                     Some(CompileTimeToken::Line) => return Some(StatedType::number()),

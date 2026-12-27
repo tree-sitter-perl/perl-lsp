@@ -99,11 +99,12 @@ impl ParametricType {
     }
 }
 
-/// The callable a code value holds: a declaration in this file, or a
-/// named callable by its package and name (`\\&f`).
+/// The callable a code value holds: a sub written as a value, which only
+/// its own file can look up (`WitnessBag::sub_here`), or a named callable by
+/// its package and name (`\\&f`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HeldCallable<'t> {
-    Symbol(SymbolId),
+    Written(crate::model::witnesses::HeldSub),
     Named { package: &'t str, name: &'t str },
 }
 
@@ -112,7 +113,7 @@ impl InferredType {
     pub fn held_callable(&self) -> Option<HeldCallable<'_>> {
         use crate::model::witnesses::{MemberAspect, WitnessAttachment};
         match self {
-            InferredType::CodeRef { return_edge: Some(WitnessAttachment::Symbol(sid)) } => Some(HeldCallable::Symbol(*sid)),
+            InferredType::CodeRef { return_edge: Some(WitnessAttachment::HeldSub(held)) } => Some(HeldCallable::Written(*held)),
             InferredType::CodeRef {
                 return_edge: Some(WitnessAttachment::Member { owner, name, aspect: MemberAspect::Returns, .. }),
             } => Some(HeldCallable::Named { package: owner, name }),

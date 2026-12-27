@@ -491,6 +491,16 @@ impl<'a> Builder<'a> {
         out.into_iter().filter(|n| n.is_named()).collect()
     }
 
+    /// The value holding the callable whose return edge is `edge`. A sub of
+    /// this file is named with the file, since any other can read the value.
+    pub(super) fn holding(&self, edge: Option<crate::model::witnesses::WitnessAttachment>) -> StatedType {
+        use crate::model::witnesses::WitnessAttachment;
+        StatedType::callable(edge.and_then(|edge| match edge {
+            WitnessAttachment::Symbol(sid) => self.bag.held_sub(sid),
+            edge => Some(edge),
+        }))
+    }
+
     /// Single derivation site for a CodeRef-shaped value's
     /// `return_edge`, given the source node. Used by `expr_payload`
     /// when emitting the bag witness for `anonymous_subroutine_expression`

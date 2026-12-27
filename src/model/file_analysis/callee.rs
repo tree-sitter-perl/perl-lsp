@@ -293,7 +293,7 @@ impl FileAnalysis {
     fn held_callee(&self, call: &Ref, index: Option<&dyn CrossFileLookup>) -> Option<Callee> {
         let held = self.variable_top(&call.target_name, crate::model::witnesses::ReadPoint::position(call.span.start), index)?;
         match held.held_callable()? {
-            HeldCallable::Symbol(sid) => Some(self.callee_here(self.symbol(sid))),
+            HeldCallable::Written(held) => Some(self.callee_here(self.symbol(self.witnesses.sub_here(held)?))),
             HeldCallable::Named { package, name } => Some(self.packaged_callee(package, name, index)),
         }
     }
