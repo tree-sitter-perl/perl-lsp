@@ -78,7 +78,7 @@ impl<'a> Builder<'a> {
                 }
             }
             for name in names {
-                let pkg = self.resolve_call_package(&name, name_span.start);
+                let pkg = qualifier_of(&name);
                 self.add_bound_ref(
                     RefKind::FunctionCall,
                     name_span,

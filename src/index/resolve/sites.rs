@@ -819,7 +819,7 @@ impl<'a> SiteReader<'a> {
         // call inside `namespace fmt` looks up fmt's.
         let package = pinned.or_else(|| {
             (named && landed.is_none())
-                .then(|| analysis.deferred_call_package(r, index).or_else(|| self.relative.then(|| analysis.enclosing_package_of(&r.span)).flatten()))
+                .then(|| analysis.call_package(r, index).map(std::borrow::Cow::into_owned).or_else(|| self.relative.then(|| analysis.enclosing_package_of(&r.span)).flatten()))
                 .flatten()
         });
         // Inline-namespace transparency, BOTH directions: `absl::X` keys on
