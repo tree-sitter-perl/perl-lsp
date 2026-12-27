@@ -1021,9 +1021,13 @@ impl<K: Kinds> Value<K> {
     /// Absence is its own fact beside every other (`docs/adr/order-free-solver.md`
     /// §The lattice): the mark goes outermost, over an open value, an undef
     /// one and `Unknown` alike, so neither `…` nor `Optional` swallows it.
+    ///
+    /// Over `Never` it is a value missing in every case, which reads as
+    /// undef: a test that failed drops each value it passes on, and nothing
+    /// was there for it to drop.
     pub fn hoped(t: Value<K>) -> Value<K> {
         match t {
-            Value::Never | Value::Hopefully(_) => t,
+            Value::Hopefully(_) => t,
             t => Value::Hopefully(Box::new(t)),
         }
     }

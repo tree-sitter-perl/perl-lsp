@@ -192,11 +192,10 @@ impl<'a> Builder<'a> {
     /// `base` itself, or where a string is a symbolic reference
     /// (`no strict 'refs'`), the container it names (`$n->{k}` is `${$n}{k}`).
     fn element_container(&mut self, base: Node<'a>) -> crate::model::witnesses::WitnessAttachment {
-        use crate::model::file_analysis::{hint_in, LexicalHint};
         use crate::model::witnesses::{ProjectionStep, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
         self.emit_expr_witness(base);
         let read = WitnessAttachment::Expr(node_to_span(base));
-        if !hint_in(&self.scopes, self.scope_of(base), base.start_position(), LexicalHint::SymbolicRefs) {
+        if !self.names_symbolically(base) {
             return read;
         }
         // The container stands between the reference and its subscript.
@@ -211,6 +210,12 @@ impl<'a> Builder<'a> {
             });
         }
         container
+    }
+
+    /// Whether a string at `base` stands for the container it names there.
+    pub(super) fn names_symbolically(&self, base: Node<'a>) -> bool {
+        use crate::model::file_analysis::{hint_in, LexicalHint};
+        hint_in(&self.scopes, self.scope_of(base), base.start_position(), LexicalHint::SymbolicRefs)
     }
 
     pub(super) fn expr_payload(&mut self, node: Node<'a>) -> Option<crate::model::witnesses::WitnessPayload> {
