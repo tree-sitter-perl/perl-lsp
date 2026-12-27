@@ -80,10 +80,7 @@
     "ty": {
      "Sequence": {
       "form": 1,
-      "layout": [
-       1,
-       0
-      ],
+      "rest": 1,
       "slots": {
        "Def": [
         "Unknown"
@@ -198,10 +195,7 @@
      "type": {
       "Sequence": {
        "form": 1,
-       "layout": [
-        1,
-        0
-       ],
+       "rest": 1,
        "slots": {
         "Def": [
          "Unknown"
@@ -226,10 +220,7 @@
      "type": {
       "Sequence": {
        "form": 1,
-       "layout": [
-        1,
-        0
-       ],
+       "rest": 1,
        "slots": {
         "Def": [
          "Unknown"
@@ -255,10 +246,7 @@
     "type": {
      "Sequence": {
       "form": 1,
-      "layout": [
-       1,
-       0
-      ],
+      "rest": 1,
       "slots": {
        "Def": [
         "Unknown"
@@ -274,10 +262,7 @@
     "type": {
      "Sequence": {
       "form": 1,
-      "layout": [
-       1,
-       0
-      ],
+      "rest": 1,
       "slots": {
        "Def": [
         "Unknown"

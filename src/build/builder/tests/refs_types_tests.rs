@@ -1365,7 +1365,7 @@ fn test_no_numeric_on_array_variable() {
     // its bare declaration states.
     let fa = build_fa("my @arr;\nmy $n = @arr + 1;\nmy $z;");
     let ty = fa.inferred_type_via_bag("@arr", Point::new(2, 0));
-    let empty = InferredType::Sequence(crate::model::file_analysis::Seq::new(Vec::new(), Vec::new(), Vec::new(), ListForm::Values));
+    let empty = InferredType::Sequence(crate::model::file_analysis::Seq::new(Vec::new(), Vec::new(), ListForm::Values));
     assert_eq!(ty, Some(empty), "@arr should not get Numeric constraint");
 }
 
@@ -2750,11 +2750,12 @@ fn a_kept_ref_tag_guards_the_variable_it_names() {
     assert_eq!(at("$q", 6, 10).as_ref().and_then(|t| t.class_name()), Some("Foo"));
     assert_eq!(at("$c", 7, 10).as_ref().and_then(|t| t.class_name()), Some("Bar"));
     assert_eq!(at("$d", 9, 10), Some(InferredType::Unknown), "`reftype` never names a class");
+    let here = |span| fa.witnesses.local(span).expect("a source");
     assert_eq!(at("$rp", 4, 0), Some(InferredType::RefTagOf {
         subject: Some("$p".into()),
-        site: Span { start: Point::new(3, 13), end: Point::new(3, 19) },
+        site: here(Span { start: Point::new(3, 13), end: Point::new(3, 19) }),
         via: crate::model::file_analysis::RefTagFn::Ref,
-        of: Some(crate::model::witnesses::WitnessAttachment::Expr(Span { start: Point::new(3, 17), end: Point::new(3, 19) })),
+        of: Some(here(Span { start: Point::new(3, 17), end: Point::new(3, 19) })),
         names: None,
     }));
 }

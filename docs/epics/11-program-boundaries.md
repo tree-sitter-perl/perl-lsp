@@ -1,14 +1,13 @@
 # Epic 11 — Program boundaries: file→program assignment + `main::` unification
 
-> **Status:** not started (audited 2026-11-19: `index/resolve/identity.rs`
-> still carries the conservative `main::` fallback). Half-gated: the file→program assignment
-> and MAIN-1 are unblocked NOW; the instance-brand consumer additionally
-> waits on Epic 4 plus constructor/field flow.
-> **Design owner-docs:** `docs/prompt-entrypoint-analysis.md` (the
-> program-boundary concept and the landed conservative fallback) and
-> `docs/open-problems.md` §"`main::` aggregation across `require` of
-> package-less scripts" (the require-edge design and its recommendation,
-> which this epic implements as option 1).
+> **Status:** landed (`docs/adr/program-boundaries.md`): the load facts, the
+> program relation, functions, variables and imports a program shares,
+> references and rename through it, package-less files joining the package
+> that loads them, and open files refreshing when another file's loads
+> change. Left: the instance-brand consumer, which waits on Epic 4 plus
+> constructor/field flow.
+> **Design owner-doc:** `docs/adr/program-boundaries.md`; the parked half is
+> `docs/prompt-entrypoint-analysis.md`.
 
 ## Mission
 

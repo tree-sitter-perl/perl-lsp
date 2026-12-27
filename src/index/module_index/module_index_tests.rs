@@ -910,6 +910,12 @@ fn enriched_present_default_is_the_raw_bag() {
     struct Bare(Arc<CachedModule>);
     impl crate::model::file_analysis::CrossFileLookup for Bare {
         crate::model::file_analysis::lookup_defaults!(
+        declaring_files,
+        files_computing_subs,
+        project_file_at,
+        exports_of,
+        program_of,
+        imported_elsewhere,
             stored_rows,
             identity,
         ancestry_identity,
@@ -919,9 +925,11 @@ fn enriched_present_default_is_the_raw_bag() {
             member_ends,
             get_cached_scoped,
             def_candidates,
-            leaf_def_candidates,
+            def_candidates_split, leaf_def_candidates,
             module_member_target,
             visible_def_candidates,
+            visible_declarers,
+            by_program,
             visible_def_candidates_widening,
             candidate_defining_sub,
             candidate_defining_sub_in_package,
@@ -1365,7 +1373,7 @@ fn a_save_dirties_the_files_that_read_the_registered_copy() {
     assert_eq!(idx.record_and_dirty(&widget, &new(), SurfaceWrite::OpenDoc).verdict, SurfaceVerdict::Changed);
     let saved = idx.register_workspace_resident(widget.clone(), Arc::new(new()));
     assert_eq!(saved.verdict, SurfaceVerdict::Changed);
-    assert!(saved.dirty.contains(&reader), "{:?}", saved.dirty);
+    assert!(idx.is_stale(&crate::util::canonical_path::CanonicalPath::resolve(&reader), &saved.dirty));
     assert_eq!(idx.register_workspace_resident(widget.clone(), Arc::new(new())).verdict, SurfaceVerdict::Unchanged);
 }
 
@@ -1388,7 +1396,7 @@ fn the_first_edit_after_an_index_is_compared_with_the_stored_build() {
         let recorded = idx.core.freshness.mark_of(&widget).expect("recorded");
         assert_eq!(recorded.answers, None, "a first index solves nothing");
         let sd = idx.register_workspace_resident(widget.clone(), Arc::new(widget_with(body)));
-        (sd.verdict, sd.dirty.contains(&reader))
+        (sd.verdict, idx.is_stale(&crate::util::canonical_path::CanonicalPath::resolve(&reader), &sd.dirty))
     };
     let noted = "my $n = 1; return $n";
     assert_eq!(edited("return 1", noted), (SurfaceVerdict::Unchanged, false));
@@ -1479,7 +1487,7 @@ fn a_buffer_surface_that_lands_after_the_close_is_dropped() {
 
     let buffer = build_fa("package Late;\nsub base { 1 }\nsub unsaved { 2 }\n1;\n");
     let late = idx.record_and_dirty(&path, &buffer, SurfaceWrite::OpenDoc);
-    assert_eq!((late.verdict, late.dirty.len()), (SurfaceVerdict::Unchanged, 0));
+    assert_eq!((late.verdict, late.dirty.is_empty()), (SurfaceVerdict::Unchanged, true));
     assert_eq!(idx.record_and_dirty(&path, &disk(), SurfaceWrite::Background).verdict, SurfaceVerdict::Unchanged);
 }
 
@@ -2166,13 +2174,11 @@ fn an_answer_refused_a_consult_is_not_remembered_past_its_walk() {
 #[test]
 fn an_evicted_copy_still_answers_its_export_surface() {
     use crate::model::file_analysis::Residency;
-    // The enrichment provider chase skips a candidate that exports none of the
-    // names the consumer needs, and it asks the RESIDENT copy so the skip costs
-    // no rehydrate. That is only sound while the export surface survives the
-    // strip: if eviction ever took `export`/`export_ok`/`export_lookup` with it,
-    // every candidate would answer "exports nothing", the chase would skip
-    // providers it must visit, and imported return types would quietly stop
-    // resolving — no panic, no error, just types going missing.
+    // What a module exports is asked of the RESIDENT copy (`exports_of`), so
+    // it costs no rehydrate. That is only sound while the export surface
+    // survives the strip: if eviction ever took `export`/`export_ok`/
+    // `export_lookup` with it, every candidate would answer "exports nothing",
+    // and imports would quietly stop resolving — no panic, no error.
     let src = "package Widget;\nour @EXPORT = ('make');\nour @EXPORT_OK = ('helper');\n\
                sub make { my $c = shift; return bless {}, $c; }\nsub helper { return 1 }\n1;\n";
     let full = parse_source_to_cached(src, "Widget");
@@ -2624,7 +2630,7 @@ fn a_background_write_lands_until_the_open_doc_lane_has_recorded() {
          has never seen"
     );
     assert!(
-        idx.dirty_consumers(&provider).contains(&consumer),
+        idx.stale_after(&provider).dependents.contains(&crate::util::canonical_path::CanonicalPath::resolve(&consumer)),
         "the consumer edge must exist as soon as the record does — without \
          it a wave over Prov marks nobody, which is 6a's whole inert lane"
     );
@@ -2849,17 +2855,17 @@ fn def_candidates_hold_path_order_under_any_insert_order() {
     let c = parse_source_to_cached("package C; 1;", "C");
     let mut bucket = DefCandidates::default();
     for m in [&b, &c, &a] {
-        bucket.upsert(m.clone());
+        bucket.upsert("main", m.clone());
     }
     let paths = |d: &DefCandidates| d.iter().map(|m| m.path.clone()).collect::<Vec<_>>();
     assert_eq!(paths(&bucket), vec![a.path.clone(), b.path.clone(), c.path.clone()]);
 
     let b2 = parse_source_to_cached("package B; sub f {} 1;", "B");
-    bucket.upsert(b2.clone());
+    bucket.upsert("main", b2.clone());
     assert_eq!(bucket.len(), 3);
     assert!(Arc::ptr_eq(&bucket[1], &b2));
 
-    bucket.remove_path(&a.path);
+    bucket.remove_path("main", &a.path);
     assert_eq!(paths(&bucket), vec![b.path.clone(), c.path.clone()]);
 }
 
@@ -3202,6 +3208,22 @@ fn a_project_file_that_answers_is_descended_from() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// "Isn't installed" needs an answer and someone who could give it: with no
+/// `perl` to name its `@INC`, a name nothing places may well be installed.
+#[test]
+fn not_installed_needs_a_map_that_sees_what_is() {
+    use crate::build::dependency_map::{Ask, DependencyMap};
+    for (map, says) in [(DependencyMap::empty(), true), (DependencyMap::empty().without_installed(), false)] {
+        let idx = ModuleIndex::new_for_test();
+        idx.core.publish_dependency_map(Arc::new(map));
+        idx.set_workspace_root(None);
+        assert!(!idx.is_not_installed("NotHere"), "nobody looked yet");
+        idx.request(Ask::Name("NotHere".into()));
+        idx.wait_idle();
+        assert_eq!(idx.is_not_installed("NotHere"), says);
+    }
+}
+
 /// A name a project file holds is the project's answer: the tier neither
 /// locates nor parses the installed twin the slot would never pick. When the
 /// project file goes, the ask reopens and the installed copy lands.
@@ -3225,7 +3247,7 @@ fn a_name_the_project_holds_is_answered_without_the_tier() {
     std::fs::write(&mine, src).unwrap();
 
     let idx = ModuleIndex::new_for_test();
-    idx.set_search_roots_for_test(&[base.join("inc")]);
+    idx.set_search_roots_for_test(&[base.join("proj/lib"), base.join("inc")]);
     idx.set_workspace_root(Some(&crate::util::canonical_path::WorkspaceRoot::resolve(base.join("proj"))));
     let mut parser = crate::index::module_resolver::create_parser();
     let tree = parser.parse(src, None).unwrap();
@@ -3238,11 +3260,101 @@ fn a_name_the_project_holds_is_answered_without_the_tier() {
     assert_eq!(idx.file_role(&installed), None, "the installed twin is not landed");
     assert_eq!(idx.core.asked.get(&Ask::Name("Twin".into())).map(|e| e.1), Some(Outcome::Landed));
 
+    std::fs::remove_file(&mine).unwrap();
     idx.unregister_workspace_path(&mine);
     idx.request(Ask::Name("Twin".into()));
     idx.wait_idle();
     assert_eq!(idx.get_cached("Twin", Acquire::Land).map(|c| c.path.clone()), Some(installed.clone()), "the reopened ask lands the installed copy");
     assert_eq!(idx.file_role(&installed), Some(FileRole::Dependency));
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// Shadowing goes by the file a load would find. `lib/My/Extras.pm` and a
+/// thousand-package declarations file both say `package Installed::Thing;`,
+/// and neither sits at `Installed/Thing.pm`: the installed module still
+/// lands, takes the slot, and answers first, with what they add behind it.
+/// A patched copy at the module's own path still hides it.
+#[test]
+fn only_a_file_at_the_module_s_path_hides_an_installed_one() {
+    use crate::model::file_analysis::{CrossFileLookup, FileRole, PackVisibility, ScopedLookup};
+    use crate::util::canonical_path::CanonicalPath;
+    let base = std::env::temp_dir().join(format!(
+        "path-shadowing-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+    ));
+    for d in ["inc/Installed", "inc/Extras", "proj/lib/My", "proj/patched/Installed", "proj/patched/Only", "proj/a"] {
+        std::fs::create_dir_all(base.join(d)).unwrap();
+    }
+    let base = CanonicalPath::resolve(base).into_path_buf();
+    std::fs::write(base.join("inc/Installed/Thing.pm"), "package Installed::Thing;\nsub theirs { 1 }\n1;\n").unwrap();
+    std::fs::write(base.join("inc/Extras/Base.pm"), "package Extras::Base;\nsub b { 1 }\n1;\n").unwrap();
+    let installed = CanonicalPath::resolve(base.join("inc/Installed/Thing.pm"));
+
+    let idx = ModuleIndex::new_for_test();
+    idx.set_search_roots_for_test(&[base.join("proj/lib"), base.join("inc")]);
+    idx.set_workspace_root(Some(&crate::util::canonical_path::WorkspaceRoot::resolve(base.join("proj"))));
+    idx.reads_wait_for_landings();
+    let mut parser = crate::index::module_resolver::create_parser();
+    let mut register = |rel: &str, src: &str| {
+        let path = base.join(rel);
+        std::fs::write(&path, src).unwrap();
+        let tree = parser.parse(src, None).unwrap();
+        idx.register_workspace_module(path.clone(), Arc::new(crate::build::builder::build(&tree, src.as_bytes())));
+        CanonicalPath::resolve(path)
+    };
+    let extras = register(
+        "proj/lib/My/Extras.pm",
+        "package Installed::Thing;\nour @ISA = ('Extras::Base');\nsub ours { 1 }\npackage My::Extras;\n1;\n",
+    );
+
+    // Nothing asked yet: a read of the name lands the installed file before
+    // it answers.
+    let paths = |c: Vec<Arc<CachedModule>>| c.iter().map(|m| m.path.clone()).collect::<Vec<_>>();
+    assert_eq!(paths(idx.def_candidates("Installed::Thing", Acquire::Land)), [installed.clone(), extras.clone()]);
+    assert_eq!(idx.get_cached("Installed::Thing", Acquire::Land).map(|c| c.path.clone()), Some(installed.clone()));
+    assert_eq!(idx.file_role(&installed), Some(FileRole::Dependency));
+
+    // An asker's own search path ranks `lib/` first, and still finds the
+    // installed file first; what the project adds is found too.
+    let asker = build_fa("package App;\n1;\n");
+    let scoped = ScopedLookup::for_origin(&idx, &asker, None, PackVisibility::Host);
+    assert_eq!(paths(scoped.visible_def_candidates("Installed::Thing", Acquire::Land)), [installed.clone(), extras.clone()]);
+    let holder = |sub: &str| scoped.candidate_defining_sub("Installed::Thing", sub).map(|c| c.path.clone());
+    assert_eq!(holder("theirs"), Some(installed.clone()));
+    assert_eq!(holder("ours"), Some(extras.clone()));
+
+    // The file that adds to the package is still descended from.
+    idx.wait_idle();
+    let parent = CanonicalPath::resolve(base.join("inc/Extras/Base.pm"));
+    assert_eq!(idx.file_role(&parent), Some(FileRole::Dependency), "the parent the project's file names lands");
+
+    // A copy where the module would be, under a root nobody names: a load
+    // finds the installed one. A script that names the root makes it the
+    // patched copy that hides the module, and takes that back when it goes.
+    let slot = || idx.get_cached("Installed::Thing", Acquire::Land).map(|c| c.path.clone());
+    let patched = register("proj/patched/Installed/Thing.pm", "package Installed::Thing;\nsub theirs { 2 }\n1;\n");
+    assert_eq!(slot(), Some(installed.clone()));
+    assert_eq!(idx.def_candidates("Installed::Thing", Acquire::Land).first().map(|c| c.path.clone()), Some(installed.clone()));
+    let script = register("proj/run.pl", "use lib 'patched';\nuse Installed::Thing;\n");
+    assert_eq!(slot(), Some(patched.clone()));
+    // A second file naming it keeps it known when the first goes.
+    let second = register("proj/again.pl", "use lib 'patched';\n");
+    idx.unregister_workspace_path(script.as_path());
+    assert_eq!(slot(), Some(patched.clone()));
+    register("proj/again.pl", "print 1;\n");
+    assert_eq!(slot(), Some(installed.clone()));
+    register("proj/again.pl", "use lib 'patched';\n");
+    assert_eq!(slot(), Some(patched.clone()));
+    idx.unregister_workspace_path(second.as_path());
+    idx.unregister_workspace_path(patched.as_path());
+    assert_eq!(slot(), Some(installed));
+
+    // Nobody installed it: the project's copy answers from where it is.
+    let alone = register("proj/patched/Only/Here.pm", "package Only::Here;\nsub h { 1 }\n1;\n");
+    let adds = register("proj/a/Adds.pm", "package Only::Here;\nsub more { 1 }\n1;\n");
+    assert_eq!(idx.get_cached("Only::Here", Acquire::Land).map(|c| c.path.clone()), Some(alone.clone()));
+    assert_eq!(paths(idx.def_candidates("Only::Here", Acquire::Land)), [alone, adds], "the copy comes before a file that only opens the package");
     let _ = std::fs::remove_dir_all(&base);
 }
 
@@ -3342,56 +3454,41 @@ fn a_gated_file_decides_its_gates_once_until_the_index_moves() {
     assert_eq!(decided(), 2, "the index moved: decided once more");
 }
 
-/// `defining_module_cached` over a name many files declare (`main`): a
-/// stripped candidate whose rows prove it declares no sub of the name is
-/// not rehydrated, and the answer is the one a store-less walk gives.
+/// `defining_module_cached` over a name two files declare: the rows prove
+/// A.pm declares no sub of the name, so only B.pm, the answer, is read back.
 #[test]
 fn defining_module_skips_candidates_whose_rows_prove_absence() {
     use crate::index::pack_bag_cache::PackBagCache;
-    let other = "/fake/defprefilter/A.pm";
-    let wanted = "/fake/defprefilter/B.pm";
-    let sources = [(other, "package main;\nsub elsewhere { 1 }\n1;\n"), (wanted, "package main;\nsub hw_mapping { return { a => 1 } }\n1;\n")];
+    use crate::util::canonical_path::CanonicalPath;
+    let sources = [
+        ("/fake/defprefilter/A.pm", "package Shop;\nsub elsewhere { 1 }\n1;\n"),
+        ("/fake/defprefilter/B.pm", "package Shop;\nsub hw_mapping { return { a => 1 } }\n1;\n"),
+    ];
+    let wanted = CanonicalPath::resolve(PathBuf::from(sources[1].0)).into_path_buf();
     let db = std::env::temp_dir().join(format!("defprefilter-{}.db", std::process::id()));
     let _ = std::fs::remove_file(&db);
-    {
-        let conn = rusqlite::Connection::open(&db).unwrap();
-        crate::index::module_cache::init_schema(&conn).unwrap();
-        for (p, src) in sources {
-            let canon = crate::util::canonical_path::CanonicalPath::resolve(PathBuf::from(p));
-            crate::index::module_cache::shred_derived_rows(&conn, &canon.to_string_lossy(), "workspace", &build_fa(src).row_seeds())
-                .unwrap();
-        }
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    crate::index::module_cache::init_schema(&conn).unwrap();
+
+    let read_back: Arc<std::sync::Mutex<Vec<PathBuf>>> = Arc::default();
+    let seen = Arc::clone(&read_back);
+    let idx = ModuleIndex::new_for_test().with_bag_cache(Arc::new(PackBagCache::new(8 * 1024 * 1024, move |p: &std::path::Path, _want_bag: bool| {
+        seen.lock().unwrap().push(p.to_path_buf());
+        let (_, src) = sources.iter().find(|(s, _)| p.ends_with(s.trim_start_matches('/'))).unwrap();
+        Ok(build_fa(src))
+    })));
+    for (p, src) in sources {
+        let canon = CanonicalPath::resolve(PathBuf::from(p));
+        crate::index::module_cache::shred_derived_rows(&conn, &canon.to_string_lossy(), "workspace", &build_fa(src).row_seeds()).unwrap();
+        register_stripped(&idx, PathBuf::from(p), build_fa(src));
     }
-    let answer = |idx: &ModuleIndex| idx.defining_module_cached("main", "hw_mapping").map(|m| m.path.to_string_lossy().into_owned());
+    let rows = db.clone();
+    idx.set_ref_rows_opener(Arc::new(move || rusqlite::Connection::open(&rows).ok()));
+    assert_eq!(idx.def_candidates("Shop", Acquire::Land).len(), 2, "fixture: both files declare Shop");
 
-    // A fresh index per arm, so neither reads the other's decoded copies.
-    let index = |rows: Option<PathBuf>| {
-        let rehydrated: Arc<std::sync::Mutex<Vec<PathBuf>>> = Arc::default();
-        let seen = Arc::clone(&rehydrated);
-        let cache = Arc::new(PackBagCache::new(8 * 1024 * 1024, move |p: &std::path::Path, _want_bag: bool| {
-            seen.lock().unwrap().push(p.to_path_buf());
-            let src = sources.iter().find(|(s, _)| p.ends_with(s.trim_start_matches('/'))).map(|(_, src)| *src).unwrap();
-            Ok(build_fa(src))
-        }));
-        let idx = ModuleIndex::new_for_test().with_bag_cache(cache);
-        for (p, src) in sources {
-            register_stripped(&idx, PathBuf::from(p), build_fa(src));
-        }
-        if let Some(db) = rows {
-            idx.set_ref_rows_opener(Arc::new(move || rusqlite::Connection::open(&db).ok()));
-        }
-        (idx, rehydrated)
-    };
-    let (control_idx, control_decoded) = index(None);
-    assert_eq!(control_idx.def_candidates("main", Acquire::Land).len(), 2, "fixture: both files declare main");
-    let control = answer(&control_idx);
-    assert!(control.as_deref().is_some_and(|p| p.ends_with("B.pm")), "{control:?}");
-    assert!(control_decoded.lock().unwrap().iter().any(|p| p.ends_with("A.pm")), "fixture: without rows A is read");
-
-    let (idx, decoded) = index(Some(db.clone()));
-    assert_eq!(answer(&idx), control, "the rows change no answer");
-    let decoded = decoded.lock().unwrap().clone();
-    assert!(!decoded.iter().any(|p| p.ends_with("A.pm")), "a candidate the rows rule out was rehydrated: {decoded:?}");
+    let answer = idx.defining_module_cached("Shop", "hw_mapping").map(|m| m.path.to_path_buf());
+    assert_eq!(answer, Some(wanted.clone()));
+    assert_eq!(*read_back.lock().unwrap(), [wanted]);
     let _ = std::fs::remove_file(&db);
 }
 
@@ -3426,29 +3523,24 @@ fn a_gather_names_what_it_read_before_it_landed() {
     std::fs::create_dir_all(base.join("proj")).unwrap();
     let base = CanonicalPath::resolve(base).into_path_buf();
     std::fs::write(base.join("lib").join("Parent.pm"), "package Parent;\nsub p { 1 }\n1;\n").unwrap();
+    std::fs::write(base.join("lib").join("Late.pm"), "package Late;\n1;\n").unwrap();
 
     let idx = ModuleIndex::new_for_test();
     idx.set_search_roots_for_test(&[base.join("lib")]);
-    idx.set_workspace_root(Some(&crate::util::canonical_path::WorkspaceRoot::resolve(base.join("proj"))));
-    idx.wait_idle();
-
-    let (found, pending) = idx.collect_pending(|| idx.get_cached("Parent", Acquire::Land).is_some());
-    assert!(!found);
-    assert_eq!(pending, vec!["Parent".to_string()], "the miss waits on the resolver");
-    idx.wait_idle();
-    let (found, pending) = idx.collect_pending(|| idx.get_cached("Parent", Acquire::Land).is_some());
-    assert!(found, "the gather asked for it, so it landed");
-    assert!(pending.is_empty());
-
-    let (missing, pending) = idx.collect_pending(|| idx.get_cached("Not::Installed", Acquire::Land));
-    assert!(missing.is_none());
-    assert!(pending.is_empty(), "a name the map places nowhere is missing, not partial");
-
+    let gather = |name: &str| idx.collect_pending(|| idx.get_cached(name, Acquire::Land).is_some());
     // A reader that waits, and whose time is up, goes without in the same way.
-    std::fs::write(base.join("lib").join("Late.pm"), "package Late;\n1;\n").unwrap();
     let late = |limit| idx.waiting_for(limit, || idx.get_cached("Late", Acquire::Land).is_some());
+
+    // The resolver lands nothing until it is told the workspace root, so
+    // these reads come before any landing whichever thread runs first.
+    assert_eq!(gather("Parent"), (false, vec!["Parent".to_string()]), "the miss waits on the resolver");
     assert_eq!(late(std::time::Duration::ZERO), (false, vec!["Late".to_string()]));
+
+    idx.set_workspace_root(Some(&crate::util::canonical_path::WorkspaceRoot::resolve(base.join("proj"))));
     assert_eq!(late(std::time::Duration::from_secs(60)), (true, vec![]));
+    idx.wait_idle();
+    assert_eq!(gather("Parent"), (true, vec![]), "the gather asked for it, so it landed");
+    assert_eq!(gather("Not::Installed"), (false, vec![]), "a name the map places nowhere is missing, not partial");
 
     let _ = std::fs::remove_dir_all(&base);
 }
@@ -3911,6 +4003,31 @@ fn a_call_storing_into_the_hash_it_is_passed_reads_another_key_of_it() {
     );
     let (id, _) = read_through_rows(&[&u], "use U;\nmy ($p, $q) = U::mk('x'); my $id = $q->{id};\n1;\n", "$id", tree_sitter::Point::new(2, 0));
     assert_eq!(id, Some(InferredType::Open(Box::new(InferredType::text("x")))));
+}
+
+/// A call runs before the store around it, so what it is passed does not hold
+/// that store: not under a nested key, in a list's slot or in a push, and not
+/// where the store follows another like it, a branch or a loop.
+#[test]
+fn a_call_is_passed_its_container_as_it_stands_before_the_store() {
+    for (body, read, part, gives) in [
+        ("my $q = { a => 1 }; $q->{b} = $c; $q->{o}{id} = nm($c, $q)", "$s->{b}", "$q->{o}{id}", "'x'"),
+        ("my $q = { o => { b => 1 } }; $q->{o}{id} = nm($c, $q)", "$s->{o}{b}", "$q->{o}{id}", "Numeric"),
+        ("my $q = [ 'x' ]; push @$q, nm($c, $q)", "$s->[0]", "$q->[1]", "'x'"),
+        ("my $q = [ 'x', 1 ]; $q->[1] = nm($c, $q)", "$s->[0]", "$q->[1]", "'x'"),
+        ("my $q = { a => 1 }; $q->{id} = nm($c, $q); $q->{id2} = nm($c, $q)", "$s->{a}", "$q->{id2}", "Numeric"),
+        ("my $q = { a => 1 }; $q->{x} = nm($c, $q) if $f; $q->{id} = nm($c, $q)", "$s->{a}", "$q->{id}", "Numeric"),
+        ("my $q = { a => 1 }; for (1..3) { $q->{$_} = nm($c, $q) } $q->{id} = nm($c, $q)", "$s->{a}", "$q->{id}", "Numeric"),
+        ("my $q = { a => 1 }; $q->{id} = U->can('nm')->($c, $q); $q->{id2} = $c->nm($q)", "$s->{a}", "$q->{a}", "Numeric"),
+    ] {
+        let u = parse_source_to_cached(
+            &format!("package U;\nsub mk {{ my ($c, $f) = @_; {body}; return (1, $q) }}\nsub nm {{ my ($c, $s) = @_; return {read} }}\n1;\n"),
+            "U",
+        );
+        let (id, _) = read_through_rows(&[&u], &format!("use U;\nmy ($p, $q) = U::mk('x'); my $id = {part};\n1;\n"), "$id", tree_sitter::Point::new(2, 0));
+        let id = id.map(|t| crate::model::file_analysis::format_inferred_type(&t)).unwrap_or_default();
+        assert_eq!(id.trim_end_matches("|…"), gives, "{body}");
+    }
 }
 
 /// A call on the receiver inside a dependency's sub (`$c->box($v)`) is kept
@@ -4397,6 +4514,27 @@ fn a_function_called_by_its_package_through_two_files_gets_its_own_arguments() {
     }
 }
 
+/// A sub that tests how many arguments it got still returns the one it was
+/// given to a caller in another file, whichever way it names it.
+#[test]
+fn an_argument_returned_under_a_count_test_reaches_a_caller_in_another_file() {
+    let lib = parse_source_to_cached(
+        "package Lib;\nsub slot { if (@_ == 1) { return $_[0] } return 3 }\nsub named { my ($x) = @_; return $x if @_ == 1; return 3 }\n\
+         sub shifted { return shift if @_ == 1; return 3 }\n1;\n",
+        "Lib",
+    );
+    for (call, want) in [
+        ("slot(Item->new)", "Item"),
+        ("named(Item->new)", "Item"),
+        ("shifted(Item->new)", "Item"),
+        ("slot(Item->new, 1)", "Numeric"),
+    ] {
+        let src = format!("use Lib;\nmy $x = Lib::{call};\n1;\npackage Item;\nsub new {{ return bless {{}}, shift }}\n1;\n");
+        let (t, _) = read_through_rows(&[&lib], &src, "$x", tree_sitter::Point::new(2, 0));
+        assert_eq!(t.map(format_type_shape).as_deref(), Some(want), "{call}");
+    }
+}
+
 /// `reverse` of a list of known length is a list of known length. Laid as
 /// "nothing repeated, then n", it had no prefix a reader could count: a
 /// `shift` ran past its start, and a loop turning it round panicked.
@@ -4799,4 +4937,88 @@ fn a_method_no_class_of_an_inheritance_loop_defines_has_an_unknown_result() {
     assert_eq!(object.and_then(|t| t.class_name().map(|c| c.to_string())).as_deref(), Some("A"));
     let (result, _) = read_through_rows(&[&a, &b], src, "$r", tree_sitter::Point::new(3, 0));
     assert_eq!(result, None);
+}
+
+/// `$r` after `call`, read in a file whose own subs all make a `Kid`, where
+/// `Lib` has `body` and subs of its own that all make a `Kid`: a sub looked
+/// up by its number in the wrong file is one of those. Asked through stored
+/// rows, then of `Lib`'s own facts.
+fn class_across_files(body: &str, call: &str) -> [Option<String>; 2] {
+    let kids = |p: char| (0..12).map(|i| format!("sub {p}{i} {{ return Kid->new }} ")).collect::<String>();
+    let maker = |class: &str| parse_source_to_cached(&format!("package {class};\nsub new {{ return bless {{}}, shift }}\n1;\n"), class);
+    let lib = format!("package Lib;\nuse Exporter 'import';\nour @EXPORT_OK = qw(f);\n{}\nsub f {{ {body} }}\n{}\n1;\n", kids('a'), kids('b'));
+    let deps = [parse_source_to_cached(&lib, "Lib"), maker("Kid"), maker("Folk")];
+    let src = format!("use Lib qw(f);\n{}\nmy $r = {call};\n{}\n1;\n", kids('c'), kids('d'));
+    [index_keeping_rows_in_memory(), ModuleIndex::new_for_test()].map(|idx| {
+        for m in &deps {
+            idx.register_workspace_module(m.path.to_path_buf(), Arc::clone(&m.analysis));
+        }
+        let at = crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(3, 0));
+        let got = build_fa(&src).inferred_type_via_bag_ctx("$r", at, Some(&idx));
+        got.and_then(|t| t.class_name().map(str::to_string))
+    })
+}
+
+/// A sub another file returns is not the reader's sub of the same number.
+#[test]
+fn a_returned_sub_is_not_one_of_the_readers() {
+    for (body, call) in [
+        ("return sub { return Folk->new }", "f()->()"),
+        ("return { mk => sub { return Folk->new } }", "f()->{mk}->()"),
+    ] {
+        assert_eq!(class_across_files(body, call), [None, None], "{call}");
+    }
+}
+
+/// Nor is a sub handed to another file one of that file's.
+#[test]
+fn a_passed_sub_is_not_one_of_the_callees() {
+    for body in ["my ($cb) = @_; return $cb->()", "return &{$_[0]}()"] {
+        assert_eq!(class_across_files(body, "f(sub { return Folk->new })"), [None, None], "{body}");
+    }
+}
+
+/// A sub that comes back from another file is still the reader's own.
+#[test]
+fn a_sub_handed_back_is_still_the_readers() {
+    let folk = || Some("Folk".to_string());
+    for (body, call) in [
+        ("my ($cb) = @_; return $cb", "f(sub { return Folk->new })->()"),
+        ("my ($cb) = @_; return { cb => $cb }", "f(sub { return Folk->new })->{cb}->()"),
+    ] {
+        assert_eq!(class_across_files(body, call), [folk(), folk()], "{call}");
+    }
+}
+
+/// The type of `var` at `at` in `src`, where the other
+/// files are `deps`, with no stored rows between them.
+fn type_beside(deps: &[(&str, &str)], src: &str, var: &str, at: tree_sitter::Point) -> Option<InferredType> {
+    let idx = ModuleIndex::new_for_test();
+    for (name, text) in deps {
+        let m = parse_source_to_cached(text, name);
+        idx.register_workspace_module(m.path.to_path_buf(), Arc::clone(&m.analysis));
+    }
+    build_fa(src).inferred_type_via_bag_ctx(var, crate::model::witnesses::ReadPoint::position(at), Some(&idx))
+}
+
+/// The string another file's `ref` gave says nothing of the variable this
+/// file asked at the same row and columns.
+#[test]
+fn a_ref_string_of_another_file_does_not_guard_this_files_variable() {
+    let src = "use Lib;\nsub f { my ($y) = @_;\nmy $o = ref $y;\nmy $t = Lib::tag(1);\nif ($t eq 'HASH') {\n$y; } }\n1;\n";
+    let lib = "package Lib;\nsub tag { my ($x) = @_;\nreturn  ref $x; }\n1;\n";
+    assert_eq!(type_beside(&[("Lib", lib)], src, "$y", tree_sitter::Point::new(5, 0)), Some(InferredType::Unknown));
+    // The file's own string does guard it.
+    let own = src.replace("Lib::tag(1)", "$o");
+    assert_eq!(type_beside(&[("Lib", lib)], &own, "$y", tree_sitter::Point::new(5, 0)), Some(InferredType::HashRef));
+}
+
+/// Nor does it build an object of whatever this file holds where the other
+/// file's operand stood.
+#[test]
+fn a_ref_string_of_another_file_does_not_name_this_files_class() {
+    let folk = "package Folk;\nsub new { return bless {}, shift }\n1;\n";
+    let lib = "package Lib;\nuse Folk;\nsub f { my ($c) = @_; return bless {}, $c }\nsub g { my $k = Folk->new; $k }\n1;\n";
+    let src = "use Lib;\nmy $x = shift;\n\n               my $t = ref $x;\nmy $r = Lib::f($t);\n1;\n";
+    assert_eq!(type_beside(&[("Folk", folk), ("Lib", lib)], src, "$r", tree_sitter::Point::new(5, 0)), Some(InferredType::Unknown));
 }

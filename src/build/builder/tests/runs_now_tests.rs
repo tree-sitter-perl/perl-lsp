@@ -3,10 +3,18 @@
 //! and whether a death in them ends there.
 
 use super::*;
-use crate::model::file_analysis::format_type_shape;
+use crate::build::builder::build_with_prototypes;
+use crate::model::file_analysis::{format_type_shape, PrototypeRow};
 
 fn at(fa: &FileAnalysis, var: &str, row: usize) -> String {
     fa.inferred_type_via_bag(var, Point::new(row, 0)).as_ref().map_or_else(|| "-".into(), format_type_shape)
+}
+
+/// `src` built with the prototypes Test2::V0's own source gives its tools.
+fn with_v0(src: &str) -> FileAnalysis {
+    let row = |name: &str| PrototypeRow { package: "main".into(), name: name.into(), prototype: "&".into() };
+    let tree = create_parser().parse(src, None).unwrap();
+    build_with_prototypes(&tree, src.as_bytes(), &[row("lives"), row("warns")])
 }
 
 /// `src` built with only a plugin stating `Kit::run`'s contract.
@@ -36,19 +44,19 @@ const KIT: &str = "package Kit;\nsub run { $_[0]->() }\npackage main;\n";
 
 #[test]
 fn a_body_that_runs_once_leaves_its_write() {
-    let fa = build_fa("use Test2::V0;\nmy $w = 1; warns { $w = 'x' };\nmy $done = 1;\n");
+    let fa = with_v0("use Test2::V0;\nmy $w = 1; warns { $w = 'x' };\nmy $done = 1;\n");
     assert_eq!(at(&fa, "$w", 2), "'x'");
     // Spelled as a sub, in parentheses, it reads the same.
-    let fa = build_fa("use Test2::V0;\nmy $w = 1; warns(sub { $w = 'x' });\nmy $done = 1;\n");
+    let fa = with_v0("use Test2::V0;\nmy $w = 1; warns(sub { $w = 'x' });\nmy $done = 1;\n");
     assert_eq!(at(&fa, "$w", 2), "'x'");
 }
 
 #[test]
 fn a_return_in_the_body_comes_out_past_the_call() {
-    let fa = build_fa("use Test2::V0;\nmy $t = shift;\nmy $w = 1; warns { if ($t) { return } $w = 'x' };\nmy $done = 1;\n");
+    let fa = with_v0("use Test2::V0;\nmy $t = shift;\nmy $w = 1; warns { if ($t) { return } $w = 'x' };\nmy $done = 1;\n");
     assert_eq!(at(&fa, "$w", 3), "Numeric|'x'");
     // Braces whose first statement is a `return` hold statements too.
-    let fa = build_fa("use Test2::V0;\nmy $w = 1; warns { return; $w = 'x' };\nmy $done = 1;\n");
+    let fa = with_v0("use Test2::V0;\nmy $w = 1; warns { return; $w = 'x' };\nmy $done = 1;\n");
     assert_ne!(at(&fa, "$w", 2), "String");
 }
 
@@ -56,11 +64,11 @@ fn a_return_in_the_body_comes_out_past_the_call() {
 fn a_body_that_catches_reads_as_an_eval() {
     let body = "{ $k = 'x'; die 'y'; $k = [] }";
     let eval = build_fa(&format!("my $k = 1; eval {body};\nmy $done = 1;\n"));
-    let lives = build_fa(&format!("use Test2::V0;\nmy $k = 1; lives {body};\nmy $done = 1;\n"));
+    let lives = with_v0(&format!("use Test2::V0;\nmy $k = 1; lives {body};\nmy $done = 1;\n"));
     assert_eq!(at(&eval, "$k", 1), "Numeric|'x'");
     assert_eq!(at(&lives, "$k", 2), at(&eval, "$k", 1));
     // One that does not catch never comes back past the death.
-    let warns = build_fa(&format!("use Test2::V0;\nmy $k = 1; warns {body};\nmy $done = 1;\n"));
+    let warns = with_v0(&format!("use Test2::V0;\nmy $k = 1; warns {body};\nmy $done = 1;\n"));
     assert_eq!(at(&warns, "$k", 2), "-");
 }
 

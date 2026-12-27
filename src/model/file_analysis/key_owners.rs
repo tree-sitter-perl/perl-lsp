@@ -526,7 +526,7 @@ impl FileAnalysis {
                         let arms: Vec<Span> = self
                             .witnesses
                             .iter_attachment(arms)
-                            .filter_map(|w| match &w.payload {
+                            .filter_map(|w| match w.payload.written() {
                                 WitnessPayload::Edge(WitnessAttachment::Expr(arm))
                                 | WitnessPayload::ScalarOf { reads: crate::model::witnesses::ScalarReads::Of(arm), .. } => Some(*arm),
                                 _ => None,
@@ -542,7 +542,7 @@ impl FileAnalysis {
                         Some(c) => self.returned_key_owners(c, module_index, chase),
                         None => KeyOwners::none(),
                     },
-                    WitnessPayload::Invoke { callee: callee @ (Callee::Function { name, .. } | Callee::Package { name, .. }), .. } => {
+                    WitnessPayload::Invoke { callee: callee @ (Callee::Function { name, .. } | Callee::Bare { name, .. } | Callee::Package { name, .. }), .. } => {
                         // The call's ref spans its name's tail, inside the
                         // expression and ahead of its arguments.
                         let package = match callee {
@@ -554,7 +554,7 @@ impl FileAnalysis {
                             self.is_function_call(r, module_index)
                                 && value.contains(&r.span)
                                 && match package {
-                                    Some(p) => r.unqualified_target_name(self.names()) == name && r.resolved_package() == Some(p),
+                                    Some(p) => r.unqualified_target_name(self.names()) == name && self.call_package(r, module_index).as_deref() == Some(p),
                                     None => r.target_name == *name,
                                 }
                         });
@@ -672,7 +672,8 @@ impl FileAnalysis {
         }
         let arms: Vec<Span> = self
             .witnesses
-            .iter_attachment(&WitnessAttachment::SymbolReturnArm(sid))
+            .return_arms(sid)
+            .into_iter()
             .filter_map(|w| match w.payload.written() {
                 WitnessPayload::Edge(WitnessAttachment::Expr(arm)) => Some(*arm),
                 _ => None,

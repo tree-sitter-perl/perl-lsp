@@ -2806,10 +2806,10 @@ fn containers_display_in_pythons_words() {
     use crate::model::file_analysis::{Held, KeyRest, ListForm, Seq, SharedKeys};
     let fa = py_in("", None);
     let held = |t: InferredType| Held::new(t);
-    let list = InferredType::Sequence(Seq::new(vec![], vec![held(InferredType::String)], vec![], ListForm::Ref));
+    let list = InferredType::Sequence(Seq::new(vec![], vec![held(InferredType::String)], ListForm::Ref));
     assert_eq!(fa.render_type(&list), "list[String]");
     let tuple =
-        InferredType::Sequence(Seq::new(vec![held(InferredType::String), held(InferredType::Bool)], vec![], vec![], ListForm::Ref));
+        InferredType::Sequence(Seq::new(vec![held(InferredType::String), held(InferredType::Bool)], vec![], ListForm::Ref));
     assert_eq!(fa.render_type(&tuple), "tuple[String, Bool]");
     let map = InferredType::HashWithKeys {
         keys: SharedKeys::new(vec![]),

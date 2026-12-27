@@ -81,6 +81,7 @@ pub fn index_workspace_with_index(
     use rayon::prelude::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    let _walking = idx.walking();
     static PERL: crate::build::language_driver::PerlDriver = crate::build::language_driver::PerlDriver;
     // The dependency map first: its tier roots (carton's `local/`) are the
     // tier's, so the walk leaves them out whether or not the project

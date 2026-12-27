@@ -140,11 +140,11 @@ impl<'a> Facts<'a> {
                             let of = self.callables[s];
                             self.facts[of].tells.push(fact);
                         }
-                        Callee::Function { name, .. } | Callee::Method { name, .. } | Callee::Package { name, .. } => {
+                        Callee::Function { name, .. } | Callee::Bare { name, .. } | Callee::Method { name, .. } | Callee::Package { name, .. } => {
                             let of = self.name(name);
                             self.facts[of].tells.push(fact);
                         }
-                        Callee::Construct { .. } | Callee::Value(_) | Callee::Code(_) => self.facts[fact].wants = 0,
+                        Callee::Construct { .. } | Callee::Value(_) | Callee::Runs(_) | Callee::Code(_) => self.facts[fact].wants = 0,
                     }
                 }
                 WitnessPayload::Edge(t @ WitnessAttachment::Expression(_)) => {

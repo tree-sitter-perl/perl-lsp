@@ -24,7 +24,7 @@ impl ModuleIndex {
         use crate::model::{conventions::PERL_SPELLINGS, file_analysis::split_qualified};
         let tail = split_qualified(module, &PERL_SPELLINGS).1;
         let names = |n: &str| n == module || split_qualified(n, &PERL_SPELLINGS).1 == tail;
-        if self.loaded_modules.contains_key(module) || self.loaded_modules.iter().any(|e| names(e.key())) {
+        if self.core.loaded_modules.contains_key(module) || self.core.loaded_modules.iter().any(|e| names(e.key())) {
             return true;
         }
         let loaders: Vec<_> = self.core.load_contributors.iter().map(|e| e.key().clone()).collect();
@@ -47,7 +47,7 @@ impl ModuleIndex {
 
     /// Was `module` registered from the workspace tree (vs @INC)?
     pub fn is_workspace_module(&self, module: &str) -> bool {
-        self.workspace_modules.contains_key(module)
+        self.core.workspace_modules.contains_key(module)
     }
 
     /// Modules with a sub/method ATTRIBUTED to `package` — the class-keyed
@@ -415,11 +415,24 @@ impl ModuleIndex {
     }
 }
 
+impl ModuleIndex {
+    /// The files whose loads the load graph is over.
+    pub(super) fn is_project_file(&self, path: &crate::util::canonical_path::CanonicalPath) -> bool {
+        self.core.records.role_of(path) == Some(crate::model::file_analysis::FileRole::Workspace)
+    }
+
+    pub(super) fn load_roots(&self) -> load_graph::LoadRoots {
+        load_graph::LoadRoots { workspace: self.workspace_root_path(), search: self.search_roots() }
+    }
+}
+
 impl CrossFileLookup for ModuleIndex {
     crate::model::file_analysis::lookup_defaults!(
         identity,
         ancestry_identity,
         visible_def_candidates,
+        visible_declarers,
+        by_program,
         visible_def_candidates_widening,
         candidate_defining_sub,
         candidate_defining_sub_in_package,
@@ -742,20 +755,88 @@ impl CrossFileLookup for ModuleIndex {
     }
 
     fn def_candidates(&self, name: &str, acquire: Acquire) -> Vec<Arc<CachedModule>> {
+        let (mut alternatives, additions) = self.def_candidates_split(name, acquire);
+        alternatives.extend(additions);
+        alternatives
+    }
+
+    fn exports_of(&self, module: &str) -> Option<Arc<crate::model::file_analysis::ModuleExports>> {
+        self.exports_memoized(module)
+    }
+
+    fn declaring_files(&self, package: &str, name: &str) -> Vec<Arc<CachedModule>> {
+        let mut out = Vec::new();
+        for path in self.core.edges.declaring(package, name) {
+            let path = crate::util::canonical_path::CanonicalPath::from_stored(path);
+            if let Some(file) = self.core.all_files.get(&path).map(|f| f.clone()) {
+                out.push(file);
+            }
+        }
+        out
+    }
+
+    fn files_computing_subs(&self, package: &str) -> Vec<Arc<CachedModule>> {
+        let graph = self.core.all_files.graph(|p| self.is_project_file(p), &self.load_roots());
+        let project = graph.computing_subs(package).filter_map(|path| self.core.all_files.get(path).map(|f| Arc::clone(&f)));
+        let installed = self.def_candidates(package, Acquire::Held).into_iter().filter(|f| {
+            !self.is_project_file(&f.path) && f.analysis.computed_subs.iter().any(|s| s.fills() == package)
+        });
+        project.chain(installed).collect()
+    }
+
+    fn project_file_at(&self, module: &str) -> bool {
+        self.core.all_files.graph(|p| self.is_project_file(p), &self.load_roots()).holds_module(module)
+    }
+
+    fn imported_elsewhere(&self, package: &str, name: &str) -> Option<crate::model::file_analysis::SharedImport> {
+        // Which files share a `main` is a program's to say.
+        if package == crate::model::conventions::PERL_ROOT_PACKAGE {
+            return None;
+        }
+        let graph = self.core.all_files.graph(|p| self.is_project_file(p), &self.load_roots());
+        graph
+            .brought_to(package, name, self, |_| true)
+            .or_else(|| crate::model::file_analysis::imported_by_installed(self, package, name))
+    }
+    fn program_of(
+        &self,
+        origin: &FileAnalysis,
+        path: &crate::util::canonical_path::CanonicalPath,
+    ) -> Option<Arc<dyn crate::model::file_analysis::Program>> {
+        if self.core.records.role_of(path) == Some(crate::model::file_analysis::FileRole::Dependency) {
+            return None;
+        }
+        let graph = self.core.all_files.graph_with(path, origin, |p| self.is_project_file(p), &self.load_roots());
+        Some(Arc::new(load_graph::ProgramOf { graph, file: path.clone() }))
+    }
+
+    fn def_candidates_split(&self, name: &str, acquire: Acquire) -> crate::model::file_analysis::SplitCandidates {
+        if acquire == Acquire::Land && self.owes_landing(name) {
+            self.get_cached(name, acquire);
+        }
         // Copied out before the fallback: a guard held into `get_cached`
         // would block the landing it may wait for.
-        let held = self.core.all_defs.get(name).map(|cands| cands.to_vec());
+        let held = self.core.all_defs.get(name).map(|cands| (cands.to_vec(), cands.may_have_copies()));
         match held {
-            Some(mut cands) if !cands.is_empty() => {
+            Some((mut cands, may_have_copies)) if !cands.is_empty() => {
                 cands.retain(|c| self.core.placed_now(&c.path, name));
-                cands
+                if !may_have_copies {
+                    return (Vec::new(), cands);
+                }
+                let (found, rest): (Vec<_>, Vec<_>) = cands.into_iter().partition(|c| self.core.loadable(c, name));
+                if !found.is_empty() {
+                    return (found, rest);
+                }
+                // A copy under a root nobody names is still likelier what a
+                // load meant than a file that only opens the package.
+                rest.into_iter().partition(|c| c.loads_as(name))
             }
             // No workspace candidates: fall back to the name-slot winner.
             // The @INC tier lands here — single-provider by CURRENT
             // construction (one resolve per name), not by Perl semantics:
             // @INC is per-entrypoint, so the honest shape there is the same
             // candidate relation scoped by the asker's @INC.
-            _ => self.get_cached(name, acquire).into_iter().collect(),
+            _ => (self.get_cached(name, acquire).into_iter().collect(), Vec::new()),
         }
     }
 

@@ -1,10 +1,7 @@
 // test2: the test tools that take a block first (`lives { … }`,
-// `try_ok { … } 'name'`). Their prototypes start with `&`, which no file
-// that uses them states, so the grammar reads the block as an anonymous
-// hash or an indirect object; declared here, the block reads as the
-// anonymous sub Perl makes of it. Each runs its block once, before it
-// returns, so what the block writes holds past the call; the exception
-// tools catch a death in it and return.
+// `try_ok { … } 'name'`). Each runs its block once, before it returns, so
+// what the block writes holds past the call; the exception tools catch a
+// death in it and return.
 
 fn id() { "test2" }
 
@@ -13,57 +10,6 @@ fn language() { "perl" }
 
 // Manifest hooks are global (consulted by name), so triggers are irrelevant.
 fn triggers() { [] }
-
-fn stubs() {
-    [`
-        package Test2::V0;
-        sub dies(&);
-        sub lives(&);
-        sub try_ok(&;$);
-        sub warns(&);
-        sub warning(&);
-        sub warnings(&);
-        sub no_warnings(&);
-        sub hash(&);
-        sub array(&);
-        sub bag(&);
-        sub object(&);
-        sub meta(&);
-        sub meta_check(&);
-        sub subset(&);
-        sub filter_items(&);
-
-        package Test2::Tools::Exception;
-        sub dies(&);
-        sub lives(&);
-        sub try_ok(&;$);
-
-        package Test2::Tools::Warnings;
-        sub warns(&);
-        sub warning(&);
-        sub warnings(&);
-        sub no_warnings(&);
-
-        package Test2::Tools::Compare;
-        sub hash(&);
-        sub array(&);
-        sub bag(&);
-        sub object(&);
-        sub meta(&);
-        sub meta_check(&);
-        sub subset(&);
-        sub filter_items(&);
-
-        package Test::Fatal;
-        sub exception(&);
-
-        package Test::Exception;
-        sub lives_ok(&;$);
-        sub dies_ok(&;$);
-        sub lives_and(&;$);
-        sub throws_ok(&$;$);
-    `]
-}
 
 // The block in argument 0 (argument 1 for `subtest`) runs once, during
 // the call. Compare's `filter_items` keeps its block for the comparison,

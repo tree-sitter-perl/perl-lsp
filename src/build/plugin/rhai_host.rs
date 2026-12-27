@@ -402,7 +402,7 @@ const PERL_HOOKS: &[&str] = &[
     "type_constraint_names", "type_constraint_inner", "rails",
     "role_makers", "framework_mode_makers", "ref_tag_functions", "stubs",
     "type_check_functions", "type_check_methods", "constraint_libraries",
-    "column_keyed_verbs", "input_keys", "callback_contracts", "meta_methods",
+    "column_keyed_verbs", "input_keys", "callback_contracts", "checks", "meta_methods",
     "topic_route_dsl",
 ];
 
@@ -440,6 +440,7 @@ pub struct RhaiPlugin {
     column_keyed_verbs: Vec<crate::build::plugin::Slot>,
     input_keys: Vec<crate::build::plugin::InputKeys>,
     callback_contracts: Vec<crate::build::plugin::CallbackContract>,
+    checks: Vec<crate::build::plugin::PluginCheck>,
     meta_methods: Vec<String>,
     topic_route_dsl: Option<crate::build::plugin::TopicRouteDsl>,
     patterns: Vec<crate::build::plugin::PatternSpec>,
@@ -542,6 +543,8 @@ impl RhaiPlugin {
             read_manifest_list(&engine, &ast, &signatures, &id, "input_keys")?;
         let callback_contracts: Vec<crate::build::plugin::CallbackContract> =
             read_manifest_list(&engine, &ast, &signatures, &id, "callback_contracts")?;
+        let checks: Vec<crate::build::plugin::PluginCheck> =
+            read_manifest_list(&engine, &ast, &signatures, &id, "checks")?;
         let meta_methods: Vec<String> =
             read_manifest_list(&engine, &ast, &signatures, &id, "meta_methods")?;
         let patterns: Vec<crate::build::plugin::PatternSpec> =
@@ -596,6 +599,7 @@ impl RhaiPlugin {
             column_keyed_verbs,
             input_keys,
             callback_contracts,
+            checks,
             meta_methods,
             topic_route_dsl,
             patterns,
@@ -653,10 +657,22 @@ impl RhaiPlugin {
             .enumerate()
             .filter_map(|(i, d)| {
                 decode::<EmitAction>(d)
+                    .and_then(|a| self.reports_its_own_check(a))
                     .map_err(|e| log::error!("plugin `{}` {fn_name}() emission {}: {e}", self.id, i + 1))
                     .ok()
             })
             .collect()
+    }
+
+    /// A diagnostic's `code` is one `checks()` lists: any other could be
+    /// neither named in an ignore comment nor told from a typo there.
+    fn reports_its_own_check(&self, action: EmitAction) -> Result<EmitAction, String> {
+        match &action {
+            EmitAction::Diagnostic { code, .. } if !self.checks.iter().any(|c| c.name == *code) => {
+                Err(format!("`code`: `{code}` is not in checks(); add `#{{ name: \"{code}\" }}` there"))
+            }
+            _ => Ok(action),
+        }
     }
 }
 
@@ -749,6 +765,10 @@ impl FrameworkPlugin for RhaiPlugin {
         &self.callback_contracts
     }
 
+
+    fn checks(&self) -> &[crate::build::plugin::PluginCheck] {
+        &self.checks
+    }
 
     fn meta_methods(&self) -> &[String] {
         &self.meta_methods
@@ -845,6 +865,7 @@ const BUNDLED: &[(&str, &str)] = &[
     ("mojo-lite", include_str!("../../../frameworks/mojo-lite.rhai")),
     ("minion", include_str!("../../../frameworks/minion.rhai")),
     ("data-printer", include_str!("../../../frameworks/data-printer.rhai")),
+    ("test-more", include_str!("../../../frameworks/test-more.rhai")),
     ("english", include_str!("../../../frameworks/english.rhai")),
     ("env", include_str!("../../../frameworks/env.rhai")),
     ("log4perl", include_str!("../../../frameworks/log4perl.rhai")),
@@ -1075,8 +1096,10 @@ pub fn load_plugin_dir(
         Ok(r) => r,
         Err(_) => return (out, refused),
     };
-    for entry in read.flatten() {
-        let path = entry.path();
+    // By name: of two plugins listing one check, the first is kept.
+    let mut paths: Vec<_> = read.flatten().map(|entry| entry.path()).collect();
+    paths.sort();
+    for path in paths {
         if path.extension().and_then(|s| s.to_str()) != Some("rhai") {
             continue;
         }
@@ -1278,6 +1301,7 @@ mod tests {
             ("mojo-lite", include_str!("../../../frameworks/mojo-lite.rhai")),
             ("minion", include_str!("../../../frameworks/minion.rhai")),
             ("data-printer", include_str!("../../../frameworks/data-printer.rhai")),
+            ("test-more", include_str!("../../../frameworks/test-more.rhai")),
             ("english", include_str!("../../../frameworks/english.rhai")),
             ("env", include_str!("../../../frameworks/env.rhai")),
             ("log4perl", include_str!("../../../frameworks/log4perl.rhai")),

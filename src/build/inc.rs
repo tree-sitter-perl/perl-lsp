@@ -48,6 +48,7 @@ pub fn discover_inc_paths() -> Vec<PathBuf> {
 /// The map for a project at `root` (none: the process `@INC` alone).
 pub fn read_map(root: Option<&Path>) -> DependencyMap {
     let mut search = discover_inc_paths();
+    let sees_installed = !search.is_empty();
     let mut tier_roots = Vec::new();
     let mut inputs = Vec::new();
     if let Some(root) = root {
@@ -67,7 +68,8 @@ pub fn read_map(root: Option<&Path>) -> DependencyMap {
     // Not `with_complete_inputs`: the search path comes from running `perl`
     // (its `@INC`, `PERL5LIB` included) and from which project dirs exist,
     // none of which `cpanfile.snapshot` stamps. Reading it is one shell-out.
-    DependencyMap::new(vec![Lane::SearchRoots { roots: search, spelling: SPELLING }], tier_roots, inputs)
+    let map = DependencyMap::new(vec![Lane::SearchRoots { roots: search, spelling: SPELLING }], tier_roots, inputs);
+    if sees_installed { map } else { map.without_installed() }
 }
 
 /// A map over exactly `roots`, for a test that names its own search path.

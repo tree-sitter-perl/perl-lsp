@@ -906,7 +906,7 @@ fn walk_refs(
             hits.extend(out.into_iter().map(|l| (0, l)));
         }
     }
-    sorted_deduped(hits)
+    target.image(hits)
 }
 
 /// The references images of many declarations, for a verb that asks for
@@ -966,7 +966,7 @@ impl<'a> SharedWalks<'a> {
                 });
                 sites.reached_by(target, &asker, &mut hits);
             }
-            ReferenceImage::of(sorted_deduped(hits))
+            ReferenceImage::of(target.image(hits))
         })
     }
 
@@ -1042,6 +1042,18 @@ pub(super) fn index_role(idx: &dyn CrossFileLookup, path: &CanonicalPath) -> Rol
     match idx.file_role(path) {
         Some(FileRole::Workspace) => RoleMask::WORKSPACE,
         Some(FileRole::Dependency) | None => RoleMask::DEPENDENCY,
+    }
+}
+
+impl TargetRef {
+    /// What a walk that reached `hits` answers: for a target of `main`, less
+    /// those in another program's.
+    fn image(&self, hits: Vec<Hit>) -> Vec<RefLocation> {
+        let mut out = sorted_deduped(hits);
+        if let Some(main) = &self.main_of {
+            main.narrow(&mut out);
+        }
+        out
     }
 }
 

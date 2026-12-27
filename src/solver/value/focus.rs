@@ -775,17 +775,9 @@ impl<'o, K: Kinds> Parts<'o, K> {
                 | PStep::Named
                 | PStep::Other(_),
             )
-            | Step::Key(_)
-            | Step::EKey(_) | Step::UnderKey(_)
-            | Step::Index(_)
-            | Step::Elem
-            | Step::AnyKey
-            | Step::Deref
+            | Step::UnderKey(_)
             | Step::Refs
-            | Step::Single
-            | Step::ERestKey
-            | Step::ERestValue
-            | Step::ESlot(..) => self.whole = true,
+            | Step::Single => self.whole = true,
         }
     }
 

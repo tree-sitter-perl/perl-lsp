@@ -48,9 +48,8 @@ fn witness_bag_stores_and_retrieves_by_attachment() {
     assert_eq!(hits.len(), 2);
 }
 
-/// A write may print what stood there and 128 nodes more. `ArrayRef` is one
-/// node of what stood there, so it is one of the answer too: counted as the
-/// list and its slot, 200 of them passed the budget and the write was refused.
+/// `ArrayRef` is one node of what stood there, so it is one of the answer
+/// too, however many keys hold one.
 #[test]
 fn a_write_on_a_hash_of_many_array_refs_is_laid_by_the_solver() {
     use super::solver::engine::{write_closed, Closed};
@@ -63,6 +62,28 @@ fn a_write_on_a_hash_of_many_array_refs_is_laid_by_the_solver() {
     assert_eq!(keys.len(), 201);
     let held = |i: usize| (keys[i].0.as_str(), format_inferred_type(&*keys[i].1.as_ref().unwrap().open()));
     assert_eq!((held(0), held(200)), (("a000", "ArrayRef".into()), ("b", "Numeric".into())));
+}
+
+/// A write under a computed key may land on any key there is, so what it
+/// writes is under each of them: the answer is larger than the hash and the
+/// value together, by the number of keys.
+#[test]
+fn a_computed_key_write_lands_on_each_of_many_keys() {
+    use super::solver::engine::{write_closed, Closed};
+    use crate::model::file_analysis::{format_inferred_type, Held, ListForm, SharedKeys, WriteKey};
+    let shape = |keys: Vec<(String, InferredType)>| InferredType::HashWithKeys {
+        keys: SharedKeys::new(keys.into_iter().map(|(k, t)| (k, Some(Held::new(t)))).collect()),
+        rest: None,
+        form: ListForm::Ref,
+    };
+    let base = shape((0..200).map(|i| (format!("a{i:03}"), InferredType::Numeric)).collect());
+    let value = shape(vec![("name".into(), InferredType::String)]);
+    let Closed::Laid(InferredType::HashWithKeys { keys, .. }) = write_closed(&base, &[WriteKey::AnyKey], Some(&value), true, &Unordered) else {
+        panic!("the write was refused");
+    };
+    let held = |i: usize| (keys[i].0.as_str(), format_inferred_type(&*keys[i].1.as_ref().unwrap().open()));
+    let either = || "Numeric|{ name: String }".to_string();
+    assert_eq!((keys.len(), held(0), held(199)), (200, ("a000", either()), ("a199", either())));
 }
 
 // ---- A use as a reference keeps an object and names what nothing types ----
@@ -411,7 +432,7 @@ fn branch_arm_edge_resolves_through_variable() {
 fn wsym(sym_id: u32, payload: WitnessPayload) -> Witness {
     Witness {
         attachment: WitnessAttachment::Symbol(crate::model::file_analysis::SymbolId(sym_id)),
-        source: WitnessSource::Builder("arity_detection".into()),
+        source: WitnessSource::Builder("declared".into()),
         payload,
         span: span(0, 0, 0, 0),
     }
@@ -1278,6 +1299,19 @@ fn call_args_bind_to_the_callee_the_call_reaches_and_no_other() {
     assert!(CallArgs::default().entering(&bag, SymbolId(1), true).is_none());
     // A call passing nothing, with no receiver, leaves no frame to key.
     assert_eq!(CallArgs::passed(Vec::new(), crate::model::witnesses::ArgCount::NoCall).entering(&bag, SymbolId(1), false), Some(CallArgs::default()));
+}
+
+/// What a class's member holds is asked without what the asker's call passed;
+/// what its method returns is asked with it.
+#[test]
+fn a_member_is_asked_for_without_its_askers_arguments() {
+    let bag = WitnessBag::new();
+    let on_the_way = CallArgs::passed(vec![InferredType::ClassName("Cart".into())], crate::model::witnesses::ArgCount::Exactly(1));
+    let holds = WitnessAttachment::holds_of("Box", crate::model::file_analysis::NamespaceId::default(), "k");
+    let returns = WitnessAttachment::returns_of("Box", "k");
+    let asked_with = |att: &WitnessAttachment, args: &CallArgs| ReducerQuery::new(att, None).with_args(args.clone()).leaving_call(&bag).map(|q| q.args().clone());
+    assert_eq!(asked_with(&holds, &on_the_way), Some(CallArgs::default()));
+    assert_eq!(asked_with(&returns, &on_the_way), None);
 }
 
 #[test]
