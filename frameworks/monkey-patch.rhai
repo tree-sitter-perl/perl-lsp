@@ -115,7 +115,7 @@ fn on_match(pattern, m) {
                     is_method: true,
                     return_type: (),
                     doc: (),
-                    on_class: cls,
+                    owner: #{ Class: cls },
                     display: (),
                     hide_in_outline: false,
                     opaque_return: false,

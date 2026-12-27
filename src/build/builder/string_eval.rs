@@ -118,12 +118,12 @@ fn declared_in(code: &str) -> Declared {
         if let Some(module) = module.map(text).filter(|m| !m.contains(UNKNOWN_PART)) {
             let (words, unread) = list.map_or((vec![], false), |list| {
                 crate::cst::string_list_with_residue(list, src, &mut |n| match n.kind_of() {
-                    Kind::Bareword => vec![(text(n), node_to_span(n))],
+                    Kind::Bareword => KnownText::word(n, src).map(|word| (word, node_to_span(n))).into_iter().collect(),
                     _ => vec![],
                 })
             });
             let read = !unread && words.iter().all(|(word, _)| !word.contains(UNKNOWN_PART));
-            out.imports.push((package.clone(), module, words.into_iter().filter(|_| read).map(|(word, _)| word).collect()));
+            out.imports.push((package.clone(), module, words.into_iter().filter(|_| read).map(|(word, _)| word.into()).collect()));
         }
         let inner: Vec<_> = crate::cst::NodeExt::elements(&node).collect();
         todo.extend(inner.into_iter().rev());

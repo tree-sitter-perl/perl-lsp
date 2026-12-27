@@ -54,7 +54,7 @@ impl<'a> Builder<'a> {
                 let written = elements
                     .iter()
                     .zip(&places)
-                    .any(|(el, place)| when.place.admits(place) && self.arg_string_value(*el).0.as_deref() == Some(when.is.as_str()));
+                    .any(|(el, place)| when.place.admits(place) && self.arg_text(*el).as_deref() == Some(when.is.as_str()));
                 if !written {
                     continue;
                 }
@@ -83,7 +83,8 @@ impl<'a> Builder<'a> {
                         receiver: receiver.clone(),
                         slot,
                         place: place.clone(),
-                        passes: contract.passes.clone(),
+                        args: Vec::new(),
+                        passes: contract.passes.iter().map(|p| p.as_ref().map(|c| self.plugin_code.value(c, None))).collect(),
                     },
                 ));
             }
@@ -97,8 +98,12 @@ impl<'a> Builder<'a> {
             self.control_roles().runs_now(self.syntax, rn.call, rn.sub, rn.runs, rn.catches);
         }
         self.runs_now.extend(now);
-        let passed = !sites.is_empty();
-        for (el, plugin_id, site) in sites {
+        if sites.is_empty() {
+            return false;
+        }
+        let args = self.passed_to_sub(call);
+        for (el, plugin_id, mut site) in sites {
+            site.args = args.clone();
             self.emit_expr_witness(el);
             // The callable the argument IS, where the build names its symbol.
             let callable = match self.coderef_return_edge_for(el) {
@@ -112,7 +117,7 @@ impl<'a> Builder<'a> {
                 span: node_to_span(el),
             });
         }
-        passed
+        true
     }
 
     /// The name a contract addresses `call` by, and what the build knows

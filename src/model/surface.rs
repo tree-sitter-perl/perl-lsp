@@ -183,7 +183,7 @@ pub struct Surface {
     /// the verdict reads Unchanged, no open consumer re-enriches, and every one
     /// of them keeps diagnosing against the old key set for the rest of the
     /// session.
-    pub loader_shapes: Vec<(String, InferredType)>,
+    pub loader_shapes: Vec<(String, crate::model::file_analysis::ConfigSlot, InferredType)>,
     /// `%EXPORT_TAGS` membership, tag → sorted members. A member moving
     /// between tags (or a tag rename) changes what a consumer's
     /// `use Foo qw(:tag)` binds even when the flat `exports_ok` set is
@@ -196,8 +196,8 @@ pub struct Surface {
     /// add. Whether a gate fires is the reader's question; what the emission
     /// adds is this file's to state.
     pub gated: Vec<GatedSurface>,
-    /// Manifest-declared app-surface consumer classes.
-    pub app_surface_consumers: Vec<String>,
+    /// The rails plugins declare.
+    pub rails: Vec<crate::model::file_analysis::Rail>,
     /// DBIC `source_name` override — the registered source moniker when it
     /// differs from the class basename. Consumers' `resultset('X')`
     /// resolve through it, so an edit is cross-file-visible with no other
@@ -587,16 +587,17 @@ impl Surface {
         // WHOLE analysis before any eviction (`workspace_parts` /
         // `prepare_pack_parts` own that ordering), so the bag is present and
         // this needs no second copy of the answer to keep in sync.
-        let mut loader_shapes: Vec<(String, InferredType)> = feed
+        let mut loader_shapes: Vec<(String, crate::model::file_analysis::ConfigSlot, InferredType)> = feed
             .plugin_loads
             .iter()
             .filter_map(|f| {
-                let t = fa.expr_type_whole(f.config_span?, None)?;
-                Some((f.name.clone(), despan(&t)))
+                let config = f.config.as_ref()?;
+                let t = fa.expr_type_whole(config.at, None)?;
+                Some((f.name.clone(), config.to.clone(), despan(&t)))
             })
             .collect();
         loader_shapes
-            .sort_by(|a, b| (&a.0, format!("{:?}", a.1)).cmp(&(&b.0, format!("{:?}", b.1))));
+            .sort_by(|a, b| (&a.0, &a.1, format!("{:?}", a.2)).cmp(&(&b.0, &b.1, format!("{:?}", b.2))));
         loader_shapes.dedup();
         let sorted = |v: &[String]| {
             let mut v = v.to_vec();
@@ -676,7 +677,11 @@ impl Surface {
             reexports: sorted(feed.reexport_modules),
             plugin_bridges,
             gated,
-            app_surface_consumers: sorted(feed.app_surface_consumers),
+            rails: {
+                let mut rails = feed.rails.to_vec();
+                rails.sort_unstable();
+                rails
+            },
             dbic_source_name: feed.dbic_source_name.clone(),
             equations: equations_of(fa),
         }
@@ -784,13 +789,13 @@ fn structure_fingerprint(s: &Surface) -> u64 {
     // Every field but `uses` and `equations`; a new one is named here or does not compile.
     let Surface {
         packages, free_values, free_methods, macros, includes, imports, brought, file_loads, computed_subs, unread_exports, uses: _, exports, exports_ok, loader_shapes,
-        export_tags, reexports, plugin_bridges, gated, app_surface_consumers, dbic_source_name, equations: _,
+        export_tags, reexports, plugin_bridges, gated, rails, dbic_source_name, equations: _,
     } = s;
     let _ = bincode::serialize_into(
         &mut w,
         &(
             (packages, free_values, free_methods, macros, includes, imports, file_loads, exports, exports_ok, loader_shapes),
-            (brought, computed_subs, unread_exports, export_tags, reexports, plugin_bridges, gated, app_surface_consumers, dbic_source_name),
+            (brought, computed_subs, unread_exports, export_tags, reexports, plugin_bridges, gated, rails, dbic_source_name),
         ),
     );
     w.0.finish()

@@ -10,10 +10,18 @@ fn language() { "perl" }
 // Manifest hooks are global (consulted by name), so triggers are irrelevant.
 fn triggers() { [] }
 
-fn prototypes() {
-    [
-        #{ "module": "Try::Tiny", prototype: "&;@", names: ["try", "catch", "finally"] },
-        #{ "module": "Error", prototype: "&;$", names: ["try", "with", "except", "otherwise"] },
-        #{ "module": "Error", prototype: "&", names: ["finally"] },
-    ]
+fn stubs() {
+    [`
+        package Try::Tiny;
+        sub try(&;@);
+        sub catch(&;@);
+        sub finally(&;@);
+
+        package Error;
+        sub try(&;$);
+        sub with(&;$);
+        sub except(&;$);
+        sub otherwise(&;$);
+        sub finally(&);
+    `]
 }

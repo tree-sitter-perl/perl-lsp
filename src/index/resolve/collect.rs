@@ -502,7 +502,7 @@ pub(super) fn pack_class_def_paths(
 /// token at `span` is not the literal name and rename must not rewrite it
 /// (references still resolve through the fold). A variable fold
 /// (`$obj->on($evt)`, `$self->$m()` — a `Variable`/`ContainerAccess` ref covers
-/// the span) always counts. A const fold (`$obj->on(EVT)` — a `FunctionCall`
+/// the span, or sits inside it: `on("copy_$type")`) always counts. A const fold (`$obj->on(EVT)` — a `FunctionCall`
 /// ref to the constant covers it) counts only when `include_calls` — for a
 /// `Sub`/`Method` target a coinciding `FunctionCall` is the callable's OWN call
 /// site (which MUST rename), not a fold; only handlers fold through a call.
@@ -519,10 +519,11 @@ pub(super) fn span_is_folded_name(
     include_calls: bool,
     literal_name: &str,
 ) -> bool {
-    analysis.refs().starting_at(span.start).any(|r| {
+    analysis.refs().inside(span).any(|r| {
         (matches!(r.kind, RefKind::Variable | RefKind::ContainerAccess)
-            || (include_calls && matches!(r.kind, RefKind::FunctionCall | RefKind::ImportedName | RefKind::Bareword)))
-            && r.span == span
+            || (include_calls
+                && r.span == span
+                && matches!(r.kind, RefKind::FunctionCall | RefKind::ImportedName | RefKind::Bareword)))
             && r.target_name != literal_name
     })
 }

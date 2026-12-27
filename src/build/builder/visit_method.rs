@@ -293,7 +293,7 @@ impl<'a> Builder<'a> {
                                 constructs: false,
                             },
                             node_to_span(node),
-                            rname,
+                            rname.into(),
                             AccessKind::Read,
                         );
                         self.refs[idx].folded_from = folded_src;
@@ -499,7 +499,7 @@ impl<'a> Builder<'a> {
             _ => vec![args],
         };
 
-        let mut names: Vec<(String, Span)> = Vec::new();
+        let mut names: Vec<(KnownText, Span)> = Vec::new();
         for child in arg_nodes.iter().skip(skip_first as usize) {
             match (crate::cst::literal_shape(*child), child.kind_of()) {
                 (Some(LiteralShape::Str), _) => {
@@ -508,9 +508,7 @@ impl<'a> Builder<'a> {
                     }
                 }
                 (None, Kind::Bareword | Kind::AutoquotedBareword) => {
-                    if let Ok(text) = child.utf8_text(self.source) {
-                        names.push((text.to_string(), node_to_span(*child)));
-                    }
+                    names.extend(KnownText::word(*child, self.source).map(|word| (word, node_to_span(*child))));
                 }
                 (Some(LiteralShape::Qw | LiteralShape::ArrayRef), _) => {
                     self.extract_array_attr_names(*child, &mut names);
@@ -527,10 +525,10 @@ impl<'a> Builder<'a> {
     /// statement-modifier loop path (`mk_classdata($_) for qw/.../`); `def_node`
     /// anchors the definition span (the call), each name carries its own select
     /// span so rename/goto land on the source token.
-    pub(super) fn emit_class_accessor_symbols(&mut self, def_node: Node<'a>, names: &[(String, Span)]) {
+    pub(super) fn emit_class_accessor_symbols(&mut self, def_node: Node<'a>, names: &[(KnownText, Span)]) {
         for (name, sel_span) in names {
             self.add_symbol(
-                name.clone(),
+                name.to_string(),
                 SymKind::Method,
                 node_to_span(def_node),
                 *sel_span,
@@ -858,7 +856,7 @@ impl<'a> Builder<'a> {
         // takes several strings) doesn't have a single row class to
         // emit. Future sum-types work could lift this.
         if folded.len() == 1 {
-            folded.into_iter().next()
+            folded.into_iter().next().map(String::from)
         } else {
             None
         }
@@ -896,12 +894,12 @@ impl<'a> Builder<'a> {
         // bare-string case first, then recurse into wrappers.
         match crate::cst::literal_shape(args) {
             Some(LiteralShape::Str) => {
-                return crate::cst::string_content_text(args, self.source);
+                return crate::cst::string_content_text(args, self.source).map(String::from);
             }
             Some(LiteralShape::List) => {
                 let child = crate::cst::nth_element(args, 0)?;
                 return match crate::cst::literal_shape(child) {
-                    Some(LiteralShape::Str) => crate::cst::string_content_text(child, self.source),
+                    Some(LiteralShape::Str) => crate::cst::string_content_text(child, self.source).map(String::from),
                     Some(LiteralShape::List) => self.first_string_literal_arg(child),
                     _ => None,
                 };
