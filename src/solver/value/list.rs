@@ -3,7 +3,7 @@
 //! (`docs/adr/sequence-types.md` §Reads).
 
 use crate::solver::graph::Pairs;
-use super::join::{join, join_all, one_list, Lengths, ListValues};
+use super::join::{join, join_all, one_list, Lengths, ListValues, Texts};
 use super::*;
 use crate::solver::graph::Stride;
 use crate::solver::order::{Subsumption, TypeOrder, Unordered};
@@ -223,6 +223,19 @@ impl<K: Kinds> Value<K> {
             Value::Sequence(s) if s.form == ListForm::Values => {
                 lengths.may_admit(s.prefix().len() as u32, !s.is_exact())
             }
+            _ => true,
+        }
+    }
+
+    /// Whether this, read as a string, may be a text `texts` lets through:
+    /// only a value whose texts are all known says it is not.
+    pub fn may_be_text(&self, texts: &Texts) -> bool {
+        match self {
+            Value::Never => false,
+            Value::Undef => texts.admits(""),
+            Value::Text(said) => texts.admits(said),
+            Value::Optional(t) | Value::Hopefully(t) => texts.admits("") || t.may_be_text(texts),
+            Value::Union(arms) => arms.iter().any(|a| a.may_be_text(texts)),
             _ => true,
         }
     }

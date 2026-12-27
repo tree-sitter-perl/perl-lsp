@@ -4,44 +4,9 @@
 use super::*;
 use crate::model::file_analysis::Lengths;
 
-/// What `cond`, coming out as `holds`, says of how many values the lists it
-/// counts hold: each array it tests, with the lengths left. What it says
-/// whatever else it tests: of `A && B` that holds, and of `A || B` that does
-/// not, each side; of the other outcome, nothing. A part of `cond` that
-/// `known` says was read already is left to it.
-pub(super) fn length_tests<'t>(cond: Node<'t>, holds: bool, source: &[u8], mut known: impl FnMut(Node<'t>, bool) -> bool) -> Vec<(Node<'t>, Lengths)> {
-    let mut found = Vec::new();
-    let mut stack = vec![(cond, holds)];
-    while let Some((cond, holds)) = stack.pop() {
-        if known(cond, holds) {
-            continue;
-        }
-        match cond.kind_of() {
-            Kind::UnaryExpression if raw_leading_op(cond, source) == "!" => stack.extend(cond.field(Field::Operand).map(|c| (c, !holds))),
-            Kind::LogicalNotExpression => stack.extend(crate::cst::nth_element(cond, 0).map(|c| (c, !holds))),
-            Kind::BinaryExpression | Kind::LowprecLogicalExpression => {
-                let both = match raw_mid_op(cond, source).as_str() {
-                    "&&" | "and" => holds,
-                    "||" | "or" => !holds,
-                    _ => false,
-                };
-                if both {
-                    stack.extend([Field::Right, Field::Left].into_iter().filter_map(|f| Some((cond.field(f)?, holds))));
-                }
-            }
-            Kind::EqualityExpression | Kind::RelationalExpression => found.extend(compared_length(cond, holds, source)),
-            _ => {
-                let lengths = if holds { Lengths::AtLeast(1) } else { Lengths::Exactly(0) };
-                found.extend(counted_array(cond, source).map(|a| (a, lengths)));
-            }
-        }
-    }
-    found
-}
-
-/// `length_tests` for a comparison of an array's length with a number, on
-/// either side of it.
-fn compared_length<'t>(cond: Node<'t>, holds: bool, source: &[u8]) -> Option<(Node<'t>, Lengths)> {
+/// A comparison of an array's length with a number, on either side of it:
+/// the array, and the lengths `holds` leaves it.
+pub(super) fn compared_length<'t>(cond: Node<'t>, holds: bool, source: &[u8]) -> Option<(Node<'t>, Lengths)> {
     let (left, right) = (cond.field(Field::Left)?, cond.field(Field::Right)?);
     let op = raw_mid_op(cond, source);
     let (array, op, n) = match (counted_array(left, source), extract_numeric(right, source)) {
@@ -71,7 +36,7 @@ fn compared_length<'t>(cond: Node<'t>, holds: bool, source: &[u8]) -> Option<(No
 
 /// The array whose length `node` is where a number or a truth is read:
 /// `@x`, `scalar(@x)`.
-fn counted_array<'t>(node: Node<'t>, source: &[u8]) -> Option<Node<'t>> {
+pub(super) fn counted_array<'t>(node: Node<'t>, source: &[u8]) -> Option<Node<'t>> {
     let is_array = |n: Node<'t>| matches!(n.kind_of(), Kind::Array | Kind::ArrayDerefExpression);
     if is_array(node) {
         return Some(node);

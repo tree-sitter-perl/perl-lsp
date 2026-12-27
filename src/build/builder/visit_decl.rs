@@ -976,7 +976,7 @@ impl<'a> Builder<'a> {
                     };
                     if let Some(cond) = last_arm.cond {
                         let runs = self.arm_runs(cond);
-                        let not_taken = ArmRuns { counted: self.counted_outcome(cond, !last_arm.enter).or(runs.counted), ..runs };
+                        let not_taken = ArmRuns { tested: self.tested_outcome(cond, !last_arm.enter).or(runs.tested), ..runs };
                         if chain.len() == 1 && !last_arm.enter {
                             self.emit_expr_witness(cond);
                             arms.push(TailArm::Value(node_to_span(cond), not_taken));

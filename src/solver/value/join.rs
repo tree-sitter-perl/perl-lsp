@@ -761,6 +761,25 @@ impl Lengths {
     }
 }
 
+/// The texts a test of a string lets through: those of `said`, or, `others`,
+/// every one but those.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+pub struct Texts {
+    said: Vec<String>,
+    others: bool,
+}
+
+impl Texts {
+    /// `text` alone where the test holds, else every other one.
+    pub fn compared(text: impl Into<String>, equal: bool) -> Texts {
+        Texts { said: vec![text.into()], others: !equal }
+    }
+
+    pub fn admits(&self, text: &str) -> bool {
+        self.said.iter().any(|s| s == text) != self.others
+    }
+}
+
 pub use crate::solver::graph::EntryGives;
 
 impl<K: Kinds> Value<K> {

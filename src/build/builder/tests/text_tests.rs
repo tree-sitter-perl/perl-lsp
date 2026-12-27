@@ -1,0 +1,88 @@
+//! A way that runs only for some texts is read by the calls that pass one of
+//! them (`docs/adr/return-expr.md` §Tests).
+
+use super::*;
+use crate::model::file_analysis::format_type_shape;
+
+const PRELUDE: &str = "\
+package R;
+sub new { bless {}, shift }
+package W;
+sub new { bless {}, shift }
+package A;
+sub early { my ($m) = @_; return R->new if $m eq 'read'; return W->new if $m eq 'write'; die 'bad mode' }
+sub chain { my ($m) = @_; if ($m eq 'read') { return R->new } elsif ('write' eq $m) { return W->new } else { return 7 } }
+sub pick { my ($m) = @_; return $m eq 'read' ? R->new : W->new }
+sub barring { my ($m) = @_; return W->new unless $m eq 'read'; return R->new }
+sub differs { my ($m) = @_; return W->new if $m ne 'read'; return R->new }
+sub any { my ($m) = @_; return R->new if $m eq 'r' || $m eq 'R'; return W->new }
+sub both { my ($m, $n) = @_; return R->new if $m eq 'r' && $n eq 'x'; return W->new }
+sub held { my ($m) = @_; my $o; if ($m eq 'read') { $o = R->new } else { $o = W->new } return $o }
+sub slot { my ($h) = @_; return R->new if $h->{mode} eq 'read'; return W->new }
+sub named { my (%a) = @_; return R->new if $a{mode} eq 'read'; return W->new }
+sub on { my ($x) = @_; return early($x) }
+sub after { my ($m) = @_; $m = 'write'; return R->new if $m eq 'read'; return W->new }
+sub counted { return 's' if @_ == 1; return R->new if $_[1] eq 'read'; return W->new }
+sub known { my ($k) = @_; die 'no' unless $k eq 'a' || $k eq 'b'; return R->new }
+";
+
+fn given(body: &str) -> String {
+    let fa = build_fa(&format!("{PRELUDE}sub probe {{ {body} }}\n1;\n"));
+    fa.sub_return_type_at_arity("probe", None).as_ref().map_or_else(|| "-".into(), format_type_shape)
+}
+
+#[test]
+fn a_call_reads_the_ways_its_text_reaches() {
+    for (call, gives) in [
+        ("early('read')", "R"),
+        ("early('write')", "W"),
+        ("early('nope')", "-"),
+        ("chain('read')", "R"),
+        ("chain('write')", "W"),
+        ("chain('nope')", "Numeric"),
+        ("pick('read')", "R"),
+        ("pick('write')", "W"),
+        ("barring('read')", "R"),
+        ("barring('write')", "W"),
+        ("differs('read')", "R"),
+        ("differs('write')", "W"),
+        ("any('r')", "R"),
+        ("any('R')", "R"),
+        ("any('x')", "W"),
+        ("both('r', 'x')", "R"),
+        ("both('r', 'y')", "W"),
+        ("both('q', 'x')", "W"),
+        ("held('read')", "R"),
+        ("held('write')", "W"),
+        ("slot({ mode => 'read' })", "R"),
+        ("slot({ mode => 'write' })", "W"),
+        ("named(mode => 'read')", "R"),
+        ("named(mode => 'write')", "W"),
+        ("on('read')", "R"),
+        ("after('read')", "W"),
+        ("counted(1)", "'s'"),
+        ("counted(1, 'read')", "R"),
+        ("counted(1, 'write')", "W"),
+        ("known('a')", "R"),
+        ("known('c')", "-"),
+        ("early(undef)", "-"),
+        ("pick()", "W"),
+    ] {
+        assert_eq!(given(&format!("return {call};")), gives, "{call}");
+    }
+}
+
+/// A text nothing fixes may be any of them.
+#[test]
+fn an_unknown_text_reads_every_way() {
+    for (body, gives) in [
+        ("return early($ENV{MODE});", "R|W"),
+        ("return early(\"$ENV{MODE}\");", "R|W"),
+        ("return early(rand > 1 ? 'read' : 'write');", "R|W"),
+        ("return early(rand > 1 ? 'read' : 'nope');", "R"),
+        ("return early(lc 'READ');", "R|W"),
+        ("return early(5);", "R|W"),
+    ] {
+        assert_eq!(given(body), gives, "{body}");
+    }
+}
