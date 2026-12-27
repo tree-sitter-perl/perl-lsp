@@ -1135,7 +1135,9 @@ impl WitnessBag {
         kept.sort_unstable();
         kept.dedup();
         if cfg!(any(test, debug_assertions)) {
-            let shut = |i: usize| (start(i) < f.latest && i != f.before && f.closes_past(&ws[i])).then(|| ws[i].span.end);
+            // The earlier marker stands for its end too: read where a block
+            // ends, it may be a write of that block.
+            let shut = |i: usize| (start(i) < f.latest && f.closes_past(&ws[i])).then(|| ws[i].span.end);
             let shut_at: std::collections::HashSet<Point> = kept.iter().filter_map(|&i| shut(i)).collect();
             assert!(kept.iter().all(|&i| !f.retires(i, &ws[i])), "floor_window keeps a retired witness on {att:?}");
             assert!(
