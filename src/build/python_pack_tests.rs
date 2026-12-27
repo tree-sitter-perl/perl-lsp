@@ -1,8 +1,8 @@
 //! The Python pack's use-map: the module a file is, its import rows, and
 //! the identities its classes and class spellings carry.
 
-#[cfg(feature = "python")]
 use crate::model::file_analysis::ObjectOf;
+#[cfg(feature = "python")]
 use crate::model::file_analysis::Acquire;
 use super::*;
 use crate::build::packs::{python_file_module, python_pack};
