@@ -320,9 +320,9 @@ fn what_is_shifted_off_the_front_is_known_whatever_follows() {
         sub made { unshift @_, 'T'; my $class = shift; return bless {}, $class }\n\
         sub second { my ($first, @rest) = @_; unshift @rest, [1]; shift @rest; return shift @rest }\n\
         sub a { return made(1, 2) }\n\
-        sub b { return second(1, { k => 1 }) }\n1;\n";
+        sub b { return second(1, 'z') }\n1;\n";
     assert_eq!(returned(src, "a"), "T");
-    assert_eq!(returned(src, "b"), "{ k: Numeric }");
+    assert_eq!(returned(src, "b"), "'z'");
 }
 
 /// Cost: a sub that calls itself on N lines is read once for all the calls

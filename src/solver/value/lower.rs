@@ -4,7 +4,8 @@
 //! with no text in between.
 
 use super::{Held, Kinds, ParametricType, Value};
-use crate::solver::graph::{Guard, PStep, Slot, Step, Store, N};
+use crate::solver::graph::{Guard, Keys, Name, PStep, Slot, Step, Store, N};
+use crate::solver::keyed::Node;
 use crate::solver::shared::{NodeMark, Shared};
 use crate::solver::term::{self, Term, T};
 use crate::util::stack::with_stack_headroom;
@@ -533,7 +534,9 @@ impl<K: Kinds> CellNames<K> {
 /// names that list for as long as the entry stands.
 pub struct LowerMemo<K: Kinds> {
     slots: HashMap<(usize, Vec<N>), (SharedSeq<K>, Vec<Slot>, CellNames<K>)>,
-    keys: HashMap<(usize, Vec<N>), (SharedKeys<K>, Vec<(String, Slot)>, CellNames<K>)>,
+    /// Each list a hash's keys are made of (`KeyedList`), so two hashes a
+    /// write apart are lowered as far as they differ.
+    keys: HashMap<(usize, Vec<N>), (SharedKeys<K>, Keys, CellNames<K>)>,
     /// The names of the recursions the question being lowered holds: what
     /// its answer names its own by. One question's alone (`Lower::with_memo`
     /// clears them), so no answer shows a name an earlier question brought.
@@ -572,11 +575,14 @@ impl<K: Kinds> LowerMemo<K> {
         self.slots.insert(key, (list.clone(), s.to_vec(), names));
     }
 
-    fn keep_keys(&mut self, key: (usize, Vec<N>), list: &SharedKeys<K>, s: &[(String, Slot)], names: CellNames<K>) {
+    fn keep_keys(&mut self, key: (usize, Vec<N>), list: &SharedKeys<K>, s: &Keys, names: CellNames<K>) {
         use std::mem::size_of;
-        let spelled: usize = list.iter().map(|(k, _)| k.len()).sum();
-        self.keep(size_of::<N>() * key.1.len() + 2 * spelled + list.len() * (size_of::<(String, Option<Held<K>>)>() + size_of::<(String, Slot)>()) + size_of_val(&names[..]));
-        self.keys.insert(key, (list.clone(), s.to_vec(), names));
+        let own = match list.node() {
+            Node::Items(l) => l.iter().map(|(k, _)| 2 * k.len()).sum::<usize>() + l.len() * (size_of::<(String, Option<Held<K>>)>() + size_of::<(Name, Slot)>()),
+            Node::Below(l) => 2 * l.len() * size_of::<Node<(Name, Slot)>>(),
+        };
+        self.keep(size_of::<N>() * key.1.len() + own + size_of_val(&names[..]));
+        self.keys.insert(key, (list.clone(), s.clone(), names));
     }
 
     fn keep_rec(&mut self, defs: &Shared<Value<K>>, holes: &[N], names: CellNames<K>) {
@@ -685,9 +691,6 @@ impl<'s, K: Kinds> Lower<'s, K> {
             I::ClassName(c) => self.store.class(c),
             I::HashWithKeys { keys, rest, form } => {
                 let ks = self.key_slots(keys, env);
-                for (k, _) in &ks {
-                    self.store.note_key(k);
-                }
                 let rest = rest.as_ref().map(|r| (self.slot(&r.key, env), self.slot(&r.value, env)));
                 self.store.closed_hash(u8::from(*form), ks, rest)
             }
@@ -793,7 +796,7 @@ impl<'s, K: Kinds> Lower<'s, K> {
         s
     }
 
-    fn key_slots(&mut self, list: &SharedKeys<K>, env: &[N]) -> Vec<(String, Slot)> {
+    fn key_slots(&mut self, list: &SharedKeys<K>, env: &[N]) -> Keys {
         let key = (list.addr(), env.to_vec());
         if let Some((_, s, names)) = self.memo.keys.get(&key) {
             let s = s.clone();
@@ -802,16 +805,21 @@ impl<'s, K: Kinds> Lower<'s, K> {
         }
         let before = self.memo.enter();
         let refused = std::mem::replace(&mut self.refused, false);
-        let s: Vec<(String, Slot)> = list
-            .iter()
-            .map(|(k, h)| {
-                let s = match h {
-                    None => Slot { n: self.store.unknown },
-                    Some(h) => self.slot(h, env),
+        let node = match list.node() {
+            Node::Items(l) => {
+                let item = |(k, h): &(String, Option<Held<K>>)| {
+                    self.store.note_key(k);
+                    let s = match h {
+                        None => Slot { n: self.store.unknown },
+                        Some(h) => self.slot(h, env),
+                    };
+                    (Name::from(k.as_str()), s)
                 };
-                (k.clone(), s)
-            })
-            .collect();
+                Node::Items(Shared::new(l.iter().map(item).collect()))
+            }
+            Node::Below(l) => Node::below(l.iter().map(|k| self.key_slots(&SharedKeys::like(k.clone()), env).node().clone()).collect()),
+        };
+        let s = Keys::like(node);
         let names = self.memo.entry_names(before);
         if !self.refused {
             self.memo.keep_keys(key, list, &s, names);
@@ -846,28 +854,31 @@ pub fn printed_size<K: Kinds>(t: &Value<K>) -> usize {
     usize::try_from(go(t)).unwrap_or(usize::MAX)
 }
 
-/// Nodes `t` holds, a list it shares counted once: what lowering it lays
-/// and reading it back reads.
-pub fn held_size<K: Kinds>(t: &Value<K>) -> usize {
-    fn held<K: Kinds>(h: &Held<K>, seen: &mut crate::solver::HashSet<usize>) -> usize {
+/// Nodes `values` hold among them, equal lists counted once: what lowering
+/// them lays and reading them back reads. Counted by what the lists hold, not
+/// by which are one allocation, which is up to what was asked before.
+pub fn held_size<'a, K: Kinds>(values: impl IntoIterator<Item = &'a Value<K>>) -> usize {
+    fn held<K: Kinds>(h: &Held<K>, seen: &mut crate::solver::HashSet<u64>) -> usize {
         let (hoped, t) = held_parts(h);
         usize::from(hoped).saturating_add(go(t, seen))
     }
-    fn go<K: Kinds>(t: &Value<K>, seen: &mut crate::solver::HashSet<usize>) -> usize {
+    fn go<K: Kinds>(t: &Value<K>, seen: &mut crate::solver::HashSet<u64>) -> usize {
         use Value as I;
         1usize.saturating_add(with_stack_headroom(|| match t {
             I::HashWithKeys { keys, rest, .. } => {
-                let ks = if seen.insert(keys.addr()) { keys.iter().filter_map(|(_, h)| h.as_ref()).map(|h| held(h, seen)).fold(0, usize::saturating_add) } else { 0 };
+                let mut ks = 0usize;
+                keys.each_unlike(seen, &mut |(_, h), seen| ks = ks.saturating_add(h.as_ref().map_or(0, |h| held(h, seen))));
                 ks.saturating_add(rest.as_ref().map_or(0, |r| held(&r.key, seen).saturating_add(held(&r.value, seen))))
             }
-            I::Sequence(s) if seen.insert(s.slots().addr()) => s.slots().iter().map(|h| held(h, seen)).fold(0, usize::saturating_add),
+            I::Sequence(s) if seen.insert(s.slots().digest()) => s.slots().iter().map(|h| held(h, seen)).fold(0, usize::saturating_add),
             I::Optional(x) | I::Hopefully(x) | I::Open(x) => go(x, seen),
             I::Union(arms) => arms.iter().map(|a| go(a, seen)).fold(0, usize::saturating_add),
-            I::Rec(r) if seen.insert(r.defs().addr()) => r.defs().iter().map(|d| go(d, seen)).fold(0, usize::saturating_add),
+            I::Rec(r) if seen.insert(r.defs().digest()) => r.defs().iter().map(|d| go(d, seen)).fold(0, usize::saturating_add),
             _ => 0,
         }))
     }
-    go(t, &mut Default::default())
+    let mut seen = Default::default();
+    values.into_iter().map(|t| go(t, &mut seen)).fold(0, usize::saturating_add)
 }
 
 /// A slot's term and whether it is hoped for (a `Hopefully` term counts
@@ -918,11 +929,11 @@ pub fn dispatched_in<'a, K: Kinds>(t: &'a Value<K>, f: &mut dyn FnMut(Dispatched
         match t {
             I::ClassName(c) => f(Dispatched::Class(c)),
             I::HashWithKeys { keys, rest, .. } => {
-                if seen.insert(keys.addr()) {
-                    for h in keys.iter().filter_map(|(_, h)| h.as_ref()) {
+                keys.each_unseen(seen, &mut |(_, h), seen| {
+                    if let Some(h) = h {
                         walk(held_parts(h).1, f, seen);
                     }
-                }
+                });
                 if let Some(r) = rest {
                     walk(held_parts(&r.key).1, f, seen);
                     walk(held_parts(&r.value).1, f, seen);

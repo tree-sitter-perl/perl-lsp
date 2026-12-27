@@ -3752,6 +3752,7 @@ mod tests {
         let either = crate::model::file_analysis::join_all(&[after("A"), after("B")], &crate::model::file_analysis::Unordered).unwrap();
         let waits = mint_aux(either, first());
         assert!(waits.is_pending(), "{waits:?}");
+        forget_aux(&[pass_of(&after("A")), pass_of(&after("B")), pass_of(&waits)]);
     }
 
     /// `set_aside_closed` by its definition, over every unknown set aside.

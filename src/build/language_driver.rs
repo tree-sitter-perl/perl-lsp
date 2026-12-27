@@ -511,6 +511,16 @@ impl LanguageDriver for PackDriver {
     }
 }
 
+/// What phase 2 hands on: the text as transformed, its tree, how its places
+/// map back to the source, and the macros the transform recovered.
+#[cfg(feature = "pack-langs")]
+struct Transformed {
+    tree: tree_sitter::Tree,
+    src: String,
+    map: crate::build::cpp_reparse::SpliceMap,
+    recovered: Vec<(String, String)>,
+}
+
 #[cfg(feature = "pack-langs")]
 impl PackDriver {
     /// The module `path` is, by the language's rule over the marked
@@ -525,10 +535,24 @@ impl PackDriver {
     fn analyze_pipeline(&self, source: &str, path: Option<&Path>) -> FileAnalysis {
         let mut parser = (self.make_parser)();
         let ctx = self.gather_pack_context(&mut parser, source, path);
-        let Some((tree, src, map, recovered)) = self.transform_and_parse(&mut parser, source, &ctx)
+        let Some(parsed) = self.transform_and_parse(&mut parser, source, &ctx)
         else {
             return self.degraded_stand_in();
         };
+        let depth = crate::build::builder::survey(parsed.tree.root_node(), |_| ());
+        crate::util::stack::with_stack_for(depth, || self.read_parsed(&mut parser, source, path, &ctx, parsed))
+    }
+
+    /// Phases 3 to 7, on a stack that holds a recursion as deep as the tree
+    /// (`with_stack_for`).
+    fn read_parsed(
+        &self,
+        parser: &mut tree_sitter::Parser,
+        source: &str,
+        path: Option<&Path>,
+        ctx: &PackContext,
+        Transformed { tree, src, map, recovered }: Transformed,
+    ) -> FileAnalysis {
         let pack = (self.pack)();
         match crate::build::query_extract::extract_in(&tree, src.as_bytes(), &pack, ctx.module.as_ref()) {
             Ok(mut skel) => {
@@ -541,7 +565,7 @@ impl PackDriver {
                 if pack.brace_scoped_members {
                     skel.reanchor_truncated_containers(source);
                 }
-                let lane = self.enrich_skeleton(&mut skel, &mut parser, source, &src, &map, &ctx);
+                let lane = self.enrich_skeleton(&mut skel, parser, source, &src, &map, ctx);
                 let mut fa = if self.collect_macro_defs.is_some() {
                     skel.into_file_analysis_with(|refs, names| {
                         crate::util::timings::phase("cpp.macro_delegations", || {
@@ -551,7 +575,7 @@ impl PackDriver {
                 } else {
                     skel.into_file_analysis()
                 };
-                self.register_post_build(&mut fa, &mut parser, source, path, &ctx, &recovered, lane.defs);
+                self.register_post_build(&mut fa, parser, source, path, ctx, &recovered, lane.defs);
                 fa
             }
             Err(e) => {
@@ -612,14 +636,14 @@ impl PackDriver {
         parser: &mut tree_sitter::Parser,
         source: &str,
         ctx: &PackContext,
-    ) -> Option<(tree_sitter::Tree, String, crate::build::cpp_reparse::SpliceMap, Vec<(String, String)>)> {
+    ) -> Option<Transformed> {
         let parse_input: &str = ctx.plan.as_ref().map(|p| p.blanked_source.as_str()).unwrap_or(source);
         let (src, map, recovered) = match self.transform {
             Some(t) => crate::util::timings::phase("cpp.transform", || t(parser, parse_input, &ctx.external)),
             None => (parse_input.to_string(), crate::build::cpp_reparse::SpliceMap::default(), Vec::new()),
         };
         let tree = parser.parse(&src, None)?;
-        Some((tree, src, map, recovered))
+        Some(Transformed { tree, src, map, recovered })
     }
 
     /// Phase 5: post-remap, pre-assembly skeleton enrichment. Returns the

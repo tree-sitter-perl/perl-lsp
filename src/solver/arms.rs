@@ -8,7 +8,8 @@
 
 use std::ops::Deref;
 
-use super::graph::{Arm, Name, Slot};
+use super::graph::{Arm, Keys, Name, Slot};
+use super::keyed::KeyedList;
 use super::mix::Passing;
 use super::{HashMap, HashSet};
 
@@ -69,11 +70,21 @@ impl Arms {
         Arms(self.0.iter().map(name).collect())
     }
 
-    /// What the arms hold on the heap: the list, and each arm's own keys and
-    /// slots. A key's text is shared with the cells that name it.
-    pub(super) fn heap_bytes(&self) -> usize {
+    /// What the arms hold on the heap that no value counted yet: the list,
+    /// and each arm's own keys and slots. Keys two values share count for the
+    /// first. A key's text is shared with the cells that name it.
+    pub(super) fn newly_held(&self) -> usize {
+        self.held(KeyedList::newly_held)
+    }
+
+    /// What goes when the arms do.
+    pub(super) fn held_alone(&self) -> usize {
+        self.held(KeyedList::held_alone)
+    }
+
+    fn held(&self, of_keys: impl Fn(&Keys) -> usize) -> usize {
         let own = |a: &Arm| match a {
-            Arm::Hash { keys, .. } => keys.capacity() * std::mem::size_of::<(super::graph::Name, Slot)>(),
+            Arm::Hash { keys, .. } => of_keys(keys),
             Arm::Seq { slots, .. } => slots.capacity() * std::mem::size_of::<Slot>(),
             Arm::Atom(_) | Arm::Class(_) | Arm::Loc { .. } => 0,
         };
@@ -277,7 +288,7 @@ mod tests {
     fn what_a_join_makes_holds_no_room_it_does_not_use() {
         let mut one = Underway::over(Arms::default(), &Passing::begin(0, 1));
         one.place(atom("A"));
-        assert_eq!(one.done().heap_bytes(), std::mem::size_of::<Arm>());
+        assert_eq!(one.done().newly_held(), std::mem::size_of::<Arm>());
     }
 
     /// What a value's arms hold grows with every key and slot of every arm:
@@ -286,7 +297,7 @@ mod tests {
     fn a_wide_hash_or_list_counts_each_key_and_slot() {
         let hash = |n: u32| Arm::Hash { form: 0, keys: (0..n).map(|k| (k.to_string().as_str().into(), Slot { n: k })).collect(), rest: None };
         let list = |n: u32| Arm::seq(0, (0..n).map(|k| Slot { n: k }).collect(), 0);
-        let held = |a: Arm| Arms::one(a).heap_bytes();
+        let held = |a: Arm| Arms::one(a).newly_held();
         assert!(held(hash(200)) - held(hash(100)) >= 100 * std::mem::size_of::<(super::super::graph::Name, Slot)>());
         assert!(held(list(200)) - held(list(100)) >= 100 * std::mem::size_of::<Slot>());
     }
