@@ -147,6 +147,10 @@ pub struct Surface {
     /// DEPENDENCY half of the freshness edge: this file's enrichment
     /// depends on the Surface of each import ∪ parent ∪ bridge.
     pub imports: Vec<String>,
+    /// Files this file runs by path, each with the package it runs in,
+    /// sorted. A load joins two files' packages, so adding or dropping one
+    /// changes what a bare name means in both.
+    pub file_loads: Vec<(crate::model::file_analysis::StringPattern, String)>,
     /// What each `use` leaves in its package for a method call to find, in
     /// source order (the later one wins). A file calling the class's method
     /// runs the import ahead of what the class inherits, so a name added to
@@ -547,6 +551,10 @@ impl Surface {
             .collect();
         imports.sort_unstable();
         imports.dedup();
+        let mut file_loads: Vec<(crate::model::file_analysis::StringPattern, String)> =
+            feed.file_loads.iter().map(|l| (l.path.clone(), l.package.clone())).collect();
+        file_loads.sort_unstable();
+        file_loads.dedup();
         let method_imports = feed
             .imports
             .in_own_scopes()
@@ -640,6 +648,7 @@ impl Surface {
             macros,
             includes,
             imports,
+            file_loads,
             method_imports,
             uses: sorted_uses,
             exports: sorted(feed.export),
@@ -760,13 +769,13 @@ fn structure_fingerprint(s: &Surface) -> u64 {
     let mut w = HashWriter(std::collections::hash_map::DefaultHasher::new());
     // Every field but `uses` and `equations`; a new one is named here or does not compile.
     let Surface {
-        packages, free_values, free_methods, macros, includes, imports, method_imports, uses: _, exports, exports_ok, loader_shapes,
+        packages, free_values, free_methods, macros, includes, imports, file_loads, method_imports, uses: _, exports, exports_ok, loader_shapes,
         export_tags, reexports, plugin_bridges, gated, rails, dbic_source_name, equations: _,
     } = s;
     let _ = bincode::serialize_into(
         &mut w,
         &(
-            (packages, free_values, free_methods, macros, includes, imports, method_imports, exports, exports_ok, loader_shapes),
+            (packages, free_values, free_methods, macros, includes, imports, file_loads, method_imports, exports, exports_ok, loader_shapes),
             (export_tags, reexports, plugin_bridges, gated, rails, dbic_source_name),
         ),
     );

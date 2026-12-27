@@ -1,6 +1,7 @@
 //! A text the source fixes.
 
 use super::*;
+use crate::model::file_analysis::{Piece, StringPattern};
 use std::fmt;
 use std::ops::Deref;
 
@@ -17,35 +18,17 @@ impl KnownText {
     /// empty for an empty literal. `None` where it interpolates, or where an
     /// escape says more than one character plainly (`\x41`, `\Q`).
     pub(crate) fn quoted(node: Node, src: &[u8]) -> Option<KnownText> {
-        Self::interpolated(node, src, &mut |_| None)
+        Self::whole(&spelled(node, src, &mut |_| StringPattern::gap()))
     }
 
-    /// The value of a quoted node, where `value` gives what each part it
-    /// interpolates holds; none for one part is none for the whole.
-    pub(crate) fn interpolated<'t>(
-        node: Node<'t>,
-        src: &[u8],
-        value: &mut dyn FnMut(Node<'t>) -> Option<KnownText>,
-    ) -> Option<KnownText> {
-        let interpolates = match node.kind_of() {
-            Kind::InterpolatedStringLiteral => true,
-            Kind::StringLiteral => false,
-            _ => return None,
-        };
-        let mut out = String::new();
-        let Some(content) = string_content(node) else { return Some(KnownText(out)) };
-        let mut at = content.start_byte();
-        let written = |from: usize, to: usize| std::str::from_utf8(src.get(from..to)?).ok();
-        for part in content.named() {
-            out.push_str(written(at, part.start_byte())?);
-            at = part.end_byte();
-            match part.kind_of() {
-                Kind::EscapedDelimiter | Kind::EscapeSequence => out.push_str(&escaped(part, src, interpolates)?),
-                _ => out.push_str(&value(part)?),
-            }
-        }
-        out.push_str(written(at, content.end_byte())?);
-        Some(KnownText(out))
+    /// The string itself, where nothing of `pattern` is a gap.
+    pub(crate) fn whole(pattern: &StringPattern) -> Option<KnownText> {
+        pattern.complete().map(|text| KnownText(text.to_string()))
+    }
+
+    /// Every one of `patterns` whole, or `None` for all of them.
+    pub(crate) fn all(patterns: &[StringPattern]) -> Option<Vec<KnownText>> {
+        patterns.iter().map(Self::whole).collect()
     }
 
     /// A bareword, or a fat comma's key: the text is the value.
@@ -68,12 +51,32 @@ impl KnownText {
     pub(crate) fn stated(text: String) -> KnownText {
         KnownText(text)
     }
+}
 
-    /// This text, then `tail` (`$a . $b`).
-    pub(crate) fn then(mut self, tail: &KnownText) -> KnownText {
-        self.0.push_str(&tail.0);
-        self
+/// A quoted node as far as the source fixes it, where `value` gives what each
+/// part it interpolates holds. An escape that is not plainly one character is
+/// a gap, as is anything that is no quoted node.
+pub(crate) fn spelled<'t>(node: Node<'t>, src: &[u8], value: &mut dyn FnMut(Node<'t>) -> StringPattern) -> StringPattern {
+    let interpolates = match node.kind_of() {
+        Kind::InterpolatedStringLiteral => true,
+        Kind::StringLiteral => false,
+        _ => return StringPattern::gap(),
+    };
+    let mut out = StringPattern::default();
+    let Some(content) = string_content(node) else { return out };
+    let known = |text: Option<String>| text.map_or(Piece::Gap, Piece::Text);
+    let written = |from: usize, to: usize| known(src.get(from..to).and_then(|s| String::from_utf8(s.to_vec()).ok()));
+    let mut at = content.start_byte();
+    for part in content.named() {
+        out.push(written(at, part.start_byte()));
+        at = part.end_byte();
+        match part.kind_of() {
+            Kind::EscapedDelimiter | Kind::EscapeSequence => out.push(known(escaped(part, src, interpolates))),
+            _ => out = out.then(&value(part)),
+        }
     }
+    out.push(written(at, content.end_byte()));
+    out
 }
 
 /// What the variables an expression reads hold, one way at a time. A
@@ -86,32 +89,31 @@ pub(crate) struct Choices {
 
 struct Held {
     name: String,
-    texts: Vec<KnownText>,
+    texts: Vec<StringPattern>,
     at: usize,
 }
 
 impl Choices {
-    /// Every text `read` gives, one for each way its variables may be set.
-    /// Empty where it gives none for one of them.
-    pub(crate) fn every(mut read: impl FnMut(&mut Choices) -> Option<KnownText>) -> Vec<KnownText> {
+    /// Every string `read` gives, one for each way its variables may be set.
+    pub(crate) fn every(mut read: impl FnMut(&mut Choices) -> StringPattern) -> Vec<StringPattern> {
         let mut choices = Choices::default();
         let mut out = Vec::new();
         loop {
-            let Some(text) = read(&mut choices) else { return Vec::new() };
-            out.push(text);
+            out.push(read(&mut choices));
             if !choices.next() {
                 return out;
             }
         }
     }
 
-    /// What `name` holds this time; `texts` says all it may hold.
-    pub(crate) fn pick(&mut self, name: &str, texts: impl FnOnce() -> Vec<KnownText>) -> Option<KnownText> {
+    /// What `name` holds this time; `texts` says all it may hold, and a name
+    /// that holds none of them is a gap.
+    pub(crate) fn pick(&mut self, name: &str, texts: impl FnOnce() -> Vec<StringPattern>) -> StringPattern {
         let i = self.held.iter().position(|h| h.name == name).unwrap_or_else(|| {
             self.held.push(Held { name: name.to_string(), texts: texts(), at: 0 });
             self.held.len() - 1
         });
-        self.held[i].texts.get(self.held[i].at).cloned()
+        self.held[i].texts.get(self.held[i].at).cloned().unwrap_or_else(StringPattern::gap)
     }
 
     /// Moves on, the variable read last first. False once every way is done.
@@ -156,6 +158,12 @@ impl Deref for KnownText {
     type Target = str;
     fn deref(&self) -> &str {
         &self.0
+    }
+}
+
+impl From<&KnownText> for StringPattern {
+    fn from(text: &KnownText) -> StringPattern {
+        StringPattern::text(&*text.0)
     }
 }
 

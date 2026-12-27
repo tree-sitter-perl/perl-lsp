@@ -4,6 +4,7 @@
 use super::*;
 use super::visit_calls::Assigned;
 use crate::cst::LiteralShape;
+use crate::model::file_analysis::{FileLoad, StringPattern};
 
 impl<'a> Builder<'a> {
     pub(super) fn visit_use(&mut self, node: Node<'a>) {
@@ -743,11 +744,12 @@ impl<'a> Builder<'a> {
     /// runtime `require` grants no compile-time keyword surface, so
     /// framework/plugin `UsesModule` triggers must not fire. `require
     /// VERSION` is a different node kind (`require_version_expression`)
-    /// and never reaches here; string-path and `$var` operands keep
-    /// their normal visitors (documentLink / variable navigation).
+    /// and never reaches here; any other operand is a path
+    /// (`record_file_load`).
     pub(super) fn visit_require(&mut self, node: Node<'a>) {
         let Some(operand) = node.named_child(0) else { return };
         if !operand.is(Kind::Bareword) {
+            self.record_file_load(operand);
             self.queue_children(node);
             return;
         }
@@ -762,6 +764,18 @@ impl<'a> Builder<'a> {
         self.imports.push(
             Import::new(name.to_string(), vec![], node_to_span(node), package).binding_nothing(true),
         );
+    }
+
+    /// `do PATH` / `require PATH`: the file run, as far as the path is
+    /// spelled. Which file that is, is the reader's question.
+    pub(super) fn record_file_load(&mut self, path: Node<'a>) {
+        let package = self.import_scope_at(path.start_position()).package().to_string();
+        let span = node_to_span(path);
+        for path in self.string_patterns(path) {
+            if path.names_a_file() {
+                self.file_loads.push(FileLoad { path, package: package.clone(), span });
+            }
+        }
     }
 
     /// Strings of a list-ish node, per-word spans included. Syntax
@@ -980,13 +994,6 @@ impl<'a> Builder<'a> {
             }
             _ => vec![],
         }
-    }
-
-    /// The constant strings a scalar holds where it is read, however it is
-    /// braced.
-    pub(super) fn scalar_strings(&self, scalar: Node<'a>) -> Vec<KnownText> {
-        let bare = scalar.named_child(0).and_then(|v| v.utf8_text(self.source).ok()).unwrap_or_default();
-        self.resolve_constant_strings(&format!("${bare}"), scalar).unwrap_or_default()
     }
 
     /// Extract `name => { -as => 'local' }` renames from a use statement's
@@ -1366,6 +1373,7 @@ impl<'a> Builder<'a> {
                 match fold {
                     ConstFold::Literal(text, span) => self.write_constant_literal(&var, at, text, span),
                     ConstFold::Values(values) => self.write_constant(&var, at, values),
+                    ConstFold::Partial(patterns) => self.write_partial_strings(&var, at, patterns),
                     ConstFold::Hash(literal) => self.write_constant_hash(&var, at, literal),
                     ConstFold::Test(test) => self.write_constant_test(&var, at, test),
                     ConstFold::Callable(callable) => self.write_constant_callable(&var, at, callable),
@@ -1429,12 +1437,10 @@ impl<'a> Builder<'a> {
     fn fold_compound_constant_string(&mut self, var: &str, node: Node<'a>) {
         let appended = (crate::cst::assign_op(node) == Some(crate::cst::AssignOp::Append))
             .then(|| {
-                let right = node.field(Field::Right).filter(|r| crate::cst::literal_shape(*r) == Some(LiteralShape::Str))?;
-                let whole = Choices::every(|choices| {
-                    let head = choices.pick(var, || self.resolve_constant_strings(var, node).unwrap_or_default())?;
-                    Some(head.then(&self.string_in(right, choices)?))
-                });
-                (!whole.is_empty()).then_some(whole)
+                let right = node.field(Field::Right)?;
+                KnownText::all(&Choices::every(|choices| {
+                    choices.pick(var, || self.resolve_string_patterns(var, node)).then(&self.pattern_in(right, choices))
+                }))
             })
             .flatten();
         self.write_constant(var, node, appended);
@@ -1460,14 +1466,18 @@ impl<'a> Builder<'a> {
         }
         match rhs {
             Some(right) if right.is(Kind::AnonymousHashExpression) => ConstFold::Hash(right),
-            Some(right) if right.is(Kind::InterpolatedStringLiteral) => {
-                ConstFold::Values(Some(self.enumerate_string_values(right)))
-            }
             Some(right) if right.is(Kind::StringLiteral) => match crate::cst::string_value(right, self.source) {
                 Some((text, span)) => ConstFold::Literal(text, span),
                 None => ConstFold::Values(None),
             },
             Some(right) if crate::cst::is_written_callable(right) => ConstFold::Callable(right),
+            Some(right) if right.is(Kind::InterpolatedStringLiteral) || crate::cst::is_concat(right) => {
+                let patterns = self.string_patterns(right);
+                match KnownText::all(&patterns) {
+                    Some(values) => ConstFold::Values(Some(values)),
+                    None => ConstFold::Partial(patterns),
+                }
+            }
             Some(right) if super::narrowing::is_test(right, self.source) => ConstFold::Test(right),
             _ => ConstFold::Values(None),
         }
@@ -1793,6 +1803,7 @@ pub(super) fn qualifier_admits_local_sub(qualifier: Option<&str>, sym_package: O
 enum ConstFold<'a> {
     Literal(KnownText, Span),
     Values(Option<Vec<KnownText>>),
+    Partial(Vec<StringPattern>),
     Callable(Node<'a>),
     /// A hash written out as a literal: its pair list or `{…}`.
     Hash(Node<'a>),

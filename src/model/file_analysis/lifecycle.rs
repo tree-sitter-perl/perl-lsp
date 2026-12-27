@@ -72,6 +72,7 @@ impl FileAnalysis {
             export_tags,
             reexport_modules,
             lib_roots,
+            file_loads,
             type_provenance,
             namespace_ranges,
             mut witnesses,
@@ -105,6 +106,7 @@ impl FileAnalysis {
             export_tags,
             reexport_modules,
             lib_roots,
+            file_loads,
             origin: None,
             referenced_identities: Vec::new(),
             type_provenance,
@@ -998,6 +1000,7 @@ impl FileAnalysis {
         // bindings / imports.
         h.bindings = self.imports.heap_bytes()
             + vcap(&self.fold_ranges)
+            + vcap(&self.file_loads)
             + vcap(&self.unreadable)
             + vcap(&self.ignores)
             + self.ignores.iter().map(IgnoreComment::heap_bytes).sum::<usize>();

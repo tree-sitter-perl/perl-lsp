@@ -10,7 +10,8 @@
 //! write in source order, with no branch or loop joins.
 
 use super::*;
-use crate::model::file_analysis::Binding;
+use crate::cst::LiteralShape;
+use crate::model::file_analysis::{Binding, StringPattern};
 use crate::model::witnesses::ReadPoint;
 use crate::model::conventions::{name_match_key, split_qualified, split_qualified_var, PERL_SPELLINGS};
 
@@ -18,6 +19,9 @@ use crate::model::conventions::{name_match_key, split_qualified, split_qualified
 pub(super) enum Folded<'a> {
     /// The strings the name may hold (one per iteration for a loop binding).
     Strings(Vec<KnownText>),
+    /// Strings with a part the source does not fix (`"$dir/web-lib.pl"`).
+    /// No reader of `Strings` sees one.
+    Partial(Vec<StringPattern>),
     /// The one callable written into it, as written: `sub {...}` or
     /// `\&name`. A reader takes it as if written at the read.
     Callable(Node<'a>),
@@ -151,7 +155,7 @@ impl<'a> Builder<'a> {
         }
         match self.visible_constant(name, read)?.value.as_ref()? {
             Folded::Strings(values) => Some(values.clone()),
-            Folded::Callable(_) | Folded::Hash(_) | Folded::Test(_) => None,
+            Folded::Partial(_) | Folded::Hash(_) | Folded::Callable(_) | Folded::Test(_) => None,
         }
     }
 
@@ -160,7 +164,7 @@ impl<'a> Builder<'a> {
     pub(super) fn resolve_constant_callable(&self, name: &str, read: Node<'a>) -> Option<Node<'a>> {
         match self.visible_constant(name, read)?.value.as_ref()? {
             Folded::Callable(node) => Some(*node),
-            Folded::Strings(_) | Folded::Hash(_) | Folded::Test(_) => None,
+            Folded::Strings(_) | Folded::Partial(_) | Folded::Hash(_) | Folded::Test(_) => None,
         }
     }
 
@@ -168,7 +172,7 @@ impl<'a> Builder<'a> {
     pub(super) fn resolve_constant_hash(&self, name: &str, read: Node<'a>) -> Option<Node<'a>> {
         match self.visible_constant(name, read)?.value.as_ref()? {
             Folded::Hash(node) => Some(*node),
-            Folded::Strings(_) | Folded::Callable(_) | Folded::Test(_) => None,
+            Folded::Strings(_) | Folded::Partial(_) | Folded::Callable(_) | Folded::Test(_) => None,
         }
     }
 
@@ -178,8 +182,73 @@ impl<'a> Builder<'a> {
     pub(super) fn resolve_constant_test(&self, name: &str, read: Node<'a>) -> Option<Node<'a>> {
         match self.visible_constant(name, read)?.value.as_ref()? {
             Folded::Test(node) => Some(*node),
-            Folded::Strings(_) | Folded::Callable(_) | Folded::Hash(_) => None,
+            Folded::Strings(_) | Folded::Partial(_) | Folded::Hash(_) | Folded::Callable(_) => None,
         }
+    }
+
+    /// The strings `name` may hold where `read` is, each as far as the source
+    /// fixes it: one gap for a name the fold knows nothing about.
+    pub(super) fn resolve_string_patterns(&self, name: &str, read: Node<'a>) -> Vec<StringPattern> {
+        if let Some(values) = self.resolve_constant_strings(name, read) {
+            return values.iter().map(StringPattern::from).collect();
+        }
+        match self.visible_constant(name, read).and_then(|w| w.value.as_ref()) {
+            Some(Folded::Partial(patterns)) => patterns.clone(),
+            _ => vec![StringPattern::gap()],
+        }
+    }
+
+    /// The strings `expr` may spell, each as far as the source fixes it, one
+    /// for each way the names in it may be set.
+    pub(super) fn string_patterns(&self, expr: Node<'a>) -> Vec<StringPattern> {
+        Choices::every(|choices| self.pattern_in(expr, choices))
+    }
+
+    /// The string `expr` is under `choices`. THE reader of a string
+    /// expression: literals, interpolation, `.`-concatenation, and names the
+    /// fold knows; anything else is a gap.
+    pub(super) fn pattern_in(&self, expr: Node<'a>, choices: &mut Choices) -> StringPattern {
+        let text = |known: Option<KnownText>| known.as_ref().map_or_else(StringPattern::gap, StringPattern::from);
+        match (crate::cst::literal_shape(expr), expr.kind_of()) {
+            (Some(LiteralShape::Str), _) => crate::cst::spelled(expr, self.source, &mut |part| self.scalar_in(part, choices)),
+            (Some(LiteralShape::List), _) => {
+                crate::cst::nth_element(expr, 0).map_or_else(StringPattern::gap, |first| self.pattern_in(first, choices))
+            }
+            // A fat comma's key is its text, whatever constant shares its name.
+            (None, Kind::AutoquotedBareword) => text(KnownText::word(expr, self.source)),
+            (None, Kind::BinaryExpression) if crate::cst::is_concat(expr) => {
+                let mut side = |side| expr.field(side).map_or_else(StringPattern::gap, |o| self.pattern_in(o, choices));
+                let head = side(Field::Left);
+                head.then(&side(Field::Right))
+            }
+            (None, Kind::Scalar) => self.scalar_in(expr, choices),
+            (None, Kind::Func0opCallExpression) => text(self.token_class(expr).map(KnownText::package)),
+            (None, Kind::Array | Kind::Hash | Kind::Bareword) => {
+                let name = expr.utf8_text(self.source).unwrap_or_default();
+                choices.pick(name, || self.resolve_string_patterns(name, expr))
+            }
+            _ => StringPattern::gap(),
+        }
+    }
+
+    fn scalar_in(&self, scalar: Node<'a>, choices: &mut Choices) -> StringPattern {
+        match self.scalar_name(scalar).filter(|_| scalar.is(Kind::Scalar)) {
+            Some(name) => choices.pick(&name, || self.resolve_string_patterns(&name, scalar)),
+            None => StringPattern::gap(),
+        }
+    }
+
+    /// The constant strings a scalar holds where it is read, however it is
+    /// braced.
+    pub(super) fn scalar_strings(&self, scalar: Node<'a>) -> Vec<KnownText> {
+        self.scalar_name(scalar).and_then(|name| self.resolve_constant_strings(&name, scalar)).unwrap_or_default()
+    }
+
+    /// A scalar as the fold keys it: `${name}` is `$name`. `None` for a
+    /// dereference, which names no variable.
+    fn scalar_name(&self, scalar: Node<'a>) -> Option<String> {
+        let name = crate::cst::varname_child(scalar).filter(|n| n.named().next().is_none())?;
+        name.utf8_text(self.source).ok().filter(|n| !n.is_empty()).map(|n| format!("${n}"))
     }
 
     /// `read` evaluated once per iteration of the innermost loop binding in
@@ -254,6 +323,12 @@ impl<'a> Builder<'a> {
     /// its body starts).
     pub(super) fn write_iteration(&mut self, name: &str, at: Point, values: Vec<KnownText>) {
         self.push_constant(name, at, Some(Folded::Strings(values)), None, true);
+    }
+
+    /// After `write`, `name` holds one of `patterns`: strings the source
+    /// fixes only in part.
+    pub(super) fn write_partial_strings(&mut self, name: &str, write: Node<'_>, patterns: Vec<StringPattern>) {
+        self.push_constant(name, write.end_position(), Some(Folded::Partial(patterns)), None, false);
     }
 
     /// `write_constant` for a scalar bound to exactly one string literal,

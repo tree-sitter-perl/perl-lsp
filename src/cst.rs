@@ -31,7 +31,7 @@ pub(crate) mod pod;
 mod known_text;
 mod syntax;
 pub use known_text::KnownText;
-pub(crate) use known_text::Choices;
+pub(crate) use known_text::{spelled, Choices};
 pub(crate) use perl::{Field, Kind};
 pub(crate) use syntax::{Climbed, Injection, NodeFacts, NodeId, Structure, SyntaxForest, SyntaxNode};
 
@@ -460,6 +460,17 @@ pub(crate) fn assign_op(node: Node) -> Option<AssignOp> {
         }
         _ => None,
     }
+}
+
+/// `LEFT . RIGHT`.
+pub(crate) fn is_concat(node: Node) -> bool {
+    node.is(Kind::BinaryExpression) && node.field(Field::Operator).is_some_and(|op| op.kind() == ".")
+}
+
+/// The path of a `do FILE`, which the grammar gives the kind of an `eval`.
+pub(crate) fn do_file_path(node: Node) -> Option<Node> {
+    let file = node.is(Kind::EvalExpression).then(|| node.named().find(|c| c.is(Kind::Filename)))??;
+    file.elements().next()
 }
 
 /// The shape of a literal, whatever grammar kind spells it. Readers match on
@@ -2006,11 +2017,13 @@ fn map_built_strings<'t>(
         .into_iter()
         .flat_map(|(element, span)| {
             let texts = Choices::every(|choices| {
-                KnownText::interpolated(cb, src, &mut |part| match part.utf8_text(src).ok()? {
-                    "$_" | "${_}" => Some(element.clone()),
-                    name => choices.pick(name, || fold(part).into_iter().map(|(text, _)| text).collect()),
+                spelled(cb, src, &mut |part| match part.utf8_text(src) {
+                    Ok("$_" | "${_}") => (&element).into(),
+                    Ok(name) => choices.pick(name, || fold(part).iter().map(|(text, _)| text.into()).collect()),
+                    Err(_) => crate::model::file_analysis::StringPattern::gap(),
                 })
             });
+            let texts = KnownText::all(&texts).unwrap_or_default();
             texts.into_iter().map(move |text| (text, span)).collect::<Vec<_>>()
         })
         .collect()

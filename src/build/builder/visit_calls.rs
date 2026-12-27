@@ -1688,35 +1688,7 @@ impl<'a> Builder<'a> {
     /// glob-install name derivation (`*{"…"} = sub`) and dynamic helper /
     /// plugin registration names (`$app->helper("get_$name" => …)`).
     pub(super) fn enumerate_string_values(&self, expr: Node<'a>) -> Vec<KnownText> {
-        Choices::every(|choices| self.string_in(expr, choices))
-    }
-
-    /// The string `expr` is under `choices`.
-    pub(super) fn string_in(&self, expr: Node<'a>, choices: &mut Choices) -> Option<KnownText> {
-        let text = || expr.utf8_text(self.source).ok();
-        match (crate::cst::literal_shape(expr), expr.kind_of()) {
-            (Some(LiteralShape::Str), _) => {
-                KnownText::interpolated(expr, self.source, &mut |part| self.scalar_in(part, choices))
-            }
-            (Some(LiteralShape::List), _) => self.string_in(crate::cst::nth_element(expr, 0)?, choices),
-            // A fat comma's key is its text, whatever constant shares its name.
-            (None, Kind::AutoquotedBareword) => KnownText::word(expr, self.source),
-            (None, Kind::BinaryExpression) if expr.field_text(Field::Operator, self.source) == Some(".") => {
-                let head = self.string_in(expr.field(Field::Left)?, choices)?;
-                Some(head.then(&self.string_in(expr.field(Field::Right)?, choices)?))
-            }
-            (None, Kind::Scalar) => self.scalar_in(expr, choices),
-            (None, Kind::Func0opCallExpression) => self.token_class(expr).map(KnownText::package),
-            (None, Kind::Array | Kind::Hash | Kind::Bareword) => {
-                choices.pick(text()?, || self.resolve_constant_strings(text().unwrap_or(""), expr).unwrap_or_default())
-            }
-            _ => None,
-        }
-    }
-
-    fn scalar_in(&self, scalar: Node<'a>, choices: &mut Choices) -> Option<KnownText> {
-        let bare = scalar.is(Kind::Scalar).then(|| scalar.named_child(0)?.utf8_text(self.source).ok()).flatten()?;
-        choices.pick(&format!("${bare}"), || self.scalar_strings(scalar))
+        KnownText::all(&self.string_patterns(expr)).unwrap_or_default()
     }
 
     /// Walk the glob's interpolated string AST to find the exported name(s) after "::".

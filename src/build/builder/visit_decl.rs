@@ -160,6 +160,12 @@ impl<'a> Builder<'a> {
                 }
                 self.queue_children(node);
             }
+            Kind::EvalExpression => {
+                if let Some(path) = crate::cst::do_file_path(node) {
+                    self.record_file_load(path);
+                }
+                self.queue_children(node);
+            }
             Kind::ConditionalExpression => {
                 self.narrow_after_children(node, Builder::narrow_ternary);
             }
