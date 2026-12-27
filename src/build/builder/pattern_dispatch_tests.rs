@@ -624,6 +624,7 @@ fn bound_in(places: &str, src: &str) -> Result<Vec<String>, String> {
         fn api() {{ 2 }}
         fn language() {{ "perl" }}
         fn triggers() {{ ["Always"] }}
+        fn checks() {{ [ #{{ name: "n" }} ] }}
         fn patterns() {{
             [ #{{ name: "note", query: `
 (function_call_expression
@@ -669,4 +670,32 @@ fn bound_arguments_count_values() {
 fn a_bound_name_is_one_argument() {
     let err = bound_in("#{ one: #{ any: true } }", "").unwrap_err();
     assert!(err.contains("pattern `note`") && err.contains("`one`"), "{err}");
+}
+
+/// A diagnostic under a name `checks()` does not list is dropped; the rest of
+/// what the hook returned stands.
+#[test]
+fn a_diagnostic_names_a_listed_check() {
+    let plugin = r#"
+        fn id() { "note" }
+        fn api() { 2 }
+        fn language() { "perl" }
+        fn triggers() { ["Always"] }
+        fn checks() { [ #{ name: "todo-left" } ] }
+        fn patterns() { [ #{ name: "note", query: "(function_call_expression) @call" } ] }
+        fn on_match(name, m) {
+            [
+                #{ Diagnostic: #{ message: "misspelt", span: m.span, code: "todo-lfet" } },
+                #{ Diagnostic: #{ message: "listed", span: m.span, code: "todo-left" } },
+            ]
+        }
+    "#;
+    let engine = std::sync::Arc::new(crate::build::plugin::rhai_host::make_engine());
+    let mut reg = PluginRegistry::new();
+    reg.register(Box::new(crate::build::plugin::rhai_host::RhaiPlugin::from_source(plugin, engine).expect("loads")));
+    let src = "note(1);";
+    let tree = create_parser().parse(src, None).unwrap();
+    let fa = build_with_plugins(&tree, src.as_bytes(), Arc::new(reg));
+    let said: Vec<&str> = fa.plugin.diagnostics.iter().map(|d| d.message.as_str()).collect();
+    assert_eq!(said, ["listed"]);
 }
