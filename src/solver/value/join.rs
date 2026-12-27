@@ -2046,10 +2046,10 @@ enum Absence {
     MaybeUndef,
 }
 
+#[cfg(test)]
 impl<K: Kinds> Value<K> {
     /// This value where a map is spelled as a join spells one
-    /// ([`keys_beside_rest`]): what a producer that changes a map's keys in
-    /// place ends with.
+    /// ([`keys_beside_rest`]): what a test that makes a map by hand ends with.
     pub(crate) fn settle_keys(&mut self, order: &dyn TypeOrder) {
         if let Value::HashWithKeys { keys, rest: rest @ Some(_), .. } = self {
             if order.holds(Subsumption::ListIntoMap) {

@@ -92,12 +92,7 @@ fn asked(pass: u32, note: impl FnOnce(&mut Asked)) {
     });
 }
 
-/// A read of `pass` that found it with no value yet.
-pub fn asked_unsolved(pass: u32) {
-    asked_unsolved_at(pass, "other");
-}
-
-/// `asked_unsolved`, counted by the read that met the name (`site`).
+/// A read of `pass` that found it with no value yet, counted by the read that met the name (`site`).
 pub fn asked_unsolved_at(pass: u32, site: &str) {
     crate::util::ghost_stats::count(&format!("solver.unsolved.{site}"));
     asked(pass, |a| a.unsolved = true);

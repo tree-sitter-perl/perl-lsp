@@ -428,8 +428,7 @@ pub enum Step {
     /// A list slot of one form at a place in its layout (`Read::Slot`).
     ESlot(u8, SlotAt),
     /// A hop of an engine write (`dispatch.rs::WriteKey`, IR `extend`); a
-    /// path holding one is laid by `write_val`, the engine's
-    /// `mutation_extension::extend_in_place`.
+    /// path holding one is laid by `write_val`.
     W(Hop),
     /// An engine `ProjectionStep` (IR `project`), laid by `project_val`.
     P(PStep),
@@ -5362,7 +5361,7 @@ impl Core {
 
     // ---------- writes ----------
 
-    // ---------- engine writes (`mutation_extension::extend_in_place`) ----------
+    // ---------- writes ----------
 
     fn lslot(n: N) -> Slot {
         Slot { n }
