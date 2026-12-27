@@ -247,7 +247,7 @@ fn import_tier_strip_gates_on_persistence() {
 fn a_map_move_wakes_a_parked_drain() {
     use std::sync::mpsc;
 
-    let queue = Arc::new(ResolveQueue::new());
+    let queue = Arc::new(ResolveQueue::new(false));
     let (tx, rx) = mpsc::channel();
     let q = Arc::clone(&queue);
     std::thread::spawn(move || {
