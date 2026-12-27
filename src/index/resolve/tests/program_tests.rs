@@ -164,3 +164,24 @@ fn a_named_package_is_one_package_in_every_program() {
     ]);
     assert_eq!(p.renamed("/named/a.pl", "price"), ["a.pl", "b.pl"]);
 }
+
+/// `use` fills the package it is written in, so what one file of a program
+/// imports is there for the rest of it.
+#[test]
+fn an_import_reaches_every_file_of_its_package() {
+    let p = Project::of(&[
+        ("/imp/lib/Tools.pm", "package Tools;\nuse Exporter 'import';\nour @EXPORT = qw(shine $polish);\nour @EXPORT_OK = qw(grind);\nour $polish = 1;\nsub shine { 1 }\nsub grind { 1 }\n1;\n"),
+        ("/imp/run.pl", "use lib 'lib';\nuse Tools;\nrequire './part.pl';\n"),
+        ("/imp/part.pl", "use v5.12;\nshine();\nsand();\nprint $polish, $rough;\n1;\n"),
+        ("/imp/other.pl", "shine();\n"),
+        ("/imp/lib/Shop.pm", "package Shop;\nuse Tools qw(grind);\nrequire Shop::Part;\n1;\n"),
+        ("/imp/lib/Shop/Part.pm", "package Shop;\nsub open_up { grind() }\n1;\n"),
+    ]);
+    assert_eq!(p.unknown("/imp/part.pl"), ["sand"]);
+    assert_eq!(p.flagged("/imp/part.pl", "missing-declaration"), ["$rough"]);
+    assert_eq!(p.unknown("/imp/other.pl"), ["shine"]);
+    assert_eq!(p.unknown("/imp/lib/Shop/Part.pm"), [""; 0]);
+    let goes_to = |path, token| Project::files_of(p.at(path, token, |set| set.definitions()));
+    assert_eq!(goes_to("/imp/part.pl", "shine"), ["Tools.pm"]);
+    assert_eq!(goes_to("/imp/lib/Shop/Part.pm", "grind"), ["Tools.pm"]);
+}

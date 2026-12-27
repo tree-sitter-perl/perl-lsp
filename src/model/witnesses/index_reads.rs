@@ -364,6 +364,10 @@ impl CrossFileLookup for IndexReads<'_> {
     fn program_of(&self, origin: &FileAnalysis, path: &CanonicalPath) -> Option<Arc<dyn crate::model::file_analysis::Program>> {
         self.inner().and_then(|i| i.program_of(origin, path))
     }
+    fn imported_elsewhere(&self, package: &str, name: &str) -> Option<crate::model::file_analysis::SharedImport> {
+        self.asked("imported_elsewhere", &[package, name]);
+        self.inner().and_then(|i| i.imported_elsewhere(package, name))
+    }
     fn candidate_defining_sub(&self, pkg: &str, member: &str) -> Option<Arc<CachedModule>> {
         self.asked("candidate_defining_sub", &[pkg, member]);
         self.inner().and_then(|i| i.candidate_defining_sub(pkg, member))

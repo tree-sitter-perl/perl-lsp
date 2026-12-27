@@ -65,6 +65,19 @@ a file changes which callables it declares, never written per file added:
 filing every name of `main` again for each file that joins it is quadratic in
 the size of FHEM (`stress/shapes` `OnePackage`).
 
+`use vars qw(%modules)` declares its variable the same way, for the package in
+every file, where `our` declares for its own block alone.
+
+## Who imports it
+
+`use POSIX;` in one file of a package puts `floor` in the package, so every
+file filling it can call `floor`. The load graph keeps each package's distinct
+`use` statements with the files that write them (`shared_imports.rs`), and
+`CrossFileLookup::imported_elsewhere` answers what one of them makes a name:
+for `main` a file that runs with the asker, for a named package any project
+file. A name is looked up in the file's own `use` lines, then in what the
+package declares, then here (`FileAnalysis::package_callable`).
+
 ## The C++ sibling
 
 A header's include closure (`VisibilityAxis::IncludeClosure`) is the same
