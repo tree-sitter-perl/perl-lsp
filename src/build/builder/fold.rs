@@ -540,7 +540,7 @@ impl<'a> Builder<'a> {
             }
         }
         // Plugin-namespace bridges: each `PluginNamespace` declares
-        // `bridges: [Class(C1), Class(C2), ...]` for entities that
+        // `bridges: [Class(C1), Rail(R), ...]` for entities that
         // should be reachable from those classes' method dispatch.
         // Emit `Member{C_i, entity.name} → Edge(Symbol(entity.id))`
         // edges so `find_method_return_type` resolves bridged
@@ -555,14 +555,14 @@ impl<'a> Builder<'a> {
         };
         for ns in &self.plugin_namespaces {
             for b in &ns.bridges {
-                let crate::model::file_analysis::Bridge::Class(class) = b;
+                let class = b.node();
                 for sym_id in &ns.entities {
                     let Some(sym) = self.symbols.get(sym_id.0 as usize) else { continue };
                     if !matches!(sym.kind, SymKind::Sub | SymKind::Method) {
                         continue;
                     }
                     writeback_witnesses.push(Witness {
-                        attachment: WitnessAttachment::returns_of(class.clone(), sym.name.clone()),
+                        attachment: WitnessAttachment::returns_of(class.to_string(), sym.name.clone()),
                         source: WitnessSource::Builder("plugin_bridge".into()),
                         payload: WitnessPayload::Edge(WitnessAttachment::Symbol(*sym_id)),
                         span: zero,
@@ -618,7 +618,6 @@ impl<'a> Builder<'a> {
             // reaches it through the cross-file `Member` walk. It covers a
             // method the class answers without declaring (generated,
             // `AUTOLOAD`); a declared one is answered by its symbol below.
-            let payload = ov.return_type.as_ref().and_then(plugin::OverrideReturn::payload);
             let effect = ov.ends.as_deref().map(|e| {
                 WitnessPayload::Effect(crate::model::witnesses::Effect::Ends(plugin::OverrideEnds::set(e)))
             });
@@ -629,6 +628,26 @@ impl<'a> Builder<'a> {
                     .find(|r| r.namespace == *class)
                     .map(|r| (class, name, Span { start: r.span.start, end: r.span.start })),
                 plugin::OverrideTarget::Sub { .. } => None,
+            };
+            // Collect target SymbolIds in a snapshot so we can mutate
+            // self.bag + self.type_provenance below without holding
+            // an aliasing borrow on self.symbols.
+            let (package, name) = match &ov.target {
+                plugin::OverrideTarget::Method { class, name } => (Some(class.as_str()), name),
+                plugin::OverrideTarget::Sub { package, name } => (package.as_deref(), name),
+            };
+            let targets: Vec<SymbolId> = self
+                .symbols
+                .callables_in(name, package)
+                .filter(|s| matches!(s.detail, SymbolDetail::Sub { .. }))
+                .map(|s| s.id)
+                .collect();
+            if home.is_none() && targets.is_empty() {
+                continue;
+            }
+            let payload = match &ov.returns {
+                Some(code) => Some(self.plugin_code.value(code, ov.target.class()).into()),
+                None => ov.return_type.as_ref().and_then(plugin::OverrideReturn::payload),
             };
             if let Some((class, name, at)) = home {
                 if let Some(payload) = &payload {
@@ -648,19 +667,6 @@ impl<'a> Builder<'a> {
                     });
                 }
             }
-            // Collect target SymbolIds in a snapshot so we can mutate
-            // self.bag + self.type_provenance below without holding
-            // an aliasing borrow on self.symbols.
-            let (package, name) = match &ov.target {
-                plugin::OverrideTarget::Method { class, name } => (Some(class.as_str()), name),
-                plugin::OverrideTarget::Sub { package, name } => (package.as_deref(), name),
-            };
-            let targets: Vec<SymbolId> = self
-                .symbols
-                .callables_in(name, package)
-                .filter(|s| matches!(s.detail, SymbolDetail::Sub { .. }))
-                .map(|s| s.id)
-                .collect();
             for sym_id in targets {
                 // Zero-extent span — core-synthesized witness, no
                 // user-visible "because: …" anchor needed beyond the
