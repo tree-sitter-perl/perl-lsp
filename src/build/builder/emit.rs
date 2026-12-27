@@ -444,36 +444,25 @@ impl<'a> Builder<'a> {
             // is what its dispatch answers (a `new` no class declares still
             // blesses into the class it dispatched on), never the build's.
             Kind::MethodCallExpression => {
-                // A named method, or a `$obj->$m` whose `$m` folded to one
-                // name: the call's ref carries its `Invoke`.
-                if let Some(&[idx]) = self.call_refs.get(&node.id()).map(Vec::as_slice) {
-                    return Some(WitnessPayload::Edge(WitnessAttachment::Expression(RefIdx(
-                        idx as u32,
-                    ))));
-                }
-                // `$obj->$cb(…)`: call whatever `$cb` holds, on `$obj`. One
-                // that names a method is read through the call's ref, which
-                // an outer call asking for its receiver comes before.
-                if let Some(cb) = crate::cst::dynamic_method_scalar(node) {
-                    let named = crate::cst::canonical_var_name(cb, self.source);
-                    if named.is_some_and(|m| self.resolve_constant_strings(&m, node).is_some()) {
-                        return None;
-                    }
-                    self.emit_expr_witness(cb);
+                // `$obj->$m(…)`: whatever `$m` holds, run on `$obj`.
+                if let Some(held) = crate::cst::dynamic_method_scalar(node) {
+                    self.emit_expr_witness(held);
                     let receiver = node.field(Field::Invocant).map(|inv| {
                         self.emit_invocant_witness(inv);
                         WitnessAttachment::Expr(node_to_span(inv))
                     });
                     let args = self.extract_call_args(node);
                     return Some(WitnessPayload::Invoke {
-                        callee: crate::model::witnesses::Callee::Value(WitnessAttachment::Expr(
-                            node_to_span(cb),
-                        )),
+                        callee: crate::model::witnesses::Callee::Held {
+                            method: WitnessAttachment::Expr(node_to_span(held)),
+                            writer: self.package_at_pos(node_to_span(node).start).map(Into::into),
+                        },
                         receiver,
                         args: Some(self.call_operands(&args)),
                         demand: self.call_demand(node),
                     });
                 }
+                // A named method: the call's ref carries its `Invoke`.
                 let idx = *self
                     .call_refs
                     .get(&node.id())?

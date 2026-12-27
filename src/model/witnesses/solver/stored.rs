@@ -81,6 +81,8 @@ pub enum StoredQuestion {
     HoldsIf(super::listed::Calls),
     /// `Question::HoldsIfAny`.
     HoldsIfAny(super::listed::Calls),
+    /// `Question::Spelled`.
+    Spelled { writer: Option<Box<str>> },
 }
 
 /// Why a system stays with its file.
@@ -303,6 +305,7 @@ pub(super) fn equation(k: u32, to_local: &dyn Fn(&InferredType) -> Result<Inferr
                 Question::Stated(_) => return Err(Unstorable::Stated),
                 Question::HoldsIf(waits) => StoredQuestion::HoldsIf(waits),
                 Question::HoldsIfAny(waits) => StoredQuestion::HoldsIfAny(waits),
+                Question::Spelled { writer } => StoredQuestion::Spelled { writer },
             };
             StoredOp::Ask {
                 question,
@@ -390,6 +393,7 @@ pub fn load(s: &StoredSystem) -> Option<InferredType> {
                     StoredQuestion::Stated(re) => Question::Stated(re.clone()),
                     StoredQuestion::HoldsIf(waits) => Question::HoldsIf(waits.clone()),
                     StoredQuestion::HoldsIfAny(waits) => Question::HoldsIfAny(waits.clone()),
+                    StoredQuestion::Spelled { writer } => Question::Spelled { writer: writer.clone() },
                 },
                 args: args(a),
                 arity: *arity,

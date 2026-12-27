@@ -328,7 +328,7 @@ impl FileAnalysis {
                     (*b, ContractNeed::Reference(rep))
                 }
                 WitnessPayload::Invoke { callee: Callee::Value(WitnessAttachment::Expr(b)), .. } => (*b, ContractNeed::Reference(RefRep::Code)),
-                WitnessPayload::Invoke { callee: Callee::Method { .. }, receiver: Some(WitnessAttachment::Expr(b)), .. } => (*b, ContractNeed::Object),
+                WitnessPayload::Invoke { callee: Callee::Method { .. } | Callee::Held { .. }, receiver: Some(WitnessAttachment::Expr(b)), .. } => (*b, ContractNeed::Object),
                 _ => continue,
             };
             let Some((call, value)) = self.came_from_call(subject, &calls) else { continue };

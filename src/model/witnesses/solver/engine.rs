@@ -232,6 +232,10 @@ pub enum Question {
     /// As `HoldsIf`, where one of the calls is enough: a value any of them
     /// writes.
     HoldsIfAny(super::listed::Calls),
+    /// `$obj->$m(…)` where `$m` is not known here (`Callee::Held`): the
+    /// first argument is what `$m` holds, and the call is of each method
+    /// that names once it is known.
+    Spelled { writer: Option<Box<str>> },
 }
 
 /// What an operation answers on each receiver it was dispatched on.

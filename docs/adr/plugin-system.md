@@ -291,7 +291,12 @@ Members today:
   it as it stands. Rail names are shared by every plugin and by the packs'
   own rails (`route`, `view`). The rails a file was built with are stored on
   `FileAnalysis.plugin.rails`. A rail is one for the workspace: two apps in
-  one workspace see each other's helpers.
+  one workspace see each other's helpers. A rail is also how a plugin says
+  that a string names something many files each declare one of: each file puts
+  a method of that name on the rail, and the call that takes the string is an
+  `overrides()` entry that calls the method it names (`returns: "my ($self,
+  $name) = @_; return Shelf->$name"`). A name no file put there answers
+  nothing.
 
 The recurring rule: **a manifest entry is the plugin naming a property; the core
 asks the value the question** (rule #10). Adding a member is a trait method
