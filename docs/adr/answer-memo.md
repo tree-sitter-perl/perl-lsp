@@ -373,8 +373,7 @@ registry, a probe, a slot-owner build or a cross-file chase spends its
 asker's budget.
 
 - **Work** is one unit per witness a fresh frame reads of the attachment
-  it enters (a hop), per recursion-graph node, per skeleton pair and per
-  precise lattice join, and in the solver's store (`solver::graph::Core::charge`,
+  it enters (a hop), and in the solver's store (`solver::graph::Core::charge`,
   which every store calls, so none runs unmetered inside a query) one per
   cell made, per evaluation and each cell it read, and per cell a walk
   over the cells visits (sealing joins, the closed-cell walk, the reach

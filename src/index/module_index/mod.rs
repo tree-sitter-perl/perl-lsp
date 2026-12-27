@@ -153,14 +153,18 @@ pub(crate) struct ResolveQueue {
     /// The thread has read its map and run the store's gates; before that
     /// an empty queue is not idle.
     pub started: std::sync::atomic::AtomicBool,
+    /// The files prototypes make the thread read again, once nothing is asked.
+    pub rereads: rereads::Rereads,
     /// A resolver thread serves this queue. Without one nothing would ever
     /// drain it, so `wait_idle` has nothing to wait for.
     pub served: std::sync::atomic::AtomicBool,
 }
 
 impl ResolveQueue {
-    pub(crate) fn new() -> Self {
+    /// `has_prototypes`: whether the served language's calls read by them.
+    pub(crate) fn new(has_prototypes: bool) -> Self {
         ResolveQueue {
+            rereads: rereads::Rereads::new(has_prototypes),
             pending: Mutex::new(Vec::new()),
             condvar: Condvar::new(),
             map_moved: Default::default(),
@@ -184,10 +188,33 @@ impl ResolveQueue {
         self.condvar.notify_one();
     }
 
+    /// The copy of a held file at `path` was replaced, or removed (`gone`).
+    pub(crate) fn file_moved(&self, path: &crate::util::canonical_path::CanonicalPath, gone: bool) {
+        if self.rereads.note(path, gone) {
+            self.wake();
+        }
+    }
+
+    /// Hold off reading files again until the walk that takes this is over.
+    pub(crate) fn walking(self: &Arc<Self>) -> Walking {
+        self.rereads.walk_started();
+        Walking(Arc::clone(self))
+    }
+
     /// Wake the drain for a flag set outside `pending`.
     pub(crate) fn wake(&self) {
         let _pending = self.pending.lock().unwrap();
         self.condvar.notify_one();
+    }
+}
+
+/// A bulk walk under way (`ResolveQueue::walking`).
+pub(crate) struct Walking(Arc<ResolveQueue>);
+
+impl Drop for Walking {
+    fn drop(&mut self) {
+        self.0.rereads.walk_ended();
+        self.0.wake();
     }
 }
 
@@ -216,11 +243,14 @@ pub(crate) use index_core::strip_import_copy_one;
 mod file_records;
 mod known_roots;
 mod package_fill;
+pub(crate) mod rereads;
 mod shared_imports;
 pub(crate) mod joined_packages;
 mod load_graph;
 #[cfg(test)]
 mod stale_tests;
+#[cfg(test)]
+mod openers_tests;
 pub(crate) use file_records::{FileRecords, PlacedAs};
 mod gated_views;
 mod lookup;
@@ -256,17 +286,6 @@ pub struct ModuleIndex {
     /// operate through the one method set — an operation's side-effect set
     /// cannot diverge per entry path.
     core: Arc<IndexCore>,
-    /// Modules imported (literally or via SyntheticUse) by ANY
-    /// workspace file, entrypoint scripts included. Powers the
-    /// entrypoint-scan helper lint's "does anything load M" question.
-    /// Fed by `register_workspace_module` only — the workspace scan
-    /// re-runs every startup, so no warm-rebuild feed is needed.
-    loaded_modules: Arc<DashMap<String, ()>>,
-    /// Primary package names of workspace-registered files. The lint
-    /// fires only for WORKSPACE plugin modules (in-project plugins you
-    /// forgot to load); installed CPAN plugins keep the generous
-    /// "downloaded = intended" resolution.
-    workspace_modules: Arc<DashMap<String, ()>>,
     /// The enrichment overlay (R4): derived enriched copies keyed by the
     /// surface fingerprints of the file + its providers. Bounded FIFO —
     /// `enriched_order` is the eviction queue.

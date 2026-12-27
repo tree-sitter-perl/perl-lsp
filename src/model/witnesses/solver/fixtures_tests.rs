@@ -144,8 +144,8 @@ fn arm_key_cmp_is_key_order() {
         Arm::Hash { form: 0, keys: keys(&["\u{e9}t\u{e9}", "e\u{301}", "\u{301}e", "\u{7f}", "\u{0}", "\u{1F600}"]), rest: Some((s(1), s(2))) },
         Arm::Hash { form: 0, keys: keys(&["\u{200b}", "~"]), rest: None },
     ];
-    for (f, n, r, x) in [(0u8, 0usize, 0u32, 0u32), (0, 9, 1, 0), (0, 10, 1, 0), (1, 2, 0, 0), (0, 12, 2, 1), (0, 1, 1, 0), (0, 100, 0, 0)] {
-        arms.push(Arm::seq(f, vec![s(1); n], r, x));
+    for (f, n, r) in [(0u8, 0usize, 0u32), (0, 9, 1), (0, 10, 1), (1, 2, 0), (0, 12, 2), (0, 12, 10), (0, 1, 1), (0, 100, 0)] {
+        arms.push(Arm::seq(f, vec![s(1); n], r));
     }
     for a in &arms {
         for b in &arms {
@@ -168,10 +168,10 @@ fn le(a: &str, b: &str) -> bool {
     s.le(x, y)
 }
 
-const SEQ_NSN: &str = r#"{"Sequence":{"form":0,"layout":null,"slots":{"Def":["Numeric","String","Numeric"]}}}"#;
-const SEQ_NN: &str = r#"{"Sequence":{"form":0,"layout":null,"slots":{"Def":["Numeric","Numeric"]}}}"#;
-const SEQ_NNN: &str = r#"{"Sequence":{"form":0,"layout":null,"slots":{"Def":["Numeric","Numeric","Numeric"]}}}"#;
-const SEQ_NSTAR: &str = r#"{"Sequence":{"form":0,"layout":[1,0],"slots":{"Def":["Numeric"]}}}"#;
+const SEQ_NSN: &str = r#"{"Sequence":{"form":0,"rest":null,"slots":{"Def":["Numeric","String","Numeric"]}}}"#;
+const SEQ_NN: &str = r#"{"Sequence":{"form":0,"rest":null,"slots":{"Def":["Numeric","Numeric"]}}}"#;
+const SEQ_NNN: &str = r#"{"Sequence":{"form":0,"rest":null,"slots":{"Def":["Numeric","Numeric","Numeric"]}}}"#;
+const SEQ_NSTAR: &str = r#"{"Sequence":{"form":0,"rest":1,"slots":{"Def":["Numeric"]}}}"#;
 const H_A: &str = r#"{"HashWithKeys":{"form":0,"keys":{"Def":[["a","Numeric"]]},"rest":null}}"#;
 const H_AB: &str = r#"{"HashWithKeys":{"form":0,"keys":{"Def":[["a","Numeric"],["b","Numeric"]]},"rest":null}}"#;
 const H_HOPE_A: &str = r#"{"HashWithKeys":{"form":0,"keys":{"Def":[["a",{"Hopefully":"Numeric"}]]},"rest":null}}"#;
@@ -219,8 +219,8 @@ fn does_not_hold() {
         (r#"{"Hopefully":"Never"}"#, r#""Top""#),
         (r#"{"Hopefully":"Top"}"#, r#""Top""#),
         (
-            r#"{"Sequence":{"form":0,"layout":null,"slots":{"Def":[{"Hopefully":"Numeric"}]}}}"#,
-            r#"{"Sequence":{"form":0,"layout":null,"slots":{"Def":["Top"]}}}"#,
+            r#"{"Sequence":{"form":0,"rest":null,"slots":{"Def":[{"Hopefully":"Numeric"}]}}}"#,
+            r#"{"Sequence":{"form":0,"rest":null,"slots":{"Def":["Top"]}}}"#,
         ),
         (r#""Top""#, r#"{"Open":"Numeric"}"#),
         (H_A, H_AB),
@@ -240,7 +240,7 @@ fn engine_types_round_trip_through_the_solver() {
     for j in [
         r#""Numeric""#,
         r#"{"Hopefully":"Unknown"}"#,
-        r#"{"Open":{"Sequence":{"form":0,"layout":[1,0],"slots":{"Def":["Numeric","String"]}}}}"#,
+        r#"{"Open":{"Sequence":{"form":0,"rest":1,"slots":{"Def":["Numeric","String"]}}}}"#,
         r#"{"HashWithKeys":{"form":0,"keys":{"Def":[["a",{"Hopefully":"Numeric"}]]},"rest":{"key":"String","value":"String"}}}"#,
         r#"{"Union":["Numeric",{"ClassName":"Foo"}]}"#,
         // a class and a key named like the solver's top keep their names
@@ -564,9 +564,9 @@ fn a_part_of_an_object_held_whole_reads_as_anything() {
 #[test]
 fn a_name_is_spelled_as_its_serde_form() {
     use crate::model::file_analysis::{opaque_text, InferredType};
-    let spelled = |pass| opaque_text(&InferredType::pending(pass, None));
-    assert_eq!(spelled(7).as_deref(), Some(r#"{"Pending":{"part":[],"pass":7,"so_far":null}}"#));
-    assert_eq!(spelled(1 << 30).as_deref(), Some(r#"{"Pending":{"part":[],"pass":1073741824,"so_far":null}}"#));
+    let spelled = |pass| opaque_text(&InferredType::pending(pass));
+    assert_eq!(spelled(7).as_deref(), Some(r#"{"Pending":{"pass":7}}"#));
+    assert_eq!(spelled(1 << 30).as_deref(), Some(r#"{"Pending":{"pass":1073741824}}"#));
 }
 
 /// `Twig` is a `Leaf` and a `Leaf` is a `Node`, but the walk up from `Twig`

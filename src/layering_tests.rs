@@ -669,14 +669,14 @@ fn only_the_solver_and_presentation_destructure_types() {
         ("model/witnesses/index_reads.rs", 2, "(c) packs and the plugin API's declarations: loader shapes"),
         ("model/witnesses/lazy.rs", 3, "minted payloads and literal types: layer 4 (the bag speaks it)"),
         ("model/witnesses/mod.rs", 2, "minted payloads and literal types: layer 4 (the bag speaks it)"),
-        ("model/witnesses/mutation_extension.rs", 102, "engine value rules: layer 3 (one join, write, part read) (the write; +1 typing the right sides a write looks into; +5 `SlotWrites`: what the writes to a class's slot leave in it)"),
+        ("model/witnesses/mutation_extension.rs", 40, "engine value rules: layer 3 (one join, write, part read) (what a write makes where nothing stands; +1 typing the right sides a write looks into; +5 `SlotWrites`: what the writes to a class's slot leave in it)"),
         ("model/witnesses/query.rs", 10, "engine value rules: layer 3 (one join, write, part read) (+2 the object a sub is asked to be called on, and what is first in its `@_` then) (+1 what a package's sub returns, handed on)"),
         ("model/witnesses/reducers.rs", 113, "engine value rules: layer 3 (one join, write, part read) (+9 `PassedArgs` and `Given`: the values a call passes by name, and what a parameter finds among them; +1 a branch nothing types leaves a call of unknown count open)"),
-        ("model/witnesses/registry.rs", 414, "engine value rules: layer 3 (one join, write, part read); payload reads: layer 4 (+1 `plugin_code`: what a plugin's code answers, as the witness its text stands for; +5 `HeldRun`: the values a run of calls may write, whether one is anything at all, and what stood under them; +2 `Filling`: the body a call's receivers are looked for in, and the case it is given; +14 `RoundCall`: arguments held as unknowns, what a call reads of it, and the top a further one takes; +1 `edge_row`: what takes a row's answer down; +7 `held_at`: what a write put under the keys asked for; +4 the read a later one continues from: what it is told, and whether writes are laid over it; +1 `asks_itself`: a stored system that says nothing but its own question; +9 `unpacked` and `Parameter`: what a collection unpacked into a call gives, and what a parameter holds; +1 `receiver_under`: the object a method asked again is asked on; +1 what a slot starts from where only its own writes fill it)"),
+        ("model/witnesses/registry.rs", 419, "engine value rules: layer 3 (one join, write, part read); payload reads: layer 4 (+1 `plugin_code`: what a plugin's code answers, as the witness its text stands for; +2 `settle_in_hand`: a value held while others were asked, read again before it is written on; +5 `HeldRun`: the values a run of calls may write, whether one is anything at all, and what stood under them; +2 `Filling`: the body a call's receivers are looked for in, and the case it is given; +15 `RoundCall`: arguments held as unknowns, those it has taken in, what a call reads of it, and the top a further one takes; +1 `one_past_few`: a value of many unknowns under one name; +1 `edge_row`: what takes a row's answer down; +7 `held_at`: what a write put under the keys asked for; +4 the read a later one continues from: what it is told, and whether writes are laid over it; +1 `asks_itself`: a stored system that says nothing but its own question; +9 `unpacked` and `Parameter`: what a collection unpacked into a call gives, and what a parameter holds; +1 `receiver_under`: the object a method asked again is asked on; +1 what a slot starts from where only its own writes fill it; +2 `CandidateAnswers`: what the files that open one package each say of a member, and the one nothing types)"),
         ("model/witnesses/solver/engine.rs", 115, "the typed bridge: deleted at layer 6 (+2 `or_else`: what a call answers when the reader finds nothing; +6 what an answer names: whether it names an open system, which names still settle, the one name many stand as; +2 `Closed::Lazy`: which right sides a write looks into; +1 `opened_closed`: the store read as a type; +5 `TypedLazies`: a right side a solve met, and what it reads as; +1 `makes`: a write with no type to give yet)"),
         ("model/witnesses/solver/mod.rs", 5, "the typed bridge: deleted at layer 6"),
         ("model/witnesses/solver/equations.rs", 5, "the stored form: layer 6 (what a digest hashes of each equation)"),
-        ("model/witnesses/solver/stored.rs", 24, "the stored form: layer 6"),
+        ("model/witnesses/solver/stored.rs", 23, "the stored form: layer 6"),
         ("model/witnesses/stated.rs", 10, "the form the bag holds a type in (`BagType`) and what opens a stated one: layer 6"),
         ("model/witnesses/types.rs", 27, "minted payloads and literal types: layer 4 (the bag speaks it) (the payload enum)"),
     ];
@@ -2247,6 +2247,8 @@ fn file_roles_are_read_from_the_record() {
           `mark_doc_closed` re-records only the front door's copy"),
         ("index/resolve/refs.rs", 1, "`index_role`: the role as a `RoleMask`, the one projection resolve's \
           consumers read"),
+        ("index/module_resolver/reread.rs", 1, "a file read again is saved and held as the front door or the tier \
+          that brought it does"),
         ("index/module_resolver/prepare.rs", 1, "`prepare_batch` leaves a file the index holds, in either role, to \
           its landing"),
         ("model/file_analysis/completion.rs", 1, "`MemberPlace::in_file`: a member ranks by the role of the file \
@@ -3145,7 +3147,6 @@ fn thread_flags_are_held_by_a_guard() {
     const SET_BY_HAND: &[(&str, usize, &str)] = &[
         ("index/module_resolver/thread.rs", 1, "set once, for the resolver thread's life"),
         ("model/witnesses/registry.rs", 2, "TOUCHED_EXPR, a counter's own mark, cleared by each query that starts"),
-        ("solver/value/join.rs", 5, "IN_STORE and ONE_JOIN, put back by guards of their own"),
     ];
     let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut seen = HashMap::new();

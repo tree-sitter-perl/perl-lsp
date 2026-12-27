@@ -63,6 +63,7 @@ impl FileAnalysis {
             fold_ranges,
             unreadable,
             ignores,
+            prototypes,
             imports,
             packages,
             pack,
@@ -101,6 +102,7 @@ impl FileAnalysis {
             fold_ranges,
             unreadable,
             ignores,
+            prototypes,
             imports,
             namespace_ranges,
             packages,
@@ -1031,6 +1033,7 @@ impl FileAnalysis {
 
         // per-package small maps/sets + export lists.
         h.misc += self.packages.heap_bytes()
+            + self.prototypes.heap_bytes()
             + map_str_vec(&self.export_tags)
             + mcap(&self.type_provenance)
             + scap(&self.reassigned_vars)
