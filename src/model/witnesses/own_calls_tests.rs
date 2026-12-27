@@ -40,7 +40,7 @@ fn each_call_is_answered_with_its_own_arguments() {
         sub pair { my ($x, $y) = @_; return { a => $x, b => $y }; }\n\
         sub words { return pair('a', [1]) }\n\
         sub counts { return pair(1, {}) }\n1;\n";
-    assert_eq!(returned(src, "words"), "{ a: String, b: Sequence<Numeric> }");
+    assert_eq!(returned(src, "words"), "{ a: 'a', b: Sequence<Numeric> }");
     assert_eq!(returned(src, "counts"), "{ a: Numeric, b: {  } }");
 }
 
@@ -49,7 +49,7 @@ fn a_sub_that_calls_itself_with_its_arguments_moved_round() {
     let src = "package T;\n\
         sub rot { my ($x, $y, $z, $n) = @_; return $x if !$n; return rot($y, $z, $x, $n - 1); }\n\
         sub start { return rot('a', [1], { b => 1 }, 2) }\n1;\n";
-    assert_eq!(returned(src, "start"), "String|{ b: Hopefully<Numeric|…>, … }|Sequence<Numeric|…, unknown…>");
+    assert_eq!(returned(src, "start"), "{ b: Hopefully<Numeric|…>, … }|Sequence<Numeric|…, unknown…>|'a'");
 }
 
 /// The row's own question is not the one its body asks when the method calls
@@ -62,7 +62,7 @@ fn a_method_that_calls_itself_on_its_receiver() {
         sub unwrapped { my ($self, $x) = @_; return $x unless ref $x; return $self->unwrapped($x->[0]); }\n\
         sub wraps { return T->wrapped('a') }\n\
         sub unwraps { return T->unwrapped([1]) }\n1;\n";
-    assert_eq!(returned(src, "wraps"), "Sequence<String|…, unknown…>");
+    assert_eq!(returned(src, "wraps"), "Sequence<'a'|…, unknown…>");
     assert_eq!(returned(src, "unwraps"), "Numeric|…");
     // From another file the inner call's argument, which is still being
     // solved, crosses as unknown (`arg_leaving`), and so does the answer.
@@ -77,7 +77,7 @@ fn two_subs_that_call_each_other() {
         sub ev { my ($x, $y, $n) = @_; return $x unless $n; return od($y, $x, $n - 1); }\n\
         sub od { my ($x, $y, $n) = @_; return $x unless $n; return ev($y, $x, $n - 1); }\n\
         sub start { return ev('s', 1, 2) }\n1;\n";
-    assert_eq!(returned(src, "start"), "Numeric|String");
+    assert_eq!(returned(src, "start"), "Numeric|'s'");
 }
 
 /// Each call passes one argument more, so no two of them are the same
@@ -89,7 +89,7 @@ fn a_sub_that_passes_itself_one_more_argument_each_time() {
     use crate::util::query_budget::{self as budget, Budgets};
     let other = "package U;\nsub start { return T::grow([1]) }\n1;\n";
     let idx = index(&[("/w/T.pm", GROW), ("/w/U.pm", other)]);
-    let here = "Sequence<Sequence<Numeric>>|Sequence<Sequence<Numeric|…, unknown…>, String>|…";
+    let here = "Sequence<Sequence<Numeric>>|Sequence<Sequence<Numeric|…, unknown…>, 'z'>|…";
     let elsewhere = format!("Sequence<unknown, unknown, unknown>|{here}");
     for (fa, answer) in [(build("/w/T.pm", GROW), here), (build("/w/U.pm", other), &elsewhere)] {
         budget::with_budgets(Budgets::UNBOUNDED, || {
@@ -118,7 +118,7 @@ fn a_slot_nothing_writes_is_not_a_sub_that_never_returns() {
 fn an_edited_file_answers_from_its_own_text() {
     let src = |body: &str| format!("package T;\nsub made {{ return {body} }}\nsub start {{ return made() }}\n1;\n");
     let idx = index(&[("/w/T.pm", &src("'a'"))]);
-    assert_eq!(returns(&build("/w/T.pm", &src("'a'")), &idx, "start"), "String");
+    assert_eq!(returns(&build("/w/T.pm", &src("'a'")), &idx, "start"), "'a'");
     assert_eq!(returns(&build("/w/T.pm", &src("[1]")), &idx, "start"), "Sequence<Numeric>");
 }
 
@@ -156,7 +156,7 @@ sub t_twice { return twice(sub { return {} }) }
 "#;
     let names = ["t_ap", "t_other", "t_with", "t_named", "t_each", "t_or", "t_on", "t_twice"];
     let answers: Vec<String> = names.iter().map(|n| returned(src, n)).collect();
-    let expected = ["{  }", "String", "Sequence<String>", "Sequence<Numeric>", "Sequence<{ v: String|… }…>", "{  }", "Sequence<String, Numeric>", "{  }"];
+    let expected = ["{  }", "'x'", "Sequence<'a'>", "Sequence<Numeric>", "Sequence<{ v: 'a'|'b'|… }…>", "{  }", "Sequence<'s', Numeric>", "{  }"];
     assert_eq!(answers, expected);
 }
 
@@ -264,4 +264,45 @@ fn a_php_method_reads_a_member_it_wrote_with_its_object() {
     let src = "<?php\nclass T {\n  public function keep() { $this->me = $this; return $this->me; }\n}\n\
         function a() { return (new T)->keep(); }\n";
     assert_eq!(returned_in("php", "/w/t.php", src, "a"), "T|…");
+}
+
+/// The questions answered to say what `start` of `user` returns, beside what
+/// it does. `W` is a class of another file, whose `far` takes ten calls.
+fn asked_for(files: &str, user: &str) -> (String, u64) {
+    let steps: String = (0..10).map(|i| format!("sub m{i} {{ my $s = shift; return $s->m{} }}\n", i + 1)).collect();
+    let w = format!("package W;\nsub far {{ my $s = shift; return $s->m0 }}\n{steps}sub m10 {{ return [1] }}\n1;\n");
+    let idx = index(&[("/w/W.pm", &w), ("/w/T.pm", files), ("/w/U.pm", user)]);
+    let user = build("/w/U.pm", user);
+    let before = crate::model::witnesses::query_rec_bodies();
+    let said = returns(&user, &idx, "start");
+    (said, crate::model::witnesses::query_rec_bodies() - before)
+}
+
+/// An object keeps nothing of what is written into its keys, so who asks for
+/// the object never asks what was written.
+#[test]
+fn what_is_written_into_an_object_is_not_asked_for() {
+    let made = |writes: &str| {
+        let t = format!("package T;\nsub new {{ my ($c, $x) = @_; my $o = bless {{}}, $c; {writes} return $o }}\n1;\n");
+        asked_for(&t, "package U;\nsub start { return T->new(1) }\n1;\n")
+    };
+    let keys: String = (0..8).map(|i| format!("$o->{{k{i}}} = W->far({i}, $x); ")).collect();
+    let ((said, plain), (also, written)) = (made(""), made(&keys));
+    assert_eq!((said.as_str(), also.as_str()), ("T", "T"));
+    assert!(written <= plain + 8, "{written} questions where the object without the writes takes {plain}");
+}
+
+/// An answer that reads none of the arguments it was called with is every
+/// call's, whatever they pass.
+#[test]
+fn an_answer_that_reads_no_argument_is_worked_out_once() {
+    let t = "package T;\nsub fixed { return W->far }\n1;\n";
+    let called = |calls: usize| {
+        let of = ["1", "'a'", "[1]", "{ a => 1 }", "W->far", "sub { 1 }", "[[1]]", "{ b => [1] }"];
+        let list: String = of[..calls].iter().map(|a| format!("T::fixed({a}), ")).collect();
+        asked_for(t, &format!("package U;\nsub start {{ return [{list}] }}\n1;\n"))
+    };
+    let ((_, one), (said, eight)) = (called(1), called(8));
+    assert_eq!(said, format!("Sequence<{}>", ["Sequence<Numeric>"; 8].join(", ")));
+    assert!(eight <= one + 7 * 10, "{eight} questions for eight calls, {one} for one");
 }

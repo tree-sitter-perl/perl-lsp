@@ -87,6 +87,21 @@ lookups (`find_method_return_type` / `query_sub_return_type`)
 when no explicit invocant is supplied, so introspection queries
 on the symbol still answer the fluent-writer arm.
 
+### `$obj->$m` calls the method the text in `$m` spells
+
+`Callee::Held` says only that the method is what `$m` holds. A read opens it:
+a callable runs as it stands, and each text a string may be is the call that
+text spells, with its qualifier (`Callee::spelled`, the same rule a written
+token goes through), joined. A string nobody knows leaves the call open.
+
+`sub call { my ($obj, $m) = @_; $obj->$m }` is stored without knowing `$m`.
+Its row keeps the call as a question (`Question::Spelled`) whose first
+argument is the name, and each reader answers it with the name it passes and
+its own index.
+
+How such a call ends is not read: a held name that only ever dies cuts no
+path.
+
 ### `UnionOnArgs` picks by the call's count, joining the arms it may take
 
 A `UnionOnArgs` is a declaration: a plugin's or a generated accessor's. A

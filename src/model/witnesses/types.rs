@@ -769,7 +769,7 @@ impl WitnessPayload {
             WitnessPayload::Extend(x) => x.for_each_attachment_mut(f),
             WitnessPayload::Invoke { callee, receiver, args, .. } => {
                 match callee {
-                    Callee::Value(t) | Callee::Runs(t) => f(t),
+                    Callee::Value(t) | Callee::Held { method: t, .. } | Callee::Runs(t) => f(t),
                     Callee::Method { .. } | Callee::Function { .. } | Callee::Construct { .. } | Callee::Package { .. } | Callee::Bare { .. } | Callee::Code(_) => {}
                 }
                 if let Some(t) = receiver {
@@ -1512,8 +1512,9 @@ impl ListEntry {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum HashPart {
     Key(String, WitnessAttachment),
-    /// A value whose keys merge in (`%d`, `**d`, `...$a`); a list's pairs.
-    Spread(WitnessAttachment),
+    /// A value whose keys merge in (`%d`, `**d`, `...$a`); a list's pairs,
+    /// past its first `past` values (`my ($self, %o) = @_`).
+    Spread { of: WitnessAttachment, past: u32 },
     /// A key nothing names (a computed key, a dangling one).
     Open,
 }
@@ -1523,7 +1524,7 @@ impl Composite {
     fn for_each_attachment_mut(&mut self, f: &mut dyn FnMut(&mut WitnessAttachment)) {
         match self {
             Composite::Hash { parts, .. } => parts.iter_mut().for_each(|p| match p {
-                HashPart::Key(_, v) | HashPart::Spread(v) => f(v),
+                HashPart::Key(_, v) | HashPart::Spread { of: v, .. } => f(v),
                 HashPart::Open => {}
             }),
             Composite::Array(elems) => elems.iter_mut().for_each(|e| f(&mut e.value)),
@@ -1839,13 +1840,34 @@ pub enum Callee {
     /// receiver and arguments as passed. Kept at the END for bincode
     /// variant-index stability.
     Runs(WitnessAttachment),
+    /// Perl's `$obj->$m(…)`: `method` is the value of `$m`, a callable or
+    /// the name of a method, and only a read says which
+    /// ([`Callee::spelled`]). `writer` is the package the call is written
+    /// in, where a name that starts `SUPER::` is looked up from. Kept at the
+    /// END for bincode variant-index stability.
+    Held { method: WitnessAttachment, writer: Option<Box<str>> },
 }
 
 impl Callee {
+    /// The method a call token spells (`m`, `SUPER::m`, `Foo::m`), called
+    /// from `writer`. The one rule for a token written at the call and for
+    /// one a variable holds. `None`: `SUPER::m` where no package is known.
+    pub fn spelled(token: &str, writer: Option<&str>) -> Option<Callee> {
+        use crate::model::conventions::MethodToken;
+        let token = MethodToken::parse(token);
+        let name = token.name().to_string();
+        let lookup = match token {
+            MethodToken::Bare(_) => Lookup::Receiver,
+            MethodToken::Super(_) => Lookup::Super { writer: writer?.to_string() },
+            t => Lookup::Named(t.literal_package()?.to_string()),
+        };
+        Some(Callee::Method { constructs: crate::model::conventions::is_constructor_name(&name), name, lookup })
+    }
+
     /// Does the call name its callee the same in every file (by name, by
     /// class), so a reader without the calling file's bag can dispatch it?
     pub fn is_portable(&self) -> bool {
-        !matches!(self, Callee::Value(_) | Callee::Runs(_) | Callee::Code(_) | Callee::Function { local: Some(_), .. })
+        !matches!(self, Callee::Value(_) | Callee::Held { .. } | Callee::Runs(_) | Callee::Code(_) | Callee::Function { local: Some(_), .. })
     }
 
     /// The question a call of the method on a receiver of `class` puts to

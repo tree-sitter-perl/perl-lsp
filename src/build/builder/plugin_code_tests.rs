@@ -26,7 +26,8 @@ fn a_text_is_the_whole_body_of_a_sub() {
 fn a_text_answers_what_its_last_statement_does() {
     assert_eq!(states("Foo->new"), Some(InferredType::ClassName("Foo".into())));
     assert_eq!(states("my $x = Foo->new; $x"), Some(InferredType::ClassName("Foo".into())));
-    assert_eq!(states("''"), Some(InferredType::String));
+    assert_eq!(states("'red'"), Some(InferredType::text("red")));
+    assert_eq!(states("\"$_[0]\""), Some(InferredType::String), "some string, whatever it was given");
 }
 
 #[test]

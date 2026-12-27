@@ -16,20 +16,20 @@ fn a_default_stands_where_no_argument_is_passed() {
                 sub count ($k, $n = @$k) { $n } sub rest ($k, $d = 5, @r) { $d } sub m ($self, $d = 5) { $d }";
     for (call, want) in [
         ("f(1)", "Bar"),
-        ("f(1, 's')", "String"),
+        ("f(1, 's')", "'s'"),
         // Passed, so the default does not run.
         ("f(1, undef)", "Undef"),
         // Two arguments short of the last parameter.
         ("second(1)", "Numeric"),
         ("second(1, 2)", "Numeric"),
-        ("second(1, 2, 's')", "String"),
-        ("from('s')", "String"),
+        ("second(1, 2, 's')", "'s'"),
+        ("from('s')", "'s'"),
         ("from('s', 1)", "Numeric"),
         ("count([1])", "Numeric"),
         ("rest(1)", "Numeric"),
-        ("rest(1, 's', 3)", "String"),
+        ("rest(1, 's', 3)", "'s'"),
         ("Bar->new->m", "Numeric"),
-        ("Bar->new->m('s')", "String"),
+        ("Bar->new->m('s')", "'s'"),
     ] {
         assert_eq!(v(subs, call), want, "{call}");
     }
@@ -39,7 +39,7 @@ fn a_default_stands_where_no_argument_is_passed() {
 #[test]
 fn a_defined_or_default_also_replaces_what_the_test_sends_to_it() {
     let subs = "sub f ($k, $d //= Bar->new) { $d } sub g ($k, $d ||= Bar->new) { $d }";
-    for (args, want) in [("1", "Bar"), ("1, undef", "Bar"), ("1, 's'", "String|Bar"), ("1, 0", "Numeric|Bar")] {
+    for (args, want) in [("1", "Bar"), ("1, undef", "Bar"), ("1, 's'", "Bar|'s'"), ("1, 0", "Numeric|Bar")] {
         assert_eq!(v(subs, &format!("f({args})")), want, "//= {args}");
         assert_eq!(v(subs, &format!("g({args})")), want, "||= {args}");
     }

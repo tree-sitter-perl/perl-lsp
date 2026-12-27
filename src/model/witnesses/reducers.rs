@@ -460,9 +460,10 @@ impl<'a> ReducerQuery<'a> {
     /// member (`$o->name('x')` returns what it was given), or where the place
     /// is no member: a window there reads what its writes were passed
     /// (`CallArgs::binds`).
-    pub(super) fn out_of_call(&self, bag: Option<&WitnessBag>) -> Option<Self> {
+    pub(super) fn leaving_call(&self, bag: Option<&WitnessBag>) -> Option<Self> {
         let stands = match (&self.args.0, bag) {
             (Frame::None, _) => false,
+            _ if !super::registry::is_uncalled_place(self.attachment) => false,
             (Frame::Bound(_, (sid, of)), Some(bag)) if *of == bag.id() => match self.attachment {
                 WitnessAttachment::Member { name, aspect: super::MemberAspect::Holds, .. } => self.context.is_some_and(|c| !bag.writes_member(c.scopes, *sid, name)),
                 _ => false,
@@ -631,6 +632,14 @@ impl PassedArgs {
     /// The same places, holding the unknowns `names` of the call `round`.
     pub(super) fn held(&self, names: &[u32], round: u32) -> PassedArgs {
         PassedArgs { values: names.iter().map(|&n| InferredType::pending(n)).collect(), passed_as: self.passed_as.clone(), round: Some(round) }
+    }
+
+    /// `t` in front of every place.
+    pub fn push_first(&mut self, t: InferredType) {
+        self.values.insert(0, t);
+        if !self.passed_as.is_empty() {
+            self.passed_as.insert(0, PassedAs::ONE);
+        }
     }
 
     /// The first place, taken off as a receiver (`$cb->($obj, …)`).

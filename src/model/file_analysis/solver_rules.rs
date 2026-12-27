@@ -129,7 +129,7 @@ impl EngineRules for SolverRules {
     fn kind(&self, v: &OpaqueValue) -> WholeKind {
         match value_of(v) {
             Some(InferredType::CodeRef { .. }) => WholeKind::Code,
-            Some(InferredType::RefTagOf { .. }) => WholeKind::String,
+            Some(InferredType::RefTagOf { .. } | InferredType::Text(_)) => WholeKind::String,
             Some(InferredType::FirstParam { .. } | InferredType::Parametric(_) | InferredType::TypeConstraintOf(_)) => WholeKind::Object,
             _ => WholeKind::Other,
         }
@@ -161,6 +161,10 @@ impl EngineRules for SolverRules {
 
     fn is_placeholder(&self, v: &OpaqueValue) -> bool {
         value_of(v).is_some_and(InferredType::is_to_come)
+    }
+
+    fn text_of(&self, v: &OpaqueValue) -> Option<String> {
+        value_of(v).and_then(InferredType::written_text).map(str::to_string)
     }
 
     fn names_class(&self, v: &OpaqueValue) -> Option<String> {

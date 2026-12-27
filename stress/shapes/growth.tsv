@@ -157,6 +157,7 @@ CallRing	--check	work.steps
 CallRing	--check	work.bytes
 Labels	--check	bag.rebuild_index_witnesses
 Labels	--check	work.steps
+HandedAlong	--check	work.steps
 KeptKeys	--check	work.steps
 KeptKeys	--check	hop.
 Elements	--check	focus.asked_size
@@ -165,3 +166,4 @@ SlotElements	--check	focus.asked_size
 SlotElements	--check	work.steps
 ElementsPhp	--equiv-dump	focus.asked_size
 ElementsPhp	--equiv-dump	work.steps
+FieldReads	--check	work.steps

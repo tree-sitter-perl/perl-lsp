@@ -60,7 +60,7 @@ fn every_class_that_reaches_the_rail_finds_what_is_on_it() {
     assert_eq!(on("Kiosk").as_deref(), Some("hub rail"), "a subclass looks where its parent does");
     assert_eq!(on("Bank").as_deref(), Some("Bank"), "its own method comes first");
     assert_eq!(on("Farm"), None, "nobody listed it");
-    assert_eq!(fa.inferred_type_via_bag("$got", Point::new(8, 0)), Some(InferredType::String));
+    assert_eq!(fa.inferred_type_via_bag("$got", Point::new(8, 0)), Some(InferredType::text("text")));
 }
 
 #[test]

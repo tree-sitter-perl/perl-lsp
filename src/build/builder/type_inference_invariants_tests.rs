@@ -491,9 +491,9 @@ fn an_arm_that_never_comes_back_drops_out_of_the_value() {
     };
     assert_eq!(type_of(4, "die"), Some(InferredType::Never), "a builtin that dies");
     assert_eq!(type_of(5, "fail"), Some(InferredType::Never), "a call whose callee never comes back");
-    assert_eq!(type_of(6, "$_[0]"), Some(InferredType::String), "the arm that leaves drops out");
+    assert_eq!(type_of(6, "$_[0]"), Some(InferredType::text("v")), "the arm that leaves drops out");
     assert_eq!(type_of(7, "$_[1]"), None, "nothing is known of the left");
-    assert_eq!(type_of(9, "$s"), Some(InferredType::String), "a fallback that leaves leaves the left");
+    assert_eq!(type_of(9, "$s"), Some(InferredType::text("a")), "a fallback that leaves leaves the left");
     assert_eq!(fa.sub_return_type_at_arity("dies", None), None, "no arm comes back");
     assert_eq!(fa.sub_return_type_at_arity("maybe", None), Some(InferredType::Numeric));
 }

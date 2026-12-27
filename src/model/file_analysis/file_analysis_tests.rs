@@ -1977,7 +1977,7 @@ sub disagree {
     let return_type = fa.symbol_return_type_stated(disagree.id, None);
     assert_eq!(
         return_type,
-        Some(join(&InferredType::Numeric, &InferredType::String, &Unordered)),
+        Some(join(&InferredType::Numeric, &InferredType::text("two"), &Unordered)),
         "disagree: arms Numeric vs String → their union"
     );
 }
@@ -2000,17 +2000,17 @@ my $x = $c ? 10 : "oops";
     let t_n = fa.inferred_type_via_bag("$n", p_n);
     assert_eq!(t_n, Some(InferredType::Numeric), "agreeing numeric arms");
 
-    // $s: both arms String.
+    // $s: either arm's string.
     let p_s = Point { row: 4, column: 0 };
     let t_s = fa.inferred_type_via_bag("$s", p_s);
-    assert_eq!(t_s, Some(InferredType::String), "agreeing string arms");
+    assert_eq!(t_s.map(|t| format_type_shape(&t)).as_deref(), Some("'a'|'b'"), "either arm's string");
 
     // $x: disagreeing arms join to their union.
     let p_x = Point { row: 5, column: 0 };
     let t_x = fa.inferred_type_via_bag("$x", p_x);
     assert_eq!(
         t_x,
-        Some(join(&InferredType::Numeric, &InferredType::String, &Unordered)),
+        Some(join(&InferredType::Numeric, &InferredType::text("oops"), &Unordered)),
         "disagreeing arms: their union"
     );
 }
@@ -2069,7 +2069,7 @@ sub mix {
     let q_m = ReducerQuery::new(&att_m, None);
     assert_eq!(
         reg.query(&fa.witnesses, &q_m),
-        ReducedValue::Type(join(&InferredType::Numeric, &InferredType::String, &Unordered)),
+        ReducedValue::Type(join(&InferredType::Numeric, &InferredType::text("nope"), &Unordered)),
         "mix: Numeric vs String → their union"
     );
 }
@@ -2104,46 +2104,46 @@ sub explicit_if {
     // postfix_eq: arity-indexed returns.
     assert_eq!(
         fa.sub_return_type_at_arity("postfix_eq", Some(0)),
-        Some(InferredType::String),
+        Some(InferredType::text("zero")),
         "postfix: arity 0 via `unless @_`"
     );
     assert_eq!(
         fa.sub_return_type_at_arity("postfix_eq", Some(1)),
-        Some(InferredType::String),
+        Some(InferredType::text("one")),
         "postfix: arity 1 via `if @_ == 1`"
     );
     assert_eq!(
         fa.sub_return_type_at_arity("postfix_eq", Some(2)),
-        Some(InferredType::String),
+        Some(InferredType::text("two")),
         "postfix: arity 2 via `if @_ == 2`"
     );
     assert_eq!(
         fa.sub_return_type_at_arity("postfix_eq", Some(3)),
-        Some(InferredType::String),
+        Some(InferredType::text("many")),
         "postfix: arity 3 → default"
     );
 
     // postfix_scalar: `!@_` and `scalar(@_) == 1` variants.
     assert_eq!(
         fa.sub_return_type_at_arity("postfix_scalar", Some(0)),
-        Some(InferredType::String),
+        Some(InferredType::text("zero")),
         "postfix: arity 0 via `if !@_`"
     );
     assert_eq!(
         fa.sub_return_type_at_arity("postfix_scalar", Some(1)),
-        Some(InferredType::String),
+        Some(InferredType::text("one")),
         "postfix: arity 1 via `if scalar(@_) == 1`"
     );
 
     // explicit_if: `if (@_ == N) { return … }`.
     assert_eq!(
         fa.sub_return_type_at_arity("explicit_if", Some(1)),
-        Some(InferredType::String),
+        Some(InferredType::text("alpha")),
         "explicit: arity 1 via if (@_ == 1) return arm"
     );
     assert_eq!(
         fa.sub_return_type_at_arity("explicit_if", Some(2)),
-        Some(InferredType::String),
+        Some(InferredType::text("beta")),
         "explicit: arity 2"
     );
 }
@@ -2171,7 +2171,7 @@ sub name {
 
     assert_eq!(
         t0,
-        Some(InferredType::String),
+        Some(InferredType::text("configured")),
         "the object alone fires the `unless @_` branch (String return)"
     );
     assert_eq!(
@@ -2181,7 +2181,7 @@ sub name {
     );
     assert_eq!(
         td.map(|t| fa.render_type(&t)).as_deref(),
-        Some("Numeric|String"),
+        Some("Numeric|'configured'"),
         "asked with no call, either"
     );
 }
@@ -2960,7 +2960,7 @@ fn ref_of_a_union_names_each_arms_class() {
 fn ref_of_an_unblessed_value_stays_a_string() {
     let fa = build_fa_from_source("my $h = {};\nmy $t = ref $h;\nmy $u = ref($h) || 'HASH';\n1;\n");
     assert!(fa.inferred_type_via_bag_ctx("$t", crate::model::witnesses::ReadPoint::position(Point { row: 3, column: 0 }), None).is_some_and(|t| t.is_string()));
-    assert!(fa.inferred_type_via_bag_ctx("$u", crate::model::witnesses::ReadPoint::position(Point { row: 3, column: 0 }), None).is_some_and(|t| t.is_string()));
+    assert!(fa.inferred_type_via_bag_ctx("$u", crate::model::witnesses::ReadPoint::position(Point { row: 3, column: 0 }), None).is_some_and(|t| t.receiver_arms().iter().all(|a| a.is_string())));
 }
 
 #[test]
@@ -3790,9 +3790,9 @@ fn an_open_return_is_displayed_with_its_unknown_part() {
     );
     assert_eq!(
         fa.find_method_return_type("Foo", "a", None, None),
-        Some(InferredType::Open(Box::new(InferredType::String)))
+        Some(InferredType::Open(Box::new(InferredType::text(""))))
     );
-    assert_eq!(fa.typed_rows(&[a_of_foo()], None), ["Foo → String|…"]);
+    assert_eq!(fa.typed_rows(&[a_of_foo()], None), ["Foo → ''|…"]);
 }
 
 /// A bareword invocant naming a sub whose zero-argument call returns a
@@ -4308,7 +4308,7 @@ fn a_scope_asks_its_index_for_facts_the_same_whoever_asks() {
         program_of,
         imported_elsewhere,
             identity, ancestry_identity, resolution_epoch, callable_ends, callable_never_completes, member_ends, get_cached_scoped,
-            def_candidates, def_candidates_split, leaf_def_candidates, module_member_target, visible_def_candidates,
+            def_candidates, def_candidates_split, leaf_def_candidates, module_member_target, visible_def_candidates, visible_declarers, by_program,
             visible_def_candidates_widening, candidate_defining_sub,
             candidate_defining_sub_in_package, bag_present, enriched_present, serves_enriched,
             whole_present, symbols_present, sweep_consult_answer, remember_sweep_consult,
@@ -4573,7 +4573,7 @@ fn an_untyped_arm_counts_whichever_question_came_first() {
         answer
     };
     let alone = ask(false);
-    assert_eq!(alone, Some(InferredType::Open(Box::new(InferredType::String))));
+    assert_eq!(alone, Some(InferredType::Open(Box::new(InferredType::text("")))));
     assert_eq!(ask(true), alone);
 }
 
@@ -4842,12 +4842,12 @@ fn delete_takes_the_element_out() {
         ("my %h = (k => 1, n => 2); delete $h{n}", "%h", "{ k: Numeric }", "{k=>1}"),
         ("my %h = (k => 1); delete $h{n}{m}", "%h", "{ k: Numeric, n: {  } }", "{k=>1,n=>{}}"),
         ("my %h = (k => 1); delete $h{n}{m}{o}", "%h", "{ k: Numeric, n: { m: {  } } }", "{k=>1,n=>{m=>{}}}"),
-        ("my %h = (k => 1, n => {m => 1, z => 'a'}); delete $h{n}{m}", "%h", "{ k: Numeric, n: { z: String } }", "{k=>1,n=>{z=>'a'}}"),
+        ("my %h = (k => 1, n => {m => 1, z => 'a'}); delete $h{n}{m}", "%h", "{ k: Numeric, n: { z: 'a' } }", "{k=>1,n=>{z=>'a'}}"),
         ("my %h = (k => 1, n => 2); if ($c) { delete $h{n} }", "%h", "{ k: Numeric, n: Hopefully<Numeric> }", "{k=>1} ($c true), {k=>1,n=>2} ($c false)"),
         ("my %h = (k => 1, n => 2); delete $h{$q}", "%h", "{ k: Hopefully<Numeric>, n: Hopefully<Numeric> }", "{k=>1} ($q = 'n')"),
         ("my $r = {k => 1}; delete $r->{n}{m}", "$r", "{ k: Numeric, n: {  } }", "{k=>1,n=>{}}"),
         ("my $r; delete $r->{n}", "$r", "{  }", "{}"),
-        ("my @a = (1, 'x', 2); delete $a[1]", "@a", "Sequence<Numeric, Maybe<Numeric|String>…>", "[1,undef,2]"),
+        ("my @a = (1, 'x', 2); delete $a[1]", "@a", "Sequence<Numeric, Maybe<Numeric|'x'>…>", "[1,undef,2]"),
     ];
     let mut wrong = Vec::new();
     for (line, var, want, _perl) in rows {

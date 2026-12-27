@@ -66,6 +66,32 @@ Return-arm folding stays coarse: arms that are all hash-shaped unify
 to `HashRef`, not to a key union — arm disagreement is not a shape
 claim.
 
+### Keys a list names
+
+A list read into a hash (`my %o = @_`, `{ @_ }`, `my ($self, %args) = @_`)
+is its values taken in pairs, and a pair whose first place holds an exact
+string (`Value::Text`) is a named key. So `f(kind => $dog)` read through
+`my %o = @_` is `{ kind: Dog }`, not a hash whose every key may be a dog.
+One reading does it for every such place (`Pairs::of` in `solver/graph.rs`,
+`Value::spread_keys` for a value already known): the named keys, and one
+key type and one value type for the pairs whose key has no exact text,
+which land in the shape's `rest`. The later pair of one name wins, as in
+Perl, and a pair of unknown name may be any key, so a named one may hold its
+value too, whichever stands first.
+
+A list still being solved may yet name its keys, so a pair waits for its key
+place (a write of it is a term the solver applies, and its merge passes over
+a key with no value yet) instead of being filed under `rest` first and named
+later: a shape's keys never move from one to the other.
+
+A hash that takes the rest of a list assignment is the same spread, past the
+places the names ahead of it take: `HashPart::Spread { of, past }`.
+
+What names nothing: a list of unknown length whose repeated group is not
+even (either place may be a key), and a hash given back to a list
+(`f(%opts, n => 0)`), whose own names are lost to the one pair type a list's
+rest slot holds.
+
 ### Drills are `Projected` edge witnesses, not values
 
 ```rust
@@ -402,9 +428,12 @@ the index) to a wall, a work and a size bound.
 One renderer writes every type (`TypeRender`). A label — hover, inlay
 hints, signatures, completion detail, all through
 `FileAnalysis::render_type` — is one line beside code, so it writes a
-shape's first four keys with their value types and two levels of shapes
+shape's keys with their value types, four at most, and two levels of shapes
 inside one another, and `…` for what it left out: `{ name: String, limits:
-{ depth: Numeric, burst: {…} }, … }`. A recursion that would start past the
+{ depth: Numeric, burst: {…} }, … }`. Short of room it writes the keys whose
+value has a type before those the code only tests for (`exists $args{k}`),
+and beside a name whose sigil says it is a hash or an array it writes no
+`HashRef` or `ArrayRef`. A recursion that would start past the
 label's room is elided with it. A shape with no key to write reads
 `HashRef`. `--dump-package`'s `bag_return_shape` writes the whole value,
 naming what it shares.
