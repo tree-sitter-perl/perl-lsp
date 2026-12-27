@@ -13,14 +13,16 @@ fn language() { "perl" }
 // Manifest hooks are global (consulted by name), so triggers are irrelevant.
 fn triggers() { [] }
 
-fn prototypes() {
-    let later = ["AnyEvent::postpone", "AnyEvent::post_detect"];
-    [
-        // Loading either module declares both packages' functions.
-        #{ "module": "AnyEvent", prototype: ";&", names: ["AE::cv"] },
-        #{ "module": "AE", prototype: ";&", names: ["AE::cv"] },
-        #{ "module": "AnyEvent", prototype: "&", names: later },
-        #{ "module": "AE", prototype: "&", names: later },
-        #{ "module": "AnyEvent::Util", prototype: "&@", names: ["fork_call", "AnyEvent::Util::fork_call"] },
-    ]
+fn stubs() {
+    [`
+        package AE;
+        sub cv(;&);
+
+        package AnyEvent;
+        sub postpone(&);
+        sub post_detect(&);
+
+        package AnyEvent::Util;
+        sub fork_call(&@);
+    `]
 }

@@ -802,6 +802,15 @@ impl CallArgs {
         }
     }
 
+    /// These, passed on to a callable that stands in for the one they
+    /// entered: it binds them as it is entered itself.
+    pub(super) fn passed_on(self) -> CallArgs {
+        match self.0 {
+            Frame::Bound(types, _) => CallArgs(Frame::Passed(types)),
+            frame => CallArgs(frame),
+        }
+    }
+
     /// Were these passed to the callable `sid` of `bag`?
     pub(super) fn binds(&self, bag: &WitnessBag, sid: crate::model::file_analysis::SymbolId) -> bool {
         matches!(&self.0, Frame::Bound(_, at) if *at == (sid, bag.id()))
@@ -928,11 +937,16 @@ pub struct BagContext<'a> {
     /// question as an exit (`IndexReads`).
     pub index: super::IndexReads<'a>,
     pub package_parents: &'a dyn crate::model::file_analysis::LocalParents,
-    /// Manifest-declared app-surface consumer classes — threaded so the
-    /// `Member` inheritance walk injects the synthetic surface
-    /// parent via `parents_of`, matching the FA-side ancestor walks.
-    /// Empty for in-file callers that don't carry consumer state.
-    pub app_surface_consumers: &'a [String],
+    /// The rails plugins declare, so the `Member` inheritance walk reaches
+    /// them via `parents_of`, matching the FA-side ancestor walks. Empty for
+    /// in-file callers that carry none.
+    pub rails: &'a [crate::model::file_analysis::Rail],
+    /// The plugins' code the bag's facts are written as
+    /// (`WitnessPayload::Code`).
+    pub plugin_code: &'a crate::model::file_analysis::PluginCode,
+    /// For code that stands in another file: that file, which answers what
+    /// is asked of a class or its members.
+    pub stands_in: Option<(&'a super::WitnessBag, &'a BagContext<'a>)>,
     /// The bag's language's subsumption rules (`conventions::lattice_for`): which
     /// cross-family types its joins fold into one another.
     pub lattice: &'a crate::model::file_analysis::LatticeRules,

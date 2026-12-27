@@ -1005,7 +1005,7 @@ fn enriched_present_default_is_the_raw_bag() {
         }
         fn for_each_loader_shape(
             &self,
-            _f: &mut dyn FnMut(&str, &crate::model::file_analysis::InferredType),
+            _f: &mut dyn FnMut(&str, &crate::model::file_analysis::ConfigSlot, &crate::model::file_analysis::InferredType),
         ) {
         }
     }
@@ -1040,7 +1040,7 @@ fn cache_bridged(
         plugin_id: "test".into(),
         kind: "emitter".into(),
         entities: vec![entity_id],
-        bridges: vec![crate::model::file_analysis::Bridge::Class(bridge_class.into())],
+        bridges: vec![crate::model::file_analysis::Home::Class(bridge_class.into())],
         decl_span: crate::model::file_analysis::Span {
             start: tree_sitter::Point { row: 0, column: 0 },
             end: tree_sitter::Point { row: 0, column: 0 },
@@ -1068,7 +1068,7 @@ fn bridged_entity_return_resolves_through_its_files_imports() {
         "C",
     );
     idx.register_workspace_module(c.path.to_path_buf(), Arc::clone(&c.analysis));
-    // Br's helper `render` reaches the app surface; its return exists only
+    // Br's helper `render` reaches the app's rail; its return exists only
     // through Br's OWN import of C.
     let br = parse_source_to_cached(
         "package Br;\nuse Mojo::Base 'Mojolicious::Plugin';\nuse C 'thing';\nsub register {\n  my ($self, $app) = @_;\n  $app->helper(render => sub { my $x = thing(); return $x });\n}\n1;\n",
@@ -1079,12 +1079,12 @@ fn bridged_entity_return_resolves_through_its_files_imports() {
     // Precondition: Br alone, with no index, cannot type the helper
     // (thing() is imported), so an answer below came through the index.
     assert_eq!(
-        br.analysis.find_method_return_type(crate::model::file_analysis::APP_SURFACE_CLASS, "render", None, None),
+        br.analysis.find_method_return_type("mojo-app rail", "render", None, None),
         None,
         "fixture must dead-end without the index"
     );
 
-    let t = idx_find_method_return(&idx, crate::model::file_analysis::APP_SURFACE_CLASS, "render");
+    let t = idx_find_method_return(&idx, "mojo-app rail", "render");
     assert_eq!(
         t.as_ref().and_then(|t| t.class_name().map(|s| s.to_string())).as_deref(),
         Some("Widget"),
@@ -1114,7 +1114,7 @@ fn an_inherited_method_answers_before_a_bridged_helper() {
         plugin_id: "test".into(),
         kind: "emitter".into(),
         entities: vec![render],
-        bridges: vec![crate::model::file_analysis::Bridge::Class("Painter".into())],
+        bridges: vec![crate::model::file_analysis::Home::Class("Painter".into())],
         decl_span: zero,
     });
     // The edge the build's writeback mints for a namespace it saw.
@@ -1521,7 +1521,7 @@ fn thread_path_resolution_feeds_loader_config_shapes() {
     );
 
     let mut shapes: Vec<String> = Vec::new();
-    idx.for_each_loader_shape(&mut |name, _t| shapes.push(name.to_string()));
+    idx.for_each_loader_shape(&mut |name, _, _| shapes.push(name.to_string()));
     assert!(
         shapes.iter().any(|n| n == "GenericCoApp"),
         "thread-path resolution must feed loader_config_shapes; got {shapes:?}",
@@ -2323,7 +2323,7 @@ fn unregistering_a_workspace_file_retracts_its_loader_shapes() {
 
     let shapes = |idx: &ModuleIndex| {
         let mut out: Vec<String> = Vec::new();
-        idx.for_each_loader_shape(&mut |name, _t| out.push(name.to_string()));
+        idx.for_each_loader_shape(&mut |name, _, _| out.push(name.to_string()));
         out
     };
     assert!(
