@@ -586,29 +586,6 @@ impl<T: Keyed + HoldsShared> KeyedList<T> {
 }
 
 impl<T: Keyed + HoldsShared + Clone> KeyedList<T> {
-    /// `Shared::opened_once`, a list of items at a time: `open` changes each
-    /// item by itself and keeps its key.
-    pub fn opened_once(&self, layout: u64, order: &dyn TypeOrder, open: &dyn Fn(&[T], &dyn TypeOrder) -> Option<Vec<T>>) -> Option<Self> {
-        fn go<T: Keyed + HoldsShared + Clone>(n: &Node<T>, layout: u64, order: &dyn TypeOrder, open: &dyn Fn(&[T], &dyn TypeOrder) -> Option<Vec<T>>) -> Option<Node<T>> {
-            match n {
-                Node::Items(l) => l.opened_once(layout, order, open).map(Node::Items),
-                Node::Below(l) => {
-                    let kids = |kids: &[Node<T>], order: &dyn TypeOrder| {
-                        let mut out: Option<Vec<Node<T>>> = None;
-                        for (i, k) in kids.iter().enumerate() {
-                            if let Some(new) = go(k, layout, order, open) {
-                                out.get_or_insert_with(|| kids.to_vec())[i] = new;
-                            }
-                        }
-                        out
-                    };
-                    l.opened_once(layout, order, kids).map(Node::Below)
-                }
-            }
-        }
-        go(&self.0, layout, order, open).map(KeyedList)
-    }
-
     /// `Shared::met_once`, a list of items at a time: `meet` changes each item
     /// by itself and keeps its key.
     pub fn met_once(&self, with: &T::Joined, order: &dyn TypeOrder, join: Join<T::Joined>, meet: Each<T>) -> Option<Option<Self>>

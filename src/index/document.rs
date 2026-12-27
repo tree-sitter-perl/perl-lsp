@@ -129,9 +129,19 @@ impl Document {
     /// A Perl document. `path` is the file it is: whose `main` it shares and
     /// what its `do` lines load are asked by it.
     pub fn new(text: String, path: Option<std::path::PathBuf>) -> Option<Self> {
+        Self::read_with(text, path, &[])
+    }
+
+    /// `new`, read with the prototypes other files give the subs it calls
+    /// (`FileAnalysis::imported_prototypes`).
+    pub fn read_with(
+        text: String,
+        path: Option<std::path::PathBuf>,
+        imported: &[crate::model::file_analysis::PrototypeRow],
+    ) -> Option<Self> {
         let mut parser = create_parser();
         let t0 = std::time::Instant::now();
-        let tree = builder::parse_as_read(&mut parser, text.as_bytes(), None)?;
+        let read = builder::parse_as_read(&mut parser, text.as_bytes(), None, imported)?;
         let elapsed = t0.elapsed();
         if elapsed.as_millis() > 100 {
             log::warn!("Slow parse (new): {:?} for {} bytes", elapsed, text.len());
@@ -144,7 +154,7 @@ impl Document {
                 text.len()
             );
         }
-        let mut analysis = crate::util::timings::phase("build()", || builder::build_as_read(&tree, text.as_bytes()));
+        let mut analysis = crate::util::timings::phase("build()", || builder::build_as_read(&read, text.as_bytes()));
         analysis.set_origin(path.as_deref());
         let stable_outline =
             crate::util::timings::phase("stable_outline", || StableOutline::from_analysis(&analysis));
@@ -152,7 +162,7 @@ impl Document {
         let baseline_surface = BuiltSurface::of(&analysis);
         Some(Document {
             text,
-            tree,
+            tree: read.tree,
             analysis,
             stable_outline,
             language: "perl",
@@ -161,6 +171,14 @@ impl Document {
             canonical_path: Default::default(),
             cursor: Default::default(),
         })
+    }
+
+    /// Take over `read`, the same text read with other prototypes.
+    pub(crate) fn take_reading(&mut self, read: Document) {
+        self.tree = read.tree;
+        self.analysis = read.analysis;
+        self.baseline_surface = read.baseline_surface;
+        self.stable_outline.update(&self.analysis, &self.text);
     }
 
     /// Debounced-rebuild FAST path for a keystroke: reparse the tree + swap
@@ -263,15 +281,22 @@ impl Document {
 
         let mut parser = create_parser();
         let t0 = std::time::Instant::now();
-        if let Some(tree) = builder::parse_as_read(&mut parser, new_text.as_bytes(), Some(&self.tree)) {
-            self.tree = tree;
-        }
+        // What it was read with stands until a publish asks the index again
+        // (`OpenDocs::enrich_open`).
+        let imported = &self.analysis.prototypes.read_with;
+        let Some(read) = builder::parse_as_read(&mut parser, new_text.as_bytes(), Some(&self.tree), imported) else {
+            log::warn!("the parser gave up on {} bytes; the document keeps its last analysis", new_text.len());
+            self.cursor.analysis_behind = true;
+            self.text = new_text;
+            return;
+        };
         let elapsed = t0.elapsed();
         if elapsed.as_millis() > 100 {
             log::warn!("Slow parse (update): {:?} for {} bytes", elapsed, new_text.len());
         }
         self.text = new_text;
-        let mut analysis = builder::build_as_read(&self.tree, self.text.as_bytes());
+        let mut analysis = builder::build_as_read(&read, self.text.as_bytes());
+        self.tree = read.tree;
         analysis.set_origin(self.path.as_deref());
         self.analysis = Arc::new(analysis);
         self.baseline_surface = BuiltSurface::of(&self.analysis);

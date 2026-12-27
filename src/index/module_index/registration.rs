@@ -497,7 +497,7 @@ impl ModuleIndex {
     /// well as a whole one.
     pub fn record_workspace_projections(&self, path: &std::path::Path, analysis: &FileAnalysis) {
         for imp in &analysis.imports {
-            self.loaded_modules.insert(imp.module_name.clone(), ());
+            self.core.loaded_modules.insert(imp.module_name.clone(), ());
         }
         self.core.record_load_contributor(&crate::util::canonical_path::CanonicalPath::resolve(path), analysis);
     }
@@ -517,6 +517,7 @@ impl ModuleIndex {
         path: std::path::PathBuf,
         analysis: Arc<FileAnalysis>,
     ) -> SurfaceDirty {
+        let _one = self.core.registering.lock().unwrap_or_else(|e| e.into_inner());
         let path = crate::util::canonical_path::CanonicalPath::resolve(path);
         self.bump_registration_gen(&path);
         let mut sd = self.record_and_dirty(&path, &analysis, SurfaceWrite::Background);
@@ -567,7 +568,7 @@ impl ModuleIndex {
             // `get_cached` answers can move here without a registration-gen
             // mint — the enrichment epoch must move too.
             self.core.note_shape_change();
-            self.workspace_modules.insert(name.to_string(), ());
+            self.core.workspace_modules.insert(name.to_string(), ());
             self.core.settle_slot(name, &cached);
         }
     }
@@ -584,11 +585,11 @@ impl ModuleIndex {
         self.core.all_defs.remove_if(name, |_, v| v.is_empty());
         self.core.edges.retract(name, path.as_path());
         if self.core.all_defs.contains_key(name) {
-            self.workspace_modules.insert(name.to_string(), ());
+            self.core.workspace_modules.insert(name.to_string(), ());
             if self.core.slot_is_at(name, path) {
                 self.core.derive_slot(name);
             }
-        } else if self.workspace_modules.remove(name).is_some() {
+        } else if self.core.workspace_modules.remove(name).is_some() {
             // The slot held the last workspace winner; an @INC re-resolve
             // refills on demand.
             self.core.clear_slot(name);
@@ -1311,12 +1312,37 @@ impl ModuleIndex {
         path: std::path::PathBuf,
         parts: WorkspaceRegistrationParts,
     ) {
+        let _one = self.core.registering.lock().unwrap_or_else(|e| e.into_inner());
+        self.register_parts(crate::util::canonical_path::CanonicalPath::resolve(path), parts, load_graph::HeldFiles::insert);
+    }
+
+    /// Register `whole`, a project file read again with other prototypes, in
+    /// place of the copy held (`IndexCore::replacing`).
+    pub(crate) fn replace_reading(
+        &self,
+        path: &crate::util::canonical_path::CanonicalPath,
+        whole: FileAnalysis,
+        level: crate::model::file_analysis::Residency,
+        surface: crate::model::surface::Surface,
+    ) {
+        self.record_workspace_projections(path, &whole);
+        let mut parts = self.workspace_parts(path, whole, level, surface);
+        parts.record_surface(self, path);
+        self.invalidate_derived_copies(path);
+        self.register_parts(path.clone(), parts, load_graph::HeldFiles::replace_reading);
+    }
+
+    fn register_parts(
+        &self,
+        path: crate::util::canonical_path::CanonicalPath,
+        parts: WorkspaceRegistrationParts,
+        put: fn(&load_graph::HeldFiles, Arc<CachedModule>, crate::model::file_analysis::FileRole),
+    ) {
         let WorkspaceRegistrationParts { arc, names, surface: _ } = parts;
-        let path = crate::util::canonical_path::CanonicalPath::resolve(path);
         self.bump_registration_gen(&path);
         let cached = Arc::new(CachedModule::new(path, arc));
         let prev = self.core.claim_for_workspace(&cached.path, &cached.analysis, names.clone());
-        self.core.all_files.insert(cached.clone(), crate::model::file_analysis::FileRole::Workspace);
+        put(&self.core.all_files, cached.clone(), crate::model::file_analysis::FileRole::Workspace);
         self.adopt_workspace_candidate(cached, names, prev);
     }
 
@@ -1348,6 +1374,7 @@ impl ModuleIndex {
     /// entry plus its name-keyed cache row and edges (a dead file must not
     /// stay a retrieval candidate or a phantom module).
     pub fn unregister_workspace_path(&self, path: &std::path::Path) {
+        let _one = self.core.registering.lock().unwrap_or_else(|e| e.into_inner());
         // The name-keyed cache slot drops below without a gen mint.
         crate::util::ghost_stats::count("epoch.shape.unregister_workspace_path");
         self.core.note_shape_change();
@@ -1828,7 +1855,7 @@ impl ModuleIndex {
         for (name, is_class) in feed {
             let sym_name = name;
             let incoming_is_class = *is_class;
-            self.workspace_modules.insert(sym_name.clone(), ());
+            self.core.workspace_modules.insert(sym_name.clone(), ());
             // Keep EVERY candidate for `name` (not just the winner below), so a
             // scoped query can pick the one reachable from its include closure.
             // Keyed by path: a re-registered file (edit, or prototype→definition)
@@ -1931,7 +1958,7 @@ impl ModuleIndex {
                 }
             }
             if !self.core.all_defs.contains_key(name) {
-                self.workspace_modules.remove(name);
+                self.core.workspace_modules.remove(name);
             }
         }
     }
