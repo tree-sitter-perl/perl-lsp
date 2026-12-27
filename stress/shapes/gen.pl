@@ -176,7 +176,7 @@ for my $n (40, 320) {
         . "sub sets { my (\$m) = \@_; my \$y;\n    if (\$m eq 'k0') { \$y = 0 }\n" . $each->('', sub { "    elsif (\$m eq 'k$_[0]') { \$y = [$_[0]] }\n" }) . "    return \$y }\n"
         . "sub picks { my (\$m) = \@_; return \$m eq 'k0' ? 0\n" . $each->('', sub { "    : \$m eq 'k$_[0]' ? [$_[0]]\n" }) . "    : \$m }\n"
         . "sub any { my (\$m) = \@_; return 1 if \$m eq 'k0'" . $each->('', sub { " || \$m eq 'k$_[0]'" }) . "; return [] }\n"
-        . join('', map { my $f = $_; map { "sub ${f}_$_ { return $f('$_') }\n" } 'k0', 'k20', 'none' } qw(leaves sets picks any)));
+        . join('', map { my $f = $_; map { "sub ${f}_$_ { my \$r = $f('$_'); return \$r->{x} }\n" } 'k0', 'k20', 'none' } qw(leaves sets picks any)));
 }
 
 # One list or one chain N long, of each kind a language has: which of its
