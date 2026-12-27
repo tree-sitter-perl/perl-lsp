@@ -30,7 +30,7 @@ fn given(body: &str) -> String {
 fn a_choice_reads_the_arm_the_arguments_count_allows() {
     for (call, gives) in [
         ("one(B->new)", "B"),
-        ("one(k => 1)", "{ … }"),
+        ("one(k => 1)", "{ k: Numeric }"),
         ("A->left(B->new)", "B"),
         ("A->held(B->new)", "B"),
         ("A->rest(B->new)", "B"),

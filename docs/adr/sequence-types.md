@@ -126,7 +126,8 @@ A `map` whose passes may differ in length has no counted length: each pass
 picks its own arm, so what they make is a repeated group as long as every
 length is a multiple of. `map { $c ? ($k => $v) : () } @l` stays pairs, and
 a hash read from a list keeps keys and values apart wherever its even
-positions stay even (`in_pairs`).
+positions stay even (`Pairs::of`; what the pairs are named is
+[structural-shapes.md](structural-shapes.md) §Keys a list names).
 
 **A list read out of a stored place is open.** An object's slot, a
 package variable and a Mojo `has` getter's default are written by code no

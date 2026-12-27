@@ -908,7 +908,8 @@ fn a_label_writes_a_shapes_keys_and_elides_past_its_room() {
          sub deep { return { name => 'q', limits => { depth => 2, burst => { size => 3 } } } }\n\
          sub node { my $self = shift; return { job => 'x', next => $self->node } }\n\
          sub far { my $self = shift; return { a => { b => $self->node } } }\n\
-         sub none { return {} }",
+         sub none { return {} }\n\
+         sub tested { my ($o) = @_; return { a => $o->{a}, b => $o->{b}, c => 1, d => $o->{d}, e => $o->{e}, f => 2 } }",
     );
     let label = |sub: &str| ask(&fa, sub, 2_000).as_ref().map_or_else(|| "-".into(), |t| fa.render_type(t));
     assert_eq!(label("flat"), "{ host: 'h', port: Numeric }");
@@ -920,6 +921,8 @@ fn a_label_writes_a_shapes_keys_and_elides_past_its_room() {
     // A recursion that starts past the label's room is elided with it.
     assert_eq!(label("far"), "{ a: { b: … } }");
     assert_eq!(label("none"), "HashRef");
+    // Short of room, a key with a type is written before one without.
+    assert_eq!(label("tested"), "{ a, b, c: Numeric, f: Numeric, … }");
 }
 
 

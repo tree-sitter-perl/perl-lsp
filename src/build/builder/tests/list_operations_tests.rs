@@ -31,8 +31,8 @@ sub to_list { my %h = (a => 1); my @l = %h; return @l }
 sub to_hash { my @l = (a => 1, b => 'x'); my %h = @l; my $v = $h{zz}; return $v }
 sub one { my @l = 'x'; return @l }";
     assert_eq!(returns(src, "to_list"), "Sequence<String, Numeric…>");
-    // The pairs' keys and values, by name unknown.
-    assert_eq!(returns(src, "to_hash"), "Hopefully<Numeric|'x'>");
+    // The list names its keys, and `zz` is none of them.
+    assert_eq!(returns(src, "to_hash"), "Undef");
     assert_eq!(returns(src, "one"), "Sequence<'x'>");
 }
 
