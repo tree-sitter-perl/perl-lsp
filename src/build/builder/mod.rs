@@ -106,6 +106,7 @@ mod extract;
 mod fold;
 mod consts;
 mod name_lists;
+mod string_eval;
 mod prototypes;
 pub(crate) use prototypes::stub_subs;
 mod docs;

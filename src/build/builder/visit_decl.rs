@@ -161,8 +161,9 @@ impl<'a> Builder<'a> {
                 self.queue_children(node);
             }
             Kind::EvalExpression => {
-                if let Some(path) = crate::cst::do_file_path(node) {
-                    self.record_file_load(path);
+                match crate::cst::do_file_path(node) {
+                    Some(path) => self.record_file_load(path),
+                    None => self.record_string_eval_imports(node),
                 }
                 self.queue_children(node);
             }
