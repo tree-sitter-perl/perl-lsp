@@ -937,11 +937,10 @@ pub struct BagContext<'a> {
     /// question as an exit (`IndexReads`).
     pub index: super::IndexReads<'a>,
     pub package_parents: &'a dyn crate::model::file_analysis::LocalParents,
-    /// Manifest-declared app-surface consumer classes — threaded so the
-    /// `Member` inheritance walk injects the synthetic surface
-    /// parent via `parents_of`, matching the FA-side ancestor walks.
-    /// Empty for in-file callers that don't carry consumer state.
-    pub app_surface_consumers: &'a [String],
+    /// The rails plugins declare, so the `Member` inheritance walk reaches
+    /// them via `parents_of`, matching the FA-side ancestor walks. Empty for
+    /// in-file callers that carry none.
+    pub rails: &'a [crate::model::file_analysis::Rail],
     /// The plugins' code the bag's facts are written as
     /// (`WitnessPayload::Code`).
     pub plugin_code: &'a crate::model::file_analysis::PluginCode,

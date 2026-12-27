@@ -426,7 +426,7 @@ fn language_is_served(id: &str, language: &str) -> Result<(), String> {
 const PERL_HOOKS: &[&str] = &[
     "patterns", "on_match", "on_use", "on_signature_help", "on_completion",
     "overrides", "dispatch_verbs", "load_verbs", "param_types",
-    "type_constraint_names", "type_constraint_inner", "app_surface_consumers",
+    "type_constraint_names", "type_constraint_inner", "rails",
     "role_makers", "framework_mode_makers", "ref_tag_functions", "prototypes",
     "type_check_functions", "type_check_methods", "constraint_libraries",
     "column_keyed_verbs", "input_keys", "callback_contracts", "meta_methods",
@@ -456,7 +456,7 @@ pub struct RhaiPlugin {
     load_verbs: Vec<crate::build::plugin::LoadVerb>,
     param_types: Vec<ParamType>,
     type_constraint_names: Vec<String>,
-    app_surface_consumers: Vec<String>,
+    rails: Vec<crate::model::file_analysis::Rail>,
     role_makers: Vec<String>,
     prototypes: Vec<crate::build::plugin::ModulePrototypes>,
     framework_mode_makers: Vec<FrameworkModeMaker>,
@@ -528,8 +528,11 @@ impl RhaiPlugin {
         }
         let type_constraint_names: Vec<String> =
             read_manifest_list(&engine, &ast, &signatures, &id, "type_constraint_names")?;
-        let app_surface_consumers: Vec<String> =
-            read_manifest_list(&engine, &ast, &signatures, &id, "app_surface_consumers")?;
+        let rails: Vec<crate::model::file_analysis::Rail> =
+            read_manifest_list(&engine, &ast, &signatures, &id, "rails")?;
+        if let Some(r) = rails.iter().find(|r| r.reached_from.is_empty()) {
+            return Err(format!("plugin `{id}` rails(): no class reaches `{}`: list the classes in `reached_from`", r.name));
+        }
         let role_makers: Vec<String> =
             read_manifest_list(&engine, &ast, &signatures, &id, "role_makers")?;
         let framework_mode_makers: Vec<FrameworkModeMaker> =
@@ -606,7 +609,7 @@ impl RhaiPlugin {
             load_verbs,
             param_types,
             type_constraint_names,
-            app_surface_consumers,
+            rails,
             role_makers,
             prototypes,
             framework_mode_makers,
@@ -726,8 +729,8 @@ impl FrameworkPlugin for RhaiPlugin {
         &self.type_constraint_names
     }
 
-    fn app_surface_consumers(&self) -> &[String] {
-        &self.app_surface_consumers
+    fn rails(&self) -> &[crate::model::file_analysis::Rail] {
+        &self.rails
     }
 
     fn role_makers(&self) -> &[String] {

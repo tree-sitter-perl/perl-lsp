@@ -260,6 +260,10 @@ fn a_refusal_names_the_entry_and_the_key() {
         refusal("fn framework_mode_makers() { [ #{ \"module\": \"A\" } ] }"),
         "plugin `p` framework_mode_makers() entry 1: missing field `flavor`",
     );
+    assert_eq!(
+        refusal("fn rails() { [ #{ name: \"hub\", reached_from: [] } ] }"),
+        "plugin `p` rails(): no class reaches `hub`: list the classes in `reached_from`",
+    );
 }
 
 /// A pattern the grammar cannot match matches nothing, in silence.
@@ -427,7 +431,7 @@ fn a_verb_slot_names_a_method() {
     let load = |family: &str, target: &str, place: &str| {
         let slot = format!("#{{ target: {target}, place: {place} }}");
         let entry = match family {
-            "dispatch_verbs" => format!("#{{ slot: {slot}, owner: \"C\" }}"),
+            "dispatch_verbs" => format!("#{{ slot: {slot}, owner: #{{ Class: \"C\" }} }}"),
             "load_verbs" => format!("#{{ slot: {slot} }}"),
             _ => slot,
         };

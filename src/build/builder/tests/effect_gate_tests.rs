@@ -25,7 +25,7 @@ fn raw_effects(fa: &FileAnalysis, att: &WitnessAttachment) -> ReducedValue {
         imports: &Default::default(),
         index: crate::model::witnesses::IndexReads::new(None),
         package_parents: &fa.packages,
-        app_surface_consumers: &fa.plugin.app_surface_consumers,
+        rails: &fa.plugin.rails,
         plugin_code: crate::model::file_analysis::PluginCode::NONE,
         stands_in: None,
         lattice: crate::model::conventions::lattice_for(&fa.language),

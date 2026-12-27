@@ -442,7 +442,7 @@ impl FileAnalysis {
             imports: &self.imports,
             index,
             package_parents: &self.packages,
-            app_surface_consumers: &self.plugin.app_surface_consumers,
+            rails: &self.plugin.rails,
             plugin_code: self.witnesses.code(),
             stands_in: None,
             lattice: crate::model::conventions::lattice_for(&self.language),

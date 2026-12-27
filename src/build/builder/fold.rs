@@ -540,7 +540,7 @@ impl<'a> Builder<'a> {
             }
         }
         // Plugin-namespace bridges: each `PluginNamespace` declares
-        // `bridges: [Class(C1), Class(C2), ...]` for entities that
+        // `bridges: [Class(C1), Rail(R), ...]` for entities that
         // should be reachable from those classes' method dispatch.
         // Emit `Member{C_i, entity.name} → Edge(Symbol(entity.id))`
         // edges so `find_method_return_type` resolves bridged
@@ -555,14 +555,14 @@ impl<'a> Builder<'a> {
         };
         for ns in &self.plugin_namespaces {
             for b in &ns.bridges {
-                let crate::model::file_analysis::Bridge::Class(class) = b;
+                let class = b.node();
                 for sym_id in &ns.entities {
                     let Some(sym) = self.symbols.get(sym_id.0 as usize) else { continue };
                     if !matches!(sym.kind, SymKind::Sub | SymKind::Method) {
                         continue;
                     }
                     writeback_witnesses.push(Witness {
-                        attachment: WitnessAttachment::returns_of(class.clone(), sym.name.clone()),
+                        attachment: WitnessAttachment::returns_of(class.to_string(), sym.name.clone()),
                         source: WitnessSource::Builder("plugin_bridge".into()),
                         payload: WitnessPayload::Edge(WitnessAttachment::Symbol(*sym_id)),
                         span: zero,

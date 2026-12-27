@@ -67,6 +67,7 @@ After(Span),
 
 pub enum CallReceiver {
 Class(String),
+Rail(String),
 At(Span),
 Bridged {
 token: String,
@@ -109,7 +110,7 @@ is_method: bool,
 return_type: Option<Code>,
 doc: Option<String>,
 #[serde(default)]
-on_class: Option<String>,
+owner: Option<Home>,
 #[serde(default)]
 display: Option<HandlerDisplay>,
 #[serde(default)]
@@ -213,7 +214,7 @@ verb: Option<String>,
 PluginNamespace {
 id: String,
 kind: String,
-bridges: Vec<Bridge>,
+bridges: Vec<Home>,
 #[serde(default)]
 entity_names: Vec<String>,
 decl_span: Span,
@@ -419,7 +420,7 @@ pub scalar: Option<crate::model::witnesses::ReturnExpr>,
 
 pub struct DispatchVerb {
 pub slot: Slot,
-pub owner: String,
+pub owner: Home,
 }
 
 pub struct AttributeMacro {
@@ -543,7 +544,7 @@ pub enum PluginSigHelpAnswer {
 Show(PluginSignatureHelp),
 Silent,
 ShowHandler {
-owner_class: String,
+owner: Home,
 dispatcher: String,
 handler_name: String,
 active_param: usize,
@@ -560,7 +561,7 @@ pub dispatch_targets_for: Option<DispatchTargetRequest>,
 }
 
 pub struct DispatchTargetRequest {
-pub owner_class: String,
+pub owner: Home,
 pub dispatcher_names: Vec<String>,
 }
 
@@ -593,10 +594,6 @@ Write,
 Declaration,
 WriteIfUnset,
 Test,
-}
-
-pub enum Bridge {
-Class(String),
 }
 
 #[serde(rename_all = "lowercase")]
@@ -674,6 +671,12 @@ name: Box<str>,
 slot: InputSlot,
 },
 Held { holder: Box<HashKeyOwner>, key: Box<str> },
+}
+
+#[serde(deny_unknown_fields)]
+pub enum Home {
+Class(String),
+Rail(String),
 }
 
 pub struct ImportedSymbol {

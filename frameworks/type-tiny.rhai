@@ -132,7 +132,7 @@ fn declared_constraint(pkg, name, span, parent) {
             is_method: false,
             return_type: (),
             doc: (),
-            on_class: pkg,
+            owner: #{ Class: pkg },
             display: (),
             hide_in_outline: false,
             opaque_return: false,

@@ -4238,8 +4238,7 @@ impl QueryState {
 /// name, each gated here from the never-evicted lanes:
 ///   * the attempt walks the candidate's own `declared_parents` (and its
 ///     dynamic-parents marker — undecidable, so it always fails open);
-///   * the synthetic app-surface edge, keyed off the candidate's
-///     `app_surface_consumers`;
+///   * the rails the class looks in, keyed off the candidate's `rails`;
 ///   * declarative attachment names with no backing row — parametric
 ///     method declarations, plugin `Method` overrides, bridged entities
 ///     under a foreign container — carried per file as
@@ -4265,7 +4264,7 @@ pub(super) fn sweep_candidate_may_answer(
     if fa.has_dynamic_parents(class) {
         return true;
     }
-    if crate::model::file_analysis::app_surface_parent(class, &fa.plugin.app_surface_consumers).is_some() {
+    if crate::model::file_analysis::rails_reached_from(class, &fa.plugin.rails).next().is_some() {
         return true;
     }
     if fa
@@ -4627,7 +4626,7 @@ fn is_subclass_of(child: &str, ancestor: &str, ctx: &BagContext) -> bool {
             &c,
             ctx.package_parents,
             ctx.index.lookup(),
-            ctx.app_surface_consumers,
+            ctx.rails,
         ) {
             if p == ancestor {
                 return true;
@@ -5917,12 +5916,12 @@ impl ReducerRegistry {
     ///
     ///   1. the class's candidate files (`class_candidates`) — a reopened
     ///      package's member lives in whichever file defines it;
-    ///   2. the class's ancestry (`parents_of`: local ∪ cross-file ∪ the
-    ///      app-surface edge), the same attachment re-keyed per parent in MRO
+    ///   2. the class's ancestry (`parents_of`: local ∪ cross-file ∪ its
+    ///      rails), the same attachment re-keyed per parent in MRO
     ///      order;
     ///   3. for a callable, the files whose plugin namespaces bridge one by
     ///      that name to the class (`$app->helper(x => sub {...})` makes `x`
-    ///      a method of the app surface), asked like a candidate: their bag
+    ///      a method of the app's rail), asked like a candidate: their bag
     ///      carries `Member{class, name} → Edge(Symbol(entity))`. Last, as
     ///      Perl's dispatch reaches such a helper only after the real MRO
     ///      misses, and listed only when the hops above answered nothing.
@@ -6036,7 +6035,7 @@ impl ReducerRegistry {
             ladder.owner,
             ctx.package_parents,
             ctx.index.lookup(),
-            ctx.app_surface_consumers,
+            ctx.rails,
         );
         let mut rungs = RungAnswers::default();
         for p in parents {
@@ -9094,7 +9093,7 @@ impl ReducerRegistry {
                         writer,
                         ctx.package_parents,
                         ctx.index.lookup(),
-                        ctx.app_surface_consumers,
+                        ctx.rails,
                     )
                     .into_iter()
                     .map(on)
@@ -9708,7 +9707,7 @@ impl ReducerRegistry {
                     writer,
                     ctx.package_parents,
                     ctx.index.lookup(),
-                    ctx.app_surface_consumers,
+                    ctx.rails,
                 );
                 // The first parent in MRO order that defines it is the one
                 // Perl runs. Only a parent this file shows lacks it is passed
@@ -9881,7 +9880,7 @@ impl ReducerRegistry {
             if dynamic {
                 return None;
             }
-            let parents = crate::model::file_analysis::parents_of(&k, ctx.package_parents, ctx.index.lookup(), ctx.app_surface_consumers);
+            let parents = crate::model::file_analysis::parents_of(&k, ctx.package_parents, ctx.index.lookup(), ctx.rails);
             // Depth first, left to right: Perl's default MRO.
             stack.extend(parents.into_iter().rev().map(|p| (p, name.to_string())));
         }
@@ -10133,7 +10132,7 @@ fn file_shows_absent(bag: &WitnessBag, ctx: &BagContext, class: &str, name: &str
             &c,
             ctx.package_parents,
             ctx.index.lookup(),
-            ctx.app_surface_consumers,
+            ctx.rails,
         ));
         seen.push(c);
     }
@@ -10186,7 +10185,7 @@ fn undefined_up_from(
         if !seen.insert(owner.clone()) {
             continue;
         }
-        let parents = crate::model::file_analysis::parents_of(owner, ctx.package_parents, ctx.index.lookup(), ctx.app_surface_consumers);
+        let parents = crate::model::file_analysis::parents_of(owner, ctx.package_parents, ctx.index.lookup(), ctx.rails);
         ask.extend(parents.into_iter().map(|p| rekey(&att, p)));
     }
     Some(seen)
@@ -10992,7 +10991,7 @@ impl ReducerRegistry {
             imports: &Default::default(),
             index: super::IndexReads::new(ctx.index.answering()),
             package_parents: &no_packages,
-            app_surface_consumers: &[],
+            rails: &[],
             plugin_code: crate::model::file_analysis::PluginCode::NONE,
             stands_in: None,
             lattice: ctx.lattice,

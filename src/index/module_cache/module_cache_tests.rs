@@ -148,19 +148,13 @@ fn test_db_plugin_namespaces_roundtrip() {
         loaded_ns
     );
 
-    // Every namespace must preserve its plugin_id, kind, and at
-    // least one Bridge::Class — the three fields that `bridges_index`
+    // Every namespace must preserve its plugin_id, kind and
+    // bridges — the three fields that `bridges_index`
     // and `for_each_entity_bridged_to` depend on.
     for ns in loaded_ns {
         assert!(!ns.plugin_id.is_empty(), "plugin_id preserved");
         assert!(!ns.kind.is_empty(), "kind preserved");
         assert!(!ns.bridges.is_empty(), "bridges preserved");
-        assert!(
-            ns.bridges
-                .iter()
-                .any(|b| matches!(b, crate::model::file_analysis::Bridge::Class(_))),
-            "at least one Class bridge survives"
-        );
     }
 
     let _ = std::fs::remove_file(&cached.path);

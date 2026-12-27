@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::conventions::PERL_LANGUAGE;
 use crate::model::file_analysis::{
-    AccessKind, Bridge, HandlerDisplay, HandlerOwner, HashKeyOwner, InferredType, LintSeverity, ParamInfo, ParamPass,
+    AccessKind, HandlerDisplay, HandlerOwner, HashKeyOwner, Home, InferredType, LintSeverity, ParamInfo, ParamPass, Rail,
     SlotPlace, Span, SymKind, SymbolDetail,
 };
 
@@ -327,6 +327,8 @@ impl HandlerArgs {
 pub enum CallReceiver {
     /// The class named.
     Class(String),
+    /// The rail named, by the name every plugin shares.
+    Rail(String),
     /// The value of the expression at the span, typed where the call is read.
     At(Span),
     /// A class key the plugin made from its framework's own spelling (a
@@ -395,11 +397,9 @@ pub enum EmitAction {
     /// Emit an accessor-style method. Shorthand for Symbol + SymKind::Method +
     /// SymbolDetail::Sub. The plugin's id becomes the symbol's Namespace tag.
     ///
-    /// `on_class` lets a plugin attach the method to a class other than the
-    /// current one — used by Mojo helpers where `$app->helper(name => sub)`
-    /// in a Lite script actually registers `name` as a method on
-    /// `Mojolicious::Controller`. Default `None` means "use current
-    /// package", matching the normal behavior for everything else.
+    /// `owner` puts the method on another class than the current package, or
+    /// on a rail: `$app->helper(name => sub)` makes `name` a method of the
+    /// app, whichever package says it. `None` is the current package.
     Method {
         name: String,
         span: Span,
@@ -409,7 +409,7 @@ pub enum EmitAction {
         return_type: Option<Code>,
         doc: Option<String>,
         #[serde(default)]
-        on_class: Option<String>,
+        owner: Option<Home>,
         /// Plugin's choice of LSP display kind (shown in outline + completion).
         /// `None` = use the default (Method → METHOD, Sub → FUNCTION) — the
         /// common case for plugins that just need "a method lives here". Set
@@ -654,7 +654,7 @@ pub enum EmitAction {
         /// Plugin-defined kind tag — `"app"`, `"minion"`, `"emitter"`, ….
         kind: String,
         /// Which Perl-space shapes reach this namespace.
-        bridges: Vec<Bridge>,
+        bridges: Vec<Home>,
         /// Names of entities the plugin emitted in this same dispatch.
         /// The builder resolves each name to every matching `Symbol`
         /// in the symbol table stamped with the same plugin's
@@ -829,7 +829,7 @@ impl EmitAction {
             EmitAction::MethodCallRef { receiver, .. } => match receiver {
                 CallReceiver::At(at) => vec![Receiver(*at)],
                 CallReceiver::Mark { at, .. } => vec![Value(*at)],
-                CallReceiver::Class(_) | CallReceiver::Bridged { .. } => Vec::new(),
+                CallReceiver::Class(_) | CallReceiver::Rail(_) | CallReceiver::Bridged { .. } => Vec::new(),
             },
             EmitAction::ImportRef { .. }
             | EmitAction::PackageParent { .. }
@@ -1445,9 +1445,10 @@ pub struct DispatchVerb {
     /// The method that dispatches, and where its call writes the handler's
     /// name.
     pub slot: Slot,
-    /// The class whose handlers the name is looked up in: usually the
-    /// slot's own, but a verb on one class can dispatch into another's.
-    pub owner: String,
+    /// Whose handlers the name is looked up among: usually the slot's own
+    /// class, but a verb on one class can dispatch into another's, or into a
+    /// rail's.
+    pub owner: Home,
 }
 
 /// A plugin-declared "this declarator-position macro is an attribute, and
@@ -1726,15 +1727,11 @@ pub trait FrameworkPlugin: Send + Sync {
         &[]
     }
 
-    /// Receiver classes that compose the fictional app surface
-    /// (`file_analysis::APP_SURFACE_CLASS`) — the "open consumption" axis
-    /// of the helper/plugin model (see `docs/adr/plugin-system.md`). Each
-    /// listed class gains the surface as a synthetic ancestor in the MRO
-    /// walk, so entities a plugin bridges to the surface resolve from
-    /// every consumer (`$app->h`, `$c->h`, app subclasses) through the
-    /// existing ancestor + bridge resolution — one bridge target, an open
-    /// consumer set declared once. Default empty.
-    fn app_surface_consumers(&self) -> &[String] {
+    /// The rails this plugin puts things on, and the classes that look there
+    /// after their own ancestors — see `Rail` and `docs/adr/plugin-system.md`.
+    /// What the plugin puts on a rail answers from every one of them and
+    /// their subclasses (`$app->h`, `$c->h`). Default empty.
+    fn rails(&self) -> &[Rail] {
         &[]
     }
 
@@ -2002,7 +1999,7 @@ pub enum PluginSigHelpAnswer {
     /// stripping. Same delegation pattern as completion's
     /// `dispatch_targets_for`.
     ShowHandler {
-        owner_class: String,
+        owner: Home,
         dispatcher: String,
         handler_name: String,
         /// Active-param index in the DISPLAYED signature (post invocant
@@ -2030,7 +2027,7 @@ pub struct PluginCompletionAnswer {
     #[serde(default)]
     pub exclusive: bool,
     /// Optional request to the core: "also populate with every
-    /// handler name registered on this owner class via any of these
+    /// handler name registered on this owner via any of these
     /// dispatcher methods". Avoids forcing every plugin to re-walk
     /// the symbol table for a dispatcher-name completion slot. Core
     /// materializes Handler symbols whose owner matches and whose
@@ -2041,7 +2038,7 @@ pub struct PluginCompletionAnswer {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DispatchTargetRequest {
-    pub owner_class: String,
+    pub owner: Home,
     pub dispatcher_names: Vec<String>,
 }
 
@@ -2257,14 +2254,10 @@ impl PluginRegistry {
             .flat_map(|p| p.type_constraint_names().iter().map(|s| s.as_str()))
     }
 
-    /// Union of app-surface consumer classes across the registry — the
-    /// declared receiver set that composes the app surface (one place,
-    /// open). The builder bakes this onto `FileAnalysis` so the
-    /// query-time ancestor walk can inject the synthetic-parent edge.
-    pub fn app_surface_consumers<'a>(&'a self) -> impl Iterator<Item = &'a str> + 'a {
-        self.plugins
-            .iter()
-            .flat_map(|p| p.app_surface_consumers().iter().map(|s| s.as_str()))
+    /// Every plugin's rails. The builder bakes them onto `FileAnalysis`, so
+    /// a query-time walk reaches them without the registry.
+    pub fn rails(&self) -> impl Iterator<Item = &Rail> + '_ {
+        self.plugins.iter().flat_map(|p| p.rails())
     }
 
     pub fn meta_methods<'a>(&'a self) -> impl Iterator<Item = &'a str> + 'a {
@@ -2581,7 +2574,7 @@ mod tests {
             is_method: true,
             return_type: None,
             doc: None,
-            on_class: None,
+            owner: None,
             display: None,
             hide_in_outline: false,
             opaque_return: false,
@@ -2653,7 +2646,7 @@ mod tests {
             items: vec![],
             exclusive: true,
             dispatch_targets_for: Some(DispatchTargetRequest {
-                owner_class: "Minion".into(),
+                owner: Home::Class("Minion".into()),
                 dispatcher_names: vec!["enqueue".into()],
             }),
         };
@@ -2664,8 +2657,8 @@ mod tests {
         let back: PluginCompletionAnswer = serde_json::from_str(&json).unwrap();
         assert!(back.exclusive);
         assert_eq!(
-            back.dispatch_targets_for.unwrap().owner_class,
-            "Minion"
+            back.dispatch_targets_for.unwrap().owner,
+            Home::Class("Minion".into())
         );
     }
 

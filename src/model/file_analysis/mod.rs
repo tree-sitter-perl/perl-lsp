@@ -149,8 +149,7 @@ pub struct FileAnalysis {
     pub pack: PackFacts,
 
     /// Everything the plugin registry contributed — declared namespaces,
-    /// loader facts, emitted diagnostics, deferred emissions, app-surface
-    /// consumers.
+    /// loader facts, emitted diagnostics, deferred emissions, rails.
     #[serde(default)]
     pub plugin: PluginFacts,
 
@@ -488,7 +487,7 @@ impl PackageFacts {
 impl FileAnalysis {
     /// `pkg`'s locally declared parents (empty when it declares none) —
     /// the LOCAL half of the ancestry seam; `parents_of` adds the
-    /// cross-file and app-surface edges.
+    /// cross-file parents and the rails.
     pub fn declared_parents(&self, pkg: &str) -> &[String] {
         self.packages.declared_parents(pkg)
     }

@@ -115,6 +115,6 @@ set inside a `group { … }` restored when the group closes
   chain never starts there. That is the general untyped-param boundary
   (`docs/open-problems.md`), not a brand problem.
 - **One global namespace.** A resolved partial route is keyed per declaring
-  package, not per app instance, like the helper app surface. Per-object
+  package, not per app instance, like the helpers' rail. Per-object
   scoping is the parked instance-brand work (`docs/prompt-graph-walking.md`),
   which is birth-site provenance, not marks.

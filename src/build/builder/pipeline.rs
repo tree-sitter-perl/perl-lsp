@@ -493,7 +493,7 @@ fn build_pass(
         load_manifest: std::collections::HashMap::new(),
         type_constraint_names: std::collections::HashSet::new(),
         ref_tag_functions: Vec::new(),
-        app_surface_consumers: Vec::new(),
+        rails: Vec::new(),
         meta_methods: Vec::new(),
         param_type_manifest: std::collections::HashMap::new(),
         param_type_wildcards: Vec::new(),
@@ -588,11 +588,7 @@ fn build_pass(
         .type_constraint_names()
         .map(|s| s.to_string())
         .collect();
-    b.app_surface_consumers = b
-        .plugins
-        .app_surface_consumers()
-        .map(|s| s.to_string())
-        .collect();
+    b.rails = b.plugins.rails().cloned().collect();
     b.meta_methods = b.plugins.meta_methods().map(|s| s.to_string()).collect();
     b.ref_tag_functions = b.plugins.ref_tag_functions().cloned().collect();
     b.role_maker_modules
@@ -850,7 +846,7 @@ fn build_pass(
             diagnostics: b.plugin_diagnostics,
             receiver_owners,
             gated_emissions: b.gated_emissions,
-            app_surface_consumers: b.app_surface_consumers,
+            rails: b.rails,
             meta_methods: b.meta_methods,
         },
         // The pack lane is empty for Perl: no macros, no include graph,

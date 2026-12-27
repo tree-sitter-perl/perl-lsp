@@ -291,7 +291,7 @@ impl FileAnalysis {
             let scope = self.scope_at(em.scope_point).unwrap_or(ScopeId(0));
             let ns = Namespace::framework(em.plugin_id.clone());
             for gs in symbols {
-                let pkg = gs.on_class.clone().or_else(|| Some(em.package.clone()));
+                let pkg = gs.home.clone().or_else(|| Some(em.package.clone()));
                 // A callable's name may be declared again, and the last one
                 // holds it: only the same site's is a copy.
                 let site = matches!(gs.kind, SymKind::Method | SymKind::Sub).then_some(gs.span);
@@ -580,7 +580,7 @@ impl FileAnalysis {
                 out.push(AppliedDispatch {
                     name: c.name.clone(),
                     span: c.span,
-                    owner: HandlerOwner::Class(c.owner_class.clone()),
+                    owner: c.owner.clone(),
                     qualifier: c.qualifier.clone(),
                 });
             }
@@ -616,7 +616,7 @@ impl FileAnalysis {
                 return Some(AppliedDispatch {
                     name: c.name.clone(),
                     span: c.span,
-                    owner: HandlerOwner::Class(c.owner_class.clone()),
+                    owner: c.owner.clone(),
                     qualifier: c.qualifier.clone(),
                 });
             }
