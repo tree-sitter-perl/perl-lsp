@@ -417,6 +417,13 @@ outcome, which either side may have decided. The arm is
 its test: only one whose values are counted drops the arm
 (`Value::may_have_length`), so a list of unknown length reads both.
 
+A write under such a test is read the same way. Each path into a join past
+a branch (`docs/adr/cfg-tier.md`) that runs one of its arms, or none of
+them, is `Counted` by the lengths that way leaves (`CountedPaths`), so past
+`if (@_ == 1) { $x = 's' }` a call with one argument reads the write alone
+and any other reads what came in. A loop's test is not read: how many
+values a list holds as the loop ends is not what it held at the first test.
+
 A list still being solved decides in the solver: the arm's value goes
 under `AuxOp::When { holds: Holds::Length }`, `Guard::Length` there, the
 same filter that reads a slot write by the class of its object. A list's

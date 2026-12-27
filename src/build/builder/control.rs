@@ -229,11 +229,12 @@ pub(super) struct ViewWalk<'s, 'f, 't> {
     seen: std::collections::HashSet<usize>,
     gates: Vec<Span>,
     bodies: Vec<CallableBody>,
+    conds: Vec<Node<'t>>,
 }
 
 impl<'s, 'f, 't> ViewWalk<'s, 'f, 't> {
     pub(super) fn new(syntax: &'f crate::cst::SyntaxForest<'t>) -> Self {
-        ViewWalk { syntax, out: Vec::new(), seen: Default::default(), gates: Vec::new(), bodies: Vec::new() }
+        ViewWalk { syntax, out: Vec::new(), seen: Default::default(), gates: Vec::new(), bodies: Vec::new(), conds: Vec::new() }
     }
 
     /// Adds the constructs at `nodes`, and every statement a construct
@@ -293,7 +294,9 @@ impl<'s, 'f, 't> ViewWalk<'s, 'f, 't> {
                         continue;
                     }
                     if caps[c.index as usize] == CtlCap::Cond {
-                        tests.push(crate::cst::ungrouped(c.node));
+                        let cond = crate::cst::ungrouped(c.node);
+                        self.conds.push(cond);
+                        tests.push(cond);
                     }
                     if !caps[c.index as usize].is_arm() {
                         continue;
@@ -360,6 +363,11 @@ impl<'s, 'f, 't> ViewWalk<'s, 'f, 't> {
         }
         self.out.push(captured(self.syntax, [(CtlCap::BlockReturn, body), (CtlCap::LoopBody, body)], source));
         self.walk(statements_of(body), source, gate)
+    }
+
+    /// Every test it found.
+    pub(super) fn conds(&mut self) -> Vec<Node<'t>> {
+        std::mem::take(&mut self.conds)
     }
 
     pub(super) fn finish(self) -> ControlView {

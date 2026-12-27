@@ -101,3 +101,64 @@ fn a_return_under_a_count_test_is_read_by_the_calls_that_reach_it() {
         assert_eq!(fa(body, args), gives, "{body} called with ({args})");
     }
 }
+
+/// What a write under a count test leaves is read past the test only by the
+/// calls that reach it; `f` is called with `args`.
+#[test]
+fn a_write_under_a_count_test_is_read_by_the_calls_that_reach_it() {
+    let fa = |body: &str, args: &str| {
+        let fa = build_fa(&format!("package B;\nsub new {{ return bless {{}}, shift }}\npackage A;\nsub f {{ my $x = B->new; {body} return $x }}\nsub t {{ return f({args}) }}\n1;\n"));
+        fa.sub_return_type_at_arity("t", None).map(|t| fa.render_type(&t)).unwrap_or_default()
+    };
+    let both = "if (@_ == 1) { $x = 's' } else { $x = 1 }";
+    let one = "if (@_ == 1) { $x = 's' }";
+    let modifier = "$x = 's' if @_ > 1;";
+    let short = "@_ == 1 and $x = 's';";
+    let unless = "$x = 's' unless @_;";
+    let chain = "if (@_ == 0) { $x = 's' } elsif (@_ == 1) { $x = 1 } else { $x = [] }";
+    let nested = "if (@_) { $x = 's'; if (@_ == 2) { $x = 1 } }";
+    let shifted = "shift; if (@_) { $x = 's' }";
+    let gated = "if (@_ == 1) { $x = 's'; elsewhere() }";
+    for (body, args, gives) in [
+        (both, "1", "String"),
+        (both, "1, 2", "Numeric"),
+        (one, "1", "String"),
+        (one, "", "B"),
+        (modifier, "1", "B"),
+        (modifier, "1, 2", "String"),
+        (short, "1", "String"),
+        (short, "", "B"),
+        (unless, "", "String"),
+        (unless, "1", "B"),
+        (chain, "", "String"),
+        (chain, "1", "Numeric"),
+        (chain, "1, 2", "Sequence<>"),
+        (nested, "", "B"),
+        (nested, "1", "String"),
+        (nested, "1, 2", "Numeric"),
+        (shifted, "1", "B"),
+        (shifted, "1, 2", "String"),
+        (gated, "1", "String"),
+        (gated, "", "B"),
+    ] {
+        assert_eq!(fa(body, args), gives, "{body} called with ({args})");
+    }
+}
+
+/// A list no value counts leaves both ways in, and so does one that may have
+/// grown since it was empty.
+#[test]
+fn a_write_under_a_count_of_an_unknown_length_leaves_both_ways() {
+    let fa = |body: &str| {
+        let fa = build_fa(&format!("sub f {{ my ($in) = @_; {body} }}\n1;\n"));
+        fa.sub_return_type_at_arity("f", None).map(|t| fa.render_type(&t)).unwrap_or_default()
+    };
+    for (body, gives) in [
+        ("my $x = 1; $x = 's' if @$in; return $x", "Numeric|String"),
+        ("my ($x, @l) = (1); for (@$in) { push @l, $_ } $x = 's' if @l; return $x", "Numeric|String"),
+        ("my ($x, @l) = (1); fill(\\@l); $x = 's' if @l; return $x", "Numeric|String"),
+        ("my ($x, @l) = (1); push @l, 2; $x = 's' if @l; return $x", "String"),
+    ] {
+        assert_eq!(fa(body), gives, "{body}");
+    }
+}

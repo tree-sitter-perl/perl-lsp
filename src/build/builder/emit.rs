@@ -817,7 +817,7 @@ impl<'a> Builder<'a> {
     /// the sub's onto `Symbol(sub)`: a copy per arm would point at the same
     /// set and re-enter it on every query of the sub's return.
     fn return_arms(&mut self, sym_id: SymbolId, counted: Option<super::demand::CountedOutcome<'a>>, span: Span) -> crate::model::witnesses::WitnessAttachment {
-        use crate::model::witnesses::{tags, CountedArm, FactValue, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        use crate::model::witnesses::{tags, FactValue, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
         let set = |counted: Option<super::demand::CountedOutcome<'a>>| match counted {
             Some(c) => WitnessAttachment::ReturnArmsUnder { sub: sym_id, cond: node_to_span(c.cond), holds: c.holds },
             None => WitnessAttachment::SymbolReturnArm(sym_id),
@@ -839,7 +839,7 @@ impl<'a> Builder<'a> {
                 self.push_witness(Witness {
                     attachment: around.clone(),
                     source: WitnessSource::Builder(source.into()),
-                    payload: WitnessPayload::Counted(Box::new(CountedArm { tests: tests.clone(), arm: payload })),
+                    payload: payload.counted(tests.clone()),
                     span: at,
                 });
             }
@@ -1356,7 +1356,7 @@ impl<'a> Builder<'a> {
 
     /// What `cond`, coming out as `holds`, says of the lists it counts, each
     /// read where the condition stands.
-    fn length_tests(&mut self, cond: Node<'a>, holds: bool) -> Vec<crate::model::witnesses::LengthTest> {
+    pub(super) fn length_tests(&mut self, cond: Node<'a>, holds: bool) -> Vec<crate::model::witnesses::LengthTest> {
         let tests = super::arity::length_tests(cond, holds, self.source);
         tests
             .into_iter()
@@ -1375,7 +1375,7 @@ impl<'a> Builder<'a> {
     /// It runs only where `tests` hold.
     fn push_branch_arm(&mut self, of: &crate::model::witnesses::WitnessAttachment, way: Way<'a>, asked: Node<'a>, tests: Vec<crate::model::witnesses::LengthTest>) {
         use crate::model::file_analysis::ListForm;
-        use crate::model::witnesses::{tags, CallDemand, CountedArm, SiteDemand, Witness, WitnessPayload, WitnessSource};
+        use crate::model::witnesses::{tags, CallDemand, SiteDemand, Witness, WitnessPayload, WitnessSource};
         let (source, payload, at) = match way {
             Way::Undef(at, tags::UndefArm::EmptyList) if self.call_demand(asked) == Some(SiteDemand::Is(CallDemand::List)) => {
                 ("branch_arm", StatedType::tuple_of(Vec::new(), ListForm::Values).into(), at)
@@ -1391,10 +1391,7 @@ impl<'a> Builder<'a> {
                 ("branch_arm", self.slot_value(arm), arm)
             }
         };
-        let payload = match tests.is_empty() {
-            true => payload,
-            false => WitnessPayload::Counted(Box::new(CountedArm { tests, arm: payload })),
-        };
+        let payload = payload.counted(tests);
         self.push_witness(Witness {
             attachment: of.clone(),
             source: WitnessSource::Builder(source.into()),
