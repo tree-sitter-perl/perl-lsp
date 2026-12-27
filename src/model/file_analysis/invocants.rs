@@ -56,7 +56,7 @@ impl FileAnalysis {
                     // Qualified calls carry the full path in `target_name`;
                     // symbols are keyed by bare name + the `Function` binding.
                     if let Some(sid) = self
-                        .package_scoped_callable(r.unqualified_target_name(self.names()), r.resolved_package())
+                        .package_scoped_callable(r.unqualified_target_name(self.names()), self.call_package(r, module_index).as_deref())
                     {
                         return Some((sid, true));
                     }
@@ -832,23 +832,17 @@ impl FileAnalysis {
 
     /// What the bareword invocant `word` calls (`app->routes`): the value of
     /// the sub it names, when that value says a class to dispatch on. `None`
-    /// where the word is a class spelling. A qualified word names a sub of
-    /// that package and no other: `Foo::Bar->new` is no call of a `Bar`
-    /// declared here.
+    /// where the word is a class spelling. The word names a sub of the
+    /// package it is qualified by, else of the one it is written in, and of
+    /// no other: `Foo::Bar->new` is no call of a `Bar` declared here.
     fn bareword_call(&self, word: &str, point: Point, idx: Option<&dyn CrossFileLookup>) -> Option<InferredType> {
-        let returned = match split_qualified(word, self.names()) {
-            (None, name) => match self.imported_past_namesake(name, point, idx) {
-                Some((module, remote)) => self.find_method_return_type(&module, &remote, idx, Some(0)),
-                None => self.sub_return_type_at_arity_ctx(name, ArgCount::Exactly(0), idx),
-            },
-            (Some(package), name) => match self.symbols.callables_in(name, Some(package)).next() {
-                Some(s) => self.symbol_return_type_with_receiver(s.id, Some(0), idx, None),
-                None => idx
-                    .is_some_and(|i| i.module_declaring_method_in_package(name, package).is_some())
-                    .then(|| self.find_method_return_type(package, name, idx, Some(0)))
-                    .flatten(),
-            },
-        };
+        // Only a language with a root package calls a sub by its bare name.
+        let root = self.names().root_package.as_deref()?;
+        let (qualifier, name) = split_qualified(word, self.names());
+        let package = qualifier.unwrap_or_else(|| self.import_scope_at(point).package());
+        let package = if package.is_empty() { root } else { package };
+        let ctx = self.bag_context(idx);
+        let returned = crate::model::witnesses::query_package_sub(&self.witnesses, package, name, ArgCount::Exactly(0), &ctx);
         returned.filter(|t| !self.dispatch_classes_of(t, idx).is_empty())
     }
 
@@ -1037,8 +1031,7 @@ impl FileAnalysis {
             }
             // Gather (name, declaring role, direct parent) over the
             // role-only reachable set from each direct parent: the
-            // INHERITS walk (app-surface edge excluded — the synthetic
-            // parent is never a role), pruned at every non-role node.
+            // INHERITS walk (a rail is never a role), pruned at every non-role node.
             // `walk` excludes its origin, so the direct parent's own
             // verdict is taken here.
             let graph = crate::model::graph::GraphView::new(self, module_index);
@@ -1066,12 +1059,6 @@ impl FileAnalysis {
                         }
                     },
                 );
-            }
-
-            // Ancestry completeness is a cross-file walk; most packages
-            // compose no requiring role, so it is only paid for those that do.
-            if required.is_empty() || self.class_has_unresolved_ancestor(pkg, module_index) {
-                continue;
             }
 
             let mut checked: HashSet<String> = HashSet::new();
@@ -1132,6 +1119,7 @@ impl FileAnalysis {
                         std::ops::ControlFlow::Continue(())
                     }
                 });
+                provided |= self.can_may_find(pkg, &name, module_index).is_some();
                 if !provided {
                     out.push(UnfulfilledRequire {
                         package: pkg.clone(),

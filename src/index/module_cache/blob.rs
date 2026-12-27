@@ -352,7 +352,7 @@ impl PackedBag {
     }
 }
 
-fn restore_packed_bag(fa: &mut FileAnalysis, bag: &[u8]) -> Option<()> {
+pub(super) fn restore_packed_bag(fa: &mut FileAnalysis, bag: &[u8]) -> Option<()> {
     let bin = crate::util::ghost_stats::timed("decode.2_zstd_bag", || unzstd(bag))?;
     fa.restore_bag(crate::util::ghost_stats::timed("decode.3_bincode_bag", || bincode::deserialize(&bin)).ok()?);
     Some(())

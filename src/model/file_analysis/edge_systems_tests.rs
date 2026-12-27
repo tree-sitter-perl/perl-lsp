@@ -309,12 +309,13 @@ fn a_run_of_calls_another_file_decides_is_read_once_a_line() {
         assert!(whole, "{line}");
         (crate::model::witnesses::query_rec_bodies() as i64 - before as i64, said.read() as i64)
     };
-    // The most answers worked out and equations read for each line past the fourth.
+    // The most answers worked out and equations read for each line past the
+    // fourth. `R` is a class or a sub another file of `P` brings: a question.
     let most = [
         ("$x = $x->leaf if $y->ok;\n", (22, 13)),
         ("$x = $x->leaf($y) if $y->ok;\n", (59, 23)),
         ("$x = $x->{leaf} if $y->ok;\n", (29, 5)),
-        ("$x = R->new if $y->ok; $x = $x->leaf;\n", (17, 8)),
+        ("$x = R->new if $y->ok; $x = $x->leaf;\n", (17, 9)),
     ];
     for (line, (answers, equations)) in most {
         let (few, many) = (cost(line, 4), cost(line, 24));

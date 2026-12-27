@@ -2,7 +2,7 @@
 //! rows-backed skip honest. The rows half's truth table is
 //! `member_prefilter_may_declare`'s (tested at its definition); these pin
 //! that every candidate-LOCAL answer route the rows cannot see — declared
-//! parents, dynamic parents, the app-surface edge, the unrowed residue —
+//! parents, dynamic parents, the rails, the unrowed residue —
 //! fails OPEN over a store that swears the candidate is silent.
 
 use crate::model::file_analysis::Acquire;
@@ -27,6 +27,12 @@ struct RowsSay(bool);
 
 impl CrossFileLookup for RowsSay {
     crate::model::file_analysis::lookup_defaults!(
+        declaring_files,
+        files_computing_subs,
+        project_file_at,
+        exports_of,
+        program_of,
+        imported_elsewhere,
         stored_rows,
         identity,
         ancestry_identity,
@@ -36,7 +42,7 @@ impl CrossFileLookup for RowsSay {
         member_ends,
         get_cached_scoped,
         def_candidates,
-        leaf_def_candidates,
+        def_candidates_split, leaf_def_candidates,
         module_member_target,
         visible_def_candidates,
         visible_def_candidates_widening,
@@ -109,7 +115,7 @@ impl CrossFileLookup for RowsSay {
     }
     fn for_each_loader_shape(
         &self,
-        _f: &mut dyn FnMut(&str, &crate::model::file_analysis::InferredType),
+        _f: &mut dyn FnMut(&str, &crate::model::file_analysis::ConfigSlot, &crate::model::file_analysis::InferredType),
     ) {
     }
     fn candidate_bag_may_answer(
@@ -185,9 +191,9 @@ fn the_unrowed_residue_fails_open_over_provably_absent_rows() {
 }
 
 #[test]
-fn an_app_surface_consumer_class_fails_open() {
+fn a_class_that_reaches_a_rail_fails_open() {
     let mut fa = build("package main;\nsub other { 1 }\n");
-    fa.plugin.app_surface_consumers.push("main".to_string());
+    fa.plugin.rails.push(crate::model::file_analysis::Rail { name: "r".into(), reached_from: vec!["main".into()] });
     let cached = Arc::new(CachedModule::new(crate::util::canonical_path::CanonicalPath::fixture(PathBuf::from("/t/mod.pm")), Arc::new(fa)));
     assert!(sweep_candidate_may_answer(
         &RowsSay(false),
