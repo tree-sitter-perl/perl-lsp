@@ -20,10 +20,9 @@ impl Arm {
     /// A list in the one layout its value has: where nothing repeats, every
     /// slot is of the prefix. "0 repeated, then n" would name the same list
     /// in a second way, and a reader counts its prefix from the layout.
-    pub fn seq(form: u8, slots: Vec<Slot>, rest: u32, suffix: u32) -> Arm {
-        debug_assert!((rest + suffix) as usize <= slots.len(), "{rest} repeated and {suffix} after, of {} slots", slots.len());
-        let suffix = if rest == 0 { 0 } else { suffix };
-        Arm::Seq { form, slots, rest, suffix, laid: Laid(()) }
+    pub fn seq(form: u8, slots: Vec<Slot>, rest: u32) -> Arm {
+        debug_assert!(rest as usize <= slots.len(), "{rest} repeated, of {} slots", slots.len());
+        Arm::Seq { form, slots, rest, laid: Laid(()) }
     }
 }
 
@@ -286,7 +285,7 @@ mod tests {
     #[test]
     fn a_wide_hash_or_list_counts_each_key_and_slot() {
         let hash = |n: u32| Arm::Hash { form: 0, keys: (0..n).map(|k| (k.to_string().as_str().into(), Slot { n: k })).collect(), rest: None };
-        let list = |n: u32| Arm::seq(0, (0..n).map(|k| Slot { n: k }).collect(), 0, 0);
+        let list = |n: u32| Arm::seq(0, (0..n).map(|k| Slot { n: k }).collect(), 0);
         let held = |a: Arm| Arms::one(a).heap_bytes();
         assert!(held(hash(200)) - held(hash(100)) >= 100 * std::mem::size_of::<(super::super::graph::Name, Slot)>());
         assert!(held(list(200)) - held(list(100)) >= 100 * std::mem::size_of::<Slot>());

@@ -161,8 +161,10 @@ fn an_escape_leaves_the_right_side_it_opens_untyped() {
 fn the_right_sides_of_a_slot_are_one_value() {
     use crate::model::file_analysis::join;
     let met = |rows: &[usize]| rows.iter().fold(InferredType::Numeric, |t, row| join(&t, &lazy(*row), &Unordered));
-    let slot = met(&[1, 2, 3, 4, 5, 6, 7]);
-    assert_eq!(slot, met(&[6, 2, 7, 1, 5, 3, 4, 2]));
+    spelling_opens();
+    let (slot, other) = (met(&[1, 2, 3, 4, 5, 6, 7]), met(&[6, 2, 7, 1, 5, 3, 4, 2]));
+    spelling_closes();
+    assert_eq!(slot, other);
     let InferredType::Union(arms) = &slot else { panic!("{slot:?}") };
     assert_eq!(arms.len(), 2);
 }

@@ -200,6 +200,11 @@ This collapses a third shape into the same attachment family.
 Anon-closures whose returns count `@_` answer through their `Symbol`
 edge exactly like named subs.
 
+A value travels to other files and a `SymbolId` counts within one, so
+the value holds the sub as `HeldSub`: the id with a mark of the file's
+source. Only that file's bag hands the id out (`WitnessBag::here`);
+in any other file, calling the value has no known type.
+
 ## One evaluator across every call shape
 
 A parametric flavor's projections are a property of the type:
@@ -343,6 +348,17 @@ states, exactly as before.
     may not close a round call is another system's solve while the outer
     call is open: its calls would not have been dispatched yet, and it would
     read the top (`engine::waits_for`).
+  - A call whose arguments are themselves still being solved (they hold an
+    unknown, or a right side nothing has typed) reads the round call too,
+    wherever its callee is part of the recursion: its body is on the path, for
+    any receiver, or a walk of it came back to a frame still open
+    (`QueryState::came_back`). `$h->{k} = f($h->{k}, 1) if $c == 1;` on N lines
+    of `f` passes N different unknowns, and a walk for each is N walks of N
+    lines; with `$h` passed whole, each walk hands on a hash no walk had seen,
+    and there was no end of them at four lines. What it costs is telling those
+    calls apart: each answers for what all of them pass. A call whose
+    arguments are known is asked for itself (`stress/shapes/curves/fed-back-*`,
+    2026-12-26).
   - One rule, asked in two places: a call met on the path
     (`ReducerRegistry::answer_round`), and a call the solver dispatches once
     its receiver is known (`QueryState::dispatch_round`), which has left the

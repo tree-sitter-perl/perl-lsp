@@ -1404,6 +1404,7 @@ fn remap_spans(
         WitnessAttachment::Variable { .. }
         | WitnessAttachment::Expression(_)
         | WitnessAttachment::Symbol(_)
+        | WitnessAttachment::HeldSub(_)
         | WitnessAttachment::HashKey { .. }
         | WitnessAttachment::Member { aspect: crate::model::witnesses::MemberAspect::Returns, .. }
         | WitnessAttachment::SymbolReturnArm(_)

@@ -210,10 +210,7 @@ fn rename(x: &InferredType, map: &dyn Fn(u32) -> Option<u32>) -> InferredType {
     x.rewrite(
         &crate::model::file_analysis::Unordered,
         &mut |n| match n {
-            InferredType::Pending { pass, so_far, part } => {
-                let so_far = so_far.as_ref().map(|t| Box::new(rename(t, map)));
-                Some(InferredType::Pending { pass: map(*pass).unwrap_or(*pass), so_far, part: part.clone() })
-            }
+            InferredType::Pending { pass } => Some(InferredType::pending(map(*pass).unwrap_or(*pass))),
             _ => None,
         },
         &mut |_| None,

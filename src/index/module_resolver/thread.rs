@@ -154,6 +154,9 @@ pub(super) fn resolver_loop(core: Arc<IndexCore>, server: Option<ServerSession>)
         warm_available(&core);
     }
 
+    let mut rereader = (hub).then(|| reread::Rereader::new(Arc::clone(&core)));
+    let mut read_again = false;
+
     loop {
         let batch = drain_or_repair(&core.queue, &mut repair_frontier, db.as_ref());
 
@@ -313,6 +316,17 @@ pub(super) fn resolver_loop(core: Arc<IndexCore>, server: Option<ServerSession>)
             sweep_owed = false;
             resolved_any = true;
         }
+        // A step at a time, and none while an ask waits: the modules a file
+        // reads its prototypes from may be among them.
+        if let Some(rereader) = &mut rereader {
+            if !sweep_owed && core.queue.pending.lock().unwrap().is_empty() && core.queue.rereads.owed() {
+                read_again |= rereader.step(db.as_ref()) > 0;
+            }
+            if read_again && !core.queue.rereads.owed() {
+                read_again = false;
+                resolved_any = true;
+            }
+        }
         core.queue.busy.store(false, std::sync::atomic::Ordering::Release);
         notify_resolved(&core);
         if resolved_any {
@@ -330,7 +344,7 @@ pub(super) fn resolver_loop(core: Arc<IndexCore>, server: Option<ServerSession>)
 /// inheritance a session may walk before anyone asks. A class a provider's
 /// callable returns is asked by the read that reaches it
 /// (`ModuleIndex::get_cached`).
-fn descent(providers: &[Arc<CachedModule>]) -> Vec<Ask> {
+pub(super) fn descent(providers: &[Arc<CachedModule>]) -> Vec<Ask> {
     let mut asks: Vec<String> = Vec::new();
     // Every provider's, not just the winner's: a shadowed twin has its own
     // `use` list and `@ISA`, and a class only it names must still resolve.
@@ -428,14 +442,15 @@ pub(super) fn drain_next_batch(queue: &ResolveQueue) -> Vec<Ask> {
     }
 }
 
-/// Take what is queued, or an empty batch when only a map flag is set (the
-/// loop acts on the flag). Marks the queue busy under `pending`, so
-/// `wait_idle` never sees an empty queue with a batch in flight.
+/// Take what is queued, or an empty batch when only a map flag is set or a
+/// reading is owed (the loop acts on either). Marks the queue busy
+/// under `pending`, so `wait_idle` never sees an empty queue with a batch in
+/// flight.
 fn take_batch(queue: &ResolveQueue, pending: &mut Vec<Ask>) -> Option<Vec<Ask>> {
     use std::sync::atomic::Ordering;
     let batch = if !pending.is_empty() {
         Some(std::mem::take(pending))
-    } else if queue.map_moved.load(Ordering::Acquire) || queue.map_inputs_moved.load(Ordering::Acquire) {
+    } else if queue.map_moved.load(Ordering::Acquire) || queue.map_inputs_moved.load(Ordering::Acquire) || queue.rereads.owed() {
         Some(Vec::new())
     } else {
         None
