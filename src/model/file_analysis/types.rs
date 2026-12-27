@@ -64,42 +64,6 @@ pub struct TypeConstraint {
     pub inferred_type: crate::model::witnesses::BagType,
 }
 
-impl ParametricType {
-    /// The canonical full spelling of a template `Instance`
-    /// (`Box<Widget>`, `formatter<int, char>`) — `None` for every other
-    /// flavor. Two consumers: presentation (hover shows the args even
-    /// though dispatch uses the base), and the per-spec dispatch key —
-    /// when a specialization class by this exact spelling exists
-    /// (`template<> struct formatter<int>` minted `formatter<int>`),
-    /// member resolution keys there instead of the base primary
-    /// (`Value::dispatch_ladder`). Canonical by construction:
-    /// args were canonicalized at peel time and joined `", "`, matching
-    /// `canonical_template_spelling`'s output for the source text.
-    pub fn exact_spelling(&self) -> Option<String> {
-        match self {
-            ParametricType::ResultSet { .. } | ParametricType::Row { .. } => None,
-            ParametricType::Instance { base, args } => {
-                let parts: Vec<String> = args
-                    .iter()
-                    .map(|a| match a {
-                        // A leaf arg IS its carried spelling.
-                        InferredType::ClassName(n) => n.clone(),
-                        // A nested instance reconstructs recursively;
-                        // anything else (never minted by the peel, but
-                        // reachable if a future pass substitutes) renders
-                        // through the shared formatter.
-                        InferredType::Parametric(p) => p
-                            .exact_spelling()
-                            .unwrap_or_else(|| format_parametric_type(p)),
-                        other => format_inferred_type(other),
-                    })
-                    .collect();
-                Some(format!("{}<{}>", base, parts.join(", ")))
-            }
-        }
-    }
-}
-
 /// The callable a code value holds: a sub written as a value, which only
 /// its own file can look up (`WitnessBag::here`), or a named callable by
 /// its package and name (`\\&f`).
