@@ -989,7 +989,7 @@ mod tests {
                                 is_method: false,
                                 return_type: (),
                                 doc: (),
-                                on_class: (),
+                                owner: (),
                                 display: (),
                                 hide_in_outline: false,
                                 opaque_return: false,

@@ -52,7 +52,7 @@ impl<'a> Builder<'a> {
                 }
             };
             let key = match &key_elem {
-                crate::cst::Element::Word { text, .. } => text.clone(),
+                crate::cst::Element::Word { text, .. } => text.to_string(),
                 crate::cst::Element::Node(k) => match self.extract_key_text(*k) {
                     Some((key, false)) => key,
                     _ => {
@@ -641,14 +641,14 @@ impl<'a> Builder<'a> {
                 self.emit_expr_witness(inv);
                 let key = crate::cst::canonical_var_name(inv, self.source);
                 if let Some([class]) = self.resolve_constant_strings(key.as_deref().unwrap_or(text), inv).as_deref() {
-                    self.push_invocant_class(span, class.clone());
+                    self.push_invocant_class(span, class.to_string());
                 }
             }
             _ => {
                 self.emit_expr_witness(inv);
                 // `'Far'->new` calls on the class it spells.
-                if let Some(class) = crate::cst::whole_string_value(inv, self.source) {
-                    self.push_invocant_class(span, class);
+                if let Some(class) = crate::cst::KnownText::quoted(inv, self.source) {
+                    self.push_invocant_class(span, class.to_string());
                 }
             }
         }
@@ -696,7 +696,7 @@ impl<'a> Builder<'a> {
 
     /// What a call passes its sub: its operands, or for `&f;` the
     /// caller's own `@_` as it stands at the call.
-    fn passed_to_sub(&mut self, call: Node<'a>) -> Vec<crate::model::witnesses::CallArg> {
+    pub(super) fn passed_to_sub(&mut self, call: Node<'a>) -> Vec<crate::model::witnesses::CallArg> {
         use crate::model::witnesses::{CallArg, WitnessAttachment};
         if !crate::cst::hands_args_on(call, self.source) {
             let args = self.extract_call_args(call);
@@ -1529,8 +1529,13 @@ impl<'a> Builder<'a> {
         name: String,
         local: Option<SymbolId>,
     ) -> crate::model::witnesses::WitnessPayload {
+        use crate::model::witnesses::Callee;
+        let callee = match local {
+            Some(_) => Callee::Function { name, local, member_of: None, constructs: None, fallback: None },
+            None => Callee::Bare { package: self.import_scope_at(node.start_position()).package().to_string(), name },
+        };
         crate::model::witnesses::WitnessPayload::Invoke {
-            callee: crate::model::witnesses::Callee::Function { name, local, member_of: None, constructs: None, fallback: None },
+            callee,
             receiver: None,
             args: Some(self.passed_to_sub(node)),
             demand: self.call_demand(node),
@@ -1547,23 +1552,14 @@ impl<'a> Builder<'a> {
             Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression => true,
             // A bare word may call another file's sub (`my $v = mk;`): the
             // `Invoke` answers when one is found. Before an arrow it is the
-            // class it spells unless the sub is known: one its package has
-            // (`Foo::bar->x`), or one an import list names (`mk->go`). A
-            // word this file says is a class is not asked about: a question
-            // only another file can close stays open in every stored answer
-            // that reads it.
-            // TODO(default-import-invocant): `use Lib; mk->go->x`, where
-            // only Lib's own `@EXPORT` names `mk`, and `Foo::mk->go`, where Foo
-            // imported it: ask `declarer_of` (PR 948) once that stack and
-            // this code meet. An unknown name's guess, any module exporting
-            // it, must not answer here.
-            Kind::Bareword => node.text(self.source).is_some_and(|w| {
-                crate::model::builtins::is_builtin(w)
-                    || !self.receiver_words.contains(&node.id())
-                    || crate::model::file_analysis::split_qualified(w, &crate::model::conventions::PERL_SPELLINGS).0.is_some()
-                        && !classes.contains(w)
-                    || self.import_bound_callee(node, w).is_some()
-            }),
+            // class it spells unless its package has a sub of the name,
+            // which `imported_function_payload` asks. A word this file says
+            // is a class is not asked about: a question only another file
+            // can close stays open in every stored answer that reads it.
+            Kind::Bareword => {
+                !self.receiver_words.contains(&node.id())
+                    || node.text(self.source).is_some_and(|w| !classes.contains(w) || self.import_bound_callee(node, w).is_some())
+            }
             _ => false,
         };
         if !calls || self.is_bless_call(node)
@@ -1581,10 +1577,11 @@ impl<'a> Builder<'a> {
     }
 
     /// The words this file itself says are classes: a package it declares, a
-    /// module it loads, a parent it names.
+    /// qualified module it loads, a parent it names. A module of one word may
+    /// export a sub of its own name (`use boolean; boolean->isTrue`).
     fn classes_spelled(&self) -> std::collections::HashSet<String> {
         let declared = self.namespace_ranges.iter().map(|r| r.namespace.clone());
-        let loaded = self.imports.iter().map(|i| i.module_name.clone());
+        let loaded = self.imports.iter().map(|i| i.module_name.clone()).filter(|m| m.contains(crate::model::conventions::PERL_SEP));
         let parents = self.package_parents.to_map().into_values().flatten();
         declared.chain(loaded).chain(parents).collect()
     }
@@ -1605,8 +1602,13 @@ impl<'a> Builder<'a> {
                 return crate::model::builtins::builtin_returns(&written)
                     .map(|kind| StatedType::from(kind).into());
             }
-            Some(package) => Some((package.to_string(), leaf.to_string())),
-            None => self.import_bound_callee(node, &called),
+            Some(package) => Some((super::visit_use::qualifier_package(package).to_string(), leaf.to_string())),
+            // A word before an arrow is a sub its package has or a class,
+            // never any module's sub of the name, so it asks its package.
+            None => self.import_bound_callee(node, &called).or_else(|| {
+                let package = || self.import_scope_at(node.start_position()).package().to_string();
+                self.receiver_words.contains(&node.id()).then(|| (package(), called.clone()))
+            }),
         };
         match package {
             Some((package, name)) => {
