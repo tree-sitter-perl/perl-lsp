@@ -165,8 +165,6 @@ impl FileAnalysis {
     /// query answered).
     pub(super) fn evict_witness_bag(&mut self) {
         self.witnesses = crate::model::witnesses::WitnessBag::default();
-        // Only a witness names a text of it, so no reader is left.
-        self.plugin.code = Default::default();
         self.bag_evicted = true;
         self.settle_bag(false);
     }
@@ -314,7 +312,6 @@ impl FileAnalysis {
             let enriched = enriched || self.witnesses.len() != self.base_witness_count;
             self.witnesses.settle(self.origin.as_deref(), sealed, enriched.then_some(self.base_witness_count));
         }
-        self.plugin.code.settle_beside(self.witnesses.id());
     }
 
     /// Put back the bag this analysis was stored with.
@@ -489,7 +486,6 @@ impl FileAnalysis {
         // Clear first in case this is called on a populated FileAnalysis.
         self.export_lookup.clear();
         self.build_indices();
-        self.plugin.code.after_deserialize();
         self.settle_bag(false);
     }
 
