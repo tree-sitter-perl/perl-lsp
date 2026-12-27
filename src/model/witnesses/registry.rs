@@ -290,6 +290,69 @@ impl RungAnswers {
     }
 }
 
+/// The answers of a class's candidate files, in the order they are asked.
+/// Copies of the module are rungs: the first that settles answers. The files
+/// that only open the package (`Declarers::openers`) answer by group: which
+/// of them the asker runs is not known, so the group's answer is the join of
+/// what each says, and a group that says something hides the next.
+#[derive(Default)]
+struct CandidateAnswers {
+    rungs: RungAnswers,
+    group: Option<usize>,
+    said: Vec<InferredType>,
+    /// Whether a file of the group may give the member any value.
+    untold: bool,
+}
+
+impl CandidateAnswers {
+    /// The walk is at a file of `group`: `Break` when the group before it
+    /// answered.
+    fn enter(&mut self, ladder: &ClassLadder, q: &ReducerQuery, state: &mut QueryState, group: Option<usize>) -> std::ops::ControlFlow<Option<ReducedValue>> {
+        if self.group == group {
+            return std::ops::ControlFlow::Continue(());
+        }
+        self.group = group;
+        let v = self.group_answer(q);
+        self.rungs.offer(ladder, state, v)
+    }
+
+    /// What the file in hand answered. `defines`: whether it holds the
+    /// member, read only where it answered nothing: a body nothing types may
+    /// return any value, and so may one whose consult was refused.
+    fn offer(&mut self, ladder: &ClassLadder, state: &mut QueryState, v: ReducedValue, defines: impl FnOnce() -> bool) -> std::ops::ControlFlow<Option<ReducedValue>> {
+        if self.group.is_none() {
+            return self.rungs.offer(ladder, state, v);
+        }
+        match v {
+            ReducedValue::Type(t) => self.said.push(t),
+            ReducedValue::None => self.untold |= state.open_effect().effect.refused || defines(),
+            ReducedValue::Effects(_) => {}
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+
+    /// The open group's answer, taken: none where no file of it types one.
+    fn group_answer(&mut self, q: &ReducerQuery) -> ReducedValue {
+        let mut said = std::mem::take(&mut self.said);
+        let untold = std::mem::take(&mut self.untold);
+        if said.is_empty() {
+            return ReducedValue::None;
+        }
+        if untold {
+            said.push(InferredType::Unknown);
+        }
+        crate::model::file_analysis::join_all(&said, class_order(q)).map_or(ReducedValue::None, ReducedValue::Type)
+    }
+
+    fn rest(mut self, ladder: &ClassLadder, q: &ReducerQuery, state: &mut QueryState) -> Option<ReducedValue> {
+        let v = self.group_answer(q);
+        match self.rungs.offer(ladder, state, v) {
+            std::ops::ControlFlow::Break(v) => v,
+            std::ops::ControlFlow::Continue(()) => self.rungs.rest(),
+        }
+    }
+}
+
 /// A demand-guarded arm as a caller under `demand` reads it: dropped where
 /// it does not run, and read by its `ScalarReads` where one value is asked.
 /// A question no call states a demand for reads every arm as written.
@@ -6087,8 +6150,8 @@ impl ReducerRegistry {
     }
 
     /// Hops (1) and (3) of `class_fallback`: every file declaring the class,
-    /// or bridging the callable to it, asked in ladder order, first answer
-    /// wins, with the consult pre-filter (`sweep_candidate_may_answer`)
+    /// or bridging the callable to it, asked in ladder order
+    /// (`CandidateAnswers`), with the consult pre-filter (`sweep_candidate_may_answer`)
     /// skipping declarers the rows prove silent.
     ///
     /// Out of line, and `#[inline(never)]`, because of the STACK. This block's
@@ -6132,13 +6195,13 @@ impl ReducerRegistry {
     ) -> Option<ReducedValue> {
         use std::ops::ControlFlow;
         let package = ladder.owner;
-        let mut rungs = RungAnswers::default();
+        let mut answers = CandidateAnswers::default();
         // A bridged entity lives under the plugin's home package, so a
         // bridging file is found by the callable's name, and a file that both
         // declares the class and bridges to it may answer for a member its
         // rows file under another container.
         let candidates = match hop {
-            CandidateHop::Declarers => super::session::visible_def_candidates(idx, package),
+            CandidateHop::Declarers => super::session::visible_declarers(idx, package),
             CandidateHop::Bridging => {
                 let callable = ladder.callable?;
                 let mut bridging: Vec<std::sync::Arc<crate::model::file_analysis::CachedModule>> = Vec::new();
@@ -6151,7 +6214,7 @@ impl ReducerRegistry {
                     }
                     std::ops::ControlFlow::Continue(())
                 });
-                std::sync::Arc::new(bridging)
+                std::sync::Arc::new(crate::model::file_analysis::Declarers { copies: Vec::new(), openers: idx.by_program(bridging) })
             }
         };
         // What the asker hands another file (its receiver, its arguments)
@@ -6174,7 +6237,14 @@ impl ReducerRegistry {
         // workers where a batch sweep opened the store (SweepAnswerGuard).
         let verdict_key = super::ConsultVerdictKey::of(&memo_q);
         let keyed = memo_q.passed().intersect(KEYED_BINDERS);
-        for cached in candidates.iter() {
+        let defines = |cached: &crate::model::file_analysis::CachedModule| {
+            hop == CandidateHop::Bridging
+                || ladder.callable.is_some_and(|name| idx.declaring_files(package, name).iter().any(|f| f.path == cached.path))
+        };
+        for (group, cached) in candidates.each() {
+            if let ControlFlow::Break(v) = answers.enter(ladder, q, state, group) {
+                return v;
+            }
             // The reducers above have asked this file already.
             if cached.is_file_of(q.context.and_then(|c| c.file), bag.id()) {
                 continue;
@@ -6223,7 +6293,7 @@ impl ReducerRegistry {
                 if let Some(effect) = &hit.effect {
                     state.replay(Some(q), effect);
                 }
-                if let ControlFlow::Break(v) = rungs.offer(ladder, state, (*hit.value).clone()) {
+                if let ControlFlow::Break(v) = answers.offer(ladder, state, (*hit.value).clone(), || defines(cached)) {
                     return v;
                 }
                 continue;
@@ -6239,7 +6309,7 @@ impl ReducerRegistry {
                 if let Some(began) = state.began {
                     super::session::remember_candidate_answer(idx, began, &cached.path, &memo_q, &hit, read, None, paid);
                 }
-                if let ControlFlow::Break(v) = rungs.offer(ladder, state, (*hit).clone()) {
+                if let ControlFlow::Break(v) = answers.offer(ladder, state, (*hit).clone(), || defines(cached)) {
                     return v;
                 }
                 continue;
@@ -6269,6 +6339,7 @@ impl ReducerRegistry {
             }
             if !super::session::spend_consult(idx) {
                 state.refuse_consult();
+                answers.untold = true;
                 break;
             }
             crate::util::ghost_stats::count("moc.provider_fetched");
@@ -6321,7 +6392,7 @@ impl ReducerRegistry {
                     crate::util::ghost_stats::count("consult.stored_answer");
                     let read = state.open_reads_since_aside(q, keyed);
                     state.remember_candidate(idx, &cached.path, &memo_q, &verdict_key, cand_frame.take().and_then(|f| f.close(cost_key(&(&*cached.path, &verdict_key)), crate::util::query_budget::Walk::Whole)), &v, read, None);
-                    match rungs.offer(ladder, state, v) {
+                    match answers.offer(ladder, state, v, || defines(cached)) {
                         ControlFlow::Break(v) => return v,
                         ControlFlow::Continue(()) => continue,
                     }
@@ -6376,12 +6447,12 @@ impl ReducerRegistry {
             };
             let read = state.open_reads_since_aside(q, keyed);
             state.remember_candidate(idx, &cached.path, &memo_q, &verdict_key, cand_frame.take().and_then(|f| f.close(cost_key(&(&*cached.path, &verdict_key)), crate::util::query_budget::Walk::Whole)), &v, read, walk_effect);
-            if let ControlFlow::Break(v) = rungs.offer(ladder, state, v) {
+            if let ControlFlow::Break(v) = answers.offer(ladder, state, v, || defines(cached)) {
                 return v;
             }
         }
 
-        rungs.rest()
+        answers.rest(ladder, q, state)
     }
 
     /// Resolve every Edge witness on `q.attachment` to an `InferredType`

@@ -340,10 +340,10 @@ fn reparse_for_prototypes(
 
 /// One build, read again once when the walk finds prototypes the file's
 /// own `use` lines did not bring: a kit plugin's `use` (`use Clove::Test`
-/// standing for `use Test2::V0`) arrives during the walk, after the reparse
-/// phase read the tree, so the calls it makes block-first or unary read as
-/// written until the file is reparsed with that module in force. Once is
-/// enough: the second walk makes the same `use`s.
+/// standing for a module some plugin states prototypes for) arrives during
+/// the walk, after the reparse phase read the tree, so the calls it makes
+/// block-first or unary read as written until the file is reparsed with that
+/// module in force. Once is enough: the second walk makes the same `use`s.
 fn build_once(tree: &Tree, source: &[u8], plugins: Arc<PluginRegistry>, reading: Reading<'_>) -> FileAnalysis {
     let fa = build_pass(tree, source, plugins.clone(), reading, &[]);
     let walked: Vec<String> = fa

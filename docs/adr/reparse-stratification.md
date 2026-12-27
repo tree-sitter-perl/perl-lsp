@@ -111,8 +111,8 @@ from the first tree. The corrected tree is kept only if it has no more
 ERROR+MISSING nodes than the first.
 
 A block-first callee (`&`, `&;@`) gets `sub ` before its block and a comma
-past it. A `try` a module provides (`frameworks/try-blocks.rhai`: Try::Tiny,
-Error) is such a callee, though the grammar reads it as Perl's own `try`
+past it. A `try` a module provides (Try::Tiny's, off its source; Error's, in
+`frameworks/try-blocks.rhai`) is such a callee, though the grammar reads it as Perl's own `try`
 statement: `::` before the word makes it a name, so `try { … } catch { … };`
 reads as `::try sub { … }, catch sub { … };`. Each block then has its own
 `@_`, and a `return` in it leaves the block. `try { … } catch ($e) { … }` is
@@ -162,8 +162,11 @@ resolves the call (the later `use` wins), whether that was enough.
 - *Stored rows* carry `read_with`, so a warm start holds the final reading.
 
 The file's own sub comes first, then a plugin's `stubs()`, then another
-file's source. A plugin's word stays needed for what no Perl source says: XS
-subs, and ones a module generates.
+file's source. A plugin's word is for what that last step cannot reach, and a
+prototype it can reach is not repeated in one: XS subs (Scalar::Util), subs
+built at import (Type::Library), a sub of a package no installed file is named
+for (`AE::cv`), and exports no list in the source holds (Error's `:try`,
+Mouse, MooseX::Types).
 
 Cost (2026-12-27, 6,832 CPAN and core files plus 3,292 they use): 208 files
 read again in 2.4 to 2.9 s of a 45 s cold index, 0.3 s of it asking, and none
