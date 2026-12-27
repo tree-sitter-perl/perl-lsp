@@ -330,7 +330,16 @@ impl<'a> Builder<'a> {
             // `\%h` / `\@a` take a container's reference; only `\&name` is
             // code. A `\$x` or `\(...)` is a scalar ref nothing models.
             Kind::RefgenExpression => match crate::cst::refgen_operand(node) {
+                // Which sub a name holds here is known once the file is read,
+                // what a folded name spells only as it is walked: the node
+                // queues with its name.
                 Some(crate::cst::RefgenOperand::Code) => {
+                    if !self.declarations_settled {
+                        if let Some(taken) = self.taken_sub(node) {
+                            self.taken_subs.entry(node.id()).or_insert(taken);
+                        }
+                        return None;
+                    }
                     Some(self.holding(self.coderef_return_edge_for(node)).into())
                 }
                 Some(op @ (crate::cst::RefgenOperand::Hash | crate::cst::RefgenOperand::Array)) => {
@@ -1457,8 +1466,16 @@ impl<'a> Builder<'a> {
         if !self.declarations_settled {
             return None;
         }
-        let sid = self.find_callee_symbol(&called, node.start_position())?;
-        Some(self.call_invoke(node, called, Some(sid)))
+        match self.called_sub_at(&called, node) {
+            super::HeldBy::Sub(sid) => Some(self.call_invoke(node, called, Some(sid))),
+            super::HeldBy::Unknown => Some(StatedType::unknown().into()),
+            // What another file gave the name: its import says, where one
+            // does. A qualified name says nothing but whose it is left as.
+            super::HeldBy::Elsewhere => match self.find_callee_symbol(&called, node.start_position()) {
+                Some(_) if self.import_bound_callee(node, &called).is_none() => Some(StatedType::unknown().into()),
+                _ => None,
+            },
+        }
     }
 
     /// `meth Class(ARGS)` read as `Class->meth(ARGS)`: a constructor bakes

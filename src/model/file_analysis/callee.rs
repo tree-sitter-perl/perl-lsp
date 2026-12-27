@@ -212,6 +212,9 @@ impl FileAnalysis {
         if let Some(held) = self.held_callee(call, index) {
             return Some(held);
         }
+        if let Some(sub) = call.held_sub() {
+            return Some(self.callee_here(self.symbol(sub)));
+        }
         if let Some(class) = self.class_named_by_call(call, index) {
             return self.constructor_callee(&class, index);
         }

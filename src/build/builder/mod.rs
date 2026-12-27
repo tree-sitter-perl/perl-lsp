@@ -311,10 +311,19 @@ struct PartWrite {
     outer: Option<std::rc::Rc<PartWrite>>,
 }
 
+/// The sub a name holds at one use of it (`Builder::held_by`).
+enum HeldBy {
+    Sub(SymbolId),
+    /// One of several.
+    Unknown,
+    /// None this file declares: another file's, or none.
+    Elsewhere,
+}
+
 /// The sub a glob assignment installs under another name.
-enum GlobSource {
-    /// `*a = \&Pkg::b`, as `(package, name)`.
-    Named(String, String),
+enum GlobSource<'a> {
+    /// `*a = \&Pkg::b`, as `(package, name)`, and the assignment.
+    Named(String, String, Node<'a>),
     /// `*a = sub {…}`.
     Written(SymbolId),
 }
@@ -445,9 +454,14 @@ struct Builder<'a> {
     consts: consts::ConstTable<'a>,
     /// The subs a glob installs, each with the one it hands on, joined
     /// post-walk because a sub it names may be declared later in the file.
-    glob_aliases: Vec<(SymbolId, GlobSource)>,
+    glob_aliases: Vec<(SymbolId, GlobSource<'a>)>,
     /// Every sub a glob installs (`join_alternates`).
     glob_installs: std::collections::HashSet<SymbolId>,
+    /// The subs a glob installs or the file declares again, by package and
+    /// name: what one holds turns on where it is used (`held_by`).
+    name_histories: std::collections::HashMap<(String, String), crate::model::file_analysis::NameHistory>,
+    /// What each `\&name` takes, by node, as `(package, name)`.
+    taken_subs: std::collections::HashMap<usize, (String, String)>,
     /// Whether `settle_declarations` ran: which sub a name runs is known.
     declarations_settled: bool,
     /// What each `has` accessor pair says of its class's member, by the
