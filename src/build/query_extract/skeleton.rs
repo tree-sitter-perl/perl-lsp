@@ -784,7 +784,7 @@ impl SkeletonAnalysis {
         let slot_writes = std::mem::take(&mut self.slot_writes);
         let member_writes = std::mem::take(&mut self.member_writes);
         let class_scopes = std::mem::take(&mut self.class_scopes);
-        let mut bag = crate::model::witnesses::WitnessBag::default();
+        let mut bag = crate::model::witnesses::WitnessBag::of_source(self.source.as_bytes());
         for w in std::mem::take(&mut self.witnesses) {
             bag.push(w);
         }
@@ -1184,7 +1184,7 @@ impl SkeletonAnalysis {
                     let at = Span { start: skel.start, end: skel.end };
                     bag.push(mk(
                         WA::Expr(at),
-                        StatedType::callable(Some(WA::Symbol(sym.id))).into(),
+                        StatedType::callable(bag.held_sub(sym.id)).into(),
                         at,
                     ));
                 }

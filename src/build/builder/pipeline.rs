@@ -452,6 +452,8 @@ fn build_pass(
         consts: Default::default(),
         glob_aliases: Vec::new(),
         glob_installs: Default::default(),
+        taken_subs: Default::default(),
+        name_histories: Default::default(),
         declarations_settled: false,
         accessor_unions: Vec::new(),
         declared_constants: std::collections::HashMap::new(),
@@ -470,7 +472,7 @@ fn build_pass(
         name_guards: Vec::new(),
         plugin_namespaces: Vec::new(),
         type_provenance: std::collections::HashMap::new(),
-        bag: crate::model::witnesses::WitnessBag::new(),
+        bag: crate::model::witnesses::WitnessBag::of_source(source),
         vars_bound: false,
         unresolved_expr_nodes: Vec::new(),
         gate_calls: Vec::new(),
@@ -581,6 +583,7 @@ fn build_pass(
         narrowed_arms: Default::default(),
         rebinds: Default::default(),
         value_writes: Default::default(),
+        filled_undefs: Default::default(),
         guard_sites: Vec::new(),
         arrow_deref_sites: Vec::new(),
         anon_sub_symbols: std::collections::HashMap::new(),
@@ -1068,11 +1071,13 @@ impl<'a> Builder<'a> {
         use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
         let every = super::ArmDemand::runs(crate::model::witnesses::DemandSet::ALL);
         let aliases = std::mem::take(&mut self.glob_aliases);
-        let installed: std::collections::HashSet<SymbolId> = aliases.iter().map(|(a, _)| *a).collect();
         for (alias, source) in &aliases {
             let source = match source {
                 super::GlobSource::Written(sub) => Some(*sub),
-                super::GlobSource::Named(pkg, name) => self.symbols.callables_in(name, Some(pkg)).find(|s| !installed.contains(&s.id)).map(|s| s.id),
+                super::GlobSource::Named(pkg, name, at) => match self.held_by(name, pkg, *at) {
+                    super::HeldBy::Sub(sub) if sub != *alias => Some(sub),
+                    _ => None,
+                },
             };
             let Some(source) = source else { continue };
             let span = self.symbols[alias.0 as usize].span;
@@ -1101,6 +1106,39 @@ impl<'a> Builder<'a> {
         }
         self.symbols.settle_declarations(&self.scopes);
         self.declarations_settled = true;
+        self.name_histories = self.symbols.histories(&self.scopes, |sub| self.glob_installs.contains(&sub));
+        self.bind_held_calls();
+    }
+
+    /// Say on each free call that runs a sub its name does not keep which
+    /// one that is.
+    fn bind_held_calls(&mut self) {
+        use crate::model::file_analysis::split_qualified;
+        if self.name_histories.is_empty() {
+            return;
+        }
+        let spellings = &crate::model::conventions::PERL_SPELLINGS;
+        let mut held = Vec::new();
+        for (i, r) in self.refs.every().enumerate().filter(|(_, r)| matches!(r.kind, RefKind::FunctionCall)) {
+            let (qualifier, name) = split_qualified(&r.target_name, spellings);
+            let package = match r.resolved_package() {
+                Some(package) => package,
+                None => qualifier.map_or_else(|| self.import_scope_at(r.span.start).package(), super::visit_use::qualifier_package),
+            };
+            if !self.name_histories.contains_key(&(package.to_string(), name.to_string())) {
+                continue;
+            }
+            let Some(at) = self.syntax.covering(r.span.start, r.span.end) else { continue };
+            let left_with = self.symbols.qualified_callables(name, package).next().map(|s| s.id);
+            if let super::HeldBy::Sub(sub) = self.held_by(name, package, at.ts()) {
+                if left_with != Some(sub) {
+                    held.push((i, package.to_string(), sub));
+                }
+            }
+        }
+        for (i, package, sub) in held {
+            self.refs[i].bind_held_sub(package, sub);
+        }
     }
 
     /// A name more than one declaration may hold (`sub f {…}` and a `*f =
