@@ -1,6 +1,7 @@
 //! data-printer plugin intelligence, witness-bag chain typing, chain completion,
 //! and cross-file helper/goto resolution.
 
+use crate::model::file_analysis::ObjectOf;
 use crate::model::file_analysis::Acquire;
 use crate::model::file_analysis::ReceiverPolicy;
 use super::*;
@@ -1707,7 +1708,7 @@ fn a_bridged_helper_returns_through_its_files_imports() {
     let at = crate::model::witnesses::ReadPoint::position(tree_sitter::Point { row: 3, column: 0 });
     assert_eq!(
         analysis.inferred_type_via_bag_ctx("$w", at, Some(&idx)),
-        Some(InferredType::ClassName("Widget".into())),
+        Some(InferredType::ClassName(ObjectOf::exactly("Widget"))),
     );
 }
 

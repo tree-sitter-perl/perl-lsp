@@ -732,7 +732,7 @@ fn systems_that_move(rules: LangRules, seeds: std::ops::Range<u64>) -> Vec<u64> 
 /// so it hears of every key that map gains.
 #[test]
 fn a_read_of_one_key_beside_a_reference_hears_of_the_others() {
-    let rules = LangRules { bool_into_numeric: false, list_into_map: true, class_name_is_class: false, string_into_letters: true };
+    let rules = LangRules { bool_into_numeric: false, list_into_map: true, string_into_letters: true };
     let mut s = Store::with_config(SolveConfig { rules, ..SolveConfig::new(&super::graph::NoRules) });
     let (any_hash, string, undef) = (s.atom("HashRef"), s.atom("String"), s.atom("Undef"));
     let start = s.next_node();
@@ -762,7 +762,7 @@ fn fuzz_a_solved_system_stays_as_it_settled() {
 
 #[test]
 fn fuzz_a_solved_system_stays_as_it_settled_where_a_list_is_a_map() {
-    let bad = systems_that_move(LangRules { bool_into_numeric: false, list_into_map: true, class_name_is_class: false, string_into_letters: true }, 0..150_000);
+    let bad = systems_that_move(LangRules { bool_into_numeric: false, list_into_map: true, string_into_letters: true }, 0..150_000);
     assert!(bad.is_empty(), "{} systems, first {:?}", bad.len(), &bad[..bad.len().min(20)]);
 }
 

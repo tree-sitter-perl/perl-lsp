@@ -15,7 +15,7 @@ pub enum Ty {
     /// A unit variant: `Numeric`, `String`, `Bool`, `HashRef`, `ArrayRef`,
     /// `Regexp`, `Unknown`, `Never`, `Undef`.
     Unit(String),
-    Class(String),
+    Class(crate::solver::object::ObjectOf),
     /// keys in key order; `None` = a proven key nothing types.
     Hash { form: u8, keys: Vec<(String, Option<Ty>)>, rest: Option<(Box<Ty>, Box<Ty>)> },
     /// slots = prefix ++ a group of `rest` slots, 0 = exact.
@@ -54,7 +54,7 @@ impl Ty {
             Value::Object(m) if m.len() == 1 => {
                 let (k, x) = m.iter().next().unwrap();
                 match k.as_str() {
-                    "ClassName" => Ok(Ty::Class(x.as_str().ok_or_else(|| TyErr("ClassName".into()))?.to_string())),
+                    "ClassName" => serde_json::from_value(x.clone()).map(Ty::Class).map_err(|_| TyErr("ClassName".into())),
                     "HashWithKeys" => {
                         let form = x["form"].as_u64().unwrap_or(0) as u8;
                         let mut keys = Vec::new();
@@ -133,7 +133,7 @@ impl std::fmt::Display for Ty {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Ty::Unit(s) => write!(f, "{s}"),
-            Ty::Class(c) => write!(f, "{c}"),
+            Ty::Class(c) => write!(f, "{}{}", if c.exact { "=" } else { "" }, c.class),
             Ty::Hash { form, keys, rest } => {
                 write!(f, "{}{{", if *form == 1 { "%" } else { "" })?;
                 for (i, (k, v)) in keys.iter().enumerate() {
@@ -228,7 +228,7 @@ impl Ty {
         let b = |t: Box<Ty>| Box::new(t.settled(rules));
         match self {
             Ty::Other(s) => match fp(&s) {
-                Some(p) => Ty::Class(p),
+                Some(p) => Ty::Class(p.into()),
                 None => Ty::Other(s),
             },
             Ty::Hash { form, keys, rest } => Ty::Hash {

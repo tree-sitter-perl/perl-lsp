@@ -24,6 +24,7 @@ pub mod graph;
 mod mix;
 #[cfg(test)]
 pub mod ir;
+pub mod object;
 pub mod order;
 pub mod keyed;
 pub mod shared;

@@ -20,8 +20,7 @@ enum Reach<'a> {
     /// The file's own other keys are exits too: the system of the one key
     /// named stops at every question something else already answers.
     /// No key is named where the chase reads code, which has none.
-    /// Its flag: [`IndexReads::note_early_cut`].
-    Residual(Option<WitnessAttachment>, std::cell::Cell<bool>),
+    Residual(Option<WitnessAttachment>),
     /// `Residual`, for a reader that takes every key of the file together.
     OneKey(WitnessAttachment, &'a EdgeReads),
     Absent,
@@ -119,7 +118,7 @@ impl<'a> IndexReads<'a> {
     /// under a key other than `of` is held as a question too, so each system
     /// says its own part once, however the file's subs call each other.
     pub fn residual(of: WitnessAttachment) -> Self {
-        Self { reach: Reach::Residual(Some(of), Default::default()) }
+        Self { reach: Reach::Residual(Some(of)) }
     }
 
     /// [`IndexReads::residual`] for a reader that takes every key of the file
@@ -135,7 +134,7 @@ impl<'a> IndexReads<'a> {
     pub(super) fn for_code(&self) -> IndexReads<'a> {
         match self.reach {
             Reach::Live(idx) => IndexReads { reach: Reach::Live(idx) },
-            Reach::Residual(..) | Reach::OneKey(..) => IndexReads { reach: Reach::Residual(None, Default::default()) },
+            Reach::Residual(..) | Reach::OneKey(..) => IndexReads { reach: Reach::Residual(None) },
             Reach::Absent => IndexReads { reach: Reach::Absent },
         }
     }
@@ -144,7 +143,7 @@ impl<'a> IndexReads<'a> {
     pub(super) fn one_key(&self) -> Option<&WitnessAttachment> {
         match &self.reach {
             Reach::OneKey(of, _) => Some(of),
-            Reach::Residual(of, _) => of.as_ref(),
+            Reach::Residual(of) => of.as_ref(),
             _ => None,
         }
     }
@@ -152,7 +151,7 @@ impl<'a> IndexReads<'a> {
     /// The key whose stored row this chase makes.
     pub(super) fn row_of(&self) -> Option<&WitnessAttachment> {
         match &self.reach {
-            Reach::Residual(of, _) => of.as_ref(),
+            Reach::Residual(of) => of.as_ref(),
             _ => None,
         }
     }
@@ -185,25 +184,6 @@ impl<'a> IndexReads<'a> {
         match self.reach {
             Reach::OneKey(_, reads) => Some(reads),
             _ => None,
-        }
-    }
-
-    /// `TypeOrder::note_early_cut` of a run that holds its exits: its answer
-    /// is no row, and a one-key run's file says it by its equations.
-    pub(super) fn note_early_cut(&self) {
-        match &self.reach {
-            Reach::Residual(_, cut) => cut.set(true),
-            Reach::OneKey(_, reads) => reads.unsaid.set(true),
-            Reach::Live(_) | Reach::Absent => {}
-        }
-    }
-
-    /// Whether the run's answer hangs on a cut made early.
-    pub(super) fn cut_early(&self) -> bool {
-        match &self.reach {
-            Reach::Residual(_, cut) => cut.get(),
-            Reach::OneKey(_, reads) => reads.unsaid.get(),
-            Reach::Live(_) | Reach::Absent => false,
         }
     }
 

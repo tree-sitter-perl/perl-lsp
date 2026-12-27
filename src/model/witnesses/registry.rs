@@ -2,6 +2,7 @@
 //! query (`query_rec`), and its cycle-guard/memo state.
 
 use crate::model::file_analysis::{Acquire, DispatchTarget, SymbolTable};
+use crate::model::file_analysis::ObjectOf;
 use crate::solver::shared::NodeMark;
 use super::solver::listed::{Calls, Listed};
 use super::*;
@@ -3536,12 +3537,19 @@ impl QueryState {
                 if many > CLASS_CAP {
                     return Err(SendGap::Why("send_classes"));
                 }
-                let todo: Vec<_> = receivers.into_iter().filter(|(k, _)| !filling.sends[i].cases.contains_key(k)).collect();
+                // An object that may be of any class below its own is asked
+                // first: what it answers stands for each class it covers.
+                let mut todo: Vec<_> = receivers.iter().filter(|(k, _)| !filling.sends[i].cases.contains_key(k)).map(|(k, r)| (k.clone(), r.clone())).collect();
+                todo.sort_by_key(|(_, r)| or_below(r).is_none());
                 for (key, receiver) in todo {
                     grew = true;
+                    if let Some(answer) = filling.answered_for(i, &receiver, &receivers, class_order(q)) {
+                        filling.fill(i, key, answer);
+                        continue;
+                    }
                     let send = &mut filling.sends[i];
                     let asked = match &send.op {
-                        eng::AuxOp::Send(call) => call.callee.asked_on(receiver.class_name()).map(|att| (att, receiver_key(&self_receiver(Some(receiver.clone()))))),
+                        eng::AuxOp::Send(call) => call.callee.asked_on(receiver.class_name()).map(|att| (att, receiver_key(&self_receiver(Some(receiver.clone()), q.context)))),
                         _ => None,
                     };
                     let round = self.dispatches.round_of(send.name, &send.op, &key, asked.as_ref());
@@ -4800,19 +4808,40 @@ fn receiver_key(r: &Option<InferredType>) -> Option<String> {
     r.as_ref().map(|t| format!("{t:?}"))
 }
 
+/// Does the file or the index know a class right below `class`?
+fn has_children(ctx: &BagContext, class: &str) -> bool {
+    !ctx.package_parents.local_children(class).is_empty() || ctx.index.lookup().is_some_and(|idx| !idx.direct_children_of(class).is_empty())
+}
+
+/// The class an object is of where it may as well be of a child, so a
+/// method called on it may be a child's.
+fn or_below(recv: &InferredType) -> Option<&str> {
+    match recv.defined_part()? {
+        InferredType::FirstParam { package } => Some(package),
+        InferredType::ClassName(of) => (!of.exact).then_some(&of.class),
+        _ => None,
+    }
+}
+
 /// The receiver a method body is solved under: the symbolic `Self` of the
 /// receiver's class (`FirstParam`), so a call from outside and a call the
 /// body makes through its own invocant ask one question, and a recursion
 /// closes at its first recurrence instead of once per spelling. The caller
 /// gets its own value back through `settle_self`. A value holding more than
 /// its class (a parametric flavor, plugin marks, a hoped term) is something
-/// a body can read beyond dispatch, so it stays the key.
-fn self_receiver(recv: Option<InferredType>) -> Option<InferredType> {
+/// a body can read beyond dispatch, so it stays the key. So does an object
+/// of exactly a class that has children, whose own calls on itself never run
+/// a child's method, and one a held index may know children of.
+fn self_receiver(recv: Option<InferredType>, ctx: Option<&BagContext>) -> Option<InferredType> {
     let count = crate::util::ghost_stats::count;
     match recv {
+        Some(InferredType::ClassName(of)) if of.exact && ctx.is_some_and(|c| c.index.holds_exits() || has_children(c, &of.class)) => {
+            count("recv_class.exactly");
+            Some(InferredType::ClassName(of))
+        }
         Some(InferredType::ClassName(class)) => {
             count("recv_class.self");
-            Some(InferredType::FirstParam { package: class })
+            Some(InferredType::FirstParam { package: class.class })
         }
         Some(t @ InferredType::FirstParam { .. }) => {
             count("recv_class.already_self");
@@ -4889,7 +4918,7 @@ fn fresh_dispatch_receiver(
             return t.clone();
         }
     }
-    InferredType::ClassName(class.to_string())
+    InferredType::ClassName(class.into())
 }
 
 /// Is `child` a (transitive) subclass of `ancestor`? Bounded BFS over `parents_of`.
@@ -5200,7 +5229,7 @@ impl ReducerRegistry {
         // An invocant is a value of the chase and of the stored systems.
         // A reader outside gets the object its query named, or the class.
         match self.query_value(bag, q, reads) {
-            ReducedValue::Type(t) => ReducedValue::Type(t.name_invocants(class_order(q))),
+            ReducedValue::Type(t) => ReducedValue::Type(t.for_reader(class_order(q))),
             v => v,
         }
     }
@@ -6080,7 +6109,7 @@ impl ReducerRegistry {
             return ReducedValue::Type(
                 crate::model::file_analysis::ParametricType::instance_from_spelling(name)
                     .map(InferredType::Parametric)
-                    .unwrap_or_else(|| InferredType::ClassName(name.clone())),
+                    .unwrap_or_else(|| InferredType::ClassName(name.as_str().into())),
             );
         }
 
@@ -6216,7 +6245,7 @@ impl ReducerRegistry {
                 state.first_answering(looks_in(q, &receiver), |state, on| {
                     let att = WitnessAttachment::returns_of(on.class, method.clone());
                     let on = Some(on.receiver);
-                    let sub_q = q.derive(&att).with_arity(ArgCount::NoCall).with_demand(None).with_receiver(self_receiver(on.clone()));
+                    let sub_q = q.derive(&att).with_arity(ArgCount::NoCall).with_demand(None).with_receiver(self_receiver(on.clone(), q.context));
                     match &*self.query_rec(bag, &sub_q, state) {
                         ReducedValue::Type(t) if t.is_known() => Some(settle_self(t.clone(), &on, &[], class_order(q))),
                         ReducedValue::Type(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
@@ -8140,7 +8169,7 @@ impl ReducerRegistry {
                         if redispatched || unrelated(package) =>
                     {
                         Some(match unrelated(package) {
-                            true => Some(InferredType::ClassName(package.to_string())),
+                            true => Some(InferredType::ClassName(package.as_str().into())),
                             false => Some(fresh_dispatch_receiver(q.receiver(), package)),
                         })
                     }
@@ -8150,7 +8179,7 @@ impl ReducerRegistry {
                 let part = bag.part_met(target, sub_q.part(), None);
                 let sub_q = sub_q.for_part(part);
                 let sub_q = match &dispatched {
-                    Some(recv) => sub_q.with_receiver(self_receiver(recv.clone())),
+                    Some(recv) => sub_q.with_receiver(self_receiver(recv.clone(), q.context)),
                     None => sub_q,
                 };
                 // A join's arm holds what the place holds where
@@ -8287,9 +8316,6 @@ impl ReducerRegistry {
             ReducedValue::Type(t) => ReducedValue::Type(self.force_all(&code.witnesses, sub_q.context, state, t)),
             ReducedValue::None | ReducedValue::Effects(_) => ReducedValue::None,
         };
-        if code_ctx.index.cut_early() {
-            ctx.index.note_early_cut();
-        }
         t
     }
 
@@ -9389,7 +9415,7 @@ impl ReducerRegistry {
                 // A callable is passed the string itself (`'s'->$cb`): only a
                 // method is looked up on the class it names.
                 true if matches!(callee, Callee::Value(_) | Callee::Held { .. }) => top_where_not_held(t, class_order(q)),
-                true => top_where_not_held(t, class_order(q)).into_invocant(),
+                true => invocant_where_not_held(t, class_order(q)),
                 false => t.into_top_where_unsolved(class_order(q)).into_invocant(),
             }),
         };
@@ -9529,11 +9555,11 @@ impl ReducerRegistry {
         // the name, with the class itself as the receiver.
         if let Callee::Function { name, member_of: Some(class), .. } = callee {
             let att = WitnessAttachment::returns_of(class.clone(), name.clone());
-            let on = Some(InferredType::ClassName(class.clone()));
+            let on = Some(InferredType::ClassName(class.as_str().into()));
             let sub_q = q.derive(&att)
                 .with_arity(count)
                 .handed(demand)
-                .with_receiver(self_receiver(on.clone()))
+                .with_receiver(self_receiver(on.clone(), q.context))
                 .with_args(CallArgs::passed_args(arg_types.clone(), count));
             let member = match &*self.query_rec(bag, &sub_q, state) {
                 ReducedValue::Type(t) => Some(settle_self(t.clone(), &on, &arg_types, class_order(q))),
@@ -9626,19 +9652,23 @@ impl ReducerRegistry {
             // A construction on the receiver's class (`new static`, `cls()`)
             // keeps that class's marks and none of the receiver value's.
             Callee::Construct { lookup } => {
-                let (class, _) = lookup_classes(lookup, &recv).into_iter().next()?;
+                let (class, on) = lookup_classes(lookup, &recv).into_iter().next()?;
+                // Exactly the class where the receiver is (`new Lib`), and
+                // of it or a child where the receiver may be of one (`new
+                // static`).
+                let exact = matches!(lookup, Lookup::Named(_)) || on.as_ref().and_then(InferredType::object_of).is_some_and(|of| of.exact);
                 let marks = match lookup {
                     Lookup::Receiver => recv.as_ref().map(InferredType::class_marks).unwrap_or_default(),
                     _ => Vec::new(),
                 };
-                return Some(InferredType::branded(InferredType::ClassName(class), marks));
+                return Some(InferredType::branded(InferredType::ClassName(ObjectOf { class, exact }), marks));
             }
             Callee::Method { name, lookup, .. } => {
                 // A call with no typed receiver still blesses into the class
                 // it dispatched on (`Foo->new`, a plugin-declared class).
                 if recv.is_none() {
                     if let Lookup::Named(class) | Lookup::Super { writer: class } | Lookup::Next { writer: class } = lookup {
-                        recv = Some(InferredType::ClassName(class.clone()));
+                        recv = Some(InferredType::ClassName(class.as_str().into()));
                     }
                 }
                 lookup_classes(lookup, &recv)
@@ -9704,7 +9734,7 @@ impl ReducerRegistry {
             let sub_q = q.derive(att)
                 .with_arity(arity)
                 .handed(demand)
-                .with_receiver(self_receiver(on.clone()))
+                .with_receiver(self_receiver(on.clone(), q.context))
                 .with_args(CallArgs::passed_args(arg_types.clone(), arity));
             match &*self.query_rec(bag, &sub_q, state) {
                 ReducedValue::Type(t) => Some(settle_self(t.clone(), on, &arg_types, class_order(q))),
@@ -9744,7 +9774,7 @@ impl ReducerRegistry {
             // The classes below are the index's to say, so under one that
             // holds its exits the call is asked of it again, and what this
             // file answers stands where it says nothing.
-            Callee::Method { lookup: Lookup::Receiver, .. } if recv.as_ref().is_some_and(|r| r.is_invocant()) && q.context.is_some_and(|c| c.index.holds_exits()) => {
+            Callee::Method { lookup: Lookup::Receiver, .. } if recv.as_ref().is_some_and(|r| or_below(r).is_some()) && q.context.is_some_and(|c| c.index.holds_exits()) => {
                 let question = super::solver::engine::Question::Call(callee.clone());
                 return Some(hold_exit(q, question, recv, arg_types, arity, demand, found));
             }
@@ -9771,7 +9801,7 @@ impl ReducerRegistry {
         if !constructs || (found.is_some() && !says_nothing) {
             return found;
         }
-        let Some(class) = recv.as_ref().and_then(InferredType::class_name).map(|c| InferredType::ClassName(c.to_string())) else { return found };
+        let Some(class) = recv.as_ref().and_then(InferredType::object_of).map(InferredType::ClassName) else { return found };
         Some(match unseen_parent || says_nothing {
             true => crate::model::file_analysis::join(&class, &InferredType::Unknown, class_order(q)),
             false => class,
@@ -9826,7 +9856,7 @@ impl ReducerRegistry {
         let sub_q = q.derive(&target)
             .with_arity(arity)
             .handed(demand)
-            .with_receiver(self_receiver(recv.clone()))
+            .with_receiver(self_receiver(recv.clone(), q.context))
             .with_args(CallArgs::passed_args(args, arity));
         let found = match &*self.query_rec(bag, &sub_q, state) {
             ReducedValue::Type(t) => Some(t.clone()),
@@ -9836,11 +9866,11 @@ impl ReducerRegistry {
         found.map(|t| settle_self(t, &recv, &arg_types, class_order(q)))
     }
 
-    /// A method's own invocant (`FirstParam`) may be an object of any class
-    /// below the one it names, so a call on it may run any override of the
-    /// method the file or the index knows: what the base answers (`found`)
-    /// joins with each. A class with more descendants than the family holds
-    /// may run any of them, which answers anything beside.
+    /// An object that may be of any class below the one it names
+    /// (`or_below`) may run any override of the method the file or the index
+    /// knows: what the base answers (`found`) joins with each. A class with
+    /// more descendants than the family holds may run any of them, which
+    /// answers anything beside.
     #[allow(clippy::too_many_arguments)]
     fn with_overrides(
         &self,
@@ -9854,7 +9884,7 @@ impl ReducerRegistry {
         demand: super::reducers::Handed,
         arg_types: &super::reducers::PassedArgs,
     ) -> Option<InferredType> {
-        let Some(InferredType::FirstParam { package }) = recv.as_ref().and_then(InferredType::defined_part) else { return found };
+        let Some(package) = recv.as_ref().and_then(or_below) else { return found };
         let Some(ctx) = q.context else { return found };
         let order = class_order(q);
         let Some(family) = class_family(ctx, package) else {
@@ -10419,8 +10449,9 @@ impl ReducerRegistry {
     }
 
     /// How a call ends whose receiver holds `t`: joined over every class
-    /// an arm may be and every descendant of it, each by its own
-    /// resolution of `name`. An arm that names no class is an open set.
+    /// an arm may be, its descendants among them where the arm is not of
+    /// exactly one, each by its own resolution of `name`. An arm that names
+    /// no class is an open set.
     fn receiver_ends(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, name: &str, t: &InferredType, want: EndsAsk) -> Option<Ends> {
         let ctx = q.context?;
         // The classes a receiver held by name may be are its system's to
@@ -10432,7 +10463,10 @@ impl ReducerRegistry {
         let mut out: Option<Ends> = None;
         for arm in t.top_where_unsolved(class_order(q)).receiver_arms() {
             let class = arm.dispatch_class(ctx)?;
-            let family = class_family(ctx, &class)?;
+            let family = match arm.object_of().is_some_and(|of| of.exact) {
+                true => vec![class.to_string()],
+                false => class_family(ctx, &class)?,
+            };
             for d in &family {
                 let e = self.resolved_member_ends(bag, q, state, d, name, want)?;
                 out = Some(out.map_or(e, |o| o | e));
@@ -11461,6 +11495,17 @@ impl Filling {
         self.on.of(self.sends[send].name, &super::solver::engine::InHand { frame: Some((name, body)), filling: &filled })
     }
 
+    /// What the call `send` answers on `receiver` by the case of one of
+    /// `others` that stands for it (`Value::stands_for`), so asking this one
+    /// again adds nothing. An object held under both is asked twice
+    /// otherwise, and in a class whose methods all call each other each
+    /// asking walks all of them.
+    fn answered_for(&self, send: usize, receiver: &InferredType, others: &super::solver::engine::Receivers, order: &dyn crate::model::file_analysis::TypeOrder) -> Option<Option<InferredType>> {
+        let send = &self.sends[send];
+        let call = matches!(send.op, super::solver::engine::AuxOp::Send(_));
+        call.then(|| others.iter().filter(|(_, o)| o.stands_for(receiver, order)).find_map(|(k, _)| send.cases.get(k).cloned())).flatten()
+    }
+
     /// Give the call `send` its case for the receiver `key`.
     fn fill(&mut self, send: usize, key: super::solver::engine::Receiver, ret: Option<InferredType>) {
         let send = &mut self.sends[send];
@@ -11524,19 +11569,44 @@ fn holds_solver_name(t: &InferredType) -> bool {
 /// name the solver holds bare, which stays: a read into it is a term of its
 /// system (an aux unknown), never the top read now.
 fn top_where_not_held(t: InferredType, order: &dyn crate::model::file_analysis::TypeOrder) -> InferredType {
-    use crate::model::file_analysis::{join, join_all};
-    if !holds_solver_name(&t) {
-        return t.into_top_where_unsolved(order);
+    match holds_solver_name(&t) {
+        true => arm_by_arm(t, order, &|t| top_where_not_held(t, order), &|name| name),
+        false => t.into_top_where_unsolved(order),
     }
+}
+
+/// `t` as the receiver a call hands on (`InferredType::into_invocant`). A
+/// name the solver holds bare may turn out to be a string naming a class,
+/// so what stands for it is a term over the name, never the name as it is.
+fn invocant_where_not_held(t: InferredType, order: &dyn crate::model::file_analysis::TypeOrder) -> InferredType {
+    use super::solver::engine;
+    match holds_solver_name(&t) {
+        true => arm_by_arm(t, order, &|t| invocant_where_not_held(t, order), &|t| match t.is_pending() {
+            true => engine::mint_aux(t, engine::AuxOp::Project(ProjectionStep::Invocant)),
+            false => t.into_invocant(),
+        }),
+        false => t.into_top_where_unsolved(order).into_invocant(),
+    }
+}
+
+/// `t` with `part` of each value inside its wrappers and each arm of its
+/// union, joined again; `one` of a value that is neither.
+fn arm_by_arm(
+    t: InferredType,
+    order: &dyn crate::model::file_analysis::TypeOrder,
+    part: &dyn Fn(InferredType) -> InferredType,
+    one: &dyn Fn(InferredType) -> InferredType,
+) -> InferredType {
+    use crate::model::file_analysis::{join, join_all};
     match t {
         InferredType::Union(arms) => {
-            let read: Vec<InferredType> = arms.iter().map(|a| top_where_not_held(a.clone(), order)).collect();
+            let read: Vec<InferredType> = arms.iter().map(|a| part(a.clone())).collect();
             join_all(&read, order).unwrap_or(InferredType::Unknown)
         }
-        InferredType::Hopefully(inner) => InferredType::hoped(top_where_not_held(*inner, order)),
-        InferredType::Optional(inner) => join(&top_where_not_held(*inner, order), &InferredType::Undef, order),
-        InferredType::Open(inner) => join(&top_where_not_held(*inner, order), &InferredType::Unknown, order),
-        t => t,
+        InferredType::Hopefully(inner) => InferredType::hoped(part(*inner)),
+        InferredType::Optional(inner) => join(&part(*inner), &InferredType::Undef, order),
+        InferredType::Open(inner) => join(&part(*inner), &InferredType::Unknown, order),
+        t => one(t),
     }
 }
 
@@ -11738,15 +11808,7 @@ impl ReducerRegistry {
         if let Some(reads) = ctx.index.left_open().filter(|_| own.gave_up) {
             reads.unsaid.set(true);
         }
-        // A union this file cut before another file's classes could join (`TypeOrder::note_early_cut`):
-        // the answer is the file's to give, and nothing it left in the memo is a later row's.
-        let cut_early = ctx.index.cut_early();
         let row = match &raw {
-            _ if cut_early => {
-                let why = super::solver::stored::Unstorable::CutEarly;
-                crate::util::ghost_stats::count(why.tag());
-                super::solver::stored::StoredRow::Decode(why)
-            }
             ReducedValue::Type(t) => match write(t) {
                 Ok(sys) => super::solver::stored::StoredRow::System(sys),
                 Err(why) => {
@@ -11760,10 +11822,7 @@ impl ReducerRegistry {
         // Rows read one by one (`residual_row`) hand on their answers alone,
         // so none of those may name what this run made.
         let exits = Some(own.solver_scope.keep_exits(before)).filter(|_| ctx.index.left_open().is_some()).unwrap_or_default();
-        // A file read key by key is told of a cut once, for all its keys.
-        if !cut_early || ctx.index.left_open().is_some() {
-            *solved = own.take_edge_memo(free_q.context.is_some_and(|ctx| !ctx.scopes.is_empty()), asked_under(&free_q), exits);
-        }
+        *solved = own.take_edge_memo(free_q.context.is_some_and(|ctx| !ctx.scopes.is_empty()), asked_under(&free_q), exits);
         (row, own.into_effect(&free_q).reads)
     }
 
@@ -11876,7 +11935,7 @@ impl ReducerRegistry {
                 // so a read of the slot being read is the
                 // same question and closes its loop.
                 let returns = matches!(att, WitnessAttachment::Member { aspect: MemberAspect::Returns, .. });
-                let under = if returns { self_receiver(recv.clone()) } else { recv.clone() };
+                let under = if returns { self_receiver(recv.clone(), q.context) } else { recv.clone() };
                 let rq = ask.asked(q.derive(att)).with_receiver(under);
                 let read = match &*self.query_rec(bag, &rq, state) {
                     ReducedValue::Type(t) => Some(t.clone()),
@@ -12445,6 +12504,7 @@ impl ReducerRegistry {
                         ProjectionStep::ConstrainedInner => t.constrained_inner().cloned(),
                         ProjectionStep::Named => Some(t.clone()),
                         ProjectionStep::Constructed => Some(t.clone().new_object().unwrap_or(InferredType::Unknown)),
+                        ProjectionStep::Invocant => Some(t.clone().into_invocant()),
                         ProjectionStep::RefTag { via, site, subject } => Some(t.ref_tag(*via, *site, subject.clone(), class_order(q))),
                         ProjectionStep::List(op) => Some(list_made(t, *op, class_order(q))),
                         ProjectionStep::ListElement { at, every } => t.listed_element(*at, *every, class_order(q)),
@@ -12474,7 +12534,7 @@ impl ReducerRegistry {
                                 let on = Some(on.receiver);
                                 let sub_q = q.derive(&att)
                                     .with_arity(ArgCount::NoCall).with_demand(None)
-                                    .with_receiver(self_receiver(on.clone()));
+                                    .with_receiver(self_receiver(on.clone(), q.context));
                                 {
                                     match &*self.query_rec(bag, &sub_q, state) {
                                         ReducedValue::Type(u) => Some(settle_self(u.clone(), &on, &[], class_order(q))),
@@ -12507,7 +12567,7 @@ impl ReducerRegistry {
                                 let on = Some(on.receiver.clone());
                                 let sub_q = q.derive(&att)
                                     .with_arity(ArgCount::NoCall).with_demand(None)
-                                    .with_receiver(self_receiver(on.clone()));
+                                    .with_receiver(self_receiver(on.clone(), q.context));
                                 {
                                     match &*self.query_rec(bag, &sub_q, state) {
                                         ReducedValue::Type(u) => Some(settle_self(u.clone(), &on, &[], class_order(q))),
@@ -12597,6 +12657,7 @@ impl ReducerRegistry {
                     // A string names a container out of sight; every other
                     // arm is itself.
                     ProjectionStep::Named => Some(base_ty.named_container(class_order(q)).unwrap_or(base_raw)),
+                    ProjectionStep::Invocant => Some(invocant_where_not_held(base_raw, class_order(q))),
                     ProjectionStep::Constructed => match base_ty.is_open() {
                         true => base_ty
                             .join_over_arms(class_order(q), |t| project(t, state))

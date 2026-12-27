@@ -17,10 +17,10 @@
 //! finite set of cells and every change raises a bounded rank (`rank`):
 //! the rounds end without a cap.
 
-use super::arms::{Arms, Laid, Named, Underway};
+use super::arms::{Arms, Laid, Underway};
 use super::keyed::{KeptLists, KeyedList, Keyed, ListOf, ListTable, Node, Told};
 use super::shared::{HoldsMark, HoldsShared, NodeMark, Shared};
-use super::order::Ancestry;
+use super::object::ObjectOf;
 use super::mix::{is_passing, Passing};
 use std::collections::BTreeSet;
 use super::{HashMap, HashSet};
@@ -181,7 +181,7 @@ pub enum Arm {
     /// A unit variant (`Numeric`, `String`, `HashRef`, ...) or an opaque
     /// variant's canonical JSON (starts with `{`).
     Atom(Name),
-    Class(Name),
+    Class(ObjectOf<Name>),
     Hash { form: u8, keys: Keys, rest: Option<(Slot, Slot)> },
     /// A list: a prefix, `rest` slots repeated any number of times (0: a
     /// list of known length). Built by `Arm::seq` alone.
@@ -233,13 +233,8 @@ pub trait EngineRules: Sync {
     fn lazy_escaped(&self, v: &super::ty::OpaqueValue) -> Option<super::ty::Opaque>;
     /// A lab document's atom read from its spelling.
     fn read_spelled(&self, text: &str) -> Option<super::ty::OpaqueValue>;
-    /// The class the value is an object of (`InferredType::class_name`):
-    /// the join absorbs it under an ancestor by the class order.
-    fn class_name(&self, v: &super::ty::OpaqueValue) -> Option<String>;
-    /// The class a string tag names (`RefTagOf`'s class), where the
-    /// language takes a class's name for the class
-    /// (`LangRules::class_name_is_class`).
-    fn names_class(&self, v: &super::ty::OpaqueValue) -> Option<String>;
+    /// The class the value is an object of (`InferredType::object_of`).
+    fn object_of(&self, v: &super::ty::OpaqueValue) -> Option<ObjectOf>;
     /// Whether a call on the value runs in a class it says, or in none
     /// (`InferredType::dispatches_open`).
     fn says_its_class(&self, v: &super::ty::OpaqueValue) -> bool;
@@ -252,17 +247,15 @@ pub trait EngineRules: Sync {
 
 /// What the join asks of a value held whole.
 struct OpaqueFacts {
-    /// The class it is an object of (`EngineRules::class_name`).
-    class: Option<Name>,
-    /// The class it names (`EngineRules::names_class`).
-    names: Option<Name>,
+    /// The class it is an object of (`EngineRules::object_of`).
+    object: Option<ObjectOf<Name>>,
     /// Whether it is a string (`WholeKind::String`).
     string: bool,
 }
 
 /// One object `EngineRules::new_object` builds.
 pub enum Made {
-    Class(String),
+    Class(ObjectOf),
     Whole(super::ty::Opaque),
 }
 
@@ -276,7 +269,7 @@ pub enum WholeKind {
 
 /// One arm of the value `EngineRules::ref_tag` is asked of.
 pub enum TagArm<'a> {
-    Class(&'a str),
+    Class(&'a ObjectOf<Name>),
     Whole(&'a super::ty::OpaqueValue),
     /// An arm the engine holds no object for (a shape, a reference, a unit).
     NoObject,
@@ -288,7 +281,7 @@ impl Arm {
     pub fn key(&self) -> String {
         match self {
             Arm::Atom(a) => format!("0{a}"),
-            Arm::Class(c) => format!("1{c}"),
+            Arm::Class(c) => format!("1{}{}", c.class, if c.exact { "\0" } else { "" }),
             Arm::Hash { form, keys, rest } => {
                 let mut s = format!("2{form}{{");
                 for (k, _) in keys {
@@ -325,7 +318,8 @@ impl Arm {
             o => return o,
         }
         match (self, other) {
-            (Arm::Atom(x), Arm::Atom(y)) | (Arm::Class(x), Arm::Class(y)) => x.as_bytes().cmp(y.as_bytes()),
+            (Arm::Atom(x), Arm::Atom(y)) => x.as_bytes().cmp(y.as_bytes()),
+            (Arm::Class(x), Arm::Class(y)) => x.cmp(y),
             (Arm::Loc { hash: ha, cell: ca }, Arm::Loc { hash: hb, cell: cb }) => (ha, ca.n).cmp(&(hb, cb.n)),
             (Arm::Hash { form: fa, keys: ka, rest: ra }, Arm::Hash { form: fb, keys: kb, rest: rb }) => {
                 let (mut a, mut b) = ([0u8; 20], [0u8; 20]);
@@ -419,7 +413,7 @@ fn slots_of(keys: &Keys, f: &mut dyn FnMut(&str, Slot) -> Slot) -> Keys {
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Shape<'a> {
     Atom(&'a str),
-    Class(&'a str),
+    Class(&'a ObjectOf<Name>),
     /// Its keys apart: they are lists of their own (`minimised_now`).
     Hash(u8, bool),
     Seq(u8, u32, usize),
@@ -601,7 +595,7 @@ pub enum PStep {
     Deref(bool),
     Defined,
     /// The value without its class arms: what is left once each class
-    /// answers for itself (`Guard::Isa`).
+    /// answers for itself (`Guard::Is`).
     Unblessed,
     /// The value as a slot it is laid in holds it: storing proves the key, so
     /// a value that may be missing is stored as undef (`Value::stored`).
@@ -631,7 +625,8 @@ pub enum PStep {
     /// `ProjectionStep::Constructed`: per arm, a new object of the class
     /// it names (`InferredType::new_object`); an arm naming none, the top.
     Constructed,
-    /// What a method called on the base runs on: a string naming classes is
+    /// `ProjectionStep::Invocant`, and what a call reads its receiver as:
+    /// what a method called on the base runs on: a string naming classes is
     /// each class it names (`InferredType::into_invocant`), any other value
     /// itself. A call's guards read its receiver through this, so its cases
     /// are told apart by class however the receiver spells them.
@@ -757,15 +752,16 @@ pub enum Hop {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Guard {
-    /// The value has the class as an arm, or an arm that took it in
-    /// (`Core::stands_over`): a call dispatched on it.
-    Isa(String),
-    /// The value may be an object of the class, however its arm is spelled
-    /// (its own arm, an atom that is one of its objects, as an invocant is,
-    /// or an arm that took one in): whose member a write lands in.
+    /// The value has this entry as an arm: a call dispatched on it.
+    Is(ObjectOf),
+    /// The value may be an object of the class, however its arm is spelled:
+    /// the class's own arm, or an atom that is one of its objects (an
+    /// invocant). Whose member a write lands in, so an arm that may be of a
+    /// child asks for no more: a child reads the member it inherits.
     Object(String),
-    /// As `Isa`, for the opaque arm spelled so (an invocant, a parametric
-    /// type, a branded value, a string `ref` gave).
+    /// As `Is`, for the opaque arm spelled so (an invocant, a parametric
+    /// type, a branded value, a string `ref` gave), or an arm that took it
+    /// in: which came first says nothing of what the call may run.
     Atom(String),
     /// The value may be one nothing types (open, or the top): a call on it
     /// may run any method.
@@ -920,9 +916,6 @@ pub struct Stats {
     /// bottom (I1 says there are none).
     pub i1_violations: u64,
     pub widened_top: u64,
-    /// Unions cut that another class order might have kept whole
-    /// (`order::cut_early`).
-    pub cut_early: u64,
     /// The asker's query budget ran out (`Store::spent`).
     pub spent: bool,
     /// Rounds over every settle, each settle's stable round included.
@@ -1010,22 +1003,7 @@ pub struct Core {
     /// joins over its copies are joins over the same cells.
     #[cfg(test)]
     rec_memo: HashMap<(Vec<super::ty::Ty>, Vec<N>), Vec<N>>,
-    class_memo: HashMap<String, N>,
-    /// The class order the join absorbs by: `(child, ancestor)` for each
-    /// strict pair the holder answered yes (`Core::order_classes`). Only
-    /// grows, and only before a join meets both classes, so no memo entry
-    /// was made under a different answer.
-    isa: HashSet<(Name, Name)>,
-    /// The classes below each class, off `isa`: what an object of it takes
-    /// in, for `rank`.
-    below_class: HashMap<Name, HashSet<Name>>,
-    /// `below_class` read the other way.
-    above_class: HashMap<Name, HashSet<Name>>,
-    /// Each class the holder has told of.
-    ancestry: HashMap<Name, Ancestry>,
-    /// The classes told of that inherit from each class, itself told of or
-    /// not: how a class told of late finds those below it.
-    heirs: HashMap<Name, Vec<Name>>,
+    object_memo: HashMap<ObjectOf, N>,
     /// What the join asks of each atom in `opaque`, answered once
     /// (`keep_opaque`).
     opaque_facts: HashMap<Name, OpaqueFacts>,
@@ -1161,9 +1139,6 @@ pub struct LangRules {
     /// key write on a list names a position or makes it a map, and a list
     /// write on a map lands on some key.
     pub list_into_map: bool,
-    /// A string naming a class joins into that class's objects
-    /// (`Subsumption::ClassNameIsClass`).
-    pub class_name_is_class: bool,
     /// A string's letters are read by position
     /// (`Subsumption::StringIntoLetters`).
     pub string_into_letters: bool,
@@ -1176,27 +1151,38 @@ impl LangRules {
         LangRules {
             bool_into_numeric: order.holds(Subsumption::BoolIntoNumeric),
             list_into_map: order.holds(Subsumption::ListIntoMap),
-            class_name_is_class: order.holds(Subsumption::ClassNameIsClass),
             string_into_letters: order.holds(Subsumption::StringIntoLetters),
         }
     }
 
-    pub const PERL: LangRules = LangRules { bool_into_numeric: true, list_into_map: false, class_name_is_class: false, string_into_letters: false };
+    pub const PERL: LangRules = LangRules { bool_into_numeric: true, list_into_map: false, string_into_letters: false };
 
     /// The rules as the system document spells them (`ir::run_in` reads
     /// them back), so a memo keyed by the document keys by the rules too.
     pub fn to_json(self) -> serde_json::Value {
-        serde_json::json!({ "bool_into_numeric": self.bool_into_numeric, "list_into_map": self.list_into_map, "class_name_is_class": self.class_name_is_class, "string_into_letters": self.string_into_letters })
+        serde_json::json!({ "bool_into_numeric": self.bool_into_numeric, "list_into_map": self.list_into_map, "string_into_letters": self.string_into_letters })
     }
 
     /// The rules a document names; one that names none is Perl's.
     pub fn from_json(v: Option<&serde_json::Value>) -> LangRules {
         let flag = |k: &str, d: bool| v.and_then(|v| v.get(k)).and_then(|b| b.as_bool()).unwrap_or(d);
-        LangRules { bool_into_numeric: flag("bool_into_numeric", true), list_into_map: flag("list_into_map", false), class_name_is_class: flag("class_name_is_class", false), string_into_letters: flag("string_into_letters", false) }
+        LangRules { bool_into_numeric: flag("bool_into_numeric", true), list_into_map: flag("list_into_map", false), string_into_letters: flag("string_into_letters", false) }
     }
 }
 
+/// The most classes a value holds, those another of them covers too.
+pub const OBJECT_CAP: usize = 16;
+
 impl SolveConfig {
+    /// The most objects a value holds: none for a join another takes as its
+    /// own part, whose width is unbounded too.
+    pub fn object_cap(&self) -> usize {
+        match self.width_cap {
+            usize::MAX => usize::MAX,
+            _ => OBJECT_CAP,
+        }
+    }
+
     /// The production solve, under the engine's rules `engine`: a solve
     /// always names whose values it holds, so none runs by another's rules.
     pub fn new(engine: &'static dyn EngineRules) -> SolveConfig {
@@ -1213,19 +1199,22 @@ impl SolveConfig {
 }
 
 /// Each list form counts once (its lists merge past the cap), and so do the
-/// strings that name a subject; every other arm counts itself. Past
+/// strings that name a subject and the objects, whichever their classes
+/// (`SolveConfig::object_cap` bounds those); every other arm counts itself. Past
 /// `width_cap` kinds a value is Top.
-fn kinds_of(arms: &[Arm], placeholder: &dyn Fn(&Name) -> bool, tag: &dyn Fn(&Arm) -> bool) -> usize {
+fn kinds_of(arms: &[Arm], placeholder: &dyn Fn(&Name) -> bool, tag: &dyn Fn(&Arm) -> bool, object: &dyn Fn(&Arm) -> bool) -> usize {
     let forms = [0u8, 1].iter().filter(|f| arms.iter().any(|a| matches!(a, Arm::Seq { form, .. } if form == *f))).count();
     let tags = arms.iter().any(tag) as usize;
-    forms + tags + arms.iter().filter(|a| !matches!(a, Arm::Seq { .. }) && !tag(a) && !matches!(a, Arm::Atom(x) if placeholder(x))).count()
+    let objects = arms.iter().any(object) as usize;
+    let other = |a: &&Arm| !matches!(a, Arm::Seq { .. }) && !tag(a) && !object(a) && !matches!(a, Arm::Atom(x) if placeholder(x));
+    forms + tags + objects + arms.iter().filter(other).count()
 }
 
 impl Core {
     /// `kinds_of`, an atom standing for a value still being solved counted
     /// as none.
     fn kinds_of(&self, arms: &[Arm]) -> usize {
-        kinds_of(arms, &|x| self.placeholders.contains(x), &|a| self.is_tag(a))
+        kinds_of(arms, &|x| self.placeholders.contains(x), &|a| self.is_tag(a), &|a| self.object_of(a).is_some())
     }
 }
 
@@ -2219,14 +2208,8 @@ impl Core {
             lazy_seen: Default::default(),
             const_memo: HashMap::default(),
             #[cfg(test)]
-            #[cfg(test)]
             rec_memo: HashMap::default(),
-            class_memo: HashMap::default(),
-            isa: HashSet::default(),
-            below_class: HashMap::default(),
-            above_class: HashMap::default(),
-            ancestry: HashMap::default(),
-            heirs: HashMap::default(),
+            object_memo: HashMap::default(),
             opaque_facts: HashMap::default(),
             placeholders: HashSet::default(),
             sites: Sites::default(),
@@ -2851,10 +2834,9 @@ impl Core {
             self.placeholders.insert(name.clone());
         }
         let engine = self.cfg.engine;
-        let class = v.as_ref().and_then(|v| engine.class_name(v)).map(|c| Name::from(c.as_str()));
-        let names = v.as_ref().and_then(|v| engine.names_class(v)).map(|c| Name::from(c.as_str()));
+        let object = v.as_ref().and_then(|v| engine.object_of(v)).map(|o| o.named(|c| Name::from(c)));
         let string = v.as_ref().is_some_and(|v| matches!(engine.kind(v), WholeKind::String));
-        self.opaque_facts.insert(name.clone(), OpaqueFacts { class, names, string });
+        self.opaque_facts.insert(name.clone(), OpaqueFacts { object, string });
         self.opaque.insert(name, v);
     }
 
@@ -2917,12 +2899,18 @@ impl Core {
         self.lazy_seen.iter().map(|x| x.0.to_string()).collect()
     }
 
+    /// An object of the class, or of one below it.
+    #[cfg(test)]
     pub fn class(&mut self, c: &str) -> N {
-        if let Some(n) = self.class_memo.get(c) {
+        self.object(&ObjectOf::from(c))
+    }
+
+    pub fn object(&mut self, of: &ObjectOf) -> N {
+        if let Some(n) = self.object_memo.get(of) {
             return *n;
         }
-        let n = self.done_keyed(Val { arms: Arms::one(Arm::Class(c.into())), ..Val::default() });
-        self.class_memo.insert(c.to_string(), n);
+        let n = self.done_keyed(Val { arms: Arms::one(Arm::Class(of.named(|c| Name::from(c)))), ..Val::default() });
+        self.object_memo.insert(of.clone(), n);
         n
     }
 
@@ -3497,39 +3485,18 @@ impl Core {
         (0, self.names_rank(&v.arms), maps, layout, 2 * small + spellings)
     }
 
-    /// What the names among the arms weigh (objects, classes, strings): an
-    /// arm weighs more than every arm the join drops for it, however many
-    /// there are (`precise`). A string that says what it names stands under
-    /// `String`, and under an object of the class it names; a value held
-    /// whole under a class by name; and an object under those of each class
-    /// above its own, which weigh every class they stand over.
+    /// What the names among the arms weigh (objects, strings): `String`
+    /// weighs more than every string the join drops for it, however many
+    /// there are; no join drops an object.
     fn names_rank(&self, arms: &[Arm]) -> u64 {
-        // more than the arms of one of these sorts a value can hold
+        // more than the strings a value can hold
         let many = (self.opaque.len() + 8) as u64;
-        let mut under: Vec<&Name> = vec![];
-        let mut sum = 0;
-        for a in arms {
-            let held = match a {
-                Arm::Class(c) => {
-                    under.extend(self.below_class.get(c).into_iter().flatten());
-                    sum += many * many;
-                    continue;
-                }
-                Arm::Atom(_) => self.opaque_facts(a).and_then(|f| f.class.as_ref()),
-                _ => continue,
-            };
-            if let Some(c) = held {
-                under.extend(self.below_class.get(c).into_iter().flatten());
-                sum += many;
-            } else if self.is_tag(a) {
-                sum += 1;
-            } else if self.is_string_arm(a) {
-                sum += many;
-            }
-        }
-        under.sort_unstable();
-        under.dedup();
-        sum + 2 * many * many * many * under.len() as u64
+        arms.iter()
+            .map(|a| match self.is_string_arm(a) && !self.is_tag(a) {
+                true => many,
+                false => (self.is_tag(a) || self.object_of(a).is_some()) as u64,
+            })
+            .sum()
     }
 
     /// The site's write, laid on `bv` (the old value at the site's position):
@@ -3788,9 +3755,12 @@ impl Core {
             return true;
         }
         match g {
-            Guard::Isa(c) => self.stands_over(v, &Arm::Class(c.as_str().into())),
-            Guard::Object(c) => v.arms.iter().any(|a| self.class_of(a).is_some_and(|x| x == *c || self.isa.contains(&(c.as_str().into(), x)))),
-            Guard::Atom(c) => self.stands_over(v, &Arm::Atom(c.as_str().into())),
+            Guard::Is(c) => v.arms.contains(&Arm::Class(c.named(|c| c.as_str().into()))),
+            Guard::Object(class) => v.arms.iter().any(|a| self.object_of(a).is_some_and(|x| x.class == *class)),
+            Guard::Atom(c) => {
+                let on = Arm::Atom(c.as_str().into());
+                v.arms.contains(&on) || v.arms.iter().any(|a| self.name_under(&on, a))
+            }
             Guard::Open => v.open,
             Guard::Length(lengths) => {
                 v.open
@@ -3955,67 +3925,25 @@ impl Core {
         let t = self.spelled(t);
         // a shape is not looked up: its key is the text of all its keys, and
         // the join below finds an equal one anyway
-        if let Some(by) = self.named(&t) {
-            if !under.holds(&t) {
-                self.insert_named(under, by, t);
-            }
-            return;
-        }
         if self.stands_alone(&t) {
+            let string = Arm::Atom("String".into());
+            if t == string {
+                under.take_out(|a| self.is_tag(a));
+            } else if self.is_tag(&t) && under.holds(&string) {
+                return;
+            }
             if !under.holds(&t) {
                 under.place(t);
             }
             return;
         }
         under.join_in(t, |held, new| {
-            if self.stands_alone(held) || self.named(held).is_some() {
+            if self.stands_alone(held) {
                 return None;
             }
             let made = self.precise(held, new)?;
             Some(self.spelled(made))
         });
-    }
-
-    /// What `a` is found by where it is no shape and does not stand alone.
-    fn named(&self, a: &Arm) -> Option<Named> {
-        if let Some(class) = self.class_of(a) {
-            return Some(Named::Object(class));
-        }
-        if self.is_tag(a) {
-            return Some(Named::Tag(self.names_class(a).filter(|_| self.cfg.rules.class_name_is_class).cloned()));
-        }
-        self.is_string_arm(a).then_some(Named::String)
-    }
-
-    /// Joins in an object or a string. The order `name_under` answers a pair
-    /// by, looked up: the arms above `t` take it in, or it takes in
-    /// those below.
-    fn insert_named(&mut self, under: &mut Underway, by: Named, t: Arm) {
-        let named = |a: &Arm| self.named(a);
-        let strictly = |c: &Name, up: &Name| self.isa.contains(&(c.clone(), up.clone()));
-        let below_one_here = |under: &mut Underway, c: &Name| self.above_class.get(c).into_iter().flatten().any(|up| strictly(c, up) && under.has_object(up, named));
-        match &by {
-            Named::Object(c) if under.has_object(c, named) => {}
-            Named::Object(c) => {
-                if below_one_here(under, c) {
-                    return;
-                }
-                for x in self.below_class.get(c).map_or(Vec::new(), |below| under.named_here(below, named)) {
-                    if strictly(&x, c) {
-                        under.absorb(&x);
-                    }
-                }
-                under.absorb(c);
-            }
-            Named::Tag(names) => {
-                let string = Arm::Atom("String".into());
-                if under.holds(&string) || names.as_ref().is_some_and(|c| under.has_object(c, named) || below_one_here(under, c)) {
-                    return;
-                }
-            }
-            Named::String => under.absorb_tags(named),
-        }
-        under.place_named(by, t, named);
     }
 
     /// `t` as a value holds it: in its one spelling, its lists cut and a
@@ -4044,25 +3972,20 @@ impl Core {
         }
     }
 
-    /// Whether no arm but itself joins `a` precisely: a value held whole
-    /// that is no object of a class and no string (a pass's name, a code
-    /// reference). A union may hold hundreds of these, one for each unsolved
-    /// write to a slot, so a join must not weigh each against every other.
+    /// Whether no shape joins `a`: an object, a string, or another value
+    /// held whole (a pass's name, a code reference). A union may hold
+    /// hundreds of these, one for each unsolved write to a slot, so a join
+    /// must not weigh each against every other.
     fn stands_alone(&self, a: &Arm) -> bool {
-        self.opaque_facts(a).is_some_and(|f| f.class.is_none() && f.names.is_none() && !f.string)
+        matches!(a, Arm::Class(_)) || matches!(a, Arm::Atom(x) if x == "String") || self.opaque_facts(a).is_some()
     }
 
     /// The class `a` is an object of: its own, or an opaque atom's.
-    fn class_of(&self, a: &Arm) -> Option<Name> {
+    fn object_of<'a>(&'a self, a: &'a Arm) -> Option<&'a ObjectOf<Name>> {
         match a {
-            Arm::Class(c) => Some(c.clone()),
-            a => self.opaque_facts(a)?.class.clone(),
+            Arm::Class(c) => Some(c),
+            a => self.opaque_facts(a)?.object.as_ref(),
         }
-    }
-
-    /// The class a string tag names (`EngineRules::names_class`).
-    fn names_class(&self, a: &Arm) -> Option<&Name> {
-        self.opaque_facts(a)?.names.as_ref()
     }
 
     /// A string: `String`, or an atom the engine holds as one (a tag).
@@ -4073,54 +3996,6 @@ impl Core {
     /// A string that says what it names (`ref $x`), short of `String`.
     fn is_tag(&self, a: &Arm) -> bool {
         self.is_string_arm(a) && !matches!(a, Arm::Atom(x) if &**x == "String")
-    }
-
-    /// Orders `classes` as the holder does, each told with the classes above
-    /// it. `false` when one is told otherwise than this store joined by,
-    /// among these: its memos then hold joins made under another order.
-    pub fn order_classes(&mut self, classes: Vec<Ancestry>) -> bool {
-        let named: HashSet<&str> = classes.iter().map(Ancestry::class).collect();
-        if classes.iter().any(|c| self.ancestry.get(c.class()).is_some_and(|was| !was.same_among(c, &named))) {
-            return false;
-        }
-        for told in classes {
-            if self.ancestry.contains_key(told.class()) {
-                continue;
-            }
-            let class = Name::from(told.class());
-            for up in told.above().iter().map(|up| Name::from(up.as_str())) {
-                if self.ancestry.get(&up).is_some_and(|a| told.is_under(a)) {
-                    self.stand_below(&class, &up);
-                }
-                self.heirs.entry(up).or_default().push(class.clone());
-            }
-            for heir in self.heirs.get(&class).cloned().unwrap_or_default() {
-                if self.ancestry[&heir].is_under(&told) {
-                    self.stand_below(&heir, &class);
-                }
-            }
-            self.ancestry.insert(class, told);
-        }
-        true
-    }
-
-    /// `child` and every class below it now stand below `ancestor` and every
-    /// class above it. A walk that ran out of budget leaves out the far end
-    /// of a chain, and what one class takes in the next must hold too, or a
-    /// value could rank lower for growing (`names_rank`).
-    fn stand_below(&mut self, child: &Name, ancestor: &Name) {
-        self.isa.insert((child.clone(), ancestor.clone()));
-        if self.below_class.get(ancestor).is_some_and(|b| b.contains(child)) {
-            return;
-        }
-        let with = |map: &HashMap<Name, HashSet<Name>>, c: &Name| -> Vec<Name> { map.get(c).into_iter().flatten().chain([c]).cloned().collect() };
-        let (lower, upper) = (with(&self.below_class, child), with(&self.above_class, ancestor));
-        for u in &upper {
-            self.below_class.entry(u.clone()).or_default().extend(lower.iter().cloned());
-        }
-        for l in lower {
-            self.above_class.entry(l).or_default().extend(upper.iter().cloned());
-        }
     }
 
     /// The one spelling of a container of anything, where `a` is the other:
@@ -4151,39 +4026,18 @@ impl Core {
     }
 
     /// Whether `y` takes `x` in, for two different arms with no parts: the
-    /// one order the join absorbs by (`precise`), values compare by
-    /// (`arm_le`) and a call's case holds by (`guard_may_hold`).
-    ///
-    /// One class spelled two ways (a parametric flavor, a mark) stays two
-    /// arms, (TODO(brand-join): until the join agrees on the base and keeps the shared marks, docs/adr/brands.md). So do two
-    /// strings that name different subjects: a class takes in the one that
-    /// names it, so making `String` of the two would leave a string beside
-    /// the class or none by which pair met first.
+    /// one order the join absorbs by (`precise`) and values compare by
+    /// (`arm_le`). No object takes another in, whichever class stands above
+    /// the other, and none takes in a string that names its class: a join
+    /// keeps every class it meets, so no answer hangs on what the asker
+    /// knows of the class order (`docs/adr/exact-classes.md`).
     fn name_under(&self, x: &Arm, y: &Arm) -> bool {
-        if !matches!((x, y), (Arm::Atom(_) | Arm::Class(_), Arm::Atom(_) | Arm::Class(_))) || x == y {
-            return false;
-        }
-        let (c, d) = (self.class_of(x), self.class_of(y));
-        match (c, d) {
-            (Some(c), Some(d)) => c != d && self.isa.contains(&(c, d)),
-            // a string stands under the class it names, and so under that
-            // class's ancestors
-            (None, Some(d)) => self.cfg.rules.class_name_is_class && self.names_class(x).is_some_and(|c| *c == d || self.isa.contains(&(c.clone(), d.clone()))),
-            (Some(_), None) => false,
-            (None, None) => match y {
+        x != y
+            && match y {
                 Arm::Atom(q) if &**q == "String" => self.is_string_arm(x),
                 Arm::Atom(q) if &**q == "Numeric" => self.cfg.rules.bool_into_numeric && matches!(x, Arm::Atom(p) if &**p == "Bool"),
                 _ => false,
-            },
-        }
-    }
-
-    /// Whether some arm of `v` is `on`, or took it in. A receiver that grows
-    /// from `on` to an arm above it still runs the methods `on` had, so a
-    /// case read by `on` alone would be lost by which arm came first (Lean:
-    /// `Uncased.lost_case`, `Uncased.above_mono`).
-    fn stands_over(&mut self, v: &Val, on: &Arm) -> bool {
-        v.arms.contains(on) || v.arms.iter().any(|a| self.name_under(on, a))
+            }
     }
 
     /// The container of anything a bare atom spells: `HashRef` the hash with
@@ -4240,8 +4094,8 @@ impl Core {
     }
 
     /// The one shape two shapes make, by the language's rules
-    /// (`LangRules`). An object and a string are never asked about here:
-    /// `insert_named` finds what they join.
+    /// (`LangRules`). An object and a string are never asked about here
+    /// (`stands_alone`).
     fn precise(&mut self, a: &Arm, b: &Arm) -> Option<Arm> {
         use Arm::*;
         if a == b {
@@ -4375,7 +4229,7 @@ impl Core {
     /// (`%{"Foo::"}`), whose contents are out of sight.
     fn any_container(&mut self, v: &Val, st: &Step) -> Option<(Arm, Val)> {
         let (hash, unnamed): (bool, fn(&mut Self, &Arm) -> bool) = match st {
-            Step::P(PStep::Deref(hash)) => (*hash, |core, a| core.class_of(a).is_some() || core.names_a_variable(a)),
+            Step::P(PStep::Deref(hash)) => (*hash, |core, a| core.object_of(a).is_some() || core.names_a_variable(a)),
             Step::P(PStep::Values | PStep::Tail(_)) => (false, |_, _| false),
             _ => return None,
         };
@@ -4545,7 +4399,7 @@ impl Core {
             if v.top {
                 return (v.clone(), vec![]);
             }
-            let rest = Val { arms: v.arms.kept(|a| self.class_of(a).is_none()), ..v.clone() };
+            let rest = Val { arms: v.arms.kept(|a| self.object_of(a).is_none()), ..v.clone() };
             return (self.norm(rest), vec![]);
         }
         if let PStep::Admits(needs) = ps {
@@ -4784,7 +4638,7 @@ impl Core {
         let mut arms = Vec::new();
         for a in &v.arms {
             let made = match a {
-                Arm::Class(c) => Some((vec![Made::Class(c.to_string())], false)),
+                Arm::Class(c) => Some((vec![Made::Class(c.named(Name::to_string))], false)),
                 Arm::Atom(x) => self.opaque.get(&**x).and_then(Option::as_ref).and_then(|value| self.cfg.engine.new_object(value)),
                 _ => None,
             };
@@ -4805,7 +4659,7 @@ impl Core {
 
     fn made_arm(&mut self, made: Made) -> Arm {
         match made {
-            Made::Class(c) => Arm::Class(c.as_str().into()),
+            Made::Class(c) => Arm::Class(c.named(|c| Name::from(c))),
             Made::Whole(o) => {
                 self.keep_opaque(&o);
                 Arm::Atom(o.text.as_str().into())
@@ -5456,7 +5310,7 @@ impl Core {
                 Arm::seq(1, vec![Slot { n }], 0)
             }
             Arm::Class(c) => {
-                let n = self.class(c);
+                let n = self.object(&c.named(Name::to_string));
                 Arm::seq(1, vec![Slot { n }], 0)
             }
         }
@@ -6582,14 +6436,7 @@ impl Core {
                 arms.extend(seqs.into_iter().map(|(slots, rest)| Arm::seq(form, slots, rest)));
             }
         }
-        // a class takes in the strings that name it and the classes below it
-        let classes = v.arms.iter().filter(|a| self.class_of(a).is_some()).count();
-        let named = if self.cfg.rules.class_name_is_class && classes > 0 { v.arms.iter().filter(|a| self.names_class(a).is_some()).count() } else { 0 };
         let (tags, mut others): (Vec<Arm>, Vec<Arm>) = v.arms.iter().filter(|a| !matches!(a, Arm::Seq { .. })).cloned().partition(|a| self.is_tag(a));
-        let tags_go = named > 0 && named == tags.len();
-        if super::order::cut_early(kinds, classes + tags_go as usize, self.cfg.width_cap) || (tags.len() > self.cfg.width_cap && tags.len() - named <= self.cfg.width_cap) {
-            self.stats.cut_early += 1;
-        }
         // strings go the lists' way: the one form above them
         if tags.len() > self.cfg.width_cap {
             let string = Arm::Atom("String".into());
@@ -6603,7 +6450,11 @@ impl Core {
         } else {
             others.extend(tags);
         }
-        if kinds > self.cfg.width_cap {
+        // every class met counts, one another covers too: what is covered is
+        // the class order's to say, and leaving those out of the count makes
+        // the answer hang on which join met them (Lean: `cap_drop_wrong`)
+        let objects = v.arms.iter().filter(|a| self.object_of(a).is_some()).count();
+        if kinds > self.cfg.width_cap || objects > self.cfg.object_cap() {
             self.stats.widened_top += 1;
             if let Some(log) = &mut self.widen_log {
                 let step = Widened::Top(v.arms.to_vec());

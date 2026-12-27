@@ -130,7 +130,7 @@ fn types_standard_instanceof_constraint_typing_still_works() {
     // Accessor `x` must return Foo (constraint-projection)
     assert_eq!(
         analysis.sub_return_type_at_arity("x", Some(0)),
-        Some(InferredType::ClassName("Foo".to_string())),
+        Some(InferredType::ClassName("Foo".into())),
         "InstanceOf['Foo'] isa must give the accessor a Foo return type",
     );
     // No unresolved-function diagnostics for Str, Int, InstanceOf

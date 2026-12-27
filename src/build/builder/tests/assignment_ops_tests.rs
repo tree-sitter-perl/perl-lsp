@@ -17,7 +17,7 @@ fn class(t: Option<InferredType>) -> Option<String> {
 fn class_type(n: &str) -> InferredType {
     match n {
         "Numeric" => InferredType::Numeric,
-        n => InferredType::ClassName(n.into()),
+        n => InferredType::ClassName(ObjectOf::exactly(n)),
     }
 }
 
@@ -45,7 +45,7 @@ fn an_assignment_is_worth_the_value_it_stores() {
         "my $self = shift; return $self->{k} ||= Bar->new;",
         "my $self = shift; my $o = $self->{k} //= Bar->new; return $o;",
     ] {
-        assert_eq!(returns(body), Some(InferredType::Open(Box::new(InferredType::ClassName("Bar".into())))), "{body}");
+        assert_eq!(returns(body), Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("Bar"))))), "{body}");
     }
     // `cache` answers `{}`, and a key a closed hash lacks reads absent,
     // which `||` and `//` drop, leaving the floor.
@@ -171,15 +171,17 @@ sub g6 { my $x = maybe(1); return unless defined $x; $x ||= Baz->new; return $x 
 1;\n";
     let fa = build_fa(src);
     let ret = |s: &str| fa.sub_return_type_at_arity(s, None);
-    let bar = || InferredType::ClassName("Bar".into());
+    let bar = || InferredType::ClassName(ObjectOf::exactly("Bar"));
     // The implicit read sees the guard's narrowing, and the arms join.
     // Each sub ENDS in its guard `if` with no `else`, which perl
     // compiles to `C && B`: a false guard falls through with C's falsy value,
     // so the return is optional.
     let opt = |t: InferredType| Some(InferredType::Optional(Box::new(t)));
-    assert_eq!(ret("g1"), opt(either("Bar", "Baz")));
+    let bar_or_a_child = InferredType::ClassName("Bar".into());
+    let baz = InferredType::ClassName(ObjectOf::exactly("Baz"));
+    assert_eq!(ret("g1"), opt(InferredType::Union(crate::model::file_analysis::UnionArms::unjoined(vec![bar_or_a_child, baz]))));
     // The RHS reads the narrowed value; the write then ends the region.
-    assert_eq!(ret("g2"), opt(InferredType::ClassName("Baz".into())));
+    assert_eq!(ret("g2"), opt(InferredType::ClassName(ObjectOf::exactly("Baz"))));
     assert_eq!(ret("g3"), opt(InferredType::String));
     // `my $x;` is undef, so `||=` always takes the RHS.
     assert_eq!(ret("g4"), Some(bar()));
@@ -245,11 +247,11 @@ sub c { my $x = maybe(1) || return; $x }\n\
 1;\n";
     let fa = build_fa(src);
     let ret = |s: &str| fa.sub_return_type_at_arity(s, None);
-    let bar = || Some(InferredType::ClassName("Bar".into()));
+    let bar = || Some(InferredType::ClassName(ObjectOf::exactly("Bar")));
     assert!(!ret("a").is_some_and(|t| t.is_undef()), "{:?}", ret("a"));
     assert_eq!(ret("b"), bar());
     // `c` also returns from the bare `return`.
-    assert_eq!(ret("c"), Some(InferredType::Optional(Box::new(InferredType::ClassName("Bar".into())))));
+    assert_eq!(ret("c"), Some(InferredType::Optional(Box::new(InferredType::ClassName(ObjectOf::exactly("Bar"))))));
 }
 
 // Every declarator names its variable through the CST, so `state` and
@@ -296,7 +298,7 @@ fn a_call_returning_undef_is_an_undef_arm() {
     let probe = |body: &str| {
         build_fa(&format!("{pre}sub probe {{ {body} }}\n1;\n")).sub_return_type_at_arity("probe", None)
     };
-    let maybe_foo = Some(InferredType::Optional(Box::new(InferredType::ClassName("Foo".into()))));
+    let maybe_foo = Some(InferredType::Optional(Box::new(InferredType::ClassName(ObjectOf::exactly("Foo")))));
     assert_eq!(probe("my ($c) = @_; return err() unless $c; return Foo->new;"), maybe_foo);
     assert_eq!(probe("my ($c) = @_; return $c ? err() : Foo->new;"), maybe_foo);
     assert_eq!(probe("my ($c) = @_; return err() unless $c; return err();"), Some(InferredType::Undef));
@@ -345,18 +347,18 @@ fn a_reset_operator_writes_what_assigning_undef_writes() {
     // nobody follows, so the key is what it held, or a value nothing names.
     assert_eq!(
         returns("my $h = {}; $h->{k} = Bar->new; my $r = \\$h->{k}; return $h->{k};"),
-        Some(InferredType::Open(Box::new(InferredType::ClassName("Bar".into())))),
+        Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("Bar"))))),
     );
     // A reset in a branch may not run, so the key is what it held, or a
     // value nothing names; a delete there takes the key out, so it holds
     // what it held, if it is still there.
     assert_eq!(
         returns("my $h = {}; $h->{k} = Bar->new; undef $h->{k} if $_[0]; return $h->{k};"),
-        Some(InferredType::Open(Box::new(InferredType::ClassName("Bar".into())))),
+        Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("Bar"))))),
     );
     assert_eq!(
         returns("my $h = {}; $h->{k} = Bar->new; delete $h->{k} if $_[0]; return $h->{k};"),
-        Some(InferredType::Hopefully(Box::new(InferredType::ClassName("Bar".into())))),
+        Some(InferredType::Hopefully(Box::new(InferredType::ClassName(ObjectOf::exactly("Bar"))))),
     );
 }
 
@@ -365,9 +367,9 @@ fn a_reset_operator_writes_what_assigning_undef_writes() {
 #[test]
 fn a_key_handed_to_a_sub_is_written_only_by_a_sub_that_writes_its_arguments() {
     let keeps = "sub keep { my ($v) = @_; return 1 } my %h; $h{k} = Bar->new; keep($h{k}); return $h{k};";
-    assert_eq!(returns(keeps), Some(InferredType::ClassName("Bar".into())), "{keeps}");
+    assert_eq!(returns(keeps), Some(InferredType::ClassName(ObjectOf::exactly("Bar"))), "{keeps}");
     let puts = "sub put { $_[0] = 1; return } my %h; $h{k} = Bar->new; put($h{k}); return $h{k};";
-    assert_eq!(returns(puts), Some(InferredType::Open(Box::new(InferredType::ClassName("Bar".into())))), "{puts}");
+    assert_eq!(returns(puts), Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("Bar"))))), "{puts}");
 }
 
 #[test]
@@ -529,9 +531,9 @@ fn a_call_on_the_right_side_runs_before_its_store() {
     // The store lands after the call it stores, in a nested block as well.
     let nested = format!("{pre} my $x; if (1) {{ keep(\\$x); $x = 1; keep(1); $x = Bar->new; return $x; }} return;");
     // `Bar` or the bare `return`'s undef, with no `…`.
-    assert_eq!(returns(&nested), Some(InferredType::Optional(Box::new(InferredType::ClassName("Bar".into())))), "{nested}");
+    assert_eq!(returns(&nested), Some(InferredType::Optional(Box::new(InferredType::ClassName(ObjectOf::exactly("Bar"))))), "{nested}");
     let package = format!("{pre} our $G; keep(1); $G = Bar->new; return $G;");
-    assert_eq!(returns(&package), Some(InferredType::ClassName("Bar".into())), "{package}");
+    assert_eq!(returns(&package), Some(InferredType::ClassName(ObjectOf::exactly("Bar"))), "{package}");
 }
 
 // A slot's right side is put off until a read opens it, and a later write
@@ -583,10 +585,10 @@ fn a_logical_assignment_narrows_its_target_on_its_right() {
         let src = format!("{PRELUDE}sub probe {{\nmy $s = $_[0] ? Bar->new : undef;\n$s {op}\n$s;\n}}\n");
         build_fa(&src).inferred_type_via_bag("$s", Point::new(7, 0))
     };
-    assert_eq!(at_read("&&="), Some(class_type("Bar")));
+    assert_eq!(at_read("&&="), Some(InferredType::ClassName(ObjectOf::exactly("Bar"))));
     // A class may overload truth, so a failed test proves nothing of `Bar`.
     assert_eq!(at_read("||="), Some(InferredType::Optional(Box::new(class_type("Bar")))));
-    assert_eq!(at_read("="), Some(InferredType::Optional(Box::new(class_type("Bar")))));
+    assert_eq!(at_read("="), Some(InferredType::Optional(Box::new(InferredType::ClassName(ObjectOf::exactly("Bar"))))));
 }
 
 /// A `shift` that may not run doesn't move the arity a later guard tests.

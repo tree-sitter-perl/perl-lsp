@@ -570,7 +570,7 @@ fn test_implicit_self_type_inference() {
     let inferred = fa.inferred_type_via_bag("$self", Point::new(4, 8));
     assert!(inferred.is_some(), "$self type should be inferred");
     match inferred.unwrap() {
-        InferredType::ClassName(name) => assert_eq!(name, "Point"),
+        InferredType::ClassName(name) => assert_eq!(name.class, "Point"),
         InferredType::FirstParam { package } => assert_eq!(package, "Point"),
         other => panic!("expected ClassName or FirstParam, got {:?}", other),
     }
@@ -599,7 +599,7 @@ fn test_invocant_class_survives_nested_hash_access() {
     // after the `$self->{flag}` read on the previous line.
     let inferred = fa.inferred_type_via_bag("$self", Point::new(7, 8));
     match inferred {
-        Some(InferredType::ClassName(name)) => assert_eq!(name, "Widget"),
+        Some(InferredType::ClassName(name)) => assert_eq!(name.class, "Widget"),
         Some(InferredType::FirstParam { package }) => assert_eq!(package, "Widget"),
         other => panic!("expected Widget class identity, got {:?}", other),
     }
@@ -621,7 +621,7 @@ fn test_invocant_class_survives_nested_hash_access_use_base() {
     let fa = build_fa(source);
     let inferred = fa.inferred_type_via_bag("$self", Point::new(6, 8));
     match inferred {
-        Some(InferredType::ClassName(name)) => assert_eq!(name, "Bug"),
+        Some(InferredType::ClassName(name)) => assert_eq!(name.class, "Bug"),
         Some(InferredType::FirstParam { package }) => assert_eq!(package, "Bug"),
         other => panic!("expected Bug class identity, got {:?}", other),
     }
@@ -896,7 +896,7 @@ fn test_hash_element_extracted_to_scalar_is_not_container_class() {
 
     let ty = fa.inferred_type_via_bag("$h", probe);
     assert!(
-        !matches!(ty, Some(InferredType::ClassName(ref c)) if c == "Foo"),
+        !matches!(ty, Some(InferredType::ClassName(ref c)) if c.class == "Foo"),
         "$h must NOT be typed as the container's class Foo; got {:?}",
         ty
     );

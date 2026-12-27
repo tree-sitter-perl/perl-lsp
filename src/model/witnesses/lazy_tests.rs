@@ -57,7 +57,7 @@ fn a_held_store_reads_each_query_its_own_term() {
     for row in [1, 2] {
         spelling_opens();
         let written = hash(lazy(row));
-        let joined = match store.join(&[&written, &InferredType::Undef], &order, usize::MAX) {
+        let joined = match store.join(&[&written, &InferredType::Undef], usize::MAX) {
             Joined::Value(v) => v,
             _ => panic!("the store holds both"),
         };
@@ -83,7 +83,7 @@ fn a_store_counts_the_lists_its_memo_keeps() {
     let mut store = ValueStore::<EngineKinds>::new(cfg);
     let before = store.held();
     let keys = 1000;
-    let Joined::Value(_) = store.join(&[&wide_hash(0, keys), &InferredType::Undef], &order, usize::MAX) else { panic!("the store holds both") };
+    let Joined::Value(_) = store.join(&[&wide_hash(0, keys), &InferredType::Undef], usize::MAX) else { panic!("the store holds both") };
     let list = keys * std::mem::size_of::<(String, Option<Held>)>();
     assert!(store.held() - before >= list as u64, "held {} of a {list}-byte list", store.held() - before);
 }

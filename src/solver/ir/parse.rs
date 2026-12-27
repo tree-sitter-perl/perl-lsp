@@ -97,7 +97,7 @@ fn write_step(v: &Value) -> Option<Option<Step>> {
 
 fn guard(v: &Value) -> Result<Guard, String> {
     if let Some(c) = v.get("isa").and_then(|c| c.as_str()) {
-        return Ok(Guard::Isa(c.to_string()));
+        return Ok(Guard::Is(c.into()));
     }
     if let Some(c) = v.get("atom").and_then(|c| c.as_str()) {
         return Ok(Guard::Atom(c.to_string()));
@@ -298,7 +298,7 @@ impl Parser<'_> {
                 // Case-split over the classes the static graph names for the
                 // method: each arm resolves once the receiver is known.
                 match self.members.by_method.get(&method) {
-                    Some(cands) if !cands.is_empty() => join(cands.iter().map(|(c, u)| Rc::new(Term::When(recv.clone(), Guard::Isa(c.clone()), x(*u)))).collect()),
+                    Some(cands) if !cands.is_empty() => join(cands.iter().map(|(c, u)| Rc::new(Term::When(recv.clone(), Guard::Is(c.as_str().into()), x(*u)))).collect()),
                     // no unknown answers it here
                     _ => val(self.store.unknown),
                 }
@@ -450,6 +450,7 @@ fn proj_step(v: &Value) -> PStep {
         Some("Values") => PStep::Values,
         Some("Defined") => PStep::Defined,
         Some("Constructed") => PStep::Constructed,
+        Some("Invocant") => PStep::Invocant,
         Some("Named") => PStep::Named,
         _ => PStep::Other(v.to_string()),
     }
