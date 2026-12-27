@@ -406,22 +406,10 @@ enum Part {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Step {
-    Key(String),
-    Index(i64),
-    Elem,
-    AnyKey,
-    Deref,
-    /// A read by place (IR v1, which the recorded systems are in): a key,
-    /// else the rest's value.
-    EKey(String),
     /// What the hashes among the base's arms hold under a key, else their
     /// rest's value: what a write below the key goes by. It goes into a hash
     /// alone, so no other arm, and no open part, says anything here.
     UnderKey(String),
-    ERestKey,
-    ERestValue,
-    /// A list slot of one form at a place in its layout.
-    ESlot(u8, SlotAt),
     /// A hop of an engine write (`dispatch.rs::WriteKey`, IR `extend`); a
     /// path holding one is laid by `write_val`.
     W(Hop),
@@ -450,10 +438,8 @@ impl Step {
     /// built from the base: off top such a read may answer absent.
     pub(super) fn reads_part(&self) -> bool {
         match self {
-            Step::Key(_) | Step::Index(_) | Step::Elem | Step::AnyKey => true,
-            Step::EKey(_) | Step::UnderKey(_) | Step::ERestKey | Step::ERestValue | Step::ESlot(..) => true,
-            Step::P(PStep::HashKey(_) | PStep::ArrayIndex(_) | PStep::Element | PStep::ListElement { .. } | PStep::Slot(_)) => true,
-            Step::Deref | Step::W(_) | Step::Refs | Step::Single | Step::P(PStep::Deref(_) | PStep::Values | PStep::Tail(_) | PStep::Defined | PStep::Unblessed | PStep::Stored | PStep::Present | PStep::Admits(_) | PStep::Refuses(_) | PStep::Referring | PStep::Scalar(_) | PStep::Reference(_) | PStep::Constructed | PStep::Invocant | PStep::RefTag(_) | PStep::List(_) | PStep::Entries(..) | PStep::Every(_) | PStep::Named | PStep::Other(_)) => false,
+            Step::UnderKey(_) | Step::P(PStep::HashKey(_) | PStep::ArrayIndex(_) | PStep::Element | PStep::ListElement { .. } | PStep::Slot(_)) => true,
+            Step::W(_) | Step::Refs | Step::Single | Step::P(PStep::Deref(_) | PStep::Values | PStep::Tail(_) | PStep::Defined | PStep::Unblessed | PStep::Stored | PStep::Present | PStep::Admits(_) | PStep::Refuses(_) | PStep::Referring | PStep::Scalar(_) | PStep::Reference(_) | PStep::Constructed | PStep::Invocant | PStep::RefTag(_) | PStep::List(_) | PStep::Entries(..) | PStep::Every(_) | PStep::Named | PStep::Other(_)) => false,
         }
     }
 
@@ -462,7 +448,7 @@ impl Step {
     /// hash's form, rest and entry for that key (`read_val`, `project_val`).
     fn key_read(&self) -> Option<&str> {
         match self {
-            Step::Key(k) | Step::EKey(k) | Step::UnderKey(k) | Step::P(PStep::HashKey(k)) => Some(k),
+            Step::UnderKey(k) | Step::P(PStep::HashKey(k)) => Some(k),
             _ => None,
         }
     }
@@ -708,24 +694,6 @@ pub enum Hop {
     Remove,
     /// `replaces: true` (an assignment, undef): last on the path
     Replaces,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum SlotAt {
-    Prefix(u32),
-    Rest { at: u32, of: u32 },
-}
-
-/// `list_reads.rs::slot_at`: the slots a read at `at` gives in a list of
-/// this layout (a place that no longer stands alone reads every slot it
-/// may have merged into).
-pub fn slot_at<X: Clone>(slots: &[X], rest: u32, at: SlotAt) -> Vec<X> {
-    let (p, r) = slots.split_at(slots.len() - rest as usize);
-    match at {
-        SlotAt::Prefix(i) => p.get(i as usize).map_or_else(|| r.to_vec(), |h| vec![h.clone()]),
-        SlotAt::Rest { at, of } if r.len() == of as usize => vec![r[at as usize].clone()],
-        SlotAt::Rest { .. } => r.to_vec(),
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -2909,11 +2877,9 @@ impl Core {
         let idx = |i: i64| i.unsigned_abs() as usize + 1;
         match st {
             Step::W(Hop::Keys(ks)) => ks.iter().for_each(|k| self.note_key(k)),
-            Step::Key(k) | Step::EKey(k) | Step::UnderKey(k) | Step::W(Hop::Hash(k) | Hop::Default(k)) | Step::P(PStep::HashKey(k)) => self.note_key(k),
-            Step::Index(i) | Step::W(Hop::Index(i)) | Step::P(PStep::ArrayIndex(i)) => self.note_len(idx(*i)),
+            Step::UnderKey(k) | Step::W(Hop::Hash(k) | Hop::Default(k)) | Step::P(PStep::HashKey(k)) => self.note_key(k),
+            Step::W(Hop::Index(i)) | Step::P(PStep::ArrayIndex(i)) => self.note_len(idx(*i)),
             Step::P(PStep::Slot(k) | PStep::Tail(k)) => self.note_len(*k as usize + 1),
-            Step::ESlot(_, SlotAt::Prefix(i)) => self.note_len(*i as usize + 1),
-            Step::ESlot(_, SlotAt::Rest { of, .. }) => self.note_len(*of as usize),
             _ => {}
         }
     }
@@ -4224,114 +4190,13 @@ impl Core {
         if st.reads_part() && (v.open || (!of_a_list && v.arms.iter().any(|a| self.is_object(a)))) {
             out.hope();
         }
-        if let Step::P(ps) = st {
-            let (pv, ns) = self.project_val(v, ps, base);
-            if !out.absent {
-                return (pv, ns);
-            }
-            let (hv, _) = out.done(self);
-            return (self.join_all(pv, &[hv]), ns);
+        let Step::P(ps) = st else { unreachable!("{st:?} is laid by write_val") };
+        let (pv, ns) = self.project_val(v, ps, base);
+        if !out.absent {
+            return (pv, ns);
         }
-        // a key or index read off undef is undef, as Perl reads it; off a
-        // value that may be absent, the absent case stays absent (hope)
-        if matches!(st, Step::Key(_) | Step::Index(_) | Step::AnyKey | Step::EKey(_) | Step::ERestValue | Step::ESlot(..)) {
-            if v.abs.undef() {
-                out.undef();
-            }
-            if v.abs.absent() {
-                out.hope();
-            }
-        }
-        // The engine's Read::of: per arm, through Open/Optional/Hopefully,
-        // an arm that lacks the part adds nothing. The open part reads open:
-        // it stands above undef, whose read is undef (L6), so a read must
-        // answer above that.
-        if matches!(st, Step::EKey(_) | Step::ERestKey | Step::ERestValue | Step::ESlot(..)) {
-            if v.open {
-                out.unknown();
-            }
-            for a in &self.part_arms(v, matches!(st, Step::EKey(_) | Step::ERestKey | Step::ERestValue)) {
-                match (a, st) {
-                    (Arm::Hash { keys, rest, .. }, Step::EKey(k)) => match key_at(keys, k) {
-                        Some((_, s)) => out.slot(*s),
-                        None => {
-                            if let Some((_, r)) = rest {
-                                out.slot(*r)
-                            }
-                        }
-                    },
-                    (Arm::Hash { rest: Some((k, _)), .. }, Step::ERestKey) => {
-                        let k = self.key_read(k.n);
-                        out.slot(Slot { n: k })
-                    }
-                    (Arm::Hash { rest: Some((_, r)), .. }, Step::ERestValue) => out.slot(*r),
-                    (Arm::Seq { form, slots, rest, .. }, Step::ESlot(f, at)) if form == f => {
-                        for s in slot_at(slots, *rest, *at) {
-                            out.slot(s);
-                        }
-                    }
-                    (a, Step::EKey(_) | Step::ERestKey | Step::ERestValue) if self.is_object(a) => out.unknown(),
-                    // an object may be a blessed list
-                    (a, Step::ESlot(0, _)) if self.is_object(a) => out.unknown(),
-                    _ => {}
-                }
-            }
-            return out.done(self);
-        }
-        if v.open {
-            out.unknown();
-        }
-        for a in &self.part_arms(v, matches!(st, Step::Key(_) | Step::AnyKey)) {
-            match (a, st) {
-                (Arm::Hash { keys, rest, .. }, Step::Key(k)) => match key_at(keys, k) {
-                    Some((_, s)) => out.slot(*s),
-                    None => match rest {
-                        Some((_, r)) => {
-                            out.slot(*r);
-                            out.hope()
-                        }
-                        None => out.hope(),
-                    },
-                },
-                (Arm::Hash { keys, rest, .. }, Step::AnyKey) => {
-                    for (_, s) in keys {
-                        out.slot(*s);
-                    }
-                    // a computed key may name no key of the hash: missing reads absent
-                    match rest {
-                        Some((_, r)) => {
-                            out.slot(*r);
-                            out.hope()
-                        }
-                        None => out.hope(),
-                    }
-                }
-                (Arm::Seq { slots, rest, .. }, Step::Index(i)) => {
-                    // past the end, or past where the list may end
-                    if !stands(slots.len(), *rest, *i) {
-                        out.hope();
-                    }
-                    for s in reached(slots.len(), *rest, *i) {
-                        out.slot(slots[s]);
-                    }
-                }
-                (Arm::Seq { slots, rest, .. }, Step::Elem) => {
-                    for s in slots {
-                        out.slot(*s);
-                        if *rest > 0 {
-                            out.hope();
-                        }
-                    }
-                }
-                (Arm::Hash { form: 0, keys, rest }, Step::Deref) => out.arm(Arm::Hash { form: 1, keys: keys.clone(), rest: *rest }),
-                (Arm::Seq { form: 0, slots, rest, .. }, Step::Deref) => out.arm(Arm::seq(1, slots.clone(), *rest)),
-                // Reads a drill cannot open answer what nothing names.
-                (a, _) if self.is_object(a) => out.unknown(),
-                // A drill that dies on the arm adds nothing.
-                _ => {}
-            }
-        }
-        out.done(self)
+        let (hv, _) = out.done(self);
+        (self.join_all(pv, &[hv]), ns)
     }
 
     /// The engine's projection (`registry.rs`, the `Projected` arm): per
@@ -7260,7 +7125,7 @@ mod sites_tests {
 
     #[test]
     fn the_counts_follow_what_hops_of_gives() {
-        for (p, hops) in [(path(0, false), 0), (path(1, true), 1), (path(4, false), 4), (vec![Step::Deref, Step::Elem], 2)] {
+        for (p, hops) in [(path(0, false), 0), (path(1, true), 1), (path(4, false), 4)] {
             assert_eq!(hop_count(&p), hops);
             assert_eq!(hops_of(&p).0.len(), hops);
         }
