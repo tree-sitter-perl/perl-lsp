@@ -157,10 +157,11 @@ mod tests {
             .collect()
     }
 
-    /// Cost: the join, and a cell for each of its two slots, for any number
-    /// of lists. A cell for each prefix would be two more a list.
+    /// Cost: of the lists, and of each of the two slots, a part for about
+    /// every eight members (`Core::part`) and what the lists of a part join to
+    /// at each slot: about one cell a list. A cell for each prefix would be two.
     #[test]
-    fn a_join_of_n_lists_makes_a_cell_a_slot() {
+    fn a_join_of_n_lists_makes_a_cell_a_list() {
         let mut s = Store::new(&NoRules);
         let names: Vec<[String; 2]> = (0..64).map(|i| [format!("A{i}"), format!("B{i}")]).collect();
         let pairs: Vec<[&str; 2]> = names.iter().map(|[a, b]| [a.as_str(), b.as_str()]).collect();
@@ -170,7 +171,7 @@ mod tests {
         let before = s.len();
         s.join(&of);
         s.settle();
-        assert_eq!(s.len() - before, 3);
+        assert_eq!(s.len() - before, 71);
     }
 
     /// Lists of different layouts, one of them open: the positions every one

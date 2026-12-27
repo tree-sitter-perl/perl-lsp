@@ -139,7 +139,7 @@ impl<K: Kinds> ValueStore<K> {
         let kept = Kept { value: v.clone(), budget, names: names.clone() };
         let holds = |k: &Kept<K>| {
             use std::mem::size_of;
-            (size_of::<(N, Kept<K>)>() + size_of_val(&k.names[..]) + k.value.as_ref().map_or(0, held_size) * size_of::<Value<K>>()) as u64
+            (size_of::<(N, Kept<K>)>() + size_of_val(&k.names[..]) + held_size(&k.value) * size_of::<Value<K>>()) as u64
         };
         self.read_bytes = self.read_bytes.saturating_add(holds(&kept));
         if let Some(old) = self.read.insert(n, kept) {
@@ -454,10 +454,10 @@ pub fn join_traced<K: Kinds>(values: &[&Value<K>], order: &dyn crate::solver::or
 }
 
 /// What a value store's question charges its query: the nodes it was
-/// handed and the nodes it answered, a shared list once, so a memo hit
-/// and a cold run charge alike.
+/// handed and the nodes it answered, a list once however many of them hold
+/// it, so a memo hit and a cold run charge alike.
 pub fn charge<K: Kinds>(inputs: &[&Value<K>], answer: Option<&Value<K>>) {
-    let work = inputs.iter().map(|v| held_size(*v) as u64).sum::<u64>() + answer.map_or(0, |v| held_size(v) as u64);
+    let work = held_size(inputs.iter().copied().chain(answer)) as u64;
     crate::util::query_budget::charge(crate::util::query_budget::Cost { work, bytes: 0 });
 }
 

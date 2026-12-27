@@ -163,4 +163,10 @@ SlotElements	--check	focus.asked_size
 SlotElements	--check	work.steps
 ElementsPhp	--equiv-dump	focus.asked_size
 ElementsPhp	--equiv-dump	work.steps
+LoopedKeys	--check	work.steps
+LoopedKeys	--check	work.bytes
+PassedKeys	--check	work.steps
+PassedKeys	--check	work.bytes
+MethodKeys	--check	work.steps
+MethodKeys	--check	work.bytes
 FieldReads	--check	work.steps

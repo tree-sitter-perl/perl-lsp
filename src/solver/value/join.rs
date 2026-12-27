@@ -239,9 +239,7 @@ impl<K: Kinds> v::SharedKeys<K> {
             keys.sort_by(|x, y| key_order(&x.0, &y.0));
         }
         for (_, v) in &mut keys {
-            if v.as_ref().is_some_and(untyped) {
-                *v = None;
-            }
+            *v = v.take().and_then(typed_part);
         }
         debug_assert!(keys.windows(2).all(|w| w[0].0 != w[1].0), "a key named twice");
         v::SharedKeys::new(keys)
@@ -1708,6 +1706,12 @@ pub(super) fn one_list<K: Kinds>(lists: Vec<v::Seq<K>>, order: &dyn TypeOrder) -
 
 /// A slot proven present that holds a value nothing names: what a key
 /// with no value says.
+/// What a key holds, spelled the one way: a proven key holding a value
+/// nothing names is a key nothing types.
+pub(super) fn typed_part<K: Kinds>(slot: v::Held<K>) -> Option<v::Held<K>> {
+    (!untyped(&slot)).then_some(slot)
+}
+
 fn untyped<K: Kinds>(slot: &v::Held<K>) -> bool {
     !slot.is_hoped() && *slot.term() == Value::Unknown
 }
@@ -2022,7 +2026,7 @@ impl<K: Kinds> Value<K> {
 
     /// Nodes this value holds, a shared list counted once.
     pub fn held_nodes(&self) -> usize {
-        super::lower::held_size(self)
+        super::lower::held_size([self])
     }
 
     fn any_node_in(

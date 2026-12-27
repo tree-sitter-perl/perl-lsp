@@ -516,8 +516,11 @@ asker's budget.
   (`cut_under`) and served to the next fresh ask under the same budgets, so
   in that case where a query is cut does turn on which query filled the
   memo, and in the sweep tier on which worker filled it first. The bound it
-  meets: never less than the cold walk, and at most the stored walks of the
-  questions handed over. No real query measured comes near the 32M default
+  meets: at most the stored walks of the questions handed over, and never
+  less than the cold walk, except after a query that was cut: what a cut walk
+  of a cycle filed whole can be charged a few units less (3,522 for a query
+  of 3,531 alone), so a budget between the two finishes it, with the answer
+  an unbounded one gives. No real query measured comes near the 32M default
   even overcharged (ResultSet's largest query walks 95K cold and no query
   there is charged more than 13x its cold walk, so none passes about 1.3M),
   so at the defaults this moves no cut. Measured 2026-12-10, taking a
