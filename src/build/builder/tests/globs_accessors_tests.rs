@@ -237,6 +237,13 @@ fn glob_qualified_name_installs_tail() {
 }
 
 #[test]
+fn a_glob_named_with_the_package_token_installs_in_that_package() {
+    let fa = build_fa("package G::H;\n*{__PACKAGE__ . '::cat'} = sub { 1 };\n");
+    let cat = fa.symbols().named("cat").next().expect("installed");
+    assert_eq!(cat.package.as_deref(), Some("G::H"));
+}
+
+#[test]
 fn glob_loop_over_qw() {
     let src = "for my $m (qw/red green blue/) {\n  no strict 'refs';\n  *$m = sub { 1 };\n}\n";
     let fa = build_fa(src);
