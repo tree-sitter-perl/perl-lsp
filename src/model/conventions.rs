@@ -877,6 +877,12 @@ pub fn is_instance_test_name(name: &str) -> bool {
 
 pub const INSTANCE_TESTS: [&str; 2] = ["isa", "DOES"];
 
+/// The methods every class has that only ask about their invocant: a call of
+/// one writes nothing, neither what it was handed nor a package variable.
+pub fn is_class_question_name(name: &str) -> bool {
+    is_instance_test_name(name) || name == "can"
+}
+
 /// The class every class inherits from without saying so: `isa` it holds of
 /// any object, whatever its class.
 pub fn is_universal_class(name: &str) -> bool {
