@@ -75,8 +75,7 @@
 ; The constructor is declared at the class's name, which writes it.
 ; TODO(dataclass-framework-family): attrs (`@attr.s`, `@define`) and
 ; pydantic (`BaseModel`) build the same constructor; they are frameworks,
-; so their vocabulary is a plugin's data document once pack plugins land
-; (owner: frameworks epic, after 0.11).
+; so their vocabulary is a plugin's data document once pack plugins land.
 ((decorated_definition
    (decorator [(identifier) @_gen
                (attribute attribute: (identifier) @_gen)
@@ -104,7 +103,6 @@
 ; TODO(dataclass-inherited-fields): a dataclass subclass's `__init__` also
 ; takes each dataclass ancestor's fields, ancestors first; a construction's
 ; owners should include every ancestor's generated constructor input.
-; Owner: Python pack follow-up.
 ((decorated_definition
    definition: (class_definition
      body: (block
@@ -198,7 +196,7 @@
 ; `except E as e` binds an instance of what it catches, and unbinds the
 ; name once its handler ends.
 ; TODO(except-tuple-binds): `except (E, F) as e` binds an `E | F`; today
-; the name is bound to nothing typed. Owner: Python pack follow-up.
+; the name is bound to nothing typed.
 (except_clause
   value: (as_pattern . [(identifier) (attribute)] @type.annot
     alias: (as_pattern_target (identifier) @flow.target)))

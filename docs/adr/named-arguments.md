@@ -160,7 +160,7 @@ reads: a pack mints no keyed-access refs (`kw['name']`) for it to own.
 TODO(pack-collected-keys): once keyed access lands for packs, a key read
 directly off a callable's `RestNamed`/`Rest` parameter is owned by that
 callable's `Input` and the first read declares it, as
-`bind_collected_keys` does for Perl's `%args`. Owner: the array-types stack.
+`bind_collected_keys` does for Perl's `%args`.
 
 ## A named argument fills no place
 

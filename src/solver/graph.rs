@@ -191,7 +191,7 @@ pub enum Arm {
     /// models: a ref is the site atom, its contents the site's own cell).
     /// Always inhabited; a read opens it to the cell's arms held by
     /// reference, and the printer spells it so, a μ where it meets itself.
-    // TODO(reference-gate) (owner: term-algebra thread): Lean gates the
+    // TODO(reference-gate): Lean gates the
     // location on the container's value where the `\` runs, so a reference
     // to a container no run reaches is nothing; here it is a location.
     // The gate must read the container as it stands before writes that
@@ -4189,7 +4189,7 @@ impl Core {
     /// positions (`$s->{pair} = [1, 'a']; $s->{pair}[0]` is `Numeric|String|…`,
     /// because the read makes the slot an empty list where nothing set it).
     /// Rule: the list a read makes is the empty list, so `$s->{pair}[0]` is
-    /// `Hopefully<Numeric>`. Owner: the solver/engine unification.
+    /// `Hopefully<Numeric>`.
     fn spelled_out(&self, a: &Arm) -> Option<Arm> {
         let any = Slot { n: self.unknown };
         match a {
@@ -5985,8 +5985,7 @@ impl Core {
     // TODO(one-rest-per-map): `$h[$k] = 1; $h['a'] = 1;` in one loop reads
     // `$h['a']` as whatever `$k` stored too. Rule: a map keeps two rests,
     // one for numbers and one for other keys, and a named key joins only the
-    // second. Owner: the solver stack's follow-up, thread "Fix crashes on
-    // black and WordPress".
+    // second.
     fn keys_beside_rest(&mut self, form: u8, mut keys: Keys, rest: Option<(Slot, Slot)>) -> Arm {
         let Some((k, v)) = rest else {
             return Arm::Hash { form, keys, rest };
