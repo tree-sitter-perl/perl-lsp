@@ -1225,12 +1225,11 @@ impl<'a> Builder<'a> {
         let span = node_to_span(node);
         if node.is(Kind::ConditionalExpression) {
             let arm_att = WitnessAttachment::BranchArm(span);
-            let arms = [
-                node.field(Field::Consequent),
-                node.field(Field::Alternative),
-            ];
-            for arm in arms.into_iter().flatten() {
-                self.push_branch_arm(&arm_att, Way::of(arm), arm);
+            let arms = [(node.field(Field::Consequent), true), (node.field(Field::Alternative), false)];
+            for (arm, holds) in arms {
+                let Some(arm) = arm else { continue };
+                let tests = self.length_tests(node, holds);
+                self.push_branch_arm(&arm_att, Way::of(arm), arm, tests);
             }
             // The ternary's value IS the agreed arm type: point its
             // Expr(span) at the BranchArm fold.
@@ -1326,14 +1325,29 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// What the condition of `choice`, coming out as `holds`, says of the
+    /// lists it counts, each read where the condition stands.
+    fn length_tests(&mut self, choice: Node<'a>, holds: bool) -> Vec<crate::model::witnesses::LengthTest> {
+        let Some(cond) = choice.field(Field::Condition) else { return Vec::new() };
+        let tests = super::arity::length_tests(cond, holds, self.source);
+        tests
+            .into_iter()
+            .map(|(array, lengths)| {
+                self.emit_expr_witness(array);
+                (crate::model::witnesses::WitnessAttachment::Expr(node_to_span(array)), lengths)
+            })
+            .collect()
+    }
+
     /// `way` as one of the arms on `of`, a [`WitnessAttachment::BranchArm`].
     /// One with no value of its own (`undef`, `()`, the die path of `eval`)
     /// is marked like a `return undef` arm, so `BranchArmFold` lifts
     /// `{T, undef}` to `Optional<T>`, except that `()` where a list is asked
     /// of the choice, as `asked` stands, gives no values (`tags::UndefArm`).
-    fn push_branch_arm(&mut self, of: &crate::model::witnesses::WitnessAttachment, way: Way<'a>, asked: Node<'a>) {
+    /// It runs only where `tests` hold.
+    fn push_branch_arm(&mut self, of: &crate::model::witnesses::WitnessAttachment, way: Way<'a>, asked: Node<'a>, tests: Vec<crate::model::witnesses::LengthTest>) {
         use crate::model::file_analysis::ListForm;
-        use crate::model::witnesses::{tags, CallDemand, SiteDemand, Witness, WitnessPayload, WitnessSource};
+        use crate::model::witnesses::{tags, CallDemand, CountedArm, SiteDemand, Witness, WitnessPayload, WitnessSource};
         let (source, payload, at) = match way {
             Way::Undef(at, tags::UndefArm::EmptyList) if self.call_demand(asked) == Some(SiteDemand::Is(CallDemand::List)) => {
                 ("branch_arm", StatedType::tuple_of(Vec::new(), ListForm::Values).into(), at)
@@ -1348,6 +1362,10 @@ impl<'a> Builder<'a> {
                 self.emit_expr_witness(arm);
                 ("branch_arm", self.slot_value(arm), arm)
             }
+        };
+        let payload = match tests.is_empty() {
+            true => payload,
+            false => WitnessPayload::Counted(Box::new(CountedArm { tests, arm: payload })),
         };
         self.push_witness(Witness {
             attachment: of.clone(),
@@ -1369,7 +1387,7 @@ impl<'a> Builder<'a> {
         let arm_att = WitnessAttachment::BranchArm(node_to_span(eval));
         if self.bag.for_attachment(&arm_att).is_empty() {
             for way in ways {
-                self.push_branch_arm(&arm_att, way, eval);
+                self.push_branch_arm(&arm_att, way, eval, Vec::new());
             }
         }
         Some(WitnessPayload::Edge(arm_att))

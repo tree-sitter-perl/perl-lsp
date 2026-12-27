@@ -262,11 +262,7 @@ impl FileAnalysis {
         };
         let mut at: Vec<Span> = Vec::new();
         for w in self.witnesses.iter_attachment(&WitnessAttachment::SymbolReturnArm(sym.id)) {
-            let arm = match &w.payload {
-                WitnessPayload::Demanded(d) => &d.arm,
-                p => p,
-            };
-            let (span, gave) = match arm {
+            let (span, gave) = match w.payload.written() {
                 WitnessPayload::Edge(WitnessAttachment::Expr(span)) => (*span, match (self.value_run_on(*span, class, idx), gives) {
                     (Some(t), ContractGives::Undef { .. }) => matches!(t.undefness(), Undefness::Undef | Undefness::MayBeUndef),
                     (Some(t), ContractGives::Arms { arms, .. }) => t.receiver_arms().iter().any(|a| arms.contains(a)),

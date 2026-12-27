@@ -1443,9 +1443,13 @@ impl WitnessReducer for BranchArmFold {
                 None => ReducedValue::None,
             };
         }
+        // Every arm that runs gives `undef`.
+        if typed.is_empty() && untyped_arms == 0 && undef_arms > 0 {
+            return ReducedValue::Type(InferredType::Undef);
+        }
         // Both arms must have contributed — the ≥2 rule guards a single
         // materialized arm from masquerading as agreement.
-        if typed.len() + undef_arms + untyped_arms < 2 || typed.is_empty() && undef_arms == 0 {
+        if typed.is_empty() || typed.len() + undef_arms + untyped_arms < 2 {
             return ReducedValue::None;
         }
         // The arms' join; an `undef` arm makes it `Optional`.

@@ -4351,11 +4351,10 @@ impl ReducerRegistry {
 /// that has one; a plain call's first argument is its first slot whatever
 /// the callee guessed. Past the values the call was counted to pass the
 /// window ends; past a spread nothing measured it goes on, unknown
-/// (`ArgTypes`). A window of another callable, or a call that passes
-/// nothing past what the callee states, is left a `Passed` no reducer answers, so the window reads as it
-/// does with no call: a read past the arguments sits under a guard no read
-/// narrows (`@_ > 1 ? $_[1] : …`), so `undef` there would be a guess. How
-/// many values it holds is `window_length`'s.
+/// (`ArgTypes`). The window of another callable, or of a call that counts
+/// none of what it passes, is left a `Passed` no reducer answers, so it
+/// reads as it does with no call. How many values it holds is
+/// `window_length`'s.
 fn passed_window(
     bag: &WitnessBag,
     q: &ReducerQuery,
@@ -4385,7 +4384,7 @@ fn passed_window(
         return ReturnExpr::Concrete(BagType(passed));
     };
     let past = seq.clone();
-    if past.slots().is_empty() {
+    if past.slots().is_empty() && !q.args().whole() {
         return unresolved();
     }
     let past = if q.args().whole() || !past.is_exact() {
@@ -6641,7 +6640,7 @@ impl ReducerRegistry {
         // the system the object's name was of.
         let ReducedValue::Type(object) = state.read_settled(ReducedValue::Type(object.clone()), q) else { return None };
         match super::solver::engine::may_be_unsolved(&object) {
-            true => Some(mint_aux(object, AuxOp::When { class: owner.to_string(), value: written })),
+            true => Some(mint_aux(object, AuxOp::When { holds: super::Holds::Object(owner.to_string()), value: written })),
             false => may_be(&object, owner).then_some(written),
         }
     }
@@ -7914,6 +7913,7 @@ impl ReducerRegistry {
                     | WitnessPayload::Receives { .. }
                     | WitnessPayload::Parameter(_)
                     | WitnessPayload::Demanded(_)
+                    | WitnessPayload::Counted(_)
                     | WitnessPayload::ScalarOf { .. }
                     | WitnessPayload::KeyedArm { .. }
                     | WitnessPayload::ArgWritten { .. }
@@ -7922,13 +7922,14 @@ impl ReducerRegistry {
         let mut opened: Vec<Option<Witness>> = Vec::with_capacity(if gated { raw.len() } else { 0 });
         let mut dropped = vec![false; if gated { raw.len() } else { 0 }];
         // The calls each witness holds under, where this file does not say
-        // how they end and the run holds what it does not say.
-        let mut waits: Vec<Calls> = vec![Calls::default(); if gated { raw.len() } else { 0 }];
+        // how they end and the run holds what it does not say, and the tests
+        // of a list still being solved.
+        let mut under: Vec<StandsUnder> = vec![StandsUnder::default(); if gated { raw.len() } else { 0 }];
         for (i, w) in raw.iter().enumerate().take_while(|_| gated) {
             let payload = match &w.payload {
                 WitnessPayload::Gated { gates, arm } => match (self.closed_gate(bag, q, state, gates), arm) {
                     (None, Some(a)) => {
-                        waits[i] = waits_of(bag, q, gates, EndsAsk::Ends);
+                        under[i].calls = waits_of(bag, q, gates, EndsAsk::Ends);
                         Some((**a).clone())
                     }
                     // Where the calls may yet not come back, what the other
@@ -7941,7 +7942,7 @@ impl ReducerRegistry {
                 },
                 WitnessPayload::ArgWritten { call, arm } => {
                     let ends = self.expr_ends(bag, q, state, call, EndsAsk::ArgWrites);
-                    waits[i] = waits_of(bag, q, std::slice::from_ref(call), EndsAsk::ArgWrites);
+                    under[i].calls = waits_of(bag, q, std::slice::from_ref(call), EndsAsk::ArgWrites);
                     ends.is_none_or(|e| e.contains(super::types::Ends::WRITES_ARGS)).then(|| (**arm).clone())
                 }
                 WitnessPayload::Where { question, then, otherwise } => {
@@ -7956,6 +7957,19 @@ impl ReducerRegistry {
                     }
                 }
                 WitnessPayload::Demanded(d) => open_demanded(d, q.demand()),
+                WitnessPayload::Counted(c) => {
+                    let mut runs = true;
+                    for (list, lengths) in &c.tests {
+                        let list_q = q.derive(list).at(Some(ReadPoint::position(w.span.start))).with_arity(ArgCount::NoCall).with_demand(None);
+                        // A list nothing types may be of any length.
+                        let ReducedValue::Type(list) = &*self.query_rec(bag, &list_q, state) else { continue };
+                        match super::solver::engine::may_be_unsolved(list) {
+                            true => under[i].tests.push((list.clone(), *lengths)),
+                            false => runs &= list.may_have_length(*lengths),
+                        }
+                    }
+                    runs.then(|| c.arm.clone())
+                }
                 WitnessPayload::ScalarOf { of, reads } => read_as_one_value(&WitnessPayload::Edge(of.clone()), *reads),
                 // An arm on which the key is surely undef never reaches the
                 // region its guard decides.
@@ -8021,7 +8035,7 @@ impl ReducerRegistry {
                 && raw.iter().zip(&dropped).any(|(w, d)| *d && matches!(w.payload, WitnessPayload::ArgWritten { .. }));
         let first = raw.first().copied();
         // Most attachments hold no gated witness; they skip the rebuild.
-        let waits: Vec<Calls> = waits.into_iter().zip(&dropped).filter(|(_, d)| !**d).map(|(w, _)| w).collect();
+        let under: Vec<StandsUnder> = under.into_iter().zip(&dropped).filter(|(_, d)| !**d).map(|(w, _)| w).collect();
         let raw: Vec<&Witness> = if gated {
             raw.iter().enumerate().filter(|(i, _)| !dropped[*i]).map(|(i, w)| opened[i].as_ref().unwrap_or(w)).collect()
         } else {
@@ -8060,11 +8074,11 @@ impl ReducerRegistry {
         let mut recurring: Vec<Recurring> = Vec::new();
         let mut stood = 0;
         for (i, &w) in raw.iter().enumerate() {
-            hold_since(q, &mut out, &mut stood, i.checked_sub(1).and_then(|i| waits.get(i)), i);
+            hold_since(q, &mut out, &mut stood, i.checked_sub(1).and_then(|i| under.get(i)), i);
             if window.edge_is_dead(&raw, w) {
                 continue;
             }
-            let on = waits.get(i).cloned().unwrap_or_default();
+            let on = under.get(i).cloned().unwrap_or_default();
             match &w.payload {
                 // An edge into the effect lane carries how its target ends,
                 // never a type (the `Member{.., Effects}` mirror).
@@ -8567,7 +8581,7 @@ impl ReducerRegistry {
                 _ => out.push(w.clone()),
             }
         }
-        hold_since(q, &mut out, &mut stood, raw.len().checked_sub(1).and_then(|i| waits.get(i)), raw.len());
+        hold_since(q, &mut out, &mut stood, raw.len().checked_sub(1).and_then(|i| under.get(i)), raw.len());
         if !recurring.is_empty() {
             crate::util::stack::with_stack_headroom(|| self.rechase_recurring(bag, q, state, recurring, read, sole_witness, &mut out));
         }
@@ -8711,7 +8725,7 @@ impl ReducerRegistry {
             .iter()
             .map(|r| {
                 let t = self.chase_edge(bag, q, r.w, r.target, read, sole_witness, state);
-                held_if(r.on.clone(), Default::default(), t)
+                r.on.clone().held(t)
             })
             .collect();
         state.low_cut = outer_low.min(state.low_cut);
@@ -11044,7 +11058,7 @@ impl ReducerRegistry {
                     eng::AuxOp::Project(ProjectionStep::Defined(_)) => a.base.without_undef().unwrap_or(InferredType::Never),
                     eng::AuxOp::Project(step) => self.read_step(bag, q, state, a.base.clone(), step).unwrap_or(InferredType::Unknown),
                     eng::AuxOp::Member(read) => self.read_step(bag, q, state, a.base.clone(), &read.step).unwrap_or(InferredType::Unknown),
-                    eng::AuxOp::When { class, value } => match may_be(&a.base, class) {
+                    eng::AuxOp::When { holds, value } => match holds.may_hold(&a.base) {
                         true => value.clone(),
                         false => InferredType::Never,
                     },
@@ -11640,8 +11654,31 @@ struct Recurring<'w> {
     w: &'w Witness,
     target: &'w WitnessAttachment,
     cut: u32,
+    on: StandsUnder,
+}
+
+/// What a witness still stands under once it is opened.
+#[derive(Debug, Clone, Default)]
+struct StandsUnder {
     /// The calls it holds under (`waits_of`).
-    on: Calls,
+    calls: Calls,
+    /// Lists still being solved, each with the lengths it holds for.
+    tests: Vec<(InferredType, crate::model::file_analysis::Lengths)>,
+}
+
+impl StandsUnder {
+    fn is_empty(&self) -> bool {
+        self.calls.is_empty() && self.tests.is_empty()
+    }
+
+    /// `value`, held under these: `None` is a value nothing types.
+    fn held(self, value: Option<InferredType>) -> Option<InferredType> {
+        use super::solver::engine::{mint_aux, AuxOp};
+        let tested = self.tests.into_iter().fold(value, |value, (list, lengths)| {
+            Some(mint_aux(list, AuxOp::When { holds: super::Holds::Length(lengths), value: value.unwrap_or(InferredType::Unknown) }))
+        });
+        held_if(self.calls, Default::default(), tested)
+    }
 }
 
 /// In a run of one key (`IndexReads::residual_of`), the calls of `calls` whose
@@ -11762,31 +11799,37 @@ fn held_under(under: super::solver::engine::Question, back: super::reducers::Pas
     mint_ask(under, None, back, ArgCount::NoCall, no_call, Some(super::solver::engine::outside()), value)
 }
 
-/// Hold what `out` gained since `stood`, from the `i`-th witness, under the
-/// calls `on` that witness waits on: nothing where it waits on none.
-fn hold_since(q: &ReducerQuery, out: &mut [Witness], stood: &mut usize, on: Option<&Calls>, i: usize) {
+/// Hold what `out` gained since `stood`, from the `i`-th witness, `under`
+/// what that witness stands under: nothing where that is nothing.
+fn hold_since(q: &ReducerQuery, out: &mut [Witness], stood: &mut usize, under: Option<&StandsUnder>, i: usize) {
     let from = std::mem::replace(stood, out.len());
-    let Some(on) = on.filter(|on| !on.is_empty()) else { return };
-    let (Some(ctx), Some(reads)) = (q.context, q.context.and_then(|c| c.index.left_open())) else { return };
+    let Some(under) = under.filter(|under| !under.is_empty()) else { return };
+    let open = q.context.and_then(|ctx| Some((ctx, ctx.index.left_open()?)));
+    let hold = |w: &mut Witness, value: Option<InferredType>| {
+        w.payload = WitnessPayload::InferredType(BagType(under.clone().held(value).expect("a held value")));
+    };
     for w in &mut out[from..] {
         match &w.payload {
             WitnessPayload::InferredType(BagType(t)) => {
-                w.payload = WitnessPayload::InferredType(BagType(held_if(on.clone(), Default::default(), Some(t.clone())).expect("a held value")));
+                let t = t.clone();
+                hold(w, Some(t));
             }
             // An arm nothing types: held with no value.
-            WitnessPayload::Fact { family, .. } if family == super::tags::FACT_UNTYPED_ARM => {
-                w.payload = WitnessPayload::InferredType(BagType(held_if(on.clone(), Default::default(), None).expect("a held value")));
-            }
+            WitnessPayload::Fact { family, .. } if family == super::tags::FACT_UNTYPED_ARM => hold(w, None),
+            WitnessPayload::Fact { family, .. } if family == super::tags::FACT_UNDEF_ARM && !under.tests.is_empty() => hold(w, Some(InferredType::Undef)),
+            _ if under.calls.is_empty() => {}
             // What is gated by it is held under what it waits on (`part_waits`).
             WitnessPayload::Effect(_) if matches!(q.attachment, WitnessAttachment::ComesOut(_)) => {}
             WitnessPayload::Effect(e) => {
+                let Some((ctx, reads)) = open else { continue };
                 let of = match q.attachment {
                     WitnessAttachment::SymbolEffects(sid) => sub_name(ctx, *sid),
                     other => format!("{other:?}"),
                 };
-                reads.ends.borrow_mut().extend(Vec::from(on.clone()).into_iter().map(|n| (format!("{of} {i} {e:?}"), n)));
+                reads.ends.borrow_mut().extend(Vec::from(under.calls.clone()).into_iter().map(|n| (format!("{of} {i} {e:?}"), n)));
             }
             _ => {
+                let Some((_, reads)) = open else { continue };
                 crate::util::ghost_stats::count("edge.wait_unsaid");
                 reads.unsaid.set(true);
             }

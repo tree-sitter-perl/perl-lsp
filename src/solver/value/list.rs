@@ -2,7 +2,7 @@
 //! it gives where a list is read, and what a list of entries measures to
 //! (`docs/adr/sequence-types.md` §Reads).
 
-use super::join::{join, join_all, merge_seqs, ListValues};
+use super::join::{join, join_all, merge_seqs, Lengths, ListValues};
 use super::*;
 use crate::solver::graph::Stride;
 use crate::solver::order::{Subsumption, TypeOrder, Unordered};
@@ -255,6 +255,20 @@ impl<K: Kinds> Value<K> {
             }
             Value::Hopefully(inner) => inner.list_values(),
             other => other.spread(&Unordered).map_or(ListValues::Exactly(1), |s| s.values_given()),
+        }
+    }
+
+    /// Whether this may be a list of a length `lengths` lets through: only a
+    /// list whose values are counted says it is not.
+    pub fn may_have_length(&self, lengths: Lengths) -> bool {
+        match self {
+            Value::Never => false,
+            Value::Union(arms) => arms.iter().any(|a| a.may_have_length(lengths)),
+            Value::Sequence(s) if s.form == ListForm::Values => {
+                let fixed = s.prefix().len() + s.suffix().len();
+                lengths.may_admit(fixed as u32, !s.is_exact())
+            }
+            _ => true,
         }
     }
 

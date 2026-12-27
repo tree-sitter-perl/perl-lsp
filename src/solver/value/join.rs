@@ -800,6 +800,36 @@ pub enum ListValues {
     Any,
 }
 
+/// The lengths a test of a list's length lets through (`@_ == 1`,
+/// `unless (@rest > 2)`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+pub enum Lengths {
+    AtMost(u32),
+    AtLeast(u32),
+    Exactly(u32),
+    Except(u32),
+}
+
+impl Lengths {
+    /// The length it compares with.
+    pub fn bound(self) -> u32 {
+        match self {
+            Lengths::AtMost(n) | Lengths::AtLeast(n) | Lengths::Exactly(n) | Lengths::Except(n) => n,
+        }
+    }
+
+    /// Whether a list of `fixed` values passes, or, where `open`, one of
+    /// that many or more.
+    pub fn may_admit(self, fixed: u32, open: bool) -> bool {
+        match self {
+            Lengths::AtMost(n) => fixed <= n,
+            Lengths::AtLeast(n) => open || fixed >= n,
+            Lengths::Exactly(n) => fixed == n || open && fixed < n,
+            Lengths::Except(n) => open || fixed != n,
+        }
+    }
+}
+
 pub use crate::solver::graph::EntryGives;
 
 impl<K: Kinds> Value<K> {
