@@ -3949,11 +3949,11 @@ fn call_keys_reach_the_collecting_read_not_the_returned_slot() {
 /// key the sub takes, never the identically named key it returns.
 #[test]
 fn a_plain_call_reaches_what_its_sub_takes_not_what_it_returns() {
-    let src = "connect(timeout => 30);\nsub connect { my %o = @_; return { timeout => $o{timeout} } }\n";
+    let src = "dial(timeout => 30);\nsub dial { my %o = @_; return { timeout => $o{timeout} } }\n";
     let fa = build_fa_from_source(src);
     let line1 = src.lines().nth(1).unwrap();
     let read_col = line1.find("$o{timeout}").unwrap() + "$o{".len();
-    let def = fa.find_definition(Point::new(0, 8), None).expect("timeout at the call has a def");
+    let def = fa.find_definition(Point::new(0, 5), None).expect("timeout at the call has a def");
     assert_eq!((def.start.row, def.start.column), (1, read_col));
 }
 

@@ -30,6 +30,9 @@ pub fn in_namespace(name: &str, namespace: &str) -> bool {
 
 /// The package code runs in before any `package` statement.
 pub const PERL_ROOT_PACKAGE: &str = "main";
+/// The namespace Perl gives its own functions (`CORE::push`): what a call of
+/// one is bound to, so no sub of the name is mistaken for its callee.
+pub const PERL_CORE: &str = "CORE";
 
 /// The sub `use Module LIST` calls, found up `Module`'s MRO.
 pub const IMPORT_SUB: &str = "import";
@@ -73,6 +76,9 @@ pub struct LanguageConventions {
     /// The functions the runtime defines under a namespace no file declares,
     /// by the namespace's name: what a qualified path into it completes to.
     runtime_functions: fn(&str) -> Vec<&'static str>,
+    /// Whether a bare call of this name runs the runtime's own function even
+    /// where its package declares one of that name.
+    runs_over_a_sub: fn(&str) -> bool,
     /// The language's own word for an engine type tag (`Bool` → php
     /// `bool`); `None` keeps the engine's.
     type_display: fn(&str) -> Option<&'static str>,
@@ -263,6 +269,7 @@ impl LanguageConventions {
             special_variable: no_special_variable,
             runtime_variables: &[],
             runtime_functions: no_runtime_functions,
+            runs_over_a_sub: |_| false,
             type_display,
             carrier_display,
             back_reference: named_as_written,
@@ -290,6 +297,13 @@ impl LanguageConventions {
     /// `builtin::true`); empty for a namespace the runtime does not own.
     pub fn runtime_functions(&self, namespace: &str) -> Vec<&'static str> {
         (self.runtime_functions)(namespace)
+    }
+
+    /// Whether a bare call of `name` runs the runtime's own function even
+    /// where its package declares one of that name (`push` beside a `sub
+    /// push`).
+    pub fn runs_over_a_sub(&self, name: &str) -> bool {
+        (self.runs_over_a_sub)(name)
     }
 
     /// How a human surface spells the engine type tag `tag` in this
@@ -392,6 +406,7 @@ pub static PERL_CONVENTIONS: LanguageConventions = LanguageConventions {
     special_variable: is_special_variable,
     runtime_variables: crate::model::builtins::PERL_VARIABLES,
     runtime_functions: perl_runtime_functions,
+    runs_over_a_sub: crate::model::builtins::runs_over_a_sub,
     type_display: engine_type_words,
     carrier_display: perl_carriers,
     back_reference: named_as_written,
@@ -442,6 +457,7 @@ static UNREGISTERED: LanguageConventions =
         special_variable: no_special_variable,
         runtime_variables: &[],
         runtime_functions: no_runtime_functions,
+        runs_over_a_sub: |_| false,
         type_display: engine_type_words,
         carrier_display: engine_carriers,
         back_reference: named_as_written,
@@ -1044,8 +1060,14 @@ pub fn is_current_package_token(text: &str) -> bool {
 /// `MethodToken::Super` reads (`Foo::SUPER` is an ordinary package there
 /// and here). A bare leading separator (`::foo`, main) has no qualifier text.
 pub fn qualifier_names_a_package(qualifier: &str) -> bool {
-    let core = in_namespace(qualifier, "CORE");
+    let core = in_namespace(qualifier, PERL_CORE);
     !(qualifier.is_empty() || qualifier == "SUPER" || core)
+}
+
+/// Whether a `use` of `module` names features of the language, so a word it
+/// lists (`use feature 'say'`) is Perl's own and no sub it brings.
+pub fn turns_on_features(module: &str) -> bool {
+    matches!(module, "feature" | "experimental")
 }
 
 /// The builtin `name` calls when it reaches one through `CORE::`

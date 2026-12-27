@@ -42,7 +42,7 @@ impl<'a> Builder<'a> {
                     node_to_span(kw),
                     name.to_string(),
                     AccessKind::Read,
-                    Some(RefBinding::Function { package: "CORE".to_string() }),
+                    self.sub_in_place_of_unary(node).is_none().then(|| RefBinding::Function { package: crate::model::conventions::PERL_CORE.to_string() }),
                 );
             }
         }

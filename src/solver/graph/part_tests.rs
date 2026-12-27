@@ -157,3 +157,55 @@ fn a_slot_that_gains_a_member_never_holds_fewer() {
     assert_eq!(shown(&mut s, all), five);
     assert_eq!(shown(&mut s, of_d), five);
 }
+
+/// `$h = $x ? {k0 => K1, ..., k59 => K1} : {}`, asked once beside a third hash
+/// and then alone. The check on a settled store joins the two again in passing
+/// and throws away what it made, so the next join of them makes its own: a key
+/// it holds is `K1` where it is there at all.
+#[test]
+fn two_hashes_joined_in_passing_are_joined_afresh() {
+    let mut s = store();
+    let [one, other] = ["K1", "K3"].map(|k| s.class(k));
+    s.join(&[one, other]);
+    let start = s.next_node();
+    let of = |s: &mut Store, v: N| {
+        let keys = (0..60).map(|i| (format!("k{i}"), Slot { n: v })).collect();
+        s.lit_hash(0, keys, None)
+    };
+    let a = of(&mut s, one);
+    let none = s.lit_hash(0, vec![], None);
+    let holder = s.lit_hash(0, vec![("in".into(), Slot { n: none })], None);
+    // a round after the other two
+    let b = s.read(holder, &[Step::P(PStep::HashKey("in".into()))]);
+    let c = of(&mut s, other);
+    s.join(&[a, b, c]);
+    s.seal(start);
+    s.settle();
+    let two = s.join(&[a, b]);
+    let k7 = s.read(two, &[Step::P(PStep::HashKey("k7".into()))]);
+    s.settle();
+    assert_eq!(shown(&mut s, k7), r#"{"Hopefully":{"ClassName":"K1"}}"#);
+}
+
+/// `$h = $h | K1` with `$h = {k => K1}{k} | K2`, joined on with four more once
+/// `$h` is written: the wide join takes the narrow one's members, `$h` among
+/// them by the name it had while it was open.
+#[test]
+fn a_wide_join_hears_a_variable_written_after_it_was_named() {
+    let mut s = store();
+    let [k1, k2] = ["K1", "K2"].map(|k| s.class(k));
+    let four: Vec<N> = ["Y0", "Y1", "Y2", "Y3"].map(|k| (k.to_string(), Slot { n: s.class(k) })).map(|kv| s.lit_hash(0, vec![kv], None)).to_vec();
+    let start = s.next_node();
+    let h = s.hole();
+    let first = s.join(&[h, k1]);
+    let of = s.lit_hash(0, vec![("k".into(), Slot { n: k1 })], None);
+    let read = s.read(of, &[Step::P(PStep::HashKey("k".into()))]);
+    let written = s.join(&[read, k2]);
+    s.fill_hole(h, written);
+    let all = s.join(&[vec![first], four].concat());
+    s.seal(start);
+    s.settle();
+    let keys = [0, 1, 2, 3].map(|i| format!(r#"["Y{i}",{{"Hopefully":{{"ClassName":"Y{i}"}}}}]"#)).join(",");
+    let hash = format!(r#"{{"HashWithKeys":{{"form":0,"keys":{{"Def":[{keys}]}},"rest":null}}}}"#);
+    assert_eq!(shown(&mut s, all), format!(r#"{{"Union":[{{"ClassName":"K1"}},{{"ClassName":"K2"}},{hash}]}}"#));
+}

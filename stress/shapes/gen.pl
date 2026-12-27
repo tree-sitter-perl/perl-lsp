@@ -338,3 +338,20 @@ for my $n (32, 256) {
         . join('', map { "    \$k[] = new A();\n    \$k[@{[$_ - 1]}]->bar();\n" } 1 .. $n)
         . "    return 1;\n}\n");
 }
+
+# N keys of one hash, each written where a test holds: in a loop, and in a
+# sub that calls itself with the hash, as a function and as a method. Each
+# line adds a key to a hash that holds all the ones before it, and `asked`
+# reads the whole. (A hash of a few dozen keys is one list, so the loop is
+# told of past that.)
+for my $n (160, 640) {
+    emit("LoopedKeys$n", "sub run {\n    my (\$c) = \@_;\n    my \$h = {};\n    while (\$c--) {\n"
+        . join('', map { "        \$h->{k$_} = $_ if \$c == $_;\n" } 0 .. $n - 1) . "    }\n    return \$h;\n}\nsub asked { return run(\$_[0])->go }\n");
+}
+for my $n (40, 160) {
+    my $given = "    \$h = { k => 1 } unless \$h;\n";
+    emit("PassedKeys$n", "sub f {\n    my (\$h, \$c) = \@_;\n$given"
+        . join('', map { "    \$h->{k} = { a$_ => f(\$h, $_) } if \$c == $_;\n" } 0 .. $n - 1) . "    return \$h->{k};\n}\nsub asked { return f(\$_[0])->go }\n");
+    emit("MethodKeys$n", "sub f {\n    my (\$self, \$h, \$c) = \@_;\n$given"
+        . join('', map { "    \$h->{k} = { a$_ => \$self->f(\$h, $_) } if \$c == $_;\n" } 0 .. $n - 1) . "    return \$h->{k};\n}\nsub asked { return \$_[0]->f->go }\n");
+}
