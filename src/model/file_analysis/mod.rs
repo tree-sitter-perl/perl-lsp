@@ -558,7 +558,7 @@ impl FileAnalysis {
         for w in self.witnesses.all() {
             w.payload.for_each_class_name(&mut |c| out.push(c.to_string()));
         }
-        out.extend(self.plugin.code.used_identities());
+        out.extend(self.witnesses.code().used_identities());
         out.retain(|id| !id.is_empty() && !self.packages.contains_key(id) && self.find_type_decl(id).is_none());
         out.sort();
         out.dedup();
