@@ -26,6 +26,8 @@ sub counted { return 's' if @_ == 1; return R->new if $_[1] eq 'read'; return W-
 sub each_of { for my $t (@_) { return R->new if $t eq 'r' } return W->new }
 sub shifted { my @l = @_; while (defined(my $t = shift @l)) { return R->new if $t eq 'r' } return W->new }
 sub turned { my ($t) = @_; for (1, 2) { return R->new if $t eq 'r'; $t = 'r' } return W->new }
+sub plain { my ($m) = @_; return W->new if $m ne 'r' && $m ne 'R'; return R->new }
+sub mixed { my ($m, $n) = @_; return R->new if $m eq 'r' || $n eq 'x'; return W->new }
 sub known { my ($k) = @_; die 'no' unless $k eq 'a' || $k eq 'b'; return R->new }
 ";
 
@@ -52,7 +54,13 @@ fn a_call_reads_the_ways_its_text_reaches() {
         ("any('r')", "R"),
         ("any('R')", "R"),
         ("any('x')", "W"),
-        ("both('r', 'x')", "R"),
+        ("plain('r')", "R"),
+        ("plain('R')", "R"),
+        ("plain('x')", "W"),
+        // Which of two strings let it by is not said: both ways are read.
+        ("both('r', 'x')", "R|W"),
+        ("mixed('r', 'y')", "R"),
+        ("mixed('q', 'y')", "R|W"),
         ("both('r', 'y')", "W"),
         ("both('q', 'x')", "W"),
         ("held('read')", "R"),

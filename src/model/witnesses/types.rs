@@ -54,9 +54,8 @@ pub enum WitnessAttachment {
     /// under the condition around it (`docs/adr/return-expr.md` §Tests).
     ReturnArmsUnder { sub: SymbolId, cond: Span, holds: bool },
     /// `cond` coming out as `holds`: a value where the values it tests let
-    /// it, `Never` where they do not. A longer condition names it instead of
-    /// repeating its tests, and `A || B` that holds has a witness for each
-    /// side (`docs/adr/return-expr.md` §Tests).
+    /// it, `Never` where they do not, so that a longer condition names it
+    /// instead of repeating its tests (`docs/adr/return-expr.md` §Tests).
     Outcome { cond: Span, holds: bool },
     /// Per-arm collector for a ternary `$c ? A : B`, keyed by the
     /// conditional expression's span. Each arm pushes one
