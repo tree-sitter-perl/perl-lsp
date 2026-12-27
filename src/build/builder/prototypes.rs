@@ -14,10 +14,10 @@ use tree_sitter::{InputEdit, Node, Parser, Point, Tree};
 
 use crate::build::plugin::{PluginRegistry, StubSub};
 use crate::cst::perl::{Field, Kind};
-use crate::cst::NodeExt;
+use crate::cst::{LiteralShape, NodeExt};
 use crate::model::builtins::{builtin_kind, BuiltinKind};
 use crate::model::conventions::{
-    prototype_is_unary, prototype_slots, prototype_takes_block, split_qualified, takes_by_reference, PrototypeSlot, PERL_ROOT_PACKAGE, PERL_SEP,
+    prototype_is_unary, prototype_slots, prototype_takes_block, prototype_takes_nothing, split_qualified, takes_by_reference, PrototypeSlot, PERL_ROOT_PACKAGE, PERL_SEP,
     PERL_SPELLINGS,
 };
 use crate::model::file_analysis::{prototype_changes_calls, CallForms, CalledName, PackageCalls, PrototypeFacts, PrototypeRow};
@@ -129,6 +129,9 @@ pub(crate) fn stub_subs(text: &str) -> Result<Vec<StubSub>, String> {
 /// module gives it.
 const TRY: &str = "try";
 
+/// The module whose `use` declares subs that take no argument.
+const CONSTANT: &str = "constant";
+
 /// Byte offsets in the file, ascending, and the text put at each.
 pub(super) type Insertions = Vec<(usize, &'static str)>;
 
@@ -141,7 +144,7 @@ impl<'t> PrototypeSurvey<'t> {
 
     /// Every node of the file, each before its children.
     pub(super) fn visit(&mut self, n: Node<'t>, src: &'t [u8]) {
-        while let Some(&i) = self.open_tries.last().filter(|i| !n.is_extra() && self.tries[**i].0.node.end_byte() <= n.start_byte()) {
+        while let Some(&i) = self.open_tries.last().filter(|i| (!n.is_extra() || n.is_error()) && self.tries[**i].0.node.end_byte() <= n.start_byte()) {
             self.tries[i].1 = Some(n);
             self.open_tries.pop();
         }
@@ -184,8 +187,16 @@ impl<'t> PrototypeSurvey<'t> {
                 }
             }
             Kind::UseStatement => {
-                if let Some(module) = n.field_text(Field::Module, src) {
-                    self.modules.insert(module);
+                let Some(module) = n.field_text(Field::Module, src) else { return };
+                self.modules.insert(module);
+                if module == CONSTANT {
+                    for name in constant_names(n, src) {
+                        let d = self.declared.entry(name).or_default();
+                        if !d.packages.contains(&package) {
+                            d.packages.push(package);
+                        }
+                        (d.attribute, d.at) = (Some(""), n.start_byte());
+                    }
                 }
             }
             _ => {}
@@ -295,6 +306,11 @@ impl<'t> PrototypeSurvey<'t> {
                 }
                 continue;
             }
+            if force.at(call.package, name, call.node.start_byte()).is_some_and(prototype_takes_nothing) {
+                // A blank after the operator says it is one: `K - 1`.
+                out.extend(signed_argument(call.node, src).map(|at| (at + 1, " ")));
+                continue;
+            }
             let unary = |name: &str| force.is_unary(call.package, name);
             let Some(operand) = operand(call.node, src, &unary) else { continue };
             let Some(callee) = call.node.field(Field::Function) else { continue };
@@ -361,6 +377,9 @@ fn open_forms(call: Node<'_>, src: &[u8]) -> CallForms {
     if block_argument(call, src).is_some() {
         forms |= CallForms::BLOCK;
     }
+    if signed_argument(call, src).is_some() {
+        forms |= CallForms::SIGNED;
+    }
     let args = call.field(Field::Arguments);
     let whole = |a: &Node<'_>| a.is(Kind::Scalar) || crate::cst::whole_container(*a).is_some();
     let runs_on = |a: &Node<'_>| a.elements().last().is_some_and(|last| last.end_byte() == a.end_byte());
@@ -368,6 +387,34 @@ fn open_forms(call: Node<'_>, src: &[u8]) -> CallForms {
         forms |= CallForms::OPEN_ENDED;
     }
     forms
+}
+
+/// Where a parenless call's arguments start, when the first character is an
+/// operator too: a callee that takes none is a term, and `K -1` subtracts.
+fn signed_argument(call: Node<'_>, src: &[u8]) -> Option<usize> {
+    let at = call.field(Field::Arguments)?.start_byte();
+    matches!(src.get(at), Some(b'+' | b'-' | b'*' | b'%' | b'&' | b'/')).then_some(at)
+}
+
+/// The names `use constant` declares at `used`: the first of its list, or
+/// every key of its hash.
+fn constant_names<'t>(used: Node<'t>, src: &'t [u8]) -> Vec<&'t str> {
+    let text = |n: Node<'t>| match n.kind_of() {
+        Kind::StringLiteral | Kind::InterpolatedStringLiteral => n.elements().next().and_then(|content| content.text(src)),
+        _ => n.text(src),
+    };
+    let list = used.elements().find_map(|n| Some((n, crate::cst::literal_shape(n)?)));
+    match list {
+        Some((list, LiteralShape::List)) => crate::cst::list_elements(list).into_iter().next().and_then(text).into_iter().collect(),
+        Some((hash, LiteralShape::HashRef)) => crate::cst::pair_units(hash, src)
+            .into_iter()
+            .filter_map(|item| match item {
+                crate::cst::PairItem::Pair(crate::cst::Element::Node(key), _) => text(key),
+                _ => None,
+            })
+            .collect(),
+        _ => used.elements().nth(1).and_then(text).into_iter().collect(),
+    }
 }
 
 /// The variables a call passes, which a by-reference slot takes `\` of.
@@ -412,7 +459,7 @@ fn plan_try(tried: Node<'_>, after: Option<Node<'_>>, src: &[u8], takes_block: &
         return;
     }
     let bodies: Vec<Node<'_>> =
-        [Field::TryBlock, Field::CatchBlock, Field::FinallyBlock].into_iter().filter_map(|f| tried.field(f)).collect();
+        tried.elements().filter(|n| n.is(Kind::Block)).collect();
     out.push((tried.start_byte(), PERL_SEP));
     for (i, body) in bodies.iter().enumerate() {
         out.push((body.start_byte(), "sub "));
@@ -423,8 +470,12 @@ fn plan_try(tried: Node<'_>, after: Option<Node<'_>>, src: &[u8], takes_block: &
 }
 
 /// Whether what follows a `try` statement is a clause the grammar left out of
-/// it: a second `catch E with { … }`, an `otherwise { … }`.
+/// it: a `catch E with { … }`, whose keyword is an error to it, or an
+/// `otherwise { … }`.
 fn is_clause(after: Node<'_>, src: &[u8], takes_block: &dyn Fn(&str) -> bool) -> bool {
+    if after.is_error() {
+        return after.text(src) == Some("catch");
+    }
     Some(after)
         .filter(|n| n.is(Kind::ExpressionStatement))
         .and_then(|statement| crate::cst::nth_element(statement, 0))

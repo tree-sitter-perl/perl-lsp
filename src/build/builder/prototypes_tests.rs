@@ -74,6 +74,16 @@ fn the_argument_stops_at_a_looser_operator() {
 }
 
 #[test]
+fn a_sub_that_takes_nothing_is_a_term() {
+    assert_eq!(rewritten("use constant K => 5;\nmy $x = K -1;\n"), "use constant K => 5;\nmy $x = K - 1;\n");
+    assert_eq!(rewritten("use constant { K => 5, J => 2 };\nmy $x = K -J +1;\n"), "use constant { K => 5, J => 2 };\nmy $x = K - J + 1;\n");
+    assert_eq!(rewritten("sub five() { 5 }\nmy $x = five +1;\n"), "sub five() { 5 }\nmy $x = five + 1;\n");
+    assert_eq!(rewritten("sub f { @_ }\nmy @x = f -1;\n"), "sub f { @_ }\nmy @x = f -1;\n");
+    let other = [row("main", "WIDTH", "")];
+    assert_eq!(rewritten_with("for my $i (0 .. WIDTH -1) { go($i) }\n", &other), "for my $i (0 .. WIDTH - 1) { go($i) }\n");
+}
+
+#[test]
 fn a_call_that_swallowed_nothing_is_left_alone() {
     assert_eq!(planned("sub one($) { 1 }\nmy $y = one $x;\n").1, Vec::new());
     assert_eq!(planned("sub one($) { 1 }\nmy $y = one($x), 2;\n").1, Vec::new());

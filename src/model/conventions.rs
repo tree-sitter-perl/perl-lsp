@@ -791,6 +791,13 @@ pub fn prototype_is_unary(proto: &str) -> bool {
     matches!(prototype_slots(proto)[..], [slot] if slot != PrototypeSlot::Rest) && !block_or_glob
 }
 
+/// Whether a prototype says its sub takes no argument (`()`), as every
+/// `use constant` does: what follows a call of it is an operator (`K -1`
+/// subtracts, where `f -1` passes `-1`).
+pub fn prototype_takes_nothing(proto: &str) -> bool {
+    proto.trim().is_empty()
+}
+
 /// Whether a prototype takes a block first (`&`, `&;$`, `;&`): a parenless
 /// call's first argument written `{ … }` is then an anonymous sub, and what
 /// follows it is the rest of the arguments with no comma between

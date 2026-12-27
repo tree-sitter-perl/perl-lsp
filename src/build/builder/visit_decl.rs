@@ -91,10 +91,9 @@ impl<'a> Builder<'a> {
             // read where the block's scope opens, so the parenthesised name
             // is declared there rather than visited as a use.
             Kind::TryStatement => {
-                let caught = node.field(Field::CatchExpr);
                 let mut steps: Vec<Box<dyn FnOnce(&mut Builder<'a>) + 'a>> = Vec::new();
                 for i in 0..node.child_count() {
-                    if let Some(child) = node.child(i).filter(|c| Some(*c) != caught) {
+                    if let Some(child) = node.child(i).filter(|c| caught_variable(*c).is_none()) {
                         steps.push(Box::new(move |b| b.queue_node(child)));
                     }
                 }
@@ -2016,14 +2015,12 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// The `$e` of `catch ($e) { … }`, declared in the catch block's scope
+    /// The `$e` of `catch ($e) { … }`, `catch ($e isa A)` and `catch (A $e)`, declared in the catch block's scope
     /// (just opened): whatever was thrown, which nothing here types.
     fn declare_caught(&mut self, block: Node<'a>) {
         let Some(stmt) = self.syntax.parent(block).filter(|p| p.is(Kind::TryStatement)) else { return };
-        if stmt.field(Field::CatchBlock) != Some(block) {
-            return;
-        }
-        let Some(var) = stmt.field(Field::CatchExpr) else { return };
+        // Each `catch` has its own: the expression in parentheses before the block.
+        let Some(var) = stmt.elements().take_while(|n| *n != block).last().and_then(caught_variable) else { return };
         let Ok(name) = var.utf8_text(self.source) else { return };
         let name = name.to_string();
         let sigil = name.chars().next().unwrap_or('$');
@@ -2245,5 +2242,16 @@ pub(super) fn slurpy_pass(param: Node<'_>) -> ParamPass {
         Some(Kind::Hash) => ParamPass::RestNamed,
         _ if param.is(Kind::SlurpyParameter) => ParamPass::RestPositional,
         _ => ParamPass::Positional,
+    }
+}
+
+/// The variable a `catch (…)` declares: `$e`, alone or with the class it
+/// takes (`$e isa A`, `A $e`).
+fn caught_variable(caught: Node<'_>) -> Option<Node<'_>> {
+    match caught.kind_of() {
+        Kind::Scalar => Some(caught),
+        Kind::RelationalExpression => caught.field(Field::Left).filter(|n| n.is(Kind::Scalar)),
+        Kind::AmbiguousFunctionCallExpression => caught.field(Field::Arguments).filter(|n| n.is(Kind::Scalar)),
+        _ => None,
     }
 }

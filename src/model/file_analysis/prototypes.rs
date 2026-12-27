@@ -3,7 +3,7 @@
 //! (`docs/adr/reparse-stratification.md`).
 
 use super::*;
-use crate::model::conventions::{prototype_is_unary, prototype_slots, prototype_takes_block, split_qualified, takes_by_reference, PrototypeSlot, PERL_SPELLINGS};
+use crate::model::conventions::{prototype_is_unary, prototype_slots, prototype_takes_block, prototype_takes_nothing, split_qualified, takes_by_reference, PrototypeSlot, PERL_SPELLINGS};
 
 /// A prototype of `name` in `package`, the text between the parentheses.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -53,6 +53,8 @@ impl CallForms {
     pub const CONTAINER: CallForms = CallForms(1 << 2);
     /// A scalar variable.
     pub const SCALAR: CallForms = CallForms(1 << 3);
+    /// No parentheses, and first a character that is an operator too (`-1`).
+    pub const SIGNED: CallForms = CallForms(1 << 4);
 
     pub fn is_empty(self) -> bool {
         self.0 == 0
@@ -66,6 +68,7 @@ impl CallForms {
     pub fn read_by(self, prototype: &str) -> bool {
         self.any(CallForms::OPEN_ENDED) && prototype_is_unary(prototype)
             || self.any(CallForms::BLOCK) && prototype_takes_block(prototype)
+            || self.any(CallForms::SIGNED) && prototype_takes_nothing(prototype)
             || prototype_slots(prototype).iter().any(|slot| match slot {
                 PrototypeSlot::Reference => self.any(CallForms::CONTAINER | CallForms::SCALAR),
                 PrototypeSlot::ContainerReference => self.any(CallForms::CONTAINER),
@@ -89,7 +92,7 @@ impl std::ops::BitOrAssign for CallForms {
 
 /// Whether `prototype` makes any call read differently than without it.
 pub fn prototype_changes_calls(prototype: &str) -> bool {
-    prototype_is_unary(prototype) || prototype_takes_block(prototype) || takes_by_reference(prototype)
+    prototype_is_unary(prototype) || prototype_takes_nothing(prototype) || prototype_takes_block(prototype) || takes_by_reference(prototype)
 }
 
 impl PrototypeFacts {
