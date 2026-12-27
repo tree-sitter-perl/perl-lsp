@@ -431,6 +431,8 @@ impl CrossFileLookup for ModuleIndex {
         identity,
         ancestry_identity,
         visible_def_candidates,
+        visible_declarers,
+        by_program,
         visible_def_candidates_widening,
         candidate_defining_sub,
         candidate_defining_sub_in_package,
@@ -814,19 +816,20 @@ impl CrossFileLookup for ModuleIndex {
         }
         // Copied out before the fallback: a guard held into `get_cached`
         // would block the landing it may wait for.
-        let held = self.core.all_defs.get(name).map(|cands| (cands.to_vec(), cands.may_have_additions()));
+        let held = self.core.all_defs.get(name).map(|cands| (cands.to_vec(), cands.may_have_copies()));
         match held {
-            Some((mut cands, may_have_additions)) if !cands.is_empty() => {
+            Some((mut cands, may_have_copies)) if !cands.is_empty() => {
                 cands.retain(|c| self.core.placed_now(&c.path, name));
-                // A project file a load finds hides the installed ones, and
-                // what the project declares beside it keeps its order.
-                if !may_have_additions || self.core.project_answers(name) {
-                    return (cands, Vec::new());
+                if !may_have_copies {
+                    return (Vec::new(), cands);
                 }
-                let (found, added): (Vec<_>, Vec<_>) = cands.into_iter().partition(|c| self.core.loadable(c, name));
-                // Nothing a load is known to find, so nothing stands behind it:
-                // project files keep their order among themselves.
-                if found.is_empty() { (added, found) } else { (found, added) }
+                let (found, rest): (Vec<_>, Vec<_>) = cands.into_iter().partition(|c| self.core.loadable(c, name));
+                if !found.is_empty() {
+                    return (found, rest);
+                }
+                // A copy under a root nobody names is still likelier what a
+                // load meant than a file that only opens the package.
+                rest.into_iter().partition(|c| c.loads_as(name))
             }
             // No workspace candidates: fall back to the name-slot winner.
             // The @INC tier lands here — single-provider by CURRENT

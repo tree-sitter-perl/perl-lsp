@@ -44,8 +44,8 @@ where a load of the name finds it: at the module's path
 A patched `lib/Class/DBI.pm` hides the installed
 `Class::DBI`, and the tier is never asked for it. A file elsewhere that says
 `package Class::DBI;` adds to the package: the installed file lands, takes the
-name slot and comes first among the candidates, with the project's additions
-behind it (`CrossFileLookup::def_candidates_split`). A root is known when the
+name slot and comes first among the candidates, with the files that only open
+the package behind it (`CrossFileLookup::def_candidates_split`). A root is known when the
 dependency map searches it (`@INC`, `lib/`, `local/lib/perl5`) or a project
 file names it with `use lib` (`index/module_index/known_roots.rs`); it may
 become known long after the files under it were registered, so a root that
