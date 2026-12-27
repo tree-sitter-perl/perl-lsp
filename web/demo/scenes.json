@@ -54,6 +54,13 @@
       {"id":"path-last","title":"last leaves a block","note":"`last unless $found` jumps out of the bare block, so the line after it only sees an item.","file":"paths.pl","on":"$found->label","action":"hover","expect":{"text":"type: Shop::Item"}},
       {"id":"path-isa","title":"A check no class can pass","note":"$either is a Percent or a Fixed. Neither is a cart, so the block never runs.","file":"paths.pl","on":"$either->isa","action":"hover","expect":{"text":"this guard can never pass"}}
     ] },
+    { "group": "Checks in other shapes", "scenes": [
+      {"id":"grep-none","title":"A test over the whole list","note":"The sub dies if any value is not an item. Past that line, every value in the loop is one.","file":"checks.pl","on":"$thing->label","action":"hover","expect":{"text":"type: Shop::Item"}},
+      {"id":"grep-keeps","title":"grep keeps what passes","note":"@deals holds a Percent, a Fixed and a string. Only the Percent passes the test, so rate() is safe.","file":"checks.pl","on":"$percent->rate","action":"hover","expect":{"text":"type: Shop::Discount::Percent"}},
+      {"id":"test-held","title":"A test kept in a variable","note":"$ok holds the answer to `defined $parsed`, so where $ok is true, $parsed is an item.","file":"checks.pl","on":"$parsed->label","action":"hover","expect":{"text":"type: Shop::Item"}},
+      {"id":"loop-methods","title":"Methods installed in a loop","note":"No is_... sub is written anywhere. The loop makes one per key of %label, and they complete.","file":"checks.pl","on":"$status->is_paid","offset":9,"action":"complete","expect":{"text":"is_shipped"}},
+      {"id":"loop-methods-def","title":"...and where they come from","note":"is_paid goes to the line in the loop that installs it.","file":"checks.pl","on":"$status->is_paid","offset":10,"action":"definition","expect":{"lands":["lib/Shop/Status.pm","*{\"is_$state\"} = sub"]}}
+    ] },
     { "group": "Constructors from old CPAN", "scenes": [
       {"id":"proto-new","title":"ref($proto) || $proto","note":"Gift's new() hands the class up to Voucher's, which blesses into it: the object is a Gift, not a Voucher.","file":"paths.pl","on":"$gift = ","action":"hover","expect":{"text":"type: Shop::Voucher::Gift"}},
       {"id":"proto-copies","title":"Objects that make more of themselves","note":"copies() is Voucher's and calls $self->new in a map. Called on a Gift, each copy is a Gift.","file":"paths.pl","on":"$copy->wrap","action":"hover","expect":{"text":"type: Shop::Voucher::Gift"}},
@@ -97,7 +104,12 @@
     ] },
     { "group": "Diagnostics", "scenes": [
       {"id":"typo","title":"A misspelled method","note":"totls is not a Shop::Cart method.","file":"app.pl","on":"# A typo","action":"diagnostic","expect":{"text":"is not defined in Shop::Cart"}},
-      {"id":"import","title":"A missing import, with its fix","note":"round_cents exists in Shop::Util; the quick fix adds it to the use line.","file":"app.pl","on":"round_cents(3","action":"codeAction","expect":{"text":"Import 'round_cents' from Shop::Util"}}
+      {"id":"import","title":"A missing import, with its fix","note":"round_cents exists in Shop::Util; the quick fix adds it to the use line.","file":"app.pl","on":"round_cents(3","action":"codeAction","expect":{"text":"Import 'round_cents' from Shop::Util"}},
+      {"id":"sub-twice","title":"A sub that never runs","note":"Perl keeps the last sub of a name, so the first tax_rate is flagged.","file":"checks.pl","on":"sub tax_rate","offset":5,"action":"hover","expect":{"text":"never runs: line"}},
+      {"id":"sub-last","title":"The last one answers","note":"The call runs the second tax_rate, so $tax is its hash, not the number.","file":"checks.pl","on":"$tax = ","action":"hover","expect":{"text":"type: { reduced: Numeric, standard: Numeric }"}},
+      {"id":"ignore-add","title":"Ignore one warning","note":"The quick fix writes a comment that hides this one check, on this statement.","file":"checks.pl","on":"$cart->subtotl","offset":8,"action":"codeAction","expect":{"text":"Ignore `unresolved-method` here"}},
+      {"id":"ignore-unused","title":"An ignore nothing needs","note":"subtotal() exists, so this comment hides nothing. The quick fix removes it.","file":"checks.pl","on":"ignore(unresolved-method)\n","offset":8,"action":"codeAction","expect":{"text":"Remove the ignore for `unresolved-method`"}},
+      {"id":"ignore-typo","title":"An ignore with a typo","note":"No check has that name, so nothing is hidden, and the warning says which one you meant.","file":"checks.pl","on":"unresolved-metod","action":"hover","expect":{"text":"did you mean"}}
     ] },
     { "group": "Frameworks, from their real source", "scenes": [
       {"id":"mojo-helper","title":"A Mojolicious helper","note":"current_cart is declared in startup(); here it is a method, and it returns a Shop::Cart.","file":"lib/Shop/Web/Controller/Cart.pm","on":"$self->current_cart","offset":8,"action":"hover","expect":{"text":"returns: Shop::Cart"}},
