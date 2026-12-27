@@ -51,8 +51,8 @@
           "\"file\":\"Logger.pm\",\"line\":\"879\""
         ]
       },
-      "status": "xfail",
-      "note": "codegen'd accessor is_warn at Logger.pm:879 flagged unresolved-method; should be suppressed. XPASSes only on a cache whose ref-rows migration silently failed (bag-evicted sweep copies drop the invocant type, hiding the FP) — a healthy store still shows the diagnostic."
+      "status": "gold",
+      "note": "is_warn is installed under a computed glob name (`*{__PACKAGE__ . \"::$lclevel\"}`), so the package may hold it: docs/adr/openness.md."
     },
     {
       "id": "diag-10",
@@ -69,8 +69,8 @@
           "\"file\":\"Logger.pm\",\"line\":\"883\""
         ]
       },
-      "status": "xfail",
-      "note": "codegen'd method warn at Logger.pm:883 flagged unresolved-method; should be suppressed. XPASSes only on a cache whose ref-rows migration silently failed (bag-evicted sweep copies drop the invocant type, hiding the FP) — a healthy store still shows the diagnostic."
+      "status": "gold",
+      "note": "warn is installed under a computed glob name (`*{__PACKAGE__ . \"::$lclevel\"}`), so the package may hold it: docs/adr/openness.md."
     },
     {
       "id": "diag-13",

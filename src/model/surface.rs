@@ -159,6 +159,9 @@ pub struct Surface {
     /// sorted. A load joins two files' packages, so adding or dropping one
     /// changes what a bare name means in both.
     pub file_loads: Vec<(crate::model::file_analysis::StringPattern, String)>,
+    /// Subs installed under computed names, by the package they may fill: a
+    /// missing name of that package is not known to be missing.
+    pub computed_subs: Vec<(String, crate::model::file_analysis::StringPattern, crate::model::file_analysis::NamedBy)>,
     /// Every class the file names or its values are of, and declares none
     /// of (`FileAnalysis::used_identities`), sorted: the files whose change
     /// can move an answer of this one. Perl needs no `use` to call
@@ -575,6 +578,9 @@ impl Surface {
             feed.file_loads.iter().map(|l| (l.path.clone(), l.package.clone())).collect();
         file_loads.sort_unstable();
         file_loads.dedup();
+        let mut computed_subs: Vec<_> = feed.computed_subs.iter().map(|s| (s.fills().to_string(), s.name.clone(), s.by)).collect();
+        computed_subs.sort_unstable();
+        computed_subs.dedup();
         // Resolved here rather than carried on the fact: `project` runs on the
         // WHOLE analysis before any eviction (`workspace_parts` /
         // `prepare_pack_parts` own that ordering), so the bag is present and
@@ -658,6 +664,7 @@ impl Surface {
             includes,
             imports,
             file_loads,
+            computed_subs,
             brought,
             uses: sorted_uses,
             exports: sorted(feed.export),
@@ -778,14 +785,14 @@ fn structure_fingerprint(s: &Surface) -> u64 {
     let mut w = HashWriter(std::collections::hash_map::DefaultHasher::new());
     // Every field but `uses` and `equations`; a new one is named here or does not compile.
     let Surface {
-        packages, free_values, free_methods, macros, includes, imports, brought, file_loads, uses: _, exports, exports_ok, loader_shapes,
+        packages, free_values, free_methods, macros, includes, imports, brought, file_loads, computed_subs, uses: _, exports, exports_ok, loader_shapes,
         export_tags, reexports, plugin_bridges, gated, rails, dbic_source_name, equations: _,
     } = s;
     let _ = bincode::serialize_into(
         &mut w,
         &(
             (packages, free_values, free_methods, macros, includes, imports, file_loads, exports, exports_ok, loader_shapes),
-            (brought, export_tags, reexports, plugin_bridges, gated, rails, dbic_source_name),
+            (brought, computed_subs, export_tags, reexports, plugin_bridges, gated, rails, dbic_source_name),
         ),
     );
     w.0.finish()

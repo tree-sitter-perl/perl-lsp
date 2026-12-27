@@ -163,7 +163,7 @@ impl<'a> Builder<'a> {
             Kind::EvalExpression => {
                 match crate::cst::do_file_path(node) {
                     Some(path) => self.record_file_load(path),
-                    None => self.record_string_eval_imports(node),
+                    None => self.record_string_eval_declarations(node),
                 }
                 self.queue_children(node);
             }
