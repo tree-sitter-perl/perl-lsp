@@ -250,10 +250,11 @@ impl ModuleIndex {
         if acquire == Acquire::Held || (found.is_some() && !self.owes_landing(module_name)) {
             return found;
         }
-        if self.await_answer(module_name) {
+        // A name answered since the first read may have landed since: read it
+        // again, or the gather goes without it and names nothing pending.
+        if self.await_answer(module_name) || self.answered_since(module_name) {
             return read();
         }
-        self.note_pending(module_name);
         found
     }
 
@@ -393,18 +394,22 @@ impl ModuleIndex {
         (answer, names)
     }
 
-    fn note_pending(&self, name: &str) {
+    /// Note for the gather under way that it goes without `name`; `true`
+    /// where the resolver has answered it after all.
+    fn answered_since(&self, name: &str) -> bool {
         PENDING.with(|p| {
             let mut p = p.borrow_mut();
-            let Some(pending) = p.as_mut() else { return };
+            let Some(pending) = p.as_mut() else { return false };
             // With no resolver serving the queue, nothing will ever answer.
             if !self.core.queue.served.load(std::sync::atomic::Ordering::Acquire) {
-                return;
+                return false;
             }
-            if !self.core.asked_now(&crate::build::dependency_map::Ask::Name(name.to_string())) {
-                pending.insert(name.to_string());
+            if self.core.asked_now(&crate::build::dependency_map::Ask::Name(name.to_string())) {
+                return true;
             }
-        });
+            pending.insert(name.to_string());
+            false
+        })
     }
 
     /// Like `get_cached`, but scoped to a querying file's VISIBILITY set
