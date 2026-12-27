@@ -282,8 +282,9 @@ ask what a parameter is declared to take, not what the body leaves in it:
 the parameter's binding site (`ParamInfo::binding_site`), chasing its alias
 edge, and they fall back to the body-end read only where no declaration
 bounds the parameter (every Perl parameter). `function load(string $p) {
-$p = realpath($p); }` takes `string`. `TODO(pack-params)`: no pack mints
-`ParamInfo` yet, so these consumers reach no pack parameter today.
+$p = realpath($p); }` takes `string`. A pack states
+its parameters with the same binding site
+(`query_extract/extract/members.rs`).
 
 ## What is not here
 

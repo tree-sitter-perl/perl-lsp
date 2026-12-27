@@ -101,7 +101,9 @@ fn model_sources() -> Vec<(String, String)> {
 }
 
 fn rendered() -> String {
-    format!("PLUGIN_API {PLUGIN_API}\n\n{}", api_surface())
+    let hooks = super::rhai_host::PERL_HOOKS.join("\n");
+    let pack = super::rhai_host::PACK_HOOK;
+    format!("PLUGIN_API {PLUGIN_API}\n\nhooks\n{hooks}\n{pack}\n\n{}", api_surface())
 }
 
 #[test]
@@ -116,7 +118,7 @@ fn plugin_api_surface_matches_its_snapshot() {
         snap == now,
         "the plugin API surface changed (types in src/build/plugin/mod.rs, or a model type they hold). Decide whether an old \
          plugin would now be quietly wrong; if so bump PLUGIN_API and note it in \
-         docs/PLUGIN_AUTHORING.md § API versions. Then rerun with PERL_LSP_UPDATE_API_SURFACE=1 \
+         docs/PLUGIN_AUTHORING.md § API versions. A hook that is gone goes in `GONE_HOOKS`. Then rerun with PERL_LSP_UPDATE_API_SURFACE=1 \
          to record the new snapshot."
     );
 }
@@ -270,6 +272,24 @@ fn a_refusal_names_the_entry_and_the_key() {
         refusal("fn rails() { [ #{ name: \"hub\", reached_from: [] } ] }"),
         "plugin `p` rails(): no class reaches `hub`: list the classes in `reached_from`",
     );
+}
+
+/// A script's own helpers may have any name, so only a list can tell a
+/// function core used to call from one of them.
+#[test]
+fn a_function_the_api_dropped_refuses_the_plugin() {
+    let refusal = |function: &str| with_manifests(&format!("fn {function}() {{ [] }}")).err();
+    assert_eq!(
+        refusal("fluent_verbs").as_deref(),
+        Some("plugin `p` defines `fluent_verbs()`, which the plugin API no longer has: \
+              say it in `overrides()`: `returns: \"$_[0]\"` for each method"),
+    );
+    assert_eq!(
+        refusal("app_surface_consumers").as_deref(),
+        Some("plugin `p` defines `app_surface_consumers()`, which the plugin API no longer has: \
+              name the place and the classes that look there in `rails()`"),
+    );
+    assert_eq!(refusal("my_verbs"), None);
 }
 
 /// A stub says what core reads of one today, and nothing it would drop.

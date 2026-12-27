@@ -1,7 +1,8 @@
 # Epic 10 — CLI analysis subcommands + `--migrate`
 
-> **Status:** Phase A.1 landed as `--completion` (audited 2026-11-19);
-> the rest is open.
+> **Status:** Phase A.1 landed as `--completion`; the rest is open
+> (audited 2026-12-27: no `--dependency-graph`, `--export-api`, `--impact`,
+> `--framework-report` or `--migrate`).
 > **Design owner-doc:** `docs/prompt-cli-tools.md` §"Analysis
 > subcommands still missing" and §"`--migrate`" (targets table,
 > implementation shape, phase order).
@@ -188,7 +189,7 @@ Obligations:
 
 ## Verification gate
 
-`cargo test` (both feature sets) · gold untouched (these are additive
+`cargo nextest run` (both feature sets) · gold untouched (these are additive
 CLI surfaces) · for migrate phases the golden-diff suite IS the gate,
 plus `perl -c` compile checks of outputs · `--migrate --dry-run`
 substrate summary in the PR · Koha wall + peak RSS for each sweeping

@@ -785,6 +785,7 @@ fn query_memo_keeps_inherited_receiver_per_child_in_one_query() {
         rails: &[],
         plugin_code: crate::model::file_analysis::PluginCode::NONE,
         stands_in: None,
+        equations: None,
         lattice: &crate::model::conventions::PERL_CONVENTIONS.lattice,
 
         member_spaces: &crate::model::file_analysis::MemberSpaces::PER_FAMILY,
@@ -1173,6 +1174,7 @@ fn a_parent_class_aliased_position_answers_the_child_dispatch() {
         rails: &[],
         plugin_code: crate::model::file_analysis::PluginCode::NONE,
         stands_in: None,
+        equations: None,
         lattice: &crate::model::conventions::PERL_CONVENTIONS.lattice,
 
         member_spaces: &crate::model::file_analysis::MemberSpaces::PER_FAMILY,
@@ -1309,7 +1311,7 @@ fn a_member_is_asked_for_without_its_askers_arguments() {
     let on_the_way = CallArgs::passed(vec![InferredType::ClassName("Cart".into())], crate::model::witnesses::ArgCount::Exactly(1));
     let holds = WitnessAttachment::holds_of("Box", crate::model::file_analysis::NamespaceId::default(), "k");
     let returns = WitnessAttachment::returns_of("Box", "k");
-    let asked_with = |att: &WitnessAttachment, args: &CallArgs| ReducerQuery::new(att, None).with_args(args.clone()).leaving_call(&bag).map(|q| q.args().clone());
+    let asked_with = |att: &WitnessAttachment, args: &CallArgs| ReducerQuery::new(att, None).with_args(args.clone()).leaving_call(Some(&bag)).map(|q| q.args().clone());
     assert_eq!(asked_with(&holds, &on_the_way), Some(CallArgs::default()));
     assert_eq!(asked_with(&returns, &on_the_way), None);
 }

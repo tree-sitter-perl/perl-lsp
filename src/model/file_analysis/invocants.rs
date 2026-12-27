@@ -320,7 +320,7 @@ impl FileAnalysis {
     /// query's work budget. The returned scope keeps that pass open while
     /// the caller asks `r` again.
     /// TODO(chain-depth-cap): the solver answering a chain at any depth makes
-    /// this warm-up unnecessary (owner: solver thread).
+    /// this warm-up unnecessary.
     fn warm_chain_prefix<'a>(
         &'a self,
         r: &Ref,

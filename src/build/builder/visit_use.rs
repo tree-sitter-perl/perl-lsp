@@ -16,7 +16,7 @@ impl<'a> Builder<'a> {
         // runtime statement of the file, but its effects sit at the line's
         // position, so file-level code above it reads the place as the
         // declaration left it. Rule: a use line's and a BEGIN block's effects
-        // reach every runtime read in the file. Owner: solver thread.
+        // reach every runtime read in the file.
         if let Some(args) = crate::cst::argument_list(node) {
             self.queue_node(args);
         }
@@ -1649,7 +1649,6 @@ impl<'a> Builder<'a> {
     // the feature on; only `use feature 'say'` is read. Rule: a scope states
     // the features in force, as it states strict's (`Scope::declaration_rules`),
     // from `use VERSION` and a plugin's word for a module that turns them on.
-    // Owner: [Find false warnings across all codebases].
     pub(super) fn runs_over_own_sub(&self, written: &str, call: Node<'a>) -> bool {
         self.runs_builtin(written, call)
             && (crate::model::builtins::runs_over_a_sub(written) || self.import_bound_callee(call, written).is_some())

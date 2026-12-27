@@ -164,7 +164,7 @@ impl<'w, 'a, 'n, K: Kinds> Reader<'w, 'a, 'n, K> {
     // itself and escaped reads `{ tail: (μT. {tail: T?}|…)? }` or
     // `μR. { tail: (R|…)? }`, and the closing graph picks by which path built
     // it. Rule: an open def's `|…` is written on the slots that hold the
-    // recursion, as absence is. Owner: the unify thread.
+    // recursion, as absence is.
     /// The recursion `w` stands in, read from `w`; `None` past the budget.
     /// One def order for each, from where the read first met it, so every
     /// slot into it holds the same recursion re-rooted.
