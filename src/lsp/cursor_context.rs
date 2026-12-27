@@ -7,10 +7,9 @@
 use std::collections::HashSet;
 use tree_sitter::{Node, Point, Tree};
 
-use crate::cst::{extract_call_name, is_callable_boundary, node_to_span, Field, Kind, KnownText, NodeExt};
+use crate::cst::{is_callable_boundary, node_to_span, Field, Kind, KnownText, NodeExt};
 use crate::model::conventions::{jump_reach, JumpReach, RuntimeVocabulary, PERL_CONVENTIONS, PERL_SPELLINGS};
 use crate::model::file_analysis::{object_of, CrossFileLookup, FileAnalysis, InferredType, Span, WrittenReceiver};
-use crate::model::witnesses::ArgCount;
 
 // ---- Types ----
 

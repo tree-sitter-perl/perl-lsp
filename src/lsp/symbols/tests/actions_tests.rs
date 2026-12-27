@@ -839,7 +839,7 @@ fn accepted_at_bar(source: &str) -> Vec<(String, String)> {
     let analysis = parse_analysis(&source);
     let idx = ModuleIndex::new_for_test();
     idx.set_workspace_root(None);
-    let tree = crate::index::document::Document::new(source.clone()).unwrap().tree;
+    let tree = crate::index::document::Document::new(source.clone(), None).unwrap().tree;
     let line_start = at - character as usize;
     completion_items_for_test(&analysis, &tree, &source, Position { line, character }, &idx, None)
         .into_iter()
