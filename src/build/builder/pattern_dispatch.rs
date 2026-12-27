@@ -7,9 +7,8 @@
 //! actual matches only, and dispatches `on_match`. Emissions flow
 //! through the same `apply_emit_action` path as the emit hooks.
 //!
-//! Runs post-walk (scopes, package ranges, constant folds complete) but
-//! BEFORE the deferred `VarHolds` flush, so pattern
-//! emissions land in the same downstream machinery as hook emissions.
+//! Runs post-walk (scopes, package ranges, constant folds complete), and
+//! its emissions land in the same downstream machinery as hook emissions.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
@@ -215,6 +214,15 @@ pub(crate) fn warm_pattern_queries<'a>(specs: impl Iterator<Item = &'a PatternSp
     sources.par_iter().for_each(|src| {
         let _ = cached_pattern_query(src);
     });
+}
+
+/// Whether each pattern of the plugin `id` compiles: one that does not
+/// matches nothing, wherever it is asked.
+pub(crate) fn patterns_compile(id: &str, specs: &[PatternSpec]) -> Result<(), String> {
+    specs.iter().try_for_each(|spec| match cached_pattern_query(&spec.query) {
+        Ok(_) => Ok(()),
+        Err(e) => Err(format!("plugin `{id}` pattern `{}`: {e}", spec.name)),
+    })
 }
 
 /// Verify a pattern's `expect` snippets against the real grammar:
@@ -854,8 +862,9 @@ impl<'a> Builder<'a> {
                 }
                 EmitAction::Method {
                     name, span, selection_span, params, is_method, return_type, doc,
-                    on_class, display, hide_in_outline, opaque_return, outline_label, verb, ..
+                    owner, display, hide_in_outline, opaque_return, outline_label, verb, ..
                 } => {
+                    let home = owner.map(|o| o.node().into_owned());
                     symbols.push(GatedSymbol {
                         name,
                         kind: SymKind::Method,
@@ -878,8 +887,8 @@ impl<'a> Builder<'a> {
                             listing: crate::model::file_analysis::Presentation::listing(outline_label, verb),
                         },
                         installed: self.installed_when(span),
-                        on_class,
-                        return_type,
+                        return_type: return_type.map(|c| self.plugin_code.value(&c, home.as_deref().or(self.current_package.as_deref()))),
+                        home,
                     });
                 }
                 EmitAction::HashKeyDef { name, owner, span, selection_span } => {
@@ -891,7 +900,7 @@ impl<'a> Builder<'a> {
                         detail: SymbolDetail::HashKeyDef { owner, is_dynamic: false },
                         presentation: Default::default(),
                         installed: Default::default(),
-                        on_class: None,
+                        home: None,
                         return_type: None,
                     });
                 }
@@ -919,7 +928,7 @@ impl<'a> Builder<'a> {
                             listing: crate::model::file_analysis::Presentation::listing(outline_label, verb),
                         },
                         installed: Default::default(),
-                        on_class: None,
+                        home: None,
                         return_type: None,
                     });
                 }
@@ -941,8 +950,8 @@ impl<'a> Builder<'a> {
                             listing: crate::model::file_analysis::Presentation::listing(None, verb),
                         },
                         installed: Default::default(),
-                        on_class: None,
-                        return_type,
+                        home: None,
+                        return_type: return_type.map(|c| self.plugin_code.value(&c, None)),
                     });
                 }
                 EmitAction::DispatchCall { name, dispatcher, owner, span, qualifier, .. } => {
@@ -1113,7 +1122,6 @@ impl<'a> Builder<'a> {
             args: Default::default(),
             elements: Vec::new(),
             call_args: Default::default(),
-            isa: None,
             ref_sub_name: None,
             call_name: None,
         };
@@ -1169,9 +1177,6 @@ impl<'a> Builder<'a> {
                 .into_iter()
                 .map(|n| self.arg_info_for(crate::cst::ungrouped(n)))
                 .collect();
-        }
-        if wants(Projection::Isa) {
-            data.isa = self.isa_type_in_option_tail(node).map(crate::model::witnesses::StatedType::for_plugin);
         }
         if wants(Projection::CallName) {
             data.call_name = self.invocant_call_name(node);
