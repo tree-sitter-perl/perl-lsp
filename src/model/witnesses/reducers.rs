@@ -539,6 +539,10 @@ pub enum PassedAs {
     Place(EntryGives),
     /// By name (`f(b: 2)`): it fills no place.
     Name(String),
+    /// As the object the call is made on, with what it holds: last, and only
+    /// where something is known of that. The receiver says its class alone
+    /// (`registry::self_receiver`).
+    Object,
 }
 
 impl PassedAs {
@@ -587,6 +591,37 @@ impl PassedArgs {
             self.passed_as.push(PassedAs::Name(name));
             self.values.push(t);
         }
+    }
+
+    /// These, passed to a method called on `on`, whose body meets it as
+    /// `this` (`registry::self_receiver`): where something is known of what
+    /// it holds, that goes with them. The call that stands for a recursion's
+    /// (`RoundCall`) is made on any object of the class.
+    pub(super) fn on(mut self, on: &Option<InferredType>, this: &Option<InferredType>) -> PassedArgs {
+        if let (Some(inside), Some(this), None) = (on.as_ref().and_then(InferredType::inside), this, self.round) {
+            let object = InferredType::object_with(this.clone(), inside.clone());
+            self.passed_as.resize(self.values.len(), PassedAs::ONE);
+            self.passed_as.push(PassedAs::Object);
+            self.values.push(object);
+        }
+        self
+    }
+
+    /// The object they are passed to, with what is known of its inside.
+    pub(super) fn object(&self) -> Option<&InferredType> {
+        matches!(self.passed_as.last(), Some(PassedAs::Object)).then(|| self.values.last()).flatten().filter(|t| t.class_name().is_some())
+    }
+
+    /// These, passed to any object of the class.
+    pub(super) fn on_any(mut self) -> PassedArgs {
+        if self.passed_as.last() == Some(&PassedAs::Object) {
+            self.values.pop();
+            self.passed_as.pop();
+            while self.passed_as.last() == Some(&PassedAs::ONE) {
+                self.passed_as.pop();
+            }
+        }
+        self
     }
 
     /// How many of the values are passed by place.
@@ -643,9 +678,10 @@ impl PassedArgs {
     }
 }
 
-/// How many of `values` are passed by place: those by name are last.
+/// How many of `values` are passed by place: those by name are last, before
+/// the object the call is made on.
 fn places_of(values: &[InferredType], passed_as: &[PassedAs]) -> usize {
-    values.len() - passed_as.iter().rev().take_while(|p| matches!(p, PassedAs::Name(_))).count()
+    values.len() - passed_as.iter().rev().take_while(|p| matches!(p, PassedAs::Name(_) | PassedAs::Object)).count()
 }
 
 impl std::ops::Deref for PassedArgs {
@@ -738,6 +774,11 @@ impl CallArgs {
         self.types().map_or(&[], |t| &t.2)
     }
 
+    /// The object these are passed to, with what is known of its inside.
+    pub(super) fn object(&self) -> Option<&InferredType> {
+        matches!(self.passed_as().last(), Some(PassedAs::Object)).then(|| self.last()).flatten().filter(|t| t.class_name().is_some())
+    }
+
     /// The values passed by place, in order.
     pub(super) fn by_place(&self) -> &[InferredType] {
         &self[..places_of(self, self.passed_as())]
@@ -747,7 +788,7 @@ impl CallArgs {
     fn by_name(&self) -> impl Iterator<Item = (&str, &InferredType)> {
         self.passed_as().iter().zip(self.iter()).filter_map(|(p, t)| match p {
             PassedAs::Name(name) => Some((name.as_str(), t)),
-            PassedAs::Place(_) => None,
+            PassedAs::Place(_) | PassedAs::Object => None,
         })
     }
 
@@ -787,6 +828,22 @@ impl CallArgs {
             Frame::None => Frame::None,
             Frame::Passed(t) => Frame::Passed(map(t, &mut f)),
             Frame::Bound(t, at) => Frame::Bound(map(t, &mut f), *at),
+        })
+    }
+
+    /// These, passed to any object of the class.
+    pub(super) fn on_any(&self) -> CallArgs {
+        if self.passed_as().last() != Some(&PassedAs::Object) {
+            return self.clone();
+        }
+        let any = |t: &ArgTypes| {
+            let args = PassedArgs { values: t.0.to_vec(), passed_as: t.2.to_vec(), round: t.3 }.on_any();
+            ArgTypes(args.values.into(), t.1, args.passed_as.into(), t.3)
+        };
+        CallArgs(match &self.0 {
+            Frame::None => Frame::None,
+            Frame::Passed(t) => Frame::Passed(any(t)),
+            Frame::Bound(t, at) => Frame::Bound(any(t), *at),
         })
     }
 
@@ -853,6 +910,14 @@ impl CallArgs {
     /// Were these passed to the callable `sid` of `bag`?
     pub(super) fn binds(&self, bag: &WitnessBag, sid: crate::model::file_analysis::SymbolId) -> bool {
         matches!(&self.0, Frame::Bound(_, at) if *at == (sid, bag.id()))
+    }
+
+    /// The callable of `bag` these were passed to.
+    pub(super) fn bound_in(&self, bag: &WitnessBag) -> Option<crate::model::file_analysis::SymbolId> {
+        match &self.0 {
+            Frame::Bound(_, (sid, _)) => self.binds(bag, *sid).then_some(*sid),
+            Frame::None | Frame::Passed(_) => None,
+        }
     }
 
     fn types(&self) -> Option<&ArgTypes> {
@@ -1293,6 +1358,8 @@ impl WitnessReducer for FrameworkAwareTypeFold {
         // dominates a bare `ClassName` of the same class (the walk's own
         // typing of the assignment) instead of losing its marks to it.
         let mut branded: Option<InferredType> = None;
+        // An object known with what it holds says its class, and more.
+        let mut known: Option<InferredType> = None;
         let mut plain_type: Option<InferredType> = None;
         let mut plain_type_at: Option<Point> = None;
 
@@ -1340,6 +1407,13 @@ impl WitnessReducer for FrameworkAwareTypeFold {
                     b @ InferredType::Branded { base, .. } if base.class_name().is_some() => {
                         branded = Some(b.clone())
                     }
+                    InferredType::Object { on, .. } if on.class_name().is_some() => {
+                        match &**on {
+                            InferredType::ClassName(name) => class_assertion.assert(name, prio),
+                            on => first_param_class = on.class_name().map(str::to_string),
+                        }
+                        known = Some(t.clone());
+                    }
                     // The latest value stands: what a use shows of a value is
                     // no value (`registry::meet_uses`), and a declared type
                     // bounds what this fold answers
@@ -1368,12 +1442,14 @@ impl WitnessReducer for FrameworkAwareTypeFold {
                 return ReducedValue::Type(b);
             }
         }
+        let class = class_assertion.object.as_ref().map(|c| &c.class).or(first_param_class.as_ref());
+        let known = known.filter(|t| t.class_name() == class.map(|c| c.as_str()));
         // The class axis wins over rep, consistent or not: the user's intent
         // is object-typed use, and a rep mismatch is a separate diagnostic.
         // An undef written or declared beside it is no rep but absence: the
         // place holds the class or nothing.
         if let Some(object) = class_assertion.object {
-            let class = InferredType::ClassName(object);
+            let class = known.unwrap_or(InferredType::ClassName(object));
             return ReducedValue::Type(match plain_type {
                 Some(t) if t.is_undef() => InferredType::Optional(Box::new(class)),
                 Some(InferredType::Optional(inner)) if *inner == class => InferredType::Optional(inner),
@@ -1386,7 +1462,7 @@ impl WitnessReducer for FrameworkAwareTypeFold {
         // as if every caller passed exactly it. Any other invocant is a value
         // of some other call's, so neither is bound here.
         if let Some(package) = first_param_class {
-            let invocant = InferredType::FirstParam { package };
+            let invocant = known.unwrap_or(InferredType::FirstParam { package });
             // As on the class axis: an undef beside it is absence, not a rep.
             return ReducedValue::Type(match plain_type {
                 Some(t) if t.is_undef() || t.optional_inner().is_some_and(InferredType::names_invocant) => {

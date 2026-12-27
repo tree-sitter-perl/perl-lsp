@@ -677,7 +677,7 @@ impl WitnessPayload {
         match self {
             // A declared binding holds a value from its declaration on,
             // though the bound is not that value.
-            WitnessPayload::InferredType(_) | WitnessPayload::OverInvocant(_) | WitnessPayload::Bound { .. } | WitnessPayload::Composite(_) => true,
+            WitnessPayload::InferredType(_) | WitnessPayload::OverInvocant(_) | WitnessPayload::Bound { .. } | WitnessPayload::Composite(_) | WitnessPayload::Blessed { .. } => true,
             _ => false,
         }
     }
@@ -699,6 +699,7 @@ impl WitnessPayload {
             | WitnessPayload::InferredType(_)
             | WitnessPayload::OverInvocant(_)
             | WitnessPayload::Composite(_)
+            | WitnessPayload::Blessed { .. }
             | WitnessPayload::Projected { .. } => true,
             WitnessPayload::ReturnExpr(_)
             | WitnessPayload::Used { .. }
@@ -759,6 +760,10 @@ impl WitnessPayload {
                 g.proves.for_each_attachment_mut(f);
             }
             WitnessPayload::Composite(c) => c.for_each_attachment_mut(f),
+            WitnessPayload::Blessed { held, class } => {
+                f(held);
+                class.for_each_attachment_mut(f);
+            }
             WitnessPayload::Extend(x) => x.for_each_attachment_mut(f),
             WitnessPayload::Invoke { callee, receiver, args, .. } => {
                 match callee {
@@ -873,7 +878,7 @@ impl WitnessPayload {
                     a.for_each_span_mut(f);
                 }
             }
-            WitnessPayload::ArgWritten { arm, .. } | WitnessPayload::KeyedArm { arm, .. } => arm.for_each_span_mut(f),
+            WitnessPayload::ArgWritten { arm, .. } | WitnessPayload::KeyedArm { arm, .. } | WitnessPayload::Blessed { class: arm, .. } => arm.for_each_span_mut(f),
             WitnessPayload::Demanded(d) => {
                 if let ScalarReads::Of(s) = &mut d.reads {
                     f(s);
@@ -1264,6 +1269,11 @@ pub enum WitnessPayload {
     /// arguments, and it is no witness at all where no call entered the
     /// callable. Kept at the END for bincode variant-index stability.
     Parameter(Box<Parameter>),
+    /// What `bless` makes: an object of the class `class` says (a stated
+    /// one, or the `Projected` class expression) that holds the reference at
+    /// `held` as it stood when it was blessed. Kept at the END for bincode
+    /// variant-index stability (`docs/adr/object-insides.md`).
+    Blessed { held: WitnessAttachment, class: Box<WitnessPayload> },
     /// An arm that runs only where the lists its tests count have a length
     /// they let through (`docs/adr/return-expr.md` §Counts). Read against
     /// each list as it stands at its test; one still being solved decides
@@ -1513,6 +1523,25 @@ pub enum HashPart {
 }
 
 impl Composite {
+    /// Where the values it is built from are.
+    pub(super) fn sources(&self) -> Vec<&WitnessAttachment> {
+        match self {
+            Composite::Hash { parts, .. } => parts
+                .iter()
+                .filter_map(|p| match p {
+                    HashPart::Key(_, v) | HashPart::Spread { of: v, .. } => Some(v),
+                    HashPart::Open => None,
+                })
+                .collect(),
+            Composite::Array(entries) => entries.iter().map(|e| &e.value).collect(),
+            Composite::Concat(parts) => parts.iter().collect(),
+            Composite::Reference { of, .. } => vec![of],
+            Composite::Each { key, value, .. } => key.iter().chain([value]).collect(),
+            Composite::Transform { source, pass, .. } => [&source.value].into_iter().chain(pass.iter().map(|p| &p.value)).collect(),
+            Composite::Bitwise { left, right } => vec![left, right],
+        }
+    }
+
     #[cfg(feature = "pack-langs")]
     fn for_each_attachment_mut(&mut self, f: &mut dyn FnMut(&mut WitnessAttachment)) {
         match self {
@@ -1727,6 +1756,15 @@ pub enum WrittenValue {
 }
 
 impl WrittenValue {
+    /// Where the value written is.
+    pub(super) fn sources(&self) -> Vec<&WitnessAttachment> {
+        match self {
+            WrittenValue::Of(v) | WrittenValue::Slot { list: v, .. } => vec![v],
+            WrittenValue::List(entries) => entries.iter().map(|e| &e.value).collect(),
+            WrittenValue::ByAnother(v) => v.sources(),
+        }
+    }
+
     #[cfg(feature = "pack-langs")]
     pub fn for_each_attachment_mut(&mut self, f: &mut dyn FnMut(&mut WitnessAttachment)) {
         match self {
@@ -2285,6 +2323,15 @@ impl ProjectionStep {
     /// registry can look up.
     pub fn asks_the_class(&self) -> bool {
         matches!(self, ProjectionStep::HashKey(_) | ProjectionStep::Element)
+    }
+
+    /// Whether the step reads a part of a container, so of an object what it
+    /// holds.
+    pub fn goes_into_an_object(&self) -> bool {
+        matches!(
+            self,
+            ProjectionStep::HashKey(_) | ProjectionStep::ArrayIndex(_) | ProjectionStep::Element | ProjectionStep::Key | ProjectionStep::ElementOrKey | ProjectionStep::Deref { .. }
+        )
     }
 
     /// What the step reads off an object whose class says nothing of it: a

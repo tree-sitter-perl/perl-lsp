@@ -330,6 +330,10 @@ impl<K: Kinds> HoldsMark for Value<K> {
             }
             T::Optional(t) | T::Open(t) | T::Hopefully(t) | T::TypeConstraintOf(Some(t)) => t.name_passes(out),
             T::Branded { base, .. } => base.name_passes(out),
+            T::Object { on, inside } => {
+                on.name_passes(out);
+                inside.name_passes(out);
+            }
             T::Rec(r) => r.defs().name_passes(out),
             _ => {}
         })
@@ -818,12 +822,74 @@ impl<K: Kinds> Value<K> {
         });
     }
 
+    /// An object of `on` that holds `inside`, in its one spelling: an object
+    /// nothing is known of inside is its class alone, one blessed out of
+    /// another object holds what that one held, and one that may be of several
+    /// classes is one of each.
+    pub fn object_with(on: Value<K>, inside: v::Held<K>) -> Value<K> {
+        let inside = match inside.term() {
+            Value::Object { inside: held, .. } => held.clone(),
+            _ => inside.hoped(false),
+        };
+        if untyped(&inside) || inside.term().is_never() {
+            return on;
+        }
+        match on {
+            Value::Branded { base, marks } => Value::branded(Value::object_with(*base, inside), marks),
+            Value::Union(arms) => {
+                let each: Vec<Value<K>> = arms.0.into_iter().map(|on| Value::object_with(on, inside.clone())).collect();
+                join_all(&each, &Unordered).unwrap_or(Value::Unknown)
+            }
+            Value::Open(on) => Value::Open(Box::new(Value::object_with(*on, inside))),
+            Value::Optional(on) => Value::Optional(Box::new(Value::object_with(*on, inside))),
+            Value::Hopefully(on) => Value::Hopefully(Box::new(Value::object_with(*on, inside))),
+            Value::Object { on, .. } => Value::Object { on, inside },
+            on if on.class_name().is_some() => Value::Object { on: Box::new(on), inside },
+            on => on,
+        }
+    }
+
+    /// The object without what it holds: its class; the value itself for any
+    /// other.
+    pub fn bare(&self) -> &Value<K> {
+        match self {
+            Value::Object { on, .. } => on,
+            t => t,
+        }
+    }
+
+    /// `bare`, of a value given up.
+    pub fn into_bare(self) -> Value<K> {
+        match self {
+            Value::Object { on, .. } => *on,
+            Value::Branded { base, marks } if base.inside().is_some() => Value::Branded { base: Box::new(base.into_bare()), marks },
+            t => t,
+        }
+    }
+
+    /// What the object holds, where anything is known of it.
+    pub fn inside(&self) -> Option<&v::Held<K>> {
+        match self {
+            Value::Object { inside, .. } => Some(inside),
+            Value::Branded { base, .. } => base.inside(),
+            _ => None,
+        }
+    }
+
+    /// The value with each object it holds its class alone: for a reader that
+    /// asks what class a value is of, to which `Foo` holding one thing and
+    /// `Foo` holding another are one.
+    pub fn classes_alone(self, order: &dyn TypeOrder) -> Value<K> {
+        self.rewrite(order, &mut |_| None, &mut |t| matches!(t, Value::Object { .. }).then(|| t.bare().clone())).unwrap_or(self)
+    }
+
     /// The class the value is an object of, with whether it is one of that
     /// class exactly. An invocant and a parametric value may be of a child.
     pub fn object_of(&self) -> Option<ObjectOf> {
         match self {
             Value::ClassName(of) => Some(of.clone()),
             Value::Branded { base, .. } => base.object_of(),
+            Value::Object { on, .. } => on.object_of(),
             Value::Hopefully(inner) => inner.object_of(),
             t => t.class_name().map(ObjectOf::or_below),
         }
@@ -931,6 +997,7 @@ impl<K: Kinds> Value<K> {
             Value::FirstParam { package } => Some(package.as_str()),
             Value::Parametric(p) => p.class_name(),
             Value::Branded { base, .. } => base.class_name(),
+            Value::Object { on, .. } => on.class_name(),
             Value::Hopefully(inner) => inner.class_name(),
             _ => None,
         }
@@ -1291,7 +1358,8 @@ impl<K: Kinds> Value<K> {
     pub fn constructed(self) -> Option<Value<K>> {
         let class = self.class_marks();
         match self {
-            Value::Branded { base, .. } => Some(Value::branded(*base, class)),
+            Value::Branded { base, .. } => base.constructed().map(|made| Value::branded(made, class)),
+            Value::Object { on, .. } => on.constructed(),
             Value::RefTagOf { names, .. } => names.and_then(|c| c.constructed()),
             Value::Text(class) => Some(Value::ClassName(ObjectOf::exactly(class))),
             Value::Union(arms) => {
@@ -1330,7 +1398,7 @@ impl<K: Kinds> Value<K> {
         let arms = value.receiver_arms();
         let spelled: Vec<Value<K>> = arms
             .iter()
-            .filter_map(|arm| match arm.without_hope() {
+            .filter_map(|arm| match arm.without_hope().bare() {
                 // The invocant's class is still the invocant's: `ref $self`
                 // names whatever class the call was made on.
                 Value::FirstParam { package } => Some(Value::FirstParam { package: package.clone() }),
@@ -1449,6 +1517,7 @@ impl<K: Kinds> Value<K> {
     pub fn as_parametric(&self) -> Option<&v::ParametricType<K>> {
         match self {
             Value::Parametric(p) => Some(p),
+            Value::Object { on, .. } => on.as_parametric(),
             _ => None,
         }
     }
@@ -1483,7 +1552,7 @@ impl<K: Kinds> Value<K> {
     /// Whether the value is a method's own invocant, of its class or any
     /// below.
     pub fn is_invocant(&self) -> bool {
-        matches!(self.defined_part(), Some(Value::FirstParam { .. }))
+        matches!(self.defined_part().map(Value::bare), Some(Value::FirstParam { .. }))
     }
 
     /// Whether the value is, or holds, an invocant of `class`.
@@ -1531,7 +1600,7 @@ impl<K: Kinds> Value<K> {
     /// an answer to a call whose `args` name an invocant of the same class:
     /// it may be that object, which may be of a child.
     pub fn settle_self(self, order: &dyn TypeOrder, receiver: &Value<K>, args: &[Value<K>]) -> Value<K> {
-        let Value::ClassName(ObjectOf { class: own, .. }) = receiver else { return self };
+        let Value::ClassName(ObjectOf { class: own, .. }) = receiver.bare() else { return self };
         if !self.names_invocant() || args.iter().any(|a| a.names_invocant_of(own)) {
             return self;
         }
@@ -2017,6 +2086,12 @@ impl<K: Kinds> Value<K> {
                 base: Box::new(base),
                 marks: marks.clone(),
             }),
+            T::Object { on, inside } => {
+                let (new_on, new_inside) = (on.rewrite_in(rw), inside.rewrite_in(rw));
+                (new_on.is_some() || new_inside.is_some()).then(|| {
+                    Value::object_with(new_on.unwrap_or_else(|| (**on).clone()), new_inside.unwrap_or_else(|| inside.clone()))
+                })
+            }
             T::RefTagOf { subject, site, via, of, names: Some(c) } => c.rewrite_in(rw).map(|c| T::RefTagOf {
                 subject: subject.clone(),
                 site: *site,
@@ -2100,6 +2175,7 @@ impl<K: Kinds> Value<K> {
             T::Union(arms) => arms.iter().any(|t| t.holds_mark(m)),
             T::Optional(t) | T::Open(t) | T::Hopefully(t) | T::TypeConstraintOf(Some(t)) => t.holds_mark(m),
             T::Branded { base, .. } => base.holds_mark(m),
+            T::Object { on, inside } => on.holds_mark(m) || inside.holds_mark(m),
             T::RefTagOf { names: Some(c), .. } => c.holds_mark(m),
             // A reference back is the recursion's own; a hold in one is there
             // for whoever reads it (a slot's lazy right side answers later,
@@ -2158,6 +2234,7 @@ impl<K: Kinds> Value<K> {
             | T::Hopefully(t)
             | T::TypeConstraintOf(Some(t)) => t.any_node_in(f, seen),
             T::Branded { base, .. } => base.any_node_in(f, seen),
+            T::Object { on, inside } => on.any_node_in(f, seen) || inside.any_node_in(f, seen),
             _ => false,
         })
     }

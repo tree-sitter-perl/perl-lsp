@@ -83,7 +83,7 @@ const PARSED: &str = "μT1. Sequence<Sequence<'group', T1>|Sequence<'word', Stri
 const PARSED_BUT_THE_LAST: &str = "Sequence<μT1. Sequence<'group', μT2. Sequence<T1…>>|Sequence<'word', String|…, T2>|……>|…";
 
 /// What `Tree::parse` costs, asked whole.
-const PARSE_COST: Cost = Cost { work: 3618, bytes: 81750 };
+const PARSE_COST: Cost = Cost { work: 3618, bytes: 82902 };
 
 fn is_open(v: &ReducedValue) -> bool {
     matches!(v, ReducedValue::Type(InferredType::Unknown) | ReducedValue::Type(InferredType::Open(_)))
@@ -239,7 +239,7 @@ fn overlapping_answers_are_charged_once() {
         let _ = ask_returns(&fa, "D", sub, Budgets::UNBOUNDED);
     }
     let (_, _, warm) = ask_returns(&fa, "D", "top", Budgets::UNBOUNDED);
-    assert_eq!(warm, Cost { work: 150, bytes: 35136 }, "the warm query is charged its cold walk, `base` once");
+    assert_eq!(warm, Cost { work: 150, bytes: 37440 }, "the warm query is charged its cold walk, `base` once");
 }
 
 /// `Tree::parse` reached from another sub after some work of its own.

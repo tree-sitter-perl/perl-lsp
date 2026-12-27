@@ -274,6 +274,7 @@ impl<'w, 'a, 'n, K: Kinds> Reader<'w, 'a, 'n, K> {
                 None => unit(x)?,
             },
             Arm::Class(c) => Value::ClassName(c.named(|c| c.to_string())),
+            Arm::Object { on, inside } => Value::object_with(self.arm_parts(&on.bare(), ctx)?, self.held(*inside, ctx)?),
             Arm::Hash { form, keys, rest } => {
                 let mut ks = Vec::with_capacity(keys.len());
                 for (k, s) in keys {
@@ -350,6 +351,7 @@ pub(super) fn arm_order<K: Kinds>(a: &Value<K>, b: &Value<K>) -> std::cmp::Order
             Value::Union(_) => 7,
             Value::Rec(_) => 8,
             Value::RecVar(_) => 9,
+            Value::Object { .. } => 11,
             _ => 10,
         }
     }
@@ -441,6 +443,7 @@ pub(super) fn arm_order<K: Kinds>(a: &Value<K>, b: &Value<K>) -> std::cmp::Order
             x.defs().len().cmp(&y.defs().len()).then(x.root().cmp(&y.root()))
         }
         (Value::RecVar(x), Value::RecVar(y)) => x.get().cmp(&y.get()),
+        (Value::Object { on: x, inside: p }, Value::Object { on: y, inside: q }) => arm_order(x, y).then_with(|| held(p, q)),
         _ if ra == 0 => unit_name(a).cmp(unit_name(b)),
         _ => super::lower::opaque_text(a).cmp(&super::lower::opaque_text(b)),
     }

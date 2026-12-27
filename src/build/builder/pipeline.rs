@@ -845,7 +845,7 @@ fn build_pass(
             .iter()
             .filter(|w| {
                 w.payload.is_stated()
-                    || matches!(w.payload, WitnessPayload::Projected { .. } | WitnessPayload::Edge(WitnessAttachment::Join { .. }))
+                    || matches!(w.payload, WitnessPayload::Projected { .. } | WitnessPayload::Blessed { .. } | WitnessPayload::Edge(WitnessAttachment::Join { .. }))
             })
             .filter_map(|w| match &w.attachment {
                 WitnessAttachment::Place(p) => Some(&**p),

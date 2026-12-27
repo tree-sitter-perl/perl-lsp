@@ -287,6 +287,7 @@ fn note_shapes_in(t: &T, store: &mut Store, seen: &mut HashSet<usize>) {
             p.iter().for_each(|st| store.note_step(st));
             note_shapes(b, store, seen);
         }
+        Term::Object(_, inside) => note_shapes(inside, store, seen),
         Term::Extend(b, p, v) => {
             p.iter().for_each(|st| store.note_step(st));
             note_shapes(b, store, seen);

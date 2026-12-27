@@ -131,6 +131,7 @@ impl<K: Kinds> Value<K> {
                 t.for_each_slot(f)
             }
             T::Branded { base, .. } => base.for_each_slot(f),
+            T::Object { inside, .. } => f(inside),
             T::Parametric(v::ParametricType::Instance { args, .. }) => args.iter().for_each(|a| a.for_each_slot(f)),
             _ => {}
         }
@@ -173,6 +174,7 @@ impl<K: Kinds> Value<K> {
             T::Branded { base, marks } => {
                 base.map_slots(f).map(|base| T::Branded { base: Box::new(base), marks: marks.clone() })
             }
+            T::Object { on, inside } => f(inside).map(|inside| T::object_with((**on).clone(), inside)),
             T::Parametric(v::ParametricType::Instance { base, args }) => {
                 all(args, f).map(|args| T::Parametric(v::ParametricType::Instance { base: base.clone(), args }))
             }

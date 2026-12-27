@@ -52,7 +52,10 @@ impl FileAnalysis {
     /// unknown type is not shown, nor a class beside one above it (`Kid|Lib`
     /// reads `Lib`, though a call on it asks both).
     pub fn shown(&self, answer: InferredType, module_index: Option<&dyn CrossFileLookup>) -> Option<Shown> {
-        answer.is_known().then(|| Shown(answer.topmost(&self.type_order(module_index))))
+        answer.is_known().then(|| {
+            let order = self.type_order(module_index);
+            Shown(answer.classes_alone(&order).topmost(&order))
+        })
     }
 }
 
@@ -658,6 +661,9 @@ impl<'v> TypeRender<'v> {
         match ty {
             InferredType::ClassName(name) => TypeLabel::class(&name.class),
             InferredType::FirstParam { package } => TypeLabel::class(package),
+            // What an object holds is its class's affair: the class is what
+            // the reader of a label asks for.
+            InferredType::Object { on, .. } => self.fmt(on),
             InferredType::HashRef => self.tag_label("HashRef"),
             InferredType::HashWithKeys { rest: Some(rest), .. } if self.carrier_of(ty).is_some_and(|(k, _)| k == CarrierKind::Map) => {
                 let (_, sp) = self.carrier_of(ty).expect("guarded");

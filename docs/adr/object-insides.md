@@ -1,0 +1,73 @@
+# ADR: An object holds what its constructor was handed
+
+```perl
+package Holder;
+sub new { my ($c, $row) = @_; return bless { row => $row }, $c }
+sub row { my ($self) = @_; return $self->{row} }
+
+Holder->new(Artist->new)->row;   # Artist
+Holder->new(Album->new)->row;    # Album
+```
+
+A class answers for its slots as one: what `Holder` keeps under `row` is
+whatever any code puts there, so both calls read the same type, and here none,
+since `$row` is a parameter. An object says more: `InferredType::Object { on,
+inside }` is an object of the class `on` holding `inside`. Who asks for a class
+reads `on`; who reads a slot reads `inside` first, and the class for what
+`inside` does not say (`PStep::Untold`).
+
+## Which slots an object remembers
+
+`bless` makes an `Object` where it runs in a body a call entered, and only
+with the slots that can differ from one object to the next
+(`WitnessBag::slot_origins`):
+
+- the body fills the slot with something it was **handed**: an argument, a
+  part of one, or a value built out of one, or blesses a hash that came to it
+  whole (`{ @_ }`, `bless $class->SUPER::new(@_), $class`);
+- **no code of the file replaces the slot** on an object made elsewhere
+  (`$self->{row} = …` in a method), nor does the file of a child class the
+  object is of (`registry::object_made`).
+
+Any other slot is the same for every object, and its class answers. An object
+with no such slot is its class alone, at no cost. That is most of them.
+
+The value of a slot is the class's slot asked under the constructor's
+arguments (`Member { home, slot, Holds }`), so what else the constructor writes
+there still counts.
+
+## It is fixed when it is blessed
+
+No write and no call changes an `Object`. A slot that is written later is not
+remembered at all, which is what makes that sound within the files read.
+
+Following the writes was tried first: an object that each `$self->{k} = …` and
+each call it was passed to changed. It read more slots, and Math::BigFloat
+went from 37 s to over 200 s (27 Dec 2026), because a number object holds
+number objects and every arithmetic step made a new one. Fixed, and with only
+the handed slots, it takes the same 37 s.
+
+## A constructor in another file
+
+A stored answer (`docs/adr/stored-equations.md`) is solved before its reader's
+class is known, so `new` answers "an object of the class you ask on, holding
+this": `AuxOp::Blessed`, solved per class as a method call is. The reader's
+index says which files declare that class, so the check on a child's file is
+made there.
+
+## What is shown
+
+Hover, completion and warnings show the class. Two objects of one class that
+hold different things are one class to a reader (`Value::classes_alone`), and
+join as one object holding either (`Core::with_its_twin`).
+
+## Not covered
+
+- A slot replaced by a file that neither declares the class nor a child of it:
+  the object still says what its constructor put there.
+- A slot a method of the file sets (`sub row { … $self->{row} = $_[1] }`), and
+  one a helper fills (`$self->_init(@_)`): the class answers.
+- Arrays and code references that were blessed.
+- `$class->SUPER::new(%args)`: a hash passed on as a list loses the names of
+  its keys, for every call and not only this one. `SUPER::new(@_)` into another
+  file loses the arguments the same way.

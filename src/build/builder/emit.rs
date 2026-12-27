@@ -531,26 +531,7 @@ impl<'a> Builder<'a> {
                 if self.is_bless_call(node) =>
             {
                 let args = self.extract_call_args(node);
-                match args.get(1) {
-                    // A spelled class is source text; any other class
-                    // argument is a value, and the object is a new one of
-                    // the class it names, read at query time (`$class`,
-                    // `shift`, `ref $self || $self` all read the receiver
-                    // through `@_`).
-                    Some(c) => {
-                        let c = *c;
-                        Some(match self.bless_class_spelled(c) {
-                            Some(class) => self.class_named(class).into(),
-                            None => self.bless_class_value(c),
-                        })
-                    }
-                    // One-arg `bless {}` blesses into the CURRENT package (not the
-                    // receiver — Perl's one-arg bless uses __PACKAGE__).
-                    None => self
-                        .current_package
-                        .clone()
-                        .map(|c| self.class_named(c).into()),
-                }
+                self.blessed_payload(*args.first()?, args.get(1).copied())
             }
 
             Kind::FunctionCallExpression
