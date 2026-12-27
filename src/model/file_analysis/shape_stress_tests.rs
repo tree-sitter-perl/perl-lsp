@@ -340,8 +340,7 @@ fn loops_that_grow_what_they_hold() {
         // Each pass pushes a copy of the list, a splice of the loop's own
         // list the solver holds by name.
         // TODO(held-list-splice): the copies' entries still read open
-        // (`Numeric|…`); exact is `μT1. Sequence<Numeric, T1…>`. Owner: the
-        // term-algebra thread.
+        // (`Numeric|…`); exact is `μT1. Sequence<Numeric, T1…>`.
         ("push_copy", "Sequence<Numeric, Sequence<Numeric|…, μT1. Sequence<Numeric|…, T1…>|……>…>"),
         // `push @a, \@a while ...`: the list holds references to itself.
         ("push_self", "Sequence<μT1. Sequence<T1, unknown…>|…, μT2. Sequence<T1, T2…>|……>"),
@@ -407,7 +406,6 @@ fn subs_that_hold_each_other_round_a_loop() {
             // `le` the other) spelled with its recursions unrolled, ~2.7 kB.
             // The solver prints the whole value afresh on each write, parts
             // it never reached included; those should come back as they were.
-            // Owner: the solver port thread.
             // `tree` holds `item`'s list of `climb`s, each holding itself:
             // a μ each, where the least solution had no value (~2.2 kB)
             let cap = match sub {
@@ -442,7 +440,7 @@ fn subs_that_hold_each_other_round_a_loop() {
         let t = ask(&fa, sub, work).unwrap_or_else(|| panic!("{sub} untyped"));
         // TODO(memo-spelling): under one memo `climb` reads the same meaning
         // as fresh (each `le` the other) but spelled unrolled, ~2.6 kB. A
-        // memo hit should give the canonical spelling. Owner: term-algebra thread.
+        // memo hit should give the canonical spelling.
         assert!(wire(&t) <= wire(fresh).max(3_000), "{sub}: {} bytes", wire(&t));
     }
 }

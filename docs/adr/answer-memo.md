@@ -480,7 +480,7 @@ asker's budget.
   So no question inside a recursion is filed while the recursion is open,
   and a recursive sub's cut answer is one answer whatever was asked before it.
   Tested by sweeps over every pair of subs (`budget_tests.rs`), not proved.
-  `TODO(cut-answer-order)`, owned by the ask-order work, is what is left: two
+  `TODO(cut-answer-order)` is what is left: two
   questions of one cycle each asked from outside it (two subs that call each
   other). The second reads the first one's cut where its own walk would have
   closed the cycle, so the open part of the later answer depends on which was

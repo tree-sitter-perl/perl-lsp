@@ -5835,8 +5835,6 @@ function i(H $h) { $h->inst->last(); }
 
 /// What a parameter takes is its declaration, asked where the call binds it:
 /// a rebinding in the body moves what the body holds, not what callers pass.
-/// The pack mints no `ParamInfo` yet (`TODO(pack-params)`), so the test
-/// states the one a signature would carry: the parameter's token.
 #[cfg(feature = "php")]
 #[test]
 fn a_parameter_takes_its_declared_type_whatever_the_body_rebinds() {

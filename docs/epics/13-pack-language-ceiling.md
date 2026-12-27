@@ -1,11 +1,11 @@
 # Epic 13 — The pack-language ceiling: calibration, diagnostics, framework tier
 
-> **Status:** audited 2026-11-19. Phase A (calibration) is open and
-> unowned except step 5 for PHP (`corpus/php/bootstrap.sh`, twelve
-> projects); there are no pack-language gold fixtures. Phase D (status
-> pages) is open: only `cpp-status.md` exists. Phase B's first codes shipped
-> with PHP. Phase C (the framework tier) is the PHP arc's framework
-> work, which starts after 0.10.0; the constraints below still bind it.
+> **Status:** audited 2026-12-27. Phase A (calibration) is done for C and
+> C++ (the `cpp-*` and `c-*` fixtures) and open for PHP and Python, which
+> have no gold rows; PHP has step 5 (`corpus/php/bootstrap.sh`, twelve
+> projects). Phase D (status pages) is open: only `cpp-status.md` exists.
+> Phase B's first codes shipped with PHP. Phase C (the framework tier) is
+> open and no part of 0.11; the constraints below still bind it.
 > This is the epic that turns a pack language from "parses and answers"
 > into a product.
 > **Design owner-doc:** `docs/prompt-multi-language.md` §"What pack
@@ -53,8 +53,8 @@ Maturity is the scoreboard: `Maturity::{Stable, Beta, Alpha}` in
 4. `docs/cpp-status.md` — what an honest per-language status page looks
    like, including the scaling caveat it refuses to hide.
 5. `src/build/language_driver.rs` — `Maturity`, `LanguageDriver`,
-   `PackDriver`, `LanguageRegistry`, `dependency_roots`, the capability
-   surface, and `PackDriver::analyze_with_path`'s eight named phases.
+   `PackDriver`, `LanguageRegistry`, `dependency_map`, the capability
+   surface, and `PackDriver::analyze_with_path`'s seven named phases.
 6. `docs/adr/cursor-context-completion.md` — **the completion half is
    further along than `prompt-multi-language.md` says.** The two-half
    pack completion (in-scope symbols + sentinel-reparse member access +
@@ -263,7 +263,7 @@ for beta and explicitly does not promise scaling.**
 
 ## Verification gate
 
-`cargo test` for every feature combination the change touches · gold
+`cargo nextest run` for every feature combination the change touches · gold
 built with the language's feature, **`lang-skip 0` confirmed in the
 summary**, 0 FAIL / 0 XPASS · the pack e2e lane · Perl substrate audit
 at **exact parity** (this epic must be invisible to Perl) · the corpus
