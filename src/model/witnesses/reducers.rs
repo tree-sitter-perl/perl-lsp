@@ -791,6 +791,13 @@ impl CallArgs {
         PassedArgs { values: self.types().map_or_else(Vec::new, |t| t.0.to_vec()), passed_as: self.passed_as().to_vec(), round: self.round() }
     }
 
+    /// What a call passes, and whether that is all of it; `None` where no
+    /// call asks. One that passes nothing (`$o->m`) is a call too: its
+    /// callee's body is walked for that, and for no other arguments.
+    pub(super) fn of_a_call(&self) -> Option<(PassedArgs, bool)> {
+        self.types().filter(|t| !t.states_nothing()).map(|_| (self.passed_values(), self.whole()))
+    }
+
     /// How each value is passed (`PassedArgs::passed_as`).
     pub(super) fn passed_as(&self) -> &[PassedAs] {
         self.types().map_or(&[], |t| &t.2)

@@ -934,8 +934,9 @@ impl AnothersOwn {
     /// [`left_out`](Self::left_out), but for what only a value reaches that
     /// what it is written to, or guarded by, may leave out: such a value is
     /// wanted once that is closed and `keeps` it (a blessed object takes no
-    /// writes, whatever its slots are given).
-    pub fn wanted(&mut self, t: &InferredType, keeps: &dyn Fn(&AuxOp, &InferredType) -> bool) -> Vec<u32> {
+    /// writes, whatever its slots are given). Neither `known` nor what only
+    /// they reach is looked at again.
+    pub fn wanted<S: std::hash::BuildHasher>(&mut self, t: &InferredType, known: &std::collections::HashSet<u32, S>, keeps: &dyn Fn(&AuxOp, &InferredType) -> bool) -> Vec<u32> {
         // What the first of a chain of writes is written to: the rest go by it.
         let mut first: HashMap<u32, InferredType> = HashMap::default();
         let mut written_to = |k: u32| -> InferredType {
@@ -958,7 +959,7 @@ impl AnothersOwn {
         let mut seen: HashSet<u32> = HashSet::default();
         let mut stack = t.passes_named();
         while let Some(k) = stack.pop() {
-            if !is_unknown(k) || self.holds(k) || !seen.insert(k) {
+            if !is_unknown(k) || known.contains(&k) || self.holds(k) || !seen.insert(k) {
                 continue;
             }
             out.push(k);
@@ -1663,8 +1664,13 @@ pub fn read_off_front(base: &InferredType, op: &AuxOp) -> Option<InferredType> {
 /// ([`read_off_front`]), once names in its equation have their values.
 pub fn told_by_front(k: u32) -> Option<InferredType> {
     use crate::model::witnesses::{Holds, ProjectionStep};
+    let on_a_list = |base: &InferredType| match base {
+        InferredType::Pending { pass } => with_aux(*pass, |b| matches!(&b.op, AuxOp::Project(ProjectionStep::Entries { .. }) | AuxOp::Extend { .. })) == Some(true),
+        InferredType::Union(_) | InferredType::Sequence(_) => true,
+        _ => false,
+    };
     let a = with_aux(k, |a| {
-        let reads = matches!(&a.op, AuxOp::Project(ProjectionStep::ArrayIndex(_) | ProjectionStep::Slot(_)) | AuxOp::When { holds: Holds::Length(_), .. } | AuxOp::Extend { value: None, .. });
+        let reads = on_a_list(&a.base) && matches!(&a.op, AuxOp::Project(ProjectionStep::ArrayIndex(_) | ProjectionStep::Slot(_)) | AuxOp::When { holds: Holds::Length(_), .. } | AuxOp::Extend { value: None, .. });
         reads.then(|| a.clone())
     })??;
     read_off_front(&a.base, &a.op).filter(|v| !v.passes_named().contains(&k))
@@ -2679,7 +2685,7 @@ pub fn system(name: u32, body: &InferredType) -> Vec<u32> {
 }
 
 /// The live unknowns whose equation names `n` (who holds whom).
-fn holders_of(n: u32, out: &mut Vec<u32>) {
+pub fn holders_of(n: u32, out: &mut Vec<u32>) {
     AUX.with(|a| out.extend(a.borrow().held_by.get(&n).into_iter().flatten().copied()));
     DEFERRED.with(|d| out.extend(d.borrow().held_by.get(&n).into_iter().flatten().copied()));
 }

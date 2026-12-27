@@ -325,6 +325,13 @@ fn what_is_shifted_off_the_front_is_known_whatever_follows() {
     assert_eq!(returned(src, "b"), "'z'");
 }
 
+/// The questions answered to say what `start` of `src` returns.
+fn asked_of(src: &str) -> u64 {
+    let before = crate::model::witnesses::query_rec_bodies();
+    returned(src, "start");
+    crate::model::witnesses::query_rec_bodies() - before
+}
+
 /// Cost: a sub that calls itself on N lines is read once for all the calls
 /// that come back round, not once for each: a call read in place and one a
 /// stored row holds are the same sub.
@@ -332,12 +339,36 @@ fn what_is_shifted_off_the_front_is_known_whatever_follows() {
 fn a_line_that_calls_its_own_sub_costs_the_same_past_any_number_of_lines() {
     let bodies = |lines: usize| {
         let calls: String = (0..lines).map(|i| format!("  $h->{{k}} = slot($h->{{k}}, {i}) if $n == {i};\n")).collect();
-        let src = format!("package T;\nsub slot {{ my ($h, $n) = @_; $h = {{ k => 1 }} unless $h;\n{calls}  return $h->{{k}} }}\nsub start {{ return slot() }}\n1;\n");
-        let before = crate::model::witnesses::query_rec_bodies();
-        returned(&src, "start");
-        crate::model::witnesses::query_rec_bodies() - before
+        asked_of(&format!("package T;\nsub slot {{ my ($h, $n) = @_; $h = {{ k => 1 }} unless $h;\n{calls}  return $h->{{k}} }}\nsub start {{ return slot() }}\n1;\n"))
     };
     let (few, some, many) = (bodies(8), bodies(16), bodies(24));
     // Some 27 questions a line.
     assert!(some - few < 8 * 30 && many - some < 8 * 30, "{few}, {some}, {many}");
+}
+
+/// Cost: the same of a method, whose stored calls wait for its receiver, and
+/// asked by a call that passes it nothing: a call all the same, whose body
+/// the calls inside it come back round to. Twice the lines move twice the
+/// bytes: one system holds the recursion, not one for each value `$h` has.
+#[test]
+fn a_line_that_calls_its_own_method_costs_the_same_past_any_number_of_lines() {
+    let moved = |lines: usize| {
+        let calls: String = (0..lines).map(|i| format!("  $h->{{k}} = {{ a{i} => $self->slot($h, {i}) }} if $n == {i};\n")).collect();
+        let src = format!("package T;\nsub new {{ return bless {{}}, shift }}\nsub slot {{ my ($self, $h, $n) = @_; $h = {{ k => 1 }} unless $h;\n{calls}  return $h->{{k}} }}\nsub start {{ return T->new->slot }}\n1;\n");
+        let _query = crate::util::query_budget::enter();
+        returned(&src, "start");
+        crate::util::query_budget::used().bytes
+    };
+    let (few, some, many) = (moved(16), moved(32), moved(64));
+    assert!(10 * (many - some) < 23 * (some - few), "{few}, {some}, {many}");
+}
+
+/// A method called with nothing is not the same method called with
+/// something, inside itself as anywhere.
+#[test]
+fn a_method_called_with_nothing_calls_itself_with_something() {
+    let src = "package T;\nsub new { return bless {}, shift }\n\
+        sub m { my ($self, $x) = @_; return $x if @_ > 1; return $self->m([1]) }\n\
+        sub start { return T->new->m }\n1;\n";
+    assert_eq!(returned(src, "start"), "Sequence<Numeric>");
 }
