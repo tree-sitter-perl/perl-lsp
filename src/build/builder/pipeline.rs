@@ -69,30 +69,19 @@ pub(super) struct Reading<'a> {
 
 /// Sanity ceiling on CST depth, checked before the walk starts.
 ///
-/// This is no longer what keeps the process alive. The walk, the chain-typing
-/// index and the expression-shape typing are all bounded independently of CST
-/// depth (`walk.rs`, `MAX_EXPR_TYPE_DEPTH`), so a
-/// deep file is analyzed rather than refused. What remains is a bound on the
-/// absurd: past this point a file is not source anyone wrote, and analyzing it
-/// buys nothing while costing time and heap proportional to its depth.
-///
-/// The number follows from measurement, not inheritance. On a 2 MiB stack
-/// (the rayon worker size), release build, nested `[`:
-///
-/// | | deepest that yields a real analysis |
-/// |---|---|
-/// | recursive walk (before) | 1,803 — aborts by 2,503 |
-/// | iterative walk (now) | **1,000,003**, and that was the probe's ceiling, not the code's |
+/// It is not what keeps the process alive: the walk is iterative (`walk.rs`),
+/// and what recurses over the tree runs on a stack sized for its depth
+/// (`with_stack_for`), so a deep file is analyzed rather than refused. This
+/// bounds the absurd: past this point a file is not source anyone wrote, and
+/// analyzing it buys nothing while costing time and memory for its depth.
 ///
 /// Against real input: the deepest of 138,806 CPAN files is 247 levels, and
-/// the deepest generated artifact seen is 5,336. 100,000 sits ~19× above
-/// anything observed and 10× below the verified survivable depth — the
-/// headroom is on the side where being wrong used to abort the server.
+/// the deepest generated artifact seen is 5,336.
 pub(crate) const MAX_CST_DEPTH: usize = 100_000;
 
 /// Depth of the tree under `root`, calling `visit` on every node on the way
 /// — one iterative pass for every whole-tree screen the build needs.
-pub(super) fn survey<'t>(root: Node<'t>, mut visit: impl FnMut(Node<'t>)) -> usize {
+pub(crate) fn survey<'t>(root: Node<'t>, mut visit: impl FnMut(Node<'t>)) -> usize {
     let mut cursor = root.walk();
     let mut depth = 0usize;
     let mut max_depth = 0usize;
@@ -124,11 +113,14 @@ pub(super) fn survey<'t>(root: Node<'t>, mut visit: impl FnMut(Node<'t>)) -> usi
 /// visits them as code. Each comes with the forest index of the parse that
 /// holds its replacement node (0 is the main tree); replacements nested
 /// inside one are parsed after it, so a host always precedes its guests.
-fn parse_eval_replacements(ranges: Vec<tree_sitter::Range>, source: &[u8]) -> Vec<(usize, tree_sitter::Range, Tree)> {
+/// `depth` is the main tree's; the second answer is how deep the forest goes,
+/// each guest on top of its host.
+fn parse_eval_replacements(ranges: Vec<tree_sitter::Range>, source: &[u8], depth: usize) -> (Vec<(usize, tree_sitter::Range, Tree)>, usize) {
     let mut out = Vec::new();
+    let mut depths = vec![depth];
     let mut pending: Vec<(usize, tree_sitter::Range)> = ranges.into_iter().map(|r| (0, r)).collect();
     if pending.is_empty() {
-        return out;
+        return (out, depth);
     }
     super::with_fragment_parser(|parser| {
         while let Some((host, range)) = pending.pop() {
@@ -137,15 +129,16 @@ fn parse_eval_replacements(ranges: Vec<tree_sitter::Range>, source: &[u8]) -> Ve
             }
             let Some(code) = parser.parse(source, None) else { continue };
             let index = out.len() + 1;
-            survey(code.root_node(), |n| {
+            let own = survey(code.root_node(), |n| {
                 if let Some(r) = crate::cst::eval_replacement(n, source) {
                     pending.push((index, r.range()));
                 }
             });
+            depths.push(depths[host] + own);
             out.push((host, range, code));
         }
     });
-    out
+    (out, depths.into_iter().max().unwrap_or(depth))
 }
 
 /// Honest degradation for a tree too deep to walk: no analysis, and a
@@ -389,8 +382,7 @@ fn build_pass(
 ) -> FileAnalysis {
     let Reading { imported, as_read, extra_re_fold } = reading;
     // Cheap structural bound, measured iteratively so it is safe on exactly
-    // the trees it screens. See `MAX_CST_DEPTH` for why the number is what
-    // it is and what it does — and no longer does.
+    // the trees it screens (`MAX_CST_DEPTH`).
     let mut evals = Vec::new();
     let mut prototypes = super::prototypes::PrototypeSurvey::default();
     let unreadable = crate::cst::unreadable_spans(tree.root_node());
@@ -414,7 +406,7 @@ fn build_pass(
         Some(facts) => facts.clone(),
         None => prototypes.facts(source, &plugins, imported),
     };
-    let tree = match &corrected {
+    let (tree, depth) = match &corrected {
         Some((corrected, depth)) => {
             evals.clear();
             survey(corrected.root_node(), |n| {
@@ -422,14 +414,32 @@ fn build_pass(
                     evals.push(r.range());
                 }
             });
-            if *depth > MAX_CST_DEPTH {
-                return too_deep_analysis(corrected, source, *depth);
-            }
-            corrected
+            (corrected, *depth)
         }
-        None => tree,
+        None => (tree, depth),
     };
-    let eval_trees = parse_eval_replacements(evals, source);
+    let (eval_trees, depth) = parse_eval_replacements(evals, source, depth);
+    if depth > MAX_CST_DEPTH {
+        return too_deep_analysis(tree, source, depth);
+    }
+    let parsed = Parsed { tree, eval_trees, prototypes, unreadable, extra_re_fold };
+    crate::util::stack::with_stack_for(depth, || read_parsed(parsed, source, plugins))
+}
+
+/// What a build reads, parsed and measured.
+struct Parsed<'t> {
+    tree: &'t Tree,
+    /// `parse_eval_replacements`' answer.
+    eval_trees: Vec<(usize, tree_sitter::Range, Tree)>,
+    prototypes: PrototypeFacts,
+    unreadable: Vec<Span>,
+    extra_re_fold: bool,
+}
+
+/// The walk and every pass after it. Runs on a stack that holds a recursion
+/// as deep as the trees (`with_stack_for`).
+fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) -> FileAnalysis {
+    let Parsed { tree, eval_trees, prototypes, unreadable, extra_re_fold } = parsed;
     let syntax = crate::cst::SyntaxForest::with_injections(
         tree.root_node(),
         eval_trees
