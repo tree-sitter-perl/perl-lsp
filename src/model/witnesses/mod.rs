@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 
 use crate::model::file_analysis::{
+    PluginCode,
     HashKeyOwner, InferredType, ParametricType, Scope, ScopeId, Span, SymbolId,
 };
 
@@ -67,6 +68,8 @@ pub(crate) mod read_audit;
 #[derive(Debug, Default, Clone, Serialize)]
 pub struct WitnessBag {
     witnesses: Vec<Witness>,
+    /// The code `WitnessPayload::Code` names the texts of.
+    code: PluginCode,
     #[serde(skip)]
     index: BagMap<WitnessAttachment, Vec<usize>>,
     /// Every scope a variable name has witnesses on: the one variable's
@@ -601,10 +604,13 @@ impl<'de> Deserialize<'de> for WitnessBag {
         #[derive(Deserialize)]
         struct WitnessBagOnDisk {
             witnesses: Vec<Witness>,
+            code: PluginCode,
         }
-        let on_disk = WitnessBagOnDisk::deserialize(deserializer)?;
+        let mut on_disk = WitnessBagOnDisk::deserialize(deserializer)?;
+        on_disk.code.after_deserialize();
         let mut bag = WitnessBag {
             witnesses: on_disk.witnesses,
+            code: on_disk.code,
             index: Default::default(),
             var_scopes: Default::default(),
             spans: Default::default(),
@@ -624,6 +630,15 @@ impl<'de> Deserialize<'de> for WitnessBag {
 impl WitnessBag {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// This bag, its witnesses naming the texts of `code`.
+    pub(crate) fn with_code(self, code: PluginCode) -> Self {
+        WitnessBag { code, ..self }
+    }
+
+    pub fn code(&self) -> &PluginCode {
+        &self.code
     }
 
     /// Rough resident-byte estimate `(witness_vec, rebuilt_index)` for the
@@ -661,7 +676,7 @@ impl WitnessBag {
                 idx_bytes += v.capacity() * std::mem::size_of::<usize>();
             }
         }
-        (vec_bytes, idx_bytes)
+        (vec_bytes + self.code.heap_bytes(), idx_bytes)
     }
 
     /// Name the bag by its file and content, now that whoever was writing it
@@ -678,6 +693,7 @@ impl WitnessBag {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         (file, sealed, added, self.witnesses.is_empty()).hash(&mut h);
         self.id = BagId::Settled(h.finish());
+        self.code.settle_beside(self.id);
     }
 
     /// Name the bag of code that stands in the file of `about`: what it
