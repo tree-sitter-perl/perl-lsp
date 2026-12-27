@@ -3246,7 +3246,8 @@ impl QueryState {
                     let closing = Closing::of(q);
                     // A frame set aside into this system is spelled as every
                     // answer is, whichever frame of the group closed it.
-                    let auxes: Vec<_> = auxes.into_iter().map(|(k, v)| (k, if eng::is_aux(k) { v } else { v.map(|v| canonical(&v, q)) })).collect();
+                    let mut auxes = auxes;
+                    canonical_all(auxes.iter_mut().filter(|(k, _)| !eng::is_aux(*k)).filter_map(|(_, v)| v.as_mut()), class_order(q));
                     // Solved, so no longer set aside: then closed, once.
                     self.solved(auxes, &closing);
                     let frame = frame.map(|sol| canonical(&sol, q));
@@ -3693,22 +3694,19 @@ impl QueryState {
             // first; here no query is open to dispatch it in.
             let solved = eng::sends_filled(&system).then(|| eng::solve_set_aside(&system, closing.order, &names).ok()).flatten();
             match solved {
-                Some(values) => {
-                    let canonical = |v: InferredType| crate::model::file_analysis::close_passes(&[], &[&v], &Default::default(), closing.order).pop().flatten().unwrap_or(v);
-                    let values: Vec<(u32, Option<InferredType>)> = values
-                        .into_iter()
-                        .map(|(n, v)| {
-                            let v = match eng::is_aux(n) {
-                                true => v,
-                                // a frame naming only itself is its μ, as every recursion is spelled
-                                false => v.map(|v| match v.passes_named().iter().all(|p| *p == n) && !v.passes_named().is_empty() {
-                                    true => crate::model::file_analysis::close_pass(n, Some(&v), &[], &Default::default(), closing.order).value.unwrap_or(v),
-                                    false => canonical(v),
-                                }),
-                            };
-                            (n, v)
-                        })
-                        .collect();
+                Some(mut values) => {
+                    // a frame naming only itself is its μ, as every recursion is spelled
+                    let mu_of = |n: u32, v: &InferredType| !eng::is_aux(n) && !v.passes_named().is_empty() && v.passes_named().iter().all(|p| *p == n);
+                    let is_mu: Vec<bool> = values.iter().map(|(n, v)| v.as_ref().is_some_and(|v| mu_of(*n, v))).collect();
+                    for ((n, v), _) in values.iter_mut().zip(&is_mu).filter(|(_, mu)| **mu) {
+                        if let Some(mu) = crate::model::file_analysis::close_pass(*n, v.as_ref(), &[], &Default::default(), closing.order).value {
+                            *v = Some(mu);
+                        }
+                    }
+                    canonical_all(
+                        values.iter_mut().zip(&is_mu).filter(|((n, _), mu)| !**mu && !eng::is_aux(*n)).filter_map(|((_, v), _)| v.as_mut()),
+                        closing.order,
+                    );
                     self.solver_closed.extend(values.iter().filter(|(_, v)| v.is_some()).map(|(k, _)| *k));
                     left.push(CloseStep::solved(values));
                 }
@@ -8249,7 +8247,10 @@ impl ReducerRegistry {
                 WitnessPayload::Counted(c) => Some(c),
                 _ => None,
             };
-            let runs = counted.is_none_or(|c| {
+            // What an object is is asked past both ways of a test: the length
+            // tested may be of a list the object holds, which no write fills
+            // until the object is known.
+            let runs = q.identity() || counted.is_none_or(|c| {
                 c.tests.iter().fold(true, |runs, (list, lengths)| {
                     let test = if let WitnessAttachment::Expr(at) = list { at.start } else { w.span.start };
                     let list_q = q.derive(list).at(Some(ReadPoint::position(test))).with_arity(ArgCount::NoCall).with_demand(None);
@@ -10787,7 +10788,20 @@ enum IteratedPart {
 /// `t` in the one form every recursion is spelled in: read back off its
 /// minimised cells, as `recursion::close_pass` reads every closed value.
 fn canonical(t: &InferredType, q: &ReducerQuery) -> InferredType {
-    crate::model::file_analysis::close_passes(&[], &[t], &Default::default(), class_order(q)).pop().flatten().unwrap_or_else(|| t.clone())
+    let mut t = t.clone();
+    canonical_all(std::iter::once(&mut t), class_order(q));
+    t
+}
+
+/// `canonical` of each, read together: the answers of one system hold the
+/// same lists, which are read once.
+fn canonical_all<'t>(values: impl Iterator<Item = &'t mut InferredType>, order: &dyn crate::model::file_analysis::TypeOrder) {
+    let mut values: Vec<_> = values.collect();
+    if values.is_empty() {
+        return;
+    }
+    let now = crate::model::file_analysis::close_passes(&[], &values.iter().map(|v| &**v).collect::<Vec<_>>(), &Default::default(), order);
+    values.iter_mut().zip(now).filter_map(|(v, now)| Some((v, now?))).for_each(|(v, now)| **v = now);
 }
 
 /// What a frame the solver can't take answers: its body with its own name
