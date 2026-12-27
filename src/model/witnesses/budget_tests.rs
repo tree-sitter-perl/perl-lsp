@@ -83,7 +83,7 @@ const PARSED: &str = "μT1. Sequence<Sequence<'group', T1>|Sequence<'word', Stri
 const PARSED_BUT_THE_LAST: &str = "Sequence<μT1. Sequence<'group', μT2. Sequence<T1…>>|Sequence<'word', String|…, T2>|……>|…";
 
 /// What `Tree::parse` costs, asked whole.
-const PARSE_COST: Cost = Cost { work: 3618, bytes: 81750 };
+const PARSE_COST: Cost = Cost { work: 3312, bytes: 80814 };
 
 fn is_open(v: &ReducedValue) -> bool {
     matches!(v, ReducedValue::Type(InferredType::Unknown) | ReducedValue::Type(InferredType::Open(_)))
@@ -99,7 +99,7 @@ fn a_spent_work_budget_answers_what_was_proven_open() {
     // Past its budget by the lanes the frames cut inside it were asked again
     // on, which it is charged: every cut frame is, beneath an open
     // recurrence or not.
-    assert_eq!(spent.work, 1_614, "{TIGHT} and what the lanes walked");
+    assert_eq!(spent.work, 1_608, "{TIGHT} and what the lanes walked");
 }
 
 #[test]
@@ -210,7 +210,7 @@ fn the_same_query_costs_the_same_every_time() {
         let (value, _, spent) = ask(&fa, Budgets::UNBOUNDED);
         assert_eq!((shown(&value).as_str(), spent), (PARSED, PARSE_COST));
         let (value, _, spent) = ask(&fa, work(PARSE_COST.work / 2));
-        assert_eq!((shown(&value).as_str(), spent), ("ArrayRef|…", Cost { work: 1881, bytes: 60543 }));
+        assert_eq!((shown(&value).as_str(), spent), ("ArrayRef|…", Cost { work: 1772, bytes: 53496 }));
     }
     let there = std::thread::spawn(|| ask(&analyze(RECURSIVE), Budgets::UNBOUNDED).2).join().unwrap();
     assert_eq!(there, PARSE_COST);
@@ -239,7 +239,7 @@ fn overlapping_answers_are_charged_once() {
         let _ = ask_returns(&fa, "D", sub, Budgets::UNBOUNDED);
     }
     let (_, _, warm) = ask_returns(&fa, "D", "top", Budgets::UNBOUNDED);
-    assert_eq!(warm, Cost { work: 150, bytes: 35136 }, "the warm query is charged its cold walk, `base` once");
+    assert_eq!(warm, Cost { work: 147, bytes: 35136 }, "the warm query is charged its cold walk, `base` once");
 }
 
 /// `Tree::parse` reached from another sub after some work of its own.
@@ -319,7 +319,7 @@ sub rest {
 fn a_write_fold_cut_short_is_folded_again_by_a_later_query() {
     let fa = analyze(MUTUAL);
     let _scope = FoldMemoScope::enter();
-    assert!(ask_returns(&fa, "M", "pong", work(TIGHT)).1.cut);
+    assert!(ask_returns(&fa, "M", "pong", work(1_000)).1.cut, "it costs 1,335");
     let (whole, effect, _) = ask_returns(&fa, "M", "ping", Budgets::UNBOUNDED);
     assert!(!effect.cut);
     assert_eq!(shown(&whole), "μT1. Sequence<{ at: Numeric, back: μT2. Maybe<Sequence<'pong', T1, μT3. { kids: Sequence<T3>, up: T2 }>> }…>");
@@ -337,11 +337,10 @@ fn a_lane_to_be_thrown_away_starts_no_other() {
     };
     let subs: String = (0..n).map(|i| format!("sub f{i} {{ my $x = shift; {} return $x }}\n", calls(i))).collect();
     let fa = analyze(&format!("package Web;\n{subs}1;\n"));
-    let whole = ask_returns(&fa, "Web", "f1", Budgets::UNBOUNDED).2.work;
     let _scope = FoldMemoScope::enter();
     let before = budget::cuts();
-    let (_, effect, _) = ask_returns(&fa, "Web", "f1", work(whole / 8));
-    assert!(effect.cut, "f1 is cut in the cycle");
+    let (_, effect, _) = ask_returns(&fa, "Web", "f1", work(700));
+    assert!(effect.cut, "f1 is cut in the cycle: whole, it costs 5,880");
     let cuts = budget::cuts() - before;
     assert_eq!(cuts, 9, "walks run to the budget");
 }
@@ -479,8 +478,8 @@ fn an_arm_of_a_fold_costs_the_same_past_any_number_of_arms() {
         cost.work
     };
     let (few, some, many) = (cost(16), cost(24), cost(32));
-    assert_eq!(some - few, 8 * 438);
-    assert_eq!(many - some, 8 * 438);
+    assert_eq!(some - few, 8 * 397);
+    assert_eq!(many - some, 8 * 397);
 }
 
 /// A loop's head is one question, whichever line of the loop reads the place.
@@ -514,11 +513,11 @@ fn slot(writes: usize, write: impl Fn(usize) -> String) -> FileAnalysis {
     analyze(&format!("package P;\nsub new {{ my ($c, $k) = @_; my $s = bless {{}}, $c;\n{lines}  return $s }}\nsub left {{ my $s = shift; return $s->{{d}} }}\n1;\n"))
 }
 
-/// Cost: a write below a slot adds the same to a read of the slot whatever the
+/// Cost: a write below a slot adds no more to a read of the slot whatever the
 /// writes before it: under a key of its own, and where it goes by what the key
-/// holds.
+/// holds. (Past a list's length the keys are lists of lists, which share more.)
 #[test]
-fn a_write_below_a_slot_costs_the_same_past_any_number_of_writes() {
+fn a_write_below_a_slot_costs_no_more_past_any_number_of_writes() {
     let cost = |writes: usize, write: fn(usize) -> String| {
         let (value, effect, cost) = ask_returns(&slot(writes, write), "P", "left", Budgets::UNBOUNDED);
         assert!(!effect.cut && matches!(value, ReducedValue::Type(_)), "{value:?}");
@@ -528,6 +527,6 @@ fn a_write_below_a_slot_costs_the_same_past_any_number_of_writes() {
         let (few, some, many) = (cost(16, write), cost(32, write), cost(64, write));
         ((some - few) as f64 / 16.0, (many - some) as f64 / 32.0)
     };
-    assert_eq!(each(|i| format!("  $s->{{d}}{{k{i}}} = {i};\n")), (17.0, 17.0));
-    assert_eq!(each(|i| format!("  push @{{ $s->{{d}}{{k{i}}} }}, {i};\n")), (299.0, 299.0));
+    assert_eq!(each(|i| format!("  $s->{{d}}{{k{i}}} = {i};\n")), (14.0, 10.0));
+    assert_eq!(each(|i| format!("  push @{{ $s->{{d}}{{k{i}}} }}, {i};\n")), (265.0, 261.0));
 }
