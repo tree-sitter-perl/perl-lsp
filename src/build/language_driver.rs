@@ -1398,11 +1398,13 @@ fn remap_spans(
     let mut remap_att = |a: &mut WitnessAttachment| match a {
         WitnessAttachment::Expr(sp)
         | WitnessAttachment::BranchArm(sp)
+        | WitnessAttachment::ReturnArmsUnder { cond: sp, .. }
         | WitnessAttachment::KeyValue(sp)
         | WitnessAttachment::Join { of: sp, .. } => *sp = rspan(*sp),
         WitnessAttachment::Variable { .. }
         | WitnessAttachment::Expression(_)
         | WitnessAttachment::Symbol(_)
+        | WitnessAttachment::HeldSub(_)
         | WitnessAttachment::HashKey { .. }
         | WitnessAttachment::Member { aspect: crate::model::witnesses::MemberAspect::Returns, .. }
         | WitnessAttachment::SymbolReturnArm(_)

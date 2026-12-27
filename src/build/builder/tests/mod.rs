@@ -16,7 +16,7 @@ fn empty_hash_shape() -> InferredType {
 
 /// `[]`: the empty list.
 fn empty_list_shape() -> InferredType {
-    InferredType::Sequence(crate::model::file_analysis::Seq::new(Vec::new(), Vec::new(), Vec::new(), crate::model::file_analysis::ListForm::Ref))
+    InferredType::Sequence(crate::model::file_analysis::Seq::new(Vec::new(), Vec::new(), crate::model::file_analysis::ListForm::Ref))
 }
 
 /// `{}` after it escaped: any key may have been written.
@@ -58,6 +58,7 @@ mod args_count_tests;
 mod args_front_tests;
 mod comes_round_tests;
 mod arity_guards_tests;
+mod length_tests;
 
 #[path = "../narrowing_tests.rs"]
 mod narrowing;

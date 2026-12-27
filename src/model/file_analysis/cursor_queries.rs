@@ -121,9 +121,7 @@ impl FileAnalysis {
                     // carry the full path in `target_name` but symbols are
                     // keyed by bare name — match on the unqualified tail and
                     // pin via `resolved_package` (the qualifier).
-                    if let Some(sid) = self
-                        .package_scoped_callable(r.unqualified_target_name(self.names()), self.call_package(r, module_index).as_deref())
-                    {
+                    if let Some(sid) = self.called_here(r, module_index) {
                         return Some(self.symbol(sid).selection_span);
                     }
                     // Nothing local; leave cross-file resolution to

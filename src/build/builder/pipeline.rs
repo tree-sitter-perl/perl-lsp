@@ -3,43 +3,67 @@
 //! push helpers and the one-shot witness-bag seed.
 
 use super::*;
+use crate::model::file_analysis::{PrototypeFacts, PrototypeRow};
 
 pub fn build(tree: &Tree, source: &[u8]) -> FileAnalysis {
     build_with_plugins(tree, source, plugin_registry(crate::model::conventions::PERL_LANGUAGE))
+}
+
+/// [`build`] with the prototypes other files give the subs this one calls
+/// (`FileAnalysis::imported_prototypes`), which the analysis keeps as what it
+/// was read with.
+pub fn build_with_prototypes(tree: &Tree, source: &[u8], imported: &[PrototypeRow]) -> FileAnalysis {
+    let read = Reading { imported, as_read: None, extra_re_fold: false };
+    build_with_plugins_inner(tree, source, plugin_registry(crate::model::conventions::PERL_LANGUAGE), read)
+}
+
+/// A tree as Perl reads it, and what the file as written says of prototypes.
+pub struct AsRead {
+    pub tree: Tree,
+    prototypes: PrototypeFacts,
 }
 
 /// Parse `source` as Perl reads it: the first parse, then the reparse phase
 /// (`docs/adr/reparse-stratification.md`). A holder that keeps its tree across
 /// edits — the open document — parses here, so the cursor tier reads the same
 /// tree the analysis was built from, and hands the result to
-/// [`build_as_read`]. `old` is the previous tree with the edit already applied.
+/// [`build_as_read`]. `old` is the previous tree with the edit already applied,
+/// `imported` as [`build_with_prototypes`] takes it.
 pub fn parse_as_read(
     parser: &mut tree_sitter::Parser,
     source: &[u8],
     old: Option<&Tree>,
-) -> Option<Tree> {
+    imported: &[PrototypeRow],
+) -> Option<AsRead> {
     let first = parser.parse(source, old)?;
-    let mut prototypes = super::prototypes::PrototypeSurvey::default();
-    let depth = survey(first.root_node(), |n| prototypes.visit(n, source));
+    let plugins = plugin_registry(crate::model::conventions::PERL_LANGUAGE);
+    let mut survey_of = super::prototypes::PrototypeSurvey::default();
+    let depth = survey(first.root_node(), |n| survey_of.visit(n, source));
+    let prototypes = survey_of.facts(source, &plugins, imported);
     let corrected = if depth > MAX_CST_DEPTH {
         None
     } else {
-        reparse_for_prototypes(&first, source, &prototypes, &plugin_registry(crate::model::conventions::PERL_LANGUAGE))
+        reparse_for_prototypes(&first, source, &survey_of, &plugins, imported)
     };
-    drop(prototypes);
-    Some(corrected.map_or(first, |(tree, _)| tree))
+    drop(survey_of);
+    Some(AsRead { tree: corrected.map_or(first, |(tree, _)| tree), prototypes })
 }
 
 /// [`build`] for a tree [`parse_as_read`] made: the reparse phase has run.
-pub fn build_as_read(tree: &Tree, source: &[u8]) -> FileAnalysis {
-    build_with_plugins_inner(tree, source, plugin_registry(crate::model::conventions::PERL_LANGUAGE), Entry { as_read: true, extra_re_fold: false })
+pub fn build_as_read(read: &AsRead, source: &[u8]) -> FileAnalysis {
+    let AsRead { tree, prototypes } = read;
+    let read = Reading { imported: &prototypes.read_with, as_read: Some(prototypes), extra_re_fold: false };
+    build_with_plugins_inner(tree, source, plugin_registry(crate::model::conventions::PERL_LANGUAGE), read)
 }
 
-/// How a build was entered.
-#[derive(Clone, Copy)]
-pub(super) struct Entry {
-    /// The tree already carries the reparse phase's parentheses.
-    as_read: bool,
+/// What a build reads its tree with.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Reading<'a> {
+    /// The prototypes other files give the subs this one calls.
+    imported: &'a [PrototypeRow],
+    /// The tree already carries the reparse phase's text, and the file as
+    /// written says this.
+    as_read: Option<&'a PrototypeFacts>,
     extra_re_fold: bool,
 }
 
@@ -243,7 +267,7 @@ pub fn build_with_plugins(
     source: &[u8],
     plugins: Arc<PluginRegistry>,
 ) -> FileAnalysis {
-    build_with_plugins_inner(tree, source, plugins, Entry { as_read: false, extra_re_fold: false })
+    build_with_plugins_inner(tree, source, plugins, Reading::default())
 }
 
 /// Test-only entry: build the file, then run the fold's passes
@@ -263,20 +287,20 @@ pub(crate) fn build_with_plugins_extra_re_fold(
     source: &[u8],
     plugins: Arc<PluginRegistry>,
 ) -> FileAnalysis {
-    build_with_plugins_inner(tree, source, plugins, Entry { as_read: false, extra_re_fold: true })
+    build_with_plugins_inner(tree, source, plugins, Reading { extra_re_fold: true, ..Reading::default() })
 }
 
 pub(super) fn build_with_plugins_inner(
     tree: &Tree,
     source: &[u8],
     plugins: Arc<PluginRegistry>,
-    entry: Entry,
+    reading: Reading<'_>,
 ) -> FileAnalysis {
     let _scope = crate::util::ghost_stats::BuildScope::start(
         crate::util::timings::current_file(),
         source.len(),
     );
-    let fa = build_once(tree, source, plugins, entry);
+    let fa = build_once(tree, source, plugins, reading);
     crate::build::equiv_dump::record(source, None, &fa);
     fa
 }
@@ -290,8 +314,9 @@ fn reparse_for_prototypes(
     source: &[u8],
     survey_of: &super::prototypes::PrototypeSurvey<'_>,
     plugins: &PluginRegistry,
+    imported: &[PrototypeRow],
 ) -> Option<(Tree, usize)> {
-    let ins = survey_of.plan(source, plugins);
+    let ins = survey_of.plan(source, plugins, imported);
     if ins.is_empty() {
         return None;
     }
@@ -319,8 +344,8 @@ fn reparse_for_prototypes(
 /// phase read the tree, so the calls it makes block-first or unary read as
 /// written until the file is reparsed with that module in force. Once is
 /// enough: the second walk makes the same `use`s.
-fn build_once(tree: &Tree, source: &[u8], plugins: Arc<PluginRegistry>, entry: Entry) -> FileAnalysis {
-    let fa = build_pass(tree, source, plugins.clone(), entry, &[]);
+fn build_once(tree: &Tree, source: &[u8], plugins: Arc<PluginRegistry>, reading: Reading<'_>) -> FileAnalysis {
+    let fa = build_pass(tree, source, plugins.clone(), reading, &[]);
     let walked: Vec<String> = fa
         .symbols()
         .every()
@@ -333,9 +358,9 @@ fn build_once(tree: &Tree, source: &[u8], plugins: Arc<PluginRegistry>, entry: E
     }
     // The tree as parsed, before the reparse phase's text.
     let fresh;
-    let first = match entry.as_read {
-        false => tree,
-        true => match super::with_fragment_parser(|p| p.parse(source, None)) {
+    let first = match reading.as_read {
+        None => tree,
+        Some(_) => match super::with_fragment_parser(|p| p.parse(source, None)) {
             Some(t) => {
                 fresh = t;
                 &fresh
@@ -348,21 +373,21 @@ fn build_once(tree: &Tree, source: &[u8], plugins: Arc<PluginRegistry>, entry: E
     let mut kit = super::prototypes::PrototypeSurvey::default();
     survey(first.root_node(), |n| kit.visit(n, source));
     kit.add_modules(&walked);
-    if kit.plan(source, &plugins) == plain.plan(source, &plugins) {
+    if kit.plan(source, &plugins, reading.imported) == plain.plan(source, &plugins, reading.imported) {
         return fa;
     }
     crate::util::ghost_stats::count_by("prototype_reparse_after_walk", 1);
-    build_pass(first, source, plugins, Entry { as_read: false, ..entry }, &walked)
+    build_pass(first, source, plugins, Reading { as_read: None, ..reading }, &walked)
 }
 
 fn build_pass(
     tree: &Tree,
     source: &[u8],
     plugins: Arc<PluginRegistry>,
-    entry: Entry,
+    reading: Reading<'_>,
     walked: &[String],
 ) -> FileAnalysis {
-    let Entry { as_read, extra_re_fold } = entry;
+    let Reading { imported, as_read, extra_re_fold } = reading;
     // Cheap structural bound, measured iteratively so it is safe on exactly
     // the trees it screens. See `MAX_CST_DEPTH` for why the number is what
     // it is and what it does — and no longer does.
@@ -381,12 +406,14 @@ fn build_pass(
     }
     // The reparse phase: every reader below sees the tree the file's
     // prototypes imply (`docs/adr/reparse-stratification.md`).
-    let corrected = if as_read {
-        None
-    } else {
-        reparse_for_prototypes(tree, source, &prototypes, &plugins)
+    let corrected = match as_read {
+        Some(_) => None,
+        None => reparse_for_prototypes(tree, source, &prototypes, &plugins, imported),
     };
-    drop(prototypes);
+    let prototypes = match as_read {
+        Some(facts) => facts.clone(),
+        None => prototypes.facts(source, &plugins, imported),
+    };
     let tree = match &corrected {
         Some((corrected, depth)) => {
             evals.clear();
@@ -432,7 +459,6 @@ fn build_pass(
         fold_ranges: Vec::new(),
         unreadable,
         imports: Default::default(),
-        return_infos: Vec::new(),
         pending_call_arg_keys: Vec::new(),
         pending_value_call_keys: Vec::new(),
         registered_inputs: Vec::new(),
@@ -452,6 +478,8 @@ fn build_pass(
         consts: Default::default(),
         glob_aliases: Vec::new(),
         glob_installs: Default::default(),
+        taken_subs: Default::default(),
+        name_histories: Default::default(),
         declarations_settled: false,
         accessor_unions: Vec::new(),
         declared_constants: std::collections::HashMap::new(),
@@ -470,7 +498,7 @@ fn build_pass(
         name_guards: Vec::new(),
         plugin_namespaces: Vec::new(),
         type_provenance: std::collections::HashMap::new(),
-        bag: crate::model::witnesses::WitnessBag::new(),
+        bag: crate::model::witnesses::WitnessBag::of_source(source),
         vars_bound: false,
         unresolved_expr_nodes: Vec::new(),
         gate_calls: Vec::new(),
@@ -517,7 +545,6 @@ fn build_pass(
         run_before: Default::default(),
         control_roles: std::cell::OnceCell::new(),
         past_exits: Default::default(),
-        taken_before: Default::default(),
         flow_edge_sites: Vec::new(),
         whole_escapes: std::collections::HashSet::new(),
         lexical_copies: Vec::new(),
@@ -581,6 +608,7 @@ fn build_pass(
         narrowed_arms: Default::default(),
         rebinds: Default::default(),
         value_writes: Default::default(),
+        filled_undefs: Default::default(),
         guard_sites: Vec::new(),
         arrow_deref_sites: Vec::new(),
         anon_sub_symbols: std::collections::HashMap::new(),
@@ -845,6 +873,7 @@ fn build_pass(
         fold_ranges: b.fold_ranges,
         unreadable: b.unreadable,
         ignores: ignores_of(tree, source),
+        prototypes,
         imports: b.imports,
         packages: packages.into(),
         export: b.export,
@@ -1066,13 +1095,15 @@ impl<'a> Builder<'a> {
     /// name stating nothing.
     fn seed_glob_aliases(&mut self) {
         use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
-        let every = super::ArmDemand::runs(crate::model::witnesses::DemandSet::ALL);
+        let every = super::ArmRuns::always();
         let aliases = std::mem::take(&mut self.glob_aliases);
-        let installed: std::collections::HashSet<SymbolId> = aliases.iter().map(|(a, _)| *a).collect();
         for (alias, source) in &aliases {
             let source = match source {
                 super::GlobSource::Written(sub) => Some(*sub),
-                super::GlobSource::Named(pkg, name) => self.symbols.callables_in(name, Some(pkg)).find(|s| !installed.contains(&s.id)).map(|s| s.id),
+                super::GlobSource::Named(pkg, name, at) => match self.held_by(name, pkg, *at) {
+                    super::HeldBy::Sub(sub) if sub != *alias => Some(sub),
+                    _ => None,
+                },
             };
             let Some(source) = source else { continue };
             let span = self.symbols[alias.0 as usize].span;
@@ -1101,6 +1132,39 @@ impl<'a> Builder<'a> {
         }
         self.symbols.settle_declarations(&self.scopes);
         self.declarations_settled = true;
+        self.name_histories = self.symbols.histories(&self.scopes, |sub| self.glob_installs.contains(&sub));
+        self.bind_held_calls();
+    }
+
+    /// Say on each free call that runs a sub its name does not keep which
+    /// one that is.
+    fn bind_held_calls(&mut self) {
+        use crate::model::file_analysis::split_qualified;
+        if self.name_histories.is_empty() {
+            return;
+        }
+        let spellings = &crate::model::conventions::PERL_SPELLINGS;
+        let mut held = Vec::new();
+        for (i, r) in self.refs.every().enumerate().filter(|(_, r)| matches!(r.kind, RefKind::FunctionCall)) {
+            let (qualifier, name) = split_qualified(&r.target_name, spellings);
+            let package = match r.resolved_package() {
+                Some(package) => package,
+                None => qualifier.map_or_else(|| self.import_scope_at(r.span.start).package(), super::visit_use::qualifier_package),
+            };
+            if !self.name_histories.contains_key(&(package.to_string(), name.to_string())) {
+                continue;
+            }
+            let Some(at) = self.syntax.covering(r.span.start, r.span.end) else { continue };
+            let left_with = self.symbols.qualified_callables(name, package).next().map(|s| s.id);
+            if let super::HeldBy::Sub(sub) = self.held_by(name, package, at.ts()) {
+                if left_with != Some(sub) {
+                    held.push((i, package.to_string(), sub));
+                }
+            }
+        }
+        for (i, package, sub) in held {
+            self.refs[i].bind_held_sub(package, sub);
+        }
     }
 
     /// A name more than one declaration may hold (`sub f {…}` and a `*f =
@@ -1110,7 +1174,7 @@ impl<'a> Builder<'a> {
     /// states nothing leaves the answer open, never what the others say.
     fn join_alternates(&mut self) {
         use crate::model::witnesses::{Effect, Ends, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
-        let every = super::ArmDemand::runs(crate::model::witnesses::DemandSet::ALL);
+        let every = super::ArmRuns::always();
         for (held, other) in self.symbols.alternates() {
             let arms = WitnessAttachment::SymbolReturnArm(held);
             if self.glob_installs.contains(&held) && self.bag.iter_attachment(&arms).next().is_none() {

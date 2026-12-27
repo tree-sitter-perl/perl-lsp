@@ -72,6 +72,10 @@ fn surface_changing_edits_are_unequal() {
     );
     assert_ne!(s0, surface(&add_parent), "@ISA change must change the surface");
 
+    // What a call of the sub reads as.
+    let add_prototype = base.replace("sub area {", "sub area :prototype(_) {");
+    assert_ne!(s0, surface(&add_prototype), "prototype change must change the surface");
+
     // Export-list change.
     let add_export = base.replace("qw(area)", "qw(area area2)");
     assert_ne!(s0, surface(&add_export), "export change must change the surface");

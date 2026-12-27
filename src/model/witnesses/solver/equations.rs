@@ -350,8 +350,8 @@ impl Says<'_> {
                 self.args(args);
             }
             StoredOp::Frame => {}
-            StoredOp::When { class, value } => {
-                self.plain(class);
+            StoredOp::When { holds, value } => {
+                self.plain(holds);
                 self.ty(value);
             }
         }

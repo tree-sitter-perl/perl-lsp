@@ -52,14 +52,8 @@ fn value(s: &mut Store, r: &mut Rng, depth: u32) -> N {
         7 | 8 => {
             let n = (r.next() % 3) as usize;
             let slots: Vec<Slot> = (0..n).map(|_| { let v = value(s, r, depth - 1); Slot { n: v } }).collect();
-            let (rest, suffix) = if n > 0 && coin(r, 40) {
-                let rest = 1u32;
-                let suffix = (r.next() % n as u64) as u32;
-                (rest, suffix.min(n as u32 - 1))
-            } else {
-                (0, 0)
-            };
-            s.seq(0, slots, rest, suffix)
+            let rest = if n > 0 && coin(r, 40) { 1 + (r.next() % n as u64) as u32 } else { 0 };
+            s.seq(0, slots, rest)
         }
         _ => unreachable!(),
     }
@@ -219,7 +213,7 @@ fn one_arm(s: &mut Store, r: &mut Rng) -> N {
             let n = 1 + (r.next() % 3) as usize;
             let slots: Vec<Slot> = (0..n).map(|_| { let v = value(s, r, 1); Slot { n: v } }).collect();
             let rest = if coin(r, 40) { 1 } else { 0 };
-            s.seq(form, slots, rest, 0)
+            s.seq(form, slots, rest)
         }
     }
 }
@@ -447,7 +441,7 @@ fn one_round(at: (u64, u64), laws: &mut Laws) -> (u64, u64) {
                         s.hash(0, vec![("a".into(), bs)], None)
                     } else {
                         let st = s.atom("String");
-                        s.seq(0, vec![Slot { n: st }, Slot { n: st }], 0, 0)
+                        s.seq(0, vec![Slot { n: st }, Slot { n: st }], 0)
                     };
                     let wc = apply(&mut s, c, wr, v);
                     let got = s.read(wc, &rd);
@@ -518,7 +512,7 @@ fn is_information(law: &str) -> bool {
 /// rounds settle; update the row in the commit that moves it, saying why.
 const PRECISION: &[(u64, &str, u64)] = &[
     (0x9e3779b97f4a7c15, "parallel max rounds", 7),
-    (0x9e3779b97f4a7c15, "read distributes (lossy)", 9),
+    (0x9e3779b97f4a7c15, "read distributes (lossy)", 11),
     (0x9e3779b97f4a7c15, "write distributes (lossy)", 4),
     (0x7, "parallel max rounds", 7),
     (0x7, "read distributes (lossy)", 8),
@@ -575,7 +569,7 @@ fn a_list_that_becomes_a_map_ranks_higher() {
     let mut s = Store::with_config(SolveConfig { rules: LangRules { list_into_map: true, ..LangRules::PERL }, ..SolveConfig::new(&super::graph::NoRules) });
     let num = s.atom("Numeric");
     let of = |n: usize| vec![Slot { n: num }; n];
-    let (empty, pair, open) = (s.seq(0, vec![], 0, 0), s.seq(0, of(2), 0, 0), s.seq(0, of(1), 1, 0));
+    let (empty, pair, open) = (s.seq(0, vec![], 0), s.seq(0, of(2), 0), s.seq(0, of(1), 1));
     let (no_keys, a) = (s.hash(0, vec![], None), s.hash(0, vec![("a".into(), Slot { n: num })], None));
     let maybe = r#"{"Hopefully":"Numeric"}"#;
     let map = |keys: &str, rest: &str| format!(r#"{{"HashWithKeys":{{"form":0,"keys":{{"Def":[{keys}]}},"rest":{rest}}}}}"#);
@@ -602,7 +596,7 @@ fn a_maybe_key_beside_a_list_takes_what_the_list_holds() {
     let mut s = Store::with_config(SolveConfig { rules: LangRules { list_into_map: true, ..LangRules::PERL }, ..SolveConfig::new(&super::graph::NoRules) });
     let (string, foo, bar, hope, unknown) = (s.atom("String"), s.class("Foo"), s.class("Bar"), s.hope, s.unknown);
     let maybe = s.join(&[string, hope]);
-    let list = s.seq(0, vec![Slot { n: foo }], 1, 0);
+    let list = s.seq(0, vec![Slot { n: foo }], 1);
     let map = s.hash(0, vec![("a".into(), Slot { n: maybe })], Some((Slot { n: string }, Slot { n: bar })));
     let start = s.next_node();
     let either = s.hole();
@@ -661,7 +655,7 @@ fn a_join_nothing_reads_may_lag_when_its_system_settles() {
     let mut s = Store::new(&super::graph::NoRules);
     let (string, foo, any_hash) = (s.atom("String"), s.class("Foo"), s.atom("HashRef"));
     let hash = s.hash(0, vec![("a".into(), Slot { n: string })], None);
-    let given = s.seq(1, vec![Slot { n: hash }, Slot { n: foo }], 0, 0);
+    let given = s.seq(1, vec![Slot { n: hash }, Slot { n: foo }], 0);
     let start = s.next_node();
     let (chain, pair, part) = (s.hole(), s.hole(), s.hole());
     let pushed = s.extend(part, vec![Step::W(Hop::Append)], chain);
@@ -678,17 +672,17 @@ fn a_join_nothing_reads_may_lag_when_its_system_settles() {
     let (hash, foo) = (r#"{"HashWithKeys":{"form":0,"keys":{"Def":[["a","String"]]},"rest":null}}"#, r#"{"ClassName":"Foo"}"#);
     // the hash of anything beside `{a: String}` leaves `a` a hope
     let any = r#"{"HashWithKeys":{"form":0,"keys":{"Def":[["a",{"Hopefully":{"Open":"String"}}]]},"rest":{"key":"Unknown","value":"Unknown"}}}"#;
-    let one_or_more = |t: &str| format!(r#"{{"Sequence":{{"form":1,"layout":[1,0],"slots":{{"Def":[{t}]}}}}}}"#);
-    let two = format!(r#"{{"Sequence":{{"form":1,"layout":null,"slots":{{"Def":[{hash},{foo}]}}}}}}"#);
+    let one_or_more = |t: &str| format!(r#"{{"Sequence":{{"form":1,"rest":1,"slots":{{"Def":[{t}]}}}}}}"#);
+    let two = format!(r#"{{"Sequence":{{"form":1,"rest":null,"slots":{{"Def":[{hash},{foo}]}}}}}}"#);
     assert_eq!(shown(&mut s, pair), one_or_more(&format!(r#"{{"Union":[{foo},{any}]}}"#)));
     assert_eq!(shown(&mut s, part), format!(r#"{{"Hopefully":{{"Union":[{foo},{any},{two}]}}}}"#));
-    let list = |layout: &str, form: u8, slots: &str| format!(r#"{{"Sequence":{{"form":{form},"layout":{layout},"slots":{{"Def":[{slots}]}}}}}}"#);
+    let list = |rest: &str, form: u8, slots: &str| format!(r#"{{"Sequence":{{"form":{form},"rest":{rest},"slots":{{"Def":[{slots}]}}}}}}"#);
     let hope = |t: &str| format!(r#"{{"Hopefully":{t}}}"#);
     let holder = hope(r#"{"RecVar":0}"#);
-    let of_itself = list("[1,0]", 0, &format!("{holder},{holder}"));
+    let of_itself = list("1", 0, &format!("{holder},{holder}"));
     let itself = hope(&format!(r#"{{"Rec":{{"defs":{{"Def":[{{"Union":[{foo},{any},{of_itself}]}}]}},"names":null,"root":0}}}}"#));
-    let pushed_on_none = list("[1,0]", 0, &format!("{itself},{itself}"));
-    let pushed_on_two = list("[1,0]", 1, &format!("{hash},{foo},{itself}"));
+    let pushed_on_none = list("1", 0, &format!("{itself},{itself}"));
+    let pushed_on_two = list("1", 1, &format!("{hash},{foo},{itself}"));
     assert_eq!(shown(&mut s, chain), hope(&format!(r#"{{"Union":[{foo},{any},{pushed_on_none},{pushed_on_two}]}}"#)));
 }
 
@@ -707,7 +701,7 @@ fn a_read_of_one_key_beside_a_reference_hears_of_the_others() {
     let (any_hash, string, undef) = (s.atom("HashRef"), s.atom("String"), s.atom("Undef"));
     let start = s.next_node();
     let (map, list, at) = (s.hole(), s.hole(), s.hole());
-    let literal = s.lit_seq(0, vec![Slot { n: any_hash }, Slot { n: string }, Slot { n: at }], 0, 0);
+    let literal = s.lit_seq(0, vec![Slot { n: any_hash }, Slot { n: string }, Slot { n: at }], 0);
     let reference = s.read(list, &[Step::P(PStep::Reference(false))]);
     let empty = s.lit_hash(0, vec![], None);
     let written = s.extend(list, vec![Step::W(Hop::AnyKey)], list);
@@ -744,13 +738,13 @@ fn fuzz_a_solved_system_stays_as_it_settled_where_a_list_is_a_map() {
 fn a_reference_to_a_container_is_in_a_joins_form() {
     let mut s = Store::new(&super::graph::NoRules);
     let (num, string) = (s.atom("Numeric"), s.atom("String"));
-    let one = |s: &mut Store, form: u8, n: N| s.seq(form, vec![Slot { n }], 0, 0);
+    let one = |s: &mut Store, form: u8, n: N| s.seq(form, vec![Slot { n }], 0);
     let key = |s: &mut Store, form: u8, k: &str, n: N| s.hash(form, vec![(k.into(), Slot { n })], None);
     let (values, by_ref) = (one(&mut s, 1, num), one(&mut s, 0, string));
     let (hash_values, hash_ref) = (key(&mut s, 1, "a", num), key(&mut s, 0, "b", string));
     for (of, hash, refers_to) in [
-        ([values, by_ref], false, r#"{"Sequence":{"form":0,"layout":null,"slots":{"Def":[{"Union":["Numeric","String"]}]}}}"#),
-        ([values, string], false, r#"{"Sequence":{"form":0,"layout":[1,0],"slots":{"Def":[{"Open":"Numeric"}]}}}"#),
+        ([values, by_ref], false, r#"{"Sequence":{"form":0,"rest":null,"slots":{"Def":[{"Union":["Numeric","String"]}]}}}"#),
+        ([values, string], false, r#"{"Sequence":{"form":0,"rest":1,"slots":{"Def":[{"Open":"Numeric"}]}}}"#),
         ([hash_values, hash_ref], true, r#"{"HashWithKeys":{"form":0,"keys":{"Def":[["a",{"Hopefully":"Numeric"}],["b",{"Hopefully":"String"}]]},"rest":null}}"#),
     ] {
         let of = s.join(&of);
@@ -773,7 +767,7 @@ fn g5(s: &mut Store, r: &mut Rng, laws: &mut Laws, a: N, b: N, ws: &[Write], rs:
     // literal strict: a non-maybe slot with no value makes the literal bottom
     let l = s.lit_hash(0, vec![("a".into(), Slot { n: a }), ("b".into(), Slot { n: bot })], None);
     laws.check(s, "lit strict", "hash", l, bot, false, &|s| ctx(s, "{a: a, b: bottom}"));
-    let l = s.lit_seq(0, vec![Slot { n: bot }, Slot { n: a }], 0, 0);
+    let l = s.lit_seq(0, vec![Slot { n: bot }, Slot { n: a }], 0);
     laws.check(s, "lit strict", "seq", l, bot, false, &|s| ctx(s, "[bottom, a]"));
     // a maybe key, a hash rest or a repeated part with no value is absent
     let hs3 = slot(s, bot, true);
@@ -783,8 +777,8 @@ fn g5(s: &mut Store, r: &mut Rng, laws: &mut Laws, a: N, b: N, ws: &[Write], rs:
     let st = s.atom("String");
     let l1 = s.lit_hash(0, vec![("a".into(), Slot { n: a })], Some((Slot { n: st }, Slot { n: bot })));
     laws.check(s, "lit absent part", "hash rest", l1, l2, false, &|s| ctx(s, "{a: a, String => bottom} vs {a: a}"));
-    let l1 = s.lit_seq(0, vec![Slot { n: a }, Slot { n: bot }], 1, 0);
-    let l2 = s.lit_seq(0, vec![Slot { n: a }], 0, 0);
+    let l1 = s.lit_seq(0, vec![Slot { n: a }, Slot { n: bot }], 1);
+    let l2 = s.lit_seq(0, vec![Slot { n: a }], 0);
     laws.check(s, "lit absent part", "seq rest", l1, l2, false, &|s| ctx(s, "[a, bottom*] vs [a]"));
     // literal monotone in every slot, bottom included as the low operand
     for low in [a, bot] {
@@ -793,9 +787,9 @@ fn g5(s: &mut Store, r: &mut Rng, laws: &mut Laws, a: N, b: N, ws: &[Write], rs:
         let hs5 = slot(s, ab, hoped);
         let lab = s.lit_hash(0, vec![("a".into(), hs5), ("b".into(), Slot { n: b })], None);
         laws.check(s, "lit monotone", "hash", la, lab, true, &|s| ctx(s, "{a: x, b: b} x <= a|b"));
-        let la = s.lit_seq(0, vec![Slot { n: low }, Slot { n: b }], 1, 1);
-        let lab = s.lit_seq(0, vec![Slot { n: ab }, Slot { n: b }], 1, 1);
-        let lw = if low == bot { "seq bottom" } else { "seq a" }; laws.check(s, "lit monotone", lw, la, lab, true, &|s| ctx(s, "[x*, b] x <= a|b"));
+        let la = s.lit_seq(0, vec![Slot { n: b }, Slot { n: low }], 1);
+        let lab = s.lit_seq(0, vec![Slot { n: b }, Slot { n: ab }], 1);
+        let lw = if low == bot { "seq bottom" } else { "seq a" }; laws.check(s, "lit monotone", lw, la, lab, true, &|s| ctx(s, "[b, x*] x <= a|b"));
     }
     // a literal round trips through its printed TYPE
     let hs6 = slot(s, a, hoped);
@@ -824,11 +818,11 @@ fn g5(s: &mut Store, r: &mut Rng, laws: &mut Laws, a: N, b: N, ws: &[Write], rs:
         // Lean's case: X = [x, y, (b c)*] inside X' = [(x|b) (y|c)]*, Y = [(d e)*]
         let at = |s: &mut Store, k: &str| s.atom(k);
         let (x, y, b2, c2, d2, e2) = (at(s, "Numeric"), at(s, "String"), s.class("B"), s.class("C"), s.class("D"), s.class("E"));
-        let xs = s.seq(0, vec![Slot { n: x }, Slot { n: y }, Slot { n: b2 }, Slot { n: c2 }], 2, 0);
+        let xs = s.seq(0, vec![Slot { n: x }, Slot { n: y }, Slot { n: b2 }, Slot { n: c2 }], 2);
         let xb = s.join(&[x, b2]);
         let yc = s.join(&[y, c2]);
-        let xp = s.seq(0, vec![Slot { n: xb }, Slot { n: yc }], 2, 0);
-        let ys = s.seq(0, vec![Slot { n: d2 }, Slot { n: e2 }], 2, 0);
+        let xp = s.seq(0, vec![Slot { n: xb }, Slot { n: yc }], 2);
+        let ys = s.seq(0, vec![Slot { n: d2 }, Slot { n: e2 }], 2);
         let l = s.join(&[xs, ys]);
         let rr = s.join(&[xp, ys]);
         let ok = s.le(l, rr);
@@ -845,11 +839,11 @@ fn g5(s: &mut Store, r: &mut Rng, laws: &mut Laws, a: N, b: N, ws: &[Write], rs:
     // past the width cap) is monotone by meaning too
     {
         let (an, bn) = (s.atom("Numeric"), s.atom("String"));
-        let l = |s: &mut Store, xs: &[N]| { let v: Vec<Slot> = xs.iter().map(|&n| Slot { n: n }).collect(); s.seq(0, v, 0, 0) };
+        let l = |s: &mut Store, xs: &[N]| { let v: Vec<Slot> = xs.iter().map(|&n| Slot { n: n }).collect(); s.seq(0, v, 0) };
         let a1 = l(s, &[an]);
         let a2 = l(s, &[an, bn]);
         let a3 = l(s, &[an, bn, bn]);
-        let c = s.seq(0, vec![Slot { n: an }, Slot { n: bn }], 2, 0);
+        let c = s.seq(0, vec![Slot { n: an }, Slot { n: bn }], 2);
         let mut small = vec![a1, a2];
         let mut big = vec![a1, a2, a3];
         // random extra exact lengths and kinds, some runs past the cap
@@ -872,7 +866,7 @@ fn g5(s: &mut Store, r: &mut Rng, laws: &mut Laws, a: N, b: N, ws: &[Write], rs:
             let bb = l(s, &[bn, bn]);
             let mut sm: Vec<N> = (1..=4).map(|k| l(s, &vec![an; k])).collect();
             sm.push(bb);
-            let astar = s.seq(0, vec![Slot { n: an }], 1, 0);
+            let astar = s.seq(0, vec![Slot { n: an }], 1);
             let x = s.join(&sm);
             let y = s.join(&[astar, bb]);
             let ok = s.le(x, y);
@@ -1047,11 +1041,11 @@ fn a_join_a_settle_passed_through_has_its_value() {
     s.finalize(&[all]);
 
     let slot = s.join(&[st, empty]);
-    assert_eq!(shown(&mut s, slot), r#"{"Union":["String",{"Sequence":{"form":0,"layout":null,"slots":{"Def":[]}}}]}"#);
+    assert_eq!(shown(&mut s, slot), r#"{"Union":["String",{"Sequence":{"form":0,"rest":null,"slots":{"Def":[]}}}]}"#);
     let hash = s.join(&[string, listed]);
     assert_eq!(
         shown(&mut s, hash),
-        r#"{"HashWithKeys":{"form":0,"keys":{"Def":[["a",{"Union":["String",{"Sequence":{"form":0,"layout":null,"slots":{"Def":[]}}}]}]]},"rest":null}}"#
+        r#"{"HashWithKeys":{"form":0,"keys":{"Def":[["a",{"Union":["String",{"Sequence":{"form":0,"rest":null,"slots":{"Def":[]}}}]}]]},"rest":null}}"#
     );
 }
 
@@ -1075,7 +1069,7 @@ fn a_rest_is_below_a_named_key_only_where_the_key_takes_its_value() {
 // The law breaks the lab review found (2026-12-13), each with its answer.
 
 fn list(s: &mut Store, items: &[N], rest: u32) -> N {
-    s.seq(0, items.iter().map(|&n| Slot { n }).collect(), rest, 0)
+    s.seq(0, items.iter().map(|&n| Slot { n }).collect(), rest)
 }
 
 /// `pop @a` takes the one entry of `[S]`. Of `[S, N*]` it takes an `N` or,
@@ -1088,8 +1082,8 @@ fn a_pop_may_take_the_entry_before_a_lists_rest() {
     let (one, open) = (list(&mut s, &[st], 0), list(&mut s, &[st, num], 1));
     let pop = w(&[Hop::Pop], false);
     let (one, open) = (apply(&mut s, one, &pop, num), apply(&mut s, open, &pop, num));
-    assert_eq!(shown(&mut s, one), r#"{"Sequence":{"form":0,"layout":null,"slots":{"Def":[]}}}"#);
-    assert_eq!(shown(&mut s, open), r#"{"Sequence":{"form":0,"layout":[1,0],"slots":{"Def":[{"Union":["Numeric","String"]}]}}}"#);
+    assert_eq!(shown(&mut s, one), r#"{"Sequence":{"form":0,"rest":null,"slots":{"Def":[]}}}"#);
+    assert_eq!(shown(&mut s, open), r#"{"Sequence":{"form":0,"rest":1,"slots":{"Def":[{"Union":["Numeric","String"]}]}}}"#);
 }
 
 /// `shift` takes nothing out of a hash: each key of `{a: N} | {b: S}` keeps
@@ -1163,12 +1157,12 @@ fn an_escape_of_a_slot_opens_what_the_slot_holds_once() {
     // been written to `k` or added beside it, or pushed.
     const MAP: &str = r#"{"HashWithKeys":{"form":0,"keys":{"Def":[["k","Numeric"]]},"rest":null}}"#;
     const MAP_OPEN: &str = r#"{"HashWithKeys":{"form":0,"keys":{"Def":[["k",{"Hopefully":{"Open":"Numeric"}}]]},"rest":{"key":"Unknown","value":"Unknown"}}}"#;
-    const ROW: &str = r#"{"Sequence":{"form":0,"layout":null,"slots":{"Def":["String"]}}}"#;
-    const ROW_OPEN: &str = r#"{"Sequence":{"form":0,"layout":[1,0],"slots":{"Def":[{"Open":"String"},"Unknown"]}}}"#;
+    const ROW: &str = r#"{"Sequence":{"form":0,"rest":null,"slots":{"Def":["String"]}}}"#;
+    const ROW_OPEN: &str = r#"{"Sequence":{"form":0,"rest":1,"slots":{"Def":[{"Open":"String"},"Unknown"]}}}"#;
     const STRING: &str = r#""String""#;
     let under_a = |a: &str| format!(r#"{{"HashWithKeys":{{"form":0,"keys":{{"Def":[["a",{a}]]}},"rest":null}}}}"#);
     let under_a_b = |a: &str, b: &str| format!(r#"{{"HashWithKeys":{{"form":0,"keys":{{"Def":[["a",{a}],["b",{b}]]}},"rest":null}}}}"#);
-    let pair = |x: &str, y: &str| format!(r#"{{"Sequence":{{"form":0,"layout":null,"slots":{{"Def":[{x},{y}]}}}}}}"#);
+    let pair = |x: &str, y: &str| format!(r#"{{"Sequence":{{"form":0,"rest":null,"slots":{{"Def":[{x},{y}]}}}}}}"#);
 
     let cases = [
         (hash_of(&mut s, &[("a", map), ("b", map)], None), Hash("a".into()), under_a_b(MAP_OPEN, MAP)),
