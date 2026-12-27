@@ -20,7 +20,7 @@ and how a broken plugin fails its own emissions without breaking the
 host.
 
 For the design rationale (why Rhai, namespace tagging, query vs. emit
-hooks), read [`prompt-plugin-architecture.md`](prompt-plugin-architecture.md).
+hooks), read [`adr/plugin-system.md`](adr/plugin-system.md).
 This doc is the **author's** view: write, validate, snapshot, ship.
 
 ## Your first plugin in 30 lines

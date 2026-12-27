@@ -196,8 +196,7 @@ fn equal(x: &InferredType, y: &InferredType, _: &dyn TypeOrder) -> bool {
 // the store's budget is joined on the values themselves, and what comes back
 // can name one recursion twice or stand opened one level, by the order met.
 // Until that path answers in the store's one spelling, an answer holding a
-// recursion is compared as a type, not as a spelling. Owner: the
-// term-algebra thread.
+// recursion is compared as a type, not as a spelling.
 fn equal_as_types(x: &InferredType, y: &InferredType, _: &dyn TypeOrder) -> bool {
     use crate::model::witnesses::solver::engine::{compare, Compared};
     x == y || compare(x, y) == Compared::Same
@@ -764,8 +763,7 @@ fn reads_are_monotone(rounds: usize, seed: u64) {
                 Some(st) => read_closed(t, st, order),
             };
             // TODO(list-of-top): an unknown value read as a list is one with
-            // no slot missing, so it is not above a list that may miss one
-            // (owner: the solver port thread).
+            // no slot missing, so it is not above a list that may miss one.
             if matches!(st, Some(P::Deref { .. } | P::Values { .. } | P::Tail(_) | P::List(_))) && matches!(ab.without_hope(), InferredType::Unknown) {
                 continue;
             }

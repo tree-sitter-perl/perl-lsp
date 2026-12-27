@@ -2072,7 +2072,7 @@ pub enum ProjectionStep {
     /// use admits, the others dropped, since on their paths the use dies; in
     /// a scalar context (`$x + 1`) the base with its untyped part named by
     /// the context. A meet with what the use needs
-    /// (`docs/adr/uses-are-guards.md`). Kept at the END for bincode
+    /// (`docs/adr/flow-narrowing.md`). Kept at the END for bincode
     /// variant-index stability (bump `EXTRACT_VERSION`).
     Admits(Use),
     /// A new object of the class the base names (`bless {}, ref $self`,

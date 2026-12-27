@@ -44,7 +44,7 @@ use super::*;
 // same gap from the other side: an answer's exits can depend on the order
 // its questions were asked (the ADR's `cursor` probe). Rule: the closing position is a
 // read of every binder the key compares. docs/adr/answer-memo.md, "What an
-// answer read". Owner: the array-types stack.
+// answer read".
 type VisitedKey = (super::BagId, WitnessAttachment, Option<String>, ArgCount, Option<ReadPoint>, (super::reducers::Part, bool), (Option<super::CallDemand>, Option<u32>));
 /// A remembered answer's key: the visited key, and the arguments the
 /// question was asked under. The cycle guard leaves the arguments out, so a
@@ -983,7 +983,7 @@ impl Paid {
             // TODO(cut-answer-order): asked from outside a cycle and read
             // from inside it, it stands where a walk in place would close the
             // cycle, so of two subs that call each other the one asked second
-            // reads the first one's cut. Owner: the ask-order work. Rule: a
+            // reads the first one's cut. Rule: a
             // cycle the budget cannot finish is walked once and cut as one,
             // whichever of its questions is asked (`docs/adr/answer-memo.md`).
             Some(budgets) if crate::util::query_budget::limits() == budgets => crate::util::query_budget::hit_cut(self.node.as_ref()),
@@ -9049,9 +9049,9 @@ impl ReducerRegistry {
         // types nothing holds its position as `Unknown`. A named argument
         // fills no place: the places after it count without it, and it goes
         // to the parameter that takes its name (`Takes`).
-        // TODO(prototypes): a callee prototype like `(\@)` takes an aggregate
-        // as ONE value, so whether an argument spreads is the callee's call;
-        // the operand only says it can flatten. Needs prototype parsing.
+        // TODO(prototypes): `sub kept(\@)` called `kept(@l)` passes `\@l`. The
+        // reparse gives it one place, and its value still reads as unknown.
+        // Rule: it is the reference `kept(\@l)` would pass.
         let mut arg_types = super::reducers::PassedArgs::default();
         // How many values the call surely passes, whether they are all of
         // them, and whether the next one's place is known.
@@ -9897,7 +9897,6 @@ impl ReducerRegistry {
                 // TODO(dispatched-arg-writes): solve each call site's callee
                 // once, in the system, and read whether it writes its
                 // arguments off that (callee summaries, `Effect::OnParam`).
-                // Owner: the solver port's callee-summary layer.
                 // A receiver spelled as a constant (`A->m`, `__PACKAGE__->m`)
                 // reads no variable, so it is resolved.
                 let constant = |r: &WitnessAttachment| {

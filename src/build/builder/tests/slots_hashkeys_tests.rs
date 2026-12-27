@@ -2257,8 +2257,7 @@ fn a_list_assignment_reading_its_own_target_after_a_branch() {
     let t = fa.sub_return_type_at_arity("p", None).expect("typed");
     // TODO(scalar-entry-one-value): `($v)` is one value by its syntax
     // whatever `$v` holds, so slot 1 is `Undef`; an open or untyped
-    // scalar entry counts as a list of unknown length today (owner: the
-    // solver port thread).
+    // scalar entry counts as a list of unknown length today.
     assert_eq!(crate::model::file_analysis::format_type_shape(&t), "unknown");
 }
 
