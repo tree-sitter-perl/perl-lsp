@@ -31,17 +31,32 @@ pub(crate) struct HeldFiles {
     /// The graph the last change dropped: who ran with the changed file
     /// before it, which is who a dropped load leaves behind.
     before: std::sync::RwLock<Option<Arc<LoadGraph>>>,
+    /// Told of every change but a re-reading: a prototype a file brings or
+    /// takes away changes how others read (`rereads`).
+    queue: Arc<super::ResolveQueue>,
 }
 
 impl HeldFiles {
-    pub(crate) fn new() -> Self {
-        HeldFiles { files: DashMap::new(), graph: Default::default(), before: Default::default() }
+    pub(crate) fn new(queue: Arc<super::ResolveQueue>) -> Self {
+        HeldFiles { files: DashMap::new(), graph: Default::default(), before: Default::default(), queue }
     }
 
     pub(crate) fn insert(&self, file: Arc<CachedModule>, role: FileRole) {
         let path = file.path.clone();
+        self.put(file, role);
+        self.queue.file_moved(&path, false);
+    }
+
+    /// Put `file`, the held text read again with other prototypes, in place of
+    /// the reading held. What the file says of prototypes is as before, so it
+    /// makes no file owe a reading.
+    pub(crate) fn replace_reading(&self, file: Arc<CachedModule>, role: FileRole) {
+        self.put(file, role);
+    }
+
+    fn put(&self, file: Arc<CachedModule>, role: FileRole) {
         let now = Arc::clone(&file);
-        let before = self.files.insert(path, file);
+        let before = self.files.insert(file.path.clone(), file);
         if role == FileRole::Workspace && !before.is_some_and(|b| same_loads(&b.analysis, &now.analysis)) {
             self.forget_graph();
         }
@@ -51,6 +66,7 @@ impl HeldFiles {
         let gone = self.files.remove(path);
         if gone.is_some() {
             self.forget_graph();
+            self.queue.file_moved(path, true);
         }
         gone
     }

@@ -498,7 +498,10 @@ class whose `->` and `*` reach its value, and `.` its own members
 a `String` to every consumer (`is_string()`, `String` on the Surface and
 on the wire) that also names the variable it was asked of. It flows like
 any value: `my $ref = ref $x` reaches `$ref` by its ordinary flow edge,
-with no fold table and no name lookup.
+with no fold table and no name lookup. Its sites are places in the file
+that asked, and the string can reach another file, so each carries that
+file's mark (`HeldSite`) and only that file's bag opens it
+(`WitnessBag::here`): elsewhere it is a string that guards nothing.
 
 `ref` is a builtin and core knows it; `reftype` and `blessed` are
 Scalar::Util's, declared by `frameworks/scalar-util.rhai`'s

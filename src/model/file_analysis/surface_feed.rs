@@ -24,6 +24,7 @@ pub struct SurfaceFeed<'a> {
     pub computed_subs: &'a [ComputedSub],
     pub unread_exports: &'a UnreadExports,
     pub plugin_loads: &'a [PluginLoadFact],
+    pub prototypes: &'a [PrototypeRow],
     pub export: &'a [String],
     pub export_ok: &'a [String],
     pub export_tags: &'a HashMap<String, Vec<String>>,
@@ -53,6 +54,12 @@ impl FileAnalysis {
             // so a new per-package fact is a compile error there.
             packages,
             imports,
+            prototypes:
+                PrototypeFacts {
+                    declared: prototypes,
+                    calls: _calls,         // which prototypes this file asks others for
+                    read_with: _read_with, // others' prototypes; what they change here shows in the facts read
+                },
             export,
             export_ok,
             export_tags,
@@ -156,6 +163,7 @@ impl FileAnalysis {
             packages,
             imports,
             plugin_loads,
+            prototypes,
             export,
             export_ok,
             export_tags,
