@@ -33,7 +33,7 @@ pub enum KTerm<K: Kinds> {
     Read(Box<KTerm<K>>, Vec<Step>),
     Join(Vec<KTerm<K>>),
     Hash { form: u8, keys: Vec<(String, KTerm<K>)>, rest: Option<Box<(KTerm<K>, KTerm<K>)>> },
-    Seq { form: u8, slots: Vec<KTerm<K>>, rest: u32, suffix: u32 },
+    Seq { form: u8, slots: Vec<KTerm<K>>, rest: u32 },
     Extend(Box<KTerm<K>>, Vec<Step>, Box<KTerm<K>>),
     When(Box<KTerm<K>>, Guard, Box<KTerm<K>>),
 }
@@ -135,9 +135,9 @@ impl<K: Kinds> KTerm<K> {
     }
 }
 
-/// A list by its allocation, kind and form, and layout (`Keyer::lists`), and
+/// A list by its allocation, kind and form, and rest group (`Keyer::lists`), and
 /// the recursion its references back are of, where it holds any.
-type ListKey = (usize, u8, u32, u32, usize);
+type ListKey = (usize, u8, u32, usize);
 
 /// The recursion whose shapes are being read: its allocation, and the
 /// unknown its first shape is.
@@ -239,7 +239,7 @@ impl<'a, K: Kinds> Keyer<'a, K> {
             };
             match t {
                 I::HashWithKeys { keys, rest, form } => {
-                    if rest.is_some() || met(self, (keys.addr(), u8::from(*form) * 2, 0, 0, self.around(keys.holds_mark(NodeMark::Back)))) {
+                    if rest.is_some() || met(self, (keys.addr(), u8::from(*form) * 2, 0, self.around(keys.holds_mark(NodeMark::Back)))) {
                         for (_, h) in keys.iter() {
                             if let Some(h) = h {
                                 self.count(held_parts(h).1);
@@ -252,7 +252,7 @@ impl<'a, K: Kinds> Keyer<'a, K> {
                     }
                 }
                 I::Sequence(q) => {
-                    if met(self, (q.slots().addr(), u8::from(q.form) * 2 + 1, q.rest().len() as u32, q.suffix().len() as u32, self.around(q.slots().holds_mark(NodeMark::Back)))) {
+                    if met(self, (q.slots().addr(), u8::from(q.form) * 2 + 1, q.rest().len() as u32, self.around(q.slots().holds_mark(NodeMark::Back)))) {
                         for h in q.slots().iter() {
                             self.count(held_parts(h).1);
                         }
@@ -262,7 +262,7 @@ impl<'a, K: Kinds> Keyer<'a, K> {
                 I::Optional(x) | I::Hopefully(x) | I::Open(x) => self.count(x),
                 I::Rec(r) => {
                     let defs = r.defs();
-                    if met(self, (defs.addr(), REC, 0, 0, 0)) {
+                    if met(self, (defs.addr(), REC, 0, 0)) {
                         let around = self.inside.replace(Inside { defs: defs.addr(), first: 0 });
                         defs.iter().for_each(|d| self.count(d));
                         self.inside = around;
@@ -401,16 +401,15 @@ impl<'a, K: Kinds> Keyer<'a, K> {
                     Ok(KTerm::Hash { form: u8::from(*form), keys: ks, rest })
                 };
                 match rest {
-                    None => self.list((keys.addr(), u8::from(*form) * 2, 0, 0, self.around(keys.holds_mark(NodeMark::Back))), hash)?,
+                    None => self.list((keys.addr(), u8::from(*form) * 2, 0, self.around(keys.holds_mark(NodeMark::Back))), hash)?,
                     Some(_) => hash(self)?,
                 }
             }
             I::Sequence(s) => {
-                let (r, x) = (s.rest().len() as u32, s.suffix().len() as u32);
-                self.list((s.slots().addr(), u8::from(s.form) * 2 + 1, r, x, self.around(s.slots().holds_mark(NodeMark::Back))), |p| {
+                let rest = s.rest().len() as u32;
+                self.list((s.slots().addr(), u8::from(s.form) * 2 + 1, rest, self.around(s.slots().holds_mark(NodeMark::Back))), |p| {
                     let slots = s.slots().iter().map(|h| slot(p, h)).collect::<Result<Vec<_>, _>>()?;
-                    let (rest, suffix) = layout(r, x, slots.len());
-                    Ok(KTerm::Seq { form: u8::from(s.form), slots, rest, suffix })
+                    Ok(KTerm::Seq { form: u8::from(s.form), slots, rest })
                 })?
             }
             I::Optional(x) => KTerm::join2(self.tmpl(x)?, Const::Undef),
@@ -652,8 +651,8 @@ impl<'s, K: Kinds> Lower<'s, K> {
                 let rest = rest.as_ref().map(|r| (self.term(&r.0), self.term(&r.1)));
                 Rc::new(Term::Hash { form: *form, keys, rest })
             }
-            KTerm::Seq { form, slots, rest, suffix } => {
-                Rc::new(Term::Seq { form: *form, slots: slots.iter().map(|t| self.term(t)).collect(), rest: *rest, suffix: *suffix })
+            KTerm::Seq { form, slots, rest } => {
+                Rc::new(Term::Seq { form: *form, slots: slots.iter().map(|t| self.term(t)).collect(), rest: *rest })
             }
             KTerm::Extend(b, p, v) => {
                 let b = self.term(b);
@@ -690,8 +689,7 @@ impl<'s, K: Kinds> Lower<'s, K> {
             I::Sequence(s) => {
                 let slots = self.seq_slots(s.slots(), env);
                 self.store.note_len(slots.len());
-                let (r, sf) = layout(s.rest().len() as u32, s.suffix().len() as u32, slots.len());
-                self.store.closed_seq(u8::from(s.form), slots, r, sf)
+                self.store.closed_seq(u8::from(s.form), slots, s.rest().len() as u32)
             }
             I::Optional(x) => {
                 let n = self.closed_in(x, env);
@@ -865,15 +863,6 @@ pub fn held_size<K: Kinds>(t: &Value<K>) -> usize {
         }))
     }
     go(t, &mut Default::default())
-}
-
-/// A sequence's layout as the solver reads one: past its slots is exact.
-fn layout(rest: u32, suffix: u32, len: usize) -> (u32, u32) {
-    if rest > 0 && (rest + suffix) as usize <= len {
-        (rest, suffix)
-    } else {
-        (0, 0)
-    }
 }
 
 /// A slot's term and whether it is hoped for (a `Hopefully` term counts

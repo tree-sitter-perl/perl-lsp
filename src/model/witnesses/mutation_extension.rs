@@ -176,7 +176,6 @@ fn written_as_shape(t: &InferredType) -> Option<std::borrow::Cow<'_, InferredTyp
         InferredType::ArrayRef => Some(std::borrow::Cow::Owned(InferredType::Sequence(Seq::new(
             Vec::new(),
             vec![Held::new(InferredType::Unknown)],
-            Vec::new(),
             ListForm::Ref,
         )))),
         InferredType::HashRef => Some(std::borrow::Cow::Owned(InferredType::HashWithKeys {

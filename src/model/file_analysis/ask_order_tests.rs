@@ -784,3 +784,15 @@ fn a_list_assignment_stores_past_its_right_side() {
     let src = "my $n = { a => 1 };\n($n->{t}, my $x) = ($n, 1);\nmy $m = $n->{t}{t}{a};\n$m;\n";
     assert_eq!(shown(src, "$m", "$m;"), "Numeric|…");
 }
+
+/// A hash's type lists its keys in one order, whichever way the hash was
+/// filled: `2` is a number and comes before `1.4`, a string.
+#[test]
+fn a_hash_lists_its_keys_in_one_order_however_it_was_filled() {
+    let keys = |src: &str| match analyze(src).inferred_type_via_bag_ctx("%f", crate::model::witnesses::ReadPoint::position(Point::new(1, 0)), None) {
+        Some(InferredType::HashWithKeys { keys, .. }) => keys.iter().map(|(k, _)| k.to_string()).collect::<Vec<_>>(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(keys("my %f = ('2' => 1, '1.4' => 'a');\n1;\n"), ["2", "1.4"]);
+    assert_eq!(keys("my %f = ('2' => 1); $f{'1.4'} = 'a';\n1;\n"), ["2", "1.4"]);
+}
