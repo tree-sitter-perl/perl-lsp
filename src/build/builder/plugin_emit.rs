@@ -78,7 +78,7 @@ impl<'a> Builder<'a> {
     fn record_dispatch_of(&mut self, verb: &plugin::DispatchVerb, node: Node<'a>, invocant_node: Option<Node<'a>>) {
         let Some((class, method)) = verb.slot.method() else { return };
         let args_flat = self.flat_call_args(self.extract_call_args(node));
-        let named: Vec<(String, Span)> = super::extract::args_at(&args_flat, verb.slot.place)
+        let named: Vec<(KnownText, Span)> = super::extract::args_at(&args_flat, verb.slot.place)
             .map(|(_, arg)| self.arg_info_for(arg))
             .filter_map(|info| Some((info.string_value.filter(|name| !name.is_empty())?, info.span)))
             .collect();
@@ -96,15 +96,23 @@ impl<'a> Builder<'a> {
             self.provisional_dispatches.push(crate::model::file_analysis::ReceiverGated::new(
                 class.to_string(),
                 crate::model::file_analysis::DispatchCandidate {
-                    name,
+                    name: name.into(),
                     span,
                     dispatcher: method.to_string(),
-                    owner_class: verb.owner.clone(),
+                    owner: verb.owner.clone().into(),
                     receiver,
                     call_span,
                     qualifier: None,
                 },
             ));
+        }
+    }
+
+    fn receiver_at_node(node: String) -> PluginReceiver {
+        PluginReceiver {
+            invocant: crate::model::conventions::Invocant::assume_canonical(node.clone()),
+            span: None,
+            class: Some(node),
         }
     }
 
@@ -114,11 +122,8 @@ impl<'a> Builder<'a> {
     pub(super) fn plugin_receiver(plugin_id: &str, receiver: plugin::CallReceiver) -> PluginReceiver {
         use crate::model::conventions::{Invocant, InvocantMark};
         match receiver {
-            plugin::CallReceiver::Class(class) => PluginReceiver {
-                invocant: Invocant::assume_canonical(class.clone()),
-                span: None,
-                class: Some(class),
-            },
+            plugin::CallReceiver::Class(class) => Self::receiver_at_node(class),
+            plugin::CallReceiver::Rail(rail) => Self::receiver_at_node(crate::model::file_analysis::rail_node(&rail)),
             plugin::CallReceiver::At(at) => PluginReceiver {
                 invocant: Invocant::Expr,
                 span: Some(at),
@@ -154,7 +159,7 @@ impl<'a> Builder<'a> {
     /// fold, OR a folded scalar constant — so `$app->plugin($_) for
     /// qw/A B C/` records A, B, AND C, and `$app->plugin(SOME_CONST)`
     /// records the folded name. The receiver rides on the fact and is
-    /// settled where the load is read; config_span (arg i+1) rides through
+    /// settled where the load is read; the config (arg i+1) rides through
     /// for loader-config `$conf` typing.
     pub(super) fn record_plugin_loads(
         &mut self,
@@ -171,7 +176,7 @@ impl<'a> Builder<'a> {
     fn record_loads_of(&mut self, verb: &plugin::LoadVerb, node: Node<'a>, invocant_node: Option<Node<'a>>) {
         let Some((class, _)) = verb.slot.method() else { return };
         let args_flat = self.flat_call_args(self.extract_call_args(node));
-        let named: Vec<(usize, Vec<String>)> = super::extract::args_at(&args_flat, verb.slot.place)
+        let named: Vec<(usize, Vec<KnownText>)> = super::extract::args_at(&args_flat, verb.slot.place)
             .map(|(at, arg)| (at, self.arg_info_for(arg).string_values))
             .filter(|(_, names)| !names.is_empty())
             .collect();
@@ -184,18 +189,19 @@ impl<'a> Builder<'a> {
             self.emit_expr_witness(n);
             crate::model::file_analysis::ReceiverIsa { at: node_to_span(n), class: class.to_string() }
         });
+        let config_to = verb.config_to.as_ref().and_then(|slot| slot.config().ok());
         for (at, names) in named {
             // Emit the config value's Expr witness so a cross-file
-            // `expr_type_whole(config_span)` (the loader-config `$conf`
+            // `expr_type_whole` (the loader-config `$conf`
             // join in `FileAnalysis::settled_loads`) resolves the value's shape.
-            let config_span = args_flat.get(at + 1).map(|&cfg| {
+            let config = config_to.as_ref().zip(args_flat.get(at + 1)).map(|(to, &cfg)| {
                 self.emit_expr_witness(cfg);
-                node_to_span(cfg)
+                crate::model::file_analysis::LoadConfig { at: node_to_span(cfg), to: to.clone() }
             });
             for n in names.into_iter().filter(|n| !n.is_empty()) {
                 self.plugin_loads.push(crate::model::file_analysis::PluginLoadFact::new(
-                    n,
-                    config_span,
+                    n.into(),
+                    config.clone(),
                     verb.namespace.as_deref(),
                     receiver.clone(),
                 ));
@@ -317,7 +323,7 @@ impl<'a> Builder<'a> {
                 is_method,
                 return_type,
                 doc,
-                on_class,
+                owner,
                 display,
                 hide_in_outline,
                 opaque_return,
@@ -325,9 +331,9 @@ impl<'a> Builder<'a> {
                 verb,
                 attr,
                 returns_value,
-                return_via_edge,
                 callable,
             } => {
+                let home = owner.map(|o| o.node().into_owned());
                 let detail = SymbolDetail::Sub {
                     params: params.into_iter().map(Into::into).collect(),
                     is_method,
@@ -337,7 +343,7 @@ impl<'a> Builder<'a> {
                     lexical: false,
                     returns_own_keys: false,
                 };
-                let target_pkg = on_class.clone().or_else(|| self.current_package.clone());
+                let target_pkg = home.clone().or_else(|| self.current_package.clone());
                 // Projection-group enrollment: the plugin declared which
                 // attr this accessor projects. Recorded on the analysis so
                 // the group machinery (references/rename union) can find
@@ -359,7 +365,7 @@ impl<'a> Builder<'a> {
                     .any(|s| s.kind == SymKind::Method && s.namespace == ns && (s.span == span || (opaque_return && link(s))));
                 if already_emitted { return; }
 
-                let sid = if let Some(pkg) = on_class {
+                let sid = if let Some(pkg) = home {
                     let saved = self.current_package.take();
                     self.current_package = Some(pkg);
                     let id = self.add_symbol_ns(name, SymKind::Method, span, selection_span, detail, ns);
@@ -400,13 +406,11 @@ impl<'a> Builder<'a> {
                 // so the per-class slot is populated for class-scoped
                 // synth too. Bridges remain the dispatch mechanism for
                 // plugin namespaces (CLAUDE.md rule #8).
-                use crate::model::witnesses::{Callee, StatedType, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+                use crate::model::witnesses::{Callee, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
                 let payload = if let Some(rt) = return_type {
-                    Some(StatedType::from_plugin(rt).into())
+                    Some(self.plugin_code.value(&rt, target_pkg.as_deref().filter(|_| is_method)).into())
                 } else if let Some(at) = returns_value {
                     Some(WitnessPayload::Edge(WitnessAttachment::Expr(at)))
-                } else if let Some(target) = return_via_edge {
-                    Some(WitnessPayload::Edge(target))
                 } else {
                     // The value is read at query time: whatever callable it
                     // holds there, the method returns what calling it does.
@@ -494,8 +498,15 @@ impl<'a> Builder<'a> {
                 };
                 self.symbols.edit(sid, |s| *s.presentation = presentation);
             }
-            plugin::EmitAction::PluginLoad { name, config_span, namespace } => {
-                self.plugin_loads.push(crate::model::file_analysis::PluginLoadFact::new(name, config_span, namespace.as_deref(), None));
+            plugin::EmitAction::PluginLoad { name, config, namespace } => {
+                let config = config.and_then(|c| {
+                    let to = c.to.config().ok().filter(|to| self.config_slots.get(&to.method).is_some_and(|s| s.contains(to)));
+                    if to.is_none() {
+                        log::error!("plugin `{plugin_id}`: no load_verbs() row has this `config_to`, so the config of `{name}` goes nowhere: {:?}", c.to);
+                    }
+                    Some(crate::model::file_analysis::LoadConfig { at: c.at, to: to? })
+                });
+                self.plugin_loads.push(crate::model::file_analysis::PluginLoadFact::new(name, config, namespace.as_deref(), None));
             }
             plugin::EmitAction::MethodCallRef { method_name, receiver, span } => {
                 // Standard MethodCall ref — gd/gr/hover/rename route to
@@ -584,12 +595,13 @@ impl<'a> Builder<'a> {
                 self.symbols.edit(sid, |s| *s.presentation = presentation);
                 if let Some(rt) = return_type {
                     use crate::model::witnesses::{
-                        StatedType, Witness, WitnessAttachment, WitnessSource,
+                        Witness, WitnessAttachment, WitnessSource,
                     };
+                    let payload = self.plugin_code.value(&rt, None).into();
                     self.push_witness(Witness {
                         attachment: WitnessAttachment::Symbol(sid),
                         source: WitnessSource::Plugin(plugin_id),
-                        payload: StatedType::from_plugin(rt).into(),
+                        payload,
                         span,
                     });
                 }
@@ -641,10 +653,7 @@ impl<'a> Builder<'a> {
                 let package = self.import_scope_at(span.start).package().to_string();
                 self.imports.clean(crate::model::file_analysis::ImportClean { package, reach, names, span });
             }
-            plugin::EmitAction::VarHolds { variable, at, value } => {
-                self.deferred_var_holds.push(DeferredVarHolds { variable, at, value, plugin_id: plugin_id.clone() });
-            }
-            plugin::EmitAction::SyntheticUse { module, args, imports, span } => {
+            plugin::EmitAction::SyntheticUse { module, args, span } => {
                 // Route through the same worker `visit_use` uses. Plugin
                 // dispatch re-fires inside; `use_dedup` breaks cycles.
                 // `node: None` skips source-positioned ref emission
@@ -661,7 +670,10 @@ impl<'a> Builder<'a> {
                 // `on_use` hooks, has-synthesizers, etc.) gets its own
                 // emitter's id through the regular `apply_emit_action`
                 // path; the namespace chain works out naturally.
-                self.process_use(module, args, imports, Vec::new(), false, span, span, None, Some(plugin_id));
+                let words = args.iter().map(|w| plugin::ArgInfo::word(KnownText::stated(w.clone()), span)).collect();
+                // `-base` is a flag of the list, never a name it imports.
+                let imports = args.iter().filter(|a| !a.starts_with('-')).cloned().collect();
+                self.process_use(module, args, imports, words, false, span, span, None, Some(plugin_id));
             }
             plugin::EmitAction::PluginNamespace {
                 id,
@@ -719,33 +731,20 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// The string an argument passes where the build can name it, with the
-    /// span of a literal's content: a literal, a fat-comma key, or a
-    /// bareword or variable the constant table folds.
-    pub(super) fn arg_string_value(&self, arg: Node<'a>) -> (Option<String>, Option<Span>) {
-        let text = arg.utf8_text(self.source).unwrap_or("");
-        match arg.kind_of() {
-            Kind::StringLiteral | Kind::InterpolatedStringLiteral => {
-                // An empty literal has no content: its value is "" and it
-                // has no span.
-                let value = crate::cst::string_value(arg, self.source);
-                let content_span = value.as_ref().map(|(_, span)| *span);
-                (Some(value.map(|(text, _)| text).unwrap_or_default()), content_span)
-            }
-            // A fat-comma key's text IS the value, never const-folded (a
-            // key that happens to match a constant name is still that key).
-            Kind::AutoquotedBareword => (Some(text.to_string()), None),
-            // A positional bareword may be a constant (`$app->plugin(EXTRA)`
-            // where `use constant EXTRA => 'Gizmos'`), else its own token.
-            Kind::Bareword => {
-                let folded = self.resolve_constant_strings(text, arg).and_then(|f| f.into_iter().next());
-                (folded.or_else(|| Some(text.to_string())), None)
-            }
-            Kind::Scalar | Kind::Array | Kind::Hash => {
-                (self.resolve_constant_strings(text, arg).and_then(|f| f.into_iter().next()), None)
-            }
-            _ => (None, None),
+    /// The texts an argument may pass, each known whole. A bareword no
+    /// constant answers for is its own text.
+    pub(super) fn arg_texts(&self, arg: Node<'a>) -> Vec<KnownText> {
+        let mut texts = self.enumerate_string_values(arg);
+        if texts.is_empty() {
+            texts.extend(KnownText::word(arg, self.source));
         }
+        texts
+    }
+
+    /// The text an argument passes, where it is one text whichever way the
+    /// code runs.
+    pub(super) fn arg_text(&self, arg: Node<'a>) -> Option<KnownText> {
+        only(self.arg_texts(arg))
     }
 
     /// Build an `ArgInfo` for a plugin. Constant-folds literals, barewords,
@@ -759,17 +758,8 @@ impl<'a> Builder<'a> {
     /// value to read.
     pub(super) fn arg_info_for(&mut self, arg: Node<'a>) -> plugin::ArgInfo {
         let text = arg.utf8_text(self.source).unwrap_or("").to_string();
-        let (string_value, content_span) = self.arg_string_value(arg);
-        // `string_values` is the multi-value channel: a loop registration
-        // (`$app->helper("get_$name" => …) for my $name (qw(a b))`) folds to
-        // every candidate. The general enumeration owns literal / interpolated
-        // / constant-ref / concat folding; an undecidable arg yields empty and
-        // falls back to the single `string_value` (a fat-comma bareword key,
-        // an unfolded interpolation the plugin then skips).
-        let mut string_values = self.enumerate_string_values(arg);
-        if string_values.is_empty() {
-            string_values.extend(string_value.clone());
-        }
+        let string_values = self.arg_texts(arg);
+        let content_span = crate::cst::written_content_span(arg);
         self.emit_expr_witness(arg);
         // The callable this argument passes, as written: `sub {...}` or
         // `\&name` here, or the one a scalar holds by constant fold
@@ -791,7 +781,7 @@ impl<'a> Builder<'a> {
         let value_shape = self.classify_value_shape(arg);
         plugin::ArgInfo {
             text,
-            string_value,
+            string_value: only(string_values.clone()),
             string_values,
             span: node_to_span(arg),
             content_span,
@@ -981,4 +971,9 @@ impl<'a> Builder<'a> {
             });
         }
     }
+}
+
+/// The one text of `texts`, where there is one.
+fn only(texts: Vec<KnownText>) -> Option<KnownText> {
+    <[KnownText; 1]>::try_from(texts).ok().map(|[text]| text)
 }
