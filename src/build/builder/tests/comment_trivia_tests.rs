@@ -93,7 +93,7 @@ fn constraint_parameter_after_a_comment() {
     );
     assert_eq!(
         fa.sub_return_type_at_arity("thing", Some(0)),
-        Some(InferredType::ClassName("My::Thing".to_string())),
+        Some(InferredType::ClassName("My::Thing".into())),
     );
 }
 

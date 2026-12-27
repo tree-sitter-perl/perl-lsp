@@ -57,15 +57,16 @@ fn kept_answers_live_as_long_as_their_scope() {
     assert_eq!(kept(), 0);
 }
 
-/// An answer reads what a file declares, not only its witnesses: `E|C` is
-/// `C` where `E` is a kind of `C`, and both arms where it is not. The two
+/// An answer reads what a file declares, not only its witnesses: a `C` or
+/// a child of it beside an `E` is just that where `E` is a kind of `C`, and
+/// both arms where it is not. The two
 /// files hold the same witnesses, so only a stamp that covers the
 /// declarations tells their stored rows, and their memo entries, apart.
 #[test]
 fn a_changed_parent_leaves_no_answer_behind() {
     let src = |parent: &str| {
         format!(
-            "package P;\nsub f {{ return $_[0] ? bless({{}}, 'E') : bless({{}}, 'C') }}\n\
+            "package P;\nsub f {{ my ($x) = @_; if ($x->isa('C')) {{ return $x }} return bless({{}}, 'E') }}\n\
              package C;\npackage D;\npackage E;\nuse parent -norequire, '{parent}';\n1;\n"
         )
     };

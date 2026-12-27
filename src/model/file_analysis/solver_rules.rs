@@ -8,6 +8,7 @@
 use std::sync::Arc;
 
 use crate::solver::graph::{EngineRules, Made, TagArm, WholeKind};
+use crate::solver::object::ObjectOf;
 use crate::solver::ty::{Opaque, OpaqueValue};
 use crate::model::witnesses::ProjectionStep;
 
@@ -102,7 +103,7 @@ impl EngineRules for SolverRules {
         let known: Vec<InferredType> = arms
             .iter()
             .filter_map(|a| match a {
-                TagArm::Class(c) => Some(InferredType::ClassName(c.to_string())),
+                TagArm::Class(c) => Some(InferredType::ClassName(c.named(|c| c.to_string()))),
                 TagArm::Whole(v) => value_of(v).cloned(),
                 TagArm::NoObject => None,
             })
@@ -151,8 +152,8 @@ impl EngineRules for SolverRules {
         whole(InferredType::Lazy(l.opened()))
     }
 
-    fn class_name(&self, v: &OpaqueValue) -> Option<String> {
-        value_of(v)?.class_name().map(str::to_string)
+    fn object_of(&self, v: &OpaqueValue) -> Option<ObjectOf> {
+        value_of(v)?.object_of()
     }
 
     fn says_its_class(&self, v: &OpaqueValue) -> bool {
@@ -161,13 +162,6 @@ impl EngineRules for SolverRules {
 
     fn is_placeholder(&self, v: &OpaqueValue) -> bool {
         value_of(v).is_some_and(InferredType::is_to_come)
-    }
-
-    fn names_class(&self, v: &OpaqueValue) -> Option<String> {
-        match value_of(v)? {
-            InferredType::RefTagOf { names: Some(c), .. } => c.class_name().map(str::to_string),
-            _ => None,
-        }
     }
 
     fn read_spelled(&self, text: &str) -> Option<OpaqueValue> {

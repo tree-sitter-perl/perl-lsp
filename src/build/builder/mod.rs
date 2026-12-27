@@ -566,6 +566,9 @@ struct Builder<'a> {
     /// The loops and bodies around each node asked about (`reruns_of`).
     reruns: crate::cst::Climbed<Option<std::rc::Rc<narrowing::Rerun<'a>>>>,
     current_package: Option<String>,
+    /// The source is code plugins wrote about a file (`plugin_code`), where
+    /// `Mojolicious->new` says what a call returns and not what it runs.
+    written_by_plugins: bool,
     next_scope_id: u32,
     next_symbol_id: u32,
 

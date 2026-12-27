@@ -822,7 +822,7 @@ fn test_dunder_package_resolution() {
         ",
     );
     let rt = fa.sub_return_type_at_arity("path", None);
-    assert_eq!(rt, Some(InferredType::ClassName("Mojo::File".into())));
+    assert_eq!(rt, Some(InferredType::ClassName(ObjectOf::exactly("Mojo::File"))));
 }
 
 #[test]

@@ -52,7 +52,7 @@ fn convergence_chain_resolves_through_four_reassignment_hops() {
     for name in ["make", "a", "b", "c", "d"] {
         assert_eq!(
             fa.sub_return_type_at_arity(name, None),
-            Some(InferredType::ClassName("Foo".into())),
+            Some(InferredType::ClassName(ObjectOf::exactly("Foo"))),
             "chain link `{name}` should resolve to ClassName(Foo); \
              got {:?}. Every hop is an edge; a hop that stores a \
              build-time answer instead bottoms out here.",

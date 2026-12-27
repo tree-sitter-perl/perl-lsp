@@ -73,7 +73,7 @@ impl FileAnalysis {
             return None;
         }
         let at = crate::model::witnesses::ReadPoint::position(sym.span.start);
-        let ty = self.variable_type_whole(&sym.name, at, module_index).and_then(Shown::known)?;
+        let ty = self.variable_type_whole(&sym.name, at, module_index).and_then(|t| self.shown(t, module_index))?;
         let spelled = match initializer {
             Some(Initializer::Literal) => true,
             Some(Initializer::NamedClassCall(class)) => ty.is_exactly(class),
@@ -108,7 +108,7 @@ impl FileAnalysis {
         if !matches!(sym.detail, SymbolDetail::Sub { .. }) || sym.flags.contains(SymbolFlags::DECLARED_RETURN) {
             return None;
         }
-        let rt = self.symbol_return_type_via_bag_ctx(sym.id, None, module_index).and_then(Shown::known)?;
+        let rt = self.symbol_return_type_via_bag_ctx(sym.id, None, module_index).and_then(|t| self.shown(t, module_index))?;
         Some(match self.return_relation_with(sym, &rt, module_index) {
             Some(ReturnRelation::Receiver(receiver)) => TypeLabel::text(format!("→ {receiver}")),
             Some(ReturnRelation::ReceiversClass) => TypeLabel::text("→ Self"),
@@ -125,7 +125,7 @@ impl FileAnalysis {
         if !matches!(sym.detail, SymbolDetail::Sub { .. }) {
             return None;
         }
-        let rt = self.symbol_return_type_via_bag_ctx(sym.id, None, module_index).and_then(Shown::known)?;
+        let rt = self.symbol_return_type_via_bag_ctx(sym.id, None, module_index).and_then(|t| self.shown(t, module_index))?;
         self.return_relation_with(sym, &rt, module_index)
     }
 

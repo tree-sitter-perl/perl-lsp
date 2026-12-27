@@ -1983,6 +1983,12 @@ pub enum ProjectionStep {
     /// where; anything but a list stands. Kept at the END for bincode
     /// variant-index stability (bump `EXTRACT_VERSION`).
     Every(Passed),
+    /// What a method called on the base runs on: a string naming classes is
+    /// each class it names (`InferredType::into_invocant`), any other value
+    /// itself. No source writes one; a call that hands on a receiver still
+    /// being solved does (`ref($p) || $p` through `SUPER::new`). Kept at the
+    /// END for bincode variant-index stability (bump `EXTRACT_VERSION`).
+    Invocant,
 }
 
 /// What each value of a list passed (`ProjectionStep::Every`): all of these
@@ -2128,6 +2134,7 @@ impl ProjectionStep {
                 | ProjectionStep::Defined(_)
                 | ProjectionStep::Admits(_)
                 | ProjectionStep::Constructed
+                | ProjectionStep::Invocant
                 | ProjectionStep::Named
                 | ProjectionStep::List(_)
                 | ProjectionStep::Entries { .. }
@@ -2156,7 +2163,7 @@ impl ProjectionStep {
     pub(in crate::model::witnesses) fn reads_a_part(&self) -> bool {
         !matches!(
             self,
-            ProjectionStep::Defined(_) | ProjectionStep::Admits(_) | ProjectionStep::ConstrainedInner | ProjectionStep::Constructed | ProjectionStep::Named | ProjectionStep::RefTag { .. } | ProjectionStep::List(_) | ProjectionStep::Entries { .. } | ProjectionStep::Every(_)
+            ProjectionStep::Defined(_) | ProjectionStep::Admits(_) | ProjectionStep::ConstrainedInner | ProjectionStep::Constructed | ProjectionStep::Invocant | ProjectionStep::Named | ProjectionStep::RefTag { .. } | ProjectionStep::List(_) | ProjectionStep::Entries { .. } | ProjectionStep::Every(_)
         )
     }
 

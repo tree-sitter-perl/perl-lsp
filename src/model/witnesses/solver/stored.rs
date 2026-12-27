@@ -13,6 +13,7 @@
 
 use super::engine::{self, AskCall, Aux, AuxOp, Question};
 use crate::model::file_analysis::{InferredType, WriteKey};
+use crate::model::file_analysis::ObjectOf;
 use crate::model::witnesses::reducers::{Handed, PassedArgs, PassedAs};
 use crate::model::witnesses::{ArgCount, CallDemand, Callee, ConclusionKey, ProjectionStep, WitnessAttachment};
 use serde::{Deserialize, Serialize};
@@ -107,9 +108,6 @@ pub enum Unstorable {
     /// (an attachment, the call it is entered under, an unknown of the
     /// file's): the reader cannot apply it alone.
     Stated,
-    /// A union was cut to unknown before the reader's index could say one of
-    /// its classes takes in another (`TypeOrder::note_early_cut`).
-    CutEarly,
 }
 
 /// What a reader passes for one key: the key, and the shape of its receiver
@@ -142,7 +140,7 @@ impl Spell<'_> {
         if self.nameless.is_empty() {
             return t;
         }
-        t.rewrite(&crate::model::file_analysis::Unordered, &mut |n: &InferredType| n.class_name().and_then(|c| self.name(c)).map(InferredType::ClassName), &mut |_| None).unwrap_or(t)
+        t.rewrite(&crate::model::file_analysis::Unordered, &mut |n: &InferredType| n.object_of().and_then(|of| Some(InferredType::ClassName(ObjectOf { class: self.name(&of.class)?, exact: of.exact }))), &mut |_| None).unwrap_or(t)
     }
 
     /// `s` with each such name in it respelled.
@@ -194,7 +192,6 @@ impl Unstorable {
             Unstorable::Spent => "stored.refused.spent",
             Unstorable::Send => "stored.refused.send",
             Unstorable::Stated => "stored.refused.stated",
-            Unstorable::CutEarly => "stored.refused.cut_early",
         }
     }
 }

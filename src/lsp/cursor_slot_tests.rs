@@ -60,7 +60,7 @@ fn expected_type_is_none_off_arg_position() {
 fn expected_type_returns_carried_domain() {
     let src = "package Foo;\nsub bar { 1 }\n";
     let (_tree, analysis) = build(src);
-    let dom = InferredType::ClassName("opcode".to_string());
+    let dom = InferredType::ClassName("opcode".into());
     let slot = Slot::ArgPosition { callee: None, index: 0, expected: Some(dom.clone()) };
     assert_eq!(slot.expected_type(&analysis, Point::new(0, 0), None), Some(dom));
 }

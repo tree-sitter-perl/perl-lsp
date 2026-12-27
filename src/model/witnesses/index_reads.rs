@@ -17,8 +17,7 @@ enum Reach<'a> {
     Live(&'a dyn CrossFileLookup),
     /// Withheld, and each exit is held as an unknown of the answer's
     /// system: a question the reader's own index answers (`holds_exits`).
-    /// Its flag: [`IndexReads::note_early_cut`].
-    Residual(std::cell::Cell<bool>),
+    Residual,
     /// `Residual`, and the file's own other keys are exits too: a system
     /// that stops at every question something else already answers.
     OneKey(WitnessAttachment, &'a EdgeReads),
@@ -115,7 +114,7 @@ impl<'a> IndexReads<'a> {
     /// held as a question (`AuxOp::Ask`) the reader answers with its own
     /// index: what a dependency's stored answer leaves open.
     pub fn residual() -> Self {
-        Self { reach: Reach::Residual(Default::default()) }
+        Self { reach: Reach::Residual }
     }
 
     /// [`IndexReads::residual`] for the key `of` alone: what the file itself
@@ -133,7 +132,7 @@ impl<'a> IndexReads<'a> {
     pub(super) fn for_code(&self) -> IndexReads<'a> {
         match self.reach {
             Reach::Live(idx) => IndexReads { reach: Reach::Live(idx) },
-            Reach::Residual(_) | Reach::OneKey(..) => Self::residual(),
+            Reach::Residual | Reach::OneKey(..) => Self::residual(),
             Reach::Absent => IndexReads { reach: Reach::Absent },
         }
     }
@@ -148,7 +147,7 @@ impl<'a> IndexReads<'a> {
 
     /// Is each exit held as a question rather than left unanswered?
     pub fn holds_exits(&self) -> bool {
-        matches!(self.reach, Reach::Residual(_) | Reach::OneKey(..))
+        matches!(self.reach, Reach::Residual | Reach::OneKey(..))
     }
 
     /// The index, read through this handle; `None` only when no index is in
@@ -174,25 +173,6 @@ impl<'a> IndexReads<'a> {
         match self.reach {
             Reach::OneKey(_, reads) => Some(reads),
             _ => None,
-        }
-    }
-
-    /// `TypeOrder::note_early_cut` of a run that holds its exits: its answer
-    /// is no row, and a one-key run's file says it by its equations.
-    pub(super) fn note_early_cut(&self) {
-        match &self.reach {
-            Reach::Residual(cut) => cut.set(true),
-            Reach::OneKey(_, reads) => reads.unsaid.set(true),
-            Reach::Live(_) | Reach::Absent => {}
-        }
-    }
-
-    /// Whether the run's answer hangs on a cut made early.
-    pub(super) fn cut_early(&self) -> bool {
-        match &self.reach {
-            Reach::Residual(cut) => cut.get(),
-            Reach::OneKey(_, reads) => reads.unsaid.get(),
-            Reach::Live(_) | Reach::Absent => false,
         }
     }
 

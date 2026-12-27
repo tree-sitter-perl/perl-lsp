@@ -721,7 +721,7 @@ fn native_signature_help(
                     }
                     // A type that says nothing is not shown.
                     let ty = analysis.taken_type(&sig_info, i, Some(module_index));
-                    if let Some(ty) = ty.and_then(crate::model::file_analysis::Shown::known) {
+                    if let Some(ty) = ty.and_then(|t| analysis.shown(t, Some(module_index))) {
                         format!("{}: {}", base, analysis.render_type(&ty))
                     } else {
                         base

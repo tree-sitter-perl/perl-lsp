@@ -36,10 +36,7 @@ impl EngineRules for NoRules {
     fn read_spelled(&self, _: &str) -> Option<crate::solver::ty::OpaqueValue> {
         None
     }
-    fn class_name(&self, _: &crate::solver::ty::OpaqueValue) -> Option<String> {
-        None
-    }
-    fn names_class(&self, _: &crate::solver::ty::OpaqueValue) -> Option<String> {
+    fn object_of(&self, _: &crate::solver::ty::OpaqueValue) -> Option<crate::solver::object::ObjectOf> {
         None
     }
     fn says_its_class(&self, _: &crate::solver::ty::OpaqueValue) -> bool {
@@ -140,7 +137,7 @@ impl Core {
             // is is the asker's to settle (`registry::settle_self`), and
             // a frame keyed by its receiver's class hands it on unsettled
             Ty::Other(o) => self.opaque(o),
-            Ty::Class(c) => self.class(c),
+            Ty::Class(c) => self.object(c),
             Ty::Hash { form, keys, rest } => {
                 for (k, _) in keys {
                     self.note_key(k);

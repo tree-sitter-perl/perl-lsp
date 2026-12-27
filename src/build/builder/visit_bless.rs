@@ -55,7 +55,7 @@ impl<'a> Builder<'a> {
         self.blesses_of_variables.push((node, name.clone()));
         match (class, args.get(1)) {
             (Some(class), _) => {
-                let stated = crate::model::witnesses::StatedType::class(class);
+                let stated = self.class_named(class);
                 self.push_type_constraint(TypeConstraint::stated(name, scope, landing, stated));
             }
             (None, Some(class_node)) => {

@@ -60,7 +60,7 @@ fn scalar_wrong(t: &InferredType, h: &Holds) -> Option<String> {
         InferredType::Undef => (*h != Holds::Undef).then(|| "says Undef".to_string()),
         InferredType::Never => says("never"),
         InferredType::Numeric | InferredType::String | InferredType::Bool => (!matches!(h, Holds::Num | Holds::Str)).then(|| format!("says {t:?}")),
-        InferredType::ClassName(c) => (*h != Holds::Ref(c.clone())).then(|| format!("says {c}")),
+        InferredType::ClassName(c) => (*h != Holds::Ref(c.class.clone())).then(|| format!("says {}", c.class)),
         InferredType::Sequence(_) | InferredType::ArrayRef => (*h != Holds::Ref("ARRAY".into())).then(|| "says a list".to_string()),
         InferredType::HashWithKeys { .. } | InferredType::HashRef => (!matches!(h, Holds::Ref(_))).then(|| "says a hash".to_string()),
         _ => None,

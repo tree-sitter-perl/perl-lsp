@@ -534,7 +534,7 @@ impl<'a> Builder<'a> {
                     Some(c) => {
                         let c = *c;
                         Some(match self.bless_class_spelled(c) {
-                            Some(class) => StatedType::class(class).into(),
+                            Some(class) => self.class_named(class).into(),
                             None => self.bless_class_value(c),
                         })
                     }
@@ -543,7 +543,7 @@ impl<'a> Builder<'a> {
                     None => self
                         .current_package
                         .clone()
-                        .map(|c| StatedType::class(c).into()),
+                        .map(|c| self.class_named(c).into()),
                 }
             }
 
@@ -654,13 +654,23 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// The class a piece of source names or makes an object of: that class
+    /// and none below it. A plugin's text says what some call returns, which
+    /// may be an object of a child (`$c->app` is the user's own app).
+    pub(super) fn class_named(&self, class: impl Into<String>) -> StatedType {
+        match self.written_by_plugins {
+            true => StatedType::class(class),
+            false => StatedType::exactly(class),
+        }
+    }
+
     /// The receiver at `span` is the class `class` itself.
     pub(super) fn push_invocant_class(&mut self, span: Span, class: String) {
         use crate::model::witnesses::{Witness, WitnessAttachment, WitnessSource};
         let w = Witness {
             attachment: WitnessAttachment::Expr(span),
             source: WitnessSource::Builder("invocant_class".into()),
-            payload: StatedType::class(class).into(),
+            payload: self.class_named(class).into(),
             span,
         };
         if !self.bag.for_attachment(&w.attachment).iter().any(|o| o.payload == w.payload && o.source == w.source) {
@@ -1485,7 +1495,7 @@ impl<'a> Builder<'a> {
         let method = io.method.utf8_text(self.source).ok()?.to_string();
         let class = io.class.utf8_text(self.source).ok()?.to_string();
         if crate::model::conventions::is_constructor_name(&method) {
-            return Some(StatedType::class(class).into());
+            return Some(self.class_named(class).into());
         }
         let method_ref = self.call_refs.get(&node.id()).and_then(|refs| {
             refs.iter().copied().find(|&i| matches!(self.refs[i].kind, RefKind::MethodCall { .. }))
@@ -1812,7 +1822,7 @@ impl<'a> Builder<'a> {
                     // under `package Foo;` sits in the file scope, whose
                     // package is `main`.
                     Some(CompileTimeToken::Package) => {
-                        return self.package_at_pos(node.start_position()).map(StatedType::class);
+                        return self.package_at_pos(node.start_position()).map(|c| self.class_named(c));
                     }
                     Some(CompileTimeToken::Sub) => {
                         return Some(StatedType::callable(Some(self.coderef_return_edge_for(node)?)));

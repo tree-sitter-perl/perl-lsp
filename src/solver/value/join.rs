@@ -389,7 +389,7 @@ impl RowSource {
     /// that resolves its moniker at dispatch.
     pub fn row_type<K: Kinds>(&self) -> Value<K> {
         match self {
-            RowSource::Class(c) => Value::ClassName(c.clone()),
+            RowSource::Class(c) => Value::ClassName(ObjectOf::or_below(c)),
             RowSource::Moniker { moniker, schema } => Value::Parametric(v::ParametricType::Row {
                 moniker: moniker.clone(),
                 schema: schema.clone(),
@@ -524,7 +524,7 @@ impl<K: Kinds> v::ParametricType<K> {
             }
             args.push(match v::ParametricType::instance_from_spelling(&spelling) {
                 Some(p) => Value::Parametric(p),
-                None => Value::ClassName(spelling),
+                None => Value::ClassName(spelling.into()),
             });
         }
         Some(v::ParametricType::Instance { base, args })
@@ -585,7 +585,7 @@ pub fn substitute_type_params<K: Kinds>(
 ) -> Value<K> {
     match ty {
         Value::ClassName(n) => {
-            if let Some(a) = params.iter().position(|p| p == n).and_then(|i| args.get(i)) {
+            if let Some(a) = params.iter().position(|p| *p == n.class).and_then(|i| args.get(i)) {
                 return a.clone();
             }
             ty.clone()
@@ -666,7 +666,7 @@ fn match_pattern_arg<K: Kinds>(
         }
     };
     match pattern {
-        Value::ClassName(p) => {
+        Value::ClassName(ObjectOf { class: p, .. }) => {
             // The leaf IS a param → binds the whole concrete arg.
             if let Some(i) = params.iter().position(|q| q == p) {
                 return bind(i, concrete.clone(), bound);
@@ -684,16 +684,16 @@ fn match_pattern_arg<K: Kinds>(
                     continue;
                 };
                 let (prefix, suffix) = (&p[..pos], &p[pos + q.len()..]);
-                let Value::ClassName(cs) = concrete else { return None };
+                let Value::ClassName(ObjectOf { class: cs, .. }) = concrete else { return None };
                 let mid = cs.strip_prefix(prefix)?.strip_suffix(suffix)?;
                 if mid.is_empty() {
                     return None;
                 }
                 *score += 1; // the literal structure around the hole
-                return bind(i, Value::ClassName(mid.to_string()), bound);
+                return bind(i, Value::ClassName(mid.into()), bound);
             }
             // Pure literal: spellings must agree.
-            let Value::ClassName(cs) = concrete else { return None };
+            let Value::ClassName(ObjectOf { class: cs, .. }) = concrete else { return None };
             (cs == p).then(|| *score += 1)
         }
         Value::Parametric(pp) => {
@@ -742,7 +742,7 @@ impl<K: Kinds> Value<K> {
     pub fn map_class_names(self, f: &mut dyn FnMut(&str) -> String) -> Self {
         use crate::solver::value::Value::*;
         let mapped = self.rewrite(&Unordered, &mut |_| None, &mut |t| match t {
-            ClassName(c) => Some(ClassName(f(c))),
+            ClassName(c) => Some(ClassName(c.named(|c| f(c)))),
             FirstParam { package } => Some(FirstParam { package: f(package) }),
             Parametric(v::ParametricType::ResultSet { base, row }) => Some(Parametric(v::ParametricType::ResultSet {
                 base: f(base),
@@ -770,7 +770,7 @@ impl<K: Kinds> Value<K> {
         use crate::solver::value::Value::*;
         self.any_node(&mut |t| {
             match t {
-                ClassName(c) => f(c),
+                ClassName(c) => f(&c.class),
                 FirstParam { package } => f(package),
                 Parametric(v::ParametricType::ResultSet { base, row }) => {
                     f(base);
@@ -781,12 +781,99 @@ impl<K: Kinds> Value<K> {
                 }
                 Parametric(v::ParametricType::Row { schema, .. }) => schema.iter().for_each(|s| f(s)),
                 Parametric(v::ParametricType::Instance { base, .. }) => f(base),
-                // the class a string names: one of its ancestors takes it in
                 RefTagOf { names: Some(c), .. } => c.class_name().into_iter().for_each(&mut *f),
                 _ => {}
             }
             false
         });
+    }
+
+    /// The class the value is an object of, with whether it is one of that
+    /// class exactly. An invocant and a parametric value may be of a child.
+    pub fn object_of(&self) -> Option<ObjectOf> {
+        match self {
+            Value::ClassName(of) => Some(of.clone()),
+            Value::Branded { base, .. } => base.object_of(),
+            Value::Hopefully(inner) => inner.object_of(),
+            t => t.class_name().map(ObjectOf::or_below),
+        }
+    }
+
+    /// The value with each class it names that another it names stands for
+    /// left out, for whoever reads the answer: `exactly Kid` beside `Lib or a
+    /// child` says nothing more, and neither does the string `ref $x` beside
+    /// `$x`'s own class. Every call asks the same classes of it (Lean:
+    /// `drop_same`). A join keeps them all: what is left out depends on the
+    /// asker's class order, and a stored value must not.
+    pub fn uncovered(self, order: &dyn TypeOrder) -> Value<K> {
+        self.without_arms(&|arms| {
+            let wide: Vec<&str> = arms
+                .iter()
+                .filter_map(|a| match a {
+                    Value::ClassName(of) if !of.exact => Some(of.class.as_str()),
+                    Value::FirstParam { package } => Some(package.as_str()),
+                    _ => None,
+                })
+                .collect();
+            let named = |a: &Value<K>| match a {
+                Value::ClassName(of) => Some(of.clone()),
+                Value::RefTagOf { names: Some(c), .. } => c.object_of(),
+                _ => None,
+            };
+            let held = |of: &ObjectOf| arms.iter().any(|b| b.object_of().as_ref() == Some(of));
+            arms.iter()
+                .map(|a| {
+                    let Some(of) = named(a) else { return false };
+                    if a.is_string() && held(&of) {
+                        return true;
+                    }
+                    let own = |up: &&str| **up == *of.class;
+                    if wide.iter().any(own) && (of.exact || a.is_string()) {
+                        return true;
+                    }
+                    !wide.iter().all(own) && {
+                        let told = order.ancestry(&of.class);
+                        wide.iter().any(|up| told.isa(up) && !order.ancestry(up).isa(&of.class))
+                    }
+                })
+                .collect()
+        })
+    }
+
+    /// The answer for a reader outside the solve: each invocant an object of
+    /// its class, and each class once ([`Self::uncovered`]).
+    pub fn for_reader(self, order: &dyn TypeOrder) -> Value<K> {
+        self.name_invocants(order).uncovered(order)
+    }
+
+    /// [`Self::uncovered`], and of the classes left only those none of the
+    /// others stands above: what a person is shown (`Kid|Lib` reads `Lib`).
+    pub fn topmost(self, order: &dyn TypeOrder) -> Value<K> {
+        self.uncovered(order).without_arms(&|arms| {
+            let plain = |a: &Value<K>| match a {
+                Value::ClassName(of) => Some(order.ancestry(&of.class)),
+                _ => None,
+            };
+            let told: Vec<_> = arms.iter().map(plain).collect();
+            told.iter().map(|a| a.as_ref().is_some_and(|a| told.iter().flatten().any(|b| a.is_under(b)))).collect()
+        })
+    }
+
+    /// The value without the arms of its union `gone` marks, in their order.
+    fn without_arms(self, gone: &dyn Fn(&[Value<K>]) -> Vec<bool>) -> Value<K> {
+        match self {
+            Value::Union(arms) => {
+                let gone = gone(&arms);
+                match gone.contains(&true) {
+                    true => Value::union_of(arms.0.into_iter().zip(gone).filter(|(_, gone)| !gone).map(|(a, _)| a).collect()),
+                    false => Value::Union(arms),
+                }
+            }
+            Value::Open(t) => Value::Open(Box::new(t.without_arms(gone))),
+            Value::Optional(t) => Value::Optional(Box::new(t.without_arms(gone))),
+            Value::Hopefully(t) => Value::Hopefully(Box::new(t.without_arms(gone))),
+            t => t,
+        }
     }
 
     /// Extract the class name if this is an object type
@@ -795,7 +882,7 @@ impl<K: Kinds> Value<K> {
     /// class a value's keys belong to, see `FileAnalysis::key_class_of`.
     pub fn class_name(&self) -> Option<&str> {
         match self {
-            Value::ClassName(name) => Some(name.as_str()),
+            Value::ClassName(of) => Some(of.class.as_str()),
             Value::FirstParam { package } => Some(package.as_str()),
             Value::Parametric(p) => p.class_name(),
             Value::Branded { base, .. } => base.class_name(),
@@ -1176,11 +1263,9 @@ impl<K: Kinds> Value<K> {
                 // The invocant's class is still the invocant's: `ref $self`
                 // names whatever class the call was made on.
                 Value::FirstParam { package } => Some(Value::FirstParam { package: package.clone() }),
-                one => one.class_name().map(|c| Value::branded(Value::ClassName(c.to_string()), one.class_marks())),
+                one => one.object_of().map(|of| Value::branded(Value::ClassName(of), one.class_marks())),
             })
             .collect();
-        // The arms come from one canonical value, so no class is beside an
-        // ancestor of its own: the join only dedups two arms of one class.
         let unnamed = spelled.len() < arms.len();
         let names = join_all(&spelled, order).map(|named| match unnamed || value.receiver_is_open() {
             true => join(&named, &Value::Unknown, order),
@@ -1377,7 +1462,7 @@ impl<K: Kinds> Value<K> {
 
     /// The value with each invocant it holds an object of its class.
     pub fn name_invocants(self, order: &dyn TypeOrder) -> Value<K> {
-        self.settle_invocant(order, &mut |package| Value::ClassName(package.to_string()))
+        self.settle_invocant(order, &mut |package| Value::ClassName(ObjectOf::or_below(package)))
     }
 
     /// An answer solved for the Self of `receiver`'s class, that Self the
@@ -1387,7 +1472,7 @@ impl<K: Kinds> Value<K> {
     /// an answer to a call whose `args` name an invocant of the same class:
     /// it may be that object, which may be of a child.
     pub fn settle_self(self, order: &dyn TypeOrder, receiver: &Value<K>, args: &[Value<K>]) -> Value<K> {
-        let Value::ClassName(own) = receiver else { return self };
+        let Value::ClassName(ObjectOf { class: own, .. }) = receiver else { return self };
         if !self.names_invocant() || args.iter().any(|a| a.names_invocant_of(own)) {
             return self;
         }
@@ -1852,6 +1937,13 @@ impl<K: Kinds> Value<K> {
                 base: Box::new(base),
                 marks: marks.clone(),
             }),
+            T::RefTagOf { subject, site, via, of, names: Some(c) } => c.rewrite_in(rw).map(|c| T::RefTagOf {
+                subject: subject.clone(),
+                site: *site,
+                via: *via,
+                of: of.clone(),
+                names: Some(Box::new(c)),
+            }),
             T::ClassName(_)
             | T::FirstParam { .. }
             | T::HashRef
@@ -1866,7 +1958,7 @@ impl<K: Kinds> Value<K> {
             | T::Undef
             | T::Bool
             | T::Unknown
-            | T::RefTagOf { .. }
+            | T::RefTagOf { names: None, .. }
             | T::Never
             | T::Rec(_)
             | T::RecVar(_)
@@ -1927,6 +2019,7 @@ impl<K: Kinds> Value<K> {
             T::Union(arms) => arms.iter().any(|t| t.holds_mark(m)),
             T::Optional(t) | T::Open(t) | T::Hopefully(t) | T::TypeConstraintOf(Some(t)) => t.holds_mark(m),
             T::Branded { base, .. } => base.holds_mark(m),
+            T::RefTagOf { names: Some(c), .. } => c.holds_mark(m),
             // A reference back is the recursion's own; a hold in one is there
             // for whoever reads it (a slot's lazy right side answers later,
             // and may answer a name).

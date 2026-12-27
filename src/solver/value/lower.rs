@@ -677,7 +677,7 @@ impl<'s, K: Kinds> Lower<'s, K> {
     fn closed_node(&mut self, t: &Value<K>, env: &[N]) -> N {
         use Value as I;
         match t {
-            I::ClassName(c) => self.store.class(c),
+            I::ClassName(c) => self.store.object(c),
             I::HashWithKeys { keys, rest, form } => {
                 let ks = self.key_slots(keys, env);
                 for (k, _) in &ks {
@@ -893,10 +893,10 @@ fn unit_name<K: Kinds>(t: &Value<K>) -> Option<&'static str> {
 }
 
 /// What a value the solver lowers can be told apart by where a call is
-/// dispatched on it (`Guard::Isa`, `Guard::Atom`).
+/// dispatched on it (`Guard::Is`, `Guard::Atom`).
 pub enum Dispatched<'a, K: Kinds> {
-    /// A class, by its name.
-    Class(&'a str),
+    /// An object, by its class.
+    Object(&'a crate::solver::object::ObjectOf),
     /// A value the solver holds as an atom (`opaque_text`), whole: what is
     /// inside it is no value the call is made on.
     Atom(&'a Value<K>),
@@ -911,7 +911,7 @@ pub fn dispatched_in<'a, K: Kinds>(t: &'a Value<K>, f: &mut dyn FnMut(Dispatched
     fn walk_node<'a, K: Kinds>(t: &'a Value<K>, f: &mut dyn FnMut(Dispatched<'a, K>), seen: &mut crate::solver::HashSet<usize>) {
         use Value as I;
         match t {
-            I::ClassName(c) => f(Dispatched::Class(c)),
+            I::ClassName(c) => f(Dispatched::Object(c)),
             I::HashWithKeys { keys, rest, .. } => {
                 if seen.insert(keys.addr()) {
                     for h in keys.iter().filter_map(|(_, h)| h.as_ref()) {
@@ -948,7 +948,7 @@ pub fn dispatched_in<'a, K: Kinds>(t: &'a Value<K>, f: &mut dyn FnMut(Dispatched
 pub fn dispatched_as<'a, K: Kinds>(t: &'a Value<K>, f: &mut dyn FnMut(Dispatched<'a, K>), named: &mut dyn FnMut(u32)) {
     use Value as I;
     match t {
-        I::ClassName(c) => f(Dispatched::Class(c)),
+        I::ClassName(c) => f(Dispatched::Object(c)),
         I::Optional(x) | I::Hopefully(x) | I::Open(x) => dispatched_as(x, f, named),
         I::Union(arms) => arms.iter().for_each(|a| dispatched_as(a, f, named)),
         // Every def, not the root alone: an arm may stand as another def.

@@ -131,10 +131,11 @@ fn fable_no_silent_bottom() {
 #[test]
 fn arm_key_cmp_is_key_order() {
     use crate::solver::graph::{Arm, Slot};
+    use crate::solver::value::ObjectOf;
     let s = |n| Slot { n };
     let keys = |ks: &[&str]| ks.iter().map(|k| (crate::solver::graph::Name::from(*k), s(1))).collect::<Vec<_>>();
     let mut arms = vec![
-        Arm::Atom("Numeric".into()), Arm::Atom("HashRef".into()), Arm::Atom("{\"x\":1}".into()), Arm::Class("Foo".into()), Arm::Class("Bar::Baz".into()),
+        Arm::Atom("Numeric".into()), Arm::Atom("HashRef".into()), Arm::Atom("{\"x\":1}".into()), Arm::Class(ObjectOf::or_below("Foo")), Arm::Class(ObjectOf::or_below("Bar::Baz")), Arm::Class(ObjectOf::exactly("Foo")),
         Arm::Hash { form: 0, keys: keys(&[]), rest: None }, Arm::Hash { form: 0, keys: keys(&["a"]), rest: None },
         Arm::Hash { form: 0, keys: keys(&["a", "b"]), rest: Some((s(1), s(2))) }, Arm::Hash { form: 1, keys: keys(&["ab"]), rest: None },
         Arm::Hash { form: 0, keys: keys(&["a b", "z"]), rest: None }, Arm::Hash { form: 0, keys: keys(&["a\"q"]), rest: None },
@@ -569,34 +570,12 @@ fn a_name_is_spelled_as_its_serde_form() {
     assert_eq!(spelled(1 << 30).as_deref(), Some(r#"{"Pending":{"pass":1073741824}}"#));
 }
 
-/// `Twig` is a `Leaf` and a `Leaf` is a `Node`, but the walk up from `Twig`
-/// ran out before `Node`: an object of `Leaf` that grows to one of
-/// `Node` still rises.
-#[test]
-fn a_class_outranks_the_one_below_it_whichever_was_told_of_first() {
-    use crate::model::file_analysis::{opaque_text, Ancestry, InferredType as T};
-    let told = |c: &str| Ancestry::of(c, match c { "Twig" => vec!["Leaf".into()], "Leaf" => vec!["Node".into()], _ => vec![] });
-    for pairs in [[["Twig", "Leaf"], ["Leaf", "Node"]], [["Leaf", "Node"], ["Twig", "Leaf"]]] {
-        let mut s = graph::Store::with_config(graph::SolveConfig { rules: graph::LangRules::PERL, ..graph::SolveConfig::new(&SOLVER_RULES) });
-        for pair in pairs {
-            assert!(s.order_classes(pair.map(told).to_vec()));
-        }
-        let [leaf, node] = ["Leaf", "Node"].map(|c| {
-            let t = T::FirstParam { package: c.to_string() };
-            let n = s.opaque(&ty::Opaque::of(opaque_text(&t).expect("a closed value has a spelling"), std::sync::Arc::new(t)));
-            s.force(n)
-        });
-        assert_eq!(s.join_vals(&leaf, &node), node);
-        assert!(s.rank(&node) > s.rank(&leaf), "told {pairs:?}: {:?} -> {:?}", s.rank(&leaf), s.rank(&node));
-    }
-}
-
 /// A join that changes a value raises its rank (`Store::commit` asserts it in
-/// every build), however many strings, values held whole and classes one arm
-/// takes in.
+/// every build), however many strings one arm takes in. A class takes in
+/// nothing.
 #[test]
 fn the_rank_rises_over_every_name_a_join_drops() {
-    use crate::model::file_analysis::{opaque_text, Ancestry, InferredType as T, Mark, ParametricType, RefTagFn, Span};
+    use crate::model::file_analysis::{opaque_text, InferredType as T, Mark, ParametricType, RefTagFn, Span};
     let tag = |row: usize, names: Option<&str>| {
         let p = tree_sitter::Point { row, column: 0 };
         T::RefTagOf { subject: None, site: Span { start: p, end: p }, via: RefTagFn::Ref, of: None, names: names.map(|c| Box::new(T::ClassName(c.into()))) }
@@ -610,23 +589,19 @@ fn the_rank_rises_over_every_name_a_join_drops() {
     let class = |c: &str| T::ClassName(c.into());
     let held = |s: &mut graph::Store, t: T| match t {
         T::String => s.atom("String"),
-        T::ClassName(c) => s.class(&c),
+        T::ClassName(c) => s.object(&c),
         t => {
             let text = opaque_text(&t).expect("a closed value has a spelling");
             s.opaque(&ty::Opaque::of(text, std::sync::Arc::new(t)))
         }
     };
-    let told = |c: &str| Ancestry::of(c, match c { "Twig" => vec!["Leaf".into(), "Node".into()], "Leaf" | "Sib" => vec!["Node".into()], _ => vec![] });
-    // `Twig` is a `Leaf`, `Leaf` and `Sib` are each a `Node`. Each value
-    // changes the join of those before it, and the last takes in some of
-    // them, leaving `arms`.
+    // Each value changes the join of those before it, leaving `arms`.
     for (arms, steps) in [
         (1, vec![tag(1, None), tag(2, None), tag(3, Some("Leaf")), tag(4, Some("Sib")), T::String]),
-        (4, vec![tag(1, Some("Leaf")), tag(2, Some("Leaf")), invocant("Leaf"), instance("Leaf"), marked("Leaf"), class("Leaf")]),
-        (1, vec![tag(1, Some("Twig")), tag(2, Some("Sib")), class("Twig"), invocant("Leaf"), instance("Sib"), class("Node")]),
+        (6, vec![tag(1, Some("Leaf")), tag(2, Some("Leaf")), invocant("Leaf"), instance("Leaf"), marked("Leaf"), class("Leaf")]),
+        (6, vec![tag(1, Some("Twig")), tag(2, Some("Sib")), class("Twig"), invocant("Leaf"), instance("Sib"), class("Node")]),
     ] {
-        let mut s = graph::Store::with_config(graph::SolveConfig { rules: graph::LangRules { class_name_is_class: true, ..graph::LangRules::PERL }, ..graph::SolveConfig::new(&SOLVER_RULES) });
-        assert!(s.order_classes(["Twig", "Leaf", "Sib", "Node"].map(told).to_vec()));
+        let mut s = graph::Store::with_config(graph::SolveConfig { rules: graph::LangRules::PERL, ..graph::SolveConfig::new(&SOLVER_RULES) });
         let mut acc = graph::Val::default();
         for step in steps {
             let shown = format!("{step:?}");
@@ -637,47 +612,6 @@ fn the_rank_rises_over_every_name_a_join_drops() {
             acc = more;
         }
         assert_eq!(acc.arms.len(), arms, "{acc:?}");
-    }
-}
-
-/// A class takes in every one below it, whichever is met first. Two that
-/// inherit from each other stay two, and unrelated ones stay apart.
-#[test]
-fn a_class_takes_in_those_below_it_before_or_after() {
-    use crate::model::file_analysis::Ancestry;
-    let above = |c: &str| -> Vec<String> {
-        let above: &[&str] = match c {
-            "Twig" => &["Leaf", "Node"],
-            "Leaf" | "Sib" => &["Node"],
-            "Ring1" => &["Ring2", "Node"],
-            "Ring2" => &["Ring1", "Node"],
-            _ => &[],
-        };
-        above.iter().map(|c| c.to_string()).collect()
-    };
-    for (met, left) in [
-        (&["Twig", "Leaf", "Sib", "Node"][..], &["Node"][..]),
-        (&["Node", "Other", "Twig", "Leaf"], &["Node", "Other"]),
-        (&["Twig", "Sib", "Leaf"], &["Leaf", "Sib"]),
-        (&["Ring1", "Ring2"], &["Ring1", "Ring2"]),
-        (&["Ring1", "Node", "Ring2"], &["Node"]),
-    ] {
-        for turned in [false, true] {
-            let mut s = graph::Store::new(&SOLVER_RULES);
-            assert!(s.order_classes(met.iter().map(|c| Ancestry::of(c, above(c))).collect()));
-            let mut met = met.to_vec();
-            if turned {
-                met.reverse();
-            }
-            let mut acc = graph::Val::default();
-            for c in &met {
-                let n = s.class(c);
-                let v = s.force(n);
-                acc = s.join_vals(&acc, &v);
-            }
-            let held: Vec<graph::Arm> = left.iter().map(|c| graph::Arm::Class((*c).into())).collect();
-            assert_eq!(acc.arms.to_vec(), held, "{met:?}");
-        }
     }
 }
 

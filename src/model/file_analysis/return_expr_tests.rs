@@ -117,7 +117,7 @@ my $sentinel;
     let ty = fa.inferred_type_via_bag("$x", pt);
     assert_eq!(
         ty,
-        Some(InferredType::ClassName("Foo".into())),
+        Some(InferredType::ClassName(ObjectOf::exactly("Foo"))),
         "coderef call of Mojo writer (arity 1 after dropping receiver) must \
          resolve through ReturnExpr's UnionOnArgs::Any => Receiver arm"
     );
@@ -215,7 +215,7 @@ my $sentinel;
     let w_ty = fa.inferred_type_via_bag("$w", pt);
     assert_eq!(
         w_ty,
-        Some(InferredType::ClassName("Foo".into())),
+        Some(InferredType::ClassName(ObjectOf::exactly("Foo"))),
         "anon-sub called with arity 1 falls through to the default arm \
          (returning Foo->new); chain typer threads arity_hint=1"
     );

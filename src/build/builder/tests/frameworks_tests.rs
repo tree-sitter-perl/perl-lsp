@@ -459,7 +459,7 @@ has ioloop          => sub { My::IOLoop->new };
     // the fold only kicks in for the short-circuit operators.
     assert_eq!(
         fa.sub_return_type_at_arity("ioloop", Some(0)),
-        Some(InferredType::Open(Box::new(InferredType::ClassName("My::IOLoop".into())))),
+        Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("My::IOLoop"))))),
         "class-constructor default is unaffected by the || fold"
     );
 }
@@ -558,14 +558,14 @@ sub path {
     // No-hint query (what hover uses) must fold across the agreeing arms.
     assert_eq!(
         fa.sub_return_type_at_arity("path", None),
-        Some(InferredType::ClassName("My::Path".into())),
+        Some(InferredType::ClassName(ObjectOf::exactly("My::Path"))),
         "all-arms-agree discriminated sub answers the agreed type at no-hint"
     );
     // And every concrete arity agrees too — no gap, no leak.
     for arity in [Some(0u32), Some(1)] {
         assert_eq!(
             fa.sub_return_type_at_arity("path", arity),
-            Some(InferredType::ClassName("My::Path".into())),
+            Some(InferredType::ClassName(ObjectOf::exactly("My::Path"))),
             "agreeing arms answer the same type at arity {arity:?}"
         );
     }
@@ -1147,7 +1147,7 @@ has ua => sub { Mojo::UserAgent->new };
     let rt = fa.find_method_return_type("App", "ua", None, Some(0));
     assert_eq!(
         rt,
-        Some(InferredType::Open(Box::new(InferredType::ClassName("Mojo::UserAgent".into())))),
+        Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("Mojo::UserAgent"))))),
         "sub {{ Foo->new }} default → ClassName getter"
     );
 }
@@ -1877,7 +1877,7 @@ package A; sub new { bless {}, shift }
 ",
     );
     let rt = fa.find_method_return_type("S", "app", None, Some(0));
-    assert_eq!(rt, Some(InferredType::Open(Box::new(InferredType::ClassName("A".into())))));
+    assert_eq!(rt, Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("A"))))));
 }
 
 /// A one-argument call of a method that is no accessor stores nothing a
@@ -1905,5 +1905,5 @@ fn a_constructor_answers_what_its_new_returns() {
     let src = "package Other;\nsub new { bless {}, shift }\npackage P;\nsub new { my $class = shift; return Other->new }\npackage main;\nmy $x = P->new;\nmy $y = $x;\n1;\n";
     let fa = build_fa(src);
     let x = fa.inferred_type_via_bag("$x", Point::new(6, 0));
-    assert_eq!(x, Some(InferredType::ClassName("Other".into())));
+    assert_eq!(x, Some(InferredType::ClassName(ObjectOf::exactly("Other"))));
 }

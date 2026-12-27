@@ -25,8 +25,9 @@ fn reads_from_either_end(src: &str, text: &str, answer: Option<InferredType>) {
     }
 }
 
+/// An object of exactly `class`.
 fn an(class: &str) -> InferredType {
-    InferredType::ClassName(class.into())
+    InferredType::ClassName(ObjectOf::exactly(class))
 }
 
 fn at(src: &str, needle: &str) -> Point {
@@ -425,7 +426,7 @@ sub _log_10 {
 }
 1;
 "#;
-    reads_from_either_end(src, "$class->new()", Some(an("main")));
+    reads_from_either_end(src, "$class->new()", Some(InferredType::ClassName("main".into())));
     // nothing says what `badd` gives, which is not that it gives nothing
     reads_from_either_end(src, "$l_10->badd($l_2)", None);
     reads_from_either_end(src, "$l_10->copy()", None);
@@ -572,9 +573,8 @@ fn bodies_that_share_the_writes_of_a_variable_read_all_of_them() {
 /// by itself left the read naming the one more alone.
 #[test]
 fn more_kinds_than_the_cap_are_too_many_to_name() {
-    let classes: String = ["Dog", "Cow", "Pig", "Hen", "Cat"].map(|c| format!("package {c}; sub new {{ return bless {{}}, shift }}\n")).concat();
-    let kinds = ["Dog->new", "Cow->new", "Pig->new", "Hen->new", "Cat->new", "'a'"];
-    assert_eq!(read_past_all_writes(&format!("{classes}package main;\n"), 33, &kinds, false).0, "unknown");
+    let kinds = ["Dog->new", "qr/a/", "sub { 1 }", "[]", "{}", "'a'"];
+    assert_eq!(read_past_all_writes("package Dog; sub new { return bless {}, shift }\npackage main;\n", 33, &kinds, false).0, "unknown");
 }
 
 /// Perl evaluates what a store writes before it stores: code in there reads
@@ -711,9 +711,9 @@ fn a_slot_typed_inside_the_hash_it_holds_is_that_hash() {
 }
 
 /// Sub classes of one parent, each written to the key on a path of its own
-/// beside a recursive call, and the parent last: more kinds than a type
-/// names, until the parent covers them. The lines the writes stand on say how
-/// the set of them parts, and on these the parent is not with the five.
+/// beside a recursive call, and the parent last: the slot holds each, none
+/// standing for another. The lines the writes stand on say how the set of
+/// them parts, and on these the parent is not with the five.
 #[test]
 fn the_right_sides_of_a_slot_are_widened_as_one_join() {
     let write = |i: usize, class: &str| format!("    $h->{{k}} = ($n > 9 ? {class}->new : pick($n - 1)) if $n == {i};\n");
@@ -721,7 +721,7 @@ fn the_right_sides_of_a_slot_are_widened_as_one_join() {
     let writes: String = (1..=5).map(|i| write(i, &format!("A{i}"))).chain([write(6, "Base")]).collect();
     let lines = "\n".repeat(9);
     let src = format!("package Base; sub new {{ return bless {{}}, shift }}\n{subs}package Lean;{lines}\nsub pick {{\n    my ($n) = @_;\n    my $h = {{}};\n{writes}    return $h->{{k}};\n}}\n1;\n");
-    assert_eq!(returned(&src, "pick"), "Hopefully<Maybe<Base>>");
+    assert_eq!(returned(&src, "pick"), "Hopefully<Maybe<A1|A2|A3|A4|A5|Base>>");
 }
 
 /// The call the key is written from may leave the key unwritten.

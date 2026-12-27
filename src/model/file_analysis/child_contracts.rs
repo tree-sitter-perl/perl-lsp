@@ -240,7 +240,7 @@ impl FileAnalysis {
         let ctx = self.bag_context(idx);
         let q = ReducerQuery::new(&att, Some(&ctx))
             .at(Some(ReadPoint::position(span.start)))
-            .with_receiver(Some(InferredType::ClassName(class.to_string())));
+            .with_receiver(Some(InferredType::ClassName(ObjectOf::exactly(class))));
         match ReducerRegistry::with_defaults().query_reading(&self.witnesses, &q, Reads::Whole) {
             ReducedValue::Type(t) => Some(t),
             ReducedValue::Effects(_) | ReducedValue::None => None,

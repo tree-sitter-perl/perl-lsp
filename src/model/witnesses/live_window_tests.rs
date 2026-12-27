@@ -141,7 +141,7 @@ fn a_window_stands_on_the_latest_write_the_read_does_not_skip() {
     let mut bag = WitnessBag::new();
     for row in 0..20 {
         bag.push(witness(var(), WitnessPayload::Reset, at(row, 0), at(row, 0)));
-        bag.push(witness(var(), WitnessPayload::InferredType(BagType(InferredType::ClassName(format!("C{row}")))), at(row, 0), at(row, 0)));
+        bag.push(witness(var(), WitnessPayload::InferredType(BagType(InferredType::ClassName(format!("C{row}").into()))), at(row, 0), at(row, 0)));
     }
     let stands = |skips| {
         let point = ReadPoint { at: at(10, 5), skips };

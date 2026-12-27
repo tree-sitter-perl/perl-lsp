@@ -64,7 +64,7 @@ impl CodeTexts {
         }
         let source = source_of(&self.texts);
         let Some(tree) = super::with_fragment_parser(|p| p.parse(&source, None)) else { return PluginCode::default() };
-        let fa = super::build_with_plugins(&tree, source.as_bytes(), std::sync::Arc::new(plugin::PluginRegistry::new()));
+        let fa = super::build_plugin_code(&tree, source.as_bytes());
         let subs: Vec<SymbolId> = (0..self.texts.len()).filter_map(|n| fa.symbols().named(&sub_named(n)).next().map(|s| s.id)).collect();
         debug_assert_eq!(subs.len(), self.texts.len(), "each text is a sub: {source}");
         PluginCode::new(fa, subs)

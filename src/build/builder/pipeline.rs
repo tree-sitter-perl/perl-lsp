@@ -32,7 +32,7 @@ pub fn parse_as_read(
 
 /// [`build`] for a tree [`parse_as_read`] made: the reparse phase has run.
 pub fn build_as_read(tree: &Tree, source: &[u8]) -> FileAnalysis {
-    build_with_plugins_inner(tree, source, plugin_registry(crate::model::conventions::PERL_LANGUAGE), Entry { as_read: true, extra_re_fold: false })
+    build_with_plugins_inner(tree, source, plugin_registry(crate::model::conventions::PERL_LANGUAGE), Entry { as_read: true, extra_re_fold: false, written_by_plugins: false })
 }
 
 /// How a build was entered.
@@ -41,6 +41,8 @@ pub(super) struct Entry {
     /// The tree already carries the reparse phase's parentheses.
     as_read: bool,
     extra_re_fold: bool,
+    /// The source is what plugins say of a file ([`Builder::plugin_code`]).
+    written_by_plugins: bool,
 }
 
 /// Sanity ceiling on CST depth, checked before the walk starts.
@@ -243,7 +245,12 @@ pub fn build_with_plugins(
     source: &[u8],
     plugins: Arc<PluginRegistry>,
 ) -> FileAnalysis {
-    build_with_plugins_inner(tree, source, plugins, Entry { as_read: false, extra_re_fold: false })
+    build_with_plugins_inner(tree, source, plugins, Entry { as_read: false, extra_re_fold: false, written_by_plugins: false })
+}
+
+/// The texts plugins write about a file, as a file of their own.
+pub(super) fn build_plugin_code(tree: &Tree, source: &[u8]) -> FileAnalysis {
+    build_with_plugins_inner(tree, source, Arc::new(PluginRegistry::new()), Entry { as_read: false, extra_re_fold: false, written_by_plugins: true })
 }
 
 /// Test-only entry: build the file, then run the fold's passes
@@ -263,7 +270,7 @@ pub(crate) fn build_with_plugins_extra_re_fold(
     source: &[u8],
     plugins: Arc<PluginRegistry>,
 ) -> FileAnalysis {
-    build_with_plugins_inner(tree, source, plugins, Entry { as_read: false, extra_re_fold: true })
+    build_with_plugins_inner(tree, source, plugins, Entry { as_read: false, extra_re_fold: true, written_by_plugins: false })
 }
 
 pub(super) fn build_with_plugins_inner(
@@ -362,7 +369,7 @@ fn build_pass(
     entry: Entry,
     walked: &[String],
 ) -> FileAnalysis {
-    let Entry { as_read, extra_re_fold } = entry;
+    let Entry { as_read, extra_re_fold, written_by_plugins } = entry;
     // Cheap structural bound, measured iteratively so it is safe on exactly
     // the trees it screens. See `MAX_CST_DEPTH` for why the number is what
     // it is and what it does — and no longer does.
@@ -489,6 +496,7 @@ fn build_pass(
         // `Trigger::UsesModule` plugin triggers don't fire. Same
         // as Perl's own runtime: every script starts in `main`.
         current_package: Some("main".to_string()),
+        written_by_plugins,
         next_scope_id: 0,
         next_symbol_id: 0,
         namespace_ranges: Default::default(),

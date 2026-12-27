@@ -6,7 +6,7 @@
 //! declarations, asked through [`ClassTable`], which the model implements.
 
 use super::super::join::{match_template_pattern, substitute_type_params};
-use super::super::{Kinds, Mark, ParametricType, Value};
+use super::super::{Kinds, Mark, ObjectOf, ParametricType, Value};
 
 /// What dispatch asks of the classes in reach.
 pub trait ClassTable {
@@ -23,9 +23,9 @@ pub trait ClassTable {
     fn source_class(&self, moniker: &str, schema: Option<&str>) -> Option<String>;
 }
 
-/// An object of `class`.
+/// An object of `class`, or of one below it.
 pub fn object_of<K: Kinds>(class: impl Into<String>) -> Value<K> {
-    Value::ClassName(class.into())
+    Value::ClassName(ObjectOf::or_below(class))
 }
 
 /// One class a member access on a value looks in, and the value a member
@@ -146,7 +146,7 @@ impl<K: Kinds> ParametricType<K> {
         let args: Option<Vec<String>> = args
             .iter()
             .map(|a| match a {
-                Value::ClassName(n) => Some(n.clone()),
+                Value::ClassName(n) => Some(n.class.clone()),
                 Value::Parametric(p) => p.specialization(),
                 _ => None,
             })
