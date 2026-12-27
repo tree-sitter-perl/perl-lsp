@@ -21,6 +21,24 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// A `use` line's list as plugins see it. Only a plugin reads it.
+    fn use_args(&mut self, node: Node<'a>) -> Vec<plugin::ArgInfo> {
+        if self.plugins.is_empty() {
+            return Vec::new();
+        }
+        let mut args = Vec::new();
+        for arg in self.flat_call_args(crate::cst::call_args(node)) {
+            if !arg.is(Kind::QuotedWordList) {
+                args.push(self.arg_info_for(arg));
+                continue;
+            }
+            let mut words = Vec::new();
+            self.extract_qw_word_spans(arg, &mut words);
+            args.extend(words.into_iter().map(|(text, span)| plugin::ArgInfo::word(text, span)));
+        }
+        args
+    }
+
     fn visit_use_line(&mut self, node: Node<'a>) {
         // Thin shim: pull the value triple off the CST node and hand it
         // to the value-taking worker. `process_use` runs the actual
@@ -34,11 +52,8 @@ impl<'a> Builder<'a> {
         let raw_args = self.extract_mojo_base_args(node);
         let (words, _qw_close) = self.extract_use_import_list(node);
         let negated = crate::cst::is_negated_use(node);
-        let imports: Vec<String> = words.iter().map(|(text, _)| text.clone()).collect();
-        let import_words: Vec<plugin::ImportWord> = words
-            .into_iter()
-            .map(|(text, span)| plugin::ImportWord { text, span })
-            .collect();
+        let imports: Vec<String> = words.into_iter().map(|(text, _)| text).collect();
+        let args = self.use_args(node);
 
         // `use lib` is not an import — it prepends search-path roots to the
         // asker's @INC, which is what decides WHICH file a module name means
@@ -67,7 +82,7 @@ impl<'a> Builder<'a> {
                         source_module.clone(),
                         raw_args,
                         names.to_vec(),
-                        import_words[1..].to_vec(),
+                        args.get(1..).unwrap_or_default().to_vec(),
                         negated,
                         node_to_span(node),
                         node_to_span(module_node),
@@ -83,7 +98,7 @@ impl<'a> Builder<'a> {
             module_name.to_string(),
             raw_args,
             imports,
-            import_words,
+            args,
             negated,
             node_to_span(node),
             node_to_span(module_node),
@@ -274,7 +289,7 @@ impl<'a> Builder<'a> {
         module_name: String,
         raw_args: Vec<String>,
         imports: Vec<String>,
-        import_words: Vec<plugin::ImportWord>,
+        args: Vec<plugin::ArgInfo>,
         negated: bool,
         span: Span,
         module_name_span: Span,
@@ -535,9 +550,7 @@ impl<'a> Builder<'a> {
         if !self.plugins.is_empty() {
             let ctx = plugin::UseContext {
                 module_name,
-                imports,
-                raw_args,
-                import_words,
+                args: std::sync::Arc::new(args),
                 negated,
                 current_package: self.current_package.clone(),
                 span,

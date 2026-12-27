@@ -193,6 +193,24 @@ pub struct ArgInfo {
     pub ref_sub_name: Option<String>,
 }
 
+impl ArgInfo {
+    /// The argument a bare word is: one of a `qw` list, or one a plugin's
+    /// own `use` passes.
+    pub fn word(text: String, span: Span) -> Self {
+        ArgInfo {
+            string_value: Some(text.clone()),
+            string_values: vec![text.clone()],
+            span,
+            content_span: Some(span),
+            value_shape: ValueShape::Str(text.clone()),
+            sub_params: Vec::new(),
+            is_callable: false,
+            ref_sub_name: None,
+            text,
+        }
+    }
+}
+
 /// The classified shape of a fat-comma pair's value — generic, no DSL
 /// vocabulary; the plugin maps `(keyword, shape)` to behavior. Every
 /// variant carries data so it serializes to a single-key map: Rhai reads
@@ -220,27 +238,19 @@ impl Default for ValueShape {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Handed to every plugin at every `use`, most of which look at the module
+/// and leave: a script reads each part as it asks for it, and `args` is one
+/// list for all of them.
+#[derive(Debug, Clone)]
 pub struct UseContext {
     pub module_name: String,
-    /// Imports parsed out of the use-list (strings, barewords, qw()).
-    pub imports: Vec<String>,
-    /// Raw text of each arg — lets plugins detect flags like `-strict`.
-    pub raw_args: Vec<String>,
-    /// The use-list's string words with their source spans, so an action
-    /// can anchor on the word it is about. Empty for a synthetic `use`.
-    #[serde(default)]
-    pub import_words: Vec<ImportWord>,
+    /// The list `import` is called with, as a call's `args` are given: one
+    /// entry for each value, and one for each word of a `qw` list. A version
+    /// is no part of it. Empty for `use Foo;` and `use Foo ();` alike.
+    pub args: std::sync::Arc<Vec<ArgInfo>>,
     /// `no Module LIST` rather than `use Module LIST`.
-    #[serde(default)]
     pub negated: bool,
     pub current_package: Option<String>,
-    pub span: Span,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ImportWord {
-    pub text: String,
     pub span: Span,
 }
 
@@ -744,12 +754,7 @@ pub enum EmitAction {
     /// Re-entry is the point: the synthetic re-dispatches every
     /// applicable `on_use` hook, including the emitting plugin's own.
     /// `Builder.use_dedup` breaks cycles by
-    /// `(package, module, args, imports)`.
-    ///
-    /// All four fields mirror what `visit_use` extracts from a real
-    /// CST node, so the synthetic path is call-compatible with the
-    /// real path's worker — no `synthetic: bool` flag inside the
-    /// builder.
+    /// `(package, module, args)`.
     ///
     /// **Provenance.** The synthesized Module symbol carries the
     /// emitting plugin's `Namespace::Framework { id }` tag (vs. real
@@ -774,15 +779,9 @@ pub enum EmitAction {
     /// available — add when a real plugin needs it).
     SyntheticUse {
         module: String,
-        /// Raw arg tokens, exactly as `extract_mojo_base_args` would
-        /// produce from a real CST. Includes barewords like `-Class`
-        /// and quoted parents like `'Mojolicious::Plugin'`.
+        /// The words of its list: flags like `-Class`, names, parents.
         #[serde(default)]
         args: Vec<String>,
-        /// qw-style imports (the named-symbol list a real
-        /// `extract_use_import_list` would yield).
-        #[serde(default)]
-        imports: Vec<String>,
         /// Span the synthetic use is "attributed to" — typically the
         /// emitting plugin's `ctx.span` (the original real `use` that
         /// triggered the kit expansion).

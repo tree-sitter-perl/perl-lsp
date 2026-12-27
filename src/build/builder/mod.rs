@@ -427,13 +427,6 @@ struct Builder<'a> {
     /// into the constant table when `imports` is extracted, so it's empty
     /// for every such line. Without the span the second statement would
     /// short-circuit and its symbol never register.
-    ///
-    /// `imports` lives in the key because the synthetic shape carries
-    /// `args` and `imports` as separate fields, and real `use Foo qw(a)`
-    /// vs `use Foo qw(b)` is two distinct pieces of work. Without
-    /// `imports` here, `SyntheticUse { args: [], imports: ["a"] }` and
-    /// `SyntheticUse { args: [], imports: ["b"] }` would collide on the
-    /// args-only key and silently drop the second emission.
     use_dedup: std::collections::HashSet<(Span, Option<String>, String, Vec<String>, Vec<String>)>,
     /// (span_start, span_end, dispatcher, target_name) of DispatchCall refs
     /// already emitted. Two plugins can legitimately both claim a dispatch
