@@ -1,6 +1,6 @@
-//! Import-binding classification (`ImportResolution`, `classify_import`)
-//! and the import/export candidate gatherers the completion projection and
-//! goto-def share, so they can never disagree on importability.
+//! The import and export candidate gatherers of the completion projection,
+//! and the module file goto-def jumps to for an imported name. What a `use`
+//! binds is `FileAnalysis::import_of`'s answer, not decided here.
 use crate::model::file_analysis::Acquire;
 use super::*;
 
@@ -233,118 +233,6 @@ pub(super) fn dispatch_handler_locations(
         .collect()
 }
 
-/// How a function name relates to an importing `use` statement. Both
-/// goto-def and the unresolved-function diagnostic read this one verdict so
-/// they can never disagree on whether a name is resolvable as imported
-/// (NAV § (c): the divergent-export-surface root cause).
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ImportResolution {
-    /// The name is brought into the caller's namespace: named in `qw(...)`,
-    /// pulled in by a `:tag` selector against the producer surface, or
-    /// auto-imported by a bare `use Foo;`. Goto-def jumps; the diagnostic
-    /// stays silent (the name is genuinely available here).
-    Brought,
-    /// The name is exported by the imported module but this `use` didn't
-    /// bring it in (e.g. a named `qw(other)` that omits it). Goto-def can
-    /// still jump to the def; the diagnostic offers the "exported but not
-    /// imported" hint.
-    ExportedNotBrought,
-}
-
-/// Classify a name against a single import. Routes through the consumer
-/// evaluator (`imported_names`) so the verdict is exactly "is this name in the
-/// bound set this `use` produces" — the single notion of import binding that
-/// diagnostics, goto-def, and references all read (NAV § (c)). Returns the
-/// resolved verdict plus the REMOTE (origin) name for the matched local name.
-///
-/// `cached` is the producer's `FileAnalysis` when known; its `export_surface`
-/// expands `:tag` selectors and supplies the `@EXPORT` defaults for a bare
-/// `use`. When absent (module not yet cached), the evaluator still binds
-/// explicitly-named `qw()` imports — those don't need the surface — so an
-/// explicit named import is never spuriously flagged while the resolver warms.
-fn classify_import(
-    import: crate::model::file_analysis::ScopedImport<'_>,
-    func_name: &str,
-    cached: Option<&crate::model::file_analysis::CachedModule>,
-    module_index: &dyn CrossFileLookup,
-) -> Option<(ImportResolution, String)> {
-    if let Some(cached) = cached {
-        let surface = cached.analysis.export_surface_with_index(&import.module_name, module_index);
-        let bound = crate::model::file_analysis::imported_names(import, &surface);
-        if let Some((_local, remote)) = bound.iter().find(|(local, _)| local == func_name) {
-            return Some((ImportResolution::Brought, remote.clone()));
-        }
-        // Not bound by this `use`, but on the producer surface → the actionable
-        // "exported but not imported" hint (a named `qw(other)` omitting it, or
-        // an `@EXPORT_OK` name reached only by a bare `use` — GATE-5).
-        if surface.exports(func_name) {
-            return Some((ImportResolution::ExportedNotBrought, func_name.to_string()));
-        }
-        return None;
-    }
-    // Module not cached yet: only an explicitly-named import can be judged
-    // `Brought` without the producer surface (tags / bare-use defaults need it).
-    // This keeps a `qw(foo)` import from being flagged while the resolver warms,
-    // and never resolves a bare/tagged name it can't actually verify.
-    if let Some(sym) = import.explicit(func_name) {
-        return Some((ImportResolution::Brought, sym.remote().to_string()));
-    }
-    None
-}
-
-/// Best resolution of `func_name` across the imports in force at `at`: the
-/// matched import, its
-/// remote name, the resolvability verdict, and — when known — the module path
-/// for navigation. `Brought` wins over `ExportedNotBrought` when several
-/// imports relate. The single resolvability query goto-def, the diagnostic, and
-/// references all read, so they can never disagree on the bound set.
-pub(crate) fn resolve_imported_function_classified<'b>(
-    analysis: &'b FileAnalysis,
-    func_name: &str,
-    at: tree_sitter::Point,
-    module_index: &dyn CrossFileLookup,
-) -> Option<(crate::model::file_analysis::ScopedImport<'b>, Option<CanonicalPath>, String, ImportResolution)> {
-    let mut best: Option<(
-        crate::model::file_analysis::ScopedImport<'b>,
-        Option<CanonicalPath>,
-        String,
-        ImportResolution,
-    )> = None;
-    for import in analysis.imports.in_scope(analysis.import_scope_at(at)) {
-        // Classify against EVERY candidate file of the imported module —
-        // a split exporter's surface (and the sub itself) may live in a
-        // losing candidate. `Brought` is the strongest verdict per import.
-        let cands = module_index.visible_def_candidates(&import.module_name, Acquire::Land);
-        let mut hit: Option<(Option<CanonicalPath>, String, ImportResolution)> = None;
-        if cands.is_empty() {
-            if let Some((res, remote)) = classify_import(import, func_name, None, module_index) {
-                hit = Some((None, remote, res));
-            }
-        } else {
-            for c in &cands {
-                if let Some((res, remote)) =
-                    classify_import(import, func_name, Some(c.as_ref()), module_index)
-                {
-                    let brought = matches!(res, ImportResolution::Brought);
-                    if hit.is_none() || brought {
-                        hit = Some((Some(c.path.clone()), remote, res));
-                    }
-                    if brought {
-                        break;
-                    }
-                }
-            }
-        }
-        let Some((path, remote, res)) = hit else { continue };
-        // `Brought` is the strongest verdict; once found, keep it.
-        if matches!(best, Some((_, _, _, ImportResolution::Brought))) {
-            continue;
-        }
-        best = Some((import, path, remote, res));
-    }
-    best
-}
-
 /// Find which import provides a given function name, with a concrete module
 /// path to jump to. Returns the matched Import, the module's path, and the
 /// REMOTE name (the sub's actual name in the source module — differs from the
@@ -357,9 +245,10 @@ pub(crate) fn resolve_imported_function<'b>(
     at: tree_sitter::Point,
     module_index: &dyn CrossFileLookup,
 ) -> Option<(crate::model::file_analysis::ScopedImport<'b>, CanonicalPath, String)> {
+    let (import, remote, _) = analysis.import_of(func_name, at, module_index)?;
     // Goto-def needs a concrete module path to jump to.
-    resolve_imported_function_classified(analysis, func_name, at, module_index)
-        .and_then(|(import, path, remote, _)| path.map(|p| (import, p, remote)))
+    let path = module_index.visible_def_candidates(&import.module_name, Acquire::Land).first()?.path.clone();
+    Some((import, path, remote))
 }
 
 /// How the FunctionCall at the cursor binds across files: through a `use`
