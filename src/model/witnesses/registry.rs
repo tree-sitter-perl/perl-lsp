@@ -8056,7 +8056,35 @@ impl ReducerRegistry {
         // of a list still being solved.
         let mut under: Vec<StandsUnder> = vec![StandsUnder::default(); if gated { raw.len() } else { 0 }];
         for (i, w) in raw.iter().enumerate().take_while(|_| gated) {
-            let payload = match &w.payload {
+            // What a count test guards is opened as any other payload is,
+            // where the test lets it run.
+            let counted = match &w.payload {
+                WitnessPayload::Counted(c) => Some(c),
+                _ => None,
+            };
+            let runs = counted.is_none_or(|c| {
+                c.tests.iter().fold(true, |runs, (list, lengths)| {
+                    let test = if let WitnessAttachment::Expr(at) = list { at.start } else { w.span.start };
+                    let list_q = q.derive(list).at(Some(ReadPoint::position(test))).with_arity(ArgCount::NoCall).with_demand(None);
+                    // A list nothing types may be of any length.
+                    // An unknown call counts as the one value it is written as.
+                    let list_q = list_q.counted_as_written().unwrap_or(list_q);
+                    let ReducedValue::Type(list) = &*self.query_rec(bag, &list_q, state) else { return runs };
+                    match super::solver::engine::may_be_unsolved(list) {
+                        true => {
+                            under[i].tests.push((list.clone(), *lengths));
+                            runs
+                        }
+                        false => runs && list.may_have_length(*lengths),
+                    }
+                })
+            });
+            if !runs {
+                dropped[i] = true;
+                opened.push(None);
+                continue;
+            }
+            let payload = match counted.map_or(&w.payload, |c| &c.arm) {
                 WitnessPayload::Gated { gates, arm } => match (self.closed_gate(bag, q, state, gates), arm) {
                     (None, Some(a)) => {
                         under[i].calls = waits_of(bag, q, gates, EndsAsk::Ends);
@@ -8087,22 +8115,6 @@ impl ReducerRegistry {
                     }
                 }
                 WitnessPayload::Demanded(d) => open_demanded(d, q.demand()),
-                WitnessPayload::Counted(c) => {
-                    let mut runs = true;
-                    for (list, lengths) in &c.tests {
-                        let test = if let WitnessAttachment::Expr(at) = list { at.start } else { w.span.start };
-                        let list_q = q.derive(list).at(Some(ReadPoint::position(test))).with_arity(ArgCount::NoCall).with_demand(None);
-                        // A list nothing types may be of any length.
-                        // An unknown call counts as the one value it is written as.
-                        let list_q = list_q.counted_as_written().unwrap_or(list_q);
-                        let ReducedValue::Type(list) = &*self.query_rec(bag, &list_q, state) else { continue };
-                        match super::solver::engine::may_be_unsolved(list) {
-                            true => under[i].tests.push((list.clone(), *lengths)),
-                            false => runs &= list.may_have_length(*lengths),
-                        }
-                    }
-                    runs.then(|| c.arm.clone())
-                }
                 WitnessPayload::ScalarOf { of, reads } => read_as_one_value(&WitnessPayload::Edge(of.clone()), *reads),
                 // An arm on which the key is surely undef never reaches the
                 // region its guard decides.
@@ -8151,8 +8163,8 @@ impl ReducerRegistry {
                     }));
                     continue;
                 }
-                _ => {
-                    opened.push(None);
+                stands => {
+                    opened.push(counted.map(|_| Witness { payload: stands.clone(), ..(*w).clone() }));
                     continue;
                 }
             };
@@ -8178,7 +8190,7 @@ impl ReducerRegistry {
         // none of them, which is not the same as one that brings nothing.
         let names_ways = |att: &WitnessAttachment| matches!(att, WitnessAttachment::Join { role, .. } if role.names_ways());
         let nowhere = |w: &Witness| Witness { payload: WitnessPayload::InferredType(BagType(InferredType::Never)), ..w.clone() };
-        if let (true, Some(w)) = (gated && raw.is_empty() && (names_ways(q.attachment) || matches!(q.attachment, WitnessAttachment::ReturnArmsUnder { .. })), first) {
+        if let (true, Some(w)) = (gated && raw.is_empty() && (names_ways(q.attachment) || matches!(q.attachment, WitnessAttachment::ReturnArmsUnder { .. } | WitnessAttachment::Outcome { .. })), first) {
             return vec![nowhere(w)];
         }
         let window = super::reducers::LiveWindow::at(&raw, q);

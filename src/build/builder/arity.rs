@@ -7,11 +7,15 @@ use crate::model::file_analysis::Lengths;
 /// What `cond`, coming out as `holds`, says of how many values the lists it
 /// counts hold: each array it tests, with the lengths left. What it says
 /// whatever else it tests: of `A && B` that holds, and of `A || B` that does
-/// not, each side; of the other outcome, nothing.
-pub(super) fn length_tests<'t>(cond: Node<'t>, holds: bool, source: &[u8]) -> Vec<(Node<'t>, Lengths)> {
+/// not, each side; of the other outcome, nothing. A part of `cond` that
+/// `known` says was read already is left to it.
+pub(super) fn length_tests<'t>(cond: Node<'t>, holds: bool, source: &[u8], mut known: impl FnMut(Node<'t>, bool) -> bool) -> Vec<(Node<'t>, Lengths)> {
     let mut found = Vec::new();
     let mut stack = vec![(cond, holds)];
     while let Some((cond, holds)) = stack.pop() {
+        if known(cond, holds) {
+            continue;
+        }
         match cond.kind_of() {
             Kind::UnaryExpression if raw_leading_op(cond, source) == "!" => stack.extend(cond.field(Field::Operand).map(|c| (c, !holds))),
             Kind::LogicalNotExpression => stack.extend(crate::cst::nth_element(cond, 0).map(|c| (c, !holds))),

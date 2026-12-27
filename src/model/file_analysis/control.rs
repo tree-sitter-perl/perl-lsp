@@ -5,6 +5,7 @@
 //! stored on a `FileAnalysis`.
 
 use super::Span;
+use crate::model::witnesses::LengthTest;
 use std::collections::{HashMap, HashSet};
 use tree_sitter::Point;
 
@@ -158,7 +159,7 @@ pub enum LeaveTarget {
 
 /// One file's control structure: constructs in source order (an outer
 /// construct before the ones inside it) and its leaving statements.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct ControlView {
     pub constructs: Vec<Construct>,
     pub leaves: Vec<Leave>,
@@ -180,6 +181,48 @@ pub struct ControlView {
     /// follows inside the arm reaches no handler. Sorted by start; only
     /// those inside a try's arms are kept.
     pub raises: Vec<Span>,
+    /// What the tests of its branches count.
+    pub counted: CountedPaths,
+}
+
+/// The paths of a file's branches that run only for some lengths of a list
+/// their test counts (`docs/adr/return-expr.md` §Counts).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CountedPaths {
+    arms: HashMap<Span, Vec<LengthTest>>,
+    /// Past a branch none of whose arms runs, by the branch.
+    untaken: HashMap<Span, Vec<LengthTest>>,
+}
+
+impl CountedPaths {
+    /// The paths of `constructs` that `tests` guard: each a branch's test
+    /// going one way, and what it then says of the lists it counts.
+    pub fn of(constructs: &[Construct], tests: impl IntoIterator<Item = (Span, bool, Vec<LengthTest>)>) -> Self {
+        let mut by_cond: HashMap<Span, Vec<&Construct>> = HashMap::new();
+        for c in constructs.iter().filter(|c| c.kind == ControlKind::Branch) {
+            if let Some(cond) = c.cond {
+                by_cond.entry(cond).or_default().push(c);
+            }
+        }
+        let mut out = CountedPaths::default();
+        for (cond, holds, tests) in tests {
+            for c in by_cond.get(&cond).into_iter().flatten() {
+                let taken: Vec<Span> = c.arms.iter().filter(|a| a.role == ArmRole::When(holds)).map(|a| a.span).collect();
+                if taken.is_empty() {
+                    out.untaken.insert(c.span, tests.clone());
+                }
+                out.arms.extend(taken.into_iter().map(|a| (a, tests.clone())));
+            }
+        }
+        out
+    }
+
+    /// The tests `path` runs under.
+    pub(super) fn on(&self, path: &JoinArm) -> Vec<LengthTest> {
+        let arm = path.arm.and_then(|a| self.arms.get(&a));
+        let untaken = path.untaken.and_then(|u| self.untaken.get(&u.of));
+        arm.into_iter().chain(untaken).flatten().cloned().collect()
+    }
 }
 
 /// A callable's body as the view holds it.
