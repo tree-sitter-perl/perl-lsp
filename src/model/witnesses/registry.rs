@@ -8361,15 +8361,19 @@ impl ReducerRegistry {
                     let holds = !q.identity();
                     // An operand that never completes leaves the value unbuilt.
                     let unbuilt = std::cell::Cell::new(false);
-                    let mut part = |att: &WitnessAttachment| {
+                    let mut part_past = |att: &WitnessAttachment, past: u32| {
                         let sub_q = q.derive(att).with_arity(ArgCount::NoCall).with_demand(None);
                         let t = match &*self.query_rec(bag, &sub_q, state) {
                             ReducedValue::Type(t) => Some(t.clone()),
                             ReducedValue::Effects(_) | ReducedValue::None => None,
                         };
                         unbuilt.set(unbuilt.get() || t.as_ref().is_some_and(InferredType::is_never));
-                        t
+                        match past {
+                            0 => t,
+                            _ => t.and_then(|t| self.read_step(bag, q, state, t, &ProjectionStep::Tail(past))),
+                        }
                     };
+                    let mut part = |att: &WitnessAttachment| part_past(att, 0);
                     let value = match &**c {
                         super::Composite::Hash { parts, form } => {
                             use crate::model::file_analysis::{Held, SharedKeys, WriteKey};
@@ -8389,7 +8393,7 @@ impl ReducerRegistry {
                             for p in parts {
                                 let spread = match p {
                                     super::HashPart::Key(k, v) => {
-                                        let v = holds.then(|| part(v)).flatten().map(|t| Held::new(t.stored()));
+                                        let v = holds.then(|| part_past(v, 0)).flatten().map(|t| Held::new(t.stored()));
                                         match at.get(k) {
                                             Some(&i) => keys[i].1 = v,
                                             None => {
@@ -8402,8 +8406,8 @@ impl ReducerRegistry {
                                     // A key nothing names is any key.
                                     super::HashPart::Open => InferredType::HashRef,
                                     // An identity read leaves a spread unread: its keys are values.
-                                    super::HashPart::Spread(_) if !holds => InferredType::HashRef,
-                                    super::HashPart::Spread(v) => part(v).unwrap_or(InferredType::HashRef),
+                                    super::HashPart::Spread { .. } if !holds => InferredType::HashRef,
+                                    super::HashPart::Spread { of, past } => part_past(of, *past).unwrap_or(InferredType::HashRef),
                                 };
                                 if !keys.is_empty() || laid.is_empty() {
                                     at.clear();

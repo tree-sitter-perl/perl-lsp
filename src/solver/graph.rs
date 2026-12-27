@@ -213,6 +213,8 @@ pub trait EngineRules: Sync {
     /// Whether the value stands for one still to come (a pass's value, a
     /// right side nobody has typed): it counts toward no width.
     fn is_placeholder(&self, v: &super::ty::OpaqueValue) -> bool;
+    /// What the value says, where it is a text (`Value::Text`).
+    fn text_of(&self, v: &super::ty::OpaqueValue) -> Option<String>;
 }
 
 /// What the join asks of a value held whole.
@@ -5612,6 +5614,18 @@ impl Core {
         self.write_one(vals, v, hops, vt, replaces, site)
     }
 
+    /// The text of the string `n` is, where it is one string that says it.
+    fn text_at(&mut self, vals: &[Val], n: N) -> Option<String> {
+        let v = self.cur(vals, n);
+        if v.open || v.top || v.abs != Abs::Proven {
+            return None;
+        }
+        match self.read_arms(&v).as_slice() {
+            [Arm::Atom(x)] => self.opaque.get(&**x).and_then(Option::as_ref).and_then(|v| self.cfg.engine.text_of(v)),
+            _ => None,
+        }
+    }
+
     /// A merge lays the keys of what it is given over each map arm: one key
     /// set for each value it may be (a map its keys, a list its pairs, or
     /// its positions where a list is a map, nothing for undef), any keys for
@@ -5640,10 +5654,24 @@ impl Core {
                 Arm::Hash { keys, rest, .. } => (keys, rest),
                 Arm::Seq { slots, rest, .. } if slots.is_empty() && rest == 0 => (vec![], None),
                 Arm::Seq { slots, rest, suffix, .. } => {
-                    let pairs = in_pairs(slots.len(), rest as usize, suffix as usize);
-                    let every = |from: usize| slots.iter().skip(if pairs { from } else { 0 }).step_by(if pairs { 2 } else { 1 }).map(|s| s.n).collect::<Vec<N>>();
-                    let (k, held) = (self.join(&every(0)), self.join(&every(1)));
-                    (vec![], Some((Self::lslot(k), Self::lslot(held))))
+                    let (rest, suffix) = (rest as usize, suffix as usize);
+                    // A key with no value yet names nothing yet, and may name
+                    // one key still.
+                    if Pairs::counted(slots.len(), rest, suffix).any(|k| self.cur(vals, slots[k].n).is_bottom()) {
+                        continue;
+                    }
+                    let Pairs { named, keys, values } = Pairs::of(slots.len(), rest, suffix, |k| self.text_at(vals, slots[k].n));
+                    let every = |at: Vec<usize>| at.into_iter().map(|i| slots[i].n).collect::<Vec<N>>();
+                    let named = named.into_iter().map(|(k, at)| (Name::from(k.as_str()), slots[at].n));
+                    match keys.is_empty() {
+                        true => (named.map(|(k, n)| (k, Self::lslot(n))).collect(), None),
+                        // A key nothing names may be any of the named ones.
+                        false => {
+                            let (k, unnamed) = (self.join(&every(keys)), self.join(&every(values)));
+                            let named = named.map(|(k, n)| (k, Self::lslot(self.join(&[n, unnamed])))).collect();
+                            (named, Some((Self::lslot(k), Self::lslot(unnamed))))
+                        }
+                    }
                 }
                 _ => (vec![], Some((any, any))),
             });
@@ -7297,10 +7325,62 @@ fn rotate_group_back(slots: &[Slot], r: usize) -> Vec<Slot> {
     out
 }
 
-/// Whether a list of `slots`, its repeated group and suffix among them, is
-/// pairs however often the group repeats: its even positions stay even.
-pub fn in_pairs(slots: usize, rest: usize, suffix: usize) -> bool {
-    [slots, rest, suffix].iter().all(|n| n % 2 == 0)
+/// Which places of a list hold a hash's keys and values, once the list is
+/// read as pairs: `slots` places, `rest` of them a group that repeats and
+/// `suffix` after it.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Pairs {
+    /// Each key whose text is known, with the place of its value: of two
+    /// alike the last stands.
+    pub named: Vec<(String, usize)>,
+    /// Every other place a key may stand at, and every other one a value may.
+    pub keys: Vec<usize>,
+    pub values: Vec<usize>,
+}
+
+impl Pairs {
+    /// `text` says the text of the key at a place, where it is one text.
+    pub fn of(slots: usize, rest: usize, suffix: usize, mut text: impl FnMut(usize) -> Option<String>) -> Pairs {
+        let mut out = Pairs::default();
+        let mut at: HashMap<String, usize> = HashMap::default();
+        let counted = Pairs::counted(slots, rest, suffix);
+        for key in counted.clone() {
+            match text(key) {
+                Some(t) => match at.get(&t) {
+                    Some(&i) => out.named[i].1 = key + 1,
+                    None => {
+                        at.insert(t.clone(), out.named.len());
+                        out.named.push((t, key + 1));
+                    }
+                },
+                None => {
+                    out.keys.push(key);
+                    out.values.push(key + 1);
+                }
+            }
+        }
+        let past = counted.len() * 2..slots;
+        // Past an odd one, and past a group that shifts what follows by one,
+        // any place may hold either.
+        match [slots, rest, suffix].iter().all(|n| n % 2 == 0) {
+            true => {
+                out.keys.extend(past.clone().step_by(2));
+                out.values.extend(past.skip(1).step_by(2));
+            }
+            false => {
+                out.keys.extend(past.clone());
+                out.values.extend(past);
+            }
+        }
+        out
+    }
+
+    /// The places of the keys that stand before anything repeats, a value
+    /// after each.
+    pub fn counted(slots: usize, rest: usize, suffix: usize) -> std::iter::StepBy<std::ops::Range<usize>> {
+        let before = if rest == 0 { slots } else { slots - rest - suffix };
+        (0..before - before % 2).step_by(2)
+    }
 }
 
 pub fn gcd(a: usize, b: usize) -> usize {

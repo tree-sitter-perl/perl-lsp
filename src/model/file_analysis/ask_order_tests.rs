@@ -75,8 +75,9 @@ sub parse_option {
 /// body proves of the variable stays a hint beside it.
 #[test]
 fn a_loop_entered_with_an_untyped_value_keeps_what_its_body_shows() {
-    let src = r#"sub f {
-    my ($self, %opts) = @_;
+    let src = r#"our %opts;
+sub f {
+    my ($self) = @_;
     my $res = '';
     foreach my $name (sort $self->names()) {
         foreach my $dep (@deps) { }
@@ -89,7 +90,7 @@ fn a_loop_entered_with_an_untyped_value_keeps_what_its_body_shows() {
 }
 1;
 "#;
-    assert_eq!(shown(src, "%opts", "template_mode}) ."), "{ template_mode, … }|…");
+    assert_eq!(shown(src, "%opts", "template_mode}) ."), "{ template_mode: Hopefully<unknown>, … }|…");
 }
 
 /// A call handed an object and one of its parts may write either. What it

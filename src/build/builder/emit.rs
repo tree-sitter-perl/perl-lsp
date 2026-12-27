@@ -44,7 +44,7 @@ impl<'a> Builder<'a> {
                 // @_)` is the canonical args-with-defaults idiom.
                 crate::cst::PairItem::Spread(s) => {
                     self.emit_expr_witness(s);
-                    parts.push(HashPart::Spread(WitnessAttachment::Expr(node_to_span(s))));
+                    parts.push(HashPart::Spread { of: WitnessAttachment::Expr(node_to_span(s)), past: 0 });
                     continue;
                 }
                 crate::cst::PairItem::Dangling(_) => {

@@ -163,6 +163,10 @@ impl EngineRules for SolverRules {
         value_of(v).is_some_and(InferredType::is_to_come)
     }
 
+    fn text_of(&self, v: &OpaqueValue) -> Option<String> {
+        value_of(v).and_then(InferredType::written_text).map(str::to_string)
+    }
+
     fn names_class(&self, v: &OpaqueValue) -> Option<String> {
         match value_of(v)? {
             InferredType::RefTagOf { names: Some(c), .. } => c.class_name().map(str::to_string),

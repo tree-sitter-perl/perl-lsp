@@ -48,6 +48,10 @@ impl EngineRules for NoRules {
     fn is_placeholder(&self, _: &crate::solver::ty::OpaqueValue) -> bool {
         false
     }
+
+    fn text_of(&self, _: &crate::solver::ty::OpaqueValue) -> Option<String> {
+        None
+    }
 }
 
 impl Abs {

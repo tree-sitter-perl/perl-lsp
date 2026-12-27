@@ -2,6 +2,7 @@
 //! it gives where a list is read, and what a list of entries measures to
 //! (`docs/adr/sequence-types.md` §Reads).
 
+use crate::solver::graph::Pairs;
 use super::join::{join, join_all, merge_seqs, ListValues};
 use super::*;
 use crate::solver::graph::Stride;
@@ -369,11 +370,19 @@ impl<K: Kinds> Value<K> {
 }
 
 impl<K: Kinds> Value<K> {
+    /// Whether this is a list of pairs with a key still to be solved: which
+    /// key it is, the solver says.
+    pub fn key_places_wait(&self, order: &dyn TypeOrder) -> bool {
+        let Value::Sequence(seq) = self.without_hope() else { return false };
+        !order.holds(Subsumption::ListIntoMap)
+            && Pairs::counted(seq.slots().len(), seq.rest().len(), seq.suffix().len()).any(|k| seq.slots()[k].term().names_a_pass())
+    }
+
     /// The keys a spread of this value merges into a keyed shape, and the
     /// rest it adds: a keyed shape's own; a list's positions where a list
     /// is a map; elsewhere a list's pairs, keys at its even positions and
-    /// values at its odd ones, by name unknown. `None` for a value that
-    /// says nothing of its keys.
+    /// values at its odd ones, by name where a key says its text. `None`
+    /// for a value that says nothing of its keys.
     pub fn spread_keys(&self, order: &dyn TypeOrder) -> Option<(Vec<(String, Option<v::Held<K>>)>, Option<v::KeyRest<K>>)> {
         match self.without_hope() {
             Value::HashWithKeys { keys, rest, .. } => Some((keys.to_vec(), rest.clone())),
@@ -386,16 +395,17 @@ impl<K: Kinds> Value<K> {
             Value::Sequence(seq) if order.holds(Subsumption::ListIntoMap) => seq.as_keyed(order).spread_keys(order),
             Value::Sequence(seq) => {
                 let slots: Vec<Value<K>> = seq.slots().iter().map(present).collect();
-                let pairs = crate::solver::graph::in_pairs(slots.len(), seq.rest().len(), seq.suffix().len());
-                let (keys, values): (Vec<Value<K>>, Vec<Value<K>>) = match pairs {
-                    true => (slots.iter().step_by(2).cloned().collect(), slots.iter().skip(1).step_by(2).cloned().collect()),
-                    false => (slots.clone(), slots),
-                };
+                let said = |at: usize| seq.slots()[at].term().written_text().map(str::to_string);
+                let Pairs { named, keys, values } = Pairs::of(slots.len(), seq.rest().len(), seq.suffix().len(), said);
+                let named = named.into_iter().map(|(k, at)| (k, &slots[at]));
                 if keys.is_empty() {
-                    return Some((Vec::new(), None));
+                    return Some((named.map(|(k, t)| (k, Some(v::Held::new(t.clone())))).collect(), None));
                 }
-                let join = |ts: &[Value<K>]| v::Held::new(join_all(ts, order).unwrap_or(Value::Unknown));
-                Some((Vec::new(), Some(v::KeyRest { key: join(&keys), value: join(&values) })))
+                let every = |at: Vec<usize>| join_all(&at.into_iter().map(|i| slots[i].clone()).collect::<Vec<_>>(), order).unwrap_or(Value::Unknown);
+                // A key nothing names may be any of the named ones.
+                let (key, unnamed) = (every(keys), every(values));
+                let named = named.map(|(k, t)| (k, Some(v::Held::new(join(t, &unnamed, order))))).collect();
+                Some((named, Some(v::KeyRest { key: v::Held::new(key), value: v::Held::new(unnamed) })))
             }
             _ => None,
         }

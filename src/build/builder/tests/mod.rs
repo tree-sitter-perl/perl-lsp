@@ -24,6 +24,7 @@ fn escaped_empty_hash_shape() -> InferredType {
     InferredType::HashWithKeys { keys: SharedKeys::new(Vec::new()), rest: Some(crate::model::file_analysis::KeyRest::unknown()), form: crate::model::file_analysis::ListForm::Ref }
 }
 
+mod key_names_tests;
 mod core_tests;
 mod invoke_tests;
 mod refs_types_tests;

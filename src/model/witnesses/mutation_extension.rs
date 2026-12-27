@@ -296,10 +296,11 @@ fn extend_on_stack(
     let Some((first, rest)) = hops.split_first() else { return false };
     // A write on a value naming unknowns the solver holds is an operation
     // on them, and values it holds by name added to a list splice or are
-    // one value as they solve: either way the write is a term the solver
-    // applies.
+    // one value as they solve, and so are the keys a list of pairs merges:
+    // either way the write is a term the solver applies.
     let spliced = matches!(hops.last(), Some(WriteKey::Append | WriteKey::Prepend | WriteKey::Extend | WriteKey::Insert(_) | WriteKey::Merge))
-        && vtype.is_some_and(InferredType::holds_solver_name);
+        && vtype.is_some_and(InferredType::holds_solver_name)
+        || matches!(hops.last(), Some(WriteKey::Merge)) && vtype.is_some_and(|t| t.key_places_wait(order));
     if spliced || names_only_held(shape) {
         *shape = super::solver::engine::mint_aux(
             shape.clone(),

@@ -1394,8 +1394,9 @@ impl ListEntry {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum HashPart {
     Key(String, WitnessAttachment),
-    /// A value whose keys merge in (`%d`, `**d`, `...$a`); a list's pairs.
-    Spread(WitnessAttachment),
+    /// A value whose keys merge in (`%d`, `**d`, `...$a`); a list's pairs,
+    /// past its first `past` values (`my ($self, %o) = @_`).
+    Spread { of: WitnessAttachment, past: u32 },
     /// A key nothing names (a computed key, a dangling one).
     Open,
 }
@@ -1405,7 +1406,7 @@ impl Composite {
     fn for_each_attachment_mut(&mut self, f: &mut dyn FnMut(&mut WitnessAttachment)) {
         match self {
             Composite::Hash { parts, .. } => parts.iter_mut().for_each(|p| match p {
-                HashPart::Key(_, v) | HashPart::Spread(v) => f(v),
+                HashPart::Key(_, v) | HashPart::Spread { of: v, .. } => f(v),
                 HashPart::Open => {}
             }),
             Composite::Array(elems) => elems.iter_mut().for_each(|e| f(&mut e.value)),

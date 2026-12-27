@@ -1577,7 +1577,7 @@ impl<'a> Builder<'a> {
             match assigned {
                 Some(Sigil::Hash) => {
                     inferred = Some(WitnessPayload::Composite(Box::new(Composite::Hash {
-                        parts: vec![HashPart::Spread(value)],
+                        parts: vec![HashPart::Spread { of: value, past: 0 }],
                         form: crate::model::file_analysis::ListForm::Values,
                     })));
                 }

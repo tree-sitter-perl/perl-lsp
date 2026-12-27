@@ -655,7 +655,7 @@ pub(super) fn emit_shapes(st: &mut ExtractState) {
                     // What a spread holds merges in; past one that may hold
                     // positions, the next index is unknown.
                     Entry::Spread(_, v) | Entry::Merge(_, v) => {
-                        parts.push(HashPart::Spread(expr(*v)));
+                        parts.push(HashPart::Spread { of: expr(*v), past: 0 });
                         next = None;
                     }
                 }

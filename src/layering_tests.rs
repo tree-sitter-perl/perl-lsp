@@ -663,7 +663,7 @@ fn only_the_solver_and_presentation_destructure_types() {
         ("model/file_analysis/queries.rs", 20, "(a) receivers and dispatch: the query front doors shape their answers"),
         ("model/file_analysis/top.rs", 4, "(a) receivers and dispatch: `Top` holds an answer and passes its questions on"),
         ("model/file_analysis/recursion.rs", 5, "the engine's aliases for the solver's recursion types: go with the alias at layer 6"),
-        ("model/file_analysis/solver_rules.rs", 23, "the typed bridge: deleted at layer 6 (the engine-kind rules)"),
+        ("model/file_analysis/solver_rules.rs", 24, "the typed bridge: deleted at layer 6 (the engine-kind rules); `text_of` reads the exact string a list names a key by"),
         ("model/surface.rs", 9, "the stored form: layer 6"),
         ("model/file_analysis/edge_systems.rs", 2, "the stored form: layer 6 (a place is passed: which type is no matter)"),
         ("model/witnesses/index_reads.rs", 2, "(c) packs and the plugin API's declarations: loader shapes"),

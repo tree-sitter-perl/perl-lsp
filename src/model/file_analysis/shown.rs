@@ -74,7 +74,16 @@ impl Shown {
     pub fn bare_container(&self) -> Option<BareContainer> {
         match &self.0 {
             // A hint writes no more of a known key set than its keys.
-            InferredType::HashRef | InferredType::HashWithKeys { .. } => Some(BareContainer::Hash),
+            InferredType::HashWithKeys { .. } => Some(BareContainer::Hash),
+            _ => self.container_alone(),
+        }
+    }
+
+    /// The container the type is, where a label writes nothing it holds.
+    pub fn container_alone(&self) -> Option<BareContainer> {
+        match &self.0 {
+            InferredType::HashRef => Some(BareContainer::Hash),
+            InferredType::HashWithKeys { keys, .. } if keys.is_empty() => Some(BareContainer::Hash),
             InferredType::ArrayRef => Some(BareContainer::Array),
             InferredType::Sequence(seq) if seq.slots().is_empty() => Some(BareContainer::Array),
             _ => None,
@@ -471,7 +480,7 @@ impl<'v> TypeRender<'v> {
             InferredType::HashWithKeys { keys, .. } => {
                 if self.writes_values() && !self.elided() && (!self.whole() || self.first_reach((keys.addr(), LIST))) {
                     self.depth += 1;
-                    keys.iter().take(self.keys_shown()).filter_map(|(_, v)| v.as_ref()).for_each(|t| self.count(t.term()));
+                    keys.iter().zip(self.keys_written(keys)).filter(|(_, w)| *w).filter_map(|((_, v), _)| v.as_ref()).for_each(|t| self.count(t.term()));
                     self.depth -= 1;
                 }
             }
@@ -543,8 +552,23 @@ impl<'v> TypeRender<'v> {
         self.detail != TypeDetail::Brief
     }
 
-    fn keys_shown(&self) -> usize {
-        if self.whole() { usize::MAX } else { KEYS_SHOWN }
+    /// Which of its keys a shape is written with. A label short of room for
+    /// all of them writes the ones whose value has a type first: a name the
+    /// code only tests for (`exists $args{k}`) says less.
+    fn keys_written(&self, keys: &crate::solver::value::SharedKeys<super::types::EngineKinds>) -> Vec<bool> {
+        if self.whole() || keys.len() <= KEYS_SHOWN {
+            return vec![true; keys.len()];
+        }
+        let typed: Vec<bool> = keys.iter().map(|(_, v)| self.writes_values() && v.as_ref().is_some_and(|t| t.term().is_known())).collect();
+        let mut of_typed = typed.iter().filter(|t| **t).count().min(KEYS_SHOWN);
+        let mut of_others = KEYS_SHOWN - of_typed;
+        let mut room = |typed: bool| {
+            let left = if typed { &mut of_typed } else { &mut of_others };
+            let writes = *left > 0;
+            *left -= writes as usize;
+            writes
+        };
+        typed.into_iter().map(&mut room).collect()
     }
 
     /// A list's text: in place where the value holds it once, else its name.
@@ -645,11 +669,10 @@ impl<'v> TypeRender<'v> {
             InferredType::HashWithKeys { keys, rest, .. } => {
                 let nests = self.whole() && keys.iter().any(|(_, v)| v.as_ref().is_some_and(|t| holds_list(t.term())));
                 self.shared(keys.addr(), nests, |r| {
-                    let shown = r.keys_shown();
+                    let shown: Vec<_> = keys.iter().zip(r.keys_written(keys)).filter(|(_, w)| *w).map(|(k, _)| k).collect();
                     r.depth += 1;
-                    let mut parts: Vec<TypeLabel> = keys
+                    let mut parts: Vec<TypeLabel> = shown
                         .iter()
-                        .take(shown)
                         .map(|(k, v)| match v {
                             Some(t) if r.writes_values() => {
                                 TypeLabel::text(format!("{k}: ")).then(r.fmt_held(t))
@@ -658,7 +681,7 @@ impl<'v> TypeRender<'v> {
                         })
                         .collect();
                     r.depth -= 1;
-                    if rest.is_some() || keys.len() > shown {
+                    if rest.is_some() || keys.len() > shown.len() {
                         parts.push(TypeLabel::text("…"));
                     }
                     match r.vocab.carrier(CarrierKind::Shape) {
