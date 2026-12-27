@@ -215,7 +215,7 @@ impl Shapes {
                         match g {
                             ArgGuard::Exact(n) | ArgGuard::AtLeast(n) | ArgGuard::AtMost(n) => arities.extend([n.saturating_sub(1), *n, n + 1]),
                             ArgGuard::Empty => arities.extend([0, 1]),
-                            ArgGuard::Any | ArgGuard::Unguarded => {}
+                            ArgGuard::Any => {}
                         }
                     }
                 }

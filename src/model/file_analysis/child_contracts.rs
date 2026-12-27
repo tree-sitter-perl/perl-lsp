@@ -261,7 +261,7 @@ impl FileAnalysis {
             return named(class, false).map(|s| s.selection_span).into_iter().collect();
         };
         let mut at: Vec<Span> = Vec::new();
-        for w in self.witnesses.iter_attachment(&WitnessAttachment::SymbolReturnArm(sym.id)) {
+        for w in self.witnesses.return_arms(sym.id) {
             let (span, gave) = match w.payload.written() {
                 WitnessPayload::Edge(WitnessAttachment::Expr(span)) => (*span, match (self.value_run_on(*span, class, idx), gives) {
                     (Some(t), ContractGives::Undef { .. }) => matches!(t.undefness(), Undefness::Undef | Undefness::MayBeUndef),

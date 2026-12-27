@@ -1280,38 +1280,6 @@ impl<'a> Builder<'a> {
         (offset, taken)
     }
 
-    /// How many values the call `node` leaves `@_` short by, where it edits
-    /// it: `Some(None)` where the count is not written.
-    pub(super) fn args_taken(&self, node: Node<'a>) -> Option<Option<ArgsTaken>> {
-        let front = |n: i64| ArgsTaken { front: n, back: 0 };
-        let back = |n: i64| ArgsTaken { front: 0, back: n };
-        if let Some(end) = crate::cst::bare_list_end_taken(node, self.source) {
-            return Some(Some(if end == 0 { front(1) } else { back(1) }));
-        }
-        let edit = crate::cst::callee_word(node, self.source).and_then(crate::model::builtins::list_end_edit)?;
-        let args = crate::cst::call_args(node);
-        let (array, operands) = args.split_first()?;
-        if !crate::cst::names_arg_array(*array, self.source) {
-            return None;
-        }
-        let count = |values: &[Node<'a>]| {
-            values.iter().all(|v| self.entry_gives(*v) == crate::model::file_analysis::EntryGives::One).then_some(values.len() as i64)
-        };
-        Some(match edit {
-            WriteKey::Shift => Some(front(1)),
-            WriteKey::Pop => Some(back(1)),
-            WriteKey::Prepend => count(operands).map(|n| front(-n)),
-            WriteKey::Append => count(operands).map(|n| back(-n)),
-            WriteKey::Insert(_) => match self.splice_written(operands) {
-                (Some(offset), Taken::Count(n)) => {
-                    count(&operands[2..]).map(|added| n as i64 - added).map(|n| if offset == 0 { front(n) } else { back(n) })
-                }
-                _ => None,
-            },
-            _ => None,
-        })
-    }
-
     /// Record edits of a whole array or hash as writes to a part of what
     /// names it, each with the value it stores: a named one, the one a
     /// scalar refers to (`@$r`, `$r->%*`), one an element holds, or one an
@@ -1859,14 +1827,6 @@ impl<'a> Builder<'a> {
             Err(_) => vec![],
         }
     }
-}
-
-/// How many values edits of `@_` leave it short by at each end: `shift` one
-/// at the front, `pop` one at the back, `unshift @_, $x` one fewer.
-#[derive(Clone, Copy, Default, PartialEq)]
-pub(super) struct ArgsTaken {
-    pub(super) front: i64,
-    pub(super) back: i64,
 }
 
 /// How many values a `splice` is written to take out.

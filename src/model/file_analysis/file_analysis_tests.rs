@@ -2189,9 +2189,9 @@ sub name {
         "one argument falls through to default branch (Numeric return)"
     );
     assert_eq!(
-        td,
-        Some(InferredType::Numeric),
-        "no arity hint also falls through to default"
+        td.map(|t| fa.render_type(&t)).as_deref(),
+        Some("Numeric|String"),
+        "asked with no call, either"
     );
 }
 

@@ -411,7 +411,7 @@ fn branch_arm_edge_resolves_through_variable() {
 fn wsym(sym_id: u32, payload: WitnessPayload) -> Witness {
     Witness {
         attachment: WitnessAttachment::Symbol(crate::model::file_analysis::SymbolId(sym_id)),
-        source: WitnessSource::Builder("arity_detection".into()),
+        source: WitnessSource::Builder("declared".into()),
         payload,
         span: span(0, 0, 0, 0),
     }

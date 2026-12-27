@@ -89,6 +89,9 @@ on the symbol still answer the fluent-writer arm.
 
 ### `UnionOnArgs` picks by the call's count, joining the arms it may take
 
+A `UnionOnArgs` is a declaration: a plugin's or a generated accessor's. A
+sub the file writes out states its own ways out instead (§Counts).
+
 `ArgCount` says how many values the asking call passes: `Exactly(n)`,
 `AtLeast(n)` past a list nothing measured (`f(1, @_)` is at least one), or
 `NoCall`. The last two are different questions. A call of unknown count may
@@ -194,7 +197,7 @@ guaranteeing the anon symbol exists when consumers read its
 `return_edge`.
 
 This collapses a third shape into the same attachment family.
-Anon-closures with arity arms dispatch through their `Symbol`
+Anon-closures whose returns count `@_` answer through their `Symbol`
 edge exactly like named subs.
 
 ## One evaluator across every call shape
@@ -204,11 +207,10 @@ A parametric flavor's projections are a property of the type:
 `find`/`first`/… → its row) at the call, with the receiver's full type,
 when `Member{base, method}` declares nothing — never a witness a file
 emits, so a file with no `resultset('X')` of its own still types
-`$rs->first`. Arity dispatch is `ReturnExpr::UnionOnArgs` evaluated by
-`ReturnExprReducer` (`witnesses.rs`), which runs before `SubReturnReducer`
-— the latter claims only a plain `Symbol + InferredType` attachment.
-Walk time only classifies `ArityBranch`; types come from arm-fold at fold
-time (`builder.rs`).
+`$rs->first`. A declared count is `ReturnExpr::UnionOnArgs`, evaluated by
+`ReturnExprReducer`, which runs before `SubReturnReducer` — the latter
+claims only a plain `Symbol + InferredType` attachment. A written one is a
+`Counted` arm (§Counts), opened by the registry.
 
 Three subsumption tests in `return_expr_tests.rs` pin the cross-
 shape uniformity:
@@ -421,17 +423,28 @@ same filter that reads a slot write by the class of its object. A list's
 arms only grow from round to round, and so do the lengths it may have, so
 an arm let in is never taken back out.
 
-Arity guards read the same conditions (`Builder::arity_branch_at`): the
-innermost one in force that tests the argument count, so an early
-`return X unless @_;` guards the rest of the body as `AtLeast(1)`.
-A guard tests what is left of `@_`, and a band counts what the call put
-there, a method's object included. So each value taken off `@_`
-(`Builder::args_taken`: `shift`, `pop`, a `splice` of literal offset and
-length) on every path before the guard (none under a branch, loop, modifier,
-ternary, the right side of a short-circuit or a nested sub) moves the band up
-by one, and each value added moves it down; an edit of unknown length leaves
-no band. Taking from an empty `@_` leaves it empty, so
-`my $self = shift; return … unless @_` is `AtMost(1)`.
+A way out of a sub is such an arm too. Each condition in force at a
+`return` or at the last statement (the arm it stands in, and each early
+exit above it: `return X unless @_;` leaves `@_` with a value for the rest
+of the body) that counts a list puts the ways out under it in a set of
+their own, `ReturnArmsUnder { sub, cond, holds }`, and the set is one
+`Counted` arm of the set around it, up to `SymbolReturnArm(sub)`
+(`Builder::return_arms`). So a sub with N such tests states each test once,
+and a call reads the sets it can reach. A set none of whose arms the call
+can reach is `Never`: nothing comes out of it, which is not an arm nothing
+types.
+
+The test reads `@_` as it stands there, so what was shifted, pushed or
+popped before it is counted by the array's own writes, and an edit whose
+length no value says (`splice @_, 1, 1`) leaves both outcomes. What a call
+passes is a list even where only its count is known (`f(@x, 1)`, an asker
+that states a count): the values nothing types are counted ones
+(`Untyped`). An unknown call counts as the one value it is written as. A
+question with no call behind it knows no count, and reads every arm.
+
+What this does not say: below a block, that a `return` inside a test in it
+was not taken (`if (@_ > 1) { return 1 if @_ == 2 }` leaves `@_ == 2`
+standing below).
 
 A call's `arity_hint` is the length of the list it passes, measured where
 the call is read: a spread argument (`f(@pair)`, `f(%h)`) gives its values
@@ -495,7 +508,7 @@ remaining gate is type-system encoding for axis dispatch.
 `return_expr_tests.rs` is the regression suite — red-pin tests
 covering the three cross-shape routes that used to break
 (coderef-of-method, dynamic-method, anon-closure) plus the
-in-body arity-discriminated sub case.
+sub whose own returns count `@_`.
 
 `witnesses_tests.rs` covers the evaluator: `Concrete` /
 `Receiver` / `UnionOnArgs` / `Operator(RowOf(_))` resolution

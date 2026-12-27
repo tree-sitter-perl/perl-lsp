@@ -59,7 +59,8 @@ impl FileAnalysis {
         let ctx = self.bag_context(module_index);
         let q = ReducerQuery::new(&att, Some(&ctx))
             .with_arity(ArgCount::stated(arg_count))
-            .with_receiver(receiver);
+            .with_receiver(receiver)
+            .with_args(crate::model::witnesses::CallArgs::passed(Vec::new(), ArgCount::stated(arg_count)));
         match reg.query(&self.witnesses, &q) {
             ReducedValue::Type(t) => Some(t),
             ReducedValue::Effects(_) | ReducedValue::None => None,

@@ -150,63 +150,6 @@ enum HoldingKey {
     Element(usize),
 }
 
-/// Which arity branch a `return_expression` represents. Computed
-/// from the shape of the return's parent in the CST.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ArityBranch {
-    /// `return X unless @_;` / `return X if !@_;` — fires when the
-    /// caller passed zero additional args.
-    Zero,
-    /// `return X if @_ == N;` / `if scalar(@_) == N;` / explicit
-    /// `if (@_ == N) { return X }`. Exact-N match.
-    Exact(u32),
-    /// `return X unless @_ > N;` — fires only at arity ≤ N. Arrives from a
-    /// relational arity guard (`@_ > N` / `@_ < N` / …), and — the load-
-    /// bearing case — from a COMPOUND guard `unless @_ > N || <non-arity>`
-    /// where `@_ ≤ N` is the sound NECESSARY condition (the non-arity
-    /// disjunct only narrows it further). An over-approximation of the arm's
-    /// true firing domain, but tighter than the fluent `Default`/`Any` arm,
-    /// so an honest low-arity type beats the wrong fluent one.
-    AtMost(u32),
-    /// `return X if @_ > N;` — fires only at arity ≥ N+1. The relational
-    /// mirror of `AtMost`; a fluent writer guarded by a magnitude test.
-    AtLeast(u32),
-    /// Fall-through `return X;` with no condition wrapper — fires
-    /// when no earlier arity-gated branch matched.
-    Default,
-}
-
-
-/// Structural index of one return-expression in a sub body. Type
-/// information lives in the bag: the body expression carries its own
-/// `Expr(body_span)` witnesses (literal types, Edges to Variable /
-/// Symbol / Expression / nested Expr), and `Symbol(sub_id)` collects
-/// per-arm `branch_arm`-source `Edge(Expr(...))` witnesses. What's
-/// left in this struct is what consumers still need at a glance:
-/// which sub the return belongs to, where it is, the arity bucket it
-/// gates on (for `emit_arity_return_witnesses`), and the body span
-/// (the `Expr(span)` its arms edge to).
-struct ReturnInfo {
-    /// The scope (Sub/Method) this return belongs to.
-    scope: ScopeId,
-    /// Arity-dispatch classification (`unless @_`, `if @_ == N`, …) —
-    /// `emit_arity_return_witnesses` reads this to build the
-    /// per-scope `ReturnExpr::UnionOnArgs` arm guards. `None` for
-    /// returns that aren't arity-gated.
-    arity_branch: Option<ArityBranch>,
-    /// Span of the inner body expression (the `EXPR` in `return EXPR`).
-    /// Doubles as the `WitnessAttachment::Expr(span)` key the per-arm
-    /// fold reads; for a bare `return;`, the statement's own span.
-    body_span: Option<Span>,
-    /// The arm returns `undef` (`return;`, `return undef`, `return ()`):
-    /// a value no `Expr` witness states, the same three the arm fold marks.
-    undef: bool,
-    /// Another test sits between the arity guard and the return, so a call
-    /// in the guard's band may pass it and return later.
-    may_pass: bool,
-}
-
-
 /// The receiver of a plugin's `MethodCallRef`, as its ref holds it.
 struct PluginReceiver {
     invocant: crate::model::conventions::Invocant,
@@ -258,25 +201,29 @@ struct FrameworkModeGrant {
 /// as a `return`. Undef-ness uses the return side's classification, so "is
 /// this way out undef" has one answer and not two.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum TailArm {
+pub(super) enum TailArm<'t> {
     /// The arm yields the value at this span, whether or not it types.
-    Value(Span, ArmDemand),
+    Value(Span, ArmRuns<'t>),
     /// The arm yields undef. Carries WHICH spelling, because `undef` and
     /// `()` diverge in list context (`crate::model::witnesses::tags::UndefArm`).
-    Undef(Span, crate::model::witnesses::tags::UndefArm, ArmDemand),
+    Undef(Span, crate::model::witnesses::tags::UndefArm, ArmRuns<'t>),
 }
 
-/// The caller demands a return arm runs under, and what it gives where one
-/// value is asked (`docs/adr/return-expr.md` §Demand).
+/// When a return arm runs, and what it gives where one value is asked
+/// (`docs/adr/return-expr.md` §Counts, §Demand).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct ArmDemand {
+pub(super) struct ArmRuns<'t> {
+    /// The innermost test of a list's length it runs under.
+    pub(self) counted: Option<demand::CountedOutcome<'t>>,
+    /// The caller demands it runs under.
     pub runs: crate::model::witnesses::DemandSet,
     pub reads: crate::model::witnesses::ScalarReads,
 }
 
-impl ArmDemand {
-    pub fn runs(runs: crate::model::witnesses::DemandSet) -> Self {
-        ArmDemand { runs, reads: crate::model::witnesses::ScalarReads::Value }
+impl ArmRuns<'_> {
+    /// Whenever the sub does.
+    pub fn always() -> Self {
+        ArmRuns { counted: None, runs: crate::model::witnesses::DemandSet::ALL, reads: crate::model::witnesses::ScalarReads::Value }
     }
 
     /// The arm's payload, guarded where its demand matters.
@@ -356,7 +303,6 @@ struct Builder<'a> {
     unreadable: Vec<Span>,
     imports: crate::model::file_analysis::ImportTable,
     /// Return values collected during the walk (explicit `return` + implicit last expr).
-    return_infos: Vec<ReturnInfo>,
     /// A plain call's argument list, its call ref, the callee name and the
     /// package the call is written in (where an unpinned name resolves): its
     /// keys are emitted once every call is pinned to its package and the
@@ -387,7 +333,7 @@ struct Builder<'a> {
     /// For each Sub/Method scope, its fallthrough arms (see [`TailArm`]).
     /// The tail-arm pass mints them on the sub's return arms; types ride the
     /// bag, this only points at source spans.
-    sub_tail: std::collections::HashMap<ScopeId, Vec<TailArm>>,
+    sub_tail: std::collections::HashMap<ScopeId, Vec<TailArm<'a>>>,
     /// For each `$obj->{k} = <rhs>` hash-key WRITE, maps the key node's
     /// span (the span the matching `HashKeyAccess` Write ref carries) to
     /// the RHS expression's span and the span of the reference it writes
@@ -661,9 +607,6 @@ struct Builder<'a> {
     /// What each block's early exits leave holding below them, at each of its
     /// statements.
     past_exits: std::cell::RefCell<std::collections::HashMap<crate::cst::NodeId, demand::Exits<'a>>>,
-    /// What the edits of `@_` have taken before each statement of a callable's
-    /// body.
-    taken_before: std::cell::RefCell<std::collections::HashMap<crate::cst::NodeId, std::collections::HashMap<usize, Option<visit_calls::ArgsTaken>>>>,
     /// The node each of `flow_edges` writes through, in step with it
     /// (`push_flow_edge` is the one writer): where a rebind cuts is where
     /// control goes on past that node.

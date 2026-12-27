@@ -49,6 +49,10 @@ pub enum WitnessAttachment {
     /// Distinct from `Symbol(_)` so `SymbolReturnArmFold` claims by
     /// attachment shape, not source-tag exclusion.
     SymbolReturnArm(SymbolId),
+    /// The ways out of a sub that run only where a condition that counts a
+    /// list came out as `holds`: together one arm of the sub's, or of the set
+    /// under the condition around it (`docs/adr/return-expr.md` §Counts).
+    ReturnArmsUnder { sub: SymbolId, cond: Span, holds: bool },
     /// Per-arm collector for a ternary `$c ? A : B`, keyed by the
     /// conditional expression's span. Each arm pushes one
     /// `Edge(Expr(arm_span))` here; the ternary's own `Expr(span)`
@@ -223,6 +227,7 @@ impl WitnessAttachment {
             WitnessAttachment::HashKey { .. } => "HashKey",
             WitnessAttachment::Expr(_) => "Expr",
             WitnessAttachment::SymbolReturnArm(_) => "SymbolReturnArm",
+            WitnessAttachment::ReturnArmsUnder { .. } => "ReturnArmsUnder",
             WitnessAttachment::BranchArm(_) => "BranchArm",
             WitnessAttachment::TypeName(_) => "TypeName",
             WitnessAttachment::Param { .. } => "Param",
@@ -458,7 +463,7 @@ impl WitnessAttachment {
         self.is_temporal()
             || matches!(
                 self,
-                WitnessAttachment::SymbolReturnArm(_) | WitnessAttachment::BranchArm(_) | WitnessAttachment::Member { aspect: MemberAspect::Holds, .. }
+                WitnessAttachment::SymbolReturnArm(_) | WitnessAttachment::ReturnArmsUnder { .. } | WitnessAttachment::BranchArm(_) | WitnessAttachment::Member { aspect: MemberAspect::Holds, .. }
             )
     }
     /// Whether this names the evaluation of an expression (its value as it
@@ -471,6 +476,7 @@ impl WitnessAttachment {
                 | WitnessAttachment::Expression(_)
                 | WitnessAttachment::BranchArm(_)
                 | WitnessAttachment::SymbolReturnArm(_)
+                | WitnessAttachment::ReturnArmsUnder { .. }
         )
     }
 
@@ -509,6 +515,7 @@ impl WitnessAttachment {
             self,
             WitnessAttachment::Symbol(_)
                 | WitnessAttachment::SymbolReturnArm(_)
+                | WitnessAttachment::ReturnArmsUnder { .. }
                 | WitnessAttachment::Member { aspect: MemberAspect::Returns, .. }
         )
     }
@@ -546,7 +553,7 @@ impl WitnessAttachment {
                     Binding::Receiver(_) | Binding::Arguments(_) => None,
                 }
             }
-            WitnessAttachment::Symbol(sid) | WitnessAttachment::SymbolReturnArm(sid) => {
+            WitnessAttachment::Symbol(sid) | WitnessAttachment::SymbolReturnArm(sid) | WitnessAttachment::ReturnArmsUnder { sub: sid, .. } => {
                 symbol(sid).and_then(|s| match s.kind {
                     SymKind::Sub | SymKind::Method => Some(declared(s, RecName::Returns(s.name.clone()))),
                     SymKind::Variable => Some(declared(s, RecName::Variable(s.name.clone()))),
@@ -2266,8 +2273,7 @@ pub enum ReturnExpr {
     /// hint-less query the `Any` branch is preferred, falling back to
     /// `Empty` (so a Mojo `has` getter+writer pair surfaces its primary).
     /// Branch order matters when the hint is concrete — narrow guards
-    /// (`Empty`, `Exact`, `AtLeast`) before `Any`. A branch after
-    /// `Unguarded` joins its guard's band without voting on agreement.
+    /// (`Empty`, `Exact`, `AtLeast`) before `Any`.
     UnionOnArgs { branches: Vec<(ArgGuard, ReturnExpr)> },
     /// The call's `n`-th argument type — the positional mirror of
     /// `Receiver`. A parametric identity/projection macro (`#define ID(x)
@@ -2517,7 +2523,7 @@ impl ArgCount {
         let bounds = guards.clone().flat_map(|g| match g {
             ArgGuard::Empty => [0, 1],
             ArgGuard::Exact(n) | ArgGuard::AtLeast(n) | ArgGuard::AtMost(n) => [n, n.saturating_add(1)],
-            ArgGuard::Any | ArgGuard::Unguarded => [0, 0],
+            ArgGuard::Any => [0, 0],
         });
         let counts: std::collections::BTreeSet<u32> = bounds.filter(|&n| n > least).chain([least]).collect();
         let mut picked = Vec::new();
@@ -2543,11 +2549,6 @@ pub enum ArgGuard {
     /// is the sound necessary condition).
     AtMost(u32),
     Any,
-    /// Every arity no other branch guards, answered only when the guarded
-    /// branches agree (every arm returns the invocant class); when they
-    /// disagree, that arity has no answer. Its branch is the sub's arm join,
-    /// so the ways out no guard names (a fallthrough tail) still count.
-    Unguarded,
 }
 
 impl ArgGuard {
@@ -2570,8 +2571,6 @@ impl ArgGuard {
             ArgGuard::AtLeast(n) => count >= n,
             ArgGuard::AtMost(n) => count <= n,
             ArgGuard::Any => true,
-            // Read only once nothing else matched (`eval_return_expr`).
-            ArgGuard::Unguarded => false,
         }
     }
 }

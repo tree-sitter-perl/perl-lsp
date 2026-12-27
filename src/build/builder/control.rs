@@ -422,9 +422,6 @@ pub(super) struct KeptClimbs<'t> {
     pub(super) in_force: crate::cst::Climbed<super::demand::InForce<'t>>,
     /// The demand on each node asked about ([`super::Builder::call_demand`]).
     pub(super) demands: crate::cst::Climbed<Option<crate::model::witnesses::SiteDemand>>,
-    /// The statement of its callable's body each node asked about is in, with
-    /// the body ([`super::Builder::args_taken_before`]).
-    pub(super) body_statements: crate::cst::Climbed<Option<(Node<'t>, Node<'t>)>>,
     /// Whether a node's value goes to the caller ([`super::Builder::is_returned_value`]).
     pub(super) returned: crate::cst::Climbed<bool>,
     /// The block a node runs in, and whether it always does
@@ -443,14 +440,13 @@ impl KeptClimbs<'_> {
     /// Forgets what is kept inside `call`. Every field is named: a new one
     /// does not compile until it is forgotten too.
     fn forget_inside(&self, call: crate::cst::SyntaxNode<'_, '_>) {
-        let KeptClimbs { arms_in_sub, arms_in_block, late, returns, in_force, demands, body_statements, returned, run_in, turned_by, held, tails } = self;
+        let KeptClimbs { arms_in_sub, arms_in_block, late, returns, in_force, demands, returned, run_in, turned_by, held, tails } = self;
         arms_in_sub.forget_inside(call);
         arms_in_block.forget_inside(call);
         late.forget_inside(call);
         returns.forget_inside(call);
         in_force.forget_inside(call);
         demands.forget_inside(call);
-        body_statements.forget_inside(call);
         returned.forget_inside(call);
         run_in.forget_inside(call);
         turned_by.forget_inside(call);
