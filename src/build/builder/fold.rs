@@ -420,27 +420,15 @@ impl<'a> Builder<'a> {
             }
             authoritative_syms.push(sym_id);
             let return_expr = ReturnExpr::UnionOnArgs { branches: sorted };
-            // The Symbol attachment carries it for in-file Symbol-
-            // keyed lookups. The Member attachment mirrors
-            // for class-keyed dispatch (cross-file inheritance,
-            // `\&Class::method` chase).
-            let body_span = arms[0].1;
+            // On the callable alone: a call reaches it through the class's
+            // member (`write_back_sub_return_types`' edge), and its arguments
+            // are the callable's only once it is entered.
             to_push.push(Witness {
                 attachment: WitnessAttachment::Symbol(sym_id),
                 source: WitnessSource::Builder("arity_detection".into()),
-                payload: WitnessPayload::ReturnExpr(return_expr.clone()),
-                span: body_span,
+                payload: WitnessPayload::ReturnExpr(return_expr),
+                span: arms[0].1,
             });
-            if let Some(sym) = self.symbols.get(sym_id.0 as usize) {
-                if let Some(class) = sym.package.clone() {
-                    to_push.push(Witness {
-                        attachment: WitnessAttachment::returns_of(class, sym.name.clone()),
-                        source: WitnessSource::Builder("arity_detection".into()),
-                        payload: WitnessPayload::ReturnExpr(return_expr),
-                        span: body_span,
-                    });
-                }
-            }
         }
         for sym_id in authoritative_syms {
             self.bag.remove_attachment_source(
