@@ -9416,6 +9416,12 @@ impl ReducerRegistry {
         // `SUPER::new` where nothing here declares the parent
         // (`Selenium::Remote::Driver::new` in a class whose parent is loaded
         // at run time).
+        // TODO(partly-known-constructor): one whose answer is known in part
+        // (`return Meta->new->mk($class)`, a `Meta` or something untyped) loses
+        // its class: `Kid->new` is `Meta|…`, and `$k->title` hints that `Meta`
+        // has no `title`. The class it was called on belongs in place of the
+        // untyped part (`Kid|Meta|…`), and a class only the body names must
+        // not raise the hint where the call's own class answers the method.
         let unseen_parent = matches!(callee, Callee::Method { lookup: Lookup::Super { .. } | Lookup::Next { .. }, .. });
         let says_nothing = found.as_ref().is_some_and(|t| !t.is_known());
         if !constructs || (found.is_some() && !says_nothing) {
