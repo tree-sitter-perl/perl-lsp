@@ -692,7 +692,8 @@ fn a_slot_with_many_writes_leaves_out_a_key_only_read() {
 
 /// A hash stored in one slot of itself, whose other keys nobody names: the
 /// slot is typed inside the recursion the hash is, which joins no arm that
-/// refers back to it.
+/// refers back to it. A slot that may be missing over a value that may be is
+/// one that may be missing, so the slot is what `f` returns.
 #[test]
 fn a_slot_typed_inside_the_hash_it_holds_is_that_hash() {
     let src = "sub f {
@@ -706,7 +707,7 @@ fn a_slot_typed_inside_the_hash_it_holds_is_that_hash() {
 }
 1;
 ";
-    assert_eq!(returned(src, "f"), "{ k: Hopefully<μT1. Hopefully<{ k: Hopefully<T1>, … }|…>>, … }|…");
+    assert_eq!(returned(src, "f"), "{ k: Hopefully<f()>, … }|…");
 }
 
 /// Sub classes of one parent, each written to the key on a path of its own

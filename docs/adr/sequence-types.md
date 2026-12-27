@@ -36,7 +36,7 @@ indices stay stable; new variants always go at the end and bump
 
 The containers follow the union ruling: below the cap of 4, arms that
 nothing sits above stay arms. So two sequences join in three steps
-(`types.rs::join_precise`, `merge_seqs`, `merge_sequence_arms`):
+(`solver/graph.rs`: `Core::precise`, `Core::merge_seqs`, `Core::widened`):
 
 1. **Merge.** A list of no known length takes in every list of its form,
    slot by slot, and two tuples of one length are one tuple (`(Int, Str)`
@@ -51,16 +51,14 @@ nothing sits above stay arms. So two sequences join in three steps
    what each arm answers.
 3. **Past the cap, merge.** Where a union of more than 4 arms widened to
    `Unknown`, its sequence arms of one form merge into one (traced as
-   `Widening::Sequences`), so the answer stays a typed sequence.
+   `Widening::Merged`), so the answer stays a typed sequence.
 
 Which of the three a join takes is read off the layouts alone, never off
-what the slots hold. A recursion's join is solved on its shapes' heads
-first, each slot a placeholder (`recursion.rs::Graph::join_skel`), so a
-head that depended on its slots would be one head there and another once
-the slots are known: the join of two recursions through a list would not
-be the value joining them again gives, and a loop's passes
-(`rechase_recurring`, `pass_round_loop`) would never agree. Every head the
-join builds is a function of its arms' heads.
+what the slots hold. A slot of a joined value is a cell of its own, still
+being solved when the head above it is laid, so a head that depended on its
+slots would be one head there and another once the slots are known: the
+join of two recursions through a list would not be the value joining them
+again gives. Every head the join builds is a function of its arms' heads.
 
 The structural merge: exact tuples of one length merge slot by slot;
 otherwise the common prefix and the common suffix merge slot by slot and

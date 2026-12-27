@@ -10434,7 +10434,7 @@ enum IteratedPart {
 }
 
 /// `t` in the one form every recursion is spelled in: read back off its
-/// minimised graph, as `recursion::close_pass` reads every closed value.
+/// minimised cells, as `recursion::close_pass` reads every closed value.
 fn canonical(t: &InferredType, q: &ReducerQuery) -> InferredType {
     crate::model::file_analysis::close_passes(&[], &[t], &Default::default(), class_order(q)).pop().flatten().unwrap_or_else(|| t.clone())
 }

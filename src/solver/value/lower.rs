@@ -347,6 +347,19 @@ impl<'a, K: Kinds> Keyer<'a, K> {
         Ok(KTerm::X(first + r.root()))
     }
 
+    /// The equations of the recursion `defs`' shapes, the first of them
+    /// unknown 0, and of the lists they share after them: for a system of
+    /// nothing else (`leaving_free` from 0).
+    pub fn shapes(mut self, defs: &Shared<Value<K>>) -> Result<Vec<KTerm<K>>, Unlowered> {
+        self.next = defs.len() as u32;
+        self.inside = Some(Inside { defs: defs.addr(), first: 0 });
+        self.recs.insert(defs.addr(), 0);
+        defs.iter().for_each(|d| self.count(d));
+        let mut shapes = defs.iter().map(|d| self.tmpl(d)).collect::<Result<Vec<_>, _>>()?;
+        shapes.append(&mut self.shared);
+        Ok(shapes)
+    }
+
     /// A value holding a pass as constructor terms.
     fn tmpl(&mut self, t: &Value<K>) -> Result<KTerm<K>, Unlowered> {
         with_stack_headroom(|| self.tmpl_node(t))

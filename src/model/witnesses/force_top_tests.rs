@@ -3,6 +3,7 @@
 //! container's lazy right sides must never move that, so forcing the top
 //! alone (and dropping the rest) reads what forcing everything reads.
 
+use super::lazy::{spelling_closes, spelling_opens};
 use super::registry::{drop_slot_lazies, force_each_with, force_top_with, slot_value};
 use super::{CallArgs, LazyRhs, Parts, RefRep, RightSides, UndefAtUse, UseNeeds, WitnessAttachment};
 use crate::model::file_analysis::{join, join_all, Held, InferredType, KeyRest, ListForm, Seq, SharedKeys, Span, Unordered};
@@ -155,7 +156,9 @@ fn a_method_may_be_called_on_a_shape_whatever_its_slots_hold() {
     let list = T::Sequence(Seq::new(Vec::new(), vec![Held::new(lazy(0))], Vec::new(), ListForm::Ref));
     let rest = KeyRest { key: Held::new(T::String), value: Held::new(T::Numeric) };
     let hash = T::HashWithKeys { keys: SharedKeys::in_order(vec![("a".to_string(), Some(Held::new(lazy(0))))]), rest: Some(rest), form: ListForm::Ref };
+    spelling_opens();
     let x = join(&list, &hash, &Unordered);
+    spelling_closes();
     assert_eq!(x.receiver_arms().len(), 2, "{x:?}");
 
     let typed = force_each_with(x.clone(), &Unordered, &mut |_| T::Numeric);

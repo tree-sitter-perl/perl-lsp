@@ -800,14 +800,3 @@ impl DefIndex {
     }
 }
 
-/// This thread's one `T`, made on first ask: what a static would be if a
-/// static could be generic (a walk's guard set over `Value<K>` is one per
-/// `K`).
-pub(crate) fn thread_scratch<T: Default + 'static>() -> std::rc::Rc<T> {
-    use std::any::{Any, TypeId};
-    thread_local! {
-        static SCRATCH: std::cell::RefCell<crate::solver::HashMap<TypeId, std::rc::Rc<dyn Any>>> = Default::default();
-    }
-    let any = SCRATCH.with(|s| s.borrow_mut().entry(TypeId::of::<T>()).or_insert_with(|| std::rc::Rc::new(T::default())).clone());
-    any.downcast::<T>().unwrap_or_else(|_| unreachable!("keyed by its own type"))
-}

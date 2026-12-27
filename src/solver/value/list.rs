@@ -2,7 +2,7 @@
 //! it gives where a list is read, and what a list of entries measures to
 //! (`docs/adr/sequence-types.md` §Reads).
 
-use super::join::{join, join_all, merge_seqs, ListValues};
+use super::join::{join, join_all, one_list, ListValues};
 use super::*;
 use crate::solver::graph::Stride;
 use crate::solver::order::{Subsumption, TypeOrder, Unordered};
@@ -148,19 +148,13 @@ impl<K: Kinds> Value<K> {
                     _ => Vec::new(),
                 };
                 let without = v::Seq::tuple(v::SharedSeq::new(without), ListForm::Values);
-                Some(match merge_seqs(&[&s, &without], order, &mut |_| {}) {
-                    Value::Sequence(m) => m,
-                    _ => v::Seq::new(Vec::new(), vec![v::Held::new(Value::Unknown)], Vec::new(), ListForm::Values),
-                })
+                Some(one_list(vec![s, without], order))
             }
             // A list beside `…` is that list or another of any length.
             Value::Open(known) => {
                 let s = known.spread(order)?;
                 let any = v::Seq::new(Vec::new(), vec![v::Held::new(Value::Unknown)], Vec::new(), ListForm::Values);
-                Some(match merge_seqs(&[&s, &any], order, &mut |_| {}) {
-                    Value::Sequence(m) => m,
-                    _ => any,
-                })
+                Some(one_list(vec![s, any], order))
             }
             // A pass still being solved gives any number of values, as its
             // other reads read it top (`top_where_unsolved`). Taken for one
@@ -188,11 +182,7 @@ impl<K: Kinds> Value<K> {
                     let one = join_all(&ones, order).unwrap_or(Value::Unknown);
                     spreads.push(v::Seq::tuple(v::SharedSeq::new(vec![v::Held::new(one)]), ListForm::Values));
                 }
-                let refs: Vec<&v::Seq<K>> = spreads.iter().collect();
-                Some(match merge_seqs(&refs, order, &mut |_| {}) {
-                    Value::Sequence(s) => s,
-                    _ => v::Seq::new(Vec::new(), vec![v::Held::new(Value::Unknown)], Vec::new(), ListForm::Values),
-                })
+                Some(one_list(spreads, order))
             }
             _ => None,
         }
@@ -264,10 +254,7 @@ impl<K: Kinds> Value<K> {
         }
         match self {
             Value::Unknown => any(),
-            Value::Open(known) => match merge_seqs(&[&known.values(order), &any()], order, &mut |_| {}) {
-                Value::Sequence(m) => m,
-                _ => any(),
-            },
+            Value::Open(known) => one_list(vec![known.values(order), any()], order),
             one => v::Seq::tuple(v::SharedSeq::new(vec![v::Held::new(one.clone().stored())]), ListForm::Values),
         }
     }
