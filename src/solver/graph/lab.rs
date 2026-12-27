@@ -123,8 +123,8 @@ impl Core {
     }
 
     /// A list over slots whose values exist.
-    pub fn seq(&mut self, form: u8, slots: Vec<Slot>, rest: u32, suffix: u32) -> N {
-        let arm = Arm::seq(form, slots, rest, suffix);
+    pub fn seq(&mut self, form: u8, slots: Vec<Slot>, rest: u32) -> N {
+        let arm = Arm::seq(form, slots, rest);
         let arm = self.cut_open(arm);
         self.done(Val { arms: Arms::one(arm), ..Val::default() })
     }
@@ -158,11 +158,10 @@ impl Core {
                 let rest = rest.as_ref().map(|(k, v)| (self.slot_of(k, env), self.slot_of(v, env)));
                 self.hash(*form, keys, rest)
             }
-            Ty::Seq { form, slots, layout } => {
+            Ty::Seq { form, slots, rest } => {
                 self.note_len(slots.len());
                 let slots = slots.iter().map(|s| self.slot_of(s, env)).collect();
-                let (r, s) = layout.unwrap_or((0, 0));
-                self.seq(*form, slots, r, s)
+                self.seq(*form, slots, *rest)
             }
             Ty::Optional(x) => {
                 let n = self.from_ty_in(x, env);
@@ -264,14 +263,8 @@ impl Core {
                     _ => unreachable!(),
                 };
                 self.note_len(slots.len());
-                let (r, sf) = match &x["layout"] {
-                    Value::Array(a) if a.len() == 2 => {
-                        let (r, sf) = (a[0].as_u64().unwrap_or(0) as u32, a[1].as_u64().unwrap_or(0) as u32);
-                        if r > 0 && (r + sf) as usize <= slots.len() { (r, sf) } else { (0, 0) }
-                    }
-                    _ => (0, 0),
-                };
-                self.seq(form, slots, r, sf)
+                let rest = crate::solver::ty::rest_of(x, slots.len()).expect("a list on the wire");
+                self.seq(form, slots, rest)
             }
             "Optional" | "Hopefully" | "Open" => {
                 let n = self.wire_ty(x, env, w, depth);
@@ -564,27 +557,27 @@ impl Store {
                     (Some((ak, av)), Some((bk, bv))) => self.le_in(ak.n, bk.n, assumed) && self.le_in(av.n, bv.n, assumed),
                 }
             }
-            (Arm::Seq { form: fa, slots: sa, rest: ra, suffix: xa, .. }, Arm::Seq { form: fb, slots: sb, rest: rb, suffix: xb, .. }) => {
-                fa == fb && self.seq_le((sa, *ra as usize, *xa as usize), (sb, *rb as usize, *xb as usize), assumed)
+            (Arm::Seq { form: fa, slots: sa, rest: ra, .. }, Arm::Seq { form: fb, slots: sb, rest: rb, .. }) => {
+                fa == fb && self.seq_le((sa, *ra as usize), (sb, *rb as usize), assumed)
             }
             _ => false,
         }
     }
 
-    /// Inclusion of `P G* S` slot languages: walk `a`'s automaton against
+    /// Inclusion of `P G*` slot languages: walk `a`'s automaton against
     /// the set of `b` states it may be in.
-    fn seq_le(&mut self, a: (&Vec<Slot>, usize, usize), b: (&Vec<Slot>, usize, usize), assumed: &mut Assumed) -> bool {
+    fn seq_le(&mut self, a: (&[Slot], usize), b: (&[Slot], usize), assumed: &mut Assumed) -> bool {
         use crate::solver::HashSet;
         // state = index of the next slot; closure adds the skip of an empty group
-        let close = |l: (&Vec<Slot>, usize, usize), q: usize| -> Vec<usize> {
-            let (s, g, x) = l;
-            let p = s.len() - g - x;
-            if g > 0 && q == p { vec![q, p + g] } else { vec![q] }
+        let close = |l: (&[Slot], usize), q: usize| -> Vec<usize> {
+            let (s, g) = l;
+            let p = s.len() - g;
+            if g > 0 && q == p { vec![q, s.len()] } else { vec![q] }
         };
-        let step = |l: (&Vec<Slot>, usize, usize), q: usize| -> usize {
-            let (s, g, x) = l;
-            let p = s.len() - g - x;
-            if g > 0 && q == p + g - 1 { p } else { q + 1 }
+        let step = |l: (&[Slot], usize), q: usize| -> usize {
+            let (s, g) = l;
+            let p = s.len() - g;
+            if g > 0 && q == s.len() - 1 { p } else { q + 1 }
         };
         let start_b: BTreeSet<usize> = close(b, 0).into_iter().collect();
         let mut seen: HashSet<(usize, BTreeSet<usize>)> = HashSet::default();

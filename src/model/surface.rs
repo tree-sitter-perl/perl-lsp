@@ -170,6 +170,9 @@ pub struct Surface {
     /// `Pg->new`, so the imports alone miss some. Says whom this file reads,
     /// not what it offers, so it takes no part in the fingerprint.
     pub uses: Vec<String>,
+    /// The prototypes that change how a call of the file's subs reads,
+    /// sorted.
+    pub prototypes: Vec<crate::model::file_analysis::PrototypeRow>,
     pub exports: Vec<String>,
     pub exports_ok: Vec<String>,
     /// Plugin loads that carry a config value: load-name → the value's shape,
@@ -319,6 +322,12 @@ pub struct SurfaceMark {
 impl SurfaceMark {
     pub fn of(s: &Surface, answers: Option<u64>) -> Self {
         SurfaceMark { structure: structure_fingerprint(s), equations: s.equations, answers }
+    }
+
+    /// Whether both state the same but for what their subs return, so a name
+    /// means the same read through either.
+    pub fn names_the_same(&self, other: &SurfaceMark) -> bool {
+        self.structure == other.structure
     }
 
     /// Whether only the answers can say if the two show other files the same.
@@ -670,6 +679,11 @@ impl Surface {
             unread_exports: *feed.unread_exports,
             brought,
             uses: sorted_uses,
+            prototypes: {
+                let mut prototypes = feed.prototypes.to_vec();
+                prototypes.sort_unstable();
+                prototypes
+            },
             exports: sorted(feed.export),
             exports_ok: sorted(feed.export_ok),
             loader_shapes,
@@ -788,14 +802,14 @@ fn structure_fingerprint(s: &Surface) -> u64 {
     let mut w = HashWriter(std::collections::hash_map::DefaultHasher::new());
     // Every field but `uses` and `equations`; a new one is named here or does not compile.
     let Surface {
-        packages, free_values, free_methods, macros, includes, imports, brought, file_loads, computed_subs, unread_exports, uses: _, exports, exports_ok, loader_shapes,
+        packages, free_values, free_methods, macros, includes, imports, brought, file_loads, computed_subs, unread_exports, uses: _, prototypes, exports, exports_ok, loader_shapes,
         export_tags, reexports, plugin_bridges, gated, rails, dbic_source_name, equations: _,
     } = s;
     let _ = bincode::serialize_into(
         &mut w,
         &(
             (packages, free_values, free_methods, macros, includes, imports, file_loads, exports, exports_ok, loader_shapes),
-            (brought, computed_subs, unread_exports, export_tags, reexports, plugin_bridges, gated, rails, dbic_source_name),
+            (prototypes, brought, computed_subs, unread_exports, export_tags, reexports, plugin_bridges, gated, rails, dbic_source_name),
         ),
     );
     w.0.finish()

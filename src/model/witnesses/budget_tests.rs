@@ -479,8 +479,8 @@ fn an_arm_of_a_fold_costs_the_same_past_any_number_of_arms() {
         cost.work
     };
     let (few, some, many) = (cost(16), cost(24), cost(32));
-    assert_eq!(some - few, 8 * 450);
-    assert_eq!(many - some, 8 * 450);
+    assert_eq!(some - few, 8 * 438);
+    assert_eq!(many - some, 8 * 438);
 }
 
 /// A loop's head is one question, whichever line of the loop reads the place.
@@ -529,5 +529,5 @@ fn a_write_below_a_slot_costs_the_same_past_any_number_of_writes() {
         ((some - few) as f64 / 16.0, (many - some) as f64 / 32.0)
     };
     assert_eq!(each(|i| format!("  $s->{{d}}{{k{i}}} = {i};\n")), (17.0, 17.0));
-    assert_eq!(each(|i| format!("  push @{{ $s->{{d}}{{k{i}}} }}, {i};\n")), (322.0, 322.0));
+    assert_eq!(each(|i| format!("  push @{{ $s->{{d}}{{k{i}}} }}, {i};\n")), (301.0, 301.0));
 }
