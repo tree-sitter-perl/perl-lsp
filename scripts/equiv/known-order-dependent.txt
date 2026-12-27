@@ -3,11 +3,7 @@
 # for one that no longer differs until its row is dropped here. A file that is
 # not listed must not differ: a row is added only for a cause that is written
 # down, never to turn the nightly run green.
-# Cause of Math/BigFloat.pm: recursive calls whose arguments are still being
-# solved read one answer for all of them (`ReducerRegistry::answer_round`), and
-# that wider answer is kept for a call which, asked first, answers for itself.
 /usr/share/perl/5.38.2/CPAN/Meta/Merge.pm
-/usr/share/perl/5.38.2/Math/BigFloat.pm
 /usr/share/perl/5.38.2/Math/BigInt.pm
 /usr/share/perl/5.38.2/TAP/Parser/Iterator/Process.pm
 /usr/share/perl/5.38.2/Unicode/UCD.pm
