@@ -251,6 +251,8 @@ pub projections: std::collections::HashMap<String, Vec<Projection>>,
 #[serde(default)]
 pub receiver: Option<String>,
 #[serde(default)]
+pub triggers: Option<Vec<Trigger>>,
+#[serde(default)]
 pub bind_args: Option<ArgBinding>,
 #[serde(default)]
 pub expect: Vec<PatternExpect>,
@@ -316,6 +318,7 @@ pub struct MatchContext {
 pub pattern: String,
 pub span: Span,
 pub package: Option<String>,
+pub package_span: Option<Span>,
 pub package_parents: Vec<String>,
 pub package_uses: Vec<String>,
 pub captures: std::collections::HashMap<String, CaptureValue>,
@@ -375,8 +378,6 @@ pub asserts: bool,
 pub struct TypeOverride {
 pub target: OverrideTarget,
 #[serde(default)]
-pub return_type: Option<OverrideReturn>,
-#[serde(default)]
 pub returns: Option<Code>,
 pub reason: String,
 #[serde(default)]
@@ -391,20 +392,6 @@ pub enum OverrideEnds {
 Completes,
 Unwinds,
 Exits,
-}
-
-pub enum OverrideReturn {
-ByDemand(DemandArms),
-#[serde(untagged)]
-Expr(crate::model::witnesses::ReturnExpr),
-}
-
-#[serde(deny_unknown_fields)]
-pub struct DemandArms {
-#[serde(default)]
-pub list: Option<crate::model::witnesses::ReturnExpr>,
-#[serde(default)]
-pub scalar: Option<crate::model::witnesses::ReturnExpr>,
 }
 
 pub struct DispatchVerb {
@@ -608,6 +595,12 @@ AllBut(Vec<String>),
 Only(Vec<String>),
 }
 
+#[serde(deny_unknown_fields)]
+pub struct Container {
+pub class: String,
+pub holds: String,
+}
+
 pub enum DeclKind {
 My,
 Our,
@@ -746,6 +739,12 @@ Named,
 RestPositional,
 RestNamed,
 Rest,
+}
+
+#[serde(deny_unknown_fields)]
+pub struct Rail {
+pub name: String,
+pub reached_from: Vec<String>,
 }
 
 pub struct ReceiverOwner {

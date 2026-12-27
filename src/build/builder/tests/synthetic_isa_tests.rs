@@ -470,11 +470,11 @@ sub action {
     // Hash-key completion on the same class — synthesized by
     // `has 'name'`, reachable across files. Cross-file hash-key
     // completion flows through enrichment; the local
-    // `complete_hash_keys_for_class` doesn't gate on `ModuleIndex`,
+    // `complete_hash_keys_for_owner` doesn't gate on `ModuleIndex`,
     // so this stays a soft observation for the spike rather than a
     // hard assert. The load-bearing claim is the array hop, not the
     // FA-side hash-key API.
-    let keys = app_fa.complete_hash_keys_for_class("Some::User", Point::new(0, 0), None);
+    let keys = app_fa.complete_hash_keys_for_owner(&HashKeyOwner::Class("Some::User".into()), None);
     let key_names: std::collections::HashSet<&str> =
         keys.iter().map(|c| c.label.as_str()).collect();
     let _ = key_names; // intentionally not asserted in the spike
@@ -1059,10 +1059,8 @@ mod param_types_manifest {
     /// synthesis.
     #[test]
     fn dbic_class_isa_synthesis_through_two_cross_file_hops() {
-        use crate::index::module_index::ModuleIndex;
         use std::path::PathBuf;
-        let idx = ModuleIndex::new_for_test();
-        idx.set_workspace_root(None);
+        let idx = crate::index::module_index::stub_index::with_dbic_stubs();
         // File 3-ish: the intermediate base whose OWN parent list carries
         // `DBIx::Class::Core` (mirrors `DBICTest::BaseResult`'s
         // `use base qw(DBICTest::Base DBIx::Class::Core)`).
@@ -1105,12 +1103,8 @@ mod param_types_manifest {
                 && matches!(&s.namespace, Namespace::Framework { id } if id == "dbic")
         });
         assert!(rel.is_some(), "the `comments` has_many accessor should synthesize");
-        let rt = fa.symbol_return_type_stated(rel.unwrap().id, None);
-        assert!(
-            rt.as_ref().and_then(|t| t.class_name()) == Some("DBIx::Class::ResultSet"),
-            "has_many accessor must return a ResultSet, got {:?}",
-            rt,
-        );
+        let rt = fa.sub_return_type_at_arity_ctx("comments", crate::model::witnesses::ArgCount::NoCall, Some(&idx));
+        assert_eq!(rt.as_ref().and_then(|t| t.class_name()), Some("DBIx::Class::ResultSet"));
         // Idempotent: a second enrichment must not double the accessors.
         fa.enrich_imported_types_with_keys(Some(&idx));
         assert_eq!(

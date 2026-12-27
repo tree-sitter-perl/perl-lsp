@@ -4191,44 +4191,35 @@ fn a_call_on_a_ref_of_the_receiver_dispatches_on_the_class_it_names_with_rows_on
     assert_eq!(t, Some(InferredType::ClassName(ObjectOf::exactly("Kid"))));
 }
 
-/// A plugin's contract over the receiver (dbic.rhai: `all` in list demand
-/// is `ListOf(RowOf(Receiver))`) is kept in the row as the contract, never
-/// applied to the free receiver, and the reader applies it to the receiver
-/// it passes: no decode of the file, and the answer decoding gives.
+/// What a plugin's declaration says of the receiver (dbic.rhai: `all` hands
+/// back its `row`s in list context) is kept in the row as an equation over
+/// it, and the reader applies that to the receiver it passes: no decode of
+/// the file, and the answer decoding gives.
 #[test]
-fn a_stated_contract_over_the_receiver_answers_with_rows_on() {
-    use crate::model::witnesses::solver::stored::{StoredOp, StoredQuestion, StoredRow};
+fn a_declared_answer_over_the_receiver_answers_with_rows_on() {
+    use crate::model::witnesses::solver::stored::StoredRow;
     let rs = parse_source_to_cached("package DBIx::Class::ResultSet;\nsub new { bless {}, shift }\nsub all { my $self = shift; my $c = $self->{cache}; return @$c }\n1;\n", "DBIx::Class::ResultSet");
-    let row = parse_source_to_cached("package DeepRow;\nuse base 'DBIx::Class::Core';\n__PACKAGE__->table('deep');\n__PACKAGE__->add_columns(qw(id title));\n1;\n", "DeepRow");
+    let row = parse_source_to_cached("package DeepRow;\nuse base 'DBIx::Class::Core';\n__PACKAGE__->table('deep');\n__PACKAGE__->has_many(kids => 'DeepRow');\n1;\n", "DeepRow");
     for rows in [false, true] {
         let kept: Arc<std::sync::Mutex<RowsInMemory>> = Default::default();
         let idx = if rows { index_keeping_rows_in(Arc::clone(&kept)) } else { ModuleIndex::new_for_test() };
         for m in [&rs, &row] {
             idx.register_workspace_module(m.path.to_path_buf(), Arc::clone(&m.analysis));
         }
-        let src = "use DeepRow;\nmy ($only) = $schema->resultset('DeepRow')->all;\n1;\n";
+        let src = "use DeepRow;\nmy $deep = bless {}, 'DeepRow';\nmy ($only) = $deep->kids->all;\n1;\n";
         let mut parser = tree_sitter::Parser::new();
         parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
         let tree = parser.parse(src, None).unwrap();
         let fa = crate::build::builder::build(&tree, src.as_bytes());
         // Twice: the first ask records the row, the second only reads it.
         for _ in 0..2 {
-            let t = fa.inferred_type_via_bag_ctx("$only", crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(2, 0)), Some(&idx));
-            let row = t.as_ref().and_then(|t| match t {
-                InferredType::Hopefully(inner) => inner.as_parametric().cloned(),
-                t => t.as_parametric().cloned(),
-            });
-            assert!(
-                matches!(&row, Some(crate::model::file_analysis::ParametricType::Row { moniker, .. }) if moniker == "DeepRow"),
-                "rows {rows}: `all` in list demand is a DeepRow row: {t:?}"
-            );
+            let t = fa.inferred_type_via_bag_ctx("$only", crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(3, 0)), Some(&idx));
+            assert_eq!(t.map(crate::model::file_analysis::format_inferred_type).as_deref(), Some("Hopefully<DeepRow>"), "rows {rows}");
         }
         if rows {
             let kept = kept.lock().unwrap();
             let of_rs: Vec<&StoredRow> = kept.iter().filter(|((p, _), _)| p.as_path() == &*rs.path).map(|(_, (_, r))| r).collect();
-            assert!(!of_rs.iter().any(|r| matches!(r, StoredRow::Decode(_))), "no ResultSet row decodes: {of_rs:?}");
-            let states = |r: &&StoredRow| matches!(r, StoredRow::System(s) if s.eqs.iter().any(|e| matches!(&e.op, StoredOp::Ask { question: StoredQuestion::Stated(_), .. })));
-            assert!(of_rs.iter().any(states), "the row keeps the contract for its reader: {of_rs:?}");
+            assert!(!of_rs.is_empty() && of_rs.iter().all(|r| matches!(r, StoredRow::System(_))), "the resultset's rows are equations: {of_rs:?}");
         }
     }
 }

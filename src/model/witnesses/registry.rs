@@ -571,6 +571,7 @@ fn force_under(t: InferredType, keys: &[crate::model::file_analysis::WriteKey], 
             (InferredType::HashWithKeys { keys: held, .. }, [WriteKey::Hash(k), below @ ..]) => {
                 held.iter().filter(|(n, _)| n == k).filter_map(|(_, h)| h.as_ref()).for_each(|h| held_at(&h.open(), below, out));
             }
+            (InferredType::Object { inside, .. }, _) => held_at(&inside.open(), keys, out),
             _ => {}
         }
     }
@@ -594,6 +595,31 @@ fn force_under(t: InferredType, keys: &[crate::model::file_analysis::WriteKey], 
         );
         t = next.unwrap_or(InferredType::Unknown);
     }
+}
+
+/// `t` with each object its class alone, a container's with the slot that
+/// says what is in it (`BagContext::containers`).
+fn containers_told(t: InferredType, ctx: Option<&BagContext>) -> InferredType {
+    use crate::model::file_analysis::{Held, SharedKeys};
+    let order = order_in(ctx);
+    let containers = ctx.map_or(&[][..], |ctx| ctx.containers);
+    if containers.is_empty() {
+        return t.classes_alone(order);
+    }
+    let contents = |object: &InferredType| {
+        let InferredType::HashWithKeys { keys, rest: _, form } = object.inside()?.term() else { return None };
+        let above = order.ancestry(object.class_name()?);
+        let of = containers.iter().find(|c| above.isa(&c.class))?;
+        let held = keys.held(&of.holds)?.clone()?;
+        Some(Held::new(InferredType::HashWithKeys { keys: SharedKeys::new(vec![(of.holds.clone(), Some(held))]), rest: None, form: *form }))
+    };
+    let told = t.rewrite(order, &mut |_| None, &mut |n| {
+        matches!(n, InferredType::Object { .. }).then(|| match contents(n) {
+            Some(inside) => InferredType::object_with(n.bare().clone(), inside),
+            None => n.bare().clone(),
+        })
+    });
+    told.unwrap_or(t)
 }
 
 /// What a slot holds of a right side that answered `t`, typed as it is laid
@@ -4726,10 +4752,9 @@ fn bind_invocant(t: InferredType, receiver: Option<&InferredType>, order: &dyn c
 ///
 /// But when the outer query already carries the invocant's *resolved
 /// value* and that value's class identity IS `class`, prefer the richer
-/// value — it carries parametric structure (`Parametric(ResultSet{base,
-/// row})`) that a bare `ClassName(class)` drops, which is exactly what
-/// `Operator(RowOf(Receiver))` (DBIC `find`) needs to project the row
-/// class. Same class, strictly more information; the value answers the
+/// value — it carries parametric structure (`Box<int>`) that a bare
+/// `ClassName(class)` drops, which is exactly what `Operator(ParamOf(..))`
+/// needs to project an argument. Same class, strictly more information; the value answers the
 /// projection (rule #10), the chase never inspects the shape.
 fn fresh_dispatch_receiver(
     incoming: &Option<InferredType>,
@@ -4968,8 +4993,8 @@ impl ReducerRegistry {
         // Plugin overrides short-circuit before any inferred fold.
         r.register(Box::new(PluginOverrideReducer));
         // ReturnExpr is symbol-declarative — before every value-side
-        // reducer so a sub's declared shape (Mojo `has`'s UnionOnArgs,
-        // DBIC `find`'s Operator(RowOf, Receiver)) wins over per-arity
+        // reducer so a sub's declared shape (Mojo `has`'s UnionOnArgs)
+        // wins over per-arity
         // observations or primary-sym writeback.
         r.register(Box::new(ReturnExprReducer));
         // SymbolReturnArmFold claims the dedicated `SymbolReturnArm(_)`
@@ -5182,9 +5207,6 @@ impl ReducerRegistry {
         if let Some(question) = another_key(q, state) {
             return std::sync::Arc::new(ReducedValue::Type(hold_asked(question, q, None)));
         }
-        if let Some(v) = self.asked_of_the_file(bag, q, state) {
-            return v;
-        }
         // A call's arguments belong to the callable the call reaches
         // (`CallArgs::entering`).
         // The entered query is another value, so `q`'s own effect frame
@@ -5208,24 +5230,6 @@ impl ReducerRegistry {
         let v = crate::util::stack::with_stack_headroom(|| self.query_rec_on_stack(bag, q, state));
         state.answered_beneath(&v);
         v
-    }
-
-    /// What the file `q`'s code stands in answers, where `q` asks of a
-    /// class: the code declares none, and the file may.
-    fn asked_of_the_file(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState) -> Option<std::sync::Arc<ReducedValue>> {
-        let ctx = q.context?;
-        let (home, home_ctx) = ctx.stands_in?;
-        ClassLadder::of(q.attachment)?;
-        let receiver = q.receiver().clone().map(|t| self.force_crossing(bag, q.context, state, t));
-        let args = {
-            let mut hand = |t: &_| self.arg_leaving(bag, q.context, state, Clone::clone(t));
-            q.args().map_types(&mut hand)
-        };
-        let home_q = q.derive(q.attachment).with_context(Some(home_ctx)).with_values_handed(receiver, args);
-        Some(match (*self.query_rec(home, &home_q, state)).clone() {
-            ReducedValue::Type(t) => std::sync::Arc::new(ReducedValue::Type(self.force_all(home, home_q.context, state, t))),
-            v @ (ReducedValue::Effects(_) | ReducedValue::None) => std::sync::Arc::new(v),
-        })
     }
 
     fn query_rec_on_stack(
@@ -6068,6 +6072,23 @@ impl ReducerRegistry {
         }
     }
 
+    /// What the file a plugin's code stands in answers, where the code's own
+    /// bag states nothing of the class member `q` asks: that file is the next
+    /// rung, and it walks the rest of the ladder as its own.
+    fn asked_of_the_file(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, home: &WitnessBag, home_ctx: &BagContext) -> Option<ReducedValue> {
+        let receiver = q.receiver().clone().map(|t| self.force_crossing(bag, q.context, state, t));
+        let args = {
+            let mut hand = |t: &_| self.arg_leaving(bag, q.context, state, Clone::clone(t));
+            q.args().map_types(&mut hand)
+        };
+        let home_q = q.derive(q.attachment).with_context(Some(home_ctx)).with_values_handed(receiver, args);
+        match (*self.query_rec(home, &home_q, state)).clone() {
+            ReducedValue::Type(t) => Some(ReducedValue::Type(self.force_crossing(home, home_q.context, state, t))),
+            ReducedValue::None => None,
+            v @ ReducedValue::Effects(_) => Some(v),
+        }
+    }
+
     /// The ladder for a class-keyed attachment the local bag couldn't
     /// answer, first answer wins:
     ///
@@ -6103,6 +6124,9 @@ impl ReducerRegistry {
             return None;
         }
         let ctx = q.context?;
+        if let Some((home, home_ctx)) = ctx.stands_in {
+            return self.asked_of_the_file(bag, q, state, home, home_ctx);
+        }
         let mut rungs = RungAnswers::default();
         match ctx.index.answering() {
             _ if !ladder.cross_file => {}
@@ -7630,15 +7654,20 @@ impl ReducerRegistry {
 
     /// `t` as it leaves its bag for a reader that reads `reads` of it: with
     /// no lazy right side in it. The reader is told the class of an object, not
-    /// what it holds, so nothing it holds is typed for that.
+    /// what it holds, so nothing it holds is typed for that; one reading more
+    /// than the class is told what is in a container.
     pub(super) fn force_leaving(&self, bag: &WitnessBag, ctx: Option<&BagContext>, state: &mut QueryState, t: InferredType, reads: Reads) -> InferredType {
-        let t = t.classes_alone(order_in(ctx));
+        let told = |t: InferredType| match reads {
+            Reads::Whole | Reads::Under(_) => containers_told(t, ctx),
+            Reads::Keys | Reads::Top => t.classes_alone(order_in(ctx)),
+        };
+        let t = told(t);
         let t = match reads {
             Reads::Whole => self.force_all(bag, ctx, state, t),
             Reads::Keys | Reads::Top => drop_slot_lazies(self.force_top(bag, ctx, state, t), order_in(ctx)),
             Reads::Under(keys) => force_under(t, keys, order_in(ctx), &mut |l| self.force_lazy(bag, ctx, state, l)),
         };
-        t.classes_alone(order_in(ctx))
+        told(t)
     }
 
     /// `t` as it goes to a chase over another bag: no lazy right side of
@@ -8100,7 +8129,7 @@ impl ReducerRegistry {
         };
         let sub_q = q.derive(&att).at(None).with_arity(arity).with_context(Some(&code_ctx)).with_values_handed(receiver, args);
         let t = match (*self.query_rec(&code.witnesses, &sub_q, state)).clone() {
-            ReducedValue::Type(t) => ReducedValue::Type(self.force_all(&code.witnesses, sub_q.context, state, t)),
+            ReducedValue::Type(t) => ReducedValue::Type(self.force_crossing(&code.witnesses, sub_q.context, state, t)),
             ReducedValue::None | ReducedValue::Effects(_) => ReducedValue::None,
         };
         t
@@ -9540,14 +9569,6 @@ impl ReducerRegistry {
                 vec![(target, recv.clone())]
             }
         };
-        // A method the receiver's class declares nothing for may still be
-        // one its value's flavor answers (`$rs->first` is the row).
-        let flavor_method = lookups.iter().find_map(|(att, _)| match att {
-            WitnessAttachment::Member { name, aspect: crate::model::witnesses::MemberAspect::Returns, .. } => {
-                Some(name.clone())
-            }
-            _ => None,
-        });
         // SUPER walks the writer's parents in MRO order: the first that
         // answers is the method Perl would run.
         let found = state.first_answering(&lookups, |state, (att, on)| {
@@ -9603,7 +9624,6 @@ impl ReducerRegistry {
             Callee::Method { name, lookup: Lookup::Receiver, .. } => self.with_overrides(bag, q, state, found, name, &recv, arity, demand, &arg_types),
             _ => found,
         };
-        let found = found.or_else(|| recv.as_ref()?.as_parametric()?.method_returns(&flavor_method?));
         let constructs = matches!(callee, Callee::Method { constructs: true, .. });
         // A constructor no class here answers for still blesses into the
         // class it dispatched on. One that runs and says nothing of what it
@@ -11459,6 +11479,7 @@ impl ReducerRegistry {
             index: super::IndexReads::new(ctx.index.answering()),
             package_parents: &no_packages,
             rails: ctx.rails,
+            containers: &[],
             plugin_code: crate::model::file_analysis::PluginCode::NONE,
             stands_in: None,
             lattice: ctx.lattice,

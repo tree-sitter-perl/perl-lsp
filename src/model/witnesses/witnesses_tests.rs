@@ -709,39 +709,6 @@ fn return_expr_union_on_args_dispatches_by_arity() {
     );
 }
 
-/// `Operator(RowOf(Receiver))` substitutes Receiver, wraps into the
-/// value-side `ParametricType::RowOf` operator. Downstream consumers
-/// of `ParametricType::class_name()` evaluate it correctly.
-#[test]
-fn return_expr_operator_rowof_wraps_receiver() {
-    let sym_id = SymbolId(14);
-    let mut bag = WitnessBag::new();
-    bag.push(Witness {
-        attachment: WitnessAttachment::Symbol(sym_id),
-        source: WitnessSource::Builder("test".into()),
-        payload: WitnessPayload::ReturnExpr(ReturnExpr::Operator(
-            ParametricOp::RowOf(Box::new(ReturnExpr::Receiver)),
-        )),
-        span: span(0, 0, 0, 0),
-    });
-    let reg = ReducerRegistry::with_defaults();
-    let att = WitnessAttachment::Symbol(sym_id);
-    let receiver = InferredType::Parametric(ParametricType::ResultSet {
-        base: "DBIx::Class::ResultSet".into(),
-        row: crate::model::file_analysis::RowSource::Class("Schema::Result::Users".into()),
-    });
-    let q = ReducerQuery::new(&att, None)
-        .with_receiver(Some(receiver.clone()));
-    let result = reg.query(&bag, &q);
-    let ReducedValue::Type(InferredType::ClassName(class)) = result else {
-        panic!("expected ClassName(row); got {:?}", result);
-    };
-    assert_eq!(
-        class.class, "Schema::Result::Users",
-        "RowOf(Receiver) over a ResultSet projects eagerly to the row class"
-    );
-}
-
 // ---- Query memo soundness: receiver identity in the key ----
 
 /// Regression: the per-query result memo must distinguish receivers by
@@ -783,6 +750,7 @@ fn query_memo_keeps_inherited_receiver_per_child_in_one_query() {
         index: crate::model::witnesses::IndexReads::new(None),
         package_parents: &package_parents,
         rails: &[],
+        containers: &[],
         plugin_code: crate::model::file_analysis::PluginCode::NONE,
         stands_in: None,
         lattice: &crate::model::conventions::PERL_CONVENTIONS.lattice,
@@ -1171,6 +1139,7 @@ fn a_parent_class_aliased_position_answers_the_child_dispatch() {
         index: crate::model::witnesses::IndexReads::new(None),
         package_parents: &packages,
         rails: &[],
+        containers: &[],
         plugin_code: crate::model::file_analysis::PluginCode::NONE,
         stands_in: None,
         lattice: &crate::model::conventions::PERL_CONVENTIONS.lattice,
