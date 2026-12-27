@@ -448,6 +448,24 @@ demand (`open_demanded`), dropping an arm that does not run under it. A
 query with no demand reads every arm, so it answers their join. The demand
 set is closed: there is one arm type, and a demand the set lacks is no arm.
 
+## Counts
+
+An arm of a choice whose condition counts a list (`@_ == 1 ? $_[0] :
+{@_}`, `@$x > 2`, `!@_`, `1 < @x`) runs only where the list has a length
+that outcome leaves. The build records each list the condition counts,
+where it stands, with those lengths (`arity::length_tests`): both sides of
+an `&&` that holds and of an `||` that fails, and nothing of the other
+outcome, which either side may have decided. The arm is
+`WitnessPayload::Counted`, and the reader asks each list what it holds at
+its test: only one whose values are counted drops the arm
+(`Value::may_have_length`), so a list of unknown length reads both.
+
+A list still being solved decides in the solver: the arm's value goes
+under `AuxOp::When { holds: Holds::Length }`, `Guard::Length` there, the
+same filter that reads a slot write by the class of its object. A list's
+arms only grow from round to round, and so do the lengths it may have, so
+an arm let in is never taken back out.
+
 Arity guards read the same conditions (`Builder::arity_branch_at`): the
 innermost one in force that tests the argument count, so an early
 `return X unless @_;` guards the rest of the body as `AtLeast(1)`.

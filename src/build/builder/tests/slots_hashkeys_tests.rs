@@ -2137,7 +2137,7 @@ fn a_recursion_with_no_one_name_keeps_its_binder() {
 #[test]
 fn a_hint_label_names_its_declarations() {
     use crate::model::file_analysis::{DeclSite, LabelPart, LabelTarget, TypeLabel};
-    let src = "sub tree { return @_ ? [ 1, tree() ] : [] }\n\
+    let src = "sub tree { return $ENV{DEEP} ? [ 1, tree() ] : [] }\n\
                sub mk { my $n = { head => 1 }; $n->{tail} = $n; return [$n->{tail}, $n->{tail}] }\n\
                package Shop::Item;\nsub new { bless {}, shift }\npackage main;\n\
                sub item { return Shop::Item->new }\n";
@@ -2201,7 +2201,7 @@ fn a_hint_back_reference_names_the_file_it_closed_in() {
     use crate::model::file_analysis::{LabelPart, LabelTarget};
     let mut lib = build_fa(
         "package Foo;\nuse Exporter 'import';\nour @EXPORT_OK = qw(tree);\n\
-         sub tree { return @_ ? [ 1, tree() ] : [] }\n1;\n",
+         sub tree { return $ENV{DEEP} ? [ 1, tree() ] : [] }\n1;\n",
     );
     lib.set_origin(Some(std::path::Path::new("/w/lib/Foo.pm")));
     let idx = crate::index::module_index::ModuleIndex::new_for_test();

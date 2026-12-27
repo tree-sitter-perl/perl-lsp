@@ -381,8 +381,7 @@ impl<'a> Builder<'a> {
     }
 
     fn proves(&self, c: Condition<'a>) -> InForce<'a> {
-        let keyword = if c.holds { "if" } else { "unless" };
-        let arity = match super::arity::classify_arity_condition(c.cond, self.source, keyword) {
+        let arity = match super::arity::arity_tested(c.cond, c.holds, self.source) {
             Some(branch) => ArityTest::Tests(ArityGuard { branch, guard: c.cond, in_arm: c.arm, tested_inside: false }),
             None if c.arm => ArityTest::Other,
             None => ArityTest::Exit,

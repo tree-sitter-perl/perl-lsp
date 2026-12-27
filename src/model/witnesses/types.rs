@@ -651,6 +651,7 @@ impl WitnessPayload {
         match self {
             WitnessPayload::Edge(to) => Some(to),
             WitnessPayload::Gated { arm: Some(arm), .. } => arm.arm_target(),
+            WitnessPayload::Counted(c) => c.arm.arm_target(),
             _ => None,
         }
     }
@@ -714,6 +715,7 @@ impl WitnessPayload {
             WitnessPayload::Where { then, otherwise, .. } => then.is_windowed() || otherwise.as_ref().is_some_and(|a| a.is_windowed()),
             WitnessPayload::ArgWritten { arm, .. } | WitnessPayload::KeyedArm { arm, .. } => arm.is_windowed(),
             WitnessPayload::Demanded(d) => d.arm.is_windowed(),
+            WitnessPayload::Counted(c) => c.arm.is_windowed(),
             WitnessPayload::ScalarOf { .. } => true,
         }
     }
@@ -776,6 +778,10 @@ impl WitnessPayload {
                 arm.for_each_attachment_mut(f);
             }
             WitnessPayload::Demanded(d) => d.arm.for_each_attachment_mut(f),
+            WitnessPayload::Counted(c) => {
+                c.tests.iter_mut().for_each(|(list, _)| f(list));
+                c.arm.for_each_attachment_mut(f)
+            }
             WitnessPayload::PassedIn(p) => {
                 f(&mut p.value);
                 if let Some((receiver, _)) = &mut p.receiver {
@@ -818,12 +824,13 @@ impl WitnessPayload {
         }
     }
 
-    /// The payload as written, whatever demand it runs under: a return arm
-    /// guarded by its caller's demand is still that arm to a reader that
-    /// asks what the sub can hand back (key owners, dumps).
+    /// The payload as written, whatever demand or count it runs under: a
+    /// guarded arm is still that arm to a reader that asks what the sub or
+    /// the choice can hand back (key owners, dumps).
     pub fn written(&self) -> &WitnessPayload {
         match self {
             WitnessPayload::Demanded(d) => d.arm.written(),
+            WitnessPayload::Counted(c) => c.arm.written(),
             other => other,
         }
     }
@@ -860,6 +867,7 @@ impl WitnessPayload {
                 }
                 d.arm.for_each_span_mut(f)
             }
+            WitnessPayload::Counted(c) => c.arm.for_each_span_mut(f),
             WitnessPayload::ScalarOf { reads: ScalarReads::Of(s), .. } => f(s),
             WitnessPayload::ScalarOf { .. } => {}
             WitnessPayload::PassedIn(p) => p.place.as_one.iter_mut().for_each(|c| f(&mut c.span)),
@@ -1243,6 +1251,50 @@ pub enum WitnessPayload {
     /// arguments, and it is no witness at all where no call entered the
     /// callable. Kept at the END for bincode variant-index stability.
     Parameter(Box<Parameter>),
+    /// An arm that runs only where the lists its tests count have a length
+    /// they let through (`docs/adr/return-expr.md` §Counts). Read against
+    /// each list as it stands at its test; one still being solved decides
+    /// in the solver (`AuxOp::When`). Kept at the END for bincode
+    /// variant-index stability.
+    Counted(Box<CountedArm>),
+}
+
+/// A list a test counts, and the lengths one outcome of the test leaves it.
+pub type LengthTest = (WitnessAttachment, crate::model::file_analysis::Lengths);
+
+/// A `WitnessPayload::Counted` arm.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CountedArm {
+    /// Every test the arm runs under.
+    pub tests: Vec<LengthTest>,
+    pub arm: WitnessPayload,
+}
+
+/// What a value must be for what stands on it to hold (`AuxOp::When`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Holds {
+    /// It may be an object of the class.
+    Object(String),
+    /// It may be a list of a length these let through.
+    Length(crate::model::file_analysis::Lengths),
+}
+
+impl Holds {
+    pub fn guard(&self) -> crate::solver::graph::Guard {
+        use crate::solver::graph::Guard;
+        match self {
+            Holds::Object(class) => Guard::Object(class.clone()),
+            Holds::Length(lengths) => Guard::Length(*lengths),
+        }
+    }
+
+    /// `guard`, of a value nothing is left to solve in.
+    pub fn may_hold(&self, t: &crate::model::file_analysis::InferredType) -> bool {
+        match self {
+            Holds::Object(class) => t.receiver_arms().iter().any(|arm| arm.class_name() == Some(class)),
+            Holds::Length(lengths) => t.may_have_length(*lengths),
+        }
+    }
 }
 
 /// What a caller does with a call's value: Perl's context. Closed, and
