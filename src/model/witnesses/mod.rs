@@ -68,6 +68,9 @@ pub(crate) mod read_audit;
 #[derive(Debug, Default, Clone, Serialize)]
 pub struct WitnessBag {
     witnesses: Vec<Witness>,
+    /// The source its facts were read from, which its values' file-local
+    /// names are named in (`Local`). `None` for a bag read from none.
+    source: Option<SourceMark>,
     /// The code `WitnessPayload::Code` names the texts of.
     code: PluginCode,
     #[serde(skip)]
@@ -604,12 +607,14 @@ impl<'de> Deserialize<'de> for WitnessBag {
         #[derive(Deserialize)]
         struct WitnessBagOnDisk {
             witnesses: Vec<Witness>,
+            source: Option<SourceMark>,
             code: PluginCode,
         }
         let mut on_disk = WitnessBagOnDisk::deserialize(deserializer)?;
         on_disk.code.after_deserialize();
         let mut bag = WitnessBag {
             witnesses: on_disk.witnesses,
+            source: on_disk.source,
             code: on_disk.code,
             index: Default::default(),
             var_scopes: Default::default(),
@@ -646,6 +651,38 @@ impl WitnessBag {
             }
         }
         out
+    }
+
+    /// The empty bag of the file whose text is `source`.
+    pub fn of_source(source: &[u8]) -> Self {
+        WitnessBag { source: Some(SourceMark::of(source)), ..Default::default() }
+    }
+
+    /// `name`, one of this file's own, as a value holds it.
+    pub fn local<T>(&self, name: T) -> Option<Local<T>> {
+        debug_assert!(self.source.is_some(), "a value names a part of a file read from no source");
+        self.source.map(|file| Local::new(file, name))
+    }
+
+    /// What `held` names, where this is the file that wrote it.
+    pub fn here<T>(&self, held: Local<T>) -> Option<T> {
+        held.within(self.source?)
+    }
+
+    /// The return edge a value holding this file's sub `sub` carries.
+    pub fn held_sub(&self, sub: crate::model::file_analysis::SymbolId) -> Option<WitnessAttachment> {
+        self.local(sub).map(WitnessAttachment::HeldSub)
+    }
+
+    /// Where to ask what calling a code value returns, given its return
+    /// edge: `None` for a sub another file wrote, whose body is not here.
+    // TODO(held-sub-elsewhere): the index could hand back the file that
+    // wrote it, as it does for a lazy right side (`force_one`).
+    pub(crate) fn called(&self, edge: &WitnessAttachment) -> Option<WitnessAttachment> {
+        match edge {
+            WitnessAttachment::HeldSub(held) => self.here(*held).map(WitnessAttachment::Symbol),
+            edge => Some(edge.clone()),
+        }
     }
 
     /// This bag, its witnesses naming the texts of `code`.

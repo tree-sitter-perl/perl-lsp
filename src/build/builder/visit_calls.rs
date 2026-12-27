@@ -1362,7 +1362,7 @@ impl<'a> Builder<'a> {
                     (Some(prefix), tail) if !prefix.is_empty() => (prefix.to_string(), tail.to_string()),
                     _ => (at_package.clone(), source),
                 };
-                self.glob_aliases.push((alias, super::GlobSource::Named(pkg, sub)));
+                self.glob_aliases.push((alias, super::GlobSource::Named(pkg, sub, assign_node)));
             } else if let Some(written) = written {
                 self.glob_aliases.push((alias, super::GlobSource::Written(written)));
             }
