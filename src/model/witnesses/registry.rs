@@ -9184,7 +9184,16 @@ impl ReducerRegistry {
                 let target = bag.called(self.operand_type(bag, q, state, site, att)?.callable_return_edge()?)?;
                 // Invoking a method through a coderef passes its invocant as
                 // the first argument (`$cb->($obj, …)` for `\&Class::m`).
-                if recv.is_none() && matches!(target, WitnessAttachment::Member { aspect: crate::model::witnesses::MemberAspect::Returns, .. }) {
+                let named = match &target {
+                    WitnessAttachment::Member { aspect: crate::model::witnesses::MemberAspect::Returns, .. } => true,
+                    WitnessAttachment::Symbol(sub) => q.context.is_some_and(|ctx| {
+                        use crate::model::file_analysis::{SymKind, SymbolFlags};
+                        let sub = ctx.symbols.get(sub.0 as usize);
+                        sub.is_some_and(|s| matches!(s.kind, SymKind::Sub | SymKind::Method) && !s.flags.contains(SymbolFlags::ANONYMOUS))
+                    }),
+                    _ => false,
+                };
+                if recv.is_none() && named {
                     if let Some(first) = arg_types.take_first() {
                         recv = Some(first);
                         arity = arity.after_first();

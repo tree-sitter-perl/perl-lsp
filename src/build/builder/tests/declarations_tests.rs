@@ -175,3 +175,78 @@ fn a_redefinition_is_meant_where_its_warning_is_off() {
     let accessors = build_fa(&format!("package Cd;\nuse base 'DBIx::Class::Core';\n{COLUMN}{RELATION}"));
     assert!(accessors.subs_defined_again().is_empty());
 }
+
+const MADE: &str = "package Foo;\nsub new { my $c = shift; return bless { response => 1 }, $c }\npackage main;\n";
+
+/// What `var` is shown as at the start of the empty line `src` ends on.
+fn shown(src: &str, fa: &FileAnalysis, var: &str) -> String {
+    fa.inferred_type_via_bag(var, Point::new(src.lines().count(), 0)).as_ref().map_or_else(|| "-".into(), format_type_shape)
+}
+
+/// `\&x` taken before `x` is replaced is the sub it held then, so what
+/// wraps it calls that one and never itself.
+#[test]
+fn a_saved_sub_is_the_one_the_name_held_when_it_was_taken() {
+    for (src, gives) in [
+        ("my $o = \\&Foo::new;\n*Foo::new = sub { my $t = $o->(@_); return $t };\nmy $v = Foo->new;\n", "Foo"),
+        ("BEGIN {\n my $o = \\&Foo::new;\n *Foo::new = sub { my $t = $o->(@_); return $t };\n}\nmy $v = Foo->new;\n", "Foo"),
+        // Wrapped twice.
+        (
+            "my $o = \\&Foo::new; *Foo::new = sub { my $t = $o->(@_); return $t };\n\
+             my $p = \\&Foo::new; *Foo::new = sub { my $t = $p->(@_); return $t };\nmy $v = Foo->new;\n",
+            "Foo",
+        ),
+        // Its first argument is the object, as when the name is called.
+        ("my $o = \\&Foo::new;\n*Foo::new = sub { 1 };\nmy $v = $o->('Foo');\n", "Foo"),
+        ("*orig = \\&Foo::new;\n*Foo::new = sub { 1 };\nmy $v = orig('Foo');\n", "Foo"),
+        // Taken as the new sub's own argument.
+        ("sub same { return $_[0] }\n*Foo::new = same(\\&Foo::new);\nmy $o = \\&Foo::new;\nmy $v = $o->('Foo');\n", "Foo"),
+        // Taken after: the new one.
+        ("*Foo::new = sub { 1 };\nmy $o = \\&Foo::new;\nmy $v = $o->('Foo');\n", "Numeric"),
+        // A sub's body runs once the file has.
+        ("sub get { return \\&Foo::new }\n*Foo::new = sub { 1 };\nmy $v = get()->('Foo');\n", "Numeric"),
+        // Either may hold the name: nothing is certain.
+        ("*Foo::new = sub { 1 } if $ENV{A};\nmy $o = \\&Foo::new;\n*Foo::new = sub { [] };\nmy $v = $o->('Foo');\n", "-"),
+    ] {
+        let src = format!("{MADE}{src}");
+        assert_eq!(shown(&src, &build_fa(&src), "$v"), gives, "{src}");
+    }
+}
+
+/// A sub taken above the `sub` that declares it is that sub.
+#[test]
+fn a_sub_taken_before_it_is_declared_is_the_declared_one() {
+    let src = "BEGIN { *y1 = \\&x }\nmy $o = \\&x;\nsub x { 1 }\nmy $v = y1();\nmy $w = $o->();\n";
+    let fa = build_fa(src);
+    assert_eq!((shown(src, &fa, "$v").as_str(), shown(src, &fa, "$w").as_str()), ("Numeric", "Numeric"));
+}
+
+/// A call the file makes before it replaces the sub runs the first one, and
+/// is where go-to-definition lands.
+#[test]
+fn a_call_made_before_a_sub_is_replaced_runs_the_first() {
+    let src = "sub x { 1 }\nmy $u = x();\nmy $q = main::x();\nmy $o = \\&x;\n*x = sub { 'a' };\nmy $v = x();\nEND { our $e = x(); }\n";
+    let fa = build_fa(src);
+    assert_eq!(["$u", "$q", "$v"].map(|var| shown(src, &fa, var)), ["Numeric", "Numeric", "String"]);
+    let lands = |row, col| fa.find_definition(Point::new(row, col), None).map(|s| s.start.row);
+    assert_eq!([lands(1, 8), lands(2, 14), lands(3, 10), lands(5, 8), lands(6, 15)], [Some(0), Some(0), Some(0), Some(4), Some(4)]);
+}
+
+/// The sub replaced may be another file's: what was saved is then not this
+/// file's to say, and never the sub that replaced it.
+#[test]
+fn a_saved_sub_of_another_file_is_not_the_one_that_replaced_it() {
+    let idx = ModuleIndex::new_for_test();
+    let lib = build_fa("package Lib;\nuse Exporter 'import';\nour @EXPORT_OK = qw(conf);\nsub conf { return [] }\n1;\n");
+    idx.register_workspace_module("/tmp/declarations_replaced_lib.pm".into(), Arc::new(lib));
+    for (src, gives) in [
+        ("use Lib;\nmy $o = \\&Lib::conf;\n*Lib::conf = sub { 1 };\nmy $v = $o->();\n", "-"),
+        ("use Lib;\nmy $v = Lib::conf();\n*Lib::conf = sub { 1 };\n", "unknown"),
+        ("use Lib 'conf';\nmy $v = conf();\n*conf = sub { 1 };\n", "Sequence<>"),
+    ] {
+        let mut fa = build_fa(src);
+        fa.enrich_imported_types_with_keys(Some(&idx));
+        let t = fa.variable_type_whole("$v", crate::model::witnesses::ReadPoint::position(Point::new(src.lines().count(), 0)), Some(&idx));
+        assert_eq!(t.as_ref().map_or_else(|| "-".into(), format_type_shape), gives, "{src}");
+    }
+}

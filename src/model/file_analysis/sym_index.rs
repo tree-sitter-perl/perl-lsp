@@ -43,6 +43,11 @@ impl FileAnalysis {
         self.symbols.slots_of(name, cls).find(|s| self.slot_class_of(s).is_some())
     }
 
+    /// The sub of this file the free call `r` runs.
+    pub(super) fn called_here(&self, r: &Ref, index: Option<&dyn CrossFileLookup>) -> Option<SymbolId> {
+        r.held_sub().or_else(|| self.package_scoped_callable(r.unqualified_target_name(self.names()), self.call_package(r, index).as_deref()))
+    }
+
     /// The local callable a package-scoped `FunctionCall` targets: the
     /// Sub/Method whose `package` equals `resolved_package`, keyed by the
     /// call's unqualified tail (symbols are stored under the bare name).

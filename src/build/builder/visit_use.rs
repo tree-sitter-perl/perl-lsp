@@ -1626,6 +1626,14 @@ impl<'a> Builder<'a> {
         self.declared_callables(name, at).next().map(|s| s.id)
     }
 
+    /// What a call of `name` (as written) at `call` runs, once the file's
+    /// declarations are settled.
+    pub(super) fn called_sub_at(&self, name: &str, call: Node<'a>) -> super::HeldBy {
+        let (qualifier, bare) = crate::model::file_analysis::split_qualified(name, &crate::model::conventions::PERL_SPELLINGS);
+        let at = self.import_scope_at(call.start_position());
+        self.held_by(bare, qualifier.map_or_else(|| at.package(), qualifier_package), call)
+    }
+
     /// The subs of this file `name`, as written at `at`, may be.
     fn declared_callables(&self, name: &str, at: Point) -> crate::model::file_analysis::FoundSymbols<'_> {
         let (qualifier, bare) = crate::model::file_analysis::split_qualified(name, &crate::model::conventions::PERL_SPELLINGS);
