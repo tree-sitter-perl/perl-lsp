@@ -31,6 +31,10 @@ impl StringPattern {
         StringPattern(vec![Piece::Gap])
     }
 
+    pub fn pieces(&self) -> &[Piece] {
+        &self.0
+    }
+
     pub fn push(&mut self, piece: Piece) {
         match (self.0.last_mut(), piece) {
             (_, Piece::Text(t)) if t.is_empty() => {}
@@ -56,6 +60,11 @@ impl StringPattern {
             [Piece::Text(t)] => Some(t),
             _ => None,
         }
+    }
+
+    /// Whether the source fixes any of it.
+    pub fn fixes_text(&self) -> bool {
+        self.0.iter().any(|p| matches!(p, Piece::Text(_)))
     }
 
     /// Whether it narrows down a file: some letter or digit of a file or

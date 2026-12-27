@@ -2212,8 +2212,8 @@ fn query_paths_never_canonicalize() {
     let files = layer_files(&[Layer::Util, Layer::Solver, Layer::Model, Layer::Cst, Layer::Build, Layer::Index, Layer::Lsp]);
     let seen = count_lines(&files, &|l| l.contains("CanonicalPath::from_stored("));
     let allow: &[(&str, usize, &str)] = &[
-        ("index/module_index/lookup.rs", 4, "ref-row retrieval hands back the paths registration shredded the rows under; \
-          the included-by and module-member edges hold registered paths"),
+        ("index/module_index/lookup.rs", 5, "ref-row retrieval hands back the paths registration shredded the rows under; \
+          the included-by and module-member edges and the package fill hold registered paths"),
         ("index/resolve/definitions.rs", 1, "an include target is the canonical spelling the build minted"),
         ("model/witnesses/registry.rs", 1, "a right side names the file whose bag laid it by the path that file is registered under"),
     ];
@@ -2235,7 +2235,8 @@ fn file_roles_are_read_from_the_record() {
     let seen = count_lines(&files, &|l| l.contains("role_of(") || l.contains(".file_role("));
     let allow: &[(&str, usize, &str)] = &[
         ("index/module_index/file_records.rs", 1, "the accessor"),
-        ("index/module_index/lookup.rs", 1, "`CrossFileLookup::file_role` for the index"),
+        ("index/module_index/lookup.rs", 3, "`CrossFileLookup::file_role` for the index; `program_of` relates the \
+          project's files only"),
         ("model/file_analysis/cross_file.rs", 1, "`ScopedLookup` delegates to the index it scopes"),
         ("model/witnesses/index_reads.rs", 1, "`IndexReads` delegates to the index it reads through"),
         ("index/module_index/index_core.rs", 4, "the name slot ranks a workspace candidate first (`derive_slot`, \

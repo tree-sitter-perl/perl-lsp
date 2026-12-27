@@ -528,8 +528,10 @@ impl ModuleIndex {
         // Path-keyed registry next: the relational retrieval resolves
         // candidate paths through `cached_by_path`, and packageless files
         // (Mojolicious::Lite entrypoints) exist ONLY here.
-        self.core.all_files.insert(cached.path.clone(), cached.clone());
-        // A whole copy: the feed inside the adoption records its name list.
+        self.core.all_files.insert(cached.clone(), crate::model::file_analysis::FileRole::Workspace);
+        // Read here, not by the feed inside the adoption: a file with no
+        // `package` line is fed under no name and still fills `main`.
+        self.core.edges.record_whole(&cached.path, &analysis);
         self.adopt_workspace_candidate(cached, names, prev);
         sd
     }
@@ -1250,12 +1252,9 @@ impl ModuleIndex {
         fa: &FileAnalysis,
         surface: &crate::model::surface::Surface,
     ) -> Vec<(String, bool)> {
-        let names = package_names(fa);
-        if !names.is_empty() {
-            let canon = crate::util::canonical_path::CanonicalPath::resolve(path).into_path_buf();
-            self.core.edges.record_names(&canon, fa, surface);
-        }
-        names
+        let canon = crate::util::canonical_path::CanonicalPath::resolve(path).into_path_buf();
+        self.core.edges.record_names(&canon, fa, surface);
+        package_names(fa)
     }
 
     /// The residency half: the path-keyed registry + the cache slot. For a
@@ -1276,7 +1275,7 @@ impl ModuleIndex {
         self.bump_registration_gen(&path);
         let cached = Arc::new(CachedModule::new(path, arc));
         let prev = self.core.claim_for_workspace(&cached.path, &cached.analysis, names.clone());
-        self.core.all_files.insert(cached.path.clone(), cached.clone());
+        self.core.all_files.insert(cached.clone(), crate::model::file_analysis::FileRole::Workspace);
         self.adopt_workspace_candidate(cached, names, prev);
     }
 
@@ -1785,7 +1784,7 @@ impl ModuleIndex {
         self.core.claim_for_workspace(&cached.path, &analysis, feed.to_vec());
         // Unconditional: even a file declaring nothing registrable (an
         // include-only shim) must be reachable by whole-project sweeps.
-        self.core.all_files.insert(cached.path.clone(), cached.clone());
+        self.core.all_files.insert(cached.clone(), crate::model::file_analysis::FileRole::Workspace);
         for (name, is_class) in feed {
             let sym_name = name;
             let incoming_is_class = *is_class;
