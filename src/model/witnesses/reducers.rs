@@ -831,6 +831,15 @@ impl CallArgs {
         }
     }
 
+    /// These, passed on to a callable that stands in for the one they
+    /// entered: it binds them as it is entered itself.
+    pub(super) fn passed_on(self) -> CallArgs {
+        match self.0 {
+            Frame::Bound(types, _) => CallArgs(Frame::Passed(types)),
+            frame => CallArgs(frame),
+        }
+    }
+
     /// Were these passed to the callable `sid` of `bag`?
     pub(super) fn binds(&self, bag: &WitnessBag, sid: crate::model::file_analysis::SymbolId) -> bool {
         matches!(&self.0, Frame::Bound(_, at) if *at == (sid, bag.id()))
@@ -950,18 +959,23 @@ pub struct BagContext<'a> {
     /// The bag's file's templates and spellings: where a member access on
     /// an instance looks (`ClassTable`).
     pub pack: &'a crate::model::file_analysis::PackFacts,
-    /// What the bag's file imports: a class's import runs before the method
-    /// it inherits.
+    /// The bag's file's `use` lines: what a bare call written in it names, and
+    /// the import a class runs before the method it inherits.
     pub imports: &'a crate::model::file_analysis::ImportTable,
     /// The index, reachable only through a handle that records each
     /// question as an exit (`IndexReads`).
     pub index: super::IndexReads<'a>,
     pub package_parents: &'a dyn crate::model::file_analysis::LocalParents,
-    /// Manifest-declared app-surface consumer classes — threaded so the
-    /// `Member` inheritance walk injects the synthetic surface
-    /// parent via `parents_of`, matching the FA-side ancestor walks.
-    /// Empty for in-file callers that don't carry consumer state.
-    pub app_surface_consumers: &'a [String],
+    /// The rails plugins declare, so the `Member` inheritance walk reaches
+    /// them via `parents_of`, matching the FA-side ancestor walks. Empty for
+    /// in-file callers that carry none.
+    pub rails: &'a [crate::model::file_analysis::Rail],
+    /// The plugins' code the bag's facts are written as
+    /// (`WitnessPayload::Code`).
+    pub plugin_code: &'a crate::model::file_analysis::PluginCode,
+    /// For code that stands in another file: that file, which answers what
+    /// is asked of a class or its members.
+    pub stands_in: Option<(&'a super::WitnessBag, &'a BagContext<'a>)>,
     /// The bag's language's subsumption rules (`conventions::lattice_for`): which
     /// cross-family types its joins fold into one another.
     pub lattice: &'a crate::model::file_analysis::LatticeRules,
@@ -971,6 +985,28 @@ pub struct BagContext<'a> {
     /// The bag's language's iteration protocol (`LanguageConventions::iteration`):
     /// what a loop over a class value binds.
     pub iteration: &'a crate::model::conventions::IterationProtocol,
+}
+
+impl BagContext<'_> {
+    /// The package that declares what `package` calls `name`, and the name it
+    /// has there: brought by a `use` in this file, else declared or brought by
+    /// another file of the package. `None` when nothing says.
+    pub(crate) fn declarer_of(&self, package: &str, name: &str) -> Option<(String, String)> {
+        use crate::model::file_analysis::{declaring_package, ImportScope};
+        let idx = self.index.lookup()?;
+        let own = self.imports.in_scope(ImportScope::in_package(package)).rev().find_map(|import| import.shared(name, idx));
+        let from = own.or_else(|| {
+            // A script's `main` is its own program's, which an index asked
+            // for no file in particular can't tell apart.
+            let named = package != crate::model::conventions::PERL_ROOT_PACKAGE;
+            if named && !idx.declaring_files(package, name).is_empty() {
+                return Some(crate::model::file_analysis::SharedImport { module: package.to_string(), remote: name.to_string(), keyword: false });
+            }
+            idx.imported_elsewhere(package, name)
+        })?;
+        let owner = declaring_package(idx, &from.module, &from.remote).unwrap_or(from.module);
+        Some((owner, from.remote))
+    }
 }
 
 /// A deferred question is decided by the same isa graph and index a join

@@ -52,6 +52,7 @@ checks! {
     UnknownHashKey = "unknown-hash-key",
     MissingDeclaration = "missing-declaration",
     SubDefinedAgain = "sub-defined-again",
+    ModuleNotInstalled = "module-not-installed",
     ResolvedByWidening = "resolved-by-widening",
     ReadonlyWrite = "readonly-write",
     ListInPairs = "list-in-pairs",

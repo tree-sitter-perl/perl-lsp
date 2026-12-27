@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::*;
+use crate::model::graph::{EdgeKindMask, GraphView, Node, WalkControl};
 use crate::model::witnesses::{
     Callee, Lookup, tags, ProjectionStep, ReadPoint, Reads, RefRep, ReducedValue, ReducerQuery, ReducerRegistry, UndefAtUse,
     UseNeeds, WitnessAttachment, WitnessPayload,
@@ -110,11 +111,12 @@ impl FileAnalysis {
         let mut out = Vec::new();
         for class in classes {
             let mut above: Vec<String> = Vec::new();
-            self.for_each_ancestor_class(class, idx, |c| {
-                if c != class && c != APP_SURFACE_CLASS && !above.iter().any(|a| a == c) {
-                    above.push(c.to_string());
+            // Inheritance alone: a rail is no parent, and has no code of its own.
+            GraphView::new(self, idx).walk(Node::Class(class.clone()), EdgeKindMask::INHERITS, &mut |n| {
+                if let Node::Class(c) = n {
+                    above.push(c.clone());
                 }
-                std::ops::ControlFlow::Continue(())
+                WalkControl::Continue
             });
             let mut definer = |on: &str, method: &str| {
                 defined_by

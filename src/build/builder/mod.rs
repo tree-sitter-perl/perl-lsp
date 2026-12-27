@@ -8,7 +8,7 @@ use std::sync::Arc;
 use tree_sitter::{Node, Point, Tree};
 
 pub(super) use crate::cst::{Field, Kind, NodeExt};
-use crate::cst::{fq_tail_span, node_to_span};
+use crate::cst::{fq_tail_span, node_to_span, Choices, KnownText};
 use crate::model::file_analysis::*;
 use crate::model::witnesses::{RefIdx, ScalarUse, StatedType};
 
@@ -89,6 +89,10 @@ use arity::*;
 mod infra;
 mod plugin_emit;
 mod callback_contracts;
+mod plugin_code;
+pub(crate) use plugin_code::reads_as_sub_body;
+#[cfg(test)]
+mod plugin_code_tests;
 pub(crate) mod walk;
 use walk::WalkTask;
 mod visit_decl;
@@ -101,7 +105,10 @@ mod visit_bless;
 mod extract;
 mod fold;
 mod consts;
+mod name_lists;
+mod string_eval;
 mod prototypes;
+pub(crate) use prototypes::stub_subs;
 mod docs;
 
 /// A `MethodCall` ref's call site, minted where the walk emits the ref: the
@@ -134,6 +141,7 @@ struct CallSite<'a> {
     /// expects a flat positional list; nested wrappers want unwrapping
     /// at the call site, not in the arg-walker.
     args: Option<Node<'a>>,
+    receiver: Option<Node<'a>>,
 }
 
 /// Every call site the walk minted, as facts on the main tree.
@@ -158,16 +166,6 @@ struct PluginReceiver {
     span: Option<Span>,
     /// The class the plugin named.
     class: Option<String>,
-}
-
-/// A plugin's `VarHolds`: `variable`, in the innermost scope holding `at`,
-/// holds the value of the expression at `value`. Resolved once every scope
-/// exists (plugin dispatch runs before a call's arguments are walked).
-struct DeferredVarHolds {
-    variable: String,
-    at: Span,
-    value: Span,
-    plugin_id: String,
 }
 
 /// A named sub of a package, whose first argument is its invocant if it is
@@ -284,7 +282,8 @@ struct Builder<'a> {
     /// reparse adds at zero width).
     owner_scope: std::collections::HashMap<SymbolId, (ScopeId, Node<'a>)>,
     refs: Table<Ref>,
-    deferred_var_holds: Vec<DeferredVarHolds>,
+    /// What the plugins say of the file as code (`WitnessPayload::Code`).
+    plugin_code: plugin_code::CodeTexts,
     /// Plugin `callback_contracts()`, by the name of the callable each
     /// addresses, with the plugin stating it.
     callback_contracts: std::collections::HashMap<String, Vec<(String, plugin::CallbackContract)>>,
@@ -378,13 +377,6 @@ struct Builder<'a> {
     /// into the constant table when `imports` is extracted, so it's empty
     /// for every such line. Without the span the second statement would
     /// short-circuit and its symbol never register.
-    ///
-    /// `imports` lives in the key because the synthetic shape carries
-    /// `args` and `imports` as separate fields, and real `use Foo qw(a)`
-    /// vs `use Foo qw(b)` is two distinct pieces of work. Without
-    /// `imports` here, `SyntheticUse { args: [], imports: ["a"] }` and
-    /// `SyntheticUse { args: [], imports: ["b"] }` would collide on the
-    /// args-only key and silently drop the second emission.
     use_dedup: std::collections::HashSet<(Span, Option<String>, String, Vec<String>, Vec<String>)>,
     /// (span_start, span_end, dispatcher, target_name) of DispatchCall refs
     /// already emitted. Two plugins can legitimately both claim a dispatch
@@ -431,6 +423,11 @@ struct Builder<'a> {
     /// expansion in `ExportSurface`; `:DEFAULT` is synthesized there from
     /// `export`, so it is not stored here.
     export_tags: std::collections::HashMap<String, Vec<String>>,
+    /// Tags that take one of the package's own lists, whatever it ends up
+    /// holding (`all => \@EXPORT_OK`).
+    export_tag_lists: Vec<(String, name_lists::ExportList)>,
+    /// Every write to an export variable, with the package it is made in.
+    export_writes: Vec<(Option<String>, name_lists::ExportWrite<'a>)>,
     /// Re-export edges minted during the walk: module names whose export
     /// surface this module folds into its own (static `@Other::EXPORT` splice,
     /// loop-push over a resolvable module list, declarative `also => [...]`).
@@ -440,6 +437,14 @@ struct Builder<'a> {
     /// `use lib` arguments, as written. Flushed into
     /// `FileAnalysis.lib_roots` — the per-asker half of module visibility.
     lib_roots: Vec<String>,
+    /// Flushed into `FileAnalysis.file_loads`.
+    file_loads: Vec<crate::model::file_analysis::FileLoad>,
+    /// Flushed into `FileAnalysis.computed_subs`.
+    computed_subs: Vec<crate::model::file_analysis::ComputedSub>,
+    /// Flushed into `FileAnalysis.unread_exports`.
+    unread_exports: crate::model::file_analysis::UnreadExports,
+    /// Settled into `FileAnalysis.name_guards` (`settle_name_guards`).
+    name_guards: Vec<narrowing::PendingNameGuard>,
     /// Plugin-declared namespaces collected during the walk via
     /// `EmitAction::PluginNamespace`. Flushed into the final
     /// `FileAnalysis.plugin.namespaces`.
@@ -537,14 +542,13 @@ struct Builder<'a> {
     /// Plugin `meta_methods()` manifest union, flattened once at build.
     meta_methods: Vec<String>,
 
-    /// Plugin `app_surface_consumers()` manifest union, flattened once.
-    /// Threaded into `BagContext` so the build-time `Member`
-    /// inheritance walk injects the synthetic app-surface parent the same
-    /// way the query-time walks do (`file_analysis::parents_of`).
-    app_surface_consumers: Vec<String>,
+    /// Plugin `rails()` manifest union, flattened once.
+    rails: Vec<crate::model::file_analysis::Rail>,
     /// Plugin `param_types()` manifest, grouped by method name. At a matching
     /// sub declaration in a role-doer, the named param gets a typed TC.
     param_type_manifest: std::collections::HashMap<String, Vec<plugin::ParamType>>,
+    /// The parameters loaders hand a config to, by method name.
+    config_slots: std::collections::HashMap<String, Vec<crate::model::file_analysis::ConfigSlot>>,
 
     /// Caller-side loader facts (`plugin 'X', {...}`) — flushed into
     /// `FileAnalysis.plugin.loads`.
