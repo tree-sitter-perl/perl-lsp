@@ -1176,16 +1176,42 @@ pub struct RefTagFunction {
     pub tag: crate::model::file_analysis::RefTagFn,
 }
 
-/// The prototype a module gives subs it generates at import, where no
-/// declaration in source states it (Type::Library builds `sub ArrayRef (;$)`
-/// for each constraint). `prototype` is the text between the parentheses.
-/// A file that `use`s `module` parses a parenless call of one of `names`
-/// by it, unless the file declares a sub of that name itself.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct ModulePrototypes {
-    pub module: String,
+/// What a module's own source leaves unsaid, written as its source would say
+/// it: `package Types::Standard; sub ArrayRef(;$);` for a sub built at
+/// import, or one written in C. A file that `use`s the module parses a
+/// parenless call of the sub by its prototype, unless it declares a sub of
+/// that name itself; a call by the sub's full name needs no `use`. Text that says anything else never becomes a stub, so a
+/// plugin that writes it is refused where it is decoded.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Stub {
+    text: String,
+    subs: Vec<StubSub>,
+}
+
+/// A sub a stub declares. `prototype` is the text between the parentheses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StubSub {
+    pub package: String,
+    pub name: String,
+    /// `package::name`, as a call from any file may spell it.
+    pub full_name: String,
     pub prototype: String,
-    pub names: Vec<String>,
+}
+
+impl TryFrom<String> for Stub {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Stub, String> {
+        let subs = crate::build::builder::stub_subs(&text)?;
+        Ok(Stub { text, subs })
+    }
+}
+
+impl From<Stub> for String {
+    fn from(stub: Stub) -> String {
+        stub.text
+    }
 }
 
 /// A spelling of a type library's check functions: Type::Library gives every
@@ -1769,9 +1795,8 @@ pub trait FrameworkPlugin: Send + Sync {
         &[]
     }
 
-    /// Prototypes of subs a module generates at import — see
-    /// [`ModulePrototypes`]. Default empty.
-    fn prototypes(&self) -> &[ModulePrototypes] {
+    /// What modules' own sources leave unsaid — see [`Stub`]. Default empty.
+    fn stubs(&self) -> &[Stub] {
         &[]
     }
 
@@ -2284,9 +2309,9 @@ impl PluginRegistry {
             .flat_map(|p| p.framework_mode_makers().iter())
     }
 
-    /// Every module's generated-sub prototypes across the registry.
-    pub fn prototypes<'a>(&'a self) -> impl Iterator<Item = &'a ModulePrototypes> + 'a {
-        self.plugins.iter().flat_map(|p| p.prototypes().iter())
+    /// Every sub a stub declares, across the registry.
+    pub fn stub_subs(&self) -> impl Iterator<Item = &StubSub> {
+        self.plugins.iter().flat_map(|p| p.stubs()).flat_map(|s| &s.subs)
     }
 
     /// Union of ref-tag functions across the registry.

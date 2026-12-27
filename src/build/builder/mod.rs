@@ -106,6 +106,7 @@ mod extract;
 mod fold;
 mod consts;
 mod prototypes;
+pub(crate) use prototypes::stub_subs;
 mod docs;
 
 /// A `MethodCall` ref's call site, minted where the walk emits the ref: the

@@ -226,12 +226,16 @@ Members today:
   isa path projects the inner onto the accessor. Arity lives in the fold, not
   the core, so a constructor can take 0/1/N params. (`frameworks/type-tiny.rhai`:
   `InstanceOf`/`ConsumerOf`.)
-- **`prototypes()` → `[ModulePrototypes]`** — the prototype of subs a module
-  generates at import, which no source declares (Type::Library's
-  `sub ArrayRef (;$)`). The reparse phase reads it before the walk: in a file
-  that `use`s the module, a parenless call of a listed name parses by the
-  prototype unless the file declares a sub of that name
-  (`docs/adr/reparse-stratification.md`).
+- **`stubs()` → `[Stub]`** — what a module's own source leaves unsaid,
+  written as that source would say it: `package Types::Standard;
+  sub ArrayRef(;$);` for the subs Type::Library builds at import, or for
+  Scalar::Util's, written in C. The reparse phase reads the prototypes before
+  the walk: in a file that `use`s the module, a parenless call of the sub
+  parses by its prototype unless the file declares a sub of that name
+  (`docs/adr/reparse-stratification.md`). A stub holds `package NAME;` and
+  `sub NAME(PROTOTYPE);` and nothing else today: a body, an export list or a
+  plain `sub name;` refuses the plugin, so that each can gain its meaning
+  later without changing what a loaded plugin says.
 - **`param_types()` → `[ParamType]`** — type the parameter of a sub the
   framework calls because a class declares it (`$app` in `sub run_upgrade
   ($self, $app)` for a doer of `GenericCo::Upgrade::OneTime`). A manifest (not

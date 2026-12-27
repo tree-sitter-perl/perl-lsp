@@ -340,13 +340,25 @@ fn types_common_numeric_exports() {
 // Type::Library generates each constraint as `sub X (;$)`: a parenless
 // `ArrayRef[Str], default => …` stops at its one argument, and the options
 // after it stay the caller's. Type::Utils' `where { @$_ }` holds a block.
-fn prototypes() {
+fn stubs() {
     [
-        #{ "module": "Types::Standard", prototype: ";$", names: types_standard_bases() },
-        #{ "module": "Types::Common::String", prototype: ";$", names: types_common_string_bases() },
-        #{ "module": "Types::Common::Numeric", prototype: ";$", names: types_common_numeric_bases() },
-        #{ "module": "Type::Utils", prototype: "&;@", names: ["where", "message", "inline_as", "via"] },
+        library("Types::Standard", types_standard_bases()),
+        library("Types::Common::String", types_common_string_bases()),
+        library("Types::Common::Numeric", types_common_numeric_bases()),
+        `
+            package Type::Utils;
+            sub where(&;@);
+            sub message(&;@);
+            sub inline_as(&;@);
+            sub via(&;@);
+        `,
     ]
+}
+
+fn library(name, constraints) {
+    let text = `package ${name};`;
+    for c in constraints { text += ` sub ${c}(;$);`; }
+    text
 }
 
 // Type::Library gives every constraint X it declares the companions

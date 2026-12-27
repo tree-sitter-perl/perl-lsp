@@ -453,7 +453,7 @@ const PERL_HOOKS: &[&str] = &[
     "patterns", "on_match", "on_use", "on_signature_help", "on_completion",
     "overrides", "dispatch_verbs", "load_verbs", "param_types",
     "type_constraint_names", "type_constraint_inner", "rails",
-    "role_makers", "framework_mode_makers", "ref_tag_functions", "prototypes",
+    "role_makers", "framework_mode_makers", "ref_tag_functions", "stubs",
     "type_check_functions", "type_check_methods", "constraint_libraries",
     "column_keyed_verbs", "input_keys", "callback_contracts", "meta_methods",
     "topic_route_dsl",
@@ -484,7 +484,7 @@ pub struct RhaiPlugin {
     type_constraint_names: Vec<String>,
     rails: Vec<crate::model::file_analysis::Rail>,
     role_makers: Vec<String>,
-    prototypes: Vec<crate::build::plugin::ModulePrototypes>,
+    stubs: Vec<crate::build::plugin::Stub>,
     framework_mode_makers: Vec<FrameworkModeMaker>,
     ref_tag_functions: Vec<RefTagFunction>,
     type_check_functions: Vec<TypeCheckFunction>,
@@ -565,8 +565,8 @@ impl RhaiPlugin {
             read_manifest_list(&engine, &ast, &signatures, &id, "framework_mode_makers")?;
         let ref_tag_functions: Vec<RefTagFunction> =
             read_manifest_list(&engine, &ast, &signatures, &id, "ref_tag_functions")?;
-        let prototypes: Vec<crate::build::plugin::ModulePrototypes> =
-            read_manifest_list(&engine, &ast, &signatures, &id, "prototypes")?;
+        let stubs: Vec<crate::build::plugin::Stub> =
+            read_manifest_list(&engine, &ast, &signatures, &id, "stubs")?;
         let type_check_functions: Vec<TypeCheckFunction> =
             read_manifest_list(&engine, &ast, &signatures, &id, "type_check_functions")?;
         let type_check_methods: Vec<TypeCheckMethod> =
@@ -637,7 +637,7 @@ impl RhaiPlugin {
             type_constraint_names,
             rails,
             role_makers,
-            prototypes,
+            stubs,
             framework_mode_makers,
             ref_tag_functions,
             type_check_functions,
@@ -763,8 +763,8 @@ impl FrameworkPlugin for RhaiPlugin {
         &self.role_makers
     }
 
-    fn prototypes(&self) -> &[crate::build::plugin::ModulePrototypes] {
-        &self.prototypes
+    fn stubs(&self) -> &[crate::build::plugin::Stub] {
+        &self.stubs
     }
 
     fn framework_mode_makers(&self) -> &[FrameworkModeMaker] {

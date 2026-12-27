@@ -352,10 +352,10 @@ pub name: String,
 pub tag: crate::model::file_analysis::RefTagFn,
 }
 
-pub struct ModulePrototypes {
-pub module: String,
-pub prototype: String,
-pub names: Vec<String>,
+#[serde(try_from = "String", into = "String")]
+pub struct Stub {
+text: String,
+subs: Vec<StubSub>,
 }
 
 pub struct TypeCheckFunction {
