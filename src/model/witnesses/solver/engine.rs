@@ -2400,14 +2400,9 @@ impl SysKey {
 }
 
 /// A write on a value no unknown names, laid by the solver's write
-/// (`graph.rs` `write_one`): the one write, so the registry and the solver
-/// never spell one write two ways. `None` where either side holds a name
-/// (the solver takes it as an aux term) or has no spelling.
-// TODO(list-join-spelling): a splice onto an exact list joins differently on
-// the two sides: `unshift @paths, @$extra` onto `qw(...)` (6 entries) is a
-// union of two exact lists here and a layout `[1, 6]` in the registry's
-// join, so the two answers are incomparable. Rule: one list join, the
-// solver's. Owner: the solver port thread.
+/// (`graph.rs` `write_one`), the only one there is. `Closed::Declined` where
+/// either side holds a name (the solver takes it as an aux term) or has no
+/// spelling.
 pub fn write_closed(
     base: &InferredType,
     hops: &[crate::model::file_analysis::WriteKey],
@@ -2504,9 +2499,10 @@ pub enum Closed {
     /// their spelling, `opaque_text`). A lazy right side is an opaque atom
     /// to the solver, and a write into one reads it open (`lazy_opened`),
     /// so the write is exact only once each is typed: the registry types
-    /// them and writes again (`registry::typed_for_write`).
+    /// them and writes again (`extend_in_place_typing`).
     Lazy(Vec<String>),
-    /// The registry's rule lays it.
+    /// A value past what the store holds or prints: the write lands on it
+    /// untold (`mutation_extension::extend_in_place_typing`).
     Declined,
 }
 
@@ -2535,18 +2531,15 @@ pub fn opened_closed(base: &InferredType, by: &Escapes, order: &dyn crate::model
 /// `write_closed`'s write, laid by the solver.
 fn lay_closed(base: &InferredType, value: Option<&InferredType>, hops: &[crate::model::file_analysis::WriteKey], replaces: bool, rules: LangRules) -> Closed {
     let path = write_path(hops, replaces);
-    // The write widens nothing: the joins its answer meets do. A print the
-    // budget cuts would lose what the registry holds whole, so that write
-    // stays the registry's.
+    // The write widens nothing: the joins its answer meets do.
     use crate::model::file_analysis::printed_size;
     use crate::solver::value::store::{charge, ValueStores, Written};
     let cfg = crate::solver::graph::SolveConfig { width_cap: usize::MAX, rules, ..crate::solver::graph::SolveConfig::new(&crate::model::file_analysis::SOLVER_RULES) };
     let mut looks_into = Vec::new();
     let out = crate::solver::value::focus::written(base, path, value, cfg.rules.list_into_map, &mut |base, path, value| {
-        // The solver holds a value as a tree, so a value the registry holds
-        // shared (literals each holding the one before twice) unfolds as 2^n on
-        // the way in and again on the way out; past a bound that write stays the
-        // registry's.
+        // The solver holds a value as a tree, so a value held shared here
+        // (literals each holding the one before twice) unfolds as 2^n on the
+        // way in and again on the way out; past a bound the write is declined.
         // TODO(shared-print): take and print shared lists as the wire's `Ref`s
         // so a shared value is one node. Owner: the solver port thread.
         let size = printed_size(base).saturating_add(value.map_or(0, printed_size));
@@ -2554,7 +2547,10 @@ fn lay_closed(base: &InferredType, value: Option<&InferredType>, hops: &[crate::
             crate::util::ghost_stats::count("extend.native_too_big");
             return None;
         }
-        let budget = size + path.len() + crate::solver::graph::PRINT_BUDGET;
+        // A write under a computed key lands on every key there is, so the
+        // answer holds the value as many times as the hash has keys: it is
+        // told up to what a question may hold.
+        let budget = size + path.len() + WRITE_SIZE_BOUND;
         let written = crate::model::witnesses::registry::with_scope_held(|stores: &mut ValueStores<crate::model::file_analysis::EngineKinds>| stores.with(cfg.clone(), |store| store.write(base, path.to_vec(), value, budget)));
         let out = match written {
             Written::Value(v) => v,
@@ -2578,8 +2574,8 @@ fn lay_closed(base: &InferredType, value: Option<&InferredType>, hops: &[crate::
     }
 }
 
-/// Type nodes (`printed_size`) a closed write may take in
-/// (`write_closed`).
+/// Type nodes (`printed_size`) a closed write may take in, and may add to
+/// what it took in (`write_closed`).
 const WRITE_SIZE_BOUND: usize = 1 << 14;
 
 /// The least solution of the frames' equations, per frame name, as engine

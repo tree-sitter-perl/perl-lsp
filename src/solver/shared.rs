@@ -74,15 +74,11 @@ impl Once64 {
 }
 
 /// Values made of a [`SharedList`] once, as each is a function of the
-/// list and of what its maker asked the class order: a stored value is
-/// opened, and a list's elements joined, by every read of it, and a copy per
-/// read held one literal once per reader (a 4,300-key package hash whose
-/// every key reads it took 8 GB). A kept value carries the order's answers
+/// list and of what its maker asked the class order: a list's elements are
+/// joined by every read of it. A kept value carries the order's answers
 /// it was made from ([`OrderLog`]) and serves only an order that gives them
 /// again, as the same allocation may be read under another order.
 struct ListMemo<T: HoldsShared> {
-    /// The list as an escape leaves it ([`Shared::opened_once`]).
-    opened: std::sync::OnceLock<Kept<Opened<T>>>,
     /// Any one of its items, joined ([`Shared::joined_once`]).
     joined: std::sync::OnceLock<Kept<Option<T::Joined>>>,
     /// What each of its items holds already ([`Shared::met_once`]).
@@ -97,20 +93,13 @@ struct Kept<V> {
     answers: Answers,
 }
 
-/// What [`Shared::opened_once`] made of a list: the layout it was opened
-/// under, and the list it became (`None`: opening changed nothing).
-struct Opened<T: HoldsShared> {
-    layout: u64,
-    list: Option<Shared<T>>,
-}
-
 impl<T: HoldsShared> SharedList<T> {
     fn fresh(items: Vec<T>) -> Self {
         SharedList { items, facts: std::sync::atomic::AtomicU32::new(0), digest: Once64::default(), printed: Once64::default(), under: Once64::default(), memo: std::sync::OnceLock::new() }
     }
 
     fn memo(&self) -> &ListMemo<T> {
-        self.memo.get_or_init(|| Box::new(ListMemo { opened: std::sync::OnceLock::new(), joined: std::sync::OnceLock::new(), met: Default::default(), passes: std::sync::OnceLock::new() }))
+        self.memo.get_or_init(|| Box::new(ListMemo { joined: std::sync::OnceLock::new(), met: Default::default(), passes: std::sync::OnceLock::new() }))
     }
 }
 
@@ -334,25 +323,6 @@ impl<T: HoldsShared> Shared<T> {
 }
 
 impl<T: Clone + HoldsShared> Shared<T> {
-    /// This list as an escape leaves it, under `layout` (what besides the
-    /// items the opening reads: a list's group bounds) and `order`. `open`
-    /// answers the opened items, or `None` when opening changes nothing.
-    /// Kept on the list ([`ListMemo`]), so every holder of the allocation
-    /// opens to one allocation too.
-    pub fn opened_once(&self, layout: u64, order: &dyn TypeOrder, open: impl FnOnce(&[T], &dyn TypeOrder) -> Option<Vec<T>>) -> Option<Shared<T>> {
-        let kept = self.0.memo.get().and_then(|m| m.opened.get());
-        if let Some(done) = kept.filter(|k| k.value.layout == layout && k.answers.hold_under(order)) {
-            crate::util::ghost_stats::count("list_memo.opened.hit");
-            return done.value.list.clone();
-        }
-        let log = OrderLog::new(order);
-        let list = open(&self.0.items, &log).map(Shared::new);
-        if let (None, Some(answers)) = (kept, log.answers()) {
-            let _ = self.0.memo().opened.set(Kept { value: Opened { layout, list: list.clone() }, answers });
-        }
-        list
-    }
-
     /// Each of this list's items met by `with`, as `meet` meets them: `None`
     /// where one cannot be. What a list has met is kept on the list it became
     /// ([`ListMemo`]), and met again it is that list: a hash many writes grow

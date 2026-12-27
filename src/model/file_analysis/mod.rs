@@ -48,7 +48,7 @@ pub type KTerm = crate::solver::value::lower::KTerm<EngineKinds>;
 pub type Keyer<'a> = crate::solver::value::lower::Keyer<'a, EngineKinds>;
 pub type Lower<'s> = crate::solver::value::lower::Lower<'s, EngineKinds>;
 pub type DefNameOf<'a> = crate::solver::value::readback::DefNameOf<'a, EngineKinds>;
-pub use recursion::{asked_unsolved, asked_unsolved_at, close_pass, close_passes, pass_ends, round_begins, round_opaque, DeclSite, DefName, Naming, RecName, Recursion};
+pub use recursion::{asked_unsolved_at, close_pass, close_passes, pass_ends, round_begins, round_opaque, DeclSite, DefName, Naming, RecName, Recursion};
 pub use top::Top;
 pub use types::*;
 pub use crate::solver::order::{Ancestry, Subsumption, TypeOrder, Unordered};

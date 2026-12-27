@@ -298,7 +298,7 @@ Every part write is a delta on its place (`WitnessPayload::Extend`,
 (`Shift`, `Pop`), on a named array, the array a scalar refers to (`@$r`),
 or the one an element holds (`@{ $h->{k} }`, `$h->{k}->@*`), which the
 edit writes below. What a delta does to the list it lands on
-(`extend_in_place`):
+(the solver's `write_one`):
 
 - an append extends an exact list (the values measured, as a list reads
   them) and joins into the rest of one that has one;

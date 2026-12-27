@@ -3472,6 +3472,19 @@ impl QueryState {
         self.value_settled(result, class_order(q)).unwrap_or_else(|| no_answer(q))
     }
 
+    /// `t`, held while other questions were asked, with each name it holds
+    /// that was settled since read as its value: a write or a join on it is
+    /// of what it names, and nothing solves a name that is closed.
+    fn settle_in_hand(&self, t: &mut InferredType, order: &dyn crate::model::file_analysis::TypeOrder) {
+        if self.settled.is_empty() || !t.names_a_pass() {
+            return;
+        }
+        let held = std::mem::replace(t, InferredType::Unknown);
+        if let Some(ReducedValue::Type(read)) = self.value_settled(ReducedValue::Type(held), order) {
+            *t = read;
+        }
+    }
+
     /// `read_settled`, `None` where the value read is nothing.
     fn value_settled(&self, result: ReducedValue, order: &dyn crate::model::file_analysis::TypeOrder) -> Option<ReducedValue> {
         let ReducedValue::Type(t) = &result else { return Some(result) };
@@ -7084,6 +7097,10 @@ impl ReducerRegistry {
             // A right side put off that is no expression carries the read's
             // point (`laid_value`).
             own_read |= matches!(&value, Some(InferredType::Lazy(l)) if matches!(l.parts(), super::Parts::One(l) if !matches!(l.expr, WitnessAttachment::Expr(_))));
+            // Typing it may have settled a name the value under it holds.
+            if let Some(base) = &mut current {
+                state.settle_in_hand(base, order);
+            }
             if let (true, true, Some(call), Some(base)) = (temporal, x.weak, waits.only(), current.as_mut()) {
                 let known = run.as_ref().and_then(|r| r.parts.iter().position(|p| p.hops == x.hops && p.replaces == x.replaces && p.value == value));
                 let laid = match (known, &mut run) {
