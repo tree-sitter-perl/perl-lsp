@@ -4592,7 +4592,7 @@ fn a_reversed_list_is_read_and_shifted_like_any_other() {
 fn a_string_test_takes_in_the_ref_string_it_reads() {
     let src = "$b1 = ref $c1;\n$b1->{n} = walk($d1);\nfor my $i2 (1..3) {\n if (defined $b1 && $b1 eq 'Foo') { $b1->(); }\n}\n$b1;\n";
     let (t, _) = read_through_rows(&[], src, "$b1", tree_sitter::Point::new(3, 37));
-    assert_eq!(t.map(format_type_shape).as_deref(), Some("{ n: Hopefully<unknown>, … }|CodeRef|String|…"));
+    assert_eq!(t.map(format_type_shape).as_deref(), Some("String|{ n: Hopefully<unknown>, … }|CodeRef|…"));
 }
 
 /// A class handed up through `ref($p) || $p` and `SUPER::new` is the caller's

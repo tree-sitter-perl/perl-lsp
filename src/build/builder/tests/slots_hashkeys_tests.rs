@@ -1716,19 +1716,34 @@ sub b { my $p = {}; $p->{C}->{A} = 1; print $p->{C}->{typo}; }
     assert_eq!(typos, vec![("typo".to_string(), 2)]);
 }
 
-/// A test of a value hands it to nobody: past `if (defined $q)` the hash
-/// `$q` holds is still as it was written, as it is with no such test.
-/// Handed to a call, it may have gained any key.
+/// The fold runs until no witness changes, not until the bag's length
+/// stops: the call binding below is re-emitted at the same count when the
+/// producer's shape opens, and the `defined $q` narrowing, which ran
+/// earlier in that iteration, must see the open shape (openfoodfacts
+/// Packaging.pm's `shape`).
 #[test]
-fn a_test_of_a_hash_leaves_its_shape_closed() {
+fn the_fold_settles_on_content_not_on_bag_length() {
+    let src = "\
+package T;
+sub producer { my ($a, $b) = @_; my $r = {}; return undef if !$b; if ($a) { $r->{x} = 1; } return $r; }
+sub consumer { my ($p) = @_; my $q = producer($p, 1); if (defined $q) { if (not defined $q->{shape}) { $q->{shape} = 'u'; } } }
+1;
+";
+    let fa = build_fa(src);
+    let typos: Vec<String> = fa.closed_shape_key_typos(None).into_iter().map(|t| t.key).collect();
+    assert!(typos.is_empty(), "{:?}", typos);
+}
+
+/// A call that only asks what `$q` is hands it to nobody: past `ref $q` the
+/// hash is still as it was written, as it is with no such call. Handed to any
+/// other, it may have gained any key.
+#[test]
+fn a_call_that_only_asks_leaves_a_shape_closed() {
     let typos = |before: &str| -> Vec<String> {
-        let fa = build_fa(&format!(
-            "package T;\n\
-             sub reader {{ my ($p) = @_; my $q = {{ x => 1 }}; {before} return $q->{{shape}} }}\n1;\n"
-        ));
+        let fa = build_fa(&format!("package T;\nuse Scalar::Util qw(blessed reftype);\nsub reader {{ my $q = {{ x => 1 }}; {before} return $q->{{shape}} }}\n1;\n"));
         fa.closed_shape_key_typos(None).into_iter().map(|t| t.key).collect()
     };
-    for asks in ["", "return if !defined $q;", "return unless $q;", "return if ref $q ne 'HASH';", "print 'x' if $q == $p;"] {
+    for asks in ["", "return if ref $q ne 'HASH';", "return if blessed($q);", "my $kind = reftype $q;"] {
         assert_eq!(typos(asks), ["shape"], "{asks}");
     }
     for hands in ["fill($q);", "$q->fill;", "push @main::kept, $q;", "my $s = [$q];"] {
