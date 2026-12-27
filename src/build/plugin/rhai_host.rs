@@ -17,7 +17,8 @@ use rhai::{
 };
 
 use crate::model::conventions::PERL_LANGUAGE;
-use crate::model::file_analysis::{HashKeyOwner, InferredType, ListForm, Span};
+use crate::model::file_analysis::{HashKeyOwner, ListForm, Span};
+use crate::model::witnesses::StatedType;
 use tree_sitter::Point;
 
 use super::{
@@ -57,110 +58,75 @@ pub fn make_engine() -> Engine {
         to_dynamic(owner).unwrap_or(Dynamic::UNIT)
     });
 
-    // `InferredType` convenience constructors — scripts can say
-    // `type_class("Foo")` instead of nesting enum variants manually.
-    engine.register_fn("type_string", || to_dynamic(InferredType::String).unwrap());
-    engine.register_fn("type_numeric", || to_dynamic(InferredType::Numeric).unwrap());
-    engine.register_fn("type_hashref", || to_dynamic(InferredType::HashRef).unwrap());
-    engine.register_fn("type_arrayref", || to_dynamic(InferredType::ArrayRef).unwrap());
-    engine.register_fn("type_coderef", || {
-        to_dynamic(InferredType::CodeRef { return_edge: None }).unwrap()
-    });
-    engine.register_fn("type_regexp", || to_dynamic(InferredType::Regexp).unwrap());
-    engine.register_fn("type_class", |class: String| {
-        to_dynamic(InferredType::ClassName(class)).unwrap_or(Dynamic::UNIT)
-    });
+    fn given<T: serde::Serialize>(part: T) -> Dynamic {
+        to_dynamic(part).unwrap_or(Dynamic::UNIT)
+    }
+    engine
+        .register_type_with_name::<UseContext>("UseContext")
+        .register_get("module_name", |ctx: &mut UseContext| given(&ctx.module_name))
+        .register_get("args", |ctx: &mut UseContext| given(&*ctx.args))
+        .register_get("negated", |ctx: &mut UseContext| ctx.negated)
+        .register_get("current_package", |ctx: &mut UseContext| given(&ctx.current_package))
+        .register_get("span", |ctx: &mut UseContext| given(ctx.span));
 
-    // Project a constraint type to what it constrains — the rhai mirror of
-    // `InferredType::constrained_inner`. A nested constructor param
-    // (`Maybe[InstanceOf['Foo']]`) arrives as a `ConstraintParam.ty` typed
-    // `TypeConstraintOf(inner)`; a passthrough fold (`Maybe[T]` → T's inner)
-    // asks the value for its inner without destructuring the serde shape.
-    // Unit for a non-constraint `ty` (or `()`), so the fold declines cleanly.
-    engine.register_fn("constrained_inner", |ty: Dynamic| -> Dynamic {
-        let Ok(t) = decode::<InferredType>(&ty) else { return Dynamic::UNIT; };
-        match t.constrained_inner() {
-            Some(inner) => to_dynamic(inner.clone()).unwrap_or(Dynamic::UNIT),
-            None => Dynamic::UNIT,
-        }
-    });
+    // The types a plugin states, each an opaque value (`StatedType`) a
+    // script holds, nests and hands back. Unit where a script has none to
+    // give is anything at all: `ArrayRef[Any]` is a list of anything.
+    let held = |d: &Dynamic| decode::<StatedType>(d).ok();
+    let any = move |d: &Dynamic| held(d).unwrap_or_else(StatedType::unknown);
+    engine.register_fn("type_string", || given(StatedType::string()));
+    engine.register_fn("type_numeric", || given(StatedType::number()));
+    engine.register_fn("type_bool", || given(StatedType::boolean()));
+    engine.register_fn("type_undef", || given(StatedType::null()));
+    engine.register_fn("type_hashref", || given(StatedType::any_map()));
+    engine.register_fn("type_arrayref", || given(StatedType::any_list()));
+    engine.register_fn("type_coderef", || given(StatedType::callable(None)));
+    engine.register_fn("type_regexp", || given(StatedType::regexp()));
+    engine.register_fn("type_class", |class: String| given(StatedType::class(class)));
 
-    // Lift a type to `Optional<T>` — `Maybe[T]` is undef-or-T, and a plugin
-    // that resolved T needs to say so without knowing the enum's shape.
-    // Idempotent: an already-Optional value passes through rather than
-    // nesting. Unit in, unit out, so a fold can pipe a declined inner
-    // straight through without re-checking it.
-    engine.register_fn("type_optional", |inner: Dynamic| -> Dynamic {
-        let Ok(t) = decode::<InferredType>(&inner) else { return Dynamic::UNIT; };
-        let lifted = match t {
-            InferredType::Optional(_) => t,
-            InferredType::Hopefully(inner) => InferredType::Optional(inner),
-            other => InferredType::Optional(Box::new(other)),
-        };
-        to_dynamic(lifted).unwrap_or(Dynamic::UNIT)
-    });
+    // What a constraint constrains: a nested constructor param
+    // (`Maybe[InstanceOf['Foo']]`) arrives as the constraint `ty`, and a
+    // passthrough fold asks it for its inner. Unit for a `ty` that is no
+    // constraint (or `()`), so the fold declines cleanly.
+    engine.register_fn("constrained_inner", move |ty: Dynamic| given(held(&ty).and_then(|t| t.constrained_inner())));
 
-    // A slot that may be absent (`Optional[Int]` in a `Dict` or `Tuple`):
-    // `Hopefully<T>`, which a `Maybe` (present, maybe undef) is not.
-    engine.register_fn("type_hoped", |inner: Dynamic| -> Dynamic {
-        let Ok(t) = decode::<InferredType>(&inner) else { return Dynamic::UNIT; };
-        to_dynamic(InferredType::hoped(t)).unwrap_or(Dynamic::UNIT)
-    });
+    // `Maybe[T]` is undef or T. Unit in, unit out, so a fold can pipe a
+    // declined inner straight through without re-checking it.
+    engine.register_fn("type_optional", move |inner: Dynamic| given(held(&inner).map(StatedType::maybe_undef)));
 
-    // The containers a constraint states. An element no fold could read
-    // (unit) is anything: `ArrayRef[Any]` is a list of anything.
-    let ty_or_unknown = |d: &Dynamic| decode::<InferredType>(d).unwrap_or(InferredType::Unknown);
-    engine.register_fn("type_list", move |elem: Dynamic| -> Dynamic {
-        to_dynamic(InferredType::list_of(ty_or_unknown(&elem), ListForm::Ref)).unwrap_or(Dynamic::UNIT)
-    });
-    engine.register_fn("type_map", move |key: Dynamic, value: Dynamic| -> Dynamic {
-        to_dynamic(InferredType::map_of(ty_or_unknown(&key), ty_or_unknown(&value), ListForm::Ref)).unwrap_or(Dynamic::UNIT)
+    // A slot that may be absent (`Optional[Int]` in a `Dict` or `Tuple`),
+    // which a `Maybe` (present, maybe undef) is not.
+    engine.register_fn("type_hoped", move |inner: Dynamic| given(held(&inner).map(StatedType::maybe_absent)));
+
+    // The containers a constraint states.
+    engine.register_fn("type_list", move |elem: Dynamic| given(StatedType::list_of(any(&elem), ListForm::Ref)));
+    engine.register_fn("type_map", move |key: Dynamic, value: Dynamic| {
+        given(StatedType::map_of(any(&key), any(&value), ListForm::Ref))
     });
     // A tuple entry by entry; a list of values (`type_values`) splices in.
-    engine.register_fn("type_tuple", move |entries: Array| -> Dynamic {
-        let entries = entries.iter().map(ty_or_unknown).collect();
-        to_dynamic(InferredType::declared_tuple(entries, ListForm::Ref)).unwrap_or(Dynamic::UNIT)
+    engine.register_fn("type_tuple", move |entries: Array| {
+        given(StatedType::declared_tuple(entries.iter().map(any).collect(), ListForm::Ref))
     });
     // A shape: each entry a `[key, type]` pair, or a map of values
     // (`type_values`) whose value every other key holds.
-    engine.register_fn("type_shape", move |entries: Array| -> Dynamic {
+    engine.register_fn("type_shape", move |entries: Array| {
         let mut keys = Vec::new();
-        let mut rest: Option<(InferredType, InferredType)> = None;
+        let mut rest = None;
         for e in entries {
-            if let Some(pair) = e.clone().try_cast::<Array>() {
-                if let [k, v] = pair.as_slice() {
-                    if let Some(k) = k.clone().try_cast::<String>() {
-                        keys.push((k, ty_or_unknown(v)));
-                    }
-                }
+            let Some(pair) = e.clone().try_cast::<Array>() else {
+                rest = any(&e).values_of_pairs().or(rest);
                 continue;
-            }
-            if let InferredType::HashWithKeys { rest: Some(r), form: ListForm::Values, .. } = ty_or_unknown(&e) {
-                rest = Some((r.key.open().into_owned(), r.value.open().into_owned()));
+            };
+            if let [k, v] = pair.as_slice() {
+                if let Some(k) = k.clone().try_cast::<String>() {
+                    keys.push((k, any(v)));
+                }
             }
         }
-        to_dynamic(InferredType::shape_of(keys, rest, ListForm::Ref)).unwrap_or(Dynamic::UNIT)
+        given(StatedType::shape_of(keys, rest, ListForm::Ref))
     });
-    // A container as its values (`Slurpy[ArrayRef[Str]]`): where a list is
-    // read it gives its elements, not one reference.
-    engine.register_fn("type_values", move |t: Dynamic| -> Dynamic {
-        let t = match ty_or_unknown(&t) {
-            InferredType::Sequence(mut s) => {
-                s.form = ListForm::Values;
-                InferredType::Sequence(s)
-            }
-            InferredType::HashWithKeys { keys, rest, .. } => InferredType::HashWithKeys { keys, rest, form: ListForm::Values },
-            InferredType::ArrayRef => InferredType::list_of(InferredType::Unknown, ListForm::Values),
-            InferredType::HashRef => InferredType::map_of(InferredType::String, InferredType::Unknown, ListForm::Values),
-            _ => return Dynamic::UNIT,
-        };
-        to_dynamic(t).unwrap_or(Dynamic::UNIT)
-    });
-
-    // Boolean rep, for `isa => Bool`.
-    engine.register_fn("type_bool", || {
-        to_dynamic(InferredType::Bool).unwrap_or(Dynamic::UNIT)
-    });
+    // A container as its values (`Slurpy[ArrayRef[Str]]`).
+    engine.register_fn("type_values", move |t: Dynamic| given(any(&t).as_values()));
 
     // Wrap a resolved inner as the constraint VALUE, or — passed unit — as a
     // constraint whose inner is not expressible (`Object`, `Any`, a bare
@@ -169,15 +135,7 @@ pub fn make_engine() -> Engine {
     // while a constraint with no inner means "mine, and it constrains
     // nothing I can name". Collapsing them is what makes a registered type
     // look like a user class.
-    engine.register_fn("type_constraint", |inner: Dynamic| -> Dynamic {
-        let boxed = decode::<InferredType>(&inner).ok().map(Box::new);
-        to_dynamic(InferredType::TypeConstraintOf(boxed)).unwrap_or(Dynamic::UNIT)
-    });
-
-    // The definitive bottom. `isa => Undef` is a real Type::Tiny constraint.
-    engine.register_fn("type_undef", || {
-        to_dynamic(InferredType::Undef).unwrap_or(Dynamic::UNIT)
-    });
+    engine.register_fn("type_constraint", move |inner: Dynamic| given(StatedType::constraint(held(&inner))));
 
     // Mark a param-list's first element as the implicit invocant.
     // Framework callbacks typically receive the receiver as their
@@ -229,6 +187,21 @@ pub fn make_engine() -> Engine {
         },
     );
 
+    // `words(args)` — the texts of an argument list in order, an array
+    // literal's among them: `-except => [qw(a b)]` gives `-except`, `a`, `b`.
+    engine.register_fn("words", |args: Array| -> Array {
+        let mut out = Array::new();
+        for arg in &args {
+            let word = arg_map_field(arg, "string_value");
+            if word.is_string() {
+                out.push(word);
+            } else if let Ok(items) = arg_map_field(&arg_map_field(arg, "value_shape"), "ArrayItems").into_array() {
+                out.extend(items);
+            }
+        }
+        out
+    });
+
     // `classified_pairs(args, start)` — THE shared keyval-pairing primitive
     // over a flat `ctx.args`. Pairs `args[start]`,`args[start+1]` as
     // `(key, value)`, stepping by two — separator-agnostic (`k => v` and
@@ -240,11 +213,6 @@ pub fn make_engine() -> Engine {
     // keyval verb share one implementation. Args reach here already peeled
     // flat (`Builder::flat_call_args`), so the nested `has 'x' => (...)`
     // form pairs the same as the flat `has 'x', k => v` one.
-    fn arg_map_field(d: &Dynamic, key: &str) -> Dynamic {
-        d.read_lock::<rhai::Map>()
-            .and_then(|m| m.get(key).cloned())
-            .unwrap_or(Dynamic::UNIT)
-    }
     engine.register_fn("classified_pairs", |args: Array, start: i64| -> Array {
         let mut out = Array::new();
         if start < 0 {
@@ -287,6 +255,22 @@ pub fn make_engine() -> Engine {
     engine
 }
 
+/// A field of a value a plugin was handed, `()` where it has none.
+fn arg_map_field(d: &Dynamic, key: &str) -> Dynamic {
+    d.read_lock::<rhai::Map>().and_then(|m| m.get(key).cloned()).unwrap_or(Dynamic::UNIT)
+}
+
+/// What a decode refused, in the plugin author's words: rhai calls a bad
+/// value a syntax error and names a type by its path in this crate.
+fn said(e: &rhai::EvalAltResult) -> String {
+    if let rhai::EvalAltResult::ErrorMismatchOutputType(wanted, got, _) = e {
+        let leaf = wanted.rsplit(|c: char| !c.is_alphanumeric()).next();
+        return format!("expected {}, got {got}", leaf.unwrap_or(wanted));
+    }
+    let text = e.to_string();
+    text.strip_prefix("Syntax error: ").map_or_else(|| text.clone(), str::to_string)
+}
+
 /// Decode what a script handed over: the one door every manifest entry,
 /// emission and answer comes in by. A key nothing reads is an error naming it,
 /// because `selction_span` leaves the field it meant at its default and the
@@ -296,8 +280,14 @@ pub fn make_engine() -> Engine {
 pub(super) fn decode<T: serde::de::DeserializeOwned>(value: &Dynamic) -> Result<T, String> {
     use serde::de::IntoDeserializer;
     let mut unknown = Vec::new();
-    let decoded = serde_ignored::deserialize(value.into_deserializer(), |path| unknown.push(path.to_string()))
-        .map_err(|e: Box<rhai::EvalAltResult>| e.to_string())?;
+    let mut at = serde_path_to_error::Track::new();
+    let mut note = |path: serde_ignored::Path| unknown.push(path.to_string());
+    let read = serde_path_to_error::Deserializer::new(value.into_deserializer(), &mut at);
+    let decoded = serde_ignored::deserialize(read, &mut note);
+    let decoded = decoded.map_err(|e: Box<rhai::EvalAltResult>| match at.path() {
+        path if path.iter().next().is_some() => format!("`{path}`: {}", said(&e)),
+        _ => said(&e),
+    })?;
     match unknown.as_slice() {
         [] => Ok(decoded),
         [key] => Err(format!("unknown key `{key}`")),
@@ -409,8 +399,8 @@ fn language_is_served(id: &str, language: &str) -> Result<(), String> {
 const PERL_HOOKS: &[&str] = &[
     "patterns", "on_match", "on_use", "on_signature_help", "on_completion",
     "overrides", "dispatch_verbs", "load_verbs", "param_types",
-    "type_constraint_names", "type_constraint_inner", "app_surface_consumers",
-    "role_makers", "framework_mode_makers", "ref_tag_functions", "prototypes",
+    "type_constraint_names", "type_constraint_inner", "rails",
+    "role_makers", "framework_mode_makers", "ref_tag_functions", "stubs",
     "type_check_functions", "type_check_methods", "constraint_libraries",
     "column_keyed_verbs", "input_keys", "callback_contracts", "meta_methods",
     "topic_route_dsl",
@@ -439,9 +429,9 @@ pub struct RhaiPlugin {
     load_verbs: Vec<crate::build::plugin::LoadVerb>,
     param_types: Vec<ParamType>,
     type_constraint_names: Vec<String>,
-    app_surface_consumers: Vec<String>,
+    rails: Vec<crate::model::file_analysis::Rail>,
     role_makers: Vec<String>,
-    prototypes: Vec<crate::build::plugin::ModulePrototypes>,
+    stubs: Vec<crate::build::plugin::Stub>,
     framework_mode_makers: Vec<FrameworkModeMaker>,
     ref_tag_functions: Vec<RefTagFunction>,
     type_check_functions: Vec<TypeCheckFunction>,
@@ -480,9 +470,9 @@ impl RhaiPlugin {
             .map_err(|e| format!("rhai `triggers()`: {}", e))?;
 
         let mut triggers = Vec::with_capacity(trig_dyn.len());
-        for d in trig_dyn {
-            let t: Trigger = decode(&d)
-                .map_err(|e| format!("bad trigger from `{}`: {}", id, e))?;
+        for (i, d) in trig_dyn.iter().enumerate() {
+            let t: Trigger = decode(d)
+                .map_err(|e| format!("plugin `{id}` triggers() entry {}: {e}", i + 1))?;
             triggers.push(t);
         }
 
@@ -507,20 +497,23 @@ impl RhaiPlugin {
         let param_types: Vec<ParamType> =
             read_manifest_list(&engine, &ast, &signatures, &id, "param_types")?;
         if let Some(p) = param_types.iter().find(|p| !matches!(p.param, crate::model::file_analysis::SlotPlace::FromStart(_))) {
-            return Err(format!("plugin `{id}` param_types(): `param` of `{}` counts `from_start`", p.type_class));
+            return Err(format!("plugin `{id}` param_types(): `param` of `{}` counts `from_start`", p.ty.text()));
         }
         let type_constraint_names: Vec<String> =
             read_manifest_list(&engine, &ast, &signatures, &id, "type_constraint_names")?;
-        let app_surface_consumers: Vec<String> =
-            read_manifest_list(&engine, &ast, &signatures, &id, "app_surface_consumers")?;
+        let rails: Vec<crate::model::file_analysis::Rail> =
+            read_manifest_list(&engine, &ast, &signatures, &id, "rails")?;
+        if let Some(r) = rails.iter().find(|r| r.reached_from.is_empty()) {
+            return Err(format!("plugin `{id}` rails(): no class reaches `{}`: list the classes in `reached_from`", r.name));
+        }
         let role_makers: Vec<String> =
             read_manifest_list(&engine, &ast, &signatures, &id, "role_makers")?;
         let framework_mode_makers: Vec<FrameworkModeMaker> =
             read_manifest_list(&engine, &ast, &signatures, &id, "framework_mode_makers")?;
         let ref_tag_functions: Vec<RefTagFunction> =
             read_manifest_list(&engine, &ast, &signatures, &id, "ref_tag_functions")?;
-        let prototypes: Vec<crate::build::plugin::ModulePrototypes> =
-            read_manifest_list(&engine, &ast, &signatures, &id, "prototypes")?;
+        let stubs: Vec<crate::build::plugin::Stub> =
+            read_manifest_list(&engine, &ast, &signatures, &id, "stubs")?;
         let type_check_functions: Vec<TypeCheckFunction> =
             read_manifest_list(&engine, &ast, &signatures, &id, "type_check_functions")?;
         let type_check_methods: Vec<TypeCheckMethod> =
@@ -541,6 +534,9 @@ impl RhaiPlugin {
         }
         if let Some(slot) = column_keyed_verbs.iter().find(|s| !matches!(s.place, crate::model::file_analysis::SlotPlace::FromStart(_))) {
             return Err(format!("plugin `{id}` column_keyed_verbs(): the place of {:?} counts `from_start`", slot.target));
+        }
+        for slot in load_verbs.iter().filter_map(|v| v.config_to.as_ref()) {
+            slot.config().map_err(|e| format!("plugin `{id}` load_verbs(): {e}"))?;
         }
         let input_keys: Vec<crate::build::plugin::InputKeys> =
             read_manifest_list(&engine, &ast, &signatures, &id, "input_keys")?;
@@ -589,9 +585,9 @@ impl RhaiPlugin {
             load_verbs,
             param_types,
             type_constraint_names,
-            app_surface_consumers,
+            rails,
             role_makers,
-            prototypes,
+            stubs,
             framework_mode_makers,
             ref_tag_functions,
             type_check_functions,
@@ -653,17 +649,11 @@ impl RhaiPlugin {
                 return Vec::new();
             }
         };
-        arr.into_iter()
-            .filter_map(|d| {
-                decode::<EmitAction>(&d)
-                    .map_err(|e| {
-                        log::error!(
-                            "plugin `{}`::{} bad emission: {}",
-                            self.id,
-                            fn_name,
-                            e
-                        )
-                    })
+        arr.iter()
+            .enumerate()
+            .filter_map(|(i, d)| {
+                decode::<EmitAction>(d)
+                    .map_err(|e| log::error!("plugin `{}` {fn_name}() emission {}: {e}", self.id, i + 1))
                     .ok()
             })
             .collect()
@@ -715,16 +705,16 @@ impl FrameworkPlugin for RhaiPlugin {
         &self.type_constraint_names
     }
 
-    fn app_surface_consumers(&self) -> &[String] {
-        &self.app_surface_consumers
+    fn rails(&self) -> &[crate::model::file_analysis::Rail] {
+        &self.rails
     }
 
     fn role_makers(&self) -> &[String] {
         &self.role_makers
     }
 
-    fn prototypes(&self) -> &[crate::build::plugin::ModulePrototypes] {
-        &self.prototypes
+    fn stubs(&self) -> &[crate::build::plugin::Stub] {
+        &self.stubs
     }
 
     fn framework_mode_makers(&self) -> &[FrameworkModeMaker] {
@@ -772,7 +762,7 @@ impl FrameworkPlugin for RhaiPlugin {
         &self,
         name: &str,
         params: &[ConstraintParam],
-    ) -> Option<InferredType> {
+    ) -> Option<StatedType> {
         if !self.has_type_constraint_inner {
             return None;
         }
@@ -793,7 +783,7 @@ impl FrameworkPlugin for RhaiPlugin {
         if v.is_unit() {
             return None;
         }
-        match decode::<InferredType>(&v) {
+        match decode::<StatedType>(&v) {
             Ok(t) => Some(t),
             Err(e) => {
                 log::error!(
@@ -839,13 +829,7 @@ impl FrameworkPlugin for RhaiPlugin {
         if !self.has_on_use {
             return Vec::new();
         }
-        match to_dynamic(ctx) {
-            Ok(d) => self.dispatch("on_use", d),
-            Err(e) => {
-                log::warn!("plugin `{}`: use ctx serialize: {}", self.id, e);
-                Vec::new()
-            }
-        }
+        self.dispatch("on_use", Dynamic::from(ctx.clone()))
     }
 }
 
@@ -1104,7 +1088,12 @@ pub fn load_plugin_dir(
                 continue;
             }
         };
-        match load_for(&source, language, engine.clone()) {
+        let loaded = load_for(&source, language, engine.clone()).and_then(|p| {
+            // Only a project's own: the bundled ones are checked by our
+            // tests and compiled side by side (`warm_pattern_queries`).
+            p.map(|p| crate::build::builder::pattern_dispatch::patterns_compile(p.id(), p.patterns()).map(|()| p)).transpose()
+        });
+        match loaded {
             Ok(Some(p)) => {
                 log::info!("loaded plugin {} from {}", p.id(), path.display());
                 out.push(Box::new(p));
@@ -1122,6 +1111,7 @@ pub fn load_plugin_dir(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cst::KnownText;
     use crate::model::file_analysis::Span;
     use tree_sitter::Point;
 
@@ -1145,7 +1135,6 @@ mod tests {
             args: Default::default(),
             elements: Vec::new(),
             call_args: Default::default(),
-            isa: None,
             ref_sub_name: None,
             call_name: None,
         }
@@ -1352,7 +1341,7 @@ mod tests {
         captures.insert(
             "event".to_string(),
             CaptureValue::One(Box::new(CaptureData {
-                string_value: Some("connect".into()),
+                string_values: vec![KnownText::stated("connect".into())],
                 ..cap("'connect'", evt_span)
             })),
         );
@@ -1412,7 +1401,7 @@ mod tests {
             captures.insert(
                 "name".to_string(),
                 one(crate::build::plugin::CaptureData {
-                    string_value: Some(accessor.into()),
+                    string_values: vec![KnownText::stated(accessor.into())],
                     ..mcap(accessor, name_span)
                 }),
             );
@@ -1569,7 +1558,7 @@ mod tests {
                 [
                     #{
                         target: #{ Method: #{ class: "Foo", name: "bar" } },
-                        return_type: #{ ClassName: "Foo" },
+                        return_type: #{ Concrete: #{ ClassName: "Foo" } },
                         reason: "test",
                     }
                 ]
@@ -1588,9 +1577,17 @@ mod tests {
         }
         assert_eq!(
             ovs[0].return_type,
-            Some(crate::build::plugin::OverrideReturn::Type(InferredType::ClassName("Foo".into())))
+            Some(crate::build::plugin::OverrideReturn::Expr(crate::model::witnesses::ReturnExpr::from(StatedType::class("Foo"))))
         );
         assert_eq!(ovs[0].reason, "test");
+    }
+
+    #[test]
+    fn a_script_nests_a_type_and_cannot_read_into_it() {
+        let engine = make_engine();
+        let list: Dynamic = engine.eval(r#"type_list(type_class("Foo"))"#).expect("nests");
+        assert_eq!(decode::<StatedType>(&list).ok(), Some(StatedType::list_of(StatedType::class("Foo"), ListForm::Ref)));
+        assert!(engine.eval::<Dynamic>(r#"type_class("Foo").ClassName"#).is_err());
     }
 
     #[test]
@@ -1675,28 +1672,28 @@ mod tests {
         let has_req = ovs.iter().any(|o| {
             matches!(&o.target, crate::build::plugin::OverrideTarget::Method { class, name }
                 if class == "Catalyst" && name == "req")
-                && o.return_type == Some(crate::build::plugin::OverrideReturn::Type(InferredType::ClassName("Catalyst::Request".into())))
+                && o.returns.as_ref().map(|c| c.text()) == Some("Catalyst::Request->new")
         });
         assert!(has_req, "missing req → Catalyst::Request override");
 
         let has_res = ovs.iter().any(|o| {
             matches!(&o.target, crate::build::plugin::OverrideTarget::Method { class, name }
                 if class == "Catalyst" && name == "res")
-                && o.return_type == Some(crate::build::plugin::OverrideReturn::Type(InferredType::ClassName("Catalyst::Response".into())))
+                && o.returns.as_ref().map(|c| c.text()) == Some("Catalyst::Response->new")
         });
         assert!(has_res, "missing res → Catalyst::Response override");
 
         let has_stash = ovs.iter().any(|o| {
             matches!(&o.target, crate::build::plugin::OverrideTarget::Method { class, name }
                 if class == "Catalyst" && name == "stash")
-                && o.return_type == Some(crate::build::plugin::OverrideReturn::Type(InferredType::HashRef))
+                && o.returns.as_ref().map(|c| c.text()) == Some("\\%Catalyst::stash")
         });
         assert!(has_stash, "missing stash → HashRef override");
 
         let has_log = ovs.iter().any(|o| {
             matches!(&o.target, crate::build::plugin::OverrideTarget::Method { class, name }
                 if class == "Catalyst" && name == "log")
-                && o.return_type == Some(crate::build::plugin::OverrideReturn::Type(InferredType::ClassName("Catalyst::Log".into())))
+                && o.returns.as_ref().map(|c| c.text()) == Some("Catalyst::Log->new")
         });
         assert!(has_log, "missing log → Catalyst::Log override");
     }
@@ -1715,7 +1712,7 @@ mod tests {
         captures.insert(
             "target".to_string(),
             one(crate::build::plugin::CaptureData {
-                string_value: Some(target.into()),
+                string_values: vec![KnownText::stated(target.into())],
                 content_span: Some(target_span),
                 ..mcap(&format!("'{target}'"), target_span)
             }),

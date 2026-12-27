@@ -106,6 +106,12 @@ or not any plugin matches. This is the load-bearing efficiency move: capture
 cost is now proportional to what plugins actually ask for, not to every call
 site in every file.
 
+**A string is handed over whole or not at all.** Every string in the context
+is a `KnownText`, which only `cst::known_text` makes: a literal with its
+escapes read, constants folded, each text of a value that may be several. A
+plugin never sees `copy_$type` where it asked for the string, so none has to
+look for a `$` in one. What is written is `text`.
+
 **One phase.** Patterns dispatch with the walk and participate in a
 gating fixed point (an emission from one match can grow what a later
 match's trigger sees, so the walk round settles before moving on). Nothing
@@ -224,21 +230,28 @@ Members today:
   `[ConstraintParam]` and the plugin *folds* them into the constrained inner
   type. The core wraps the result as `TypeConstraintOf(inner)` and the `has`
   isa path projects the inner onto the accessor. Arity lives in the fold, not
-  the core, so a constructor can take 0/1/N params. (`frameworks/type-tiny.rhai`:
+  the core, so a constructor can take 0/1/N params. A type a script is handed
+  is bytes (`StatedType`'s serde): it nests one and hands it back, and has no
+  shape to match on, so the engine's type can change without an API version. (`frameworks/type-tiny.rhai`:
   `InstanceOf`/`ConsumerOf`.)
-- **`prototypes()` → `[ModulePrototypes]`** — the prototype of subs a module
-  generates at import, which no source declares (Type::Library's
-  `sub ArrayRef (;$)`). The reparse phase reads it before the walk: in a file
-  that `use`s the module, a parenless call of a listed name parses by the
-  prototype unless the file declares a sub of that name
-  (`docs/adr/reparse-stratification.md`).
+- **`stubs()` → `[Stub]`** — what a module's own source leaves unsaid,
+  written as that source would say it: `package Types::Standard;
+  sub ArrayRef(;$);` for the subs Type::Library builds at import, or for
+  Scalar::Util's, written in C. The reparse phase reads the prototypes before
+  the walk: in a file that `use`s the module, a parenless call of the sub
+  parses by its prototype unless the file declares a sub of that name
+  (`docs/adr/reparse-stratification.md`). A stub holds `package NAME;` and
+  `sub NAME(PROTOTYPE);` and nothing else today: a body, an export list or a
+  plain `sub name;` refuses the plugin, so that each can gain its meaning
+  later without changing what a loaded plugin says.
 - **`param_types()` → `[ParamType]`** — type the parameter of a sub the
   framework calls because a class declares it (`$app` in `sub run_upgrade
   ($self, $app)` for a doer of `GenericCo::Upgrade::OneTime`). A manifest (not
   an `on_sub` hook) because a plugin can't walk nodes (rule #1) and the
   selector is pure data; the core does the single sub-declaration observation
   and applies every plugin's rules at the declaration walk. `param` counts as
-  a contract's `passes` does, from the first value the sub receives.
+  a contract's `passes` does, from the first value the sub receives; `type`
+  is code.
 - **`callback_contracts()` → `[CallbackContract]`** — what a callable passes
   to a callback it is handed: `#{ slot: #{ target, place }, passes: [...],
   when }`. The plugin names the callee's argument, never a variable, a site
@@ -260,21 +273,25 @@ Members today:
   keys sit on the module's package line, the keyword records the module that
   granted it and where its names begin, and a call of it binds there
   (`CalleeAt::Installed`).
-- **`app_surface_consumers()` → `[String]`** — the receiver classes that compose
-  the fictional app surface (`file_analysis::APP_SURFACE_CLASS`). Mojo helpers
-  conceptually belong to the *app*, reachable from a set of receivers
-  (`$app->h`, any `$c->h`, app subclasses, `$cmd->app->h`, `$job->app->h`) with
-  **no single real class** that is an ancestor of all of them — and they arrive
-  from many plugins *after* any class is "defined". So the home must be an open
-  namespace, not a closed class, and open on **both** axes: open contribution
-  (N plugins each bridge helpers to the surface; `bridges_index` unions them) and
-  open consumption (N receivers see the surface, declared once and extensible).
-  The encoding decouples the two: each listed class gains the surface as a
-  synthetic ancestor in the MRO walk (`file_analysis::parents_of`, the single
-  edge-injection seam shared by every parent-enumeration site), so adding a
-  consumer is one synthetic-parent edge and adding a helper is one bridge to the
-  surface. The builder bakes the union onto `FileAnalysis.plugin.app_surface_consumers`.
-  (`frameworks/mojo-helpers.rhai`.)
+- **`rails()` → `[Rail]`** — the places that are no class, and the classes
+  that look there: `#{ name: "mojo-app", reached_from:
+  ["Mojolicious::Controller", "Mojolicious"] }`. A Mojo helper belongs to the
+  *app*: `$app->h`, any `$c->h` and `$job->app->h` all reach it, no one class
+  is an ancestor of them all, and any plugin may add another. So both sides
+  are open: any plugin puts things on the rail, by its name, and any plugin
+  adds classes that reach it. Each class in `reached_from` looks on the rail
+  after its own ancestors (`file_analysis::parents_of`, over the one speller
+  of the edge, `rails_reached_from`), and its subclasses with it. A rail is no
+  parent: no isa gate counts it. Everything that names an owner says which
+  kind it is, `#{ Class: "Minion" }` or `#{ Rail: "mojo-app" }`: a `Method`'s,
+  a `Handler`'s and a dispatch verb's `owner`, a namespace's `bridges`, a
+  `MethodCallRef`'s `receiver`, and the cursor hooks' `owner`. In the class
+  graph and the by-class indexes a rail is the node `rail_node` spells
+  (`mojo-app rail`), which no class name can be; hover and the outline show
+  it as it stands. Rail names are shared by every plugin and by the packs'
+  own rails (`route`, `view`). The rails a file was built with are stored on
+  `FileAnalysis.plugin.rails`. A rail is one for the workspace: two apps in
+  one workspace see each other's helpers.
 
 The recurring rule: **a manifest entry is the plugin naming a property; the core
 asks the value the question** (rule #10). Adding a member is a trait method
@@ -300,12 +317,51 @@ what calling it gives (type-tiny's `declare X, as PARENT`: calling `X` yields
 the parent constraint).
 
 A plugin holds spans, never bag attachments: a span is something it was
-handed, and what a reader asks of the expression there is core's. The one
-exception is `return_via_edge`, for a target no span in the file spells: Moo
-`handles` names the remote method, `Member{owner, remote}`. Class-scoped synth
-gets the edge mirrored to `Member{owner, name}` by
+handed, and what a reader asks of the expression there is core's. Class-scoped
+synth gets the edge mirrored to `Member{owner, name}` by
 `write_back_sub_return_types` so cross-file `find_method_return_type`
 queries reach it via the class-keyed attachment.
+
+### Types a plugin states are code
+
+A type the plugin itself knows, rather than one it read off the file, is
+written in the language the plugin is for: the body of a sub that returns it
+(`plugin::Code`). It is the one spelling in a method's or symbol's
+`return_type`, an override's `returns`, a contract's `passes` and a
+`param_types()` entry's `type`:
+
+```rhai
+returns: "Mojolicious::Controller->new"     // an instance
+type:    "\\%Mojolicious::config"           // any hash
+passes:  ["$_[0]"]                          // the object the call is made on
+return_type: "$_[0]->logger->debug"         // what Moo's `handles` runs
+```
+
+Perl already says a union, a list against a scalar and "whatever it was called
+on", so none of them needs a word of ours, and a new kind of type in the engine
+is no change to a plugin. Types the USER's code spells (`isa => Maybe[Str]`)
+are read by the constraint vocabulary and never pass through this.
+A cursor answer that turns on a receiver's class is given the class names
+(`receiver_isa`), not its type.
+
+- **What it is.** The texts a file's plugins state are analysed once, at the
+  end of its build, by the same builder with no plugins, a sub each, and the
+  analysis is stored with the file (`PluginCode`). The fact holds the text's
+  number (`WitnessPayload::Code`). Every file carries only the texts said of
+  it, and equal texts are one sub.
+- **How it is asked.** As a sub of another file is: with the call's receiver,
+  arguments and demand (`ReducerRegistry::plugin_code`), so the answer is the
+  sub's own and there is no second typer. `$_[0]` is the object the method is
+  called on; where a method is asked about with no call, an instance of its
+  class. A contract's `passes` reads the call it is about.
+- **Where it stands.** The code declares no class, so a question about one is
+  asked of the file it is said of, which then goes on to the index
+  (`BagContext::stands_in`). A class the file declares beside the call is seen
+  with no index at all. Its answers read that file, so its bag is named after
+  the file's (`WitnessBag::settle_beside`) and never shared between two.
+- **What is refused.** A text that is not the whole body of a sub refuses the
+  plugin at load. The grammar closes an open bracket itself, so a closer of no
+  width counts as unfinished too.
 
 Every expression an emission points at gets its `Expr` witness at the match
 (`EmitAction::named_exprs`, an arm per action), so a reader finds it whether or
@@ -344,9 +400,10 @@ never gets that far, since its `api()` is checked first.
 A declaration that parses but could never do anything is refused too: a
 capture the query does not make (`PatternSpec::check`), a place no argument is
 at (`Slot::check`), a hook core does not call for the plugin's language
-(`hook_runs_for`). One case is left to the log: a query the grammar rejects
-drops its pattern alone, because queries compile after the registry is
-installed. `--plugin-check` reports it.
+(`hook_runs_for`), a project's pattern whose query the grammar rejects
+(`pattern_dispatch::patterns_compile`; a bundled plugin's queries are held by
+a test). A refusal names the function, the entry and the key, in the plugin's
+own words, because a plugin is written with an editor open on it.
 
 `RhaiPlugin::dispatch` logs failures at `log::error!` and returns empty
 results. A plugin bug (bad emission shape, parse error, kill-switch trigger)

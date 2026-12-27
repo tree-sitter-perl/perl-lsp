@@ -102,7 +102,7 @@ separate, more refined layer than plain expand-if-harmless — see
 **Perl prototypes are production, in the builder's pre-walk
 (`src/build/builder/prototypes.rs`).** A parenless call of a named unary
 operator (`sub f($)`, `sub f :prototype($)`, or a sub a module generates at
-import, declared by a plugin's `prototypes()` table: Type::Library's
+import or writes in C, declared in a plugin's `stubs()`: Type::Library's
 `ArrayRef (;$)`, Scalar::Util's XS `blessed ($)`) takes one argument, where the grammar reads the whole list
 to its right. The pass that screens the tree before the walk collects the
 prototypes in force and every parenless call, plans `(` after the callee and

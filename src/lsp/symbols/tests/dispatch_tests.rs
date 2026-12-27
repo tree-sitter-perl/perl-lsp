@@ -1378,7 +1378,8 @@ sub later { my ($x) = @_; $x->plugin('Untyped', { c => 1 }); }
     let settled = fa.settled_loads(None);
     let names: Vec<&str> = settled.iter().map(|l| l.name.as_str()).collect();
     assert_eq!(names, vec!["Typed"], "only the Mojolicious receiver's load holds");
-    assert!(settled[0].config.is_some(), "its config value is typed");
+    let (to, _) = settled[0].config.as_ref().expect("its config value is typed");
+    assert_eq!((to.class.as_str(), to.method.as_str(), to.place), ("Mojolicious::Plugin", "register", 1));
 }
 
 /// An argument past a rest parameter's place lands in it: `%opt` stays
