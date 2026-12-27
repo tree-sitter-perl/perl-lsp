@@ -6,7 +6,7 @@
 
 use super::control::ReturnsFrom;
 use super::*;
-use crate::model::file_analysis::{body_joins, kept_joins, Asked, BoundWrite, Binding, BranchJoin, Construct, ControlKind, JoinPlan, Laid, Mentions, Minted, Place, Proofs, Reach, Stored, Touches, WriteSite, WrittenAt, Writes, Written};
+use crate::model::file_analysis::{body_joins, kept_joins, Asked, BoundWrite, Binding, BranchJoin, Construct, ControlKind, CountedPaths, JoinPlan, Laid, Mentions, Minted, Place, Proofs, Reach, Stored, Touches, WriteSite, WrittenAt, Writes, Written};
 use crate::model::witnesses::{JoinRole, Witness, WitnessAttachment};
 use std::collections::{HashMap, HashSet};
 
@@ -100,8 +100,11 @@ impl<'a> Builder<'a> {
             walk.body(body, hoisted, made_before);
             gates.extend(walk.walk(super::control::statements_of(body), source, &gate));
         }
+        let conds = walk.conds();
         let mut view = walk.finish();
         drop(local);
+        let counted = self.counted_conds(conds);
+        view.counted = CountedPaths::of(&view.constructs, counted);
         self.gate_calls = gates;
         if !bodies.is_empty() {
             // A `goto` may land anywhere; a `return` comes back from its own

@@ -91,7 +91,7 @@ fn a_member_list_types_each_method_once() {
         (typed, crate::model::witnesses::query_rec_bodies() - before)
     };
     let ((typed, short), (_, long)) = (list(20), list(40));
-    assert_eq!(typed, vec!["Chain → String"; 21]);
+    assert_eq!(typed, vec!["Chain → 'x'"; 21]);
     assert!(long < short * 3, "20 methods reduced {short} attachments, 40 reduced {long}: superlinear");
 }
 

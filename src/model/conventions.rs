@@ -1046,6 +1046,11 @@ impl Sigil {
     }
 }
 
+/// `sigil_states` for the sigil a variable's name is written with.
+pub fn name_states(name: &str, container: crate::model::file_analysis::BareContainer) -> bool {
+    name.chars().next().is_some_and(|sigil| sigil_states(sigil, container))
+}
+
 /// Whether a variable's sigil alone already says it holds a `container` of
 /// which nothing more would be written.
 pub fn sigil_states(sigil: char, container: crate::model::file_analysis::BareContainer) -> bool {

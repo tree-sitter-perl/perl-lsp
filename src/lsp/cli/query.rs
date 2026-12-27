@@ -601,13 +601,14 @@ fn run_one(
         "type-at" => {
             let (source, tree, mut analysis) = parse_file(file)?;
             resolve_imports_blocking(idx, &source, &tree, &mut analysis);
+            let scope = crate::index::resolve::origin_scope(idx, &analysis, Some(&CanonicalPath::resolve(file)));
             if let Some(r) = analysis.ref_at(point) {
-                if let Some(ty) = analysis.variable_type_whole(&r.target_name, r.read_point(), Some(idx)) {
+                if let Some(ty) = analysis.variable_type_whole(&r.target_name, r.read_point(), Some(&scope)) {
                     return Ok(file_analysis::format_inferred_type(&ty));
                 }
             }
             if let Some(sym) = analysis.symbol_at(point) {
-                if let Some(ty) = analysis.variable_type_whole(&sym.name, crate::model::witnesses::ReadPoint::position(point), Some(idx)) {
+                if let Some(ty) = analysis.variable_type_whole(&sym.name, crate::model::witnesses::ReadPoint::position(point), Some(&scope)) {
                     return Ok(file_analysis::format_inferred_type(&ty));
                 }
             }

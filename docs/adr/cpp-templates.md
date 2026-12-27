@@ -20,8 +20,8 @@ refs / hover light up through the existing `Member` path with no
 projection logic. `FileAnalysis::dispatch_class_of` adds the one index-aware
 refinement: it returns the head of the full specialization ladder — exact-spelling
 spec, then partial-pattern spec, then primary (the same ladder
-`dispatch_ladder_of` exposes in full below); hover keeps the full spelling
-(`Symbol::display_type` prefers `exact_spelling()`).
+`dispatch_ladder_of` exposes in full below); hover shows
+the arguments too (`Box<Widget>`).
 
 The args are carried deliberately uninterpreted (`int` stays `ClassName("int")`,
 not `Numeric`) so the exact-spelling key reconstructs — they are the projection

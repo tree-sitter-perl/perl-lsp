@@ -46,10 +46,10 @@ impl DefCandidates {
         self.files.clone()
     }
 
-    /// Whether a load of the name may find some of these files and not
-    /// others, whichever roots are known.
-    pub fn may_have_additions(&self) -> bool {
-        self.loading != 0 && self.files.len() > 1
+    /// Whether one of these files is a copy of the module, and does not only
+    /// open the package.
+    pub fn may_have_copies(&self) -> bool {
+        self.loading != 0
     }
 }
 

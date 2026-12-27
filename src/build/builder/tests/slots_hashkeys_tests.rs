@@ -221,7 +221,7 @@ fn blessed_literal_keys_are_slot_writes() {
     let src = "package K;\nsub new {\n  my ($class) = @_;\n  return bless { name => 'x', items => [] }, $class;\n}\n";
     let fa = build_fa(src);
     let t = slot_type(&fa, "K", "name").expect("Member{K, name, Holds} from the blessed literal");
-    assert_eq!(t, InferredType::String, "got {t:?}");
+    assert_eq!(t, InferredType::text("x"), "got {t:?}");
     assert!(slot_type(&fa, "K", "items").is_some(), "the arrayref key is a slot write too");
 }
 
@@ -230,7 +230,7 @@ fn a_literal_blessed_through_its_variable_writes_the_slots() {
     let src = "package K;\nsub new {\n  my ($class) = @_;\n  my $self = { name => 'x' };\n  return bless $self, $class;\n}\n";
     let fa = build_fa(src);
     let t = slot_type(&fa, "K", "name").expect("Member{K, name, Holds} through $self");
-    assert_eq!(t, InferredType::String, "got {t:?}");
+    assert_eq!(t, InferredType::text("x"), "got {t:?}");
 }
 
 #[test]
@@ -239,7 +239,7 @@ fn a_blessed_literal_read_from_another_package_types_the_key() {
     let fa = build_fa(src);
     let t = fa.inferred_type_via_bag("$n", Point::new(4, 20)).expect("$n typed off K's slot");
     // Open: a slot takes writes no file in hand makes.
-    assert_eq!(t, InferredType::Open(Box::new(InferredType::String)), "got {t:?}");
+    assert_eq!(t, InferredType::Open(Box::new(InferredType::text("x"))), "got {t:?}");
 }
 
 #[test]
@@ -594,7 +594,7 @@ my $open = { %$config, extra => 'x' };
         .expect("$host typed from ->{host}");
     // `$db` shares the hash `$config->{db}` holds and nothing else takes
     // it, so a write through either name lands on both and none was made.
-    assert_eq!(host, InferredType::String);
+    assert_eq!(host, InferredType::text("localhost"));
 
     // Direct double-drill, no intermediate variable.
     let port = fa
@@ -696,7 +696,7 @@ sub b {
         panic!("inner shape: {:?}", keys[0].1)
     };
     assert_eq!(inner.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), ["x", "y"]);
-    assert_eq!(inner[1].1.as_deref(), Some(&InferredType::String));
+    assert_eq!(inner[1].1.as_deref(), Some(&InferredType::text("v")));
     let slot = fa
         .sub_return_type_local("b")
         .expect("slot typed");
@@ -724,8 +724,8 @@ sub a {
 ";
     let fa = build_fa(src);
     let at = |v: &str| fa.inferred_type_via_bag(v, Point::new(9, 0));
-    assert_eq!(at("$x"), Some(InferredType::String));
-    assert_eq!(at("$y"), Some(InferredType::String));
+    assert_eq!(at("$x"), Some(InferredType::text("str")));
+    assert_eq!(at("$y"), Some(InferredType::text("w")));
     let t = at("$h").expect("$h typed");
     let InferredType::HashWithKeys { keys, .. } = &t else { panic!("shape: {:?}", t) };
     let got: Vec<(&str, Option<&InferredType>)> = keys.iter().map(|(k, v)| (k.as_str(), v.as_deref())).collect();
@@ -734,7 +734,7 @@ sub a {
         [
             ("a", Some(&InferredType::Numeric)),
             ("b", Some(&InferredType::Numeric)),
-            ("c", Some(&InferredType::String)),
+            ("c", Some(&InferredType::text("w"))),
             ("d", None),
         ]
     );
@@ -776,7 +776,7 @@ sub a {
     let new = key("new").expect("new vivified");
     assert_eq!(new.closed_keys_lacking("deep"), None, "{:?}", new);
     let InferredType::HashWithKeys { keys: deep, rest: None, .. } = new else { panic!("new: {:?}", new) };
-    assert_eq!(deep[0].1.as_deref(), Some(&InferredType::String));
+    assert_eq!(deep[0].1.as_deref(), Some(&InferredType::text("z")));
     let Some(InferredType::Sequence(rows)) = key("rows") else { panic!("rows: {:?}", key("rows")) };
     assert_eq!(keys_of(&rows.slots()[0]), ["id"]);
     // An untyped value still makes the slot: a tuple has no untyped slot,
@@ -822,7 +822,7 @@ my %spread = (default => 1, @_);
         t,
     );
     let v = fa.inferred_type_via_bag("$v", Point::new(2, 0)).expect("$v typed");
-    assert_eq!(v, InferredType::String, "container-form read projects");
+    assert_eq!(v, InferredType::text("x"), "container-form read projects");
     let t2 = fa.inferred_type_via_bag("%config", Point::new(3, 0)).expect("%config typed");
     assert!(
         matches!(&t2, InferredType::HashWithKeys { keys, rest: None, .. } if keys.len() == 3),
@@ -887,15 +887,15 @@ $c->[0] = 'maybe' if $ENV{X};
     let elems = seq.slots();
     assert_eq!(
         elems.as_slice(),
-        &[InferredType::String, InferredType::String, InferredType::Numeric],
+        &[InferredType::text("str"), InferredType::text("x"), InferredType::Numeric],
         "slot 0 retyped, slot 2 appended",
     );
     let a = fa.inferred_type_via_bag("$a", Point::new(4, 0)).expect("$a typed");
-    assert_eq!(a, InferredType::String);
+    assert_eq!(a, InferredType::text("str"));
     let b = fa.inferred_type_via_bag("$b", Point::new(5, 0)).expect("$b typed");
     assert_eq!(b, InferredType::Numeric);
     let c = fa.inferred_type_via_bag("$c", Point::new(7, 0)).expect("$c typed");
-    assert_eq!(crate::model::file_analysis::format_type_shape(&c), "Sequence<Numeric|String>", "both paths");
+    assert_eq!(crate::model::file_analysis::format_type_shape(&c), "Sequence<Numeric|'maybe'>", "both paths");
 }
 
 /// Sub-return literals narrow at call sites: `cfg()->{host}` → String.
@@ -909,7 +909,7 @@ my $h = cfg()->{host};
     let h = fa
         .inferred_type_via_bag("$h", Point::new(2, 0))
         .expect("$h typed through cfg()->{host}");
-    assert_eq!(h, InferredType::String);
+    assert_eq!(h, InferredType::text("x"));
 }
 
 // ---- Tier 3 nested-hashkey: array element narrowing + mixed drill ----
@@ -936,11 +936,11 @@ my $id = $obj->{users}->[0]->{id};
     );
     assert_eq!(
         fa.inferred_type_via_bag("$s", Point::new(3, 0)),
-        Some(InferredType::String),
+        Some(InferredType::text("a")),
     );
     assert_eq!(
         fa.inferred_type_via_bag("$name", Point::new(5, 0)),
-        Some(InferredType::String),
+        Some(InferredType::text("A")),
         "mixed drill end-to-end",
     );
     assert_eq!(
@@ -1475,7 +1475,7 @@ sub f {
     );
     assert_eq!(
         fa.inferred_type_via_bag("$b", p),
-        Some(crate::model::file_analysis::InferredType::String),
+        Some(crate::model::file_analysis::InferredType::text("str")),
         "second slot ($b) types from element 1"
     );
 }
@@ -1838,7 +1838,7 @@ fn a_shape_wrapping_its_own_recurrence_is_a_recursion() {
     // Each turn stores the node before into the next, which escapes it:
     // the stored nodes read opened. The newest node is stored nowhere yet,
     // so its own `type` stays what it was written as.
-    assert_eq!(t.key_value("type"), Some(Some(InferredType::String)));
+    assert_eq!(t.key_value("type").flatten().map(|t| format_type_shape(&t)).as_deref(), Some("'complement'|'expression'|'primary'"));
     // The node under `lhs` is the node itself, however far down it is read.
     // The answer itself is one escape weaker than the nodes it holds (each
     // turn's store escapes the node before), so the fixed point starts one
@@ -1864,12 +1864,12 @@ fn a_shape_wrapping_its_own_recurrence_is_a_recursion() {
     let prim = fa.sub_return_type_at_arity("prim", None).expect("typed");
     assert_eq!(
         crate::model::file_analysis::format_type_shape(&prim),
-        "μT1. { lhs: Hopefully<μT2. { lhs: Hopefully<μT3. { lhs: Hopefully<T3>, of: Hopefully<μT4. { lhs: Hopefully<T2>, of: Hopefully<T1>, rhs: Hopefully<T2>, type: String }|…>, rhs: Hopefully<T3>, type: Hopefully<String|…>, … }|…>, of: Hopefully<T4>, rhs: Hopefully<T3>, type: Hopefully<String|…>, … }>, of: Hopefully<T1>, rhs: Hopefully<T2>, type: String }"
+        "μT1. { lhs: Hopefully<μT2. { lhs: Hopefully<μT3. { lhs: Hopefully<T3>, of: Hopefully<μT4. { lhs: Hopefully<T2>, of: Hopefully<T1>, rhs: Hopefully<T2>, type: 'complement'|'expression'|'primary' }|…>, rhs: Hopefully<T3>, type: Hopefully<'complement'|'expression'|'primary'|…>, … }|…>, of: Hopefully<T4>, rhs: Hopefully<T3>, type: Hopefully<'complement'|'expression'|'primary'|…>, … }>, of: Hopefully<T1>, rhs: Hopefully<T2>, type: 'complement'|'expression'|'primary' }"
     );
     // `of` holds what `prim` returns, itself a recursion read as deep as asked.
     let mut of = t.key_value("of").flatten().expect("held").without_hope().clone();
     for _ in 0..40 {
-        assert_eq!(of.key_value("type"), Some(Some(InferredType::String)));
+        assert_eq!(of.key_value("type").flatten().map(|t| format_type_shape(&t)).as_deref(), Some("'complement'|'expression'|'primary'"));
         of = of.key_value("of").flatten().expect("held").without_hope().clone();
     }
 }
@@ -1916,10 +1916,10 @@ fn a_sub_writing_its_own_return_under_a_key_is_a_recursion() {
     );
     let shape = |sub: &str| format_type_shape(&fa.sub_return_type_at_arity(sub, None).expect("typed"));
     assert_eq!(shape("list"), "μT1. { head: Numeric, tail: T1 }");
-    assert_eq!(shape("ping"), "μT1. { n: Numeric, pong: { ping: T1, s: String } }");
-    assert_eq!(shape("pong"), "μT1. { ping: { n: Numeric, pong: T1 }, s: String }");
+    assert_eq!(shape("ping"), "μT1. { n: Numeric, pong: { ping: T1, s: 'x' } }");
+    assert_eq!(shape("pong"), "μT1. { ping: { n: Numeric, pong: T1 }, s: 'x' }");
     assert_eq!(fa.sub_return_type_at_arity("probe", None), Some(InferredType::Numeric));
-    assert_eq!(fa.sub_return_type_at_arity("ring", None), Some(InferredType::String));
+    assert_eq!(fa.sub_return_type_at_arity("ring", None), Some(InferredType::text("x")));
     // The wire carries the recursion as it is.
     let t = fa.sub_return_type_at_arity("ping", None).expect("typed");
     let back: InferredType = bincode::deserialize(&bincode::serialize(&t).expect("serializes")).expect("deserializes");
@@ -1947,7 +1947,7 @@ fn recursions_join_without_unrolling() {
     let both = join(&list, &names, &Unordered);
     assert_eq!(
         format_type_shape(&both),
-        "μT1. { head: Hopefully<Numeric>, name: Hopefully<String>, tail: T1 }"
+        "μT1. { head: Hopefully<Numeric>, name: Hopefully<'a'>, tail: T1 }"
     );
     assert_eq!(both.key_value("tail"), Some(Some(both.clone())));
     // A finite shape beside a recursion is joined level by level until it ends.
@@ -2137,7 +2137,7 @@ fn a_recursion_with_no_one_name_keeps_its_binder() {
 #[test]
 fn a_hint_label_names_its_declarations() {
     use crate::model::file_analysis::{DeclSite, LabelPart, LabelTarget, TypeLabel};
-    let src = "sub tree { return @_ ? [ 1, tree() ] : [] }\n\
+    let src = "sub tree { return $ENV{DEEP} ? [ 1, tree() ] : [] }\n\
                sub mk { my $n = { head => 1 }; $n->{tail} = $n; return [$n->{tail}, $n->{tail}] }\n\
                package Shop::Item;\nsub new { bless {}, shift }\npackage main;\n\
                sub item { return Shop::Item->new }\n";
@@ -2201,7 +2201,7 @@ fn a_hint_back_reference_names_the_file_it_closed_in() {
     use crate::model::file_analysis::{LabelPart, LabelTarget};
     let mut lib = build_fa(
         "package Foo;\nuse Exporter 'import';\nour @EXPORT_OK = qw(tree);\n\
-         sub tree { return @_ ? [ 1, tree() ] : [] }\n1;\n",
+         sub tree { return $ENV{DEEP} ? [ 1, tree() ] : [] }\n1;\n",
     );
     lib.set_origin(Some(std::path::Path::new("/w/lib/Foo.pm")));
     let idx = crate::index::module_index::ModuleIndex::new_for_test();
@@ -2270,8 +2270,8 @@ fn a_list_assignment_reading_its_own_target_after_a_branch() {
 fn a_push_of_a_list_growing_in_the_same_loop_splices() {
     for (src, want) in [
         ("package C;\nsub p { my (@a, @b); for my $x (1, 2) { push @a, @b; push @b, $x; } return \\@a; }\n1;\n", "Sequence<Numeric…>"),
-        ("package C;\nsub p { my (@a, @b); while (rand) { push @a, @b; push @b, 'x'; } return \\@a; }\n1;\n", "Sequence<String…>"),
-        ("package C;\nsub p { my (@a, @b); while (rand) { unshift @a, @b; push @b, 'x'; } return \\@a; }\n1;\n", "Sequence<String…>"),
+        ("package C;\nsub p { my (@a, @b); while (rand) { push @a, @b; push @b, 'x'; } return \\@a; }\n1;\n", "Sequence<'x'…>"),
+        ("package C;\nsub p { my (@a, @b); while (rand) { unshift @a, @b; push @b, 'x'; } return \\@a; }\n1;\n", "Sequence<'x'…>"),
     ] {
         let fa = build_fa(src);
         let t = fa.sub_return_type_at_arity("p", None).expect("typed");
@@ -2286,7 +2286,7 @@ fn a_push_of_a_list_growing_in_the_same_loop_splices() {
 fn a_push_of_a_list_or_a_scalar_splices_the_list() {
     let fa = build_fa("package C;\nsub p { my @a = (1); my @l = ('x'); my @b = (rand() ? @l : 2); push @a, @b; return $a[1]; }\n1;\n");
     let t = fa.sub_return_type_at_arity("p", None).expect("typed");
-    assert_eq!(crate::model::file_analysis::format_type_shape(&t), "Numeric|String");
+    assert_eq!(crate::model::file_analysis::format_type_shape(&t), "Numeric|'x'");
 }
 
 /// `@$r` / `%$r` read whole with `$r` maybe undef (or not there) give the
@@ -2297,9 +2297,9 @@ fn a_push_of_a_list_or_a_scalar_splices_the_list() {
 #[test]
 fn a_deref_of_a_maybe_undef_ref_reads_the_empty_container_there() {
     for (src, want) in [
-        ("package C;\nsub p { my @a = (1); my $r = rand() ? ['x'] : undef; push @a, @$r; return $a[1]; }\n1;\n", "Hopefully<String>"),
-        ("package C;\nsub p { my %h = (k => 1); my $r = rand() ? { j => 'x' } : undef; my %g = (%h, %$r); return $g{j}; }\n1;\n", "Hopefully<String>"),
-        ("package C;\nsub p { my $r = rand() ? [] : undef; push @$r, 'x'; return $r->[0]; }\n1;\n", "String"),
+        ("package C;\nsub p { my @a = (1); my $r = rand() ? ['x'] : undef; push @a, @$r; return $a[1]; }\n1;\n", "Hopefully<'x'>"),
+        ("package C;\nsub p { my %h = (k => 1); my $r = rand() ? { j => 'x' } : undef; my %g = (%h, %$r); return $g{j}; }\n1;\n", "Hopefully<'x'>"),
+        ("package C;\nsub p { my $r = rand() ? [] : undef; push @$r, 'x'; return $r->[0]; }\n1;\n", "'x'"),
     ] {
         let fa = build_fa(src);
         let t = fa.sub_return_type_at_arity("p", None).expect("typed");

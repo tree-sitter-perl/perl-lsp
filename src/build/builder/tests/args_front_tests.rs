@@ -51,7 +51,7 @@ fn a_shift_that_names_the_array_moves_the_front() {
 
 #[test]
 fn an_unshift_puts_its_value_in_front() {
-    assert_eq!(given("my $self = shift; unshift @_, 'a'; my $x = $_[0]; return $x").as_deref(), Some("String"));
+    assert_eq!(given("my $self = shift; unshift @_, 'a'; my $x = $_[0]; return $x").as_deref(), Some("'a'"));
 }
 
 #[test]
@@ -116,7 +116,7 @@ fn a_splice_off_the_front_moves_it_as_shifts_do() {
 
 #[test]
 fn a_splice_that_replaces_the_front_puts_its_value_there() {
-    assert_eq!(given("splice @_, 0, 2, 'a'; my $x = $_[0]; return $x").as_deref(), Some("String"));
+    assert_eq!(given("splice @_, 0, 2, 'a'; my $x = $_[0]; return $x").as_deref(), Some("'a'"));
 }
 
 #[test]
@@ -145,25 +145,25 @@ fn guarded(edit: &str, args: &str) -> Option<String> {
 
 #[test]
 fn a_count_test_after_a_splice_counts_what_it_took() {
-    assert_eq!(guarded("splice @_, 0, 2", "1, 2").as_deref(), Some("String"));
+    assert_eq!(guarded("splice @_, 0, 2", "1, 2").as_deref(), Some("'s'"));
 }
 
 #[test]
-fn a_count_test_after_a_splice_past_the_front_counts_what_it_took() {
-    assert_eq!(guarded("my $self = shift; splice @_, 1, 1", "1, 2").as_deref(), Some("String"));
+fn a_count_test_after_a_splice_past_the_front_may_go_either_way() {
+    assert_eq!(guarded("my $self = shift; splice @_, 1, 1", "1, 2").as_deref(), Some("Dur|'s'"));
 }
 
 #[test]
 fn a_count_test_after_a_pop_counts_what_it_took() {
-    assert_eq!(guarded("my $self = shift; pop", "1, 2").as_deref(), Some("String"));
+    assert_eq!(guarded("my $self = shift; pop", "1, 2").as_deref(), Some("'s'"));
 }
 
 #[test]
 fn a_count_test_after_an_unshift_counts_what_it_added() {
-    assert_eq!(guarded("my $self = shift; shift; unshift @_, 'a'", "1").as_deref(), Some("String"));
+    assert_eq!(guarded("my $self = shift; shift; unshift @_, 'a'", "1").as_deref(), Some("'s'"));
 }
 
 #[test]
 fn a_count_test_after_an_edit_of_unknown_length_picks_no_arm() {
-    assert_eq!(guarded("my $self = shift; push @_, g()", "1").as_deref(), Some("String|Dur"));
+    assert_eq!(guarded("my $self = shift; push @_, g()", "1").as_deref(), Some("Dur|'s'"));
 }

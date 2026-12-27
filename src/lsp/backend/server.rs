@@ -1765,7 +1765,7 @@ mod method_type_tests {
         let (offered, listed, resolved) = label_row(&["documentation", "detail"]).await;
         assert_eq!(offered, Some(true));
         assert_eq!(listed.detail.as_deref(), Some("Shop"));
-        assert_eq!(resolved.detail.as_deref(), Some("Shop → String"));
+        assert_eq!(resolved.detail.as_deref(), Some("Shop → 'x'"));
         assert_eq!(resolved.sort_text, listed.sort_text);
     }
 
@@ -1774,7 +1774,7 @@ mod method_type_tests {
     async fn a_client_that_cannot_ask_gets_every_return_type_listed() {
         let (offered, listed, _) = label_row(&["documentation"]).await;
         assert_eq!(offered, None);
-        assert_eq!(listed.detail.as_deref(), Some("Shop → String"));
+        assert_eq!(listed.detail.as_deref(), Some("Shop → 'x'"));
         assert_eq!(listed.data, None);
     }
 }

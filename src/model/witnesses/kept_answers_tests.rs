@@ -66,7 +66,7 @@ fn a_changed_parent_leaves_no_answer_behind() {
     let src = |parent: &str| {
         format!(
             "package P;\nsub f {{ return $_[0] ? bless({{}}, 'E') : bless({{}}, 'C') }}\n\
-             package C;\npackage D;\npackage E;\nuse parent -norequire, '{parent}';\n1;\n"
+             package C;\npackage D;\nclass E :isa({parent});\n1;\n"
         )
     };
     let (c, d) = (build(&src("C")), build(&src("D")));

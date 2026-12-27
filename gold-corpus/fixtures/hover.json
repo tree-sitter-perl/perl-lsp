@@ -46,7 +46,7 @@
         "all": [
           "sub duration_class () {'DateTime::Duration'}",
           "package DateTime",
-          "returns: String"
+          "returns: 'DateTime::Duration'"
         ],
         "none": []
       },
@@ -302,7 +302,7 @@
         "all": [
           "sub path",
           "package Mojo::URL",
-          "returns: Mojo::URL"
+          "returns: Mojo::Path|Mojo::URL"
         ],
         "none": []
       },

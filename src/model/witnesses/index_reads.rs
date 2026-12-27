@@ -349,6 +349,16 @@ impl CrossFileLookup for IndexReads<'_> {
         self.asked("visible_def_candidates", &[name]);
         self.inner().map_or_else(Vec::new, |i| i.visible_def_candidates(name, acquire))
     }
+    fn visible_declarers(&self, name: &str, acquire: Acquire) -> crate::model::file_analysis::Declarers {
+        self.asked("visible_declarers", &[name]);
+        self.inner().map_or_else(Default::default, |i| i.visible_declarers(name, acquire))
+    }
+    fn by_program(&self, files: Vec<Arc<CachedModule>>) -> Vec<Vec<Arc<CachedModule>>> {
+        match self.inner() {
+            Some(i) => i.by_program(files),
+            None => vec![files],
+        }
+    }
     fn visible_def_candidates_widening(&self, name: &str, acquire: Acquire) -> (Vec<Arc<CachedModule>>, CandidateVerdict) {
         self.asked("visible_def_candidates_widening", &[name]);
         self.inner().map_or_else(|| (Vec::new(), CandidateVerdict::Exact), |i| i.visible_def_candidates_widening(name, acquire))

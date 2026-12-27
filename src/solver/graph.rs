@@ -20,7 +20,6 @@ use super::arms::{Arms, Laid, Named, Underway};
 use super::order::Ancestry;
 use super::mix::{is_passing, Passing};
 use std::collections::BTreeSet;
-use super::ty::Ty;
 use super::{HashMap, HashSet};
 
 #[cfg(test)]
@@ -212,6 +211,8 @@ pub trait EngineRules: Sync {
     /// Whether the value stands for one still to come (a pass's value, a
     /// right side nobody has typed): it counts toward no width.
     fn is_placeholder(&self, v: &super::ty::OpaqueValue) -> bool;
+    /// What the value says, where it is a text (`Value::Text`).
+    fn text_of(&self, v: &super::ty::OpaqueValue) -> Option<String>;
 }
 
 /// What the join asks of a value held whole.
@@ -407,22 +408,10 @@ enum Part {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Step {
-    Key(String),
-    Index(i64),
-    Elem,
-    AnyKey,
-    Deref,
-    /// A read by place (IR v1, which the recorded systems are in): a key,
-    /// else the rest's value.
-    EKey(String),
     /// What the hashes among the base's arms hold under a key, else their
     /// rest's value: what a write below the key goes by. It goes into a hash
     /// alone, so no other arm, and no open part, says anything here.
     UnderKey(String),
-    ERestKey,
-    ERestValue,
-    /// A list slot of one form at a place in its layout.
-    ESlot(u8, SlotAt),
     /// A hop of an engine write (`dispatch.rs::WriteKey`, IR `extend`); a
     /// path holding one is laid by `write_val`.
     W(Hop),
@@ -451,10 +440,8 @@ impl Step {
     /// built from the base: off top such a read may answer absent.
     pub(super) fn reads_part(&self) -> bool {
         match self {
-            Step::Key(_) | Step::Index(_) | Step::Elem | Step::AnyKey => true,
-            Step::EKey(_) | Step::UnderKey(_) | Step::ERestKey | Step::ERestValue | Step::ESlot(..) => true,
-            Step::P(PStep::HashKey(_) | PStep::ArrayIndex(_) | PStep::Element | PStep::ListElement { .. } | PStep::Slot(_)) => true,
-            Step::Deref | Step::W(_) | Step::Refs | Step::Single | Step::P(PStep::Deref(_) | PStep::Values | PStep::Tail(_) | PStep::Defined | PStep::Unblessed | PStep::Stored | PStep::Present | PStep::Admits(_) | PStep::Refuses(_) | PStep::Referring | PStep::Scalar(_) | PStep::Reference(_) | PStep::Constructed | PStep::Invocant | PStep::RefTag(_) | PStep::List(_) | PStep::Entries(..) | PStep::Every(_) | PStep::Named | PStep::Other(_)) => false,
+            Step::UnderKey(_) | Step::P(PStep::HashKey(_) | PStep::ArrayIndex(_) | PStep::Element | PStep::ListElement { .. } | PStep::Slot(_)) => true,
+            Step::W(_) | Step::Refs | Step::Single | Step::P(PStep::Deref(_) | PStep::Values | PStep::Tail(_) | PStep::Defined | PStep::Unblessed | PStep::Stored | PStep::Present | PStep::Admits(_) | PStep::Refuses(_) | PStep::Referring | PStep::Scalar(_) | PStep::Reference(_) | PStep::Constructed | PStep::Invocant | PStep::RefTag(_) | PStep::List(_) | PStep::Entries(..) | PStep::Every(_) | PStep::Named | PStep::Other(_)) => false,
         }
     }
 
@@ -463,7 +450,7 @@ impl Step {
     /// hash's form, rest and entry for that key (`read_val`, `project_val`).
     fn key_read(&self) -> Option<&str> {
         match self {
-            Step::Key(k) | Step::EKey(k) | Step::UnderKey(k) | Step::P(PStep::HashKey(k)) => Some(k),
+            Step::UnderKey(k) | Step::P(PStep::HashKey(k)) => Some(k),
             _ => None,
         }
     }
@@ -711,24 +698,6 @@ pub enum Hop {
     Replaces,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum SlotAt {
-    Prefix(u32),
-    Rest { at: u32, of: u32 },
-}
-
-/// `list_reads.rs::slot_at`: the slots a read at `at` gives in a list of
-/// this layout (a place that no longer stands alone reads every slot it
-/// may have merged into).
-pub fn slot_at<X: Clone>(slots: &[X], rest: u32, at: SlotAt) -> Vec<X> {
-    let (p, r) = slots.split_at(slots.len() - rest as usize);
-    match at {
-        SlotAt::Prefix(i) => p.get(i as usize).map_or_else(|| r.to_vec(), |h| vec![h.clone()]),
-        SlotAt::Rest { at, of } if r.len() == of as usize => vec![r[at as usize].clone()],
-        SlotAt::Rest { .. } => r.to_vec(),
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Guard {
     /// The value has the class as an arm, or an arm that took it in
@@ -748,6 +717,9 @@ pub enum Guard {
     /// one rule with the engine (`Value::dispatches_open`): an open value,
     /// and any arm that does not say its class.
     Uncased,
+    /// The value may be a list of a length these let through, one rule with
+    /// the engine (`Value::may_have_length`).
+    Length(super::value::join::Lengths),
 }
 
 /// Which arm of a value a position is in. A value holds at most one arm of
@@ -2091,6 +2063,7 @@ impl Core {
             lazy_seen: Default::default(),
             const_memo: HashMap::default(),
             #[cfg(test)]
+            #[cfg(test)]
             rec_memo: HashMap::default(),
             class_memo: HashMap::default(),
             isa: HashSet::default(),
@@ -2909,11 +2882,9 @@ impl Core {
         let idx = |i: i64| i.unsigned_abs() as usize + 1;
         match st {
             Step::W(Hop::Keys(ks)) => ks.iter().for_each(|k| self.note_key(k)),
-            Step::Key(k) | Step::EKey(k) | Step::UnderKey(k) | Step::W(Hop::Hash(k) | Hop::Default(k)) | Step::P(PStep::HashKey(k)) => self.note_key(k),
-            Step::Index(i) | Step::W(Hop::Index(i)) | Step::P(PStep::ArrayIndex(i)) => self.note_len(idx(*i)),
+            Step::UnderKey(k) | Step::W(Hop::Hash(k) | Hop::Default(k)) | Step::P(PStep::HashKey(k)) => self.note_key(k),
+            Step::W(Hop::Index(i)) | Step::P(PStep::ArrayIndex(i)) => self.note_len(idx(*i)),
             Step::P(PStep::Slot(k) | PStep::Tail(k)) => self.note_len(*k as usize + 1),
-            Step::ESlot(_, SlotAt::Prefix(i)) => self.note_len(*i as usize + 1),
-            Step::ESlot(_, SlotAt::Rest { of, .. }) => self.note_len(*of as usize),
             _ => {}
         }
     }
@@ -3606,6 +3577,13 @@ impl Core {
             Guard::Object(c) => v.arms.iter().any(|a| self.class_of(a).is_some_and(|x| x == *c || self.isa.contains(&(c.as_str().into(), x)))),
             Guard::Atom(c) => self.stands_over(v, &Arm::Atom(c.as_str().into())),
             Guard::Open => v.open,
+            Guard::Length(lengths) => {
+                v.open
+                    || v.arms.iter().any(|a| match a {
+                        Arm::Seq { form: 1, slots, rest, .. } => lengths.may_admit(slots.len() as u32 - rest, *rest > 0),
+                        _ => true,
+                    })
+            }
             Guard::Uncased => {
                 v.open
                     || v.arms.iter().any(|a| match a {
@@ -4224,114 +4202,13 @@ impl Core {
         if st.reads_part() && (v.open || (!of_a_list && v.arms.iter().any(|a| self.is_object(a)))) {
             out.hope();
         }
-        if let Step::P(ps) = st {
-            let (pv, ns) = self.project_val(v, ps, base);
-            if !out.absent {
-                return (pv, ns);
-            }
-            let (hv, _) = out.done(self);
-            return (self.join_all(pv, &[hv]), ns);
+        let Step::P(ps) = st else { unreachable!("{st:?} is laid by write_val") };
+        let (pv, ns) = self.project_val(v, ps, base);
+        if !out.absent {
+            return (pv, ns);
         }
-        // a key or index read off undef is undef, as Perl reads it; off a
-        // value that may be absent, the absent case stays absent (hope)
-        if matches!(st, Step::Key(_) | Step::Index(_) | Step::AnyKey | Step::EKey(_) | Step::ERestValue | Step::ESlot(..)) {
-            if v.abs.undef() {
-                out.undef();
-            }
-            if v.abs.absent() {
-                out.hope();
-            }
-        }
-        // The engine's Read::of: per arm, through Open/Optional/Hopefully,
-        // an arm that lacks the part adds nothing. The open part reads open:
-        // it stands above undef, whose read is undef (L6), so a read must
-        // answer above that.
-        if matches!(st, Step::EKey(_) | Step::ERestKey | Step::ERestValue | Step::ESlot(..)) {
-            if v.open {
-                out.unknown();
-            }
-            for a in &self.part_arms(v, matches!(st, Step::EKey(_) | Step::ERestKey | Step::ERestValue)) {
-                match (a, st) {
-                    (Arm::Hash { keys, rest, .. }, Step::EKey(k)) => match key_at(keys, k) {
-                        Some((_, s)) => out.slot(*s),
-                        None => {
-                            if let Some((_, r)) = rest {
-                                out.slot(*r)
-                            }
-                        }
-                    },
-                    (Arm::Hash { rest: Some((k, _)), .. }, Step::ERestKey) => {
-                        let k = self.key_read(k.n);
-                        out.slot(Slot { n: k })
-                    }
-                    (Arm::Hash { rest: Some((_, r)), .. }, Step::ERestValue) => out.slot(*r),
-                    (Arm::Seq { form, slots, rest, .. }, Step::ESlot(f, at)) if form == f => {
-                        for s in slot_at(slots, *rest, *at) {
-                            out.slot(s);
-                        }
-                    }
-                    (a, Step::EKey(_) | Step::ERestKey | Step::ERestValue) if self.is_object(a) => out.unknown(),
-                    // an object may be a blessed list
-                    (a, Step::ESlot(0, _)) if self.is_object(a) => out.unknown(),
-                    _ => {}
-                }
-            }
-            return out.done(self);
-        }
-        if v.open {
-            out.unknown();
-        }
-        for a in &self.part_arms(v, matches!(st, Step::Key(_) | Step::AnyKey)) {
-            match (a, st) {
-                (Arm::Hash { keys, rest, .. }, Step::Key(k)) => match key_at(keys, k) {
-                    Some((_, s)) => out.slot(*s),
-                    None => match rest {
-                        Some((_, r)) => {
-                            out.slot(*r);
-                            out.hope()
-                        }
-                        None => out.hope(),
-                    },
-                },
-                (Arm::Hash { keys, rest, .. }, Step::AnyKey) => {
-                    for (_, s) in keys {
-                        out.slot(*s);
-                    }
-                    // a computed key may name no key of the hash: missing reads absent
-                    match rest {
-                        Some((_, r)) => {
-                            out.slot(*r);
-                            out.hope()
-                        }
-                        None => out.hope(),
-                    }
-                }
-                (Arm::Seq { slots, rest, .. }, Step::Index(i)) => {
-                    // past the end, or past where the list may end
-                    if !stands(slots.len(), *rest, *i) {
-                        out.hope();
-                    }
-                    for s in reached(slots.len(), *rest, *i) {
-                        out.slot(slots[s]);
-                    }
-                }
-                (Arm::Seq { slots, rest, .. }, Step::Elem) => {
-                    for s in slots {
-                        out.slot(*s);
-                        if *rest > 0 {
-                            out.hope();
-                        }
-                    }
-                }
-                (Arm::Hash { form: 0, keys, rest }, Step::Deref) => out.arm(Arm::Hash { form: 1, keys: keys.clone(), rest: *rest }),
-                (Arm::Seq { form: 0, slots, rest, .. }, Step::Deref) => out.arm(Arm::seq(1, slots.clone(), *rest)),
-                // Reads a drill cannot open answer what nothing names.
-                (a, _) if self.is_object(a) => out.unknown(),
-                // A drill that dies on the arm adds nothing.
-                _ => {}
-            }
-        }
-        out.done(self)
+        let (hv, _) = out.done(self);
+        (self.join_all(pv, &[hv]), ns)
     }
 
     /// The engine's projection (`registry.rs`, the `Projected` arm): per
@@ -5507,6 +5384,18 @@ impl Core {
         self.write_one(vals, v, hops, vt, replaces, site)
     }
 
+    /// The text of the string `n` is, where it is one string that says it.
+    fn text_at(&mut self, vals: &[Val], n: N) -> Option<String> {
+        let v = self.cur(vals, n);
+        if v.open || v.top || v.abs != Abs::Proven {
+            return None;
+        }
+        match self.read_arms(&v).as_slice() {
+            [Arm::Atom(x)] => self.opaque.get(&**x).and_then(Option::as_ref).and_then(|v| self.cfg.engine.text_of(v)),
+            _ => None,
+        }
+    }
+
     /// A merge lays the keys of what it is given over each map arm: one key
     /// set for each value it may be (a map its keys, a list its pairs, or
     /// its positions where a list is a map, nothing for undef), any keys for
@@ -5535,10 +5424,24 @@ impl Core {
                 Arm::Hash { keys, rest, .. } => (keys, rest),
                 Arm::Seq { slots, rest, .. } if slots.is_empty() && rest == 0 => (vec![], None),
                 Arm::Seq { slots, rest, .. } => {
-                    let pairs = in_pairs(slots.len(), rest as usize);
-                    let every = |from: usize| slots.iter().skip(if pairs { from } else { 0 }).step_by(if pairs { 2 } else { 1 }).map(|s| s.n).collect::<Vec<N>>();
-                    let (k, held) = (self.join(&every(0)), self.join(&every(1)));
-                    (vec![], Some((Self::lslot(k), Self::lslot(held))))
+                    let rest = rest as usize;
+                    // A key with no value yet names nothing yet, and may name
+                    // one key still.
+                    if Pairs::counted(slots.len(), rest).any(|k| self.cur(vals, slots[k].n).is_bottom()) {
+                        continue;
+                    }
+                    let Pairs { named, keys, values } = Pairs::of(slots.len(), rest, |k| self.text_at(vals, slots[k].n));
+                    let every = |at: Vec<usize>| at.into_iter().map(|i| slots[i].n).collect::<Vec<N>>();
+                    let named = named.into_iter().map(|(k, at)| (Name::from(k.as_str()), slots[at].n));
+                    match keys.is_empty() {
+                        true => (named.map(|(k, n)| (k, Self::lslot(n))).collect(), None),
+                        // A key nothing names may be any of the named ones.
+                        false => {
+                            let (k, unnamed) = (self.join(&every(keys)), self.join(&every(values)));
+                            let named = named.map(|(k, n)| (k, Self::lslot(self.join(&[n, unnamed])))).collect();
+                            (named, Some((Self::lslot(k), Self::lslot(unnamed))))
+                        }
+                    }
                 }
                 _ => (vec![], Some((any, any))),
             });
@@ -6484,43 +6387,11 @@ impl Core {
 
 
 impl Store {
-    /// `finalize`, each recursion's defs tagged with the unknowns `tags`
-    /// names for the roots whose value they are (`tags[i]` for `roots[i]`).
-    pub fn finalize_tagged(&mut self, roots: &[N], tags: &[Option<u32>]) -> Vec<Option<Ty>> {
-        let (rep, cls, never_roots) = self.minimised(roots, true);
-        let mut w = Writer::new(&rep, self.cfg.print_budget, &self.opaque);
-        for (&c, tag) in cls.iter().zip(tags) {
-            if let Some(x) = tag {
-                let t = w.tags.entry(w.base[c]).or_default();
-                if !t.contains(x) {
-                    t.push(*x);
-                    t.sort_unstable();
-                }
-            }
-        }
-        let mut cut = vec![];
-        let out: Vec<Option<Ty>> = cls
-            .iter()
-            .zip(never_roots)
-            .enumerate()
-            .map(|(i, (&c, never))| {
-                let t = w.top(c).or_else(|| never.then(|| Ty::Unit("Never".into())));
-                if w.cut.get() {
-                    cut.push(i);
-                }
-                t
-            })
-            .collect();
-        self.stats.print_cut += cut.len() as u64;
-        self.stats.cut_roots.extend(cut);
-        out
-    }
-
-    /// `finalize_tagged` read straight into values: each recursion's defs
-    /// named by `names`, absence and the top spelled as the engine spells
-    /// them (`Ty::hope_outermost`, `Ty::engine_top`). A node met again is
-    /// one value, its lists shared, so a shape held in many places is read
-    /// once.
+    /// The values of `roots`, everything they reach forced, widened and
+    /// minimised (`minimised`): `None` for nothing. Each recursion's defs are
+    /// named by `names`, from the unknowns `tags` names for the roots whose
+    /// value they are (`tags[i]` for `roots[i]`). A node met again is one
+    /// value, its lists shared, so a shape held in many places is read once.
     /// `cell_tags` tags the cells it names as `tags` tags the roots: a
     /// recursion laid from a named one names its defs by them. A cell is
     /// tagged by its value, reached or not: what the roots hold of it may be
@@ -6759,7 +6630,7 @@ impl Store {
     }
 }
 
-/// Writes a minimised graph as TYPEs: a slot whose node lies on a cycle
+/// Reads a minimised graph out (`value::readback::Reader`): a slot whose node lies on a cycle
 /// holds `Rec { defs: its strongly connected nodes, root }`, as the engine
 /// spells a recursion (only a slot holds one).
 /// Type nodes one answer may print, counted as `value::lower::printed_size`
@@ -6783,8 +6654,8 @@ pub fn runs_list_op(path: &[Step]) -> bool {
 /// The defs of a recursion in the order they are written, and where each
 /// stands in it.
 pub(crate) struct DefOrder {
-    at: Vec<usize>,
-    of: HashMap<usize, u32>,
+    pub(crate) at: Vec<usize>,
+    pub(crate) of: HashMap<usize, u32>,
 }
 
 impl DefOrder {
@@ -6801,14 +6672,15 @@ pub(crate) struct Writer<'a> {
     pub(crate) g: &'a [Val],
     /// Per node, its class's node: itself, or for a maybe-missing twin the
     /// node it is the twin of.
-    base: Vec<usize>,
-    scc: Vec<usize>,
+    pub(crate) base: Vec<usize>,
+    pub(crate) scc: Vec<usize>,
     pub(crate) cyclic: Vec<bool>,
     members: Vec<Vec<usize>>,
-    /// Per class, the unknowns whose value it is (`Ty::Rec`'s `of`).
-    tags: HashMap<usize, Vec<u32>>,
+    /// Per class, the unknowns whose value it is.
+    pub(crate) tags: HashMap<usize, Vec<u32>>,
     /// Per recursion (strongly connected class), the defs it was first
-    /// written with.
+    /// written with (the lab's printer).
+    #[cfg(test)]
     entered: std::cell::RefCell<HashMap<usize, std::rc::Rc<DefOrder>>>,
     /// The values the opaque atoms hold, by spelling.
     pub(crate) opaque: &'a HashMap<Name, Option<super::ty::OpaqueValue>>,
@@ -6888,22 +6760,12 @@ impl<'a> Writer<'a> {
             members[scc[v]].push(v);
         }
         let cyclic = (0..n).map(|v| members[scc[base[v]]].len() > 1 || succ[base[v]].contains(&base[v])).collect();
-        Writer { left: std::cell::Cell::new(0), cut: std::cell::Cell::new(false), budget, g, base, scc, cyclic, members, tags: HashMap::default(), entered: Default::default(), opaque }
-    }
-
-    fn top(&self, c: usize) -> Option<Ty> {
-        let v = &self.g[c];
-        if v.is_bottom() {
-            return None;
-        }
-        self.left.set(self.budget);
-        self.cut.set(false);
-        Some(self.head(c, None))
+        Writer { left: std::cell::Cell::new(0), cut: std::cell::Cell::new(false), budget, g, base, scc, cyclic, members, tags: HashMap::default(), #[cfg(test)] entered: Default::default(), opaque }
     }
 
     /// Defs of the recursion through `c`, in DFS order from `c` (slot order),
     /// so they depend on the graph alone.
-    fn defs_from(&self, c: usize) -> DefOrder {
+    pub(crate) fn defs_from(&self, c: usize) -> DefOrder {
         let comp = self.scc[c];
         let mut seen = vec![c];
         let mut met: HashSet<usize> = [c].into_iter().collect();
@@ -6923,129 +6785,17 @@ impl<'a> Writer<'a> {
         DefOrder::new(seen)
     }
 
-    /// The member of `w`'s recursion its defs are read from: the one whose
-    /// reading (the recursion rooted there, defs in `defs_from` order) is
-    /// least. A minimised graph's members are unlike trees, so no two
-    /// readings tie, and the def order depends on the recursion alone,
-    /// never on the slot a read entered it by: every slot into it holds
-    /// the same defs, and unfolding one gives the one another reads.
-    fn least_entry(&self, w: usize) -> usize {
+    /// The members of `w`'s recursion, in one order.
+    pub(crate) fn members_of(&self, w: usize) -> DefOrder {
         let comp = self.scc[w];
         let mut members: Vec<usize> = self.members[comp].iter().map(|&m| self.base[m]).filter(|&m| self.scc[m] == comp).collect();
         members.sort_unstable();
         members.dedup();
-        if members.len() < 2 {
-            return w;
-        }
-        // readings are keys, not output: each reads on a budget of its own
-        // (what is past it reads alike from every member), and charges
-        // none of the print's
-        let (left, cut) = (self.left.get(), self.cut.get());
-        // Only a member whose own head reads least (its slots into the
-        // recursion read alike) can start the least reading: a long cycle
-        // of unlike shapes has one, and its reading is the only one taken.
-        let members = DefOrder::new(members);
-        let local: Vec<(Ty, usize)> = members
-            .at
-            .iter()
-            .map(|&m| {
-                self.left.set(self.budget);
-                (erase_backs(self.head(m, Some(&members))), m)
-            })
-            .collect();
-        let least_local = local.iter().map(|(k, _)| k).min().cloned().expect("a recursion has members");
-        let starts: Vec<usize> = local.into_iter().filter(|(k, _)| *k == least_local).map(|(_, m)| m).collect();
-        let least = starts
-            .iter()
-            .map(|&m| {
-                self.left.set(self.budget);
-                let defs = self.defs_from(m);
-                let key: Vec<Ty> = defs.at.iter().map(|&d| self.head(d, Some(&defs))).collect();
-                (key, m)
-            })
-            .min()
-            .map(|(_, m)| m)
-            .expect("a recursion has members");
-        self.left.set(left);
-        self.cut.set(cut);
-        least
-    }
-
-    pub(crate) fn slot(&self, s: Slot, ctx: Option<&DefOrder>) -> Ty {
-        let (w, hoped) = (self.base[s.n as usize], self.base[s.n as usize] != s.n as usize);
-        let back = ctx.and_then(|d| d.of.get(&w));
-        // A head charges itself, so only a slot that prints a node of its
-        // own is charged here: one node costs one, as `printed_size` counts.
-        if back.is_some() || self.cyclic[w] {
-            if self.left.get() == 0 {
-                return self.past_budget(s.n as usize);
-            }
-            self.left.set(self.left.get() - 1);
-        }
-        let hope = |t: Ty| if hoped { Ty::Hopefully(Box::new(t)) } else { t };
-        let t = if let Some(&at) = back {
-            hope(Ty::Back(at))
-        } else if self.cyclic[w] {
-            // one def order per recursion, from where the read first met it,
-            // so every slot into it holds the same recursion re-rooted
-            let first = self.entered.borrow().get(&self.scc[w]).cloned();
-            let defs = first.unwrap_or_else(|| {
-                let defs = std::rc::Rc::new(self.defs_from(self.least_entry(w)));
-                self.entered.borrow_mut().insert(self.scc[w], defs.clone());
-                defs
-            });
-            let root = defs.of[&w];
-            if defs.at.len() > self.left.get() {
-                self.left.set(0);
-                return self.past_budget(s.n as usize);
-            }
-            let tys = defs.at.iter().map(|&d| self.head(d, Some(&defs))).collect();
-            let of = super::ty::Tags(defs.at.iter().map(|d| self.tags.get(d).cloned().unwrap_or_default()).collect());
-            hope(Ty::Rec { defs: tys, root, of })
-        } else {
-            self.head(s.n as usize, None)
-        };
-        t
-    }
-
-    /// The node `c` where the print stops: nothing of its value, and still
-    /// whether it may be missing. A key that may be absent, read as one that
-    /// is there, would claim more than the value it stands for.
-    fn past_budget(&self, c: usize) -> Ty {
-        self.cut.set(true);
-        let t = Ty::Unit("Unknown".into());
-        if self.may_be_missing(c) { Ty::Hopefully(Box::new(t)) } else { t }
+        DefOrder::new(members)
     }
 
     pub(crate) fn may_be_missing(&self, c: usize) -> bool {
         self.g[c].abs.absent()
-    }
-
-    fn head(&self, c: usize, ctx: Option<&DefOrder>) -> Ty {
-        if self.left.get() == 0 {
-            return self.past_budget(c);
-        }
-        self.left.set(self.left.get() - 1);
-        let v = &self.g[c];
-        let mut arms: Vec<Ty> = v.arms.iter().map(|a| self.arm(a, ctx)).collect();
-        arms.sort();
-        arms.dedup();
-        let inner = match arms.len() {
-            0 => None,
-            1 => arms.pop(),
-            _ => Some(Ty::Union(arms)),
-        };
-        // undef first, absence around it: every flag is written
-        let t = match (v.open, v.abs.undef(), inner) {
-            (true, _, None) if v.top => Ty::Unit("Top".into()),
-            (true, _, None) => Ty::Unit("Unknown".into()),
-            (true, _, Some(t)) => Ty::Open(Box::new(t)),
-            (false, true, None) => Ty::Unit("Undef".into()),
-            (false, true, Some(t)) => Ty::Optional(Box::new(t)),
-            (false, false, None) => Ty::Unit("Never".into()),
-            (false, false, Some(t)) => t,
-        };
-        if v.abs.absent() { Ty::Hopefully(Box::new(t)) } else { t }
     }
 
     pub(crate) fn is_unknown(&self, s: Slot) -> bool {
@@ -7053,46 +6803,6 @@ impl<'a> Writer<'a> {
         v.open && !v.top && v.arms.is_empty() && !v.abs.absent()
     }
 
-    fn arm(&self, a: &Arm, ctx: Option<&DefOrder>) -> Ty {
-        match a {
-            Arm::Atom(x) if let Some(value) = self.opaque.get(&**x) => Ty::Other(super::ty::Opaque { text: x.to_string(), value: value.clone() }),
-            Arm::Atom(x) => Ty::Unit(x.to_string()),
-            Arm::Class(c) => Ty::Class(c.to_string()),
-            Arm::Hash { form, keys, rest } => Ty::Hash {
-                form: *form,
-                keys: keys
-                    .iter()
-                    .map(|(k, s)| (k.to_string(), if self.is_unknown(*s) && !self.cyclic[s.n as usize] { None } else { Some(self.slot(*s, ctx)) }))
-                    .collect(),
-                rest: rest.map(|(k, v)| (Box::new(self.slot(k, ctx)), Box::new(self.slot(v, ctx)))),
-            },
-            Arm::Seq { form, slots, rest, .. } => {
-                Ty::Seq { form: *form, slots: slots.iter().map(|s| self.slot(*s, ctx)).collect(), rest: *rest }
-            }
-            // `minimised_now` opens every location to its cell's arms
-            Arm::Loc { hash, .. } => Ty::Unit(if *hash { "HashRef" } else { "ArrayRef" }.into()),
-        }
-    }
-}
-
-/// `t` with every back-reference one: a head's own shape, whichever
-/// member of its recursion a slot leads to.
-fn erase_backs(t: Ty) -> Ty {
-    let b = |t: Box<Ty>| Box::new(erase_backs(*t));
-    match t {
-        Ty::Back(_) => Ty::Back(0),
-        Ty::Hash { form, keys, rest } => Ty::Hash {
-            form,
-            keys: keys.into_iter().map(|(k, v)| (k, v.map(erase_backs))).collect(),
-            rest: rest.map(|(k, v)| (b(k), b(v))),
-        },
-        Ty::Seq { form, slots, rest } => Ty::Seq { form, slots: slots.into_iter().map(erase_backs).collect(), rest },
-        Ty::Optional(x) => Ty::Optional(b(x)),
-        Ty::Hopefully(x) => Ty::Hopefully(b(x)),
-        Ty::Open(x) => Ty::Open(b(x)),
-        Ty::Union(arms) => Ty::Union(arms.into_iter().map(erase_backs).collect()),
-        t => t,
-    }
 }
 
 fn arm_class(a: &Arm) -> Option<ArmClass> {
@@ -7171,10 +6881,62 @@ fn rotate_group_back(slots: &[Slot], r: usize) -> Vec<Slot> {
     out
 }
 
-/// Whether a list of `slots`, its repeated group among them, is pairs
-/// however often the group repeats: its even positions stay even.
-pub fn in_pairs(slots: usize, rest: usize) -> bool {
-    slots % 2 == 0 && rest % 2 == 0
+/// Which places of a list hold a hash's keys and values, once the list is
+/// read as pairs: `slots` places, the last `rest` of them a group that
+/// repeats.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Pairs {
+    /// Each key whose text is known, with the place of its value: of two
+    /// alike the last stands.
+    pub named: Vec<(String, usize)>,
+    /// Every other place a key may stand at, and every other one a value may.
+    pub keys: Vec<usize>,
+    pub values: Vec<usize>,
+}
+
+impl Pairs {
+    /// `text` says the text of the key at a place, where it is one text.
+    pub fn of(slots: usize, rest: usize, mut text: impl FnMut(usize) -> Option<String>) -> Pairs {
+        let mut out = Pairs::default();
+        let mut at: HashMap<String, usize> = HashMap::default();
+        let counted = Pairs::counted(slots, rest);
+        for key in counted.clone() {
+            match text(key) {
+                Some(t) => match at.get(&t) {
+                    Some(&i) => out.named[i].1 = key + 1,
+                    None => {
+                        at.insert(t.clone(), out.named.len());
+                        out.named.push((t, key + 1));
+                    }
+                },
+                None => {
+                    out.keys.push(key);
+                    out.values.push(key + 1);
+                }
+            }
+        }
+        let past = counted.len() * 2..slots;
+        // Past an odd one, and in a group of an odd length, any place may
+        // hold either.
+        match slots % 2 == 0 && rest % 2 == 0 {
+            true => {
+                out.keys.extend(past.clone().step_by(2));
+                out.values.extend(past.skip(1).step_by(2));
+            }
+            false => {
+                out.keys.extend(past.clone());
+                out.values.extend(past);
+            }
+        }
+        out
+    }
+
+    /// The places of the keys that stand before anything repeats, a value
+    /// after each.
+    pub fn counted(slots: usize, rest: usize) -> std::iter::StepBy<std::ops::Range<usize>> {
+        let before = slots - rest;
+        (0..before - before % 2).step_by(2)
+    }
 }
 
 pub fn gcd(a: usize, b: usize) -> usize {
@@ -7453,7 +7215,7 @@ mod sites_tests {
 
     #[test]
     fn the_counts_follow_what_hops_of_gives() {
-        for (p, hops) in [(path(0, false), 0), (path(1, true), 1), (path(4, false), 4), (vec![Step::Deref, Step::Elem], 2)] {
+        for (p, hops) in [(path(0, false), 0), (path(1, true), 1), (path(4, false), 4)] {
             assert_eq!(hop_count(&p), hops);
             assert_eq!(hops_of(&p).0.len(), hops);
         }
