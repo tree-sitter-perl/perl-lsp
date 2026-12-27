@@ -2507,7 +2507,8 @@ fn a_copy_read_back_from_disk_is_the_same_bag() {
 
 
 /// A plugin's code is stored with its file and answers from the stored copy
-/// (`put` is `$_[0]->log->write`); a copy without its witnesses holds none.
+/// (`put` is `$_[0]->log->write`); a copy without its witnesses holds none,
+/// and has it again once they are put back.
 #[test]
 fn plugin_code_is_read_back_with_its_file() {
     use crate::model::file_analysis::InferredType;
@@ -2527,9 +2528,11 @@ my $line = Foo->new->put;
     let whole = decode_analysis_parts(&enc.analysis, Some(&enc.bag), true).expect("decode");
     let end = ReadPoint::position(tree_sitter::Point::new(8, 0));
     assert_eq!(whole.variable_type_whole("$line", end, None), Some(InferredType::ClassName("Line".into())));
-    let (code, put) = whole.plugin.code.sub(0).expect("the code of `put`");
+    let (code, put) = whole.witnesses.code().sub(0).expect("the code of `put`");
     assert_eq!(code.symbols().named(&code.symbol(put).name).map(|s| s.id).collect::<Vec<_>>(), [put]);
 
-    let stripped = decode_analysis_parts(&enc.analysis, None, false).expect("decode");
-    assert!(stripped.plugin.code.sub(0).is_none());
+    let mut stripped = decode_analysis_parts(&enc.analysis, None, false).expect("decode");
+    assert!(stripped.witnesses.code().sub(0).is_none());
+    restore_packed_bag(&mut stripped, &enc.bag).expect("unpack");
+    assert_eq!(stripped.variable_type_whole("$line", end, None), Some(InferredType::ClassName("Line".into())));
 }
