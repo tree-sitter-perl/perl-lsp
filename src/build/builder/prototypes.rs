@@ -467,15 +467,13 @@ fn operand<'t>(call: Node<'t>, src: &[u8], unary: &dyn Fn(&str) -> bool) -> Opti
 
 /// Where `node` ends once the unary calls on its right edge give back what
 /// they swallowed.
-fn effective_end(node: Node<'_>, src: &[u8], unary: &dyn Fn(&str) -> bool) -> usize {
-    if node.is(Kind::AmbiguousFunctionCallExpression) {
-        if let Some(operand) = operand(node, src, unary) {
-            return effective_end(operand, src, unary);
+fn effective_end(mut node: Node<'_>, src: &[u8], unary: &dyn Fn(&str) -> bool) -> usize {
+    loop {
+        let swallowed = node.is(Kind::AmbiguousFunctionCallExpression).then(|| operand(node, src, unary)).flatten();
+        match swallowed.or_else(|| node.elements().last().filter(|last| last.end_byte() == node.end_byte())) {
+            Some(inner) => node = inner,
+            None => return node.end_byte(),
         }
-    }
-    match node.elements().last() {
-        Some(last) if last.end_byte() == node.end_byte() => effective_end(last, src, unary),
-        _ => node.end_byte(),
     }
 }
 
