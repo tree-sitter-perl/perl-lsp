@@ -30,7 +30,7 @@ fn debug_moo_name_refs() {
 /// interpolated loop name (`"get_$name"`), the bare loop var (`$name`),
 /// a `.`-concat (`'find_' . $name`), and a lexical-literal name (both
 /// bare and interpolated) — must synthesize each concrete helper as a
-/// real Method on the app surface. The name enumeration is structural
+/// real Method on the app's rail. The name enumeration is structural
 /// (loop var over a literal `qw` list, lexical assigned a literal);
 /// nothing is executed. Each synthesized helper's selection span is the
 /// registration `$app->helper(...)` name argument, so goto-def lands on
@@ -72,15 +72,15 @@ sub register {
          and braced, bare loop var, concat, lexical literal) minted as a Method",
     );
 
-    // Each helper is a real Method on the app surface, resolvable from any
+    // Each helper is a real Method on the app's rail, resolvable from any
     // controller/app via the synthetic-parent edge — same as a literal helper.
     for consumer in ["Mojolicious::Controller", "Mojolicious"] {
         for helper in ["get_order", "find_user", "mk_single"] {
             match fa.resolve_method_in_ancestors(consumer, helper, None) {
                 Some(crate::model::file_analysis::MethodResolution::Local { class, .. }) => {
-                    assert_eq!(class, crate::model::file_analysis::APP_SURFACE_CLASS);
+                    assert_eq!(class, "mojo-app rail");
                 }
-                other => panic!("{consumer}->{helper} should resolve to the app surface, got {other:?}"),
+                other => panic!("{consumer}->{helper} should resolve to the app's rail, got {other:?}"),
             }
         }
     }

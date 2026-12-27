@@ -1034,8 +1034,7 @@ impl FileAnalysis {
             }
             // Gather (name, declaring role, direct parent) over the
             // role-only reachable set from each direct parent: the
-            // INHERITS walk (app-surface edge excluded — the synthetic
-            // parent is never a role), pruned at every non-role node.
+            // INHERITS walk (a rail is never a role), pruned at every non-role node.
             // `walk` excludes its origin, so the direct parent's own
             // verdict is taken here.
             let graph = crate::model::graph::GraphView::new(self, module_index);

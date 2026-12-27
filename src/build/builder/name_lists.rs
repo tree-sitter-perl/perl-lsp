@@ -26,7 +26,7 @@ struct Reads {
     /// some of them can't be read. An entry
     /// built from the others, again and again, would else double what the
     /// next one reads.
-    held: std::cell::RefCell<std::collections::HashMap<usize, (std::rc::Rc<[String]>, bool)>>,
+    held: std::cell::RefCell<std::collections::HashMap<usize, (std::rc::Rc<[KnownText]>, bool)>>,
     entries_left: std::cell::Cell<u32>,
     /// An export list says which names it may hold, so a filtered list
     /// counts whole and its length is no concern.
@@ -66,10 +66,10 @@ impl Reads {
 
 /// One entry of a hash as written: its keys (several under a loop) and value.
 struct TableEntry<'a> {
-    keys: Vec<String>,
+    keys: Vec<KnownText>,
     value: EntryValue<'a>,
     /// The value where it is a word of a `qw`, which is no node.
-    word: Option<String>,
+    word: Option<KnownText>,
 }
 
 #[derive(Clone, Copy)]
@@ -123,45 +123,50 @@ impl ExportList {
 /// The names an export list gives, as `Exporter` reads them: `&foo` is `foo`,
 /// a variable keeps its sigil, and a selector (`:tag`, `!name`) or a list
 /// standing for its names is no name.
-fn as_exported(names: impl IntoIterator<Item = String>) -> Vec<String> {
+fn as_exported(names: impl IntoIterator<Item = KnownText>) -> Vec<String> {
     let names = names.into_iter().filter(|name| ExportList::named(name).is_none());
     names.filter_map(|name| crate::model::conventions::exported_name(&name).map(str::to_string)).collect()
 }
 
 impl<'a> Builder<'a> {
     /// Strings of a list-ish node, per-word spans included.
-    pub(super) fn extract_string_list(&self, node: Node<'a>) -> Vec<(String, Span)> {
+    pub(super) fn extract_string_list(&self, node: Node<'a>) -> Vec<(KnownText, Span)> {
         self.names_read(node, &Reads::any_list())
     }
 
-    /// Strings without spans, for callers that don't need positions.
+    /// [`Self::extract_string_list`]'s texts alone.
+    pub(super) fn known_names(&self, node: Node<'a>) -> Vec<KnownText> {
+        self.extract_string_list(node).into_iter().map(|(text, _)| text).collect()
+    }
+
+    /// [`Self::known_names`] for a reader that hands no text to a plugin.
     pub(super) fn extract_string_names(&self, node: Node<'a>) -> Vec<String> {
-        self.extract_string_list(node).into_iter().map(|(s, _)| s).collect()
+        self.extract_string_list(node).into_iter().map(|(text, _)| text.into()).collect()
     }
 
     /// The strings a `use` line hands its module's `import`.
-    pub(super) fn import_words(&self, node: Node<'a>) -> Vec<(String, Span)> {
+    pub(super) fn import_words(&self, node: Node<'a>) -> Vec<(KnownText, Span)> {
         self.names_read(node, &Reads::import_list())
     }
 
     /// The strings a call or a whole `use` line hands over.
-    pub(super) fn argument_words(&self, call: Node<'a>) -> Vec<(String, Span)> {
+    pub(super) fn argument_words(&self, call: Node<'a>) -> Vec<(KnownText, Span)> {
         crate::cst::argument_list(call).map(|list| self.import_words(list)).unwrap_or_default()
     }
 
     /// The names an `import` call is handed, or `None` when some of what it is
     /// handed can't be read.
-    pub(super) fn import_arguments(&self, node: Node<'a>) -> Option<Vec<(String, Span)>> {
+    pub(super) fn import_arguments(&self, node: Node<'a>) -> Option<Vec<(KnownText, Span)>> {
         let (names, unread) = self.names_and_residue(node, &Reads::import_list());
         (!unread).then_some(names)
     }
 
-    fn names_read(&self, node: Node<'a>, reads: &Reads) -> Vec<(String, Span)> {
+    fn names_read(&self, node: Node<'a>, reads: &Reads) -> Vec<(KnownText, Span)> {
         self.names_and_residue(node, reads).0
     }
 
     /// `names_read`, and whether some element could not be read.
-    fn names_and_residue(&self, node: Node<'a>, reads: &Reads) -> (Vec<(String, Span)>, bool) {
+    fn names_and_residue(&self, node: Node<'a>, reads: &Reads) -> (Vec<(KnownText, Span)>, bool) {
         let (names, unread) = crate::cst::string_list_with_residue(node, self.source, &mut |item| self.item_names(item, reads));
         reads.note_unread(unread);
         (names, unread)
@@ -170,20 +175,24 @@ impl<'a> Builder<'a> {
     /// The strings a list item that is no literal stands for: a constant's, a
     /// variable's, or an operator's over them. Each is spanned by the item
     /// itself, but a word the item reorders by that word.
-    pub(super) fn fold_list_item(&self, item: Node<'a>) -> Vec<(String, Span)> {
+    pub(super) fn fold_list_item(&self, item: Node<'a>) -> Vec<(KnownText, Span)> {
         self.item_names(item, &Reads::any_list())
     }
 
-    fn item_names(&self, item: Node<'a>, reads: &Reads) -> Vec<(String, Span)> {
+    fn item_names(&self, item: Node<'a>, reads: &Reads) -> Vec<(KnownText, Span)> {
         let span = node_to_span(item);
-        let whole = |names: Vec<String>| names.into_iter().map(|name| (name, span)).collect();
-        let from_table = |names: Vec<String>| whole(if reads.exporting || names.len() <= TABLE_NAMES { names } else { vec![] });
+        let whole = |names: Vec<KnownText>| names.into_iter().map(|name| (name, span)).collect();
+        let from_table = |names: Vec<KnownText>| whole(if reads.exporting || names.len() <= TABLE_NAMES { names } else { vec![] });
         match item.kind_of() {
             Kind::MapGrepExpression => match (item.child(0).and_then(|k| k.utf8_text(self.source).ok()), item.field(Field::List)) {
                 (Some("map"), Some(list)) if self.flattens_its_topic(item) => from_table(self.names_of_lists(list, reads)),
                 (Some("grep"), Some(list)) if reads.exporting => self.names_read(list, reads),
                 _ => vec![],
             },
+            Kind::InterpolatedStringLiteral => {
+                let span = crate::cst::string_content_span(item);
+                self.enumerate_string_values(item).into_iter().map(|text| (text, span)).collect()
+            }
             Kind::SortExpression => item.field(Field::List).map(|list| self.names_read(list, reads)).unwrap_or_default(),
             Kind::Array if crate::cst::deref_operand(item).is_some() => {
                 let held = crate::cst::deref_operand_expr(item);
@@ -195,11 +204,11 @@ impl<'a> Builder<'a> {
                 // An export list is taken as it stands once its file has
                 // run (`close_export_tag_lists`), or is another module's.
                 if values.is_empty() && reads.exporting && ExportList::named(text).is_some() {
-                    return vec![(text.to_string(), span)];
+                    return KnownText::array_name(item, self.source).map(|name| (name, span)).into_iter().collect();
                 }
                 // A word no constant stands behind is the string it spells.
                 if values.is_empty() && reads.importing && item.is(Kind::Bareword) {
-                    return vec![(text.to_string(), span)];
+                    return KnownText::word(item, self.source).map(|word| (word, span)).into_iter().collect();
                 }
                 whole(values)
             }
@@ -216,7 +225,7 @@ impl<'a> Builder<'a> {
     }
 
     /// The strings a hash entry's own value can be.
-    fn strings_of_entry(&self, entry: TableEntry<'a>) -> Vec<String> {
+    fn strings_of_entry(&self, entry: TableEntry<'a>) -> Vec<KnownText> {
         match entry.value {
             EntryValue::Is(node) if node.is(Kind::AutoquotedBareword) => self.extract_node_string(node).into_iter().collect(),
             EntryValue::Is(node) => self.enumerate_string_values(node),
@@ -242,7 +251,7 @@ impl<'a> Builder<'a> {
 
     /// The names in every list `node`'s elements refer to (`values %h`,
     /// `\@a, [qw(b)]`).
-    fn names_of_lists(&self, node: Node<'a>, reads: &Reads) -> Vec<String> {
+    fn names_of_lists(&self, node: Node<'a>, reads: &Reads) -> Vec<KnownText> {
         crate::cst::list_elements_or_self(node)
             .into_iter()
             .flat_map(|item| {
@@ -259,7 +268,7 @@ impl<'a> Builder<'a> {
     }
 
     /// The names in the array `reference` refers to.
-    fn names_held(&self, reference: Node<'a>, reads: &Reads) -> Vec<String> {
+    fn names_held(&self, reference: Node<'a>, reads: &Reads) -> Vec<KnownText> {
         let names = |node| self.names_read(node, reads).into_iter().map(|(name, _)| name).collect();
         match reference.kind_of() {
             Kind::AnonymousArrayExpression => names(reference),
@@ -282,7 +291,7 @@ impl<'a> Builder<'a> {
         }
     }
 
-    fn names_of_entry(&self, value: EntryValue<'a>, reads: &Reads) -> Vec<String> {
+    fn names_of_entry(&self, value: EntryValue<'a>, reads: &Reads) -> Vec<KnownText> {
         let (EntryValue::Is(node) | EntryValue::Gains(node)) = value else { return vec![] };
         if let Some((names, unread)) = reads.held.borrow().get(&node.id()) {
             reads.note_unread(*unread);
@@ -290,13 +299,13 @@ impl<'a> Builder<'a> {
         }
         let before = reads.unread.replace(false);
         let mut seen = std::collections::HashSet::new();
-        let names: Vec<String> = self.names_written(value, reads).into_iter().filter(|name| seen.insert(name.clone())).collect();
+        let names: Vec<KnownText> = self.names_written(value, reads).into_iter().filter(|name| seen.insert(name.clone())).collect();
         reads.held.borrow_mut().insert(node.id(), (names.as_slice().into(), reads.unread.get()));
         reads.note_unread(before);
         names
     }
 
-    fn names_written(&self, value: EntryValue<'a>, reads: &Reads) -> Vec<String> {
+    fn names_written(&self, value: EntryValue<'a>, reads: &Reads) -> Vec<KnownText> {
         match value {
             EntryValue::Is(reference) => self.names_held(reference, reads),
             EntryValue::Gains(list) => self.names_read(list, reads).into_iter().map(|(name, _)| name).collect(),
@@ -305,9 +314,9 @@ impl<'a> Builder<'a> {
     }
 
     /// What `node` spells as a hash key.
-    fn table_keys(&self, node: Node<'a>) -> Vec<String> {
+    fn table_keys(&self, node: Node<'a>) -> Vec<KnownText> {
         match node.kind_of() {
-            Kind::AutoquotedBareword | Kind::Bareword | Kind::UnaryExpression => node.utf8_text(self.source).ok().map(str::to_string).into_iter().collect(),
+            Kind::AutoquotedBareword | Kind::Bareword => KnownText::word(node, self.source).into_iter().collect(),
             Kind::Scalar => node.utf8_text(self.source).ok().and_then(|t| self.resolve_constant_strings(t, node)).unwrap_or_default(),
             _ => crate::cst::string_value(node, self.source).map(|(key, _)| key).into_iter().collect(),
         }

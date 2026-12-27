@@ -835,8 +835,8 @@ impl<'a> Builder<'a> {
             _ => crate::cst::call_arg(eval, 0),
         };
         let named = operand
-            .and_then(|o| crate::cst::whole_string_value(o, self.source))
-            .and_then(|text| super::eval_text::reach_of(text, self.patterns_run_text_at(eval)))
+            .and_then(|o| KnownText::quoted(o, self.source))
+            .and_then(|text| super::eval_text::reach_of(text.into(), self.patterns_run_text_at(eval)))
             .map(|r| r.names);
         self.text_runs.push(eval);
         self.lay_run_text_writes(eval, named);
@@ -1713,10 +1713,10 @@ impl<'a> Builder<'a> {
                 key_node.utf8_text(self.source).ok().map(|s| (s.to_string(), false))
             }
             Kind::StringLiteral | Kind::InterpolatedStringLiteral => {
-                let inner = crate::cst::string_content_text(key_node, self.source).unwrap_or_default();
-                let is_dynamic = key_node.is(Kind::InterpolatedStringLiteral)
-                    && (inner.contains('$') || inner.contains('@'));
-                Some((inner, is_dynamic))
+                match KnownText::quoted(key_node, self.source) {
+                    Some(key) => Some((key.into(), false)),
+                    None => crate::cst::string_content(key_node)?.text(self.source).map(|written| (written.to_string(), true)),
+                }
             }
             _ => {
                 // Dynamic key (variable, expression)
@@ -1823,7 +1823,7 @@ impl<'a> Builder<'a> {
     /// dynamic key.
     pub(super) fn literal_key(&self, key: &crate::cst::Element<'a>) -> Option<(String, Span)> {
         let node = match key {
-            crate::cst::Element::Word { text, span, .. } => return Some((text.clone(), *span)),
+            crate::cst::Element::Word { text, span, .. } => return Some((text.to_string(), *span)),
             crate::cst::Element::Node(n) => *n,
         };
         if !matches!(
@@ -1846,7 +1846,7 @@ impl<'a> Builder<'a> {
     /// and for a dynamic one.
     pub(super) fn defined_key(&self, key: &crate::cst::Element<'a>) -> Option<(String, Span)> {
         let node = match key {
-            crate::cst::Element::Word { text, span, .. } => return Some((text.clone(), *span)),
+            crate::cst::Element::Word { text, span, .. } => return Some((text.to_string(), *span)),
             crate::cst::Element::Node(n) => *n,
         };
         if !matches!(node.kind_of(), Kind::AutoquotedBareword | Kind::StringLiteral | Kind::InterpolatedStringLiteral) {
@@ -2305,7 +2305,7 @@ impl<'a> Builder<'a> {
     pub(super) fn literal_arg_string(&self, arg: Node<'a>) -> Option<String> {
         match arg.kind_of() {
             Kind::StringLiteral | Kind::InterpolatedStringLiteral => {
-                crate::cst::string_content_text(arg, self.source)
+                crate::cst::string_content_text(arg, self.source).map(String::from)
             }
             Kind::AutoquotedBareword | Kind::Bareword => {
                 arg.utf8_text(self.source).ok().map(|s| s.to_string())

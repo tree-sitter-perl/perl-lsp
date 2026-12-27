@@ -13,7 +13,7 @@ fn on_use(ctx) {
     if ctx.module_name != "warnings" { return []; }
     // `FATAL` and `NONFATAL` name how a warning ends, not which: alone they
     // are every category.
-    let named = ctx.imports.filter(|n| n != "FATAL" && n != "NONFATAL");
+    let named = words(ctx.args).filter(|n| n != "FATAL" && n != "NONFATAL");
     if named.len() > 0 && !("redefine" in named) && !("all" in named) { return []; }
     [ #{ Hint: #{ hint: "RedefinesSubs", on: ctx.negated, span: ctx.span } } ]
 }

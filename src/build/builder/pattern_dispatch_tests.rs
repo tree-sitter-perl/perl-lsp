@@ -136,13 +136,12 @@ impl FrameworkPlugin for WidgetPlugin {
             is_method: true,
             return_type: None,
             doc: None,
-            on_class: None,
+            owner: None,
             display: None,
             hide_in_outline: false,
             opaque_return: false,
             outline_label: None,
             verb: None,
-            return_via_edge: None,
             returns_value: None,
             attr: None,
             callable: None,
@@ -355,7 +354,7 @@ impl FrameworkPlugin for QueuePlugin {
             return vec![];
         };
         vec![EmitAction::DispatchCall {
-            name,
+            name: name.into(),
             dispatcher: "enqueue_thing".into(),
             owner: crate::model::file_analysis::HandlerOwner::Class("Widget::Queue".into()),
             span: task.span,

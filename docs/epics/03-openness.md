@@ -54,7 +54,7 @@ gained to flip diagnostic flags default-on per the promotion path.
 | `SUPER::`/qualified-name syntactic skip | `lsp/symbols/diagnostics.rs` | `grep -n 'SUPER::' src/lsp/symbols/` — replace with real resolution (Phase C) |
 | Open-world dispatch noise | `model/file_analysis/` | `grep -rn 'fn guard_redundancies' src/model/` |
 | Role-ness (already an openness fact) | `PackageFacts::is_role` | roles are Open by definition (`docs/adr/role-contracts.md`) |
-| Plugin namespaces / app surface | `plugin_facts.rs` | `for_each_entity_bridged_to`, `app_surface_consumers` |
+| Plugin namespaces / rails | `plugin_facts.rs` | `for_each_entity_bridged_to`, `rails` |
 | Gated emissions (a class may gain content at query time) | `model/file_analysis/enrichment.rs` | `grep -n 'gated_emissions\|apply_gated_emissions' src/` — **landed**; a package with pending gated emissions is Open until its gate resolves |
 | Descendant fan-out | `children_index` via `GraphView` INHERITS_INV | reuse for "is this method overridden below me" |
 
@@ -68,7 +68,7 @@ gained to flip diagnostic flags default-on per the promotion path.
   inputs, not competitors.
 - Do NOT make the walk recursive over arbitrary lexical scopes. Perl
   lexical scopes do not affect method resolution; the chain is package
-  → ancestry (+ bridges + app surface), which `parents_of` already
+  → ancestry (+ bridges + rails), which `parents_of` already
   enumerates. `Node::Scope` is justified ONLY if the implementation
   genuinely needs lexical nodes — the expected outcome is that it does
   not. **Record the decision either way in the ADR.**
@@ -78,7 +78,7 @@ gained to flip diagnostic flags default-on per the promotion path.
 ### Phases A and B — landed
 
 `docs/adr/openness.md`. The verdict takes the name, as A.4 asked, because a
-computed name opens only what its fixed part fits. Roles, plugin namespaces
+computed name opens only what its fixed part fits. Roles, rails
 and pending gated emissions are not causes: a role's `requires` is its own
 fact, and plugin content is declared, so it answers the name lookup itself.
 
@@ -162,7 +162,7 @@ What that means for the design:
 
 1. **`openness_of` must not be reachable from a language-agnostic path
    that assumes Perl's causes.** `Autoload` and `Role` are Perl facts;
-   `PluginNamespace` and `AppSurface` are plugin facts; `DynamicParent`
+   `PluginNamespace` and `Rail` are plugin facts; `DynamicParent`
    is a runtime-`@ISA` fact. A C++ class is Open for entirely different
    reasons — virtual dispatch through a base pointer, a member injected
    by a macro the extractor blanked, a symbol declared only in a
