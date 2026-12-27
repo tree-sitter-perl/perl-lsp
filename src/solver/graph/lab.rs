@@ -37,10 +37,7 @@ impl EngineRules for NoRules {
     fn read_spelled(&self, _: &str) -> Option<crate::solver::ty::OpaqueValue> {
         None
     }
-    fn class_name(&self, _: &crate::solver::ty::OpaqueValue) -> Option<String> {
-        None
-    }
-    fn names_class(&self, _: &crate::solver::ty::OpaqueValue) -> Option<String> {
+    fn object_of(&self, _: &crate::solver::ty::OpaqueValue) -> Option<crate::solver::object::ObjectOf> {
         None
     }
     fn says_its_class(&self, _: &crate::solver::ty::OpaqueValue) -> bool {
@@ -162,7 +159,7 @@ impl Core {
             // is is the asker's to settle (`registry::settle_self`), and
             // a frame keyed by its receiver's class hands it on unsettled
             Ty::Other(o) => self.opaque(o),
-            Ty::Class(c) => self.class(c),
+            Ty::Class(c) => self.object(c),
             Ty::Hash { form, keys, rest } => {
                 for (k, _) in keys {
                     self.note_key(k);
@@ -770,7 +767,7 @@ impl Writer<'_> {
         match a {
             Arm::Atom(x) if let Some(value) = self.opaque.get(&**x) => Ty::Other(crate::solver::ty::Opaque { text: x.to_string(), value: value.clone() }),
             Arm::Atom(x) => Ty::Unit(x.to_string()),
-            Arm::Class(c) => Ty::Class(c.to_string()),
+            Arm::Class(c) => Ty::Class(c.named(|c| c.to_string())),
             Arm::Hash { form, keys, rest } => Ty::Hash {
                 form: *form,
                 keys: keys

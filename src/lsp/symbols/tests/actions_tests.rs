@@ -1,5 +1,6 @@
 //! Code actions (auto-import), unimported/qualified completion, doc-symbol + hover basics.
 
+use crate::model::file_analysis::ObjectOf;
 use super::*;
 
 #[test]
@@ -717,10 +718,10 @@ my ($first, @rest) = mk();
     use crate::model::file_analysis::InferredType;
     let analysis = parse_analysis(source);
     let at = tree_sitter::Point { row: 5, column: 0 };
-    assert_eq!(analysis.inferred_type_via_bag("$q", at), Some(InferredType::ClassName("Queue".into())));
-    assert_eq!(analysis.inferred_type_via_bag("$a", at), Some(InferredType::ClassName("Agent".into())));
+    assert_eq!(analysis.inferred_type_via_bag("$q", at), Some(InferredType::ClassName(ObjectOf::exactly("Queue"))));
+    assert_eq!(analysis.inferred_type_via_bag("$a", at), Some(InferredType::ClassName(ObjectOf::exactly("Agent"))));
     let at2 = tree_sitter::Point { row: 6, column: 0 };
-    assert_eq!(analysis.inferred_type_via_bag("$first", at2), Some(InferredType::ClassName("Queue".into())));
+    assert_eq!(analysis.inferred_type_via_bag("$first", at2), Some(InferredType::ClassName(ObjectOf::exactly("Queue"))));
     let rest = analysis.inferred_type_via_bag("@rest", at2).expect("the tail");
     assert_eq!(crate::model::file_analysis::format_type_shape(&rest), "Sequence<Agent>");
 }

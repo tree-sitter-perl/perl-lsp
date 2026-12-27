@@ -234,12 +234,6 @@ impl TypeOrder for IsaOrder<'_> {
     fn holds(&self, rule: Subsumption) -> bool {
         self.rules.holds(rule)
     }
-
-    fn withholds(&self) -> bool {
-        false
-    }
-
-    fn note_early_cut(&self) {}
 }
 
 /// What a question asks of a class and each class it descends from.

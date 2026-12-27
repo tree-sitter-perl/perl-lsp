@@ -72,7 +72,7 @@ pub fn query_sub_return_type(
             };
             let effective_receiver = receiver
                 .clone()
-                .or_else(|| Some(InferredType::ClassName(class.clone())));
+                .or_else(|| Some(InferredType::ClassName(class.as_str().into())));
             let q = ReducerQuery::new(&att, context)
                 .with_arity(arity_hint)
                 .with_receiver(effective_receiver)
@@ -149,7 +149,7 @@ pub fn query_place_type(
     reads: Reads,
 ) -> Option<InferredType> {
     query_place_value(bag, ctx, place, point, reads)
-        .map(|t| t.name_invocants(ctx))
+        .map(|t| t.for_reader(ctx))
         // No value where emptiness is no proof is no answer, unless the
         // name is bound to nothing there: reading that dies.
         .filter(|t| !t.is_never() || ctx.iteration.empty_is_proof || bag.unbound_at(&WitnessAttachment::Place(Box::new(place.clone())), point))

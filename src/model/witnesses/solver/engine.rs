@@ -367,7 +367,7 @@ impl Met {
         for (t, reach) in terms {
             let Met { receivers, next, .. } = &mut met;
             let mut file = |d: lower::Dispatched<'_, _>| match (calls, d) {
-                (true, lower::Dispatched::Class(c)) => making.file_invocants(InferredType::ClassName(c.to_string()), receivers),
+                (true, lower::Dispatched::Object(c)) => making.file_invocants(InferredType::ClassName(c.clone()), receivers),
                 (true, lower::Dispatched::Atom(t)) => making.file_invocants(t.clone(), receivers),
                 // A member is read off the object, never off a string naming its class.
                 (false, _) if making.tag => {}
@@ -2436,8 +2436,9 @@ pub type Receivers = std::collections::BTreeMap<Receiver, InferredType>;
 /// (and so its memo key) stand in one order however its receivers are read.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Receiver {
-    /// A class, by its name (the solver's `isa`).
-    Class(String),
+    /// A class's object, exactly of it or of any class below: two cases, as
+    /// the methods they may run differ.
+    Class(crate::model::file_analysis::ObjectOf),
     /// Any other value that names a class to dispatch on (an invocant, a
     /// parametric type, a branded value), held whole: the solver's opaque
     /// atom, by its spelling.
@@ -2450,13 +2451,14 @@ impl Receiver {
         use crate::solver::graph::Guard;
         match self {
             Receiver::Whole(atom) => Guard::Atom(atom.clone()),
-            Receiver::Class(class) => Guard::Isa(class.clone()),
+            Receiver::Class(class) => Guard::Is(class.clone()),
         }
     }
 
     fn text(&self) -> &str {
         match self {
-            Receiver::Class(t) | Receiver::Whole(t) => t,
+            Receiver::Class(t) => &t.class,
+            Receiver::Whole(t) => t,
         }
     }
 }
@@ -2464,8 +2466,12 @@ impl Receiver {
 impl Ord for Receiver {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         // A class name and a spelling never coincide (a spelling is a JSON
-        // object), so the text alone is a total order.
-        self.text().cmp(other.text()).then_with(|| matches!(self, Receiver::Whole(_)).cmp(&matches!(other, Receiver::Whole(_))))
+        // object), so the text and a class's exactness are a total order.
+        let kind = |r: &Receiver| match r {
+            Receiver::Class(c) => c.exact as u8,
+            Receiver::Whole(_) => 2,
+        };
+        self.text().cmp(other.text()).then_with(|| kind(self).cmp(&kind(other)))
     }
 }
 
@@ -2481,8 +2487,8 @@ impl PartialOrd for Receiver {
 fn receiver_of(d: crate::solver::value::lower::Dispatched<'_, crate::model::file_analysis::EngineKinds>, out: &mut Receivers) {
     use crate::solver::value::lower::Dispatched;
     match d {
-        Dispatched::Class(c) => {
-            out.entry(Receiver::Class(c.to_string())).or_insert_with(|| InferredType::ClassName(c.to_string()));
+        Dispatched::Object(c) => {
+            out.entry(Receiver::Class(c.clone())).or_insert_with(|| InferredType::ClassName(c.clone()));
         }
         Dispatched::Atom(n) => {
             if let Some(atom) = crate::model::file_analysis::opaque_text(n) {
@@ -2875,9 +2881,6 @@ struct Solved {
     /// answers hold is named by it: under other names they are other labels.
     /// `None` where no answer holds one.
     named_by: Option<Vec<Option<DefName>>>,
-    /// Some union was cut that another class order might have kept whole
-    /// (`TypeOrder::note_early_cut`): the solve knows none.
-    cut_early: bool,
 }
 
 impl From<Unlowered> for Unspelled {
@@ -3220,7 +3223,7 @@ impl SysKey {
         if store.stats.print_cut > 0 {
             crate::util::ghost_stats::count("solver.print_cut");
         }
-        Ok(Solved { values, named_by: named_by.into_inner(), cut_early: store.stats.cut_early > 0 })
+        Ok(Solved { values, named_by: named_by.into_inner() })
     }
 }
 
@@ -3439,9 +3442,6 @@ pub fn solve_frames_named(eqs: &[Equation<'_>], order: &dyn TypeOrder, untyped: 
             }
         })
     })?;
-    if every.cut_early {
-        order.note_early_cut();
-    }
     Ok(eqs.iter().map(|e| e.name).zip(every.values.iter().cloned()).collect())
 }
 

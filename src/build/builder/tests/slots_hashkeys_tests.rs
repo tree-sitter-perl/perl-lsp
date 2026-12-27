@@ -309,7 +309,7 @@ fn test_fq_method_call_dispatches_from_named_class() {
     );
     assert_eq!(
         fa.inferred_type_via_bag("$r", Point::new(7, 4)),
-        Some(InferredType::ClassName("Invoker".into())),
+        Some(InferredType::ClassName(ObjectOf::exactly("Invoker"))),
         "FQ call dispatches build from Maker (receiver-poly → invocant), not from Invoker"
     );
 }
@@ -323,7 +323,7 @@ fn test_bless_return_strands_class_arg_recovered() {
     let lit = build_fa("package P;\nsub make { return bless {}, 'Widget' }\n");
     assert_eq!(
         lit.find_method_return_type("P", "make", None, Some(0)),
-        Some(InferredType::ClassName("Widget".into())),
+        Some(InferredType::ClassName(ObjectOf::exactly("Widget"))),
         "return bless {{}}, 'Widget' must type to Widget, not the enclosing package"
     );
     // The receiver-polymorphic spelling with `return` is the common inherited

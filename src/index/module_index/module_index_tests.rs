@@ -1,3 +1,4 @@
+use crate::model::file_analysis::ObjectOf;
 use crate::model::file_analysis::Acquire;
 use crate::model::file_analysis::format_type_shape;
 use super::*;
@@ -435,7 +436,7 @@ sub make_obj {
     );
     assert_eq!(
         idx.get_return_type_cached("make_obj"),
-        Some(InferredType::ClassName("MyClass".into()))
+        Some(InferredType::ClassName(ObjectOf::exactly("MyClass")))
     );
     assert_eq!(idx.get_return_type_cached("nonexistent"), None);
 }
@@ -2027,7 +2028,7 @@ fn a_remembered_candidate_answer_reads_what_its_consult_read() {
         let ctx = fa.bag_context(Some(lookup));
         let att = WitnessAttachment::returns_of("Prov".to_string(), "me".to_string());
         let q = ReducerQuery::new(&att, Some(&ctx))
-            .with_receiver(Some(InferredType::ClassName("Kid".to_string())))
+            .with_receiver(Some(InferredType::ClassName("Kid".into())))
             .with_args(CallArgs::passed(Vec::new(), crate::model::witnesses::ArgCount::NoCall));
         let (value, effect) = ReducerRegistry::with_defaults().query_traced(&fa.witnesses, &q);
         (format!("{value:?}"), effect.reads)
@@ -3604,7 +3605,7 @@ fn a_returned_class_lands_when_a_read_reaches_it() {
     // for it, waits for the landing, and answers whole on its one pass.
     idx.reads_wait_for_landings();
     let answer = fa.inferred_type_via_bag_ctx("$n", crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(2, 0)), Some(&idx));
-    assert_eq!(answer, Some(InferredType::ClassName("Made".into())), "the read asked for Made and waited for it");
+    assert_eq!(answer, Some(InferredType::ClassName(ObjectOf::exactly("Made"))), "the read asked for Made and waited for it");
     assert!(idx.get_cached("Made", Acquire::Land).is_some());
 
     let _ = std::fs::remove_dir_all(&base);
@@ -3883,7 +3884,7 @@ fn a_slot_written_from_a_parameter_reads_open_with_rows_on() {
         let fa = crate::build::builder::build(&tree, src.as_bytes());
         for _ in 0..2 {
             let t = fa.inferred_type_via_bag_ctx("$p", crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(2, 0)), Some(&idx));
-            assert_eq!(t, Some(InferredType::Open(Box::new(InferredType::ClassName("XB".into())))), "rows {rows}");
+            assert_eq!(t, Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("XB"))))), "rows {rows}");
         }
     }
 }
@@ -4099,7 +4100,7 @@ fn a_loop_over_an_exit_answering_nothing_reads_its_writes_with_rows_on() {
     let src = "use Prod;\nmy @products = Prod->get_all;\nmy $b = $products[1];\n1;\n";
     let (t, _) = read_through_rows(&[&obj, &prod], src, "$b", tree_sitter::Point::new(3, 0));
     // `Prod|…`: the open arm already takes in an element that is missing.
-    assert_eq!(t, Some(InferredType::Open(Box::new(InferredType::ClassName("Prod".into())))));
+    assert_eq!(t, Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("Prod"))))));
 }
 
 /// The same loop when the exit is itself another file's row, which asks on
@@ -4121,7 +4122,7 @@ fn a_question_asked_inside_a_row_closes_none_of_the_row_s_unknowns() {
         let ext = parse_source_to_cached(&format!("package Ext;\nsub fetch {{ my $c = shift; {fetch} }}\n1;\n"), "Ext");
         let far = parse_source_to_cached(&format!("package Far;\n{far}\n1;\n"), "Far");
         let (t, _) = read_through_rows(&[&obj, &prod, &ext, &far], src, "$b", tree_sitter::Point::new(3, 0));
-        assert_eq!(t, Some(InferredType::Open(Box::new(InferredType::ClassName("Prod".into())))), "{fetch}");
+        assert_eq!(t, Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("Prod"))))), "{fetch}");
     }
 }
 
@@ -4137,7 +4138,7 @@ fn a_call_on_a_slot_of_an_object_a_loop_writes_has_a_value_with_rows_on() {
     );
     let src = "use Lay;\nmy $l = Lay->new;\n1;\n";
     let (t, _) = read_through_rows(&[&lay], src, "$l", tree_sitter::Point::new(2, 0));
-    assert_eq!(t, Some(InferredType::ClassName("Lay".into())));
+    assert_eq!(t, Some(InferredType::ClassName(ObjectOf::exactly("Lay"))));
 }
 
 /// A call on a string that names a class (`$self->row_class->new`), and on
@@ -4152,7 +4153,7 @@ fn a_call_on_a_string_naming_a_class_has_a_value_with_rows_on() {
             "Tab",
         );
         let (t, _) = read_through_rows(&[&tab, &row], src, "$r", tree_sitter::Point::new(2, 0));
-        assert_eq!(t, Some(InferredType::ClassName("Row".into())), "{body}");
+        assert_eq!(t, Some(InferredType::ClassName(ObjectOf::exactly("Row"))), "{body}");
     }
 }
 
@@ -4185,7 +4186,7 @@ fn a_call_on_a_ref_of_the_receiver_dispatches_on_the_class_it_names_with_rows_on
     let sub = parse_source_to_cached("package Kid;\nuse parent -norequire, 'Base';\n1;\n", "Kid");
     let src = "use Kid;\nmy $twin = Kid->new(rate => 10)->clone;\n1;\n";
     let (t, _) = read_through_rows(&[&base, &sub], src, "$twin", tree_sitter::Point::new(2, 0));
-    assert_eq!(t, Some(InferredType::ClassName("Kid".into())));
+    assert_eq!(t, Some(InferredType::ClassName(ObjectOf::exactly("Kid"))));
 }
 
 /// A plugin's contract over the receiver (dbic.rhai: `all` in list demand
@@ -4322,7 +4323,7 @@ sub go { my $self = shift; $self->content($self->content->parse); my $content = 
     for read in ["the row stored", "the row read back"] {
         let t = fa.find_method_return_type("Message", "content", Some(&idx), Some(0));
         let arms = t.as_ref().map(InferredType::receiver_arms).unwrap_or_default();
-        assert_eq!(arms, ["Multi", "Single"].map(|c| InferredType::ClassName(c.into())), "{read}: the write and the default: {t:?}");
+        assert_eq!(arms, ["Multi", "Single"].map(|c| InferredType::ClassName(ObjectOf::exactly(c))), "{read}: the write and the default: {t:?}");
     }
 }
 
@@ -4499,8 +4500,8 @@ fn a_call_named_by_its_package_runs_that_packages_own_sub_with_rows_on() {
         let src = format!("use Made;\nmy $x = Made::{sub}();\n1;\n");
         read_through_rows(&[&par, &foo, &class, &thing, &made], &src, "$x", tree_sitter::Point::new(2, 0)).0
     };
-    assert_eq!(read("far"), Some(InferredType::ClassName("Far".into())));
-    assert_eq!(read("class"), Some(InferredType::ClassName("Foo::Bar".into())));
+    assert_eq!(read("far"), Some(InferredType::ClassName(ObjectOf::exactly("Far"))));
+    assert_eq!(read("class"), Some(InferredType::ClassName(ObjectOf::exactly("Foo::Bar"))));
     assert_eq!(read("none"), None);
 }
 
@@ -4514,7 +4515,7 @@ fn a_class_an_import_list_names_is_still_a_class_with_rows_on() {
         "Made",
     );
     let (t, _) = read_through_rows(&[&tool, &made], "use Made;\nmy $x = Made::mk();\n1;\n", "$x", tree_sitter::Point::new(2, 0));
-    assert_eq!(t, Some(InferredType::ClassName("Foo".into())));
+    assert_eq!(t, Some(InferredType::ClassName(ObjectOf::exactly("Foo"))));
 }
 
 /// `N::first($x)` passes no receiver, kept in a row or not: the row's call
@@ -4599,17 +4600,12 @@ fn a_string_test_takes_in_the_ref_string_it_reads() {
 /// where parent and child share a file too: while that file's answer is
 /// stored the receiver is not known yet, which is not a receiver naming no
 /// class.
-// TODO(receiver-string-term) (owner: the solver/engine unification): a
-// receiver that is only `ref($p)`, `$p` not known yet, goes in as the string
-// and not as the class it will name, so the parent's own `ref($p)` reads a
-// string and the answer stays open. Rule: the solver reads a receiver through
-// a term for `into_invocant`, as the engine reads a known one.
 #[test]
 fn a_class_handed_up_within_one_file_is_the_callers() {
-    let kid = InferredType::ClassName("Kid".into());
-    for (child, answers_kid) in [
-        ("my $p = shift; my $class = ref($p) || $p; return $class->SUPER::new(@_)", (&|t: &InferredType| *t == kid) as &dyn Fn(&InferredType) -> bool),
-        ("my $p = shift; my $class = ref($p); return $class->SUPER::new", &|t: &InferredType| t.receiver_arms() == std::slice::from_ref(&kid)),
+    let kid = InferredType::ClassName(ObjectOf::exactly("Kid"));
+    for child in [
+        "my $p = shift; my $class = ref($p) || $p; return $class->SUPER::new(@_)",
+        "my $p = shift; my $class = ref($p); return $class->SUPER::new",
     ] {
         let a = parse_source_to_cached(
             &format!("package Kid;\nour @ISA = ('Base');\nsub new {{ {child} }}\npackage Base;\nsub new {{ my $p = shift; my $class = ref($p) || $p; return bless {{}}, $class }}\n1;\n"),
@@ -4623,7 +4619,7 @@ fn a_class_handed_up_within_one_file_is_the_callers() {
         idx.register_workspace_module(a.path.to_path_buf(), Arc::clone(&a.analysis));
         for asked in ["first", "again"] {
             let t = fa.inferred_type_via_bag_ctx("$q", crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(2, 0)), Some(&idx));
-            assert!(t.as_ref().is_some_and(answers_kid), "{child}, asked {asked}: {t:?}");
+            assert_eq!(t.as_ref(), Some(&kid), "{child}, asked {asked}");
         }
     }
 }
@@ -4679,34 +4675,6 @@ fn a_parent_in_this_file_does_not_answer_ahead_of_one_in_another() {
     mid_s_hash(&fa, "built");
     fa.enrich_imported_types_with_keys(Some(lookup));
     mid_s_hash(&fa, "enriched");
-}
-
-/// A union past the cap is one kind fewer where the index says one of its
-/// classes is another's subclass. A row made without the index cannot count
-/// that, so it is left to the file, and the read keeps the four classes.
-/// The first ask writes the row, the second reads it.
-#[test]
-fn a_wide_union_with_a_subclass_keeps_its_classes_through_a_row() {
-    let class = |n: &str, isa: &str| parse_source_to_cached(&format!("package {n};\n{isa}sub new {{ return bless {{}}, shift }}\n1;\n"), n);
-    let mods = [class("A1", ""), class("A2", ""), class("A3", ""), class("A4", ""), class("KidA", "our @ISA = ('A1');\n")];
-    let arms: String = ["A2", "A3", "A4", "KidA"].iter().enumerate().map(|(i, c)| format!("if ($_[1] == {i}) {{ return bless {{}}, '{c}' }} ")).collect();
-    let maker = parse_source_to_cached(&format!("package Maker;\nsub make {{ {arms}return bless {{}}, 'A1' }}\n1;\n"), "Maker");
-    let src = "use Maker;\nmy $o = Maker->make($n);\n1;\n";
-    let mut parser = tree_sitter::Parser::new();
-    parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
-    let tree = parser.parse(src, None).unwrap();
-    let fa = crate::build::builder::build(&tree, src.as_bytes());
-    let idx = ModuleIndex::keeping_rows_for_test(Default::default());
-    for m in mods.iter().chain([&maker]) {
-        idx.register_workspace_module(m.path.to_path_buf(), Arc::clone(&m.analysis));
-    }
-    for _ in 0..2 {
-        let t = fa.inferred_type_via_bag_ctx("$o", crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(2, 0)), Some(&idx)).expect("typed");
-        let mut classes: Vec<String> = Vec::new();
-        t.for_each_class_name(&mut |c| classes.push(c.to_string()));
-        classes.sort();
-        assert_eq!(classes, ["A1", "A2", "A3", "A4"], "{t:?}");
-    }
 }
 
 /// An argument that is itself a call counts as many places as the inner call
@@ -4868,7 +4836,7 @@ fn a_plain_call_into_another_file_passes_its_object_first() {
     idx.register_workspace_module("/w/own/Kid.pm".into(), parse_source_to_cached(kid, "Kid").analysis.clone());
     let open = build_fa("package main;\nuse Kid;\nsub top { return Kid->new->via }\n");
     let said = open.sub_return_type_at_arity_ctx("top", crate::model::witnesses::ArgCount::NoCall, Some(&idx));
-    assert_eq!(said, Some(InferredType::ClassName("Kid".into())));
+    assert_eq!(said, Some(InferredType::ClassName(ObjectOf::exactly("Kid"))));
 }
 
 /// A closure's `$self` may be of a child class only another file holds, so

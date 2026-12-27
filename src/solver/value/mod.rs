@@ -4,6 +4,7 @@
 //! an engine kind carries its payload as `K`'s types.
 
 use super::keyed::KeyedList;
+pub use super::object::ObjectOf;
 use super::shared::{HoldsShared, Shared};
 use serde::{Deserialize, Serialize};
 
@@ -295,8 +296,9 @@ pub enum MarkScope {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Value<K: Kinds> {
-    /// `$p = Point->new(...)` — variable is an instance of ClassName.
-    ClassName(String),
+    /// An object of a class: of exactly it (`Point->new`), or of it or any
+    /// class below it (`$p->isa('Point')`), which an unmarked name says.
+    ClassName(ObjectOf),
     /// `my ($self) = @_` in `package Foo` — first param is the class.
     FirstParam { package: String },
     /// `$x = {}` or `$x = { ... }` — unblessed hash reference.
@@ -442,8 +444,7 @@ pub enum Value<K: Kinds> {
     /// it to a literal is a guard on that variable
     /// (`docs/adr/flow-narrowing.md`). `of` is where the operand is, for a
     /// function whose string can name a class; the registry lowers it into
-    /// `names`, the class the string spells, and a class name meets its
-    /// class in the join (`Subsumption::ClassNameIsClass`). A `String` to
+    /// `names`, the class the string spells. A `String` to
     /// every other consumer; it means nothing outside the sub that computed
     /// it, so the Surface sees `String`. Kept at the END for bincode
     /// variant-index stability (bump `EXTRACT_VERSION`).
@@ -461,8 +462,8 @@ pub enum Value<K: Kinds> {
     /// put a single type above. Built only by [`join`], so the arms are
     /// canonical: two or more, sorted, deduped, none a union, an
     /// `Optional`, `Undef` or `Unknown` (a maybe-undef union is
-    /// `Optional(Union)`), no class beside one of its ancestors, and at
-    /// most [`UNION_WIDTH_CAP`]. NOT a class (`class_name()` → `None`):
+    /// `Optional(Union)`), at most [`UNION_WIDTH_CAP`] kinds, and every class
+    /// met, one beside its ancestor too ([`Value::uncovered`]). NOT a class (`class_name()` → `None`):
     /// a union is not definitely any one class. Kept at the END for
     /// bincode variant-index stability (bump `EXTRACT_VERSION`).
     Union(UnionArms<K>),

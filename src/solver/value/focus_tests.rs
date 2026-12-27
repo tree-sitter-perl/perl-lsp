@@ -4,7 +4,7 @@ use super::*;
 use crate::model::file_analysis::InferredType;
 
 fn class(i: usize) -> InferredType {
-    InferredType::ClassName(format!("C{i}"))
+    InferredType::ClassName(format!("C{i}").into())
 }
 
 fn list(of: impl Iterator<Item = InferredType>) -> InferredType {

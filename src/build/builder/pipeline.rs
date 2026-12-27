@@ -13,7 +13,7 @@ pub fn build(tree: &Tree, source: &[u8]) -> FileAnalysis {
 /// (`FileAnalysis::imported_prototypes`), which the analysis keeps as what it
 /// was read with.
 pub fn build_with_prototypes(tree: &Tree, source: &[u8], imported: &[PrototypeRow]) -> FileAnalysis {
-    let read = Reading { imported, as_read: None, extra_re_fold: false };
+    let read = Reading { imported, as_read: None, extra_re_fold: false, written_by_plugins: false };
     build_with_plugins_inner(tree, source, plugin_registry(crate::model::conventions::PERL_LANGUAGE), read)
 }
 
@@ -52,7 +52,7 @@ pub fn parse_as_read(
 /// [`build`] for a tree [`parse_as_read`] made: the reparse phase has run.
 pub fn build_as_read(read: &AsRead, source: &[u8]) -> FileAnalysis {
     let AsRead { tree, prototypes } = read;
-    let read = Reading { imported: &prototypes.read_with, as_read: Some(prototypes), extra_re_fold: false };
+    let read = Reading { imported: &prototypes.read_with, as_read: Some(prototypes), extra_re_fold: false, written_by_plugins: false };
     build_with_plugins_inner(tree, source, plugin_registry(crate::model::conventions::PERL_LANGUAGE), read)
 }
 
@@ -65,6 +65,8 @@ pub(super) struct Reading<'a> {
     /// written says this.
     as_read: Option<&'a PrototypeFacts>,
     extra_re_fold: bool,
+    /// The source is what plugins say of a file ([`Builder::plugin_code`]).
+    written_by_plugins: bool,
 }
 
 /// Sanity ceiling on CST depth, checked before the walk starts.
@@ -263,6 +265,11 @@ pub fn build_with_plugins(
     build_with_plugins_inner(tree, source, plugins, Reading::default())
 }
 
+/// The texts plugins write about a file, as a file of their own.
+pub(super) fn build_plugin_code(tree: &Tree, source: &[u8]) -> FileAnalysis {
+    build_with_plugins_inner(tree, source, Arc::new(PluginRegistry::new()), Reading { written_by_plugins: true, ..Reading::default() })
+}
+
 /// Test-only entry: build the file, then run the fold's passes
 /// (`run_fold_passes`) one extra time before finalizing.
 ///
@@ -380,7 +387,7 @@ fn build_pass(
     reading: Reading<'_>,
     walked: &[String],
 ) -> FileAnalysis {
-    let Reading { imported, as_read, extra_re_fold } = reading;
+    let Reading { imported, as_read, extra_re_fold, written_by_plugins } = reading;
     // Cheap structural bound, measured iteratively so it is safe on exactly
     // the trees it screens (`MAX_CST_DEPTH`).
     let mut evals = Vec::new();
@@ -422,7 +429,7 @@ fn build_pass(
     if depth > MAX_CST_DEPTH {
         return too_deep_analysis(tree, source, depth);
     }
-    let parsed = Parsed { tree, eval_trees, prototypes, unreadable, extra_re_fold };
+    let parsed = Parsed { tree, eval_trees, prototypes, unreadable, extra_re_fold, written_by_plugins };
     crate::util::stack::with_stack_for(depth, || read_parsed(parsed, source, plugins))
 }
 
@@ -434,12 +441,13 @@ struct Parsed<'t> {
     prototypes: PrototypeFacts,
     unreadable: Vec<Span>,
     extra_re_fold: bool,
+    written_by_plugins: bool,
 }
 
 /// The walk and every pass after it. Runs on a stack that holds a recursion
 /// as deep as the trees (`with_stack_for`).
 fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) -> FileAnalysis {
-    let Parsed { tree, eval_trees, prototypes, unreadable, extra_re_fold } = parsed;
+    let Parsed { tree, eval_trees, prototypes, unreadable, extra_re_fold, written_by_plugins } = parsed;
     let syntax = crate::cst::SyntaxForest::with_injections(
         tree.root_node(),
         eval_trees
@@ -527,6 +535,7 @@ fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) 
         // `Trigger::UsesModule` plugin triggers don't fire. Same
         // as Perl's own runtime: every script starts in `main`.
         current_package: Some("main".to_string()),
+        written_by_plugins,
         next_scope_id: 0,
         next_symbol_id: 0,
         namespace_ranges: Default::default(),

@@ -1213,7 +1213,7 @@ impl SkeletonAnalysis {
                 if matches!(sym.kind, SymKind::Class) {
                     bag.push(mk(
                         WA::Symbol(sym.id),
-                        StatedType::class(sym.name.clone()).into(),
+                        StatedType::exactly(sym.name.clone()).into(),
                         sym.span,
                     ));
                 }
@@ -1306,7 +1306,7 @@ impl SkeletonAnalysis {
                 bag.push(Witness {
                     attachment: WA::Expr(r.span),
                     source: WitnessSource::Builder("receiver_class".into()),
-                    payload: r.names.value(class),
+                    payload: r.names.value(class, r.object),
                     span: r.span,
                 });
             }

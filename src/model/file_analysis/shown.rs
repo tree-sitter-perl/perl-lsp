@@ -47,11 +47,16 @@ pub enum BareContainer {
     Array,
 }
 
-impl Shown {
-    /// The answer, where it says something: an unknown type is not shown.
-    pub fn known(answer: impl Into<Shown>) -> Option<Shown> {
-        Some(answer.into()).filter(|s| s.0.is_known())
+impl FileAnalysis {
+    /// The answer as this file writes it, where it says something: an
+    /// unknown type is not shown, nor a class beside one above it (`Kid|Lib`
+    /// reads `Lib`, though a call on it asks both).
+    pub fn shown(&self, answer: InferredType, module_index: Option<&dyn CrossFileLookup>) -> Option<Shown> {
+        answer.is_known().then(|| Shown(answer.topmost(&self.type_order(module_index))))
     }
+}
+
+impl Shown {
 
     /// Whether the type names one class.
     pub fn names_a_class(&self) -> bool {
@@ -61,7 +66,7 @@ impl Shown {
     /// Whether the type is `class` and no more: no template arguments, no
     /// marks, not a guess at an invocant.
     pub fn is_exactly(&self, class: &str) -> bool {
-        matches!(&self.0, InferredType::ClassName(c) if c == class)
+        matches!(&self.0, InferredType::ClassName(c) if c.class == class)
     }
 
     /// Whether the type is a number or a string, which the literal beside a
@@ -651,7 +656,7 @@ impl<'v> TypeRender<'v> {
 
     fn fmt_node(&mut self, ty: &InferredType) -> TypeLabel {
         match ty {
-            InferredType::ClassName(name) => TypeLabel::class(name),
+            InferredType::ClassName(name) => TypeLabel::class(&name.class),
             InferredType::FirstParam { package } => TypeLabel::class(package),
             InferredType::HashRef => self.tag_label("HashRef"),
             InferredType::HashWithKeys { rest: Some(rest), .. } if self.carrier_of(ty).is_some_and(|(k, _)| k == CarrierKind::Map) => {

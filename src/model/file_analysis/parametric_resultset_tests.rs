@@ -981,7 +981,7 @@ sub register {
     let minion_t = fa.inferred_type_via_bag_ctx("$minion", crate::model::witnesses::ReadPoint::position(pt), Some(&idx));
     assert_eq!(
         minion_t,
-        Some(InferredType::ClassName("GenericCo::Minion".to_string())),
+        Some(InferredType::ClassName(ObjectOf::exactly("GenericCo::Minion"))),
         "`my $$minion = GenericCo::Minion->new->app($$app)` must type $$minion as \
          GenericCo::Minion — the inherited fluent `app` writer (on the cross-file \
          parent Minion) returns the invocant class. got: {:?}",
@@ -1009,7 +1009,7 @@ my $after = 1;
     let pt = point_at(src, "$after");
     assert_eq!(
         fa.inferred_type_via_bag("$thing", pt),
-        Some(InferredType::ClassName("LocalThing".to_string())),
+        Some(InferredType::ClassName(ObjectOf::exactly("LocalThing"))),
         "`my $$thing = LocalThing->new->configured(1)` must type \
          $$thing as LocalThing — the fluent `has` accessor returns \
          ClassName(current_package). raw: {:?}",

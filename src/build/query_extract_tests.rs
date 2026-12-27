@@ -1,5 +1,6 @@
 //! The query skeleton's extraction, pattern by pattern.
 
+use crate::model::file_analysis::ObjectOf;
 use crate::model::file_analysis::{Acquire, InferredType};
 use super::*;
 use crate::build::packs::*;
@@ -2785,7 +2786,7 @@ fn a_functional_cast_is_an_instance_of_its_class() {
     use crate::model::file_analysis::{InferredType, Span};
     let fa = cpp_fa("struct Foo { Foo(int x) {} };\nvoid f() { auto a = Foo(1); }\n");
     let call = Span { start: tree_sitter::Point::new(1, 20), end: tree_sitter::Point::new(1, 26) };
-    assert_eq!(fa.expr_type_at_span(call, None), Some(InferredType::ClassName("Foo".to_string())));
+    assert_eq!(fa.expr_type_at_span(call, None), Some(InferredType::ClassName(ObjectOf::exactly("Foo"))));
 }
 
 /// An analysis is of its pack's language however it was assembled — through
@@ -3079,7 +3080,7 @@ fn cpp_annot_type_peels_template_spellings_to_instance() {
     // an embedded-space arg used to fail the typeish gate entirely
     assert!(matches!(at("Buf<unsigned long>"), Some(InferredType::Parametric(_))));
     // non-template spellings unchanged
-    assert!(matches!(at("Widget"), Some(InferredType::ClassName(c)) if c == "Widget"));
+    assert!(matches!(at("Widget"), Some(InferredType::ClassName(c)) if c.class == "Widget"));
     assert!(matches!(at("int"), Some(InferredType::Numeric)));
 }
 
@@ -3799,7 +3800,7 @@ fn a_wrapped_receiver_is_read_through_its_wrapper() {
     let (fa, _) = python_fa("class W:\n    def spin(self):\n        pass\n\nw = W()\n(w).spin()\n");
     let call = fa.refs().iter().find(|r| r.target_name == "spin" && r.member_site().is_some()).expect("spin");
     assert_eq!(call.member_site().unwrap().invocant_span.unwrap().start, Point::new(5, 0), "the wrapper is the receiver");
-    assert_eq!(fa.method_call_invocant_type(call, None), Some(InferredType::ClassName("W".into())));
+    assert_eq!(fa.method_call_invocant_type(call, None), Some(InferredType::ClassName(ObjectOf::exactly("W"))));
 }
 
 // An assignment used as a value gives what it wrote to: the declared type of

@@ -317,7 +317,7 @@ impl<'w, 'a, 'n, K: Kinds> Reader<'w, 'a, 'n, K> {
                 Some(value) => value.as_ref()?.downcast_ref::<Value<K>>()?.clone(),
                 None => unit(x)?,
             },
-            Arm::Class(c) => Value::ClassName(c.to_string()),
+            Arm::Class(c) => Value::ClassName(c.named(|c| c.to_string())),
             Arm::Hash { form, keys, rest } => {
                 let keys = self.keys(keys, ctx)?;
                 let rest = match rest {

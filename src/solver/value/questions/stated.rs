@@ -1,7 +1,7 @@
 //! The type a source site states: a declared spelling, a literal, a class
 //! named by where it is written.
 
-use super::super::{join::join_all, Kinds, ListForm, ParametricType, RefTagFn, RowSource, Value};
+use super::super::{join::join_all, Kinds, ListForm, ObjectOf, ParametricType, RefTagFn, RowSource, Value};
 use crate::solver::order::{Subsumption, TypeOrder};
 
 /// A value as a source site states it, the one thing a pack or an extractor
@@ -77,9 +77,15 @@ impl<K: Kinds> Stated<K> {
         Stated(Value::Unknown)
     }
 
-    /// An object of the class `name`.
+    /// An object of the class `name` and none below it: what the source
+    /// makes or names.
+    pub fn exactly(name: impl Into<String>) -> Self {
+        Stated(Value::ClassName(ObjectOf::exactly(name)))
+    }
+
+    /// An object of the class `name`, or of one below it.
     pub fn class(name: impl Into<String>) -> Self {
-        Stated(Value::ClassName(name.into()))
+        Stated(Value::ClassName(ObjectOf::or_below(name)))
     }
 
     /// The object a sub of `package` is called on.
@@ -227,7 +233,7 @@ impl<K: Kinds> Stated<K> {
     /// The class the type is, where a bare class name is all it is.
     pub fn bare_class(&self) -> Option<&str> {
         match &self.0 {
-            Value::ClassName(c) => Some(c),
+            Value::ClassName(c) => Some(&c.class),
             _ => None,
         }
     }
@@ -263,7 +269,7 @@ impl<K: Kinds> Stated<K> {
 
 fn over_template<K: Kinds, R: TemplateReader<K>>(t: &Value<K>, reader: &R) -> Option<R::Out> {
     match t {
-        Value::ClassName(n) => reader.param(n),
+        Value::ClassName(n) => reader.param(&n.class),
         Value::Parametric(ParametricType::Instance { base, args }) => {
             let read: Vec<Option<R::Out>> = args.iter().map(|a| over_template(a, reader)).collect();
             read.iter().any(Option::is_some).then(|| {

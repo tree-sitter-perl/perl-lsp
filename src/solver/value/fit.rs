@@ -159,8 +159,9 @@ impl<K: Kinds> Fitting<'_, K> {
                 Fit::Yes
             }
             // Read off the lattice every fold joins by, so a bound and a
-            // fold never disagree about what is above what.
-            _ if join(a, b, self.order) == join(b, b, self.order) => Fit::Yes,
+            // fold never disagree about what is above what: the bound takes
+            // the value in when joining it in tells a reader nothing more.
+            _ if join(a, b, self.order).for_reader(self.order) == join(b, b, self.order).for_reader(self.order) => Fit::Yes,
             // TODO(callable-classes): no class sits under `CodeRef`, so
             // `Closure` (or any class with `__invoke`) decidedly misfits a
             // `callable` bound.
@@ -327,7 +328,13 @@ pub fn written_under<K: Kinds>(value: &Value<K>, bound: &Value<K>, order: &dyn T
     let mut held: Vec<Value<K>> = Vec::new();
     for b in bound.receiver_arms() {
         let landed: Vec<&Value<K>> = value.receiver_arms().iter().filter(|a| fit(a, b, order) == Fit::Yes).collect();
-        if landed.is_empty() || landed.contains(&b) {
+        // A new object of the declared class itself says no more than the
+        // declaration: a write out of sight may put a child there.
+        let as_declared = |a: &&Value<K>| match (a, b) {
+            (Value::ClassName(a), Value::ClassName(b)) => a.class == b.class,
+            (a, b) => *a == b,
+        };
+        if landed.is_empty() || landed.iter().any(as_declared) {
             held.push(b.clone());
             continue;
         }

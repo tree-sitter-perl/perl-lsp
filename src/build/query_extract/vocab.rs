@@ -708,9 +708,14 @@ spelled! {
 }
 
 impl ReceiverCap {
-    /// The token's value, given the class it resolves to.
-    pub fn value(self, class: String) -> crate::model::witnesses::WitnessPayload {
-        class_by_site(class, self == ReceiverCap::Called).value()
+    /// The token's value, given the class it resolves to: that class
+    /// itself, or, where the token is the `object` its method runs on, one
+    /// that may be of a child.
+    pub fn value(self, class: String, object: bool) -> crate::model::witnesses::WitnessPayload {
+        match self.is_one_class() && !object {
+            true => StatedType::exactly(class).into(),
+            false => class_by_site(class, self == ReceiverCap::Called).value(),
+        }
     }
 
     /// Whether the token names the same class whoever runs the code.

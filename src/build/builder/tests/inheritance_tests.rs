@@ -793,7 +793,7 @@ $name;
 ",
     );
     let bar_ty = fa.inferred_type_via_bag("$bar", Point::new(10, 0));
-    assert_eq!(bar_ty, Some(InferredType::ClassName("Bar".into())));
+    assert_eq!(bar_ty, Some(InferredType::ClassName(ObjectOf::exactly("Bar"))));
     let name_ty = fa.inferred_type_via_bag("$name", Point::new(11, 0));
     assert!(name_ty.is_some_and(|t| t.is_hash_shaped()), "hash-shaped");
 }
@@ -884,14 +884,14 @@ fn a_next_method_call_returns_what_the_next_class_does() {
              package Kid;\nour @ISA = ('Par');\n{body}\n1;\n"
         ));
         let shown = fa.find_method_return_type("Kid", "find", None, None);
-        assert_eq!(shown, Some(InferredType::ClassName("Row".into())), "{shape}");
+        assert_eq!(shown, Some(InferredType::ClassName(ObjectOf::exactly("Row"))), "{shape}");
     }
     // A constructor that hands on builds the class it was called on.
     let fa = build_fa(
         "package Par;\nsub new { my $c = shift; return bless {}, $c }\npackage Kid;\nour @ISA = ('Par');\n\
          sub new { my $c = shift; my $self = $c->next::method(@_); return $self }\npackage main;\nmy $k = Kid->new;\n$k;\n1;\n",
     );
-    assert_eq!(fa.inferred_type_via_bag("$k", Point::new(7, 0)), Some(InferredType::ClassName("Kid".into())));
+    assert_eq!(fa.inferred_type_via_bag("$k", Point::new(7, 0)), Some(InferredType::ClassName(ObjectOf::exactly("Kid"))));
     // No parent has one: nothing to say.
     let fa = build_fa("package Kid;\nsub find { my $s = shift; return $s->next::method(@_) }\n1;\n");
     assert_eq!(fa.find_method_return_type("Kid", "find", None, None).filter(|t| t.is_known()), None);
@@ -904,7 +904,7 @@ fn an_inherited_constructor_that_types_nothing_builds_the_class_asked() {
     let fa = build_fa(
         "package Par;\nsub new { return Settings->load }\npackage Kid;\nour @ISA = ('Par');\npackage main;\nmy $k = Kid->new;\n$k;\n1;\n",
     );
-    assert_eq!(fa.inferred_type_via_bag("$k", Point::new(6, 0)), Some(InferredType::ClassName("Kid".into())));
+    assert_eq!(fa.inferred_type_via_bag("$k", Point::new(6, 0)), Some(InferredType::ClassName(ObjectOf::exactly("Kid"))));
 }
 
 fn parents_of(fa: &FileAnalysis, pkg: &str) -> Vec<String> {

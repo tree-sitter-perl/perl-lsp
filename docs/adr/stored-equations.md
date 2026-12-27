@@ -25,19 +25,13 @@ The row is a `StoredRow`: `System { term, eqs }` (aux names renamed to
 `AUX_BASE + i`), `Nothing` (the file answers nothing whatever is passed), or
 `Decode(Unstorable)` (the system names something only the file's bag can
 read: a lazy write's site, a handed-out frame, a deferred frame, a callee
-of its own, a local read, a filled call; or a union cut too early, below).
+of its own, a local read, a filled call).
 A refusal is counted under
 `stored.refused.*`; `Spent` (a budget cut) is never kept.
 
-A union of more than four kinds is cut to unknown, and a subclass beside its
-parent is no kind of its own. A run without the index cannot tell: `A1`,
-`A2`, `A3`, `A4` and `KidA` are five kinds to it and four to a reader who
-knows `KidA` is an `A1`. The reader's cut is the right one (formalisms
-`Solver/LateOrder.lean`, `cut_late`, `cut_early_wrong`), so a run that cut
-such a union (`TypeOrder::note_early_cut`) leaves no system: its row is
-`Decode(CutEarly)`. No memo may hide the cut: a value store whose order
-withholds classes is kept apart and dropped once it cut, the solve memo keeps
-the fact beside the answer, and a shared list's join is not kept.
+A run without the index cuts a union where a reader would: a join asks
+nothing of how classes stand (`docs/adr/exact-classes.md`), so the kinds it
+counts are the same whatever is indexed.
 
 A reader loads the system under fresh names, binds the frees to its own
 receiver and arguments, and answers it with its own index

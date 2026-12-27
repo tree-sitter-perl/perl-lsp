@@ -1151,14 +1151,6 @@ impl crate::model::file_analysis::TypeOrder for BagContext<'_> {
         let declared = |c: &str| crate::model::file_analysis::class_declared(c, self.symbols, self.index.lookup());
         crate::model::file_analysis::ancestry_closed(class, self.package_parents, self.index.lookup(), &declared)
     }
-
-    fn withholds(&self) -> bool {
-        self.index.holds_exits()
-    }
-
-    fn note_early_cut(&self) {
-        self.index.note_early_cut()
-    }
 }
 
 /// The class order a query's joins read: its context's, else none.
@@ -1240,14 +1232,14 @@ pub struct FrameworkAwareTypeFold;
 /// marker tells a write from an observation.
 #[derive(Default)]
 struct ClassIdentity {
-    name: Option<String>,
+    object: Option<crate::model::file_analysis::ObjectOf>,
     priority: u8,
 }
 
 impl ClassIdentity {
-    fn assert(&mut self, name: &str, priority: u8) {
+    fn assert(&mut self, object: &crate::model::file_analysis::ObjectOf, priority: u8) {
         if priority >= self.priority {
-            self.name = Some(name.to_string());
+            self.object = Some(object.clone());
             self.priority = priority;
         }
     }
@@ -1477,7 +1469,7 @@ impl WitnessReducer for FrameworkAwareTypeFold {
             }
         }
         if let Some(b) = branded {
-            if class_assertion.name.as_deref().is_none_or(|c| b.class_name() == Some(c)) {
+            if class_assertion.object.as_ref().is_none_or(|c| b.class_name() == Some(&c.class)) {
                 return ReducedValue::Type(b);
             }
         }
@@ -1485,8 +1477,8 @@ impl WitnessReducer for FrameworkAwareTypeFold {
         // is object-typed use, and a rep mismatch is a separate diagnostic.
         // An undef written or declared beside it is no rep but absence: the
         // place holds the class or nothing.
-        if let Some(name) = class_assertion.name {
-            let class = InferredType::ClassName(name);
+        if let Some(object) = class_assertion.object {
+            let class = InferredType::ClassName(object);
             return ReducedValue::Type(match plain_type {
                 Some(t) if t.is_undef() => InferredType::Optional(Box::new(class)),
                 Some(InferredType::Optional(inner)) if *inner == class => InferredType::Optional(inner),
@@ -2089,7 +2081,7 @@ impl WitnessReducer for DomainCoherenceFold {
     fn reduce(&self, ws: &[&Witness], _q: &ReducerQuery) -> ReducedValue {
         match domain_coherence(ws) {
             Some((domain, _count, _total)) => {
-                ReducedValue::Type(InferredType::ClassName(domain))
+                ReducedValue::Type(InferredType::ClassName(domain.into()))
             }
             None => ReducedValue::None,
         }

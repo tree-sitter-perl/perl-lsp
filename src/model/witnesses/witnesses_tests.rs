@@ -543,7 +543,7 @@ fn plugin_override_priority_dominates_builder_inferred_type() {
     match reg.query(&bag, &q) {
         ReducedValue::Type(InferredType::ClassName(name)) => {
             assert_eq!(
-                name, "Baz",
+                name.class, "Baz",
                 "Plugin priority must dominate Builder-source InferredType on the same Symbol attachment"
             );
         }
@@ -737,7 +737,7 @@ fn return_expr_operator_rowof_wraps_receiver() {
         panic!("expected ClassName(row); got {:?}", result);
     };
     assert_eq!(
-        class, "Schema::Result::Users",
+        class.class, "Schema::Result::Users",
         "RowOf(Receiver) over a ResultSet projects eagerly to the row class"
     );
 }

@@ -227,7 +227,7 @@ sub speak_loudly { "WOOF" }
             .collect::<Vec<_>>(),
     );
     match ty.unwrap() {
-        InferredType::ClassName(name) => assert_eq!(name, "Dog", "$self should be Dog"),
+        InferredType::ClassName(name) => assert_eq!(name.class, "Dog", "$self should be Dog"),
         InferredType::FirstParam { package } => {
             assert_eq!(package, "Dog", "$self FirstParam should be Dog")
         }
@@ -261,7 +261,7 @@ sub hiss { "ssss" }
         "$self inside `before` body should have an inferred type",
     );
     match ty.unwrap() {
-        InferredType::ClassName(name) => assert_eq!(name, "Cat"),
+        InferredType::ClassName(name) => assert_eq!(name.class, "Cat"),
         InferredType::FirstParam { package } => assert_eq!(package, "Cat"),
         other => panic!("expected ClassName/FirstParam, got {:?}", other),
     }
@@ -856,7 +856,7 @@ my $rows = $foo->all_rows;
 1;
 ");
     let holds = |var| fa.variable_type_whole(var, crate::model::witnesses::ReadPoint::position(Point::new(16, 0)), None);
-    let line = Some(InferredType::ClassName("Line".into()));
+    let line = Some(InferredType::ClassName(ObjectOf::exactly("Line")));
     assert_eq!(holds("$line"), line);
     assert_eq!(holds("$tried"), line);
     // `traits` gives a plain list methods the engine doesn't know.
@@ -1349,7 +1349,7 @@ fn shift_invocant_typed_like_at_underscore() {
     let is_class_w = |fa: &FileAnalysis| {
         matches!(
             fa.inferred_type_via_bag("$self", at_point),
-            Some(InferredType::ClassName(ref c)) if c == "W"
+            Some(InferredType::ClassName(ref c)) if c.class == "W"
         )
     };
     let shift_fa =
