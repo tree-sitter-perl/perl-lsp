@@ -20,7 +20,7 @@ impl Backend {
                 vec![(path, FileChangeType::CHANGED)],
             )
             .await;
-            ctx.republish_dirty(&dirty);
+            ctx.republish_dirty(dirty);
         });
     }
 
@@ -36,7 +36,7 @@ impl Backend {
             perl_changes,
         )
         .await;
-        self.diag.republish_dirty(&dirty);
+        self.diag.republish_dirty(dirty);
     }
 
     /// Re-index Perl files whose bytes on disk changed, and name everyone who
@@ -55,7 +55,7 @@ impl Backend {
     async fn reindex_perl_blocking(
         module_index: Arc<ModuleIndex>,
         perl_changes: Vec<(PathBuf, FileChangeType)>,
-    ) -> std::collections::HashSet<PathBuf> {
+    ) -> crate::index::module_index::Stale {
         if perl_changes.is_empty() {
             return Default::default();
         }
@@ -63,7 +63,7 @@ impl Backend {
             // Externally changed deps break their consumers' enrichment too
             // — collect the dirty closure while the records are in hand and
             // hand it back for the open-doc republish below.
-            let mut dirty_all: std::collections::HashSet<PathBuf> = Default::default();
+            let mut dirty_all: crate::index::module_index::Stale = Default::default();
             let ws_root = module_index.workspace_root();
             let conn = crate::index::module_cache::open_cache_db(ws_root.as_ref().map(|r| r.cache_key()), "perl");
             for (path, typ) in perl_changes {
@@ -77,7 +77,7 @@ impl Backend {
                     FileChangeType::DELETED => {
                         // Consumers of the departed file's packages, BEFORE
                         // the record (and its provided names) are removed.
-                        dirty_all.extend(module_index.dirty_consumers(&canon));
+                        dirty_all.extend(module_index.stale_after(&canon));
                         // The hub's path/name registrations must go too, or
                         // the dead file stays a retrieval candidate and a
                         // phantom module in name lookups.
@@ -109,12 +109,6 @@ impl Backend {
                                 let sd = module_index
                                     .register_workspace_resident(canon.clone(), arc.clone());
                                 dirty_all.extend(sd.dirty);
-                                // A file the index first hears of here was
-                                // created: whoever names it, or the classes
-                                // it extends, read their answers without it.
-                                if sd.verdict == crate::model::surface::SurfaceVerdict::FirstSeen {
-                                    dirty_all.extend(module_index.dirty_consumers(&canon));
-                                }
                             }
                         }
                     }

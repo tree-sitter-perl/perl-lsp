@@ -1295,7 +1295,7 @@ fn optional_maybe_isa_instance() {
 
 // ── cst reuse: grouping peel + plain-literal strictness flow through
 //    the shared `cst` primitives (cst::peel_groups /
-//    cst::first_named_child_where / cst::plain_string_literal_text) ──
+//    cst::first_named_child_where / cst::string_content_text) ──
 
 
 #[test]
@@ -1314,7 +1314,7 @@ fn narrow_isa_const_folded_class_arg() {
 
 #[test]
 fn narrow_isa_interpolated_arg_stays_wide() {
-    // plain_string_literal_text rejects interpolation, so `isa("$cls")`
+    // string_content_text rejects interpolation, so `isa("$cls")`
     // is NOT a literal class-name guard and must not narrow.
     let fa = build_fa(
         "package P;\nsub f {\n    my ($x, $cls) = @_;\n    return unless $x->isa(\"$cls\");\n    $x->go;\n}",

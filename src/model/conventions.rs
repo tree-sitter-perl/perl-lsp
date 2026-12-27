@@ -194,6 +194,34 @@ pub enum FileIdentity {
     FileModule,
 }
 
+impl FileIdentity {
+    /// Whether a file at `path` that declares `name` is the file a load of
+    /// `name` finds, given some search root: the one that hides another copy
+    /// of `name`. Perl's `require Class::DBI` finds `Class/DBI.pm` by its
+    /// path, so a file elsewhere that says `package Class::DBI;` adds to the
+    /// package and hides nothing. The other languages find a declaration by
+    /// a table or by the module its place already spells, so each file that
+    /// declares a name is one the name can load.
+    pub fn loads_from(self, path: &std::path::Path, name: &str) -> bool {
+        match self {
+            FileIdentity::Packages => perl_path_spells_module(path, name),
+            FileIdentity::Classes | FileIdentity::FileModule => true,
+        }
+    }
+
+    /// The search root a load of `name` must start from to find `path`, for a
+    /// language that finds a module by path. `None` where no root decides it,
+    /// and for a file no load of `name` finds.
+    pub fn load_root<'a>(self, path: &'a std::path::Path, name: &str) -> Option<&'a std::path::Path> {
+        match self {
+            FileIdentity::Packages if perl_path_spells_module(path, name) => {
+                path.ancestors().nth(std::path::Path::new(&perl_module_rel_path(name)).components().count())
+            }
+            _ => None,
+        }
+    }
+}
+
 /// Where a bare free name — a function or a constant spelling — no import
 /// row binds finds its name, in a use-map language. A qualified spelling resolves like a
 /// class spelling, and one an import row binds names that row's, in every
@@ -501,6 +529,21 @@ pub fn perl_module_rel_path(module: &str) -> String {
     format!("{}.pm", module.replace(PERL_SEP, "/"))
 }
 
+/// Whether `path` is a module's by its name, not a script's.
+pub fn is_perl_module_file(path: &std::path::Path) -> bool {
+    path.extension().is_some_and(|e| e == "pm")
+}
+
+/// Whether `path` ends in `perl_module_rel_path(module)`, so that some
+/// directory above it is a search root `require` would find it under. Read
+/// once per candidate of a name hundreds of files declare (`main`), so the
+/// file's own name is compared before a path is spelled.
+pub fn perl_path_spells_module(path: &std::path::Path, module: &str) -> bool {
+    is_perl_module_file(path)
+        && path.file_stem().and_then(|s| s.to_str()).is_some_and(|leaf| module.ends_with(leaf))
+        && path.ends_with(perl_module_rel_path(module))
+}
+
 /// `perl_module_rel_path`'s inverse, over a root-relative path whose `.pm`
 /// the caller has already checked.
 pub fn perl_module_from_rel_path(rel: &std::path::Path) -> String {
@@ -774,6 +817,46 @@ pub fn glob_of_variable(name: &str) -> String {
     format!("*{}", name.get(1..).unwrap_or(""))
 }
 
+/// The name an entry of an export list gives, as `Exporter` reads it: `&foo`
+/// is the sub `foo`, a variable or a glob keeps its sigil. `None` for what
+/// picks other entries (`:tag`, `-tag`, `!name`, `/pattern/`).
+pub fn exported_name(entry: &str) -> Option<&str> {
+    let name = entry.strip_prefix('&').unwrap_or(entry);
+    (!name.is_empty() && !name.starts_with([':', '-', '!', '/'])).then_some(name)
+}
+
+/// One entry of a `use` list, as `Exporter` reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImportEntry<'a> {
+    Name(&'a str),
+    /// `:tag`, `-tag`: every name under the tag.
+    Tag(&'a str),
+    /// `/pattern/`: every exported name that matches.
+    Pattern,
+    /// `!entry`: takes out what `entry` brings.
+    Not(&'a str),
+    /// No name can be spelled like this (`"1.02"`, `3`): a version, or an
+    /// argument of the module's own `import`.
+    Argument,
+}
+
+pub fn import_entry(entry: &str) -> ImportEntry<'_> {
+    if let Some(out) = entry.strip_prefix('!') {
+        return ImportEntry::Not(out);
+    }
+    if let Some(tag) = entry.strip_prefix([':', '-']) {
+        return ImportEntry::Tag(tag);
+    }
+    if entry.starts_with('/') {
+        return ImportEntry::Pattern;
+    }
+    let name = exported_name(entry).unwrap_or(entry);
+    match name.chars().next() {
+        Some(c) if c == '_' || c.is_alphabetic() || c == '*' || PERL_SPELLINGS.is_sigil(c) => ImportEntry::Name(name),
+        _ => ImportEntry::Argument,
+    }
+}
+
 /// The variable of `glob` with the sigil `name` has (`$x`, `*y` → `$y`).
 pub fn variable_of_glob(name: &str, glob: &str) -> String {
     format!("{}{}", name.get(..1).unwrap_or(""), glob.get(1..).unwrap_or(""))
@@ -793,6 +876,12 @@ pub fn is_instance_test_name(name: &str) -> bool {
 }
 
 pub const INSTANCE_TESTS: [&str; 2] = ["isa", "DOES"];
+
+/// The methods every class has that only ask about their invocant: a call of
+/// one writes nothing, neither what it was handed nor a package variable.
+pub fn is_class_question_name(name: &str) -> bool {
+    is_instance_test_name(name) || name == "can"
+}
 
 /// The class every class inherits from without saying so: `isa` it holds of
 /// any object, whatever its class.
