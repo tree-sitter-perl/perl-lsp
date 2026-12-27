@@ -7826,8 +7826,11 @@ impl ReducerRegistry {
             Some(t) => Some(self.force_crossing(bag, q.context, state, t)),
             None => asked.method_of.clone().map(crate::model::file_analysis::object_of),
         };
+        // An argument is handed as the receiver is: the code stands in for a
+        // sub of this file, so a name this chase still solves, or leaves to
+        // its reader (a free parameter), is one the answer may hold.
         let args = {
-            let mut hand = |t: &_| self.arg_leaving(bag, q.context, state, Clone::clone(t));
+            let mut hand = |t: &_| self.force_crossing(bag, q.context, state, Clone::clone(t));
             q.args().map_types(&mut hand).passed_on()
         };
         let code_ctx = BagContext { stands_in: Some((bag, ctx)), ..code.bag_context_reading(ctx.index.for_code()) };
@@ -10991,7 +10994,7 @@ impl ReducerRegistry {
             imports: &Default::default(),
             index: super::IndexReads::new(ctx.index.answering()),
             package_parents: &no_packages,
-            rails: &[],
+            rails: ctx.rails,
             plugin_code: crate::model::file_analysis::PluginCode::NONE,
             stands_in: None,
             lattice: ctx.lattice,

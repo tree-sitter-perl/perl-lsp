@@ -3801,18 +3801,90 @@ fn a_slot_written_from_a_parameter_reads_open_with_rows_on() {
 /// The answer of `$var` at `point` in `src`, read against `deps` through the
 /// rows their bodies are stored as, and the rows it left kept.
 fn read_through_rows(deps: &[&Arc<CachedModule>], src: &str, var: &str, point: tree_sitter::Point) -> (Option<InferredType>, RowsInMemory) {
+    let tree = crate::build::builder::create_parser().parse(src, None).unwrap();
+    read_built_through_rows(deps, &crate::build::builder::build(&tree, src.as_bytes()), var, point)
+}
+
+fn read_built_through_rows(deps: &[&Arc<CachedModule>], fa: &FileAnalysis, var: &str, point: tree_sitter::Point) -> (Option<InferredType>, RowsInMemory) {
     let kept: Arc<std::sync::Mutex<RowsInMemory>> = Default::default();
     let idx = index_keeping_rows_in(Arc::clone(&kept));
     for m in deps {
         idx.register_workspace_module(m.path.to_path_buf(), Arc::clone(&m.analysis));
     }
-    let mut parser = tree_sitter::Parser::new();
-    parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
-    let tree = parser.parse(src, None).unwrap();
-    let fa = crate::build::builder::build(&tree, src.as_bytes());
     let t = fa.inferred_type_via_bag_ctx(var, crate::model::witnesses::ReadPoint::position(point), Some(&idx));
     let rows = std::mem::take(&mut *kept.lock().unwrap());
     (t, rows)
+}
+
+/// `table()` puts the class it is called in on the rail `shelf`, under its
+/// last name. `Shelf` reaches the rail, and `Store::same` answers what it is
+/// handed.
+const SHELF: &str = r#"
+fn id() { "shelf" }
+fn api() { 2 }
+fn language() { "perl" }
+fn triggers() { [ #{ Always: () } ] }
+fn rails() { [ #{ name: "shelf", reached_from: ["Shelf"] } ] }
+fn overrides() {
+    [ #{ target: #{ Method: #{ class: "Store", name: "same" } }, returns: "$_[1]", reason: "what it is handed" } ]
+}
+fn patterns() {
+    [ #{ name: "table", query: `(method_call_expression method: (method) @verb (#eq? @verb "table"))` } ]
+}
+fn on_match(pattern, m) {
+    let parts = m["package"].split("::");
+    let name = parts[parts.len() - 1];
+    let shelf = #{ Rail: "shelf" };
+    let at = m.captures.verb.span;
+    [
+        #{ Method: #{ name: name, owner: shelf, span: at, selection_span: at, params: [], is_method: true,
+                      return_type: m["package"] + "->new" } },
+        #{ PluginNamespace: #{ id: "shelf", kind: "table", bridges: [shelf], entity_names: [name], decl_span: at } },
+    ]
+}
+"#;
+
+/// `$got` after `my $got = <call>;`, read against `files` (name, source)
+/// built with the `SHELF` plugin and kept as rows.
+fn got_with_shelf(files: &[(&str, &str)], call: &str) -> Option<InferredType> {
+    let engine = Arc::new(crate::build::plugin::rhai_host::make_engine());
+    let mut plugins = crate::build::plugin::PluginRegistry::new();
+    plugins.register(Box::new(crate::build::plugin::rhai_host::RhaiPlugin::from_source(SHELF, engine).expect("plugin loads")));
+    let plugins = Arc::new(plugins);
+    let build = |src: &str| {
+        let tree = crate::build::builder::create_parser().parse(src, None).unwrap();
+        crate::build::builder::build_with_plugins(&tree, src.as_bytes(), Arc::clone(&plugins))
+    };
+    let files: Vec<Arc<CachedModule>> = files
+        .iter()
+        .map(|(name, src)| {
+            let path = crate::util::canonical_path::CanonicalPath::fixture(PathBuf::from(format!("/fake/{name}.pm")));
+            Arc::new(CachedModule::new(path, Arc::new(build(src))))
+        })
+        .collect();
+    let fa = build(&format!("use Store;\nuse App;\nmy $got = {call};\n1;\n"));
+    read_built_through_rows(&files.iter().collect::<Vec<_>>(), &fa, "$got", tree_sitter::Point::new(3, 0)).0
+}
+
+const ARTIST: (&str, &str) = ("Artist", "package My::Artist;\nsub new { bless {}, shift }\n__PACKAGE__->table('artist');\n1;\n");
+
+/// What a plugin says a method returns may turn on what the call passes, and
+/// the call may be in another file than the method.
+#[test]
+fn a_plugins_answer_reads_the_arguments_of_a_call_in_another_file() {
+    let store = ("Store", "package Store;\nsub new { bless {}, shift }\nsub same { die_or(@_) }\n1;\n");
+    let app = ("App", "package App;\nsub twice { my ($store, $v) = @_; return $store->same($v) }\n1;\n");
+    let read = |call: &str| got_with_shelf(&[store, app], call);
+    assert_eq!(read("Store->new->same('x')"), Some(InferredType::text("x")));
+    assert_eq!(read("App::twice(Store->new, 'x')"), Some(InferredType::text("x")));
+}
+
+/// A sub in another file that calls a method on a rail answers what the rail
+/// does, whichever file put it there.
+#[test]
+fn a_sub_in_another_file_finds_what_is_on_a_rail() {
+    let app = ("App", "package App;\nsub first { return Shelf->Artist }\n1;\n");
+    assert_eq!(got_with_shelf(&[ARTIST, app], "App::first()"), Some(InferredType::ClassName("My::Artist".into())));
 }
 
 /// `$q->{id} = one($c, $q)` reads one argument out of a list that also holds
