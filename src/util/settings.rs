@@ -207,6 +207,12 @@ settings! {
 }
 
 impl Instrument {
+    /// Set in this process, before anything reads it: each test has its own.
+    #[cfg(test)]
+    pub fn turn_on(self) {
+        std::env::set_var(self.name(), "1");
+    }
+
     pub fn on(self) -> bool {
         self.os().is_some()
     }

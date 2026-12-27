@@ -519,7 +519,12 @@ impl ModuleIndex {
     ) -> SurfaceDirty {
         let path = crate::util::canonical_path::CanonicalPath::resolve(path);
         self.bump_registration_gen(&path);
-        let sd = self.record_and_dirty(&path, &analysis, SurfaceWrite::Background);
+        let mut sd = self.record_and_dirty(&path, &analysis, SurfaceWrite::Background);
+        // One file arrived in a session that ran without it: whoever called
+        // what it declares, or names the class it is, answered without it.
+        if sd.verdict == crate::model::surface::SurfaceVerdict::FirstSeen {
+            sd.dirty = self.stale_after(path.as_path());
+        }
         let cached = Arc::new(CachedModule::new(path, analysis.clone()));
         let names = package_names(&analysis);
         // The record (and its role) before the path home publishes the
@@ -528,8 +533,10 @@ impl ModuleIndex {
         // Path-keyed registry next: the relational retrieval resolves
         // candidate paths through `cached_by_path`, and packageless files
         // (Mojolicious::Lite entrypoints) exist ONLY here.
-        self.core.all_files.insert(cached.path.clone(), cached.clone());
-        // A whole copy: the feed inside the adoption records its name list.
+        self.core.all_files.insert(cached.clone(), crate::model::file_analysis::FileRole::Workspace);
+        // Read here, not by the feed inside the adoption: a file with no
+        // `package` line is fed under no name and still fills `main`.
+        self.core.edges.record_whole(&cached.path, &analysis);
         self.adopt_workspace_candidate(cached, names, prev);
         sd
     }
@@ -553,7 +560,7 @@ impl ModuleIndex {
             self.drop_workspace_candidate(dropped, &cached.path);
         }
         for (name, _) in &names {
-            self.core.all_defs.entry(name.clone()).or_default().upsert(cached.clone());
+            self.core.all_defs.entry(name.clone()).or_default().upsert(name, cached.clone());
         }
         for (name, _) in &names {
             self.core.edges.feed(name, &cached.path, &cached.analysis, super::FiledUnder::EachPackage);
@@ -572,7 +579,7 @@ impl ModuleIndex {
     fn drop_workspace_candidate(&self, name: &str, path: &crate::util::canonical_path::CanonicalPath) {
         self.core.note_shape_change();
         if let Some(mut v) = self.core.all_defs.get_mut(name) {
-            v.remove_path(path);
+            v.remove_path(name, path);
         }
         self.core.all_defs.remove_if(name, |_, v| v.is_empty());
         self.core.edges.retract(name, path.as_path());
@@ -620,10 +627,11 @@ impl ModuleIndex {
         write: SurfaceWrite,
     ) -> SurfaceDirty {
         let canon = crate::util::canonical_path::CanonicalPath::resolve(path).into_path_buf();
+        use crate::model::surface::SurfaceVerdict;
         let verdict = self.record_surface_write(&canon, surface, answers, write);
         let dirty = match verdict {
-            crate::model::surface::SurfaceVerdict::Changed => self.dirty_consumers(&canon),
-            _ => Default::default(),
+            SurfaceVerdict::Changed => self.stale_after(&canon),
+            SurfaceVerdict::FirstSeen | SurfaceVerdict::Unchanged => Default::default(),
         };
         SurfaceDirty { verdict, dirty }
     }
@@ -1011,6 +1019,23 @@ impl ModuleIndex {
             + self.core.freshness.write_count()
     }
 
+    /// What `module` exports, behind the same epoch memo and the same
+    /// read-before, check-after order as `enrichment_key_memoized`.
+    pub(super) fn exports_memoized(&self, module: &str) -> Option<Arc<crate::model::file_analysis::ModuleExports>> {
+        use crate::model::file_analysis::ModuleExports;
+        let epoch = self.enrichment_epoch();
+        if let Some(held) = self.exports_memo.get(module).filter(|m| m.0 == epoch) {
+            return held.1.clone();
+        }
+        let files = self.visible_def_candidates(module, Acquire::Land);
+        crate::util::ghost_stats::count("exports_of.read");
+        let exports = (!files.is_empty()).then(|| Arc::new(ModuleExports::of(module, &files, self)));
+        if self.enrichment_epoch() == epoch {
+            self.exports_memo.insert(module.to_string(), (epoch, exports.clone()));
+        }
+        exports
+    }
+
     /// `enrichment_key` behind the epoch memo, optimistic-read validated.
     ///
     /// ORDERING IS LOAD-BEARING: the epoch is read BEFORE the walk and
@@ -1227,14 +1252,32 @@ impl ModuleIndex {
         h.finish()
     }
 
-    /// The transitive consumers of `path`'s last-recorded surface — the
-    /// re-enrich set after a `Changed` verdict.
-    pub fn dirty_consumers(
-        &self,
-        path: &std::path::Path,
-    ) -> std::collections::HashSet<std::path::PathBuf> {
-        let canon = crate::util::canonical_path::CanonicalPath::resolve(path).into_path_buf();
-        self.core.freshness.dirty_consumers(&canon)
+    /// Who a `Changed` verdict on `path` makes stale: the transitive
+    /// consumers of its last-recorded surface, and the packages it fills.
+    pub fn stale_after(&self, path: &std::path::Path) -> Stale {
+        use crate::util::canonical_path::CanonicalPath;
+        let canon = CanonicalPath::resolve(path);
+        let freshness = &self.core.freshness;
+        let consumers = freshness.dirty_consumers(canon.as_path());
+        let packages = consumers.iter().map(|p| p.as_path()).chain([canon.as_path()]).flat_map(|p| freshness.filled_by(p));
+        // Whose `main` a file shares is the load graph's to say.
+        let packages = packages.filter(|p| p != crate::model::conventions::PERL_ROOT_PACKAGE).collect();
+        Stale { dependents: consumers.into_iter().map(CanonicalPath::from_stored).collect(), changed: [canon].into(), packages }
+    }
+
+    fn runs_with_any(&self, file: &crate::util::canonical_path::CanonicalPath, others: &std::collections::HashSet<crate::util::canonical_path::CanonicalPath>) -> bool {
+        self.core.all_files.runs_with_any(file, others, |p| self.is_project_file(p), &self.load_roots())
+    }
+
+    /// Whether `file` may answer differently after `stale`. Asked for the
+    /// files whose answers are on screen, so the files that share a package
+    /// with a changed one are never listed: `main` is every script.
+    pub fn is_stale(&self, file: &crate::util::canonical_path::CanonicalPath, stale: &Stale) -> bool {
+        if stale.changed.contains(file) {
+            return false;
+        }
+        let fills = || self.core.freshness.filled_by(file.as_path()).iter().any(|p| stale.packages.contains(p));
+        stale.dependents.contains(file) || fills() || self.runs_with_any(file, &stale.changed) || self.runs_with_any(file, &stale.dependents)
     }
 
     /// The pre-strip half of workspace registration: extract every declared
@@ -1250,12 +1293,9 @@ impl ModuleIndex {
         fa: &FileAnalysis,
         surface: &crate::model::surface::Surface,
     ) -> Vec<(String, bool)> {
-        let names = package_names(fa);
-        if !names.is_empty() {
-            let canon = crate::util::canonical_path::CanonicalPath::resolve(path).into_path_buf();
-            self.core.edges.record_names(&canon, fa, surface);
-        }
-        names
+        let canon = crate::util::canonical_path::CanonicalPath::resolve(path).into_path_buf();
+        self.core.edges.record_names(&canon, fa, surface);
+        package_names(fa)
     }
 
     /// The residency half: the path-keyed registry + the cache slot. For a
@@ -1276,7 +1316,7 @@ impl ModuleIndex {
         self.bump_registration_gen(&path);
         let cached = Arc::new(CachedModule::new(path, arc));
         let prev = self.core.claim_for_workspace(&cached.path, &cached.analysis, names.clone());
-        self.core.all_files.insert(cached.path.clone(), cached.clone());
+        self.core.all_files.insert(cached.clone(), crate::model::file_analysis::FileRole::Workspace);
         self.adopt_workspace_candidate(cached, names, prev);
     }
 
@@ -1316,7 +1356,7 @@ impl ModuleIndex {
         // A dependency at this path (a vendored tree under the root) leaves
         // through the tier's inverse, which owns its names.
         self.core.retire_dependency(&canon);
-        self.core.all_files.remove(&canon);
+        let held = self.core.all_files.remove(&canon);
         self.core.edges.remove_path_record(canon.as_path());
         // A deleted file stops loading: it would otherwise keep typing
         // `$conf` in a plugin's `register`.
@@ -1325,10 +1365,9 @@ impl ModuleIndex {
         // one module, so dropping on one file's deletion would wrongly
         // un-suppress the entrypoint lint. Its reader is biased honest-quiet,
         // so never-remove is the safe direction there.
-        let Some(names) = self.core.records.forget_workspace(&canon) else {
+        let Some(names) = held.and_then(|(_, m)| self.core.release_from_workspace(&canon, &m.analysis.language)) else {
             return;
         };
-        self.core.forget_project_answers(&names);
         for (name, _) in &names {
             self.drop_workspace_candidate(name, &canon);
         }
@@ -1785,7 +1824,7 @@ impl ModuleIndex {
         self.core.claim_for_workspace(&cached.path, &analysis, feed.to_vec());
         // Unconditional: even a file declaring nothing registrable (an
         // include-only shim) must be reachable by whole-project sweeps.
-        self.core.all_files.insert(cached.path.clone(), cached.clone());
+        self.core.all_files.insert(cached.clone(), crate::model::file_analysis::FileRole::Workspace);
         for (name, is_class) in feed {
             let sym_name = name;
             let incoming_is_class = *is_class;
@@ -1797,7 +1836,7 @@ impl ModuleIndex {
             // stale analysis, and duplicate paths never stack.
             {
                 let mut v = self.core.all_defs.entry(sym_name.clone()).or_default();
-                v.upsert(cached.clone());
+                v.upsert(sym_name, cached.clone());
             }
             // A TYPE wins the cache slot over a callable/value of the same
             // name. C reuses names freely — a `#define OP(x)` macro in one
@@ -1826,8 +1865,8 @@ impl ModuleIndex {
         // relation only — no slot, no `all_defs` entry, so the leaf never
         // competes with a declaration of the identity.
         for leaf in super::widening_leaves(analysis.names(), feed) {
-            let mut v = self.core.leaf_defs.entry(leaf).or_default();
-            v.upsert(cached.clone());
+            let mut v = self.core.leaf_defs.entry(leaf.clone()).or_default();
+            v.upsert(&leaf, cached.clone());
         }
         // Specialization, inverse-inheritance and include edges. They ride
         // every strip and the warm-stub skeleton, so fresh, warm and whole
@@ -1855,17 +1894,16 @@ impl ModuleIndex {
         // would fetch the WRONG generation after an edit persists — so the
         // inverse runs on the name list registration recorded, not on
         // `old.analysis.symbols`.
-        let names = self.core.records.forget_workspace(&canon).unwrap_or_default();
-        self.core.forget_project_answers(&names);
+        let names = self.core.release_from_workspace(&canon, &old.analysis.language).unwrap_or_default();
         for leaf in super::widening_leaves(old.analysis.names(), &names) {
             if let Some(mut v) = self.core.leaf_defs.get_mut(&leaf) {
-                v.remove_path(&canon);
+                v.remove_path(&leaf, &canon);
             }
             self.core.leaf_defs.remove_if(&leaf, |_, v| v.is_empty());
         }
         for (name, _) in &names {
             if let Some(mut v) = self.core.all_defs.get_mut(name) {
-                v.remove_path(&canon);
+                v.remove_path(name, &canon);
             }
             self.core.all_defs.remove_if(name, |_, v| v.is_empty());
             let survivor = self

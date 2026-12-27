@@ -96,7 +96,7 @@ fn on_use(ctx) {
     if ctx.module_name != "English" { return []; }
     let no_match_vars = false;
     let asked = [];
-    for i in ctx.imports {
+    for i in words(ctx.args) {
         if i == "-no_match_vars" { no_match_vars = true; } else { asked.push(i); }
     }
     let names = minimal_export();

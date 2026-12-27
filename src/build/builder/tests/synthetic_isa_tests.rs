@@ -36,12 +36,11 @@ mod synthetic_use {
         }
         fn on_use(&self, ctx: &UseContext) -> Vec<EmitAction> {
             if ctx.module_name != "Co::Base" { return Vec::new(); }
-            let is_class = ctx.raw_args.iter().any(|a| a == "-Class");
+            let is_class = ctx.args.iter().any(|a| a.string_value.as_deref() == Some("-Class"));
             if !is_class { return Vec::new(); }
             vec![EmitAction::SyntheticUse {
                 module: "Moo".into(),
                 args: vec![],
-                imports: vec![],
                 span: ctx.span,
             }]
         }
@@ -180,7 +179,6 @@ has 'name' => (is => 'ro');
                 vec![EmitAction::SyntheticUse {
                     module: "Co::Base".into(),
                     args: vec![],
-                    imports: vec![],
                     span: ctx.span,
                 }]
             }
@@ -229,15 +227,65 @@ has 'name' => (is => 'ro');
         );
     }
 
-    /// `imports` MUST be part of the dedup key. Real `use Foo qw(a)` and
-    /// `use Foo qw(b)` discriminate via `extract_mojo_base_args`'s
-    /// fallback to `extract_use_import_list` (the fallback fires when
-    /// no barewords / literals are present, putting qw imports in
-    /// `raw_args`). Synthetic emissions carry `args` and `imports` as
-    /// separate fields, so the equivalent two SyntheticUses with
-    /// different `imports` and empty `args` must NOT collide on the
-    /// dedup key. Pre-fix, both keyed on `(pkg, "Foo", [])` and the
-    /// second silently dropped.
+    /// `on_use` is handed the list as a call's arguments are, and each word
+    /// of a `qw` on its own; a version is no part of it.
+    #[test]
+    fn a_use_hands_its_list_as_arguments() {
+        #[derive(Default)]
+        struct Reads(Arc<std::sync::Mutex<Vec<crate::build::plugin::ArgInfo>>>);
+        impl FrameworkPlugin for Reads {
+            fn id(&self) -> &str { "reads-test" }
+            fn triggers(&self) -> &[Trigger] { &[] }
+            fn on_use(&self, ctx: &UseContext) -> Vec<EmitAction> {
+                *self.0.lock().unwrap() = ctx.args.to_vec();
+                Vec::new()
+            }
+            fn on_signature_help(&self, _: &SigHelpQueryContext) -> Option<PluginSigHelpAnswer> { None }
+            fn on_completion(&self, _: &CompletionQueryContext) -> Option<PluginCompletionAnswer> { None }
+        }
+        let reads = Reads::default();
+        let seen = reads.0.clone();
+        let mut reg = PluginRegistry::new();
+        reg.register(Box::new(reads));
+        build_with("use Kit 1.2 -flag, 'one', qw(two three), [qw(a b)], sub { 1 };\n", Arc::new(reg));
+        let seen = seen.lock().unwrap();
+        let read: Vec<(Option<&str>, usize, bool)> =
+            seen.iter().map(|a| (a.string_value.as_deref(), a.span.start.column, a.is_callable)).collect();
+        assert_eq!(
+            read,
+            [
+                (Some("-flag"), 12, false),
+                (Some("one"), 19, false),
+                (Some("two"), 29, false),
+                (Some("three"), 33, false),
+                (None, 41, false),
+                (None, 52, true),
+            ]
+        );
+    }
+
+    /// `words` gives a list's texts, an array literal's among them.
+    #[test]
+    fn words_of_a_use_list() {
+        let src = r#"
+            fn id() { "words-test" }
+            fn api() { 2 }
+            fn language() { "perl" }
+            fn triggers() { [] }
+            fn on_use(ctx) {
+                words(ctx.args).map(|w| #{ PackageVariable: #{ name: "$" + w, span: ctx.span } })
+            }
+        "#;
+        let engine = Arc::new(crate::build::plugin::rhai_host::make_engine());
+        let mut reg = PluginRegistry::new();
+        reg.register(Box::new(crate::build::plugin::rhai_host::RhaiPlugin::from_source(src, engine).unwrap()));
+        let fa = build_with("use Kit 'one', except => [qw(a b)], sub { 1 };\n", Arc::new(reg));
+        let names: Vec<&str> = fa.symbols().iter().filter(|s| s.kind == SymKind::Variable).map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["$one", "$except", "$a", "$b"]);
+    }
+
+    /// Two uses of one module at one place are two pieces of work when
+    /// their lists differ.
     #[test]
     fn synthetic_use_distinct_imports_both_emit() {
         struct ImportPlugin;
@@ -252,14 +300,12 @@ has 'name' => (is => 'ro');
                 vec![
                     EmitAction::SyntheticUse {
                         module: "Foo".into(),
-                        args: vec![],
-                        imports: vec!["a".into()],
+                        args: vec!["a".into()],
                         span: ctx.span,
                     },
                     EmitAction::SyntheticUse {
                         module: "Foo".into(),
-                        args: vec![],
-                        imports: vec!["b".into()],
+                        args: vec!["b".into()],
                         span: ctx.span,
                     },
                 ]
@@ -277,7 +323,7 @@ has 'name' => (is => 'ro');
         assert_eq!(
             foo_imports.len(), 2,
             "two SyntheticUse \"Foo\" with distinct imports must both produce \
-             Import entries — dedup must NOT collide on the args-only key. \
+             Import entries — dedup must NOT collide on the module alone. \
              Got imports: {:?}",
             foo_imports.iter().map(|i| i.imported_symbols()).collect::<Vec<_>>(),
         );
@@ -842,10 +888,9 @@ mod param_types_manifest {
                     method: Some("run_upgrade".into()),
                     in_role: "My::Upgrade::Role".into(),
                     param: crate::model::file_analysis::SlotPlace::FromStart(1),
-                    type_class: "Mojolicious".into(),
+                    ty: "Mojolicious->new".into(),
                     requires_action_attr: false,
                     implicit_action_names: vec![],
-                    from_loader_config: false,
                 }]
             })
         }
@@ -1165,7 +1210,7 @@ mod param_types_manifest {
                     method: None, // wildcard: every ACTION method in the class
                     in_role: "Catalyst::Controller".into(),
                     param: crate::model::file_analysis::SlotPlace::FromStart(1),
-                    type_class: "Catalyst".into(),
+                    ty: "Catalyst->new".into(),
                     // Mirror the real catalyst.rhai: only attribute-carrying
                     // actions get $c, not plain helper subs — plus the
                     // name-dispatched private actions the rule declares.
@@ -1173,7 +1218,6 @@ mod param_types_manifest {
                     implicit_action_names: ["begin", "end", "auto", "default", "index"]
                         .map(String::from)
                         .to_vec(),
-                    from_loader_config: false,
                 }]
             })
         }
@@ -1394,10 +1438,9 @@ mod param_types_manifest {
                     method: None,
                     in_role: "Other::Framework::Handler".into(),
                     param: crate::model::file_analysis::SlotPlace::FromStart(1),
-                    type_class: "Other::Framework".into(),
+                    ty: "Other::Framework->new".into(),
                     requires_action_attr: true,
                     implicit_action_names: vec![],
-                    from_loader_config: false,
                 }]
             })
         }

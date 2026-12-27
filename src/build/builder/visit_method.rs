@@ -78,7 +78,7 @@ impl<'a> Builder<'a> {
                 }
             }
             for name in names {
-                let pkg = self.resolve_call_package(&name, name_span.start);
+                let pkg = qualifier_of(&name);
                 self.add_bound_ref(
                     RefKind::FunctionCall,
                     name_span,
@@ -121,11 +121,17 @@ impl<'a> Builder<'a> {
         let at = node.start_position();
         let method = io.method.utf8_text(self.source).ok()?;
         let class = io.class.utf8_text(self.source).ok()?;
-        if crate::model::builtins::is_builtin(method)
+        // `import Foo LIST` is `Foo->import(LIST)` even where this package
+        // took an `import` of its own from Exporter: `Foo` is loaded by then.
+        let imports = method == crate::model::conventions::IMPORT_SUB;
+        if (crate::model::builtins::is_builtin(method) && !imports)
             || crate::model::builtins::is_builtin(class)
             || self.sub_declared_before(class, at)
         {
             return None;
+        }
+        if imports {
+            return Some(IndirectReading::Method(io));
         }
         let class_named = self.imports.iter().any(|i| i.span.start < at && i.module_name == class)
             || self.symbols.types_named(class).any(|s| s.span.start < at);
@@ -168,6 +174,9 @@ impl<'a> Builder<'a> {
             return;
         };
         let (method, class) = (method.to_string(), class.to_string());
+        if method == crate::model::conventions::IMPORT_SUB {
+            self.record_import_call(node, io.class, io.arguments);
+        }
         let class_span = node_to_span(io.class);
         let args: Vec<Node<'a>> = match io.arguments {
             Some(a) if crate::cst::is_list_literal(a) => crate::cst::NodeExt::elements(&a).collect(),
@@ -208,7 +217,7 @@ impl<'a> Builder<'a> {
         args: Option<Node<'a>>,
     ) {
         if let Some(id) = self.syntax.lift(call).map(|n| n.id()) {
-            self.call_sites.push((id, CallSite { ref_idx, args }));
+            self.call_sites.push((id, CallSite { ref_idx, args, receiver: crate::cst::MethodCall::cast(call).and_then(|c| c.invocant()) }));
         }
         if let Some(demand) = self.call_demand(call) {
             self.method_call_demand.insert(ref_idx, demand);
@@ -284,7 +293,7 @@ impl<'a> Builder<'a> {
                                 constructs: false,
                             },
                             node_to_span(node),
-                            rname,
+                            rname.into(),
                             AccessKind::Read,
                         );
                         self.refs[idx].folded_from = folded_src;
@@ -324,6 +333,12 @@ impl<'a> Builder<'a> {
                 {
                     if let Some(args) = node.field(Field::Arguments) {
                         self.detect_exporter_setup_call(name, args);
+                    }
+                }
+
+                if name == crate::model::conventions::IMPORT_SUB {
+                    if let Some(class) = invocant_node {
+                        self.record_import_call(node, class, args_node);
                     }
                 }
 
@@ -484,7 +499,7 @@ impl<'a> Builder<'a> {
             _ => vec![args],
         };
 
-        let mut names: Vec<(String, Span)> = Vec::new();
+        let mut names: Vec<(KnownText, Span)> = Vec::new();
         for child in arg_nodes.iter().skip(skip_first as usize) {
             match (crate::cst::literal_shape(*child), child.kind_of()) {
                 (Some(LiteralShape::Str), _) => {
@@ -493,9 +508,7 @@ impl<'a> Builder<'a> {
                     }
                 }
                 (None, Kind::Bareword | Kind::AutoquotedBareword) => {
-                    if let Ok(text) = child.utf8_text(self.source) {
-                        names.push((text.to_string(), node_to_span(*child)));
-                    }
+                    names.extend(KnownText::word(*child, self.source).map(|word| (word, node_to_span(*child))));
                 }
                 (Some(LiteralShape::Qw | LiteralShape::ArrayRef), _) => {
                     self.extract_array_attr_names(*child, &mut names);
@@ -512,10 +525,10 @@ impl<'a> Builder<'a> {
     /// statement-modifier loop path (`mk_classdata($_) for qw/.../`); `def_node`
     /// anchors the definition span (the call), each name carries its own select
     /// span so rename/goto land on the source token.
-    pub(super) fn emit_class_accessor_symbols(&mut self, def_node: Node<'a>, names: &[(String, Span)]) {
+    pub(super) fn emit_class_accessor_symbols(&mut self, def_node: Node<'a>, names: &[(KnownText, Span)]) {
         for (name, sel_span) in names {
             self.add_symbol(
-                name.clone(),
+                name.to_string(),
                 SymKind::Method,
                 node_to_span(def_node),
                 *sel_span,
@@ -843,7 +856,7 @@ impl<'a> Builder<'a> {
         // takes several strings) doesn't have a single row class to
         // emit. Future sum-types work could lift this.
         if folded.len() == 1 {
-            folded.into_iter().next()
+            folded.into_iter().next().map(String::from)
         } else {
             None
         }
@@ -881,12 +894,12 @@ impl<'a> Builder<'a> {
         // bare-string case first, then recurse into wrappers.
         match crate::cst::literal_shape(args) {
             Some(LiteralShape::Str) => {
-                return crate::cst::string_content_text(args, self.source);
+                return crate::cst::string_content_text(args, self.source).map(String::from);
             }
             Some(LiteralShape::List) => {
                 let child = crate::cst::nth_element(args, 0)?;
                 return match crate::cst::literal_shape(child) {
-                    Some(LiteralShape::Str) => crate::cst::string_content_text(child, self.source),
+                    Some(LiteralShape::Str) => crate::cst::string_content_text(child, self.source).map(String::from),
                     Some(LiteralShape::List) => self.first_string_literal_arg(child),
                     _ => None,
                 };

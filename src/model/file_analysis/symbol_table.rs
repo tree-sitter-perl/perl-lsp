@@ -154,10 +154,10 @@ fn named_as(s: &Symbol) -> NamedAs {
     }
 }
 
-/// The class that owns a handler.
-fn handling_class(s: &Symbol) -> Option<&str> {
+/// The class-graph node that owns a handler.
+fn handling_node(s: &Symbol) -> Option<std::borrow::Cow<'_, str>> {
     match &s.detail {
-        SymbolDetail::Handler { owner, .. } => owner.class(),
+        SymbolDetail::Handler { owner, .. } => owner.node(),
         _ => None,
     }
 }
@@ -289,7 +289,7 @@ impl FiledUnder {
             at: s.selection_span.start,
             place: in_force(s),
             gate: gate(s).map(str::to_string),
-            handler_of: handling_class(s).map(str::to_string),
+            handler_of: handling_node(s).map(|n| n.into_owned()),
             key_of: key_owner(s).cloned(),
             constructs: s.is_constructor(),
             keyed: is_keyed(s),
@@ -588,11 +588,11 @@ impl SymbolTable {
         let Some(named) = self.by_name.get_mut(&s.name) else { return };
         file_by(&mut named.declared, (named_as(s), id), |filed| filed);
         file_by(&mut named.filed, (named_as(s), id), |(a, id)| (a, home(a, sym(id)), id));
-        if let Some(class) = handling_class(s) {
-            if !self.handlers.contains_key(class) {
+        if let Some(class) = handling_node(s) {
+            if !self.handlers.contains_key(&*class) {
                 self.handlers.insert(class.to_string(), Vec::new());
             }
-            if let Some(handlers) = self.handlers.get_mut(class) {
+            if let Some(handlers) = self.handlers.get_mut(&*class) {
                 file_by(handlers, id, |id| id);
             }
         }
@@ -790,7 +790,7 @@ impl SymbolTable {
         })
     }
 
-    /// The handlers `class` owns.
+    /// The handlers `class` owns, or a rail by its node.
     pub fn handlers_of(&self, class: &str) -> Found<'_, Symbol, SymbolId> {
         self.found(self.handlers.get(class).map_or(&[], |v| v.as_slice()))
     }
