@@ -32,7 +32,7 @@ looks fine.
    does not make the two scripts run together.
 4. **Only `main` is narrowed by it.** `ScopedLookup` keeps the files of a
    package that run with the asker when the package is `main`; a named package
-   stays one package. Go to definition, the unknown-function warning, and
+   stays one package, asked nearest first (below). Go to definition, the unknown-function warning, and
    everything else that reads the asker's scope inherit it.
 5. **A file with no `package` line is in its loader's package.** Perl compiles
    it there: `package WebminCore; do "web-lib.pl";` puts every sub of
@@ -46,6 +46,31 @@ looks fine.
    it under one breaks the other. Two scripts that each declare `usage()` are
    not, unless a file both load calls `usage()` too, where one spelling
    already serves both.
+
+## Several files that only open a package
+
+`package Bar;` in three scripts fills one package, and nothing says which of
+the scripts another file runs with. One of them may define `new` as `die`,
+another as a real constructor. Taking the first file's answer called every
+line after `Bar->new` dead in a file that never sees that script.
+
+So the files declaring a package come in two kinds (`Declarers`):
+
+- **Copies** of the module, at the module's path. A load finds one of them,
+  so the first that answers is the answer.
+- **Openers**, which only say `package Bar;`. Those that run with the asker
+  are asked first, together, and the others only when these don't have the
+  member. A group's answer is the join of what each of its files says; a file
+  that defines the member with a body nothing types leaves the answer open.
+
+A package's own copies come before its openers. A helper several files bridge
+to a class (`$app->helper(pick => ...)`) is read the same way. How a call ends
+(`member_ends`) joins every file that declares the member, whichever program
+it is in: it can keep a line alive that this program never reaches, and never
+the reverse.
+
+In the languages that find a class by a table, each file declaring a name is a
+copy (`FileIdentity::loads_from`), so nothing there is joined.
 
 ## Which file a path names
 

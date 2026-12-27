@@ -211,6 +211,51 @@ pub enum WitnessAttachment {
     /// it, and no witness is filed under it. Kept at the END for bincode
     /// variant-index stability.
     RightSides(super::RightSides),
+    /// What calling a sub written as a value returns, as the value names the
+    /// sub wherever it goes. Only a value holds one: the file that wrote the
+    /// sub asks its `Symbol` (`WitnessBag::called`). Kept at the END for
+    /// bincode variant-index stability.
+    HeldSub(HeldSub),
+}
+
+/// Which source text a file's facts were read from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct SourceMark(u64);
+
+impl SourceMark {
+    pub fn of(source: &[u8]) -> Self {
+        use std::hash::Hasher;
+        // Fixed-key, so a stored value names the same file in every process.
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        h.write(source);
+        SourceMark(h.finish())
+    }
+}
+
+/// A name that means something only in the file that wrote it (a sub's
+/// number, a place in the text), as a value holds it. A value travels to
+/// other files, so the name comes with its file and is handed out only there
+/// (`WitnessBag::here`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct Local<T> {
+    file: SourceMark,
+    name: T,
+}
+
+/// A sub a value holds.
+pub type HeldSub = Local<SymbolId>;
+
+/// A place in the source a value was made at.
+pub type HeldSite = Local<crate::model::file_analysis::Span>;
+
+impl<T> Local<T> {
+    pub fn new(file: SourceMark, name: T) -> Self {
+        Local { file, name }
+    }
+
+    pub(super) fn within(self, file: SourceMark) -> Option<T> {
+        (self.file == file).then_some(self.name)
+    }
 }
 
 impl WitnessAttachment {
@@ -237,6 +282,7 @@ impl WitnessAttachment {
             WitnessAttachment::Uses(_) => "Uses",
             WitnessAttachment::ComesOut(_) => "ComesOut",
             WitnessAttachment::RightSides(_) => "RightSides",
+            WitnessAttachment::HeldSub(_) => "HeldSub",
         }
     }
 }
@@ -701,7 +747,7 @@ impl WitnessPayload {
             WitnessPayload::Extend(x) => x.for_each_attachment_mut(f),
             WitnessPayload::Invoke { callee, receiver, args, .. } => {
                 match callee {
-                    Callee::Value(t) => f(t),
+                    Callee::Value(t) | Callee::Runs(t) => f(t),
                     Callee::Method { .. } | Callee::Function { .. } | Callee::Construct { .. } | Callee::Package { .. } | Callee::Bare { .. } | Callee::Code(_) => {}
                 }
                 if let Some(t) = receiver {
@@ -1716,13 +1762,18 @@ pub enum Callee {
     /// receiver and arguments. Kept at the END for bincode variant-index
     /// stability.
     Code(Code),
+    /// The callable this attachment holds, which the method asked about IS
+    /// (a plugin's `callable`): it runs with the call the method got, its
+    /// receiver and arguments as passed. Kept at the END for bincode
+    /// variant-index stability.
+    Runs(WitnessAttachment),
 }
 
 impl Callee {
     /// Does the call name its callee the same in every file (by name, by
     /// class), so a reader without the calling file's bag can dispatch it?
     pub fn is_portable(&self) -> bool {
-        !matches!(self, Callee::Value(_) | Callee::Code(_) | Callee::Function { local: Some(_), .. })
+        !matches!(self, Callee::Value(_) | Callee::Runs(_) | Callee::Code(_) | Callee::Function { local: Some(_), .. })
     }
 
     /// The question a call of the method on a receiver of `class` puts to
@@ -1952,7 +2003,7 @@ pub enum ProjectionStep {
     /// variant-index stability (bump `EXTRACT_VERSION`).
     RefTag {
         via: crate::model::file_analysis::RefTagFn,
-        site: crate::model::file_analysis::Span,
+        site: HeldSite,
         subject: Option<String>,
     },
     /// A list operator over the base (`grep`, `sort`, `keys`, `x N`, ...,

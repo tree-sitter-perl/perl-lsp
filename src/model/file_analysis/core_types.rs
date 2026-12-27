@@ -2608,7 +2608,17 @@ impl Ref {
             | RefBinding::Receiver(_)
             | RefBinding::CallArgKey { .. }
             | RefBinding::ValueKey { .. }
+            | RefBinding::HeldFunction { .. }
             | RefBinding::CurrentPackage => None,
+        }
+    }
+
+    /// The sub a free call runs, where that is not the one its name is left
+    /// with.
+    pub fn held_sub(&self) -> Option<SymbolId> {
+        match self.binding.as_ref()? {
+            RefBinding::HeldFunction { sub, .. } => Some(*sub),
+            _ => None,
         }
     }
 
@@ -2690,7 +2700,7 @@ impl Ref {
 
     pub fn resolved_package(&self) -> Option<&str> {
         match self.binding.as_ref()? {
-            RefBinding::Function { package } => Some(package),
+            RefBinding::Function { package } | RefBinding::HeldFunction { package, .. } => Some(package),
             _ => None,
         }
     }
@@ -2773,6 +2783,10 @@ impl Ref {
 
     pub fn bind_function_package(&mut self, package: String) {
         self.binding = Some(RefBinding::Function { package });
+    }
+
+    pub fn bind_held_sub(&mut self, package: String, sub: SymbolId) {
+        self.binding = Some(RefBinding::HeldFunction { package, sub });
     }
 
     /// Stamp (or re-stamp) a `HashKeyAccess` owner. Drops any previously
@@ -3185,6 +3199,10 @@ pub enum RefBinding {
     /// package; rename leaves the token (`SiteRewrite::Skip`). Kept at the
     /// END for bincode variant-index stability.
     CurrentPackage,
+    /// `Function`, where the name holds `sub` at this use and another sub
+    /// once the file has run (`x(); *x = sub {…}`). Kept at the END for
+    /// bincode variant-index stability.
+    HeldFunction { package: String, sub: SymbolId },
 }
 
 /// What kind of entity is being renamed — determines single-file vs cross-file scope.
