@@ -753,7 +753,6 @@ fn query_memo_keeps_inherited_receiver_per_child_in_one_query() {
     package_parents.insert("Bar".into(), vec!["Parent".into()]);
     let package_parents = crate::model::file_analysis::PackageTable::from(package_parents);
     let scopes = Default::default();
-    let consumers: Vec<String> = Vec::new();
     let ctx = BagContext {
         file: None,
         scopes: &scopes,
@@ -762,7 +761,9 @@ fn query_memo_keeps_inherited_receiver_per_child_in_one_query() {
         imports: &Default::default(),
         index: crate::model::witnesses::IndexReads::new(None),
         package_parents: &package_parents,
-        app_surface_consumers: &consumers,
+        rails: &[],
+        plugin_code: crate::model::file_analysis::PluginCode::NONE,
+        stands_in: None,
         lattice: &crate::model::conventions::PERL_CONVENTIONS.lattice,
 
         member_spaces: &crate::model::file_analysis::MemberSpaces::PER_FAMILY,
@@ -1148,7 +1149,9 @@ fn a_parent_class_aliased_position_answers_the_child_dispatch() {
         imports: &Default::default(),
         index: crate::model::witnesses::IndexReads::new(None),
         package_parents: &packages,
-        app_surface_consumers: &[],
+        rails: &[],
+        plugin_code: crate::model::file_analysis::PluginCode::NONE,
+        stands_in: None,
         lattice: &crate::model::conventions::PERL_CONVENTIONS.lattice,
 
         member_spaces: &crate::model::file_analysis::MemberSpaces::PER_FAMILY,

@@ -5,7 +5,6 @@ use super::*;
 use super::visit_calls::Assigned;
 use crate::cst::LiteralShape;
 use crate::model::file_analysis::{FileLoad, StringPattern};
-use super::consts::complete_strings;
 
 impl<'a> Builder<'a> {
     pub(super) fn visit_use(&mut self, node: Node<'a>) {
@@ -23,6 +22,24 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// A `use` line's list as plugins see it. Only a plugin reads it.
+    fn use_args(&mut self, list: Vec<Node<'a>>) -> Vec<plugin::ArgInfo> {
+        if self.plugins.is_empty() {
+            return Vec::new();
+        }
+        let mut args = Vec::new();
+        for arg in self.flat_call_args(list) {
+            if !arg.is(Kind::QuotedWordList) {
+                args.push(self.arg_info_for(arg));
+                continue;
+            }
+            let mut words = Vec::new();
+            self.extract_qw_word_spans(arg, &mut words);
+            args.extend(words.into_iter().map(|(text, span)| plugin::ArgInfo::word(text, span)));
+        }
+        args
+    }
+
     fn visit_use_line(&mut self, node: Node<'a>) {
         // Thin shim: pull the value triple off the CST node and hand it
         // to the value-taking worker. `process_use` runs the actual
@@ -36,11 +53,8 @@ impl<'a> Builder<'a> {
         let raw_args = self.extract_mojo_base_args(node);
         let (words, _qw_close) = self.extract_use_import_list(node);
         let negated = crate::cst::is_negated_use(node);
-        let imports: Vec<String> = words.iter().map(|(text, _)| text.clone()).collect();
-        let import_words: Vec<plugin::ImportWord> = words
-            .into_iter()
-            .map(|(text, span)| plugin::ImportWord { text, span })
-            .collect();
+        let imports: Vec<String> = words.into_iter().map(|(text, _)| text.into()).collect();
+        let args = self.use_args(crate::cst::call_args(node));
 
         // `use lib` is not an import — it prepends search-path roots to the
         // asker's @INC, which is what decides WHICH file a module name means
@@ -76,7 +90,7 @@ impl<'a> Builder<'a> {
                         source_module.clone(),
                         raw_args,
                         names.to_vec(),
-                        import_words[1..].to_vec(),
+                        args.get(1..).unwrap_or_default().to_vec(),
                         negated,
                         node_to_span(node),
                         node_to_span(module_node),
@@ -92,7 +106,7 @@ impl<'a> Builder<'a> {
             module_name.to_string(),
             raw_args,
             imports,
-            import_words,
+            args,
             negated,
             node_to_span(node),
             node_to_span(module_node),
@@ -120,15 +134,16 @@ impl<'a> Builder<'a> {
         let Some(module) = args.next() else { return };
         let named = match module.kind_of() {
             Kind::AutoquotedBareword | Kind::Bareword => module.utf8_text(self.source).ok().map(|name| (name.to_string(), node_to_span(module))),
-            _ => crate::cst::string_value(module, self.source),
+            _ => crate::cst::string_value(module, self.source).map(|(name, span)| (name.into(), span)),
         };
         let Some((name, name_span)) = named else { return };
-        let words: Vec<_> = args.flat_map(|arg| self.import_words(arg)).collect();
-        let list: Vec<String> = words.iter().map(|(word, _)| word.clone()).collect();
+        let given: Vec<_> = args.collect();
+        let words: Vec<_> = given.iter().flat_map(|arg| self.import_words(*arg)).collect();
+        let list: Vec<String> = words.iter().map(|(word, _)| word.to_string()).collect();
         self.add_ref(RefKind::PackageRef, name_span, name.clone(), AccessKind::Read);
-        self.add_import_name_refs(&name, words.clone());
-        let import_words = words.into_iter().map(|(text, span)| plugin::ImportWord { text, span }).collect();
-        self.process_use(name, list.clone(), list, import_words, negated, node_to_span(node), name_span, None, None);
+        self.add_import_name_refs(&name, words);
+        let args = self.use_args(given);
+        self.process_use(name, list.clone(), list, args, negated, node_to_span(node), name_span, None, None);
     }
 
     /// `use Class::Tiny` synthesizes a rw accessor per attribute name plus the
@@ -142,7 +157,7 @@ impl<'a> Builder<'a> {
     ///   `use Class::Tiny { a => $def, b => sub };` — hashref, each KEY an attr
     pub(super) fn visit_class_tiny_use(&mut self, node: Node<'a>) {
         let Some(pkg) = self.current_package.clone() else { return };
-        let mut attr_names: Vec<(String, Span)> = Vec::new();
+        let mut attr_names: Vec<(KnownText, Span)> = Vec::new();
         // The combined form `use Class::Tiny qw(a), { b => ... }` wraps both
         // arg shapes in a `list_expression`, so descend into it.
         self.collect_class_tiny_attrs(node, &mut attr_names);
@@ -155,7 +170,7 @@ impl<'a> Builder<'a> {
             // rw accessor: one Method symbol serves getter and writer. No isa
             // → no return type, so no accessor witness (only provenance).
             let acc_id = self.add_symbol(
-                name.clone(),
+                name.to_string(),
                 SymKind::Method,
                 node_to_span(node),
                 *sel_span,
@@ -178,7 +193,7 @@ impl<'a> Builder<'a> {
             );
             // Constructor key: `Pkg->new(name => ...)` connects to the attr.
             self.add_symbol(
-                name.clone(),
+                name.to_string(),
                 SymKind::HashKeyDef,
                 node_to_span(node),
                 *sel_span,
@@ -213,7 +228,7 @@ impl<'a> Builder<'a> {
     /// Walk a `use Class::Tiny ...` node's args for attribute names, handling
     /// the qw-list, hashref, and combined (`qw(a), { b => ... }`) shapes. The
     /// combined form nests both arg shapes under a `list_expression`, so recurse.
-    pub(super) fn collect_class_tiny_attrs(&self, node: Node<'a>, names: &mut Vec<(String, Span)>) {
+    pub(super) fn collect_class_tiny_attrs(&self, node: Node<'a>, names: &mut Vec<(KnownText, Span)>) {
         for i in 0..node.named_child_count() {
             let Some(child) = node.named_child(i) else { continue };
             match crate::cst::literal_shape(child) {
@@ -229,7 +244,7 @@ impl<'a> Builder<'a> {
     /// as attribute names. Only every other element is a key; the value after
     /// each (default scalar / coderef) is skipped. The grammar nests trailing
     /// pairs as a right-leaning `list_expression`, so recurse into those.
-    pub(super) fn extract_class_tiny_hash_keys(&self, node: Node<'a>, names: &mut Vec<(String, Span)>) {
+    pub(super) fn extract_class_tiny_hash_keys(&self, node: Node<'a>, names: &mut Vec<(KnownText, Span)>) {
         let elems = crate::cst::list_elements(crate::cst::literal_body(node));
         for item in crate::cst::pair_items(&elems, crate::cst::Spreads::AsElements, self.source) {
             let key = match item {
@@ -244,17 +259,8 @@ impl<'a> Builder<'a> {
                 }
             };
             match key.kind_of() {
-                Kind::AutoquotedBareword | Kind::Bareword => {
-                    if let Ok(text) = key.utf8_text(self.source) {
-                        names.push((text.to_string(), node_to_span(key)));
-                    }
-                }
-                Kind::StringLiteral | Kind::InterpolatedStringLiteral => {
-                    if let Some(value) = crate::cst::string_value(key, self.source) {
-                        names.push(value);
-                    }
-                }
-                _ => {}
+                Kind::StringLiteral | Kind::InterpolatedStringLiteral => names.extend(crate::cst::string_value(key, self.source)),
+                _ => names.extend(KnownText::word(key, self.source).map(|word| (word, node_to_span(key)))),
             }
         }
     }
@@ -262,7 +268,7 @@ impl<'a> Builder<'a> {
     /// A ref to `module`'s sub from each entry of an import list that names
     /// one. A selector (`:tag`), a variable or an argument of the module's
     /// `import` (`"1.02"`) names no sub, and earns none (rule #7).
-    fn add_import_name_refs(&mut self, module: &str, words: Vec<(String, Span)>) {
+    fn add_import_name_refs(&mut self, module: &str, words: Vec<(KnownText, Span)>) {
         use crate::model::conventions::{import_entry, is_variable_or_glob_spelling, ImportEntry};
         for (entry, mut span) in words {
             let ImportEntry::Name(name) = import_entry(&entry) else { continue };
@@ -293,13 +299,13 @@ impl<'a> Builder<'a> {
     /// arguments. A list that can't be read may ask for any exported name,
     /// which is what a bare `use` stands for here.
     pub(super) fn record_import_call(&mut self, call: Node<'a>, class: Node<'a>, list: Option<Node<'a>>) {
-        let class = match class.kind_of() {
+        let class: Option<String> = match class.kind_of() {
             Kind::Bareword | Kind::Package | Kind::Function => class.utf8_text(self.source).ok().map(str::to_string),
-            _ => crate::cst::string_value(class, self.source).map(|(name, _)| name),
+            _ => crate::cst::string_value(class, self.source).map(|(name, _)| name.into()),
         };
         let Some(module) = class.filter(|c| self.current_package.as_deref() != Some(c)) else { return };
         let words = list.map_or(Some(vec![]), |list| self.import_arguments(list)).unwrap_or_default();
-        self.push_import_row(&module, None, words.iter().map(|(word, _)| word.as_str()), node_to_span(call));
+        self.push_import_row(&module, None, words.iter().map(|(word, _)| &**word), node_to_span(call));
         self.add_import_name_refs(&module, words);
     }
 
@@ -344,7 +350,7 @@ impl<'a> Builder<'a> {
         module_name: String,
         raw_args: Vec<String>,
         imports: Vec<String>,
-        import_words: Vec<plugin::ImportWord>,
+        args: Vec<plugin::ArgInfo>,
         negated: bool,
         span: Span,
         module_name_span: Span,
@@ -471,8 +477,8 @@ impl<'a> Builder<'a> {
                     .collect();
                 if !parents.is_empty() {
                     if let Some(node) = node {
-                        for (class, span) in self.import_words(node).into_iter().filter(|(c, _)| parents.contains(c)) {
-                            self.add_ref(RefKind::PackageRef, span, class, AccessKind::Read);
+                        for (class, span) in self.import_words(node).into_iter().filter(|(c, _)| parents.iter().any(|p| **p == **c)) {
+                            self.add_ref(RefKind::PackageRef, span, class.to_string(), AccessKind::Read);
                         }
                     }
                     self.package_parents.extend(pkg, parents);
@@ -586,9 +592,7 @@ impl<'a> Builder<'a> {
         if !self.plugins.is_empty() {
             let ctx = plugin::UseContext {
                 module_name,
-                imports,
-                raw_args,
-                import_words,
+                args: std::sync::Arc::new(args),
                 negated,
                 current_package: self.current_package.clone(),
                 span,
@@ -633,7 +637,7 @@ impl<'a> Builder<'a> {
     /// Scalar `use constant`: first named entry is the name, the rest is
     /// the value side (extracted into the constant table).
     pub(super) fn accumulate_constant_pair(&mut self, list: Node<'a>) {
-        let mut name: Option<(String, Node)> = None;
+        let mut name: Option<(KnownText, Node)> = None;
         let mut pair_values = Vec::new();
         for c in crate::cst::list_elements(list) {
             match &name {
@@ -645,7 +649,7 @@ impl<'a> Builder<'a> {
                     }
                 }
                 Some(_) => {
-                    let values = self.extract_string_names(c);
+                    let values = self.known_names(c);
                     if !values.is_empty() {
                         pair_values.extend(values);
                     }
@@ -670,7 +674,7 @@ impl<'a> Builder<'a> {
     /// own declaration span), and a flattening element (`@list`, `%$h`) is
     /// skipped as one unit, so the pairs after it stay aligned.
     pub(super) fn accumulate_constant_block(&mut self, hash: Node<'a>) {
-        let mut decls: Vec<(String, Span, Vec<String>)> = Vec::new();
+        let mut decls: Vec<(KnownText, Span, Vec<KnownText>)> = Vec::new();
         for item in crate::cst::pair_units(hash, self.source) {
             let (key, value) = match item {
                 crate::cst::PairItem::Pair(k, v) => (k, Some(v)),
@@ -682,7 +686,7 @@ impl<'a> Builder<'a> {
                 crate::cst::Element::Word { text, span, .. } => Some((text, span)),
             };
             let values = match value {
-                Some(crate::cst::Element::Node(v)) => self.extract_string_names(v),
+                Some(crate::cst::Element::Node(v)) => self.known_names(v),
                 Some(crate::cst::Element::Word { text, .. }) => vec![text],
                 None => Vec::new(),
             };
@@ -817,20 +821,14 @@ impl<'a> Builder<'a> {
     }
 
     /// Flatten a DSL call's args to `(name, span)` for the `list` projection.
-    /// Like `cst::string_list` but with a DSL-arg fold: an `autoquoted_bareword`
-    /// is a grammar-certified fat-comma key (its value IS its text, never a
-    /// constant lookup); a plain `bareword` / `@array` is a genuine value and
-    /// folds through the constant table. The autoquoted rule isn't pushed into
-    /// `string_list` itself — that unmasks a use-import bug; see ROADMAP.
-    pub(super) fn extract_arg_name_list(&self, node: Node<'a>) -> Vec<(String, Span)> {
-        crate::cst::string_list(node, self.source, &mut |n| {
-            if n.is(Kind::AutoquotedBareword) {
-                return match n.utf8_text(self.source) {
-                    Ok(text) => vec![(text.to_string(), node_to_span(n))],
-                    Err(_) => vec![],
-                };
-            }
-            self.fold_list_item(n)
+    /// Like [`Self::extract_string_list`], but an `autoquoted_bareword` is a
+    /// grammar-certified fat-comma key: its value IS its text, never a
+    /// constant lookup. The rule isn't pushed into `cst::string_list` itself —
+    /// that unmasks a use-import bug; see ROADMAP.
+    pub(super) fn extract_arg_name_list(&self, node: Node<'a>) -> Vec<(KnownText, Span)> {
+        crate::cst::string_list(node, self.source, &mut |n| match n.kind_of() {
+            Kind::AutoquotedBareword => KnownText::word(n, self.source).map(|w| (w, node_to_span(n))).into_iter().collect(),
+            _ => self.fold_list_item(n),
         })
     }
 
@@ -844,13 +842,13 @@ impl<'a> Builder<'a> {
         binding: Option<crate::model::file_analysis::RefBinding>,
     ) {
         for (text, span) in self.import_words(node) {
-            if filter.contains(text.as_str()) {
-                self.add_bound_ref(ref_kind.clone(), span, text, AccessKind::Read, binding.clone());
+            if filter.contains(&*text) {
+                self.add_bound_ref(ref_kind.clone(), span, text.into(), AccessKind::Read, binding.clone());
             }
         }
     }
 
-    pub(super) fn extract_qw_word_spans(&self, qw_node: Node<'a>, results: &mut Vec<(String, Span)>) {
+    pub(super) fn extract_qw_word_spans(&self, qw_node: Node<'a>, results: &mut Vec<(KnownText, Span)>) {
         crate::cst::qw_word_spans(qw_node, self.source, results)
     }
 
@@ -877,7 +875,7 @@ impl<'a> Builder<'a> {
     /// top-level `subroutine_declaration_statement`s for the called name. No
     /// symbol-table lookup because the callee may be declared after the loop in
     /// source order (CGI.pm: `_all_html_tags` is defined further down).
-    pub(super) fn fold_local_sub_literal_return(&self, call_node: Node<'a>) -> Vec<String> {
+    pub(super) fn fold_local_sub_literal_return(&self, call_node: Node<'a>) -> Vec<KnownText> {
         let fname = match call_node.kind_of() {
             Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression => {
                 call_node.field(Field::Function)
@@ -919,7 +917,7 @@ impl<'a> Builder<'a> {
     /// expression is a literal list (`return qw(...)`, `return ('a','b')`, a
     /// bare trailing `qw(...)` / list). Empty if the body does anything beyond a
     /// literal list (computed, conditional, interpolated-with-unknown-vars).
-    pub(super) fn literal_list_return_names(&self, body: Node<'a>) -> Vec<String> {
+    pub(super) fn literal_list_return_names(&self, body: Node<'a>) -> Vec<KnownText> {
         // The return source is either an explicit `return EXPR` or the body's
         // tail expression statement. Probe each statement; a `return_expression`
         // anywhere is authoritative, else the last expression_statement.
@@ -947,7 +945,7 @@ impl<'a> Builder<'a> {
         let Some(list_node) = list_node else { return vec![] };
         match crate::cst::literal_shape(list_node) {
             Some(LiteralShape::Qw | LiteralShape::Str | LiteralShape::List) => {
-                self.extract_string_names(list_node)
+                self.known_names(list_node)
             }
             _ => vec![],
         }
@@ -1028,7 +1026,7 @@ impl<'a> Builder<'a> {
         let text = |e: &crate::cst::Element<'a>| -> String {
             let raw = match e {
                 crate::cst::Element::Node(n) => n.utf8_text(self.source).unwrap_or(""),
-                crate::cst::Element::Word { text, .. } => text.as_str(),
+                crate::cst::Element::Word { text, .. } => text,
             };
             raw.trim().trim_matches(|c| c == '\'' || c == '"').trim_start_matches('-').to_string()
         };
@@ -1053,7 +1051,7 @@ impl<'a> Builder<'a> {
 
     /// Extract the import list from a use statement: each word with its
     /// span, and the qw close-paren position.
-    pub(super) fn extract_use_import_list(&self, node: Node<'a>) -> (Vec<(String, Span)>, Option<Point>) {
+    pub(super) fn extract_use_import_list(&self, node: Node<'a>) -> (Vec<(KnownText, Span)>, Option<Point>) {
         let words = self.import_words(node);
         if words.is_empty() {
             return (vec![], None);
@@ -1139,7 +1137,7 @@ impl<'a> Builder<'a> {
             }
             if value.is(Kind::Scalar) {
                 match self.resolve_constant_strings(text, value) {
-                    Some(v) => named.extend(v),
+                    Some(v) => named.extend(v.into_iter().map(String::from)),
                     None => residue = true,
                 }
                 continue;
@@ -1154,7 +1152,7 @@ impl<'a> Builder<'a> {
             }
             let (v, r) = crate::cst::string_list_with_residue(value, self.source, &mut |n| self.fold_list_item(n));
             residue |= r;
-            named.extend(v.into_iter().map(|(s, _)| s));
+            named.extend(v.into_iter().map(|(s, _)| s.into()));
         }
         let mut parents = match edit {
             IsaEdit::Assign => named,
@@ -1352,17 +1350,9 @@ impl<'a> Builder<'a> {
         let appended = (crate::cst::assign_op(node) == Some(crate::cst::AssignOp::Append))
             .then(|| {
                 let right = node.field(Field::Right)?;
-                let tails = self.enumerate_string_values(right);
-                if tails.is_empty() {
-                    return None;
-                }
-                let heads = self.resolve_constant_strings(var, node)?;
-                Some(
-                    heads
-                        .iter()
-                        .flat_map(|h| tails.iter().map(move |t| format!("{h}{t}")))
-                        .collect::<Vec<_>>(),
-                )
+                KnownText::all(&Choices::every(|choices| {
+                    choices.pick(var, || self.resolve_string_patterns(var, node)).then(&self.pattern_in(right, choices))
+                }))
             })
             .flatten();
         self.write_constant(var, node, appended);
@@ -1378,7 +1368,7 @@ impl<'a> Builder<'a> {
             if let Some(grep) = rhs.filter(|r| crate::cst::is_grep(crate::cst::peel_groups(*r))) {
                 return ConstFold::Test(grep);
             }
-            return ConstFold::Values(rhs.map(|r| self.extract_string_names(r)));
+            return ConstFold::Values(rhs.map(|r| self.known_names(r)));
         }
         if !var.starts_with('$') {
             return ConstFold::Values(None);
@@ -1391,7 +1381,7 @@ impl<'a> Builder<'a> {
             Some(right) if crate::cst::is_written_callable(right) => ConstFold::Callable(right),
             Some(right) if right.is(Kind::InterpolatedStringLiteral) || crate::cst::is_concat(right) => {
                 let patterns = self.string_patterns(right);
-                match complete_strings(&patterns) {
+                match KnownText::all(&patterns) {
                     Some(values) => ConstFold::Values(Some(values)),
                     None => ConstFold::Partial(patterns),
                 }
@@ -1719,8 +1709,8 @@ pub(super) fn qualifier_admits_local_sub(qualifier: Option<&str>, sym_package: O
 /// A plain write's effect on the constant table, computed before the
 /// declaration it may introduce is visited.
 enum ConstFold<'a> {
-    Literal(String, Span),
-    Values(Option<Vec<String>>),
+    Literal(KnownText, Span),
+    Values(Option<Vec<KnownText>>),
     Partial(Vec<StringPattern>),
     Callable(Node<'a>),
     /// An expression the variable has the truth of (`narrowing::is_test`).
