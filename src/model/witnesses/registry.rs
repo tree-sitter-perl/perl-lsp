@@ -8910,7 +8910,7 @@ impl ReducerRegistry {
             return Some(InferredType::Never);
         }
         if let Callee::Runs(att) = callee {
-            let runs = self.operand_type(bag, q, state, site, att)?.callable_return_edge()?.clone();
+            let runs = bag.called(self.operand_type(bag, q, state, site, att)?.callable_return_edge()?)?;
             // The call is still on its way: it entered a name for the
             // callable, and the callable is what reads the arguments.
             let sub_q = q.derive(&runs).with_args(CallArgs::passed_args(q.args().passed_values(), q.arity_hint()));
