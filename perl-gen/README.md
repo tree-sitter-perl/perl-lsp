@@ -49,8 +49,8 @@ minimal Import::Base subclass covering every sigil + a coderef.
 
 | Source                          | Output                                                                |
 |---------------------------------|-----------------------------------------------------------------------|
-| `MOD => [args]`                 | `SyntheticUse { module: MOD, args, imports }`                         |
-| `MOD` (bareword, no fat-comma)  | `SyntheticUse { module: MOD, args: [], imports: [] }`                 |
+| `MOD => [args]`                 | `SyntheticUse { module: MOD, args }`                                  |
+| `MOD` (bareword, no fat-comma)  | `SyntheticUse { module: MOD, args: [] }`                              |
 | `>MOD => [args]`                | Same as plain — `Import::Into` runtime equivalent of `use MOD args`   |
 | `<MOD => [args]`                | Same shape, emitted **first** within its bundle (base-class ordering) |
 | `-MOD => [args]`                | `// TODO: unimport ...` (no SyntheticUnuse primitive yet)             |

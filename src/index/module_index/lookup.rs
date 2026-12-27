@@ -6,7 +6,7 @@ use super::*;
 
 impl ModuleIndex {
     /// Every cached module that declares at least one `PluginNamespace`
-    /// whose `bridges` list includes `Bridge::Class(class_name)`.
+    /// whose `bridges` list includes `Home::Class(class_name)`.
     /// Callers then pull the namespace's entities from the module's
     /// `FileAnalysis` and iterate. Explicit bridges rather than
     /// symbol-package inference.
@@ -140,7 +140,7 @@ impl ModuleIndex {
     }
 
     /// Run a closure on every `Symbol` reachable from `class_name`
-    /// through a plugin bridge. The namespace-wide `Bridge::Class(X)`
+    /// through a plugin bridge. The namespace-wide `Home::Class(X)`
     /// identifies which namespaces to walk; per-entity `package`
     /// narrows to "this entity is bound on class X specifically".
     /// Lets one namespace span multiple classes (Mojo helpers on
@@ -909,13 +909,13 @@ impl CrossFileLookup for ModuleIndex {
         out
     }
 
-    fn for_each_loader_shape(&self, f: &mut dyn FnMut(&str, &crate::model::file_analysis::InferredType)) {
+    fn for_each_loader_shape(&self, f: &mut dyn FnMut(&str, &crate::model::file_analysis::ConfigSlot, &crate::model::file_analysis::InferredType)) {
         let mut loaders: Vec<_> = self.core.load_contributors.iter().map(|e| e.key().clone()).collect();
         loaders.sort();
         for path in &loaders {
             for l in self.settled_loads_of(path) {
-                if let Some(t) = &l.config {
-                    f(&l.name, t);
+                if let Some((slot, t)) = &l.config {
+                    f(&l.name, slot, t);
                 }
             }
         }

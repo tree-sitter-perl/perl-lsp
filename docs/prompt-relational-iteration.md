@@ -138,8 +138,8 @@ the relation that answers it, and the soundness constraint.
    ≤5 files, and most sub names are defined in exactly one — the probes are
    selective exactly where the fan-out is wide. The slice:
    `sweep_candidate_may_answer` (registry) gates each candidate on its
-   never-evicted lanes (declared/dynamic parents for the class, app-surface
-   membership, the per-file `unrowed_attachment_names` residue — declarative
+   never-evicted lanes (declared/dynamic parents for the class, its
+   rails, the per-file `unrowed_attachment_names` residue — declarative
    attachment names with no backing row, derived generically from the final
    bag so no push site can bypass it), then asks the rows
    (`candidate_bag_may_answer`: the `sym_member` probe for attributed

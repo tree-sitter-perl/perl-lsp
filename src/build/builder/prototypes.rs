@@ -12,7 +12,7 @@
 use std::collections::{HashMap, HashSet};
 use tree_sitter::{InputEdit, Node, Parser, Point, Tree};
 
-use crate::build::plugin::PluginRegistry;
+use crate::build::plugin::{PluginRegistry, StubSub};
 use crate::cst::perl::{Field, Kind};
 use crate::cst::NodeExt;
 use crate::model::conventions::{prototype_is_unary, prototype_slots, prototype_takes_block, takes_by_reference, PrototypeSlot, PERL_SEP};
@@ -72,6 +72,40 @@ pub(super) fn declared_prototypes<'t>(sub_node: Node<'t>, src: &'t [u8]) -> Vec<
     let parens = parens.map(|text| (Spelled::Parens, text.trim().trim_start_matches('(').trim_end_matches(')')));
     let attributes = sub_node.field(Field::Attributes).into_iter().flat_map(|l| l.elements()).filter(|a| a.field_text(Field::Name, src) == Some("prototype"));
     parens.into_iter().chain(attributes.map(|a| (Spelled::Attribute, a.field_text(Field::Value, src).unwrap_or_default()))).collect()
+}
+
+/// The subs a plugin's stub declares, or why `text` is no stub: it is made of
+/// `package NAME;` lines and `sub NAME(PROTOTYPE);` declarations.
+pub(crate) fn stub_subs(text: &str) -> Result<Vec<StubSub>, String> {
+    let src = text.as_bytes();
+    let tree = super::with_fragment_parser(|p| p.parse(src, None)).ok_or("it does not parse")?;
+    let mut package: Option<&str> = None;
+    let mut subs = Vec::new();
+    for line in tree.root_node().elements() {
+        let written = line.text(src).unwrap_or_default();
+        let name = line.field_text(Field::Name, src);
+        match line.kind_of() {
+            _ if line.has_error() => return Err(format!("`{written}` is not Perl code")),
+            Kind::PackageStatement if line.elements().count() == 1 => package = name,
+            Kind::SubroutineDeclarationStatement if line.field(Field::Body).is_none() => {
+                let package = package.ok_or_else(|| format!("`{written}` is in no package"))?;
+                let (Some(name), [(_, prototype)]) = (name, &declared_prototypes(line, src)[..]) else {
+                    return Err(format!("`{written}` states no prototype"));
+                };
+                subs.push(StubSub {
+                    package: package.into(),
+                    name: name.into(),
+                    full_name: format!("{package}{PERL_SEP}{name}"),
+                    prototype: prototype.to_string(),
+                });
+            }
+            _ => return Err(format!("a stub holds `package NAME;` and `sub NAME(PROTOTYPE);`, not `{written}`")),
+        }
+    }
+    match subs.is_empty() {
+        true => Err("a stub declares no sub".into()),
+        false => Ok(subs),
+    }
 }
 
 /// What a prototype makes of a parenless call of its sub.
@@ -156,12 +190,18 @@ impl<'t> PrototypeSurvey<'t> {
         // itself. That makes a file's parse a function of its dependencies'
         // facts, so the engine has to rebuild a consumer when the fact lands
         // or moves and stamp a stored analysis by the facts it was built with.
-        // A module's generated subs, unless the file declares the name.
+        // A module's stubbed subs, unless the file declares the name. One
+        // called by its full name (`AE::cv { … }`) says its package itself,
+        // whichever `use` loaded it.
         let shaped = |shape: Shape| -> HashSet<&str> {
             let mut names: HashSet<&str> = plugins
-                .prototypes()
-                .filter(|m| self.modules.contains(m.module.as_str()) && Shape::of(&m.prototype) == shape)
-                .flat_map(|m| m.names.iter().map(String::as_str))
+                .stub_subs()
+                .filter(|s| Shape::of(&s.prototype) == shape)
+                .flat_map(|s| {
+                    let used = self.modules.contains(s.package.as_str());
+                    [Some(s.full_name.as_str()), used.then_some(s.name.as_str())]
+                })
+                .flatten()
                 .filter(|name| !self.declared.contains_key(name))
                 .collect();
             names.extend(self.declared.iter().filter(|(_, d)| d.attribute.or(d.parens) == Some(shape)).map(|(n, _)| *n));
