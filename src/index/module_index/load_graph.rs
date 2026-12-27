@@ -217,8 +217,6 @@ pub(crate) struct LoadGraph {
 #[derive(Clone, Default)]
 struct Programs {
     group: Vec<u32>,
-    /// Whether any file loads this one.
-    loaded: Vec<bool>,
     /// group → the groups that load it.
     loaders: Vec<Vec<u32>>,
     /// group → the starting groups it runs under, sorted. Read on demand: a
@@ -391,11 +389,6 @@ impl LoadGraph {
         tied
     }
 
-    /// Whether any project file loads `path`.
-    pub(crate) fn is_loaded(&self, path: &CanonicalPath) -> bool {
-        self.index.get(path).is_some_and(|&id| self.programs.loaded[id as usize])
-    }
-
     #[cfg(test)]
     pub(crate) fn loaded_by(&self, path: &CanonicalPath) -> Vec<&CanonicalPath> {
         self.index.get(path).map(|&i| self.loads[i as usize].iter().map(|&f| &self.files[f as usize]).collect()).unwrap_or_default()
@@ -484,8 +477,7 @@ impl Programs {
             l.sort_unstable();
             l.dedup();
         }
-        let loaded = loaders.iter().map(|by| !by.is_empty()).collect();
-        Programs { group, loaded, loaders: group_loaders, starts: vec![OnceLock::new(); groups as usize] }
+        Programs { group, loaders: group_loaders, starts: vec![OnceLock::new(); groups as usize] }
     }
 
     fn starts_of(&self, file: u32) -> &[u32] {
