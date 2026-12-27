@@ -545,6 +545,7 @@ fn build_pass(
         run_before: Default::default(),
         control_roles: std::cell::OnceCell::new(),
         conds_say: Default::default(),
+        one_texts: Default::default(),
         past_exits: Default::default(),
         flow_edge_sites: Vec::new(),
         whole_escapes: std::collections::HashSet::new(),

@@ -1653,8 +1653,7 @@ fn join_band(arms: Vec<InferredType>, order: &dyn crate::model::file_analysis::T
 /// holds at the end of every arm that reaches the join. Its arms arrive
 /// materialized, an untyped one as `Unknown` (`folds_every_arm`), so one
 /// arm the chase could not type makes the place `Unknown` rather than
-/// letting the others answer for it. The ways a condition may have come out
-/// so join as paths do (`WitnessAttachment::Outcome`).
+/// letting the others answer for it.
 pub struct JoinFold;
 
 impl WitnessReducer for JoinFold {
@@ -1663,7 +1662,7 @@ impl WitnessReducer for JoinFold {
     }
 
     fn claims(&self, w: &Witness) -> bool {
-        matches!(w.attachment, WitnessAttachment::Join { .. } | WitnessAttachment::Outcome { .. })
+        matches!(w.attachment, WitnessAttachment::Join { .. })
             && matches!(w.payload, WitnessPayload::InferredType(_))
     }
 
@@ -1874,7 +1873,7 @@ impl WitnessReducer for ExprReturn {
     }
 
     fn claims(&self, w: &Witness) -> bool {
-        matches!(w.attachment, WitnessAttachment::Expr(_))
+        matches!(w.attachment, WitnessAttachment::Expr(_) | WitnessAttachment::Outcome { .. })
             && matches!(w.payload, WitnessPayload::InferredType(_))
     }
 

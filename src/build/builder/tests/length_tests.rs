@@ -147,13 +147,13 @@ fn a_write_under_a_count_test_is_read_by_the_calls_that_reach_it() {
         (either, "", "B"),
         (either, "1", "B"),
         (either, "1, 2", "B"),
-        (either, "1, 2, 3", "'s'"),
+        (either, "1, 2, 3", "B|'s'"),
         (all, "", "B"),
         (all, "1", "B"),
-        (all, "1, 2", "'s'"),
+        (all, "1, 2", "B|'s'"),
         (all, "1, 2, 3, 4", "B"),
         (whole, "1", "Numeric"),
-        (whole, "1, 2, 3", "'s'"),
+        (whole, "1, 2, 3", "Numeric|'s'"),
     ] {
         assert_eq!(fa(body, args), gives, "{body} called with ({args})");
     }
