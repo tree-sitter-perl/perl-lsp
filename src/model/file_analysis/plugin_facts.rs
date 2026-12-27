@@ -59,17 +59,15 @@ pub struct PluginFacts {
     /// stripped copy that a reader's view settles them.
     #[serde(default)]
     pub receiver_owners: Vec<Span>,
-
-    /// The code this file's plugin facts are written as.
-    #[serde(default)]
-    pub code: PluginCode,
 }
 
 /// What the plugins say of this file in its own language, analysed as the
 /// language's own builder reads any file: one sub for each text, so a
 /// plugin's answer to a call is that sub's answer to it
 /// (`WitnessPayload::Code`), and nothing here is a second reading of a type.
-/// It stands apart from the file, since none of its tokens are in it.
+/// It stands apart from the file, since none of its tokens are in it. Only a
+/// witness names a text of it, so it is part of the bag: a copy that holds
+/// the one holds the other.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PluginCode {
     #[serde(deserialize_with = "read_nested")]
@@ -105,17 +103,21 @@ impl PluginCode {
     }
 
     /// The analysis it holds is one like any other, read back with its file.
-    pub(super) fn after_deserialize(&mut self) {
+    pub(crate) fn after_deserialize(&mut self) {
         if let Some(fa) = &mut self.analysis {
             fa.after_deserialize();
         }
     }
 
     /// Name its bag by the bag of the file it stands in.
-    pub(super) fn settle_beside(&mut self, about: crate::model::witnesses::BagId) {
+    pub(crate) fn settle_beside(&mut self, about: crate::model::witnesses::BagId) {
         if let Some(fa) = &mut self.analysis {
             fa.witnesses.settle_beside(about);
         }
+    }
+
+    pub(crate) fn heap_bytes(&self) -> usize {
+        self.analysis.as_ref().map_or(0, |fa| std::mem::size_of::<FileAnalysis>() + fa.heap_estimate().total())
     }
 
     pub const NONE: &'static PluginCode = &PluginCode { analysis: None, subs: Vec::new() };
@@ -130,7 +132,6 @@ impl PluginFacts {
             + vcap(&self.diagnostics)
             + vcap(&self.rails)
             + vcap(&self.meta_methods)
-            + vcap(&self.receiver_owners)
-            + self.code.analysis.as_ref().map_or(0, |fa| std::mem::size_of::<FileAnalysis>() + fa.heap_estimate().total());
+            + vcap(&self.receiver_owners);
     }
 }
