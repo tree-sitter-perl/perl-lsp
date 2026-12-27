@@ -162,7 +162,10 @@ struct Shapes {
     names: Vec<String>,
     /// Whether a parameter holds something where the call passes it nothing.
     defaults: bool,
-    arities: Vec<u32>,
+    arities: std::collections::BTreeSet<u32>,
+    /// The counts around each length a test asks of a list, which may be
+    /// what is left of the arguments.
+    lengths: std::collections::BTreeSet<u32>,
     /// How much the rows so far wrote (`Equations::written`), and the most they may.
     written: std::cell::Cell<usize>,
     most: usize,
@@ -228,13 +231,13 @@ impl Shapes {
         let from = shifts.into_values().max().unwrap_or(0);
         // A counted list may be what is left of the arguments, after what is
         // shifted off them and what a tail of them leaves out.
-        for n in lengths {
-            arities.extend(n.saturating_sub(1)..=n.saturating_add(from + tail + 1).min(MOST_PLACES + 1));
-            arities.insert(n);
-        }
-        let most = arities.last().copied().unwrap_or(0).max(from + index);
+        let lengths: std::collections::BTreeSet<u32> = lengths
+            .into_iter()
+            .flat_map(|n| (n.saturating_sub(1)..=n.saturating_add(from + tail + 1).min(MOST_PLACES + 1)).chain([n]))
+            .collect();
+        let most = arities.last().max(lengths.last()).copied().unwrap_or(0).max(from + index);
         let places = (most <= MOST_PLACES).then_some(from + index);
-        Shapes { places, names: names.into_iter().collect(), defaults, arities: arities.into_iter().collect(), written: Default::default(), most: copies * fa.witnesses.len() }
+        Shapes { places, names: names.into_iter().collect(), defaults, arities, lengths, written: Default::default(), most: copies * fa.witnesses.len() }
     }
 
     /// Whether the rows wrote more than the file is worth.
@@ -278,9 +281,16 @@ impl Shapes {
                 true => &[None, Some(CallDemand::List), Some(CallDemand::Scalar), Some(CallDemand::Void)],
                 false => &[None],
             };
-            // Any number of arguments, then each count a guard tells apart.
-            let counts = std::iter::once(ArgCount::AtLeast(0)).chain(self.arities.iter().map(|n| ArgCount::Exactly(*n)));
-            let counted = counts.filter(|_| read.contains(Binders::ARITY));
+            // Any number of arguments, then each count a guard tells apart. A
+            // length test sees the places passed, so asked with every place
+            // taken it has let no shorter list through.
+            let counts: std::collections::BTreeSet<u32> = [(Binders::ARITY, &self.arities), (Binders::ARITY, &self.lengths), (Binders::ARG_SHAPE, &self.lengths)]
+                .into_iter()
+                .filter(|(told, _)| read.contains(*told))
+                .flat_map(|(_, counts)| counts.iter().copied())
+                .collect();
+            let any = std::iter::once(ArgCount::AtLeast(0)).filter(|_| read.contains(Binders::ARITY));
+            let counted = any.chain(counts.into_iter().map(ArgCount::Exactly));
             for arity in std::iter::once(ArgCount::NoCall).chain(counted) {
                 for demand in demands {
                     if (arity, *demand) != (ArgCount::NoCall, None) {

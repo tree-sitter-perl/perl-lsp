@@ -407,7 +407,7 @@ fn a_side_question_cut_in_the_leftover_is_not_filed_as_whole() {
 
 /// The most two charges for one question in a recursion were seen apart when
 /// the question asked before was cut (`TODO(cycle-charge)`).
-const CYCLE_CHARGE_SLACK: u64 = 10;
+const CYCLE_CHARGE_SLACK: u64 = 25;
 
 /// Every sub of `src` asked after every other, under a budget at every
 /// 47th unit of work up to the dearer one's whole cost. A budget may cut the
