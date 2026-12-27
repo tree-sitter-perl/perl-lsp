@@ -1823,5 +1823,5 @@ fn a_call_of_an_imported_method_has_the_type_of_the_sub_that_runs() {
         let fa = parse_analysis(&src);
         crate::model::file_analysis::format_inferred_type(&fa.inferred_type_via_bag_ctx("$x", crate::model::witnesses::ReadPoint::position(tree_sitter::Point { row: 2, column: 0 }), Some(&idx)).unwrap())
     };
-    assert_eq!([ty("Kid"), ty("Tidy"), ty("Base")], ["{ of: Hopefully<'txt'|…>, … }", "Sequence<Numeric|…, unknown…>", "Sequence<Numeric|…, unknown…>"]);
+    assert_eq!([ty("Kid"), ty("Tidy"), ty("Base")], ["{ of: 'txt' }", "Sequence<Numeric>", "Sequence<Numeric>"]);
 }

@@ -503,7 +503,7 @@ sub in_loop { my $x = $_[0] ? P->new : undef; my $ok = defined $x; for (1 .. 3) 
     for name in ["truth", "both", "inverted", "learnt", "modified", "in_loop"] {
         assert_eq!(returns(src, name), "P", "{name}");
     }
-    assert_eq!(returns(src, "filled"), "'x'|\u{2026}");
+    assert_eq!(returns(src, "filled"), "'x'");
 }
 
 /// The variable no longer has the test's outcome, or the value is no longer

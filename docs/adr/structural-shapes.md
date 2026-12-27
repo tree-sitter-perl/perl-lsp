@@ -213,9 +213,11 @@ and imported values fold in at read time.
 
 ### Escapes are open-switching writes
 
-An escape — a scalar READ in any non-element-access position: call
-argument, RHS alias, invocant — hands the reference to code that may
-write any key. A deref (`@$r`, `@{ $r }`, `$r->@*`) reads or edits the
+An escape — a scalar READ that something holds: call argument, RHS
+alias, invocant (`Builder::value_is_held`) — hands the reference to code
+that may write any key. A read nothing holds (`if ($r)`, `defined $r`,
+`ref $r`, `$r == $s`) asks about the value and keeps nothing, so the
+shape stands. A deref (`@$r`, `@{ $r }`, `$r->@*`) reads or edits the
 referent where it stands and hands nothing on, unless the deref is
 itself taken a reference of (`\@$r`). That IS a dynamic-key write, so the walk
 records it as a `KeyWrite { key: None }` at the escape span (first
