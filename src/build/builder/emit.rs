@@ -1356,8 +1356,12 @@ impl<'a> Builder<'a> {
 
     /// What `cond`, coming out as `holds`, says of the lists it counts, each
     /// read where the condition stands.
-    pub(super) fn length_tests(&mut self, cond: Node<'a>, holds: bool) -> Vec<crate::model::witnesses::LengthTest> {
-        let tests = super::arity::length_tests(cond, holds, self.source);
+    fn length_tests(&mut self, cond: Node<'a>, holds: bool) -> Vec<crate::model::witnesses::LengthTest> {
+        let tests = super::arity::length_tests(cond, holds, self.source, |_, _| false);
+        self.stated_tests(tests)
+    }
+
+    fn stated_tests(&mut self, tests: Vec<(Node<'a>, crate::model::file_analysis::Lengths)>) -> Vec<crate::model::witnesses::LengthTest> {
         tests
             .into_iter()
             .map(|(array, lengths)| {
@@ -1365,6 +1369,55 @@ impl<'a> Builder<'a> {
                 (crate::model::witnesses::WitnessAttachment::Expr(node_to_span(array)), lengths)
             })
             .collect()
+    }
+
+    /// `length_tests` of each of `conds`, both ways, where they say anything.
+    /// A chain (`@a || @b || …`) is a condition per operator, each starting
+    /// with the one before, so each states its own operands' tests and names
+    /// that one ([`WitnessAttachment::Outcome`]): N operators are N tests.
+    pub(super) fn counted_conds(&mut self, mut conds: Vec<Node<'a>>) -> Vec<(Span, bool, Vec<crate::model::witnesses::LengthTest>)> {
+        use crate::model::file_analysis::{Lengths, ListForm};
+        use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        // A condition inside another ends no later than it does.
+        conds.sort_by_key(|c| (c.end_byte(), std::cmp::Reverse(c.start_byte())));
+        let read: std::collections::HashMap<usize, usize> = conds.iter().enumerate().map(|(i, c)| (c.id(), i)).collect();
+        // What each condition's outcomes say: by a list of one test at most,
+        // the condition itself where it says more.
+        let mut said: Vec<[Vec<crate::model::witnesses::LengthTest>; 2]> = Vec::with_capacity(conds.len());
+        let mut out = Vec::new();
+        for (i, &cond) in conds.iter().enumerate() {
+            let mut sides = [Vec::new(), Vec::new()];
+            for holds in [false, true] {
+                let mut inner = Vec::new();
+                let own = super::arity::length_tests(cond, holds, self.source, |part, holds| {
+                    let before = read.get(&part.id()).filter(|&&j| j < i);
+                    inner.extend(before.map(|&j| (j, holds)));
+                    before.is_some()
+                });
+                let mut tests: Vec<_> = inner.into_iter().flat_map(|(j, holds)| said[j][holds as usize].clone()).collect();
+                tests.extend(self.stated_tests(own));
+                if tests.is_empty() {
+                    continue;
+                }
+                let span = node_to_span(cond);
+                out.push((span, holds, tests.clone()));
+                sides[holds as usize] = match tests.len() {
+                    1 => tests,
+                    _ => {
+                        let outcome = WitnessAttachment::Outcome { cond: span, holds };
+                        self.push_witness(Witness {
+                            attachment: outcome.clone(),
+                            source: WitnessSource::Builder("outcome".into()),
+                            payload: WitnessPayload::from(StatedType::tuple_of(Vec::new(), ListForm::Values)).counted(tests),
+                            span,
+                        });
+                        vec![(outcome, Lengths::AtLeast(0))]
+                    }
+                };
+            }
+            said.push(sides);
+        }
+        out
     }
 
     /// `way` as one of the arms on `of`, a [`WitnessAttachment::BranchArm`].

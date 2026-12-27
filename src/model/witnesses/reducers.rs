@@ -1765,7 +1765,7 @@ impl WitnessReducer for ExprReturn {
     }
 
     fn claims(&self, w: &Witness) -> bool {
-        matches!(w.attachment, WitnessAttachment::Expr(_))
+        matches!(w.attachment, WitnessAttachment::Expr(_) | WitnessAttachment::Outcome { .. })
             && matches!(w.payload, WitnessPayload::InferredType(_))
     }
 

@@ -1399,6 +1399,7 @@ fn remap_spans(
         WitnessAttachment::Expr(sp)
         | WitnessAttachment::BranchArm(sp)
         | WitnessAttachment::ReturnArmsUnder { cond: sp, .. }
+        | WitnessAttachment::Outcome { cond: sp, .. }
         | WitnessAttachment::KeyValue(sp)
         | WitnessAttachment::Join { of: sp, .. } => *sp = rspan(*sp),
         WitnessAttachment::Variable { .. }

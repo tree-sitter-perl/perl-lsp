@@ -103,7 +103,8 @@ fn a_return_under_a_count_test_is_read_by_the_calls_that_reach_it() {
 }
 
 /// What a write under a count test leaves is read past the test only by the
-/// calls that reach it; `f` is called with `args`.
+/// calls that reach it; `f` is called with `args`. An `||` that holds says
+/// nothing of either side, so that way stays open.
 #[test]
 fn a_write_under_a_count_test_is_read_by_the_calls_that_reach_it() {
     let fa = |body: &str, args: &str| {
@@ -119,6 +120,9 @@ fn a_write_under_a_count_test_is_read_by_the_calls_that_reach_it() {
     let nested = "if (@_) { $x = 's'; if (@_ == 2) { $x = 1 } }";
     let shifted = "shift; if (@_) { $x = 's' }";
     let gated = "if (@_ == 1) { $x = 's'; elsewhere() }";
+    let either = "@_ == 0 || @_ == 1 || @_ == 2 || ($x = 's');";
+    let all = "@_ > 0 and @_ > 1 and @_ < 4 and $x = 's';";
+    let whole = "if (@_ == 0 || @_ == 1 || @_ == 2) { $x = 1 } else { $x = 's' }";
     for (body, args, gives) in [
         (both, "1", "String"),
         (both, "1, 2", "Numeric"),
@@ -140,6 +144,16 @@ fn a_write_under_a_count_test_is_read_by_the_calls_that_reach_it() {
         (shifted, "1, 2", "String"),
         (gated, "1", "String"),
         (gated, "", "B"),
+        (either, "", "B"),
+        (either, "1", "B"),
+        (either, "1, 2", "B"),
+        (either, "1, 2, 3", "String|B"),
+        (all, "", "B"),
+        (all, "1", "B"),
+        (all, "1, 2", "String|B"),
+        (all, "1, 2, 3, 4", "B"),
+        (whole, "1", "Numeric"),
+        (whole, "1, 2, 3", "Numeric|String"),
     ] {
         assert_eq!(fa(body, args), gives, "{body} called with ({args})");
     }
