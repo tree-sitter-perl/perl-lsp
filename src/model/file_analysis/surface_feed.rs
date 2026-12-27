@@ -18,7 +18,7 @@ use super::*;
 /// bypass the classification gate.
 pub struct SurfaceFeed<'a> {
     pub symbols: &'a SymbolTable,
-    pub packages: &'a HashMap<String, PackageFacts>,
+    pub packages: &'a PackageTable,
     pub imports: &'a ImportTable,
     pub plugin_loads: &'a [PluginLoadFact],
     pub export: &'a [String],
@@ -111,6 +111,7 @@ impl FileAnalysis {
             refs: _refs,                         // the whole reference axis — use-sites, their indices, their baseline and eviction flag
             fold_ranges: _fold_ranges,
             unreadable: _unreadable, // where this file fails to parse; no other file reads it
+            ignores: _ignores, // which of this file's own findings it hides
             namespace_ranges: _namespace_ranges, // where this file's own code and spellings sit; its classes' identities already carry the namespace
             guard_sites: _guard_sites,           // own-file narrowing diagnostics
             arrow_deref_sites: _arrow_deref_sites, // own-file deref diagnostics

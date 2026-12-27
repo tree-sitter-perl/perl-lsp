@@ -268,14 +268,17 @@ impl<'a> Builder<'a> {
     /// callable, holds to the block's end: the joins past every construct
     /// holding it carry it out. Anywhere else it stands from its site on
     /// (`emit_mutation_extension_witnesses`). Its write is the last recorded.
-    fn escape_joins(&mut self, node: Node<'a>, var_text: String) {
+    /// Whether joins carry it.
+    fn escape_joins(&mut self, node: Node<'a>, var_text: String) -> bool {
         let scope = self.escape_scope(node);
         let (_, home) = self.binding_of(&var_text, node.start_position(), scope);
         let owner = |s| crate::model::file_analysis::owning_callable(&self.scopes, Some(s));
-        if scope != home && owner(scope) == owner(home) {
+        let joins = scope != home && owner(scope) == owner(home);
+        if joins {
             self.escape_writes.insert(node.id());
             self.note_part_write(node, var_text, self.key_writes.len() - 1);
         }
+        joins
     }
 
     /// A read that copies a value out of a container (`my $x = $h->{inner}`,
@@ -797,9 +800,7 @@ impl<'a> Builder<'a> {
             None => Some(StatedType::unknown()),
         };
         let Some(written) = written.map(WitnessPayload::from) else { return };
-        // A callee whose contract a library declares (a type check, a
-        // ref-tag function) writes nothing: the contract is its summary.
-        if super::narrowing::recognize_type_check(self, call).is_some() || self.ref_tag_call(call).is_some() {
+        if self.only_asks(call) {
             return;
         }
         let binding = binding(self);
@@ -1032,9 +1033,13 @@ impl<'a> Builder<'a> {
         crate::cst::is_written_through(self.syntax, n) || self.argument_of(n).is_some()
     }
 
+    /// A reference to the array or hash `var_text` itself, taken at `node`:
+    /// its holder may write the variable from there on.
     pub(super) fn record_escape_write(&mut self, var_text: String, node: Node<'a>) {
         self.push_escape_write(var_text.clone(), vec![crate::model::file_analysis::WriteKey::Unknown], node, node_to_span(node));
-        self.escape_joins(node, var_text);
+        if !self.escape_joins(node, var_text.clone()) {
+            self.handed_on.push((node, var_text));
+        }
     }
 
     /// The write an escape of the place at `hops` is, each ending in
@@ -1106,7 +1111,7 @@ impl<'a> Builder<'a> {
             // way, which vivifies it.
             Some(ElementWrite::Reset) if self.deleted(elem) => {
                 self.record_read_vivify(elem);
-                self.record_key_write_through(elem, None, false, self.current_scope(), Some(ContainerEdit { key: crate::model::file_analysis::WriteKey::Remove, write: elem }));
+                self.record_key_write_through(elem, None, false, self.current_scope(), Some(ContainerEdit { key: Some(crate::model::file_analysis::WriteKey::Remove), write: elem }));
             }
             // Stores no value, as `$h{k} = undef` stores none a type names.
             Some(ElementWrite::Reset) => self.record_key_write(elem, None, true, self.current_scope()),
@@ -1278,20 +1283,21 @@ impl<'a> Builder<'a> {
         self.record_key_write_through(left, rhs, replaces, scope, None);
     }
 
-    /// [`Self::record_key_write`] with one more hop past the element (`push
-    /// @{$h->{k}}, v` appends below `k`), when it is not the element's own
-    /// assignment.
+    /// [`Self::record_key_write`] made by `edit`'s expression instead of the
+    /// element's own assignment, with the hop past the element it writes, if
+    /// any (`push @{$h->{k}}, v` appends below `k`; `bless $h->{k}, $c`
+    /// gives `k` itself a new object).
     pub(super) fn record_key_write_through(
         &mut self,
         left: Node<'a>,
         rhs: Option<crate::model::witnesses::WrittenValue>,
         replaces: bool,
         scope: crate::model::file_analysis::ScopeId,
-        below: Option<ContainerEdit<'a>>,
+        edit: Option<ContainerEdit<'a>>,
     ) {
         use crate::model::file_analysis::{KeyWrite, WriteKey};
-        let (tail, write) = match below {
-            Some(ContainerEdit { key, write }) => (Some(key), write),
+        let (tail, write) = match edit {
+            Some(ContainerEdit { key, write }) => (key, write),
             // The CFG joins past every construct holding the write: the
             // assignment that makes it, or the element expression itself.
             None => (None, crate::cst::assignment_targeting(self.syntax, left).unwrap_or(left)),
@@ -2324,10 +2330,10 @@ impl<'a> Builder<'a> {
     }
 }
 
-/// One edit of an array or hash: what it does and the expression that makes
-/// it.
+/// One edit of an element's value: what it does below the element (`None`:
+/// it gives the element itself a value) and the expression that makes it.
 pub(super) struct ContainerEdit<'a> {
-    pub(super) key: crate::model::file_analysis::WriteKey,
+    pub(super) key: Option<crate::model::file_analysis::WriteKey>,
     pub(super) write: Node<'a>,
 }
 

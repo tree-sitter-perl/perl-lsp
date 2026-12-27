@@ -301,6 +301,7 @@ impl FileAnalysis {
                 return hit;
             }
         }
+        let began = module_index.map(crate::model::witnesses::AsOf::now);
         let cuts = crate::model::witnesses::query_rec_truncations();
         let mut answer = self.resolve_receiver(r, module_index);
         // Cut short asked cold: ask again with the chain before it answered.
@@ -309,8 +310,8 @@ impl FileAnalysis {
                 answer = self.resolve_receiver(r, module_index);
             }
         }
-        if let Some((idx, i)) = key {
-            ResolutionSession::remember_receiver(idx, self.instance.id(), i, &answer);
+        if let Some(((idx, i), began)) = key.zip(began) {
+            ResolutionSession::remember_receiver(idx, self.instance.id(), i, began, &answer);
         }
         answer
     }
@@ -498,7 +499,7 @@ impl FileAnalysis {
         let mut candidates: Vec<String> = self
             .symbols
             .types_with_leaf(&leaf, self.names())
-            .filter(|s| matches(&s.name))
+            .filter(|s| s.kind != SymKind::Module && matches(&s.name))
             .map(|s| s.name.clone())
             .collect();
         if let Some(idx) = module_index {
@@ -692,6 +693,7 @@ impl FileAnalysis {
                     .resolve_bridged_class(&token, mark.match_mode, site.member, module_index)
                     .map(object_of);
             }
+            crate::model::conventions::Invocant::Class(c) => return Some(object_of(c.identity.clone())),
             crate::model::conventions::Invocant::Expr => None,
             crate::model::conventions::Invocant::Name(n)
             | crate::model::conventions::Invocant::Place { name: n, .. } => Some(n),
@@ -848,6 +850,23 @@ impl FileAnalysis {
             },
         };
         returned.filter(|t| !self.dispatch_classes_of(t, idx).is_empty())
+    }
+
+    /// Whether `r`'s receiver is a class the source spells out (`Foo->x`),
+    /// so typing it reads nothing of this file's bag. A bareword a sub of
+    /// this file also answers to may be that sub's call (`app->routes`),
+    /// which does.
+    pub(crate) fn receiver_is_spelled(&self, r: &Ref) -> bool {
+        use crate::model::conventions::Invocant;
+        let Some(site) = r.member_site() else { return false };
+        let (written, span) = match (site.invocant, site.invocant_span) {
+            (Invocant::Class(_), _) => return true,
+            (Invocant::Name(written), Some(span)) => (written, span),
+            _ => return false,
+        };
+        crate::model::conventions::is_bareword_class_name(written, self.names())
+            && self.refs.starting_at(span.start).any(|c| c.span == span && matches!(c.kind, RefKind::PackageRef))
+            && self.symbols.callables_named(name_match_key(written, self.names()).as_ref()).next().is_none()
     }
 
     /// The value of a bareword invocant: what it calls, else the class it
@@ -1010,7 +1029,7 @@ impl FileAnalysis {
         };
 
         let mut out: Vec<UnfulfilledRequire> = Vec::new();
-        let mut composers: Vec<&String> = self.packages.keys().collect();
+        let mut composers: Vec<&String> = self.packages.every().map(|(p, _)| p).collect();
         composers.sort();
         for pkg in composers {
             if self.is_role_package(pkg) {
@@ -1600,7 +1619,7 @@ impl ClassTable for crate::model::witnesses::BagContext<'_> {
                 }
             }
         };
-        for (spec, _) in self.pack.specializes.iter().filter(|(_, primary)| *primary == base) {
+        for spec in self.pack.specializes.of(base) {
             add(spec.clone(), self.pack.template_params.get(spec).cloned());
         }
         if let Some(idx) = self.index.lookup() {

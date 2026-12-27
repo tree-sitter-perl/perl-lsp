@@ -13,7 +13,7 @@ fn keys_lacking(key: &str, read: impl Fn(Reads) -> Option<InferredType>) -> Opti
         return None;
     }
     // Whether the key is there, and nothing of what it holds.
-    read(Reads::Under(&[WriteKey::Hash(key.to_string()), WriteKey::AnyKey]))?.closed_keys_lacking(key)?;
+    read(Reads::Under(&[WriteKey::Hash(key.to_string()), WriteKey::Remove]))?.closed_keys_lacking(key)?;
     read(Reads::Keys)?.closed_keys_lacking(key)
 }
 
@@ -95,6 +95,30 @@ impl FileAnalysis {
                     && !crate::model::conventions::is_strict_vars_exempt(&s.name)
                 })
         })
+    }
+
+    /// The subs written out with a body that never run, each with the next
+    /// one of its name written after it: the compiler installs both, and
+    /// the last one holds the name. A second definition that says it is
+    /// meant (`LexicalHint::RedefinesSubs`) names nothing.
+    pub fn subs_defined_again(&self) -> Vec<(&Symbol, &Symbol)> {
+        let mut written: Vec<&Symbol> = self
+            .scopes
+            .iter()
+            .filter(|s| s.kind.is_callable())
+            .filter_map(|s| Some(self.symbol(s.owner?)))
+            .filter(|s| !s.flags.contains(SymbolFlags::ANONYMOUS) && !matches!(s.detail, SymbolDetail::Sub { lexical: true, .. }))
+            .collect();
+        written.sort_by_key(|s| (s.package.as_deref(), &s.name, s.span.start));
+        written
+            .windows(2)
+            .map(|two| (two[0], two[1]))
+            .filter(|(one, next)| {
+                (&one.package, &one.name) == (&next.package, &next.name)
+                    && one.flags.contains(SymbolFlags::REPLACED)
+                    && !self.hint_at(next.scope, next.selection_span.start, LexicalHint::RedefinesSubs)
+            })
+            .collect()
     }
 
     // ---- Query methods ----
@@ -378,7 +402,7 @@ impl FileAnalysis {
         let mut best: Option<(&InferredType, Point)> = None;
         for w in self.witnesses.iter_attachment(&WitnessAttachment::Place(Box::new(place))) {
             if w.span.start > point { continue; }
-            let WitnessPayload::InferredType(BagType(t)) = &w.payload else { continue };
+            let (WitnessPayload::InferredType(BagType(t)) | WitnessPayload::OverInvocant(BagType(t))) = &w.payload else { continue };
             if best.is_none() || w.span.start > best.unwrap().1 {
                 best = Some((t, w.span.start));
             }

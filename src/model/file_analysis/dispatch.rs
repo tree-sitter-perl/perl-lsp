@@ -1085,6 +1085,12 @@ impl KeyWrite {
     }
 }
 
+/// The variables a write hands on whole, so that code nothing here follows
+/// may write them.
+pub fn handed_on<'a>(writes: impl IntoIterator<Item = (&'a KeyWrite, &'a Binding)>) -> std::collections::HashSet<SymbolId> {
+    writes.into_iter().filter(|(w, _)| w.escapes() && w.rhs.is_none()).filter_map(|(_, b)| b.lexical()).collect()
+}
+
 impl WriteKey {
     /// A hop the write names exactly — the path below it is still known.
     pub fn is_static(&self) -> bool {
@@ -1415,6 +1421,9 @@ pub struct GatedSymbol {
     /// onto the minted `Symbol` at apply time.
     #[serde(default)]
     pub presentation: Presentation,
+    /// When its site installs it (`SymbolTable::settle_declarations`).
+    #[serde(default)]
+    pub installed: SymbolFlags,
     /// Explicit owning class (`EmitAction::Method.on_class`); when `None` the
     /// symbol is keyed under the emission's match-site package.
     pub on_class: Option<String>,

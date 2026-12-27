@@ -45,7 +45,7 @@ pub struct PackageSurface {
     /// Class-flavor flag bits (`PackageFacts::flavor`): a class turning
     /// into an interface or a trait changes how a consumer resolves
     /// through it.
-    pub flavor: u32,
+    pub flavor: u64,
     /// Cross-file-callable members, sorted by (name, kind).
     pub methods: Vec<MethodSurface>,
     /// Cross-file-visible non-callables owned by this package (class
@@ -213,7 +213,11 @@ pub fn callable_ends(fa: &FileAnalysis) -> Vec<CallableEnds<'_>> {
     let _answer_memo = crate::model::witnesses::FoldMemoScope::enter_unless_open();
     fa.symbols()
         .every()
-        .filter(|s| matches!(s.kind, SymKind::Sub | SymKind::Method) && !matches!(s.detail, SymbolDetail::Sub { lexical: true, .. }))
+        .filter(|s| {
+            matches!(s.kind, SymKind::Sub | SymKind::Method)
+                && !matches!(s.detail, SymbolDetail::Sub { lexical: true, .. })
+                && !s.flags.contains(crate::model::file_analysis::SymbolFlags::REPLACED)
+        })
         .map(|s| CallableEnds { name: &s.name, package: s.package.as_deref(), ends: fa.local_ends(s.id) })
         .collect()
 }
@@ -376,7 +380,7 @@ impl Surface {
         // destructure is the per-package half of R1's classification gate
         // (`surface_feed.rs`) — a new `PackageFacts` field fails to
         // compile here until its cross-file visibility is decided.
-        for (pkg, facts) in feed.packages {
+        for (pkg, facts) in feed.packages.every() {
             let crate::model::file_analysis::PackageFacts {
                 // ---- Cross-file-visible: projected below.
                 parents,
@@ -420,11 +424,13 @@ impl Surface {
                 }
                 SymKind::Sub | SymKind::Method | SymKind::Handler => {
                     // Cross-file-visible only: lexical subs aren't
-                    // addressable outside their block.
+                    // addressable outside their block, and no call reaches
+                    // a declaration a later one replaced.
                     if matches!(
                         &sym.detail,
                         crate::model::file_analysis::SymbolDetail::Sub { lexical: true, .. }
-                    ) {
+                    ) || sym.flags.contains(crate::model::file_analysis::SymbolFlags::REPLACED)
+                    {
                         continue;
                     }
                     let keys_of = |owner: HashKeyOwner| -> Vec<String> {

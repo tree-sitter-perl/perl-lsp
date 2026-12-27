@@ -80,8 +80,10 @@ pub(crate) enum Part {
     /// write's object is), which a write to one of its parts never changes:
     /// a place reads without laying its part writes over it.
     Identity,
-    /// What it holds down these hash keys, outermost first; `AnyKey` last
-    /// for one no write names, which every such key reads alike. The answer
+    /// What it holds down these keys and indexes, outermost first; `AnyKey`
+    /// or `AnyIndex` last for one no write names, which every such one reads
+    /// alike; `Remove` last for whether anything is there (`Reads::Under`).
+    /// The answer
     /// is the value as far as they go: it may lack any other key, so only a
     /// read down them looks at it.
     Under(std::sync::Arc<[crate::model::file_analysis::WriteKey]>),
@@ -94,9 +96,17 @@ impl Part {
     /// lies under the first few, which every longer read shares.
     const DEEPEST: usize = 4;
 
-    /// This part of what holds the value at `key`.
-    pub(super) fn below(&self, key: &str) -> Part {
-        let first = crate::model::file_analysis::WriteKey::Hash(key.to_string());
+    /// The key or index `step` reads by, where a part can be named by it.
+    pub(super) fn key(step: &ProjectionStep) -> Option<crate::model::file_analysis::WriteKey> {
+        match step {
+            ProjectionStep::HashKey(k) => Some(crate::model::file_analysis::WriteKey::Hash(k.clone())),
+            ProjectionStep::ArrayIndex(i) => Some(crate::model::file_analysis::WriteKey::Index(*i)),
+            _ => None,
+        }
+    }
+
+    /// This part of what holds the value at `first`.
+    pub(super) fn below(&self, first: crate::model::file_analysis::WriteKey) -> Part {
         let rest: &[crate::model::file_analysis::WriteKey] = match self {
             Part::Under(keys) => keys,
             Part::Whole | Part::Identity => &[],
@@ -277,6 +287,12 @@ impl<'a> ReducerQuery<'a> {
         self
     }
 
+    /// This question with no call behind it: neither the object nor the
+    /// arguments, which count from the object.
+    pub(super) fn uncalled(&self) -> Self {
+        self.derive(self.attachment).with_receiver(None).with_args(CallArgs::default())
+    }
+
     /// This question asks only what the value is as a whole
     /// (`ReducerQuery::identity`).
     pub(super) fn for_identity(mut self) -> Self {
@@ -422,6 +438,27 @@ impl<'a> ReducerQuery<'a> {
         entered.passed = Binders::ALL;
         entered.part = self.part.clone();
         Some(entered)
+    }
+
+    /// This query without the arguments of the call it is asked from, where
+    /// they say nothing of its answer: what a class's member holds is what
+    /// every body that writes it left there, and one call's arguments bear on
+    /// what its own body wrote alone. With them on the question, each reader
+    /// would have the member answered again. `None` where there are none to
+    /// leave, or the call's body writes the member (`$o->name('x')` returns
+    /// what it was given). Arguments still on their way (`$self->{cb}->(@x)`)
+    /// are the callee's the member holds.
+    pub(super) fn leaving_call(&self, bag: &WitnessBag) -> Option<Self> {
+        let (WitnessAttachment::Member { name, aspect: super::MemberAspect::Holds, .. }, Frame::Bound(_, (sid, of))) = (self.attachment, &self.args.0) else { return None };
+        if *of == bag.id() && self.context.is_none_or(|c| bag.writes_member(c.scopes, *sid, name)) {
+            return None;
+        }
+        let mut left = self.derive(self.attachment).at(self.point);
+        left.args = CallArgs::default();
+        left.passed = Binders::ALL.without(Binders::ARGS);
+        left.part = self.part.clone();
+        left.forcing = self.forcing;
+        Some(left)
     }
 
     /// This query with each unknown call it was passed as the one value a
@@ -629,10 +666,10 @@ impl CallArgsKey {
 /// callable after that — an alias, a default's closure, a bridge into a
 /// sub nobody called — binds nothing, so a window reads only the arguments
 /// of the call that reached it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct CallArgs(Frame);
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Frame {
     /// No call: the question is about what the body states.
     #[default]
@@ -1005,8 +1042,7 @@ pub trait WitnessReducer: Send + Sync {
 /// Folds a value's writes and class assertions into a type:
 ///
 /// 1. `ClassName(Foo)` dominates.
-/// 2. `FirstParam { package }` (the invocant) answers the call's receiver,
-///    or stays the invocant when the question supplies none.
+/// 2. `FirstParam { package }` (an invocant) is the object it names.
 /// 3. Otherwise the latest write live at the read.
 ///
 /// What a use says of the value (a deref, a scalar context) is no witness
@@ -1277,18 +1313,13 @@ impl WitnessReducer for FrameworkAwareTypeFold {
                 _ => class,
             });
         }
-        // A method's invocant IS the call's receiver: with one in hand (a
-        // chase through `$o->m`) it answers that receiver, so `return $self`
-        // on a subclass instance types the subclass.
+        // The sub's own invocant came in bound to its call's receiver
+        // (`WitnessPayload::OverInvocant`), or stays the object some caller
+        // will supply: naming the class here would state the method's class
+        // as if every caller passed exactly it. Any other invocant is a value
+        // of some other call's, so neither is bound here.
         if let Some(package) = first_param_class {
-            // Asked with no call in hand, the invocant stays what it is: the
-            // object some caller will supply. Naming the class here would
-            // state the method's class as if every caller passed exactly it.
-            let invocant = match q.supplied_receiver() {
-                None => InferredType::FirstParam { package },
-                Some(r) => super::registry::fresh_dispatch_receiver(&Some(r.clone()), &package)
-                    .unwrap_or(InferredType::ClassName(package)),
-            };
+            let invocant = InferredType::FirstParam { package };
             // As on the class axis: an undef beside it is absence, not a rep.
             return ReducedValue::Type(match plain_type {
                 Some(t) if t.is_undef() || t.optional_inner().is_some_and(InferredType::names_invocant) => {

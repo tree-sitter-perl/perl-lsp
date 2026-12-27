@@ -678,7 +678,7 @@ impl FileAnalysis {
     /// `escape`, so `$child->escape` calls the utility.
     pub fn imports_hiding_methods(&self, index: &dyn CrossFileLookup) -> Vec<HidingImport> {
         let mut out = Vec::new();
-        let mut classes: Vec<&String> = self.packages.keys().filter(|p| !self.declared_parents(p).is_empty()).collect();
+        let mut classes: Vec<&String> = self.package_parent_edges().filter(|(_, parents)| !parents.is_empty()).map(|(p, _)| p).collect();
         classes.sort();
         for class in classes {
             let mut above: Vec<String> = Vec::new();

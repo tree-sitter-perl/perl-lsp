@@ -206,6 +206,11 @@ pub enum WitnessAttachment {
     /// value on all of them (`docs/adr/cfg-tier.md` §Ways out). Kept at the
     /// END for bincode variant-index stability.
     ComesOut(crate::model::file_analysis::WayPart),
+    /// The right sides one slot may hold, not typed yet: what the slot holds
+    /// once each is (`docs/adr/lazy-right-sides.md`). Only the registry asks
+    /// it, and no witness is filed under it. Kept at the END for bincode
+    /// variant-index stability.
+    RightSides(super::RightSides),
 }
 
 impl WitnessAttachment {
@@ -231,6 +236,7 @@ impl WitnessAttachment {
             WitnessAttachment::CallableArgs { .. } => "CallableArgs",
             WitnessAttachment::Uses(_) => "Uses",
             WitnessAttachment::ComesOut(_) => "ComesOut",
+            WitnessAttachment::RightSides(_) => "RightSides",
         }
     }
 }
@@ -611,7 +617,7 @@ impl WitnessPayload {
         match self {
             // A declared binding holds a value from its declaration on,
             // though the bound is not that value.
-            WitnessPayload::InferredType(_) | WitnessPayload::Bound { .. } | WitnessPayload::Composite(_) => true,
+            WitnessPayload::InferredType(_) | WitnessPayload::OverInvocant(_) | WitnessPayload::Bound { .. } | WitnessPayload::Composite(_) => true,
             _ => false,
         }
     }
@@ -631,6 +637,7 @@ impl WitnessPayload {
             | WitnessPayload::Reset
             | WitnessPayload::Unbind
             | WitnessPayload::InferredType(_)
+            | WitnessPayload::OverInvocant(_)
             | WitnessPayload::Composite(_)
             | WitnessPayload::Projected { .. } => true,
             WitnessPayload::ReturnExpr(_)
@@ -709,7 +716,7 @@ impl WitnessPayload {
                     f(t);
                 }
             }
-            WitnessPayload::InferredType(BagType(t)) => t.for_each_attachment_mut(f),
+            WitnessPayload::InferredType(BagType(t)) | WitnessPayload::OverInvocant(BagType(t)) => t.for_each_attachment_mut(f),
             WitnessPayload::ReturnExpr(r) => r.for_each_attachment_mut(f),
             WitnessPayload::Gated { gates, arm } => {
                 gates.iter_mut().for_each(|g| f(g));
@@ -763,7 +770,7 @@ impl WitnessPayload {
     /// routes to does.
     pub fn for_each_class_name(&self, f: &mut dyn FnMut(&str)) {
         match self {
-            WitnessPayload::InferredType(BagType(t)) => t.for_each_class_name(f),
+            WitnessPayload::InferredType(BagType(t)) | WitnessPayload::OverInvocant(BagType(t)) => t.for_each_class_name(f),
             WitnessPayload::ReturnExpr(re) => re.for_each_class_name(f),
             _ => {}
         }
@@ -817,6 +824,7 @@ impl WitnessPayload {
             WitnessPayload::Receives { .. }
             | WitnessPayload::Parameter(_)
             | WitnessPayload::InferredType(_)
+            | WitnessPayload::OverInvocant(_)
             | WitnessPayload::Edge(_)
             | WitnessPayload::ReturnExpr(_)
             | WitnessPayload::Fact { .. }
@@ -934,6 +942,12 @@ impl WitnessSource {
 pub enum WitnessPayload {
     /// Final-form type belief — what legacy `TypeConstraint` carries.
     InferredType(BagType),
+    /// A type the sub at the site states over the object it is called on:
+    /// the invocant it names (`FirstParam`) is the object the call reading
+    /// it passes (`registry::bind_invocant`), itself where no call does. The
+    /// only invocant a read may rebind; one inside any other value is some
+    /// other call's object, handed on as it is.
+    OverInvocant(BagType),
     /// Edge fact: "the value at my attachment is whatever resolves at
     /// `target`." The registry materializes these at query time — chase
     /// the target via recursive query, replace the edge with a synthetic
@@ -1587,6 +1601,11 @@ pub enum WrittenValue {
     /// The values a list edit adds, where one of them may give a list
     /// (`push @a, f(), 3`): the list they are written as.
     List(Vec<ListEntry>),
+    /// The value a method writes on an object that is not its own
+    /// (`$kid->{list}{up} = $self`), as the writes of a slot are sorted by
+    /// object: the object the slot is read on is not the one that method was
+    /// called on, so it is read with no call (`ReducerQuery::uncalled`).
+    ByAnother(Box<WrittenValue>),
 }
 
 impl WrittenValue {
@@ -1595,6 +1614,7 @@ impl WrittenValue {
         match self {
             WrittenValue::Of(v) | WrittenValue::Slot { list: v, .. } => f(v),
             WrittenValue::List(entries) => entries.iter_mut().for_each(|e| f(&mut e.value)),
+            WrittenValue::ByAnother(v) => v.for_each_attachment_mut(f),
         }
     }
 }
@@ -1932,6 +1952,26 @@ pub enum ProjectionStep {
     /// Kept at the END for bincode variant-index stability (bump
     /// `EXTRACT_VERSION`).
     Named,
+    /// The list, each value in it one that passed `Passed`: what a `grep` that
+    /// counted none of the others leaves (`die if grep { !ref $_ } @l`). Read
+    /// slot by slot, so the list keeps its length and which value stands
+    /// where; anything but a list stands. Kept at the END for bincode
+    /// variant-index stability (bump `EXTRACT_VERSION`).
+    Every(Passed),
+}
+
+/// What each value of a list passed (`ProjectionStep::Every`): all of these
+/// held of it at once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub struct Passed {
+    /// It is not undef.
+    pub defined: bool,
+    /// It is a reference.
+    pub refers: bool,
+    /// It is a reference of this kind.
+    pub admits: Option<UseNeeds>,
+    /// It failed this test.
+    pub refuses: Option<RefTest>,
 }
 
 /// A use of a value ([`ProjectionStep::Admits`], `WitnessPayload::Used`).
@@ -1987,6 +2027,9 @@ pub struct UseNeeds {
 impl UseNeeds {
     /// What a write to a key takes the value the key is on as.
     pub(super) const KEYED: UseNeeds = UseNeeds { rep: RefRep::Hash, strings: false, undef: UndefAtUse::Vivifies, objects: true };
+
+    /// What a write to an index takes the value the index is on as.
+    pub(super) const LISTED: UseNeeds = UseNeeds { rep: RefRep::Array, ..UseNeeds::KEYED };
 }
 
 /// The kind of reference a use takes its value as.
@@ -2063,6 +2106,7 @@ impl ProjectionStep {
                 | ProjectionStep::Named
                 | ProjectionStep::List(_)
                 | ProjectionStep::Entries { .. }
+                | ProjectionStep::Every(_)
         )
     }
 
@@ -2087,7 +2131,7 @@ impl ProjectionStep {
     pub(in crate::model::witnesses) fn reads_a_part(&self) -> bool {
         !matches!(
             self,
-            ProjectionStep::Defined(_) | ProjectionStep::Admits(_) | ProjectionStep::ConstrainedInner | ProjectionStep::Constructed | ProjectionStep::Named | ProjectionStep::RefTag { .. } | ProjectionStep::List(_) | ProjectionStep::Entries { .. }
+            ProjectionStep::Defined(_) | ProjectionStep::Admits(_) | ProjectionStep::ConstrainedInner | ProjectionStep::Constructed | ProjectionStep::Named | ProjectionStep::RefTag { .. } | ProjectionStep::List(_) | ProjectionStep::Entries { .. } | ProjectionStep::Every(_)
         )
     }
 

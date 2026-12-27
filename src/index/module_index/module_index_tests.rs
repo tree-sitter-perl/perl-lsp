@@ -912,6 +912,7 @@ fn enriched_present_default_is_the_raw_bag() {
         crate::model::file_analysis::lookup_defaults!(
             stored_rows,
             identity,
+        ancestry_identity,
             resolution_epoch,
             callable_ends,
             callable_never_completes,
@@ -997,7 +998,7 @@ fn enriched_present_default_is_the_raw_bag() {
             ) -> std::ops::ControlFlow<()>,
         ) {
         }
-        fn direct_children_of(&self, _p: &str) -> Vec<(String, String)> {
+        fn direct_children_of(&self, _p: &str) -> Vec<String> {
             Vec::new()
         }
         fn for_each_loader_shape(
@@ -1397,8 +1398,8 @@ fn the_first_edit_after_an_index_is_compared_with_the_stored_build() {
 
 /// Cost: an edit is compared with the build before it by working out both, so
 /// each sub more of the file costs the same however many it has, though each
-/// calls the one before it and writes a slot the next one reads. 78 questions
-/// a sub, 39 for each build.
+/// calls the one before it and writes a slot the next one reads. 84 questions
+/// a sub, 42 for each build.
 #[test]
 fn comparing_an_edit_costs_each_sub_the_same() {
     let work = |subs: usize| {
@@ -1418,7 +1419,7 @@ fn comparing_an_edit_costs_each_sub_the_same() {
         crate::model::witnesses::query_rec_bodies() - before
     };
     let (few, some, many) = (work(4), work(8), work(16));
-    assert_eq!((some - few, many - some), (4 * 78, 8 * 78));
+    assert_eq!((some - few, many - some), (4 * 84, 8 * 84));
 }
 
 /// didClose reconcile: consumers flip back to the indexed disk copy, so
@@ -2052,6 +2053,27 @@ fn a_session_memo_drops_when_the_index_moves() {
         2,
         "an index mutation must invalidate the remembered answer"
     );
+}
+
+/// An answer read partly before an index mutation and partly after belongs to
+/// no index state, so it is not kept: the next ask works it out afresh.
+#[test]
+fn a_session_keeps_no_answer_begun_before_the_index_moved() {
+    use crate::model::file_analysis::{CrossFileLookup, ReceiverClasses, ReceiverSource};
+    use crate::model::witnesses::{AsOf, ResolutionSession};
+    let idx = ModuleIndex::new_for_test();
+    let lookup: &dyn CrossFileLookup = &idx;
+    let answer = |class: &str| ([class.to_string()].into_iter().collect::<ReceiverClasses>(), ReceiverSource::Stated);
+    let _s = ResolutionSession::enter_with_receivers(lookup);
+
+    let began = AsOf::now(lookup);
+    let other = parse_source_to_cached("package Other;\nsub o { 1 }\n1;\n", "Other");
+    idx.register_workspace_module(other.path.to_path_buf(), Arc::clone(&other.analysis));
+    ResolutionSession::remember_receiver(lookup, 1, 0, began, &answer("Torn"));
+    assert_eq!(ResolutionSession::receiver_answer(lookup, 1, 0), None);
+
+    ResolutionSession::remember_receiver(lookup, 1, 0, AsOf::now(lookup), &answer("Whole"));
+    assert_eq!(ResolutionSession::receiver_answer(lookup, 1, 0), Some(answer("Whole")));
 }
 
 /// Even memoized, some query at some scale outruns any bound. The budget
@@ -3422,6 +3444,12 @@ fn a_gather_names_what_it_read_before_it_landed() {
     assert!(missing.is_none());
     assert!(pending.is_empty(), "a name the map places nowhere is missing, not partial");
 
+    // A reader that waits, and whose time is up, goes without in the same way.
+    std::fs::write(base.join("lib").join("Late.pm"), "package Late;\n1;\n").unwrap();
+    let late = |limit| idx.waiting_for(limit, || idx.get_cached("Late", Acquire::Land).is_some());
+    assert_eq!(late(std::time::Duration::ZERO), (false, vec!["Late".to_string()]));
+    assert_eq!(late(std::time::Duration::from_secs(60)), (true, vec![]));
+
     let _ = std::fs::remove_dir_all(&base);
 }
 
@@ -3514,6 +3542,29 @@ fn index_keeping_rows_in(rows: Arc<std::sync::Mutex<RowsInMemory>>) -> ModuleInd
         },
     )));
     idx
+}
+
+/// A call nothing answers may give any value: the arm it stands in stays
+/// open, in the sub's own file and read from another's stored answer.
+#[test]
+fn an_arm_that_calls_a_sub_nobody_has_stays_open() {
+    let analyzed = |src: &str| {
+        let tree = crate::build::builder::create_parser().parse(src, None).expect("parse");
+        crate::build::builder::build(&tree, src.as_bytes())
+    };
+    let made = "package T;\nsub made { my ($x) = @_; return $x ? nosuch($x) : 1 }\n\
+        sub start { my $e = shift; return made($e) }\n1;\n";
+    let user = "package U;\nuse T;\nsub start { my $e = shift; return T::made($e) }\n1;\n";
+    let idx = index_keeping_rows_in_memory();
+    for (path, src) in [("/w/T.pm", made), ("/w/U.pm", user)] {
+        idx.insert_workspace_for_test(path.into(), analyzed(src));
+    }
+    let start = |src: &str| {
+        let answer = analyzed(src).sub_return_type_at_arity_ctx("start", crate::model::witnesses::ArgCount::Exactly(1), Some(&idx));
+        answer.map(|t| crate::model::file_analysis::format_type_shape(&t))
+    };
+    assert_eq!(start(made).as_deref(), Some("Numeric|…"));
+    assert_eq!(start(user).as_deref(), Some("Numeric|…"));
 }
 
 /// Methods that call each other round, each wrapping the arguments it was
@@ -4569,6 +4620,35 @@ fn hover_shows_what_an_inherited_method_returns() {
         let hover = open.hover_info(at, src, Some(&idx)).unwrap();
         assert!(hover.contains(returns), "{call}: {hover}");
     }
+}
+
+/// A plain call of another file's sub hands it its object, though what is
+/// passed after it (a call) is not solved yet.
+#[test]
+fn a_plain_call_into_another_file_passes_its_object_first() {
+    let lib = "package Lib;\nsub new { return bless {}, shift }\nsub own { my $self = shift; return $self }\n1;\n";
+    let kid = "package Kid;\nuse Lib;\nsub new { return bless {}, shift }\nsub via { my $self = shift; return Lib::own($self, Lib->new) }\n1;\n";
+    let idx = index_keeping_rows_in_memory();
+    idx.register_workspace_module("/w/own/Lib.pm".into(), parse_source_to_cached(lib, "Lib").analysis.clone());
+    idx.register_workspace_module("/w/own/Kid.pm".into(), parse_source_to_cached(kid, "Kid").analysis.clone());
+    let open = build_fa("package main;\nuse Kid;\nsub top { return Kid->new->via }\n");
+    let said = open.sub_return_type_at_arity_ctx("top", crate::model::witnesses::ArgCount::NoCall, Some(&idx));
+    assert_eq!(said, Some(InferredType::ClassName("Kid".into())));
+}
+
+/// A closure's `$self` may be of a child class only another file holds, so
+/// a method it calls may be the child's.
+#[test]
+fn a_closure_calls_the_override_of_a_child_in_another_file() {
+    let lib = "package Lib;\nsub new { return bless {}, shift }\nsub hook { return 1 }\nsub run { my ($self) = @_; my $f = sub { return $self->hook }; return $f->() }\n1;\n";
+    let kid = "package Kid;\nuse parent 'Lib';\nsub hook { return 'x' }\n1;\n";
+    let idx = index_keeping_rows_in_memory();
+    for (name, src) in [("Lib", lib), ("Kid", kid)] {
+        idx.register_workspace_module(format!("/w/run/{name}.pm").into(), parse_source_to_cached(src, name).analysis.clone());
+    }
+    let open = build_fa("package main;\nuse Kid;\nsub top { return Kid->new->run }\n");
+    let said = open.sub_return_type_at_arity_ctx("top", crate::model::witnesses::ArgCount::NoCall, Some(&idx));
+    assert_eq!(said.as_ref().map(crate::model::file_analysis::format_type_shape).as_deref(), Some("Numeric|String"));
 }
 
 /// Another file may add methods to a class (`package Kid;` reopened). The
