@@ -461,7 +461,7 @@ package B;
 sub k { 5 }
 ",
     );
-    for (method, want) in [("known", "Numeric|String"), ("unknown", "String|…"), ("looped", "Numeric|String")] {
+    for (method, want) in [("known", "Numeric|'a'"), ("unknown", "'a'|…"), ("looped", "Numeric|'a'")] {
         let got = fa.find_method_return_type("A", method, None, Some(1)).as_ref().map(crate::model::file_analysis::format_inferred_type);
         assert_eq!(got.as_deref(), Some(want), "A->{method}");
     }
@@ -516,15 +516,15 @@ fn an_escape_reaches_what_the_value_holds() {
 #[test]
 fn a_list_handed_on_from_a_slot_is_a_list_of_any_length() {
     use crate::model::file_analysis::format_type_shape;
-    for (made, given) in [
-        ("my %h = (d => ['T']);", "f($h{d})"),
-        ("my %h; $h{d} = ['T'];", "f($h{d})"),
-        ("my %h; $h{d} = ['T'];", "f(%h)"),
-        ("my %h = (d => ['T']); $h{$_[0]} = ['x'];", "f($h{d})"),
+    for (made, given, held) in [
+        ("my %h = (d => ['T']);", "f($h{d})", "'T'"),
+        ("my %h; $h{d} = ['T'];", "f($h{d})", "'T'"),
+        ("my %h; $h{d} = ['T'];", "f(%h)", "'T'"),
+        ("my %h = (d => ['T']); $h{$_[0]} = ['x'];", "f($h{d})", "'T'|'x'"),
     ] {
         let fa = build_fa(&format!("sub g {{ {made} {given}; return $h{{d}} }}\n"));
         let d = fa.sub_return_type_at_arity("g", None).expect("typed");
-        assert_eq!(format_type_shape(&d), "Sequence<String|…, unknown…>|…", "{made} {given}");
+        assert_eq!(format_type_shape(&d), format!("Sequence<{held}|…, unknown…>|…"), "{made} {given}");
     }
 }
 
@@ -687,19 +687,19 @@ fn a_call_opens_a_scalar_only_when_its_callee_may_write_it() {
     ));
     let ret = |n: &str| fa.sub_return_type_at_arity(n, None).map(|t| format_type_shape(&t));
     // A sub that copies its arguments first cannot write the caller's.
-    assert_eq!(ret("copies").as_deref(), Some("String"));
+    assert_eq!(ret("copies").as_deref(), Some("'a'"));
     // `@_` holds the caller's scalars by alias.
-    assert_eq!(ret("writes").as_deref(), Some("String|…"));
-    assert_eq!(ret("edits").as_deref(), Some("String|…"));
-    assert_eq!(ret("forwards").as_deref(), Some("String|…"));
-    assert_eq!(ret("tails").as_deref(), Some("String|…"));
+    assert_eq!(ret("writes").as_deref(), Some("'a'|…"));
+    assert_eq!(ret("edits").as_deref(), Some("'a'|…"));
+    assert_eq!(ret("forwards").as_deref(), Some("'a'|…"));
+    assert_eq!(ret("tails").as_deref(), Some("'a'|…"));
     // Code this file cannot see may write what it is handed.
-    assert_eq!(ret("unseen").as_deref(), Some("String|…"));
+    assert_eq!(ret("unseen").as_deref(), Some("'a'|…"));
     // A builtin writes the positions its row names.
     assert_ne!(ret("reads").as_deref(), Some("Undef"));
     // A file test asks about the name it is handed.
-    assert_eq!(ret("stats").as_deref(), Some("String"));
-    assert_eq!(ret("stats_part").as_deref(), Some("String"));
+    assert_eq!(ret("stats").as_deref(), Some("'a'"));
+    assert_eq!(ret("stats_part").as_deref(), Some("'a'"));
     assert_eq!(ret("fresh").as_deref(), Some("Undef"));
     assert_eq!(ret("explicit").as_deref(), Some("Undef"));
 }
@@ -716,11 +716,11 @@ fn a_method_call_opens_a_scalar_only_when_the_method_may_write_it() {
         "sub own { my $self = shift; my $x = 'a'; $self->meth($x); return $x }\n",
     ));
     let ret = |n: &str| fa.sub_return_type_at_arity(n, None).map(|t| format_type_shape(&t));
-    assert_eq!(ret("copies").as_deref(), Some("String"));
-    assert_eq!(ret("writes").as_deref(), Some("String|…"));
+    assert_eq!(ret("copies").as_deref(), Some("'a'"));
+    assert_eq!(ret("writes").as_deref(), Some("'a'|…"));
     // A call dispatched on a receiver's value may write what it is handed
     // until its callee is solved once per site (TODO(dispatched-arg-writes)).
-    assert_eq!(ret("own").as_deref(), Some("String|…"));
+    assert_eq!(ret("own").as_deref(), Some("'a'|…"));
 }
 
 // ---- Literal constructor extraction tests (via build_fa) ----
@@ -837,8 +837,8 @@ fn a_rebind_in_a_postfix_condition_is_unconditional() {
         "sub f {\nmy ($x, $y) = (1, 2);\nprint 1 if ($x = 'a');\n$y = 'b' if $x;\nreturn;\n}\n",
     );
     let at = |v: &str| fa.inferred_type_via_bag(v, Point::new(4, 0));
-    assert_eq!(at("$x"), Some(InferredType::String));
-    let either = crate::model::file_analysis::join_all(&[InferredType::Numeric, InferredType::String], &crate::model::file_analysis::Unordered);
+    assert_eq!(at("$x"), Some(InferredType::text("a")));
+    let either = crate::model::file_analysis::join_all(&[InferredType::Numeric, InferredType::text("b")], &crate::model::file_analysis::Unordered);
     assert_eq!(at("$y"), either, "the modified statement may not run: old or new");
 }
 
@@ -858,13 +858,13 @@ fn a_branch_joins_what_its_arms_leave() {
         "}\n",
     ));
     let at = |v: &str| fa.inferred_type_via_bag(v, Point::new(6, 0));
-    assert_eq!(at("$x"), Some(InferredType::String), "both arms write a string");
+    assert_eq!(at("$x").map(|t| format_type_shape(&t)).as_deref(), Some("'a'|'b'"), "either arm's string");
     let y = at("$y");
     assert!(matches!(&y, Some(InferredType::Union(u)) if u.len() == 3), "string, array or the old number: {y:?}");
     let z = at("$z");
     assert!(matches!(&z, Some(InferredType::Union(u)) if u.len() == 2), "string or the old number: {z:?}");
     // Inside an arm the arm's own value holds; the sibling arm never sees it.
-    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(3, 37)), Some(InferredType::String));
+    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(3, 37)), Some(InferredType::text("b")));
 }
 
 /// A loop's head is what enters it or what each pass leaves; past it, what
@@ -965,9 +965,9 @@ fn a_loop_exit_reads_short_of_an_abutting_step() {
 fn a_foreach_continue_block_is_the_loops_step() {
     let fa = build_fa("sub f {\nmy $y = 1;\nfor my $x (1, 2) {\n$y;\n$y = {}; next if $x; $y = [];\n} continue {\n$y;\n$y = 'a';\n}\n$y;\n}\n");
     let at = |row| crate::model::file_analysis::format_inferred_type(&fa.inferred_type_via_bag("$y", Point::new(row, 0)).unwrap());
-    assert_eq!(at(3), "Numeric|String", "a pass starts from the entry or the last step");
+    assert_eq!(at(3), "Numeric|'a'", "a pass starts from the entry or the last step");
     assert_eq!(at(6), "ArrayRef|HashRef", "the step starts from the body's end or the `next`");
-    assert_eq!(at(9), "Numeric|String", "past the loop");
+    assert_eq!(at(9), "Numeric|'a'", "past the loop");
 }
 
 /// A `foreach`'s own variable is in scope in the `continue` block, as the
@@ -2294,7 +2294,7 @@ fn qualified_call_to_own_package_binds_locally() {
     );
     assert_eq!(
         fa.inferred_type_via_bag("$s", Point::new(2, 40)),
-        Some(InferredType::String),
+        Some(InferredType::text("x")),
     );
 }
 
@@ -2305,7 +2305,7 @@ fn unqualified_call_binds_locally() {
     );
     assert_eq!(
         fa.inferred_type_via_bag("$s", Point::new(2, 37)),
-        Some(InferredType::String),
+        Some(InferredType::text("x")),
     );
 }
 
@@ -2434,7 +2434,7 @@ fn main_qualified_call_binds_in_a_package_less_file() {
     let fa = build_fa("sub helper { return 'x' }\nsub probe { my $s = main::helper(); return $s; }\n");
     assert_eq!(
         fa.inferred_type_via_bag("$s", Point::new(1, 43)),
-        Some(InferredType::String),
+        Some(InferredType::text("x")),
     );
 }
 
@@ -2570,7 +2570,7 @@ fn a_failed_reference_test_drops_what_it_passes() {
                 InferredType::HashWithKeys { .. } => "hash",
                 InferredType::CodeRef { .. } => "code",
                 InferredType::ClassName(_) => "object",
-                InferredType::String => "string",
+                a if a.is_string() => "string",
                 InferredType::Undef => "undef",
                 other => panic!("{body}: {other:?}"),
             })
@@ -2702,8 +2702,8 @@ fn a_failed_reference_test_drops_what_it_passes_inside_a_loop() {
         "return $refs }\n",
     ));
     let ret = |n: &str| format_type_shape(&fa.sub_return_type_at_arity(n, None).expect(n));
-    assert_eq!(ret("f"), "Maybe<String|{ a: Hopefully<Sequence<Numeric|…, unknown…>|…>, … }>");
-    assert_eq!(ret("g"), "Numeric|Sequence<Numeric|String|…, unknown…>");
+    assert_eq!(ret("f"), "Maybe<{ a: Hopefully<Sequence<Numeric|…, unknown…>|…>, … }|'done'>");
+    assert_eq!(ret("g"), "Numeric|Sequence<Numeric|'done'|…, unknown…>");
 }
 
 /// A path that skips a modified statement never ran it, so the facts its
@@ -2846,7 +2846,7 @@ fn current_sub_token_is_a_coderef_to_its_own_sub() {
     // `__SUB__->(…)` recurses: the call's return is the sub's own.
     let src = "package P;\nuse feature 'current_sub';\nsub count {\n    my ($n) = @_;\n    return 'done' unless $n;\n    my $r = __SUB__->($n - 1);\n    return $r;\n}\n";
     let fa = build_fa(src);
-    assert_eq!(fa.inferred_type_via_bag("$r", Point::new(6, 11)), Some(InferredType::String));
+    assert_eq!(fa.inferred_type_via_bag("$r", Point::new(6, 11)), Some(InferredType::text("done")));
 }
 
 #[test]
@@ -2928,7 +2928,7 @@ fn a_write_in_a_bare_block_reaches_past_it() {
     assert_eq!(ret("b"), Some(InferredType::Numeric));
     assert_eq!(ret("f"), Some(InferredType::Numeric));
     let l = ret("l").map(|t| format_type_shape(&t)).unwrap_or_default();
-    assert!(l.contains("String") && l.contains("Numeric"), "a `last` leaves with what stood there: {l}");
+    assert_eq!(l, "Numeric|'x'", "a `last` leaves with what stood there");
 }
 
 #[test]
@@ -2946,7 +2946,7 @@ fn a_write_in_a_do_block_or_callback_reaches_past_it() {
     assert_eq!(ret("m"), "Hopefully<Numeric>", "a callback may never run");
     for s in ["n", "o"] {
         let t = ret(s);
-        assert!(t.contains("String") && t.contains("Numeric"), "a jump in {s} leaves the loop around: {t}");
+        assert!(t.contains("'x'") && t.contains("Numeric"), "a jump in {s} leaves the loop around: {t}");
     }
 }
 

@@ -3,6 +3,7 @@
 
 use super::demand::Way;
 use super::*;
+use crate::cst::KnownText;
 
 impl<'a> Builder<'a> {
     /// Compute the right `WitnessPayload` shape for an expression node.
@@ -43,7 +44,7 @@ impl<'a> Builder<'a> {
                 // @_)` is the canonical args-with-defaults idiom.
                 crate::cst::PairItem::Spread(s) => {
                     self.emit_expr_witness(s);
-                    parts.push(HashPart::Spread(WitnessAttachment::Expr(node_to_span(s))));
+                    parts.push(HashPart::Spread { of: WitnessAttachment::Expr(node_to_span(s)), past: 0 });
                     continue;
                 }
                 crate::cst::PairItem::Dangling(_) => {
@@ -250,8 +251,9 @@ impl<'a> Builder<'a> {
         match node.kind_of() {
             // Closed-under-syntax — bake.
             // `a => 1` quotes `a`: the key is a string as `'a'` is.
-            Kind::StringLiteral | Kind::InterpolatedStringLiteral | Kind::AutoquotedBareword => {
-                Some(StatedType::string().into())
+            Kind::AutoquotedBareword => Some(StatedType::text(KnownText::word(node, self.source)?).into()),
+            Kind::StringLiteral | Kind::InterpolatedStringLiteral => {
+                Some(KnownText::quoted(node, self.source).map_or_else(StatedType::string, StatedType::text).into())
             }
             Kind::Number => Some(StatedType::number().into()),
             Kind::UndefExpression => Some(StatedType::null().into()),
@@ -326,7 +328,7 @@ impl<'a> Builder<'a> {
                 crate::cst::qw_word_spans(node, self.source, &mut words);
                 Some(
                     StatedType::tuple_of(
-                        words.iter().map(|_| StatedType::string()).collect(),
+                        words.into_iter().map(|(word, _)| Self::word_type(word)).collect(),
                         crate::model::file_analysis::ListForm::Values,
                     )
                     .into(),
@@ -457,36 +459,25 @@ impl<'a> Builder<'a> {
             // is what its dispatch answers (a `new` no class declares still
             // blesses into the class it dispatched on), never the build's.
             Kind::MethodCallExpression => {
-                // A named method, or a `$obj->$m` whose `$m` folded to one
-                // name: the call's ref carries its `Invoke`.
-                if let Some(&[idx]) = self.call_refs.get(&node.id()).map(Vec::as_slice) {
-                    return Some(WitnessPayload::Edge(WitnessAttachment::Expression(RefIdx(
-                        idx as u32,
-                    ))));
-                }
-                // `$obj->$cb(…)`: call whatever `$cb` holds, on `$obj`. One
-                // that names a method is read through the call's ref, which
-                // an outer call asking for its receiver comes before.
-                if let Some(cb) = crate::cst::dynamic_method_scalar(node) {
-                    let named = crate::cst::canonical_var_name(cb, self.source);
-                    if named.is_some_and(|m| self.resolve_constant_strings(&m, node).is_some()) {
-                        return None;
-                    }
-                    self.emit_expr_witness(cb);
+                // `$obj->$m(…)`: whatever `$m` holds, run on `$obj`.
+                if let Some(held) = crate::cst::dynamic_method_scalar(node) {
+                    self.emit_expr_witness(held);
                     let receiver = node.field(Field::Invocant).map(|inv| {
                         self.emit_invocant_witness(inv);
                         WitnessAttachment::Expr(node_to_span(inv))
                     });
                     let args = self.extract_call_args(node);
                     return Some(WitnessPayload::Invoke {
-                        callee: crate::model::witnesses::Callee::Value(WitnessAttachment::Expr(
-                            node_to_span(cb),
-                        )),
+                        callee: crate::model::witnesses::Callee::Held {
+                            method: WitnessAttachment::Expr(node_to_span(held)),
+                            writer: self.package_at_pos(node_to_span(node).start).map(Into::into),
+                        },
                         receiver,
                         args: Some(self.call_operands(&args)),
                         demand: self.call_demand(node),
                     });
                 }
+                // A named method: the call's ref carries its `Invoke`.
                 let idx = *self
                     .call_refs
                     .get(&node.id())?
@@ -1259,17 +1250,26 @@ impl<'a> Builder<'a> {
         out
     }
 
+    /// What a `qw` word is: the string it spells. A backslash may escape the
+    /// list's own delimiter, so a word holding one is only some string.
+    fn word_type(word: KnownText) -> StatedType {
+        match word.contains('\\') {
+            true => StatedType::string(),
+            false => StatedType::text(word),
+        }
+    }
+
     /// The span whose `Expr` witness holds a pair element's value. A node
     /// is witnessed by the walk; a `qw` word, which the walk never visits,
     /// is the string literal it is, witnessed here at the word's own span.
     pub(super) fn element_value_span(&mut self, elem: &crate::cst::Element<'a>) -> Span {
         use crate::model::witnesses::{Witness, WitnessAttachment, WitnessSource};
         let span = elem.span();
-        if matches!(elem, crate::cst::Element::Word { .. }) && !self.has_expression_witness(span) {
+        if let (crate::cst::Element::Word { text, .. }, false) = (elem, self.has_expression_witness(span)) {
             self.push_witness(Witness {
                 attachment: WitnessAttachment::Expr(span),
                 source: WitnessSource::Builder("expression".into()),
-                payload: StatedType::string().into(),
+                payload: Self::word_type(text.clone()).into(),
                 span,
             });
         }

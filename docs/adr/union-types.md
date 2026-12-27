@@ -177,6 +177,16 @@ kind at the cap and merge to `String` past it, and they print as one
 `String`. A string that names a class is taken in by that class and by its
 ancestors.
 
+A string literal, a `qw` word or a quoted key is the text it spells
+(`Value::Text`), so `$c ? 'x' : 'y'` is `'x'|'y'` and a class name in a string
+is that class to a call or a `bless`. `String` takes in every text. Texts
+count one by one at the cap and merge to `String` past it, as `RefTagOf`
+does, and a text of more than 64 bytes (`LONGEST_TEXT`) is `String` from the
+start: a long text names nothing and would ride in every value. An object does
+not take in the text of its own class, since a string and an object answer
+`ref` differently. An operator on a text (`.`, `lc`, `x`) gives `String`.
+Whether a value is a string is `is_string`, never a match on `String`.
+
 A class takes in another only where the order goes one way
 (`Ancestry::is_under`): two classes that inherit from each other stay two
 arms, or the join would keep whichever it met last.

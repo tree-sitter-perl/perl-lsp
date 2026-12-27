@@ -381,7 +381,7 @@ fn an_edit_of_the_argument_array_is_a_write_like_any_other() {
         ("shift; return &second", "1, 2, P->new", "P"),
         ("shift; return &second", "1, P->new", "Undef"),
         // A shift that runs once a pass, or on one path, takes its slot there.
-        ("my $r = 'a'; while (@_) { my $k = shift; $r = $k } return $r", "1, P->new", "Hopefully<Numeric|String|P>"),
+        ("my $r = 'a'; while (@_) { my $k = shift; $r = $k } return $r", "1, P->new", "Hopefully<Numeric|P|'a'>"),
         ("my $r; while (my $k = shift) { $r = $k } return $r", "1, P->new", "Maybe<Numeric|P>"),
         ("shift if rand > 0.5; return shift", "1, P->new", "Numeric|P"),
     ] {

@@ -229,6 +229,10 @@ pub enum Question {
     /// As `HoldsIf`, where one of the calls is enough: a value any of them
     /// writes.
     HoldsIfAny(super::listed::Calls),
+    /// `$obj->$m(…)` where `$m` is not known here (`Callee::Held`): the
+    /// first argument is what `$m` holds, and the call is of each method
+    /// that names once it is known.
+    Spelled { writer: Option<Box<str>> },
 }
 
 /// What an operation answers on each receiver it was dispatched on.
@@ -1586,7 +1590,7 @@ pub fn send_receivers<'f>(send: u32, frame: Option<(u32, &InferredType)>, fillin
                     true => met.into_values().for_each(|d| making.file_invocants(d, out)),
                     // a member is read off the object, never off a string naming its class
                     false if making.tag => {}
-                    false => out.extend(met),
+                    false => out.extend(met.into_iter().filter(|(_, t)| !t.is_text())),
                 }
             };
             take(&a.base, Reach::Itself, Making::default(), &mut out, &mut stack);

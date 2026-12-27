@@ -69,15 +69,16 @@ sub parse_option {
 }
 1;
 "#;
-    assert_eq!(shown(src, "$o", "$o->{style} = $1"), "{ style: Hopefully<String|…>, … }");
+    assert_eq!(shown(src, "$o", "$o->{style} = $1"), "{ style: Hopefully<'X'|…>, … }");
 }
 
 /// A loop entered with a value nothing types still has an entry, so what the
 /// body proves of the variable stays a hint beside it.
 #[test]
 fn a_loop_entered_with_an_untyped_value_keeps_what_its_body_shows() {
-    let src = r#"sub f {
-    my ($self, %opts) = @_;
+    let src = r#"our %opts;
+sub f {
+    my ($self) = @_;
     my $res = '';
     foreach my $name (sort $self->names()) {
         foreach my $dep (@deps) { }
@@ -90,7 +91,7 @@ fn a_loop_entered_with_an_untyped_value_keeps_what_its_body_shows() {
 }
 1;
 "#;
-    assert_eq!(shown(src, "%opts", "template_mode}) ."), "{ template_mode, … }|…");
+    assert_eq!(shown(src, "%opts", "template_mode}) ."), "{ template_mode: Hopefully<unknown>, … }|…");
 }
 
 /// A call handed an object and one of its parts may write either. What it
@@ -108,7 +109,7 @@ fn a_call_handed_an_object_and_its_part_does_not_make_the_part_the_object() {
 }
 1;
 "#;
-    assert_eq!(returned(src, "f"), "String|…");
+    assert_eq!(returned(src, "f"), "'x'|…");
 }
 
 /// A recursion goes by the name of the variable it is the value of, and
@@ -178,7 +179,7 @@ fn a_parent_constructor_blesses_into_the_class_either_arm_names() {
 #[test]
 fn a_part_stored_over_holds_the_value_stored() {
     for (stored, want) in [
-        ("$h->{l}[0]", InferredType::String),
+        ("$h->{l}[0]", InferredType::text("a")),
         ("$h->{l}[0] . 'x'", InferredType::String),
         ("scalar @{ $h->{l} }", InferredType::Numeric),
         ("1 + push @{ $h->{l} }, 'b'", InferredType::Numeric),
@@ -537,7 +538,7 @@ fn read_past_all_writes(classes: &str, n: usize, kinds: &[&str], closures: bool)
 /// would hold over 1,296 arms.
 #[test]
 fn a_sub_reads_every_value_that_many_subs_write() {
-    assert_eq!(read_past_all_writes("", 36, &["$x + 1", "'a'"], true), ("Numeric|String".into(), 171));
+    assert_eq!(read_past_all_writes("", 36, &["$x + 1", "'a'"], true), ("Numeric|'a'".into(), 171));
     assert_eq!(read_past_all_writes("", 36, &["Foo->new", "undef"], true), ("Maybe<Numeric|Foo>".into(), 172));
 }
 
@@ -551,8 +552,8 @@ fn bodies_that_share_the_writes_of_a_variable_read_all_of_them() {
     use crate::model::witnesses::{JoinRole, ReadPoint, WitnessAttachment};
     for (first, last, closures, want) in [
         ("$x + 1", "$x + 1", false, "Numeric"),
-        ("Foo->new", "'a'", false, "Numeric|String|Foo"),
-        ("Foo->new", "'a'", true, "Numeric|String|Foo"),
+        ("Foo->new", "'a'", false, "Numeric|Foo|'a'"),
+        ("Foo->new", "'a'", true, "Numeric|Foo|'a'"),
         ("undef", "Foo->new", false, "Maybe<Numeric|Foo>"),
         // A list that holds the variable holds whatever it held.
         ("[$x]", "unknown()", false, "μT1. Numeric|Sequence<T1, unknown…>|…"),
@@ -588,7 +589,7 @@ fn code_in_a_stored_value_reads_its_own_writes_and_the_store_comes_last() {
         let inner = read("$r", "$r; 's'");
         assert!(inner.as_deref().is_some_and(|t| t.starts_with("Sequence")), "{stored}: {inner:?}");
         let past = read("$z", "return");
-        assert!(past.as_deref().is_some_and(|t| t.contains("String") && !t.contains("Sequence")), "{stored}: {past:?}");
+        assert!(past.as_deref().is_some_and(|t| t.contains("'s'") && !t.contains("Sequence")), "{stored}: {past:?}");
     }
 }
 
@@ -618,11 +619,11 @@ fn each_of_several_loop_names_takes_its_own_places() {
 fn a_store_in_a_block_runs_after_the_construct_it_stores() {
     let written = "$x->{v} = do { $x->{v} = [1]; 's' }";
     for (body, want) in [
-        (format!("{written}; return $x->{{v}}"), "String"),
-        (format!("{{ {written} }} return $x->{{v}}"), "String"),
-        (format!("{{ {written}; }} return $x->{{v}}"), "String"),
-        (format!("if ($_[0]) {{ {written} }} return $x->{{v}}"), "Numeric|String"),
-        (format!("if ($_[0]) {{ {written}; 1 }} return $x->{{v}}"), "Numeric|String"),
+        (format!("{written}; return $x->{{v}}"), "'s'"),
+        (format!("{{ {written} }} return $x->{{v}}"), "'s'"),
+        (format!("{{ {written}; }} return $x->{{v}}"), "'s'"),
+        (format!("if ($_[0]) {{ {written} }} return $x->{{v}}"), "Numeric|'s'"),
+        (format!("if ($_[0]) {{ {written}; 1 }} return $x->{{v}}"), "Numeric|'s'"),
     ] {
         let fa = analyze(&format!("sub f {{ my $x = {{ v => 0 }}; {body} }}\n1;\n"));
         let got = fa.sub_return_type_at_arity_ctx("f", crate::model::witnesses::ArgCount::NoCall, None).map(|t| crate::model::file_analysis::format_inferred_type(&t));
@@ -778,9 +779,9 @@ fn a_reference_a_builtin_hands_on_holds_the_store() {
 #[test]
 fn a_list_assignment_stores_past_its_right_side() {
     let src = "my $h = { b => 'x' };\n($h->{b}, $h->{c}) = map { my $q = $h->{b}; $q; } 1, 2;\n1;\n";
-    assert_eq!(shown(src, "$q", "$q;"), "String");
+    assert_eq!(shown(src, "$q", "$q;"), "'x'");
     let src = "my $h = { b => 'x' };\n($h->{c}, $h->{b}) = (1, do { my $q = $h->{b}; $q; });\n1;\n";
-    assert_eq!(shown(src, "$q", "$q;"), "String");
+    assert_eq!(shown(src, "$q", "$q;"), "'x'");
     let src = "my $n = { a => 1 };\n($n->{t}, my $x) = ($n, 1);\nmy $m = $n->{t}{t}{a};\n$m;\n";
     assert_eq!(shown(src, "$m", "$m;"), "Numeric|…");
 }

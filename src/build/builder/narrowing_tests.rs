@@ -451,7 +451,7 @@ fn a_write_after_a_test_ends_what_it_proved() {
 #[test]
 fn an_arm_starts_from_the_way_its_test_went() {
     let leaf = InferredType::ClassName(ObjectOf::exactly("Leaf"));
-    let (string, maybe) = (InferredType::String, InferredType::Optional(Box::new(InferredType::String)));
+    let (string, maybe) = (InferredType::text("s"), InferredType::Optional(Box::new(InferredType::text("s"))));
     let read = |body: &str| {
         let src = format!(
             "package Leaf;\nsub new {{ bless {{}}, shift }}\npackage P;\nsub ok {{ return $_[0] }}\nsub f {{\n    my ($h) = @_;\n    my $x;\n    $x = 's' if $h;\n    {body}\n}}"
@@ -919,7 +919,7 @@ fn a_rebind_in_one_arm_leaves_the_later_arms_their_fact() {
     let fa = build_fa(
         "package P;\nsub f {\n    my ($x, $c) = @_;\n    if (defined $x) {\n        $x = 1;\n    } elsif ($c) {\n        $x = 'a';\n        my $b = $x;\n    } else {\n        my $z = $x;\n    }\n}",
     );
-    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(7, 16)), Some(InferredType::String), "rebound in this arm");
+    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(7, 16)), Some(InferredType::text("a")), "rebound in this arm");
     assert_eq!(fa.inferred_type_via_bag("$x", Point::new(9, 16)), Some(InferredType::Undef), "neither write ran");
 }
 
@@ -1366,7 +1366,7 @@ fn a_write_inside_a_loop_body_widens_the_read_after_it() {
 #[test]
 fn a_typed_write_in_a_block_types_the_block_and_widens_what_follows() {
     // Inside the block, after the write, the value IS the RHS. Past the
-    // `if` it is either: the join of the arm's Foo and the bypass's String.
+    // `if` it is either: the join of the arm's Foo and the bypass's 'str'.
     let fa = build_fa(
         "package P;\nsub m {\n  my $x = 'str';\n  if (c()) {\n    $x = Foo->new;\n    my $i = $x;\n  }\n  my $o = $x;\n}\n1;\n",
     );
@@ -1378,10 +1378,10 @@ fn a_typed_write_in_a_block_types_the_block_and_widens_what_follows() {
     assert_eq!(
         fa.inferred_type_via_bag("$x", Point::new(7, 11)),
         crate::model::file_analysis::join_all(
-            &[InferredType::ClassName(ObjectOf::exactly("Foo")), InferredType::String],
+            &[InferredType::ClassName(ObjectOf::exactly("Foo")), InferredType::text("str")],
             &crate::model::file_analysis::Unordered,
         ),
-        "a read past the `if` is the old String or the arm's Foo",
+        "a read past the `if` is the old 'str' or the arm's Foo",
     );
 }
 
@@ -1417,7 +1417,7 @@ fn a_shadowed_rebind_neither_erases_the_outer_belief_nor_borrows_it() {
     let fa = build_fa(
         "package P;\nsub m {\n    my $x = 'str';\n    my $c = sub {\n        my $x = 42;\n        $x = unknown_fn();\n        my $i = $x;\n    };\n    my $o = $x;\n}\n1;\n",
     );
-    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(8, 13)), Some(InferredType::String), "outer untouched");
+    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(8, 13)), Some(InferredType::text("str")), "outer untouched");
     assert_eq!(fa.inferred_type_via_bag("$x", Point::new(6, 17)), Some(InferredType::Unknown), "inner stops on Unknown");
 }
 
@@ -1426,7 +1426,7 @@ fn a_later_plain_write_retires_an_earlier_class_identity() {
     // The class axis used to answer ahead of the plain axis with no
     // temporal order between them, so this read Foo after the rebind.
     let fa = build_fa("package P;\nsub m {\n  my $x = Foo->new;\n  $x = 'str';\n  my $o = $x;\n}\n1;\n");
-    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(4, 11)), Some(InferredType::String));
+    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(4, 11)), Some(InferredType::text("str")));
     let fa = build_fa("package P;\nsub m {\n  my $x = Foo->new;\n  $x = unknown_fn();\n  my $o = $x;\n}\n1;\n");
     assert_eq!(fa.inferred_type_via_bag("$x", Point::new(4, 11)), Some(InferredType::Unknown));
     // Identity-over-rep is untouched: a deref reveals representation, not a
@@ -1490,7 +1490,7 @@ fn a_redeclaration_is_a_fresh_binding() {
     // new one's value, and an untypable one is absence, as for any first
     // binding.
     let fa = build_fa("package P;\nsub m {\n  my $x = Foo->new;\n  my $x = 'str';\n  my $o = $x;\n}\n1;\n");
-    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(4, 11)), Some(InferredType::String));
+    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(4, 11)), Some(InferredType::text("str")));
     let fa = build_fa("package P;\nsub m {\n  my $x = Foo->new;\n  my $x = unknown_fn();\n  my $o = $x;\n}\n1;\n");
     assert_eq!(fa.inferred_type_via_bag("$x", Point::new(4, 11)), None);
 }
@@ -1665,7 +1665,7 @@ fn the_untaken_path_carries_what_the_test_proves() {
 #[test]
 fn a_leaving_arm_is_no_arm_of_the_join() {
     let fa = build_fa("sub f {\nmy ($c) = @_;\nmy $x = 1;\nif ($c) { $x = 'a' } else { return }\nreturn $x;\n}\n");
-    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(4, 7)), Some(InferredType::String));
+    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(4, 7)), Some(InferredType::text("a")));
     let fa = build_fa("sub f {\nmy ($c) = @_;\nmy $x = 1;\nif ($c) { $x = 'a' } elsif ($x) { die 'x' }\nreturn $x;\n}\n");
     let x = fa.inferred_type_via_bag("$x", Point::new(4, 7));
     assert!(matches!(&x, Some(InferredType::Union(u)) if u.len() == 2), "the implicit else still comes out: {x:?}");
@@ -1788,7 +1788,7 @@ fn a_closure_write_joins_the_outer_value() {
     let t = fa_type_at(src, "$x", Point::new(5, 13));
     assert!(matches!(t, Some(InferredType::Union(_))), "{t:?}");
     // Before the closure is made nothing can have run it.
-    assert_eq!(fa_type_at(src, "$x", Point::new(3, 4)), Some(InferredType::String));
+    assert_eq!(fa_type_at(src, "$x", Point::new(3, 4)), Some(InferredType::text("a")));
 }
 
 /// Inside the body its own writes stand in order.
@@ -2020,7 +2020,7 @@ fn assert_valid_narrows_the_rest_of_the_block() {
 #[test]
 fn a_join_with_an_untyped_path_keeps_the_typed_one_open() {
     let src = "package P;\nsub f {\n    my ($s) = @_;\n    my $x = 'a';\n    if ($s) {\n        $x = $s->read;\n    }\n    $x;\n}";
-    assert_eq!(fa_type_at(src, "$x", Point::new(7, 4)), Some(InferredType::Open(Box::new(InferredType::String))));
+    assert_eq!(fa_type_at(src, "$x", Point::new(7, 4)), Some(InferredType::Open(Box::new(InferredType::text("a")))));
 }
 
 #[test]

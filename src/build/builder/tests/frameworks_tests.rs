@@ -380,7 +380,7 @@ has app;               # no default; getter has no return type
     // The object alone → getter returns its scalar accessor type.
     assert_eq!(
         fa.sub_return_type_at_arity("level", Some(1)),
-        Some(InferredType::Open(Box::new(InferredType::String))),
+        Some(InferredType::Open(Box::new(InferredType::text("info")))),
         "Mojo::Base getter on the object alone returns the default-value type"
     );
 
@@ -1019,7 +1019,7 @@ has flavor => sub { [1, 2, 3] };
 
     assert_eq!(
         fa.find_method_return_type("Sweet", "flavor", None, Some(0)),
-        Some(InferredType::Open(Box::new(InferredType::String))),
+        Some(InferredType::Open(Box::new(InferredType::text("caramel")))),
         "Sweet::flavor getter returns String (from 'caramel' default), \
          not Sour's ArrayRef"
     );
@@ -1061,7 +1061,7 @@ our @ISA = ('A', 'B');
     // C->m must resolve to A's String — A is first in @ISA.
     assert_eq!(
         fa.find_method_return_type("C", "m", None, None),
-        Some(InferredType::String),
+        Some(InferredType::text("a")),
         "C->m must walk @ISA left-to-right and pick A::m, not B::m"
     );
 }
@@ -1098,7 +1098,7 @@ has name => 'default';
     let rt = fa.find_method_return_type("App", "name", None, Some(0));
     assert_eq!(
         rt,
-        Some(InferredType::Open(Box::new(InferredType::String))),
+        Some(InferredType::Open(Box::new(InferredType::text("default")))),
         "string default → String getter"
     );
 }

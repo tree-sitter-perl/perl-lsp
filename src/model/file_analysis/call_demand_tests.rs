@@ -44,14 +44,14 @@ my $w = W->new;
 #[test]
 fn a_wantarray_choice_answers_each_demand() {
     let src = format!("{W}my $s = $w->pick;\nmy ($l) = $w->pick;\n1;\n");
-    assert_eq!(type_after(&src, "my $s", "$s"), Some(InferredType::String));
+    assert_eq!(type_after(&src, "my $s", "$s"), Some(InferredType::text("one")));
     assert_eq!(type_after(&src, "my ($l)", "$l"), Some(InferredType::ClassName(ObjectOf::exactly("W"))));
 }
 
 #[test]
 fn an_early_return_under_a_demand_test_leaves_the_rest_the_other_demand() {
     let src = format!("{W}my $s = $w->early;\nmy ($l) = $w->early;\n1;\n");
-    assert_eq!(type_after(&src, "my $s", "$s"), Some(InferredType::String));
+    assert_eq!(type_after(&src, "my $s", "$s"), Some(InferredType::text("one")));
     assert_eq!(type_after(&src, "my ($l)", "$l"), Some(InferredType::ClassName(ObjectOf::exactly("W"))));
 }
 
@@ -59,7 +59,7 @@ fn an_early_return_under_a_demand_test_leaves_the_rest_the_other_demand() {
 fn a_tail_call_forwards_its_callers_demand() {
     for verb in ["tail_pick", "fwd"] {
         let src = format!("{W}my $s = $w->{verb};\nmy ($l) = $w->{verb};\n1;\n");
-        assert_eq!(type_after(&src, "my $s", "$s"), Some(InferredType::String), "{verb} scalar");
+        assert_eq!(type_after(&src, "my $s", "$s"), Some(InferredType::text("one")), "{verb} scalar");
         assert_eq!(type_after(&src, "my ($l)", "$l"), Some(InferredType::ClassName(ObjectOf::exactly("W"))), "{verb} list");
     }
 }
@@ -74,7 +74,7 @@ fn an_array_returned_to_one_value_is_its_count() {
 #[test]
 fn a_list_returned_to_one_value_is_its_last() {
     let src = format!("{W}my $x = $w->pair;\nmy ($p) = $w->pair;\n1;\n");
-    assert_eq!(type_after(&src, "my $x", "$x"), Some(InferredType::String));
+    assert_eq!(type_after(&src, "my $x", "$x"), Some(InferredType::text("last")));
     assert_eq!(type_after(&src, "my ($p)", "$p"), Some(InferredType::ClassName(ObjectOf::exactly("W"))));
 }
 
@@ -111,10 +111,10 @@ my $s = W::maybe($u);
 ";
     let render = |t: Option<InferredType>| t.map(|t| format_type_shape(&t));
     // `return;` is the empty list where a list is asked, so `@none` may be empty.
-    assert_eq!(render(type_after(src, "my @none", "@none")), Some("Sequence<>|Sequence<String>".into()));
+    assert_eq!(render(type_after(src, "my @none", "@none")), Some("Sequence<>|Sequence<'x'>".into()));
     // `return undef` is still one value.
     assert!(matches!(type_after(src, "my @one", "@one"), Some(InferredType::Sequence(s)) if s.is_exact() && s.slots().len() == 1));
     // Where one value is asked, both read as undef.
-    assert_eq!(render(type_after(src, "my $s", "$s")), Some("Maybe<String>".into()));
+    assert_eq!(render(type_after(src, "my $s", "$s")), Some("Maybe<'x'>".into()));
 }
 

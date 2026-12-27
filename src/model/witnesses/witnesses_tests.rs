@@ -892,13 +892,13 @@ fn folds_that_could_read_a_map_answer_as_written() {
     let named = |rows: &[(&str, &str)]| rows.iter().map(|(n, t)| (n.to_string(), t.to_string())).collect::<Vec<_>>();
     assert_eq!(
         returns("package B;\nsub pick { my $c = shift;\n  if ($c) { return 'x' } else { return 'y' }\n}\nsub num { return 1 + 1 }\n1;\n"),
-        named(&[("num", "Numeric"), ("pick", "String")])
+        named(&[("num", "Numeric"), ("pick", "'x'|'y'")])
     );
     assert_eq!(
         returns("package P;\nsub make { my $c = shift; return bless {}, $c }\npackage C;\nour @ISA = ('P');\nsub run { my $s = shift; return $s->make }\n1;\n"),
         named(&[("make", "P"), ("run", "C")])
     );
-    assert_eq!(returns("package H;\nsub cfg { return { host => 'h', port => 1 } }\n1;\n"), named(&[("cfg", "{ host: String, port: Numeric }")]));
+    assert_eq!(returns("package H;\nsub cfg { return { host => 'h', port => 1 } }\n1;\n"), named(&[("cfg", "{ host: 'h', port: Numeric }")]));
 }
 
 /// `WitnessAttachment` is a PLUGIN-FACING serde contract: Rhai manifests
@@ -1299,6 +1299,19 @@ fn call_args_bind_to_the_callee_the_call_reaches_and_no_other() {
     assert!(CallArgs::default().entering(&bag, SymbolId(1), true).is_none());
     // A call passing nothing, with no receiver, leaves no frame to key.
     assert_eq!(CallArgs::passed(Vec::new(), crate::model::witnesses::ArgCount::NoCall).entering(&bag, SymbolId(1), false), Some(CallArgs::default()));
+}
+
+/// What a class's member holds is asked without what the asker's call passed;
+/// what its method returns is asked with it.
+#[test]
+fn a_member_is_asked_for_without_its_askers_arguments() {
+    let bag = WitnessBag::new();
+    let on_the_way = CallArgs::passed(vec![InferredType::ClassName("Cart".into())], crate::model::witnesses::ArgCount::Exactly(1));
+    let holds = WitnessAttachment::holds_of("Box", crate::model::file_analysis::NamespaceId::default(), "k");
+    let returns = WitnessAttachment::returns_of("Box", "k");
+    let asked_with = |att: &WitnessAttachment, args: &CallArgs| ReducerQuery::new(att, None).with_args(args.clone()).leaving_call(&bag).map(|q| q.args().clone());
+    assert_eq!(asked_with(&holds, &on_the_way), Some(CallArgs::default()));
+    assert_eq!(asked_with(&returns, &on_the_way), None);
 }
 
 #[test]
