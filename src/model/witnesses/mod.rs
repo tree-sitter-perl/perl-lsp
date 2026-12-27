@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 
 use crate::model::file_analysis::{
+    PluginCode,
     HashKeyOwner, InferredType, ParametricType, Scope, ScopeId, Span, SymbolId,
 };
 
@@ -70,6 +71,8 @@ pub struct WitnessBag {
     /// The source its facts were read from, which its values' file-local
     /// names are named in (`Local`). `None` for a bag read from none.
     source: Option<SourceMark>,
+    /// The code `WitnessPayload::Code` names the texts of.
+    code: PluginCode,
     #[serde(skip)]
     index: BagMap<WitnessAttachment, Vec<usize>>,
     /// Every scope a variable name has witnesses on: the one variable's
@@ -605,11 +608,14 @@ impl<'de> Deserialize<'de> for WitnessBag {
         struct WitnessBagOnDisk {
             witnesses: Vec<Witness>,
             source: Option<SourceMark>,
+            code: PluginCode,
         }
-        let on_disk = WitnessBagOnDisk::deserialize(deserializer)?;
+        let mut on_disk = WitnessBagOnDisk::deserialize(deserializer)?;
+        on_disk.code.after_deserialize();
         let mut bag = WitnessBag {
             witnesses: on_disk.witnesses,
             source: on_disk.source,
+            code: on_disk.code,
             index: Default::default(),
             var_scopes: Default::default(),
             spans: Default::default(),
@@ -663,6 +669,15 @@ impl WitnessBag {
         }
     }
 
+    /// This bag, its witnesses naming the texts of `code`.
+    pub(crate) fn with_code(self, code: PluginCode) -> Self {
+        WitnessBag { code, ..self }
+    }
+
+    pub fn code(&self) -> &PluginCode {
+        &self.code
+    }
+
     /// Rough resident-byte estimate `(witness_vec, rebuilt_index)` for the
     /// memory-composition probe (`docs/adr/memory-slice-2-lru.md`). Flat
     /// `size_of` of each element's inline footprint plus the `Vec`/`HashMap`
@@ -698,7 +713,7 @@ impl WitnessBag {
                 idx_bytes += v.capacity() * std::mem::size_of::<usize>();
             }
         }
-        (vec_bytes, idx_bytes)
+        (vec_bytes + self.code.heap_bytes(), idx_bytes)
     }
 
     /// Name the bag by its file and content, now that whoever was writing it
@@ -715,6 +730,21 @@ impl WitnessBag {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         (file, sealed, added, self.witnesses.is_empty()).hash(&mut h);
         self.id = BagId::Settled(h.finish());
+        self.code.settle_beside(self.id);
+    }
+
+    /// Name the bag of code that stands in the file of `about`: what it
+    /// answers reads that file, so it is another bag beside each.
+    pub(crate) fn settle_beside(&mut self, about: BagId) {
+        use std::hash::{Hash, Hasher};
+        self.id = match about {
+            BagId::Unnamed => BagId::Unnamed,
+            named => {
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                ("beside", named).hash(&mut h);
+                BagId::Settled(h.finish())
+            }
+        };
     }
 
     /// The empty bag the stored row `key` of `file` is answered over.

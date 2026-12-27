@@ -123,6 +123,59 @@ impl<K: Kinds> Stated<K> {
         }
     }
 
+    /// These keys, a [`Self::maybe_absent`] one perhaps missing, then (with
+    /// `rest`) any other key of that value.
+    pub fn shape_of(keys: Vec<(String, Self)>, rest: Option<(Self, Self)>, form: ListForm) -> Self {
+        let keys = keys.into_iter().map(|(k, v)| (k, v.0)).collect();
+        Stated(Value::shape_of(keys, rest.map(|(k, v)| (k.0, v.0)), form))
+    }
+
+    /// This, or the null value.
+    pub fn maybe_undef(self) -> Self {
+        Stated(match self.0 {
+            t @ Value::Optional(_) => t,
+            Value::Hopefully(inner) => Value::Optional(inner),
+            t => Value::Optional(Box::new(t)),
+        })
+    }
+
+    /// What a slot holds that may be missing, which null in it is not.
+    pub fn maybe_absent(self) -> Self {
+        Stated(Value::hoped(self.0))
+    }
+
+    /// A container as its values: where a list is read it gives its
+    /// elements, not one reference. `None` for a type that is no container.
+    pub fn as_values(self) -> Option<Self> {
+        Some(Stated(match self.0 {
+            Value::Sequence(mut s) => {
+                s.form = ListForm::Values;
+                Value::Sequence(s)
+            }
+            Value::HashWithKeys { keys, rest, .. } => Value::HashWithKeys { keys, rest, form: ListForm::Values },
+            Value::ArrayRef => Value::list_of(Value::Unknown, ListForm::Values),
+            Value::HashRef => Value::map_of(Value::String, Value::Unknown, ListForm::Values),
+            _ => return None,
+        }))
+    }
+
+    /// The key and the value of every pair a list of pairs gives, where it
+    /// names none.
+    pub fn values_of_pairs(&self) -> Option<(Self, Self)> {
+        match &self.0 {
+            Value::HashWithKeys { rest: Some(r), form: ListForm::Values, .. } => {
+                Some((Stated(r.key.open().into_owned()), Stated(r.value.open().into_owned())))
+            }
+            _ => None,
+        }
+    }
+
+    /// The object that checks a value against `inner`; `None` for one whose
+    /// constraint names nothing a type says.
+    pub fn constraint(inner: Option<Self>) -> Self {
+        Stated(Value::TypeConstraintOf(inner.map(|t| Box::new(t.0))))
+    }
+
     /// The generic class `base` over `args`.
     pub fn generic(base: impl Into<String>, args: Vec<Self>) -> Self {
         let args = args.into_iter().map(|a| a.0).collect();

@@ -397,7 +397,7 @@ fn sub_exporter_member_refs_local_subs() {
             .filter(|r| {
                 r.target_name == name
                     && matches!(&r.kind, RefKind::FunctionCall)
-                    && r.resolved_package() == Some("My::Exp")
+                    && fa.call_package(r, None).as_deref() == Some("My::Exp")
             })
             .count()
     };
@@ -454,7 +454,7 @@ fn sub_exporter_member_goto_def_and_references() {
             kind: TargetKind::Sub {
                 package: Some("My::Exp".to_string()),
             },
-            method_classes: Default::default(), scope: crate::index::resolve::OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), bare_constant: false, member_kind: None,
+            method_classes: Default::default(), scope: crate::index::resolve::OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), main_of: None, bare_constant: false, member_kind: None,
         },
         RoleMask::EDITABLE,
     );
@@ -836,6 +836,35 @@ has 'secret' => (is => 'bare', predicate => 'has_secret');
 }
 
 #[test]
+fn a_delegated_method_returns_what_the_remote_one_does() {
+    let fa = build_fa("
+package Line; sub new { bless {}, shift }
+package Log; sub new { bless {}, shift } sub write { Line->new }
+package Foo;
+use Moose;
+use Types::Standard qw(InstanceOf Maybe ArrayRef);
+has log => (is => 'ro', isa => InstanceOf['Log'], handles => { put => 'write' });
+has maybe => (is => 'ro', isa => Maybe[InstanceOf['Log']], handles => { try_put => 'write' });
+has names => (traits => ['Array'], is => 'bare', isa => ArrayRef, handles => { names => 'elements' });
+has rows => (traits => ['Array'], is => 'ro', isa => ArrayRef, handles => { all_rows => 'elements' });
+package main;
+my $foo = Foo->new;
+my $line = $foo->put;
+my $tried = $foo->try_put;
+my $names = $foo->names;
+my $rows = $foo->all_rows;
+1;
+");
+    let holds = |var| fa.variable_type_whole(var, crate::model::witnesses::ReadPoint::position(Point::new(16, 0)), None);
+    let line = Some(InferredType::ClassName("Line".into()));
+    assert_eq!(holds("$line"), line);
+    assert_eq!(holds("$tried"), line);
+    // `traits` gives a plain list methods the engine doesn't know.
+    assert_eq!(holds("$names"), None);
+    assert_eq!(holds("$rows"), None);
+}
+
+#[test]
 fn test_moo_has_handles_hashref() {
     let fa = build_fa(
         "
@@ -1087,7 +1116,7 @@ sub go {
             fa.refs().iter().any(|r| {
                 r.target_name == n
                     && fa.is_function_call(r, None)
-                    && r.resolved_package() == Some("Foo")
+                    && fa.call_package(r, None).as_deref() == Some("Foo")
             }),
             "usage of plain/fat-comma constant `{n}` must get a FunctionCall ref; refs: {:?}",
             fa.refs().iter().filter(|r| r.target_name == n).collect::<Vec<_>>(),
@@ -1104,7 +1133,7 @@ sub go {
                 names: crate::model::conventions::PERL_SPELLINGS,
                 name: name.to_string(),
                 kind: TargetKind::Sub { package: Some("Foo".to_string()) },
-                method_classes: Default::default(), scope: crate::index::resolve::OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), bare_constant: false, member_kind: None,
+                method_classes: Default::default(), scope: crate::index::resolve::OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), main_of: None, bare_constant: false, member_kind: None,
             },
             RoleMask::EDITABLE,
         );
@@ -1226,7 +1255,7 @@ sub go {
             fa.refs().iter().any(|r| {
                 r.target_name == n
                     && fa.is_function_call(r, None)
-                    && r.resolved_package() == Some("Foo")
+                    && fa.call_package(r, None).as_deref() == Some("Foo")
             }),
             "usage of `{n}` must get a FunctionCall ref to its def; refs for {n}: {:?}",
             fa.refs().iter().filter(|r| r.target_name == n).collect::<Vec<_>>(),
@@ -1266,7 +1295,7 @@ sub go {
                 names: crate::model::conventions::PERL_SPELLINGS,
                 name: name.to_string(),
                 kind: TargetKind::Sub { package: Some("Foo".to_string()) },
-                method_classes: Default::default(), scope: crate::index::resolve::OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), bare_constant: false, member_kind: None,
+                method_classes: Default::default(), scope: crate::index::resolve::OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), main_of: None, bare_constant: false, member_kind: None,
             },
             RoleMask::EDITABLE,
         );

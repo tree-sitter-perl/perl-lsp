@@ -1060,14 +1060,6 @@ sub get_config { return { host => 'h', port => 1 }; }
     );
 }
 
-/// Enrichment's imported-name scan is NEED-driven (call-bindings-keyed):
-/// an imported sub the file never calls contributes nothing to enrichment
-/// — and must not COST anything either. This pins both halves against a
-/// producer exporting a called sub and a never-called one:
-/// the called binding still gets its TC + owner stamp and its hash-key
-/// completion, while the never-called import leaves zero artifacts (no TC,
-/// no owner stamp — there is no receiver variable a completion or rename
-/// could even start from, so nothing user-visible can depend on scanning it).
 /// A delta enrichment adds sits after the build's in the bag, whatever its
 /// line: the shapes a read folds are in source order, so the closed shape
 /// an imported value retypes at line 3 does not outrank the shape the
@@ -3007,7 +2999,7 @@ fn loader_config_types_register_conf_cross_file() {
         let tree = parser.parse(app_src, None).unwrap();
         let fa = crate::build::builder::build(&tree, app_src.as_bytes());
         assert!(
-            fa.plugin.loads.iter().any(|f| f.name == "GenericCoApp" && f.config_span.is_some()),
+            fa.plugin.loads.iter().any(|f| f.name == "GenericCoApp" && f.config.is_some()),
             "the lite plugin arm should record the loader fact: {:?}",
             fa.plugin.loads,
         );
@@ -3037,7 +3029,7 @@ fn loader_config_types_register_conf_cross_file() {
     let mut fa = crate::build::builder::build(&tree, plugin_src.as_bytes());
     assert!(
         !fa.loader_config_params.is_empty(),
-        "the param_types from_loader_config rule should mint a marker",
+        "the load verb's config_to should mint a marker",
     );
     fa.enrich_imported_types_with_keys(Some(&idx));
 
@@ -4310,8 +4302,14 @@ fn a_scope_asks_its_index_for_facts_the_same_whoever_asks() {
     struct Holds;
     impl CrossFileLookup for Holds {
         crate::model::file_analysis::lookup_defaults!(
+        declaring_files,
+        files_computing_subs,
+        project_file_at,
+        exports_of,
+        program_of,
+        imported_elsewhere,
             identity, ancestry_identity, resolution_epoch, callable_ends, callable_never_completes, member_ends, get_cached_scoped,
-            def_candidates, leaf_def_candidates, module_member_target, visible_def_candidates,
+            def_candidates, def_candidates_split, leaf_def_candidates, module_member_target, visible_def_candidates,
             visible_def_candidates_widening, candidate_defining_sub,
             candidate_defining_sub_in_package, bag_present, enriched_present, serves_enriched,
             whole_present, symbols_present, sweep_consult_answer, remember_sweep_consult,
@@ -4375,7 +4373,7 @@ fn a_scope_asks_its_index_for_facts_the_same_whoever_asks() {
         fn direct_children_of(&self, _c: &str) -> Vec<String> {
             Vec::new()
         }
-        fn for_each_loader_shape(&self, _f: &mut dyn FnMut(&str, &InferredType)) {}
+        fn for_each_loader_shape(&self, _f: &mut dyn FnMut(&str, &ConfigSlot, &InferredType)) {}
     }
     let fa = build_fa_from_source("package Shop::Order;\nsub total { $_[0]->{cart}->total }\n");
     let scope = ScopedLookup::for_origin(&Holds, &fa, None, PackVisibility::Host);

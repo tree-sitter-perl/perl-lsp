@@ -17,6 +17,7 @@ impl ModuleIndex {
                 "enriched-overlay".into(),
             ),
             enrichment_key_memo: Arc::new(DashMap::new()),
+            exports_memo: Arc::new(DashMap::new()),
             key_shares: Arc::new(DashMap::new()),
             ref_rows_opener: std::sync::RwLock::new(None),
             ref_rows_conn: crate::index::module_cache::RetainedReader::new(),
@@ -246,14 +247,35 @@ impl ModuleIndex {
             held.filter(|h| self.core.placed_now(&h.path, module_name))
         };
         let found = read();
-        if found.is_some() || acquire == Acquire::Held {
+        if acquire == Acquire::Held || (found.is_some() && !self.owes_landing(module_name)) {
             return found;
         }
         if self.await_answer(module_name) {
             return read();
         }
         self.note_pending(module_name);
-        None
+        found
+    }
+
+    /// Whether `name` is held only by project files that reopen its package
+    /// while the map places it at a file the tier has not answered for: what
+    /// is held is part of the answer, so a read still asks. Cheap for a name
+    /// the map places nowhere (`main`), which it remembers.
+    pub(super) fn owes_landing(&self, name: &str) -> bool {
+        self.core.queue.served.load(std::sync::atomic::Ordering::Acquire)
+            && self.core.project_reopens(name).is_some()
+            && self.core.places(name)
+            && !self.core.asked_now(&crate::build::dependency_map::Ask::Name(name.to_string()))
+    }
+
+    /// Whether `name` was looked for everywhere a load would and is nowhere:
+    /// not while the ask is still open, and not where nobody could say where
+    /// installed modules are (`DependencyMap::without_installed`).
+    pub fn is_not_installed(&self, name: &str) -> bool {
+        use crate::build::dependency_map::Ask;
+        let (map, map_gen) = self.core.current_map();
+        let answer = self.core.asked.get(&Ask::Name(name.to_string())).map(|e| *e);
+        map.sees_installed() && matches!(answer, Some((at, Outcome::Miss)) if at == map_gen)
     }
 
     /// Readers of this index wait in place for what they miss: a one-shot
@@ -497,12 +519,18 @@ impl ModuleIndex {
         name: &str,
     ) -> Option<Arc<CachedModule>> {
         use std::ops::ControlFlow;
+        // `main` is no module: nothing imports from it or re-exports it, and
+        // which files' `main` the asker shares is the asker's scope to say
+        // (`CrossFileLookup::declaring_files`).
+        if entry == crate::model::conventions::PERL_ROOT_PACKAGE {
+            return None;
+        }
         let mut found = None;
         self.for_each_reexport_module(std::iter::once(entry.to_string()), |cached| {
             use crate::model::file_analysis::CrossFileLookup;
-            // A name every package shares (`main`) has hundreds of
-            // candidates, and rehydrating each to ask evicts the LRU's
-            // working set: the rows rule a file out without a decode.
+            // A name many files register under has many candidates, and
+            // rehydrating each to ask evicts the LRU's working set: the
+            // rows rule a file out without a decode.
             if !self.candidate_may_name(cached, name) {
                 crate::util::ghost_stats::count("defining.candidate_prefiltered");
                 return ControlFlow::Continue(());

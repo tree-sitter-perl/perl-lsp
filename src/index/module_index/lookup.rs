@@ -6,7 +6,7 @@ use super::*;
 
 impl ModuleIndex {
     /// Every cached module that declares at least one `PluginNamespace`
-    /// whose `bridges` list includes `Bridge::Class(class_name)`.
+    /// whose `bridges` list includes `Home::Class(class_name)`.
     /// Callers then pull the namespace's entities from the module's
     /// `FileAnalysis` and iterate. Explicit bridges rather than
     /// symbol-package inference.
@@ -140,7 +140,7 @@ impl ModuleIndex {
     }
 
     /// Run a closure on every `Symbol` reachable from `class_name`
-    /// through a plugin bridge. The namespace-wide `Bridge::Class(X)`
+    /// through a plugin bridge. The namespace-wide `Home::Class(X)`
     /// identifies which namespaces to walk; per-entity `package`
     /// narrows to "this entity is bound on class X specifically".
     /// Lets one namespace span multiple classes (Mojo helpers on
@@ -412,6 +412,17 @@ impl ModuleIndex {
             return Vec::new();
         }
         fa.shown_gated_symbols(&self.view_verdicts_of(cached))
+    }
+}
+
+impl ModuleIndex {
+    /// The files whose loads the load graph is over.
+    pub(super) fn is_project_file(&self, path: &crate::util::canonical_path::CanonicalPath) -> bool {
+        self.core.records.role_of(path) == Some(crate::model::file_analysis::FileRole::Workspace)
+    }
+
+    pub(super) fn load_roots(&self) -> load_graph::LoadRoots {
+        load_graph::LoadRoots { workspace: self.workspace_root_path(), search: self.search_roots() }
     }
 }
 
@@ -742,20 +753,87 @@ impl CrossFileLookup for ModuleIndex {
     }
 
     fn def_candidates(&self, name: &str, acquire: Acquire) -> Vec<Arc<CachedModule>> {
+        let (mut alternatives, additions) = self.def_candidates_split(name, acquire);
+        alternatives.extend(additions);
+        alternatives
+    }
+
+    fn exports_of(&self, module: &str) -> Option<Arc<crate::model::file_analysis::ModuleExports>> {
+        self.exports_memoized(module)
+    }
+
+    fn declaring_files(&self, package: &str, name: &str) -> Vec<Arc<CachedModule>> {
+        let mut out = Vec::new();
+        for path in self.core.edges.declaring(package, name) {
+            let path = crate::util::canonical_path::CanonicalPath::from_stored(path);
+            if let Some(file) = self.core.all_files.get(&path).map(|f| f.clone()) {
+                out.push(file);
+            }
+        }
+        out
+    }
+
+    fn files_computing_subs(&self, package: &str) -> Vec<Arc<CachedModule>> {
+        let graph = self.core.all_files.graph(|p| self.is_project_file(p), &self.load_roots());
+        let project = graph.computing_subs(package).filter_map(|path| self.core.all_files.get(path).map(|f| Arc::clone(&f)));
+        let installed = self.def_candidates(package, Acquire::Held).into_iter().filter(|f| {
+            !self.is_project_file(&f.path) && f.analysis.computed_subs.iter().any(|s| s.fills() == package)
+        });
+        project.chain(installed).collect()
+    }
+
+    fn project_file_at(&self, module: &str) -> bool {
+        self.core.all_files.graph(|p| self.is_project_file(p), &self.load_roots()).holds_module(module)
+    }
+
+    fn imported_elsewhere(&self, package: &str, name: &str) -> Option<crate::model::file_analysis::SharedImport> {
+        // Which files share a `main` is a program's to say.
+        if package == crate::model::conventions::PERL_ROOT_PACKAGE {
+            return None;
+        }
+        let graph = self.core.all_files.graph(|p| self.is_project_file(p), &self.load_roots());
+        graph
+            .brought_to(package, name, self, |_| true)
+            .or_else(|| crate::model::file_analysis::imported_by_installed(self, package, name))
+    }
+    fn program_of(
+        &self,
+        origin: &FileAnalysis,
+        path: &crate::util::canonical_path::CanonicalPath,
+    ) -> Option<Arc<dyn crate::model::file_analysis::Program>> {
+        if self.core.records.role_of(path) == Some(crate::model::file_analysis::FileRole::Dependency) {
+            return None;
+        }
+        let graph = self.core.all_files.graph_with(path, origin, |p| self.is_project_file(p), &self.load_roots());
+        Some(Arc::new(load_graph::ProgramOf { graph, file: path.clone() }))
+    }
+
+    fn def_candidates_split(&self, name: &str, acquire: Acquire) -> crate::model::file_analysis::SplitCandidates {
+        if acquire == Acquire::Land && self.owes_landing(name) {
+            self.get_cached(name, acquire);
+        }
         // Copied out before the fallback: a guard held into `get_cached`
         // would block the landing it may wait for.
-        let held = self.core.all_defs.get(name).map(|cands| cands.to_vec());
+        let held = self.core.all_defs.get(name).map(|cands| (cands.to_vec(), cands.may_have_additions()));
         match held {
-            Some(mut cands) if !cands.is_empty() => {
+            Some((mut cands, may_have_additions)) if !cands.is_empty() => {
                 cands.retain(|c| self.core.placed_now(&c.path, name));
-                cands
+                // A project file a load finds hides the installed ones, and
+                // what the project declares beside it keeps its order.
+                if !may_have_additions || self.core.project_answers(name) {
+                    return (cands, Vec::new());
+                }
+                let (found, added): (Vec<_>, Vec<_>) = cands.into_iter().partition(|c| self.core.loadable(c, name));
+                // Nothing a load is known to find, so nothing stands behind it:
+                // project files keep their order among themselves.
+                if found.is_empty() { (added, found) } else { (found, added) }
             }
             // No workspace candidates: fall back to the name-slot winner.
             // The @INC tier lands here — single-provider by CURRENT
             // construction (one resolve per name), not by Perl semantics:
             // @INC is per-entrypoint, so the honest shape there is the same
             // candidate relation scoped by the asker's @INC.
-            _ => self.get_cached(name, acquire).into_iter().collect(),
+            _ => (self.get_cached(name, acquire).into_iter().collect(), Vec::new()),
         }
     }
 
@@ -895,13 +973,13 @@ impl CrossFileLookup for ModuleIndex {
         out
     }
 
-    fn for_each_loader_shape(&self, f: &mut dyn FnMut(&str, &crate::model::file_analysis::InferredType)) {
+    fn for_each_loader_shape(&self, f: &mut dyn FnMut(&str, &crate::model::file_analysis::ConfigSlot, &crate::model::file_analysis::InferredType)) {
         let mut loaders: Vec<_> = self.core.load_contributors.iter().map(|e| e.key().clone()).collect();
         loaders.sort();
         for path in &loaders {
             for l in self.settled_loads_of(path) {
-                if let Some(t) = &l.config {
-                    f(&l.name, t);
+                if let Some((slot, t)) = &l.config {
+                    f(&l.name, slot, t);
                 }
             }
         }
