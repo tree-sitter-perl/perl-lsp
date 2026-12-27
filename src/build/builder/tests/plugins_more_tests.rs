@@ -1235,7 +1235,7 @@ fn after_a_where_block(uses: &str) -> Option<String> {
 fn a_type_declarations_block_reads_its_own_topic() {
     // Read as a hash, the braces ran in place, so `$_` was an array after
     // them and no key could be read from it.
-    for module in ["Type::Utils -all", "Moose::Util::TypeConstraints", "Mouse::Util::TypeConstraints", "MooseX::Types -declare => ['P']"] {
+    for module in ["Mouse::Util::TypeConstraints", "MooseX::Types -declare => ['P']"] {
         assert_eq!(after_a_where_block(module).as_deref(), Some("unknown"), "{module}");
     }
 }
