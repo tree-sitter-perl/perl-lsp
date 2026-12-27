@@ -102,7 +102,17 @@ frame closes, its entries are re-filed by `promote_solved`'s rule
 (`refile_cut_at`): one that names no pass was computed in the pass the frame
 kept, so it now depends on what the frame depended on (nothing, when it
 closed clean); one that names a pass, or sat beneath a pass that ended
-short, leaves the memo, and a later read walks it afresh. Reusing every such
+short, leaves the memo, and a later read walks it afresh. The exception is a
+frame set aside for a system above it (`unname_frame`), an inner loop of a
+loop still being solved: the name such an answer holds is an unknown of that
+system, so the answer is one of its equations, kept until the system closes
+and settles it. It leaves all the same where it rests on a guess about how a
+call ends. Without that, every read that goes on past an inner loop walks
+the outer loop's body again: ExtUtils::ParseXS's `process_file` asked 7,123
+questions 38,387 times (2026-12-27). A later question
+is served such an answer once it is settled only if something above the inner
+loop read it (`KeptInside`): the read makes it, and what it was made of, part
+of the outer system. The rest go with the query. Reusing every such
 answer as a root cut made one loop's answer, read once inside a callee's
 loop, keep every answer of the top-level read it sat under out of the memo,
 and each later read solved the whole chain again.

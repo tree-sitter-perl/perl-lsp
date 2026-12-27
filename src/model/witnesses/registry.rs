@@ -1958,14 +1958,13 @@ struct SortedWrite {
     on_own: bool,
 }
 
-/// A sorted bucket that holds while the frame at `at` is open: what its walk
+/// A sorted bucket that holds while the frame it was cut at is open: what its walk
 /// recorded and the shallowest frame it was cut at, both replayed by a hit.
 #[derive(Clone)]
 struct PathSlotOwners {
     index: std::sync::Arc<SlotOwnerIndex>,
     effect: std::sync::Arc<ChaseTrace>,
     low: u32,
-    at: u32,
     node: Option<std::sync::Arc<crate::util::query_budget::CostNode>>,
 }
 
@@ -2098,6 +2097,70 @@ struct SolvedInside {
     /// the path memo's entry under this key once the solve settles it
     /// (`settle_holders`), which `promote_solved` reads.
     held: Option<PathMemoKey>,
+    /// The mark its frame opened at and the one it was filed at: what was
+    /// filed between is what it was made of (`KeptInside::take_with`).
+    since: usize,
+    at: usize,
+    /// Its frame closed set aside, and a read above went on from it.
+    kept: bool,
+}
+
+/// Answers whose frame was set aside for a system above it, until something
+/// above reads them. Only what is read there is one of that system's answers
+/// a later question may be served (`promote_solved`); the rest go with the
+/// query.
+struct KeptInside<K, T> {
+    /// By the mark each was filed at.
+    filed: std::collections::BTreeMap<usize, KeptAnswer<K, T>>,
+    by_key: std::collections::HashMap<K, usize>,
+}
+
+struct KeptAnswer<K, T> {
+    key: K,
+    /// The mark its frame opened at.
+    since: usize,
+    of: T,
+}
+
+impl<K, T> Default for KeptInside<K, T> {
+    fn default() -> Self {
+        KeptInside { filed: Default::default(), by_key: Default::default() }
+    }
+}
+
+impl<K: Clone + Eq + std::hash::Hash, T> KeptInside<K, T> {
+    /// Keep `of`, filed at `at` by a frame that opened at `since`.
+    fn keep(&mut self, key: K, since: usize, at: usize, of: T) {
+        self.by_key.insert(key.clone(), at);
+        self.filed.insert(at, KeptAnswer { key, since, of });
+    }
+
+    fn holds(&self, key: &K) -> bool {
+        self.by_key.contains_key(key)
+    }
+
+    /// The answer under `key` is another now, filed by its own frame.
+    fn forget(&mut self, key: &K) {
+        if let Some(at) = self.by_key.remove(key) {
+            self.filed.remove(&at);
+        }
+    }
+
+    /// The answer under `key`, after everything still kept that was filed
+    /// while its frame was open: what asking it again would file.
+    fn take_with(&mut self, key: &K) -> Vec<T> {
+        let Some(at) = self.by_key.get(key).copied() else { return Vec::new() };
+        let Some(since) = self.filed.get(&at).map(|s| s.since) else { return Vec::new() };
+        let made_of: Vec<usize> = self.filed.range(since..=at).map(|(at, _)| *at).collect();
+        let taken: Vec<KeptAnswer<K, T>> = made_of.iter().filter_map(|at| self.filed.remove(at)).collect();
+        taken
+            .into_iter()
+            .map(|kept| {
+                self.by_key.remove(&kept.key);
+                kept.of
+            })
+            .collect()
+    }
 }
 
 /// What waits for the frame it was cut at, filed by that cut, so a frame that
@@ -2148,14 +2211,6 @@ impl<T> FiledByCut<T> {
             !at_cut.is_empty()
         });
     }
-}
-
-/// Remembered answers a recurring arm's pass sets aside
-/// (`QueryState::set_aside_answers_through`).
-struct PathAnswers {
-    memo: Vec<(PathMemoKey, MemoEntry)>,
-    fan_outs: Vec<((FanOutKey, Option<super::reducers::ArgTypes>), (std::sync::Arc<ReducedValue>, std::sync::Arc<ChaseTrace>, u32))>,
-    slot_indices: Vec<((super::BagId, WitnessAttachment), PathSlotOwners)>,
 }
 
 /// What an `expr_ends` walk is asked. `Ends` may leave unresolved a
@@ -2280,21 +2335,18 @@ pub(super) struct QueryState {
     open_joins: Vec<u32>,
     /// How many of them are loop heads.
     open_heads: u32,
-    /// What an open join answers to a recurring arm chased again
-    /// (`rechase_recurring`), by its path position.
-    join_seeds: super::QueryMap<u32, InferredType>,
     /// The sets of right sides being typed, by where their terms stand
     /// (`right_sides`).
     sides_open: super::QueryMap<(super::BagId, u128), super::RightSides>,
     /// Frames a cycle closed at after running through a join opened above
     /// them: a read inside a loop that the loop's recurrence runs through.
     recurs_at: super::QuerySet<u32>,
-    /// What such a frame answers to its own recurrence while it is asked
-    /// again (`query_rec`'s pass), by its path position.
-    frame_seeds: super::QueryMap<u32, InferredType>,
     /// The name a frame's value is held by beneath it, by its path
-    /// position: what its own cycle answers, and its passes' seeds carry.
+    /// position: what its own cycle answers.
     frame_names: super::QueryMap<u32, u32>,
+    /// The serial of the last frame that gave up its name to a system still
+    /// to be solved (`unname_frame`).
+    set_aside: Option<u32>,
     /// What each open frame of a callable was entered with, by its path
     /// position.
     entered_with: super::QueryMap<u32, EnteredWith>,
@@ -2361,6 +2413,9 @@ pub(super) struct QueryState {
     /// solved its recursion, each is what a fresh query of its key computes,
     /// and the fold memo may share it (`promote_solved`).
     solved_inside: FiledByCut<SolvedInside>,
+    /// Those of them that hold a name of a frame set aside, until a frame
+    /// above reads them.
+    kept_inside: KeptInside<PathMemoKey, SolvedInside>,
     /// The names a system the solver solved has closed to a value (a
     /// frame's own, its aux unknowns, a set-aside system's): an answer that
     /// held only these settled to their least fixed point. A name closed
@@ -2679,7 +2734,7 @@ impl QueryState {
                         (Some(r @ ReducedValue::Type(_)), Some((reg, bag, q))) => {
                             let r = s.solve_frame_system(reg, bag, name, r, q, false, fan_out_name(&key)).unwrap_or_else(|v| v);
                             if eng::is_deferred(name) {
-                                s.frame_names.remove(&pos);
+                                s.unname_frame(pos);
                                 return s.close_named(name, closing, |_| Some(r));
                             }
                             Some(r)
@@ -2693,11 +2748,11 @@ impl QueryState {
                         FrameBody::Least => FrameBody::Untold,
                         body => body,
                     };
-                    s.frame_names.remove(&pos);
+                    s.unname_frame(pos);
                     s.close_named(name, closing, |s| s.close_pass_over(name, body, closing, fan_out_name(&key)).map(ReducedValue::Type))
                 }
                 (Some(name), None) => {
-                    s.frame_names.remove(&pos);
+                    s.unname_frame(pos);
                     super::solver::engine::frame_closes(name);
                     v
                 }
@@ -2805,11 +2860,20 @@ impl QueryState {
     /// frame kept (earlier passes' answers were dropped), so an answer that
     /// names no pass now depends on what the frame depended on: nothing
     /// above when the frame closed clean, the frame it was cut at otherwise
-    /// (`promote_solved`'s rule). One naming a pass, or beneath a pass that
-    /// ended short, may read other than a fresh walk would, and claims the
-    /// root.
+    /// (`promote_solved`'s rule). One beneath a pass that ended short may read
+    /// other than a fresh walk would, and leaves.
+    ///
+    /// One that still names a pass leaves too where the frame closed for good:
+    /// nothing is left to settle the name. Where the frame was set aside for a
+    /// system above, the name is an unknown of that system and the answer one
+    /// of its equations, settled when the system closes (`close_holders`).
+    /// Asked again it would be that equation under a new name, and so would
+    /// everything beneath it: each read past an inner loop would walk the
+    /// outer loop's body once more. An answer that also rests on a guess
+    /// about how a call ends (any taint but `PATH`) is no such equation.
     fn refile_cut_at(&mut self, pos: u32, taint: u32, cut: u32, short: bool) {
         let Some(entries) = self.cut_at.remove(&pos) else { return };
+        let system_waits = self.system_waits(taint, pos);
         let settled = match taint {
             Taint::PATH => cut,
             taint => taint,
@@ -2825,7 +2889,7 @@ impl QueryState {
             };
             let Some((value, t)) = slot.filter(|(_, t)| **t == pos) else { continue };
             let named = matches!(value, ReducedValue::Type(v) if !super::solver::engine::names_no_open_system(v));
-            if short || named {
+            if short || named && !system_waits {
                 match &entry {
                     CutEntry::Memo(key) => drop(self.memo.remove(key)),
                     CutEntry::FanOut(key) => drop(self.fan_out_memo.remove(key)),
@@ -2839,42 +2903,6 @@ impl QueryState {
                 self.cut_at.entry(next).or_default().push(entry);
             }
         }
-    }
-
-    /// Set aside every remembered answer that depends on the path at or
-    /// above position `at`, for a recurring arm chased again
-    /// (`rechase_recurring`): what it said held for the path as it stood,
-    /// and the pass changes what the frame at `at` answers.
-    fn set_aside_answers_through(&mut self, at: u32) -> PathAnswers {
-        let memo = self.memo.extract_if(|_, (_, _, taint, _)| *taint <= at).collect();
-        let fan_outs = self.fan_out_memo.extract_if(|_, (_, _, taint)| *taint <= at).collect();
-        let slot_indices = self.slot_indices.extract_if(|_, kept| kept.at <= at).collect();
-        PathAnswers { memo, fan_outs, slot_indices }
-    }
-
-    /// Take back what `set_aside_answers_through` set aside. A pass that
-    /// ran on the fixed point read the seed the frame answers, so what it
-    /// remembered through `at` stands, ahead of what earlier passes said;
-    /// any other pass's is dropped.
-    fn restore_answers_through(&mut self, at: u32, aside: PathAnswers, fixed: bool) {
-        if fixed {
-            for (k, v) in aside.memo {
-                self.memo.entry(k).or_insert(v);
-            }
-            for (k, v) in aside.fan_outs {
-                self.fan_out_memo.entry(k).or_insert(v);
-            }
-            for (k, v) in aside.slot_indices {
-                self.slot_indices.entry(k).or_insert(v);
-            }
-            return;
-        }
-        self.memo.retain(|_, (_, _, taint, _)| *taint > at);
-        self.fan_out_memo.retain(|_, (_, _, taint)| *taint > at);
-        self.memo.extend(aside.memo);
-        self.fan_out_memo.extend(aside.fan_outs);
-        self.slot_indices.retain(|_, kept| kept.at > at);
-        self.slot_indices.extend(aside.slot_indices);
     }
 
     /// A name for one fixpoint's recurrence, unlike any other this query
@@ -2914,6 +2942,22 @@ impl QueryState {
         // every operation on the name is a term, `pass_opaque`).
         crate::model::file_analysis::pass_begins(name);
         name
+    }
+
+    /// Whether the frame that closed at `pos` with `taint` was set aside for a
+    /// system above it: what still holds its name is one of that system's
+    /// equations, settled with it.
+    fn system_waits(&self, taint: u32, pos: u32) -> bool {
+        taint == Taint::PATH && self.set_aside == self.path_frames.get(pos as usize).copied()
+    }
+
+    /// The frame at `pos` has its answer and goes by its name no longer. The
+    /// one way a name is given up, so how the frame closed is always known to
+    /// what was remembered beneath it (`refile_cut_at`).
+    fn unname_frame(&mut self, pos: u32) {
+        if self.frame_names.remove(&pos).is_some_and(super::solver::engine::is_deferred) {
+            self.set_aside = Some(self.path_frames[pos as usize]);
+        }
     }
 
     /// Ask a round call for `passed` beneath the frame named `with`: its
@@ -3963,7 +4007,8 @@ impl QueryState {
     /// its key computes, and the fold memo shares it. Without this, every
     /// question entering a recursion at another member solves it again.
     /// An answer computed beneath a pass that ended short is left out.
-    fn promote_solved(&mut self, taint: u32, mark: usize, closed: &Paid) {
+    fn promote_solved(&mut self, taint: u32, mark: usize, closed: &Paid, short: bool) {
+        let system_waits = !short && self.system_waits(taint, self.path_len);
         // The frame's position is the cut a whole answer reports at it.
         for mut solved in self.solved_inside.take_closed(self.path_len, mark) {
             // A held answer is a member of a system some read entered
@@ -3974,9 +4019,18 @@ impl QueryState {
             if let Some(key) = &solved.held {
                 let ReducedValue::Type(t) = &*solved.value else { continue };
                 if !t.passes_named().iter().all(|p| self.solver_closed.contains(p)) {
+                    if system_waits {
+                        solved.kept = true;
+                        self.kept_inside.keep(key.clone(), solved.since, solved.at, solved);
+                    }
                     continue;
                 }
                 let Some((settled, ..)) = self.memo.get(key) else { continue };
+                // A right side nobody has read is typed by whoever reads it, on
+                // a path of its own: not what this system settled.
+                if solved.kept && matches!(&**settled, ReducedValue::Type(t) if t.holds_lazy()) {
+                    continue;
+                }
                 solved.value = std::sync::Arc::clone(settled);
                 // Its own walk ended at a name; what settled it is the solve
                 // of the frame closing here, and its askers pay for that.
@@ -3990,6 +4044,14 @@ impl QueryState {
             let effect = self.settled(&solved.effect);
             fold_memo_store(solved.fold_key, &solved.value, &effect, solved.paid);
         }
+    }
+
+    /// File an answer cut at the open frame `cut` for when that frame closes
+    /// (`promote_solved`); its own frame opened at `since`.
+    #[allow(clippy::too_many_arguments)]
+    fn file_solved(&mut self, cut: u32, since: usize, paid: Paid, fold_key: Box<FoldPending>, value: &std::sync::Arc<ReducedValue>, effect: &std::sync::Arc<ChaseTrace>, held: Option<PathMemoKey>) {
+        let at = self.solved_inside.mark();
+        self.solved_inside.file(cut, SolvedInside { paid, fold_key, value: std::sync::Arc::clone(value), effect: std::sync::Arc::clone(effect), held, since, at, kept: false });
     }
 
     /// A pass round the recurrence at `pos` begins: what the passes before
@@ -4058,11 +4120,10 @@ impl QueryState {
             effects: vec![EffectFrame::new(0, super::Binders::NONE)],
             open_joins: Vec::new(),
             open_heads: 0,
-            join_seeds: Default::default(),
             sides_open: Default::default(),
             recurs_at: Default::default(),
-            frame_seeds: Default::default(),
             frame_names: Default::default(),
+            set_aside: None,
             entered_with: Default::default(),
             rounds: Rounds::default(),
             round_named: Default::default(),
@@ -4084,6 +4145,7 @@ impl QueryState {
             assumed: Vec::new(),
             ends_so_far: EndsSoFar::default(),
             solved_inside: FiledByCut::default(),
+            kept_inside: Default::default(),
             solver_closed: Default::default(),
             solved_marks: Default::default(),
             short: false,
@@ -5190,8 +5252,14 @@ impl ReducerRegistry {
         if let Some(((cached, effect, taint, node), held_at)) = held.filter(|_| !state.on_path(&key)) {
             let (cached, effect, taint) = (std::sync::Arc::clone(cached), std::sync::Arc::clone(effect), *taint);
             let short_hit = state.short_keys.contains(held_at);
+            // Kept past the frame it was made in, and read by one above: an
+            // answer of the system above from here on.
+            let kept = state.kept_inside.holds(held_at).then(|| held_at.clone());
             crate::util::query_budget::reuse(node.as_ref());
             state.replay_hit(Some(q), &effect, taint);
+            for solved in kept.map(|key| state.kept_inside.take_with(&key)).unwrap_or_default() {
+                state.solved_inside.file(taint, solved);
+            }
             if short_hit {
                 state.short = true;
             }
@@ -5290,7 +5358,7 @@ impl ReducerRegistry {
                         state.dispatches.name(made, name);
                     }
                     let result = state.solve_frame_system(self, bag, name, result, q, false, frame_name(bag, q)).unwrap_or_else(|v| v);
-                    state.frame_names.remove(&pos);
+                    state.unname_frame(pos);
                     // A frame set aside for an outer system answers its own
                     // name, which that system closes.
                     let closed = state.close_named(name, &Closing::of(q), |state| Some(match super::solver::engine::is_deferred(name) {
@@ -5337,11 +5405,6 @@ impl ReducerRegistry {
                 if fold_key.as_ref().is_some_and(|pending| pending.audited.is_some()) {
                     crate::util::ghost_stats::count("read_audit.on_path");
                 }
-                // A join a recurring arm is chased again under answers what its
-                // other arms hold (`rechase_recurring`).
-                if let Some(seed) = state.join_seeds.get(&at).or_else(|| state.frame_seeds.get(&at)) {
-                    return std::sync::Arc::new(ReducedValue::Type(seed.clone()));
-                }
                 if state.open_joins.iter().any(|&j| j > at) {
                     state.recurs_at.insert(at);
                 }
@@ -5359,8 +5422,9 @@ impl ReducerRegistry {
                 // = $n` holds the reference it writes into) — and answers the
                 // frame's name: what holds it holds the frame's value, which
                 // the frame closes over when it answers, and what reads into
-                // it reads nothing, as from any value not yet known (a join's
-                // passes then say what a read adds, `rechase_recurring`).
+                // it reads nothing, as from any value not yet known (a loop
+                // head's equation then says what a read adds,
+                // `close_recurring`).
                 let name = state.frame_name(at);
                 return std::sync::Arc::new(ReducedValue::Type(InferredType::pending(name)));
             }
@@ -5405,7 +5469,7 @@ impl ReducerRegistry {
         let fold_key = fold_key.filter(|_| !re_asked);
         // A cycle closed at this frame or beneath it is part of this key's
         // own answer: a fresh query of the key cuts in the same place.
-        state.promote_solved(taint, solved_mark, &paid);
+        state.promote_solved(taint, solved_mark, &paid, short);
         if let Some(pending) = fold_key.as_ref().filter(|pending| pending.audited.is_some()) {
             pending.audit(q, &result, &state.settled(&effect), taint == Taint::CLEAN);
         }
@@ -5430,7 +5494,8 @@ impl ReducerRegistry {
             // An answer that names a pass is the pass's until it closes:
             // nothing outlives the query holding a name.
             (Some(fold_key), Taint::PATH) if cut != Taint::TRUNCATED && !short && matches!(&*result, ReducedValue::Type(t) if t.names_a_pass()) => {
-                state.solved_inside.file(cut, SolvedInside { paid, fold_key, value: std::sync::Arc::clone(&result), effect: std::sync::Arc::clone(&effect), held: Some(memo_key.clone()) })
+                state.kept_inside.forget(&memo_key);
+                state.file_solved(cut, solved_mark, paid, fold_key, &result, &effect, Some(memo_key.clone()))
             }
             (Some(_), _) if matches!(&*result, ReducedValue::Type(t) if t.names_a_pass()) => {}
             (Some(fk), _) if own_cut && !crate::util::query_budget::lane_ended() => fold_memo_store(fk, &result, &state.settled(&effect), Paid { cut_under: Some(crate::util::query_budget::limits()), ..paid }),
@@ -5439,7 +5504,7 @@ impl ReducerRegistry {
             (Some(_), _) if cut_here => {}
             (Some(fk), Taint::CLEAN) => fold_memo_store(fk, &result, &state.settled(&effect), paid),
             (Some(fold_key), Taint::PATH) if cut != Taint::TRUNCATED && !short => {
-                state.solved_inside.file(cut, SolvedInside { paid, fold_key, value: std::sync::Arc::clone(&result), effect: std::sync::Arc::clone(&effect), held: None })
+                state.file_solved(cut, solved_mark, paid, fold_key, &result, &effect, None)
             }
             _ => {}
         }
@@ -6835,7 +6900,7 @@ impl ReducerRegistry {
                     state.assumed.push((frame, entry.clone()));
                 }
                 state.cut_at.entry(at).or_default().push(entry);
-                state.slot_indices.insert(path_key, PathSlotOwners { index: std::sync::Arc::clone(&index), effect, low, at, node });
+                state.slot_indices.insert(path_key, PathSlotOwners { index: std::sync::Arc::clone(&index), effect, low, node });
             }
             _ => {}
         }
@@ -7622,7 +7687,7 @@ impl ReducerRegistry {
         let cut = state.low_cut;
         // A cycle closing at the loop head the write is inside stands under
         // it as nothing yet: the read is untyped, and the head's passes say
-        // what it holds (`rechase_recurring`).
+        // what it holds (`close_recurring`).
         let Some(answer) = answer else { return Ok((None, None)) };
         // Only a loop head's pass: a callable's own frame closes over the
         // grown arm by name. One the solver holds stands: the write is an
@@ -8271,34 +8336,27 @@ impl ReducerRegistry {
                         state.low_cut = outer_low.min(cut);
                         // An arm whose chase closed at this join and came back
                         // untyped is a recurrence through the join (`$n =
-                        // $n->parent` in a loop): it is chased again below,
-                        // once the other arms say what the join holds. Closed
-                        // at a frame above the join, an untyped arm is untyped:
-                        // no later round asks it again, so it stands as what
-                        // nothing names. One that came back typed (`$s = $s .
-                        // 'x'`) says what it adds.
+                        // $n->parent` in a loop): it is an arm of the head's
+                        // equation, solved below once every other arm is known.
+                        // Closed at a frame above the join, an untyped arm is
+                        // untyped, and stands as what nothing names. One that
+                        // came back typed (`$s = $s . 'x'`) says what it adds.
                         let untyped = matches!(resolved, None | Some(InferredType::Unknown));
                         let join = state.open_joins.last().copied().filter(|_| cut != Taint::TRUNCATED);
                         // One that came back as the join's own pass and nothing
                         // else read the join and found nothing standing yet (a
                         // path round the loop that writes nothing, or a write
-                        // that grows what the join holds): it is chased again
-                        // too, wherever its cut was last remembered to close.
+                        // that grows what the join holds): it is one too,
+                        // wherever its cut was last remembered to close.
                         let own = state.open_joins.last().and_then(|j| state.frame_names.get(j)).is_some_and(|&name| {
                             resolved.as_ref().is_some_and(|t| t.is_pending() && t.without_pass(name).is_none())
                         });
                         if own {
-                            if join == Some(cut) {
-                                state.low_cut = outer_low;
-                            }
-                            recurring.push(Recurring { w, target, cut, on });
+                            recurring.push(Recurring { w, cut, value: resolved, on });
                             continue;
                         }
                         if untyped && join == Some(cut) {
-                            // What the first chase cut is superseded by the
-                            // pass, which marks what it depends on itself.
-                            state.low_cut = outer_low;
-                            recurring.push(Recurring { w, target, cut, on });
+                            recurring.push(Recurring { w, cut, value: resolved, on });
                             continue;
                         }
                     }
@@ -8745,7 +8803,7 @@ impl ReducerRegistry {
         }
         hold_since(q, &mut out, &mut stood, raw.len().checked_sub(1).and_then(|i| under.get(i)), raw.len());
         if !recurring.is_empty() {
-            crate::util::stack::with_stack_headroom(|| self.rechase_recurring(bag, q, state, recurring, read, sole_witness, &mut out));
+            crate::util::stack::with_stack_headroom(|| self.close_recurring(bag, q, state, recurring, &mut out));
         }
         if !silent.is_empty() {
             out.retain(|w| !(matches!(w.payload, WitnessPayload::Reset) && silent.contains(&w.span.start)));
@@ -8781,23 +8839,18 @@ impl ReducerRegistry {
         })
     }
 
-    /// The arms of a join that came back untyped through a recurrence on
-    /// the join, chased again with the join answering what its other arms
-    /// hold: a pass round the loop. An arm that types then says what
-    /// a pass adds (`$n = $n->parent` keeps the class); one that still does
-    /// not (`$p = $p->{up}`) makes the join untyped, as any untyped arm does.
-    /// Anything the pass answers depends on the seed and is cut at the
-    /// join, so it is set aside with what the first chase remembered there.
-    /// Passes repeat, each seeded with the join of the last, until one adds
-    /// nothing: the loop's fixed point.
-    fn rechase_recurring(
+    /// The arms of a join that came back as the join itself, or untyped
+    /// through it, closed with it (`solve_loop_head`). Each was chased with the
+    /// join held by name, so it already says what a pass round the loop adds
+    /// (`$n = $n->parent` keeps the class), whatever the join comes to: no arm
+    /// is chased again. One that answers nothing (`$p = $p->{up}`) makes the
+    /// join untyped, as any untyped arm does.
+    fn close_recurring(
         &self,
         bag: &WitnessBag,
         q: &ReducerQuery,
         state: &mut QueryState,
         recurring: Vec<Recurring>,
-        read: Option<ReadPoint>,
-        sole_witness: bool,
         out: &mut Vec<Witness>,
     ) {
         let join = state.open_joins.last().copied();
@@ -8842,7 +8895,7 @@ impl ReducerRegistry {
             }
             // A head the solver cannot take reads the top round the loop.
             Some(join) => {
-                self.solve_loop_head(bag, q, state, join, &seed, &recurring, read, sole_witness).unwrap_or_else(|| recurring.iter().map(|_| None).collect())
+                self.solve_loop_head(bag, q, state, join, &seed, &recurring).unwrap_or_else(|| recurring.iter().map(|_| None).collect())
             }
         };
         let head = resolved.first().cloned().flatten().unwrap_or(InferredType::Unknown);
@@ -8859,8 +8912,8 @@ impl ReducerRegistry {
         }
     }
 
-    /// The loop head `join`, its arms that come back round the loop chased
-    /// once with the head held by name: the join of `seed` and those arms is
+    /// The loop head `join`: the join of `seed` and its arms that come back
+    /// round the loop, each chased with the head held by name, is
     /// the head's equation, which the order-free solver takes whole (no
     /// rounds, no depth bound). Each recurring arm reads the head's least
     /// value, which holds what the arm adds. `None` where the system is no
@@ -8874,31 +8927,16 @@ impl ReducerRegistry {
         join: u32,
         seed: &InferredType,
         recurring: &[Recurring],
-        read: Option<ReadPoint>,
-        sole_witness: bool,
     ) -> Option<Vec<Option<InferredType>>> {
         let order = super::reducers::class_order(q);
         let name = state.frame_name(join);
-        state.forget_solved_since(join);
-        let aside = state.set_aside_answers_through(join);
-        state.join_seeds.insert(join, InferredType::pending(name));
-        let outer_low = std::mem::replace(&mut state.low_cut, Taint::CLEAN);
-        let arms: Vec<Option<InferredType>> = recurring
-            .iter()
-            .map(|r| {
-                let t = self.chase_edge(bag, q, r.w, r.target, read, sole_witness, state);
-                r.on.clone().held(t)
-            })
-            .collect();
-        state.low_cut = outer_low.min(state.low_cut);
-        state.join_seeds.remove(&join);
+        let arms: Vec<Option<InferredType>> = recurring.iter().map(|r| r.on.clone().held(r.value.clone())).collect();
         // An arm that answers nothing is a value nothing names: the top in
         // the head's equation, as the rounds pushed it.
         let ts: Vec<InferredType> = arms.iter().map(|r| r.clone().filter(InferredType::is_known).unwrap_or(InferredType::Unknown)).collect();
         let body = super::reducers::join_arms_at(q.attachment, &[std::slice::from_ref(seed), &ts].concat(), order);
         let Some(body) = body else {
             crate::util::ghost_stats::count("solver.head.fallback.untyped_arm");
-            state.restore_answers_through(join, aside, false);
             return None;
         };
         let (solved, at) = match state.solve_frame_system(self, bag, name, ReducedValue::Type(body), q, true, frame_name(bag, q)) {
@@ -8920,7 +8958,6 @@ impl ReducerRegistry {
             at => at,
         };
         crate::util::ghost_stats::count(if solved { "solver.head.solved" } else { "solver.head.fallback" });
-        state.restore_answers_through(join, aside, solved);
         // Every remembered answer that holds the head's name holds its
         // value, which the head now has. A head set aside for an outer
         // system has no value yet: it answers its own name, and the answers
@@ -11983,11 +12020,12 @@ fn another_key(q: &ReducerQuery, state: &QueryState) -> Option<super::solver::en
     }
 }
 
-/// An arm of a loop's join that reads the join (`rechase_recurring`).
+/// An arm of a loop's join that reads the join (`close_recurring`), and what
+/// it came back as.
 struct Recurring<'w> {
     w: &'w Witness,
-    target: &'w WitnessAttachment,
     cut: u32,
+    value: Option<InferredType>,
     on: StandsUnder,
 }
 
