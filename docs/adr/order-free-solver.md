@@ -183,12 +183,44 @@ through named keys, a join of two steps of one value and a read down a path.
 `Places.lean` for the slots of lists cut alike; `Lengths.lean` for several
 lengths, whose lengths and places are proved and whose join is only tested.
 
+## A hash of the solver is a tree too
+
+The solver's own hash (`Arm::Hash`) keeps its keys in the same tree
+(`graph::Keys`). A loop of N lines that each write a key of their own joins N
+hashes a key apart, every round, so whatever goes over a hash whole is N
+squared. The lists a write leaves alone are the same lists, and each step does
+them once:
+
+- **A join** meets two trees list by list (`KeyedList::met`). Lists that are
+  one list, or that met before, are not gone into (`KeptLists`).
+- **A round, the settle and the minimise** go over the lists no earlier one
+  told them of (`KeyedList::each_untold`, `ListTable`): the minimised graph has
+  a node for each list, so its classes, its recursions and what waits on what
+  are counted by the lists.
+- **Lowering and readback** keep an answer for each list
+  (`LowerMemo::keys`, `Reader::keys`). Inside a recursion a list that leads
+  back into it reads by where it stands, so those are read each time.
+- **A charge** counts equal lists once, over all the values it is for
+  (`held_size`): by what they hold, not by which are one allocation, which
+  goes by what was asked before.
+
+`Keys` has no push and no sort, so a hash cannot be built up flat. What still
+goes over every key is listed with its reason
+(`layering_tests::a_walk_over_every_key_of_a_solver_hash_says_why`), and
+`stress/shapes` holds the loop, the recursive sub and the recursive method to
+work that grows with their lines (`LoopedKeys`, `PassedKeys`, `MethodKeys`).
+
+`KeptLists` keeps the lists it has met for as long as the store stands, so
+that an address names one list.
+
 ## Joins held as one member
 
 `$x = $x->m if ...` on N lines is N joins, each of the one before and a
 value more. Spelled out as leaves they list N squared members, and every
 round reads them. `Core::seal` therefore holds more than `MOST_SPELLED`
 members as one `Op::Part`, and a join that takes the join in takes its part.
+A part of many members is itself cut into parts, by what the members are and
+not by where they stand, so joins a member apart share all but a few.
 
 - **A part is not cut.** `K1..K5` alone is anything (more than four kinds),
   but beside `Base`, over `K1` and `K2`, it is `Base|K3|K4|K5`. The join the

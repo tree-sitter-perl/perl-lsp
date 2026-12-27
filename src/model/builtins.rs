@@ -494,6 +494,18 @@ pub fn is_builtin(name: &str) -> bool {
     builtin_kind(name).is_some()
 }
 
+/// The functions that are Perl's only while no sub of the name is known where
+/// the call stands: `lock` always was, the ones a `feature` turns on are
+/// plain names without it, and `import` is no function of Perl's own.
+const GIVE_WAY_TO_A_SUB: &[&str] = &["evalbytes", "fc", "import", "lock", "say"];
+
+/// Whether a bare call of `name` runs Perl's own function even where its
+/// package declares a sub of that name (`sub push` is reached as a method,
+/// as `&push` or by its full name). Only an imported sub replaces one.
+pub fn runs_over_a_sub(name: &str) -> bool {
+    builtin_kind(name) == Some(BuiltinKind::Function) && !GIVE_WAY_TO_A_SUB.contains(&name)
+}
+
 /// The builtins that modify the array they are handed first (`push @a, …`),
 /// so `push @{$h->{k}}, …` creates the key it dereferences.
 pub fn modifies_its_array_argument(name: &str) -> bool {

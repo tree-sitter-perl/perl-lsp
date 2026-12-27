@@ -2847,6 +2847,24 @@ def f(a: list[int], b: dict[str, int], c: tuple[int, str], d: tuple[int, ...], *
 }
 
 
+/// An annotation is read as deep as it is written, on a stack too small for a
+/// recursion that deep: the build makes its own room (`with_stack_for`).
+#[cfg(feature = "python")]
+#[test]
+fn a_deeply_nested_annotation_is_read() {
+    let src = format!("def f(a: {}int{}):\n    return a\n", "list[".repeat(500), "]".repeat(500));
+    let is_a_list = std::thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(move || {
+            let fa = crate::build::language_driver::LanguageRegistry::compiled().for_id("python").expect("compiled in").analyze(&src);
+            fa.inferred_type_via_bag("a", Point::new(1, 4)).is_some_and(|t| t.is_array_shaped())
+        })
+        .expect("spawn")
+        .join()
+        .expect("the build must not overflow the stack");
+    assert!(is_a_list);
+}
+
 /// A loop variable holds an element of a list, a key of a dict.
 #[cfg(feature = "python")]
 #[test]

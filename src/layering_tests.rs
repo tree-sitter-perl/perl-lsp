@@ -554,6 +554,38 @@ fn a_whole_read_says_why() {
     assert!(drift.is_empty(), "ask for the top (`variable_top`, `expr_top`, `place_top`), or add the site with what it does with the slots:\n{}", drift.join("\n"));
 }
 
+/// The solver's hash is a tree whose lists the hashes a write apart share, and
+/// a loop makes one hash a line: a step that goes over every key of each is N
+/// squared (`docs/adr/order-free-solver.md`, "A hash of the solver is a tree
+/// too"). A step goes over the lists (`met`, `each_untold`, `ListTable`,
+/// `node`), and this pins what still goes over the keys, with why.
+#[test]
+fn a_walk_over_every_key_of_a_solver_hash_says_why() {
+    const SITES: &[(&str, usize, &str)] = &[(
+        "solver/graph.rs",
+        15,
+        "a literal, as it is written: its names, its slots, what each holds (6 lines); \
+         `for` over a hash, `keys` and `values`, a read by a key nothing names, and a hash read as a list: each asks of every key (5); \
+         the numbered keys a rest takes in (2); \
+         a hash as it is read back, less the keys that can only be missing (1); the names a hash is ordered by, each compared only as far as two hashes agree (1)",
+    )];
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+    let files: Vec<(String, String)> = source_files()
+        .into_iter()
+        .map(|(path, _, stem)| (path.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/"), stem.to_string(), path))
+        .filter(|(rel, stem, _)| rel.starts_with("solver/") && !rel.starts_with("solver/value/") && !stem.ends_with("_tests") && rel != "solver/graph/lab.rs")
+        .map(|(rel, _, path)| (rel, without_test_modules(&code_only(&fs::read_to_string(&path).unwrap()))))
+        .filter(|(_, code)| code.contains("Arm::Hash"))
+        .collect();
+    let seen = count_lines(&files, &|l| {
+        let whole = ["keys.iter()", "in keys ", "in &keys ", "keys.to_vec()"].iter().any(|n| l.contains(n));
+        // one list of the tree
+        whole && !l.contains("ListOf::Items(")
+    });
+    let drift = allowlist_drift("a walk over every key", &seen, SITES);
+    assert!(drift.is_empty(), "go over the lists, or add the site with why it asks of every key:\n{}", drift.join("\n"));
+}
+
 /// The build reads no type: it records syntax, edges and witnesses, and a
 /// type is the registry's answer at the read, with the asker's index
 /// (`docs/adr/bag-canonical.md`). A build that asks the registry answers

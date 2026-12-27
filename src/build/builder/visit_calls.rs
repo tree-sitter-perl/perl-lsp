@@ -392,7 +392,8 @@ impl<'a> Builder<'a> {
                 // node-aligned text for span math.
                 let name = crate::cst::sub_by_sigil(node, self.source).unwrap_or(raw);
                 let qualifier = qualifier_of(name);
-                if let Some(pkg) = qualifier.clone().or_else(|| self.current_package.clone()) {
+                let builtin = self.runs_over_own_sub(raw, node);
+                if let Some(pkg) = qualifier.clone().or_else(|| self.current_package.clone()).filter(|_| !builtin) {
                     self.plain_called_subs.insert((pkg, bare_name(name).to_string()));
                 }
                 // Narrowest span (rule #7): for a qualified call
@@ -410,7 +411,7 @@ impl<'a> Builder<'a> {
                     ref_span,
                     name.to_string(),
                     AccessKind::Read,
-                    qualifier.map(|package| RefBinding::Function { package }),
+                    qualifier.or_else(|| builtin.then(|| crate::model::conventions::PERL_CORE.to_string())).map(|package| RefBinding::Function { package }),
                 );
                 self.call_refs.entry(node.id()).or_default().push(self.refs.len() - 1);
                 // Even-position stringy args → HashKeyAccess refs
