@@ -20,7 +20,6 @@ use super::arms::{Arms, Laid, Named, Underway};
 use super::order::Ancestry;
 use super::mix::{is_passing, Passing};
 use std::collections::BTreeSet;
-use super::ty::Ty;
 use super::{HashMap, HashSet};
 
 #[cfg(test)]
@@ -2090,6 +2089,7 @@ impl Core {
             lazy_written: HashMap::default(),
             lazy_seen: Default::default(),
             const_memo: HashMap::default(),
+            #[cfg(test)]
             #[cfg(test)]
             rec_memo: HashMap::default(),
             class_memo: HashMap::default(),
@@ -6484,43 +6484,11 @@ impl Core {
 
 
 impl Store {
-    /// `finalize`, each recursion's defs tagged with the unknowns `tags`
-    /// names for the roots whose value they are (`tags[i]` for `roots[i]`).
-    pub fn finalize_tagged(&mut self, roots: &[N], tags: &[Option<u32>]) -> Vec<Option<Ty>> {
-        let (rep, cls, never_roots) = self.minimised(roots, true);
-        let mut w = Writer::new(&rep, self.cfg.print_budget, &self.opaque);
-        for (&c, tag) in cls.iter().zip(tags) {
-            if let Some(x) = tag {
-                let t = w.tags.entry(w.base[c]).or_default();
-                if !t.contains(x) {
-                    t.push(*x);
-                    t.sort_unstable();
-                }
-            }
-        }
-        let mut cut = vec![];
-        let out: Vec<Option<Ty>> = cls
-            .iter()
-            .zip(never_roots)
-            .enumerate()
-            .map(|(i, (&c, never))| {
-                let t = w.top(c).or_else(|| never.then(|| Ty::Unit("Never".into())));
-                if w.cut.get() {
-                    cut.push(i);
-                }
-                t
-            })
-            .collect();
-        self.stats.print_cut += cut.len() as u64;
-        self.stats.cut_roots.extend(cut);
-        out
-    }
-
-    /// `finalize_tagged` read straight into values: each recursion's defs
-    /// named by `names`, absence and the top spelled as the engine spells
-    /// them (`Ty::hope_outermost`, `Ty::engine_top`). A node met again is
-    /// one value, its lists shared, so a shape held in many places is read
-    /// once.
+    /// The values of `roots`, everything they reach forced, widened and
+    /// minimised (`minimised`): `None` for nothing. Each recursion's defs are
+    /// named by `names`, from the unknowns `tags` names for the roots whose
+    /// value they are (`tags[i]` for `roots[i]`). A node met again is one
+    /// value, its lists shared, so a shape held in many places is read once.
     /// `cell_tags` tags the cells it names as `tags` tags the roots: a
     /// recursion laid from a named one names its defs by them. A cell is
     /// tagged by its value, reached or not: what the roots hold of it may be
@@ -6759,7 +6727,7 @@ impl Store {
     }
 }
 
-/// Writes a minimised graph as TYPEs: a slot whose node lies on a cycle
+/// Reads a minimised graph out (`value::readback::Reader`): a slot whose node lies on a cycle
 /// holds `Rec { defs: its strongly connected nodes, root }`, as the engine
 /// spells a recursion (only a slot holds one).
 /// Type nodes one answer may print, counted as `value::lower::printed_size`
@@ -6783,8 +6751,8 @@ pub fn runs_list_op(path: &[Step]) -> bool {
 /// The defs of a recursion in the order they are written, and where each
 /// stands in it.
 pub(crate) struct DefOrder {
-    at: Vec<usize>,
-    of: HashMap<usize, u32>,
+    pub(crate) at: Vec<usize>,
+    pub(crate) of: HashMap<usize, u32>,
 }
 
 impl DefOrder {
@@ -6801,14 +6769,15 @@ pub(crate) struct Writer<'a> {
     pub(crate) g: &'a [Val],
     /// Per node, its class's node: itself, or for a maybe-missing twin the
     /// node it is the twin of.
-    base: Vec<usize>,
-    scc: Vec<usize>,
+    pub(crate) base: Vec<usize>,
+    pub(crate) scc: Vec<usize>,
     pub(crate) cyclic: Vec<bool>,
     members: Vec<Vec<usize>>,
-    /// Per class, the unknowns whose value it is (`Ty::Rec`'s `of`).
-    tags: HashMap<usize, Vec<u32>>,
+    /// Per class, the unknowns whose value it is.
+    pub(crate) tags: HashMap<usize, Vec<u32>>,
     /// Per recursion (strongly connected class), the defs it was first
-    /// written with.
+    /// written with (the lab's printer).
+    #[cfg(test)]
     entered: std::cell::RefCell<HashMap<usize, std::rc::Rc<DefOrder>>>,
     /// The values the opaque atoms hold, by spelling.
     pub(crate) opaque: &'a HashMap<Name, Option<super::ty::OpaqueValue>>,
@@ -6888,22 +6857,12 @@ impl<'a> Writer<'a> {
             members[scc[v]].push(v);
         }
         let cyclic = (0..n).map(|v| members[scc[base[v]]].len() > 1 || succ[base[v]].contains(&base[v])).collect();
-        Writer { left: std::cell::Cell::new(0), cut: std::cell::Cell::new(false), budget, g, base, scc, cyclic, members, tags: HashMap::default(), entered: Default::default(), opaque }
-    }
-
-    fn top(&self, c: usize) -> Option<Ty> {
-        let v = &self.g[c];
-        if v.is_bottom() {
-            return None;
-        }
-        self.left.set(self.budget);
-        self.cut.set(false);
-        Some(self.head(c, None))
+        Writer { left: std::cell::Cell::new(0), cut: std::cell::Cell::new(false), budget, g, base, scc, cyclic, members, tags: HashMap::default(), #[cfg(test)] entered: Default::default(), opaque }
     }
 
     /// Defs of the recursion through `c`, in DFS order from `c` (slot order),
     /// so they depend on the graph alone.
-    fn defs_from(&self, c: usize) -> DefOrder {
+    pub(crate) fn defs_from(&self, c: usize) -> DefOrder {
         let comp = self.scc[c];
         let mut seen = vec![c];
         let mut met: HashSet<usize> = [c].into_iter().collect();
@@ -6923,129 +6882,17 @@ impl<'a> Writer<'a> {
         DefOrder::new(seen)
     }
 
-    /// The member of `w`'s recursion its defs are read from: the one whose
-    /// reading (the recursion rooted there, defs in `defs_from` order) is
-    /// least. A minimised graph's members are unlike trees, so no two
-    /// readings tie, and the def order depends on the recursion alone,
-    /// never on the slot a read entered it by: every slot into it holds
-    /// the same defs, and unfolding one gives the one another reads.
-    fn least_entry(&self, w: usize) -> usize {
+    /// The members of `w`'s recursion, in one order.
+    pub(crate) fn members_of(&self, w: usize) -> DefOrder {
         let comp = self.scc[w];
         let mut members: Vec<usize> = self.members[comp].iter().map(|&m| self.base[m]).filter(|&m| self.scc[m] == comp).collect();
         members.sort_unstable();
         members.dedup();
-        if members.len() < 2 {
-            return w;
-        }
-        // readings are keys, not output: each reads on a budget of its own
-        // (what is past it reads alike from every member), and charges
-        // none of the print's
-        let (left, cut) = (self.left.get(), self.cut.get());
-        // Only a member whose own head reads least (its slots into the
-        // recursion read alike) can start the least reading: a long cycle
-        // of unlike shapes has one, and its reading is the only one taken.
-        let members = DefOrder::new(members);
-        let local: Vec<(Ty, usize)> = members
-            .at
-            .iter()
-            .map(|&m| {
-                self.left.set(self.budget);
-                (erase_backs(self.head(m, Some(&members))), m)
-            })
-            .collect();
-        let least_local = local.iter().map(|(k, _)| k).min().cloned().expect("a recursion has members");
-        let starts: Vec<usize> = local.into_iter().filter(|(k, _)| *k == least_local).map(|(_, m)| m).collect();
-        let least = starts
-            .iter()
-            .map(|&m| {
-                self.left.set(self.budget);
-                let defs = self.defs_from(m);
-                let key: Vec<Ty> = defs.at.iter().map(|&d| self.head(d, Some(&defs))).collect();
-                (key, m)
-            })
-            .min()
-            .map(|(_, m)| m)
-            .expect("a recursion has members");
-        self.left.set(left);
-        self.cut.set(cut);
-        least
-    }
-
-    pub(crate) fn slot(&self, s: Slot, ctx: Option<&DefOrder>) -> Ty {
-        let (w, hoped) = (self.base[s.n as usize], self.base[s.n as usize] != s.n as usize);
-        let back = ctx.and_then(|d| d.of.get(&w));
-        // A head charges itself, so only a slot that prints a node of its
-        // own is charged here: one node costs one, as `printed_size` counts.
-        if back.is_some() || self.cyclic[w] {
-            if self.left.get() == 0 {
-                return self.past_budget(s.n as usize);
-            }
-            self.left.set(self.left.get() - 1);
-        }
-        let hope = |t: Ty| if hoped { Ty::Hopefully(Box::new(t)) } else { t };
-        let t = if let Some(&at) = back {
-            hope(Ty::Back(at))
-        } else if self.cyclic[w] {
-            // one def order per recursion, from where the read first met it,
-            // so every slot into it holds the same recursion re-rooted
-            let first = self.entered.borrow().get(&self.scc[w]).cloned();
-            let defs = first.unwrap_or_else(|| {
-                let defs = std::rc::Rc::new(self.defs_from(self.least_entry(w)));
-                self.entered.borrow_mut().insert(self.scc[w], defs.clone());
-                defs
-            });
-            let root = defs.of[&w];
-            if defs.at.len() > self.left.get() {
-                self.left.set(0);
-                return self.past_budget(s.n as usize);
-            }
-            let tys = defs.at.iter().map(|&d| self.head(d, Some(&defs))).collect();
-            let of = super::ty::Tags(defs.at.iter().map(|d| self.tags.get(d).cloned().unwrap_or_default()).collect());
-            hope(Ty::Rec { defs: tys, root, of })
-        } else {
-            self.head(s.n as usize, None)
-        };
-        t
-    }
-
-    /// The node `c` where the print stops: nothing of its value, and still
-    /// whether it may be missing. A key that may be absent, read as one that
-    /// is there, would claim more than the value it stands for.
-    fn past_budget(&self, c: usize) -> Ty {
-        self.cut.set(true);
-        let t = Ty::Unit("Unknown".into());
-        if self.may_be_missing(c) { Ty::Hopefully(Box::new(t)) } else { t }
+        DefOrder::new(members)
     }
 
     pub(crate) fn may_be_missing(&self, c: usize) -> bool {
         self.g[c].abs.absent()
-    }
-
-    fn head(&self, c: usize, ctx: Option<&DefOrder>) -> Ty {
-        if self.left.get() == 0 {
-            return self.past_budget(c);
-        }
-        self.left.set(self.left.get() - 1);
-        let v = &self.g[c];
-        let mut arms: Vec<Ty> = v.arms.iter().map(|a| self.arm(a, ctx)).collect();
-        arms.sort();
-        arms.dedup();
-        let inner = match arms.len() {
-            0 => None,
-            1 => arms.pop(),
-            _ => Some(Ty::Union(arms)),
-        };
-        // undef first, absence around it: every flag is written
-        let t = match (v.open, v.abs.undef(), inner) {
-            (true, _, None) if v.top => Ty::Unit("Top".into()),
-            (true, _, None) => Ty::Unit("Unknown".into()),
-            (true, _, Some(t)) => Ty::Open(Box::new(t)),
-            (false, true, None) => Ty::Unit("Undef".into()),
-            (false, true, Some(t)) => Ty::Optional(Box::new(t)),
-            (false, false, None) => Ty::Unit("Never".into()),
-            (false, false, Some(t)) => t,
-        };
-        if v.abs.absent() { Ty::Hopefully(Box::new(t)) } else { t }
     }
 
     pub(crate) fn is_unknown(&self, s: Slot) -> bool {
@@ -7053,46 +6900,6 @@ impl<'a> Writer<'a> {
         v.open && !v.top && v.arms.is_empty() && !v.abs.absent()
     }
 
-    fn arm(&self, a: &Arm, ctx: Option<&DefOrder>) -> Ty {
-        match a {
-            Arm::Atom(x) if let Some(value) = self.opaque.get(&**x) => Ty::Other(super::ty::Opaque { text: x.to_string(), value: value.clone() }),
-            Arm::Atom(x) => Ty::Unit(x.to_string()),
-            Arm::Class(c) => Ty::Class(c.to_string()),
-            Arm::Hash { form, keys, rest } => Ty::Hash {
-                form: *form,
-                keys: keys
-                    .iter()
-                    .map(|(k, s)| (k.to_string(), if self.is_unknown(*s) && !self.cyclic[s.n as usize] { None } else { Some(self.slot(*s, ctx)) }))
-                    .collect(),
-                rest: rest.map(|(k, v)| (Box::new(self.slot(k, ctx)), Box::new(self.slot(v, ctx)))),
-            },
-            Arm::Seq { form, slots, rest, .. } => {
-                Ty::Seq { form: *form, slots: slots.iter().map(|s| self.slot(*s, ctx)).collect(), rest: *rest }
-            }
-            // `minimised_now` opens every location to its cell's arms
-            Arm::Loc { hash, .. } => Ty::Unit(if *hash { "HashRef" } else { "ArrayRef" }.into()),
-        }
-    }
-}
-
-/// `t` with every back-reference one: a head's own shape, whichever
-/// member of its recursion a slot leads to.
-fn erase_backs(t: Ty) -> Ty {
-    let b = |t: Box<Ty>| Box::new(erase_backs(*t));
-    match t {
-        Ty::Back(_) => Ty::Back(0),
-        Ty::Hash { form, keys, rest } => Ty::Hash {
-            form,
-            keys: keys.into_iter().map(|(k, v)| (k, v.map(erase_backs))).collect(),
-            rest: rest.map(|(k, v)| (b(k), b(v))),
-        },
-        Ty::Seq { form, slots, rest } => Ty::Seq { form, slots: slots.into_iter().map(erase_backs).collect(), rest },
-        Ty::Optional(x) => Ty::Optional(b(x)),
-        Ty::Hopefully(x) => Ty::Hopefully(b(x)),
-        Ty::Open(x) => Ty::Open(b(x)),
-        Ty::Union(arms) => Ty::Union(arms.into_iter().map(erase_backs).collect()),
-        t => t,
-    }
 }
 
 fn arm_class(a: &Arm) -> Option<ArmClass> {
