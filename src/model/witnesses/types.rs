@@ -232,22 +232,29 @@ impl SourceMark {
     }
 }
 
-/// A sub a value holds. A `SymbolId` counts within one file, and a value
-/// travels to others, so the id comes with the file it counts in and is
-/// handed out only there (`WitnessBag::sub_here`).
+/// A name that means something only in the file that wrote it (a sub's
+/// number, a place in the text), as a value holds it. A value travels to
+/// other files, so the name comes with its file and is handed out only there
+/// (`WitnessBag::here`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct HeldSub {
+pub struct Local<T> {
     file: SourceMark,
-    sub: SymbolId,
+    name: T,
 }
 
-impl HeldSub {
-    pub(super) fn new(file: SourceMark, sub: SymbolId) -> Self {
-        HeldSub { file, sub }
+/// A sub a value holds.
+pub type HeldSub = Local<SymbolId>;
+
+/// A place in the source a value was made at.
+pub type HeldSite = Local<crate::model::file_analysis::Span>;
+
+impl<T> Local<T> {
+    pub fn new(file: SourceMark, name: T) -> Self {
+        Local { file, name }
     }
 
-    pub(super) fn within(self, file: SourceMark) -> Option<SymbolId> {
-        (self.file == file).then_some(self.sub)
+    pub(super) fn within(self, file: SourceMark) -> Option<T> {
+        (self.file == file).then_some(self.name)
     }
 }
 
@@ -1991,7 +1998,7 @@ pub enum ProjectionStep {
     /// variant-index stability (bump `EXTRACT_VERSION`).
     RefTag {
         via: crate::model::file_analysis::RefTagFn,
-        site: crate::model::file_analysis::Span,
+        site: HeldSite,
         subject: Option<String>,
     },
     /// A list operator over the base (`grep`, `sort`, `keys`, `x N`, ...,

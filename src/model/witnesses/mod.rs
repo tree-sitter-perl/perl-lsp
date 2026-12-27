@@ -68,8 +68,8 @@ pub(crate) mod read_audit;
 #[derive(Debug, Default, Clone, Serialize)]
 pub struct WitnessBag {
     witnesses: Vec<Witness>,
-    /// The source its facts were read from, which the subs its values hold
-    /// are named in (`HeldSub`). `None` for a bag read from none.
+    /// The source its facts were read from, which its values' file-local
+    /// names are named in (`Local`). `None` for a bag read from none.
     source: Option<SourceMark>,
     /// The code `WitnessPayload::Code` names the texts of.
     code: PluginCode,
@@ -642,15 +642,20 @@ impl WitnessBag {
         WitnessBag { source: Some(SourceMark::of(source)), ..Default::default() }
     }
 
-    /// The return edge a value holding this file's sub `sub` carries.
-    pub fn held_sub(&self, sub: crate::model::file_analysis::SymbolId) -> Option<WitnessAttachment> {
-        debug_assert!(self.source.is_some(), "a value names a sub of a file read from no source");
-        self.source.map(|file| WitnessAttachment::HeldSub(HeldSub::new(file, sub)))
+    /// `name`, one of this file's own, as a value holds it.
+    pub fn local<T>(&self, name: T) -> Option<Local<T>> {
+        debug_assert!(self.source.is_some(), "a value names a part of a file read from no source");
+        self.source.map(|file| Local::new(file, name))
     }
 
-    /// The sub `held` names, where this is the file that wrote it.
-    pub fn sub_here(&self, held: HeldSub) -> Option<crate::model::file_analysis::SymbolId> {
+    /// What `held` names, where this is the file that wrote it.
+    pub fn here<T>(&self, held: Local<T>) -> Option<T> {
         held.within(self.source?)
+    }
+
+    /// The return edge a value holding this file's sub `sub` carries.
+    pub fn held_sub(&self, sub: crate::model::file_analysis::SymbolId) -> Option<WitnessAttachment> {
+        self.local(sub).map(WitnessAttachment::HeldSub)
     }
 
     /// Where to ask what calling a code value returns, given its return
@@ -659,7 +664,7 @@ impl WitnessBag {
     // wrote it, as it does for a lazy right side (`force_one`).
     pub(crate) fn called(&self, edge: &WitnessAttachment) -> Option<WitnessAttachment> {
         match edge {
-            WitnessAttachment::HeldSub(held) => self.sub_here(*held).map(WitnessAttachment::Symbol),
+            WitnessAttachment::HeldSub(held) => self.here(*held).map(WitnessAttachment::Symbol),
             edge => Some(edge.clone()),
         }
     }
