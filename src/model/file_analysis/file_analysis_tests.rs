@@ -3007,7 +3007,7 @@ fn loader_config_types_register_conf_cross_file() {
         let tree = parser.parse(app_src, None).unwrap();
         let fa = crate::build::builder::build(&tree, app_src.as_bytes());
         assert!(
-            fa.plugin.loads.iter().any(|f| f.name == "GenericCoApp" && f.config_span.is_some()),
+            fa.plugin.loads.iter().any(|f| f.name == "GenericCoApp" && f.config.is_some()),
             "the lite plugin arm should record the loader fact: {:?}",
             fa.plugin.loads,
         );
@@ -3037,7 +3037,7 @@ fn loader_config_types_register_conf_cross_file() {
     let mut fa = crate::build::builder::build(&tree, plugin_src.as_bytes());
     assert!(
         !fa.loader_config_params.is_empty(),
-        "the param_types from_loader_config rule should mint a marker",
+        "the load verb's config_to should mint a marker",
     );
     fa.enrich_imported_types_with_keys(Some(&idx));
 
@@ -4378,7 +4378,7 @@ fn a_scope_asks_its_index_for_facts_the_same_whoever_asks() {
         fn direct_children_of(&self, _c: &str) -> Vec<String> {
             Vec::new()
         }
-        fn for_each_loader_shape(&self, _f: &mut dyn FnMut(&str, &InferredType)) {}
+        fn for_each_loader_shape(&self, _f: &mut dyn FnMut(&str, &ConfigSlot, &InferredType)) {}
     }
     let fa = build_fa_from_source("package Shop::Order;\nsub total { $_[0]->{cart}->total }\n");
     let scope = ScopedLookup::for_origin(&Holds, &fa, None, PackVisibility::Host);

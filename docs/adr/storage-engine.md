@@ -35,7 +35,7 @@ Surface {
     export_tags,             // tag → members: `:tag` grouping is
                               // cross-file semantics even when the flat
                               // export set is unchanged
-    plugin_bridges, app_surface_consumers,
+    plugin_bridges, rails,
     dbic_source_name,        // consumers' resultset('X') resolve through it
     values, free_values,     // linkage-visible non-callables
     macros,                  // name/params/body/guards — the body IS

@@ -31,12 +31,13 @@ fn symbolic(on, span) {
 
 fn on_use(ctx) {
     if ctx.module_name == "strict" {
-        let all = ctx.imports.len() == 0;
+        let asked = words(ctx.args);
+        let all = asked.len() == 0;
         let out = [];
-        if all || "vars" in ctx.imports {
+        if all || "vars" in asked {
             out.push(rule(!ctx.negated, ctx.span));
         }
-        if all || "refs" in ctx.imports {
+        if all || "refs" in asked {
             out.push(symbolic(ctx.negated, ctx.span));
         }
         return out;

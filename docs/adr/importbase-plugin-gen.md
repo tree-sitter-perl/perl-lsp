@@ -45,7 +45,7 @@ Committed `.rhai` is inspectable and diffable.
 
 Import::Base's prefix sigils (`>` Import::Into, `<` emit-first /
 base-class, `-` / `>-` unimport) map 1:1 to `SyntheticUse` field
-shape (`module`, `args`, `imports`). The synthetic and real paths
+shape (`module`, `args`). The synthetic and real paths
 end up with identical data going into `process_use`, so downstream
 framework detection / parent classes / plugin re-dispatch fire
 identically. The `<` prefix's emit-first ordering is preserved in
@@ -64,7 +64,7 @@ document it that way.
 recording `Probe` stand-in: verbs it recognizes (`extends`/`with`/
 `parent`/`base`/`load_components`) become `PackageParent` emissions,
 and the coderef's return value walks the same entry parser as a
-static list, becoming `SyntheticUse` (args/imports dropped — a
+static list, becoming `SyntheticUse` (args dropped — a
 coderef computes those at runtime, and fabricating a list we can't
 verify is worse than a bare `use`). A `// best-effort: ... was
 probed by running it ONCE` comment marks the emission so the author
