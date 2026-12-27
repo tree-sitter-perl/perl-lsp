@@ -6,7 +6,7 @@
 //! pre-scanning.
 //!
 //! The cache stores the full `FileAnalysis` (not a lossy summary), so
-//! cross-file refs, type constraints, call bindings, and framework context
+//! cross-file refs, type constraints, and framework context
 //! all survive the module boundary.
 //!
 //! See also:
@@ -214,6 +214,13 @@ pub(crate) use index_core::{load_kept_map, read_and_keep};
 pub(crate) use index_core::strip_import_copy_one;
 
 mod file_records;
+mod known_roots;
+mod package_fill;
+mod shared_imports;
+pub(crate) mod joined_packages;
+mod load_graph;
+#[cfg(test)]
+mod stale_tests;
 pub(crate) use file_records::{FileRecords, PlacedAs};
 mod gated_views;
 mod lookup;
@@ -284,6 +291,10 @@ pub struct ModuleIndex {
     /// (epoch, key) pairs overwrite in place, never accumulate — so the
     /// ceiling is the registered-file count × ~100 bytes.
     enrichment_key_memo: Arc<DashMap<crate::util::canonical_path::CanonicalPath, (u64, u64)>>,
+    /// module → what it exports, each with the `enrichment_epoch` it was
+    /// read under: every call of an imported name asks. One entry per module
+    /// asked about, overwritten when the epoch moves.
+    exports_memo: Arc<DashMap<String, (u64, Option<Arc<crate::model::file_analysis::ModuleExports>>)>>,
     /// Each name's share of those keys (`ModuleIndex::key_share`), under the
     /// same epoch. One entry per name some walk reached, overwritten in
     /// place.
