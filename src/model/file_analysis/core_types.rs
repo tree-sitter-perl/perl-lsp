@@ -2351,6 +2351,17 @@ pub struct ColumnKeyedVerbs {
     pub verbs: Vec<String>,
 }
 
+/// A class whose objects are there for what they keep in one slot: a
+/// resultset for its rows. Its columns are that thing's, and it is shown
+/// with it (`ResultSet<Artist>`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Container {
+    pub class: String,
+    /// The slot.
+    pub holds: String,
+}
+
 /// An argument call an [`ArgPlace`] counted as one value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct CountedCall {

@@ -162,10 +162,43 @@ impl FileAnalysis {
         self.bag_context(module_index)
     }
 
-    /// The class whose keys a value's `->{key}` reads and whose columns
-    /// its verb arguments name (`Value::key_class`).
-    pub fn key_class_of(&self, t: &InferredType, module_index: Option<&dyn CrossFileLookup>) -> Option<String> {
-        t.key_class(&self.classes_in_reach(module_index))
+    /// The classes whose columns the arguments of a value's verbs name: of
+    /// what is in it for a container, else its own.
+    pub fn column_classes_of(&self, t: &InferredType, module_index: Option<&dyn CrossFileLookup>) -> Vec<String> {
+        let table = self.classes_in_reach(module_index);
+        let mut classes: Vec<String> = Vec::new();
+        for arm in t.receiver_arms() {
+            let class = self.contained_in(arm, module_index).as_ref().unwrap_or(arm).dispatch_class(&table);
+            classes.extend(class.filter(|c| !classes.contains(c)));
+        }
+        classes
+    }
+
+    /// What the object `t` is known to hold as a container (`containers`);
+    /// `None` for any other value.
+    pub fn contained_in(&self, t: &InferredType, module_index: Option<&dyn CrossFileLookup>) -> Option<InferredType> {
+        let InferredType::HashWithKeys { keys, .. } = t.inside()?.term() else { return None };
+        let class = t.class_name()?;
+        let of = self.containers.iter().find(|c| self.class_isa(class, &c.class, module_index))?;
+        Some(keys.held(&of.holds)?.as_ref()?.term().clone()).filter(InferredType::is_known)
+    }
+
+    /// The classes of what is in the receiver of the method call `r`, a
+    /// container of one of the classes `on`.
+    pub(super) fn contained_column_classes(&self, r: &Ref, on: &[&str], module_index: Option<&dyn CrossFileLookup>) -> Vec<String> {
+        let table = self.classes_in_reach(module_index);
+        let mut classes: Vec<String> = Vec::new();
+        for container in &self.containers {
+            let slot = [WriteKey::Hash(container.holds.clone())];
+            let reads = crate::model::witnesses::Reads::Under(&slot);
+            let Some(t) = self.invocant_type_sourced(r, module_index, &mut ReceiverSource::Stated, reads) else { continue };
+            for arm in t.receiver_arms() {
+                let keyed = arm.class_name().is_some_and(|class| on.iter().any(|c| self.class_isa(class, c, module_index)));
+                let class = keyed.then(|| self.contained_in(arm, module_index)).flatten().and_then(|held| held.dispatch_class(&table));
+                classes.extend(class.filter(|c| !classes.contains(c)));
+            }
+        }
+        classes
     }
 
     /// The value `t` is where a call on it runs in `class` (`Value::arm_in`).

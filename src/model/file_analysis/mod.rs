@@ -332,6 +332,9 @@ pub struct FileAnalysis {
     /// owner resolution can mint the column owner cross-file.
     #[serde(default)]
     pub column_keyed_verbs: Vec<ColumnKeyedVerbs>,
+    /// The classes whose objects are containers, as plugins declare them.
+    #[serde(default)]
+    pub containers: Vec<Container>,
     /// Number of dynamic method-dispatch sites (`$obj->$method(...)`) in
     /// this file — calls whose method name is a scalar, not a bareword.
     /// They produce no nameable `MethodCall` ref (unless const-folding
@@ -702,6 +705,7 @@ pub struct FileAnalysisParts {
     pub reassigned_vars: HashSet<SymbolId>,
     pub dbic_source_name: Option<String>,
     pub column_keyed_verbs: Vec<ColumnKeyedVerbs>,
+    pub containers: Vec<Container>,
     pub dynamic_dispatch_sites: u32,
     pub loader_config_params: Vec<LoaderConfigParam>,
     pub flow_edges: Vec<FlowEdge>,

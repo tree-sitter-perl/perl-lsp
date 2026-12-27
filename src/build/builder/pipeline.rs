@@ -919,6 +919,7 @@ fn build_pass(
         dynamic_dispatch_sites: b.dynamic_dispatch_sites,
         dbic_source_name: b.dbic_source_name,
         column_keyed_verbs: b.plugins.column_keyed_verbs(),
+        containers: b.plugins.containers(),
         loader_config_params: b.loader_config_params,
         flow_edges: b.flow_edges,
     });

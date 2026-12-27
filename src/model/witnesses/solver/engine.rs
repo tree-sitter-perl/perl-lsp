@@ -1645,9 +1645,28 @@ pub fn send_receivers<'f>(send: u32, frame: Option<(u32, &InferredType)>, fillin
                     take(body, reach, making, &mut out, &mut stack);
                 }
             }
+            if calls && a.base.passes_named().is_empty() {
+                hand_whole(&a.base, &mut out);
+            }
             out
         })
     })
+}
+
+/// Give each object `base` is, whole, to its case: the method reads what the
+/// object holds (`docs/adr/object-insides.md`). Only of a receiver that waits
+/// for nothing. One still being solved would hold more each time it is read,
+/// and its case is asked once, so there the class answers for its slots.
+fn hand_whole(base: &InferredType, out: &mut Receivers) {
+    for arm in base.receiver_arms().iter().filter(|a| matches!(a, InferredType::Object { .. })) {
+        let mut case = Receivers::new();
+        crate::solver::value::lower::dispatched_as(arm, &mut |d| receiver_of(d, &mut case), &mut |_| {});
+        for key in case.keys() {
+            if let Some(held) = out.get_mut(key) {
+                *held = arm.clone();
+            }
+        }
+    }
 }
 
 /// Each value a call can be dispatched on, by its case key.
@@ -2044,11 +2063,15 @@ fn system_indexed(name: u32, body: &InferredType) -> Vec<u32> {
             let mut inside: Set = reached.clone();
             let mut stack: Vec<u32> = std::iter::once(name).chain(reached.iter().copied()).collect();
             let mut buf = Vec::new();
+            // What a stored row being read holds is its reader's to step, in
+            // order: a call of the row on a value this system closes is made
+            // once the value is there, whole.
+            let of_a_row = std::cell::OnceCell::new();
             while let Some(n) = stack.pop() {
                 buf.clear();
                 holders_of(n, &mut buf);
                 for &k in &buf {
-                    if !inside.contains(&k) && !a.standing.contains(&k) && !leaves(k) {
+                    if !inside.contains(&k) && !a.standing.contains(&k) && !of_a_row.get_or_init(held_by_rows).contains(&k) && !leaves(k) {
                         inside.insert(k);
                         stack.push(k);
                     }

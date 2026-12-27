@@ -162,7 +162,7 @@ $row->{name};
          row class for downstream method dispatch"
     );
     assert_eq!(
-        ty.as_ref().and_then(|t| fa.key_class_of(t, None)).as_deref(),
+        ty.as_ref().and_then(|t| fa.column_classes_of(t, None).pop()).as_deref(),
         Some("Schema::Result::Users"),
         "...and the same row class for hash-key access"
     );

@@ -70,6 +70,7 @@ fn read(bag: &WitnessBag, point: Point) -> ReducedValue {
         index: crate::model::witnesses::IndexReads::new(None),
         package_parents: &packages,
         rails: &[],
+        containers: &[],
         plugin_code: crate::model::file_analysis::PluginCode::NONE,
         stands_in: None,
         lattice: &crate::model::conventions::PERL_CONVENTIONS.lattice,

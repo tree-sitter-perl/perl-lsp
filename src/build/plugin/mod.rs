@@ -913,6 +913,10 @@ pub struct PatternSpec {
     /// with the handlers it registers owned by that class.
     #[serde(default)]
     pub receiver: Option<String>,
+    /// The packages this pattern is for, in place of the plugin's
+    /// `triggers()`.
+    #[serde(default)]
+    pub triggers: Option<Vec<Trigger>>,
     /// The matched call's arguments, handed over by place. A query finds
     /// the call and captures its `arguments:` whole; it never matches
     /// inside them, because how arguments are written (one or a list, `=>`
@@ -1105,6 +1109,9 @@ pub struct MatchContext {
     /// capture (`… ) @call`), this is that node's span.
     pub span: Span,
     pub package: Option<String>,
+    /// Where the file names that package, for what is declared of the class
+    /// itself; absent for code no `package` line is above.
+    pub package_span: Option<Span>,
     pub package_parents: Vec<String>,
     pub package_uses: Vec<String>,
     pub captures: std::collections::HashMap<String, CaptureValue>,
@@ -1865,6 +1872,12 @@ pub trait FrameworkPlugin: Send + Sync {
         &[]
     }
 
+    /// The classes whose objects are containers, each with the slot that
+    /// holds what is in one. A class under one is one too. Default empty.
+    fn containers(&self) -> &[crate::model::file_analysis::Container] {
+        &[]
+    }
+
     /// The keys a framework method reads from the hash passed at a place,
     /// with their docs — installed in the file that declares the method.
     /// Default empty.
@@ -2450,6 +2463,11 @@ impl PluginRegistry {
             }
         }
         out
+    }
+
+    /// The container classes across the registry, as a build bakes them.
+    pub fn containers(&self) -> Vec<crate::model::file_analysis::Container> {
+        self.plugins.iter().flat_map(|p| p.containers()).cloned().collect()
     }
 
     /// Every demand arm across the registry, lowered when its plugin

@@ -87,6 +87,7 @@ impl FileAnalysis {
             reassigned_vars,
             dbic_source_name,
             column_keyed_verbs,
+            containers,
             dynamic_dispatch_sites,
             loader_config_params,
             flow_edges,
@@ -129,6 +130,7 @@ impl FileAnalysis {
             reassigned_vars,
             dbic_source_name,
             column_keyed_verbs,
+            containers,
             dynamic_dispatch_sites,
             loader_config_params,
             flow_edges,
@@ -297,6 +299,7 @@ impl FileAnalysis {
             package_parents: _,   // `packages`, below
             imports,
             rails,
+            containers: _, // the plugins', the same for each file
             plugin_code,
             stands_in: _,         // only code has one, and this is a file
             // The language's own, the same for each of its files.
@@ -1038,6 +1041,7 @@ impl FileAnalysis {
             + mcap(&self.type_provenance)
             + scap(&self.reassigned_vars)
             + vcap(&self.column_keyed_verbs)
+            + vcap(&self.containers)
             + vcap(&self.export)
             + vcap(&self.export_ok)
             + vcap(&self.reexport_modules)

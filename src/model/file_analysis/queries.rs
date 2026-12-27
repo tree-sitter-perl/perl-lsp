@@ -461,6 +461,7 @@ impl FileAnalysis {
             index,
             package_parents: &self.packages,
             rails: &self.plugin.rails,
+            containers: &self.containers,
             plugin_code: self.witnesses.code(),
             stands_in: None,
             lattice: crate::model::conventions::lattice_for(&self.language),

@@ -1045,6 +1045,9 @@ pub struct BagContext<'a> {
     /// them via `parents_of`, matching the FA-side ancestor walks. Empty for
     /// in-file callers that carry none.
     pub rails: &'a [crate::model::file_analysis::Rail],
+    /// The classes whose objects are containers: of one, an answer keeps the
+    /// slot that says what is in it.
+    pub containers: &'a [crate::model::file_analysis::Container],
     /// The plugins' code the bag's facts are written as
     /// (`WitnessPayload::Code`).
     pub plugin_code: &'a crate::model::file_analysis::PluginCode,

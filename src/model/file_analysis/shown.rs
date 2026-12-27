@@ -54,7 +54,16 @@ impl FileAnalysis {
     pub fn shown(&self, answer: InferredType, module_index: Option<&dyn CrossFileLookup>) -> Option<Shown> {
         answer.is_known().then(|| {
             let order = self.type_order(module_index);
-            Shown(answer.classes_alone(&order).topmost(&order))
+            let shown = answer.rewrite(&order, &mut |_| None, &mut |t| self.object_shown(t, module_index)).unwrap_or(answer);
+            Shown(shown.topmost(&order))
+        })
+    }
+
+    /// An object as its class, a container's with what is in it.
+    fn object_shown(&self, t: &InferredType, module_index: Option<&dyn CrossFileLookup>) -> Option<InferredType> {
+        matches!(t, InferredType::Object { .. }).then(|| match (self.contained_in(t, module_index), t.class_name()) {
+            (Some(held), Some(class)) => InferredType::Parametric(ParametricType::Instance { base: class.to_string(), args: vec![held] }),
+            _ => t.bare().clone(),
         })
     }
 }

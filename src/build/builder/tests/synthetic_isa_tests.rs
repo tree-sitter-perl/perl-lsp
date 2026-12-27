@@ -470,11 +470,11 @@ sub action {
     // Hash-key completion on the same class — synthesized by
     // `has 'name'`, reachable across files. Cross-file hash-key
     // completion flows through enrichment; the local
-    // `complete_hash_keys_for_class` doesn't gate on `ModuleIndex`,
+    // `complete_hash_keys_for_owner` doesn't gate on `ModuleIndex`,
     // so this stays a soft observation for the spike rather than a
     // hard assert. The load-bearing claim is the array hop, not the
     // FA-side hash-key API.
-    let keys = app_fa.complete_hash_keys_for_class("Some::User", Point::new(0, 0), None);
+    let keys = app_fa.complete_hash_keys_for_owner(&HashKeyOwner::Class("Some::User".into()), None);
     let key_names: std::collections::HashSet<&str> =
         keys.iter().map(|c| c.label.as_str()).collect();
     let _ = key_names; // intentionally not asserted in the spike

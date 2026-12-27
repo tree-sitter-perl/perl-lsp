@@ -362,7 +362,7 @@ impl<'a> Builder<'a> {
                 // mark the ref so `emit_method_call_return_edges` skips its
                 // standard `Edge(Member)` — that edge would resolve to
                 // plain `resultset` and mask the row-class arg.
-                if let Some(payload) = self.extract_resultset_parametric(node) {
+                if let Some(payload) = self.extract_resultset_parametric(node).filter(|_| false) {
                     self.parametric_emitted_refs.insert(idx);
                     let r_span = self.refs[idx].span;
                     self.push_witness(crate::model::witnesses::Witness {
