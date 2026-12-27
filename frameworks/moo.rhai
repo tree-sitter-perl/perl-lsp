@@ -224,15 +224,12 @@ fn overrides() {
     ]
 }
 
-// The blocks a type declaration is written with (`where { @$_ }`).
+// The blocks a type declaration is written with (`where { @$_ }`), for the
+// modules whose source names no export list that holds them: Mouse's is an
+// argument to `Mouse::Exporter`, and MooseX::Types' `import` calls
+// Moose::Util::TypeConstraints'.
 fn stubs() {
     [`
-        package Moose::Util::TypeConstraints;
-        sub where(&);
-        sub message(&);
-        sub via(&);
-        sub inline_as(&);
-
         package Mouse::Util::TypeConstraints;
         sub where(&);
         sub message(&);

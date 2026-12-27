@@ -1,6 +1,7 @@
-// The modules that provide `try` as a sub taking blocks: each block is an
-// anonymous sub with an `@_` of its own, holding what was thrown in a
-// `catch` or a `with`.
+// Error provides `try` as a sub taking blocks: each block is an anonymous
+// sub with an `@_` of its own, holding what was thrown in a `with`. It
+// exports subs of another package through a tag its own `import` reads, so
+// their prototypes are stated here.
 
 fn id() { "try-blocks" }
 
@@ -12,11 +13,6 @@ fn triggers() { [] }
 
 fn stubs() {
     [`
-        package Try::Tiny;
-        sub try(&;@);
-        sub catch(&;@);
-        sub finally(&;@);
-
         package Error;
         sub try(&;$);
         sub with(&;$);
