@@ -849,7 +849,6 @@ const FOLD_MEMO_BYTES_CAP: usize = 64 << 20;
 struct FoldMemo {
     /// `None`: nothing asked of it yet.
     bag: Option<super::BagId>,
-    parents_generation: u64,
     epoch: u64,
     /// `None`: a build's memo, which admits any bag the build reaches but no
     /// query that can reach an index. `Some`: a pass's, which admits exactly
@@ -1583,7 +1582,6 @@ fn fold_memo_stamp(bag: &WitnessBag, q: &ReducerQuery) -> Option<FoldMemoStamp> 
     let holds_one_bag = FOLD_MEMO.with(|m| m.borrow().as_ref().filter(|memo| memo.admits(bag, index)).map(|memo| !memo.is_a_request_s()))?;
     Some(FoldMemoStamp {
         bag: holds_one_bag.then(|| bag.id()),
-        parents_generation: q.context.map(|ctx| ctx.package_parents.generation()),
         epoch: index.map(|idx| idx.resolution_epoch()),
     })
 }
@@ -1611,9 +1609,6 @@ fn with_current_memo<T>(stamp: &FoldMemoStamp, f: impl FnOnce(&mut FoldMemo) -> 
             if stamp.bag.is_some() {
                 memo.bag = stamp.bag;
             }
-            if let Some(parents_generation) = stamp.parents_generation {
-                memo.parents_generation = parents_generation;
-            }
             if let Some(epoch) = stamp.epoch {
                 memo.epoch = epoch;
             }
@@ -1629,14 +1624,12 @@ fn with_current_memo<T>(stamp: &FoldMemoStamp, f: impl FnOnce(&mut FoldMemo) -> 
 #[derive(Clone, Copy)]
 struct FoldMemoStamp {
     bag: Option<super::BagId>,
-    parents_generation: Option<u64>,
     epoch: Option<u64>,
 }
 
 impl FoldMemoStamp {
     fn matches(&self, memo: &FoldMemo) -> bool {
         self.bag.is_none_or(|b| memo.bag == Some(b))
-            && self.parents_generation.map_or(true, |p| p == memo.parents_generation)
             && self.epoch.map_or(true, |e| e == memo.epoch)
     }
 }
@@ -1979,7 +1972,7 @@ pub(crate) fn key_owners_lookup(
     if !FOLD_MEMO.with(|m| m.borrow().as_ref().is_some_and(|memo| memo.admits_lookup(idx))) {
         return KeyOwnersLookup::Unshared;
     }
-    let stamp = FoldMemoStamp { bag: None, parents_generation: None, epoch: Some(idx.resolution_epoch()) };
+    let stamp = FoldMemoStamp { bag: None, epoch: Some(idx.resolution_epoch()) };
     let key = MemoKey::KeyOwners(question.clone());
     with_current_memo(&stamp, |memo| match memo.get(&key) {
         Some((MemoAnswer::KeyOwners(entry), _, paid)) if paid.serve() => {
@@ -5970,8 +5963,17 @@ impl ReducerRegistry {
                 }
             }
         }
-        // A callable the class defines hides every parent's, typed or not.
-        if let Some(rekey) = ladder.rekey.filter(|_| !class_defines(bag, ctx, q.attachment)) {
+        // A callable the class defines hides every parent's, typed or not,
+        // and so does one it imported: the call runs that module's sub.
+        let defines = class_defines(bag, ctx, q.attachment);
+        let imported = (!defines).then(|| imported_callable(ctx, q.attachment)).flatten();
+        if let Some(att) = &imported {
+            let v = self.query_rec(bag, &ladder.keep_arity(q.derive(att)), state);
+            if let ControlFlow::Break(v) = rungs.offer(ladder, state, (*v).clone()) {
+                return v;
+            }
+        }
+        if let Some(rekey) = ladder.rekey.filter(|_| !defines && imported.is_none()) {
             let v = self.class_ancestry(bag, q, state, ctx, ladder, rekey);
             if let ControlFlow::Break(v) = rungs.offer(ladder, state, v.unwrap_or(ReducedValue::None)) {
                 return v;
@@ -9786,16 +9788,17 @@ impl ReducerRegistry {
     fn resolved_member_ends(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, class: &str, name: &str, want: EndsAsk) -> Option<Ends> {
         const MRO_CAP: usize = 64;
         let ctx = q.context?;
-        let mut seen: Vec<String> = Vec::new();
-        let mut stack: Vec<String> = vec![class.to_string()];
-        while let Some(k) = stack.pop() {
-            if seen.contains(&k) {
+        let mut seen: Vec<(String, String)> = Vec::new();
+        let mut stack: Vec<(String, String)> = vec![(class.to_string(), name.to_string())];
+        while let Some((k, name)) = stack.pop() {
+            let name = name.as_str();
+            if seen.iter().any(|(c, n)| *c == k && n == name) {
                 continue;
             }
             if seen.len() >= MRO_CAP {
                 return None;
             }
-            seen.push(k.clone());
+            seen.push((k.clone(), name.to_string()));
             let att = WitnessAttachment::effects_of(k.clone(), name.to_string());
             let WitnessAttachment::Member { space, .. } = &att else { unreachable!("effects_of is a member") };
             if bag.iter_attachment(&att).next().is_some() || defines_member_here(bag, &k, *space, name) {
@@ -9808,6 +9811,11 @@ impl ReducerRegistry {
                 Some(crate::model::file_analysis::MemberEnds::Unknown) | None if !local => return None,
                 _ => {}
             }
+            let returns = WitnessAttachment::Member { owner: k.clone(), space: *space, name: name.to_string(), aspect: MemberAspect::Returns };
+            if let Some(WitnessAttachment::Member { owner, name, .. }) = imported_callable(ctx, &returns) {
+                stack = vec![(owner, name)];
+                continue;
+            }
             let dynamic = ctx.package_parents.has_dynamic_parents(&k)
                 || ctx.index.lookup().is_some_and(|idx| idx.def_candidates(&k, Acquire::Land).iter().any(|c| c.analysis.has_dynamic_parents(&k)));
             if dynamic {
@@ -9815,7 +9823,7 @@ impl ReducerRegistry {
             }
             let parents = crate::model::file_analysis::parents_of(&k, ctx.package_parents, ctx.index.lookup(), ctx.app_surface_consumers);
             // Depth first, left to right: Perl's default MRO.
-            stack.extend(parents.into_iter().rev());
+            stack.extend(parents.into_iter().rev().map(|p| (p, name.to_string())));
         }
         None
     }
@@ -9999,9 +10007,9 @@ fn class_family(ctx: &BagContext, class: &str) -> Option<Vec<String>> {
             return None;
         }
         let current = family[i].clone();
-        let mut children = ctx.package_parents.local_children(&current);
+        let mut children = ctx.package_parents.local_children(&current).to_vec();
         if let Some(idx) = ctx.index.lookup() {
-            children.extend(idx.direct_children_of(&current).into_iter().map(|(pkg, _)| pkg));
+            children.extend(idx.direct_children_of(&current));
         }
         for c in children {
             if !family.contains(&c) {
@@ -10080,8 +10088,16 @@ fn class_defines(bag: &WitnessBag, ctx: &BagContext, att: &WitnessAttachment) ->
         || ctx.index.answering().is_some_and(|idx| idx.module_declaring_method_in_package(name, owner).is_some())
 }
 
+/// The return of the sub the class `att` asks has by importing it, where the
+/// class defines none itself.
+fn imported_callable(ctx: &BagContext, att: &WitnessAttachment) -> Option<WitnessAttachment> {
+    let WitnessAttachment::Member { owner, space, name, aspect: MemberAspect::Returns } = att else { return None };
+    let found = crate::model::file_analysis::import_run_as_method(ctx.imports, ctx.package_parents, owner, name, ctx.index.answering()?)?;
+    Some(WitnessAttachment::Member { owner: found.module, space: *space, name: found.remote, aspect: MemberAspect::Returns })
+}
+
 /// Whether the class whose return `att` asks for, or any class above it,
-/// defines the callable.
+/// has the callable: defined, or imported.
 fn defined_up_from(bag: &WitnessBag, ctx: &BagContext, rekey: fn(&WitnessAttachment, String) -> WitnessAttachment, att: &WitnessAttachment) -> bool {
     undefined_up_from(bag, ctx, rekey, att).is_none()
 }
@@ -10103,7 +10119,7 @@ fn undefined_up_from(
     let mut seen = std::collections::HashSet::new();
     let mut ask = vec![att.clone()];
     while let Some(att) = ask.pop() {
-        if class_defines(bag, ctx, &att) {
+        if class_defines(bag, ctx, &att) || imported_callable(ctx, &att).is_some() {
             return None;
         }
         let WitnessAttachment::Member { owner, .. } = &att else { continue };
@@ -10927,7 +10943,7 @@ impl ReducerRegistry {
         };
         let t = super::solver::stored::load(sys)?;
         let ctx = q.context?;
-        let no_packages: std::collections::HashMap<String, crate::model::file_analysis::PackageFacts> = Default::default();
+        let no_packages: crate::model::file_analysis::PackageTable = Default::default();
         let no_scopes = Default::default();
         let pack = crate::model::file_analysis::PackFacts { names: ctx.pack.names.clone(), ..Default::default() };
         let bare = BagContext {
@@ -10935,6 +10951,7 @@ impl ReducerRegistry {
             scopes: &no_scopes,
             symbols: SymbolTable::empty(),
             pack: &pack,
+            imports: &Default::default(),
             index: super::IndexReads::new(ctx.index.answering()),
             package_parents: &no_packages,
             app_surface_consumers: &[],

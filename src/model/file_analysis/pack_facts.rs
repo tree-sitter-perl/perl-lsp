@@ -47,7 +47,7 @@ pub struct PackFacts {
     /// table is its own), so member resolution never falls through it; only
     /// the graph's `Specializes` family view (goto-implementation) traverses.
     #[serde(default)]
-    pub specializes: HashMap<String, String>,
+    pub specializes: Specializations,
 
     /// Per-class template parameter names, in declaration order — primary
     /// templates keyed by base name (`Box` → `["T"]`), partial specs by
@@ -252,7 +252,7 @@ impl PackFacts {
             + vcap(&self.probe_regions);
 
         h.misc += map_str_vec(&self.template_params)
-            + mcap(&self.specializes)
+            + self.specializes.heap_bytes()
             + vcap(&self.import_rows)
             + self.import_template.capacity()
             + vcap(&self.native_type_spellings)

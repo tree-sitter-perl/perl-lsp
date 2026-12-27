@@ -4,6 +4,7 @@
 fn id() { "vars" }
 
 fn api() { 2 }
+fn language() { "perl" }
 
 fn triggers() { [ #{ UsesModule: "vars" } ] }
 
