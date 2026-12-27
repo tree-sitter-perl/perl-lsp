@@ -70,6 +70,15 @@ impl<'a> Handed<'a> {
     }
 }
 
+/// The arguments of `elements` at `place`, each with its index.
+pub(super) fn args_at<'e, 't>(
+    elements: &'e [Node<'t>],
+    place: crate::model::file_analysis::SlotPlace,
+) -> impl Iterator<Item = (usize, Node<'t>)> + 'e {
+    let places = arg_places(elements);
+    elements.iter().copied().enumerate().filter(move |(i, _)| place.admits(&places[*i]))
+}
+
 impl<'a> Builder<'a> {
     pub(super) fn get_decl_keyword(&self, var_decl: Node<'a>) -> Option<String> {
         for i in 0..var_decl.child_count() {
@@ -791,9 +800,7 @@ impl<'a> Builder<'a> {
             None => Some(StatedType::unknown()),
         };
         let Some(written) = written.map(WitnessPayload::from) else { return };
-        // A callee whose contract a library declares (a type check, a
-        // ref-tag function) writes nothing: the contract is its summary.
-        if super::narrowing::recognize_type_check(self, call).is_some() || self.ref_tag_call(call).is_some() {
+        if self.only_asks(call) {
             return;
         }
         let binding = binding(self);

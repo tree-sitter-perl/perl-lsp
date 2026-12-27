@@ -42,9 +42,40 @@ plugins). Default behavior is blind to it; provenance-sensitive features
 (completion bucketing, diagnostic attribution, coordinated rename) read it.
 The enum is intentionally small so it can grow without migration.
 
+### A plugin names its language
+
+`fn language()` is required. A process serves one language
+(`LanguageRegistry::served`), and `plugin_registry(language)` holds only the
+plugins written for it, so a name that means one thing in Perl and another in
+C++ never reaches the wrong plugin. A plugin that names no language, or one
+this build does not serve, is refused with the reason shown in the editor:
+running nowhere in silence is what a typo would otherwise do. A plugin for
+another language the build does serve is left out without a word.
+`patterns()` belongs to Perl plugins, the one grammar the dispatcher matches
+against; a plugin for another language that declares some is refused.
+
+### One way to say which argument
+
+`SlotPlace` is the only spelling of an argument's position: a pattern's
+bound arguments, a manifest's slot, a verb's name, a sub's parameter. It
+counts the values a call passes (`ArgPlace`), not the nodes it is written
+with, so a grouped list, a hash's pairs and an array of unknown length mean
+the same thing to every reader, and an argument whose place the call does not
+say is left alone rather than guessed. A manifest that speaks of an argument
+names it with a `Slot`, the callable and the place together, whatever the
+manifest says about it (a callback, keys, a handler's name, a module to
+load, a hash of columns); a verb's slot is a `Method`'s, and holds on a
+receiver of that class or a subclass. Where a declaration must name one
+argument, a place that names several is refused at load.
+
 ### Triggers are filters, not logic
 
-Three shapes: `UsesModule(M)`, `ClassIsa(P)`, `Always`. Receiver type / arg
+Four shapes: `UsesModule(M)`, `ClassIsa(C)`, `ClassUnder(N)`, `Always`.
+`ClassIsa` is inheritance and nothing else; `ClassUnder` asks a class the
+package inherits for its name, so a framework that ships a family of bases
+(`DBIx::Class::Core`, `Catalyst::View::TT`) is recognised where its own files
+are not indexed. Both are asked of every ancestor, in the file and across the
+project (`AncestorTest`). Receiver type / arg
 shape / fold-success decisions live **inside** the plugin's own callbacks
 (`on_match`, the query-hooks). The tradeoff is simplicity: triggers are one
 index lookup per call-site.
@@ -79,8 +110,8 @@ site in every file.
 gating fixed point (an emission from one match can grow what a later
 match's trigger sees, so the walk round settles before moving on). Nothing
 a pattern emits waits on the fold: a fact that depends on a value's type is
-recorded as an edge or a read the query resolves (a `MarksFrom` witness, an
-`invocant_mark`, a `Handler` qualifier), never answered while building.
+recorded as an edge or a read the query resolves (a `MarksFrom` witness, a
+`Mark` receiver, a `Handler` qualifier), never answered while building.
 
 Diagnostics ride the identical seam as a new `EmitAction` variant
 (`Diagnostic { message, span, severity, code }`), not a parallel mechanism:
@@ -173,8 +204,9 @@ nodes). The registry unions each manifest across all plugins.
 Members today:
 
 - **`overrides()` → `[TypeOverride]`** — priority return-type assertions (above).
-- **`dispatch_verbs()` → `[DispatchVerb]`** — "method `verb` on a receiver that
-  `isa target_class` dispatches a named handler into `owner_class`'s registry"
+- **`dispatch_verbs()` → `[DispatchVerb]`** — "the method in `slot`, on a
+  receiver that isa the slot's class, dispatches the handler its argument
+  names into `owner`'s registry"
   (`enqueue`→Minion tasks). The builder records a per-call candidate as a
   `ReceiverGated<DispatchCandidate>` (ungated, per-file, rides the cache); the
   receiver isa-check runs at **query time** in
@@ -206,7 +238,7 @@ Members today:
   an `on_sub` hook) because a plugin can't walk nodes (rule #1) and the
   selector is pure data; the core does the single sub-declaration observation
   and applies every plugin's rules at the declaration walk. `param` counts as
-  a contract's `passes` does: 0 is the first value the sub receives.
+  a contract's `passes` does, from the first value the sub receives.
 - **`callback_contracts()` → `[CallbackContract]`** — what a callable passes
   to a callback it is handed: `#{ slot: #{ target, place }, passes: [...],
   when }`. The plugin names the callee's argument, never a variable, a site
@@ -249,32 +281,36 @@ asks the value the question** (rule #10). Adding a member is a trait method
 defaulting to empty + a registry union + a Rhai reader (mirror `overrides`),
 plus the one core application site.
 
-### Lazy return types via `Edge`
+### Return types read from a value
 
 Plugins synthesize callables (`mojo-helpers` for `$app->helper(name => sub
 { ... })`, similar shapes elsewhere) whose return type lives inside the
-callback body. At plugin-call time the body hasn't been walked, so eager
-inference returns nothing useful — but `Expr(span)` for the body's last
-expression IS populated by the time anyone queries the synthesized
-callable's return type.
-
-Mechanism: `EmitAction::Method.return_via_call: Option<WitnessAttachment>`.
-The plugin names the callback VALUE (`#{ Expr: cb.span }`) and the builder
-pushes `Symbol(sid) → Invoke{ callee: Value(att) }`: at query time the
+callback. The plugin names the callback VALUE by its span
+(`callable: cb.span`) and the builder pushes
+`Symbol(sid) → Invoke{ callee: Value(Expr(span)) }`: at query time the
 registry reads what the value holds — an anonymous sub written in place, a
 variable bound to one, a `\&Foo::bar` reference — and the method returns
-what calling it returns. Nothing about the value is typed at build. A
-plugin that knows the target itself (Moo `handles` names
-`Member{owner, remote}`) uses `return_via_edge` and gets
-`Symbol(sid) → Edge(target)`. Class-scoped synth gets the
-edge mirrored to `Member{owner, name}` by
+what calling it returns. Nothing about the value is typed at build. The same
+span says whose keys the method's named inputs are: where the value is an
+anonymous sub as written, its keys become the method's.
+
+`returns_value: <span>` is the other question, the value itself rather than
+what calling it gives (type-tiny's `declare X, as PARENT`: calling `X` yields
+the parent constraint).
+
+A plugin holds spans, never bag attachments: a span is something it was
+handed, and what a reader asks of the expression there is core's. The one
+exception is `return_via_edge`, for a target no span in the file spells: Moo
+`handles` names the remote method, `Member{owner, remote}`. Class-scoped synth
+gets the edge mirrored to `Member{owner, name}` by
 `write_back_sub_return_types` so cross-file `find_method_return_type`
 queries reach it via the class-keyed attachment.
 
-`args[N].callable_return_edge` (the `callable_edge` projection) is the
-callable WRITTEN in the slot, from syntax alone — an anonymous sub's
-symbol or a `\&name` member — for the plugins that need its identity at
-build (an anonymous callback's keys become the method's inputs).
+Every expression an emission points at gets its `Expr` witness at the match
+(`EmitAction::named_exprs`, an arm per action), so a reader finds it whether or
+not anything else in the file reads it. One in receiver position (`At`, a
+handler owner's `Receiver`) is typed as a method call's receiver is: `Worker`
+there is the class.
 
 Anonymous subs push a Sub scope so `Expr(body_last)` gets its return-
 arm witness; the scope exists for return-arm semantics only — anon
@@ -292,7 +328,24 @@ with reserved keywords use bracket access: `ctx["call"]`. Map literals with
 reserved keys use bracket-insert: `m["package"] = …`. `--plugin-check`
 warns on `ctx.call`; other collisions surface as cryptic Rhai parse errors.
 
-### Failure mode: silent drop
+### Failure mode: refused at load, dropped at run
+
+What a plugin declares is read once, at load, and an entry that does not
+parse refuses the whole plugin with the entry named: half a plugin is harder
+to notice than none. Words with a fixed vocabulary (`projections`, a
+diagnostic's `severity`) are enums on the API type, so a misspelling is a
+parse failure; a word whose vocabulary belongs to plugins (an attribute
+macro's `signal`) stays a string. A key nothing reads is refused the same way
+(`rhai_host::decode`, the one door a script's values come in by): left alone, a
+misspelt optional key is a default taken in silence. A plugin for a newer API
+never gets that far, since its `api()` is checked first.
+
+A declaration that parses but could never do anything is refused too: a
+capture the query does not make (`PatternSpec::check`), a place no argument is
+at (`Slot::check`), a hook core does not call for the plugin's language
+(`hook_runs_for`). One case is left to the log: a query the grammar rejects
+drops its pattern alone, because queries compile after the registry is
+installed. `--plugin-check` reports it.
 
 `RhaiPlugin::dispatch` logs failures at `log::error!` and returns empty
 results. A plugin bug (bad emission shape, parse error, kill-switch trigger)
@@ -324,9 +377,6 @@ trust boundary between bundled and user scripts.
 - Migrating native `has` synthesis (`visit_has_call`) fully onto the moo
   plugin's patterns — the prerequisite for ever moving `on_use` off its
   native post-walk path.
-- Unifying the `dispatch_verbs()` / `load_verbs()` manifests into
-  core-generated patterns, so a manifest member stops being a second
-  capture mechanism alongside patterns.
 - A `#in-package-using?` predicate, if per-pattern gating (above) ends up
   wanting pattern-local expression power.
 

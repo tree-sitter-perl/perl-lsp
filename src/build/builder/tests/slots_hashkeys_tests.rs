@@ -132,6 +132,7 @@ fn slot_type(fa: &FileAnalysis, class: &str, key: &str) -> Option<InferredType> 
         scopes: &fa.scopes,
         symbols: fa.symbols(),
         pack: &Default::default(),
+        imports: &Default::default(),
         index: crate::model::witnesses::IndexReads::new(None),
         package_parents: &fa.packages,
         app_surface_consumers: &fa.plugin.app_surface_consumers,
@@ -1152,7 +1153,7 @@ get('/y')->to('#after_group');
     let fa = {
         let mut parser = super::create_parser();
         let tree = parser.parse(src, None).unwrap();
-        super::build_with_plugins(&tree, src.as_bytes(), super::default_plugin_registry())
+        super::build_with_plugins(&tree, src.as_bytes(), super::plugin_registry(crate::model::conventions::PERL_LANGUAGE))
     };
     // The lite verbs are Route's own methods imported as functions, so
     // a route's value reads its class (and the marks its `->to` adds)
@@ -1197,7 +1198,7 @@ plugin 'Foo::BarBaz';
     let fa = {
         let mut parser = super::create_parser();
         let tree = parser.parse(src, None).unwrap();
-        super::build_with_plugins(&tree, src.as_bytes(), super::default_plugin_registry())
+        super::build_with_plugins(&tree, src.as_bytes(), super::plugin_registry(crate::model::conventions::PERL_LANGUAGE))
     };
     let invocants: Vec<String> = fa
         .refs()
@@ -1232,7 +1233,7 @@ sub register {
     let fa = {
         let mut parser = super::create_parser();
         let tree = parser.parse(src, None).unwrap();
-        super::build_with_plugins(&tree, src.as_bytes(), super::default_plugin_registry())
+        super::build_with_plugins(&tree, src.as_bytes(), super::plugin_registry(crate::model::conventions::PERL_LANGUAGE))
     };
     let idx = crate::index::module_index::ModuleIndex::new_for_test();
     let t = fa.inferred_type_via_bag_ctx("$app", crate::model::witnesses::ReadPoint::position(Point::new(4, 10)), Some(&idx));
@@ -1286,6 +1287,7 @@ fn test_plugin_declared_role_maker_marks_consumer_as_role() {
     let plugin_src = r#"
         fn id() { "house-role-kit" }
         fn api() { 2 }
+        fn language() { "perl" }
         fn triggers() { [ #{ UsesModule: "My::CustomRole" } ] }
         fn role_makers() { ["My::CustomRole"] }
     "#;
@@ -1365,6 +1367,7 @@ fn test_plugin_declared_framework_mode_maker_grants_has_semantics() {
     let plugin_src = r#"
         fn id() { "house-oo-kit" }
         fn api() { 2 }
+        fn language() { "perl" }
         fn triggers() { [ #{ UsesModule: "My::OO" } ] }
         fn framework_mode_makers() {
             [ #{ "module": "My::OO", flavor: "Moo", imports: ["has", "with", "extends"] } ]
