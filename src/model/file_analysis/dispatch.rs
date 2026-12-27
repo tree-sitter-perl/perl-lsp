@@ -1,5 +1,5 @@
-//! Plugin namespaces, bridges, receiver-gated dispatch, call bindings
-//! and deref/guard site records.
+//! Plugin namespaces, bridges, receiver-gated dispatch, and
+//! deref/guard site records.
 
 use super::*;
 
@@ -208,6 +208,16 @@ impl HandlerOwner {
         }
     }
 
+    /// The class-graph node the handler is filed under: its class, or its
+    /// rail's own node. `None` while its receiver is unsettled.
+    pub fn node(&self) -> Option<std::borrow::Cow<'_, str>> {
+        match self.identity() {
+            OwnerIdentity::Class(c) => Some(c.into()),
+            OwnerIdentity::Rail(r) => Some(rail_node(r).into()),
+            OwnerIdentity::Unsettled(_) => None,
+        }
+    }
+
     /// The receiver expression this owner waits on, if it is one.
     pub fn receiver_at(&self) -> Option<Span> {
         match self {
@@ -222,6 +232,15 @@ impl HandlerOwner {
     pub fn settle(&mut self, class_of: &impl Fn(Span) -> Option<String>) {
         if let HandlerOwner::Receiver(r) = self {
             r.class = class_of(r.at);
+        }
+    }
+}
+
+impl From<Home> for HandlerOwner {
+    fn from(home: Home) -> Self {
+        match home {
+            Home::Class(c) => HandlerOwner::Class(c),
+            Home::Rail(r) => HandlerOwner::Rail(r),
         }
     }
 }
@@ -327,27 +346,48 @@ pub struct PluginNamespace {
     /// Methods / Handlers normally; the namespace indexes them.
     pub entities: Vec<SymbolId>,
     /// How Perl-space expressions reach this namespace's entities.
-    pub bridges: Vec<Bridge>,
+    pub bridges: Vec<Home>,
     /// Span where the plugin declared the namespace (typically the
     /// registration call — `$app->plugin('Minion', ...)` etc.).
     pub decl_span: Span,
 }
 
-/// A connection from a Perl-space type/shape into a plugin namespace.
-/// When a lookup asks "what's reachable from class X?", the core
-/// unions Perl-native methods with entities from every namespace
-/// whose bridges match X.
-///
-/// Currently only `Class` is wired — `Bareword` / `Variable` would
-/// require lookup machinery (`bareword_index`, per-variable bridge
-/// table) that doesn't exist yet. Re-add them when a concrete plugin
-/// needs the shape; speculative variants just rot.
+/// Where a plugin puts what it declares: on a class, or on a rail. The one
+/// spelling a plugin has for an owner, whatever it owns.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Bridge {
-    /// Any expression typed as this class (or a subclass reached via
-    /// inheritance walk) can see this namespace's entities. The
-    /// canonical bridge for framework helpers on controllers.
+#[serde(deny_unknown_fields)]
+pub enum Home {
+    /// A class, by its full name: its subclasses inherit what lives there.
     Class(String),
+    /// A rail, by the name every plugin shares (see [`Rail`]).
+    Rail(String),
+}
+
+impl Home {
+    /// The name the class graph and every by-class index hold it under.
+    pub fn node(&self) -> std::borrow::Cow<'_, str> {
+        match self {
+            Home::Class(c) => c.into(),
+            Home::Rail(r) => rail_node(r).into(),
+        }
+    }
+}
+
+/// A place that is no class, which the classes in `reached_from` look in
+/// after their own ancestors: a Mojo app's helpers answer from the app and
+/// from every controller, and live on neither. Two plugins that name one rail
+/// share it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Rail {
+    pub name: String,
+    pub reached_from: Vec<String>,
+}
+
+/// The node a rail is in the class graph. The space keeps it apart from
+/// every class, and it is shown to a person as it stands.
+pub fn rail_node(name: &str) -> String {
+    format!("{name} rail")
 }
 
 /// The bridge key a handler owned by an unsettled receiver files under: no
@@ -356,17 +396,17 @@ pub enum Bridge {
 pub const RECEIVER_OWNED: &str = "<receiver-owned>";
 
 /// Every class this file's entities are reachable from: each namespace
-/// bridge, and the owner of each class-owned Handler. Owning a handler IS
-/// bridging it to the owner — one stored fact, read as both. A handler
+/// bridge, and the owner of each Handler, rails included. Owning a handler
+/// IS bridging it to the owner — one stored fact, read as both. A handler
 /// whose owner waits on its receiver bridges `RECEIVER_OWNED`.
 pub(crate) fn bridge_classes<'a>(
     symbols: impl Iterator<Item = &'a Symbol>,
     namespaces: &'a [PluginNamespace],
-) -> impl Iterator<Item = &'a str> {
-    let bridged = namespaces.iter().flat_map(|ns| ns.bridges.iter().map(|Bridge::Class(c)| c.as_str()));
+) -> impl Iterator<Item = std::borrow::Cow<'a, str>> {
+    let bridged = namespaces.iter().flat_map(|ns| ns.bridges.iter().map(Home::node));
     let owners = symbols.filter_map(|s| match &s.detail {
         SymbolDetail::Handler { owner, .. } => {
-            owner.class().or_else(|| owner.receiver_at().map(|_| RECEIVER_OWNED))
+            owner.node().or_else(|| owner.receiver_at().map(|_| RECEIVER_OWNED.into()))
         }
         _ => None,
     });
@@ -383,7 +423,7 @@ pub(crate) fn for_each_entity_bridged_to<'a>(
 ) -> std::ops::ControlFlow<()> {
     let mut seen: HashSet<SymbolId> = HashSet::new();
     for ns in namespaces {
-        if !ns.bridges.iter().any(|Bridge::Class(c)| c == class) { continue; }
+        if !ns.bridges.iter().any(|b| b.node() == class) { continue; }
         for id in &ns.entities {
             let Some(sym) = symbols.get(id.0 as usize) else { continue };
             if seen.insert(*id) { visit(sym)?; }
@@ -396,19 +436,6 @@ pub(crate) fn for_each_entity_bridged_to<'a>(
     }
     std::ops::ControlFlow::Continue(())
 }
-
-/// Fictional "app surface" class — the synthetic ancestor that the
-/// Mojolicious app / controller / command classes (the manifest-declared
-/// consumer set, see `FrameworkPlugin::app_surface_consumers`) all
-/// inherit, so a single bridge target reaches every receiver that can see
-/// helpers (see `FrameworkPlugin::app_surface_consumers`, `docs/adr/plugin-system.md`).
-/// Helpers bridge to THIS one class;
-/// the consumer classes get it as a synthetic parent injected in the MRO
-/// walk (`parents_of`). The existing ancestor walk + bridge resolution
-/// then finds helpers with no per-receiver bridge list. Not a real Perl
-/// package — never resolves to a file, has no parents, so it's inert in
-/// the walk beyond contributing its bridge.
-pub const APP_SURFACE_CLASS: &str = "Mojolicious::_AppSurface";
 
 /// The scope every other scope of the file nests in.
 pub fn outermost_scope(scopes: &[Scope], from: ScopeId) -> ScopeId {
@@ -968,32 +995,6 @@ impl HashKeyOwner {
 }
 
 
-// ---- Call binding ----
-
-/// A variable that holds what one call returns: `my $cfg = get_config()`,
-/// `my $t = $cart->totals`. The holder's VALUE is its flow edge; this is
-/// the relation the imported-return propagation reads
-/// (`FileAnalysis::variable_function_calls`).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CallBinding {
-    pub holder: CallHolder,
-    /// The call: a `FunctionCall` or `MethodCall` ref. A method call's
-    /// invocant read precedes the write, so `$n = $n->parent` keys on the
-    /// `$n` being replaced.
-    pub call: crate::model::witnesses::RefIdx,
-    pub scope: ScopeId,
-    /// Where the write lands to the end of the statement; the binding
-    /// holds from its end on.
-    pub span: Span,
-}
-
-/// What takes a call's value.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum CallHolder {
-    /// A variable, by its canonical spelling (`$cfg`, `%h`).
-    Variable(String),
-}
-
 /// One `$var->{key} = …` write observed at walk time. The mutation-
 /// extension pass (`witnesses::emit_mutation_extension_witnesses`)
 /// turns these into deltas a read of the variable folds into its
@@ -1109,6 +1110,12 @@ impl KeyWrite {
     }
 }
 
+/// The variables a write hands on whole, so that code nothing here follows
+/// may write them.
+pub fn handed_on<'a>(writes: impl IntoIterator<Item = (&'a KeyWrite, &'a Binding)>) -> std::collections::HashSet<SymbolId> {
+    writes.into_iter().filter(|(w, _)| w.escapes() && w.rhs.is_none()).filter_map(|(_, b)| b.lexical()).collect()
+}
+
 impl WriteKey {
     /// A hop the write names exactly — the path below it is still known.
     pub fn is_static(&self) -> bool {
@@ -1156,8 +1163,8 @@ pub struct DispatchCandidate {
     pub span: Span,
     /// The verb (`enqueue`), kept for the `DispatchCall.dispatcher`.
     pub dispatcher: String,
-    /// Handler owner the synthesized ref pairs against (e.g. `Minion`).
-    pub owner_class: String,
+    /// Whose handlers the name is looked up among.
+    pub owner: HandlerOwner,
     /// The receiver expression's span, whose `Expr` witness the build
     /// recorded: the gate reads its classes with the asker's index.
     #[serde(default)]
@@ -1186,7 +1193,7 @@ impl ProvisionalDispatch {
     /// Receiver-locator accessors. These three fields are gate *input*, not
     /// gated *content*: the host needs the call site to resolve the receiver
     /// class that the gate then checks (chicken-and-egg otherwise). Only the
-    /// handler-link payload (`name`, `owner_class`) stays behind
+    /// handler-link payload (`name`, `owner`) stays behind
     /// `resolve_for`. Defined ON the type so the type author — not an outside
     /// consumer — draws the input/content line.
     pub(super) fn receiver(&self) -> Option<Span> {
@@ -1201,7 +1208,7 @@ impl ProvisionalDispatch {
 }
 
 /// A plugin PATTERN emission (`on_match` output) deferred at build because
-/// its `ClassIsa` trigger couldn't be confirmed against the file's
+/// its class trigger couldn't be confirmed against the file's
 /// LOCAL-only ancestry (rule #1: the builder is index-free, so
 /// `transitive_parents` sees only in-file parents). The idiomatic case is a
 /// DBIC result class whose `isa DBIx::Class` route runs through an
@@ -1211,7 +1218,7 @@ impl ProvisionalDispatch {
 ///
 /// The build records the already-computed emission (tree-free,
 /// file-analysis-native — the `on_match` result translated in
-/// `pattern_dispatch`, which speaks `EmitAction`) plus the gate prefixes.
+/// `pattern_dispatch`, which speaks `EmitAction`) plus the trigger's tests.
 /// The gate is a [`Question`] (`GatedEmission::question`), decided in
 /// exactly two places, both through `FileAnalysis::gate_verdicts`: an open
 /// document's enrichment, and the index's view seam
@@ -1248,14 +1255,14 @@ pub struct GatedEmission {
     pub refs: Vec<GatedRef>,
 }
 
-/// A plugin's `ClassIsa` triggers, asked cross-file.
+/// A plugin's class triggers, asked cross-file.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TriggerGate {
-    /// Any of these `ClassIsa` prefixes holding cross-file re-fires the
-    /// emission — trigger semantics are OR across a plugin's triggers, and
-    /// only `ClassIsa` triggers can newly-fire cross-file (`UsesModule` /
-    /// `Always` are settled locally at build).
-    pub prefixes: Vec<String>,
+    /// Any of these holding cross-file re-fires the emission — trigger
+    /// semantics are OR across a plugin's triggers, and only the ones that
+    /// ask about a class can newly-fire cross-file (`UsesModule` / `Always`
+    /// are settled locally at build).
+    pub tests: Vec<AncestorTest>,
     /// The match's receiver expression, where the pattern names one
     /// (`PatternSpec::receiver`). Its class is read when the gate is decided,
     /// with the index in hand, and the gate is asked of that class too.
@@ -1266,7 +1273,7 @@ pub struct TriggerGate {
 impl TriggerGate {
     /// What the trigger waits on, asked of `class`.
     pub fn question_of(&self, class: &str) -> Question {
-        Question::ClassIsaPrefix { package: class.to_string(), prefixes: self.prefixes.clone() }
+        Question::Descends { class: class.to_string(), tests: self.tests.clone() }
     }
 }
 
@@ -1439,13 +1446,16 @@ pub struct GatedSymbol {
     /// onto the minted `Symbol` at apply time.
     #[serde(default)]
     pub presentation: Presentation,
-    /// Explicit owning class (`EmitAction::Method.on_class`); when `None` the
+    /// When its site installs it (`SymbolTable::settle_declarations`).
+    #[serde(default)]
+    pub installed: SymbolFlags,
+    /// The node it is on (`EmitAction::Method.owner`); when `None` the
     /// symbol is keyed under the emission's match-site package.
-    pub on_class: Option<String>,
-    /// Return type → a `Symbol(sid) → InferredType` Plugin-priority bag
+    pub home: Option<String>,
+    /// What a call answers → a `Symbol(sid) → Code` Plugin-priority bag
     /// witness pushed at apply (plus a `Member{package,name}` mirror for
     /// class-scoped methods, so cross-file return-type queries reach it).
-    pub return_type: Option<InferredType>,
+    pub return_type: Option<crate::model::witnesses::Code>,
 }
 
 /// One ref inside a [`GatedEmission`]. Scope is resolved at apply from the
@@ -1763,7 +1773,7 @@ impl FileAnalysis {
         let gated = self.gated_candidates();
         let mut out: Vec<String> = bridge_classes(self.symbols.every(), &self.plugin.namespaces)
             .chain(bridge_classes(gated.symbols.iter(), &[]))
-            .map(str::to_string)
+            .map(|c| c.into_owned())
             .collect();
         out.sort_unstable();
         out.dedup();
@@ -1783,7 +1793,7 @@ impl FileAnalysis {
     /// Does any plugin namespace in this file bridge to `class`? Reads only
     /// the namespaces, which a stripped copy keeps.
     pub fn namespaces_bridge_to(&self, class: &str) -> bool {
-        self.plugin.namespaces.iter().any(|ns| ns.bridges.iter().any(|Bridge::Class(c)| c == class))
+        self.plugin.namespaces.iter().any(|ns| ns.bridges.iter().any(|b| b.node() == class))
     }
 
     /// Does this file bridge a Sub/Method named `name` onto `class`?

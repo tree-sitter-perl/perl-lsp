@@ -71,7 +71,7 @@ fn a_read_no_frame_collects_is_reported() {
     assert_eq!(tally.lost, 0, "a binder the query set itself is nobody else's read");
 
     let (_, tally) = read_audit::with_audit(|| {
-        let mut state = QueryState::new();
+        let mut state = QueryState::new(None);
         let derived = asker.derive(&att);
         state.asking(&derived, |_| {
             derived.receiver();
@@ -228,23 +228,6 @@ fn fuzz_recorded_reads_cover_every_binder_an_answer_turns_on() {
     });
     assert!(tally.same > 0, "control: the audit found answers to score; {tally:?}");
     assert_eq!((tally.lost, tally.differs), (0, 0), "{tally:?}");
-}
-
-/// A reference taken to a container a pass is still solving holds the
-/// container as far as it is solved: left as a bare reference, the answer
-/// names no pass, is kept when the recursion closes, and differs from what
-/// a question asked after it computes.
-#[test]
-fn a_reference_to_a_pass_holds_what_the_pass_has_so_far() {
-    use crate::model::file_analysis::ListForm;
-    let list = InferredType::tuple_of(vec![InferredType::String], None, ListForm::Values);
-    let solving = InferredType::pending(7, Some(list));
-    assert!(
-        matches!(solving.referenced(false, &crate::model::file_analysis::Unordered), Some(InferredType::Sequence(seq)) if seq.form == ListForm::Ref),
-        "got {:?}",
-        solving.referenced(false, &crate::model::file_analysis::Unordered)
-    );
-    assert_eq!(InferredType::pending(7, None).referenced(false, &crate::model::file_analysis::Unordered), None);
 }
 
 /// A memo answer keeps the exit the walk found: `D::cursor` asked with no

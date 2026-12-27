@@ -18,8 +18,12 @@ A memo exists only while a `FoldMemoScope` is open, one per thread:
   lookup, pinned for the scope's life.
 
 - `FoldMemoScope::for_request(index)` — one request: a verb's blocking hop
-  (`Backend::run_query`) and a CLI query (`run_one`). Pins the lookup and no
-  bag, so it admits no registry query, only key-owner questions (Key owners).
+  (`Backend::run_query`) and a CLI query (`run_one`). A verb's readers ask
+  the file under the cursor the same questions one after another
+  (go-to-definition in Evergreen asked for one receiver four times, each time
+  walked whole), and other files theirs, each through its own scope of the
+  index. So it admits every bag and every scope, and an entry's key names
+  both. It also keeps key-owner questions (Key owners).
 
 There is no switch that runs the binary with the scopes closed: the memo is
 the path production runs, and a run without it measures nothing anyone
@@ -107,6 +111,12 @@ The persist path (a workspace file's and a dependency's alike) opens one
 memo around the bake and the projections: they ask the same questions of
 the finished analysis, index withheld.
 
+A file has several analyses at once: as built, with its imports typed, as
+last saved and as edited. Each has a bag of its own, so a question that goes
+on to other files skips its own by path (`CachedModule::is_file_of`). Told by
+bag, an enriched copy consults the file it was made from as if it were
+another, and pays for the whole chase a second time under a second key.
+
 ## What an entry carries
 
 An answer is not only its value. A chase also records what it rests on:
@@ -126,7 +136,12 @@ class, an edge into a class's method, an iteration protocol's methods, a
 member's slot or parameter read on a value), a receiver whose value is its
 class and nothing more is handed over as that class's symbolic Self
 (`FirstParam{C}`, `self_receiver`), and the caller settles the answer back
-to its own value (`settle_invocant`). A call from outside on a `C` and the
+to its own value (`settle_self`). The Self names that class and no other, so
+an answer that still holds one where the caller could not reach it (a value
+still being solved, a right side nobody typed yet) names the right class all
+the same: only the invocant a sub states over itself
+(`WitnessPayload::OverInvocant`) is bound to the receiver a call brings, never
+one that came in as a value. A call from outside on a `C` and the
 body's own call through `$self` are then one key, so a recursion entered
 from outside closes at its first recurrence instead of unrolling once more
 under `ClassName(C)` before it meets itself under `FirstParam{C}`, and a
@@ -270,6 +285,16 @@ rule the audit checks, so under the audit the found answer
 is scored against a fresh solve instead of served. The index holds an
 entry per memo entry, charged to the memo's bytes, and goes with it.
 
+Sharing by reads comes after the answer, so it saves nothing while the
+question is still being asked. Methods that each write a key of their class
+from another's ask for that key from inside each other, every time with their
+own call's arguments, and each spelling is an unknown of its own. A question
+about what a class's member holds therefore leaves the call before it is asked
+(`ReducerQuery::leaving_call`): it carries the arguments only where the
+callable they were passed to writes that member itself
+(`WitnessBag::writes_member`), as a setter does. 64 methods in a ring:
+573,906 steps to 76,681 (2026-12-25).
+
 The demand is the exception: an answer is shared only under the demand it
 was asked under, read or not. Two members of one call cycle answer by
 whichever is solved first, which then holds the cycle open while the other
@@ -348,8 +373,7 @@ registry, a probe, a slot-owner build or a cross-file chase spends its
 asker's budget.
 
 - **Work** is one unit per witness a fresh frame reads of the attachment
-  it enters (a hop), per recursion-graph node, per skeleton pair and per
-  precise lattice join, and in the solver's store (`solver::graph::Core::charge`,
+  it enters (a hop), and in the solver's store (`solver::graph::Core::charge`,
   which every store calls, so none runs unmetered inside a query) one per
   cell made, per evaluation and each cell it read, and per cell a walk
   over the cells visits (sealing joins, the closed-cell walk, the reach

@@ -19,7 +19,7 @@ fn skip_without_mojo() {
 /// arbitrary source. `fake_cached` always synthesizes a `package
 /// Fake;` source — useless when the caller needs the cached
 /// module to expose subs under a specific name like `Data::Printer`.
-fn cached_under(name: &str, source: &str) -> std::sync::Arc<crate::index::module_index::CachedModule> {
+pub(super) fn cached_under(name: &str, source: &str) -> std::sync::Arc<crate::index::module_index::CachedModule> {
     let analysis = parse_analysis(source);
     std::sync::Arc::new(crate::index::module_index::CachedModule::new(
         crate::util::canonical_path::CanonicalPath::fixture(std::path::PathBuf::from(format!("/fake/{}.pm", name.replace("::", "/")))),
@@ -238,11 +238,6 @@ fn test_demo_file_chain_to_resolves_on_line_71() {
     // Diagnostics — what does the analysis actually see?
     let r_ty_bag = analysis.inferred_type_via_bag_ctx("$r", crate::model::witnesses::ReadPoint::position(pt(r_col)), Some(&idx));
     let r_ty_legacy = analysis.inferred_type("$r", pt(r_col)).cloned();
-    let cb_for_r: Vec<_> = analysis
-        .call_bindings
-        .iter()
-        .filter(|b| b.holder == crate::model::file_analysis::CallHolder::Variable("$r".into()))
-        .collect();
     // Is `app` even known as a symbol/import?
     let app_known = analysis.symbols().iter().any(|s| s.name == "app");
     // Is Mojolicious in the module index?
@@ -250,14 +245,10 @@ fn test_demo_file_chain_to_resolves_on_line_71() {
     let routes_cached = idx.get_cached("Mojolicious::Routes", Acquire::Land).is_some();
     let route_cached = idx.get_cached("Mojolicious::Routes::Route", Acquire::Land).is_some();
     eprintln!(
-        "DIAG: $r bag={:?}  legacy={:?}  calls={:?}  app_sym={}  \
+        "DIAG: $r bag={:?}  legacy={:?}  app_sym={}  \
              mojo_cached={}  routes_cached={}  route_cached={}",
         r_ty_bag,
         r_ty_legacy,
-        cb_for_r
-            .iter()
-            .map(|b| analysis.refs()[b.call.0 as usize].target_name.clone())
-            .collect::<Vec<_>>(),
         app_known,
         mojo_cached,
         routes_cached,
@@ -801,7 +792,7 @@ my $r = MyApp::Route->new;
 $r->get('/users')->
 "#;
     let analysis = parse_analysis(src);
-    let tree = crate::index::document::Document::new(src.to_string())
+    let tree = crate::index::document::Document::new(src.to_string(), None)
         .unwrap()
         .tree;
     let idx = ModuleIndex::new_for_test();
@@ -852,14 +843,14 @@ sub register ($self, $app, $conf) {\n\
 1;\n";
     let provider = parse_analysis(provider_src);
     // Sanity: the provider really did synthesize a `widget` Method bridged to
-    // the app surface (otherwise the test would pass vacuously once the bug is
+    // the app's rail (otherwise the test would pass vacuously once the bug is
     // "fixed" by an unrelated path).
     assert!(
         provider.plugin.namespaces.iter().any(|ns| ns
             .bridges
             .iter()
-            .any(|b| matches!(b, crate::model::file_analysis::Bridge::Class(c) if c == crate::model::file_analysis::APP_SURFACE_CLASS))),
-        "provider must bridge a namespace to the app surface",
+            .any(|b| *b == crate::model::file_analysis::Home::Rail("mojo-app".into()))),
+        "provider must bridge a namespace to the app's rail",
     );
 
     let idx = crate::index::module_index::ModuleIndex::new_for_test();
@@ -905,7 +896,7 @@ sub action ($c) {\n\
 /// a literal `qw` list and registers `$app->helper("get_$name" => sub)`
 /// per element; `$c->get_order` in another file must goto-def to that
 /// registration call site. Mirrors `cross_file_plugin_helper_goto_def_resolves`
-/// (static widget), proving the dynamic names ride the identical app-surface
+/// (static widget), proving the dynamic names ride the same rail
 /// bridge — no parallel lookup path.
 #[test]
 fn cross_file_dynamic_helper_goto_def_resolves() {
@@ -919,7 +910,7 @@ sub register ($self, $app, $conf) {\n\
 1;\n";
     let provider = parse_analysis(provider_src);
     // Sanity: the dynamic loop really minted the concrete `get_order` helper,
-    // bridged to the app surface (so the test can't pass vacuously).
+    // bridged to the app's rail (so the test can't pass vacuously).
     assert!(
         provider.symbols().iter().any(|s| s.name == "get_order"
             && matches!(&s.namespace, crate::model::file_analysis::Namespace::Framework { id } if id == "mojo-helpers")),
@@ -1145,12 +1136,12 @@ sub action ($c) {\n\
         .hover_info(point, consumer_src, Some(&idx))
         .expect("cross-file hover should resolve the bridged helper");
     assert!(hover.contains("widget"), "hover should mention the helper, got: {hover}");
-    // The helper now lives on the fictional app surface; the controller
+    // The helper now lives on the app's rail; the controller
     // subclass reaches it through the synthetic-parent edge. Hover shows
     // where the symbol is bridged from.
     assert!(
-        hover.contains(crate::model::file_analysis::APP_SURFACE_CLASS),
-        "hover should show the app surface as the bridging class, got: {hover}",
+        hover.contains("mojo-app rail"),
+        "hover should show the app's rail as the bridging class, got: {hover}",
     );
 }
 

@@ -40,16 +40,16 @@ impl<K: Kinds> Value<K> {
                 },
                 form: ListForm::try_from(*form).ok()?,
             },
-            Ty::Seq { form, slots, layout } => Seq::from_wire_parts(
+            Ty::Seq { form, slots, rest } => Seq::from_wire_parts(
                 Shared::new(slots.iter().map(|s| held(s, names)).collect::<Option<Vec<_>>>()?),
-                *layout,
+                *rest,
                 ListForm::try_from(*form).ok()?,
             )
             .into_value(),
             Ty::Optional(t) => Value::Optional(Box::new(Value::from_solver(t, names)?)),
             Ty::Hopefully(t) => Value::Hopefully(Box::new(Value::from_solver(t, names)?)),
             Ty::Open(t) => Value::Open(Box::new(Value::from_solver(t, names)?)),
-            Ty::Union(arms) => Value::Union(UnionArms::of(arms.iter().map(|a| Value::from_solver(a, names)).collect::<Option<Vec<_>>>()?)),
+            Ty::Union(arms) => Value::union_of(arms.iter().map(|a| Value::from_solver(a, names)).collect::<Option<Vec<_>>>()?),
             Ty::Rec { defs, root, of } => {
                 let named: Vec<Option<DefName<K>>> = match names {
                     Some(name) => (0..defs.len())
@@ -160,7 +160,7 @@ impl<'w, 'a, 'n, K: Kinds> Reader<'w, 'a, 'n, K> {
         let inner = match arms.len() {
             0 => None,
             1 => arms.pop(),
-            _ => Some(Value::Union(UnionArms::of(arms))),
+            _ => Some(Value::union_of(arms)),
         };
         // undef first, absence around it (`Writer::head`); the top is the
         // engine's `Unknown` (`Ty::engine_top`)
@@ -234,9 +234,9 @@ impl<'w, 'a, 'n, K: Kinds> Reader<'w, 'a, 'n, K> {
                     false => hash,
                 }
             }
-            Arm::Seq { form, slots, rest, suffix, .. } => {
+            Arm::Seq { form, slots, rest, .. } => {
                 let held = slots.iter().map(|s| self.held(*s)).collect::<Option<Vec<_>>>()?;
-                let seq = Seq::from_wire_parts(Shared::new(held), (*rest > 0).then_some((*rest, *suffix)), ListForm::try_from(*form).ok()?);
+                let seq = Seq::from_wire_parts(Shared::new(held), *rest, ListForm::try_from(*form).ok()?);
                 seq.into_value()
             }
             // `minimised` opens every location to its cell's arms
@@ -311,9 +311,6 @@ pub(super) fn arm_order<K: Kinds>(a: &Value<K>, b: &Value<K>) -> std::cmp::Order
             b => 5.cmp(&rank(b)),
         }
     }
-    fn layout<K: Kinds>(s: &Seq<K>) -> Option<(u32, u32)> {
-        (s.rest().len() != 0 || s.suffix().len() != 0).then_some((s.rest().len() as u32, s.suffix().len() as u32))
-    }
     let (ra, rb) = (rank(a), rank(b));
     if ra != rb {
         return ra.cmp(&rb);
@@ -353,7 +350,7 @@ pub(super) fn arm_order<K: Kinds>(a: &Value<K>, b: &Value<K>) -> std::cmp::Order
                 }
                 x.slots().len().cmp(&y.slots().len())
             })
-            .then_with(|| layout(x).cmp(&layout(y))),
+            .then_with(|| x.rest().len().cmp(&y.rest().len())),
         (Value::Optional(x), Value::Optional(y)) | (Value::Hopefully(x), Value::Hopefully(y)) | (Value::Open(x), Value::Open(y)) => arm_order(x, y),
         (Value::Union(x), Value::Union(y)) => {
             for (p, q) in x.iter().zip(y.iter()) {

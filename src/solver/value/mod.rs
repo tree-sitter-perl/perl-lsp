@@ -13,7 +13,14 @@ use serde::{Deserialize, Serialize};
 pub trait Kinds: Serialize + Clone + std::fmt::Debug + PartialEq + Eq + std::hash::Hash + PartialOrd + Ord + Send + Sync + 'static {
     type Attachment: Clone + std::fmt::Debug + PartialEq + Eq + std::hash::Hash + PartialOrd + Ord + Serialize + for<'de> Deserialize<'de> + Send + Sync + 'static;
     type Lazy: Clone + std::fmt::Debug + PartialEq + Eq + std::hash::Hash + PartialOrd + Ord + Serialize + for<'de> Deserialize<'de> + Send + Sync + 'static;
+
+    /// The right sides one slot may hold: those of `a` and of `b`, one value.
+    fn either_lazy(a: &Self::Lazy, b: &Self::Lazy) -> Self::Lazy;
+
     type Site: Clone + Copy + std::fmt::Debug + PartialEq + Eq + std::hash::Hash + PartialOrd + Ord + Serialize + for<'de> Deserialize<'de> + Send + Sync + 'static;
+
+    /// A site a value holds beside no file: only the file it is in reads it.
+    type LocalSite: Clone + Copy + std::fmt::Debug + PartialEq + Eq + std::hash::Hash + PartialOrd + Ord + Serialize + for<'de> Deserialize<'de> + Send + Sync + 'static;
 
     /// What opens a [`questions::stated::Stated`]: a value of it can be made
     /// only where the engine's bag is kept, so the compiler refuses every
@@ -54,6 +61,7 @@ impl<K: Kinds> Held<K> {
     }
 }
 
+pub mod fit;
 pub mod focus;
 pub mod questions;
 pub mod join;
@@ -97,16 +105,14 @@ impl TryFrom<u8> for ListForm {
 }
 
 /// A positional container: a prefix of slots, then a rest group repeated any
-/// number of times, then a suffix (`docs/adr/sequence-types.md`). The slots
-/// are one shared list, prefix then rest group then suffix, so a walk over a
-/// sequence's slots is one walk over one list. No rest group means the length
-/// is exact.
+/// number of times (`docs/adr/sequence-types.md`). The slots are one shared
+/// list, prefix then rest group, so a walk over a sequence's slots is one walk
+/// over one list. No rest group means the length is exact.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(into = "SeqWire<K>", from = "SeqWire<K>")]
 pub struct Seq<K: Kinds> {
     slots: SharedSeq<K>,
     rest: u32,
-    suffix: u32,
     pub form: ListForm,
 }
 
@@ -115,31 +121,30 @@ pub struct Seq<K: Kinds> {
 #[derive(Serialize, Deserialize)]
 struct SeqWire<K: Kinds> {
     slots: SharedSeq<K>,
-    layout: Option<(u32, u32)>,
+    rest: Option<u32>,
     form: ListForm,
 }
 
 impl<K: Kinds> From<Seq<K>> for SeqWire<K> {
     fn from(s: Seq<K>) -> Self {
-        let layout = (s.rest != 0 || s.suffix != 0).then_some((s.rest, s.suffix));
-        SeqWire { slots: s.slots, layout, form: s.form }
+        SeqWire { slots: s.slots, rest: (s.rest != 0).then_some(s.rest), form: s.form }
     }
 }
 
 impl<K: Kinds> From<SeqWire<K>> for Seq<K> {
     fn from(w: SeqWire<K>) -> Self {
-        Seq::from_wire_parts(w.slots, w.layout, w.form)
+        Seq::from_wire_parts(w.slots, w.rest.unwrap_or(0), w.form)
     }
 }
 
 impl<K: Kinds> Seq<K> {
     /// A sequence as its wire form spells it (`SeqWire`): built as it
     /// stands, no slot read.
-    fn from_wire_parts(slots: SharedSeq<K>, layout: Option<(u32, u32)>, form: ListForm) -> Self {
-        // A layout past its slots is no layout this code wrote: read it exact
+    fn from_wire_parts(slots: SharedSeq<K>, rest: u32, form: ListForm) -> Self {
+        // A rest group past its slots is no layout this code wrote: read it exact
         // rather than slice out of bounds.
-        let (rest, suffix) = layout.filter(|(r, s)| *r > 0 && (*r as usize) + (*s as usize) <= slots.len()).unwrap_or((0, 0));
-        Seq { slots, rest, suffix, form }
+        let rest = if rest as usize <= slots.len() { rest } else { 0 };
+        Seq { slots, rest, form }
     }
 }
 
@@ -235,7 +240,7 @@ impl<K: Kinds> HoldsShared for Value<K> {
                 | Value::Unknown
                 | Value::Never
                 | Value::RecVar(_)
-                | Value::Pending { so_far: None, .. }
+                | Value::Pending { .. }
         )
     }
 }
@@ -301,9 +306,10 @@ pub enum Value<K: Kinds> {
     /// witness-bag attachment whose type IS the callable's return
     /// when invoked. Two shapes populate it:
     ///
-    ///   - Anonymous-sub literals (`sub { ... }`) → the anon sub's
-    ///     `Symbol(sub_id)`, whose return arms the bag folds like any
-    ///     named sub's.
+    ///   - Anonymous-sub literals (`sub { ... }`) → `HeldSub`, the
+    ///     anon sub's symbol with the file it is a symbol of. That
+    ///     file's bag folds its return arms like any named sub's; any
+    ///     other has no answer for it.
     ///   - Named-sub references (`\&foo`, `\&Foo::bar`) →
     ///     `Member { package, name }`. Same attachment the
     ///     bag's existing edge-chase uses for method dispatch —
@@ -433,7 +439,7 @@ pub enum Value<K: Kinds> {
     /// The string `ref`/`reftype`/`blessed` returns: it names what its
     /// operand held at `site`. Asked of a variable (`subject`), comparing
     /// it to a literal is a guard on that variable
-    /// (`docs/adr/flow-narrowing.md`). `of` is the operand's value, for a
+    /// (`docs/adr/flow-narrowing.md`). `of` is where the operand is, for a
     /// function whose string can name a class; the registry lowers it into
     /// `names`, the class the string spells, and a class name meets its
     /// class in the join (`Subsumption::ClassNameIsClass`). A `String` to
@@ -442,9 +448,9 @@ pub enum Value<K: Kinds> {
     /// variant-index stability (bump `EXTRACT_VERSION`).
     RefTagOf {
         subject: Option<String>,
-        site: K::Site,
+        site: K::LocalSite,
         via: RefTagFn,
-        of: Option<K::Attachment>,
+        of: Option<K::LocalSite>,
         /// The class the string spells, as a class value: its class marks
         /// ride along, so `(ref $self)->new` builds on the class the call
         /// was made on, `Self` included.
@@ -485,21 +491,11 @@ pub enum Value<K: Kinds> {
     /// Inside a [`Recursion`]'s shape, the slot that holds another shape of
     /// the same recursion.
     RecVar(DefIndex),
-    /// The value of a fixpoint pass the registry is still solving, by the
-    /// pass's name: `so_far` is the pass's answer up to now, which a read
-    /// into it reads (`so_far`), and a slot holds it by the name alone. The
-    /// pass closes over every hold when it ends, so no answer that leaves a
-    /// query has one.
-    ///
-    /// With a `part`, the part of the pass's value those reads take from
-    /// it (`recursion::Read`): what a reader copied out of the answer so
-    /// far, which is that part of the final answer. A slot holds a part
-    /// with its copy, since the copy is all a later read of the slot has.
-    Pending {
-        pass: u32,
-        so_far: Option<Box<Value<K>>>,
-        part: Vec<Read>,
-    },
+    /// The value of a pass the registry is still solving, by the pass's
+    /// name: an operation on it is a term of the pass's system. The pass
+    /// closes over every hold when it ends, so no answer that leaves a query
+    /// has one.
+    Pending { pass: u32 },
     /// A slot not proven present: an index into a list's rest, a key only
     /// some of a join's arms name. It dispatches, completes and hovers as
     /// the inner (`class_name`, `receiver_arms`), a `defined` guard strips it
@@ -517,7 +513,7 @@ pub enum Value<K: Kinds> {
     /// the binders of the query that laid it. Never leaves the registry:
     /// every answer it hands out is forced (`ReducerRegistry::query`). Kept
     /// at the END for bincode variant-index stability.
-    Lazy(Box<K::Lazy>),
+    Lazy(K::Lazy),
 }
 
 /// Which builtin minted a [`Value::RefTagOf`] — what its string can
@@ -557,6 +553,30 @@ impl<K: Kinds> UnionArms<K> {
             arms.sort_by(order);
         }
         UnionArms(arms)
+    }
+}
+
+impl<K: Kinds> Value<K> {
+    /// The value of these arms, already joined with one another: a union, or
+    /// the one arm they come to. The right sides still to be typed among them
+    /// are one arm, however many, so what a slot carries never grows by an
+    /// arm a write.
+    pub(super) fn union_of(mut arms: Vec<Value<K>>) -> Self {
+        if arms.iter().filter(|a| matches!(a, Value::Lazy(_))).nth(1).is_some() {
+            let mut lazy: Option<K::Lazy> = None;
+            arms.retain(|a| match a {
+                Value::Lazy(l) => {
+                    lazy = Some(lazy.take().map_or_else(|| l.clone(), |so_far| K::either_lazy(&so_far, l)));
+                    false
+                }
+                _ => true,
+            });
+            arms.extend(lazy.map(Value::Lazy));
+        }
+        match arms.len() {
+            1 => arms.pop().expect("one arm"),
+            _ => Value::Union(UnionArms::of(arms)),
+        }
     }
 }
 
@@ -762,27 +782,6 @@ impl<K: Kinds> std::hash::Hash for DefNames<K> {
     fn hash<H: std::hash::Hasher>(&self, _: &mut H) {}
 }
 
-/// One slot of a value's head, by its place there: the part of a pass a
-/// read into the pass holds (`Value::Pending::part`). The pass
-/// closes over the part by reading the same slot of its answer
-/// (`Graph::expand_node`).
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub enum Read {
-    Key(String),
-    RestKey,
-    RestValue,
-    Slot(ListForm, SlotAt),
-}
-
-/// A slot's place in a list's layout, counted inside its own region; a
-/// rest or suffix slot with the length of the region it was read in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub enum SlotAt {
-    Prefix(u32),
-    Rest { at: u32, of: u32 },
-    Suffix { at: u32, of: u32 },
-}
-
 /// A shape of the enclosing [`Recursion`], by its place in `defs`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct DefIndex(u32);
@@ -798,14 +797,3 @@ impl DefIndex {
     }
 }
 
-/// This thread's one `T`, made on first ask: what a static would be if a
-/// static could be generic (a walk's guard set over `Value<K>` is one per
-/// `K`).
-pub(crate) fn thread_scratch<T: Default + 'static>() -> std::rc::Rc<T> {
-    use std::any::{Any, TypeId};
-    thread_local! {
-        static SCRATCH: std::cell::RefCell<crate::solver::HashMap<TypeId, std::rc::Rc<dyn Any>>> = Default::default();
-    }
-    let any = SCRATCH.with(|s| s.borrow_mut().entry(TypeId::of::<T>()).or_insert_with(|| std::rc::Rc::new(T::default())).clone());
-    any.downcast::<T>().unwrap_or_else(|_| unreachable!("keyed by its own type"))
-}

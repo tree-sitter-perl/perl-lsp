@@ -9,29 +9,60 @@
 fn id() { "test2" }
 
 fn api() { 2 }
+fn language() { "perl" }
 
 // Manifest hooks are global (consulted by name), so triggers are irrelevant.
 fn triggers() { [] }
 
-fn prototypes() {
-    let exception = ["dies", "lives"];
-    let warnings = ["warns", "warning", "warnings", "no_warnings"];
-    let compare = ["hash", "array", "bag", "object", "meta", "meta_check", "subset", "filter_items"];
-    let v0 = [];
-    v0 += exception;
-    v0 += warnings;
-    v0 += compare;
-    [
-        #{ "module": "Test2::V0", prototype: "&", names: v0 },
-        #{ "module": "Test2::V0", prototype: "&;$", names: ["try_ok"] },
-        #{ "module": "Test2::Tools::Exception", prototype: "&", names: exception },
-        #{ "module": "Test2::Tools::Exception", prototype: "&;$", names: ["try_ok"] },
-        #{ "module": "Test2::Tools::Warnings", prototype: "&", names: warnings },
-        #{ "module": "Test2::Tools::Compare", prototype: "&", names: compare },
-        #{ "module": "Test::Fatal", prototype: "&", names: ["exception"] },
-        #{ "module": "Test::Exception", prototype: "&;$", names: ["lives_ok", "dies_ok", "lives_and"] },
-        #{ "module": "Test::Exception", prototype: "&$;$", names: ["throws_ok"] },
-    ]
+fn stubs() {
+    [`
+        package Test2::V0;
+        sub dies(&);
+        sub lives(&);
+        sub try_ok(&;$);
+        sub warns(&);
+        sub warning(&);
+        sub warnings(&);
+        sub no_warnings(&);
+        sub hash(&);
+        sub array(&);
+        sub bag(&);
+        sub object(&);
+        sub meta(&);
+        sub meta_check(&);
+        sub subset(&);
+        sub filter_items(&);
+
+        package Test2::Tools::Exception;
+        sub dies(&);
+        sub lives(&);
+        sub try_ok(&;$);
+
+        package Test2::Tools::Warnings;
+        sub warns(&);
+        sub warning(&);
+        sub warnings(&);
+        sub no_warnings(&);
+
+        package Test2::Tools::Compare;
+        sub hash(&);
+        sub array(&);
+        sub bag(&);
+        sub object(&);
+        sub meta(&);
+        sub meta_check(&);
+        sub subset(&);
+        sub filter_items(&);
+
+        package Test::Fatal;
+        sub exception(&);
+
+        package Test::Exception;
+        sub lives_ok(&;$);
+        sub dies_ok(&;$);
+        sub lives_and(&;$);
+        sub throws_ok(&$;$);
+    `]
 }
 
 // The block in argument 0 (argument 1 for `subtest`) runs once, during

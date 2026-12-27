@@ -71,8 +71,6 @@ fn engine_step(v: &Value) -> Result<Step, String> {
                 SlotAt::Prefix(i.as_u64().unwrap_or(0) as u32)
             } else if let Some(r) = at.get("Rest") {
                 SlotAt::Rest { at: r["at"].as_u64().unwrap_or(0) as u32, of: r["of"].as_u64().unwrap_or(0) as u32 }
-            } else if let Some(r) = at.get("Suffix") {
-                SlotAt::Suffix { at: r["at"].as_u64().unwrap_or(0) as u32, of: r["of"].as_u64().unwrap_or(0) as u32 }
             } else {
                 return Err(format!("slot place {at}"));
             };
@@ -213,14 +211,8 @@ impl Parser<'_> {
             "Sequence" => {
                 let form = a["form"].as_u64().unwrap_or(0) as u8;
                 let slots = a["slots"].as_array().ok_or("tmpl slots")?.iter().map(|x| slot(self, x, recs)).collect::<Result<Vec<_>, _>>()?;
-                let (rest, suffix) = match &a["layout"] {
-                    Value::Array(l) if l.len() == 2 => {
-                        let (r, s) = (l[0].as_u64().unwrap_or(0) as u32, l[1].as_u64().unwrap_or(0) as u32);
-                        if r > 0 && (r + s) as usize <= slots.len() { (r, s) } else { (0, 0) }
-                    }
-                    _ => (0, 0),
-                };
-                Rc::new(Term::Seq { form, slots, rest, suffix })
+                let rest = crate::solver::ty::rest_of(a, slots.len()).map_err(|e| e.0)?;
+                Rc::new(Term::Seq { form, slots, rest })
             }
             "Optional" => join(vec![self.tmpl(a, recs)?, val(self.store.undef)]),
             "Hopefully" => join(vec![self.tmpl(a, recs)?, val(self.store.hope)]),
@@ -292,7 +284,7 @@ impl Parser<'_> {
                         1
                     }
                 };
-                Rc::new(Term::Seq { form, slots, rest, suffix: 0 })
+                Rc::new(Term::Seq { form, slots, rest })
             }
             "read" => {
                 let l = a.as_array().ok_or("read")?;
@@ -455,6 +447,10 @@ fn proj_step(v: &Value) -> PStep {
     }
     if let Some((form, gives)) = v.get("Entries").and_then(|e| Some((e.get("form")?.as_u64()?, serde_json::from_value::<Vec<_>>(e.get("gives")?.clone()).ok()?))) {
         return PStep::Entries(form as u8, gives.into());
+    }
+    if let Some(e) = v.get("Every") {
+        let flag = |k: &str| e[k].as_bool().unwrap_or(false);
+        return PStep::Every(crate::solver::graph::EveryPassed { defined: flag("defined"), refers: flag("refers"), admits: needs(&e["admits"]), refuses: need_test(&e["refuses"]) });
     }
     if let Some(l) = v.get("ListElement") {
         let of = |k: &str| l.get(k).and_then(|n| n.as_u64()).map(|n| n as u32);

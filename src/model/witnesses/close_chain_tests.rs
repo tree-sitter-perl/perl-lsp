@@ -14,9 +14,9 @@ fn many_systems_set_aside_on_one_name_close_on_a_small_stack() {
         .stack_size(256 * 1024)
         .spawn(|| {
             // the state holds the query's tables: it comes first
-            let mut state = QueryState::new();
+            let mut state = QueryState::new(None);
             for k in 1..=SYSTEMS {
-                eng::defer_frame(k, InferredType::Optional(Box::new(InferredType::pending(SYSTEMS + 1, None))));
+                eng::defer_frame(k, InferredType::Optional(Box::new(InferredType::pending(SYSTEMS + 1))));
             }
             let closing = Closing { order: &crate::model::file_analysis::Unordered, index: None };
             state.solved(vec![(SYSTEMS + 1, Some(InferredType::String))], &closing);

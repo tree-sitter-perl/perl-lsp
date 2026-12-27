@@ -15,7 +15,7 @@ pub enum Term {
     X(u32),
     Join(Vec<T>),
     Hash { form: u8, keys: Vec<(String, T)>, rest: Option<(T, T)> },
-    Seq { form: u8, slots: Vec<T>, rest: u32, suffix: u32 },
+    Seq { form: u8, slots: Vec<T>, rest: u32 },
     Read(T, Vec<Step>),
     Extend(T, Vec<Step>, T),
     /// `then` where the guard may hold on `subject`, else bottom.
@@ -150,7 +150,7 @@ pub fn subst(t: &T, map: &HashMap<u32, T>, fv: &mut Fv, count: &mut u64) -> T {
                 keys: keys.iter().map(|(k, c)| (k.clone(), g(c, fv, memo))).collect(),
                 rest: rest.as_ref().map(|(a, b)| (g(a, fv, memo), g(b, fv, memo))),
             }),
-            Term::Seq { form, slots, rest, suffix } => Rc::new(Term::Seq { form: *form, slots: slots.iter().map(|c| g(c, fv, memo)).collect(), rest: *rest, suffix: *suffix }),
+            Term::Seq { form, slots, rest } => Rc::new(Term::Seq { form: *form, slots: slots.iter().map(|c| g(c, fv, memo)).collect(), rest: *rest }),
             Term::Read(b, p) => Rc::new(Term::Read(g(b, fv, memo), p.clone())),
             Term::Extend(b, p, v) => Rc::new(Term::Extend(g(b, fv, memo), p.clone(), g(v, fv, memo))),
             Term::When(s, gd, v) => Rc::new(Term::When(g(s, fv, memo), gd.clone(), g(v, fv, memo))),
@@ -191,9 +191,9 @@ pub fn build_in(t: &T, bound: &[(u32, N)], store: &mut Store, fv: &mut Fv) -> N 
                 let r = rest.as_ref().map(|(a, b)| (slot(go(a, env, store, fv, memo)), slot(go(b, env, store, fv, memo))));
                 store.lit_hash(*form, ks, r)
             }
-            Term::Seq { form, slots, rest, suffix } => {
+            Term::Seq { form, slots, rest } => {
                 let ss = slots.iter().map(|c| slot(go(c, env, store, fv, memo))).collect();
-                store.lit_seq(*form, ss, *rest, *suffix)
+                store.lit_seq(*form, ss, *rest)
             }
             Term::Read(b, p) => {
                 let b = go(b, env, store, fv, memo);

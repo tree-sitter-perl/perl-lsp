@@ -45,7 +45,7 @@ fn answers(fa: &FileAnalysis, idx: Option<&dyn CrossFileLookup>) -> std::collect
             for n in 0..=passed.len() {
                 for demand in [CallDemand::Scalar, CallDemand::List] {
                     let arity = crate::model::witnesses::ArgCount::Exactly(n as u32);
-                    let args = PassedArgs::from_places(passed[..n].to_vec(), &[]);
+                    let args = PassedArgs::new(passed[..n].to_vec());
                     let q = ReducerQuery::new(&att, Some(&ctx))
                         .with_receiver(receiver.clone())
                         .with_arity(arity)
@@ -240,6 +240,23 @@ fn a_union_cut_before_its_classes_are_ordered_has_no_digest() {
     assert!(cut.iter().any(|k| k.contains("\"h\"")), "{cut:?}");
 }
 
+/// What a call passes by name, and what stands where it passes nothing, is
+/// part of what a function answers: each pair answers alike every call that
+/// fills each place.
+#[cfg(all(feature = "php", feature = "python"))]
+#[test]
+fn a_parameters_name_and_default_show_in_the_surface() {
+    let surface = |path: &str, src: &str| Shown::of(&crate::build::language_driver::LanguageRegistry::compiled().for_path(std::path::Path::new(path)).unwrap().analyze(src));
+    for (what, path, one, other) in [
+        ("names traded", "t.php", "<?php\nfunction f($a, $b) { return $b; }\n", "<?php\nfunction f($b, $a) { return $a; }\n"),
+        ("the default", "t.php", "<?php\nfunction f($a, $b = 1) { return $b; }\n", "<?php\nfunction f($a, $b = '') { return $b; }\n"),
+        ("which name-only parameter", "t.py", "def f(*, a, b):\n    return a\n", "def f(*, a, b):\n    return b\n"),
+        ("which gathered name", "t.py", "def f(**ks):\n    return ks['a']\n", "def f(**ks):\n    return ks['b']\n"),
+    ] {
+        assert_ne!(surface(path, one), surface(path, other), "{what}");
+    }
+}
+
 /// Perl looks a method up in a class's parents in the order they stand.
 #[test]
 fn parents_in_another_order_show_in_the_surface() {
@@ -292,12 +309,13 @@ fn a_run_of_calls_another_file_decides_is_read_once_a_line() {
         assert!(whole, "{line}");
         (crate::model::witnesses::query_rec_bodies() as i64 - before as i64, said.read() as i64)
     };
-    // The most answers worked out and equations read for each line past the fourth.
+    // The most answers worked out and equations read for each line past the
+    // fourth. `R` is a class or a sub another file of `P` brings: a question.
     let most = [
         ("$x = $x->leaf if $y->ok;\n", (22, 13)),
         ("$x = $x->leaf($y) if $y->ok;\n", (59, 23)),
         ("$x = $x->{leaf} if $y->ok;\n", (29, 5)),
-        ("$x = R->new if $y->ok; $x = $x->leaf;\n", (17, 8)),
+        ("$x = R->new if $y->ok; $x = $x->leaf;\n", (17, 9)),
     ];
     for (line, (answers, equations)) in most {
         let (few, many) = (cost(line, 4), cost(line, 24));

@@ -9,11 +9,25 @@ use super::*;
 // through these helpers, so the scope-chain walk + reducer dispatch
 // lives in exactly one place.
 
+/// What `package::name` returns called with `arity` arguments, as
+/// `Callee::Package` answers it. `None` too where the package has no such
+/// sub.
+pub(crate) fn query_package_sub(bag: &WitnessBag, package: &str, name: &str, arity: ArgCount, ctx: &BagContext) -> Option<InferredType> {
+    let (owner, remote) = registry::package_sub(bag, ctx, package, name)?;
+    let att = WitnessAttachment::returns_of(owner, remote);
+    let q = ReducerQuery::new(&att, Some(ctx)).with_arity(arity).with_args(CallArgs::passed(Vec::new(), arity));
+    match ReducerRegistry::with_defaults().query(bag, &q) {
+        ReducedValue::Type(t) => Some(t),
+        ReducedValue::Effects(_) | ReducedValue::None => None,
+    }
+}
+
 /// Canonical query for "what does this sub return?". Handles local subs
 /// (resolved via the `symbols` table to a `Symbol` attachment) and
 /// imported / cross-file subs (resolved through
 /// `BagContext.module_index`'s exporter index → recurse into the cached
-/// module's bag). Callers don't branch on "is this local".
+/// module's bag). Callers don't branch on "is this local". For a name alone:
+/// a call says the package it is written in (`query_package_sub`).
 pub fn query_sub_return_type(
     bag: &WitnessBag,
     symbols: &crate::model::file_analysis::SymbolTable,
@@ -23,9 +37,9 @@ pub fn query_sub_return_type(
     context: Option<&BagContext>,
 ) -> Option<InferredType> {
     let reg = ReducerRegistry::with_defaults();
-    // Local-symbol query first — `ReturnExprReducer` picks up any
-    // arity-discriminated `UnionOnArgs` on the matching sym.
     let local_sym = symbols.callables_named(sub_name).next();
+    // `ReturnExprReducer` picks up any arity-discriminated `UnionOnArgs` on
+    // the matching sym.
     if let Some(sym) = local_sym {
         let att = WitnessAttachment::Symbol(sym.id);
         let q = ReducerQuery::new(&att, context)
@@ -70,10 +84,10 @@ pub fn query_sub_return_type(
         }
     }
     // Cross-file: the exporters, then a pack's include closure — the same
-    // ladder an unresolved `Callee::Function` walks.
+    // ladder an unresolved call walks.
     let ctx = context?;
     let ask = super::registry::FreeAsk::Returns { constructs: None };
-    let mut state = QueryState::new();
+    let mut state = QueryState::new(ctx.index.lookup().map(super::session::AsOf::now));
     let t = reg.free_name_cross_file(ctx, &[sub_name], &ask, arity_hint, super::reducers::Handed { demand: None, forwarded: false }, receiver, &super::reducers::PassedArgs::default(), &mut state);
     state.answer_type(t, &crate::model::file_analysis::Unordered, "FreeName")
 }
@@ -95,7 +109,7 @@ pub fn query_ends(bag: &WitnessBag, attachment: &WitnessAttachment, context: Opt
 /// the definitions it runs end. No evidence is the top.
 pub fn query_expr_ends(bag: &WitnessBag, attachment: &WitnessAttachment, context: Option<&BagContext>) -> Ends {
     let q = ReducerQuery::new(attachment, context);
-    let mut state = QueryState::new();
+    let mut state = QueryState::new(context.and_then(|ctx| ctx.index.lookup()).map(super::session::AsOf::now));
     let ends = ReducerRegistry::with_defaults().expr_ends(bag, &q, &mut state, attachment, super::registry::EndsAsk::Ends);
     match state.cut_short() {
         true => {
@@ -135,7 +149,7 @@ pub fn query_place_type(
     reads: Reads,
 ) -> Option<InferredType> {
     query_place_value(bag, ctx, place, point, reads)
-        .map(|t| super::registry::settle_invocant(t, &None, ctx))
+        .map(|t| t.name_invocants(ctx))
         // No value where emptiness is no proof is no answer, unless the
         // name is bound to nothing there: reading that dies.
         .filter(|t| !t.is_never() || ctx.iteration.empty_is_proof || bag.unbound_at(&WitnessAttachment::Place(Box::new(place.clone())), point))
@@ -197,7 +211,7 @@ fn query_variable_place_value(
     reads: Reads,
 ) -> Option<InferredType> {
     let reg = ReducerRegistry::with_defaults();
-    let mut state = QueryState::new();
+    let mut state = QueryState::new(ctx.index.lookup().map(super::session::AsOf::now));
     let t = reg.query_variable_part(bag, ctx, place, Some(point), None, reads, &mut state);
     state
         .answer_type(t, &crate::model::file_analysis::Unordered, "Variable")

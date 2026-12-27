@@ -48,9 +48,8 @@ fn witness_bag_stores_and_retrieves_by_attachment() {
     assert_eq!(hits.len(), 2);
 }
 
-/// A write may print what stood there and 128 nodes more. `ArrayRef` is one
-/// node of what stood there, so it is one of the answer too: counted as the
-/// list and its slot, 200 of them passed the budget and the write was refused.
+/// `ArrayRef` is one node of what stood there, so it is one of the answer
+/// too, however many keys hold one.
 #[test]
 fn a_write_on_a_hash_of_many_array_refs_is_laid_by_the_solver() {
     use super::solver::engine::{write_closed, Closed};
@@ -63,6 +62,28 @@ fn a_write_on_a_hash_of_many_array_refs_is_laid_by_the_solver() {
     assert_eq!(keys.len(), 201);
     let held = |i: usize| (keys[i].0.as_str(), format_inferred_type(&*keys[i].1.as_ref().unwrap().open()));
     assert_eq!((held(0), held(200)), (("a000", "ArrayRef".into()), ("b", "Numeric".into())));
+}
+
+/// A write under a computed key may land on any key there is, so what it
+/// writes is under each of them: the answer is larger than the hash and the
+/// value together, by the number of keys.
+#[test]
+fn a_computed_key_write_lands_on_each_of_many_keys() {
+    use super::solver::engine::{write_closed, Closed};
+    use crate::model::file_analysis::{format_inferred_type, Held, ListForm, SharedKeys, WriteKey};
+    let shape = |keys: Vec<(String, InferredType)>| InferredType::HashWithKeys {
+        keys: SharedKeys::new(keys.into_iter().map(|(k, t)| (k, Some(Held::new(t)))).collect()),
+        rest: None,
+        form: ListForm::Ref,
+    };
+    let base = shape((0..200).map(|i| (format!("a{i:03}"), InferredType::Numeric)).collect());
+    let value = shape(vec![("name".into(), InferredType::String)]);
+    let Closed::Laid(InferredType::HashWithKeys { keys, .. }) = write_closed(&base, &[WriteKey::AnyKey], Some(&value), true, &Unordered) else {
+        panic!("the write was refused");
+    };
+    let held = |i: usize| (keys[i].0.as_str(), format_inferred_type(&*keys[i].1.as_ref().unwrap().open()));
+    let either = || "Numeric|{ name: String }".to_string();
+    assert_eq!((keys.len(), held(0), held(199)), (200, ("a000", either()), ("a199", either())));
 }
 
 // ---- A use as a reference keeps an object and names what nothing types ----
@@ -751,16 +772,19 @@ fn query_memo_keeps_inherited_receiver_per_child_in_one_query() {
     let mut package_parents: HashMap<String, Vec<String>> = HashMap::new();
     package_parents.insert("Foo".into(), vec!["Parent".into()]);
     package_parents.insert("Bar".into(), vec!["Parent".into()]);
+    let package_parents = crate::model::file_analysis::PackageTable::from(package_parents);
     let scopes = Default::default();
-    let consumers: Vec<String> = Vec::new();
     let ctx = BagContext {
         file: None,
         scopes: &scopes,
         symbols: crate::model::file_analysis::SymbolTable::empty(),
         pack: &Default::default(),
+        imports: &Default::default(),
         index: crate::model::witnesses::IndexReads::new(None),
         package_parents: &package_parents,
-        app_surface_consumers: &consumers,
+        rails: &[],
+        plugin_code: crate::model::file_analysis::PluginCode::NONE,
+        stands_in: None,
         lattice: &crate::model::conventions::PERL_CONVENTIONS.lattice,
 
         member_spaces: &crate::model::file_analysis::MemberSpaces::PER_FAMILY,
@@ -773,7 +797,7 @@ fn query_memo_keeps_inherited_receiver_per_child_in_one_query() {
     // One top-level query → one shared QueryState (memo) across both
     // child reaches. The inheritance fallback recurses
     // Member{Parent, m} carrying each child's receiver.
-    let mut state = QueryState::new();
+    let mut state = QueryState::new(None);
 
     let foo_att = WitnessAttachment::returns_of("Foo", "m");
     let foo_q = ReducerQuery::new(&foo_att, Some(&ctx))
@@ -1118,6 +1142,7 @@ fn a_parent_class_aliased_position_answers_the_child_dispatch() {
     let mut packages: std::collections::HashMap<String, crate::model::file_analysis::PackageFacts> =
         std::collections::HashMap::new();
     packages.entry("Child".into()).or_default().parents = vec!["S".into()];
+    let packages = crate::model::file_analysis::PackageTable::from(packages);
     // The context's scope chain is what the callee's `Variable` edge walks.
     let scopes = crate::model::file_analysis::Nested::from(vec![
         Scope { id: ScopeId(0), parent: None, kind: crate::model::file_analysis::ScopeKind::File, span: span(0, 0, 9, 0), package: None, owner: None, implicit_receiver: false, runs_on: None, closed: false, in_place: false, captures: Vec::new(), direct: false, hints: Vec::new() },
@@ -1142,9 +1167,12 @@ fn a_parent_class_aliased_position_answers_the_child_dispatch() {
         scopes: &scopes,
         symbols: crate::model::file_analysis::SymbolTable::empty(),
         pack: &Default::default(),
+        imports: &Default::default(),
         index: crate::model::witnesses::IndexReads::new(None),
         package_parents: &packages,
-        app_surface_consumers: &[],
+        rails: &[],
+        plugin_code: crate::model::file_analysis::PluginCode::NONE,
+        stands_in: None,
         lattice: &crate::model::conventions::PERL_CONVENTIONS.lattice,
 
         member_spaces: &crate::model::file_analysis::MemberSpaces::PER_FAMILY,
@@ -1313,7 +1341,7 @@ fn a_redispatch_edge_asks_the_receivers_class_as_self() {
     let as_self = ReducerQuery::new(&member, None).with_receiver(Some(InferredType::FirstParam { package: "Foo".into() }));
     let before = fold_memo_entries(&member);
     assert_eq!(before, 1, "the edge's dispatch is filed once");
-    assert_eq!(reg.query(&bag, &as_self), ReducedValue::Type(InferredType::FirstParam { package: "Foo".into() }));
+    assert_eq!(reg.query_value(&bag, &as_self, crate::model::witnesses::Reads::Whole), ReducedValue::Type(InferredType::FirstParam { package: "Foo".into() }));
     assert_eq!(fold_memo_entries(&member), before, "the edge asked the method under a key of its own");
 }
 

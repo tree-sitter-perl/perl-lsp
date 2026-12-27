@@ -142,88 +142,13 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// Emit a `HashKeyAccess` ref for each key read off a method call's
-    /// value (`$obj->get_config->{host}`), bound to that call
-    /// (`RefBinding::CallValueKey`). Whose keys they are — the `Sub` that
-    /// returns them, or the class of the instance it returns — is read at
-    /// query time, with the index in hand.
-    pub(super) fn emit_chained_hash_key_refs(&mut self) {
-        // The chained shape only: a plain `$var->{key}` is the walk's.
-        let chained: Vec<Node<'a>> = self
-            .syntax
-            .file_nodes_of_kind(&[Kind::HashElementExpression])
-            .into_iter()
-            .map(|n| n.ts())
-            .filter(|n| crate::cst::nth_element(*n, 0).is_some_and(|c| c.is(Kind::MethodCallExpression)))
-            .collect();
-        let mut pending: Vec<(Span, String, AccessKind, RefIdx, Option<Box<Span>>)> = Vec::new();
-        for &node in &chained {
-            let Some(container) = crate::cst::nth_element(node, 0) else { continue };
-            // One call: a `$o->$m` folded to several names has no one value.
-            let Some(&[call]) = self.call_refs.get(&container.id()).map(Vec::as_slice) else { continue };
-            let Some(key_node) = node.field(Field::Key) else { continue };
-            let Some((key_text, is_dynamic)) = self.extract_key_text(key_node) else { continue };
-            if is_dynamic {
-                continue;
-            }
-            pending.push((
-                node_to_span(key_node),
-                key_text,
-                self.determine_access(node),
-                RefIdx(call as u32),
-                self.evaluated_before(key_node),
-            ));
-        }
-        // A function call's value (`pick(1)->{job}`): the walk minted the
-        // key's ref, since a call the walk cannot bind (a builtin's) still
-        // reads a key; one that is a single call's is bound to it here.
-        let called: Vec<(usize, usize)> = self
-            .syntax
-            .file_nodes_of_kind(&[Kind::HashElementExpression])
-            .into_iter()
-            .map(|n| n.ts())
-            .filter_map(|n| {
-                let container = crate::cst::nth_element(n, 0)
-                    .filter(|c| matches!(c.kind_of(), Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression))?;
-                let &[call] = self.call_refs.get(&container.id())?.as_slice() else { return None };
-                Some((*self.element_key_refs.get(&n.id())?, call))
-            })
-            .collect();
-        for (key, call) in called {
-            if self.refs[key].binding.is_none() && matches!(self.refs[call].kind, RefKind::FunctionCall) {
-                self.refs[key].binding = Some(crate::model::file_analysis::RefBinding::CallValueKey { call: RefIdx(call as u32) });
-            }
-        }
-        for (span, key_text, access, call, evaluated_before) in pending {
-            self.refs.push(Ref {
-                kind: RefKind::HashKeyAccess {
-                    var_text: String::new(),
-                    dies_on_undef: false,
-                    literal: false,
-                },
-                span,
-                scope: self.scope_at_point(span.start),
-                target_name: key_text,
-                access,
-                binding: Some(crate::model::file_analysis::RefBinding::CallValueKey { call }),
-                folded_from: None,
-                arg_count: None,
-                evaluated_before,
-            });
-        }
-    }
-
-
-    /// A key read off another element's value (`$n->{next}{job}`) is bound
-    /// to that element's key (`RefBinding::ElementValueKey`): whose keys the
-    /// stored value carries is read at query time, with the index in hand.
+    /// A key read off another element's value (`$n->{next}{job}`) names the
+    /// key that holds that value.
     pub(super) fn bind_element_value_keys(&mut self) {
         for (key, held) in std::mem::take(&mut self.element_value_keys) {
             let Some(&element) = self.element_key_refs.get(&held) else { continue };
-            if self.refs[key].binding.is_none() {
-                self.refs[key].binding = Some(crate::model::file_analysis::RefBinding::ElementValueKey {
-                    element: RefIdx(element as u32),
-                });
+            if let Some(crate::model::file_analysis::RefBinding::ValueKey { held_by, .. }) = &mut self.refs[key].binding {
+                *held_by = Some(RefIdx(element as u32));
             }
         }
     }
@@ -285,6 +210,10 @@ impl<'a> Builder<'a> {
     /// start), with the receiver's full type substituted. A plugin-emitted
     /// ref has no walked invocant; its declared class is the lookup and
     /// receiver.
+    // TODO(replaced-methods): `Foo->new` above `*Foo::new = sub {…}` runs the
+    // sub the name held then, and is answered by the last. Rule: `held_by`,
+    // asked of the class the receiver's value turns out to be, by a callee
+    // that names its file (a call read elsewhere must not look here).
     fn method_call_invoke(&self, i: usize) -> Option<crate::model::witnesses::WitnessPayload> {
         use crate::model::conventions::MethodToken;
         use crate::model::witnesses::{Callee, Lookup, WitnessAttachment, WitnessPayload};
@@ -572,7 +501,8 @@ impl<'a> Builder<'a> {
         // materialization handles every shape uniformly. No value
         // copying — the edge IS the mirror.
         //
-        // Primary-dedup: the FIRST sym for `(class, name)` claims
+        // Primary-dedup: the first sym of the declaration that holds
+        // `(class, name)` (`SymbolTable::settle_declarations`) claims
         // the slot. Secondary syms (Mojo getter+writer sharing
         // `(class, name)`) participate via the cross-symbol
         // `ReturnExpr::UnionOnArgs` declaration pushed by
@@ -588,7 +518,7 @@ impl<'a> Builder<'a> {
         let mut method_on_class_seen: std::collections::HashSet<(String, String)> =
             std::collections::HashSet::new();
         for sym in self.symbols.every() {
-            if !matches!(sym.kind, SymKind::Sub | SymKind::Method) {
+            if !matches!(sym.kind, SymKind::Sub | SymKind::Method) || sym.flags.stands_behind() {
                 continue;
             }
             let Some(class) = sym.package.clone() else { continue };
@@ -614,7 +544,7 @@ impl<'a> Builder<'a> {
             }
         }
         // Plugin-namespace bridges: each `PluginNamespace` declares
-        // `bridges: [Class(C1), Class(C2), ...]` for entities that
+        // `bridges: [Class(C1), Rail(R), ...]` for entities that
         // should be reachable from those classes' method dispatch.
         // Emit `Member{C_i, entity.name} → Edge(Symbol(entity.id))`
         // edges so `find_method_return_type` resolves bridged
@@ -629,14 +559,14 @@ impl<'a> Builder<'a> {
         };
         for ns in &self.plugin_namespaces {
             for b in &ns.bridges {
-                let crate::model::file_analysis::Bridge::Class(class) = b;
+                let class = b.node();
                 for sym_id in &ns.entities {
                     let Some(sym) = self.symbols.get(sym_id.0 as usize) else { continue };
                     if !matches!(sym.kind, SymKind::Sub | SymKind::Method) {
                         continue;
                     }
                     writeback_witnesses.push(Witness {
-                        attachment: WitnessAttachment::returns_of(class.clone(), sym.name.clone()),
+                        attachment: WitnessAttachment::returns_of(class.to_string(), sym.name.clone()),
                         source: WitnessSource::Builder("plugin_bridge".into()),
                         payload: WitnessPayload::Edge(WitnessAttachment::Symbol(*sym_id)),
                         span: zero,
@@ -692,7 +622,6 @@ impl<'a> Builder<'a> {
             // reaches it through the cross-file `Member` walk. It covers a
             // method the class answers without declaring (generated,
             // `AUTOLOAD`); a declared one is answered by its symbol below.
-            let payload = ov.return_type.as_ref().and_then(plugin::OverrideReturn::payload);
             let effect = ov.ends.as_deref().map(|e| {
                 WitnessPayload::Effect(crate::model::witnesses::Effect::Ends(plugin::OverrideEnds::set(e)))
             });
@@ -703,6 +632,26 @@ impl<'a> Builder<'a> {
                     .find(|r| r.namespace == *class)
                     .map(|r| (class, name, Span { start: r.span.start, end: r.span.start })),
                 plugin::OverrideTarget::Sub { .. } => None,
+            };
+            // Collect target SymbolIds in a snapshot so we can mutate
+            // self.bag + self.type_provenance below without holding
+            // an aliasing borrow on self.symbols.
+            let (package, name) = match &ov.target {
+                plugin::OverrideTarget::Method { class, name } => (Some(class.as_str()), name),
+                plugin::OverrideTarget::Sub { package, name } => (package.as_deref(), name),
+            };
+            let targets: Vec<SymbolId> = self
+                .symbols
+                .callables_in(name, package)
+                .filter(|s| matches!(s.detail, SymbolDetail::Sub { .. }))
+                .map(|s| s.id)
+                .collect();
+            if home.is_none() && targets.is_empty() {
+                continue;
+            }
+            let payload = match &ov.returns {
+                Some(code) => Some(self.plugin_code.value(code, ov.target.class()).into()),
+                None => ov.return_type.as_ref().and_then(plugin::OverrideReturn::payload),
             };
             if let Some((class, name, at)) = home {
                 if let Some(payload) = &payload {
@@ -722,19 +671,6 @@ impl<'a> Builder<'a> {
                     });
                 }
             }
-            // Collect target SymbolIds in a snapshot so we can mutate
-            // self.bag + self.type_provenance below without holding
-            // an aliasing borrow on self.symbols.
-            let (package, name) = match &ov.target {
-                plugin::OverrideTarget::Method { class, name } => (Some(class.as_str()), name),
-                plugin::OverrideTarget::Sub { package, name } => (package.as_deref(), name),
-            };
-            let targets: Vec<SymbolId> = self
-                .symbols
-                .callables_in(name, package)
-                .filter(|s| matches!(s.detail, SymbolDetail::Sub { .. }))
-                .map(|s| s.id)
-                .collect();
             for sym_id in targets {
                 // Zero-extent span — core-synthesized witness, no
                 // user-visible "because: …" anchor needed beyond the
@@ -1069,7 +1005,10 @@ impl<'a> Builder<'a> {
             self.emit_call_arg_key_accesses(args, Gate::Deferred(crate::model::witnesses::RefIdx(operand as u32)), None, None);
         }
         for (args, call, name, here) in std::mem::take(&mut self.pending_call_arg_keys) {
-            let pinned = self.refs[call].resolved_package().map(str::to_string);
+            // A bare name this file's package declares, or one that spells
+            // its package. Every other callee is read off the call later.
+            let declared = here.clone().filter(|p| !self.callables_declared(Some(p.as_str()), &name).is_empty());
+            let named = self.refs[call].resolved_package().map(str::to_string).or(declared);
             // A callee this file does not declare (imported, or another
             // package's) takes what its own file says: a key the local table
             // lacks binds to the call, and its owner is read off the call
@@ -1081,10 +1020,10 @@ impl<'a> Builder<'a> {
             let at = self.import_scope_at(self.refs[call].span.start);
             let keyword = self.imports.keyword(at, &name);
             let granted = keyword
-                .filter(|(_, k)| pinned.is_none() && k.names_at.is_some())
+                .filter(|(_, k)| named.is_none() && k.names_at.is_some())
                 .map(|(module, k)| (module.to_string(), k.names_at));
             let stated = granted.as_ref().and_then(|(_, at)| *at);
-            let package = pinned.or_else(|| granted.map(|(module, _)| module)).or(here);
+            let package = named.or_else(|| granted.map(|(module, _)| module)).or(here);
             let framework = crate::model::builtins::is_builtin(&name)
                 || (keyword.is_some() && stated.is_none())
                 || self.framework_read.contains(&args.id());

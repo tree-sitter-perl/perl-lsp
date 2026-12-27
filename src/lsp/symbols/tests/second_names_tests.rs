@@ -83,8 +83,8 @@ fn list_wrong(t: &InferredType, held: &[Holds]) -> Option<String> {
         return seq.prefix().iter().zip(held).find_map(|(s, h)| slot_wrong(s, h).map(|w| format!("element {w}")));
     }
     // An open list whose every element is one type claims that type of each.
-    match (seq.prefix(), seq.rest(), seq.suffix()) {
-        ([], [each], []) => held.iter().find_map(|h| slot_wrong(each, h).map(|w| format!("every element {w}"))),
+    match (seq.prefix(), seq.rest()) {
+        ([], [each]) => held.iter().find_map(|h| slot_wrong(each, h).map(|w| format!("every element {w}"))),
         _ => None,
     }
 }
@@ -108,20 +108,35 @@ fn hash_wrong(t: &InferredType, held: &[(String, Holds)]) -> Option<String> {
 /// one stops contradicting it, so the row is dropped here as it lands.
 const KNOWN_GAPS: &[(&str, &str)] = &[];
 
-#[test]
-fn writes_through_a_second_name_reach_the_place() {
-    let analysis = parse_analysis(SOURCE);
+/// The cases of one group, each checked against what perl said. The other
+/// cases' subs are blanked to empty lines, so every probe keeps the line
+/// `expected.tsv` names and each group builds only its own subs.
+fn check(group: impl Fn(&str, &str) -> bool) {
+    let rows: Vec<Vec<&str>> = EXPECTED.lines().filter(|l| !l.starts_with('#')).map(|r| r.split('\t').collect()).collect();
+    let kept: std::collections::HashSet<&str> = rows.iter().filter(|c| group(c[1], c[2])).map(|c| c[0]).collect();
+    assert!(!kept.is_empty(), "the group holds no case");
+    let mut keep = true;
+    let source: String = SOURCE
+        .lines()
+        .map(|l| {
+            if let Some(id) = l.strip_prefix("sub ").and_then(|r| r.strip_suffix(" {")).filter(|id| id.starts_with('t')) {
+                keep = kept.contains(id);
+            }
+            if keep { l } else { "" }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let analysis = parse_analysis(&source);
     let idx = crate::index::module_index::ModuleIndex::new_for_test();
-    let lines: Vec<&str> = SOURCE.lines().collect();
+    let lines: Vec<&str> = source.lines().collect();
     let warned: std::collections::HashSet<u32> = collect_diagnostics(&analysis, &idx, Default::default())
         .into_iter()
         .filter(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == "undef-deref" || c == "never-runs"))
         .map(|d| d.range.start.line)
         .collect();
     let mut wrong = Vec::new();
-    for row in EXPECTED.lines().filter(|l| !l.starts_with('#')) {
-        let cols: Vec<&str> = row.split('\t').collect();
-        let [id, kind, _, _, _, probe, held] = cols[..] else { panic!("row {row}") };
+    for cols in rows.iter().filter(|c| kept.contains(c[0])) {
+        let [id, kind, _, _, _, probe, held] = cols[..] else { panic!("row {cols:?}") };
         // perl itself died before the probe: there is nothing to judge.
         if held.starts_with("DIED:") {
             continue;
@@ -154,4 +169,26 @@ fn writes_through_a_second_name_reach_the_place() {
         }
     }
     assert!(wrong.is_empty(), "{} of the cases contradict perl:\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// `my $x;` and `my $x = undef;` before the write.
+#[test]
+fn writes_through_a_second_name_reach_an_undef_scalar() {
+    check(|kind, init| kind == "s" && matches!(init, "bare" | "undef"));
+}
+
+/// A scalar holding a number or an object before the write.
+#[test]
+fn writes_through_a_second_name_reach_a_defined_scalar() {
+    check(|kind, init| kind == "s" && !matches!(init, "bare" | "undef"));
+}
+
+#[test]
+fn writes_through_a_second_name_reach_an_array() {
+    check(|kind, _| kind == "a");
+}
+
+#[test]
+fn writes_through_a_second_name_reach_a_hash() {
+    check(|kind, _| kind != "s" && kind != "a");
 }

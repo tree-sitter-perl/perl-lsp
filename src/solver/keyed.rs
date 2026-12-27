@@ -13,7 +13,7 @@
 //! compare list by list, and what is not shared is what differs.
 
 use super::order::TypeOrder;
-use super::shared::{shared_walk, HoldsMark, HoldsShared, NodeMark, Shared};
+use super::shared::{shared_walk, Each, Join, Met, HoldsMark, HoldsShared, NodeMark, Shared};
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 
@@ -586,27 +586,39 @@ impl<T: Keyed + HoldsShared> KeyedList<T> {
 }
 
 impl<T: Keyed + HoldsShared + Clone> KeyedList<T> {
-    /// `Shared::opened_once`, a list of items at a time: `open` changes each
-    /// item by itself and keeps its key.
-    pub fn opened_once(&self, layout: u64, order: &dyn TypeOrder, open: &dyn Fn(&[T], &dyn TypeOrder) -> Option<Vec<T>>) -> Option<Self> {
-        fn go<T: Keyed + HoldsShared + Clone>(n: &Node<T>, layout: u64, order: &dyn TypeOrder, open: &dyn Fn(&[T], &dyn TypeOrder) -> Option<Vec<T>>) -> Option<Node<T>> {
-            match n {
-                Node::Items(l) => l.opened_once(layout, order, open).map(Node::Items),
+    /// `Shared::met_once`, a list of items at a time: `meet` changes each item
+    /// by itself and keeps its key.
+    pub fn met_once(&self, with: &T::Joined, order: &dyn TypeOrder, join: Join<T::Joined>, meet: Each<T>) -> Option<Option<Self>>
+    where
+        T::Joined: PartialEq,
+    {
+        fn go<T: Keyed + HoldsShared + Clone>(n: &Node<T>, with: &T::Joined, order: &dyn TypeOrder, join: Join<T::Joined>, meet: Each<T>) -> Option<Met<Node<T>>>
+        where
+            T::Joined: PartialEq,
+        {
+            Some(match n {
+                Node::Items(l) => {
+                    let met = l.met_once(with, order, join, meet)?;
+                    Met { list: met.list.map(Node::Items), stays: met.stays }
+                }
                 Node::Below(l) => {
-                    let kids = |kids: &[Node<T>], order: &dyn TypeOrder| {
-                        let mut out: Option<Vec<Node<T>>> = None;
+                    let kids = |kids: &[Node<T>], _: &T::Joined, order: &dyn TypeOrder| {
+                        let mut out = Met { list: None, stays: true };
                         for (i, k) in kids.iter().enumerate() {
-                            if let Some(new) = go(k, layout, order, open) {
-                                out.get_or_insert_with(|| kids.to_vec())[i] = new;
+                            let met = go(k, with, order, join, meet)?;
+                            out.stays &= met.stays;
+                            if let Some(new) = met.list {
+                                out.list.get_or_insert_with(|| kids.to_vec())[i] = new;
                             }
                         }
-                        out
+                        Some(out)
                     };
-                    l.opened_once(layout, order, kids).map(Node::Below)
+                    let met = l.met_once(with, order, join, &kids)?;
+                    Met { list: met.list.map(Node::Below), stays: met.stays }
                 }
-            }
+            })
         }
-        go(&self.0, layout, order, open).map(KeyedList)
+        Some(go(&self.0, with, order, join, meet)?.list.map(KeyedList))
     }
 
     /// `Shared::joined_once`.

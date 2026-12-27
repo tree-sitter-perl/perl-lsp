@@ -288,6 +288,20 @@ fn a_value_inside_the_right_hand_side_is_not_the_variables() {
     assert_eq!(fa.inferred_type_via_bag("q", Point::new(6, 0)), widget, "parentheses hold a variable's value too");
 }
 
+/// `a = b = f()` gives every target the one value, a member too, and
+/// `(m := f())` is the value it binds.
+#[test]
+fn an_assignment_read_as_a_value_is_what_it_assigns() {
+    let src = "class Widget:\n    pass\n\na = b = Widget()\nc = (m := Widget())\n\nclass Box:\n    def __init__(self):\n        self.w = w = Widget()\n    def run(self):\n        got = self.w\n        return got\n";
+    let fa = py_in(src, None);
+    let widget = Some(InferredType::ClassName("Widget".to_string()));
+    assert_eq!(fa.inferred_type_via_bag("a", Point::new(5, 0)), widget);
+    assert_eq!(fa.inferred_type_via_bag("b", Point::new(5, 0)), widget);
+    assert_eq!(fa.inferred_type_via_bag("c", Point::new(5, 0)), widget);
+    let member = Some(InferredType::Open(Box::new(InferredType::ClassName("Widget".to_string()))));
+    assert_eq!(fa.inferred_type_via_bag("got", Point::new(11, 8)), member, "written through a member another file may write too");
+}
+
 /// Calling a class constructs it, so the call is a reference to the class
 /// and its value an instance — the language data PHP declares the other
 /// way (`php_pack_tests::calling_a_class_name_is_a_function_call`).
@@ -388,7 +402,7 @@ fn widening_codes(idx: &crate::index::module_index::ModuleIndex, path: &std::pat
     let fa = idx.workspace_file_for_test(path).unwrap();
     crate::lsp::symbols::widening_diagnostics(&fa, idx)
         .into_iter()
-        .map(|d| (d.range.start.line as usize, d.range.start.character as usize, d.message))
+        .map(|d| (d.range.start.line as usize, d.range.start.character as usize, d.message.clone()))
         .collect()
 }
 
@@ -2792,10 +2806,10 @@ fn containers_display_in_pythons_words() {
     use crate::model::file_analysis::{Held, KeyRest, ListForm, Seq, SharedKeys};
     let fa = py_in("", None);
     let held = |t: InferredType| Held::new(t);
-    let list = InferredType::Sequence(Seq::new(vec![], vec![held(InferredType::String)], vec![], ListForm::Ref));
+    let list = InferredType::Sequence(Seq::new(vec![], vec![held(InferredType::String)], ListForm::Ref));
     assert_eq!(fa.render_type(&list), "list[String]");
     let tuple =
-        InferredType::Sequence(Seq::new(vec![held(InferredType::String), held(InferredType::Bool)], vec![], vec![], ListForm::Ref));
+        InferredType::Sequence(Seq::new(vec![held(InferredType::String), held(InferredType::Bool)], vec![], ListForm::Ref));
     assert_eq!(fa.render_type(&tuple), "tuple[String, Bool]");
     let map = InferredType::HashWithKeys {
         keys: SharedKeys::new(vec![]),
@@ -3165,6 +3179,70 @@ fn list_and_dict_edits_say_what_they_leave() {
     }
 }
 
+/// A parameter holds what the call that entered its function passes it: by
+/// place, by name, unpacked, or gathered by `*xs` and `**ks`. Its default
+/// stands where the call passes it nothing, and the receiver is no argument.
+#[test]
+fn a_parameter_holds_what_the_call_passes() {
+    let src = "\
+class A:
+    pass
+class B:
+    pass
+class T:
+    def id(self, x):
+        return x
+def same(x):
+    return x
+def second(a, b=A()):
+    return b
+def first(*xs):
+    return xs[0]
+def keyed(**ks):
+    return ks['q']
+def only(*, k):
+    return k
+def hand(*a, **k):
+    return second(*a, **k)
+def again(x, n):
+    if n:
+        return again(x, n - 1)
+    return x
+t = T()
+place = same(A())
+method = t.id(A())
+default = second(1)
+passed = second(1, B())
+named = second(b=B(), a=1)
+rest = first(A(), 1)
+from_keys = keyed(q=B())
+by_name_only = only(k=B())
+handed = hand(1, B())
+handed_named = hand(1, b=B())
+starred = second(*(1, B()))
+recursive = again(B(), 3)
+end = 0
+";
+    let fa = py_in(src, None);
+    let end = Point::new(src.lines().count() - 1, 0);
+    for (var, holds) in [
+        ("place", "A"),
+        ("method", "A"),
+        ("default", "A"),
+        ("passed", "B"),
+        ("named", "B"),
+        ("rest", "A"),
+        ("from_keys", "B"),
+        ("by_name_only", "B"),
+        ("handed", "B"),
+        ("handed_named", "B"),
+        ("starred", "B"),
+        ("recursive", "B"),
+    ] {
+        assert_eq!(fa.inferred_type_via_bag(var, end), Some(InferredType::ClassName(holds.into())), "{var}");
+    }
+}
+
 /// `@staticmethod` says there is no receiver wherever it stands among the
 /// decorators.
 #[cfg(feature = "python")]
@@ -3177,4 +3255,15 @@ fn a_staticmethod_among_other_decorators_has_no_receiver() {
     };
     assert!(!receiver("self"));
     assert!(receiver("this"));
+}
+
+#[cfg(feature = "python")]
+#[test]
+fn a_comprehension_runs_its_element_for_each_item() {
+    let fa = crate::build::language_driver::LanguageRegistry::compiled()
+        .for_path(std::path::Path::new("t.py"))
+        .unwrap()
+        .analyze("class B:\n    pass\ndef f(xs):\n    h = []\n    r = [h.append(B()) for i in xs]\n    return h\n");
+    let h = fa.inferred_type_via_bag("h", tree_sitter::Point::new(5, 11)).map(|t| fa.render_type(&t));
+    assert_eq!(h.as_deref(), Some("list[B|…]"));
 }

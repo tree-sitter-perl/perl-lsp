@@ -85,14 +85,14 @@ marked otherwise; the drain re-derived each rationale against current code.
   `CompletionCandidate`) and semantics (enum members verbatim, front-loaded
   vs. type-matching locals kept at `PRIORITY_LOCAL`). No shared gatherer to
   factor. [re-ratified 2026-07-17]
-- **`class_isa_prefix` walks `parents_cached`, not `parents_of`**
-  (`model/file_analysis/ancestry.rs`): deliberate, verdict recorded. The synthetic
-  `APP_SURFACE_CLASS` edge that `parents_of` injects is a method-dispatch
-  bridge (Mojo helpers), not an `isa` relation — a plugin `ClassIsa` gate
-  must not treat an app-surface consumer as a descendant of the surface.
-  Both isa-walk seams (`class_isa`, `class_isa_prefix`) exclude it by
+- **`class_descends_from` walks `parents_cached`, not `parents_of`**
+  (`model/file_analysis/ancestry.rs`): deliberate, verdict recorded. The rails
+  `parents_of` adds are where a class looks for a method (Mojo helpers),
+  not something it `isa` — a plugin `ClassIsa` gate must not treat the
+  classes that reach a rail as its descendants.
+  Both isa-walk seams (`class_isa`, `class_descends_from`) exclude it by
   construction; they share the local-∪-cross-file seam, just not the
-  surface edge. Not a `parents_of` drift to fix. [re-ratified 2026-07-17;
+  rails. Not a `parents_of` drift to fix. [re-ratified 2026-07-17;
   T2-A consolidated all three isa walks onto one `walk_ancestry` — the
   seam distinction is now a parameter, not a copy]
 - **CLI workspace-symbol dedup inlines the identity tuple**
@@ -116,7 +116,7 @@ marked otherwise; the drain re-derived each rationale against current code.
   KEEP IN CORE, rationale rewritten 2026-07-17 (the old blocker — no
   parent-edge EmitAction — is obsolete: `EmitAction::PackageParent` exists
   and is wired). The standing reason: `load_components` is generic mixin
-  machinery (Catalyst too) and the dbic plugin is `ClassIsa`-gated, so
+  machinery (Catalyst too) and the dbic plugin is `ClassUnder`-gated, so
   moving registration there would drop non-DBIC callers; only the bare-name
   `DBIx::Class` prefix string is DBIC-specific. If ever promoted (est M):
   plugin emits fully-qualified parents via `PackageParent`, core keeps a
@@ -130,12 +130,12 @@ marked otherwise; the drain re-derived each rationale against current code.
   `walk_ancestry` onto `GraphView`'s lazy walk (docs/adr/graph-walking.md) —
   do that, not a fifth bespoke helper. The walk contract now carries what
   the collapse needs: the `WalkControl` prune verdict and the maskable
-  `APP_SURFACE` edge kind (bare `INHERITS` = surface-excluded, the isa
+  `RAIL` edge kind (bare `INHERITS` = rails excluded, the isa
   gates' seam scope). The DBIC base-name set
   (`class_is_dbic_result`'s Core/Row-vs-Schema/ResultSet polarity) still
   lives in the Model layer; its plugin-manifest move rides the
   `role_makers` precedent (follow-on, est M).
-- **`class_is_dbic_result` vs `class_isa_prefix("DBIx::Class")`**: NOT a
+- **`class_is_dbic_result` vs `class_descends_from(Under("DBIx::Class"))`**: NOT a
   merge — the result gate encodes row-vs-schema POLARITY (accepts Core/Row
   roots, rejects `::Schema`/`::ResultSet`) that a prefix test cannot; a
   schema class is a DBIx::Class descendant but not a result class.

@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 
 use crate::model::file_analysis::{
+    PluginCode,
     HashKeyOwner, InferredType, ParametricType, Scope, ScopeId, Span, SymbolId,
 };
 
@@ -29,7 +30,9 @@ pub(crate) mod registry;
 pub use registry::*;
 mod mutation_extension;
 pub(crate) mod lazy;
+mod right_sides;
 pub use lazy::LazyRhs;
+pub use right_sides::{Parts, RightSides};
 pub mod solver;
 pub(crate) use mutation_extension::*;
 mod query;
@@ -45,6 +48,10 @@ mod comes_back;
 mod comes_back_tests;
 #[cfg(test)]
 mod other_args_tests;
+#[cfg(test)]
+mod element_reads_tests;
+#[cfg(test)]
+mod slot_writes_tests;
 pub use index_reads::{EdgeReads, IndexReads, Wait};
 pub(crate) mod read_audit;
 
@@ -61,6 +68,11 @@ pub(crate) mod read_audit;
 #[derive(Debug, Default, Clone, Serialize)]
 pub struct WitnessBag {
     witnesses: Vec<Witness>,
+    /// The source its facts were read from, which its values' file-local
+    /// names are named in (`Local`). `None` for a bag read from none.
+    source: Option<SourceMark>,
+    /// The code `WitnessPayload::Code` names the texts of.
+    code: PluginCode,
     #[serde(skip)]
     index: BagMap<WitnessAttachment, Vec<usize>>,
     /// Every scope a variable name has witnesses on: the one variable's
@@ -91,6 +103,11 @@ pub struct WitnessBag {
     /// speaks for nothing, or name one that does (`silencing_gates`).
     #[serde(skip)]
     silencing: std::sync::OnceLock<std::collections::HashSet<WitnessAttachment>>,
+    /// The callables whose bodies write a member's stored value, by the
+    /// member's name, made when a question asked from a call first meets one
+    /// (`writes_member`).
+    #[serde(skip)]
+    member_writers: std::sync::OnceLock<HashMap<String, std::collections::HashSet<crate::model::file_analysis::SymbolId>>>,
     /// Names this bag's content (`BagId`): every mutation draws a fresh one.
     #[serde(skip)]
     id: BagId,
@@ -285,10 +302,10 @@ struct SpanOrder {
     by_start: Vec<usize>,
     /// The write markers (`Reset`, `Unbind`) by the same order.
     markers: Vec<usize>,
-    /// The windowed witnesses that span more than a
-    /// point, by the same order: the ones a floor may leave standing
-    /// behind it (`WitnessBag::floor_window`).
-    regions: Vec<usize>,
+    /// The windowed witnesses that span more than a point, by where they
+    /// end, each end's by the same order: a floor leaves one of an end
+    /// standing behind it (`WitnessBag::floor_window`).
+    ending: std::collections::BTreeMap<Point, Vec<usize>>,
     /// Windowed witnesses by `(span.start, bag index)`.
     windowed: Vec<usize>,
     /// The write markers, by the same order. A write made in a block nested
@@ -332,16 +349,23 @@ impl LiveFloor {
     /// Is the witness at bag index `idx` retired for the read, whatever is
     /// laid over the place's value between the latest write and the read?
     /// A windowed fact before the latest write, unless it is the earlier
-    /// marker or a region still open there: past the write, every value
-    /// read is read from the write on, and a region closing there is where
-    /// the value moved (`SpanIndex::boundary`). A windowed fact made past
-    /// the read, or by a statement the read runs before, is not there yet.
+    /// marker or a region that closes between the write and the read: past
+    /// the write, every value read is read from the write on, and a region
+    /// closing there is where the value moved (`SpanIndex::boundary`). One
+    /// still open at the read says nothing the write did not end. A windowed
+    /// fact made past the read, or by a statement the read runs before, is
+    /// not there yet.
     pub(crate) fn retires(&self, idx: usize, w: &Witness) -> bool {
         read_by_its_lane(w)
             || (idx != self.before
                 && w.payload.is_windowed()
                 && (!self.read.reaches(w.span.start)
-                    || (w.span.start < self.latest && (w.span.start == w.span.end || w.span.end < self.latest))))
+                    || (w.span.start < self.latest && !self.closes_past(w))))
+    }
+
+    /// Whether `w` is a region that ends from the latest write to the read.
+    fn closes_past(&self, w: &Witness) -> bool {
+        w.span.start != w.span.end && (self.latest..=self.read.at).contains(&w.span.end)
     }
 }
 
@@ -359,7 +383,7 @@ impl SpanOrder {
             self.markers.push(idx);
         }
         if w.span.start < w.span.end && w.payload.is_windowed() {
-            self.regions.push(idx);
+            self.ending.entry(w.span.end).or_default().push(idx);
         }
         if matches!(w.payload, WitnessPayload::Extend(_)) {
             self.opaque = true;
@@ -395,7 +419,10 @@ impl SpanOrder {
                 i -= 1;
             }
         };
-        for v in [&mut self.by_start, &mut self.markers, &mut self.regions, &mut self.windowed] {
+        for v in [&mut self.by_start, &mut self.markers, &mut self.windowed] {
+            settle(v);
+        }
+        if let Some(v) = self.ending.get_mut(&ws[idx].span.end) {
             settle(v);
         }
         self.parts.file(&ws[idx], settle);
@@ -414,7 +441,7 @@ impl SpanOrder {
         for &i in members {
             order.note(&ws[i], i);
         }
-        for v in [&mut order.by_start, &mut order.markers, &mut order.regions, &mut order.windowed] {
+        for v in [&mut order.by_start, &mut order.markers, &mut order.windowed].into_iter().chain(order.ending.values_mut()) {
             v.sort_by_key(|&i| (ws[i].span.start, i));
         }
         for v in order.parts.lists_mut() {
@@ -482,7 +509,7 @@ impl SpanOrder {
     fn heap_bytes(&self) -> usize {
         let made = self.landed.get().map_or(0, part_window::Landed::heap_bytes) + self.later_bodies.get().map_or(0, later_bodies::LaterBodies::heap_bytes);
         let chained: usize = [&self.resets, &self.tested].iter().map(|r| r.members.capacity() + r.up.capacity()).sum();
-        (self.by_start.capacity() + self.markers.capacity() + self.regions.capacity() + self.windowed.capacity() + self.kept.capacity() + chained) * std::mem::size_of::<usize>() + self.parts.heap_bytes() + made
+        (self.by_start.capacity() + self.markers.capacity() + self.ending.values().map(Vec::capacity).sum::<usize>() + self.windowed.capacity() + self.kept.capacity() + chained) * std::mem::size_of::<usize>() + self.parts.heap_bytes() + made
     }
 }
 
@@ -580,15 +607,21 @@ impl<'de> Deserialize<'de> for WitnessBag {
         #[derive(Deserialize)]
         struct WitnessBagOnDisk {
             witnesses: Vec<Witness>,
+            source: Option<SourceMark>,
+            code: PluginCode,
         }
-        let on_disk = WitnessBagOnDisk::deserialize(deserializer)?;
+        let mut on_disk = WitnessBagOnDisk::deserialize(deserializer)?;
+        on_disk.code.after_deserialize();
         let mut bag = WitnessBag {
             witnesses: on_disk.witnesses,
+            source: on_disk.source,
+            code: on_disk.code,
             index: Default::default(),
             var_scopes: Default::default(),
             spans: Default::default(),
             write_arms: Default::default(),
             silencing: Default::default(),
+            member_writers: Default::default(),
             lanes: Default::default(),
             uses: Default::default(),
             id: BagId::default(),
@@ -602,6 +635,47 @@ impl<'de> Deserialize<'de> for WitnessBag {
 impl WitnessBag {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The empty bag of the file whose text is `source`.
+    pub fn of_source(source: &[u8]) -> Self {
+        WitnessBag { source: Some(SourceMark::of(source)), ..Default::default() }
+    }
+
+    /// `name`, one of this file's own, as a value holds it.
+    pub fn local<T>(&self, name: T) -> Option<Local<T>> {
+        debug_assert!(self.source.is_some(), "a value names a part of a file read from no source");
+        self.source.map(|file| Local::new(file, name))
+    }
+
+    /// What `held` names, where this is the file that wrote it.
+    pub fn here<T>(&self, held: Local<T>) -> Option<T> {
+        held.within(self.source?)
+    }
+
+    /// The return edge a value holding this file's sub `sub` carries.
+    pub fn held_sub(&self, sub: crate::model::file_analysis::SymbolId) -> Option<WitnessAttachment> {
+        self.local(sub).map(WitnessAttachment::HeldSub)
+    }
+
+    /// Where to ask what calling a code value returns, given its return
+    /// edge: `None` for a sub another file wrote, whose body is not here.
+    // TODO(held-sub-elsewhere): the index could hand back the file that
+    // wrote it, as it does for a lazy right side (`force_one`).
+    pub(crate) fn called(&self, edge: &WitnessAttachment) -> Option<WitnessAttachment> {
+        match edge {
+            WitnessAttachment::HeldSub(held) => self.here(*held).map(WitnessAttachment::Symbol),
+            edge => Some(edge.clone()),
+        }
+    }
+
+    /// This bag, its witnesses naming the texts of `code`.
+    pub(crate) fn with_code(self, code: PluginCode) -> Self {
+        WitnessBag { code, ..self }
+    }
+
+    pub fn code(&self) -> &PluginCode {
+        &self.code
     }
 
     /// Rough resident-byte estimate `(witness_vec, rebuilt_index)` for the
@@ -626,6 +700,9 @@ impl WitnessBag {
             idx_bytes += std::mem::size_of::<(WitnessAttachment, part_window::WriteArms)>() + arms.heap_bytes();
         }
         idx_bytes += self.silencing.get().map_or(0, |s| s.capacity() * (std::mem::size_of::<WitnessAttachment>() + 1));
+        for (name, bodies) in self.member_writers.get().into_iter().flatten() {
+            idx_bytes += std::mem::size_of_val(&(name, bodies)) + name.capacity() + bodies.capacity() * (std::mem::size_of::<crate::model::file_analysis::SymbolId>() + 1);
+        }
         idx_bytes += self.uses.capacity() * std::mem::size_of::<(WitnessAttachment, Vec<UseKind>)>();
         for kinds in self.uses.values() {
             idx_bytes += kinds.iter().map(UseKind::heap_bytes).sum::<usize>();
@@ -636,7 +713,7 @@ impl WitnessBag {
                 idx_bytes += v.capacity() * std::mem::size_of::<usize>();
             }
         }
-        (vec_bytes, idx_bytes)
+        (vec_bytes + self.code.heap_bytes(), idx_bytes)
     }
 
     /// Name the bag by its file and content, now that whoever was writing it
@@ -653,6 +730,21 @@ impl WitnessBag {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         (file, sealed, added, self.witnesses.is_empty()).hash(&mut h);
         self.id = BagId::Settled(h.finish());
+        self.code.settle_beside(self.id);
+    }
+
+    /// Name the bag of code that stands in the file of `about`: what it
+    /// answers reads that file, so it is another bag beside each.
+    pub(crate) fn settle_beside(&mut self, about: BagId) {
+        use std::hash::{Hash, Hasher};
+        self.id = match about {
+            BagId::Unnamed => BagId::Unnamed,
+            named => {
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                ("beside", named).hash(&mut h);
+                BagId::Settled(h.finish())
+            }
+        };
     }
 
     /// The empty bag the stored row `key` of `file` is answered over.
@@ -717,6 +809,7 @@ impl WitnessBag {
         self.id = BagId::written();
         self.write_arms = Default::default();
         self.silencing = Default::default();
+        self.member_writers = Default::default();
         let idx = self.witnesses.len();
         let slot = self.index.entry(w.attachment.clone()).or_default();
         if slot.is_empty() {
@@ -854,6 +947,23 @@ impl WitnessBag {
         ixs.iter().map(|&i| &self.witnesses[i]).take_while(move |w| !ordered || here(w)).filter(here)
     }
 
+    /// Whether the body of the callable `sid` writes what a member `name` of
+    /// some class holds, by any object: `scopes` are the bag's file's.
+    pub(super) fn writes_member(&self, scopes: &crate::model::file_analysis::Nested<crate::model::file_analysis::Scope>, sid: crate::model::file_analysis::SymbolId, name: &str) -> bool {
+        let writers = self.member_writers.get_or_init(|| {
+            let mut writers: HashMap<String, std::collections::HashSet<_>> = HashMap::new();
+            for w in &self.witnesses {
+                let name = match &w.attachment {
+                    WitnessAttachment::Member { name, aspect: MemberAspect::Holds, .. } | WitnessAttachment::SlotWrites { name, .. } => name,
+                    _ => continue,
+                };
+                writers.entry(name.clone()).or_default().extend(scopes.around(w.span.start).filter_map(|s| s.owner));
+            }
+            writers
+        });
+        writers.get(name).is_some_and(|bodies| bodies.contains(&sid))
+    }
+
     /// The gates of each path of `join`, its own or one of the ways out it
     /// names, that speaks for nothing once control comes back from them.
     pub(super) fn silencing_gates<'b>(&'b self, join: &'b WitnessAttachment) -> Vec<&'b [WitnessAttachment]> {
@@ -933,6 +1043,7 @@ impl WitnessBag {
         self.spans.clear();
         self.write_arms = Default::default();
         self.silencing = Default::default();
+        self.member_writers = Default::default();
         self.lanes.iter_mut().for_each(BagMap::clear);
         self.uses.clear();
         for (i, w) in self.witnesses.iter().enumerate() {
@@ -984,8 +1095,10 @@ impl WitnessBag {
     /// The witnesses a read of temporal `att` keeps past its floor `f` (those
     /// `LiveFloor::retires` leaves standing), in bag order, read from the
     /// attachment's order: the ones placed from the floor to the read, the
-    /// regions begun before the floor that still hold at it, the earlier
-    /// marker, and every payload no window decides.
+    /// regions begun before the floor that end from it to the read, one for
+    /// each end, the earlier marker, and every payload no window decides.
+    /// Statements in one block all write to the block's end, and what counts
+    /// of a region that ends is where it does.
     pub(crate) fn floor_window(&self, att: &WitnessAttachment, f: LiveFloor) -> Vec<&Witness> {
         let ws = &self.witnesses;
         let Some(order) = self.temporal_order(att) else {
@@ -994,15 +1107,20 @@ impl WitnessBag {
         let start = |i: usize| ws[i].span.start;
         let mut kept: Vec<usize> = SpanOrder::made(ws, &order.windowed, Some(f.latest), f.read).collect();
         kept.extend(order.kept.iter().copied());
-        let before = order.regions.partition_point(|&i| start(i) < f.latest);
-        kept.extend(order.regions[..before].iter().copied().filter(|&i| ws[i].span.end >= f.latest && !f.read.skips_site(start(i))));
+        let closed = f.latest <= f.read.at;
+        kept.extend(closed.then(|| order.ending.range(f.latest..=f.read.at)).into_iter().flatten().filter_map(|(_, ends)| {
+            ends.iter().copied().take_while(|&i| start(i) < f.latest).find(|&i| !f.read.skips_site(start(i)))
+        }));
         kept.push(f.before);
         kept.sort_unstable();
         kept.dedup();
         if cfg!(any(test, debug_assertions)) {
+            let shut = |i: usize| (start(i) < f.latest && i != f.before && f.closes_past(&ws[i])).then(|| ws[i].span.end);
+            let shut_at: std::collections::HashSet<Point> = kept.iter().filter_map(|&i| shut(i)).collect();
+            assert!(kept.iter().all(|&i| !f.retires(i, &ws[i])), "floor_window keeps a retired witness on {att:?}");
             assert!(
-                kept.iter().copied().eq(self.iter_attachment_indexed(att).filter(|&(i, w)| !f.retires(i, w)).map(|(i, _)| i)),
-                "floor_window differs from the scan it stands for on {att:?}"
+                self.iter_attachment_indexed(att).filter(|&(i, w)| !f.retires(i, w)).all(|(i, _)| shut(i).map_or(kept.contains(&i), |end| shut_at.contains(&end))),
+                "floor_window misses a witness on {att:?}"
             );
         }
         kept.into_iter().map(|i| &ws[i]).collect()
@@ -1038,7 +1156,7 @@ impl WitnessBag {
                 let lists = match part {
                     // Those that touch the part. A key no write names is
                     // touched by none that goes down another.
-                    reducers::Part::Under(keys) => order.parts.touching(keys),
+                    reducers::Part::Under(keys) => order.parts.touching(keys, true),
                     reducers::Part::Whole | reducers::Part::Identity => vec![&order.parts.escapes],
                 };
                 let mut on: Vec<usize> = lists.into_iter().flat_map(|list| SpanOrder::made(ws, list, from, p)).collect();

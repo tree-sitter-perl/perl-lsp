@@ -1,15 +1,20 @@
 use super::*;
-use crate::build::builder::{build, create_parser, default_plugin_registry};
+use crate::build::builder::{build, create_parser, plugin_registry};
 use crate::model::file_analysis::{FileAnalysis, SymKind};
 
 /// The corrected tree of `src`, or the first tree when nothing is planned.
 fn planned(src: &str) -> (Tree, Insertions) {
+    planned_with(src, &[])
+}
+
+/// `planned`, with prototypes other files give the subs `src` calls.
+fn planned_with(src: &str, imported: &[PrototypeRow]) -> (Tree, Insertions) {
     let mut parser = create_parser();
     let first = parser.parse(src, None).unwrap();
     let bytes = src.as_bytes();
     let mut survey = PrototypeSurvey::default();
     crate::build::builder::pipeline::survey(first.root_node(), |n| survey.visit(n, bytes));
-    let ins = survey.plan(bytes, &default_plugin_registry());
+    let ins = survey.plan(bytes, &plugin_registry(crate::model::conventions::PERL_LANGUAGE), imported);
     drop(survey);
     if ins.is_empty() {
         return (first, ins);
@@ -20,7 +25,11 @@ fn planned(src: &str) -> (Tree, Insertions) {
 
 /// The source with the planned parentheses written in.
 fn rewritten(src: &str) -> String {
-    let (_, ins) = planned(src);
+    rewritten_with(src, &[])
+}
+
+fn rewritten_with(src: &str, imported: &[PrototypeRow]) -> String {
+    let (_, ins) = planned_with(src, imported);
     let mut out = String::new();
     let mut prev = 0;
     for (at, text) in ins {
@@ -185,6 +194,56 @@ fn a_half_typed_constraint_still_builds() {
     assert!(methods(&fa).iter().any(|n| n == "after_it"), "{:?}", methods(&fa));
 }
 
+fn row(package: &str, name: &str, prototype: &str) -> PrototypeRow {
+    PrototypeRow { package: package.into(), name: name.into(), prototype: prototype.into() }
+}
+
+#[test]
+fn another_files_prototype_reads_the_calls_of_its_package() {
+    let src = "package A;\nuse Lib;\nmy @a = (one $x, 2);\ncv { $x = 1 } 'n';\npackage B;\nmy @b = (one $x, 2);\n";
+    assert_eq!(
+        rewritten_with(src, &[row("A", "cv", "&;$"), row("A", "one", "$")]),
+        "package A;\nuse Lib;\nmy @a = (one( $x), 2);\ncv sub { $x = 1 }, 'n';\npackage B;\nmy @b = (one $x, 2);\n",
+    );
+    // A package statement lasts to the end of its block.
+    assert_eq!(
+        rewritten_with("{ package A; one $x, 2; }\none $x, 2;\n", &[row("A", "one", "$")]),
+        "{ package A; one( $x), 2; }\none $x, 2;\n",
+    );
+    assert_eq!(
+        rewritten_with("package A { one $x, 2; }\none $x, 2;\n", &[row("A", "one", "$")]),
+        "package A { one( $x), 2; }\none $x, 2;\n",
+    );
+    // A call by full name is of that sub wherever it is written.
+    assert_eq!(rewritten_with("Lib::cv { $x = 1 };\n", &[row("main", "Lib::cv", "&")]), "Lib::cv sub { $x = 1 };\n");
+}
+
+#[test]
+fn the_files_own_sub_then_a_plugin_come_before_another_files_prototype() {
+    // Its own `one` takes a list.
+    let own = "sub one { 1 }\nmy @a = (one $x, 2);\n";
+    assert_eq!(rewritten_with(own, &[row("main", "one", "$")]), own);
+    // The plugin says `blessed` is unary.
+    assert_eq!(
+        rewritten_with("use Scalar::Util qw(blessed);\nmy @a = (blessed $x, 2);\n", &[row("main", "blessed", "$$")]),
+        "use Scalar::Util qw(blessed);\nmy @a = (blessed( $x), 2);\n",
+    );
+}
+
+/// What a file says of prototypes is off its text, whatever it was read with.
+#[test]
+fn a_file_says_the_same_of_prototypes_however_it_was_read() {
+    let src = "package P;\nsub mine($) { 1 }\nsub plain { 2 }\nmine 1, 2;\nplain 1, 2;\ncv { 1 } 'n';\nother(3);\nLib::one $x, 2;\n1;\n";
+    let tree = create_parser().parse(src, None).unwrap();
+    let with = [row("P", "cv", "&;$")];
+    let fa = crate::build::builder::build_with_prototypes(&tree, src.as_bytes(), &with);
+    assert_eq!(fa.prototypes.declared, vec![row("P", "mine", "$")]);
+    let calls: Vec<(&str, Vec<&str>)> =
+        fa.prototypes.calls.iter().map(|p| (p.package.as_str(), p.names.iter().map(|c| &*c.name).collect())).collect();
+    assert_eq!(calls, vec![("P", vec!["Lib::one", "cv"])]);
+    assert_eq!(fa.prototypes.read_with, with);
+}
+
 /// An XS module's prototypes are in no Perl source; its plugin states them.
 #[test]
 fn an_xs_modules_unary_subs_come_from_its_table() {
@@ -220,10 +279,58 @@ fn a_block_first_prototype_reads_the_block_as_a_sub() {
     );
     assert_eq!(rewritten("use Test2::V0;\nok lives { $x = 1 };\n"), "use Test2::V0;\nok lives sub { $x = 1 };\n");
     assert_eq!(rewritten("use Test2::V0;\ntry_ok { $c = 2 } 'made';\n"), "use Test2::V0;\ntry_ok sub { $c = 2 }, 'made';\n");
+    // Perl skips a `;` ahead of the first slot.
+    assert_eq!(rewritten("sub cv(;&) { 1 }\ncv { $x = 1 };\n"), "sub cv(;&) { 1 }\ncv sub { $x = 1 };\n");
+    assert_eq!(rewritten("use AnyEvent;\nAE::cv { $x = 1 };\n"), "use AnyEvent;\nAE::cv sub { $x = 1 };\n");
+    assert_eq!(
+        rewritten("use AnyEvent::Util;\nfork_call { $x = 1 } @a, sub { 2 };\n"),
+        "use AnyEvent::Util;\nfork_call sub { $x = 1 }, @a, sub { 2 };\n",
+    );
     // Braces the grammar reads as statements, not a hash.
     assert_eq!(rewritten("use Test2::V0;\nwarns { return; $x = 1 };\n"), "use Test2::V0;\nwarns sub { return; $x = 1 };\n");
+    // Its full name says which sub it is, whichever `use` loaded it.
+    assert_eq!(rewritten("Test2::V0::lives { $x = 1 };\n"), "Test2::V0::lives sub { $x = 1 };\n");
     // Not in force without the module.
     assert_eq!(rewritten("ok lives { $x = 1 };\n"), "ok lives { $x = 1 };\n");
+}
+
+#[test]
+fn a_modules_try_is_a_call_given_subs() {
+    assert_eq!(
+        rewritten("use Try::Tiny;\ntry { a() } catch { b($_) } finally { c() };\n"),
+        "use Try::Tiny;\n::try sub { a() }, catch sub { b($_) }, finally sub { c() };\n",
+    );
+    // The grammar's statement ends at the first typed `catch`; the clauses
+    // past it are still this call's.
+    assert_eq!(
+        rewritten("use Error qw(:try);\ntry { a(); } catch E::A with { b(); } # one\ncatch E::B with { c(); } otherwise { d(); };\n"),
+        "use Error qw(:try);\n::try sub { a(); }, catch E::A with sub { b(); }, # one\ncatch E::B with sub { c(); }, otherwise sub { d(); };\n",
+    );
+    // One `try` inside another, and a statement that is no clause.
+    assert_eq!(
+        rewritten("use Try::Tiny;\ntry { try { a() } catch { b() }; } catch { c() };\nd { 1 };\n"),
+        "use Try::Tiny;\n::try sub { ::try sub { a() }, catch sub { b() }; }, catch sub { c() };\nd { 1 };\n",
+    );
+    // Where a value is wanted.
+    assert_eq!(
+        rewritten("use Try::Tiny;\nmy $r = try { a() } catch { b() };\n"),
+        "use Try::Tiny;\nmy $r = try sub { a() }, catch sub { b() };\n",
+    );
+    // Perl's own `try`, with the module in the file and without it.
+    let own = "use Try::Tiny;\ntry { a() } catch ($e) { b($e) }\n";
+    assert_eq!(rewritten(own), own);
+    let bare = "try { a() } catch { b() };\n";
+    assert_eq!(rewritten(bare), bare);
+}
+
+#[test]
+fn a_catch_block_shifts_what_was_thrown_not_the_subs_argument() {
+    let src = "package Shop;\nuse Error qw(:try);\nsub sell {\n  my ($self) = @_;\n  $self->sell;\n  try { sold(); } catch E::A with { my $e = shift;\n$e->text; } otherwise { my $o = shift;\n$o->text; };\n}\n1;\n";
+    let fa = build(&create_parser().parse(src, None).unwrap(), src.as_bytes());
+    let at = |name: &str, row| fa.inferred_type_via_bag(name, Point::new(row, 0)).as_ref().map(crate::model::file_analysis::format_type_shape);
+    assert_eq!(at("$self", 4).as_deref(), Some("Shop"));
+    assert_eq!(at("$e", 6).as_deref(), Some("unknown"));
+    assert_eq!(at("$o", 7).as_deref(), Some("unknown"));
 }
 
 #[test]
@@ -251,7 +358,7 @@ impl crate::build::plugin::FrameworkPlugin for CloveKit {
         if ctx.module_name != "Clove::Test" {
             return Vec::new();
         }
-        vec![crate::build::plugin::EmitAction::SyntheticUse { module: "Test2::V0".into(), args: vec![], imports: vec![], span: ctx.span }]
+        vec![crate::build::plugin::EmitAction::SyntheticUse { module: "Test2::V0".into(), args: vec![], span: ctx.span }]
     }
     fn on_signature_help(&self, _: &crate::build::plugin::SigHelpQueryContext) -> Option<crate::build::plugin::PluginSigHelpAnswer> {
         None

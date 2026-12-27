@@ -81,6 +81,7 @@ pub fn index_workspace_with_index(
     use rayon::prelude::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    let _walking = idx.walking();
     static PERL: crate::build::language_driver::PerlDriver = crate::build::language_driver::PerlDriver;
     // The dependency map first: its tier roots (carton's `local/`) are the
     // tier's, so the walk leaves them out whether or not the project
@@ -303,7 +304,7 @@ pub fn index_workspace_with_index(
         // the parallel build below. Otherwise the first `build()` to trigger
         // the registry's OnceLock stalls every other Rayon worker on it,
         // charging ~1s of one-time compile to whichever files happen to block.
-        let _ = crate::build::plugin::default_plugin_registry();
+        let _ = crate::build::plugin::plugin_registry(crate::model::conventions::PERL_LANGUAGE);
 
         paths.par_iter().for_each(|path| {
             // Blobs are keyed canonical (matches the warm rows + the CLI's

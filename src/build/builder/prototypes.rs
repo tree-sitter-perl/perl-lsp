@@ -9,45 +9,67 @@
 //! in the file as written, and the parentheses are zero-width tokens. No
 //! reader maps a span.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use tree_sitter::{InputEdit, Node, Parser, Point, Tree};
 
-use crate::build::plugin::PluginRegistry;
+use crate::build::plugin::{PluginRegistry, StubSub};
 use crate::cst::perl::{Field, Kind};
 use crate::cst::NodeExt;
-use crate::model::conventions::{prototype_is_unary, prototype_slots, prototype_takes_block, takes_by_reference, PrototypeSlot};
+use crate::model::builtins::{builtin_kind, BuiltinKind};
+use crate::model::conventions::{
+    prototype_is_unary, prototype_slots, prototype_takes_block, split_qualified, takes_by_reference, PrototypeSlot, PERL_ROOT_PACKAGE, PERL_SEP,
+    PERL_SPELLINGS,
+};
+use crate::model::file_analysis::{prototype_changes_calls, CallForms, CalledName, PackageCalls, PrototypeFacts, PrototypeRow};
 
 /// What the pre-walk pass collects for the plan: the prototypes the file
-/// declares, the modules it uses, and its parenless calls.
+/// declares, the modules it uses, and its calls.
 #[derive(Default)]
 pub(super) struct PrototypeSurvey<'t> {
-    /// Each declared sub: what its prototype makes of a parenless call, by
-    /// the attribute (`:prototype($)`) and by the parentheses after the
-    /// name (`sub f($)`)
-    /// where the grammar read them as a prototype. Whether `signatures` is
-    /// on there is the grammar's call: the feature mostly arrives through a
-    /// module that re-imports it, which no `use` line in the file names.
+    /// Each declared sub: its prototype, by the attribute (`:prototype($)`)
+    /// and by the parentheses after the name (`sub f($)`) where the grammar
+    /// read them as a prototype. Whether `signatures` is on there is the
+    /// grammar's call: the feature mostly arrives through a module that
+    /// re-imports it, which no `use` line in the file names.
     declared: HashMap<&'t str, Declared<'t>>,
     modules: HashSet<&'t str>,
-    calls: Vec<Node<'t>>,
+    calls: Vec<Call<'t>>,
     /// Its calls with parentheses: they say where the arguments end, and a
     /// prototype still says which are passed by reference.
-    closed_calls: Vec<Node<'t>>,
+    closed_calls: Vec<Call<'t>>,
+    /// Its `try { … } catch { … }` statements: calls, where a module
+    /// provides `try`. Each with the node written after it.
+    tries: Vec<(Call<'t>, Option<Node<'t>>)>,
+    /// Those of `tries` the visit has not left yet, innermost last.
+    open_tries: Vec<usize>,
+    /// The packages in force where the visit is, innermost last, each with
+    /// the byte it ends at.
+    packages: Vec<(usize, &'t str)>,
+    /// Where each block around the visit ends, innermost last.
+    open_blocks: Vec<usize>,
 }
 
-#[derive(Default, Clone, Copy)]
+/// A call and the package it is written in.
+#[derive(Clone, Copy)]
+struct Call<'t> {
+    node: Node<'t>,
+    package: &'t str,
+}
+
+#[derive(Default, Clone)]
 struct Declared<'t> {
-    attribute: Option<Shape>,
-    parens: Option<Shape>,
-    /// The prototype, by whichever spelling, where one of its slots takes
-    /// its argument by reference, and where the declaration starts: perl
-    /// checks no call before it.
-    by_reference: Option<(&'t str, usize)>,
+    attribute: Option<&'t str>,
+    parens: Option<&'t str>,
+    /// Where the last declaration with a prototype starts: perl checks no
+    /// call before it.
+    at: usize,
+    /// The packages the file declares the sub in.
+    packages: Vec<&'t str>,
 }
 
 impl<'t> Declared<'t> {
-    fn references(&mut self, slots: &'t str, at: usize) {
-        self.by_reference = takes_by_reference(slots).then_some((slots, at));
+    fn prototype(&self) -> Option<&'t str> {
+        self.attribute.or(self.parens)
     }
 }
 
@@ -69,26 +91,43 @@ pub(super) fn declared_prototypes<'t>(sub_node: Node<'t>, src: &'t [u8]) -> Vec<
     parens.into_iter().chain(attributes.map(|a| (Spelled::Attribute, a.field_text(Field::Value, src).unwrap_or_default()))).collect()
 }
 
-/// What a prototype makes of a parenless call of its sub.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Shape {
-    /// A named unary operator: one argument.
-    Unary,
-    /// A block first, read as an anonymous sub.
-    Block,
-    /// Nothing the reparse reads differently.
-    Other,
-}
-
-impl Shape {
-    fn of(proto: &str) -> Shape {
-        match () {
-            _ if prototype_is_unary(proto) => Shape::Unary,
-            _ if prototype_takes_block(proto) => Shape::Block,
-            _ => Shape::Other,
+/// The subs a plugin's stub declares, or why `text` is no stub: it is made of
+/// `package NAME;` lines and `sub NAME(PROTOTYPE);` declarations.
+pub(crate) fn stub_subs(text: &str) -> Result<Vec<StubSub>, String> {
+    let src = text.as_bytes();
+    let tree = super::with_fragment_parser(|p| p.parse(src, None)).ok_or("it does not parse")?;
+    let mut package: Option<&str> = None;
+    let mut subs = Vec::new();
+    for line in tree.root_node().elements() {
+        let written = line.text(src).unwrap_or_default();
+        let name = line.field_text(Field::Name, src);
+        match line.kind_of() {
+            _ if line.has_error() => return Err(format!("`{written}` is not Perl code")),
+            Kind::PackageStatement if line.elements().count() == 1 => package = name,
+            Kind::SubroutineDeclarationStatement if line.field(Field::Body).is_none() => {
+                let package = package.ok_or_else(|| format!("`{written}` is in no package"))?;
+                let (Some(name), [(_, prototype)]) = (name, &declared_prototypes(line, src)[..]) else {
+                    return Err(format!("`{written}` states no prototype"));
+                };
+                subs.push(StubSub {
+                    package: package.into(),
+                    name: name.into(),
+                    full_name: format!("{package}{PERL_SEP}{name}"),
+                    prototype: prototype.to_string(),
+                });
+            }
+            _ => return Err(format!("a stub holds `package NAME;` and `sub NAME(PROTOTYPE);`, not `{written}`")),
         }
     }
+    match subs.is_empty() {
+        true => Err("a stub declares no sub".into()),
+        false => Ok(subs),
+    }
 }
+
+/// The word the grammar reads as Perl's own `try` statement, whichever
+/// module gives it.
+const TRY: &str = "try";
 
 /// Byte offsets in the file, ascending, and the text put at each.
 pub(super) type Insertions = Vec<(usize, &'static str)>;
@@ -100,20 +139,48 @@ impl<'t> PrototypeSurvey<'t> {
         self.modules.extend(modules.iter().map(String::as_str));
     }
 
+    /// Every node of the file, each before its children.
     pub(super) fn visit(&mut self, n: Node<'t>, src: &'t [u8]) {
+        while let Some(&i) = self.open_tries.last().filter(|i| !n.is_extra() && self.tries[**i].0.node.end_byte() <= n.start_byte()) {
+            self.tries[i].1 = Some(n);
+            self.open_tries.pop();
+        }
+        while self.packages.last().is_some_and(|(end, _)| *end <= n.start_byte()) {
+            self.packages.pop();
+        }
+        while self.open_blocks.last().is_some_and(|end| *end <= n.start_byte()) {
+            self.open_blocks.pop();
+        }
+        let package = self.packages.last().map_or(PERL_ROOT_PACKAGE, |(_, name)| name);
+        let call = Call { node: n, package };
         match n.kind_of() {
-            Kind::AmbiguousFunctionCallExpression => self.calls.push(n),
-            Kind::FunctionCallExpression => self.closed_calls.push(n),
+            Kind::AmbiguousFunctionCallExpression => self.calls.push(call),
+            Kind::FunctionCallExpression => self.closed_calls.push(call),
+            Kind::TryStatement => {
+                self.open_tries.push(self.tries.len());
+                self.tries.push((call, None));
+            }
+            Kind::PackageStatement | Kind::ClassStatement => {
+                let Some(name) = n.field_text(Field::Name, src) else { return };
+                // `package X;` lasts to the end of the block it stands in.
+                let end = if n.elements().any(|c| c.is(Kind::Block)) { n.end_byte() } else { self.open_blocks.last().copied().unwrap_or(usize::MAX) };
+                self.packages.push((end, name));
+            }
+            Kind::Block | Kind::BlockStatement => self.open_blocks.push(n.end_byte()),
             Kind::SubroutineDeclarationStatement => {
                 let Some(name) = n.field_text(Field::Name, src) else { return };
+                let (owner, _) = split_qualified(name, &PERL_SPELLINGS);
                 let d = self.declared.entry(name).or_default();
+                let package = owner.unwrap_or(package);
+                if !d.packages.contains(&package) {
+                    d.packages.push(package);
+                }
                 for (spelled, slots) in declared_prototypes(n, src) {
-                    let shape = Some(Shape::of(slots));
                     match spelled {
-                        Spelled::Parens => d.parens = shape,
-                        Spelled::Attribute => d.attribute = shape,
+                        Spelled::Parens => d.parens = Some(slots),
+                        Spelled::Attribute => d.attribute = Some(slots),
                     }
-                    d.references(slots, n.start_byte());
+                    d.at = n.start_byte();
                 }
             }
             Kind::UseStatement => {
@@ -125,42 +192,86 @@ impl<'t> PrototypeSurvey<'t> {
         }
     }
 
+    /// The stubbed subs in force, by the name a call may write: a module's
+    /// where the file uses it, and any by its full name (`AE::cv { … }`),
+    /// which says its package itself, whichever `use` loaded it.
+    fn stubbed<'p>(&self, plugins: &'p PluginRegistry) -> HashMap<&'p str, &'p str> {
+        plugins
+            .stub_subs()
+            .flat_map(|s| {
+                let used = self.modules.contains(s.package.as_str());
+                [Some(s.full_name.as_str()), used.then_some(s.name.as_str())].map(|name| Some((name?, s.prototype.as_str())))
+            })
+            .flatten()
+            .collect()
+    }
+
+    /// What the file says of prototypes, for the analysis: read off the file
+    /// as written, with the imported ones it is being read with beside it.
+    pub(super) fn facts(&self, src: &[u8], plugins: &PluginRegistry, imported: &[PrototypeRow]) -> PrototypeFacts {
+        let mut declared: Vec<PrototypeRow> = self
+            .declared
+            .iter()
+            .filter_map(|(name, d)| Some((split_qualified(name, &PERL_SPELLINGS).1, d, d.prototype()?)))
+            .filter(|(_, _, prototype)| prototype_changes_calls(prototype))
+            .flat_map(|(name, d, prototype)| {
+                d.packages.iter().map(move |p| PrototypeRow { package: p.to_string(), name: name.to_string(), prototype: prototype.to_string() })
+            })
+            .collect();
+        declared.sort_unstable();
+
+        let stubbed = self.stubbed(plugins);
+        let mut forms: BTreeMap<(&str, &str), CallForms> = BTreeMap::new();
+        let mut called = |package, name, written: CallForms| {
+            // One the file declares or a plugin states is not the module's to say.
+            if !written.is_empty() && !self.declared.contains_key(name) && !stubbed.contains_key(name) && builtin_kind(name) != Some(BuiltinKind::Function) {
+                *forms.entry((package, name)).or_default() |= written;
+            }
+        };
+        for (tried, _) in self.tries.iter().filter(|(t, _)| t.node.field(Field::CatchExpr).is_none()) {
+            called(tried.package, TRY, CallForms::BLOCK);
+        }
+        for call in &self.calls {
+            let Some(name) = call.node.field_text(Field::Function, src) else { continue };
+            called(call.package, name, open_forms(call.node, src) | variable_forms(call.node));
+        }
+        for call in &self.closed_calls {
+            let Some(name) = call.node.field_text(Field::Function, src) else { continue };
+            called(call.package, name, variable_forms(call.node));
+        }
+        let mut calls: Vec<PackageCalls> = Vec::new();
+        for ((package, name), forms) in forms {
+            if calls.last().is_none_or(|p| p.package != package) {
+                calls.push(PackageCalls { package: package.to_string(), names: Vec::new() });
+            }
+            calls.last_mut().expect("pushed above").names.push(CalledName { name: name.into(), forms });
+        }
+        calls.iter_mut().for_each(|p| p.names.shrink_to_fit());
+        PrototypeFacts { declared, calls, read_with: imported.to_vec() }
+    }
+
     /// The text the prototypes in force imply: parentheses around a unary
     /// call's argument, `sub` before a block-first call's block (with a
     /// comma past it when arguments follow), and `\` before an array, hash or
     /// scalar a slot takes by reference (`sub mypush(\@@)`: `mypush @l, 1`
     /// passes `\@l`); empty when no call reads differently with them.
-    pub(super) fn plan(&self, src: &[u8], plugins: &PluginRegistry) -> Insertions {
-        if self.calls.is_empty() && self.closed_calls.is_empty() {
+    /// `imported` holds what other files give the subs this one calls.
+    pub(super) fn plan(&self, src: &[u8], plugins: &PluginRegistry, imported: &[PrototypeRow]) -> Insertions {
+        if self.calls.is_empty() && self.closed_calls.is_empty() && self.tries.is_empty() {
             return Vec::new();
         }
-        // TODO(cross-file-prototypes), owner: the whole-program epic. A unary
-        // prototype another file's SOURCE declares (`sub isaFilename($)` in a
-        // module this file uses) belongs in this set too: the sub's prototype
-        // is a fact on its symbol, projected on the Surface, and a file that
-        // uses the declaring module reads it here unless it declares the name
-        // itself. That makes a file's parse a function of its dependencies'
-        // facts, so the engine has to rebuild a consumer when the fact lands
-        // or moves and stamp a stored analysis by the facts it was built with.
-        // A module's generated subs, unless the file declares the name.
-        let shaped = |shape: Shape| -> HashSet<&str> {
-            let mut names: HashSet<&str> = plugins
-                .prototypes()
-                .filter(|m| self.modules.contains(m.module.as_str()) && Shape::of(&m.prototype) == shape)
-                .flat_map(|m| m.names.iter().map(String::as_str))
-                .filter(|name| !self.declared.contains_key(name))
-                .collect();
-            names.extend(self.declared.iter().filter(|(_, d)| d.attribute.or(d.parens) == Some(shape)).map(|(n, _)| *n));
-            names
+        let force = InForce {
+            declared: &self.declared,
+            stubbed: self.stubbed(plugins),
+            imported: imported.iter().map(|r| ((r.package.as_str(), r.name.as_str()), r.prototype.as_str())).collect(),
         };
-        let (unary, block) = (shaped(Shape::Unary), shaped(Shape::Block));
         let mut out: Insertions = Vec::new();
         for call in self.calls.iter().chain(&self.closed_calls) {
-            let Some(d) = call.field_text(Field::Function, src).and_then(|name| self.declared.get(name)) else { continue };
-            let Some((slots, _)) = d.by_reference.filter(|(_, at)| *at < call.start_byte()) else { continue };
+            let Some(name) = call.node.field_text(Field::Function, src) else { continue };
+            let Some(slots) = force.at(call.package, name, call.node.start_byte()).filter(|p| takes_by_reference(p)) else { continue };
             // A block written before the arguments fills the first slot.
-            let filled = call.elements().any(|c| c.is(Kind::IndirectObject)) as usize;
-            for (arg, slot) in crate::cst::call_args(*call).into_iter().zip(prototype_slots(slots).into_iter().skip(filled)) {
+            let filled = call.node.elements().any(|c| c.is(Kind::IndirectObject)) as usize;
+            for (arg, slot) in crate::cst::call_args(call.node).into_iter().zip(prototype_slots(slots).into_iter().skip(filled)) {
                 let referenced = match slot {
                     PrototypeSlot::Rest => break,
                     PrototypeSlot::Value => false,
@@ -172,19 +283,24 @@ impl<'t> PrototypeSurvey<'t> {
                 }
             }
         }
+        for (tried, after) in &self.tries {
+            plan_try(tried.node, *after, src, &|name| force.takes_block(tried.package, name), &mut out);
+        }
         for call in &self.calls {
-            if let Some((body, more)) = block_argument(*call, src, &block) {
+            let Some(name) = call.node.field_text(Field::Function, src) else { continue };
+            if let Some((body, more)) = force.takes_block(call.package, name).then(|| block_argument(call.node, src)).flatten() {
                 out.push((body.start_byte(), "sub "));
                 if more {
                     out.push((body.end_byte(), ","));
                 }
                 continue;
             }
-            let Some(operand) = operand(*call, src, &unary) else { continue };
-            let Some(callee) = call.field(Field::Function) else { continue };
+            let unary = |name: &str| force.is_unary(call.package, name);
+            let Some(operand) = operand(call.node, src, &unary) else { continue };
+            let Some(callee) = call.node.field(Field::Function) else { continue };
             let end = effective_end(operand, src, &unary);
             // Nothing swallowed: `f $x;` already reads as `f($x)`.
-            if end == call.end_byte() {
+            if end == call.node.end_byte() {
                 continue;
             }
             out.push((callee.end_byte(), "("));
@@ -193,21 +309,85 @@ impl<'t> PrototypeSurvey<'t> {
         // At one offset a close comes before an open.
         out.sort_by_key(|(at, text)| (*at, match *text {
             "\\" => 2,
-            "(" | "sub " => 1,
+            "(" | "sub " | PERL_SEP => 1,
             _ => 0,
         }));
         out
     }
 }
 
+/// The prototypes in force over a file, the first of these to name a sub
+/// deciding: the file's own declaration of it (one with no prototype too), a
+/// plugin's stub, the module it is imported from.
+struct InForce<'s, 't, 'p, 'i> {
+    declared: &'s HashMap<&'t str, Declared<'t>>,
+    stubbed: HashMap<&'p str, &'p str>,
+    imported: HashMap<(&'i str, &'i str), &'i str>,
+}
+
+impl InForce<'_, '_, '_, '_> {
+    /// The prototype a call of `name` written in `package` is read with.
+    fn of(&self, package: &str, name: &str) -> Option<&str> {
+        match self.declared.get(name) {
+            Some(own) => own.prototype(),
+            None => self.stubbed.get(name).or_else(|| self.imported.get(&(package, name))).copied(),
+        }
+    }
+
+    /// `of`, for a call at byte `call`: one above the file's own declaration
+    /// is checked against nothing.
+    fn at(&self, package: &str, name: &str, call: usize) -> Option<&str> {
+        match self.declared.get(name) {
+            Some(own) if own.at >= call => None,
+            _ => self.of(package, name),
+        }
+    }
+
+    fn takes_block(&self, package: &str, name: &str) -> bool {
+        self.of(package, name).is_some_and(prototype_takes_block)
+    }
+
+    fn is_unary(&self, package: &str, name: &str) -> bool {
+        self.of(package, name).is_some_and(prototype_is_unary)
+    }
+}
+
+/// What a parenless call is written with that a unary or a block-first
+/// prototype may read differently. A call counts as open-ended wherever its
+/// argument might stop early: how far a unary callee's argument reaches turns
+/// on the callees inside it.
+fn open_forms(call: Node<'_>, src: &[u8]) -> CallForms {
+    let mut forms = CallForms::default();
+    if block_argument(call, src).is_some() {
+        forms |= CallForms::BLOCK;
+    }
+    let args = call.field(Field::Arguments);
+    let whole = |a: &Node<'_>| a.is(Kind::Scalar) || crate::cst::whole_container(*a).is_some();
+    let runs_on = |a: &Node<'_>| a.elements().last().is_some_and(|last| last.end_byte() == a.end_byte());
+    if args.is_some_and(|a| !whole(&a) && runs_on(&a)) {
+        forms |= CallForms::OPEN_ENDED;
+    }
+    forms
+}
+
+/// The variables a call passes, which a by-reference slot takes `\` of.
+fn variable_forms(call: Node<'_>) -> CallForms {
+    let mut forms = CallForms::default();
+    for arg in crate::cst::call_args(call) {
+        if arg.is(Kind::Scalar) {
+            forms |= CallForms::SCALAR;
+        } else if crate::cst::whole_container(arg).is_some() {
+            forms |= CallForms::CONTAINER;
+        }
+    }
+    forms
+}
+
 /// The block a block-first callee's parenless call starts its arguments
 /// with, and whether arguments follow it. The grammar, not knowing the
 /// prototype, reads it as an anonymous hash (`lives { … }`) or, with
 /// arguments after it, as an indirect object (`try_ok { … } 'name'`).
-fn block_argument<'t>(call: Node<'t>, src: &[u8], block: &HashSet<&str>) -> Option<(Node<'t>, bool)> {
-    if !block.contains(call.field_text(Field::Function, src)?) {
-        return None;
-    }
+fn block_argument<'t>(call: Node<'t>, src: &[u8]) -> Option<(Node<'t>, bool)> {
     if let Some(object) = call.elements().find(|c| c.is(Kind::IndirectObject)) {
         // The braces are the object's own when what they hold reads as
         // statements (`lives { return; … }`), else a block inside it.
@@ -221,13 +401,45 @@ fn block_argument<'t>(call: Node<'t>, src: &[u8], block: &HashSet<&str>) -> Opti
     args.is(Kind::AnonymousHashExpression).then_some((args, false))
 }
 
+/// A `try` a module provides (`use Try::Tiny`, `use Error ':try'`) is a call
+/// given anonymous subs: each block has an `@_` of its own, and a `return`
+/// in it leaves the block. The grammar reads the word as Perl's own `try`
+/// statement, so `::` before it makes it a name, and the clauses after it are
+/// its later arguments: `::try sub { … }, catch sub { … };`. A `catch ($e)`
+/// is the language's own form, which these modules do not have.
+fn plan_try(tried: Node<'_>, after: Option<Node<'_>>, src: &[u8], takes_block: &dyn Fn(&str) -> bool, out: &mut Insertions) {
+    if !takes_block(TRY) || tried.field(Field::CatchExpr).is_some() {
+        return;
+    }
+    let bodies: Vec<Node<'_>> =
+        [Field::TryBlock, Field::CatchBlock, Field::FinallyBlock].into_iter().filter_map(|f| tried.field(f)).collect();
+    out.push((tried.start_byte(), PERL_SEP));
+    for (i, body) in bodies.iter().enumerate() {
+        out.push((body.start_byte(), "sub "));
+        if i + 1 < bodies.len() || after.is_some_and(|n| is_clause(n, src, takes_block)) {
+            out.push((body.end_byte(), ","));
+        }
+    }
+}
+
+/// Whether what follows a `try` statement is a clause the grammar left out of
+/// it: a second `catch E with { … }`, an `otherwise { … }`.
+fn is_clause(after: Node<'_>, src: &[u8], takes_block: &dyn Fn(&str) -> bool) -> bool {
+    Some(after)
+        .filter(|n| n.is(Kind::ExpressionStatement))
+        .and_then(|statement| crate::cst::nth_element(statement, 0))
+        .filter(|call| call.is(Kind::AmbiguousFunctionCallExpression))
+        .and_then(|call| call.field_text(Field::Function, src))
+        .is_some_and(|name| name == "catch" || takes_block(name))
+}
+
 /// The one argument a unary callee takes: the first element, cut down its
 /// left side past every operator that binds looser than a named unary
 /// operator (`f $x < 3` is `f($x) < 3`; `ArrayRef[Str] | Undef` is
 /// `ArrayRef([Str]) | Undef`).
-fn operand<'t>(call: Node<'t>, src: &[u8], unary: &HashSet<&str>) -> Option<Node<'t>> {
+fn operand<'t>(call: Node<'t>, src: &[u8], unary: &dyn Fn(&str) -> bool) -> Option<Node<'t>> {
     let callee = call.field_text(Field::Function, src)?;
-    if !unary.contains(callee) {
+    if !unary(callee) {
         return None;
     }
     let args = call.field(Field::Arguments)?;
@@ -254,7 +466,7 @@ fn operand<'t>(call: Node<'t>, src: &[u8], unary: &HashSet<&str>) -> Option<Node
 
 /// Where `node` ends once the unary calls on its right edge give back what
 /// they swallowed.
-fn effective_end(node: Node<'_>, src: &[u8], unary: &HashSet<&str>) -> usize {
+fn effective_end(node: Node<'_>, src: &[u8], unary: &dyn Fn(&str) -> bool) -> usize {
     if node.is(Kind::AmbiguousFunctionCallExpression) {
         if let Some(operand) = operand(node, src, unary) {
             return effective_end(operand, src, unary);

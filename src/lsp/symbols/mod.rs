@@ -9,11 +9,11 @@ use crate::lsp::cursor_context;
 use crate::lsp::cursor_slot::Slot;
 use crate::model::file_analysis::{
     CandidateDetail, CompletionCandidate, CrossFileLookup, FileAnalysis, FoldKind,
-    GuardVerdict, InferredType, MethodRow, OutlineSymbol, ParamInfo, ReceiverPolicy, RefKind, Span,
+    GuardVerdict, InferredType, LintSeverity, MethodRow, OutlineSymbol, ParamInfo, ReceiverPolicy, RefKind, Span,
     SymKind as FaSymKind, SymbolDetail,
 };
 use crate::index::module_index::{ModuleIndex, SubInfo};
-use crate::index::resolve::ImportResolution;
+use crate::model::file_analysis::ImportResolution;
 #[cfg(test)]
 use crate::index::resolve::resolve_imported_function;
 
@@ -135,6 +135,11 @@ mod signature;
 pub use signature::*;
 mod tokens;
 pub use tokens::*;
+mod finding;
+pub use finding::Finding;
+use finding::{check_of, finding_name, reported};
+mod ignore_actions;
+pub use ignore_actions::{ignore_actions, OpenText};
 mod diagnostics;
 pub use diagnostics::*;
 pub use diagnostics::DiagnosticOptions;

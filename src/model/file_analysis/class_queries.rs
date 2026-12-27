@@ -6,10 +6,10 @@ use crate::model::witnesses::ArgCount;
 
 impl FileAnalysis {
     /// What this file states `Symbol(sym_id)` returns at this arity, no
-    /// other file consulted: the Surface's `ret`, the resolver's descent
-    /// and the cross-file chase read the file as written. A reader that
-    /// wants the answer asks `symbol_return_type_via_bag_ctx` with its
-    /// index, since a chain through another file answers only there.
+    /// other file consulted. Tests only: a reader asks
+    /// `symbol_return_type_via_bag_ctx` with its index, since a chain
+    /// through another file answers only there.
+    #[cfg(test)]
     pub(crate) fn symbol_return_type_stated(
         &self,
         sym_id: SymbolId,
@@ -1052,14 +1052,6 @@ impl FileAnalysis {
         }
     }
 
-    /// The module, and the name there, an import binds a bare `name` at `at`
-    /// to, where a same-named sub of another package here would be read for
-    /// it by name.
-    pub(crate) fn imported_past_namesake(&self, name: &str, at: Point, index: Option<&dyn CrossFileLookup>) -> Option<(String, String)> {
-        let namesake = self.bare_callables(name, at).next().is_none() && self.symbols.callables_named(name).next().is_some();
-        self.imported_callable(name, at, index.filter(|_| namesake)?)
-    }
-
     /// Trigger-matching view for plugin query hooks at `point`: the
     /// modules `use`d inside the enclosing package plus the transitive
     /// parent chain. Mirrors what the builder assembles at emit time so
@@ -1072,9 +1064,8 @@ impl FileAnalysis {
         };
         let uses = self.package_uses(&pkg).to_vec();
         // Local-only transitive parents: no index (emit-time never had
-        // cross-file resolution) and the app-surface edge masked off —
-        // a consumer is not a descendant of the synthetic surface for
-        // trigger gating.
+        // cross-file resolution) and rails masked off — a class is not
+        // a descendant of the rail it looks in for trigger gating.
         let mut parents = Vec::new();
         let graph = crate::model::graph::GraphView::new(self, None);
         graph.walk(

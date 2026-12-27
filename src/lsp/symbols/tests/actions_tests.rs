@@ -109,7 +109,7 @@ fn test_unimported_completion_with_auto_import() {
         )),
     );
 
-    let tree = crate::index::document::Document::new(source.to_string())
+    let tree = crate::index::document::Document::new(source.to_string(), None)
         .unwrap()
         .tree;
     let items = completion_items_for_test(
@@ -174,7 +174,7 @@ fn test_unimported_completion_skips_imported_modules() {
         )),
     );
 
-    let tree = crate::index::document::Document::new(source.to_string())
+    let tree = crate::index::document::Document::new(source.to_string(), None)
         .unwrap()
         .tree;
     let items = completion_items_for_test(
@@ -258,7 +258,7 @@ my $sq   = Math::Util::s
         )),
     );
 
-    let tree = crate::index::document::Document::new(source.to_string())
+    let tree = crate::index::document::Document::new(source.to_string(), None)
         .unwrap()
         .tree;
     // Cursor at end of `Math::Util::s` on line 10 (0-indexed).
@@ -346,7 +346,7 @@ my $x = Math::
         )),
     );
 
-    let tree = crate::index::document::Document::new(source.to_string())
+    let tree = crate::index::document::Document::new(source.to_string(), None)
         .unwrap()
         .tree;
     // Cursor at end of `Math::` on the last source line.
@@ -419,7 +419,7 @@ $pkg->squ
     let module_index = ModuleIndex::new_for_test();
     module_index.set_workspace_root(None);
 
-    let tree = crate::index::document::Document::new(source.to_string())
+    let tree = crate::index::document::Document::new(source.to_string(), None)
         .unwrap()
         .tree;
     // Cursor sits past the `q` in `$pkg->squ`.
@@ -507,7 +507,7 @@ fn test_hover_on_builtin_uses_module_index() {
         "```perl\npush ARRAY,LIST\n```\n\nAppends LIST to ARRAY.",
     );
 
-    let _tree = crate::index::document::Document::new(source.to_string())
+    let _tree = crate::index::document::Document::new(source.to_string(), None)
         .unwrap()
         .tree;
     let files = crate::index::open_docs::OpenDocs::new();
@@ -844,7 +844,7 @@ fn accepted_at_bar_beside(source: &str, idx: &ModuleIndex) -> Vec<(String, Strin
     let line = before.matches('\n').count() as u32;
     let character = (at - before.rfind('\n').map_or(0, |n| n + 1)) as u32;
     let analysis = parse_analysis(&source);
-    let tree = crate::index::document::Document::new(source.clone()).unwrap().tree;
+    let tree = crate::index::document::Document::new(source.clone(), None).unwrap().tree;
     let line_start = at - character as usize;
     completion_items_for_test(&analysis, &tree, &source, Position { line, character }, idx, None)
         .into_iter()
@@ -993,8 +993,8 @@ fn a_parent_list_offers_classes() {
         ("use parent '|';", &["-norequire", "Shop::Base", "Store"]),
         ("use parent 'Store', '|';", &["Shop::Base", "Store"]),
         ("use base '|';", &["Shop::Base", "Shop::Local", "Store"]),
-        // Past the list, any code: Perl's functions, every package, a used module.
-        ("use parent 'Store'; |", &["Shop::Child", "Shop::Local", "Store", "abs"]),
+        // Past the list, any code: Perl's functions, every package of the file.
+        ("use parent 'Store'; |", &["Shop::Child", "Shop::Local", "abs"]),
     ] {
         let mut labels: Vec<String> = at(line).into_iter().map(|(label, _)| label).collect();
         // The index also lists what the running perl has installed.
@@ -1027,7 +1027,7 @@ fn completion_labels_at(source: &str, line: u32, character: u32) -> Vec<String> 
     let analysis = parse_analysis(source);
     let idx = ModuleIndex::new_for_test();
     idx.set_workspace_root(None);
-    let tree = crate::index::document::Document::new(source.to_string())
+    let tree = crate::index::document::Document::new(source.to_string(), None)
         .unwrap()
         .tree;
     completion_items_for_test(&analysis, &tree, source, Position { line, character }, &idx, None)
@@ -1106,7 +1106,7 @@ fn test_local_sub_shadows_framework_keyword() {
     let analysis = parse_analysis(source);
     let idx = ModuleIndex::new_for_test();
     idx.set_workspace_root(None);
-    let tree = crate::index::document::Document::new(source.to_string())
+    let tree = crate::index::document::Document::new(source.to_string(), None)
         .unwrap()
         .tree;
     let items = completion_items_for_test(&analysis, &tree, source, Position { line: 3, character: 2 }, &idx, None);
@@ -1189,7 +1189,7 @@ fn test_framework_keyword_hover_and_goto_def_reach_its_use() {
 /// the variables, in the order a client sorts them.
 fn variables_ranked_at_end(source: &str, idx: &ModuleIndex) -> Vec<String> {
     let analysis = parse_analysis(source);
-    let tree = crate::index::document::Document::new(source.to_string()).unwrap().tree;
+    let tree = crate::index::document::Document::new(source.to_string(), None).unwrap().tree;
     let line = source.lines().count() as u32 - 1;
     let character = source.lines().last().unwrap().len() as u32 - 2; // before `);`
     let mut items = completion_items_for_test(&analysis, &tree, source, Position { line, character }, idx, None);

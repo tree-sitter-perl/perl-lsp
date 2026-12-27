@@ -703,7 +703,7 @@ impl<'a> Builder<'a> {
         for call in self.syntax.file_nodes_of_kind(&crate::cst::ARGUMENT_TAKERS) {
             let call = call.ts();
             let args = crate::cst::call_args(call);
-            if args.is_empty() || super::narrowing::recognize_type_check(self, call).is_some() || self.ref_tag_call(call).is_some() {
+            if args.is_empty() || self.only_asks(call) {
                 continue;
             }
             for (pos, arg) in args.into_iter().enumerate() {
@@ -986,8 +986,8 @@ impl<'a> Builder<'a> {
                 _ if text_runs.contains(&call.id()) => {}
                 Some(w) if crate::model::builtins::asks_of_operand(w).is_none() => push(call, Sets::Status(StatusSetter::Operation)),
                 Some(_) => {}
-                // A callee whose contract a library declares writes nothing.
-                None if super::narrowing::recognize_type_check(self, call).is_some() || self.ref_tag_call(call).is_some() => {}
+                // A question of a value writes nothing.
+                None if self.only_asks(call) => {}
                 None => push(call, Sets::Anything),
             }
         }
@@ -998,6 +998,11 @@ impl<'a> Builder<'a> {
         }
         for file in self.syntax.file_nodes_of_kind(&[Kind::RequireExpression]) {
             push(file.ts(), Sets::Anything);
+        }
+        for file in self.syntax.file_nodes_of_kind(&[Kind::EvalExpression]) {
+            if crate::cst::do_file_path(file.ts()).is_some() {
+                push(file.ts(), Sets::Anything);
+            }
         }
         for sort in self.syntax.file_nodes_of_kind(&[Kind::SortExpression]) {
             // A block's own statements are the file's to follow.

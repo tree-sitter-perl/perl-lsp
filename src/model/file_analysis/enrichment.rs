@@ -2,15 +2,15 @@
 //! gated emissions, dispatch/guard resolution, enrichment indices.
 
 use super::*;
-use crate::model::witnesses::{BagType, Reads};
+use crate::model::witnesses::{BagType, Reads, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
 
 /// How many copies (`my $y = $x`) `hoped_read` follows back to the read.
 const MAX_HOPED_COPIES: usize = 8;
 
 impl FileAnalysis {
     /// The enrichment half of loader-config param typing
-    /// (`prompt-long-distance.md`): for each `from_loader_config`
-    /// marker, gather the config-arg shapes from every caller's
+    /// (`prompt-long-distance.md`): for each parameter a
+    /// load's config goes to, gather the config-arg shapes from every caller's
     /// `PluginLoad` facts and push the agreed type as a TC. Honesty
     /// gate: callers here are ENUMERABLE BY CONSTRUCTION (the loader
     /// facts name this module); when they agree on no one shape (or there
@@ -39,21 +39,23 @@ impl FileAnalysis {
             // path checks at query time)
             let pkg = self.scopes.get(m.scope.0 as usize).and_then(|sc| sc.package.clone());
             let Some(pkg) = pkg else { continue };
-            if !self.class_isa(&pkg, &m.in_role, module_index) {
+            if !self.class_isa(&pkg, &m.slot.class, module_index) {
                 continue;
             }
             let mut shapes: Vec<InferredType> = Vec::new();
-            idx.for_each_loader_shape(&mut |load_name, t| {
-                if matches_me(load_name) {
+            idx.for_each_loader_shape(&mut |load_name, slot, t| {
+                if *slot == m.slot && matches_me(load_name) {
                     shapes.push(t.clone());
                 }
             });
             // Every caller's shape, joined: keyed hashes keep every key any
-            // caller passes. Callers that agree on no one shape leave the
-            // rule's static type.
-            let agreed = crate::model::file_analysis::join_all(&shapes, &self.type_order(module_index))
+            // caller passes. Callers that agree on no one shape leave what
+            // the rule states.
+            let agreed: Option<WitnessPayload> = crate::model::file_analysis::join_all(&shapes, &self.type_order(module_index))
                 .filter(InferredType::is_settled)
-                .unwrap_or_else(|| m.fallback.0.clone());
+                .map(|t| WitnessPayload::InferredType(BagType(t)))
+                .or_else(|| m.fallback.clone().map(Into::into));
+            let Some(agreed) = agreed else { continue };
             // Anchored at the parameter's binding token (a write marker at
             // its declaration retires what lies strictly before it), else
             // the scope's start.
@@ -62,11 +64,11 @@ impl FileAnalysis {
                 .or_else(|| self.scopes.get(m.scope.0 as usize).map(|sc| sc.span.start))
                 .unwrap_or(Point { row: 0, column: 0 });
             let span = Span { start: at, end: at };
-            self.push_type_constraint(TypeConstraint {
-                variable: m.variable.clone(),
-                scope: m.scope,
-                constraint_span: span,
-                inferred_type: BagType(agreed),
+            self.push_bound_witness(Witness {
+                attachment: WitnessAttachment::Variable { name: m.variable.clone(), scope: m.scope },
+                source: WitnessSource::Builder("type_constraint".into()),
+                payload: agreed,
+                span,
             });
         }
     }
@@ -128,7 +130,7 @@ impl FileAnalysis {
             .filter(|l| l.receiver.as_ref().is_none_or(|r| self.receiver_isa(r, module_index)))
             .map(|l| SettledLoad {
                 name: l.name.clone(),
-                config: l.config_span.and_then(|at| self.expr_type_whole(at, module_index)),
+                config: l.config.as_ref().and_then(|c| Some((c.to.clone(), self.expr_type_whole(c.at, module_index)?))),
             })
             .collect()
     }
@@ -238,15 +240,39 @@ impl FileAnalysis {
     }
 
     fn apply_gated_emissions(&mut self, verdicts: &[GateVerdict]) {
+        use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        if self.plugin.gated_emissions.is_empty() {
+            return;
+        }
+        let built = self.symbols.len();
         let mint = self.mint_gated(|i| verdicts.get(i).copied().unwrap_or(GateVerdict::Held));
         for sym in mint.symbols {
-            self.symbols.push(sym);
+            self.symbols.push(sym, &self.scopes);
+        }
+        // Where a minted callable takes its name over from one the build
+        // declared, the name's member answers with it.
+        let mut answers: Vec<Witness> = Vec::new();
+        for sym in self.symbols.since(built) {
+            let callable = matches!(sym.kind, SymKind::Method | SymKind::Sub) && !sym.flags.stands_behind();
+            let Some(class) = sym.package.as_deref().filter(|_| callable) else { continue };
+            if self.symbols.callables_in(&sym.name, Some(class)).nth(1).is_some() {
+                answers.push(Witness {
+                    attachment: WitnessAttachment::returns_of(class.to_string(), sym.name.clone()),
+                    source: WitnessSource::Builder("gated_declaration".into()),
+                    payload: WitnessPayload::Edge(WitnessAttachment::Symbol(sym.id)),
+                    span: sym.span,
+                });
+            }
         }
         for r in mint.refs {
             self.refs.push(r);
         }
-        for w in mint.witnesses {
-            self.witnesses.push(w);
+        for w in mint.witnesses.into_iter().chain(answers) {
+            let behind = matches!((&w.attachment, &w.payload), (WitnessAttachment::Member { .. }, WitnessPayload::Edge(WitnessAttachment::Symbol(id)))
+                if self.symbol(*id).flags.stands_behind());
+            if !behind {
+                self.witnesses.push(w);
+            }
         }
     }
 
@@ -257,7 +283,7 @@ impl FileAnalysis {
     fn mint_gated(&self, verdict: impl Fn(usize) -> GateVerdict) -> GatedMint {
         use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
         let mut mint = GatedMint::default();
-        let mut minted: HashSet<(&str, SymKind, Option<String>, &str)> = HashSet::new();
+        let mut minted: HashSet<(&str, SymKind, Option<String>, &str, Option<Span>)> = HashSet::new();
         for (i, em) in self.plugin.gated_emissions.iter().enumerate() {
             let verdict = verdict(i);
             if !verdict.fires() {
@@ -267,9 +293,15 @@ impl FileAnalysis {
             let scope = self.scope_at(em.scope_point).unwrap_or(ScopeId(0));
             let ns = Namespace::framework(em.plugin_id.clone());
             for gs in symbols {
-                let pkg = gs.on_class.clone().or_else(|| Some(em.package.clone()));
-                let held = self.symbols.named_in(&gs.name, pkg.as_deref()).any(|s| s.kind == gs.kind && s.namespace == ns);
-                if held || !minted.insert((&gs.name, gs.kind, pkg.clone(), &em.plugin_id)) {
+                let pkg = gs.home.clone().or_else(|| Some(em.package.clone()));
+                // A callable's name may be declared again, and the last one
+                // holds it: only the same site's is a copy.
+                let site = matches!(gs.kind, SymKind::Method | SymKind::Sub).then_some(gs.span);
+                let held = self
+                    .symbols
+                    .named_in(&gs.name, pkg.as_deref())
+                    .any(|s| s.kind == gs.kind && s.namespace == ns && site.is_none_or(|at| s.span == at));
+                if held || !minted.insert((&gs.name, gs.kind, pkg.clone(), &em.plugin_id, site)) {
                     continue;
                 }
                 let id = SymbolId((self.symbols.len() + mint.symbols.len()) as u32);
@@ -287,7 +319,7 @@ impl FileAnalysis {
                     attributes: Vec::new(),
                     // A plugin names what it emits as Perl names it, so the
                     // name says what the builder's mint says it does.
-                    flags: crate::model::conventions::sub_flags(gs.kind, &gs.name, &gs.detail),
+                    flags: crate::model::conventions::sub_flags(gs.kind, &gs.name, &gs.detail) | gs.installed,
                     member_space: None,
                     declared_with: None,
                     deref_stack: Vec::new(),
@@ -295,7 +327,7 @@ impl FileAnalysis {
                     in_force: None,
                 });
                 if let Some(rt) = &gs.return_type {
-                    // Plugin-priority `Symbol(sid) → InferredType`, matching
+                    // Plugin-priority `Symbol(sid) → Code`, matching
                     // the builder's Method emit, plus the
                     // `Member{package,name}` mirror the fold writeback
                     // would have pushed so cross-file return-type queries
@@ -303,7 +335,7 @@ impl FileAnalysis {
                     mint.witnesses.push(Witness {
                         attachment: WitnessAttachment::Symbol(id),
                         source: WitnessSource::Plugin(em.plugin_id.clone()),
-                        payload: WitnessPayload::InferredType(BagType(rt.clone())),
+                        payload: rt.clone().into(),
                         span: gs.span,
                     });
                     if matches!(gs.kind, SymKind::Method | SymKind::Sub) {
@@ -360,11 +392,9 @@ impl FileAnalysis {
 }
 
 impl FileAnalysis {
-    /// Resolve call bindings for imported functions: return-type TCs plus
-    /// hash-key owner stamps on their accesses (the producer's real
-    /// HashKeyDef is the single source — no consumer-side stub). Call after
-    /// building, when the module index is available. What an editor is
-    /// served: the type enrichment plus the receiver owners settled.
+    /// What an editor is served: the type enrichment plus the receiver
+    /// owners settled. Call after building, when the module index is
+    /// available.
     pub fn enrich_imported_types_with_keys(
         &mut self,
         module_index: Option<&dyn CrossFileLookup>,
@@ -387,10 +417,8 @@ impl FileAnalysis {
         // the outer session.
         let _session = crate::model::witnesses::ResolutionSession::enter(module_index);
         // Truncate back to baseline so repeated enrichment doesn't
-        // accumulate duplicates. Enrichment pushes Variable witnesses
-        // via `push_type_constraint` and synthetic symbols + witnesses
-        // for imported-hash-key completion.
-        self.symbols.truncate_to_baseline();
+        // accumulate duplicates.
+        self.symbols.truncate_to_baseline(&self.scopes);
         self.witnesses.truncate(self.base_witness_count);
         self.refs.truncate_to_baseline();
 
@@ -399,7 +427,7 @@ impl FileAnalysis {
         // surfaces by the receiver's type whether or not its file is open.
         // See `docs/adr/receiver-gated-dispatch.md`.
 
-        // Re-fire plugin pattern emissions whose `ClassIsa` trigger the
+        // Re-fire plugin pattern emissions whose class trigger the
         // build couldn't confirm against LOCAL ancestry (DBIC result classes
         // reaching `DBIx::Class` through a cross-file intermediate base).
         // Runs first so the synthesized symbols exist for the rest of the
@@ -411,24 +439,6 @@ impl FileAnalysis {
         // markers with caller-side `PluginLoad` facts across the index.
         self.apply_loader_config_params(module_index);
 
-        // Imported return types for the variables this file binds to a
-        // function call; other imported return types are reached lazily by
-        // `query_sub_return_type` walking `module_index.find_exporters(name)`.
-        let mut imported_returns: HashMap<String, InferredType> = HashMap::new();
-        // NEED-driven: both maps are consumed only through `call_bindings`
-        // lookups (the return-TC push and the hash-key owner fixup below), so
-        // only names this file actually binds are worth querying. Scanning
-        // every exported symbol instead runs a cross-file registry chase per
-        // export — and each raw-bag miss force-builds the exporter's enriched
-        // overlay, whose own enrichment recurses into ITS imports: one warm
-        // didOpen cascaded into deep-copying + enriching the entire dep
-        // closure (~340 overlay builds, ~146k overlay consults on crm) for
-        // answers nothing consumed.
-        let needed_names: std::collections::HashSet<&str> = self
-            .variable_function_calls(module_index)
-            .flat_map(|(_, func, _)| [func, split_qualified(func, self.names()).1])
-            .collect();
-        // A file with no call bindings needs no provider walk at all.
         // Does an IMPORT ever collide with an ancestor's method of the
         // same name? That is the one case where folding imports into the
         // package-symbol chase would be actively WRONG rather than merely
@@ -469,135 +479,20 @@ impl FileAnalysis {
                 }
             }
         }
-        if let Some(idx) = module_index.filter(|_| !needed_names.is_empty()) {
-            let _chase = crate::util::ghost_stats::ScopedNs::start("chase.total");
-            let _attrib = crate::util::ghost_stats::Attribute::start("chase");
-            crate::util::ghost_stats::count("chase.file");
-            for import in &self.imports {
-                crate::util::ghost_stats::count("chase.import");
-                crate::util::ghost_stats::count_distinct(
-                    "chase.import", &import.module_name);
-                // A split exporter's subs live across its candidate files.
-                for cached in idx.visible_def_candidates(&import.module_name, Acquire::Land) {
-                    crate::util::ghost_stats::count("chase.candidate");
-                    crate::util::ghost_stats::count_distinct(
-                        "chase.candidate", &cached.path.display().to_string());
-                // Return-shape reads go through the bag — the resident index
-                // copy may be bag-evicted (workspace tier included), so take
-                // the bag-present view for the whole scan.
-                // The scan below only does work for a symbol that is BOTH
-                // needed here and exported there, so a candidate exporting
-                // none of `needed_names` contributes nothing — and the
-                // expensive part of finding that out is fetching a view.
-                //
-                // `export_lookup` (@EXPORT u @EXPORT_OK) is not an evictable
-                // axis and is rebuilt by `build_indices` on every copy, so this
-                // reads the RESIDENT analysis: no rehydrate, no decode, no LRU
-                // traffic. Measured on the substrate: it drops the per-candidate
-                // bag fetch from 7,829 to 332 (95.8% of them were for providers
-                // that matched nothing). Do not "simplify" this to a
-                // symbols-axis probe — `symbols_present` rehydrates too, and
-                // doing that made the chase SLOWER, not faster.
-                if !needed_names.iter().any(|n| cached.analysis.exports_name(n)) {
-                    crate::util::ghost_stats::count("chase.candidate_skipped");
-                    continue;
-                }
-                crate::util::ghost_stats::count_distinct(
-                    "chase.fetched", &cached.path.display().to_string());
-                let whole = crate::util::ghost_stats::timed(
-                    "chase.bag_present", || idx.bag_present(&cached));
-                crate::util::ghost_stats::count("chase.fetched");
-                crate::util::ghost_stats::add_n(
-                    "chase.witnesses_rehydrated", whole.witnesses.len() as u64);
-                crate::util::ghost_stats::add_n(
-                    "chase.symbols_rehydrated", whole.symbols.len() as u64);
-                // Fetched on the first return-type MISS (fallback-on-miss): the
-                // exporter's own return may chain through ITS imports (A→B→C),
-                // materialized only after the exporter is itself enriched — the
-                // transitive-enrichment case. `enriched_present` is ENRICHING-
-                // guarded, so a mutual A↔B import declines to the raw bag rather
-                // than looping, and the tainted copy is never cached.
-                let mut enriched: Option<std::sync::Arc<FileAnalysis>> = None;
-                for sym in whole.symbols.every() {
-                    if !matches!(sym.kind, SymKind::Sub | SymKind::Method) {
-                        continue;
-                    }
-                    if !needed_names.contains(sym.name.as_str()) {
-                        continue;
-                    }
-                    if !whole.exports_name(&sym.name) {
-                        continue;
-                    }
-                    crate::util::ghost_stats::count("chase.sym_matched");
-                    if matches!(sym.detail, SymbolDetail::Sub { .. }) {
-                        crate::util::ghost_stats::count("chase.return_query");
-                        let mut ty = crate::util::ghost_stats::timed(
-                            "chase.symbol_return_type_stated",
-                            || whole.symbol_return_type_stated(sym.id, None),
-                        );
-                        if ty.is_none() {
-                            crate::util::ghost_stats::count("chase.return_miss");
-                            if idx.serves_enriched() {
-                                let en = enriched.get_or_insert_with(|| {
-                                    crate::util::ghost_stats::count("chase.enriched_present");
-                                    crate::util::ghost_stats::timed(
-                                        "chase.enriched_present",
-                                        || idx.enriched_present(&cached),
-                                    )
-                                });
-                                if en.witnesses.id() != whole.witnesses.id() {
-                                    ty = en.symbol_return_type_stated(sym.id, None);
-                                }
-                            }
-                        }
-                        if let Some(ty) = ty {
-                            imported_returns.insert(sym.name.clone(), ty);
-                        }
-                    }
-                }
-                }
-            }
-        }
-
-        // Push call-binding TCs for imports whose return type the
-        // cross-file scan resolved. A local sub's value reaches the
-        // variable through its flow edge to the call instead.
-        let mut to_push: Vec<TypeConstraint> = Vec::new();
-        for (variable, func, binding) in self.variable_function_calls(module_index) {
-            if self.sub_return_type_local(func).is_some()
-                || crate::model::builtins::builtin_returns(func).is_some()
-            {
-                continue;
-            }
-            if let Some(rt) = imported_returns.get(func) {
-                to_push.push(TypeConstraint {
-                    variable: variable.to_string(),
-                    scope: binding.scope,
-                    constraint_span: binding.span,
-                    inferred_type: BagType(rt.clone()),
-                });
-            }
-        }
-        for tc in to_push {
-            self.push_type_constraint(tc);
-        }
-
-        // No synthetic HashKeyDef is materialized for imported keys: the
-        // producer's real def is the single source, reached at query time
-        // through `key_owner` with the index in hand.
+        // Nothing of an imported sub is copied here. What a call to it gives
+        // is the call's `Expr`, read with the index and the call's own
+        // arguments, and whose keys that value has is `key_owner`'s.
 
         self.rebuild_enrichment_indices();
     }
 
-    /// Push a `TypeConstraint` shape into the witness bag — a Variable
-    /// `InferredType` witness plus a class-assertion observation when
-    /// the type is a class identity. The bag is the single store; this
-    /// helper exists so callers can keep the legible "I'm seeding a
-    /// type constraint on $X" call shape rather than open-coding the
-    /// witness construction. Builder has a parallel helper that does
-    /// the same thing during the walk.
+    #[cfg(test)]
     pub(crate) fn push_type_constraint(&mut self, tc: TypeConstraint) {
-        let mut w = tc.witness(crate::model::witnesses::WitnessSource::Builder("type_constraint".into()));
+        self.push_bound_witness(tc.witness(WitnessSource::Builder("type_constraint".into())));
+    }
+
+    /// Push a witness, a variable's keyed to its binding.
+    fn push_bound_witness(&mut self, mut w: Witness) {
         bind_variable_witness(&mut w, &self.scopes, |n, at, sc| self.variable_binding_of(n, at, sc));
         self.witnesses.push(w);
     }
@@ -687,7 +582,7 @@ impl FileAnalysis {
                 out.push(AppliedDispatch {
                     name: c.name.clone(),
                     span: c.span,
-                    owner: HandlerOwner::Class(c.owner_class.clone()),
+                    owner: c.owner.clone(),
                     qualifier: c.qualifier.clone(),
                 });
             }
@@ -723,7 +618,7 @@ impl FileAnalysis {
                 return Some(AppliedDispatch {
                     name: c.name.clone(),
                     span: c.span,
-                    owner: HandlerOwner::Class(c.owner_class.clone()),
+                    owner: c.owner.clone(),
                     qualifier: c.qualifier.clone(),
                 });
             }
@@ -1020,8 +915,7 @@ impl FileAnalysis {
     fn one_below_isa(&self, classes: &super::ReceiverClasses, class: &str, module_index: Option<&dyn CrossFileLookup>) -> bool {
         classes
             .iter()
-            .flat_map(|c| self.descendant_family(c.to_string(), module_index))
-            .any(|below| self.class_isa(&below, class, module_index))
+            .any(|c| self.owned_accessor_family(c, module_index).iter().any(|below| self.class_isa(below, class, module_index)))
     }
 
     /// Whether one of `classes` has its own `isa` or `DOES`, so its parents

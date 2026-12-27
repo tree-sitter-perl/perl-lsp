@@ -415,7 +415,7 @@ fn sequences_absorb_or_stay_arms_below_the_cap() {
     // Neither admits the other: two arms, both lengths intact.
     assert!(matches!(join(&ab, &abc, &Unordered), InferredType::Union(arms) if arms.len() == 2));
     // A list admits a tuple: one of the slots' join is the answer as it is.
-    let list_of = |slot: &InferredType| InferredType::Sequence(Seq::new(vec![], vec![Held::new(slot.clone())], vec![], ListForm::Ref));
+    let list_of = |slot: &InferredType| InferredType::Sequence(Seq::new(vec![], vec![Held::new(slot.clone())], ListForm::Ref));
     let list = list_of(&join(&N, &S, &Unordered));
     assert_eq!(join(&list, &ab, &Unordered), list);
     // By its layout, whatever its slots hold: the tuple's join in.
@@ -451,7 +451,6 @@ fn past_the_cap_sequences_merge_to_a_prefix_and_a_rest() {
         InferredType::Sequence(Seq::new(
             vec![Held::new(N)],
             vec![Held::new(N)],
-            vec![],
             ListForm::Values
         ))
     );
@@ -682,7 +681,7 @@ fn evict_witness_bag_keeps_pinned_drops_bag() {
     let syms_before: Vec<_> = fa.symbols.iter().map(|s| s.name.clone()).collect();
     let targets_before: Vec<_> =
         fa.refs.iter().map(|r| r.method_target().cloned()).collect();
-    let parents_before = fa.packages.clone();
+    let parents_before: std::collections::BTreeMap<_, _> = fa.package_parent_edges().map(|(p, ps)| (p.clone(), ps.to_vec())).collect();
     assert!(!refs_before.is_empty() && !syms_before.is_empty());
 
     fa.evict_witness_bag();
@@ -697,7 +696,7 @@ fn evict_witness_bag_keeps_pinned_drops_bag() {
     assert_eq!(refs_before, refs_after);
     assert_eq!(syms_before, syms_after);
     assert_eq!(targets_before, targets_after);
-    assert_eq!(parents_before, fa.packages);
+    assert_eq!(parents_before, fa.package_parent_edges().map(|(p, ps)| (p.clone(), ps.to_vec())).collect());
     // Idempotent.
     fa.evict_witness_bag();
     assert!(fa.bag_is_evicted());
@@ -863,8 +862,7 @@ fn test_qualified_call_does_not_cross_package() {
 
 /// Dynamic method dispatch: `my $m = 'get_config'; __PACKAGE__->$m()`.
 /// Constant folding recovers the method name "get_config" from the
-/// string assignment, so the MethodCallBinding fires and $c picks up
-/// the return type. The access $c->{host} then links to the HashKeyDef.
+/// string assignment, so $c picks up the return type. The access $c->{host} then links to the HashKeyDef.
 /// This path already worked for method-call types in the old builder;
 /// the phase 5 tests pin it so we don't regress when we refactor the
 /// fixup.
@@ -1061,14 +1059,6 @@ sub get_config { return { host => 'h', port => 1 }; }
     );
 }
 
-/// Enrichment's imported-name scan is NEED-driven (call-bindings-keyed):
-/// an imported sub the file never calls contributes nothing to enrichment
-/// — and must not COST anything either. This pins both halves against a
-/// producer exporting a called sub and a never-called one:
-/// the called binding still gets its TC + owner stamp and its hash-key
-/// completion, while the never-called import leaves zero artifacts (no TC,
-/// no owner stamp — there is no receiver variable a completion or rename
-/// could even start from, so nothing user-visible can depend on scanning it).
 /// A delta enrichment adds sits after the build's in the bag, whatever its
 /// line: the shapes a read folds are in source order, so the closed shape
 /// an imported value retypes at line 3 does not outrank the shape the
@@ -1093,8 +1083,33 @@ fn an_enrichment_time_delta_does_not_outrank_a_later_write() {
     assert!(typos.is_empty(), "{:?}", typos);
 }
 
+/// What an imported sub gives can turn on what the call passes it: an open
+/// document's variable holds what the call gives, never what the sub gives
+/// a caller that passes nothing.
 #[test]
-fn enrichment_scan_is_call_binding_keyed_uncalled_imports_contribute_nothing() {
+fn a_stored_imported_call_reads_its_arguments() {
+    use crate::index::module_index::ModuleIndex;
+    let idx = ModuleIndex::new_for_test();
+    let lib = "package Lib; use Exporter 'import'; our @EXPORT_OK = ('pick');
+sub pick { my ($n, $x) = @_; return $n ? $x : undef }
+1;
+";
+    idx.register_workspace_module(std::path::PathBuf::from("/tmp/Lib.pm"), std::sync::Arc::new(build_fa_from_source(lib)));
+    let mut fa = build_fa_from_source(
+        "package A; sub new { bless {}, shift }
+package main;
+use Lib 'pick';
+my $v = pick(1, A->new);
+$v;
+",
+    );
+    fa.enrich_imported_types_with_keys(Some(&idx));
+    let held = fa.inferred_type_via_bag_ctx("$v", crate::model::witnesses::ReadPoint::position(Point::new(4, 0)), Some(&idx));
+    assert_eq!(held, Some(InferredType::Optional(Box::new(InferredType::ClassName("A".into())))));
+}
+
+#[test]
+fn an_import_the_file_never_calls_adds_nothing() {
     use crate::index::module_index::ModuleIndex;
     use std::sync::Arc;
 
@@ -1117,7 +1132,7 @@ sub get_other  { return { secret => 's', token => 't' }; }
     );
     fa.enrich_imported_types_with_keys(Some(&idx));
 
-    // The CALLED import still enriches: owner stamp on the access...
+    // The called import's keys are its producer's...
     let hka = fa
         .refs
         .iter()
@@ -1144,9 +1159,7 @@ sub get_other  { return { secret => 's', token => 't' }; }
         keys,
     );
 
-    // The NEVER-called import contributes nothing — exactly as before the
-    // narrowing (its map entries were dead weight: every consumer of the
-    // scan's output is keyed by `call_bindings`).
+    // The import never called adds nothing.
     assert!(
         !fa.symbols.iter().any(|s| s.name == "secret" || s.name == "token"),
         "no artifacts for an imported sub the file never calls",
@@ -1872,9 +1885,8 @@ $r->get('/x')->to('Y#z');
     let _ = find_to_node; // silence unused warning in case we refactor
 }
 
-/// End-to-end wiring check: the public path
-/// `invocant_classes_in_scope` now goes through the witness bag, so
-/// the Mojo `$self->{k}` access inside a Mojo::Base method no
+/// A receiver read from its text goes through the witness bag, so the
+/// Mojo `$self->{k}` access inside a Mojo::Base method no
 /// longer flips `$self` to HashRef — method chains downstream
 /// still see the class.
 #[test]
@@ -1896,21 +1908,11 @@ sub name {
     // At a point inside the method body after `$self` has been
     // assigned via `shift`, the flat `inferred_type` returns
     // HashRef (because the access flipped it). The witness-based
-    // path — which is what `invocant_classes_in_scope` now calls —
-    // should return the class.
+    // path should return the class.
     let point = Point { row: 6, column: 15 };
 
-    // Walk up the scope chain to find the sub's scope.
-    let scope = fa.scope_at(point).expect("scope");
-
-    let resolved = fa.resolve_invocant_class_test("$self", scope, point);
-    assert_eq!(
-        resolved.as_deref(),
-        Some("Mojolicious::Routes::Route"),
-        "invocant_classes_in_scope (public path) should see $self as the class, \
-             not HashRef — got {:?}",
-        resolved
-    );
+    let classes = fa.written_receiver_classes(Some(&WrittenReceiver::name("$self", point)), None);
+    assert_eq!(classes.single(), Some("Mojolicious::Routes::Route"));
 }
 
 /// Ternary RETURN: `sub f { return $c ? $self : $self }` —
@@ -2499,7 +2501,7 @@ fn receiver_gated_applies_on_exact_gate() {
     let pp: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
     let gated = ReceiverGated::new("Minion", 7u32);
     assert_eq!(
-        gated.resolve_for(Some("Minion"), &pp, None),
+        gated.resolve_for(Some("Minion"), &PackageTable::from(pp.clone()), None),
         GateResult::Applies(&7u32),
     );
 }
@@ -2511,7 +2513,7 @@ fn receiver_gated_applies_through_local_ancestry() {
     let gated = ReceiverGated::new("Minion", "payload");
     // A descendant resolves through the single `class_isa` walk.
     assert_eq!(
-        gated.resolve_for(Some("My::Minion"), &pp, None),
+        gated.resolve_for(Some("My::Minion"), &PackageTable::from(pp.clone()), None),
         GateResult::Applies(&"payload"),
     );
 }
@@ -2522,7 +2524,7 @@ fn receiver_gated_does_not_apply_for_unrelated_class() {
     let gated = ReceiverGated::new("Minion", 1u8);
     // A concrete, unrelated receiver is a settled negative — NOT untyped.
     assert_eq!(
-        gated.resolve_for(Some("Some::Other"), &pp, None),
+        gated.resolve_for(Some("Some::Other"), &PackageTable::from(pp.clone()), None),
         GateResult::DoesNotApply,
     );
 }
@@ -2531,8 +2533,8 @@ fn receiver_gated_does_not_apply_for_unrelated_class() {
 fn receiver_gated_untyped_for_unknown_receiver() {
     let pp: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
     let gated = ReceiverGated::new("Minion", 1u8);
-    assert_eq!(gated.resolve_for(None, &pp, None), GateResult::ReceiverUntyped);
-    assert_eq!(gated.resolve_for(Some(""), &pp, None), GateResult::ReceiverUntyped);
+    assert_eq!(gated.resolve_for(None, &PackageTable::from(pp.clone()), None), GateResult::ReceiverUntyped);
+    assert_eq!(gated.resolve_for(Some(""), &PackageTable::from(pp.clone()), None), GateResult::ReceiverUntyped);
 }
 
 // ---- %EXPORT_TAGS membership folds into the export surface (B-tag / NAV-B) ----
@@ -2996,7 +2998,7 @@ fn loader_config_types_register_conf_cross_file() {
         let tree = parser.parse(app_src, None).unwrap();
         let fa = crate::build::builder::build(&tree, app_src.as_bytes());
         assert!(
-            fa.plugin.loads.iter().any(|f| f.name == "GenericCoApp" && f.config_span.is_some()),
+            fa.plugin.loads.iter().any(|f| f.name == "GenericCoApp" && f.config.is_some()),
             "the lite plugin arm should record the loader fact: {:?}",
             fa.plugin.loads,
         );
@@ -3026,7 +3028,7 @@ fn loader_config_types_register_conf_cross_file() {
     let mut fa = crate::build::builder::build(&tree, plugin_src.as_bytes());
     assert!(
         !fa.loader_config_params.is_empty(),
-        "the param_types from_loader_config rule should mint a marker",
+        "the load verb's config_to should mint a marker",
     );
     fa.enrich_imported_types_with_keys(Some(&idx));
 
@@ -3540,14 +3542,14 @@ fn isa_walk_budget_bounds_a_pathological_chain() {
         parents.insert(format!("C{i}"), vec![format!("C{}", i + 1)]);
     }
     // Within budget: a normal chain resolves.
-    assert!(crate::model::file_analysis::class_isa("C0", "C10", &parents, None));
+    assert!(crate::model::file_analysis::class_isa("C0", "C10", &PackageTable::from(parents.clone()), None));
     // Past budget: the walk gives up instead of visiting 300 classes.
     assert!(
-        !crate::model::file_analysis::class_isa("C0", "C299", &parents, None),
+        !crate::model::file_analysis::class_isa("C0", "C299", &PackageTable::from(parents.clone()), None),
         "the visit budget must cut off a chain no real MRO produces"
     );
     // Self is always isa self, budget untouched.
-    assert!(crate::model::file_analysis::class_isa("C0", "C0", &parents, None));
+    assert!(crate::model::file_analysis::class_isa("C0", "C0", &PackageTable::from(parents.clone()), None));
 }
 
 /// DIVERGENT-CASE PIN, written BEFORE the walk engines collapse (the
@@ -3566,7 +3568,7 @@ fn deep_isa_chain_within_visit_budget_still_resolves() {
         parents.insert(format!("C{i}"), vec![format!("C{}", i + 1)]);
     }
     assert!(
-        crate::model::file_analysis::class_isa("C0", "C149", &parents, None),
+        crate::model::file_analysis::class_isa("C0", "C149", &PackageTable::from(parents.clone()), None),
         "depth 149 > the graph walker's 21, visits 150 < the isa budget 200: must hold"
     );
 }
@@ -3810,8 +3812,8 @@ shop->buy;
         "#,
     );
     let point = Point { row: 7, column: 6 };
-    assert_eq!(fa.invocant_text_classes(Some("shop"), point, None).single(), Some("Shop"));
-    assert_eq!(fa.invocant_text_type("shop", point, None), Some(InferredType::ClassName("Shop".into())));
+    assert_eq!(fa.written_receiver_classes(Some(&WrittenReceiver::name("shop", point)), None).single(), Some("Shop"));
+    assert_eq!(fa.written_receiver_type(&WrittenReceiver::name("shop", point), None), Some(InferredType::ClassName("Shop".into())));
 }
 
 /// The sub's value may be several classes, or undef on some path: the word
@@ -3834,13 +3836,13 @@ pet->x; maybe->x; count->x;
         "#,
     );
     let point = Point { row: 10, column: 5 };
-    let classes = |word| fa.invocant_text_classes(Some(word), point, None).into_iter().collect::<Vec<_>>();
+    let classes = |word| fa.written_receiver_classes(Some(&WrittenReceiver::name(word, point)), None).into_iter().collect::<Vec<_>>();
     assert_eq!(classes("pet"), ["Cat", "Dog"]);
     assert_eq!(classes("maybe"), ["Cat"]);
     assert_eq!(classes("count"), ["count"]);
-    assert!(!fa.invocant_names_class("pet", point, None));
-    assert!(!fa.invocant_names_class("maybe", point, None));
-    assert!(fa.invocant_names_class("count", point, None));
+    assert!(!fa.written_receiver_names_class(&WrittenReceiver::name("pet", point), None));
+    assert!(!fa.written_receiver_names_class(&WrittenReceiver::name("maybe", point), None));
+    assert!(fa.written_receiver_names_class(&WrittenReceiver::name("count", point), None));
 }
 
 /// A qualified word is a call only of its own package's sub.
@@ -3858,8 +3860,8 @@ Foo::pet->x; Foo::Bar->x;
         "#,
     );
     let point = Point { row: 7, column: 6 };
-    assert_eq!(fa.invocant_text_classes(Some("Foo::pet"), point, None).single(), Some("Cat"));
-    assert_eq!(fa.invocant_text_classes(Some("Foo::Bar"), point, None).single(), Some("Foo::Bar"));
+    assert_eq!(fa.written_receiver_classes(Some(&WrittenReceiver::name("Foo::pet", point)), None).single(), Some("Cat"));
+    assert_eq!(fa.written_receiver_classes(Some(&WrittenReceiver::name("Foo::Bar", point)), None).single(), Some("Foo::Bar"));
 }
 
 /// A receiver reassigned in its method dispatches on its new value: the
@@ -3881,7 +3883,7 @@ sub m {
         "#,
     );
     let point = Point { row: 9, column: 10 };
-    assert_eq!(fa.invocant_text_classes(Some("$self"), point, None).single(), Some("Other"));
+    assert_eq!(fa.written_receiver_classes(Some(&WrittenReceiver::name("$self", point)), None).single(), Some("Other"));
 }
 
 /// Demand is what a file uses: its imports, its parents, and every package
@@ -4299,8 +4301,14 @@ fn a_scope_asks_its_index_for_facts_the_same_whoever_asks() {
     struct Holds;
     impl CrossFileLookup for Holds {
         crate::model::file_analysis::lookup_defaults!(
-            identity, resolution_epoch, callable_ends, callable_never_completes, member_ends, get_cached_scoped,
-            def_candidates, leaf_def_candidates, module_member_target, visible_def_candidates,
+        declaring_files,
+        files_computing_subs,
+        project_file_at,
+        exports_of,
+        program_of,
+        imported_elsewhere,
+            identity, ancestry_identity, resolution_epoch, callable_ends, callable_never_completes, member_ends, get_cached_scoped,
+            def_candidates, def_candidates_split, leaf_def_candidates, module_member_target, visible_def_candidates,
             visible_def_candidates_widening, candidate_defining_sub,
             candidate_defining_sub_in_package, bag_present, enriched_present, serves_enriched,
             whole_present, symbols_present, sweep_consult_answer, remember_sweep_consult,
@@ -4361,10 +4369,10 @@ fn a_scope_asks_its_index_for_facts_the_same_whoever_asks() {
             _f: &mut dyn FnMut(&str, &Arc<CachedModule>, &Symbol) -> std::ops::ControlFlow<()>,
         ) {
         }
-        fn direct_children_of(&self, _c: &str) -> Vec<(String, String)> {
+        fn direct_children_of(&self, _c: &str) -> Vec<String> {
             Vec::new()
         }
-        fn for_each_loader_shape(&self, _f: &mut dyn FnMut(&str, &InferredType)) {}
+        fn for_each_loader_shape(&self, _f: &mut dyn FnMut(&str, &ConfigSlot, &InferredType)) {}
     }
     let fa = build_fa_from_source("package Shop::Order;\nsub total { $_[0]->{cart}->total }\n");
     let scope = ScopedLookup::for_origin(&Holds, &fa, None, PackVisibility::Host);
@@ -4373,7 +4381,7 @@ fn a_scope_asks_its_index_for_facts_the_same_whoever_asks() {
         key: crate::model::witnesses::ConclusionKey::returns_of("Shop::Cart", "total"),
         receiver: true,
         nargs: 0,
-        gives: Vec::new(),
+        passed_as: Vec::new(),
         arity: crate::model::witnesses::ArgCount::NoCall,
         demand: None,
     };
@@ -4481,15 +4489,15 @@ fn a_guard_on_a_loop_value_strips_alike_whichever_read_comes_first() {
 /// the name first.
 #[test]
 fn a_rewrite_into_a_wrapper_spells_one_wrapper() {
-    let held = InferredType::Open(Box::new(InferredType::pending(7, None)));
+    let held = InferredType::Open(Box::new(InferredType::pending(7)));
     let solved = InferredType::Open(Box::new(InferredType::String));
     let out = held
-        .rewrite(&Unordered, &mut |_| None, &mut |t| matches!(t, InferredType::Pending { pass: 7, .. }).then(|| solved.clone()))
+        .rewrite(&Unordered, &mut |_| None, &mut |t| matches!(t, InferredType::Pending { pass: 7 }).then(|| solved.clone()))
         .expect("the name was rewritten");
     assert_eq!(out, solved);
-    let maybe = InferredType::Optional(Box::new(InferredType::pending(7, None)));
+    let maybe = InferredType::Optional(Box::new(InferredType::pending(7)));
     let out = maybe
-        .rewrite(&Unordered, &mut |_| None, &mut |t| matches!(t, InferredType::Pending { pass: 7, .. }).then(|| InferredType::Optional(Box::new(InferredType::String))))
+        .rewrite(&Unordered, &mut |_| None, &mut |t| matches!(t, InferredType::Pending { pass: 7 }).then(|| InferredType::Optional(Box::new(InferredType::String))))
         .expect("the name was rewritten");
     assert_eq!(out, InferredType::Optional(Box::new(InferredType::String)));
 }
@@ -4633,7 +4641,7 @@ fn a_constructed_value_is_each_arms_new_object() {
     let class_of = Span { start: at, end: at };
     let tag = InferredType::RefTagOf {
         subject: None,
-        site: class_of,
+        site: fa.witnesses.local(class_of).expect("a source"),
         via: RefTagFn::Ref,
         of: None,
         names: Some(Box::new(InferredType::ClassName("B".into()))),

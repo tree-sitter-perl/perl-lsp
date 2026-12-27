@@ -60,7 +60,7 @@ Everything else ships behind a default-off `DiagnosticOptions` flag
 to default-on per code once the gold substrate and real projects show no
 false-positive flood; `unresolvedMethodCrossFile` promotes last, because
 cross-file classes carry the codegen/XS methods the static walker can't
-see (the `diag-09/10` Log4perl-accessor class), exactly the surface a
+see, exactly the surface a
 cross-file unresolved-method lint trips over.
 
 ## The verdict is the model's, the wording is the adapter's

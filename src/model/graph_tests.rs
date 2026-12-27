@@ -82,13 +82,13 @@ fn walk_bridges_reaches_plugin_modules_terminally() {
     );
     let fa = parse("package Probe;\n1;\n");
     let g = GraphView::new(&fa, Some(&idx));
-    // bridges target the synthetic app surface; Controller reaches it
+    // bridges target the app's rail; Controller reaches it
     // through the INHERITS synthetic edge — the masks compose the way
     // the separate ancestor + bridge walks once did, in ONE walker.
     let mut mods: Vec<String> = Vec::new();
     g.walk(
         Node::Class("Mojolicious::Controller".into()),
-        EdgeKindMask::BRIDGES | EdgeKindMask::INHERITS | EdgeKindMask::APP_SURFACE,
+        EdgeKindMask::BRIDGES | EdgeKindMask::INHERITS | EdgeKindMask::RAIL,
         &mut |n| {
             if let Node::Module(m) = n {
                 mods.push(m.clone());
@@ -189,8 +189,7 @@ fn walk_specializes_is_family_view_only() {
     // Local (spec → primary) map drives the edge; member resolution's
     // INHERITS mask never traverses it.
     let mut fa = parse("package Probe;\n1;\n");
-    fa.pack.specializes.insert("formatter<int, char>".into(), "formatter".into());
-    fa.pack.specializes.insert("formatter<T*, char>".into(), "formatter".into());
+    fa.pack.specializes = ["formatter<int, char>", "formatter<T*, char>"].map(|spec| (spec.to_string(), "formatter".to_string())).into_iter().collect();
     let g = GraphView::new(&fa, None);
     let mut fam: Vec<String> = Vec::new();
     g.walk(Node::Class("formatter".into()), EdgeKindMask::SPECIALIZES, &mut |n| {

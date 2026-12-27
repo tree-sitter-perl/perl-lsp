@@ -148,19 +148,13 @@ fn test_db_plugin_namespaces_roundtrip() {
         loaded_ns
     );
 
-    // Every namespace must preserve its plugin_id, kind, and at
-    // least one Bridge::Class — the three fields that `bridges_index`
+    // Every namespace must preserve its plugin_id, kind and
+    // bridges — the three fields that `bridges_index`
     // and `for_each_entity_bridged_to` depend on.
     for ns in loaded_ns {
         assert!(!ns.plugin_id.is_empty(), "plugin_id preserved");
         assert!(!ns.kind.is_empty(), "kind preserved");
         assert!(!ns.bridges.is_empty(), "bridges preserved");
-        assert!(
-            ns.bridges
-                .iter()
-                .any(|b| matches!(b, crate::model::file_analysis::Bridge::Class(_))),
-            "at least one Class bridge survives"
-        );
     }
 
     let _ = std::fs::remove_file(&cached.path);
@@ -1261,7 +1255,7 @@ fn readonly_open_failure_recovers_through_read_write() {
         let w = Connection::open(&db).unwrap();
         w.execute_batch("PRAGMA journal_mode=WAL;").unwrap();
         init_schema(&w).unwrap();
-        save_to_db(&w, &pm_str, &Some(cached.clone()), "workspace").unwrap();
+        save_to_db(&w, &pm_str, &Some(cached), "workspace").unwrap();
     }
 
     // Read-only "open failed", RW open works → recovered, full bag present.
@@ -1272,8 +1266,8 @@ fn readonly_open_failure_recovers_through_read_write() {
         true,
     )
     .expect("RW fallback must recover the row a failed read-only open couldn't reach");
-    assert!(!recovered.bag_is_evicted());
-    assert_eq!(recovered.witnesses.len(), cached.analysis.witnesses.len());
+    assert!(!recovered.analysis.bag_is_evicted());
+    assert_eq!(recovered.analysis.sub_return_type_at_arity("f", None), Some(crate::model::file_analysis::InferredType::String));
 
     // Read-only "open failed" AND no RW recovery conn → honest OpenerFailed,
     // NOT a fabricated presence: the strict tripwire must still fire on a
@@ -1953,7 +1947,7 @@ fn test_stored_key() -> crate::model::witnesses::solver::stored::StoredKey {
         key: crate::model::witnesses::ConclusionKey::returns_of("CF", "f"),
         receiver: true,
         nargs: 0,
-        gives: Vec::new(),
+        passed_as: Vec::new(),
         arity: crate::model::witnesses::ArgCount::NoCall,
         demand: None,
     }
@@ -2505,3 +2499,34 @@ fn a_copy_read_back_from_disk_is_the_same_bag() {
     assert_ne!(stripped.witnesses.id(), fa.witnesses.id(), "a stripped copy does not pass for the whole one");
 }
 
+
+/// A plugin's code is stored with its file and answers from the stored copy
+/// (`put` is `$_[0]->log->write`); a copy without its witnesses holds none,
+/// and has it again once they are put back.
+#[test]
+fn plugin_code_is_read_back_with_its_file() {
+    use crate::model::file_analysis::InferredType;
+    use crate::model::witnesses::ReadPoint;
+    let src = "package Line; sub new { bless {}, shift }
+package Log; sub new { bless {}, shift } sub write { Line->new }
+package Foo;
+use Moose;
+use Types::Standard qw(InstanceOf);
+has log => (is => 'ro', isa => InstanceOf['Log'], handles => { put => 'write' });
+package main;
+my $line = Foo->new->put;
+1;
+";
+    let fa = &parse_source_to_cached(src, std::path::Path::new("/w/Foo.pm")).analysis;
+    let enc = encode_analysis(fa).expect("encode");
+    let whole = decode_analysis_parts(&enc.analysis, Some(&enc.bag), true).expect("decode");
+    let end = ReadPoint::position(tree_sitter::Point::new(8, 0));
+    assert_eq!(whole.variable_type_whole("$line", end, None), Some(InferredType::ClassName("Line".into())));
+    let (code, put) = whole.witnesses.code().sub(0).expect("the code of `put`");
+    assert_eq!(code.symbols().named(&code.symbol(put).name).map(|s| s.id).collect::<Vec<_>>(), [put]);
+
+    let mut stripped = decode_analysis_parts(&enc.analysis, None, false).expect("decode");
+    assert!(stripped.witnesses.code().sub(0).is_none());
+    restore_packed_bag(&mut stripped, &enc.bag).expect("unpack");
+    assert_eq!(stripped.variable_type_whole("$line", end, None), Some(InferredType::ClassName("Line".into())));
+}

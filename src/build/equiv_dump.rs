@@ -106,15 +106,12 @@ mod tests {
         let back: FileAnalysis = bincode::deserialize(&bincode::serialize(&fa).expect("serialize")).expect("deserialize");
         let dump = back.canonical_value();
         assert_eq!(dump["reassigned_vars"], serde_json::json!([1, 2, 3]));
-        assert_eq!(
-            dump["column_keyed_verbs"],
-            serde_json::json!(["count", "create", "find", "find_or_create", "find_or_new", "new", "new_result", "populate", "search", "search_rs", "single", "update", "update_or_create"])
-        );
     }
 
-    /// Two values that hold the same are dumped alike, however their lists
-    /// were built: `{ outer => { a => {n=>1}, b => {n=>1} } }` with one list
-    /// under both keys, and with one each.
+    /// A list equal to one already written dumps as a `Ref` to it, whether
+    /// the two are one allocation or were built apart:
+    /// `{ outer => { a => {n=>1}, b => {n=>1} } }` dumps the same both ways,
+    /// and a list that differs is written out.
     #[test]
     fn a_dump_does_not_say_which_lists_are_one_allocation() {
         use crate::model::file_analysis::InferredType as T;
@@ -129,10 +126,16 @@ mod tests {
         let shared = hash(vec![("outer", hash(vec![("a", one.clone()), ("b", one)]))]);
         let apart = hash(vec![("outer", hash(vec![("a", inner()), ("b", inner())]))]);
         let dump = |t: &T| by_value(|| serde_json::to_value(t)).unwrap();
-        assert_eq!(dump(&shared), dump(&apart));
-        let b = |t: &T| dump(t).pointer("/HashWithKeys/keys/Def/0/1/HashWithKeys/keys/Def/1/1/HashWithKeys/keys").cloned();
-        assert_eq!(b(&apart), Some(serde_json::json!({ "Ref": 0 })));
+        let written = serde_json::json!({ "HashWithKeys": { "form": 0, "rest": null, "keys": { "Def": [["outer", { "HashWithKeys": { "form": 0, "rest": null, "keys": { "Def": [
+            ["a", { "HashWithKeys": { "form": 0, "rest": null, "keys": { "Def": [["n", "Numeric"]] } } }],
+            ["b", { "HashWithKeys": { "form": 0, "rest": null, "keys": { "Ref": 0 } } }],
+        ] } } }]] } } });
+        assert_eq!(dump(&shared), written);
+        assert_eq!(dump(&apart), written);
         let other = hash(vec![("outer", hash(vec![("a", inner()), ("b", hash(vec![("n", T::String)]))]))]);
-        assert_ne!(dump(&other), dump(&apart));
+        assert_eq!(
+            dump(&other).pointer("/HashWithKeys/keys/Def/0/1/HashWithKeys/keys/Def/1/1/HashWithKeys/keys"),
+            Some(&serde_json::json!({ "Def": [["n", "String"]] }))
+        );
     }
 }

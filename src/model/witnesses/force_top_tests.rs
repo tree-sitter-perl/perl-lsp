@@ -3,8 +3,9 @@
 //! container's lazy right sides must never move that, so forcing the top
 //! alone (and dropping the rest) reads what forcing everything reads.
 
+use super::lazy::{spelling_closes, spelling_opens};
 use super::registry::{drop_slot_lazies, force_each_with, force_top_with, slot_value};
-use super::{CallArgs, LazyRhs, RefRep, UndefAtUse, UseNeeds, WitnessAttachment};
+use super::{CallArgs, LazyRhs, Parts, RefRep, RightSides, UndefAtUse, UseNeeds, WitnessAttachment};
 use crate::model::file_analysis::{join, join_all, Held, InferredType, KeyRest, ListForm, Seq, SharedKeys, Span, Unordered};
 
 struct Rng(u64);
@@ -39,7 +40,7 @@ fn atom(rng: &mut Rng) -> InferredType {
 /// A term the test forces by its number: one per write site.
 fn lazy(id: usize) -> InferredType {
     let p = tree_sitter::Point::new(id, 0);
-    InferredType::Lazy(Box::new(LazyRhs {
+    InferredType::Lazy(RightSides::from(LazyRhs {
         bag: crate::model::witnesses::BagId::Written(1),
         file: None,
         expr: WitnessAttachment::Expr(Span { start: p, end: p }),
@@ -83,7 +84,7 @@ fn any_value(rng: &mut Rng, depth: usize, lazies: usize) -> InferredType {
         3..=4 => {
             let prefix = (0..rng.below(3)).map(|_| held(rng)).collect();
             let rest = (0..rng.below(2)).map(|_| held(rng)).collect();
-            T::Sequence(Seq::new(prefix, rest, Vec::new(), form(rng)))
+            T::Sequence(Seq::new(prefix, rest, form(rng)))
         }
         5..=6 => {
             let arms: Vec<T> = (0..2 + rng.below(4)).map(|_| value(rng, depth - 1, lazies)).collect();
@@ -132,10 +133,14 @@ fn fuzz_force_top_keeps_the_top() {
         let forced: Vec<InferredType> = (0..LAZIES).map(|_| value(&mut rng, 2, 1)).collect();
         let forced: Vec<InferredType> = forced.into_iter().map(|t| force_each_with(t, &Unordered, &mut |_| InferredType::Unknown)).collect();
         let x = value(&mut rng, 3, LAZIES);
-        let mut force = |l: &LazyRhs| match &l.expr {
-            WitnessAttachment::Expr(s) => slot_value(Some(forced[s.start.row].clone())),
-            _ => unreachable!(),
-        };
+        fn typed(sides: &RightSides, forced: &[InferredType]) -> InferredType {
+            match sides.parts() {
+                Parts::One(LazyRhs { expr: WitnessAttachment::Expr(s), .. }) => slot_value(Some(forced[s.start.row].clone())),
+                Parts::One(_) => unreachable!(),
+                Parts::Both(low, high) => join(&typed(low, forced), &typed(high, forced), &Unordered),
+            }
+        }
+        let mut force = |s: &RightSides| typed(s, &forced);
         let whole = force_each_with(x.clone(), &Unordered, &mut force);
         let top = drop_slot_lazies(force_top_with(x.clone(), &Unordered, &mut force), &Unordered);
         assert!(!top.holds_lazy(), "round {round}: {top:?}");
@@ -148,10 +153,12 @@ fn a_method_may_be_called_on_a_shape_whatever_its_slots_hold() {
     use InferredType as T;
     // `[lazy…]|{ a => lazy, … => Numeric }`: either container may have been
     // blessed since, typed slots or not, so which class a call runs in is open.
-    let list = T::Sequence(Seq::new(Vec::new(), vec![Held::new(lazy(0))], Vec::new(), ListForm::Ref));
+    let list = T::Sequence(Seq::new(Vec::new(), vec![Held::new(lazy(0))], ListForm::Ref));
     let rest = KeyRest { key: Held::new(T::String), value: Held::new(T::Numeric) };
     let hash = T::HashWithKeys { keys: SharedKeys::in_order(vec![("a".to_string(), Some(Held::new(lazy(0))))]), rest: Some(rest), form: ListForm::Ref };
+    spelling_opens();
     let x = join(&list, &hash, &Unordered);
+    spelling_closes();
     assert_eq!(x.receiver_arms().len(), 2, "{x:?}");
 
     let typed = force_each_with(x.clone(), &Unordered, &mut |_| T::Numeric);

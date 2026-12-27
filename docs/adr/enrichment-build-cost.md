@@ -55,6 +55,10 @@ Removing the copy removes 27.8% of a build (2,928 → 2,113 ms), which turns
 the difference between "too slow" and "affordable", so the prerequisite that
 ADR names does not, on these numbers, unblock it.
 
+The provider chase measured here is no longer part of a build: a bare call
+names its package, and a read follows it to its sub (`Callee::Bare`,
+`return-expr.md`). The rest of this section is what it cost while it was.
+
 The blocking term is the **cross-file provider chase** — 61.6% of a build,
 and it is re-done from scratch every time a file is built. A level-indexed
 design builds each file K times, so it pays that chase K times over.
@@ -71,6 +75,12 @@ per-candidate fetch 7,829 → 502 and the chase 1,541 → 240 ms, work done
 unchanged. A memo would have cached the cheap half. Attribution inside a term
 is what turned a 61.6% share into a fix; the share alone named the wrong one.
 
+**A build no longer chases providers at all.** The chase copied each imported
+sub's return onto the variable a call was stored in. The variable's flow edge
+already reads the call, with the arguments the call passes, so the copy was a
+second answer to the same question, and a wrong one for a sub whose return
+turns on its arguments. The numbers above are the builds that still made it.
+
 ## The consumer matrix
 
 Who reads an enriched analysis, and through what surface. The split matters:
@@ -81,7 +91,6 @@ Who reads an enriched analysis, and through what surface. The split matters:
 | `Member` cross-file primary (`witnesses/registry.rs`) | witness bag | yes |
 | bridged-namespace bake (`witnesses/registry.rs`) | witness bag | yes |
 | forward slot-seeding retry (`witnesses/registry.rs`) | witness bag, pins the Arc | yes |
-| enrichment's own provider chase (`enrichment.rs`) | witness bag | yes |
 | `--check` diagnostics (`lsp/cli/query.rs`) | whole analysis | no |
 | `--dump-package` (`lsp/cli/query.rs`) | whole analysis | no |
 | `ScopedLookup` (`model/file_analysis/cross_file.rs`) | passthrough | n/a |

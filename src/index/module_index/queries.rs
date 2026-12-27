@@ -4,12 +4,11 @@ use crate::model::file_analysis::Acquire;
 use super::*;
 
 impl ModuleIndex {
-    /// Wrap a shared core. Everything OUTSIDE the core is per-`ModuleIndex`
-    /// serving state the resolver thread never touches.
-    fn from_core(core: Arc<IndexCore>) -> Self {
+    /// Wrap a shared core. Everything OUTSIDE the core is memos of one
+    /// `ModuleIndex`: the resolver thread's own holds the same facts.
+    pub(crate) fn from_core(core: Arc<IndexCore>) -> Self {
         ModuleIndex {
             core,
-            loaded_modules: Arc::new(DashMap::new()),
             enriched: Arc::new(DashMap::new()),
             enriched_order: Arc::new(std::sync::Mutex::new(Default::default())),
             gated_views: Arc::new(Default::default()),
@@ -17,10 +16,10 @@ impl ModuleIndex {
                 "enriched-overlay".into(),
             ),
             enrichment_key_memo: Arc::new(DashMap::new()),
+            exports_memo: Arc::new(DashMap::new()),
             key_shares: Arc::new(DashMap::new()),
             ref_rows_opener: std::sync::RwLock::new(None),
             ref_rows_conn: crate::index::module_cache::RetainedReader::new(),
-            workspace_modules: Arc::new(DashMap::new()),
         }
     }
 
@@ -169,6 +168,11 @@ impl ModuleIndex {
         self.core.queue.served.load(std::sync::atomic::Ordering::Acquire)
     }
 
+    /// Hold off reading files again for prototypes until the walk is over.
+    pub(crate) fn walking(&self) -> super::Walking {
+        self.core.queue.walking()
+    }
+
     /// Block until the resolver thread has read its map and has nothing
     /// queued, in flight, or owed to a map move — for one-shot callers that
     /// answer from a settled index. Every landing happens on that thread,
@@ -177,7 +181,7 @@ impl ModuleIndex {
     pub fn wait_idle(&self) {
         use std::sync::atomic::Ordering::Acquire;
         if self.core.queue.served.load(Acquire) {
-            self.wait_on_resolver(|| self.resolver_idle());
+            self.wait_on_resolver(None, || self.resolver_idle());
         }
     }
 
@@ -192,6 +196,7 @@ impl ModuleIndex {
             && !q.map_moved.load(Acquire)
             && !q.map_inputs_moved.load(Acquire)
             && !q.busy.load(Acquire)
+            && !q.rereads.owed()
     }
 
     /// A watched file moved: when it is a manifest the dependency map was
@@ -246,14 +251,36 @@ impl ModuleIndex {
             held.filter(|h| self.core.placed_now(&h.path, module_name))
         };
         let found = read();
-        if found.is_some() || acquire == Acquire::Held {
+        if acquire == Acquire::Held || (found.is_some() && !self.owes_landing(module_name)) {
             return found;
         }
-        if self.await_answer(module_name) {
+        // A name answered since the first read may have landed since: read it
+        // again, or the gather goes without it and names nothing pending.
+        if self.await_answer(module_name) || self.answered_since(module_name) {
             return read();
         }
-        self.note_pending(module_name);
-        None
+        found
+    }
+
+    /// Whether `name` is held only by project files that reopen its package
+    /// while the map places it at a file the tier has not answered for: what
+    /// is held is part of the answer, so a read still asks. Cheap for a name
+    /// the map places nowhere (`main`), which it remembers.
+    pub(super) fn owes_landing(&self, name: &str) -> bool {
+        self.core.queue.served.load(std::sync::atomic::Ordering::Acquire)
+            && self.core.project_reopens(name).is_some()
+            && self.core.places(name)
+            && !self.core.asked_now(&crate::build::dependency_map::Ask::Name(name.to_string()))
+    }
+
+    /// Whether `name` was looked for everywhere a load would and is nowhere:
+    /// not while the ask is still open, and not where nobody could say where
+    /// installed modules are (`DependencyMap::without_installed`).
+    pub fn is_not_installed(&self, name: &str) -> bool {
+        use crate::build::dependency_map::Ask;
+        let (map, map_gen) = self.core.current_map();
+        let answer = self.core.asked.get(&Ask::Name(name.to_string())).map(|e| *e);
+        map.sees_installed() && matches!(answer, Some((at, Outcome::Miss)) if at == map_gen)
     }
 
     /// Readers of this index wait in place for what they miss: a one-shot
@@ -267,14 +294,21 @@ impl ModuleIndex {
     /// a server's diagnostics, which publish once and would otherwise show
     /// hints a landing then takes back. Hover and completion answer now.
     pub fn waiting<R>(&self, read: impl FnOnce() -> R) -> R {
-        let _waiting = crate::util::hold::hold(&WAIT_HERE, true);
+        let _waiting = crate::util::hold::hold(&WAIT_HERE, Waits::ForAsLongAsItTakes);
         read()
+    }
+
+    /// `waiting`, for `limit` in all: a miss after that is a miss, and the
+    /// names the answer went without come back with it (`collect_pending`).
+    pub fn waiting_for<R>(&self, limit: std::time::Duration, read: impl FnOnce() -> R) -> (R, Vec<String>) {
+        let _waiting = crate::util::hold::hold(&WAIT_HERE, Waits::Until(std::time::Instant::now() + limit));
+        self.collect_pending(read)
     }
 
     /// When reads wait, ask for `name` and block until the resolver has
     /// answered it at the current map generation; `true` once it has. A
     /// name the map places nowhere, or one already answered, is not waited
-    /// for.
+    /// for, and no name is once the reader's time is up.
     ///
     /// The waiter must hold no guard on the index's maps: the resolver
     /// writes them as it lands, so a held shard guard is a deadlock. The
@@ -283,28 +317,38 @@ impl ModuleIndex {
         use std::sync::atomic::Ordering::Acquire;
         let q = &self.core.queue;
         let one_shot = self.core.reads_wait.load(Acquire);
-        if !(one_shot || WAIT_HERE.with(|w| w.get())) || !q.served.load(Acquire) {
+        let until = match WAIT_HERE.get() {
+            Waits::Until(at) => Some(at),
+            Waits::ForAsLongAsItTakes => None,
+            Waits::No if one_shot => None,
+            Waits::No => return false,
+        };
+        if !q.served.load(Acquire) {
             return false;
         }
         let ask = crate::build::dependency_map::Ask::Name(name.to_string());
         if self.core.asked_now(&ask) {
             return false;
         }
-        assert!(
-            !ON_RESOLVER.with(|r| r.get()),
-            "the resolver thread lands what readers wait for; it must not wait itself"
-        );
+        // The resolver thread lands what readers wait for, so its own reads
+        // ask and go on: the landing brings it back to what it was reading.
+        if ON_RESOLVER.with(|r| r.get()) {
+            if self.core.places(name) {
+                self.core.ask([ask]);
+            }
+            return false;
+        }
         // Placeability is judged against the map the thread read.
-        self.wait_on_resolver(|| q.started.load(Acquire));
-        if !self.core.places(name) {
+        if !self.wait_on_resolver(until, || q.started.load(Acquire)) || !self.core.places(name) {
             return false;
         }
         crate::util::ghost_stats::count("demand.wait");
         crate::util::ghost_stats::timed("demand.waited", || {
             self.core.ask([ask.clone()]);
-            self.wait_on_resolver(|| self.read_may_resume(&ask, one_shot));
-        });
-        true
+            crate::model::witnesses::ResolutionSession::off_the_clock(|| {
+                self.wait_on_resolver(until, || self.read_may_resume(&ask, one_shot))
+            })
+        })
     }
 
     /// Whether a read that asked for `ask` has what it waits for: its answer
@@ -316,11 +360,14 @@ impl ModuleIndex {
         self.core.asked_now(ask) && (!one_shot || self.resolver_idle())
     }
 
-    /// Block until `done` holds; the resolver notifies after every answer
-    /// and state change.
-    fn wait_on_resolver(&self, done: impl Fn() -> bool) {
+    /// Block until `done` holds, `true`, or `until` has passed, `false`; the
+    /// resolver notifies after every answer and state change.
+    fn wait_on_resolver(&self, until: Option<std::time::Instant>, done: impl Fn() -> bool) -> bool {
         let mut guard = self.core.resolved.mu.lock().unwrap();
         while !done() {
+            if until.is_some_and(|at| std::time::Instant::now() >= at) {
+                return false;
+            }
             // The timeout only bounds a wake the thread's notify could race.
             guard = self
                 .core
@@ -330,6 +377,7 @@ impl ModuleIndex {
                 .unwrap()
                 .0;
         }
+        true
     }
 
     /// Run `gather`, returning with its answer every name it looked up and
@@ -354,18 +402,22 @@ impl ModuleIndex {
         (answer, names)
     }
 
-    fn note_pending(&self, name: &str) {
+    /// Note for the gather under way that it goes without `name`; `true`
+    /// where the resolver has answered it after all.
+    fn answered_since(&self, name: &str) -> bool {
         PENDING.with(|p| {
             let mut p = p.borrow_mut();
-            let Some(pending) = p.as_mut() else { return };
+            let Some(pending) = p.as_mut() else { return false };
             // With no resolver serving the queue, nothing will ever answer.
             if !self.core.queue.served.load(std::sync::atomic::Ordering::Acquire) {
-                return;
+                return false;
             }
-            if !self.core.asked_now(&crate::build::dependency_map::Ask::Name(name.to_string())) {
-                pending.insert(name.to_string());
+            if self.core.asked_now(&crate::build::dependency_map::Ask::Name(name.to_string())) {
+                return true;
             }
-        });
+            pending.insert(name.to_string());
+            false
+        })
     }
 
     /// Like `get_cached`, but scoped to a querying file's VISIBILITY set
@@ -480,12 +532,18 @@ impl ModuleIndex {
         name: &str,
     ) -> Option<Arc<CachedModule>> {
         use std::ops::ControlFlow;
+        // `main` is no module: nothing imports from it or re-exports it, and
+        // which files' `main` the asker shares is the asker's scope to say
+        // (`CrossFileLookup::declaring_files`).
+        if entry == crate::model::conventions::PERL_ROOT_PACKAGE {
+            return None;
+        }
         let mut found = None;
         self.for_each_reexport_module(std::iter::once(entry.to_string()), |cached| {
             use crate::model::file_analysis::CrossFileLookup;
-            // A name every package shares (`main`) has hundreds of
-            // candidates, and rehydrating each to ask evicts the LRU's
-            // working set: the rows rule a file out without a decode.
+            // A name many files register under has many candidates, and
+            // rehydrating each to ask evicts the LRU's working set: the
+            // rows rule a file out without a decode.
             if !self.candidate_may_name(cached, name) {
                 crate::util::ghost_stats::count("defining.candidate_prefiltered");
                 return ControlFlow::Continue(());
@@ -761,9 +819,17 @@ impl ModuleIndex {
 
 }
 
+/// Whether a read waits in place for a name the resolver has not answered.
+#[derive(Clone, Copy)]
+enum Waits {
+    No,
+    Until(std::time::Instant),
+    ForAsLongAsItTakes,
+}
+
 thread_local! {
-    /// Reads on this thread wait in place (`ModuleIndex::waiting`).
-    static WAIT_HERE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// How reads on this thread wait (`ModuleIndex::waiting`).
+    static WAIT_HERE: std::cell::Cell<Waits> = const { std::cell::Cell::new(Waits::No) };
     /// The names the open `collect_pending` gather on this thread missed.
     static PENDING: std::cell::RefCell<Option<std::collections::BTreeSet<String>>> = const { std::cell::RefCell::new(None) };
 }

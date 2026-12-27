@@ -13,7 +13,7 @@ fn keys_lacking(key: &str, read: impl Fn(Reads) -> Option<InferredType>) -> Opti
         return None;
     }
     // Whether the key is there, and nothing of what it holds.
-    read(Reads::Under(&[WriteKey::Hash(key.to_string()), WriteKey::AnyKey]))?.closed_keys_lacking(key)?;
+    read(Reads::Under(&[WriteKey::Hash(key.to_string()), WriteKey::Remove]))?.closed_keys_lacking(key)?;
     read(Reads::Keys)?.closed_keys_lacking(key)
 }
 
@@ -82,19 +82,61 @@ impl FileAnalysis {
     /// Every use of a variable no declaration reaches that `use strict
     /// 'vars'` rejects: the refs bound to an implicit global where
     /// declarations are required, minus the names strict exempts
-    /// (`$a`/`$b`). Declarations a `use` brings in (Exporter's `qw($x)`)
-    /// are the caller's to rule out — they need the producer's surface.
-    pub fn undeclared_variable_uses(&self) -> impl Iterator<Item = &Ref> + '_ {
+    /// (`$a`/`$b`) and those another file declares for the package.
+    /// Declarations a `use` brings in (Exporter's `qw($x)`) are the caller's
+    /// to rule out — they need the producer's surface.
+    pub fn undeclared_variable_uses<'a>(&'a self, index: Option<&'a dyn CrossFileLookup>) -> impl Iterator<Item = &'a Ref> + 'a {
         // A qualified `$main::x` names its package, so strict accepts it.
         self.refs().every().filter(move |r| {
             self.declaration_required_at(r.scope, r.span.start)
                 && r.qualified_var_target(self.names()).is_none()
-                && r.resolved_symbol().is_some_and(|id| {
-                let s = self.symbol(id);
-                matches!(s.detail, SymbolDetail::Variable { decl_kind: DeclKind::Implicit, .. })
-                    && !crate::model::conventions::is_strict_vars_exempt(&s.name)
-                })
+                && self.implicit_global(r).is_some_and(|s| !crate::model::conventions::is_strict_vars_exempt(&s.name))
+                && self.global_declared_in(r, index).is_empty()
         })
+    }
+
+    /// The global `r` names that this file only uses, never declares.
+    fn implicit_global(&self, r: &Ref) -> Option<&Symbol> {
+        let s = self.symbol(r.resolved_symbol()?);
+        matches!(s.detail, SymbolDetail::Variable { decl_kind: DeclKind::Implicit, .. }).then_some(s)
+    }
+
+    /// The other files that declare the global `r` names for its whole
+    /// package (`use vars`), when this file does not.
+    pub fn global_declared_in(&self, r: &Ref, index: Option<&dyn CrossFileLookup>) -> Vec<std::sync::Arc<super::CachedModule>> {
+        let (Some(index), Some(s)) = (index, self.implicit_global(r)) else { return Vec::new() };
+        index.declaring_files(s.package.as_deref().unwrap_or(crate::model::conventions::PERL_ROOT_PACKAGE), &s.name)
+    }
+
+    /// Where this file declares `name` for all of `package`.
+    pub fn package_wide_declaration(&self, package: &str, name: &str) -> Option<&Symbol> {
+        self.symbols
+            .globals(name, package)
+            .find(|s| matches!(s.detail, SymbolDetail::Variable { decl_kind: DeclKind::PackageWide, .. }))
+    }
+
+    /// The subs written out with a body that never run, each with the next
+    /// one of its name written after it: the compiler installs both, and
+    /// the last one holds the name. A second definition that says it is
+    /// meant (`LexicalHint::RedefinesSubs`) names nothing.
+    pub fn subs_defined_again(&self) -> Vec<(&Symbol, &Symbol)> {
+        let mut written: Vec<&Symbol> = self
+            .scopes
+            .iter()
+            .filter(|s| s.kind.is_callable())
+            .filter_map(|s| Some(self.symbol(s.owner?)))
+            .filter(|s| !s.flags.contains(SymbolFlags::ANONYMOUS) && !matches!(s.detail, SymbolDetail::Sub { lexical: true, .. }))
+            .collect();
+        written.sort_by_key(|s| (s.package.as_deref(), &s.name, s.span.start));
+        written
+            .windows(2)
+            .map(|two| (two[0], two[1]))
+            .filter(|(one, next)| {
+                (&one.package, &one.name) == (&next.package, &next.name)
+                    && one.flags.contains(SymbolFlags::REPLACED)
+                    && !self.hint_at(next.scope, next.selection_span.start, LexicalHint::RedefinesSubs)
+            })
+            .collect()
     }
 
     // ---- Query methods ----
@@ -378,7 +420,7 @@ impl FileAnalysis {
         let mut best: Option<(&InferredType, Point)> = None;
         for w in self.witnesses.iter_attachment(&WitnessAttachment::Place(Box::new(place))) {
             if w.span.start > point { continue; }
-            let WitnessPayload::InferredType(BagType(t)) = &w.payload else { continue };
+            let (WitnessPayload::InferredType(BagType(t)) | WitnessPayload::OverInvocant(BagType(t))) = &w.payload else { continue };
             if best.is_none() || w.span.start > best.unwrap().1 {
                 best = Some((t, w.span.start));
             }
@@ -415,9 +457,12 @@ impl FileAnalysis {
             scopes: &self.scopes,
             symbols: self.symbols(),
             pack: &self.pack,
+            imports: &self.imports,
             index,
             package_parents: &self.packages,
-            app_surface_consumers: &self.plugin.app_surface_consumers,
+            rails: &self.plugin.rails,
+            plugin_code: self.witnesses.code(),
+            stands_in: None,
             lattice: crate::model::conventions::lattice_for(&self.language),
 
             member_spaces: crate::model::conventions::member_spaces_for(&self.language),
@@ -525,13 +570,12 @@ impl FileAnalysis {
 
     /// The top of the value of the call at `ref_idx`: what `expr_top` answers
     /// at the call's own span.
-    pub fn call_top(&self, ref_idx: usize, module_index: Option<&dyn CrossFileLookup>) -> Option<Top> {
-        self.expr_top(self.refs.get(ref_idx)?.span, module_index)
-    }
-
-    /// Test-only: `call_top` with every slot typed.
     #[cfg(test)]
-    pub fn call_value_type(&self, ref_idx: usize, module_index: Option<&dyn CrossFileLookup>) -> Option<InferredType> {
+    pub fn call_value_type(
+        &self,
+        ref_idx: usize,
+        module_index: Option<&dyn CrossFileLookup>,
+    ) -> Option<InferredType> {
         self.expr_type_whole(self.refs.get(ref_idx)?.span, module_index)
     }
 
@@ -701,7 +745,7 @@ impl FileAnalysis {
                 // it does in the binder.
                 let global = |minted: bool| {
                     self.symbols.globals(&name, &package).find(|s| match s.detail {
-                        SymbolDetail::Variable { decl_kind: DeclKind::Our, .. } => !minted,
+                        SymbolDetail::Variable { decl_kind: DeclKind::Our | DeclKind::PackageWide, .. } => !minted,
                         SymbolDetail::Variable { decl_kind: DeclKind::Implicit | DeclKind::Mention, .. } => minted,
                         _ => false,
                     })
@@ -978,10 +1022,8 @@ impl FileAnalysis {
         out
     }
 
-    /// Get the return type of a named sub/method (local definitions
-    /// only). Routes through the bag — `Symbol(sid)` writeback witness
-    /// is the post-field-deletion authority. Returns owned because
-    /// the value is synthesized by the reducer, not stored.
+    /// The return type this file states for a named sub/method.
+    #[cfg(test)]
     pub fn sub_return_type_local(&self, name: &str) -> Option<InferredType> {
         self.symbols.callables_named(name).find_map(|s| self.symbol_return_type_stated(s.id, None))
     }

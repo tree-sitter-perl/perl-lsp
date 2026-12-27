@@ -65,13 +65,16 @@ pub struct Wait {
 
 impl EdgeReads {
     /// What tells `sub` apart where its package and name ask for another: the
-    /// first sub of a name takes it (`write_back_sub_return_types`), so all
+    /// sub that answers for a name takes it (`write_back_sub_return_types`), so all
     /// but one of a package's unnamed subs are told by their place among them.
     pub(crate) fn told_apart(&self, symbols: &SymbolTable, sub: &Symbol) -> Option<String> {
         let hidden = self.hidden.get_or_init(|| {
             let mut met: HashMap<(Option<&str>, &str), u32> = HashMap::new();
             let mut hidden = HashMap::new();
-            for s in symbols.every().filter(|s| matches!(s.kind, SymKind::Sub | SymKind::Method)) {
+            let subs = |behind: bool| {
+                symbols.every().filter(move |s| matches!(s.kind, SymKind::Sub | SymKind::Method) && s.flags.stands_behind() == behind)
+            };
+            for s in subs(false).chain(subs(true)) {
                 let before = met.entry((s.package.as_deref(), &s.name)).or_default();
                 if *before > 0 {
                     hidden.insert(s.id, *before);
@@ -122,6 +125,17 @@ impl<'a> IndexReads<'a> {
     /// `reads` takes what the run left to them and to other files.
     pub fn residual_of(of: WitnessAttachment, reads: &'a EdgeReads) -> Self {
         Self { reach: Reach::OneKey(of, reads) }
+    }
+
+    /// How a plugin's code this chase reads reaches the index: as the chase
+    /// does. The code has no keys of its own to stop at, so a one-key chase
+    /// holds only what it asks other files.
+    pub(super) fn for_code(&self) -> IndexReads<'a> {
+        match self.reach {
+            Reach::Live(idx) => IndexReads { reach: Reach::Live(idx) },
+            Reach::Residual(_) | Reach::OneKey(..) => Self::residual(),
+            Reach::Absent => IndexReads { reach: Reach::Absent },
+        }
     }
 
     /// The one key this chase answers, when every other is held.
@@ -204,6 +218,12 @@ impl CrossFileLookup for IndexReads<'_> {
         match self.reach {
             Reach::Live(idx) => idx.identity(),
             _ => self as *const Self as *const () as usize,
+        }
+    }
+    fn ancestry_identity(&self, class: &str) -> usize {
+        match self.reach {
+            Reach::Live(idx) => idx.ancestry_identity(class),
+            _ => self.identity(),
         }
     }
     fn resolution_epoch(&self) -> u64 {
@@ -313,6 +333,10 @@ impl CrossFileLookup for IndexReads<'_> {
         self.asked("def_candidates", &[name]);
         self.inner().map_or_else(Vec::new, |i| i.def_candidates(name, acquire))
     }
+    fn def_candidates_split(&self, name: &str, acquire: Acquire) -> crate::model::file_analysis::SplitCandidates {
+        self.asked("def_candidates_split", &[name]);
+        self.inner().map_or_else(Default::default, |i| i.def_candidates_split(name, acquire))
+    }
     fn leaf_def_candidates(&self, leaf: &str) -> Vec<Arc<CachedModule>> {
         self.asked("leaf_def_candidates", &[leaf]);
         self.inner().map_or_else(Vec::new, |i| i.leaf_def_candidates(leaf))
@@ -328,6 +352,29 @@ impl CrossFileLookup for IndexReads<'_> {
     fn visible_def_candidates_widening(&self, name: &str, acquire: Acquire) -> (Vec<Arc<CachedModule>>, CandidateVerdict) {
         self.asked("visible_def_candidates_widening", &[name]);
         self.inner().map_or_else(|| (Vec::new(), CandidateVerdict::Exact), |i| i.visible_def_candidates_widening(name, acquire))
+    }
+    fn declaring_files(&self, package: &str, name: &str) -> Vec<Arc<CachedModule>> {
+        self.asked("declaring_files", &[package, name]);
+        self.inner().map_or_else(Vec::new, |i| i.declaring_files(package, name))
+    }
+    fn files_computing_subs(&self, package: &str) -> Vec<Arc<CachedModule>> {
+        self.asked("files_computing_subs", &[package]);
+        self.inner().map_or_else(Vec::new, |i| i.files_computing_subs(package))
+    }
+    fn project_file_at(&self, module: &str) -> bool {
+        self.asked("project_file_at", &[module]);
+        self.inner().is_some_and(|i| i.project_file_at(module))
+    }
+    fn exports_of(&self, module: &str) -> Option<Arc<crate::model::file_analysis::ModuleExports>> {
+        self.asked("exports_of", &[module]);
+        self.inner().and_then(|i| i.exports_of(module))
+    }
+    fn program_of(&self, origin: &FileAnalysis, path: &CanonicalPath) -> Option<Arc<dyn crate::model::file_analysis::Program>> {
+        self.inner().and_then(|i| i.program_of(origin, path))
+    }
+    fn imported_elsewhere(&self, package: &str, name: &str) -> Option<crate::model::file_analysis::SharedImport> {
+        self.asked("imported_elsewhere", &[package, name]);
+        self.inner().and_then(|i| i.imported_elsewhere(package, name))
     }
     fn candidate_defining_sub(&self, pkg: &str, member: &str) -> Option<Arc<CachedModule>> {
         self.asked("candidate_defining_sub", &[pkg, member]);
@@ -394,7 +441,7 @@ impl CrossFileLookup for IndexReads<'_> {
             i.for_each_handler_bridged_to(class_name, f)
         }
     }
-    fn direct_children_of(&self, class: &str) -> Vec<(String, String)> {
+    fn direct_children_of(&self, class: &str) -> Vec<String> {
         self.asked("direct_children_of", &[class]);
         self.inner().map_or_else(Vec::new, |i| i.direct_children_of(class))
     }
@@ -456,7 +503,7 @@ impl CrossFileLookup for IndexReads<'_> {
             i.for_each_workspace_file(f)
         }
     }
-    fn for_each_loader_shape(&self, f: &mut dyn FnMut(&str, &InferredType)) {
+    fn for_each_loader_shape(&self, f: &mut dyn FnMut(&str, &crate::model::file_analysis::ConfigSlot, &InferredType)) {
         self.asked("for_each_loader_shape", &[]);
         if let Some(i) = self.inner() {
             i.for_each_loader_shape(f)

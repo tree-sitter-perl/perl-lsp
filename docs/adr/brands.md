@@ -52,8 +52,8 @@ walk time and needs no inherited state.
 ## Carrying marks
 
 A method passes its receiver's marks on by returning its receiver. Plugin
-overrides can declare a `ReturnExpr` for that (`OverrideReturn::Expr`):
-mojo-routes declares every Route verb `ReceiverOr(ClassName(Route))`, so
+overrides say that as Perl does: mojo-routes declares every Route verb
+`returns: "$_[0]"`, so
 `$branded->get(...)` comes out carrying the same marks, and the
 receiver-less lite `under(...)` still types as a Route. A method that
 returns something else drops the marks, which is right: it is a different
@@ -68,7 +68,7 @@ Marks are read at query time, never while building: a value's marks may
 ride in from another file, so only a query with the index in hand sees
 them. Two reads exist, both naming a VALUE rather than its content:
 
-- `MethodCallRef.invocant_mark { at, key }`: the call's invocant is the
+- `MethodCallRef.receiver: Mark { at, key }`: the call's receiver is the
   plugin's `key` mark on the value at `at`, resolved like a bridged token
   once read (`Invocant::Marked`). mojo-routes names each route's action
   this way, reading `controller_class` off the route's own `->to(...)`
@@ -115,6 +115,6 @@ set inside a `group { … }` restored when the group closes
   chain never starts there. That is the general untyped-param boundary
   (`docs/open-problems.md`), not a brand problem.
 - **One global namespace.** A resolved partial route is keyed per declaring
-  package, not per app instance, like the helper app surface. Per-object
+  package, not per app instance, like the helpers' rail. Per-object
   scoping is the parked instance-brand work (`docs/prompt-graph-walking.md`),
   which is birth-site provenance, not marks.

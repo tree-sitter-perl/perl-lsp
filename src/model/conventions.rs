@@ -22,6 +22,12 @@ use crate::model::file_analysis::{ClassSpelling, ConstructionKey, FamilyReach, L
 /// every language asks the analysis's `NameSpellings` instead.
 pub const PERL_SEP: &str = "::";
 
+/// Whether a class name is `namespace` or a name in it: `DBIx::Class::Core`
+/// is in `DBIx::Class`, `DBIx::Classy` is not.
+pub fn in_namespace(name: &str, namespace: &str) -> bool {
+    name.strip_prefix(namespace).is_some_and(|rest| rest.is_empty() || rest.starts_with(PERL_SEP))
+}
+
 /// The package code runs in before any `package` statement.
 pub const PERL_ROOT_PACKAGE: &str = "main";
 
@@ -201,6 +207,34 @@ pub enum FileIdentity {
     // Python's, and its pack is feature-gated.
     #[cfg_attr(not(feature = "python"), allow(dead_code))]
     FileModule,
+}
+
+impl FileIdentity {
+    /// Whether a file at `path` that declares `name` is the file a load of
+    /// `name` finds, given some search root: the one that hides another copy
+    /// of `name`. Perl's `require Class::DBI` finds `Class/DBI.pm` by its
+    /// path, so a file elsewhere that says `package Class::DBI;` adds to the
+    /// package and hides nothing. The other languages find a declaration by
+    /// a table or by the module its place already spells, so each file that
+    /// declares a name is one the name can load.
+    pub fn loads_from(self, path: &std::path::Path, name: &str) -> bool {
+        match self {
+            FileIdentity::Packages => perl_path_spells_module(path, name),
+            FileIdentity::Classes | FileIdentity::FileModule => true,
+        }
+    }
+
+    /// The search root a load of `name` must start from to find `path`, for a
+    /// language that finds a module by path. `None` where no root decides it,
+    /// and for a file no load of `name` finds.
+    pub fn load_root<'a>(self, path: &'a std::path::Path, name: &str) -> Option<&'a std::path::Path> {
+        match self {
+            FileIdentity::Packages if perl_path_spells_module(path, name) => {
+                path.ancestors().nth(std::path::Path::new(&perl_module_rel_path(name)).components().count())
+            }
+            _ => None,
+        }
+    }
 }
 
 /// Where a bare free name — a function or a constant spelling — no import
@@ -523,6 +557,21 @@ pub fn perl_module_rel_path(module: &str) -> String {
     format!("{}.pm", module.replace(PERL_SEP, "/"))
 }
 
+/// Whether `path` is a module's by its name, not a script's.
+pub fn is_perl_module_file(path: &std::path::Path) -> bool {
+    path.extension().is_some_and(|e| e == "pm")
+}
+
+/// Whether `path` ends in `perl_module_rel_path(module)`, so that some
+/// directory above it is a search root `require` would find it under. Read
+/// once per candidate of a name hundreds of files declare (`main`), so the
+/// file's own name is compared before a path is spelled.
+pub fn perl_path_spells_module(path: &std::path::Path, module: &str) -> bool {
+    is_perl_module_file(path)
+        && path.file_stem().and_then(|s| s.to_str()).is_some_and(|leaf| module.ends_with(leaf))
+        && path.ends_with(perl_module_rel_path(module))
+}
+
 /// `perl_module_rel_path`'s inverse, over a root-relative path whose `.pm`
 /// the caller has already checked.
 pub fn perl_module_from_rel_path(rel: &std::path::Path) -> String {
@@ -806,12 +855,12 @@ pub fn prototype_is_unary(proto: &str) -> bool {
     matches!(prototype_slots(proto)[..], [slot] if slot != PrototypeSlot::Rest) && !block_or_glob
 }
 
-/// Whether a prototype takes a block first (`&`, `&;$`, `&@`): a parenless
+/// Whether a prototype takes a block first (`&`, `&;$`, `;&`): a parenless
 /// call's first argument written `{ … }` is then an anonymous sub, and what
 /// follows it is the rest of the arguments with no comma between
 /// (`try_ok { … } 'name'`). `proto` is the text between the parentheses.
 pub fn prototype_takes_block(proto: &str) -> bool {
-    proto.trim_start().starts_with('&')
+    proto.chars().find(|c| !c.is_whitespace() && *c != ';') == Some('&')
 }
 
 /// `use strict 'vars'` exempts these from declaration on top of the special
@@ -830,6 +879,46 @@ pub fn is_variable_or_glob_spelling(name: &str) -> bool {
 /// glob exports every sigil's variable of that name.
 pub fn glob_of_variable(name: &str) -> String {
     format!("*{}", name.get(1..).unwrap_or(""))
+}
+
+/// The name an entry of an export list gives, as `Exporter` reads it: `&foo`
+/// is the sub `foo`, a variable or a glob keeps its sigil. `None` for what
+/// picks other entries (`:tag`, `-tag`, `!name`, `/pattern/`).
+pub fn exported_name(entry: &str) -> Option<&str> {
+    let name = entry.strip_prefix('&').unwrap_or(entry);
+    (!name.is_empty() && !name.starts_with([':', '-', '!', '/'])).then_some(name)
+}
+
+/// One entry of a `use` list, as `Exporter` reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImportEntry<'a> {
+    Name(&'a str),
+    /// `:tag`, `-tag`: every name under the tag.
+    Tag(&'a str),
+    /// `/pattern/`: every exported name that matches.
+    Pattern,
+    /// `!entry`: takes out what `entry` brings.
+    Not(&'a str),
+    /// No name can be spelled like this (`"1.02"`, `3`): a version, or an
+    /// argument of the module's own `import`.
+    Argument,
+}
+
+pub fn import_entry(entry: &str) -> ImportEntry<'_> {
+    if let Some(out) = entry.strip_prefix('!') {
+        return ImportEntry::Not(out);
+    }
+    if let Some(tag) = entry.strip_prefix([':', '-']) {
+        return ImportEntry::Tag(tag);
+    }
+    if entry.starts_with('/') {
+        return ImportEntry::Pattern;
+    }
+    let name = exported_name(entry).unwrap_or(entry);
+    match name.chars().next() {
+        Some(c) if c == '_' || c.is_alphabetic() || c == '*' || PERL_SPELLINGS.is_sigil(c) => ImportEntry::Name(name),
+        _ => ImportEntry::Argument,
+    }
 }
 
 /// The variable of `glob` with the sigil `name` has (`$x`, `*y` → `$y`).
@@ -851,6 +940,12 @@ pub fn is_instance_test_name(name: &str) -> bool {
 }
 
 pub const INSTANCE_TESTS: [&str; 2] = ["isa", "DOES"];
+
+/// The methods every class has that only ask about their invocant: a call of
+/// one writes nothing, neither what it was handed nor a package variable.
+pub fn is_class_question_name(name: &str) -> bool {
+    is_instance_test_name(name) || name == "can"
+}
 
 /// The class every class inherits from without saying so: `isa` it holds of
 /// any object, whatever its class.
@@ -1008,7 +1103,7 @@ pub fn is_current_package_token(text: &str) -> bool {
 /// `MethodToken::Super` reads (`Foo::SUPER` is an ordinary package there
 /// and here). A bare leading separator (`::foo`, main) has no qualifier text.
 pub fn qualifier_names_a_package(qualifier: &str) -> bool {
-    let core = qualifier.strip_prefix("CORE").is_some_and(|rest| rest.is_empty() || rest.starts_with(PERL_SEP));
+    let core = in_namespace(qualifier, "CORE");
     !(qualifier.is_empty() || qualifier == "SUPER" || core)
 }
 
@@ -1185,6 +1280,18 @@ pub enum Invocant {
     /// spelling. The place rides here, on the receiver it describes, so
     /// every member ref carries it at no cost to the ones without.
     Place { name: InvocantName, place: Box<crate::model::file_analysis::Place> },
+    /// A receiver whose token can only name a class (php's `Arr::wrap`,
+    /// `parent::x`): the extractor resolved which as it minted the ref, so
+    /// typing it reads nothing else. Boxed like the other rare payloads.
+    Class(Box<SpelledClass>),
+}
+
+/// The class an [`Invocant::Class`] receiver names.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SpelledClass {
+    /// The token as written (`Arr`, `parent`).
+    pub written: InvocantName,
+    pub identity: String,
 }
 
 /// How a [`Bridged`](Invocant::Bridged) token resolves to a class. Strict
@@ -1207,6 +1314,11 @@ impl Invocant {
     /// claim — same contract as [`InvocantName::assume_canonical`]).
     pub fn assume_canonical(s: impl Into<String>) -> Self {
         Invocant::Name(InvocantName::assume_canonical(s))
+    }
+
+    /// The receiver whose token `written` names the class `identity`.
+    pub fn naming_class(written: &str, identity: String) -> Self {
+        Invocant::Class(Box::new(SpelledClass { written: InvocantName::assume_canonical(written), identity }))
     }
 
     /// The receiver the source writes as `text`: a name where one token
@@ -1235,6 +1347,7 @@ impl Invocant {
     pub fn as_name(&self) -> Option<&InvocantName> {
         match self {
             Invocant::Name(n) | Invocant::Place { name: n, .. } => Some(n),
+            Invocant::Class(c) => Some(&c.written),
             Invocant::Expr | Invocant::Bridged { .. } | Invocant::Marked(_) => None,
         }
     }
@@ -1247,7 +1360,7 @@ impl Invocant {
             Invocant::Name(n) | Invocant::Place { name: n, .. } => {
                 matches!(n.classify(), InvocantText::Bareword(_) | InvocantText::Scalar(_))
             }
-            Invocant::Expr => true,
+            Invocant::Expr | Invocant::Class(_) => true,
             Invocant::Bridged { .. } | Invocant::Marked(_) => false,
         }
     }
@@ -1256,7 +1369,7 @@ impl Invocant {
     pub fn place(&self) -> Option<&crate::model::file_analysis::Place> {
         match self {
             Invocant::Place { place, .. } => Some(place),
-            Invocant::Name(_) | Invocant::Expr | Invocant::Bridged { .. } | Invocant::Marked(_) => None,
+            Invocant::Name(_) | Invocant::Expr | Invocant::Class(_) | Invocant::Bridged { .. } | Invocant::Marked(_) => None,
         }
     }
 

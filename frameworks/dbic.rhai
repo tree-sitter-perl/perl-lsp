@@ -14,7 +14,7 @@
 // The declarator verbs live in the pattern's #any-of?; the flat arg
 // names arrive via the `list` projection on the @args capture (the
 // pattern-era `arg_names`). This plugin owns the verb vocabulary.
-// `ClassIsa("DBIx::Class")` scopes synthesis to result classes at
+// `ClassUnder("DBIx::Class")` scopes synthesis to result classes at
 // any depth. `load_components` parent registration stays core (generic mixin
 // machinery). `overrides` state what the resultset's verbs return under
 // each demand, so `$rs->search->find->col` and `my ($a) = $rs->all` compose;
@@ -23,9 +23,10 @@
 fn id() { "dbic" }
 
 fn api() { 2 }
+fn language() { "perl" }
 
 fn triggers() {
-    [ #{ ClassIsa: "DBIx::Class" } ]
+    [ #{ ClassUnder: "DBIx::Class" } ]
 }
 
 fn patterns() {
@@ -66,13 +67,24 @@ fn patterns() {
 // Resultset/row verbs whose FIRST hashref arg is keyed by COLUMN names — the
 // `\%cond` of `search(\%cond, \%attrs)`, the `\%cols` of `create`/`update`.
 // Core links those keys to the class's columns (so renaming a column rewrites
-// them) and, crucially, walks ONLY the first hashref: the trailing `\%attrs`
+// them) and, crucially, ONLY at the place named: the trailing `\%attrs`
 // hash (`order_by`/`rows`/`group_by`/…) is NOT column-keyed and stays out.
 // Owning the verb list here (not in core) keeps core from hardcoding DBIC's API.
 fn column_keyed_verbs() {
-    ["search", "search_rs", "find", "find_or_create", "find_or_new",
-     "update", "update_or_create", "create", "new", "new_result", "populate",
-     "count", "single"]
+    let verbs = ["search", "search_rs", "find", "find_or_create", "find_or_new",
+                 "update", "update_or_create", "create", "new", "new_result", "populate",
+                 "count", "single"];
+    let out = [];
+    // A result class answers its resultset's verbs too (`User->search(...)`).
+    // It is a `Row`, through `Core` or by loading the component; `Core` is
+    // named as well for a project whose DBIC is not installed, where nothing
+    // says that `Core` is one.
+    for class in ["DBIx::Class::ResultSet", "DBIx::Class::Row", "DBIx::Class::Core"] {
+        for verb in verbs {
+            out += #{ target: #{ Method: #{ class: class, name: verb } }, place: #{ from_start: 0 } };
+        }
+    }
+    out
 }
 
 // Methods every DBIC class answers by inheriting `DBIx::Class::Core` and
@@ -108,7 +120,7 @@ fn overrides() {
            return_type: #{ ByDemand: #{ list: rows, scalar: "Receiver" } },
            reason: "search yields its rows in list context, a same-row resultset in scalar" },
         #{ target: #{ Method: #{ class: rs, name: "search_rs" } },
-           return_type: "Receiver",
+           returns: "$_[0]",
            reason: "search_rs is a same-row resultset in any context" },
         #{ target: #{ Method: #{ class: rs, name: "all" } },
            return_type: #{ ByDemand: #{ list: rows, scalar: #{ Concrete: "Numeric" } } },
@@ -132,13 +144,13 @@ fn overrides() {
            return_type: row,
            reason: "create is the row it inserted" },
         #{ target: #{ Method: #{ class: rs, name: "count" } },
-           return_type: #{ Concrete: "Numeric" },
+           returns: "0",
            reason: "count is a number" },
         #{ target: #{ Method: #{ class: rs, name: "page" } },
-           return_type: "Receiver",
+           returns: "$_[0]",
            reason: "page is a same-row resultset" },
         #{ target: #{ Method: #{ class: rs, name: "slice" } },
-           return_type: "Receiver",
+           returns: "$_[0]",
            reason: "slice is a same-row resultset" },
         #{ target: #{ Method: #{ class: rs, name: "search_literal" } },
            return_type: #{ ByDemand: #{ list: rows, scalar: "Receiver" } },
@@ -147,10 +159,10 @@ fn overrides() {
            return_type: #{ ByDemand: #{ list: rows, scalar: "Receiver" } },
            reason: "search_like is search over a like condition" },
         #{ target: #{ Method: #{ class: rs, name: "as_subselect_rs" } },
-           return_type: "Receiver",
+           returns: "$_[0]",
            reason: "as_subselect_rs is a same-row resultset over this one as a subquery" },
         #{ target: #{ Method: #{ class: rs, name: "reset" } },
-           return_type: "Receiver",
+           returns: "$_[0]",
            reason: "reset rewinds the resultset and returns it" },
         #{ target: #{ Method: #{ class: rs, name: "new_result" } },
            return_type: row,
@@ -168,40 +180,40 @@ fn overrides() {
            return_type: row,
            reason: "update_or_new is the row it updated or a new one" },
         #{ target: #{ Method: #{ class: rs, name: "get_column" } },
-           return_type: #{ ClassName: "DBIx::Class::ResultSetColumn" },
+           returns: "DBIx::Class::ResultSetColumn->new",
            reason: "get_column is a column of the resultset" },
         #{ target: #{ Method: #{ class: rs, name: "count_rs" } },
-           return_type: #{ ClassName: "DBIx::Class::ResultSetColumn" },
+           returns: "DBIx::Class::ResultSetColumn->new",
            reason: "count_rs is the count column of a counting resultset" },
         #{ target: #{ Method: #{ class: rs, name: "pager" } },
-           return_type: #{ ClassName: "DBIx::Class::ResultSet::Pager" },
+           returns: "DBIx::Class::ResultSet::Pager->new",
            reason: "pager is the paged resultset's pager" },
         #{ target: #{ Method: #{ class: rs, name: "update_all" } },
-           return_type: #{ Concrete: "Numeric" },
+           returns: "0",
            reason: "update_all answers 1 once every row is done" },
         #{ target: #{ Method: #{ class: rs, name: "delete_all" } },
-           return_type: #{ Concrete: "Numeric" },
+           returns: "0",
            reason: "delete_all answers 1 once every row is done" },
         #{ target: #{ Method: #{ class: row_class, name: "insert" } },
-           return_type: "Receiver",
+           returns: "$_[0]",
            reason: "insert is the row, now stored" },
         #{ target: #{ Method: #{ class: row_class, name: "update" } },
-           return_type: "Receiver",
+           returns: "$_[0]",
            reason: "update is the row, now updated" },
         #{ target: #{ Method: #{ class: row_class, name: "delete" } },
-           return_type: "Receiver",
+           returns: "$_[0]",
            reason: "delete is the row, now deleted" },
         #{ target: #{ Method: #{ class: row_class, name: "set_columns" } },
-           return_type: "Receiver",
+           returns: "$_[0]",
            reason: "set_columns is the row it set" },
         #{ target: #{ Method: #{ class: row_class, name: "insert_or_update" } },
-           return_type: "Receiver",
+           returns: "$_[0]",
            reason: "insert_or_update is the row after insert or update" },
         #{ target: #{ Method: #{ class: row_class, name: "update_or_insert" } },
-           return_type: "Receiver",
+           returns: "$_[0]",
            reason: "update_or_insert is the row after update or insert" },
         #{ target: #{ Method: #{ class: row_class, name: "copy" } },
-           return_type: "Receiver",
+           returns: "$_[0]",
            reason: "copy is a new row of the same class" },
     ]
 }
@@ -227,7 +239,7 @@ fn column_actions(name, span, pkg) {
             is_method: true,
             return_type: (),
             doc: (),
-            on_class: (),
+            owner: (),
             display: (),
             hide_in_outline: false,
             opaque_return: false,
@@ -260,7 +272,7 @@ fn relationship_method(name, span, ret) {
             is_method: true,
             return_type: ret,
             doc: (),
-            on_class: (),
+            owner: (),
             display: (),
             hide_in_outline: false,
             opaque_return: false,
@@ -298,12 +310,12 @@ fn on_match(pattern, m) {
         if is_resultset_rel(verb) {
             // The related rows' resultset, the type `resultset('X')` has.
             ret = if names.len() >= 2 {
-                #{ Parametric: #{ ResultSet: #{ base: "DBIx::Class::ResultSet", row: #{ Class: names[1][0] } } } }
+                "DBIx::Class::Schema->resultset('" + names[1][0] + "')"
             } else {
-                #{ ClassName: "DBIx::Class::ResultSet" }
+                "DBIx::Class::ResultSet->new"
             };
         } else if names.len() >= 2 {
-            ret = #{ ClassName: names[1][0] };
+            ret = names[1][0] + "->new";
         }
         out += relationship_method(acc[0], acc[1], ret);
         return out;
