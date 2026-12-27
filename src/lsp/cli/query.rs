@@ -216,8 +216,12 @@ fn cli_open_document(file: &str, idx: &module_index::ModuleIndex) -> Result<docu
         return tphase!("Document::new_routed", document::Document::new_routed(text, driver, Some(std::path::PathBuf::from(file))))
             .ok_or_else(|| format!("Parse failed: {}", file));
     }
-    let mut doc = tphase!("Document::new (parse+build)", document::Document::new(text, Some(std::path::PathBuf::from(file))))
-        .ok_or_else(|| format!("Parse failed: {}", file))?;
+    let path = Some(std::path::PathBuf::from(file));
+    let parse_failed = || format!("Parse failed: {}", file);
+    let mut doc = tphase!("Document::new (parse+build)", document::Document::new(text, path.clone())).ok_or_else(parse_failed)?;
+    if let Some(owed) = doc.analysis.owed_prototypes(idx, &|_| true) {
+        doc = document::Document::read_with(doc.text, path, &owed).ok_or_else(parse_failed)?;
+    }
     tphase!("enrich_imported_types", std::sync::Arc::make_mut(&mut doc.analysis).enrich_imported_types_with_keys(Some(idx)));
     Ok(doc)
 }
@@ -298,13 +302,33 @@ impl Drop for ScopedOpenDoc<'_> {
 /// later refresh. Without it, modules nothing in the workspace literally
 /// `use`s — framework-implied SyntheticUses like Mojolicious::Plugin::
 /// DefaultHelpers — resolve in the editor but stay invisible to CLI probes
-/// and the gold harness.
+/// and the gold harness. The file is then read with what those modules
+/// say of its calls.
 fn resolve_imports_blocking(
     idx: &module_index::ModuleIndex,
-    analysis: &file_analysis::FileAnalysis,
+    source: &str,
+    tree: &tree_sitter::Tree,
+    analysis: &mut file_analysis::FileAnalysis,
 ) {
     idx.request_demand_of(analysis);
     idx.wait_idle();
+    read_as_imported(idx, source, tree, analysis);
+}
+
+/// Read the query file again where the prototypes other files give the subs
+/// it calls change how its calls read, as the server does before it
+/// publishes (`OpenDocs::enrich_open`).
+fn read_as_imported(
+    idx: &module_index::ModuleIndex,
+    source: &str,
+    tree: &tree_sitter::Tree,
+    analysis: &mut file_analysis::FileAnalysis,
+) {
+    if let Some(owed) = analysis.owed_prototypes(idx, &|_| true) {
+        let path = analysis.origin().map(std::path::Path::to_path_buf);
+        *analysis = crate::build::builder::build_with_prototypes(tree, source.as_bytes(), &owed);
+        analysis.set_origin(path.as_deref());
+    }
 }
 
 fn run_one(
@@ -334,8 +358,8 @@ fn run_one(
 
     match req.q.as_str() {
         "definition" => {
-            let (source, _tree, mut analysis) = parse_file(file)?;
-            resolve_imports_blocking(idx, &analysis);
+            let (source, tree, mut analysis) = parse_file(file)?;
+            resolve_imports_blocking(idx, &source, &tree, &mut analysis);
             analysis.enrich_imported_types_with_keys(Some(idx));
             let abs = std::fs::canonicalize(file).unwrap_or_else(|_| std::path::PathBuf::from(file));
             let uri = tower_lsp::lsp_types::Url::from_file_path(&abs)
@@ -373,8 +397,8 @@ fn run_one(
             Err(format!("No definition found at {}:{}", req.line, req.col))
         }
         "references" => {
-            let (_s, _t, mut analysis) = parse_file(file)?;
-            resolve_imports_blocking(idx, &analysis);
+            let (source, tree, mut analysis) = parse_file(file)?;
+            resolve_imports_blocking(idx, &source, &tree, &mut analysis);
             analysis.enrich_imported_types_with_keys(Some(idx));
             let file_path = std::path::Path::new(file).canonicalize()
                 .unwrap_or_else(|_| std::path::PathBuf::from(file));
@@ -403,8 +427,8 @@ fn run_one(
             Ok(serde_json::to_string_pretty(&results).unwrap())
         }
         "implementations" => {
-            let (_s, _t, mut analysis) = parse_file(file)?;
-            resolve_imports_blocking(idx, &analysis);
+            let (source, tree, mut analysis) = parse_file(file)?;
+            resolve_imports_blocking(idx, &source, &tree, &mut analysis);
             analysis.enrich_imported_types_with_keys(Some(idx));
             let file_path = std::path::Path::new(file).canonicalize()
                 .unwrap_or_else(|_| std::path::PathBuf::from(file));
@@ -430,8 +454,8 @@ fn run_one(
             Ok(serde_json::to_string_pretty(&results).unwrap())
         }
         "type-definition" => {
-            let (s, _t, mut analysis) = parse_file(file)?;
-            resolve_imports_blocking(idx, &analysis);
+            let (source, tree, mut analysis) = parse_file(file)?;
+            resolve_imports_blocking(idx, &source, &tree, &mut analysis);
             analysis.enrich_imported_types_with_keys(Some(idx));
             let abs = std::fs::canonicalize(file).unwrap_or_else(|_| std::path::PathBuf::from(file));
             // Same store routing + staging as goto-def; the projection is the
@@ -441,7 +465,7 @@ fn run_one(
                 ws, &origin, origin_key, point,
                 Some(idx), resolve::OverrideScope::default(),
             )
-            .with_source(&s);
+            .with_source(&source);
             let locs = cs.type_definitions();
             if locs.is_empty() {
                 return Err(format!("No type definition at {}:{}", req.line, req.col));
@@ -456,8 +480,8 @@ fn run_one(
             Ok(lines.join("\n"))
         }
         "type-hierarchy" | "call-hierarchy" => {
-            let (_s, _t, mut analysis) = parse_file(file)?;
-            resolve_imports_blocking(idx, &analysis);
+            let (source, tree, mut analysis) = parse_file(file)?;
+            resolve_imports_blocking(idx, &source, &tree, &mut analysis);
             analysis.enrich_imported_types_with_keys(Some(idx));
             let abs = std::fs::canonicalize(file).unwrap_or_else(|_| std::path::PathBuf::from(file));
             let (_staged, origin, origin_key) = ScopedOpenDoc::stage(ws, &abs, std::sync::Arc::new(analysis));
@@ -557,7 +581,7 @@ fn run_one(
                     .or_else(|| syntax?.markdown())
                     .ok_or_else(|| format!("No hover info at {}:{}", req.line, req.col));
             }
-            resolve_imports_blocking(idx, &analysis);
+            resolve_imports_blocking(idx, &source, &tree, &mut analysis);
             analysis.enrich_imported_types_with_keys(Some(idx));
             // Perl routes through the SAME renderer the LSP handler calls, so
             // the CLI cannot answer a different verb than the server: the
@@ -575,8 +599,8 @@ fn run_one(
                 .ok_or_else(|| format!("No hover info at {}:{}", req.line, req.col))
         }
         "type-at" => {
-            let (_s, _t, analysis) = parse_file(file)?;
-            resolve_imports_blocking(idx, &analysis);
+            let (source, tree, mut analysis) = parse_file(file)?;
+            resolve_imports_blocking(idx, &source, &tree, &mut analysis);
             let scope = crate::index::resolve::origin_scope(idx, &analysis, Some(&CanonicalPath::resolve(file)));
             if let Some(r) = analysis.ref_at(point) {
                 if let Some(ty) = analysis.variable_type_whole(&r.target_name, r.read_point(), Some(&scope)) {
@@ -741,8 +765,8 @@ fn run_one(
             Ok(out.trim_end_matches('\n').to_string())
         }
         "outline" => {
-            let (_s, _t, analysis) = parse_file(file)?;
-            resolve_imports_blocking(idx, &analysis);
+            let (source, tree, mut analysis) = parse_file(file)?;
+            resolve_imports_blocking(idx, &source, &tree, &mut analysis);
             Ok(outline_json(&analysis, idx))
         }
         "workspace-symbol" => {
@@ -924,10 +948,11 @@ fn run_rename(
     use std::collections::HashMap;
     let file_path = std::path::Path::new(file).canonicalize()
         .unwrap_or_else(|_| std::path::PathBuf::from(file));
-    let (_s, _t, mut analysis) = parse_file(file)?;
+    let (source, tree, mut analysis) = parse_file(file)?;
     if !resolve::is_valid_rename_name(new_name, analysis.names()) {
         return Err("rename: the new name must not be empty or whitespace".to_string());
     }
+    read_as_imported(idx, &source, &tree, &mut analysis);
     analysis.enrich_imported_types_with_keys(Some(idx));
     // Same shape as the LSP handler: stage the origin, construct the set
     // once, project the rename — the per-arm policy (cross-file vs group vs
