@@ -122,6 +122,38 @@ fn qualified_and_our_spellings_are_one_package_variable() {
     assert_eq!(call_rows(&fa, "x"), vec![2]);
 }
 
+/// The events `on` wires up, each a string a plugin was handed.
+fn events(body: &str) -> Vec<String> {
+    let fa = build_fa(&format!("package A;\nuse parent 'Mojo::EventEmitter';\nsub f {{ my ($self, $x) = @_; {body} }}\n"));
+    fa.symbols().every().filter(|s| matches!(s.kind, SymKind::Handler)).map(|s| s.name.clone()).collect()
+}
+
+#[test]
+fn a_plugin_is_handed_an_interpolated_string_whole() {
+    assert_eq!(events(r#"my $type = 'user'; $self->on("copy_$type" => sub {});"#), ["copy_user"]);
+    assert_eq!(events(r#"my $type = 'user'; $self->on('copy_' . $type => sub {});"#), ["copy_user"]);
+}
+
+#[test]
+fn a_plugin_is_handed_nothing_for_a_half_known_string() {
+    assert!(events(r#"$self->on("copy_$x" => sub {});"#).is_empty());
+    assert!(events(r#"my $type = 'user'; $self->on("copy_${type}_$x" => sub {});"#).is_empty());
+    assert!(events(r#"$self->on('copy_' . $x => sub {});"#).is_empty());
+}
+
+#[test]
+fn a_plugin_is_handed_every_string_a_loop_names() {
+    assert_eq!(events(r#"$self->on("copy_$_" => sub {}) for qw(a b);"#), ["copy_a", "copy_b"]);
+    assert_eq!(events(r#"$self->on("${_}_to_$_" => sub {}) for qw(a b);"#), ["a_to_a", "b_to_b"]);
+}
+
+#[test]
+fn a_plugin_is_handed_escapes_read() {
+    assert_eq!(events(r"$self->on('it\'s' => sub {});"), ["it's"]);
+    assert_eq!(events(r#"$self->on("a\$b" => sub {});"#), ["a$b"]);
+    assert!(events(r#"$self->on("\x41" => sub {});"#).is_empty());
+}
+
 /// The named methods `Lib` has after `body`, sorted.
 fn installed(body: &str) -> Vec<String> {
     let fa = build_fa(&format!("package Lib;\nmy %h = (get => 1, 'put', 2);\nmy $r = {{ get => 'got', put => 'set' }};\n{body}\n"));

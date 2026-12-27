@@ -417,9 +417,9 @@ package App;
     let fa = crate::build::builder::build(&tree, src.as_bytes());
     assert_eq!(
         fa.lib_roots,
-        vec!["t/lib", "lib", "local/lib/perl5", "$FindBin::Bin/../lib"],
-        "both the single-string and qw spellings count; roots are stored as \
-         written, and one that names no directory drops out at resolution",
+        vec!["t/lib", "lib", "local/lib/perl5"],
+        "both the single-string and qw spellings count; a root whose text \
+         only a run knows is none",
     );
     // `use strict` is not a search-path declaration.
     assert!(!fa.lib_roots.iter().any(|r| r == "strict"));

@@ -52,7 +52,7 @@ impl<'a> Builder<'a> {
                 }
             };
             let key = match &key_elem {
-                crate::cst::Element::Word { text, .. } => text.clone(),
+                crate::cst::Element::Word { text, .. } => text.to_string(),
                 crate::cst::Element::Node(k) => match self.extract_key_text(*k) {
                     Some((key, false)) => key,
                     _ => {
@@ -641,14 +641,14 @@ impl<'a> Builder<'a> {
                 self.emit_expr_witness(inv);
                 let key = crate::cst::canonical_var_name(inv, self.source);
                 if let Some([class]) = self.resolve_constant_strings(key.as_deref().unwrap_or(text), inv).as_deref() {
-                    self.push_invocant_class(span, class.clone());
+                    self.push_invocant_class(span, class.to_string());
                 }
             }
             _ => {
                 self.emit_expr_witness(inv);
                 // `'Far'->new` calls on the class it spells.
-                if let Some(class) = crate::cst::whole_string_value(inv, self.source) {
-                    self.push_invocant_class(span, class);
+                if let Some(class) = crate::cst::KnownText::quoted(inv, self.source) {
+                    self.push_invocant_class(span, class.to_string());
                 }
             }
         }
@@ -696,7 +696,7 @@ impl<'a> Builder<'a> {
 
     /// What a call passes its sub: its operands, or for `&f;` the
     /// caller's own `@_` as it stands at the call.
-    fn passed_to_sub(&mut self, call: Node<'a>) -> Vec<crate::model::witnesses::CallArg> {
+    pub(super) fn passed_to_sub(&mut self, call: Node<'a>) -> Vec<crate::model::witnesses::CallArg> {
         use crate::model::witnesses::{CallArg, WitnessAttachment};
         if !crate::cst::hands_args_on(call, self.source) {
             let args = self.extract_call_args(call);
