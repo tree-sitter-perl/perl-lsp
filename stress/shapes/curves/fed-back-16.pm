@@ -1,0 +1,80 @@
+# fed-back: subs that call themselves or each other with the slot they write, on
+# N lines (here 16): each call passes what the calls before it answer, which is
+# still being solved, so walking the callee once for each is N walks of N lines.
+package FedBack;
+use strict;
+use warnings;
+sub slot { my ($h, $n)=@_; $h = { k => 1 } unless $h;
+  $h->{k} = slot($h->{k}, 0) if $n == 0;
+  $h->{k} = slot($h->{k}, 1) if $n == 1;
+  $h->{k} = slot($h->{k}, 2) if $n == 2;
+  $h->{k} = slot($h->{k}, 3) if $n == 3;
+  $h->{k} = slot($h->{k}, 4) if $n == 4;
+  $h->{k} = slot($h->{k}, 5) if $n == 5;
+  $h->{k} = slot($h->{k}, 6) if $n == 6;
+  $h->{k} = slot($h->{k}, 7) if $n == 7;
+  $h->{k} = slot($h->{k}, 8) if $n == 8;
+  $h->{k} = slot($h->{k}, 9) if $n == 9;
+  $h->{k} = slot($h->{k}, 10) if $n == 10;
+  $h->{k} = slot($h->{k}, 11) if $n == 11;
+  $h->{k} = slot($h->{k}, 12) if $n == 12;
+  $h->{k} = slot($h->{k}, 13) if $n == 13;
+  $h->{k} = slot($h->{k}, 14) if $n == 14;
+  $h->{k} = slot($h->{k}, 15) if $n == 15;
+  return $h->{k} }
+sub whole { my ($h, $n)=@_; $h = { k => 1 } unless $h;
+  $h->{k} = { a => whole($h, 0) } if $n == 0;
+  $h->{k} = { a => whole($h, 1) } if $n == 1;
+  $h->{k} = { a => whole($h, 2) } if $n == 2;
+  $h->{k} = { a => whole($h, 3) } if $n == 3;
+  $h->{k} = { a => whole($h, 4) } if $n == 4;
+  $h->{k} = { a => whole($h, 5) } if $n == 5;
+  $h->{k} = { a => whole($h, 6) } if $n == 6;
+  $h->{k} = { a => whole($h, 7) } if $n == 7;
+  $h->{k} = { a => whole($h, 8) } if $n == 8;
+  $h->{k} = { a => whole($h, 9) } if $n == 9;
+  $h->{k} = { a => whole($h, 10) } if $n == 10;
+  $h->{k} = { a => whole($h, 11) } if $n == 11;
+  $h->{k} = { a => whole($h, 12) } if $n == 12;
+  $h->{k} = { a => whole($h, 13) } if $n == 13;
+  $h->{k} = { a => whole($h, 14) } if $n == 14;
+  $h->{k} = { a => whole($h, 15) } if $n == 15;
+  return $h->{k} }
+sub one { my ($h, $n)=@_; $h = { k => 1 } unless $h;
+  $h->{k} = other($h->{k}, 0) if $n == 0;
+  $h->{k} = other($h->{k}, 1) if $n == 1;
+  $h->{k} = other($h->{k}, 2) if $n == 2;
+  $h->{k} = other($h->{k}, 3) if $n == 3;
+  $h->{k} = other($h->{k}, 4) if $n == 4;
+  $h->{k} = other($h->{k}, 5) if $n == 5;
+  $h->{k} = other($h->{k}, 6) if $n == 6;
+  $h->{k} = other($h->{k}, 7) if $n == 7;
+  $h->{k} = other($h->{k}, 8) if $n == 8;
+  $h->{k} = other($h->{k}, 9) if $n == 9;
+  $h->{k} = other($h->{k}, 10) if $n == 10;
+  $h->{k} = other($h->{k}, 11) if $n == 11;
+  $h->{k} = other($h->{k}, 12) if $n == 12;
+  $h->{k} = other($h->{k}, 13) if $n == 13;
+  $h->{k} = other($h->{k}, 14) if $n == 14;
+  $h->{k} = other($h->{k}, 15) if $n == 15;
+  return $h->{k} }
+sub other { my ($h, $n)=@_; $h = { k => 1 } unless $h;
+  $h->{k} = one($h->{k}, 0) if $n == 0;
+  $h->{k} = one($h->{k}, 1) if $n == 1;
+  $h->{k} = one($h->{k}, 2) if $n == 2;
+  $h->{k} = one($h->{k}, 3) if $n == 3;
+  $h->{k} = one($h->{k}, 4) if $n == 4;
+  $h->{k} = one($h->{k}, 5) if $n == 5;
+  $h->{k} = one($h->{k}, 6) if $n == 6;
+  $h->{k} = one($h->{k}, 7) if $n == 7;
+  $h->{k} = one($h->{k}, 8) if $n == 8;
+  $h->{k} = one($h->{k}, 9) if $n == 9;
+  $h->{k} = one($h->{k}, 10) if $n == 10;
+  $h->{k} = one($h->{k}, 11) if $n == 11;
+  $h->{k} = one($h->{k}, 12) if $n == 12;
+  $h->{k} = one($h->{k}, 13) if $n == 13;
+  $h->{k} = one($h->{k}, 14) if $n == 14;
+  $h->{k} = one($h->{k}, 15) if $n == 15;
+  return $h->{k} }
+my @z = (slot()->{a}, whole()->{a}, one()->{a}, other()->{a});
+1;

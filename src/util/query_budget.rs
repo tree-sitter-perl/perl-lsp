@@ -24,8 +24,8 @@ use reach::{Reach, Span};
 /// A budget no query reaches: `unbounded` on the command line.
 pub const UNBOUNDED: u64 = u64::MAX;
 
-/// Work units per query (hops + recursion-graph nodes + skeleton pairs +
-/// lattice joins): 12x the largest query measured on real code.
+/// Work units per query (hops + what the solver's store makes, reads and walks):
+/// 12x the largest query measured on real code.
 pub const DEFAULT_WORK: u64 = 32_000_000;
 
 /// Bytes per query, the same in every process so an answer a budget shaped

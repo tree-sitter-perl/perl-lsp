@@ -2,9 +2,12 @@
 //! show it.
 
 use super::*;
+use crate::build::language_driver::LanguageRegistry;
+use crate::build::plugin::{plugin_registry, PluginRegistry};
 use crate::model::checks::Check;
 use crate::model::file_analysis::{IgnoreCover, PluginDiagnostic};
 use std::collections::HashSet;
+use std::sync::Arc;
 
 /// Who a diagnostic says made it; a plugin's says `perl-lsp/<plugin>`.
 const SOURCE: &str = "perl-lsp";
@@ -146,11 +149,15 @@ fn hidden<'a>(analysis: &'a FileAnalysis, f: &Finding, spent: &mut HashSet<(Poin
     hidden
 }
 
-/// What an ignore may name. A plugin's checks are known only by what they
-/// found in this file. TODO(plugin-check-names): read the names plugins list
-/// in `checks()` once that manifest is on main.
-fn is_check(analysis: &FileAnalysis, name: &str) -> bool {
-    Check::named(name).is_some() || analysis.plugin.diagnostics.iter().any(|d| d.code == name)
+/// The plugins whose checks a file may be told about: those of the language
+/// this process serves.
+fn plugins() -> Arc<PluginRegistry> {
+    plugin_registry(LanguageRegistry::served().id())
+}
+
+/// What an ignore may name: a check of ours, or one a plugin lists.
+fn is_check(name: &str) -> bool {
+    Check::named(name).is_some() || plugins().check_names().any(|n| n == name)
 }
 
 /// `bad-ignore`: an ignore that can hide nothing as written.
@@ -168,9 +175,9 @@ fn misread_ignores(analysis: &FileAnalysis) -> Vec<Finding> {
         if ignore.covers == IgnoreCover::FileTooLate {
             out.push(bad(ignore.span, "`ignore-file` hides nothing here; it goes above the first statement".into()));
         }
-        for n in ignore.names.iter().filter(|n| !is_check(analysis, &n.name)) {
+        for n in ignore.names.iter().filter(|n| !is_check(&n.name)) {
             let meant = match nearest_check(&n.name) {
-                Some(near) => format!("; did you mean `{}`?", near.name()),
+                Some(near) => format!("; did you mean `{near}`?"),
                 None => String::new(),
             };
             out.push(bad(n.span, format!("no check is called `{}`{meant}", n.name)));
@@ -194,7 +201,7 @@ fn leftover_ignores(
         .iter()
         .filter(|i| i.covers != IgnoreCover::FileTooLate)
         .flat_map(|i| i.names.iter().map(move |n| (i, n)))
-        .filter(|(_, n)| is_check(analysis, &n.name) && !spent.contains(&(n.span.start, n.name.as_str())))
+        .filter(|(_, n)| !spent.contains(&(n.span.start, n.name.as_str())) && is_check(&n.name))
         // An ignore about ignores is judged by nothing.
         .filter(|(_, n)| !matches!(Check::named(&n.name), Some(Check::UnusedIgnore | Check::BadIgnore)))
         .collect();
@@ -219,13 +226,16 @@ fn leftover_ignores(
 
 /// The check whose name `written` is a slip of: at most a third of its
 /// letters differ.
-fn nearest_check(written: &str) -> Option<Check> {
+fn nearest_check(written: &str) -> Option<String> {
+    let plugins = plugins();
     Check::ALL
         .iter()
-        .map(|c| (letters_apart(written, c.name()), *c))
+        .map(|c| c.name())
+        .chain(plugins.check_names())
+        .map(|name| (letters_apart(written, name), name))
         .min_by_key(|(apart, _)| *apart)
-        .filter(|(apart, c)| apart * 3 <= c.name().len())
-        .map(|(_, c)| c)
+        .filter(|(apart, name)| apart * 3 <= name.len())
+        .map(|(_, name)| name.to_string())
 }
 
 /// Letters to add, drop or change to turn `a` into `b`.
