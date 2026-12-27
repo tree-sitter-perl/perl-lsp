@@ -762,3 +762,24 @@ sub g {
 ";
     assert_eq!(returned(src, "g"), "Hopefully<Sequence<μT1. Maybe<{ m: { k: Numeric } }|Sequence<T1>>>>");
 }
+
+/// A builtin that hands its operand back hands on the reference stored
+/// through, so the slot holds the store; what a sub is passed does not.
+#[test]
+fn a_reference_a_builtin_hands_on_holds_the_store() {
+    let src = "my $n = { a => 1 };\n$n->{me} = bless $n, 'Node';\nmy $m = $n->{me}{me};\n$m;\n";
+    assert_eq!(shown(src, "$m", "$m;"), "HashRef|Node|…");
+}
+
+/// A list assignment stores past its right side, as any other does: what the
+/// right side reads is there from before, and a reference it stores holds the
+/// store.
+#[test]
+fn a_list_assignment_stores_past_its_right_side() {
+    let src = "my $h = { b => 'x' };\n($h->{b}, $h->{c}) = map { my $q = $h->{b}; $q; } 1, 2;\n1;\n";
+    assert_eq!(shown(src, "$q", "$q;"), "String");
+    let src = "my $h = { b => 'x' };\n($h->{c}, $h->{b}) = (1, do { my $q = $h->{b}; $q; });\n1;\n";
+    assert_eq!(shown(src, "$q", "$q;"), "String");
+    let src = "my $n = { a => 1 };\n($n->{t}, my $x) = ($n, 1);\nmy $m = $n->{t}{t}{a};\n$m;\n";
+    assert_eq!(shown(src, "$m", "$m;"), "Numeric|…");
+}

@@ -1079,7 +1079,8 @@ impl<'a> Builder<'a> {
 
     /// The outermost part write or edit through `name` that `node` is
     /// evaluated for: one inside another runs before both store. Code a
-    /// callable around `node` holds runs when called, past the store.
+    /// callable around `node` holds runs when called, past the store, and a
+    /// sub handed `node` runs before it.
     fn part_write_around(&self, node: Node<'a>, name: &str) -> Option<Span> {
         let around = self.part_writes_around(node);
         let mut at = around.as_ref();
@@ -1101,22 +1102,33 @@ impl<'a> Builder<'a> {
         let stops = |up: crate::cst::SyntaxNode<'_, 'a>| crate::cst::is_callable_boundary(up.kind_of());
         self.written_around.from(self.syntax.lift(node)?, stops, |below, outer| {
             let Some(up) = below.up().filter(|up| !stops(*up)).map(|up| up.ts()) else { return None };
-            let outer = outer.flatten();
+            // A sub reads what it is handed while it runs, and it runs before
+            // a store around its call. A builtin hands it on (`bless $n, 'C'`).
+            let runs_a_sub = crate::cst::ARGUMENT_TAKERS.iter().any(|k| up.is(*k))
+                && (matches!(up.kind_of(), Kind::MethodCallExpression | Kind::CoderefCallExpression)
+                    || !self.builtin_call_name(up).is_some_and(|name| crate::model::builtins::is_builtin(&name)));
+            let outer = outer.flatten().filter(|_| !runs_a_sub);
             let below = below.ts();
-            let written = match up.is(Kind::AssignmentExpression) {
-                true if up.field(Field::Right) == Some(below) => up.field(Field::Left).map(crate::cst::localized_target).filter(|l| part(*l)),
-                true => None,
-                false => self.first_handed(up).filter(|(_, name)| crate::model::builtins::modifies_its_array_argument(name)).map(|(first, _)| first),
-            };
-            let Some(name) = written.and_then(|l| self.read_root(l)).and_then(|r| self.root_name(r)) else { return outer };
-            let mut known = outer.as_ref();
-            while let Some(w) = known {
-                if w.name == name {
-                    return outer;
+            let written: Vec<Node<'a>> = match up.is(Kind::AssignmentExpression) {
+                true if up.field(Field::Right) == Some(below) => {
+                    let left = up.field(Field::Left);
+                    let targets = left.map(|l| if crate::cst::is_list_literal(l) { crate::cst::list_elements(l) } else { vec![l] });
+                    targets.into_iter().flatten().map(crate::cst::localized_target).filter(|l| part(*l)).collect()
                 }
-                known = w.outer.as_ref();
-            }
-            Some(std::rc::Rc::new(PartWrite { name, span: node_to_span(up), outer }))
+                true => Vec::new(),
+                false => self.first_handed(up).filter(|(_, name)| crate::model::builtins::modifies_its_array_argument(name)).map(|(first, _)| first).into_iter().collect(),
+            };
+            let names = written.into_iter().filter_map(|l| self.read_root(l)).filter_map(|r| self.root_name(r));
+            names.fold(outer, |outer, name| {
+                let mut known = outer.as_ref();
+                while let Some(w) = known {
+                    if w.name == name {
+                        return outer;
+                    }
+                    known = w.outer.as_ref();
+                }
+                Some(std::rc::Rc::new(PartWrite { name, span: node_to_span(up), outer }))
+            })
         })
     }
 
