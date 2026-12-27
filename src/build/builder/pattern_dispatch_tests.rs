@@ -354,7 +354,7 @@ impl FrameworkPlugin for QueuePlugin {
             return vec![];
         };
         vec![EmitAction::DispatchCall {
-            name,
+            name: name.into(),
             dispatcher: "enqueue_thing".into(),
             owner: crate::model::file_analysis::HandlerOwner::Class("Widget::Queue".into()),
             span: task.span,

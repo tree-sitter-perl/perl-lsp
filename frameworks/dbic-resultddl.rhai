@@ -66,7 +66,7 @@ fn patterns() {
 `,
             bind_args: #{ of: "args", names: #{ name: #{ from_start: 0 } } },
             projections: #{
-                name: ["str"],
+                name: ["strs"],
             },
             expect: [
                 #{ src: "col text => text;", matches: 1, captures: #{ name: "text" } },
@@ -83,12 +83,14 @@ fn patterns() {
 
 fn on_match(pattern, m) {
     let out = [];
-    let verb = m.captures.verb.text;
     let name_cap = m.captures.name;
     if name_cap == () { return out; }
+    for name in name_cap.strs { out += accessor(m.captures.verb.text, name_cap, name); }
+    out
+}
 
-    let name = name_cap.str;
-    if name == () { return out; }   // dynamic name — can't synthesize
+fn accessor(verb, name_cap, name) {
+    let out = [];
 
     // Columns read as fields of the row (the table's structure);
     // relationships read as methods. The distinction only affects the

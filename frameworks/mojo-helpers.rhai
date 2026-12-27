@@ -86,7 +86,7 @@ fn patterns() {
 `,
             bind_args: #{ of: "args", names: #{ name: #{ from_start: 0 }, callback: #{ from_start: 1 } } },
             projections: #{
-                name: ["str", "strs"],
+                name: ["strs"],
                 callback: ["sub_params"],
             },
             expect: [
@@ -113,24 +113,13 @@ fn on_match(pattern, m) {
     // literal list, and `strs` carries every candidate — this
     // is what discovers DefaultHelpers' own registrations from source,
     // with no hardcoded helper list anywhere.
-    let names = name_cap.strs;
-    if names == () { names = []; }
-    if names.len() == 0 {
-        let single = name_cap.str;
-        if single == () { return out; }
-        names = [single];
-    }
-
     // `$app->helper(NAME => sub { my ($c, @rest) = @_; ... })` — the
     // helper's first positional is the Mojolicious controller. Flag
     // it so sig help / hover / outline don't show `$c` at call sites.
     let params = as_invocant_params(cb.sub_params);
     let name_span = name_cap.span;
 
-    for name in names {
-        // Unfolded dynamics (`$_` that didn't fold, interpolations)
-        // are honest misses, not helpers named "$_".
-        if name.contains("$") { continue; }
+    for name in name_cap.strs {
         out += helper_emissions(m, name, params, name_span, cb);
     }
     return out;

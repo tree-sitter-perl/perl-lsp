@@ -8,7 +8,7 @@ use std::sync::Arc;
 use tree_sitter::{Node, Point, Tree};
 
 pub(super) use crate::cst::{Field, Kind, NodeExt};
-use crate::cst::{fq_tail_span, node_to_span};
+use crate::cst::{fq_tail_span, node_to_span, Choices, KnownText};
 use crate::model::file_analysis::*;
 use crate::model::witnesses::{RefIdx, ScalarUse, StatedType};
 

@@ -2,9 +2,9 @@ PLUGIN_API 2
 
 pub struct ArgInfo {
 pub text: String,
-pub string_value: Option<String>,
+pub string_value: Option<KnownText>,
 #[serde(default)]
-pub string_values: Vec<String>,
+pub string_values: Vec<KnownText>,
 pub span: Span,
 #[serde(default)]
 pub content_span: Option<Span>,
@@ -19,10 +19,10 @@ pub ref_sub_name: Option<String>,
 }
 
 pub enum ValueShape {
-Str(String),
+Str(KnownText),
 Num(String),
-HashPairs(Vec<(String, String)>),
-ArrayItems(Vec<String>),
+HashPairs(Vec<(KnownText, KnownText)>),
+ArrayItems(Vec<KnownText>),
 Other(String),
 }
 
@@ -277,9 +277,9 @@ pub struct CaptureData {
 pub text: String,
 pub span: Span,
 #[serde(rename = "str", default)]
-pub string_value: Option<String>,
+pub string_value: Option<KnownText>,
 #[serde(rename = "strs", default)]
-pub string_values: Vec<String>,
+pub string_values: Vec<KnownText>,
 #[serde(default)]
 pub content_span: Option<Span>,
 #[serde(rename = "shape", default)]
@@ -287,7 +287,7 @@ pub value_shape: Option<ValueShape>,
 #[serde(default)]
 pub sub_params: Vec<EmittedParam>,
 #[serde(default)]
-pub list: Vec<(String, Span)>,
+pub list: Vec<(KnownText, Span)>,
 #[serde(default)]
 pub is_package_receiver: Option<bool>,
 #[serde(default)]
@@ -425,7 +425,7 @@ pub namespace: Option<String>,
 
 pub struct ConstraintParam {
 #[serde(default)]
-pub string: Option<String>,
+pub string: Option<KnownText>,
 #[serde(default)]
 pub ty: Option<InferredType>,
 }

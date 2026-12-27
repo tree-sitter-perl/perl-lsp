@@ -188,10 +188,8 @@ pub struct FileAnalysis {
     /// `local/lib/perl5`. Stored unresolved because the analysis must stay
     /// location-independent to ride the cache; relative entries resolve
     /// against the workspace root and the file's own directory at query
-    /// time, and an entry that names no directory (an interpolated
-    /// `"$FindBin::Bin/../lib"`) drops out THERE. Nothing is filtered here:
-    /// a text test for "looks interpolated" would be a guess, while
-    /// "resolves to a real directory" is the question that actually matters.
+    /// time, and an entry that names no directory drops out there. A root
+    /// only a run can spell (`"$FindBin::Bin/../lib"`) is not here.
     #[serde(default)]
     pub lib_roots: Vec<String>,
 
