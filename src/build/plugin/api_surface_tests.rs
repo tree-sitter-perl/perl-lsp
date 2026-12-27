@@ -391,6 +391,22 @@ fn every_bundled_plugin_loads() {
     }
 }
 
+/// The corpus's own plugins read whole too. A refused one shows up as
+/// thousands of false warnings in the next measurement.
+#[test]
+fn every_house_plugin_loads() {
+    let engine = std::sync::Arc::new(super::rhai_host::make_engine());
+    for src in [
+        include_str!("../../../corpus/house/Conch/db-helpers.rhai"),
+        include_str!("../../../corpus/house/FHEM/fhem-globals.rhai"),
+        include_str!("../../../corpus/house/openfoodfacts/productopener-config.rhai"),
+    ] {
+        if let Err(why) = super::rhai_host::RhaiPlugin::from_source(src, engine.clone()) {
+            panic!("{why}");
+        }
+    }
+}
+
 #[test]
 fn a_capture_the_query_lacks_refuses_the_plugin() {
     let pattern = |rest: &str| {
