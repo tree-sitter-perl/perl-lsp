@@ -39,6 +39,10 @@ fn id() { "data-printer" }
 fn api() { 2 }
 fn language() { "perl" }
 
+fn checks() {
+    [ #{ name: "ddp-debug-left" } ]
+}
+
 // ---- Debug-left-in lint (pluggable diagnostics via patterns)
 //
 // A `p $x` / `np(...)` call is a DEV-time inspection aid; one left in

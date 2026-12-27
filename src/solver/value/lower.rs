@@ -108,29 +108,34 @@ impl<K: Kinds> KTerm<K> {
     /// shared list once within one closed value, and again in each other
     /// value or term that holds it (an over-count, never an under-count).
     pub fn nodes(&self) -> u64 {
-        self.nodes_by(&|_| 1)
+        self.count(&|_| 1, &|t| {
+            let mut n = 0u64;
+            t.any_node(&mut |_| {
+                n += 1;
+                false
+            });
+            n
+        })
     }
 
-    /// `nodes`, an unknown `x` counted as the `of(x)` nodes it stands for.
-    pub fn nodes_by(&self, of: &dyn Fn(u32) -> u64) -> u64 {
+    /// Type nodes the term is written out, a shared list wherever it stands:
+    /// an unknown `x` is the `of(x)` nodes it stands for.
+    pub fn printed_by(&self, of: &dyn Fn(u32) -> u64) -> u64 {
+        self.count(of, &|t| printed_size(t) as u64)
+    }
+
+    fn count(&self, of: &dyn Fn(u32) -> u64, value: &dyn Fn(&Value<K>) -> u64) -> u64 {
         match self {
-            KTerm::Value(t) => {
-                let mut n = 0u64;
-                t.any_node(&mut |_| {
-                    n += 1;
-                    false
-                });
-                n
-            }
+            KTerm::Value(t) => value(t),
             KTerm::Const(_) => 1,
             KTerm::X(x) => of(*x),
-            KTerm::Read(b, _) => 1 + b.nodes_by(of),
-            KTerm::Join(ts) => 1 + ts.iter().map(|t| t.nodes_by(of)).fold(0, u64::saturating_add),
+            KTerm::Read(b, _) => 1 + b.count(of, value),
+            KTerm::Join(ts) => 1 + ts.iter().map(|t| t.count(of, value)).fold(0, u64::saturating_add),
             KTerm::Hash { keys, rest, .. } => {
-                1 + keys.iter().map(|(_, t)| t.nodes_by(of)).fold(0, u64::saturating_add) + rest.as_ref().map_or(0, |r| r.0.nodes_by(of) + r.1.nodes_by(of))
+                1 + keys.iter().map(|(_, t)| t.count(of, value)).fold(0, u64::saturating_add) + rest.as_ref().map_or(0, |r| r.0.count(of, value) + r.1.count(of, value))
             }
-            KTerm::Seq { slots, .. } => 1 + slots.iter().map(|t| t.nodes_by(of)).fold(0, u64::saturating_add),
-            KTerm::Extend(b, _, v) | KTerm::When(b, _, v) => 1 + b.nodes_by(of) + v.nodes_by(of),
+            KTerm::Seq { slots, .. } => 1 + slots.iter().map(|t| t.count(of, value)).fold(0, u64::saturating_add),
+            KTerm::Extend(b, _, v) | KTerm::When(b, _, v) => 1 + b.count(of, value) + v.count(of, value),
         }
     }
 }
@@ -816,7 +821,7 @@ impl<'s, K: Kinds> Lower<'s, K> {
     }
 }
 
-/// Nodes `t` prints as a tree in the solver's spelling (`Ty::size`): heads,
+/// Nodes `t` prints as a tree in the solver's spelling: heads,
 /// slots and back-references, a shared list counted wherever it stands. A
 /// list is sized once, however many values hold it (`Shared::printed`).
 pub fn printed_size<K: Kinds>(t: &Value<K>) -> usize {
@@ -971,6 +976,6 @@ pub fn opaque_text<K: Kinds>(t: &Value<K>) -> Option<String> {
     if let Value::Pending { pass } = t {
         return Some(format!("{{\"Pending\":{{\"pass\":{pass}}}}}"));
     }
-    serde_json::to_value(t).ok().and_then(|v| ty::expand_shared(&v).ok()).map(|v| v.to_string())
+    serde_json::to_value(t).ok().and_then(|v| ty::expand_shared(&v)).map(|v| v.to_string())
 }
 

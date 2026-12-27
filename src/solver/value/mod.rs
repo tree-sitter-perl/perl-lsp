@@ -20,6 +20,9 @@ pub trait Kinds: Serialize + Clone + std::fmt::Debug + PartialEq + Eq + std::has
 
     type Site: Clone + Copy + std::fmt::Debug + PartialEq + Eq + std::hash::Hash + PartialOrd + Ord + Serialize + for<'de> Deserialize<'de> + Send + Sync + 'static;
 
+    /// A site a value holds beside no file: only the file it is in reads it.
+    type LocalSite: Clone + Copy + std::fmt::Debug + PartialEq + Eq + std::hash::Hash + PartialOrd + Ord + Serialize + for<'de> Deserialize<'de> + Send + Sync + 'static;
+
     /// What opens a [`questions::stated::Stated`]: a value of it can be made
     /// only where the engine's bag is kept, so the compiler refuses every
     /// other opener.
@@ -305,9 +308,10 @@ pub enum Value<K: Kinds> {
     /// witness-bag attachment whose type IS the callable's return
     /// when invoked. Two shapes populate it:
     ///
-    ///   - Anonymous-sub literals (`sub { ... }`) → the anon sub's
-    ///     `Symbol(sub_id)`, whose return arms the bag folds like any
-    ///     named sub's.
+    ///   - Anonymous-sub literals (`sub { ... }`) → `HeldSub`, the
+    ///     anon sub's symbol with the file it is a symbol of. That
+    ///     file's bag folds its return arms like any named sub's; any
+    ///     other has no answer for it.
     ///   - Named-sub references (`\&foo`, `\&Foo::bar`) →
     ///     `Member { package, name }`. Same attachment the
     ///     bag's existing edge-chase uses for method dispatch —
@@ -437,7 +441,7 @@ pub enum Value<K: Kinds> {
     /// The string `ref`/`reftype`/`blessed` returns: it names what its
     /// operand held at `site`. Asked of a variable (`subject`), comparing
     /// it to a literal is a guard on that variable
-    /// (`docs/adr/flow-narrowing.md`). `of` is the operand's value, for a
+    /// (`docs/adr/flow-narrowing.md`). `of` is where the operand is, for a
     /// function whose string can name a class; the registry lowers it into
     /// `names`, the class the string spells. A `String` to
     /// every other consumer; it means nothing outside the sub that computed
@@ -445,9 +449,9 @@ pub enum Value<K: Kinds> {
     /// variant-index stability (bump `EXTRACT_VERSION`).
     RefTagOf {
         subject: Option<String>,
-        site: K::Site,
+        site: K::LocalSite,
         via: RefTagFn,
-        of: Option<K::Attachment>,
+        of: Option<K::LocalSite>,
         /// The class the string spells, as a class value: its class marks
         /// ride along, so `(ref $self)->new` builds on the class the call
         /// was made on, `Self` included.
@@ -622,10 +626,8 @@ pub enum ParametricType<K: Kinds> {
     /// plain class uses. `args` ride along un-consumed (each is a
     /// `ClassName(canonical spelling)` leaf or a nested `Instance`):
     /// they are the substitution witness instantiation-aware typing
-    /// consumes; nothing here interprets them. `exact_spelling()`
-    /// reconstructs the canonical full spelling (`Box<Widget>`) —
-    /// presentation, and the per-spec dispatch key when a
-    /// specialization class by that exact spelling exists.
+    /// consumes, and what finds a specialization
+    /// (`Value::dispatch_ladder`); nothing here interprets them.
     ///
     /// Kept AFTER `ResultSet` for bincode variant-index stability
     /// (bump `EXTRACT_VERSION`).

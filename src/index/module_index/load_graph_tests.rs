@@ -137,7 +137,7 @@ fn an_edited_file_loads_what_its_buffer_says() {
 /// parts, and an edit that loads nothing new rebuilds nothing.
 #[test]
 fn held_files_drop_the_graph_when_a_load_changes() {
-    let held = HeldFiles::new();
+    let held = HeldFiles::new(Arc::new(crate::index::module_index::ResolveQueue::new(false)));
     let put = |p: &str, s: &str| held.insert(Arc::new(CachedModule::new(file(p), Arc::new(parsed(s)))), FileRole::Workspace);
     let read = || held.graph(|_| true, &LoadRoots::default());
     put("/p/a.pl", "1;");

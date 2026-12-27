@@ -206,3 +206,55 @@ my $get = E->new->get(1);
     assert_eq!(set_if, open(InferredType::String));
     assert_eq!(get, open(InferredType::ArrayRef));
 }
+
+/// What sub `f` of `src` returns, asked for no call, as it is shown.
+fn returned(src: &str) -> String {
+    let tree = crate::build::builder::create_parser().parse(src, None).expect("parse");
+    let fa = crate::build::builder::build(&tree, src.as_bytes());
+    let t = fa.sub_return_type_at_arity_ctx("f", crate::model::witnesses::ArgCount::NoCall, None).expect("a type");
+    fa.render_type(&t)
+}
+
+/// Each call passes the hash the calls before it wrote, none of them solved
+/// yet. Walked once for each hash it may be passed, `f` had no end of walks
+/// at four lines.
+#[test]
+fn calls_on_a_hash_their_own_answers_are_written_to_share_one_walk() {
+    let src = "package R;
+sub f {
+    my ($h, $c) = @_;
+    $h = { k => 1 } unless $h;
+    $h->{k} = { a => f($h, 0) } if $c == 0;
+    $h->{k} = { b => f($h, 1) } if $c == 1;
+    $h->{k} = { c => f($h, 2) } if $c == 2;
+    $h->{k} = { d => f($h, 3) } if $c == 3;
+    return $h->{k};
+}
+1;
+";
+    assert_eq!(returned(src), "Numeric|{ a: Hopefully<f()>, b: Hopefully<f()>, c: Hopefully<f()>, d: Hopefully<f()>, … }|…");
+}
+
+/// `g` is not being walked when `f` calls it, but each of its walks comes
+/// back to `f`: it is part of the recursion, and what each call passes reaches
+/// the answer.
+#[test]
+fn calls_of_another_sub_of_the_recursion_share_one_walk_of_it() {
+    let src = "package R;
+sub f {
+    my ($h, $c) = @_;
+    $h = { k => 1 } unless $h;
+    $h->{k} = g($h->{k}, 's') if $c == 0;
+    $h->{k} = g($h->{k}, [2]) if $c == 1;
+    $h->{k} = g($h->{k}, 3) if $c == 2;
+    return $h->{k};
+}
+sub g {
+    my ($x, $n) = @_;
+    return $n if $x;
+    return f($x, 1);
+}
+1;
+";
+    assert_eq!(returned(src), "Numeric|String|Sequence<Numeric|…, unknown…>|…");
+}

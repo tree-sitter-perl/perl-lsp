@@ -47,7 +47,6 @@ pub use crate::solver::value::lower::{opaque_text, printed_size, Const as Solver
 pub type KTerm = crate::solver::value::lower::KTerm<EngineKinds>;
 pub type Keyer<'a> = crate::solver::value::lower::Keyer<'a, EngineKinds>;
 pub type Lower<'s> = crate::solver::value::lower::Lower<'s, EngineKinds>;
-pub type DefNameOf<'a> = crate::solver::value::readback::DefNameOf<'a, EngineKinds>;
 pub use recursion::{asked_unsolved_at, close_pass, close_passes, pass_begins, pass_ends, pass_opaque, DeclSite, DefName, Naming, RecName, Recursion};
 pub use top::Top;
 pub use types::*;
@@ -94,6 +93,8 @@ pub use invocants::DispatchTarget;
 mod hover;
 mod ignores;
 pub use ignores::*;
+mod prototypes;
+pub use prototypes::*;
 mod type_hints;
 pub use type_hints::ReturnRelation;
 pub(crate) use hover::markdown_prose;
@@ -136,6 +137,9 @@ pub struct FileAnalysis {
     /// The file's `perl-lsp: ignore(...)` comments, in source order.
     #[serde(default)]
     pub ignores: Vec<IgnoreComment>,
+    /// What the file says of prototypes and which it was read with.
+    #[serde(default)]
+    pub prototypes: PrototypeFacts,
     pub imports: ImportTable,
 
     /// The namespace lane: which namespace is in force over each range of
@@ -674,6 +678,7 @@ pub struct FileAnalysisParts {
     pub fold_ranges: Vec<FoldRange>,
     pub unreadable: Vec<Span>,
     pub ignores: Vec<IgnoreComment>,
+    pub prototypes: PrototypeFacts,
     pub imports: ImportTable,
     pub packages: PackageTable,
     pub pack: PackFacts,

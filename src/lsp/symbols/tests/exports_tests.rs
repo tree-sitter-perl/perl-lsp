@@ -59,6 +59,33 @@ fn types_standard_all_flag_suppresses_diagnostic() {
     );
 }
 
+/// A `-tag` and a `:tag` bring the same part of a type library, and `+X` the
+/// constraint with its companions; what they leave out is still reported.
+#[test]
+fn a_type_library_tag_brings_its_part() {
+    for (list, missing) in [
+        ("-types", vec!["is_Int"]),
+        ("qw(-types)", vec!["is_Int"]),
+        ("qw(:types)", vec!["is_Int"]),
+        ("qw(-types is_Int)", vec![]),
+        ("qw(+Int)", vec!["ArrayRef"]),
+        ("qw(-is)", vec!["ArrayRef", "Int"]),
+        ("qw(-lexical Int)", vec!["ArrayRef", "is_Int"]),
+    ] {
+        let source = format!("use Types::Standard {list};\nmy $x = ArrayRef [Int()];\nis_Int(1);\n");
+        let analysis = parse_analysis(&source);
+        let module_index = crate::index::module_index::ModuleIndex::new_for_test();
+        // Installed, so a name it doesn't bring is known to be missing.
+        module_index.insert_cache("Types::Standard", Some(super::chain_tests::cached_under("Types::Standard", "package Types::Standard;\n1;\n")));
+        let reported: Vec<String> = collect_diagnostics(&analysis, &module_index, Default::default())
+            .into_iter()
+            .filter(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == "unresolved-function"))
+            .map(|d| d.message.split('\'').nth(1).unwrap_or_default().to_string())
+            .collect();
+        assert_eq!(reported, missing, "{list}");
+    }
+}
+
 /// Types::Common::String and Types::Common::Numeric vocabularies are similarly
 /// suppressed when explicitly imported.
 #[test]

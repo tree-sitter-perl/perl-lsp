@@ -731,6 +731,36 @@ pub enum ListValues {
     Any,
 }
 
+/// The lengths a test of a list's length lets through (`@_ == 1`,
+/// `unless (@rest > 2)`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+pub enum Lengths {
+    AtMost(u32),
+    AtLeast(u32),
+    Exactly(u32),
+    Except(u32),
+}
+
+impl Lengths {
+    /// The length it compares with.
+    pub fn bound(self) -> u32 {
+        match self {
+            Lengths::AtMost(n) | Lengths::AtLeast(n) | Lengths::Exactly(n) | Lengths::Except(n) => n,
+        }
+    }
+
+    /// Whether a list of `fixed` values passes, or, where `open`, one of
+    /// that many or more.
+    pub fn may_admit(self, fixed: u32, open: bool) -> bool {
+        match self {
+            Lengths::AtMost(n) => fixed <= n,
+            Lengths::AtLeast(n) => open || fixed >= n,
+            Lengths::Exactly(n) => fixed == n || open && fixed < n,
+            Lengths::Except(n) => open || fixed != n,
+        }
+    }
+}
+
 pub use crate::solver::graph::EntryGives;
 
 impl<K: Kinds> Value<K> {
@@ -1054,9 +1084,13 @@ impl<K: Kinds> Value<K> {
     /// Absence is its own fact beside every other (`docs/adr/order-free-solver.md`
     /// §The lattice): the mark goes outermost, over an open value, an undef
     /// one and `Unknown` alike, so neither `…` nor `Optional` swallows it.
+    ///
+    /// Over `Never` it is a value missing in every case, which reads as
+    /// undef: a test that failed drops each value it passes on, and nothing
+    /// was there for it to drop.
     pub fn hoped(t: Value<K>) -> Value<K> {
         match t {
-            Value::Never | Value::Hopefully(_) => t,
+            Value::Hopefully(_) => t,
             t => Value::Hopefully(Box::new(t)),
         }
     }
@@ -1266,10 +1300,16 @@ impl<K: Kinds> Value<K> {
     /// others named and the string open (`Fixed|…`), as an open value does:
     /// one more arm never takes a name away. An operand with no value makes
     /// none.
-    pub fn ref_tag(&self, via: RefTagFn, site: K::Site, subject: Option<String>, order: &dyn TypeOrder) -> Value<K> {
+    pub fn ref_tag(&self, via: RefTagFn, site: K::LocalSite, subject: Option<String>, order: &dyn TypeOrder) -> Value<K> {
         if matches!(self, Value::Never) {
             return self.clone();
         }
+        Value::RefTagOf { subject, site, via, of: None, names: self.classes_named(order).map(Box::new) }
+    }
+
+    /// The classes the string `ref` gives of this value spells, as a class
+    /// value ([`Value::ref_tag`]).
+    pub fn classes_named(&self, order: &dyn TypeOrder) -> Option<Value<K>> {
         let value = self.top_where_unsolved(order);
         let arms = value.receiver_arms();
         let spelled: Vec<Value<K>> = arms
@@ -1282,11 +1322,10 @@ impl<K: Kinds> Value<K> {
             })
             .collect();
         let unnamed = spelled.len() < arms.len();
-        let names = join_all(&spelled, order).map(|named| match unnamed || value.receiver_is_open() {
+        join_all(&spelled, order).map(|named| match unnamed || value.receiver_is_open() {
             true => join(&named, &Value::Unknown, order),
             false => named,
-        });
-        Value::RefTagOf { subject, site, via, of: None, names: names.map(Box::new) }
+        })
     }
 
     pub fn new_object(self) -> Option<Value<K>> {
@@ -1409,17 +1448,6 @@ impl<K: Kinds> Value<K> {
                     let mut a = a.clone();
                     f(&mut a);
                     Some(Value::CodeRef { return_edge: Some(a) })
-                }
-                Value::RefTagOf { subject, site, via, of: Some(a), names } => {
-                    let mut a = a.clone();
-                    f(&mut a);
-                    Some(Value::RefTagOf {
-                        subject: subject.clone(),
-                        site: *site,
-                        via: *via,
-                        of: Some(a),
-                        names: names.clone(),
-                    })
                 }
                 _ => None,
             },

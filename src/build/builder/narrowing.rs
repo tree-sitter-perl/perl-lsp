@@ -200,6 +200,23 @@ impl NarrowOp {
         }
     }
 
+    /// Whether an undef subject comes out as the op says.
+    fn holds_of_undef(&self) -> bool {
+        match self {
+            NarrowOp::To(ty) => ty.may_be_undef(),
+            NarrowOp::Refuses { .. } => true,
+            NarrowOp::Exactly(_)
+            | NarrowOp::Defined { .. }
+            | NarrowOp::ImpliesDefined { .. }
+            | NarrowOp::TagEq(_)
+            | NarrowOp::Constrained { .. }
+            | NarrowOp::Admits { .. }
+            | NarrowOp::Refers { .. }
+            | NarrowOp::Exists
+            | NarrowOp::Every { .. } => false,
+        }
+    }
+
     /// Whether the op states its subject's type outright, whatever the
     /// subject held when it was read.
     fn states_a_type(&self) -> bool {
@@ -315,6 +332,9 @@ pub(super) struct HeldTest<'a> {
     /// The test read the values of a list, not only what holds them: a value
     /// added since was never tested.
     of_values: bool,
+    /// The outcome is one an undef subject gives (`!$x`): a use since that
+    /// makes a container of an undef leaves a value never tested.
+    of_undef: bool,
 }
 
 /// A construct that may run what is in it again: a loop, or a body of code
@@ -658,7 +678,7 @@ fn held_by<'a>(mut facts: Vec<Proven<'a>>, held: &HeldTest<'a>) -> Vec<Proven<'a
     facts.retain(|f| matches!(f.subject, NarrowSubject::Place { .. }));
     for f in &mut facts {
         f.since.push(held.until_read);
-        f.held = Some(held.clone());
+        f.held = Some(HeldTest { of_undef: f.op.holds_of_undef(), ..held.clone() });
     }
     facts
 }
@@ -1185,7 +1205,7 @@ impl<'a> Builder<'a> {
         let end_of_write = statement.end_position();
         let start = Point { row: end_of_write.row, column: end_of_write.column + 1 };
         let holder = Place::variable(self.binding_key_here(&name, read.start_position()));
-        Some((test, HeldTest { read, holder, of_values: crate::cst::is_grep(test), until_read: Span { start, end } }))
+        Some((test, HeldTest { read, holder, of_values: crate::cst::is_grep(test), of_undef: false, until_read: Span { start, end } }))
     }
 
     /// The loops and bodies around `node`, innermost first.
@@ -1306,30 +1326,74 @@ impl<'a> Builder<'a> {
     /// was kept, that is the subject as it stands where the outcome is read:
     /// what was learnt or written into it since the test is in it.
     fn with_subject_read(&mut self, mut proven: Proven<'a>) -> Proven<'a> {
-        use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
         let Some(tested) = proven.op.subject_read_mut() else { return proven };
         let (Some(held), NarrowSubject::Place { place, .. }) = (&proven.held, &proven.subject) else {
             self.emit_expr_witness(proven.read);
             return proven;
         };
-        // The subject has no token there: its own is the test's operand, on
-        // to the read.
-        *tested = Span { start: tested.start, end: held.read.end_position() };
-        let (attachment, at) = (WitnessAttachment::Expr(*tested), held.read.start_position());
-        if !self.has_expression_witness(*tested) {
-            let before = self.runs_before(held.read).map(WitnessPayload::EvaluatedBefore);
-            let value = WitnessPayload::Edge(WitnessAttachment::Place(Box::new(place.clone())));
-            let after = WitnessPayload::EvaluatedAfter(Span { start: tested.start, end: at });
-            for payload in [value, after].into_iter().chain(before) {
-                self.push_witness(Witness {
-                    attachment: attachment.clone(),
-                    source: WitnessSource::Builder("held_test".into()),
-                    payload,
-                    span: Span { start: at, end: at },
-                });
-            }
-        }
+        *tested = self.read_again(proven.read, &Place::variable(place.root.clone()), held.read);
         proven
+    }
+
+    /// `node`, `root` or a part of it, as it stands at `at`, further on: the
+    /// `Expr` that value is witnessed on. It has no token there, so its span
+    /// is from past `node` to past `at`, which each part has for its own.
+    fn read_again(&mut self, node: Node<'a>, root: &Place, at: Node<'a>) -> Span {
+        use crate::model::witnesses::{ProjectionStep, WitnessAttachment, WitnessPayload};
+        let past = |p: Point| Span { start: p, end: at.end_position() };
+        let span = past(node.end_position());
+        if self.has_read_again(span) {
+            return span;
+        }
+        let whole = WitnessPayload::Edge(WitnessAttachment::Place(Box::new(root.clone())));
+        // The step a part is read by is the one its own token has.
+        let step = match node.kind_of() {
+            Kind::HashElementExpression | Kind::ArrayElementExpression => match self.expr_payload(node) {
+                Some(WitnessPayload::Projected { step, .. }) => Some(step),
+                _ => return span,
+            },
+            _ => None,
+        };
+        let payload = match (step, crate::cst::element_deref_base(node)) {
+            (None, _) => whole,
+            // `$h{k}`, `$l[0]`: the variable is the container itself.
+            (Some(step), None) => WitnessPayload::Projected { base: WitnessAttachment::Place(Box::new(root.clone())), step },
+            (Some(step), Some(base)) => {
+                let mut of = self.read_again(base, root, at);
+                if self.names_symbolically(base) {
+                    // The container a string names stands before the subscript.
+                    let named = past(Point { column: of.start.column + 1, ..of.start });
+                    self.push_read_again(named, WitnessPayload::Projected { base: WitnessAttachment::Expr(of), step: ProjectionStep::Named }, at);
+                    of = named;
+                }
+                WitnessPayload::Projected { base: WitnessAttachment::Expr(of), step }
+            }
+        };
+        self.push_read_again(span, payload, at);
+        span
+    }
+
+    fn has_read_again(&self, span: Span) -> bool {
+        !self.bag.for_attachment(&crate::model::witnesses::WitnessAttachment::Expr(span)).is_empty()
+    }
+
+    /// `value` as `Expr(span)`, read at `at` rather than where the span starts.
+    fn push_read_again(&mut self, span: Span, value: crate::model::witnesses::WitnessPayload, at: Node<'a>) {
+        use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        if self.has_read_again(span) {
+            return;
+        }
+        let before = self.runs_before(at).map(WitnessPayload::EvaluatedBefore);
+        let at = at.start_position();
+        let after = WitnessPayload::EvaluatedAfter(Span { start: span.start, end: at });
+        for payload in [value, after].into_iter().chain(before) {
+            self.push_witness(Witness {
+                attachment: WitnessAttachment::Expr(span),
+                source: WitnessSource::Builder("held_test".into()),
+                payload,
+                span: Span { start: at, end: at },
+            });
+        }
     }
 
     /// What a test proves on the path through the construct at `of` on which
@@ -1901,6 +1965,7 @@ impl<'a> Builder<'a> {
         };
         self.rebinds = self.rebind_index();
         self.value_writes = self.value_write_index(&pending);
+        self.filled_undefs = self.filled_undef_index(&pending);
         let paths = self.paths();
         let mut facts = Vec::new();
         // A use's meet is idempotent: one inside a region a like use of the
@@ -1994,17 +2059,39 @@ impl<'a> Builder<'a> {
         kept(&self.rebinds, &held.holder)
             && (!held.read.is(Kind::Array) || kept(&self.value_writes, &held.holder))
             && (!held.of_values || kept(&self.value_writes, &root))
+            && (!held.of_undef || kept(&self.filled_undefs, place))
+    }
+
+    /// Every use among `pending` that makes a container of an undef, as a
+    /// write of its subject; none where no held test asks (`HeldTest::of_undef`).
+    fn filled_undef_index(&self, pending: &[PendingNarrow<'a>]) -> PlaceDisturbanceIndex {
+        use crate::model::witnesses::{UndefAtUse, Use, UseNeeds};
+        let mut idx = PlaceDisturbanceIndex::default();
+        if self.held_tests(pending).any(|h| h.of_undef) {
+            for pn in pending {
+                if let (NarrowSubject::Place { place, .. }, RegionFact::Use { needs: Use::Ref(UseNeeds { undef: UndefAtUse::Vivifies, .. }), from }) = (&pn.subject, &pn.fact) {
+                    idx.add(*from, Access::Write, place.clone());
+                }
+            }
+        }
+        idx.seal();
+        idx
+    }
+
+    /// The held tests a fact of this file rests on.
+    fn held_tests<'s>(&'s self, pending: &'s [PendingNarrow<'a>]) -> impl Iterator<Item = &'s HeldTest<'a>> {
+        let of_regions = pending.iter().filter_map(|pn| match &pn.fact {
+            RegionFact::Guard { held, .. } => held.as_ref(),
+            RegionFact::Use { .. } => None,
+        });
+        of_regions.chain(self.untaken_proofs.iter().filter_map(|p| p.held.as_ref()))
     }
 
     /// Every write into a part of a variable, by the variable, where a held
     /// test of a list among `pending` asks for them.
     fn value_write_index(&self, pending: &[PendingNarrow<'a>]) -> PlaceDisturbanceIndex {
         let mut idx = PlaceDisturbanceIndex::default();
-        let held = pending.iter().filter_map(|pn| match &pn.fact {
-            RegionFact::Guard { held, .. } => held.as_ref(),
-            RegionFact::Use { .. } => None,
-        });
-        if held.chain(self.untaken_proofs.iter().filter_map(|p| p.held.as_ref())).any(|h| h.of_values) {
+        if self.held_tests(pending).any(|h| h.of_values) {
             for w in &self.key_writes {
                 idx.add(w.span.start, Access::Write, Place::variable(self.binding_of(&w.var_text, w.span.start, w.scope).0));
             }
