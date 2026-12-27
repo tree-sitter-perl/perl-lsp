@@ -626,6 +626,9 @@ struct Builder<'a> {
     /// Whether a condition coming out so says anything of a value it tests
     /// (`Builder::says`), by its node.
     conds_say: std::cell::RefCell<std::collections::HashMap<(usize, bool), bool>>,
+    /// The one string a condition coming out so tests, and the texts it
+    /// leaves (`Builder::one_text`), by the condition's node.
+    one_texts: std::cell::RefCell<std::collections::HashMap<(usize, bool), Option<value_tests::OneText<'a>>>>,
     /// What each block's early exits leave holding below them, at each of its
     /// statements.
     past_exits: std::cell::RefCell<std::collections::HashMap<crate::cst::NodeId, demand::Exits<'a>>>,

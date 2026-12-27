@@ -478,9 +478,16 @@ each stands (`builder::value_tests`):
   (`Holds::Text`). The string `ref $x` gives is one such
   (`ref $x eq 'HASH'`).
 
-Of an `&&` that holds and of an `||` that fails, both sides say so. Of the
-other outcome only one side did, so that says something where each side
-does: `$m eq 'r' || $m eq 'R'` held one way or the other.
+Of an `&&` that holds and of an `||` that fails, both sides say so. The
+other outcome either side may have decided, so it says something only where
+both sides test one string, by the place that holds it (`Builder::one_text`):
+`$m eq 'r' || $m eq 'R'` is one test of `$m` that leaves two texts, and
+`$s ne '+' && $s ne '-'` one that leaves every other. Such a test names up
+to 16 texts (`MOST_TEXTS`). Where the sides test different values
+(`$x->{sign} eq '+' && $y->{sign} eq '-'` that fails), nothing is said: a
+way out behind it is read by every call. Saying "one of these two failed"
+there makes each call of a comparison ask both its arguments' fields, and
+took perl 5.40's Math::BigInt from 38 to 230 s.
 
 The arm is `WitnessPayload::Tested`, and the reader asks each value what it
 holds at its test. A value drops the arm only where all it may be is known:
@@ -563,8 +570,8 @@ What this does not say:
 - that `ref $x` is `HASH` where a use alone says what `$x` refers to
   (`$x->{k}` proves a hash, blessed or not), and `CODE` of any sub;
 - that a test for truth fails (`ref $x && …`, `if ($mode)`);
-- two tests of one value are read apart: a value that may be `'a'` or `'b'`
-  passes both `ne 'a'` and `ne 'b'`.
+- two conditions on one value are read apart: a value that may be `'a'` or
+  `'b'` passes both `return if $m eq 'a'` and `return if $m eq 'b'`.
 
 Cost: a call reads the tests of a sub up to the one its text passes, so N
 calls of a sub with N texts read about N²/2 of them.

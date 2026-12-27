@@ -31,6 +31,9 @@ sub kept { my ($x) = @_; my $r = ref $x; return $r eq 'HASH' ? R->new : W->new }
 sub other { my ($x) = @_; return R->new if ref $x ne 'HASH'; return W->new }
 sub made { my ($x) = @_; bless $x, 'R'; return kind($x) }
 sub lent { my ($x) = @_; named_elsewhere($x); return kind($x) }
+sub held_in { my ($x) = @_; return R->new if ref $x eq 'HASH' || ref $x eq 'ARRAY'; return W->new }
+sub plain { my ($m) = @_; return W->new if $m ne 'r' && $m ne 'R'; return R->new }
+sub mixed { my ($m, $n) = @_; return R->new if $m eq 'r' || $n eq 'x'; return W->new }
 sub known { my ($k) = @_; die 'no' unless $k eq 'a' || $k eq 'b'; return R->new }
 ";
 
@@ -57,7 +60,13 @@ fn a_call_reads_the_ways_its_text_reaches() {
         ("any('r')", "R"),
         ("any('R')", "R"),
         ("any('x')", "W"),
-        ("both('r', 'x')", "R"),
+        ("plain('r')", "R"),
+        ("plain('R')", "R"),
+        ("plain('x')", "W"),
+        // Which of two strings let it by is not said: both ways are read.
+        ("both('r', 'x')", "R|W"),
+        ("mixed('r', 'y')", "R"),
+        ("mixed('q', 'y')", "R|W"),
         ("both('r', 'y')", "W"),
         ("both('q', 'x')", "W"),
         ("held('read')", "R"),
@@ -125,6 +134,9 @@ fn a_call_reads_the_ways_what_it_passes_refers_to() {
         ("kind(R->new)", "Numeric|'s'"),
         ("kept({ a => 1 })", "R"),
         ("kept([1])", "W"),
+        ("held_in({ a => 1 })", "R"),
+        ("held_in([1])", "R"),
+        ("held_in('x')", "W"),
         ("other({ a => 1 })", "W"),
         ("other([1])", "R"),
         ("other(rand > 1 ? { a => 1 } : undef)", "R|W"),

@@ -3,23 +3,27 @@
 
 use super::arity::{compared_length, counted_array, raw_leading_op, raw_mid_op};
 use super::*;
-use crate::model::file_analysis::{Lengths, ListForm, Texts};
+use crate::model::file_analysis::{Lengths, ListForm, Place, RefTagFn, Texts};
 use crate::model::witnesses::{Holds, ValueTest, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
 
-/// One thing an outcome of a condition says.
-enum Said<'t> {
-    /// Of the value this gives where the condition stands.
-    Of(Node<'t>, Holds),
-    /// This operator, coming out so, had one of its sides come out so, and
-    /// either side says something.
-    Either(Node<'t>, bool),
+/// One thing an outcome of a condition says: of the value this gives where
+/// the condition stands.
+type Said<'t> = (Node<'t>, Holds);
+
+/// The one string a condition tests: where it reads it first, which string
+/// that is, and the texts the condition leaves it.
+#[derive(Clone)]
+pub(super) struct OneText<'t> {
+    read: Node<'t>,
+    of: (Option<RefTagFn>, Place),
+    texts: Texts,
 }
 
 impl<'a> Builder<'a> {
     /// What `cond`, coming out as `holds`, says of the values it tests,
     /// whatever else it tests: of `A && B` that holds, and of `A || B` that
-    /// does not, each side; of the other outcome, that one of them did, where
-    /// each says something. A part of `cond` that `known` says was read
+    /// does not, each side; of the other outcome, which either side may have
+    /// decided, only what both say of one string (`one_text`). A part of `cond` that `known` says was read
     /// already is left to it.
     fn said_by(&self, cond: Node<'a>, holds: bool, mut known: impl FnMut(Node<'a>, bool) -> bool) -> Vec<Said<'a>> {
         let mut found = Vec::new();
@@ -37,20 +41,21 @@ impl<'a> Builder<'a> {
                         "||" | "or" => !holds,
                         _ => continue,
                     };
-                    let Some(sides) = sides_of(cond) else { continue };
+                    if let Some(one) = self.one_text(cond, holds) {
+                        found.push((one.read, Holds::Text(one.texts)));
+                        continue;
+                    }
                     if both {
-                        stack.extend(sides.into_iter().rev().map(|side| (side, holds)));
-                    } else if sides.into_iter().all(|side| self.says(side, holds)) {
-                        found.push(Said::Either(cond, holds));
+                        stack.extend(sides_of(cond).into_iter().flatten().rev().map(|side| (side, holds)));
                     }
                 }
                 Kind::EqualityExpression | Kind::RelationalExpression => {
                     let length = compared_length(cond, holds, self.source).map(|(array, lengths)| (array, Holds::Length(lengths)));
-                    found.extend(length.or_else(|| self.compared_text(cond, holds)).map(|(of, holds)| Said::Of(of, holds)));
+                    found.extend(length.or_else(|| self.compared_text(cond, holds)));
                 }
                 _ => {
                     let lengths = if holds { Lengths::AtLeast(1) } else { Lengths::Exactly(0) };
-                    found.extend(counted_array(cond, self.source).map(|a| Said::Of(a, Holds::Length(lengths))));
+                    found.extend(counted_array(cond, self.source).map(|a| (a, Holds::Length(lengths))));
                 }
             }
         }
@@ -67,6 +72,50 @@ impl<'a> Builder<'a> {
         let says = crate::util::stack::with_stack_headroom(|| !self.said_by(cond, holds, |_, _| false).is_empty());
         self.conds_say.borrow_mut().insert(key, says);
         says
+    }
+
+    /// What `cond`, coming out as `holds`, says where all it tests is one
+    /// string: `$m eq 'r' || $m eq 'R'` is one test of `$m`, with two texts.
+    /// Kept per node: each operator of a chain asks it of the chain before.
+    fn one_text(&self, cond: Node<'a>, holds: bool) -> Option<OneText<'a>> {
+        let key = (cond.id(), holds);
+        if let Some(known) = self.one_texts.borrow().get(&key) {
+            return known.clone();
+        }
+        let one = crate::util::stack::with_stack_headroom(|| match cond.kind_of() {
+            Kind::UnaryExpression if raw_leading_op(cond, self.source) == "!" => self.one_text(cond.field(Field::Operand)?, !holds),
+            Kind::LogicalNotExpression => self.one_text(crate::cst::nth_element(cond, 0)?, !holds),
+            Kind::BinaryExpression | Kind::LowprecLogicalExpression => {
+                let both = match raw_mid_op(cond, self.source).as_str() {
+                    "&&" | "and" => holds,
+                    "||" | "or" => !holds,
+                    _ => return None,
+                };
+                let [left, right] = sides_of(cond)?;
+                let (left, right) = (self.one_text(left, holds)?, self.one_text(right, holds)?);
+                if left.of != right.of {
+                    return None;
+                }
+                let texts = if both { left.texts.and(right.texts) } else { left.texts.or(right.texts) }?;
+                Some(OneText { texts, ..left })
+            }
+            Kind::EqualityExpression => match self.compared_text(cond, holds)? {
+                (read, Holds::Text(texts)) => Some(OneText { read, of: self.string_read(read)?, texts }),
+                _ => None,
+            },
+            _ => None,
+        });
+        self.one_texts.borrow_mut().insert(key, one.clone());
+        one
+    }
+
+    /// Which string `node` reads, where another node may read the same one: a
+    /// place, or what `ref` and its kind say of a place.
+    fn string_read(&self, node: Node<'a>) -> Option<(Option<RefTagFn>, Place)> {
+        match self.ref_tag_call(node) {
+            Some((via, of)) => Some((Some(via), self.exact_place(of)?)),
+            None => Some((None, self.exact_place(node)?)),
+        }
     }
 
     /// A string compared with a text the source fixes, on either side of it.
@@ -95,33 +144,11 @@ impl<'a> Builder<'a> {
 
     fn stated_tests(&mut self, said: Vec<Said<'a>>) -> Vec<ValueTest> {
         said.into_iter()
-            .map(|said| match said {
-                Said::Of(value, holds) => {
-                    self.emit_expr_witness(value);
-                    (WitnessAttachment::Expr(node_to_span(value)), holds)
-                }
-                Said::Either(operator, holds) => {
-                    let outcome = WitnessAttachment::Outcome { cond: node_to_span(operator), holds };
-                    if self.bag.for_attachment(&outcome).is_empty() {
-                        for side in sides_of(operator).into_iter().flatten() {
-                            let tests = crate::util::stack::with_stack_headroom(|| self.value_tests(side, holds));
-                            self.push_outcome(outcome.clone(), side, tests);
-                        }
-                    }
-                    (outcome, IT_CAME_OUT)
-                }
+            .map(|(value, holds)| {
+                self.emit_expr_witness(value);
+                (WitnessAttachment::Expr(node_to_span(value)), holds)
             })
             .collect()
-    }
-
-    /// One way `outcome` comes about: `by` coming out as `tests` say.
-    fn push_outcome(&mut self, outcome: WitnessAttachment, by: Node<'a>, tests: Vec<ValueTest>) {
-        self.push_witness(Witness {
-            attachment: outcome,
-            source: WitnessSource::Builder("outcome".into()),
-            payload: WitnessPayload::from(StatedType::tuple_of(Vec::new(), ListForm::Values)).under(tests),
-            span: node_to_span(by),
-        });
     }
 
     /// `value_tests` of each of `conds`, both ways, where they say anything.
@@ -156,8 +183,14 @@ impl<'a> Builder<'a> {
                     1 => tests,
                     _ => {
                         let outcome = WitnessAttachment::Outcome { cond: span, holds };
-                        self.push_outcome(outcome.clone(), cond, tests);
-                        vec![(outcome, IT_CAME_OUT)]
+                        self.push_witness(Witness {
+                            attachment: outcome.clone(),
+                            source: WitnessSource::Builder("outcome".into()),
+                            payload: WitnessPayload::from(StatedType::tuple_of(Vec::new(), ListForm::Values)).under(tests),
+                            span,
+                        });
+                        // One that may come about has a value.
+                        vec![(outcome, Holds::Length(Lengths::AtLeast(0)))]
                     }
                 };
             }
@@ -166,9 +199,6 @@ impl<'a> Builder<'a> {
         out
     }
 }
-
-/// An [`WitnessAttachment::Outcome`] that may come about: it has a value.
-const IT_CAME_OUT: Holds = Holds::Length(Lengths::AtLeast(0));
 
 fn sides_of(operator: Node<'_>) -> Option<[Node<'_>; 2]> {
     Some([operator.field(Field::Left)?, operator.field(Field::Right)?])
