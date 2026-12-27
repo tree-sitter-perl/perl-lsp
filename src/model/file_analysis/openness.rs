@@ -145,6 +145,7 @@ impl FileAnalysis {
                 self.declares_callable(package, AUTOLOAD, Some(index)).then(|| OpenCause::Autoload { package: package.to_string() })
             })
             .or_else(|| self.import_may_bring(scope, name, index))
+            .or_else(|| self.missing_import(scope, index))
             .or_else(|| (package == PERL_ROOT_PACKAGE && index.is_unloaded_module()).then_some(OpenCause::UnloadedModule))
     }
 
@@ -257,13 +258,23 @@ impl FileAnalysis {
         out
     }
 
-    /// A `use` line of `scope` that takes the defaults or a tag of a module no
-    /// file provides.
+    /// The first of `missing_imports`, as the cause it is.
     pub fn missing_import(&self, scope: ImportScope<'_>, index: &dyn CrossFileLookup) -> Option<OpenCause> {
-        let mut asking = self.imports.in_scope(scope).filter(|import| !import.empty_import && import.needs_surface());
-        asking
-            .find(|import| index.exports_of(import.module_name()).is_none())
-            .map(|import| OpenCause::MissingImport { module: import.module_name().to_string() })
+        let missing = self.missing_imports(scope, index).next();
+        missing.map(|import| OpenCause::MissingImport { module: import.module_name().to_string() })
+    }
+
+    /// The `use` lines of `scope` that take the defaults or a tag of a module
+    /// no file provides: which names they bring can't be told.
+    pub fn missing_imports<'s>(
+        &'s self,
+        scope: ImportScope<'s>,
+        index: &'s dyn CrossFileLookup,
+    ) -> impl Iterator<Item = ScopedImport<'s>> + 's {
+        self.imports
+            .in_scope(scope)
+            .filter(|import| !import.empty_import && import.needs_surface())
+            .filter(|import| index.exports_of(import.module_name()).is_none() && !index.project_file_at(import.module_name()))
     }
 
     fn computed_as(&self, package: &str, name: &str, index: Option<&dyn CrossFileLookup>) -> Option<OpenCause> {

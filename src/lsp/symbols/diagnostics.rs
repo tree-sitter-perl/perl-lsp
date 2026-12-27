@@ -1,8 +1,48 @@
 //! Diagnostics: unresolved names, the narrowing family, `DiagnosticOptions`.
 
 use crate::model::checks::Check;
-use crate::model::file_analysis::Acquire;
+use crate::model::file_analysis::{Acquire, ImportScope, OpenCause};
 use super::*;
+
+/// The names each package of a file uses that a missing module may bring
+/// (`OpenCause::MissingImport`), in place of a warning at each use.
+#[derive(Default)]
+struct MaybeBrought<'a>(std::collections::BTreeMap<&'a str, std::collections::BTreeSet<&'a str>>);
+
+impl<'a> MaybeBrought<'a> {
+    fn note(&mut self, scope: ImportScope<'a>, name: &'a str) {
+        self.0.entry(scope.package()).or_default().insert(name);
+    }
+
+    /// `module-not-installed`: said once per module, at its `use` line. A
+    /// missing module that explains no use is not said: `use DBI;` brings
+    /// methods, which are asked of the class.
+    fn diagnostics(&self, analysis: &FileAnalysis, scoped: &dyn CrossFileLookup, module_index: &ModuleIndex) -> Vec<Finding> {
+        let mut out = Vec::new();
+        for (package, names) in &self.0 {
+            let mut said = std::collections::HashSet::new();
+            let first = names.first().copied().unwrap_or_default();
+            let others = match names.len() - 1 {
+                0 => String::new(),
+                n => format!(" (and {n} more)"),
+            };
+            for import in analysis.missing_imports(ImportScope::in_package(package), scoped) {
+                let module = import.module_name();
+                if !said.insert(module) || !module_index.is_not_installed(module) {
+                    continue;
+                }
+                let spelled = analysis.refs().inside(import.span).find(|r| r.target_name == module);
+                out.push(Finding::new(
+                    Check::ModuleNotInstalled,
+                    spelled.map_or(import.span, |r| r.span),
+                    DiagnosticSeverity::HINT,
+                    format!("'{module}' isn't installed; '{first}'{others} may come from it"),
+                ));
+            }
+        }
+        out
+    }
+}
 
 /// `list-in-pairs`: a call among a call's key/value arguments that gives
 /// other than one value, so a key the code passes lands as a value
@@ -249,6 +289,7 @@ fn collect_diagnostics_once(
         scoped.imported_elsewhere(analysis.import_scope_at(r.span.start).package(), name).is_some()
     };
 
+    let mut maybe_brought = MaybeBrought::default();
     let _g_fn = crate::util::ghost_stats::ScopedNs::start("diag.2_unresolved_fn_loop");
     for r in analysis.refs().every() {
         if !matches!(r.kind, RefKind::FunctionCall { .. }) {
@@ -318,6 +359,9 @@ fn collect_diagnostics_once(
             None if imported_elsewhere(r, name) => continue,
             None => {
                 if let Some(cause) = analysis.function_may_exist(scope, name, &scoped) {
+                    if matches!(cause, OpenCause::MissingImport { .. }) {
+                        maybe_brought.note(scope, name);
+                    }
                     crate::util::ghost_stats::count_by(&format!("diag.open_function.{}", cause.key()), 1);
                     continue;
                 }
@@ -363,7 +407,11 @@ fn collect_diagnostics_once(
     if !options.disable_missing_declaration {
         for r in analysis.undeclared_variable_uses(Some(&scoped)) {
             let scope = analysis.import_scope_at(r.span.start);
-            if analysis.import_may_bring(scope, &r.target_name, &scoped).or_else(|| analysis.missing_import(scope, &scoped)).is_some() {
+            if analysis.import_may_bring(scope, &r.target_name, &scoped).is_some() {
+                continue;
+            }
+            if analysis.missing_import(scope, &scoped).is_some() {
+                maybe_brought.note(scope, &r.target_name);
                 continue;
             }
             let glob = crate::model::conventions::glob_of_variable(&r.target_name);
@@ -374,6 +422,7 @@ fn collect_diagnostics_once(
             diagnostics.push(Finding::new(Check::MissingDeclaration, r.span, DiagnosticSeverity::WARNING, format!("'{}' is not declared (add `my` or `our`)", r.target_name)));
         }
     }
+    diagnostics.extend(maybe_brought.diagnostics(analysis, &scoped, module_index));
     // A sub no call can reach: Perl compiles every definition of a name, an
     // `if` around them or not, and keeps the last.
     if !options.disable_sub_defined_again {

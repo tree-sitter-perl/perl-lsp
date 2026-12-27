@@ -361,6 +361,10 @@ impl CrossFileLookup for IndexReads<'_> {
         self.asked("files_computing_subs", &[package]);
         self.inner().map_or_else(Vec::new, |i| i.files_computing_subs(package))
     }
+    fn project_file_at(&self, module: &str) -> bool {
+        self.asked("project_file_at", &[module]);
+        self.inner().is_some_and(|i| i.project_file_at(module))
+    }
     fn exports_of(&self, module: &str) -> Option<Arc<crate::model::file_analysis::ModuleExports>> {
         self.asked("exports_of", &[module]);
         self.inner().and_then(|i| i.exports_of(module))
