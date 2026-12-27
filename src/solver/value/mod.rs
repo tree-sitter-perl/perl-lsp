@@ -625,10 +625,8 @@ pub enum ParametricType<K: Kinds> {
     /// plain class uses. `args` ride along un-consumed (each is a
     /// `ClassName(canonical spelling)` leaf or a nested `Instance`):
     /// they are the substitution witness instantiation-aware typing
-    /// consumes; nothing here interprets them. `exact_spelling()`
-    /// reconstructs the canonical full spelling (`Box<Widget>`) —
-    /// presentation, and the per-spec dispatch key when a
-    /// specialization class by that exact spelling exists.
+    /// consumes, and what finds a specialization
+    /// (`Value::dispatch_ladder`); nothing here interprets them.
     ///
     /// Kept AFTER `ResultSet` for bincode variant-index stability
     /// (bump `EXTRACT_VERSION`).

@@ -291,7 +291,7 @@ fn a_lazy_term_is_carried_and_reads_anything() {
     let lazy = s.opaque(&ty::Opaque::of(r#"{"Lazy":0}"#.to_string(), std::sync::Arc::new(value)));
     let num = s.atom("Numeric");
     let j = s.join(&[lazy, num]);
-    let key = s.read(lazy, &[Step::Key("a".into())]);
+    let key = s.read(lazy, &[Step::P(graph::PStep::HashKey("a".into()))]);
     s.settle();
     let tys = s.finalize(&[j, key]);
     let show = |t: &Option<ty::Ty>| t.as_ref().map(|t| t.to_json().to_string()).unwrap_or_default();
@@ -552,7 +552,7 @@ fn a_part_of_an_object_held_whole_reads_as_anything() {
     let mut key_of = |t: InferredType| {
         let text = opaque_text(&t).expect("a closed value has a spelling");
         let held = s.opaque(&ty::Opaque::of(text, std::sync::Arc::new(t)));
-        let part = s.read(held, &[graph::Step::Key("k".into())]);
+        let part = s.read(held, &[graph::Step::P(graph::PStep::HashKey("k".into()))]);
         s.settle();
         s.finalize(&[part]).pop().flatten().map(|t| t.to_json().to_string())
     };
