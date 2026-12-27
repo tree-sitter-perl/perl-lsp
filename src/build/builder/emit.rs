@@ -1064,7 +1064,8 @@ impl<'a> Builder<'a> {
 
     /// The outermost part write or edit through `name` that `node` is
     /// evaluated for: one inside another runs before both store. Code a
-    /// callable around `node` holds runs when called, past the store.
+    /// callable around `node` holds runs when called, past the store, and a
+    /// sub handed `node` runs before it.
     fn part_write_around(&self, node: Node<'a>, name: &str) -> Option<Span> {
         let around = self.part_writes_around(node);
         let mut at = around.as_ref();
@@ -1086,7 +1087,12 @@ impl<'a> Builder<'a> {
         let stops = |up: crate::cst::SyntaxNode<'_, 'a>| crate::cst::is_callable_boundary(up.kind_of());
         self.written_around.from(self.syntax.lift(node)?, stops, |below, outer| {
             let Some(up) = below.up().filter(|up| !stops(*up)).map(|up| up.ts()) else { return None };
-            let outer = outer.flatten();
+            // A sub reads what it is handed while it runs, and it runs before
+            // a store around its call. A builtin hands it on (`bless $n, 'C'`).
+            let runs_a_sub = crate::cst::ARGUMENT_TAKERS.iter().any(|k| up.is(*k))
+                && (matches!(up.kind_of(), Kind::MethodCallExpression | Kind::CoderefCallExpression)
+                    || !self.builtin_call_name(up).is_some_and(|name| crate::model::builtins::is_builtin(&name)));
+            let outer = outer.flatten().filter(|_| !runs_a_sub);
             let below = below.ts();
             let written = match up.is(Kind::AssignmentExpression) {
                 true if up.field(Field::Right) == Some(below) => up.field(Field::Left).map(crate::cst::localized_target).filter(|l| part(*l)),

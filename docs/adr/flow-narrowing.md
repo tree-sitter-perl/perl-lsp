@@ -612,7 +612,12 @@ arms did at its own end when each arm ends before it does (`do { … }`, `if
 `A && B`) (`control::landing`). Where a join and a store share a site the join
 is first. A reference handed on as the value stored is read past the store
 (`EvaluatedAfter`), because whoever follows it finds the store done: `$n->{t}
-= $n` holds itself. Left out: a store whose value ends in a `?:` or `&&` with
+= $n` holds itself. What a sub is passed is not the value stored: it runs
+before the store, so in `$q->{id} = f($q)` it finds `$q` without `id`.
+TODO(returned-argument): where `f` gives its argument back, the slot holds the
+hash as `f` found it, and `$q->{id}{id}` reads unknown. Rule: a reference is
+told by the place it names, so what is read through it is read where the read
+stands. Owner: the unification stack's locations. Left out: a store whose value ends in a `?:` or `&&` with
 a part write of the same place in an arm (`$h->{v} = $c && push @{$h->{v}},
 1`); the join past it hides the store.
 

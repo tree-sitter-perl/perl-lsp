@@ -762,3 +762,11 @@ sub g {
 ";
     assert_eq!(returned(src, "g"), "Hopefully<Sequence<μT1. Maybe<{ m: { k: Numeric } }|Sequence<T1>>>>");
 }
+
+/// A builtin that hands its operand back hands on the reference stored
+/// through, so the slot holds the store; what a sub is passed does not.
+#[test]
+fn a_reference_a_builtin_hands_on_holds_the_store() {
+    let src = "my $n = { a => 1 };\n$n->{me} = bless $n, 'Node';\nmy $m = $n->{me}{me};\n$m;\n";
+    assert_eq!(shown(src, "$m", "$m;"), "HashRef|Node|…");
+}
