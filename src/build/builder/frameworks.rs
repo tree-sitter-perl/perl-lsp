@@ -48,12 +48,7 @@ impl<'a> Builder<'a> {
             Some(a) => a,
             None => return,
         };
-        let (named, residue) = crate::cst::string_list_with_residue(args, self.source, &mut |n| {
-            let Ok(text) = n.utf8_text(self.source) else { return vec![] };
-            let Some(values) = self.resolve_constant_strings(text, n) else { return vec![] };
-            let span = node_to_span(n);
-            values.into_iter().map(|v| (v, span)).collect()
-        });
+        let (named, residue) = crate::cst::string_list_with_residue(args, self.source, &mut |n| self.fold_list_item(n));
         // A parent we couldn't fold (`with ReportProxy(type => ...)` —
         // a runtime-generated role) makes this package's ancestry
         // incomplete: record the fact so `class_has_unresolved_ancestor`
