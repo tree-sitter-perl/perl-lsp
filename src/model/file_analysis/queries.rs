@@ -463,6 +463,7 @@ impl FileAnalysis {
             rails: &self.plugin.rails,
             plugin_code: self.witnesses.code(),
             stands_in: None,
+            equations: self.equations(),
             lattice: crate::model::conventions::lattice_for(&self.language),
 
             member_spaces: crate::model::conventions::member_spaces_for(&self.language),
