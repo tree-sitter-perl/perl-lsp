@@ -91,6 +91,8 @@ try {
 
   const ids = await page.$$eval('[data-scene]', buttons => buttons.map(b => b.dataset.scene));
   assert.deepEqual(ids.filter(id => !EXPECT[id]), [], 'every scene has an expectation');
+  const labels = await page.$$eval('#scenes li', items => items.map(li => li.querySelector('.since')?.textContent));
+  assert.deepEqual(labels.filter(l => !/^since (v\d+\.\d+\.\d+|[0-9a-f]{9})$/.test(l)), [], 'every scene says since when it works');
 
   for (const id of ids) {
     const expected = EXPECT[id];
