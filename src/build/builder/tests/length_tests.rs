@@ -30,7 +30,7 @@ fn given(body: &str) -> String {
 fn a_choice_reads_the_arm_the_arguments_count_allows() {
     for (call, gives) in [
         ("one(B->new)", "B"),
-        ("one(k => 1)", "{ … }"),
+        ("one(k => 1)", "{ k: Numeric }"),
         ("A->left(B->new)", "B"),
         ("A->held(B->new)", "B"),
         ("A->rest(B->new)", "B"),
@@ -39,7 +39,7 @@ fn a_choice_reads_the_arm_the_arguments_count_allows() {
         ("some(B->new)", "B"),
         ("some()", "Numeric"),
         ("past(B->new)", "B"),
-        ("past(B->new, 1)", "String"),
+        ("past(B->new, 1)", "'x'"),
         ("both(B->new, 1)", "B"),
         ("bare(B->new)", "B"),
         ("bare(B->new, 1)", "Undef"),
@@ -65,8 +65,8 @@ fn any_counted_array_decides_its_choice() {
 /// the false one.
 #[test]
 fn a_list_of_any_length_reads_both_arms() {
-    assert_eq!(given("return both(B->new, 1, 2);"), "String|B");
-    assert_eq!(given("my @x = @ARGV; return @x == 1 ? 'x' : 7;"), "Numeric|String");
+    assert_eq!(given("return both(B->new, 1, 2);"), "B|'x'");
+    assert_eq!(given("my @x = @ARGV; return @x == 1 ? 'x' : 7;"), "Numeric|'x'");
 }
 
 /// Each `return` a count test guards, and what comes after it, is read only
@@ -85,17 +85,17 @@ fn a_return_under_a_count_test_is_read_by_the_calls_that_reach_it() {
     let other_test = "if (@_ == 1) { return 1 if $main::x; } elsif (@_ == 2) { return 's' } return B->new";
     for (body, args, gives) in [
         (chain, "", "Numeric"),
-        (chain, "1", "String"),
+        (chain, "1", "'s'"),
         (chain, "1, 2", "B"),
         (nested, "1", "B"),
         (nested, "1, 2", "Numeric"),
-        (nested, "1, 2, 3", "String"),
+        (nested, "1, 2, 3", "'s'"),
         // A `return` inside a block says nothing below the block.
         (falls_out, "1, 2", "Numeric|B"),
         (falls_out, "1, 2, 3", "B"),
-        (as_tail, "1", "String"),
+        (as_tail, "1", "'s'"),
         (as_tail, "", "Numeric"),
-        (other_list, "", "String"),
+        (other_list, "", "'s'"),
         (other_test, "1", "Numeric|B"),
     ] {
         assert_eq!(fa(body, args), gives, "{body} called with ({args})");
@@ -124,36 +124,36 @@ fn a_write_under_a_count_test_is_read_by_the_calls_that_reach_it() {
     let all = "@_ > 0 and @_ > 1 and @_ < 4 and $x = 's';";
     let whole = "if (@_ == 0 || @_ == 1 || @_ == 2) { $x = 1 } else { $x = 's' }";
     for (body, args, gives) in [
-        (both, "1", "String"),
+        (both, "1", "'s'"),
         (both, "1, 2", "Numeric"),
-        (one, "1", "String"),
+        (one, "1", "'s'"),
         (one, "", "B"),
         (modifier, "1", "B"),
-        (modifier, "1, 2", "String"),
-        (short, "1", "String"),
+        (modifier, "1, 2", "'s'"),
+        (short, "1", "'s'"),
         (short, "", "B"),
-        (unless, "", "String"),
+        (unless, "", "'s'"),
         (unless, "1", "B"),
-        (chain, "", "String"),
+        (chain, "", "'s'"),
         (chain, "1", "Numeric"),
         (chain, "1, 2", "Sequence<>"),
         (nested, "", "B"),
-        (nested, "1", "String"),
+        (nested, "1", "'s'"),
         (nested, "1, 2", "Numeric"),
         (shifted, "1", "B"),
-        (shifted, "1, 2", "String"),
-        (gated, "1", "String"),
+        (shifted, "1, 2", "'s'"),
+        (gated, "1", "'s'"),
         (gated, "", "B"),
         (either, "", "B"),
         (either, "1", "B"),
         (either, "1, 2", "B"),
-        (either, "1, 2, 3", "String|B"),
+        (either, "1, 2, 3", "B|'s'"),
         (all, "", "B"),
         (all, "1", "B"),
-        (all, "1, 2", "String|B"),
+        (all, "1, 2", "B|'s'"),
         (all, "1, 2, 3, 4", "B"),
         (whole, "1", "Numeric"),
-        (whole, "1, 2, 3", "Numeric|String"),
+        (whole, "1, 2, 3", "Numeric|'s'"),
     ] {
         assert_eq!(fa(body, args), gives, "{body} called with ({args})");
     }
@@ -168,10 +168,10 @@ fn a_write_under_a_count_of_an_unknown_length_leaves_both_ways() {
         fa.sub_return_type_at_arity("f", None).map(|t| fa.render_type(&t)).unwrap_or_default()
     };
     for (body, gives) in [
-        ("my $x = 1; $x = 's' if @$in; return $x", "Numeric|String"),
-        ("my ($x, @l) = (1); for (@$in) { push @l, $_ } $x = 's' if @l; return $x", "Numeric|String"),
-        ("my ($x, @l) = (1); fill(\\@l); $x = 's' if @l; return $x", "Numeric|String"),
-        ("my ($x, @l) = (1); push @l, 2; $x = 's' if @l; return $x", "String"),
+        ("my $x = 1; $x = 's' if @$in; return $x", "Numeric|'s'"),
+        ("my ($x, @l) = (1); for (@$in) { push @l, $_ } $x = 's' if @l; return $x", "Numeric|'s'"),
+        ("my ($x, @l) = (1); fill(\\@l); $x = 's' if @l; return $x", "Numeric|'s'"),
+        ("my ($x, @l) = (1); push @l, 2; $x = 's' if @l; return $x", "'s'"),
     ] {
         assert_eq!(fa(body), gives, "{body}");
     }

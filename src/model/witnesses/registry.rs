@@ -7895,8 +7895,11 @@ impl ReducerRegistry {
             Some(t) => Some(self.force_crossing(bag, q.context, state, t)),
             None => asked.method_of.clone().map(crate::model::file_analysis::object_of),
         };
+        // An argument is handed as the receiver is: the code stands in for a
+        // sub of this file, so a name this chase still solves, or leaves to
+        // its reader (a free parameter), is one the answer may hold.
         let args = {
-            let mut hand = |t: &_| self.arg_leaving(bag, q.context, state, Clone::clone(t));
+            let mut hand = |t: &_| self.force_crossing(bag, q.context, state, Clone::clone(t));
             q.args().map_types(&mut hand).passed_on()
         };
         let code_ctx = BagContext { stands_in: Some((bag, ctx)), ..code.bag_context_reading(ctx.index.for_code()) };
@@ -8457,15 +8460,19 @@ impl ReducerRegistry {
                     let holds = !q.identity();
                     // An operand that never completes leaves the value unbuilt.
                     let unbuilt = std::cell::Cell::new(false);
-                    let mut part = |att: &WitnessAttachment| {
+                    let mut part_past = |att: &WitnessAttachment, past: u32| {
                         let sub_q = q.derive(att).with_arity(ArgCount::NoCall).with_demand(None);
                         let t = match &*self.query_rec(bag, &sub_q, state) {
                             ReducedValue::Type(t) => Some(t.clone()),
                             ReducedValue::Effects(_) | ReducedValue::None => None,
                         };
                         unbuilt.set(unbuilt.get() || t.as_ref().is_some_and(InferredType::is_never));
-                        t
+                        match past {
+                            0 => t,
+                            _ => t.and_then(|t| self.read_step(bag, q, state, t, &ProjectionStep::Tail(past))),
+                        }
                     };
+                    let mut part = |att: &WitnessAttachment| part_past(att, 0);
                     let value = match &**c {
                         super::Composite::Hash { parts, form } => {
                             use crate::model::file_analysis::{Held, SharedKeys, WriteKey};
@@ -8485,7 +8492,7 @@ impl ReducerRegistry {
                             for p in parts {
                                 let spread = match p {
                                     super::HashPart::Key(k, v) => {
-                                        let v = holds.then(|| part(v)).flatten().map(|t| Held::new(t.stored()));
+                                        let v = holds.then(|| part_past(v, 0)).flatten().map(|t| Held::new(t.stored()));
                                         match at.get(k) {
                                             Some(&i) => keys[i].1 = v,
                                             None => {
@@ -8498,8 +8505,8 @@ impl ReducerRegistry {
                                     // A key nothing names is any key.
                                     super::HashPart::Open => InferredType::HashRef,
                                     // An identity read leaves a spread unread: its keys are values.
-                                    super::HashPart::Spread(_) if !holds => InferredType::HashRef,
-                                    super::HashPart::Spread(v) => part(v).unwrap_or(InferredType::HashRef),
+                                    super::HashPart::Spread { .. } if !holds => InferredType::HashRef,
+                                    super::HashPart::Spread { of, past } => part_past(of, *past).unwrap_or(InferredType::HashRef),
                                 };
                                 if !keys.is_empty() || laid.is_empty() {
                                     at.clear();
@@ -8967,6 +8974,25 @@ impl ReducerRegistry {
         args: Option<&[CallArg]>,
         demand: Option<super::SiteDemand>,
     ) -> Option<InferredType> {
+        // `$obj->$m`: each name `$m` may hold is the call that name spells.
+        // One the reader of this file's answer knows (a parameter) is its
+        // to look up. A callable is run as it stands, below.
+        let mut spelled_by_reader = None;
+        if let Callee::Held { method, writer } = callee {
+            let held = self.operand_type(bag, q, state, site, method);
+            match held {
+                Some(m) if holds_solver_name(&m) => {
+                    spelled_by_reader = q.context.is_some_and(|c| c.index.holds_exits()).then(|| (m, writer.clone()));
+                }
+                Some(m) if m.receiver_arms().iter().any(|a| a.written_text().is_some()) => {
+                    return m.dispatch_over_arms(class_order(q), |arm| {
+                        let named = Callee::spelled(arm.written_text()?, writer.as_deref())?;
+                        self.invoke(bag, q, state, site, &named, receiver, args, demand)
+                    });
+                }
+                _ => {}
+            }
+        }
         // The demand the call puts on its callee: its own, or the one its
         // own caller put on the callable it returns from.
         // Forwarding is not a read: the callee reads it if its answer
@@ -9009,7 +9035,8 @@ impl ReducerRegistry {
         // `SUPER::m`) hands it on as it hands on an argument: a name the
         // solver holds stays a name, so the callee's `$self` is the
         // receiver as passed (a stored system's free receiver among them).
-        let hands_on = matches!(callee, Callee::Method { lookup: Lookup::Named(_) | Lookup::Super { .. } | Lookup::Next { .. }, .. });
+        let hands_on = spelled_by_reader.is_some()
+            || matches!(callee, Callee::Method { lookup: Lookup::Named(_) | Lookup::Super { .. } | Lookup::Next { .. }, .. });
         let recv = match held_receiver {
             true => None,
             false => recv.map(|t| match hands_on {
@@ -9119,6 +9146,10 @@ impl ReducerRegistry {
         }
         arg_types.name(names);
         let count = ArgCount::of_call(least, whole);
+        if let Some((name, writer)) = spelled_by_reader {
+            arg_types.push_first(name);
+            return Some(hold_exit(q, super::solver::engine::Question::Spelled { writer }, recv, arg_types, count, demand, None));
+        }
         if let Some(base) = held {
             let call = super::solver::engine::SendCall {
                 site,
@@ -9150,8 +9181,25 @@ impl ReducerRegistry {
                 return member;
             }
         }
-        // A receiver lookup dispatches on each value the receiver may be,
-        // with that arm as the receiver its method sees.
+        self.dispatch_on_each(bag, q, state, site, callee, recv, arg_types, count, demand)
+    }
+
+    /// A receiver lookup dispatches on each value the receiver may be, with
+    /// that arm as the receiver its method sees; any other call is dispatched
+    /// once.
+    #[allow(clippy::too_many_arguments)]
+    fn dispatch_on_each(
+        &self,
+        bag: &WitnessBag,
+        q: &ReducerQuery,
+        state: &mut QueryState,
+        site: Point,
+        callee: &Callee,
+        recv: Option<InferredType>,
+        arg_types: super::reducers::PassedArgs,
+        count: ArgCount,
+        demand: super::reducers::Handed,
+    ) -> Option<InferredType> {
         match (callee, recv) {
             // No value reaches the call, so none comes back: the join of its
             // cases over a receiver with no arms (the solver's `Send`).
@@ -9161,13 +9209,9 @@ impl ReducerRegistry {
             // arms answer, as an untyped arm joins (and the same as a call on
             // a receiver nothing types at all).
             (Callee::Method { lookup: Lookup::Receiver, .. }, Some(t)) => {
-                let known = t.join_over_arms(class_order(q), |arm| {
+                t.dispatch_over_arms(class_order(q), |arm| {
                     self.dispatch_invoke(bag, q, state, site, callee, Some(arm.clone()), arg_types.clone(), count, demand)
-                });
-                match t.dispatches_open() {
-                    true => Some(crate::model::file_analysis::join(&known.unwrap_or(InferredType::Unknown), &InferredType::Unknown, class_order(q))),
-                    false => known,
-                }
+                })
             }
             (_, recv) => self.dispatch_invoke(bag, q, state, site, callee, recv, arg_types, count, demand),
         }
@@ -9279,7 +9323,7 @@ impl ReducerRegistry {
                 vec![(WitnessAttachment::returns_of(owner, remote), recv.clone())]
             }
             Callee::Runs(_) => unreachable!("answered before a lookup"),
-            Callee::Value(att) => {
+            Callee::Value(att) | Callee::Held { method: att, .. } => {
                 let target = bag.called(self.operand_type(bag, q, state, site, att)?.callable_return_edge()?)?;
                 // Invoking a method through a coderef passes its invocant as
                 // the first argument (`$cb->($obj, …)` for `\&Class::m`).
@@ -9899,7 +9943,7 @@ impl ReducerRegistry {
                     _ => None,
                 }
             }
-            Callee::Construct { .. } | Callee::Value(_) | Callee::Runs(_) | Callee::Code(_) => None,
+            Callee::Construct { .. } | Callee::Value(_) | Callee::Held { .. } | Callee::Runs(_) | Callee::Code(_) => None,
         }
     }
 
@@ -11182,7 +11226,7 @@ impl ReducerRegistry {
             imports: &Default::default(),
             index: super::IndexReads::new(ctx.index.answering()),
             package_parents: &no_packages,
-            rails: &[],
+            rails: ctx.rails,
             plugin_code: crate::model::file_analysis::PluginCode::NONE,
             stands_in: None,
             lattice: ctx.lattice,
@@ -11365,6 +11409,16 @@ impl ReducerRegistry {
                             // passes: what decoding the file would answer.
                             eng::Question::Stated(re) => {
                                 super::reducers::eval_return_expr(re, &ask.asked(q.derive(q.attachment)).with_receiver(recv))
+                            }
+                            eng::Question::Spelled { writer } => {
+                                let mut passed = ask.args.clone();
+                                let on = recv.map(|r| r.into_invocant());
+                                passed.take_first().and_then(|name| {
+                                    name.dispatch_over_arms(class_order(q), |arm| {
+                                        let named = Callee::spelled(arm.written_text()?, writer.as_deref())?;
+                                        self.dispatch_on_each(bag, q, state, Point::new(0, 0), &named, on.clone(), passed.clone(), ask.arity, ask.demand)
+                                    })
+                                })
                             }
                             // Held for a digest alone: no index is asked.
                             eng::Question::HoldsIf(_) | eng::Question::HoldsIfAny(_) => None,
@@ -12014,7 +12068,7 @@ fn waits_on(bag: &WitnessBag, ctx: &BagContext, reads: &super::EdgeReads, call: 
                 _ => continue,
             };
             match callee {
-                Callee::Value(_) | Callee::Construct { .. } | Callee::Runs(_) | Callee::Code(_) => return None,
+                Callee::Value(_) | Callee::Held { .. } | Callee::Construct { .. } | Callee::Runs(_) | Callee::Code(_) => return None,
                 Callee::Function { local: Some(sid), member_of: None, .. } => {
                     let own = WitnessAttachment::SymbolEffects(*sid);
                     if bag.iter_attachment(&own).any(|w| matches!(w.payload, WitnessPayload::Gated { .. })) && want == EndsAsk::Ends {

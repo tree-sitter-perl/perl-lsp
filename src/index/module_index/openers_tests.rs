@@ -32,7 +32,7 @@ fn a_file_that_runs_with_no_opener_reads_what_any_of_them_says() {
     let new = ("/w/c.pl", "my $x = Bar->new;\n");
     assert_eq!(type_of_x(&[DIES, MAKES, new], "/w/c.pl").as_deref(), Some("Bar"));
     let size = ("/w/c.pl", "my $x = Bar->size;\n");
-    assert_eq!(type_of_x(&[DIES, MAKES, size], "/w/c.pl").as_deref(), Some("Numeric|String"));
+    assert_eq!(type_of_x(&[DIES, MAKES, size], "/w/c.pl").as_deref(), Some("Numeric|'big'"));
 }
 
 #[test]
@@ -40,7 +40,7 @@ fn a_file_that_runs_with_one_opener_reads_that_one() {
     let with = |load: &str| format!("require './{load}';\nmy $x = Bar->size;\n");
     let (a, b) = (with("a.pl"), with("b.pl"));
     assert_eq!(type_of_x(&[DIES, MAKES, ("/w/c.pl", &a)], "/w/c.pl").as_deref(), Some("Numeric"));
-    assert_eq!(type_of_x(&[DIES, MAKES, ("/w/c.pl", &b)], "/w/c.pl").as_deref(), Some("String"));
+    assert_eq!(type_of_x(&[DIES, MAKES, ("/w/c.pl", &b)], "/w/c.pl").as_deref(), Some("'big'"));
 }
 
 #[test]

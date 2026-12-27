@@ -20,22 +20,22 @@ fn result(fa: &FileAnalysis) -> String {
 #[test]
 fn the_last_declaration_of_a_sub_answers_for_its_name() {
     for (src, line, gives) in [
-        ("sub x { 1 }\nsub x { 'a' }\n", 1, "String"),
+        ("sub x { 1 }\nsub x { 'a' }\n", 1, "'a'"),
         ("sub x { 1 }\nsub x { 'a' }\nsub x { [] }\n", 2, "Sequence<>"),
         // Both arms compile, whichever runs.
-        ("if ($ENV{A}) {\n sub x { 1 }\n} else {\n sub x { 'a' }\n}\n", 3, "String"),
-        ("package main;\nsub x { 1 }\npackage Other;\nsub x { [] }\npackage main;\nsub x { 'a' }\n", 5, "String"),
+        ("if ($ENV{A}) {\n sub x { 1 }\n} else {\n sub x { 'a' }\n}\n", 3, "'a'"),
+        ("package main;\nsub x { 1 }\npackage Other;\nsub x { [] }\npackage main;\nsub x { 'a' }\n", 5, "'a'"),
         // A forward declaration takes nothing over.
-        ("sub x { 'a' }\nsub x;\n", 0, "String"),
+        ("sub x { 'a' }\nsub x;\n", 0, "'a'"),
         // What the file installs as it runs comes after every `sub`.
-        ("*x = sub { 'a' };\nsub x { 1 }\n", 0, "String"),
-        ("sub x { 1 }\nsub y { 'a' }\n*x = \\&y;\n", 2, "String"),
-        ("sub x { 1 }\n*x = sub { [] };\n*x = sub { 'a' };\n", 2, "String"),
-        ("sub x { 1 }\nmy $new = sub { 'a' };\n*x = $new;\n", 2, "String"),
+        ("*x = sub { 'a' };\nsub x { 1 }\n", 0, "'a'"),
+        ("sub x { 1 }\nsub y { 'a' }\n*x = \\&y;\n", 2, "'a'"),
+        ("sub x { 1 }\n*x = sub { [] };\n*x = sub { 'a' };\n", 2, "'a'"),
+        ("sub x { 1 }\nmy $new = sub { 'a' };\n*x = $new;\n", 2, "'a'"),
         // `BEGIN` runs as it is read, among the `sub`s.
-        ("BEGIN { *x = sub { 1 } }\nsub x { 'a' }\n", 1, "String"),
-        ("sub x { 1 }\nBEGIN { *x = sub { 'a' } }\n", 1, "String"),
-        ("use constant x => 1;\nsub x { 'a' }\n", 1, "String"),
+        ("BEGIN { *x = sub { 1 } }\nsub x { 'a' }\n", 1, "'a'"),
+        ("sub x { 1 }\nBEGIN { *x = sub { 'a' } }\n", 1, "'a'"),
+        ("use constant x => 1;\nsub x { 'a' }\n", 1, "'a'"),
     ] {
         let fa = build_fa(src);
         assert_eq!((answers_on(&fa, "main"), result(&fa).as_str()), (line, gives), "{src}");
@@ -53,7 +53,7 @@ fn an_install_that_may_not_have_run_leaves_the_sub_it_would_replace() {
         "sub x { 1 }\nsub setup { *x = sub { 'a' } }\n",
     ] {
         let fa = build_fa(src);
-        assert_eq!(result(&fa), "Numeric|String", "{src}");
+        assert_eq!(result(&fa), "Numeric|'a'", "{src}");
         assert_eq!(answers_on(&fa, "main"), 0, "{src}");
     }
 }
@@ -63,7 +63,7 @@ fn an_install_that_may_not_have_run_leaves_the_sub_it_would_replace() {
 fn a_call_above_a_later_declaration_runs_the_later_one() {
     let fa = build_fa("my $before = x();\nsub x { 1 }\nmy $between = x();\nsub x { 'a' }\nmy $after = x();\n");
     for var in ["$before", "$between", "$after"] {
-        assert_eq!(fa.inferred_type_via_bag(var, Point::new(5, 0)), Some(InferredType::String), "{var}");
+        assert_eq!(fa.inferred_type_via_bag(var, Point::new(5, 0)), Some(InferredType::text("a")), "{var}");
     }
 }
 
@@ -82,7 +82,7 @@ fn a_call_in_a_calls_arguments_is_the_sub_it_names() {
         fa.enrich_imported_types_with_keys(Some(&idx));
         let call = Span { start: Point::new(1, 8), end: Point::new(1, 20) };
         let t = fa.expr_type_at_span(call, Some(&idx));
-        assert_eq!(t.as_ref().map(format_type_shape).as_deref(), Some("{ host: String }"), "{src}");
+        assert_eq!(t.as_ref().map(format_type_shape).as_deref(), Some("{ host: 'h' }"), "{src}");
     }
 }
 
@@ -227,7 +227,7 @@ fn a_sub_taken_before_it_is_declared_is_the_declared_one() {
 fn a_call_made_before_a_sub_is_replaced_runs_the_first() {
     let src = "sub x { 1 }\nmy $u = x();\nmy $q = main::x();\nmy $o = \\&x;\n*x = sub { 'a' };\nmy $v = x();\nEND { our $e = x(); }\n";
     let fa = build_fa(src);
-    assert_eq!(["$u", "$q", "$v"].map(|var| shown(src, &fa, var)), ["Numeric", "Numeric", "String"]);
+    assert_eq!(["$u", "$q", "$v"].map(|var| shown(src, &fa, var)), ["Numeric", "Numeric", "'a'"]);
     let lands = |row, col| fa.find_definition(Point::new(row, col), None).map(|s| s.start.row);
     assert_eq!([lands(1, 8), lands(2, 14), lands(3, 10), lands(5, 8), lands(6, 15)], [Some(0), Some(0), Some(0), Some(4), Some(4)]);
 }

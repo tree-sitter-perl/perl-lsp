@@ -1267,7 +1267,7 @@ fn readonly_open_failure_recovers_through_read_write() {
     )
     .expect("RW fallback must recover the row a failed read-only open couldn't reach");
     assert!(!recovered.analysis.bag_is_evicted());
-    assert_eq!(recovered.analysis.sub_return_type_at_arity("f", None), Some(crate::model::file_analysis::InferredType::String));
+    assert_eq!(recovered.analysis.sub_return_type_at_arity("f", None), Some(crate::model::file_analysis::InferredType::text("x")));
 
     // Read-only "open failed" AND no RW recovery conn → honest OpenerFailed,
     // NOT a fabricated presence: the strict tripwire must still fire on a

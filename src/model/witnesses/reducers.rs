@@ -446,12 +446,14 @@ impl<'a> ReducerQuery<'a> {
     /// what its own body wrote alone. With them on the question, each reader
     /// would have the member answered again. `None` where there are none to
     /// leave, or the call's body writes the member (`$o->name('x')` returns
-    /// what it was given). Arguments still on their way (`$self->{cb}->(@x)`)
-    /// are the callee's the member holds.
+    /// what it was given). Arguments still on their way to a callee are no
+    /// writer's: a stored answer asks its members under its asker's.
     pub(super) fn leaving_call(&self, bag: &WitnessBag) -> Option<Self> {
-        let (WitnessAttachment::Member { name, aspect: super::MemberAspect::Holds, .. }, Frame::Bound(_, (sid, of))) = (self.attachment, &self.args.0) else { return None };
-        if *of == bag.id() && self.context.is_none_or(|c| bag.writes_member(c.scopes, *sid, name)) {
-            return None;
+        let WitnessAttachment::Member { name, aspect: super::MemberAspect::Holds, .. } = self.attachment else { return None };
+        match &self.args.0 {
+            Frame::None => return None,
+            Frame::Bound(_, (sid, of)) if *of == bag.id() && self.context.is_none_or(|c| bag.writes_member(c.scopes, *sid, name)) => return None,
+            Frame::Bound(..) | Frame::Passed(_) => {}
         }
         let mut left = self.derive(self.attachment).at(self.point);
         left.args = CallArgs::default();
@@ -613,6 +615,14 @@ impl PassedArgs {
     /// The same places, holding the unknowns `names` of the call `round`.
     pub(super) fn held(&self, names: &[u32], round: u32) -> PassedArgs {
         PassedArgs { values: names.iter().map(|&n| InferredType::pending(n)).collect(), passed_as: self.passed_as.clone(), round: Some(round) }
+    }
+
+    /// `t` in front of every place.
+    pub fn push_first(&mut self, t: InferredType) {
+        self.values.insert(0, t);
+        if !self.passed_as.is_empty() {
+            self.passed_as.insert(0, PassedAs::ONE);
+        }
     }
 
     /// The first place, taken off as a receiver (`$cb->($obj, …)`).
