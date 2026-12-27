@@ -541,7 +541,11 @@ What this does not say:
 - below a block, that a `return` inside a test in it was not taken
   (`if (@_ > 1) { return 1 if @_ == 2 }` leaves `@_ == 2` standing below);
 - that a call dies when no way out takes its text: `open_it('nope')` types
-  as nothing, and the code after it still reads as reachable;
+  as nothing, and the code after it still reads as reachable. How a call
+  ends is asked of the callable, without its arguments
+  (`docs/adr/cfg-tier.md` §Effects, `TODO(effect-by-argument)`: a gate, the
+  names that come back, an index row, a stored wait and the surface would
+  each carry them; whole-program engine);
 - two tests of one value are read apart: a value that may be `'a'` or `'b'`
   passes both `ne 'a'` and `ne 'b'`.
 
