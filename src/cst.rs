@@ -2083,7 +2083,10 @@ pub(crate) fn string_list_with_residue<'t>(
                 return (v, residue);
             }
             Kind::MapGrepExpression => {
-                let v = map_built_strings(node, src, fold);
+                let mut v = map_built_strings(node, src, fold);
+                if v.is_empty() {
+                    v = fold(node);
+                }
                 let residue = v.is_empty();
                 return (v, residue);
             }
@@ -2113,7 +2116,10 @@ pub(crate) fn string_list_with_residue<'t>(
                     results.extend(v);
                 }
                 Kind::MapGrepExpression => {
-                    let v = map_built_strings(child, src, fold);
+                    let mut v = map_built_strings(child, src, fold);
+                    if v.is_empty() {
+                        v = fold(child);
+                    }
                     residue |= v.is_empty();
                     results.extend(v);
                 }

@@ -442,26 +442,25 @@ impl<'a> Builder<'a> {
         if module_name != "parent" && module_name != "base" {
             if !imports.is_empty() {
                 if let Some(node) = node {
-                    // `:tag` / `-tag` group selectors name a `%EXPORT_TAGS`
-                    // entry, not a sub — they must not earn a FunctionCall ref
-                    // (rule #7: a ref only on a real call target), or the
-                    // unresolved-function diagnostic flags the selector itself.
-                    // A sigiled word names a variable, not a sub, for the
-                    // same reason.
-                    let sym_set: std::collections::HashSet<&str> = imports
-                        .iter()
-                        .filter(|s| !s.starts_with(':') && !s.starts_with('-'))
-                        .filter(|s| !s.starts_with(|c| crate::model::conventions::PERL_SPELLINGS.is_sigil(c)))
-                        .map(|s| s.as_str())
-                        .collect();
-                    self.emit_refs_for_strings(
-                        node,
-                        &sym_set,
-                        RefKind::FunctionCall,
-                        Some(crate::model::file_analysis::RefBinding::Function {
-                            package: module_name.clone(),
-                        }),
-                    );
+                    // A selector (`:tag`), a variable or an argument of the
+                    // module's `import` (`"1.02"`) is no sub, and earns no
+                    // ref to one (rule #7).
+                    for (entry, mut span) in self.extract_string_list(node) {
+                        let crate::model::conventions::ImportEntry::Name(name) = crate::model::conventions::import_entry(&entry) else { continue };
+                        if crate::model::conventions::is_variable_or_glob_spelling(name) {
+                            continue;
+                        }
+                        // `&foo` is the sub `foo`: the ref covers the name.
+                        span.start.column += entry.len() - name.len();
+                        let name = name.to_string();
+                        self.add_bound_ref(
+                            RefKind::FunctionCall,
+                            span,
+                            name,
+                            AccessKind::Read,
+                            Some(crate::model::file_analysis::RefBinding::Function { package: module_name.clone() }),
+                        );
+                    }
                 }
             }
         }
@@ -475,7 +474,7 @@ impl<'a> Builder<'a> {
         let mut imported_symbols: Vec<ImportedSymbol> = imports
             .iter()
             .filter(|_| !names_classes)
-            .map(|n| ImportedSymbol::same(n.clone()))
+            .map(|n| ImportedSymbol::same(crate::model::conventions::exported_name(n).unwrap_or(n)))
             .collect();
         let mut empty_import = false;
         if let Some(node) = node {
@@ -778,70 +777,6 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// Strings of a list-ish node, per-word spans included. Syntax
-    /// (qw / string literals / list recursion) lives in
-    /// `cst::string_list`; this wrapper supplies the constant-folding
-    /// hook for bareword / `@list` elements, which needs builder state.
-    pub(super) fn extract_string_list(&self, node: Node<'a>) -> Vec<(KnownText, Span)> {
-        crate::cst::string_list(node, self.source, &mut |n| self.fold_list_item(n))
-    }
-
-    /// The strings a list item that is no literal stands for: a constant's or
-    /// an array's, an interpolation's, a literal hash's keys or values, or a
-    /// list's in another order. Each is spanned by the item itself, but a word the item reorders by
-    /// that word.
-    pub(super) fn fold_list_item(&self, item: Node<'a>) -> Vec<(KnownText, Span)> {
-        use crate::model::file_analysis::ListOp;
-        let list_op = match item.kind_of() {
-            Kind::SortExpression => item.field(Field::List).map(|list| (ListOp::Sort, list)),
-            Kind::Bareword | Kind::AutoquotedBareword | Kind::Array => None,
-            Kind::InterpolatedStringLiteral => {
-                let span = crate::cst::string_content_span(item);
-                return self.enumerate_string_values(item).into_iter().map(|v| (v, span)).collect();
-            }
-            _ => self.list_op_call(item),
-        };
-        let values = match list_op {
-            Some((ListOp::Sort, list)) => return self.extract_string_list(list),
-            Some((ListOp::Reverse, list)) => return self.extract_string_list(list).into_iter().rev().collect(),
-            Some((op @ (ListOp::Keys | ListOp::Values), hash)) => self.fold_hash_view(op, hash),
-            Some(_) => Vec::new(),
-            None => item
-                .utf8_text(self.source)
-                .ok()
-                .and_then(|text| self.resolve_constant_strings(text, item))
-                .unwrap_or_default(),
-        };
-        let span = node_to_span(item);
-        values.into_iter().map(|v| (v, span)).collect()
-    }
-
-    /// The keys or the values of a hash written out as a literal, read
-    /// through the variable holding it (`keys %h`, `keys %$h`). A key or a
-    /// value that is computed names nothing and is left out.
-    fn fold_hash_view(&self, op: crate::model::file_analysis::ListOp, hash: Node<'a>) -> Vec<KnownText> {
-        use crate::model::file_analysis::ListOp;
-        use crate::cst::{Element, PairItem};
-        let holder = crate::cst::deref_operand_expr(hash).unwrap_or(hash);
-        let literal = holder.utf8_text(self.source).ok().and_then(|name| self.resolve_constant_hash(name, hash));
-        let Some(literal) = literal else { return Vec::new() };
-        let mut out = Vec::new();
-        for item in crate::cst::pair_units(literal, self.source) {
-            let (key, value) = match item {
-                PairItem::Pair(k, v) => (k, Some(v)),
-                PairItem::Dangling(k) => (k, None),
-                PairItem::Spread(_) => continue,
-            };
-            let named = if op == ListOp::Keys { Some(key) } else { value };
-            match named {
-                Some(Element::Node(n)) => out.extend(self.enumerate_string_values(n)),
-                Some(word) => out.extend(self.extract_element_string(&word)),
-                None => {}
-            }
-        }
-        out
-    }
-
     /// The classes a list names, where each entry can only be one: a bareword
     /// that is no constant is the class it spells (`use base Shop::Item;`,
     /// which Perl takes outside `strict subs`).
@@ -865,16 +800,6 @@ impl<'a> Builder<'a> {
             Kind::AutoquotedBareword => KnownText::word(n, self.source).map(|w| (w, node_to_span(n))).into_iter().collect(),
             _ => self.fold_list_item(n),
         })
-    }
-
-    /// [`Self::extract_string_list`]'s texts alone.
-    pub(super) fn known_names(&self, node: Node<'a>) -> Vec<KnownText> {
-        self.extract_string_list(node).into_iter().map(|(text, _)| text).collect()
-    }
-
-    /// [`Self::known_names`] for a reader that hands no text to a plugin.
-    pub(super) fn extract_string_names(&self, node: Node<'a>) -> Vec<String> {
-        self.extract_string_list(node).into_iter().map(|(text, _)| text.into()).collect()
     }
 
     /// Emit refs for string names found in a node's children.
@@ -1242,56 +1167,10 @@ impl<'a> Builder<'a> {
                 self.record_isa_write(lhs_text, left, IsaEdit::Assign, &crate::cst::list_elements_or_self(rhs));
             }
 
-            // Export package-variable assignment — `our @EXPORT`, the qualified
-            // `@Pkg::EXPORT`, `%EXPORT_TAGS`, etc. `export_var_basename` strips
-            // the sigil and any `Pkg::` qualifier so all spellings
-            // map to one of the three export basenames (rule #10).
-            let export_var = Self::export_var_basename(lhs_text);
-
-            // Fold `%EXPORT_TAGS = ( tag => [names...], ... )` membership into
-            // the export surface. The RHS list is the table literal; tag
-            // members join `export_ok` like `@EXPORT_OK` names. The
-            // call-wrapped `Readonly::Hash %EXPORT_TAGS => (...)` form is an
-            // `ambiguous_function_call_expression`, handled in `visit_function_call`.
-            if export_var == Some("%EXPORT_TAGS") {
-                for i in 0..node.named_child_count() {
-                    if let Some(child) = node.named_child(i) {
-                        if crate::cst::is_list_literal(child) {
-                            self.fold_export_tags_table(child);
-                        }
-                    }
-                }
-            }
-
-            // Accumulate @EXPORT / @EXPORT_OK assignments
-            let var_name = match export_var {
-                Some("@EXPORT_OK") => Some("@EXPORT_OK"),
-                Some("@EXPORT") => Some("@EXPORT"),
-                _ => None,
-            };
-            if let Some(export_var) = var_name {
-                let mut names = Vec::new();
-                if let Some(rhs) = self.assignment_rhs(node) {
-                    names.extend(self.extract_string_names(rhs));
-                    self.record_export_member_sites(rhs);
-                    // Form 1: `@EXPORT = ( 'own', @Other::EXPORT )` — any
-                    // qualified export-var deref in the RHS is a re-export edge.
-                    self.record_static_splice_reexports(rhs);
-                }
-                // Union, not clobber: runtime-exporter discovery (`:Export`
-                // attrs, Sub::Exporter / Exporter::Declare setup) may have
-                // recorded names earlier in this package walk. An overwrite
-                // would drop them; the two mechanisms compose.
-                let target = if export_var == "@EXPORT" {
-                    &mut self.export
-                } else {
-                    &mut self.export_ok
-                };
-                for name in names {
-                    if !target.contains(&name) {
-                        target.push(name);
-                    }
-                }
+            // `our @EXPORT`, `@Pkg::EXPORT_OK`: one reader for every spelling.
+            // `%EXPORT_TAGS` is folded where hash writes are kept.
+            if let (Some(list), Some(rhs)) = (super::name_lists::ExportList::named(lhs_text), self.assignment_rhs(node)) {
+                self.note_export_write(super::name_lists::ExportWrite::List(list, rhs));
             }
 
             // Glob assignment inside sub import: *{"$caller::name"} = \&name
@@ -1331,6 +1210,8 @@ impl<'a> Builder<'a> {
                 } else if lhs_text.starts_with('@') {
                     self.write_constant(lhs_text, node, None);
                 }
+            } else if lhs_text.starts_with('%') {
+                // `note_table_write` keeps it, once the declaration is visited.
             } else if !lhs_text.is_empty() {
                 const_writes.push((lhs_var.clone(), self.plain_write_fold(lhs_text, node)));
             } else {
@@ -1374,10 +1255,12 @@ impl<'a> Builder<'a> {
                     ConstFold::Literal(text, span) => self.write_constant_literal(&var, at, text, span),
                     ConstFold::Values(values) => self.write_constant(&var, at, values),
                     ConstFold::Partial(patterns) => self.write_partial_strings(&var, at, patterns),
-                    ConstFold::Hash(literal) => self.write_constant_hash(&var, at, literal),
                     ConstFold::Test(test) => self.write_constant_test(&var, at, test),
                     ConstFold::Callable(callable) => self.write_constant_callable(&var, at, callable),
                 }
+            }
+            if let Some(rhs) = self.assignment_rhs(node).filter(|_| crate::cst::assign_op(node) == Some(crate::cst::AssignOp::Plain)) {
+                self.note_table_write(left, node, rhs);
             }
             if let Some(right) = self.assignment_rhs(node) {
                 // Visit RHS children FIRST so any side-effecting walk
@@ -1459,13 +1342,9 @@ impl<'a> Builder<'a> {
             return ConstFold::Values(rhs.map(|r| self.known_names(r)));
         }
         if !var.starts_with('$') {
-            return match rhs {
-                Some(right) if crate::cst::is_list_literal(right) || right.is(Kind::QuotedWordList) => ConstFold::Hash(right),
-                _ => ConstFold::Values(None),
-            };
+            return ConstFold::Values(None);
         }
         match rhs {
-            Some(right) if right.is(Kind::AnonymousHashExpression) => ConstFold::Hash(right),
             Some(right) if right.is(Kind::StringLiteral) => match crate::cst::string_value(right, self.source) {
                 Some((text, span)) => ConstFold::Literal(text, span),
                 None => ConstFold::Values(None),
@@ -1805,8 +1684,6 @@ enum ConstFold<'a> {
     Values(Option<Vec<KnownText>>),
     Partial(Vec<StringPattern>),
     Callable(Node<'a>),
-    /// A hash written out as a literal: its pair list or `{…}`.
-    Hash(Node<'a>),
     /// An expression the variable has the truth of (`narrowing::is_test`).
     Test(Node<'a>),
 }

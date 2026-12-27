@@ -574,9 +574,7 @@ impl FileAnalysis {
     /// Whether `package` declares a callable `name`, here or in a file the
     /// index holds.
     pub(super) fn declares_callable(&self, package: &str, name: &str, index: Option<&dyn CrossFileLookup>) -> bool {
-        self.symbols_named(name).any(|s| {
-            matches!(s.kind, SymKind::Sub | SymKind::Method) && s.package.as_deref() == Some(package)
-        }) || index.is_some_and(|idx| {
+        self.symbols.callables_in(name, Some(package)).next().is_some() || index.is_some_and(|idx| {
             // The records first: they say who declares it without a decode.
             idx.candidate_defining_sub(package, name).is_some() || idx.defining_module_cached(package, name).is_some()
         })

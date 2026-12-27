@@ -25,9 +25,9 @@ pub(super) enum Folded<'a> {
     /// The one callable written into it, as written: `sub {...}` or
     /// `\&name`. A reader takes it as if written at the read.
     Callable(Node<'a>),
-    /// The hash literal written into it, as written: a pair list or `{…}`.
-    /// Kept whole and read when asked, since few hashes are listed by name.
-    Hash(Node<'a>),
+    /// A write into a hash, as written, by its own name (`%h`) or through
+    /// the scalar that refers to it.
+    Table(super::name_lists::TableWrite<'a>),
     /// The expression whose truth it has: a test (`my $ok = ref $x`), or a
     /// `grep` whose count a scalar or an array is true by.
     Test(Node<'a>),
@@ -155,7 +155,7 @@ impl<'a> Builder<'a> {
         }
         match self.visible_constant(name, read)?.value.as_ref()? {
             Folded::Strings(values) => Some(values.clone()),
-            Folded::Partial(_) | Folded::Hash(_) | Folded::Callable(_) | Folded::Test(_) => None,
+            Folded::Partial(_) | Folded::Callable(_) | Folded::Test(_) | Folded::Table(_) => None,
         }
     }
 
@@ -164,15 +164,7 @@ impl<'a> Builder<'a> {
     pub(super) fn resolve_constant_callable(&self, name: &str, read: Node<'a>) -> Option<Node<'a>> {
         match self.visible_constant(name, read)?.value.as_ref()? {
             Folded::Callable(node) => Some(*node),
-            Folded::Strings(_) | Folded::Partial(_) | Folded::Hash(_) | Folded::Test(_) => None,
-        }
-    }
-
-    /// The hash literal `name` holds where `read` is, as it was written.
-    pub(super) fn resolve_constant_hash(&self, name: &str, read: Node<'a>) -> Option<Node<'a>> {
-        match self.visible_constant(name, read)?.value.as_ref()? {
-            Folded::Hash(node) => Some(*node),
-            Folded::Strings(_) | Folded::Partial(_) | Folded::Callable(_) | Folded::Test(_) => None,
+            Folded::Strings(_) | Folded::Partial(_) | Folded::Test(_) | Folded::Table(_) => None,
         }
     }
 
@@ -182,7 +174,7 @@ impl<'a> Builder<'a> {
     pub(super) fn resolve_constant_test(&self, name: &str, read: Node<'a>) -> Option<Node<'a>> {
         match self.visible_constant(name, read)?.value.as_ref()? {
             Folded::Test(node) => Some(*node),
-            Folded::Strings(_) | Folded::Partial(_) | Folded::Hash(_) | Folded::Callable(_) => None,
+            Folded::Strings(_) | Folded::Partial(_) | Folded::Callable(_) | Folded::Table(_) => None,
         }
     }
 
@@ -304,14 +296,39 @@ impl<'a> Builder<'a> {
         self.push_constant(name, write.end_position(), values.map(Folded::Strings), None, false);
     }
 
+    /// `write` does `edit` to the hash `name`.
+    pub(super) fn write_table(&mut self, name: &str, write: Node<'_>, edit: super::name_lists::TableWrite<'a>) {
+        self.push_constant(name, write.end_position(), Some(Folded::Table(edit)), None, false);
+    }
+
+    /// What was written into the hash `name` before `read`: the last write
+    /// of all of it and the edits since.
+    pub(super) fn table_writes(&self, name: &str, read: Node<'a>) -> Vec<super::name_lists::TableWrite<'a>> {
+        if !self.consts.written.contains(&name_match_key(name, &PERL_SPELLINGS)) {
+            return vec![];
+        }
+        let at = self.read_point_of(read);
+        let mut writes: Vec<_> = self
+            .consts
+            .writes
+            .get(&self.const_key(name, at.at))
+            .into_iter()
+            .flatten()
+            .filter(|w| at.reaches(w.at))
+            .map(|w| match w.value {
+                Some(Folded::Table(edit)) => (w.at, Some(edit)),
+                _ => (w.at, None),
+            })
+            .collect();
+        writes.sort_by_key(|(at, _)| *at);
+        // A write that is no table edit leaves nothing to read (`$h = f()`).
+        let whole = writes.iter().rposition(|(_, edit)| matches!(edit, None | Some(super::name_lists::TableWrite::Whole(_))));
+        writes.into_iter().skip(whole.unwrap_or(0)).filter_map(|(_, edit)| edit).collect()
+    }
+
     /// After `write`, `name` holds `callable` (an anonymous sub or `\&name`).
     pub(super) fn write_constant_callable(&mut self, name: &str, write: Node<'_>, callable: Node<'a>) {
         self.push_constant(name, write.end_position(), Some(Folded::Callable(callable)), None, false);
-    }
-
-    /// After `write`, `name` holds the hash `literal` writes out.
-    pub(super) fn write_constant_hash(&mut self, name: &str, write: Node<'_>, literal: Node<'a>) {
-        self.push_constant(name, write.end_position(), Some(Folded::Hash(literal)), None, false);
     }
 
     /// After `write`, `name` is true where `test` held.

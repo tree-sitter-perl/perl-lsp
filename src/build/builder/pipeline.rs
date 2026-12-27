@@ -460,6 +460,8 @@ fn build_pass(
         export: Vec::new(),
         export_ok: Vec::new(),
         export_tags: std::collections::HashMap::new(),
+        export_tag_lists: Vec::new(),
+        export_writes: Vec::new(),
         reexport_modules: Vec::new(),
         lib_roots: Vec::new(),
         file_loads: Vec::new(),
@@ -669,6 +671,8 @@ fn build_pass(
     b.bind_walk_witnesses();
     b.settle_declarations();
 
+    // Before the invocants: an exported sub is called without one.
+    b.fold_export_writes();
     b.bind_callback_contracts();
     b.guess_invocants();
     b.flag_receiver_symbols();
