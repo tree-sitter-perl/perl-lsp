@@ -62,6 +62,10 @@ call-web	--check	work.steps
 call-web	--check	work.bytes
 callback-table	--check	work.steps
 callback-table	--check	work.bytes
+clique-called	--check	work.steps
+clique-called	--check	work.bytes
+clique-called	--heatmap	work.steps
+clique-called	--heatmap	work.bytes
 clique	--check	work.steps
 clique	--check	work.bytes
 clique	--heatmap	work.steps
