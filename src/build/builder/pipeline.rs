@@ -4,16 +4,39 @@
 
 use super::*;
 use crate::model::file_analysis::{PrototypeFacts, PrototypeRow};
+use crate::util::timings::CurrentFileScope;
 
+/// Build `file`, whose text is `source`. `imported` is the prototypes other
+/// files give the subs this one calls (`FileAnalysis::imported_prototypes`),
+/// which the analysis keeps as what it was read with.
+///
+/// Taking the scope is what makes every build name its file: there is no
+/// production entry without one.
+pub fn build_file(file: &CurrentFileScope, tree: &Tree, source: &[u8], imported: &[PrototypeRow]) -> FileAnalysis {
+    build_named(file, tree, source, plugin_registry(crate::model::conventions::PERL_LANGUAGE), Reading { imported, ..Reading::default() })
+}
+
+/// [`build_file`] with the caller's plugins in place of the served set.
+pub fn build_file_with_plugins(file: &CurrentFileScope, tree: &Tree, source: &[u8], plugins: Arc<PluginRegistry>) -> FileAnalysis {
+    build_named(file, tree, source, plugins, Reading::default())
+}
+
+fn build_named(file: &CurrentFileScope, tree: &Tree, source: &[u8], plugins: Arc<PluginRegistry>, read: Reading<'_>) -> FileAnalysis {
+    let mut analysis = build_with_plugins_inner(tree, source, plugins, read);
+    analysis.set_origin(file.path());
+    analysis
+}
+
+/// A text of no file.
+#[cfg(test)]
 pub fn build(tree: &Tree, source: &[u8]) -> FileAnalysis {
     build_with_plugins(tree, source, plugin_registry(crate::model::conventions::PERL_LANGUAGE))
 }
 
-/// [`build`] with the prototypes other files give the subs this one calls
-/// (`FileAnalysis::imported_prototypes`), which the analysis keeps as what it
-/// was read with.
+/// [`build`], read with `imported` as [`build_file`] is.
+#[cfg(test)]
 pub fn build_with_prototypes(tree: &Tree, source: &[u8], imported: &[PrototypeRow]) -> FileAnalysis {
-    let read = Reading { imported, as_read: None, extra_re_fold: false, written_by_plugins: false };
+    let read = Reading { imported, ..Reading::default() };
     build_with_plugins_inner(tree, source, plugin_registry(crate::model::conventions::PERL_LANGUAGE), read)
 }
 
@@ -28,7 +51,7 @@ pub struct AsRead {
 /// edits — the open document — parses here, so the cursor tier reads the same
 /// tree the analysis was built from, and hands the result to
 /// [`build_as_read`]. `old` is the previous tree with the edit already applied,
-/// `imported` as [`build_with_prototypes`] takes it.
+/// `imported` as [`build_file`] takes it.
 pub fn parse_as_read(
     parser: &mut tree_sitter::Parser,
     source: &[u8],
@@ -49,11 +72,11 @@ pub fn parse_as_read(
     Some(AsRead { tree: corrected.map_or(first, |(tree, _)| tree), prototypes })
 }
 
-/// [`build`] for a tree [`parse_as_read`] made: the reparse phase has run.
-pub fn build_as_read(read: &AsRead, source: &[u8]) -> FileAnalysis {
+/// [`build_file`] for a tree [`parse_as_read`] made: the reparse phase has run.
+pub fn build_as_read(file: &CurrentFileScope, read: &AsRead, source: &[u8]) -> FileAnalysis {
     let AsRead { tree, prototypes } = read;
     let read = Reading { imported: &prototypes.read_with, as_read: Some(prototypes), extra_re_fold: false, written_by_plugins: false };
-    build_with_plugins_inner(tree, source, plugin_registry(crate::model::conventions::PERL_LANGUAGE), read)
+    build_named(file, tree, source, plugin_registry(crate::model::conventions::PERL_LANGUAGE), read)
 }
 
 /// What a build reads its tree with.
@@ -255,8 +278,8 @@ pub(crate) fn warm_flow_query() {
     let _ = flow_query();
 }
 
-/// Build with a caller-provided plugin registry. Tests use this to swap in
-/// deterministic plugin sets; the global default is otherwise shared.
+/// [`build`] with a deterministic plugin set.
+#[cfg(test)]
 pub fn build_with_plugins(
     tree: &Tree,
     source: &[u8],

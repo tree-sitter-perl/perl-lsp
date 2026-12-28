@@ -139,6 +139,7 @@ impl Document {
         path: Option<std::path::PathBuf>,
         imported: &[crate::model::file_analysis::PrototypeRow],
     ) -> Option<Self> {
+        let file = crate::util::timings::current_file_scope(crate::util::slow_files::Work::Reading, path.as_deref());
         let mut parser = create_parser();
         let t0 = std::time::Instant::now();
         let read = builder::parse_as_read(&mut parser, text.as_bytes(), None, imported)?;
@@ -154,8 +155,7 @@ impl Document {
                 text.len()
             );
         }
-        let mut analysis = crate::util::timings::phase("build()", || builder::build_as_read(&read, text.as_bytes()));
-        analysis.set_origin(path.as_deref());
+        let analysis = crate::util::timings::phase("build()", || builder::build_as_read(&file, &read, text.as_bytes()));
         let stable_outline =
             crate::util::timings::phase("stable_outline", || StableOutline::from_analysis(&analysis));
         let analysis = Arc::new(analysis);
@@ -279,6 +279,7 @@ impl Document {
             });
         }
 
+        let file = crate::util::timings::current_file_scope(crate::util::slow_files::Work::Reading, self.path.as_deref());
         let mut parser = create_parser();
         let t0 = std::time::Instant::now();
         // What it was read with stands until a publish asks the index again
@@ -295,9 +296,8 @@ impl Document {
             log::warn!("Slow parse (update): {:?} for {} bytes", elapsed, new_text.len());
         }
         self.text = new_text;
-        let mut analysis = builder::build_as_read(&read, self.text.as_bytes());
+        let analysis = builder::build_as_read(&file, &read, self.text.as_bytes());
         self.tree = read.tree;
-        analysis.set_origin(self.path.as_deref());
         self.analysis = Arc::new(analysis);
         self.baseline_surface = BuiltSurface::of(&self.analysis);
         self.stable_outline.update(&self.analysis, &self.text);

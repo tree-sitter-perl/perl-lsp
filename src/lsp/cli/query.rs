@@ -326,8 +326,8 @@ fn read_as_imported(
 ) {
     if let Some(owed) = analysis.owed_prototypes(idx, &|_| true) {
         let path = analysis.origin().map(std::path::Path::to_path_buf);
-        *analysis = crate::build::builder::build_with_prototypes(tree, source.as_bytes(), &owed);
-        analysis.set_origin(path.as_deref());
+        let file = timings::current_file_scope(crate::util::slow_files::Work::Reading, path.as_deref());
+        *analysis = crate::build::builder::build_file(&file, tree, source.as_bytes(), &owed);
     }
 }
 
@@ -345,6 +345,8 @@ fn run_one(
     // Graceful miss instead of process exit — a bad path must not kill --batch.
     // The request's answer memo, as `Backend::run_query` opens one.
     let _answers = crate::model::witnesses::FoldMemoScope::for_request(idx);
+    let about = (!file.is_empty()).then(|| std::path::Path::new(file));
+    let _file = timings::current_file_scope(crate::util::slow_files::Work::Answering(req.q.clone().into()), about);
     let needs_file = !matches!(req.q.as_str(), "workspace-symbol" | "diagnostics");
     if needs_file && (file.is_empty() || !std::path::Path::new(file).exists()) {
         return Err(format!("file not found: {}", file));
@@ -1061,12 +1063,9 @@ fn sweep_one_file(
     hub: bool,
 ) -> Vec<(String, tower_lsp::lsp_types::Diagnostic)> {
     let file = path.display().to_string();
-    // Names the file on stderr if this one unit runs long. The sweep is
-    // where a single pathological file can grind for minutes while the run
-    // looks merely slow — and a run that never finishes never reaches an
-    // after-the-fact report, so the warning has to come from a watchdog
-    // while the unit is still held.
-    crate::util::timings::set_current_file(Some(path));
+    // Opened here, not only in the lints: enriching the file is part of
+    // what it costs.
+    let _file = timings::current_file_scope(crate::util::slow_files::Work::Checking, Some(path));
     let cached = std::sync::Arc::new(file_analysis::CachedModule::new(
         path.clone(),
         std::sync::Arc::clone(fa),
@@ -1119,7 +1118,6 @@ fn sweep_one_file(
         }
     }
     crate::util::ghost_stats::count_for_file("yield.total", diags.len() as u64);
-    crate::util::timings::set_current_file(None);
     diags.into_iter().map(|d| (file.clone(), d)).collect()
 }
 
