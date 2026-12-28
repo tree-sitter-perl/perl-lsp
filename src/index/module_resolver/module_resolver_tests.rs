@@ -746,6 +746,32 @@ fn a_prepared_batch_lands_what_a_serial_one_does() {
     assert_eq!(land_all(&core, &mut prepared), serial, "parsed in the pool");
     assert_eq!(prepared.outstanding(), 0, "every prepared file was landed");
 
+    // What a reader is blocked on goes first once it is parsed, and the
+    // parses it passed over still wait for their own landings.
+    let core = IndexCore::new();
+    let ask = |n: &str| Ask::Name(n.to_string());
+    let four = ["Prep::One", "Twin", "Prep::Two", "Prep::More1"].map(ask);
+    let mut prepared = prepare_batch(&core, &map, 1, &four, driver, None, &reader, stock);
+    prepared.settle();
+    let mut turns = four.into_iter().enumerate();
+    assert_eq!(prepared.next(&core, &map, &mut turns), Some(ask("Prep::One")));
+    core.queue.ask(["Prep::More2", "Prep::More3"].map(ask));
+    core.queue.ask_and_wait(ask("Prep::More1"));
+    assert_eq!(prepared.next(&core, &map, &mut turns), Some(ask("Prep::More1")));
+    let more1 = crate::util::canonical_path::CanonicalPath::resolve(a.join("Prep/More1.pm"));
+    assert!(prepared.take(&more1).is_some(), "it was parsed ahead");
+    assert_eq!(prepared.outstanding(), 4, "One, both Twins and Two still wait");
+    let rest: Vec<Ask> = std::iter::from_fn(|| prepared.next(&core, &map, &mut turns)).collect();
+    assert_eq!(rest, ["Twin", "Prep::Two", "Prep::More1"].map(ask), "the batch goes on where it was");
+    // One the batch does not hold, asked for again by a reader: once, and
+    // out of the read-ahead it was queued in.
+    core.queue.ask_and_wait(ask("Prep::More3"));
+    core.queue.ask([ask("Prep::More3")]);
+    assert_eq!(prepared.next(&core, &map, &mut turns), Some(ask("Prep::More3")));
+    assert_eq!(prepared.next(&core, &map, &mut turns), None);
+    assert_eq!(drain_next_batch(&core.queue), [ask("Prep::More2")]);
+    drop(prepared);
+
     // A budget the first finished parse fills holds the parse-ahead back;
     // the landings still get every file, in order.
     let core = IndexCore::new();

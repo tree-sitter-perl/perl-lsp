@@ -135,10 +135,10 @@ fn best_candidate<'c>(
 // ---- Internal sync primitives (pub(crate) for resolver thread) ----
 
 /// What the resolver thread has been asked and not yet taken, plus the
-/// state "is it idle" reads. One lane: every asker queues here, and the
-/// memo (`IndexCore::asked`) — not a queue position — says what is settled.
+/// state "is it idle" reads. Every asker queues here, and the memo
+/// (`IndexCore::asked`) — not a queue position — says what is settled.
 pub(crate) struct ResolveQueue {
-    pub pending: Mutex<Vec<crate::build::dependency_map::Ask>>,
+    pub pending: Mutex<Asks>,
     pub condvar: Condvar,
     /// A new map was published: the thread re-asks its memo against it and
     /// sweeps what the new map no longer places. A flag, so the drain hands
@@ -160,12 +160,35 @@ pub(crate) struct ResolveQueue {
     pub served: std::sync::atomic::AtomicBool,
 }
 
+/// The asks the thread has not taken. A reader is blocked on each `waited`
+/// one, and one queued behind the read-ahead would hold that reader for the
+/// whole backlog, so the two are taken apart (`Prepared::next` orders them).
+#[derive(Default)]
+pub(crate) struct Asks {
+    /// What a reader is blocked on, in the order the readers came.
+    waited: std::collections::VecDeque<crate::build::dependency_map::Ask>,
+    /// Everything else: read before a reader needs it.
+    ahead: Vec<crate::build::dependency_map::Ask>,
+}
+
+impl Asks {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.waited.is_empty() && self.ahead.is_empty()
+    }
+
+    /// The read-ahead, to be landed as one batch. What is waited for stays:
+    /// whichever batch is under way takes it as it comes.
+    pub(crate) fn take_batch(&mut self) -> Vec<crate::build::dependency_map::Ask> {
+        std::mem::take(&mut self.ahead)
+    }
+}
+
 impl ResolveQueue {
     /// `has_prototypes`: whether the served language's calls read by them.
     pub(crate) fn new(has_prototypes: bool) -> Self {
         ResolveQueue {
             rereads: rereads::Rereads::new(has_prototypes),
-            pending: Mutex::new(Vec::new()),
+            pending: Default::default(),
             condvar: Condvar::new(),
             map_moved: Default::default(),
             map_inputs_moved: Default::default(),
@@ -181,11 +204,26 @@ impl ResolveQueue {
     pub(crate) fn ask(&self, asks: impl IntoIterator<Item = crate::build::dependency_map::Ask>) {
         let mut pending = self.pending.lock().unwrap();
         for a in asks {
-            if !pending.contains(&a) {
-                pending.push(a);
+            if !pending.ahead.contains(&a) && !pending.waited.contains(&a) {
+                pending.ahead.push(a);
             }
         }
         self.condvar.notify_one();
+    }
+
+    /// Queue what the calling reader is about to block on.
+    pub(crate) fn ask_and_wait(&self, ask: crate::build::dependency_map::Ask) {
+        let mut pending = self.pending.lock().unwrap();
+        pending.ahead.retain(|a| a != &ask);
+        if !pending.waited.contains(&ask) {
+            pending.waited.push_back(ask);
+        }
+        self.condvar.notify_one();
+    }
+
+    /// What readers have come to be blocked on since the last call.
+    pub(crate) fn waited(&self) -> std::collections::VecDeque<crate::build::dependency_map::Ask> {
+        std::mem::take(&mut self.pending.lock().unwrap().waited)
     }
 
     /// The copy of a held file at `path` was replaced, or removed (`gone`).
