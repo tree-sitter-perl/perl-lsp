@@ -1152,6 +1152,28 @@ fn held_by_a_term(k: u32) -> bool {
     READING.with(|r| r.borrow().holding.contains_key(&k))
 }
 
+/// Whether the rows being read hold an unknown, asked of many between writes:
+/// each is walked once, up through what holds it (`reached_by_rows_through`),
+/// so one no row is near costs its own holders and not all the rows hold.
+#[derive(Default)]
+struct HeldByARow {
+    found: HashMap<u32, bool>,
+    walked: u64,
+}
+
+impl HeldByARow {
+    fn holds(&mut self, k: u32) -> bool {
+        if READING.with(|r| r.borrow().holding.is_empty()) {
+            return false;
+        }
+        walk_meets(k, &mut self.found, &mut self.walked, &mut |at, next| {
+            holders_of(at, next);
+            next.retain(|h| !waits_beneath(*h));
+            held_by_a_term(at)
+        })
+    }
+}
+
 /// Whether the live unknown `at` names, or was asked beneath, a frame no
 /// system set aside solves; `next` takes the live unknowns it does.
 fn waits_on_a_frame(at: u32, next: &mut Vec<u32>) -> bool {
@@ -2341,8 +2363,13 @@ impl Dispatched {
             return (r.all.iter().count(), Receivers::new());
         }
         let news = r.all.iter().filter(|b| r.told.0.get(b / 64).is_none_or(|w| w >> (b % 64) & 1 == 0));
-        let out = news.map(|b| self.receivers[b].clone()).collect();
+        let mut out: Receivers = news.map(|b| self.receivers[b].clone()).collect();
         r.told = r.all.clone();
+        with_aux(send, |a| {
+            if calls && a.base.passes_named().is_empty() {
+                hand_whole(&a.base, &mut out);
+            }
+        });
         (r.all.iter().count(), out)
     }
 
@@ -2466,6 +2493,22 @@ impl Dispatched {
                 body.map_or_else(Met::default, |b| Met::of([(b, reach)], making, calls))
             })
         })
+    }
+}
+
+/// Give each object `base` is, whole, to its case: the method reads what the
+/// object holds (`docs/adr/object-insides.md`). Only of a receiver that waits
+/// for nothing. One still being solved would hold more each time it is read,
+/// and its case is asked once, so there the class answers for its slots.
+fn hand_whole(base: &InferredType, out: &mut Receivers) {
+    for arm in base.receiver_arms().iter().filter(|a| matches!(a, InferredType::Object { .. })) {
+        let mut case = Receivers::new();
+        crate::solver::value::lower::dispatched_as(arm, &mut |d| receiver_of(d, &mut case), &mut |_| {});
+        for key in case.keys() {
+            if let Some(held) = out.get_mut(key) {
+                *held = arm.clone();
+            }
+        }
     }
 }
 
@@ -2815,16 +2858,21 @@ fn system_indexed(name: u32, body: &InferredType) -> Vec<u32> {
             let mut inside: Set = reached.clone();
             let mut stack: Vec<u32> = std::iter::once(name).chain(reached.iter().copied()).collect();
             let mut buf = Vec::new();
+            // What a stored row being read holds is its reader's to step, in
+            // order: a call of the row on a value this system closes is made
+            // once the value is there, whole.
+            let mut of_a_row = HeldByARow::default();
             while let Some(n) = stack.pop() {
                 buf.clear();
                 holders_of(n, &mut buf);
                 for &k in &buf {
-                    if !inside.contains(&k) && !a.standing.contains(&k) && !leaves(k) {
+                    if !inside.contains(&k) && !a.standing.contains(&k) && !of_a_row.holds(k) && !leaves(k) {
                         inside.insert(k);
                         stack.push(k);
                     }
                 }
             }
+            crate::util::query_budget::charge_work(of_a_row.walked);
             let mut v: Vec<u32> = inside.into_iter().collect();
             v.sort_unstable();
             v

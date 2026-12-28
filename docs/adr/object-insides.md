@@ -58,6 +58,12 @@ this": `AuxOp::Blessed`, solved per class as a method call is. The reader's
 index says which files declare that class, so the check on a child's file is
 made there.
 
+A method called on such an object is one of the stored answer's cases
+(`engine::send_receivers`), and the case is asked of the object whole, with
+what it holds: `Art->new->one` is `$_[0]->cds->first`, and `first` needs the
+box `cds` made. A receiver still being solved is asked by its class alone: it
+would hold more at each reading, and its case is asked once.
+
 ## What is shown
 
 Hover, completion and warnings show the class. Two objects of one class that
