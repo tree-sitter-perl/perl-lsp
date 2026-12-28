@@ -374,3 +374,50 @@ fn a_method_called_with_nothing_calls_itself_with_something() {
         sub start { return T->new->m }\n1;\n";
     assert_eq!(returned(src, "start"), "Sequence<Numeric>");
 }
+
+/// Cost: methods that all call each other are read in proportion to their
+/// calls. Each one's row holds an answer over more unknowns than are listed
+/// (`one_past_few`), which every call of it closes.
+#[test]
+fn methods_that_all_call_each_other_cost_what_their_calls_do() {
+    let methods = 8;
+    let subs: String = (0..methods)
+        .map(|i| {
+            let calls: String = (0..methods).filter(|j| *j != i).map(|j| format!("  $x = $x->m{j}(@r) if $r[{j}];\n")).collect();
+            format!("sub m{i} {{ my ($x, @r) = @_;\n{calls}  return $x }}\n")
+        })
+        .collect();
+    let src = format!("package T;\nsub new {{ return bless {{}}, shift }}\n{subs}sub start {{ return T->new->m0(1) }}\n1;\n");
+    let _query = crate::util::query_budget::enter();
+    assert_eq!(returned(&src, "start"), "T");
+    let work = crate::util::query_budget::used().work;
+    assert!(work < 100_000, "{work}");
+}
+
+/// A row that takes a reference to what one of its own calls gives, still
+/// open when the row is stored: the list it is, held by reference.
+#[test]
+fn a_row_refers_to_what_its_call_gives() {
+    let src = "package T;\nsub new { return bless {}, shift }\n\
+        sub pair { my ($self, $x) = @_; return ($x, 1) }\n\
+        sub opts { my ($self, $x) = @_; return (with => $x) }\n\
+        sub list { my ($self, $o) = @_; my @l = $o->pair('a'); return \\@l }\n\
+        sub keyed { my ($self, $o) = @_; my %h = $o->opts('a'); return \\%h }\n\
+        sub a { return T->new->list(T->new) }\n\
+        sub b { return T->new->keyed(T->new) }\n1;\n";
+    assert_eq!(returned(src, "a"), "Sequence<'a', Numeric>");
+    assert_eq!(returned(src, "b"), "{ with: 'a' }");
+}
+
+/// A row whose slot is written with what its own calls give, each write
+/// growing what another left: the slot holds what every one of them puts in.
+#[test]
+fn a_row_holds_every_write_to_its_slot() {
+    let src = "package T;\nsub new { return bless {}, shift }\n\
+        sub name { my ($self) = @_; return 'n' }\n\
+        sub open { my ($self) = @_; $self->{at} = { name => $self->name }; return $self }\n\
+        sub mark { my ($self) = @_; $self->{at}{seen} = [$self->name]; return $self }\n\
+        sub at { my ($self) = @_; return $self->{at} }\n\
+        sub a { return T->new->open->mark->at }\n1;\n";
+    assert_eq!(returned(src, "a"), "{ name?: 'n'|…, seen?: Sequence<'n'>|…, … }|…");
+}
