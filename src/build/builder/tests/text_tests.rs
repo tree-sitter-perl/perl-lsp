@@ -34,6 +34,14 @@ sub lent { my ($x) = @_; named_elsewhere($x); return kind($x) }
 sub held_in { my ($x) = @_; return R->new if ref $x eq 'HASH' || ref $x eq 'ARRAY'; return W->new }
 sub plain { my ($m) = @_; return W->new if $m ne 'r' && $m ne 'R'; return R->new }
 sub mixed { my ($m, $n) = @_; return R->new if $m eq 'r' || $n eq 'x'; return W->new }
+sub negated { my ($m, $n) = @_; return W->new unless !($m eq 'r' || $n eq 'x'); return R->new }
+sub chosen { my ($m, $n) = @_; return $m eq 'r' || $n eq 'x' ? R->new : W->new }
+sub crossed { my ($m, $n, $o, $p) = @_; return R->new if ($m eq 'r' || $n eq 'x') && ($o eq 'r' || $p eq 'x'); return W->new }
+sub five { my ($m, $n, $o, $p, $q) = @_; return R->new if $m eq 'r' || $n eq 'r' || $o eq 'r' || $p eq 'r' || $q eq 'r'; return W->new }
+sub unsaid { my ($m, $n) = @_; return R->new if $m eq 'r' || other_file($n); return W->new }
+sub is_ref { my ($x) = @_; return R->new if ref $x; return W->new }
+sub no_ref { my ($x) = @_; return W->new if !ref $x; return R->new }
+sub get_or_set { my $o = shift; return $o->{x} ||= R->new unless @_; return 's' unless @_ > 1 || ref $_[0]; return $o }
 sub known { my ($k) = @_; die 'no' unless $k eq 'a' || $k eq 'b'; return R->new }
 ";
 
@@ -75,10 +83,10 @@ fn a_call_reads_the_ways_its_text_reaches() {
         ("plain('r')", "R"),
         ("plain('R')", "R"),
         ("plain('x')", "W"),
-        // Which of two strings let it by is not said: both ways are read.
-        ("both('r', 'x')", "R|W"),
+        ("both('r', 'x')", "R"),
         ("mixed('r', 'y')", "R"),
-        ("mixed('q', 'y')", "R|W"),
+        ("mixed('q', 'x')", "R"),
+        ("mixed('q', 'y')", "W"),
         ("both('r', 'y')", "W"),
         ("both('q', 'x')", "W"),
         ("held('read')", "R"),
@@ -180,6 +188,53 @@ fn a_call_reads_through_every_test_above_its_way_once() {
     let given = |sub: &str| fa.sub_return_type_at_arity(sub, None).as_ref().map(format_type_shape);
     assert_eq!(given("last_one").as_deref(), Some("'s'"));
     assert_eq!(given("none").as_deref(), Some("Numeric"));
+}
+
+/// `A || B` that holds is a way through `A` and one through `B`; a call that
+/// can take neither never gets there.
+#[test]
+fn a_call_reads_a_way_either_of_two_tests_lets_by() {
+    each_call_gives(&[
+        ("negated('q', 'x')", "W"),
+        ("negated('q', 'y')", "R"),
+        ("chosen('q', 'x')", "R"),
+        ("chosen('q', 'y')", "W"),
+        ("crossed('r', 'q', 'q', 'x')", "R"),
+        ("crossed('r', 'q', 'q', 'y')", "W"),
+        ("crossed('q', 'q', 'r', 'x')", "W"),
+        // One side that says nothing may always be the one that held.
+        ("unsaid('r', 1)", "R"),
+        ("unsaid('q', 1)", "R|W"),
+        // Past four ways none is told from another.
+        ("five('q', 'q', 'q', 'q', 'q')", "R|W"),
+        ("five('r', 'q', 'q', 'q', 'q')", "R"),
+    ]);
+}
+
+/// `ref $x` by itself asks whether it gives any text at all.
+#[test]
+fn a_call_reads_the_ways_past_a_bare_ref() {
+    each_call_gives(&[
+        ("is_ref({ a => 1 })", "R"),
+        ("is_ref([1])", "R"),
+        ("is_ref('x')", "W"),
+        ("is_ref(undef)", "W"),
+        ("is_ref($ENV{X})", "R|W"),
+        ("no_ref({ a => 1 })", "R"),
+        ("no_ref('x')", "W"),
+    ]);
+}
+
+/// A getter and setter in one, as Mojolicious's `stash` is: read with a name
+/// it gives the value, and never the object a write gives back.
+#[test]
+fn a_getter_read_by_name_is_not_its_own_object() {
+    each_call_gives(&[
+        ("get_or_set(W->new)", "R|…"),
+        ("get_or_set(W->new, 'key')", "'s'"),
+        ("get_or_set(W->new, key => 1)", "W"),
+        ("get_or_set(W->new, { key => 1 })", "W"),
+    ]);
 }
 
 /// Three subs that call each other, one asking `ref` of what the circle gives:

@@ -181,3 +181,5 @@ FieldReads	--check	work.steps
 SaidTexts	--check	work.steps
 SaidTexts	--check	hop.
 SaidKinds	--check	work.steps
+SaidEither	--check	work.steps
+SaidEither	--check	hop.
