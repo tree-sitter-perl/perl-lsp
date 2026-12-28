@@ -11405,17 +11405,14 @@ impl Turns {
     }
 }
 
-/// The unknowns a reading of a stored row stepped, each with its value. No
-/// value names one that was stepped: each is put in with those read as their
-/// values, and read again when one it names is stepped after it. So none comes
-/// back round to itself.
+/// The unknowns a reading of a stored row stepped, each with its value. A
+/// value is taken in with those it names read as theirs; one stepped after it
+/// is read in only when the value is asked for, once for all of them: a chain
+/// where each value names the next is read from its end, not again from its
+/// start at every step. No value comes back round to itself.
 #[derive(Default)]
 struct Stepped {
-    values: super::QueryMap<u32, InferredType>,
-    /// The values naming each unknown, some of which may have let it go. A
-    /// value is put in again each time one it names is stepped: listed once
-    /// more each time, it would be read twice as often at every step.
-    naming: super::QueryMap<u32, std::collections::BTreeSet<u32>>,
+    values: std::cell::RefCell<super::QueryMap<u32, InferredType>>,
     taken: Vec<u32>,
     /// How many of `taken` were looked into.
     looked: usize,
@@ -11425,15 +11422,40 @@ struct Stepped {
 
 impl Stepped {
     fn is_empty(&self) -> bool {
-        self.values.is_empty()
-    }
-
-    fn get(&self, k: &u32) -> Option<&InferredType> {
-        self.values.get(k)
+        self.taken.is_empty()
     }
 
     fn contains_key(&self, k: &u32) -> bool {
-        self.values.contains_key(k)
+        self.values.borrow().contains_key(k)
+    }
+
+    /// The value of `k`: it names none of those stepped.
+    fn get(&self, k: u32, order: &dyn crate::model::file_analysis::TypeOrder) -> Option<InferredType> {
+        let mut open = vec![k];
+        while let Some(&at) = open.last() {
+            let (v, stale) = {
+                let values = self.values.borrow();
+                let v = values.get(&at)?;
+                (v.clone(), v.passes_named().into_iter().filter(|n| values.contains_key(n)).collect::<Vec<u32>>())
+            };
+            let before = open.len();
+            open.extend(stale.iter().copied().filter(|n| self.names_a_stepped(*n)));
+            if open.len() > before {
+                continue;
+            }
+            if !stale.is_empty() {
+                let now = super::solver::engine::bind_names_in(&v, Vec::new(), order, &|n| self.values.borrow().get(&n).cloned());
+                self.values.borrow_mut().insert(at, now);
+            }
+            open.pop();
+        }
+        self.values.borrow().get(&k).cloned()
+    }
+
+    /// Whether the value of `k`, as it stands, names one stepped after it.
+    fn names_a_stepped(&self, k: u32) -> bool {
+        let values = self.values.borrow();
+        values.get(&k).is_some_and(|v| v.passes_named().iter().any(|n| values.contains_key(n)))
     }
 
     /// `k` is `v`, unless `v` waits for `k` itself: closed over itself it
@@ -11443,29 +11465,18 @@ impl Stepped {
         if v.passes_named().contains(&k) {
             return false;
         }
-        self.put(k, v);
+        self.values.borrow_mut().insert(k, v);
         self.taken.push(k);
         super::solver::engine::holders_of(k, &mut self.holders);
-        for holder in self.naming.remove(&k).unwrap_or_default() {
-            let now = self.read_in(self.values[&holder].clone(), order);
-            self.put(holder, now);
-        }
         true
     }
 
     /// `v` with each unknown it names that was stepped read as its value.
     fn read_in(&self, v: InferredType, order: &dyn crate::model::file_analysis::TypeOrder) -> InferredType {
-        match v.passes_named().iter().any(|n| self.values.contains_key(n)) {
-            true => super::solver::engine::bind_names_in(&v, Vec::new(), order, &|n| self.values.get(&n).cloned()),
+        match v.passes_named().iter().any(|n| self.contains_key(n)) {
+            true => super::solver::engine::bind_names_in(&v, Vec::new(), order, &|n| self.get(n, order)),
             false => v,
         }
-    }
-
-    fn put(&mut self, k: u32, v: InferredType) {
-        for n in v.passes_named() {
-            self.naming.entry(n).or_default().insert(k);
-        }
-        self.values.insert(k, v);
     }
 
     /// Those taken since this was last asked.
@@ -11476,18 +11487,32 @@ impl Stepped {
     }
 
     /// The value of `k` read again `by`, where it names something.
-    fn settle(&mut self, k: u32, order: &dyn crate::model::file_analysis::TypeOrder, by: impl Fn(&mut InferredType)) {
-        let mut v = self.values[&k].clone();
+    fn settle(&mut self, k: u32, order: &dyn crate::model::file_analysis::TypeOrder, by: impl Fn(&mut InferredType)) -> InferredType {
+        let was = self.values.borrow()[&k].clone();
+        let mut v = was.clone();
         by(&mut v);
-        let v = self.read_in(v, order);
-        if v != self.values[&k] && !v.passes_named().contains(&k) {
-            self.put(k, v);
+        if v != was {
+            let v = self.read_in(v, order);
+            if !v.passes_named().contains(&k) {
+                self.values.borrow_mut().insert(k, v.clone());
+                return v;
+            }
         }
+        was
     }
 
-    /// What the values name.
-    fn names(&self) -> impl Iterator<Item = u32> + '_ {
-        self.values.values().flat_map(|v| v.passes_named())
+    /// What the values name that was not stepped.
+    fn names(&self) -> Vec<u32> {
+        let values = self.values.borrow();
+        values.values().flat_map(|v| v.passes_named()).filter(|n| !values.contains_key(n)).collect()
+    }
+
+    /// Every value.
+    fn into_values(self, order: &dyn crate::model::file_analysis::TypeOrder) -> super::QueryMap<u32, InferredType> {
+        for k in &self.taken {
+            self.get(*k, order);
+        }
+        self.values.into_inner()
     }
 }
 
@@ -12276,7 +12301,7 @@ impl ReducerRegistry {
         let k = *waiting.iter().find(|k| !closed.contains_key(k) && eng::with_aux(**k, asks) == Some(true))?;
         let a = match closed.is_empty() {
             true => eng::aux_of(k)?,
-            false => eng::bind_aux(k, class_order(q), &|n| closed.get(&n).cloned())?,
+            false => eng::bind_aux(k, class_order(q), &|n| closed.get(n, class_order(q)))?,
         };
         let eng::AuxOp::Ask(ask) = &a.op else { return None };
         crate::util::ghost_stats::count("own.asked_held");
@@ -12372,7 +12397,7 @@ impl ReducerRegistry {
             // Where none is ready (a loop through what a write is given, a
             // name another system closes), one whose base alone is goes
             // ahead.
-            let mut waiting: Vec<u32> = if whole { askers.left_out(&t) } else { askers.wanted(&t, &super::QuerySet::default(), &keeps) };
+            let mut waiting: Vec<u32> = if whole { askers.left_out(&t) } else { askers.wanted(&t, &super::QuerySet::default(), &|_| None, &keeps) };
             waiting.reverse();
             waiting.retain(|k| !nothing.contains(k));
             let in_place = q.context.is_some_and(|c| c.file.is_some());
@@ -12401,9 +12426,9 @@ impl ReducerRegistry {
                         if !new.is_empty() {
                             let known = known.get_or_insert_with(|| turn.all.iter().copied().collect());
                             for k in new {
-                                closed.settle(k, class_order(q), |v| state.settle_in_hand(v, class_order(q)));
+                                let now = closed.settle(k, class_order(q), |v| state.settle_in_hand(v, class_order(q)));
                                 let from = more.len();
-                                more.extend(askers.wanted(closed.get(&k).expect("just stepped"), known, &keeps));
+                                more.extend(askers.wanted(&now, known, &|n| closed.get(n, class_order(q)), &keeps));
                                 more[from..].reverse();
                                 known.extend(&more[from..]);
                             }
@@ -12437,7 +12462,7 @@ impl ReducerRegistry {
                     // was, whatever the value.
                     let left_as = eng::with_aux(k, |a| {
                         let base = match &a.base {
-                            InferredType::Pending { pass } => closed.get(pass)?,
+                            InferredType::Pending { pass } => &closed.get(*pass, class_order(q))?,
                             base => base,
                         };
                         match &a.op {
@@ -12481,7 +12506,7 @@ impl ReducerRegistry {
                         }
                     };
                     if !closed.is_empty() {
-                        let Some(now) = eng::bind_aux(k, class_order(q), &|n| closed.get(&n).cloned()) else { continue };
+                        let Some(now) = eng::bind_aux(k, class_order(q), &|n| closed.get(n, class_order(q))) else { continue };
                         a = now;
                         // A value put in may hold a name of its own.
                         if !a.base.passes_named().is_empty() {
@@ -12645,7 +12670,7 @@ impl ReducerRegistry {
             lo.extend(brought.into_iter().filter(|k| !closed.contains_key(k)));
             lo.sort_unstable();
             lo.dedup();
-            let closed = closed.values;
+            let closed = closed.into_values(class_order(q));
             t = eng::bind_names_in(&t, lo, class_order(q), &|n| closed.get(&n).cloned());
             reading.holds(t.passes_named());
             // Closed as a solved system's unknowns are: an answer the
