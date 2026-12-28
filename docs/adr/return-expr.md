@@ -532,8 +532,9 @@ What this does not say:
   each carry them; whole-program engine);
 - which class's name `ref $x` is: a class known only as "that or one below
   it" spells either's, so `ref $x eq 'Foo'` reads both ways
-  (`TODO(ref-of-an-exact-class)`: once a type says a class is exactly the
-  one, its name is the text);
+  (`TODO(ref-of-an-exact-class)`: a value says when its class is exactly the
+  one, `docs/adr/exact-classes.md`, and `ref` does not read that yet; its
+  name should then be the text);
 - that `ref $x` is `HASH` where a use alone says what `$x` refers to
   (`$x->{k}` proves a hash, blessed or not), and `CODE` of any sub;
 - that a test for truth fails (`if ($mode)`), but for a count and a `ref`;

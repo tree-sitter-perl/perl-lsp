@@ -5,7 +5,7 @@
 > every provider) and Phase E (the `@INC` multi-provider tier, PR #122;
 > `IndexCore::land_providers` lands every provider by file) are done. Open:
 > Phase B.1 (`module_declaring_method_in_package` still returns a name) and
-> B.3, then Phases C–D, the residual consumer conversion: 22 call sites. It
+> B.3, then Phases C–D, the residual consumer conversion: 20 calls. It
 > is a class of confidently-wrong answers, not a class of misses, which is
 > why it outranks the feature epics.
 > **Design owner-docs:** `docs/open-problems.md` §"Duplicate-package
@@ -28,8 +28,8 @@ dependence), `adopt_workspace_candidate` / `drop_workspace_candidate` are
 the one mutation seam, and
 gold rows `pkgid-01..05` pin it on `gold-corpus/pkgsplit-fixture`.
 
-What did **not** land is the consumer conversion. **22 non-test
-`.get_cached(` call sites (2026-12-27; ~75 when this epic was written)
+What did **not** land is the consumer conversion. **20 non-test
+`.get_cached(` calls (2026-12-28; ~75 when this epic was written)
 still read the derived single winner.** Each is wrong
 whenever the queried fact lives in a losing file. This epic converts
 the user-visible ones to the candidate relation and leaves the winner
@@ -58,7 +58,7 @@ only where it is genuinely bookkeeping.
 | The derived winner | `index/module_index/` | `grep -n 'fn best_candidate' src/index/module_index/` |
 | The one mutation seam | `index/module_index/registration.rs` | `grep -n '_workspace_candidate' src/index/` |
 | The shared candidate accessor | `model/file_analysis/cross_file.rs` | `grep -n 'visible_def_candidates' src/` |
-| The residual call sites | everywhere | `git grep -n '\.get_cached(' -- src \| grep -v tests` — triage this list; it is the epic's worklist |
+| The residual call sites | everywhere | `git grep -n '\.get_cached(' -- src \| grep -v tests \| grep -vE ':[0-9]+: *//'` — triage this list; it is the epic's worklist |
 | The visibility rule per language | `model/file_analysis/cross_file.rs` | `grep -n 'VisibilityAxis\|IncludeClosure\|SearchPath' src/` |
 
 ### The named contract-level residuals
