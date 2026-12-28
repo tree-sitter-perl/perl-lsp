@@ -64,7 +64,7 @@ impl CrossFileLookup for RowsSay {
         cached_by_path,
         parents_cached,
         module_has_symbol,
-        search_roots,
+        search_roots, project_folders,
         file_role,
         workspace_root_path,
         module_path_cached,

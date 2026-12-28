@@ -190,16 +190,17 @@ pub struct FileAnalysis {
     #[serde(default)]
     pub reexport_modules: Vec<String>,
 
-    /// Search-path roots this file prepends to `@INC` — the literal
-    /// arguments of its `use lib` lines, AS WRITTEN. THE per-asker half of
+    /// Search-path roots this file prepends to `@INC` — the arguments of its
+    /// `use lib` lines, as far as the source spells them. THE per-asker half of
     /// module visibility: `t/lib` for a test, `lib` for the app, a vendored
     /// `local/lib/perl5`. Stored unresolved because the analysis must stay
     /// location-independent to ride the cache; relative entries resolve
     /// against the workspace root and the file's own directory at query
-    /// time, and an entry that names no directory drops out there. A root
-    /// only a run can spell (`"$FindBin::Bin/../lib"`) is not here.
+    /// time, and an entry that names no directory drops out there. A computed
+    /// one (`"$FindBin::Bin/../lib"`) keeps what is fixed (`lib`); one that
+    /// fixes no folder's name is not here.
     #[serde(default)]
-    pub lib_roots: Vec<String>,
+    pub lib_roots: Vec<StringPattern>,
 
     /// Files this one runs by path (`do FILE`, `require FILE`), one per
     /// path the operand may spell. A path nothing in the source narrows
@@ -687,7 +688,7 @@ pub struct FileAnalysisParts {
     pub export_ok: Vec<String>,
     pub export_tags: HashMap<String, Vec<String>>,
     pub reexport_modules: Vec<String>,
-    pub lib_roots: Vec<String>,
+    pub lib_roots: Vec<StringPattern>,
     pub file_loads: Vec<FileLoad>,
     pub computed_subs: Vec<ComputedSub>,
     pub unread_exports: UnreadExports,

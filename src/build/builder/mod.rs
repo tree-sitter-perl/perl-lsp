@@ -450,7 +450,7 @@ struct Builder<'a> {
     reexport_modules: Vec<String>,
     /// `use lib` arguments, as written. Flushed into
     /// `FileAnalysis.lib_roots` — the per-asker half of module visibility.
-    lib_roots: Vec<String>,
+    lib_roots: Vec<crate::model::file_analysis::StringPattern>,
     /// Flushed into `FileAnalysis.file_loads`.
     file_loads: Vec<crate::model::file_analysis::FileLoad>,
     /// Flushed into `FileAnalysis.computed_subs`.

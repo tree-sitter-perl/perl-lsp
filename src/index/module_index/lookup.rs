@@ -726,6 +726,10 @@ impl CrossFileLookup for ModuleIndex {
         self.core.dependency_map().map(|m| m.search_roots()).unwrap_or_default()
     }
 
+    fn project_folders(&self, path: &crate::model::file_analysis::StringPattern, file_dir: Option<&std::path::Path>) -> Vec<std::path::PathBuf> {
+        self.core.known_roots.spelled_by(path, self.workspace_root_path().as_deref(), file_dir)
+    }
+
     fn workspace_root_path(&self) -> Option<std::path::PathBuf> {
         self.workspace_root().map(|r| r.dir().to_path_buf())
     }

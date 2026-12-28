@@ -967,7 +967,7 @@ fn enriched_present_default_is_the_raw_bag() {
             ref_indexed_paths,
             cached_by_path,
             module_has_symbol,
-            search_roots,
+            search_roots, project_folders,
             file_role,
             workspace_root_path,
             module_path_cached,
@@ -3375,6 +3375,71 @@ fn only_a_file_at_the_module_s_path_hides_an_installed_one() {
     let adds = register("proj/a/Adds.pm", "package Only::Here;\nsub more { 1 }\n1;\n");
     assert_eq!(idx.get_cached("Only::Here", Acquire::Land).map(|c| c.path.clone()), Some(alone.clone()));
     assert_eq!(paths(idx.def_candidates("Only::Here", Acquire::Land)), [alone, adds], "the copy comes before a file that only opens the package");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// `use lib "$Bin/../../Kernel/cpan-lib"`: the copy a project ships hides the
+/// installed one, whichever of the line and the copy is read first, and only
+/// while a line names its folder.
+#[test]
+fn a_computed_lib_root_makes_the_shipped_copy_the_loaded_one() {
+    use crate::model::file_analysis::{PackVisibility, ScopedLookup};
+    use crate::util::canonical_path::CanonicalPath;
+    let base = std::env::temp_dir().join(format!("computed-lib-root-{:010}", std::process::id()));
+    for d in ["inc/Shipped", "proj/bin", "proj/Kernel/cpan-lib/Shipped", "proj/Kernel/System", "proj/t/cpan-lib/Shipped"] {
+        std::fs::create_dir_all(base.join(d)).unwrap();
+    }
+    let base = CanonicalPath::resolve(base).into_path_buf();
+    std::fs::write(base.join("inc/Shipped/Box.pm"), "package Shipped::Box;\nsub item { 1 }\n1;\n").unwrap();
+    let installed = CanonicalPath::resolve(base.join("inc/Shipped/Box.pm"));
+
+    let idx = ModuleIndex::new_for_test();
+    idx.set_search_roots_for_test(&[base.join("inc")]);
+    idx.set_workspace_root(Some(&crate::util::canonical_path::WorkspaceRoot::resolve(base.join("proj"))));
+    idx.reads_wait_for_landings();
+    let mut parser = crate::index::module_resolver::create_parser();
+    let mut register = |rel: &str, src: &str| {
+        let path = base.join(rel);
+        std::fs::write(&path, src).unwrap();
+        let tree = parser.parse(src, None).unwrap();
+        idx.register_workspace_module(path.clone(), Arc::new(crate::build::builder::build(&tree, src.as_bytes())));
+        CanonicalPath::resolve(path)
+    };
+    let slot = || idx.get_cached("Shipped::Box", Acquire::Land).map(|c| c.path.clone());
+    let copy = "package Shipped::Box;\nsub item { 2 }\n1;\n";
+    let names_it = "use lib \"$Bin/../Kernel/cpan-lib\";\nuse Shipped::Box;\n";
+
+    // The copy, then the line that names its folder, then no such line.
+    let shipped = register("proj/Kernel/cpan-lib/Shipped/Box.pm", copy);
+    assert_eq!(slot(), Some(installed.clone()));
+    let script = register("proj/bin/app.pl", names_it);
+    assert_eq!(slot(), Some(shipped.clone()));
+    register("proj/bin/other.pl", names_it);
+    idx.unregister_workspace_path(script.as_path());
+    assert_eq!(slot(), Some(shipped.clone()), "another script still names it");
+    register("proj/bin/other.pl", "use lib \"$Bin/../..\";\n");
+    assert_eq!(slot(), Some(installed.clone()), "a path that fixes no folder's name names none");
+
+    // The line, then the copy.
+    idx.unregister_workspace_path(shipped.as_path());
+    let script = register("proj/bin/app.pl", names_it);
+    assert_eq!(slot(), Some(installed.clone()));
+    let shipped = register("proj/Kernel/cpan-lib/Shipped/Box.pm", copy);
+    assert_eq!(slot(), Some(shipped.clone()));
+
+    // For the script itself the folder comes before `@INC`, and of two that
+    // fit, the nearer one comes first.
+    let near = register("proj/t/cpan-lib/Shipped/Box.pm", copy);
+    let its_own = "use lib \"$Bin/cpan-lib\";\nuse Shipped::Box;\n";
+    let test = register("proj/t/x.t", its_own);
+    let first_for = |path: &CanonicalPath, src: &str| {
+        ScopedLookup::for_origin(&idx, &build_fa(src), Some(path), PackVisibility::Host)
+            .visible_def_candidates("Shipped::Box", Acquire::Land)
+            .first()
+            .map(|c| c.path.clone())
+    };
+    assert_eq!(first_for(&script, names_it), Some(shipped));
+    assert_eq!(first_for(&test, its_own), Some(near));
     let _ = std::fs::remove_dir_all(&base);
 }
 

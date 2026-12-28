@@ -242,6 +242,7 @@ pub(crate) use index_core::strip_import_copy_one;
 
 mod file_records;
 mod known_roots;
+mod path_shape;
 mod package_fill;
 pub(crate) mod rereads;
 mod shared_imports;

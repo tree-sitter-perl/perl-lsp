@@ -65,21 +65,34 @@ impl CachedModule {
     // answer empty at scale.
 }
 
+/// A folder a `use lib` line names.
+pub enum LibFolder<'a> {
+    At(std::path::PathBuf),
+    /// Computed (`"$Bin/../../Kernel/cpan-lib"`): any folder of the project it
+    /// may spell. Which those are, the index knows
+    /// (`CrossFileLookup::project_folders`).
+    Spelled(&'a StringPattern),
+}
+
 /// A view into a module's metadata for a named sub/method.
 impl FileAnalysis {
-    /// The directories this file's `use lib` lines may name, first to last,
-    /// as joined and not looked up. A relative one starts from the working
+    /// The folders this file's `use lib` lines may name, first to last, as
+    /// joined and not looked up. A relative one starts from the working
     /// directory in Perl: for a server that is the project's root, then the
     /// file's own directory, where a script run from its place would see it.
-    pub fn lib_dirs<'a>(
+    pub fn lib_folders<'a>(
         &'a self,
         workspace: Option<&'a std::path::Path>,
         file_dir: Option<&'a std::path::Path>,
-    ) -> impl Iterator<Item = std::path::PathBuf> + 'a {
-        self.lib_roots.iter().map(std::path::Path::new).flat_map(move |lib| {
-            let absolute = lib.is_absolute().then(|| lib.to_path_buf());
-            let relative = workspace.into_iter().chain(file_dir).filter(|_| lib.is_relative()).map(move |base| base.join(lib));
-            absolute.into_iter().chain(relative)
+    ) -> impl Iterator<Item = LibFolder<'a>> + 'a {
+        self.lib_roots.iter().flat_map(move |spelled| {
+            let whole = spelled.complete().map(std::path::Path::new);
+            let absolute = whole.filter(|lib| lib.is_absolute()).map(|lib| lib.to_path_buf());
+            let relative = whole.filter(|lib| lib.is_relative()).into_iter().flat_map(move |lib| {
+                workspace.into_iter().chain(file_dir).map(move |base| base.join(lib))
+            });
+            let part = whole.is_none().then_some(LibFolder::Spelled(spelled));
+            absolute.into_iter().chain(relative).map(LibFolder::At).chain(part)
         })
     }
 
@@ -850,6 +863,10 @@ pub trait CrossFileLookup {
     /// module universe), which makes the search-path axis transparent
     /// rather than blind.
     fn search_roots(&self) -> std::sync::Arc<Vec<std::path::PathBuf>>;
+    /// The folders project modules load from that `path`, spelled in part by
+    /// a file in `file_dir`, may be: the nearest to that file first.
+    /// Canonical, like the search roots.
+    fn project_folders(&self, path: &StringPattern, file_dir: Option<&std::path::Path>) -> Vec<std::path::PathBuf>;
     /// The role recorded for the file at `path`; `None` when this lookup
     /// holds no file there (the default: a lookup without a path home).
     fn file_role(&self, _path: &crate::util::canonical_path::CanonicalPath) -> Option<FileRole>;
@@ -1305,6 +1322,15 @@ macro_rules! lookup_defaults {
             std::sync::Arc::new(Vec::new())
         }
     };
+    (@one project_folders) => {
+        fn project_folders(
+            &self,
+            _path: &$crate::model::file_analysis::StringPattern,
+            _file_dir: Option<&std::path::Path>,
+        ) -> Vec<std::path::PathBuf> {
+            Vec::new()
+        }
+    };
     (@one file_role) => {
         fn file_role(&self, _path: &$crate::util::canonical_path::CanonicalPath) -> Option<$crate::model::file_analysis::FileRole> {
             None
@@ -1637,7 +1663,12 @@ impl VisibilityAxis {
         // The origin's OWN roots first — `use lib 't/lib'` is exactly the
         // statement "for me, this root wins". An entry naming no directory
         // drops out here.
-        origin.lib_dirs(ws.as_deref(), self_dir.as_deref()).for_each(&mut push);
+        for folder in origin.lib_folders(ws.as_deref(), self_dir.as_deref()) {
+            match folder {
+                LibFolder::At(dir) => push(dir),
+                LibFolder::Spelled(path) => index.project_folders(path, self_dir.as_deref()).into_iter().for_each(&mut push),
+            }
+        }
         // The index's roots are already canonical — appended, never re-stat'd.
         for r in inc.iter() {
             if !roots.contains(r) {
@@ -2019,6 +2050,9 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
     }
     fn search_roots(&self) -> std::sync::Arc<Vec<std::path::PathBuf>> {
         self.inner.search_roots()
+    }
+    fn project_folders(&self, path: &StringPattern, file_dir: Option<&std::path::Path>) -> Vec<std::path::PathBuf> {
+        self.inner.project_folders(path, file_dir)
     }
     fn workspace_root_path(&self) -> Option<std::path::PathBuf> {
         self.inner.workspace_root_path()

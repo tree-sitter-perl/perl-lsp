@@ -226,6 +226,9 @@ impl CrossFileLookup for IndexReads<'_> {
     fn search_roots(&self) -> Arc<Vec<std::path::PathBuf>> {
         self.inner().map_or_else(|| Arc::new(Vec::new()), |i| i.search_roots())
     }
+    fn project_folders(&self, path: &crate::model::file_analysis::StringPattern, file_dir: Option<&std::path::Path>) -> Vec<std::path::PathBuf> {
+        self.inner().map_or_else(Vec::new, |i| i.project_folders(path, file_dir))
+    }
     fn workspace_root_path(&self) -> Option<std::path::PathBuf> {
         self.inner().and_then(|i| i.workspace_root_path())
     }
