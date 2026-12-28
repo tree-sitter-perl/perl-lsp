@@ -53,9 +53,9 @@ pub struct SymbolTable {
     #[serde(skip, default)]
     by_place: Vec<SymbolId>,
 
-    /// The handlers each class owns.
+    /// What is reached from each class or rail by living there (`housing_node`).
     #[serde(skip, default)]
-    handlers: HashMap<String, Vec<SymbolId>>,
+    housed: HashMap<String, Vec<SymbolId>>,
 
     /// The hash keys each owner declares, under every owner that finds them
     /// (`HashKeyOwner::found_by`).
@@ -154,10 +154,13 @@ fn named_as(s: &Symbol) -> NamedAs {
     }
 }
 
-/// The class-graph node that owns a handler.
-fn handling_node(s: &Symbol) -> Option<std::borrow::Cow<'_, str>> {
+/// The class-graph node a symbol is reached from by where it lives: a
+/// handler's owner, or the rail a method is on. A method of a class is found
+/// as any method of that class is.
+pub(super) fn housing_node(s: &Symbol) -> Option<std::borrow::Cow<'_, str>> {
     match &s.detail {
         SymbolDetail::Handler { owner, .. } => owner.node(),
+        SymbolDetail::Sub { .. } => s.package.as_deref().filter(|p| is_rail_node(p)).map(Into::into),
         _ => None,
     }
 }
@@ -346,7 +349,7 @@ struct FiledUnder {
     at: Point,
     place: InForce,
     gate: Option<String>,
-    handler_of: Option<String>,
+    housed_on: Option<String>,
     key_of: Option<HashKeyOwner>,
     constructs: bool,
     keyed: bool,
@@ -359,7 +362,7 @@ impl FiledUnder {
             at: s.selection_span.start,
             place: in_force(s),
             gate: gate(s).map(str::to_string),
-            handler_of: handling_node(s).map(|n| n.into_owned()),
+            housed_on: housing_node(s).map(|n| n.into_owned()),
             key_of: key_owner(s).cloned(),
             constructs: s.is_constructor(),
             keyed: is_keyed(s),
@@ -674,12 +677,12 @@ impl SymbolTable {
         let Some(named) = self.by_name.get_mut(&s.name) else { return };
         file_by(&mut named.declared, (named_as(s), id), |filed| filed);
         file_by(&mut named.filed, (named_as(s), id), |(a, id)| (a, home(a, sym(id)), id));
-        if let Some(class) = handling_node(s) {
-            if !self.handlers.contains_key(&*class) {
-                self.handlers.insert(class.to_string(), Vec::new());
+        if let Some(class) = housing_node(s) {
+            if !self.housed.contains_key(&*class) {
+                self.housed.insert(class.to_string(), Vec::new());
             }
-            if let Some(handlers) = self.handlers.get_mut(&*class) {
-                file_by(handlers, id, |id| id);
+            if let Some(housed) = self.housed.get_mut(&*class) {
+                file_by(housed, id, |id| id);
             }
         }
         if let Some(owner) = key_owner(s) {
@@ -720,8 +723,8 @@ impl SymbolTable {
         let Some(named) = self.by_name.get_mut(&s.name) else { return };
         take(&mut named.declared, (was.named_as, id), |filed| filed < (was.named_as, id));
         take(&mut named.filed, (was.named_as, id), |(a, i)| (a, home(a, sym(i)), i) < (was.named_as, home(was.named_as, s), id));
-        if let Some(handlers) = was.handler_of.as_deref().and_then(|class| self.handlers.get_mut(class)) {
-            take(handlers, id, |i| i < id);
+        if let Some(housed) = was.housed_on.as_deref().and_then(|class| self.housed.get_mut(class)) {
+            take(housed, id, |i| i < id);
         }
         for owner in was.key_of.iter().flat_map(|owner| std::iter::once(owner.clone()).chain(owner.wider())) {
             if let Some(keys) = self.keys.get_mut(&owner) {
@@ -876,9 +879,9 @@ impl SymbolTable {
         })
     }
 
-    /// The handlers `class` owns, or a rail by its node.
-    pub fn handlers_of(&self, class: &str) -> Found<'_, Symbol, SymbolId> {
-        self.found(self.handlers.get(class).map_or(&[], |v| v.as_slice()))
+    /// The handlers `class` owns, or what is on a rail, by its node.
+    pub fn housed_on(&self, class: &str) -> Found<'_, Symbol, SymbolId> {
+        self.found(self.housed.get(class).map_or(&[], |v| v.as_slice()))
     }
 
     /// The hash keys a lookup of `owner`'s finds (`HashKeyOwner::found_by`).
@@ -1174,7 +1177,7 @@ impl SymbolTable {
         self.by_name.clear();
         self.by_scope.clear();
         self.by_place.clear();
-        self.handlers.clear();
+        self.housed.clear();
         self.keys.clear();
         self.constructors.clear();
         for i in 0..self.symbols.len() {
@@ -1192,7 +1195,7 @@ impl SymbolTable {
         self.by_name = HashMap::new();
         self.by_scope = HashMap::new();
         self.by_place = Vec::new();
-        self.handlers = HashMap::new();
+        self.housed = HashMap::new();
         self.keys = HashMap::new();
         self.constructors = Vec::new();
         self.evicted = true;
@@ -1223,7 +1226,7 @@ impl SymbolTable {
                 })
                 .sum::<usize>();
 
-        let mut b = mcap(&self.by_name) + mcap(&self.by_scope) + mcap(&self.handlers)
+        let mut b = mcap(&self.by_name) + mcap(&self.by_scope) + mcap(&self.housed)
             + mcap(&self.keys)
             + (self.by_place.capacity() + self.constructors.capacity()) * std::mem::size_of::<SymbolId>()
             + [&self.callables, &self.packages].into_iter().filter_map(|n| n.get()).map(Nested::heap_bytes).sum::<usize>();
@@ -1231,7 +1234,7 @@ impl SymbolTable {
             b += k.capacity() + (v.variables.capacity() + v.ours.capacity()) * std::mem::size_of::<SymbolId>()
                 + (v.declared.capacity() + v.filed.capacity()) * std::mem::size_of::<(NamedAs, SymbolId)>();
         }
-        for (k, v) in self.handlers.iter().chain(self.leaves.get().into_iter().flatten()).chain(self.inline_namespaces.get().into_iter().flatten()) {
+        for (k, v) in self.housed.iter().chain(self.leaves.get().into_iter().flatten()).chain(self.inline_namespaces.get().into_iter().flatten()) {
             b += k.capacity() + v.capacity() * std::mem::size_of::<SymbolId>();
         }
         for v in self.keys.values() {

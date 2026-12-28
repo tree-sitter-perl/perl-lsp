@@ -199,6 +199,39 @@ pub enum Arm {
     // `push @a, \@a` and `$n->{tail} = $n` hold themselves), and gating on
     // that value makes the cycle the least value, nothing.
     Loc { hash: bool, cell: Slot },
+    /// An object, with what it holds for good: `inside` says what its slots
+    /// hold, as `bless` left them. An object nothing is known of the
+    /// inside of is spelled by its class alone (`Core::respelled`), so an
+    /// answer never hangs on which spelling it arrived in.
+    Object { on: On, inside: Slot },
+}
+
+/// What says the class of an [`Arm::Object`]: the class, or a value held
+/// whole that is an object of one (a method's invocant).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum On<N = Name> {
+    Class(ObjectOf<N>),
+    Whole(N),
+}
+
+impl<N> On<N> {
+    /// The class as another store or a step spells it.
+    pub fn named<M>(&self, f: impl Fn(&N) -> M) -> On<M> {
+        match self {
+            On::Class(c) => On::Class(c.named(f)),
+            On::Whole(x) => On::Whole(f(x)),
+        }
+    }
+}
+
+impl On {
+    /// The arm of the object nothing is known of the inside of.
+    pub fn bare(&self) -> Arm {
+        match self {
+            On::Class(c) => Arm::Class(c.clone()),
+            On::Whole(x) => Arm::Atom(x.clone()),
+        }
+    }
 }
 
 /// What the engine answers of a value the solver holds whole (an opaque
@@ -276,6 +309,15 @@ pub enum TagArm<'a> {
 }
 
 impl Arm {
+    /// The arm less what it holds inside: what every question about the
+    /// object's class asks.
+    pub fn bare(&self) -> std::borrow::Cow<'_, Arm> {
+        match self {
+            Arm::Object { on, .. } => std::borrow::Cow::Owned(on.bare()),
+            a => std::borrow::Cow::Borrowed(a),
+        }
+    }
+
     /// The arm's shape with no node ids: two arms of one value never share
     /// it, so it orders a value's arms canonically.
     pub fn key(&self) -> String {
@@ -296,6 +338,7 @@ impl Arm {
                 format!("3{form}/{}/{rest}", slots.len())
             }
             Arm::Loc { hash, cell } => format!("4{}/{}", *hash as u8, cell.n),
+            Arm::Object { on, .. } => format!("5{}", on.bare().key()),
         }
     }
 
@@ -311,6 +354,7 @@ impl Arm {
                 Arm::Hash { .. } => 2,
                 Arm::Seq { .. } => 3,
                 Arm::Loc { .. } => 4,
+                Arm::Object { .. } => 5,
             }
         }
         match tag(self).cmp(&tag(other)) {
@@ -321,6 +365,10 @@ impl Arm {
             (Arm::Atom(x), Arm::Atom(y)) => x.as_bytes().cmp(y.as_bytes()),
             (Arm::Class(x), Arm::Class(y)) => x.cmp(y),
             (Arm::Loc { hash: ha, cell: ca }, Arm::Loc { hash: hb, cell: cb }) => (ha, ca.n).cmp(&(hb, cb.n)),
+            (Arm::Object { on: On::Class(x), .. }, Arm::Object { on: On::Class(y), .. }) => x.cmp(y),
+            (Arm::Object { on: On::Whole(x), .. }, Arm::Object { on: On::Whole(y), .. }) => x.as_bytes().cmp(y.as_bytes()),
+            (Arm::Object { on: On::Whole(_), .. }, Arm::Object { on: On::Class(_), .. }) => std::cmp::Ordering::Less,
+            (Arm::Object { on: On::Class(_), .. }, Arm::Object { on: On::Whole(_), .. }) => std::cmp::Ordering::Greater,
             (Arm::Hash { form: fa, keys: ka, rest: ra }, Arm::Hash { form: fb, keys: kb, rest: rb }) => {
                 let (mut a, mut b) = ([0u8; 20], [0u8; 20]);
                 hash_key_bytes(dec(u64::from(*fa), &mut a), ka, ra.is_some()).cmp(hash_key_bytes(dec(u64::from(*fb), &mut b), kb, rb.is_some()))
@@ -346,6 +394,7 @@ impl Arm {
             Arm::Hash { form, rest, .. } => Shape::Hash(*form, rest.is_some()),
             Arm::Seq { form, slots, rest, .. } => Shape::Seq(*form, *rest, slots.len()),
             Arm::Loc { hash, cell } => Shape::Loc(*hash, cell.n),
+            Arm::Object { on, .. } => Shape::Object(on),
         }
     }
 
@@ -362,11 +411,13 @@ impl Arm {
             }
             Arm::Seq { slots, .. } => slots.clone(),
             Arm::Loc { cell, .. } => vec![*cell],
+            Arm::Object { inside, .. } => vec![*inside],
         }
     }
 
     /// The slots the arm needs inhabited: a key not hoped, a list's
-    /// prefix (a repeated part may repeat no times).
+    /// prefix (a repeated part may repeat no times). An object is one
+    /// whatever is known of its inside.
     fn strict_slots(&self) -> Vec<Slot> {
         match self {
             Arm::Hash { keys, .. } => keys.iter().map(|(_, s)| *s).collect(),
@@ -385,6 +436,7 @@ impl Arm {
             },
             Arm::Seq { form, slots, rest, .. } => Arm::seq(*form, slots.iter().map(|s| f(*s)).collect(), *rest),
             Arm::Loc { hash, cell } => Arm::Loc { hash: *hash, cell: f(*cell) },
+            Arm::Object { on, inside } => Arm::Object { on: on.clone(), inside: f(*inside) },
         }
     }
 
@@ -418,6 +470,7 @@ pub enum Shape<'a> {
     Hash(u8, bool),
     Seq(u8, u32, usize),
     Loc(bool, N),
+    Object(&'a On),
 }
 
 /// `==` is syntactic: arms are kept sorted by `Arm::key` and a slot names
@@ -492,8 +545,14 @@ impl Step {
     pub(super) fn reads_part(&self) -> bool {
         match self {
             Step::UnderKey(_) | Step::P(PStep::HashKey(_) | PStep::ArrayIndex(_) | PStep::Element | PStep::ListElement { .. } | PStep::Slot(_)) => true,
-            Step::W(_) | Step::Refs | Step::Single | Step::P(PStep::Deref(_) | PStep::Values | PStep::Tail(_) | PStep::Defined | PStep::Unblessed | PStep::Stored | PStep::Present | PStep::Admits(_) | PStep::Refuses(_) | PStep::Referring | PStep::Scalar(_) | PStep::Reference(_) | PStep::Constructed | PStep::Invocant | PStep::RefTag(_) | PStep::List(_) | PStep::Entries(..) | PStep::Every(_) | PStep::Named | PStep::Other(_)) => false,
+            Step::W(_) | Step::Refs | Step::Single | Step::P(PStep::Deref(_) | PStep::Values | PStep::Tail(_) | PStep::Defined | PStep::Unblessed | PStep::Stored | PStep::Present | PStep::Admits(_) | PStep::Refuses(_) | PStep::Referring | PStep::Scalar(_) | PStep::Reference(_) | PStep::Constructed | PStep::Invocant | PStep::RefTag(_) | PStep::List(_) | PStep::Entries(..) | PStep::Every(_) | PStep::Named | PStep::Kept | PStep::Untold(_) | PStep::Unsure(_) | PStep::Other(_)) => false,
         }
+    }
+
+    /// Whether this read looks into the container its base is or refers to:
+    /// asked of an object, it is asked of what the object holds.
+    fn looks_inside(&self) -> bool {
+        matches!(self, Step::P(PStep::HashKey(_) | PStep::ArrayIndex(_) | PStep::Element | PStep::Deref(_)))
     }
 
     /// The key a read by this step reads off its base, when it reads
@@ -646,6 +705,17 @@ pub enum PStep {
     /// `ProjectionStep::Named`: the base, or where it is a string the
     /// container it names, which nothing types.
     Named,
+    /// What an object holds, as a read of a part of it meets it: any method
+    /// of the class may have added to it, so a hash has keys it does not name
+    /// and a list may go on.
+    Kept,
+    /// The base's objects whose class is asked what this read gives: each
+    /// that says nothing of its inside, and each whose inside is not sure of
+    /// the part. Its class alone, for a case's guard.
+    Untold(Box<PStep>),
+    /// The object `Untold` leaves where the base, the part one holds, may be
+    /// anything or missing; else nothing.
+    Unsure(On<String>),
     Other(String),
 }
 
@@ -658,7 +728,7 @@ impl PStep {
         match self {
             PStep::Defined | PStep::Unblessed | PStep::Stored | PStep::Present | PStep::Admits(_) | PStep::Refuses(_) | PStep::Referring | PStep::Scalar(_) | PStep::Named => true,
             PStep::HashKey(_) | PStep::ArrayIndex(_) | PStep::Element | PStep::ListElement { .. } | PStep::Values | PStep::Deref(_) | PStep::Slot(_) | PStep::Tail(_) => false,
-            PStep::Reference(_) | PStep::Constructed | PStep::Invocant | PStep::RefTag(_) | PStep::List(_) | PStep::Entries(..) | PStep::Every(_) | PStep::Other(_) => false,
+            PStep::Reference(_) | PStep::Constructed | PStep::Invocant | PStep::RefTag(_) | PStep::List(_) | PStep::Entries(..) | PStep::Every(_) | PStep::Kept | PStep::Untold(_) | PStep::Unsure(_) | PStep::Other(_) => false,
         }
     }
 }
@@ -1004,6 +1074,9 @@ pub struct Core {
     #[cfg(test)]
     rec_memo: HashMap<(Vec<super::ty::Ty>, Vec<N>), Vec<N>>,
     object_memo: HashMap<ObjectOf, N>,
+    /// Every class an object holding something is of: with none, an arm going
+    /// in meets no object of its own class (`with_its_twin`).
+    ons: HashSet<On>,
     /// What the join asks of each atom in `opaque`, answered once
     /// (`keep_opaque`).
     opaque_facts: HashMap<Name, OpaqueFacts>,
@@ -1918,6 +1991,8 @@ fn is_reference(a: &Arm) -> bool {
         Arm::Loc { .. } => true,
         Arm::Atom(x) => x == "HashRef" || x == "ArrayRef",
         Arm::Class(_) => false,
+        // held by its cell, as any reference is, so what it holds comes along
+        Arm::Object { .. } => true,
     }
 }
 
@@ -2210,6 +2285,7 @@ impl Core {
             #[cfg(test)]
             rec_memo: HashMap::default(),
             object_memo: HashMap::default(),
+            ons: HashSet::default(),
             opaque_facts: HashMap::default(),
             placeholders: HashSet::default(),
             sites: Sites::default(),
@@ -2856,7 +2932,8 @@ impl Core {
                 // a read of a part dies on it
                 WholeKind::Code | WholeKind::String => false,
             }),
-            Arm::Hash { .. } | Arm::Seq { .. } | Arm::Loc { .. } => false,
+            // what it holds answers for its parts (`Core::read_inside`)
+            Arm::Hash { .. } | Arm::Seq { .. } | Arm::Loc { .. } | Arm::Object { .. } => false,
         }
     }
 
@@ -2903,6 +2980,22 @@ impl Core {
     #[cfg(test)]
     pub fn class(&mut self, c: &str) -> N {
         self.object(&ObjectOf::from(c))
+    }
+
+    /// The object `on` holding `inside`.
+    pub fn object_holding(&mut self, on: On, inside: Slot) -> N {
+        self.ons.insert(on.clone());
+        let arm = Arm::Object { on, inside: Slot { n: self.resolve(inside.n) } };
+        let arm = self.respelled(&arm).unwrap_or(arm);
+        self.done_keyed(Val { arms: Arms::one(arm), ..Val::default() })
+    }
+
+    /// An object of the program, whose inside may not have a value yet.
+    pub fn lit_object(&mut self, on: On, inside: Slot) -> N {
+        self.ons.insert(on.clone());
+        let arm = Arm::Object { on, inside: Slot { n: self.resolve(inside.n) } };
+        let arm = self.respelled(&arm).unwrap_or(arm);
+        self.thunk(Op::Ctor(arm))
     }
 
     pub fn object(&mut self, of: &ObjectOf) -> N {
@@ -3451,7 +3544,8 @@ impl Core {
                     spellings += 1;
                 }
                 Arm::Atom(x) => small += if matches!(&**x, "Bool" | "ArrayRef") { 1 } else { 2 },
-                Arm::Class(_) => {}
+                Arm::Class(_) => small += 2,
+                Arm::Object { inside, .. } => small += 1 + mem(inside),
                 // two of one sort join by their cells
                 Arm::Loc { cell, .. } => small += 1 + mem(cell),
                 Arm::Hash { keys, rest, .. } => {
@@ -3710,7 +3804,7 @@ impl Core {
         let scalar = |a: &Arm| match a {
             Arm::Class(_) => true,
             Arm::Atom(x) => !self.lazy.contains(x) && !is_map(a) && !is_list(a),
-            Arm::Hash { .. } | Arm::Seq { .. } | Arm::Loc { .. } => false,
+            Arm::Hash { .. } | Arm::Seq { .. } | Arm::Loc { .. } | Arm::Object { .. } => false,
         };
         let mut m = self.resolve(m);
         let mut past: Vec<N> = Vec::new();
@@ -3755,11 +3849,14 @@ impl Core {
             return true;
         }
         match g {
-            Guard::Is(c) => v.arms.contains(&Arm::Class(c.named(|c| c.as_str().into()))),
+            Guard::Is(c) => {
+                let on = Arm::Class(c.named(|c| c.as_str().into()));
+                v.arms.iter().any(|a| *a.bare() == on)
+            }
             Guard::Object(class) => v.arms.iter().any(|a| self.object_of(a).is_some_and(|x| x.class == *class)),
             Guard::Atom(c) => {
                 let on = Arm::Atom(c.as_str().into());
-                v.arms.contains(&on) || v.arms.iter().any(|a| self.name_under(&on, a))
+                v.arms.iter().any(|a| *a.bare() == on || self.name_under(&on, a))
             }
             Guard::Open => v.open,
             Guard::Length(lengths) => {
@@ -3771,7 +3868,7 @@ impl Core {
             }
             Guard::Uncased => {
                 v.open
-                    || v.arms.iter().any(|a| match a {
+                    || v.arms.iter().any(|a| match &*a.bare() {
                         Arm::Class(_) => false,
                         Arm::Atom(x) => !self.opaque.get(&**x).and_then(Option::as_ref).is_some_and(|v| self.cfg.engine.says_its_class(v)),
                         _ => true,
@@ -3923,6 +4020,10 @@ impl Core {
     fn insert_arm(&mut self, under: &mut Underway, t: Arm) {
         // one value, one spelling, one a merge made too
         let t = self.spelled(t);
+        let t = match self.ons.is_empty() {
+            true => t,
+            false => self.with_its_twin(under, t),
+        };
         // a shape is not looked up: its key is the text of all its keys, and
         // the join below finds an equal one anyway
         if self.stands_alone(&t) {
@@ -3944,6 +4045,31 @@ impl Core {
             let made = self.precise(held, new)?;
             Some(self.spelled(made))
         });
+    }
+
+    /// `t`, an object, joined with the arm `under` has for the same class,
+    /// taken out: one object of a class, holding what either holds, and
+    /// anything where one says nothing of its inside. No other class's
+    /// object is joined, whichever stands above the other.
+    fn with_its_twin(&mut self, under: &mut Underway, t: Arm) -> Arm {
+        let any = Slot { n: self.unknown };
+        let (on, inside) = match &t {
+            Arm::Object { on, inside } => (on.clone(), *inside),
+            Arm::Class(c) => (On::Class(c.clone()), any),
+            Arm::Atom(x) if self.object_of(&t).is_some() => (On::Whole(x.clone()), any),
+            _ => return t,
+        };
+        let held = match (under.held_on(&on), &t) {
+            (Some(held), _) => held,
+            (None, Arm::Object { .. }) if under.holds(&on.bare()) => any,
+            _ => return t,
+        };
+        under.take_out(|a| match a {
+            Arm::Object { on: o, .. } => *o == on,
+            a => *a == on.bare(),
+        });
+        let t = Arm::Object { inside: self.slot_join(held, inside), on };
+        self.respelled(&t).unwrap_or(t)
     }
 
     /// `t` as a value holds it: in its one spelling, its lists cut and a
@@ -3968,7 +4094,7 @@ impl Core {
     fn opaque_facts(&self, a: &Arm) -> Option<&OpaqueFacts> {
         match a {
             Arm::Atom(x) => self.opaque_facts.get(x),
-            Arm::Class(_) | Arm::Hash { .. } | Arm::Seq { .. } | Arm::Loc { .. } => None,
+            Arm::Class(_) | Arm::Hash { .. } | Arm::Seq { .. } | Arm::Loc { .. } | Arm::Object { .. } => None,
         }
     }
 
@@ -3977,13 +4103,14 @@ impl Core {
     /// hundreds of these, one for each unsolved write to a slot, so a join
     /// must not weigh each against every other.
     fn stands_alone(&self, a: &Arm) -> bool {
-        matches!(a, Arm::Class(_)) || matches!(a, Arm::Atom(x) if x == "String") || self.opaque_facts(a).is_some()
+        matches!(a, Arm::Class(_) | Arm::Object { .. }) || matches!(a, Arm::Atom(x) if x == "String") || self.opaque_facts(a).is_some()
     }
 
     /// The class `a` is an object of: its own, or an opaque atom's.
     fn object_of<'a>(&'a self, a: &'a Arm) -> Option<&'a ObjectOf<Name>> {
         match a {
-            Arm::Class(c) => Some(c),
+            Arm::Class(c) | Arm::Object { on: On::Class(c), .. } => Some(c),
+            Arm::Object { on: On::Whole(x), .. } => self.opaque_facts.get(x)?.object.as_ref(),
             a => self.opaque_facts(a)?.object.as_ref(),
         }
     }
@@ -4004,6 +4131,7 @@ impl Core {
     fn respelled(&self, a: &Arm) -> Option<Arm> {
         match a {
             Arm::Atom(x) if x == "ArrayRef" => Some(Arm::seq(0, vec![Slot { n: self.unknown }], 1)),
+            Arm::Object { on, inside } => (inside.n == self.unknown).then(|| on.bare()),
             a => self.is_any_hash_arm(a).then(|| Arm::Atom("HashRef".into())),
         }
     }
@@ -4113,7 +4241,7 @@ impl Core {
             (Loc { hash: ha, cell: ca }, Loc { hash: hb, cell: cb }) if ha == hb => Some(Loc { hash: *ha, cell: self.slot_join(*ca, *cb) }),
             (Loc { .. }, _) | (_, Loc { .. }) => None,
             // an object and a hash overlap, neither holding the other: two arms
-            (Class(_), _) | (_, Class(_)) => None,
+            (Class(_) | Object { .. }, _) | (_, Class(_) | Object { .. }) => None,
             (Hash { form: fa, .. }, Hash { form: fb, .. }) if fa != fb => None,
             (Hash { form, keys: ka, rest: ra }, Hash { keys: kb, rest: rb, .. }) => {
                 let form = *form;
@@ -4250,6 +4378,19 @@ impl Core {
         self.is_string_arm(a) || matches!(a, Arm::Atom(x) if matches!(&**x, "Numeric" | "Bool"))
     }
 
+    /// A read that looks into what an object holds: the same read of each
+    /// object's inside, joined with the read of what else `v` is.
+    fn read_inside(&mut self, v: &Val, st: &Step, base: N) -> (Val, Vec<N>) {
+        let inside: Vec<N> = v.arms.iter().filter_map(|a| if let Arm::Object { inside, .. } = a { Some(inside.n) } else { None }).collect();
+        let rest = Val { arms: v.arms.kept(|a| !matches!(a, Arm::Object { .. })), ..v.clone() };
+        let (known, mut ids) = match rest.is_bottom() {
+            true => (Val::default(), vec![]),
+            false => self.read_val(&rest, st, base),
+        };
+        ids.extend(inside.into_iter().map(|n| self.read(n, &[Step::P(PStep::Kept), st.clone()])));
+        (known, ids)
+    }
+
     /// The parts a read of `v` at `st` joins: what it knows inline (flags,
     /// arms it builds) and the slot cells it names, never forced and never
     /// minted.
@@ -4258,6 +4399,9 @@ impl Core {
     /// references of `base` by their site (`Step::Refs`), never by a cell
     /// made for the value read.
     fn read_val(&mut self, v: &Val, st: &Step, base: N) -> (Val, Vec<N>) {
+        if st.looks_inside() && v.arms.iter().any(|a| matches!(a, Arm::Object { .. })) {
+            return self.read_inside(v, st, base);
+        }
         if let Step::Refs = st {
             let arms = v.arms.kept(|a| is_reference(a));
             return (self.norm(Val { arms, ..Val::default() }), vec![]);
@@ -4400,7 +4544,29 @@ impl Core {
                 return (v.clone(), vec![]);
             }
             let rest = Val { arms: v.arms.kept(|a| self.object_of(a).is_none()), ..v.clone() };
-            return (self.norm(rest), vec![]);
+            let held = v.arms.iter().filter_map(|a| if let Arm::Object { inside, .. } = a { Some(inside.n) } else { None }).collect::<Vec<_>>();
+            let held = held.into_iter().map(|n| self.read(n, &[Step::P(PStep::Kept)])).collect();
+            return (self.norm(rest), held);
+        }
+        if let PStep::Kept = ps {
+            let any = Slot { n: self.unknown };
+            let arms = v.arms.iter().map(|a| match a {
+                Arm::Hash { form: 0, keys, rest: None } => Arm::Hash { form: 0, keys: keys.clone(), rest: Some((any, any)) },
+                Arm::Seq { form: 0, slots, rest: 0, .. } => Arm::seq(0, slots.iter().copied().chain([any]).collect(), 1),
+                a => a.clone(),
+            });
+            let arms: Vec<Arm> = arms.collect();
+            return (Val { arms: self.joined(arms), ..v.clone() }, vec![]);
+        }
+        if let PStep::Untold(part) = ps {
+            let arms = v.arms.kept(|a| self.object_of(a).is_some() && !matches!(a, Arm::Object { .. }));
+            let held: Vec<(On, N)> = v.arms.iter().filter_map(|a| if let Arm::Object { on, inside } = a { Some((on.clone(), inside.n)) } else { None }).collect();
+            let unsure = held.into_iter().map(|(on, n)| self.read(n, &[Step::P(PStep::Kept), Step::P((**part).clone()), Step::P(PStep::Unsure(on.named(Name::to_string)))])).collect();
+            return (self.norm(Val { arms, open: v.open, top: v.top, ..Val::default() }), unsure);
+        }
+        if let PStep::Unsure(on) = ps {
+            let arms = if v.top || v.open || v.abs.absent() { Arms::one(on.named(|n| Name::from(n.as_str())).bare()) } else { Arms::default() };
+            return (self.norm(Val { arms, ..Val::default() }), vec![]);
         }
         if let PStep::Admits(needs) = ps {
             let a = self.admitted(v, *needs);
@@ -4637,7 +4803,7 @@ impl Core {
         let mut out = Val { open: v.open || v.abs.undef() || v.abs.absent(), abs: Abs::Proven, arms: Arms::default(), never: false, top: false };
         let mut arms = Vec::new();
         for a in &v.arms {
-            let made = match a {
+            let made = match &*a.bare() {
                 Arm::Class(c) => Some((vec![Made::Class(c.named(Name::to_string))], false)),
                 Arm::Atom(x) => self.opaque.get(&**x).and_then(Option::as_ref).and_then(|value| self.cfg.engine.new_object(value)),
                 _ => None,
@@ -4701,10 +4867,10 @@ impl Core {
             return v.clone();
         }
         let tag = {
-            let arms: Vec<TagArm<'_>> = v
-                .arms
+            let bare: Vec<_> = v.arms.iter().map(Arm::bare).collect();
+            let arms: Vec<TagArm<'_>> = bare
                 .iter()
-                .map(|a| match a {
+                .map(|a| match &**a {
                     Arm::Class(c) => TagArm::Class(c),
                     Arm::Atom(x) => self.opaque.get(&**x).and_then(Option::as_ref).map_or(TagArm::NoObject, TagArm::Whole),
                     _ => TagArm::NoObject,
@@ -5174,7 +5340,7 @@ impl Core {
                 // a container by value is no scalar a use could hold
                 Arm::Hash { .. } | Arm::Seq { .. } => true,
                 Arm::Loc { hash, .. } => n.rep == if *hash { NeedRep::Hash } else { NeedRep::Array },
-                Arm::Class(_) => n.objects,
+                Arm::Class(_) | Arm::Object { .. } => n.objects,
                 Arm::Atom(x) => match self.opaque.get(&**x) {
                     Some(value) => match value.as_ref().map_or(WholeKind::Other, |v| self.cfg.engine.kind(v)) {
                         WholeKind::Code => n.rep == NeedRep::Code,
@@ -5255,7 +5421,7 @@ impl Core {
             Arm::Seq { form: 0, .. } => Some(test.array),
             Arm::Hash { .. } | Arm::Seq { .. } => None,
             Arm::Loc { hash, .. } => Some(if *hash { test.hash } else { test.array }),
-            Arm::Class(_) => None,
+            Arm::Class(_) | Arm::Object { .. } => None,
             Arm::Atom(x) => match self.opaque.get(&**x) {
                 Some(value) => match value.as_ref().map_or(WholeKind::Other, |v| self.cfg.engine.kind(v)) {
                     WholeKind::Code => Some(test.code),
@@ -5281,7 +5447,7 @@ impl Core {
             // `Refs` read (a one-value list of A or B is the values of [A]
             // and of [B], exactly), so the cell is a site and a list that
             // holds its own values closes as a cycle through it
-            Arm::Seq { form: 0, .. } | Arm::Hash { form: 0, .. } | Arm::Loc { .. } => {
+            Arm::Seq { form: 0, .. } | Arm::Hash { form: 0, .. } | Arm::Loc { .. } | Arm::Object { .. } => {
                 let n = self.read(base, &[Step::Refs]);
                 Arm::seq(1, vec![Slot { n }], 0)
             }
@@ -6655,6 +6821,16 @@ impl Store {
                         };
                         lists.add(&keys);
                         Arm::Hash { form: *form, keys, rest }
+                    }
+                    // an inside with no value, or with one nothing says
+                    // anything of, says nothing of the object
+                    Arm::Object { on, inside } => {
+                        let i = at(self, inside.n);
+                        let held = &nodes[i].1;
+                        match inhabited[i] && !held.top && !(held.open && held.arms.is_empty()) {
+                            true => a.clone(),
+                            false => on.bare(),
+                        }
                     }
                     a => a.clone(),
                 });

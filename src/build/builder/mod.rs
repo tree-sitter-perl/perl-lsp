@@ -769,10 +769,6 @@ struct Builder<'a> {
     /// set, never re-derives from use lists.
     role_packages: std::collections::HashSet<String>,
 
-    /// DBIC `__PACKAGE__->source_name('X')` override captured during the
-    /// walk (see `FileAnalysis::dbic_source_name`).
-    dbic_source_name: Option<String>,
-
     /// Spans of topic-DSL group-scope calls (`group { … }` in lite): a
     /// route base set inside one is restored when it closes.
     topic_group_spans: Vec<crate::model::file_analysis::Span>,
@@ -827,16 +823,6 @@ struct Builder<'a> {
     /// Each `MethodCall` ref's call site on the main tree, in mint order;
     /// they become `NodeFacts` when the walk ends. **Build-only**.
     call_sites: Vec<(crate::cst::NodeId, CallSite<'a>)>,
-
-    /// MethodCall ref indices for which we've published an
-    /// result-set witness on `Expression(refidx)`
-    /// — `recv->resultset('Foo')` and search-family threading
-    /// targets. `emit_method_call_return_edges` consults this set
-    /// and skips publishing its standard `Edge(Member)` for
-    /// these refs, so the Parametric isn't masked by the receiver
-    /// class's plain return-type entry. **Build-only**, like
-    /// `method_call_invocant`.
-    parametric_emitted_refs: std::collections::HashSet<usize>,
 
     /// Dedup for plugin-emitted `MethodCallRef`s, keyed by
     /// `(span, method_name)`. The fold-phase pattern dispatch re-runs

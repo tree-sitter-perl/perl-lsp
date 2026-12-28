@@ -225,11 +225,12 @@ pub enum WitnessAttachment {
     /// bincode variant-index stability.
     HeldSub(HeldSub),
     /// What the callable a stored row is made of writes to `slot` out of what
-    /// it is passed. A question of its own, so every read of the slot in the
-    /// body holds one name for it. Only the registry asks it, and no witness
-    /// is filed under it. Kept at the END for bincode variant-index
-    /// stability.
-    WrittenAsCalled { slot: Box<WitnessAttachment>, callable: SymbolId },
+    /// it is passed, or with `every` all it writes there: what an object the
+    /// body makes holds (`docs/adr/object-insides.md`). A question of its
+    /// own, so every read of the slot in the body holds one name for it. Only
+    /// the registry asks it, and no witness is filed under it. Kept at the
+    /// END for bincode variant-index stability.
+    WrittenAsCalled { slot: Box<WitnessAttachment>, callable: SymbolId, every: bool },
 }
 
 /// Which source text a file's facts were read from.
@@ -684,7 +685,7 @@ impl WitnessPayload {
         match self {
             // A declared binding holds a value from its declaration on,
             // though the bound is not that value.
-            WitnessPayload::InferredType(_) | WitnessPayload::OverInvocant(_) | WitnessPayload::Bound { .. } | WitnessPayload::Composite(_) => true,
+            WitnessPayload::InferredType(_) | WitnessPayload::OverInvocant(_) | WitnessPayload::Bound { .. } | WitnessPayload::Composite(_) | WitnessPayload::Blessed { .. } => true,
             _ => false,
         }
     }
@@ -706,6 +707,7 @@ impl WitnessPayload {
             | WitnessPayload::InferredType(_)
             | WitnessPayload::OverInvocant(_)
             | WitnessPayload::Composite(_)
+            | WitnessPayload::Blessed { .. }
             | WitnessPayload::Projected { .. } => true,
             WitnessPayload::ReturnExpr(_)
             | WitnessPayload::Used { .. }
@@ -766,6 +768,10 @@ impl WitnessPayload {
                 g.proves.for_each_attachment_mut(f);
             }
             WitnessPayload::Composite(c) => c.for_each_attachment_mut(f),
+            WitnessPayload::Blessed { held, class } => {
+                f(held);
+                class.for_each_attachment_mut(f);
+            }
             WitnessPayload::Extend(x) => x.for_each_attachment_mut(f),
             WitnessPayload::Invoke { callee, receiver, args, .. } => {
                 match callee {
@@ -880,7 +886,7 @@ impl WitnessPayload {
                     a.for_each_span_mut(f);
                 }
             }
-            WitnessPayload::ArgWritten { arm, .. } | WitnessPayload::KeyedArm { arm, .. } => arm.for_each_span_mut(f),
+            WitnessPayload::ArgWritten { arm, .. } | WitnessPayload::KeyedArm { arm, .. } | WitnessPayload::Blessed { class: arm, .. } => arm.for_each_span_mut(f),
             WitnessPayload::Demanded(d) => {
                 if let ScalarReads::Of(s) = &mut d.reads {
                     f(s);
@@ -927,14 +933,10 @@ impl ReturnExpr {
     pub fn for_each_attachment_mut(&mut self, f: &mut dyn FnMut(&mut WitnessAttachment)) {
         match self {
             ReturnExpr::Concrete(BagType(t)) | ReturnExpr::ReceiverOr(BagType(t)) => t.for_each_attachment_mut(f),
-            ReturnExpr::Operator(ParametricOp::RowOf(r) | ParametricOp::ParamOf { of: r, .. }) => {
-                r.for_each_attachment_mut(f)
-            }
+            ReturnExpr::Operator(ParametricOp::ParamOf { of: r, .. }) => r.for_each_attachment_mut(f),
             ReturnExpr::Operator(ParametricOp::InstanceOf { args, .. }) => {
                 args.iter_mut().for_each(|r| r.for_each_attachment_mut(f))
             }
-            ReturnExpr::Operator(ParametricOp::MonikerRows { schema, .. }) => schema.for_each_attachment_mut(f),
-            ReturnExpr::Operator(ParametricOp::ListOf(r)) => r.for_each_attachment_mut(f),
             ReturnExpr::UnionOnArgs { branches } => {
                 branches.iter_mut().for_each(|(_, r)| r.for_each_attachment_mut(f))
             }
@@ -953,16 +955,11 @@ impl ReturnExpr {
     pub fn for_each_class_name(&self, f: &mut dyn FnMut(&str)) {
         match self {
             ReturnExpr::Concrete(BagType(t)) | ReturnExpr::ReceiverOr(BagType(t)) => t.for_each_class_name(f),
-            ReturnExpr::Operator(ParametricOp::RowOf(r) | ParametricOp::ParamOf { of: r, .. }) => r.for_each_class_name(f),
+            ReturnExpr::Operator(ParametricOp::ParamOf { of: r, .. }) => r.for_each_class_name(f),
             ReturnExpr::Operator(ParametricOp::InstanceOf { base, args }) => {
                 f(base);
                 args.iter().for_each(|a| a.for_each_class_name(f));
             }
-            ReturnExpr::Operator(ParametricOp::MonikerRows { base, schema, .. }) => {
-                f(base);
-                schema.for_each_class_name(f);
-            }
-            ReturnExpr::Operator(ParametricOp::ListOf(r)) => r.for_each_class_name(f),
             ReturnExpr::UnionOnArgs { branches } => branches.iter().for_each(|(_, r)| r.for_each_class_name(f)),
             ReturnExpr::New(inner) | ReturnExpr::StoredDefault(inner) | ReturnExpr::Constrained(inner) | ReturnExpr::Called(inner) => {
                 inner.for_each_class_name(f)
@@ -1028,8 +1025,8 @@ pub enum WitnessPayload {
     /// **Symbol-declarative return type.** A receiver-relative /
     /// arity-relative expression that `ReturnExprReducer` substitutes at
     /// query time using `q.receiver` and `q.arity_hint`. Subsumes both
-    /// call-site projection (DBIC `find` emits `Operator(RowOf(Receiver))`
-    /// once on the symbol) and arity dispatch (Mojo `has`'s getter/writer
+    /// call-site projection (`T get()` on a `Box<int>` is an `int`) and
+    /// arity dispatch (Mojo `has`'s getter/writer
     /// collapse to a single `UnionOnArgs`).
     ///
     /// Attached to `Symbol(_)` (per-sub) and `Member{...}`
@@ -1090,8 +1087,8 @@ pub enum WitnessPayload {
     /// invoked on `receiver` with `args`". Every operand is an attachment
     /// the chase materializes under the query that holds the index, so a
     /// chain is one witness per hop, each naming the previous hop's `Expr`
-    /// by key. The receiver's FULL type is substituted (a ResultSet stays
-    /// a ResultSet for `RowOf(Receiver)`); its class only picks the lookup.
+    /// by key. The receiver's FULL type is substituted (a `Box<int>`
+    /// stays one for `ParamOf(Receiver)`); its class only picks the lookup.
     /// `args: None` = not walked (a plugin-emitted ref): no arity, no arg
     /// types. Kept at the END for bincode variant-index stability (bump
     /// `EXTRACT_VERSION`).
@@ -1271,6 +1268,11 @@ pub enum WitnessPayload {
     /// arguments, and it is no witness at all where no call entered the
     /// callable. Kept at the END for bincode variant-index stability.
     Parameter(Box<Parameter>),
+    /// What `bless` makes: an object of the class `class` says (a stated
+    /// one, or the `Projected` class expression) that holds the reference at
+    /// `held` as it stood when it was blessed. Kept at the END for bincode
+    /// variant-index stability (`docs/adr/object-insides.md`).
+    Blessed { held: WitnessAttachment, class: Box<WitnessPayload> },
     /// An arm that runs only where the lists its tests count have a length
     /// they let through (`docs/adr/return-expr.md` §Counts). Read against
     /// each list as it stands at its test; one still being solved decides
@@ -1520,6 +1522,25 @@ pub enum HashPart {
 }
 
 impl Composite {
+    /// Where the values it is built from are.
+    pub(super) fn sources(&self) -> Vec<&WitnessAttachment> {
+        match self {
+            Composite::Hash { parts, .. } => parts
+                .iter()
+                .filter_map(|p| match p {
+                    HashPart::Key(_, v) | HashPart::Spread { of: v, .. } => Some(v),
+                    HashPart::Open => None,
+                })
+                .collect(),
+            Composite::Array(entries) => entries.iter().map(|e| &e.value).collect(),
+            Composite::Concat(parts) => parts.iter().collect(),
+            Composite::Reference { of, .. } => vec![of],
+            Composite::Each { key, value, .. } => key.iter().chain([value]).collect(),
+            Composite::Transform { source, pass, .. } => [&source.value].into_iter().chain(pass.iter().map(|p| &p.value)).collect(),
+            Composite::Bitwise { left, right } => vec![left, right],
+        }
+    }
+
     #[cfg(feature = "pack-langs")]
     fn for_each_attachment_mut(&mut self, f: &mut dyn FnMut(&mut WitnessAttachment)) {
         match self {
@@ -1738,6 +1759,15 @@ pub enum WrittenValue {
 }
 
 impl WrittenValue {
+    /// Where the value written is.
+    pub(super) fn sources(&self) -> Vec<&WitnessAttachment> {
+        match self {
+            WrittenValue::Of(v) | WrittenValue::ValuesOf(v) | WrittenValue::Slot { list: v, .. } => vec![v],
+            WrittenValue::List(entries) => entries.iter().map(|e| &e.value).collect(),
+            WrittenValue::ByAnother(v) => v.sources(),
+        }
+    }
+
     #[cfg(feature = "pack-langs")]
     pub fn for_each_attachment_mut(&mut self, f: &mut dyn FnMut(&mut WitnessAttachment)) {
         match self {
@@ -2304,6 +2334,15 @@ impl ProjectionStep {
         matches!(self, ProjectionStep::HashKey(_) | ProjectionStep::Element | ProjectionStep::ValueHop { .. })
     }
 
+    /// Whether the step reads a part of a container, so of an object what it
+    /// holds.
+    pub fn goes_into_an_object(&self) -> bool {
+        matches!(
+            self,
+            ProjectionStep::HashKey(_) | ProjectionStep::ArrayIndex(_) | ProjectionStep::Element | ProjectionStep::Key | ProjectionStep::ElementOrKey | ProjectionStep::Deref { .. }
+        )
+    }
+
     /// What the step reads off an object whose class says nothing of it: a
     /// key nobody writes is no answer, but what iterating the object gives
     /// is never the class's alone to say (it may hold a list, or overload
@@ -2398,7 +2437,7 @@ pub enum ReturnExpr {
     ReceiverOr(BagType),
     /// Apply a parametric operator with `ReturnExpr`-valued sub-positions.
     /// Substitution recurses, evaluates, and re-wraps as `ParametricType`
-    /// so the value-side accessors (`class_name`, `column_row`, …)
+    /// so the value-side accessors (`class_name`, …)
     /// handle consumption downstream.
     Operator(ParametricOp),
     /// Union over arg-shape. Each branch is `(guard, expr)`; for a
@@ -2483,7 +2522,6 @@ impl ReturnExpr {
             ReturnExpr::StoredDefault(inner) => ReturnExpr::StoredDefault(Box::new(inner.map_of(f))),
             ReturnExpr::Constrained(inner) => ReturnExpr::Constrained(Box::new(inner.map_of(f))),
             ReturnExpr::Operator(op) => ReturnExpr::Operator(match op {
-                ParametricOp::RowOf(inner) => ParametricOp::RowOf(Box::new(inner.map_of(f))),
                 ParametricOp::ParamOf { index, of } => {
                     ParametricOp::ParamOf { index: *index, of: Box::new(of.map_of(f)) }
                 }
@@ -2491,12 +2529,6 @@ impl ReturnExpr {
                     base: base.clone(),
                     args: args.iter().map(|a| a.map_of(f)).collect(),
                 },
-                ParametricOp::MonikerRows { base, moniker, schema } => ParametricOp::MonikerRows {
-                    base: base.clone(),
-                    moniker: moniker.clone(),
-                    schema: Box::new(schema.map_of(f)),
-                },
-                ParametricOp::ListOf(inner) => ParametricOp::ListOf(Box::new(inner.map_of(f))),
             }),
             // `Called` reads its inner expression under the call; the
             // registry resolves it there, not here.
@@ -2520,9 +2552,8 @@ impl ReturnExpr {
             ReturnExpr::Receiver | ReturnExpr::Arg(_) => true,
             ReturnExpr::UnionOnArgs { branches } => branches.iter().all(|(_, e)| e.stands_alone()),
             ReturnExpr::New(inner) | ReturnExpr::StoredDefault(inner) | ReturnExpr::Constrained(inner) => inner.stands_alone(),
-            ReturnExpr::Operator(ParametricOp::RowOf(r) | ParametricOp::ParamOf { of: r, .. } | ParametricOp::ListOf(r)) => r.stands_alone(),
+            ReturnExpr::Operator(ParametricOp::ParamOf { of: r, .. }) => r.stands_alone(),
             ReturnExpr::Operator(ParametricOp::InstanceOf { args, .. }) => args.iter().all(ReturnExpr::stands_alone),
-            ReturnExpr::Operator(ParametricOp::MonikerRows { schema, .. }) => schema.stands_alone(),
         }
     }
 
@@ -2533,10 +2564,8 @@ impl ReturnExpr {
             ReturnExpr::Of(_) | ReturnExpr::Called(_) => true,
             ReturnExpr::UnionOnArgs { branches } => branches.iter().any(|(_, e)| e.reads_attachments()),
             ReturnExpr::New(inner) | ReturnExpr::StoredDefault(inner) | ReturnExpr::Constrained(inner) => inner.reads_attachments(),
-            ReturnExpr::Operator(ParametricOp::RowOf(r) | ParametricOp::ParamOf { of: r, .. }) => r.reads_attachments(),
+            ReturnExpr::Operator(ParametricOp::ParamOf { of: r, .. }) => r.reads_attachments(),
             ReturnExpr::Operator(ParametricOp::InstanceOf { args, .. }) => args.iter().any(ReturnExpr::reads_attachments),
-            ReturnExpr::Operator(ParametricOp::MonikerRows { schema, .. }) => schema.reads_attachments(),
-            ReturnExpr::Operator(ParametricOp::ListOf(r)) => r.reads_attachments(),
             ReturnExpr::Concrete(_)
             | ReturnExpr::Receiver
             | ReturnExpr::Arg(_)
@@ -2552,19 +2581,9 @@ impl ReturnExpr {
 /// `InferredType`/`ParametricType` value side. No `_ => …` fall-throughs.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ParametricOp {
-    /// `RowOf<T>` — projects a `ResultSet { base, row }` to its row class.
-    /// `eval_return_expr` evaluates the sub-expression and projects
-    /// eagerly: `ResultSet { row, .. }` → `ClassName(row)`, anything else
-    /// → `None`.
-    RowOf(Box<ReturnExpr>),
     /// `ParamOf<i>` — projects a template `Instance { args }` to its i-th
-    /// type argument (`Box<int>::get() → int`). The param-indexed sibling
-    /// of `RowOf`: same lazy receiver substitution, a positional axis
-    /// instead of the row axis. An operand with no instance args (a bare
-    /// `ClassName`, a `ResultSet`) has no i-th parameter → `None`.
-    ///
-    /// Kept AFTER `RowOf` for bincode variant-index stability (bump
-    /// `EXTRACT_VERSION`).
+    /// type argument (`Box<int>::get() → int`). An operand with no instance args (a bare
+    /// `ClassName`) has no i-th parameter → `None`.
     ParamOf { index: u32, of: Box<ReturnExpr> },
     /// Re-wraps evaluated sub-positions as a template instance —
     /// `vector<T> all()` on `Box<int>` evaluates each arg (`ParamOf`)
@@ -2572,28 +2591,7 @@ pub enum ParametricOp {
     /// param nested one hop under a template spelling substitutes. Any
     /// arg evaluating to `None` fails the whole instance (an
     /// under-substituted spelling would lie).
-    ///
-    /// Kept at the END for bincode variant-index stability.
     InstanceOf { base: String, args: Vec<ReturnExpr> },
-    /// The resultset of a DBIC source named by its moniker
-    /// (`$schema->resultset('Artist')`), scoped to the schema class `schema`
-    /// evaluates to: the receiver's class, read with the asker's index. A
-    /// schema that evaluates to no class leaves the moniker unscoped.
-    ///
-    /// Kept at the END for bincode variant-index stability.
-    MonikerRows { base: String, moniker: String, schema: Box<ReturnExpr> },
-    /// The values a call yields in list demand, each one a `T`: what
-    /// `my ($a, $b) = ...` and `for (...)` read. A values-list, never an
-    /// array ref.
-    ///
-    /// Until values lists are types, only an element read answers one:
-    /// the paren-list reader takes `T` when a plugin's list arm is lowered
-    /// (`PluginRegistry::demand_arms`). Evaluated anywhere else (a hover, a
-    /// scalar read) it answers NOTHING, since the value would otherwise
-    /// pass for an array ref.
-    ///
-    /// Kept at the END for bincode variant-index stability.
-    ListOf(Box<ReturnExpr>),
 }
 
 /// How many values the call behind a question passes. A call that passes a

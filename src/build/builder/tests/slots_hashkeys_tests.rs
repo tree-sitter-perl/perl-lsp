@@ -136,6 +136,7 @@ fn slot_type(fa: &FileAnalysis, class: &str, key: &str) -> Option<InferredType> 
         index: crate::model::witnesses::IndexReads::new(None),
         package_parents: &fa.packages,
         rails: &fa.plugin.rails,
+        containers: &[],
         plugin_code: crate::model::file_analysis::PluginCode::NONE,
         stands_in: None,
         equations: None,

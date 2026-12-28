@@ -32,7 +32,6 @@ pub struct SurfaceFeed<'a> {
     pub rails: &'a [Rail],
     pub macro_defs: &'a [MacroDef],
     pub include_directives: &'a [IncludeDirective],
-    pub dbic_source_name: &'a Option<String>,
     /// Derived-query handle — see the struct doc for its narrow license.
     pub analysis: &'a FileAnalysis,
 }
@@ -67,7 +66,6 @@ impl FileAnalysis {
             computed_subs,
             unread_exports,
             reexport_modules,
-            dbic_source_name,
 
             // The pack and plugin lanes, destructured exhaustively for the
             // same reason the outer struct is: a new pack/plugin fact is a
@@ -139,6 +137,7 @@ impl FileAnalysis {
             provisional_dispatches: _provisional_dispatches, // this file's call-site candidates; foreign readers resolve them live
             loader_config_params: _loader_config_params, // callee markers joined by this file's OWN enrichment
             type_provenance: _type_provenance,   // read-only debugging aid (`--dump-package`)
+            containers: _containers, // as `column_keyed_verbs`
             column_keyed_verbs: _column_keyed_verbs, // baked from the plugin registry, not this file's source; the plugin fingerprint owns invalidation
             language: _language,                 // the origin's serving-language identity; `resolve()` reads it live per query, never baked into a consumer's cached state
             lib_roots: _lib_roots,               // `use lib` changes what THIS file sees of @INC, never what a consumer sees of this file
@@ -174,7 +173,6 @@ impl FileAnalysis {
             rails,
             macro_defs,
             include_directives,
-            dbic_source_name,
             analysis: self,
         }
     }

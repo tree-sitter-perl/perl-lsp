@@ -8,7 +8,7 @@
 
 use std::ops::Deref;
 
-use super::graph::{Arm, Keys, Slot};
+use super::graph::{Arm, Keys, On, Slot};
 use super::keyed::KeyedList;
 use super::mix::Passing;
 
@@ -78,7 +78,7 @@ impl Arms {
         let own = |a: &Arm| match a {
             Arm::Hash { keys, .. } => of_keys(keys),
             Arm::Seq { slots, .. } => slots.capacity() * std::mem::size_of::<Slot>(),
-            Arm::Atom(_) | Arm::Class(_) | Arm::Loc { .. } => 0,
+            Arm::Atom(_) | Arm::Class(_) | Arm::Loc { .. } | Arm::Object { .. } => 0,
         };
         self.0.capacity() * std::mem::size_of::<Arm>() + self.0.iter().map(own).sum::<usize>()
     }
@@ -110,6 +110,16 @@ impl Underway {
     pub(super) fn holds(&self, arm: &Arm) -> bool {
         // one key may be several shapes', which the order leaves side by side
         self.arms.at(arm).is_ok_and(|i| self.arms.0[i] == *arm)
+    }
+
+    /// What the object `on` that is in holds, where one that says is.
+    pub(super) fn held_on(&self, on: &On) -> Option<Slot> {
+        // the order asks an object for its class alone
+        let probe = Arm::Object { on: on.clone(), inside: Slot { n: 0 } };
+        match &self.arms[self.arms.at(&probe).ok()?] {
+            Arm::Object { inside, .. } => Some(*inside),
+            _ => None,
+        }
     }
 
     /// The arms of a value whole, into a join that holds none.

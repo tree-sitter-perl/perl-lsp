@@ -3893,10 +3893,11 @@ fn used_identities_are_what_a_file_names_across_files() {
 }
 
 /// A class only a value's type names is demand too: nothing in the file
-/// spells `DBIx::Class::ResultSet`, and `->search` is looked up on it.
+/// but a plugin's Perl spells `DBIx::Class::ResultSet`, and `->search` is
+/// looked up on it.
 #[test]
 fn a_class_a_values_type_names_is_demand() {
-    let fa = build_fa_from_source("my $rs = $schema->resultset('Product');\n$rs->search({});\n");
+    let fa = build_fa_from_source("package My::Result::Artist;\nuse base 'DBIx::Class::Core';\n__PACKAGE__->has_many(cds => 'My::Result::CD');\n");
     let used = fa.used_identities();
     assert!(used.iter().any(|u| u == "DBIx::Class::ResultSet"), "{used:?}");
 }

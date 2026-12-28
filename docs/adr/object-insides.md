@@ -1,0 +1,84 @@
+# ADR: An object holds what its constructor was handed
+
+```perl
+package Holder;
+sub new { my ($c, $row) = @_; return bless { row => $row }, $c }
+sub row { my ($self) = @_; return $self->{row} }
+
+Holder->new(Artist->new)->row;   # Artist
+Holder->new(Album->new)->row;    # Album
+```
+
+A class answers for its slots as one: what `Holder` keeps under `row` is
+whatever any code puts there, so both calls read the same type, and here none,
+since `$row` is a parameter. An object says more: `InferredType::Object { on,
+inside }` is an object of the class `on` holding `inside`. Who asks for a class
+reads `on`; who reads a slot reads `inside` first, and the class for what
+`inside` does not say (`PStep::Untold`).
+
+## Which slots an object remembers
+
+`bless` makes an `Object` where it runs in a body a call entered, and only
+with the slots that can differ from one object to the next
+(`WitnessBag::slot_origins`):
+
+- the body fills the slot with something it was **handed**: an argument, a
+  part of one, or a value built out of one, or blesses a hash that came to it
+  whole (`{ @_ }`, `bless $class->SUPER::new(@_), $class`);
+- **no code of the file replaces the slot** on an object made elsewhere
+  (`$self->{row} = …` in a method), nor does the file of another class whose
+  code runs on it: a child the object is of, or a parent the constructor's
+  class inherits from (`registry::object_made`). Math::BigRat's `copy` fills
+  `_a`, and Math::BigFloat's `round` replaces it.
+
+Any other slot is the same for every object, and its class answers. An object
+with no such slot is its class alone, at no cost. That is most of them.
+
+The value of a slot is what the constructor's own body writes there, under its
+arguments (`WrittenAsCalled { every }`), and all of it: no other code of the
+file writes the slot of an object this one makes. Asked as the class's slot,
+every other constructor's writes would be read too, for each object made.
+
+## It is fixed when it is blessed
+
+No write and no call changes an `Object`. A slot that is written later is not
+remembered at all, which is what makes that sound within the files read.
+
+Following the writes was tried first: an object that each `$self->{k} = …` and
+each call it was passed to changed. It read more slots, and Math::BigFloat
+went from 37 s to over 200 s (27 Dec 2026), because a number object holds
+number objects and every arithmetic step made a new one. Fixed, and with only
+the handed slots, it takes the same 37 s.
+
+## A constructor in another file
+
+A stored answer (`docs/adr/stored-equations.md`) is solved before its reader's
+class is known, so `new` answers "an object of the class you ask on, holding
+this": `AuxOp::Blessed`, solved per class as a method call is. The reader's
+index says which files declare that class, so the check on a child's file is
+made there.
+
+A method called on such an object is one of the stored answer's cases
+(`engine::send_receivers`), and the case is asked of the object whole, with
+what it holds: `Art->new->one` is `$_[0]->cds->first`, and `first` needs the
+box `cds` made. A receiver still being solved is asked by its class alone: it
+would hold more at each reading, and its case is asked once.
+
+## What is shown
+
+Hover, completion and warnings show the class, and a class a plugin calls a
+container (`containers()`, `docs/adr/plugin-system.md`) with what it holds:
+`ResultSet<Artist>`. Two objects of one class that
+hold different things are one class to a reader (`Value::classes_alone`), and
+join as one object holding either (`Core::with_its_twin`).
+
+## Not covered
+
+- A slot replaced by a file that declares none of the object's classes:
+  the object still says what its constructor put there.
+- A slot a method of the file sets (`sub row { … $self->{row} = $_[1] }`), and
+  one a helper fills (`$self->_init(@_)`): the class answers.
+- Arrays and code references that were blessed.
+- `$class->SUPER::new(%args)`: a hash passed on as a list loses the names of
+  its keys, for every call and not only this one. `SUPER::new(@_)` into another
+  file loses the arguments the same way.

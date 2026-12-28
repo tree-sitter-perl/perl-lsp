@@ -12,10 +12,6 @@ const SOURCE: &str = include_str!("mod.rs");
 const HOST: &str = include_str!("rhai_host.rs");
 const SNAPSHOT_PATH: &str = "src/build/plugin/api_surface.snap";
 
-/// Model types a plugin still passes whole and the snapshot does not open: the
-/// type language, which is the engine's own and moves with it.
-const ENGINE_TYPES: &[&str] = &["InferredType", "ReturnExpr", "WitnessAttachment"];
-
 /// The `pub struct` / `pub enum` items of `source` a script can hold, being
 /// under a serde derive or registered with the engine, by name: serde's own
 /// attributes and the body, comments and blank lines dropped, so only a shape
@@ -48,8 +44,15 @@ fn script_items(source: &str) -> Vec<(String, String)> {
     out
 }
 
-/// The API's own types in written order, then every model type they reach, by
-/// name. Two model files may each declare a type of one name: the holder means
+/// What the methods of `FrameworkPlugin` say they take and return, a line each.
+fn hook_signatures() -> String {
+    let hooks = SOURCE.split_once("pub trait FrameworkPlugin").expect("the trait").1;
+    let hooks = hooks.split_once("\n}\n").expect("its end").0;
+    hooks.lines().filter(|l| l.starts_with("    fn ")).map(|l| format!("{l}\n")).collect()
+}
+
+/// The API's own types in written order, then every model type they or the
+/// hooks' signatures reach, by name. Two model files may each declare a type of one name: the holder means
 /// its own file's.
 fn api_surface() -> String {
     let own = script_items(SOURCE);
@@ -58,7 +61,8 @@ fn api_surface() -> String {
         .flat_map(|(file, source)| script_items(&source).into_iter().map(move |(name, text)| (file.clone(), name, text)))
         .collect();
     let mut reached = std::collections::BTreeMap::new();
-    let mut open: Vec<(&str, &str)> = own.iter().map(|(_, text)| ("", text.as_str())).collect();
+    let hooks = hook_signatures();
+    let mut open: Vec<(&str, &str)> = own.iter().map(|(_, text)| ("", text.as_str())).chain([("", hooks.as_str())]).collect();
     while let Some((holder, text)) = open.pop() {
         // A line opens with the field or variant it declares; the types follow.
         let types = text.lines().flat_map(|l| {
@@ -67,7 +71,7 @@ fn api_surface() -> String {
             words
         });
         for word in types {
-            if ENGINE_TYPES.contains(&word) || own.iter().any(|(name, _)| name == word) {
+            if own.iter().any(|(name, _)| name == word) {
                 continue;
             }
             let named: Vec<_> = model.iter().filter(|(_, name, _)| name == word).collect();

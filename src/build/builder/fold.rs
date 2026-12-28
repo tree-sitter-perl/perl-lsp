@@ -181,15 +181,6 @@ impl<'a> Builder<'a> {
                     span: r.span,
                 });
             }
-            // Refs we've already handed a Parametric witness keep
-            // their custom InferredType — publishing the receiver-
-            // class's plain return-type edge would mask the
-            // row-class arg via FrameworkAwareTypeFold's
-            // class-axis short-circuit. See
-            // `parametric_emitted_refs` doc on the Builder struct.
-            if self.parametric_emitted_refs.contains(&i) {
-                continue;
-            }
             let Some(payload) = self.method_call_invoke(i) else { continue };
             edges.push(Witness {
                 attachment: WitnessAttachment::Expression(crate::model::witnesses::RefIdx(i as u32)),
@@ -407,7 +398,6 @@ impl<'a> Builder<'a> {
             .overrides()
             .map(|(id, o)| (id.to_string(), o.clone()))
             .collect();
-        self.install_demand_arms();
         if pairs.is_empty() {
             return;
         }
@@ -449,10 +439,7 @@ impl<'a> Builder<'a> {
             if home.is_none() && targets.is_empty() {
                 continue;
             }
-            let payload = match &ov.returns {
-                Some(code) => Some(self.plugin_code.value(code, ov.target.class()).into()),
-                None => ov.return_type.as_ref().and_then(plugin::OverrideReturn::payload),
-            };
+            let payload: Option<WitnessPayload> = ov.returns.as_ref().map(|code| self.plugin_code.value(code, ov.target.class()).into());
             if let Some((class, name, at)) = home {
                 if let Some(payload) = &payload {
                     self.push_witness(Witness {
@@ -498,56 +485,6 @@ impl<'a> Builder<'a> {
                     },
                 );
             }
-        }
-    }
-
-    /// A plugin's demand arms, each where its class lives like any `Method`
-    /// override's return, guarded by the demand it answers. A call reaches
-    /// them through its receiver's class and its MRO, carrying its own
-    /// demand (`docs/adr/return-expr.md` §Demand).
-    fn install_demand_arms(&mut self) {
-        use crate::build::plugin::Demand;
-        use crate::model::witnesses::{
-            CallDemand, DemandSet, DemandedArm, MemberAspect, ScalarReads, Witness, WitnessAttachment, WitnessPayload,
-            WitnessSource,
-        };
-        let mut pending: Vec<Witness> = Vec::new();
-        for arm in self.plugins.demand_arms() {
-            let Some(home) = self.namespace_ranges.iter().find(|r| r.namespace == arm.class) else { continue };
-            let payload = WitnessPayload::Demanded(Box::new(DemandedArm {
-                runs: DemandSet::of(match arm.demand {
-                    Demand::Scalar => CallDemand::Scalar,
-                    Demand::List => CallDemand::List,
-                }),
-                reads: ScalarReads::Value,
-                arm: WitnessPayload::ReturnExpr(arm.expr.clone()),
-            }));
-            let source = WitnessSource::Plugin(arm.plugin.clone());
-            pending.push(Witness {
-                attachment: WitnessAttachment::Member {
-                    owner: arm.class.clone(),
-                    space: crate::model::file_analysis::NamespaceId::CALLABLES,
-                    name: arm.name.clone(),
-                    aspect: MemberAspect::Returns,
-                },
-                source: source.clone(),
-                payload: payload.clone(),
-                span: Span { start: home.span.start, end: home.span.start },
-            });
-            // The declared callable states the same arms, as any `Method`
-            // override's return lands on its symbol too: a question asked of
-            // the symbol (the Surface's) reads the contract, not the body.
-            for sym in self.symbols.callables_in(&arm.name, Some(&arm.class)).filter(|s| matches!(s.detail, SymbolDetail::Sub { .. })) {
-                pending.push(Witness {
-                    attachment: WitnessAttachment::Symbol(sym.id),
-                    source: source.clone(),
-                    payload: payload.clone(),
-                    span: sym.span,
-                });
-            }
-        }
-        for w in pending {
-            self.push_witness(w);
         }
     }
 
