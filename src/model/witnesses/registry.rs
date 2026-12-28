@@ -3552,9 +3552,14 @@ impl QueryState {
         // them in with every call they make. One solved with no case would
         // read a call on a known class as nothing.
         loop {
-            let system = eng::system(name, body);
-            if std::mem::take(&mut filling.cut) {
+            // Read over the cases in hand: one still to be filed may hold a
+            // name that takes its call out of the system.
+            let cut = std::mem::take(&mut filling.cut);
+            if cut {
                 self.file_cases(&mut filling, true, q);
+            }
+            let system = eng::system(name, body);
+            if cut {
                 filling.keep_only(&system);
             }
             let mut grew = filling.take_in(system, bag)?;
