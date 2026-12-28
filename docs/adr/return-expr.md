@@ -438,18 +438,21 @@ each stands (`builder::value_tests`):
 - a string it compares with a text the source fixes (`$mode eq 'read'`,
   `'x' ne $h->{k}`), with that text or with every other one
   (`Holds::Text`). The string `ref $x` gives is one such
-  (`ref $x eq 'HASH'`).
+  (`ref $x eq 'HASH'`), and by itself it asks for any text but `''`
+  (`ref $x`, `!ref $x`).
 
 Of an `&&` that holds and of an `||` that fails, both sides say so. The
-other outcome either side may have decided, so it says something only where
-both sides test one string, by the place that holds it (`Builder::one_text`):
+other outcome either side may have decided. Where both sides test one
+string, by the place that holds it (`Builder::one_text`),
 `$m eq 'r' || $m eq 'R'` is one test of `$m` that leaves two texts, and
 `$s ne '+' && $s ne '-'` one that leaves every other. Such a test names up
-to 16 texts (`MOST_TEXTS`). Where the sides test different values
-(`$x->{sign} eq '+' && $y->{sign} eq '-'` that fails), nothing is said: a
-way out behind it is read by every call. Saying "one of these two failed"
-there makes each call of a comparison ask both its arguments' fields, and
-took perl 5.40's Math::BigInt from 38 to 230 s.
+to 16 texts (`MOST_TEXTS`). Where the sides test different values, the
+outcome is one arm per side, each under that side's tests
+(`Builder::ways`): `return $all unless @_ > 1 || ref $_[0]` reads past the
+exit through the count or through the `ref`, and a call that passes one
+string can take neither. A side that says nothing may always be the one
+that held, so then nothing is said, and past four ways (`MOST_WAYS`)
+nothing is either.
 
 The arm is `WitnessPayload::Tested`, and the reader asks each value what it
 holds at its test. A value drops the arm only where all it may be is known:
@@ -531,7 +534,10 @@ What this does not say:
   one, its name is the text);
 - that `ref $x` is `HASH` where a use alone says what `$x` refers to
   (`$x->{k}` proves a hash, blessed or not), and `CODE` of any sub;
-- that a test for truth fails (`ref $x && …`, `if ($mode)`);
+- that a test for truth fails (`if ($mode)`), but for a count and a `ref`;
+- which of two tests held where a branch writes
+  (`if (@_ > 1 || ref $x) { $y = 1 }`): a way out and an arm of `?:` are
+  read by the side, a write is read by every call;
 - two conditions on one value are read apart: a value that may be `'a'` or
   `'b'` passes both `return if $m eq 'a'` and `return if $m eq 'b'`.
 

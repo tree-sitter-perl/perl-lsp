@@ -626,9 +626,8 @@ struct Builder<'a> {
     /// The control document's roles per construct node, read on first use
     /// (`control::ControlRoles`).
     control_roles: std::cell::OnceCell<control::ControlRoles<'a>>,
-    /// Whether a condition coming out so says anything of a value it tests
-    /// (`Builder::says`), by its node.
-    conds_say: std::cell::RefCell<std::collections::HashMap<(usize, bool), bool>>,
+    /// The ways a condition comes out so (`Builder::ways`), by its node.
+    cond_ways: std::cell::RefCell<std::collections::HashMap<(usize, bool), std::rc::Rc<[value_tests::DecidedBy<'a>]>>>,
     /// The one string a condition coming out so tests, and the texts it
     /// leaves (`Builder::one_text`), by the condition's node.
     one_texts: std::cell::RefCell<std::collections::HashMap<(usize, bool), Option<value_tests::OneText<'a>>>>,

@@ -177,6 +177,10 @@ for my $n (40, 320) {
         . "sub picks { my (\$m) = \@_; return \$m eq 'k0' ? 0\n" . $each->('', sub { "    : \$m eq 'k$_[0]' ? [$_[0]]\n" }) . "    : \$m }\n"
         . "sub any { my (\$m) = \@_; return 1 if \$m eq 'k0'" . $each->('', sub { " || \$m eq 'k$_[0]'" }) . "; return [] }\n"
         . join('', map { my $f = $_; map { "sub ${f}_$_ { my \$r = $f('$_'); return \$r->{x} }\n" } 'k0', 'k20', 'none' } qw(leaves sets picks any)));
+    # Either of two tests lets a way by, and one condition holds N of them.
+    emit("SaidEither$n", "sub either { my (\$m, \$n) = \@_;\n" . $each->('', sub { "    return { k$_[0] => 1 } if \$m eq 'k$_[0]' || \$n eq 'k$_[0]';\n" }) . "    return 0 }\n"
+        . "sub long { my (\$m, \$n) = \@_; return 1 if (\$m eq 'k0' || \$n eq 'k0')" . $each->('', sub { " && \$_[$_[0]] eq 'k$_[0]'" }) . "; return [] }\n"
+        . join('', map { my $f = $_; map { "sub ${f}_$_ { my \$r = $f('$_', 'none'); return \$r->{x} }\n" } 'k0', 'k20', 'none' } qw(either long)));
     # What `ref` gives is another value at each test.
     emit("SaidKinds$n", "sub kinds { my (\$m) = \@_;\n" . $each->('', sub { "    return { k$_[0] => 1 } if ref \$m eq 'K$_[0]';\n" }) . "    return 0 }\n"
         . join('', map { "sub kinds_$_ { my \$r = kinds('k$_'); return \$r->{x} }\n" } 0, 20));

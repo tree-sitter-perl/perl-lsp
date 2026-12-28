@@ -826,7 +826,7 @@ impl<'a> Builder<'a> {
         while let Some(outcome) = next.filter(|_| !linked) {
             let arms = set(next);
             let at = node_to_span(outcome.cond);
-            let tests = self.value_tests(outcome.cond, outcome.holds);
+            let ways = self.value_tests(outcome.cond, outcome.holds);
             next = self.tested_at(outcome.cond);
             let around = set(next);
             linked = !self.bag.for_attachment(&around).is_empty();
@@ -834,12 +834,14 @@ impl<'a> Builder<'a> {
                 ("return_arm", WitnessPayload::Edge(arms)),
                 (tags::FACT_VALUE_ARM, WitnessPayload::Fact { family: tags::FACT_VALUE_ARM.into(), key: String::new(), value: FactValue::Bool(true) }),
             ] {
-                self.push_witness(Witness {
-                    attachment: around.clone(),
-                    source: WitnessSource::Builder(source.into()),
-                    payload: payload.under(tests.clone()),
-                    span: at,
-                });
+                for tests in &ways {
+                    self.push_witness(Witness {
+                        attachment: around.clone(),
+                        source: WitnessSource::Builder(source.into()),
+                        payload: payload.clone().under(tests.clone()),
+                        span: at,
+                    });
+                }
             }
         }
         if linked {
@@ -1283,8 +1285,9 @@ impl<'a> Builder<'a> {
             let arms = [(node.field(Field::Consequent), true), (node.field(Field::Alternative), false)];
             for (arm, holds) in arms {
                 let Some(arm) = arm else { continue };
-                let tests = cond.map(|c| self.value_tests(c, holds)).unwrap_or_default();
-                self.push_branch_arm(&arm_att, Way::of(arm), arm, tests);
+                for tests in cond.map_or_else(|| vec![Vec::new()], |c| self.value_tests(c, holds)) {
+                    self.push_branch_arm(&arm_att, Way::of(arm), arm, tests);
+                }
             }
             // The ternary's value IS the agreed arm type: point its
             // Expr(span) at the BranchArm fold.
