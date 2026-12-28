@@ -3552,7 +3552,17 @@ impl QueryState {
         // them in with every call they make. One solved with no case would
         // read a call on a known class as nothing.
         loop {
-            let mut grew = filling.take_in(eng::system(name, body), bag)?;
+            // Read over the cases in hand: one still to be filed may hold a
+            // name that takes its call out of the system.
+            let cut = std::mem::take(&mut filling.cut);
+            if cut {
+                self.file_cases(&mut filling, true, q);
+            }
+            let system = eng::system(name, body);
+            if cut {
+                filling.keep_only(&system);
+            }
+            let mut grew = filling.take_in(system, bag)?;
             let mut next = 0;
             while next < filling.sends.len() {
                 let i = next;
@@ -3616,7 +3626,7 @@ impl QueryState {
                         }
                         // The body doesn't read the call, so its value turns
                         // on neither: the rest is this system still.
-                        next = filling.keep_only(eng::system(name, body), next);
+                        next = filling.leave_out(i, next);
                         break;
                     };
                     filling.take_in(reached, bag)?;
@@ -9157,7 +9167,6 @@ impl ReducerRegistry {
                             (!strings).then_some(InferredType::Numeric)
                         }
                         super::Composite::Reference { of, hash } => {
-                            let rep = InferredType::bare_reference(*hash);
                             // A container the solver still holds by name is
                             // referenced by a term it applies once solved;
                             // read now, the frame had no equation for it.
@@ -9169,8 +9178,8 @@ impl ReducerRegistry {
                                 Some(t) if t.receiver_arms().iter().any(|a| a.without_hope().is_pending() && a.passes_named().into_iter().any(eng::solves)) => {
                                     eng::mint_aux(t, eng::AuxOp::Reference { hash: *hash })
                                 }
-                                Some(t) => t.referenced(*hash, class_order(q)).unwrap_or(rep),
-                                None => rep,
+                                Some(t) => reference_to(&t, *hash, class_order(q)),
+                                None => InferredType::bare_reference(*hash),
                             })
                         }
                         super::Composite::Each { key, value, form } => {
@@ -11726,6 +11735,8 @@ struct Filling {
     in_body: Vec<u32>,
     /// Whether a dispatch may have settled a name since the last look.
     moved: bool,
+    /// Whether a call was left out since the system was last read.
+    cut: bool,
 }
 
 struct FilledSend {
@@ -11751,6 +11762,7 @@ impl Filling {
             on: super::solver::engine::Dispatched::following(),
             in_body: body.passes_named().to_vec(),
             moved: false,
+            cut: false,
         }
     }
 
@@ -11810,14 +11822,41 @@ impl Filling {
         Ok(self.sends.len() > met)
     }
 
-    /// The system is `system` now: the calls out of it are another's.
-    /// Where the call at `next` stands after.
-    fn keep_only(&mut self, system: Vec<u32>, next: usize) -> usize {
+    /// The call `send` waits for another system's name now, and with it all
+    /// that reads it: they go with that name's system. What only they
+    /// reached is let go when the system is next read (`cut`): read afresh
+    /// for each call left out, a system whose calls all wait is walked whole
+    /// once for every one of them. Where the call at `next` stands after.
+    fn leave_out(&mut self, send: usize, next: usize) -> usize {
         self.moved = true;
-        self.on = super::solver::engine::Dispatched::following();
-        self.inside = system.into_iter().collect();
+        self.cut = true;
+        let mut out = vec![self.sends[send].name];
+        let mut readers = Vec::new();
+        while let Some(k) = out.pop() {
+            if self.inside.remove(&k) {
+                readers.clear();
+                super::solver::engine::holders_of(k, &mut readers);
+                out.extend(readers.iter().filter(|r| self.inside.contains(r)));
+            }
+        }
+        self.keep_inside(next)
+    }
+
+    /// The system is `system` now: the calls out of it are another's.
+    fn keep_only(&mut self, system: &[u32]) {
+        let system: super::QuerySet<u32> = system.iter().copied().collect();
+        self.inside.retain(|k| system.contains(k));
+        self.keep_inside(0);
+    }
+
+    /// Drop the calls no longer `inside`. Where the call at `next` stands
+    /// after.
+    fn keep_inside(&mut self, next: usize) -> usize {
         let next = self.sends[..next].iter().filter(|s| self.inside.contains(&s.name)).count();
-        self.sends.retain(|s| self.inside.contains(&s.name));
+        for gone in self.sends.extract_if(.., |s| !self.inside.contains(&s.name)) {
+            // Read by what is filed from here on.
+            self.on.written(gone.name);
+        }
         self.at = self.sends.iter().enumerate().map(|(i, s)| (s.name, i)).collect();
         next
     }
@@ -11983,6 +12022,11 @@ fn meet_all(uses: &[Use], q: &ReducerQuery, v: ReducedValue) -> ReducedValue {
 
 /// How many unknowns an answer lists before it is one itself.
 const UNKNOWNS_LISTED: usize = 4;
+
+/// What `\@a` or, for a `hash`, `\%h` gives of a container read as `t`.
+fn reference_to(t: &InferredType, hash: bool, order: &dyn crate::model::file_analysis::TypeOrder) -> InferredType {
+    t.referenced(hash, order).unwrap_or_else(|| InferredType::bare_reference(hash))
+}
 
 /// An answer over many unknowns, held by a name of its own: whoever joins it
 /// or reads out of it then takes one name, not a list as long as all that ran
@@ -12486,7 +12530,24 @@ impl ReducerRegistry {
                                 }
                             }
                         }
-                        _ => continue,
+                        // One that lays no write is its base by a shorter
+                        // name (`one_past_few`).
+                        eng::AuxOp::Relay { writes } if writes.is_empty() => a.base.clone(),
+                        // A slot's writes run in any order and any number of
+                        // times: what they leave is the solver's to say, and
+                        // with every value in hand they are a system alone.
+                        eng::AuxOp::Relay { writes } if writes.iter().filter_map(|(_, v)| v.as_ref()).all(|v| v.passes_named().is_empty()) => {
+                            match eng::solve_frame(state.name_pass(), &InferredType::pending(k), class_order(q), eng::Untyped::Anything, &|_| None) {
+                                Ok((laid, _)) => laid.unwrap_or_else(least),
+                                Err(_) => continue,
+                            }
+                        }
+                        eng::AuxOp::Reference { hash } => reference_to(&a.base, *hash, class_order(q)),
+                        // Something it is given is still held. Every
+                        // operation is listed: one left out here never
+                        // closes, and nor does anything that reads it, so
+                        // each reader of the row solves them all over.
+                        eng::AuxOp::Send(_) | eng::AuxOp::Ask(_) | eng::AuxOp::Relay { .. } => continue,
                     };
                     // A step that reads back the unknown itself (an `Extend`
                     // whose value is still held interns to its own aux) has
