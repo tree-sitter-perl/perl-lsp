@@ -247,10 +247,10 @@ pub trait EngineRules: Sync {
     /// may name others. `None` where the value is no string naming a class.
     fn invocants(&self, v: &super::ty::OpaqueValue) -> Option<(Vec<Made>, bool)>;
     /// The string `ref` makes of a value of the arms `arms` (`top`: it may
-    /// be anything; `open`: it may also be a value nothing types), by the
-    /// step's own fields (`InferredType::ref_tag`). `None` where the tag
+    /// be anything; `open`: it may also be a value nothing types; `undef`:
+    /// it may be `undef`), by the step's own fields (`InferredType::ref_tag`). `None` where the tag
     /// names nothing the solver holds whole.
-    fn ref_tag(&self, arms: &[TagArm<'_>], top: bool, open: bool, step: &super::ty::Opaque) -> Option<super::ty::Opaque>;
+    fn ref_tag(&self, arms: &[TagArm<'_>], top: bool, open: bool, undef: bool, step: &super::ty::Opaque) -> Option<super::ty::Opaque>;
     /// The code reference nothing names the body of.
     fn code_ref(&self) -> super::ty::Opaque;
     /// Which uses may hold the value (`Admits`): a code reference, a
@@ -276,6 +276,9 @@ pub trait EngineRules: Sync {
     fn is_placeholder(&self, v: &super::ty::OpaqueValue) -> bool;
     /// What the value says, where it is a text (`Value::Text`).
     fn text_of(&self, v: &super::ty::OpaqueValue) -> Option<String>;
+    /// Whether the value may be a text `texts` lets through
+    /// (`Value::may_be_text`).
+    fn may_be_text(&self, v: &super::ty::OpaqueValue, texts: &super::value::join::Texts) -> bool;
 }
 
 /// What the join asks of a value held whole.
@@ -304,7 +307,11 @@ pub enum WholeKind {
 pub enum TagArm<'a> {
     Class(&'a ObjectOf<Name>),
     Whole(&'a super::ty::OpaqueValue),
-    /// An arm the engine holds no object for (a shape, a reference, a unit).
+    /// An arm known to be blessed into nothing (`Value::unblessed_kind`): a
+    /// hash or a list that holds only what was written into it, or (`None`)
+    /// no reference.
+    Unblessed(Option<&'static str>),
+    /// Any other the engine holds no object for (a shape, a reference).
     NoObject,
 }
 
@@ -3877,8 +3884,7 @@ impl Core {
                             .opaque
                             .get(&**x)
                             .and_then(Option::as_ref)
-                            .and_then(|v| self.cfg.engine.text_of(v))
-                            .is_none_or(|said| texts.admits(&said)),
+                            .is_none_or(|v| self.cfg.engine.may_be_text(v, texts)),
                         _ => true,
                     })
             }
@@ -4888,11 +4894,17 @@ impl Core {
                 .iter()
                 .map(|a| match &**a {
                     Arm::Class(c) => TagArm::Class(c),
-                    Arm::Atom(x) => self.opaque.get(&**x).and_then(Option::as_ref).map_or(TagArm::NoObject, TagArm::Whole),
+                    Arm::Atom(x) => match self.opaque.get(&**x).and_then(Option::as_ref) {
+                        Some(whole) => TagArm::Whole(whole),
+                        None if matches!(&**x, "Undef" | "String" | "Numeric" | "Bool") => TagArm::Unblessed(None),
+                        None => TagArm::NoObject,
+                    },
+                    Arm::Hash { form, rest: None, .. } if *form == crate::solver::value::ListForm::Ref as u8 => TagArm::Unblessed(Some("HASH")),
+                    Arm::Seq { form, rest: 0, .. } if *form == crate::solver::value::ListForm::Ref as u8 => TagArm::Unblessed(Some("ARRAY")),
                     _ => TagArm::NoObject,
                 })
                 .collect();
-            self.cfg.engine.ref_tag(&arms, v.top, v.open, step)
+            self.cfg.engine.ref_tag(&arms, v.top, v.open, v.abs != Abs::Proven, step)
         };
         match tag {
             Some(o) => {

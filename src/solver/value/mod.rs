@@ -455,7 +455,9 @@ pub enum Value<K: Kinds> {
         of: Option<K::LocalSite>,
         /// The class the string spells, as a class value: its class marks
         /// ride along, so `(ref $self)->new` builds on the class the call
-        /// was made on, `Self` included.
+        /// was made on, `Self` included. Of an operand known to be no
+        /// object, the text it is instead (`'HASH'`, `''`), which names no
+        /// class to any reader ([`Value::spelled_class`]).
         names: Option<Box<Value<K>>>,
     },
     /// `A|B`: a value that is one of several types the join could not
@@ -544,6 +546,22 @@ pub enum RefTagFn {
 }
 
 impl RefTagFn {
+    /// The string made of a value blessed into nothing, a reference to a
+    /// `kind` (`HASH`) or no reference at all. `blessed` and `reftype` give
+    /// `undef` where they name nothing, which compares as `''`.
+    fn of_unblessed(self, kind: Option<&'static str>) -> &'static str {
+        match self {
+            RefTagFn::Ref | RefTagFn::RefType => kind.unwrap_or(""),
+            RefTagFn::Blessed => "",
+        }
+    }
+
+    /// Whether `text` is what a reference blessed into nothing says it is:
+    /// a fixed constant of Perl, never a class's name.
+    pub fn is_reftype(text: &str) -> bool {
+        matches!(text, "HASH" | "ARRAY" | "CODE" | "SCALAR" | "REF" | "GLOB" | "LVALUE" | "FORMAT" | "IO" | "VSTRING")
+    }
+
     /// Can the string name a class? `reftype`'s never does.
     pub fn can_name_a_class(self) -> bool {
         match self {

@@ -87,7 +87,7 @@ impl EngineRules for SolverRules {
         Some((out, open))
     }
 
-    fn ref_tag(&self, arms: &[TagArm<'_>], top: bool, open: bool, step: &Opaque) -> Option<Opaque> {
+    fn ref_tag(&self, arms: &[TagArm<'_>], top: bool, open: bool, undef: bool, step: &Opaque) -> Option<Opaque> {
         let read;
         let step = match step.value.as_ref().and_then(|v| v.downcast_ref::<ProjectionStep>()) {
             Some(s) => s,
@@ -98,14 +98,22 @@ impl EngineRules for SolverRules {
             }
         };
         let ProjectionStep::RefTag { via, site, subject } = step else { return None };
-        // An arm the engine holds no object for (a shape, a reference, a
-        // unit) says no class: the tag names the others, open.
+        let unblessed = arms.iter().map(|a| match a {
+            TagArm::Unblessed(kind) => Some(*kind),
+            TagArm::Whole(v) => value_of(v)?.unblessed_kind(),
+            TagArm::Class(_) | TagArm::NoObject => None,
+        });
+        if let Some(tag) = (!top && !open).then(|| InferredType::unblessed_tag(*via, *site, subject.clone(), unblessed, undef)).flatten() {
+            return whole(tag);
+        }
+        // An arm the engine holds no object for says no class: the tag names
+        // the others, open.
         let known: Vec<InferredType> = arms
             .iter()
             .filter_map(|a| match a {
                 TagArm::Class(c) => Some(InferredType::ClassName(c.named(|c| c.to_string()))),
                 TagArm::Whole(v) => value_of(v).cloned(),
-                TagArm::NoObject => None,
+                TagArm::Unblessed(_) | TagArm::NoObject => None,
             })
             .collect();
         let open = open || known.len() < arms.len();
@@ -166,6 +174,10 @@ impl EngineRules for SolverRules {
 
     fn text_of(&self, v: &OpaqueValue) -> Option<String> {
         value_of(v).and_then(InferredType::written_text).map(str::to_string)
+    }
+
+    fn may_be_text(&self, v: &OpaqueValue, texts: &crate::solver::value::join::Texts) -> bool {
+        value_of(v).is_none_or(|v| v.may_be_text(texts))
     }
 
     fn read_spelled(&self, text: &str) -> Option<OpaqueValue> {

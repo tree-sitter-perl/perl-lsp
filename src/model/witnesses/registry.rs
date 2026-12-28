@@ -8659,6 +8659,7 @@ impl ReducerRegistry {
         });
         let mut opened: Vec<Option<Witness>> = Vec::with_capacity(if gated { raw.len() } else { 0 });
         let mut dropped = vec![false; if gated { raw.len() } else { 0 }];
+        let mut failed_a_test = false;
         // The calls each witness holds under, where this file does not say
         // how they end and the run holds what it does not say, and the tests
         // of a value still being solved.
@@ -8694,6 +8695,7 @@ impl ReducerRegistry {
             });
             if !runs {
                 dropped[i] = true;
+                failed_a_test = true;
                 opened.push(None);
                 continue;
             }
@@ -8800,8 +8802,9 @@ impl ReducerRegistry {
             raw
         };
         // No path a construct names comes out of it: whoever names it takes
-        // none of them, which is not the same as one that brings nothing.
-        let names_ways = |att: &WitnessAttachment| matches!(att, WitnessAttachment::Join { role, .. } if role.names_ways());
+        // none of them, which is not the same as one that brings nothing. So
+        // is a join whose tests let no path through: nothing gets past it.
+        let names_ways = |att: &WitnessAttachment| matches!(att, WitnessAttachment::Join { role, .. } if role.names_ways() || failed_a_test);
         let nowhere = |w: &Witness| Witness { payload: WitnessPayload::InferredType(BagType(InferredType::Never)), ..w.clone() };
         if let (true, Some(w)) = (gated && raw.is_empty() && (names_ways(q.attachment) || matches!(q.attachment, WitnessAttachment::ReturnArmsUnder { .. } | WitnessAttachment::Outcome { .. })), first) {
             return vec![nowhere(w)];

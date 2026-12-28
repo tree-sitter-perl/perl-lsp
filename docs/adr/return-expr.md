@@ -437,7 +437,8 @@ each stands (`builder::value_tests`):
   `1 < @x`), with the lengths that outcome leaves (`Holds::Length`);
 - a string it compares with a text the source fixes (`$mode eq 'read'`,
   `'x' ne $h->{k}`), with that text or with every other one
-  (`Holds::Text`).
+  (`Holds::Text`). The string `ref $x` gives is one such
+  (`ref $x eq 'HASH'`).
 
 Of an `&&` that holds and of an `||` that fails, both sides say so. The
 other outcome either side may have decided, so it says something only where
@@ -466,9 +467,18 @@ out its own text reaches:
     open_it('read')        # Reader
     open_it($ENV{MODE})    # Reader|Writer
 
+`ref $x` is known by its text where `$x` is known to be no object: `HASH`
+or `ARRAY` of a hash or a list that holds only what was written into it,
+`''` of a string, a number or `undef` (`Value::unblessed_kind`). Code
+handed a hash may bless it and may write to it, and either way the type
+says so by an open rest, so there the string is any. Of an object it is a
+class's name, never `HASH`. So `kind({ a => 1 })` reads the way under
+`ref $x eq 'HASH'` alone.
+
 A write under such a test is read the same way. Each path into a join past
 a branch (`docs/adr/cfg-tier.md`) that runs one of its arms, or none of
-them, is `Tested` by what that way leaves (`TestedPaths`), so past
+them, is `Tested` by what that way leaves (`TestedPaths`; a join none of
+whose paths the tests let through is `Never`), so past
 `if (@_ == 1) { $x = 's' }` a call with one argument reads the write alone
 and any other reads what came in. A loop's test is not read: what a
 value is as the loop ends is not what it was at the first test. A test
@@ -515,7 +525,13 @@ What this does not say:
   (`docs/adr/cfg-tier.md` §Effects, `TODO(effect-by-argument)`: a gate, the
   names that come back, an index row, a stored wait and the surface would
   each carry them; whole-program engine);
-- that a test for truth fails (`if ($mode)`);
+- which class's name `ref $x` is: a class known only as "that or one below
+  it" spells either's, so `ref $x eq 'Foo'` reads both ways
+  (`TODO(ref-of-an-exact-class)`: once a type says a class is exactly the
+  one, its name is the text);
+- that `ref $x` is `HASH` where a use alone says what `$x` refers to
+  (`$x->{k}` proves a hash, blessed or not), and `CODE` of any sub;
+- that a test for truth fails (`ref $x && …`, `if ($mode)`);
 - two conditions on one value are read apart: a value that may be `'a'` or
   `'b'` passes both `return if $m eq 'a'` and `return if $m eq 'b'`.
 
