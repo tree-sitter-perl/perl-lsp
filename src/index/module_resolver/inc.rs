@@ -277,6 +277,7 @@ pub(super) fn parse_one_provider(
         return None;
     }
     let bytes = metadata.len();
+    let file = crate::util::timings::current_file_scope(crate::util::slow_files::Work::Reading, Some(&path));
     let source = crate::util::text::read_source(&path).ok()?;
 
     let timing = crate::util::timings::is_enabled();
@@ -285,8 +286,7 @@ pub(super) fn parse_one_provider(
     let parse_dur = t_parse.map(|s| s.elapsed()).unwrap_or_default();
 
     let t_build = if timing { Some(std::time::Instant::now()) } else { None };
-    let mut analysis = crate::build::builder::build(&tree, source.as_bytes());
-    analysis.set_origin(Some(&path));
+    let analysis = crate::build::builder::build_file(&file, &tree, source.as_bytes(), &[]);
     let build_dur = t_build.map(|s| s.elapsed()).unwrap_or_default();
     crate::util::timings::record_built(module_name, parse_dur, build_dur);
 

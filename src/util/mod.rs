@@ -12,6 +12,7 @@ pub mod json_sink;
 mod nextest_only;
 pub mod qual_dump;
 pub mod settings;
+pub mod slow_files;
 pub mod stack;
 pub mod query_budget;
 #[cfg(all(target_os = "wasi", target_feature = "atomics"))]

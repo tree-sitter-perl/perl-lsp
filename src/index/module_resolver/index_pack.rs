@@ -336,9 +336,7 @@ pub fn index_pack_language(
                     return; // valid cache hit
                 }
                 crate::util::timings::trace_file(&canon);
-                crate::util::timings::set_current_file(Some(&canon));
                 let res = analyze_stamped(path, || source_files::analyze_file(driver, path, cap));
-                crate::util::timings::set_current_file(None);
                 if let Some((analysis, stamp)) = res {
                     // Encode the FULL analysis for the disk write, then strip
                     // the resident copy — one struct, no clone
