@@ -3292,22 +3292,6 @@ pub fn write_closed(
     if !base.passes_named().is_empty() || value.is_some_and(|v| !v.passes_named().is_empty()) {
         return Closed::Declined;
     }
-    // A splice adds the values of the list it is given (`splice` and
-    // `array_splice`'s inserted list), as the registry reads them.
-    // TODO(insert-of-a-reference): Perl's `splice @a, 1, 0, [1, 2]` inserts
-    // one reference (the builder hands one value per argument), PHP's
-    // `array_splice($a, 1, 0, ['x'])` inserts the array's elements; both
-    // sides spread a reference here. Rule: the edit says which it adds (the
-    // pack's capture, as `Extend` does), and the solver's `Hop::Insert`
-    // spreads only a list of values.
-    let spread;
-    let value = match (hops.last(), value) {
-        (Some(crate::model::file_analysis::WriteKey::Insert(_)), Some(v)) => {
-            spread = v.dereferenced(false);
-            spread.as_ref().or(Some(v))
-        }
-        (_, v) => v,
-    };
     let rules = lang_rules(order);
     // A write is a function of its four inputs and the language's rule, and
     // a value written once is written again at every read that lays it: the
