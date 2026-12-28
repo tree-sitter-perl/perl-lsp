@@ -137,6 +137,9 @@ type FanOutKey = (FanOut, Option<String>, ArgCount, Option<super::CallDemand>);
 enum CandidateHop {
     /// The files declaring the class.
     Declarers,
+    /// The other files that put the ladder's callable in the class (`sub
+    /// Other::f`, `*Other::f = …`, a plugin's method on a class it names).
+    Installers,
     /// The files bridging the ladder's callable to the class.
     Bridging,
 }
@@ -6363,7 +6366,9 @@ impl ReducerRegistry {
     /// answer, first answer wins:
     ///
     ///   1. the class's candidate files (`class_candidates`) — a reopened
-    ///      package's member lives in whichever file defines it;
+    ///      package's member lives in whichever file defines it. A callable
+    ///      another file puts in the class is its own too
+    ///      (`CandidateHop::Installers`);
     ///   2. the class's ancestry (`parents_of`: local ∪ cross-file ∪ its
     ///      rails), the same attachment re-keyed per parent in MRO
     ///      order;
@@ -6413,6 +6418,12 @@ impl ReducerRegistry {
         // A callable the class defines hides every parent's, typed or not,
         // and so does one it imported: the call runs that module's sub.
         let defines = class_defines(bag, ctx, q.attachment);
+        if let Some(idx) = ctx.index.answering().filter(|_| ladder.cross_file && ladder.callable.is_some()) {
+            let v = self.class_candidates(bag, q, state, idx, ladder, CandidateHop::Installers, None);
+            if let ControlFlow::Break(v) = rungs.offer(ladder, state, v.unwrap_or(ReducedValue::None)) {
+                return v;
+            }
+        }
         let imported = (!defines).then(|| imported_callable(ctx, q.attachment)).flatten();
         if let Some(att) = &imported {
             let v = self.query_rec(bag, &ladder.keep_arity(q.derive(att)), state);
@@ -6569,6 +6580,15 @@ impl ReducerRegistry {
         // rows file under another container.
         let candidates = match hop {
             CandidateHop::Declarers => super::session::visible_declarers(idx, package),
+            CandidateHop::Installers => {
+                let mut installing = idx.declaring_files(package, ladder.callable?);
+                if installing.is_empty() {
+                    return None;
+                }
+                let declaring = super::session::visible_declarers(idx, package);
+                installing.retain(|f| !declaring.each().any(|(_, d)| d.path == f.path));
+                std::sync::Arc::new(crate::model::file_analysis::Declarers { copies: Vec::new(), openers: idx.by_program(installing) })
+            }
             CandidateHop::Bridging => {
                 let callable = ladder.callable?;
                 let mut bridging: Vec<std::sync::Arc<crate::model::file_analysis::CachedModule>> = Vec::new();
@@ -6605,7 +6625,7 @@ impl ReducerRegistry {
         let verdict_key = super::ConsultVerdictKey::of(&memo_q);
         let keyed = memo_q.passed().intersect(KEYED_BINDERS);
         let defines = |cached: &crate::model::file_analysis::CachedModule| {
-            hop == CandidateHop::Bridging
+            hop != CandidateHop::Declarers
                 || ladder.callable.is_some_and(|name| idx.declaring_files(package, name).iter().any(|f| f.path == cached.path))
         };
         for (group, cached) in candidates.each() {

@@ -5019,3 +5019,36 @@ fn a_ref_string_of_another_file_does_not_name_this_files_class() {
     let src = "use Lib;\nmy $x = shift;\n\n               my $t = ref $x;\nmy $r = Lib::f($t);\n1;\n";
     assert_eq!(type_beside(&[("Folk", folk), ("Lib", lib)], src, "$r", tree_sitter::Point::new(5, 0)), Some(InferredType::Unknown));
 }
+
+/// What `vars` hold at the end of `caller`, over the project's `files`: read
+/// off stored rows, and off the files themselves.
+fn classes_of_vars<const N: usize>(files: &[(&str, &str)], caller: &str, vars: [&str; N], rows: bool) -> [Option<String>; N] {
+    let kept: Arc<std::sync::Mutex<RowsInMemory>> = Default::default();
+    let idx = if rows { ModuleIndex::keeping_rows_for_test(kept) } else { ModuleIndex::new_for_test() };
+    for (name, source) in files {
+        let file = parse_source_to_cached(source, name);
+        idx.register_workspace_module(file.path.to_path_buf(), Arc::clone(&file.analysis));
+    }
+    let tree = crate::build::builder::create_parser().parse(caller, None).unwrap();
+    let fa = crate::build::builder::build(&tree, caller.as_bytes());
+    let end = crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(caller.matches('\n').count(), 0));
+    vars.map(|var| fa.inferred_type_via_bag_ctx(var, end, Some(&idx)).and_then(|t| t.class_name().map(str::to_string)))
+}
+
+/// A sub another file writes into a class (`sub Kid::make`, `*Kid::made`)
+/// is the class's own: a call answers what it returns, and it hides the
+/// parent's of that name.
+#[test]
+fn a_method_another_file_writes_into_a_class_answers_its_calls() {
+    let files = [
+        ("Folk", "package Folk;\nsub new { return bless {}, shift }\nsub make { return Folk->new }\n1;\n"),
+        ("Kid", "package Kid;\nuse parent 'Folk';\n1;\n"),
+        ("Toy", "package Toy;\nsub new { return bless {}, shift }\n1;\n"),
+        ("Extras", "package Extras;\nuse Toy;\nsub Kid::make { return Toy->new }\n*Kid::made = sub { return Toy->new };\n1;\n"),
+    ];
+    let caller = "use Kid;\nuse Extras;\nmy $made = Kid->new->made;\nmy $make = Kid->new->make;\nmy $folk = Folk->new->make;\n";
+    for rows in [false, true] {
+        let held = classes_of_vars(&files, caller, ["$made", "$make", "$folk"], rows);
+        assert_eq!(held.each_ref().map(Option::as_deref), [Some("Toy"), Some("Toy"), Some("Folk")], "rows {rows}");
+    }
+}
