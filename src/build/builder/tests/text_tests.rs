@@ -45,14 +45,26 @@ sub get_or_set { my $o = shift; return $o->{x} ||= R->new unless @_; return 's' 
 sub known { my ($k) = @_; die 'no' unless $k eq 'a' || $k eq 'b'; return R->new }
 ";
 
-fn given(body: &str) -> String {
-    let fa = build_fa(&format!("{PRELUDE}sub probe {{ {body} }}\n1;\n"));
-    fa.sub_return_type_at_arity("probe", None).as_ref().map_or_else(|| "-".into(), format_type_shape)
+/// Each of `bodies` is a sub's body, beside what that sub gives. One file
+/// holds them all: the subs they call are read once, not once a case.
+fn each_gives(bodies: &[(impl AsRef<str>, &str)]) {
+    let probes: String = bodies.iter().enumerate().map(|(i, (body, _))| format!("sub probe_{i} {{ {} }}\n", body.as_ref())).collect();
+    let fa = build_fa(&format!("{PRELUDE}{probes}1;\n"));
+    for (i, (body, gives)) in bodies.iter().enumerate() {
+        let given = fa.sub_return_type_at_arity(&format!("probe_{i}"), None).as_ref().map_or_else(|| "-".into(), format_type_shape);
+        assert_eq!(given, *gives, "{}", body.as_ref());
+    }
+}
+
+/// What each of `calls` gives where a sub returns it.
+fn each_call_gives(calls: &[(&str, &str)]) {
+    let bodies: Vec<_> = calls.iter().map(|(call, gives)| (format!("return {call};"), *gives)).collect();
+    each_gives(&bodies);
 }
 
 #[test]
 fn a_call_reads_the_ways_its_text_reaches() {
-    for (call, gives) in [
+    each_call_gives(&[
         ("early('read')", "R"),
         ("early('write')", "W"),
         ("early('nope')", "-"),
@@ -92,16 +104,14 @@ fn a_call_reads_the_ways_its_text_reaches() {
         ("known('c')", "-"),
         ("early(undef)", "-"),
         ("pick()", "W"),
-    ] {
-        assert_eq!(given(&format!("return {call};")), gives, "{call}");
-    }
+    ]);
 }
 
 /// A test inside a loop reads what any round tests, and the loop may run no
 /// round at all: the way past it stays open.
 #[test]
 fn a_test_in_a_loop_reads_what_every_round_tests() {
-    for (call, gives) in [
+    each_call_gives(&[
         ("each_of()", "W"),
         ("each_of('r')", "R|W"),
         ("each_of('w')", "W"),
@@ -110,30 +120,26 @@ fn a_test_in_a_loop_reads_what_every_round_tests() {
         ("shifted('w')", "W"),
         ("shifted('w', 'r')", "R|W"),
         ("turned('w')", "R|W"),
-    ] {
-        assert_eq!(given(&format!("return {call};")), gives, "{call}");
-    }
+    ]);
 }
 
 /// A text nothing fixes may be any of them.
 #[test]
 fn an_unknown_text_reads_every_way() {
-    for (body, gives) in [
+    each_gives(&[
         ("return early($ENV{MODE});", "R|W"),
         ("return early(\"$ENV{MODE}\");", "R|W"),
         ("return early(rand > 1 ? 'read' : 'write');", "R|W"),
         ("return early(rand > 1 ? 'read' : 'nope');", "R"),
         ("return early(lc 'READ');", "R|W"),
         ("return early(5);", "R|W"),
-    ] {
-        assert_eq!(given(body), gives, "{body}");
-    }
+    ]);
 }
 
 /// `ref` of a value no code can have blessed says what it refers to.
 #[test]
 fn a_call_reads_the_ways_what_it_passes_refers_to() {
-    for (call, gives) in [
+    each_call_gives(&[
         ("kind({ a => 1 })", "R"),
         ("kind([1])", "W"),
         ("kind('x')", "'s'"),
@@ -149,22 +155,18 @@ fn a_call_reads_the_ways_what_it_passes_refers_to() {
         ("other([1])", "R"),
         ("other(rand > 1 ? { a => 1 } : undef)", "R|W"),
         ("kind(rand > 1 ? { a => 1 } : [1])", "R|W"),
-    ] {
-        assert_eq!(given(&format!("return {call};")), gives, "{call}");
-    }
+    ]);
 }
 
 /// Code handed a hash may bless it, so what `ref` gives of it is open.
 #[test]
 fn a_hash_other_code_was_handed_may_be_an_object() {
-    for (body, gives) in [
+    each_gives(&[
         ("return lent({ a => 1 });", "Numeric|R|W|'s'"),
         ("my $h = { a => 1 }; named_elsewhere($h); return kind($h);", "Numeric|R|W|'s'"),
         ("my $h = { a => 1 }; print 1 if $h; return kind($h);", "R"),
         ("return made({ a => 1 });", "Numeric|'s'"),
-    ] {
-        assert_eq!(given(body), gives, "{body}");
-    }
+    ]);
 }
 
 /// Past a test that lets no path through, the value it asked about is none.
@@ -192,7 +194,7 @@ fn a_call_reads_through_every_test_above_its_way_once() {
 /// can take neither never gets there.
 #[test]
 fn a_call_reads_a_way_either_of_two_tests_lets_by() {
-    for (call, gives) in [
+    each_call_gives(&[
         ("negated('q', 'x')", "W"),
         ("negated('q', 'y')", "R"),
         ("chosen('q', 'x')", "R"),
@@ -206,15 +208,13 @@ fn a_call_reads_a_way_either_of_two_tests_lets_by() {
         // Past four ways none is told from another.
         ("five('q', 'q', 'q', 'q', 'q')", "R|W"),
         ("five('r', 'q', 'q', 'q', 'q')", "R"),
-    ] {
-        assert_eq!(given(&format!("return {call};")), gives, "{call}");
-    }
+    ]);
 }
 
 /// `ref $x` by itself asks whether it gives any text at all.
 #[test]
 fn a_call_reads_the_ways_past_a_bare_ref() {
-    for (call, gives) in [
+    each_call_gives(&[
         ("is_ref({ a => 1 })", "R"),
         ("is_ref([1])", "R"),
         ("is_ref('x')", "W"),
@@ -222,21 +222,17 @@ fn a_call_reads_the_ways_past_a_bare_ref() {
         ("is_ref($ENV{X})", "R|W"),
         ("no_ref({ a => 1 })", "R"),
         ("no_ref('x')", "W"),
-    ] {
-        assert_eq!(given(&format!("return {call};")), gives, "{call}");
-    }
+    ]);
 }
 
 /// A getter and setter in one, as Mojolicious's `stash` is: read with a name
 /// it gives the value, and never the object a write gives back.
 #[test]
 fn a_getter_read_by_name_is_not_its_own_object() {
-    for (call, gives) in [
+    each_call_gives(&[
         ("get_or_set(W->new)", "R|…"),
         ("get_or_set(W->new, 'key')", "'s'"),
         ("get_or_set(W->new, key => 1)", "W"),
         ("get_or_set(W->new, { key => 1 })", "W"),
-    ] {
-        assert_eq!(given(&format!("return {call};")), gives, "{call}");
-    }
+    ]);
 }
