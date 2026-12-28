@@ -1081,7 +1081,7 @@ impl Paid {
 
 /// What one memo entry holds: an attachment's answer, a `SlotWrites`
 /// bucket's writes grouped by owner (`owned_slot_writes`), or a key-owner
-/// question asked of another file (`KeyOwnersQuestion`).
+/// question (`KeyOwnersQuestion`).
 #[derive(Clone)]
 enum MemoAnswer {
     Reduced(std::sync::Arc<ReducedValue>),
@@ -1097,7 +1097,9 @@ enum MemoAnswer {
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum MemoKey {
     Fold(FoldMemoKey),
-    KeyOwners(crate::model::file_analysis::KeyOwnersQuestion),
+    /// By the lookup asked under too (`lookup_addr`): one file's names
+    /// resolve by who asks.
+    KeyOwners(crate::model::file_analysis::KeyOwnersQuestion, usize),
     /// A place's write fold as far as its last read took it: the query's
     /// own key with no read point.
     /// One of the folds a place keeps (`WRITE_FOLDS_KEPT`).
@@ -1393,7 +1395,7 @@ fn fold_memo_entry_bytes(key: &MemoKey, answer: &MemoAnswer, effect: &ChaseTrace
     fn args(key: &MemoKey) -> usize {
         match key {
             MemoKey::Fold(fk) | MemoKey::WriteFold((fk, ..), _) => fk.1.as_ref().map_or(0, super::reducers::CallArgsKey::heap_bytes),
-            MemoKey::KeyOwners(_) | MemoKey::ComesBack(_) => 0,
+            MemoKey::KeyOwners(..) | MemoKey::ComesBack(_) => 0,
         }
     }
     let args = args(key);
@@ -1434,9 +1436,16 @@ impl FoldMemo {
         }
     }
 
-    /// Whether key-owner questions asked under `idx` may be shared here.
-    fn admits_lookup(&self, idx: &dyn crate::model::file_analysis::CrossFileLookup) -> bool {
-        self.owner.is_some_and(|o| o.index == Some(lookup_addr(idx)))
+    /// Whether the scope pins the lookup `asker`.
+    fn pins(&self, asker: usize) -> bool {
+        self.owner.is_some_and(|o| o.index == Some(asker))
+    }
+
+    /// Whether key-owner questions asked under the lookup `asker` may be
+    /// shared here: a pass's under the one it pins, a request's under any,
+    /// an entry's key naming which.
+    fn admits_asker(&self, asker: usize) -> bool {
+        self.pins(asker) || self.is_a_request_s()
     }
 
     /// A request's memo, which keeps no answer read with the index withheld.
@@ -1715,7 +1724,7 @@ fn fold_memo_stamp(bag: &WitnessBag, q: &ReducerQuery) -> Option<FoldMemoStamp> 
         // key names the row's file and content, and there is no bag
         // to move.
         super::BagId::Row(_) => index
-            .filter(|idx| FOLD_MEMO.with(|m| m.borrow().as_ref().is_some_and(|memo| memo.admits_lookup(*idx))))
+            .filter(|idx| FOLD_MEMO.with(|m| m.borrow().as_ref().is_some_and(|memo| memo.pins(lookup_addr(*idx)))))
             .map(|_| FoldMemoStamp { bag: None, epoch }),
         // A request's memo holds answers of many bags, each under its key.
         id => {
@@ -2092,60 +2101,57 @@ fn on_own_lane<R>(stamp: &FoldMemoStamp, key: u64, walk: impl FnOnce() -> R, sta
     Some((lane.value, Paid::of_lane(lane.node, lane.cut)))
 }
 
-/// How a key-owner question finds its answer in the open memo.
-pub(crate) enum KeyOwnersLookup {
-    Hit(std::sync::Arc<crate::model::file_analysis::KeyOwnersEntry>),
-    /// Not held yet: compute it and file it with `key_owners_remember`.
-    Miss(KeyOwnersSlot),
-    /// No memo may hold it.
-    Unshared,
-}
-
-/// Where a computed key-owner answer is filed, and the epoch it was asked at.
-pub(crate) struct KeyOwnersSlot {
+/// Where the answers of one key-owner solve are filed, and the epoch it was
+/// asked at.
+pub(crate) struct KeyOwnersFiling {
     stamp: FoldMemoStamp,
-    key: MemoKey,
-    /// The answer's cost, from the question to where it is filed.
+    asker: usize,
+    /// The solve's cost: every answer it settles is filed under it, so an
+    /// asker served any of them pays for the solve once.
     frame: crate::util::query_budget::CostFrame,
 }
 
-/// A key-owner question asked of another file under `idx`: answered from a
-/// request's or a pass's memo when one pinning `idx` is open.
-pub(crate) fn key_owners_lookup(
-    idx: &dyn crate::model::file_analysis::CrossFileLookup,
-    question: &crate::model::file_analysis::KeyOwnersQuestion,
-) -> KeyOwnersLookup {
-    if !FOLD_MEMO.with(|m| m.borrow().as_ref().is_some_and(|memo| memo.admits_lookup(idx))) {
-        return KeyOwnersLookup::Unshared;
-    }
-    let stamp = FoldMemoStamp { bag: None, epoch: Some(idx.resolution_epoch()) };
-    let key = MemoKey::KeyOwners(question.clone());
-    with_current_memo(&stamp, |memo| match memo.get(&key) {
-        Some((MemoAnswer::KeyOwners(entry), _, paid)) if paid.serve() => {
-            KeyOwnersLookup::Hit(std::sync::Arc::clone(entry))
-        }
-        _ => KeyOwnersLookup::Miss(KeyOwnersSlot { stamp, key, frame: crate::util::query_budget::open_frame() }),
-    })
-    .unwrap_or(KeyOwnersLookup::Unshared)
+/// Begin a solve under `idx`: `None` when no memo that may hold it is open.
+pub(crate) fn key_owners_filing(idx: &dyn crate::model::file_analysis::CrossFileLookup) -> Option<KeyOwnersFiling> {
+    let asker = lookup_addr(idx);
+    let admits = FOLD_MEMO.with(|m| m.borrow().as_ref().is_some_and(|memo| memo.admits_asker(asker)));
+    let stamp = admits.then(|| FoldMemoStamp { bag: None, epoch: Some(idx.resolution_epoch()) })?;
+    with_current_memo(&stamp, |_| ())?;
+    Some(KeyOwnersFiling { stamp, asker, frame: crate::util::query_budget::open_frame() })
 }
 
-/// File `entry` where `slot` says, unless the index moved while it was
-/// computed: an answer read across a mutation is no epoch's.
+impl KeyOwnersFiling {
+    /// The answer an earlier solve of this epoch settled for `question`.
+    pub(crate) fn settled(&self, question: &crate::model::file_analysis::KeyOwnersQuestion) -> Option<std::sync::Arc<crate::model::file_analysis::KeyOwnersEntry>> {
+        let key = MemoKey::KeyOwners(question.clone(), self.asker);
+        FOLD_MEMO.with(|m| match m.borrow_mut().as_mut().filter(|memo| self.stamp.matches(memo))?.get(&key) {
+            Some((MemoAnswer::KeyOwners(entry), _, paid)) if paid.serve() => Some(std::sync::Arc::clone(entry)),
+            _ => None,
+        })
+    }
+}
+
+/// File what a solve settled, unless the index moved while it ran: an answer
+/// read across a mutation is no epoch's.
 pub(crate) fn key_owners_remember(
     idx: &dyn crate::model::file_analysis::CrossFileLookup,
-    slot: KeyOwnersSlot,
-    entry: crate::model::file_analysis::KeyOwnersEntry,
+    filing: KeyOwnersFiling,
+    answers: impl Iterator<Item = (crate::model::file_analysis::KeyOwnersQuestion, crate::model::file_analysis::KeyOwnersEntry)>,
 ) {
-    // A spent budget stopped some frame of the query since: what it
-    // reached is its path's, never shared.
-    if slot.stamp.epoch != Some(idx.resolution_epoch()) || crate::util::query_budget::spent().is_some() {
+    // A spent budget stopped the solve short of its fixed point, or a type
+    // it read: what it reached is no answer.
+    if filing.stamp.epoch != Some(idx.resolution_epoch()) || crate::util::query_budget::spent().is_some() {
         return;
     }
+    let mut answers = answers.map(|(q, entry)| (MemoKey::KeyOwners(q, filing.asker), entry)).peekable();
+    let Some((first, _)) = answers.peek() else { return };
     // The question records no effect to say whether a consult beneath it was
     // refused, so past the session's budget it is filed as if one was.
     let no_effect = std::sync::Arc::new(ChaseTrace { refused: super::session::refusing().is_some(), ..ChaseTrace::default() });
-    let paid = Paid::of(slot.frame.close(cost_key(&slot.key), crate::util::query_budget::Walk::Whole));
-    fold_memo_insert(&slot.stamp, slot.key, MemoAnswer::KeyOwners(std::sync::Arc::new(entry)), &no_effect, paid);
+    let paid = Paid::of(filing.frame.close(cost_key(first), crate::util::query_budget::Walk::Whole));
+    for (key, entry) in answers {
+        fold_memo_insert(&filing.stamp, key, MemoAnswer::KeyOwners(std::sync::Arc::new(entry)), &no_effect, paid.clone());
+    }
 }
 
 /// A frame's computed subtree (`QueryState::frame`).
