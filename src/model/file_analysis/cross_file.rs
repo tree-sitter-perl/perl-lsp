@@ -65,21 +65,35 @@ impl CachedModule {
     // answer empty at scale.
 }
 
+/// A folder a `use lib` line names.
+pub enum LibFolder<'a> {
+    At(std::path::PathBuf),
+    /// Computed (`"$Bin/../../Kernel/cpan-lib"`): any folder of the project it
+    /// may spell. A reader asks it about a folder in hand
+    /// (`PathShape::names_folder`): thousands may fit one line, so nobody
+    /// lists them for a file that asks.
+    Spelled(&'a StringPattern),
+}
+
 /// A view into a module's metadata for a named sub/method.
 impl FileAnalysis {
-    /// The directories this file's `use lib` lines may name, first to last,
-    /// as joined and not looked up. A relative one starts from the working
+    /// The folders this file's `use lib` lines may name, first to last, as
+    /// joined and not looked up. A relative one starts from the working
     /// directory in Perl: for a server that is the project's root, then the
     /// file's own directory, where a script run from its place would see it.
-    pub fn lib_dirs<'a>(
+    pub fn lib_folders<'a>(
         &'a self,
         workspace: Option<&'a std::path::Path>,
         file_dir: Option<&'a std::path::Path>,
-    ) -> impl Iterator<Item = std::path::PathBuf> + 'a {
-        self.lib_roots.iter().map(std::path::Path::new).flat_map(move |lib| {
-            let absolute = lib.is_absolute().then(|| lib.to_path_buf());
-            let relative = workspace.into_iter().chain(file_dir).filter(|_| lib.is_relative()).map(move |base| base.join(lib));
-            absolute.into_iter().chain(relative)
+    ) -> impl Iterator<Item = LibFolder<'a>> + 'a {
+        self.lib_roots.iter().flat_map(move |spelled| {
+            let whole = spelled.complete().map(std::path::Path::new);
+            let absolute = whole.filter(|lib| lib.is_absolute()).map(|lib| lib.to_path_buf());
+            let relative = whole.filter(|lib| lib.is_relative()).into_iter().flat_map(move |lib| {
+                workspace.into_iter().chain(file_dir).map(move |base| base.join(lib))
+            });
+            let part = whole.is_none().then_some(LibFolder::Spelled(spelled));
+            absolute.into_iter().chain(relative).map(LibFolder::At).chain(part)
         })
     }
 
@@ -1517,10 +1531,61 @@ pub enum VisibilityAxis {
     /// Search-path order (Perl `@INC`): a candidate is visible when it
     /// lives under one of the asker's roots, and ranks by that root's
     /// position — the asker's own `use lib` first, then project libs, then
-    /// system. Roots are canonical directory paths, most-preferred first.
-    /// Empty ⇒ behaves as `Transparent`: an origin whose roots are unknown
-    /// must not have its answers narrowed to nothing.
-    SearchPath(std::sync::Arc<Vec<std::path::PathBuf>>),
+    /// system. Empty ⇒ behaves as `Transparent`: an origin whose roots are
+    /// unknown must not have its answers narrowed to nothing.
+    SearchPath(SearchPath),
+}
+
+/// The roots one asker loads modules from, most-preferred first.
+#[derive(Debug, Clone, Default, Hash)]
+pub struct SearchPath {
+    /// What its `use lib` lines name.
+    own: Vec<OwnRoot>,
+    /// The index's search roots: canonical, one list for every asker.
+    shared: std::sync::Arc<Vec<std::path::PathBuf>>,
+    /// Its directory, where a line is spelled in part: of the folders the
+    /// line may name, the one nearest here comes first.
+    near: Option<std::path::PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq, Hash)]
+enum OwnRoot {
+    /// A canonical directory.
+    At(std::path::PathBuf),
+    /// Spelled in part, and where a relative one may start.
+    Spelled(PathShape, Vec<std::path::PathBuf>),
+}
+
+impl SearchPath {
+    fn is_empty(&self) -> bool {
+        self.own.is_empty() && self.shared.is_empty()
+    }
+
+    /// Which root `path` is under, then how far that root is from the asker.
+    fn rank(&self, path: &std::path::Path) -> Option<(usize, usize)> {
+        let own = self.own.iter().map(|root| match root {
+            OwnRoot::At(dir) => path.starts_with(dir).then_some((dir.as_path(), 0)),
+            OwnRoot::Spelled(shape, from) => {
+                let dir = path.ancestors().skip(1).find(|dir| shape.names_folder(dir, from))?;
+                Some((dir, self.steps_to(dir)))
+            }
+        });
+        let shared = self.shared.iter().map(|dir| path.starts_with(dir).then_some((dir.as_path(), 0)));
+        // Longest-prefix wins, THEN root order: a vendored `local/lib/perl5`
+        // nested inside the project root would otherwise be attributed to
+        // whichever of the two roots came first, and the nested one is the
+        // more specific fact.
+        own.chain(shared)
+            .enumerate()
+            .filter_map(|(i, under)| under.map(|(dir, far)| (i, dir, far)))
+            .min_by_key(|(i, dir, _)| (std::cmp::Reverse(dir.as_os_str().len()), *i))
+            .map(|(i, _, far)| (i, far))
+    }
+
+    /// How many directories up from the asker's lead to one holding `dir`.
+    fn steps_to(&self, dir: &std::path::Path) -> usize {
+        self.near.iter().flat_map(|near| near.ancestors()).take_while(|up| !dir.starts_with(up)).count()
+    }
 }
 
 /// A name-keyed origin's leaf→namespace table (`FileAnalysis::
@@ -1608,70 +1673,49 @@ impl VisibilityAxis {
             }
             PackVisibility::Host => {}
         }
-        let inc = index.search_roots();
+        let shared = index.search_roots();
         // The overwhelmingly common origin declares no `use lib`, and this
         // runs on every request path — so that case is an Arc clone with
         // ZERO filesystem calls. Only a file that actually names its own
         // roots pays to resolve them.
-        if origin.lib_roots.is_empty() {
-            return if inc.is_empty() {
-                // Roots unknown (no resolver has run yet): narrowing on an
-                // empty set would answer "no such module" everywhere.
-                VisibilityAxis::Transparent
-            } else {
-                VisibilityAxis::SearchPath(inc)
-            };
-        }
-        let ws = index.workspace_root_path();
-        let self_dir = self_path.and_then(|p| p.parent().map(|d| d.to_path_buf()));
-        let mut roots: Vec<std::path::PathBuf> = Vec::new();
-        let mut push = |p: std::path::PathBuf| {
-            let canon = std::fs::canonicalize(&p).unwrap_or(p);
-            // `canonicalize` already failed for a path that does not exist,
-            // so the survivors are real; the dir test rejects a `use lib`
-            // pointing at a FILE.
-            if canon.is_dir() && !roots.contains(&canon) {
-                roots.push(canon);
-            }
-        };
-        // The origin's OWN roots first — `use lib 't/lib'` is exactly the
-        // statement "for me, this root wins". An entry naming no directory
-        // drops out here.
-        origin.lib_dirs(ws.as_deref(), self_dir.as_deref()).for_each(&mut push);
-        // The index's roots are already canonical — appended, never re-stat'd.
-        for r in inc.iter() {
-            if !roots.contains(r) {
-                roots.push(r.clone());
+        let mut path = SearchPath { own: Vec::new(), shared, near: None };
+        if !origin.lib_roots.is_empty() {
+            let ws = index.workspace_root_path();
+            let self_dir = self_path.and_then(|p| p.parent().map(|d| d.to_path_buf()));
+            let from: Vec<std::path::PathBuf> = ws.iter().chain(&self_dir).cloned().collect();
+            for folder in origin.lib_folders(ws.as_deref(), self_dir.as_deref()) {
+                let root = match folder {
+                    // An entry naming no directory drops out here; the dir
+                    // test rejects a `use lib` pointing at a FILE.
+                    LibFolder::At(dir) => match std::fs::canonicalize(dir) {
+                        Ok(dir) if dir.is_dir() => OwnRoot::At(dir),
+                        _ => continue,
+                    },
+                    LibFolder::Spelled(spelled) => {
+                        path.near.clone_from(&self_dir);
+                        OwnRoot::Spelled(PathShape::of(spelled), from.clone())
+                    }
+                };
+                if !path.own.contains(&root) {
+                    path.own.push(root);
+                }
             }
         }
-        if roots.is_empty() {
-            return VisibilityAxis::Transparent;
-        }
-        VisibilityAxis::SearchPath(std::sync::Arc::new(roots))
+        // Roots unknown (no resolver has run yet): narrowing on an empty set
+        // would answer "no such module" everywhere.
+        if path.is_empty() { VisibilityAxis::Transparent } else { VisibilityAxis::SearchPath(path) }
     }
 
-    /// The asker's rank for a candidate path: `Some(0)` is most preferred,
+    /// The asker's rank for a candidate path: the least is most preferred,
     /// `None` means "not visible under this axis". `Transparent` ranks
     /// everything equally visible.
-    fn rank(&self, path: &std::path::Path) -> Option<usize> {
+    fn rank(&self, path: &std::path::Path) -> Option<(usize, usize)> {
         match self {
             VisibilityAxis::Transparent
             | VisibilityAxis::Flat
             | VisibilityAxis::UseMap(_)
-            | VisibilityAxis::IncludeClosure => Some(0),
-            VisibilityAxis::SearchPath(roots) if roots.is_empty() => Some(0),
-            VisibilityAxis::SearchPath(roots) => {
-                // Longest-prefix wins, THEN root order: a vendored
-                // `local/lib/perl5` nested inside the project root would
-                // otherwise be attributed to whichever of the two roots
-                // came first, and the nested one is the more specific fact.
-                roots
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, r)| path.starts_with(r))
-                    .min_by_key(|(i, r)| (std::cmp::Reverse(r.as_os_str().len()), *i))
-                    .map(|(i, _)| i)
-            }
+            | VisibilityAxis::IncludeClosure => Some((0, 0)),
+            VisibilityAxis::SearchPath(roots) => roots.rank(path),
         }
     }
 }
@@ -1776,11 +1820,11 @@ impl<'a> ScopedLookup<'a> {
     /// where the tier simply doesn't know the asker's roots, so when none
     /// ranks all of them stay.
     fn by_search_path(&self, cands: Vec<std::sync::Arc<CachedModule>>) -> Vec<std::sync::Arc<CachedModule>> {
-        let ranks: Vec<Option<usize>> = cands.iter().map(|c| self.axis.rank(&c.path)).collect();
+        let ranks: Vec<Option<(usize, usize)>> = cands.iter().map(|c| self.axis.rank(&c.path)).collect();
         if ranks.iter().all(Option::is_none) {
             return cands;
         }
-        let mut ranked: Vec<(usize, std::sync::Arc<CachedModule>)> =
+        let mut ranked: Vec<((usize, usize), std::sync::Arc<CachedModule>)> =
             ranks.into_iter().zip(cands).filter_map(|(r, c)| r.map(|r| (r, c))).collect();
         // Stable within a rank: the candidates arrive path-ordered and every
         // consumer's tie-break leans on that staying so.

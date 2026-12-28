@@ -78,6 +78,20 @@ fn a_module_loads_from_the_search_roots_first() {
 }
 
 #[test]
+fn a_module_loads_from_a_computed_root_first() {
+    let g = graph(&[
+        ("/p/bin/a.pl", "use lib \"$Bin/../vendor/cpan\"; use Shop::Cart; use Shop::Base; do 'conf.pl';"),
+        ("/p/lib/Shop/Cart.pm", "1;"),
+        ("/p/vendor/cpan/Shop/Cart.pm", "1;"),
+        ("/p/other/cpan/Shop/Cart.pm", "1;"),
+        ("/p/lib/Shop/Base.pm", "1;"),
+        ("/p/vendor/cpan/conf.pl", "1;"),
+        ("/p/x/conf.pl", "1;"),
+    ]);
+    assert_eq!(loads(&g, "/p/bin/a.pl"), ["/p/lib/Shop/Base.pm", "/p/vendor/cpan/Shop/Cart.pm", "/p/vendor/cpan/conf.pl"]);
+}
+
+#[test]
 fn an_absolute_path_loads_only_that_file() {
     let g = graph(&[("/p/a.pl", "do '/p/x/c.pl'; do '/etc/app/b.pl';"), ("/p/x/c.pl", "1;"), ("/p/b.pl", "1;")]);
     assert_eq!(loads(&g, "/p/a.pl"), ["/p/x/c.pl"]);

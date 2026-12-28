@@ -40,6 +40,25 @@ impl<'a> Builder<'a> {
         args
     }
 
+    /// The folders a `use lib` line names, each as far as it is spelled.
+    fn record_lib_roots(&mut self, node: Node<'a>) {
+        for arg in self.flat_call_args(crate::cst::call_args(node)) {
+            let folders = if arg.is(Kind::QuotedWordList) {
+                let mut words = Vec::new();
+                self.extract_qw_word_spans(arg, &mut words);
+                words.iter().map(|(word, _)| StringPattern::from(word)).collect()
+            } else {
+                self.string_patterns(arg)
+            };
+            for folder in folders {
+                let says_which = folder.complete().map_or_else(|| folder.names_a_file(), |whole| !whole.is_empty());
+                if says_which && !self.lib_roots.contains(&folder) {
+                    self.lib_roots.push(folder);
+                }
+            }
+        }
+    }
+
     fn visit_use_line(&mut self, node: Node<'a>) {
         // Thin shim: pull the value triple off the CST node and hand it
         // to the value-taking worker. `process_use` runs the actual
@@ -59,14 +78,9 @@ impl<'a> Builder<'a> {
         // `use lib` is not an import — it prepends search-path roots to the
         // asker's @INC, which is what decides WHICH file a module name means
         // for this file (`t/lib` for a test, `lib` for the app). Recorded as
-        // written; resolution against a root happens at query time.
-        if module_name == "lib" {
-            for arg in &imports {
-                if arg.is_empty() || self.lib_roots.iter().any(|r| r == arg) {
-                    continue;
-                }
-                self.lib_roots.push(arg.clone());
-            }
+        // spelled; which folders that is, is the reader's question.
+        if module_name == "lib" && !negated {
+            self.record_lib_roots(node);
         }
 
         // `use if COND, Foo => LIST` is `use Foo LIST` where COND holds, and
