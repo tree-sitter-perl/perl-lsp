@@ -4871,7 +4871,7 @@ fn self_receiver(recv: Option<InferredType>, ctx: Option<&BagContext>) -> Option
 /// answer may be either, so it stays that object, which may be of a child.
 fn settle_self(t: InferredType, receiver: &Option<InferredType>, args: &[InferredType], order: &dyn crate::model::file_analysis::TypeOrder) -> InferredType {
     match receiver {
-        Some(r) => t.settle_self(order, r, args),
+        Some(r) => t.settle_self(order, r, r, args),
         None => t,
     }
 }
@@ -9612,8 +9612,10 @@ impl ReducerRegistry {
         }
     }
 
-    /// An `Invoke` on one materialized receiver: pick the lookup attachment
-    /// and query it with the receiver and argument types substituted.
+    /// An `Invoke` on one materialized receiver. An object that may be of any
+    /// class below the one it names (`or_below`) may run any version of the
+    /// method the file or the index knows there, each asked on the objects
+    /// that run it (`versions_below`).
     #[allow(clippy::too_many_arguments)]
     fn dispatch_invoke(
         &self,
@@ -9622,7 +9624,51 @@ impl ReducerRegistry {
         state: &mut QueryState,
         site: Point,
         callee: &Callee,
+        recv: Option<InferredType>,
+        arg_types: super::reducers::PassedArgs,
+        arity: ArgCount,
+        demand: super::reducers::Handed,
+    ) -> Option<InferredType> {
+        let Some(recv) = recv else { return self.dispatch_version(bag, q, state, site, callee, None, None, arg_types, arity, demand) };
+        let versions = match (callee, q.context, or_below(&recv)) {
+            (Callee::Method { name, lookup: Lookup::Receiver, .. }, Some(ctx), Some(class)) if !ctx.index.holds_exits() => versions_below(bag, ctx, class, name),
+            _ => Versions::One,
+        };
+        match versions {
+            Versions::One => self.dispatch_version(bag, q, state, site, callee, Some(recv), None, arg_types, arity, demand),
+            Versions::Each(asked) => {
+                crate::util::ghost_stats::count("dispatch.versions");
+                let object_of = |of: Option<ObjectOf>| of.map_or_else(|| recv.clone(), InferredType::ClassName);
+                let answers: Vec<_> = asked
+                    .into_iter()
+                    .map(|Asked { on, object }| {
+                        let (on, object) = (object_of(on), object_of(object));
+                        self.dispatch_version(bag, q, state, site, callee, Some(on), Some(&object), arg_types.clone(), arity, demand).unwrap_or(InferredType::Unknown)
+                    })
+                    .collect();
+                crate::model::file_analysis::join_all(&answers, class_order(q))
+            }
+            Versions::TooMany => Some(match self.dispatch_version(bag, q, state, site, callee, Some(recv), None, arg_types, arity, demand) {
+                Some(t) => crate::model::file_analysis::join(&t, &InferredType::Unknown, class_order(q)),
+                None => InferredType::Unknown,
+            }),
+        }
+    }
+
+    /// The version of the callee the receiver's own class answers: pick the
+    /// lookup attachment and query it with the receiver and argument types
+    /// substituted. A method that returns its own object gives `object`, the
+    /// receiver where none is told.
+    #[allow(clippy::too_many_arguments)]
+    fn dispatch_version(
+        &self,
+        bag: &WitnessBag,
+        q: &ReducerQuery,
+        state: &mut QueryState,
+        site: Point,
+        callee: &Callee,
         mut recv: Option<InferredType>,
+        object: Option<&InferredType>,
         arg_types: super::reducers::PassedArgs,
         arity: ArgCount,
         demand: super::reducers::Handed,
@@ -9744,7 +9790,10 @@ impl ReducerRegistry {
                 .with_receiver(self_receiver(on.clone(), q.context))
                 .with_args(CallArgs::passed_args(arg_types.clone(), arity));
             match &*self.query_rec(bag, &sub_q, state) {
-                ReducedValue::Type(t) => Some(settle_self(t.clone(), on, &arg_types, class_order(q))),
+                ReducedValue::Type(t) => Some(match on {
+                    Some(on) => t.clone().settle_self(class_order(q), on, object.unwrap_or(on), &arg_types),
+                    None => t.clone(),
+                }),
                 ReducedValue::Effects(_) | ReducedValue::None => None,
             }
         });
@@ -9785,7 +9834,6 @@ impl ReducerRegistry {
                 let question = super::solver::engine::Question::Call(callee.clone());
                 return Some(hold_exit(q, question, recv, arg_types, arity, demand, found));
             }
-            Callee::Method { name, lookup: Lookup::Receiver, .. } => self.with_overrides(bag, q, state, found, name, &recv, arity, demand, &arg_types),
             _ => found,
         };
         let found = found.or_else(|| recv.as_ref()?.as_parametric()?.method_returns(&flavor_method?));
@@ -9808,7 +9856,7 @@ impl ReducerRegistry {
         if !constructs || (found.is_some() && !says_nothing) {
             return found;
         }
-        let Some(class) = recv.as_ref().and_then(InferredType::object_of).map(InferredType::ClassName) else { return found };
+        let Some(class) = object.or(recv.as_ref()).and_then(InferredType::object_of).map(InferredType::ClassName) else { return found };
         Some(match unseen_parent || says_nothing {
             true => crate::model::file_analysis::join(&class, &InferredType::Unknown, class_order(q)),
             false => class,
@@ -9871,62 +9919,6 @@ impl ReducerRegistry {
         };
         let found = found.or_else(|| recv.as_ref()?.as_parametric()?.method_returns(method.as_deref()?));
         found.map(|t| settle_self(t, &recv, &arg_types, class_order(q)))
-    }
-
-    /// An object that may be of any class below the one it names
-    /// (`or_below`) may run any override of the method the file or the index
-    /// knows: what the base answers (`found`) joins with each. A class with
-    /// more descendants than the family holds may run any of them, which
-    /// answers anything beside.
-    #[allow(clippy::too_many_arguments)]
-    fn with_overrides(
-        &self,
-        bag: &WitnessBag,
-        q: &ReducerQuery,
-        state: &mut QueryState,
-        found: Option<InferredType>,
-        name: &str,
-        recv: &Option<InferredType>,
-        arity: ArgCount,
-        demand: super::reducers::Handed,
-        arg_types: &super::reducers::PassedArgs,
-    ) -> Option<InferredType> {
-        let Some(package) = recv.as_ref().and_then(or_below) else { return found };
-        let Some(ctx) = q.context else { return found };
-        let order = class_order(q);
-        let Some(family) = class_family(ctx, package) else {
-            return Some(match found {
-                Some(t) => crate::model::file_analysis::join(&t, &InferredType::Unknown, order),
-                None => InferredType::Unknown,
-            });
-        };
-        let overrides: Vec<&String> = family[1..]
-            .iter()
-            .filter(|d| {
-                defines_member_here(bag, d, crate::model::file_analysis::NamespaceId::CALLABLES, name)
-                    || ctx.index.lookup().is_some_and(|idx| idx.module_declaring_method_in_package(name, d).is_some())
-            })
-            .collect();
-        if overrides.is_empty() {
-            return found;
-        }
-        crate::util::ghost_stats::count("dispatch.overrides");
-        let mut out = found.unwrap_or(InferredType::Unknown);
-        for d in overrides {
-            let att = WitnessAttachment::returns_of(d.clone(), name.to_string());
-            let sub_q = q
-                .derive(&att)
-                .with_arity(arity)
-                .handed(demand)
-                .with_receiver(Some(InferredType::FirstParam { package: d.clone() }))
-                .with_args(CallArgs::passed_args(arg_types.clone(), arity));
-            let t = match &*self.query_rec(bag, &sub_q, state) {
-                ReducedValue::Type(t) => t.clone(),
-                ReducedValue::Effects(_) | ReducedValue::None => InferredType::Unknown,
-            };
-            out = crate::model::file_analysis::join(&out, &t, order);
-        }
-        Some(out)
     }
 
     /// A free name this file does not declare — `name`, then `fallback`
@@ -10696,6 +10688,73 @@ fn looks_in(q: &ReducerQuery, t: &InferredType) -> Vec<DispatchTarget> {
     }
 }
 
+/// The versions of a method an object of a class or any below it may run.
+enum Versions {
+    /// The class's own, on the object as it is.
+    One,
+    /// Each on the objects that run it, the class's own first.
+    Each(Vec<Asked>),
+    /// The classes below are past counting (`class_family`).
+    TooMany,
+}
+
+/// A version of a method: the object it is asked `on`, and the `object` its
+/// own is where it returns that, one of any class that runs the version.
+/// `None` is the call's receiver as it came.
+struct Asked {
+    on: Option<ObjectOf>,
+    object: Option<ObjectOf>,
+}
+
+/// The versions of `name` an object of `class` or any below it may run.
+/// Few classes are asked one by one, each on an object of exactly it, one
+/// that inherits its version too: what a body calls on itself is then that
+/// class's alone, where under `C or a child` each such call asks every
+/// version again, and in classes whose methods all call each other that never
+/// thins out. Past `ONE_BY_ONE` each version is asked once, for all who run
+/// it, which may answer more and never less (`docs/adr/exact-classes.md`).
+fn versions_below(bag: &WitnessBag, ctx: &BagContext, class: &str, name: &str) -> Versions {
+    const ONE_BY_ONE: usize = 8;
+    let Some(family) = class_family(ctx, class) else { return Versions::TooMany };
+    let idx = ctx.index.lookup();
+    let parents = |c: &str| crate::model::file_analysis::real_parents_of(c, ctx.package_parents, idx);
+    // A parent outside the family may be where a class gets it from.
+    let own = |c: &String| {
+        defines_member_here(bag, c, crate::model::file_analysis::NamespaceId::CALLABLES, name)
+            || idx.is_some_and(|idx| idx.module_declaring_method_in_package(name, c).is_some())
+            || parents(c).iter().any(|p| !family.contains(p))
+    };
+    let versions: Vec<&String> = std::iter::once(&family[0]).chain(family[1..].iter().filter(|c| own(c))).collect();
+    let of = |class: &str, exact: bool| (exact || class != family[0]).then(|| ObjectOf { class: class.to_string(), exact });
+    if (2..=ONE_BY_ONE).contains(&family.len()) {
+        let asked = family.iter().map(|c| {
+            let mut line = std::iter::successors(Some(c.clone()), |c| parents(c).into_iter().next());
+            // The class whose version it is; classes that name each other as
+            // parents have no such line, and the first stands for all.
+            let runs = line.by_ref().take(family.len()).find(|c| versions.contains(&c)).unwrap_or_else(|| family[0].clone());
+            Asked { on: of(c, true), object: of(&runs, runs == *c) }
+        });
+        return Versions::Each(asked.collect());
+    }
+    if versions.len() == 1 {
+        return Versions::One;
+    }
+    let asked = versions.iter().map(|c| {
+        let on = of(c, children_of(ctx, c).iter().all(|k| versions.contains(&k)));
+        Asked { object: on.clone(), on }
+    });
+    Versions::Each(asked.collect())
+}
+
+/// The classes the file or the index knows right below `class`.
+fn children_of(ctx: &BagContext, class: &str) -> Vec<String> {
+    let mut children = ctx.package_parents.local_children(class).to_vec();
+    if let Some(idx) = ctx.index.lookup() {
+        children.extend(idx.direct_children_of(class));
+    }
+    children
+}
+
 /// `class` and every class the file or the index knows below it, `class`
 /// first; `None` past `FAMILY_CAP` classes. A method called on an object
 /// of `class` may run any of theirs.
@@ -10708,11 +10767,7 @@ fn class_family(ctx: &BagContext, class: &str) -> Option<Vec<String>> {
             return None;
         }
         let current = family[i].clone();
-        let mut children = ctx.package_parents.local_children(&current).to_vec();
-        if let Some(idx) = ctx.index.lookup() {
-            children.extend(idx.direct_children_of(&current));
-        }
-        for c in children {
+        for c in children_of(ctx, &current) {
             if !family.contains(&c) {
                 family.push(c);
             }
