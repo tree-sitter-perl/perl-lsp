@@ -1747,6 +1747,10 @@ pub enum WrittenValue {
     /// The values a list edit adds, where one of them may give a list
     /// (`push @a, f(), 3`): the list they are written as.
     List(Vec<ListEntry>),
+    /// The values of the list the right-hand side holds, added one by one
+    /// (PHP's `array_splice($a, 1, 0, $more)`); a value that is no list is
+    /// added as the one it is.
+    ValuesOf(WitnessAttachment),
     /// The value a method writes on an object that is not its own
     /// (`$kid->{list}{up} = $self`), as the writes of a slot are sorted by
     /// object: the object the slot is read on is not the one that method was
@@ -1758,7 +1762,7 @@ impl WrittenValue {
     /// Where the value written is.
     pub(super) fn sources(&self) -> Vec<&WitnessAttachment> {
         match self {
-            WrittenValue::Of(v) | WrittenValue::Slot { list: v, .. } => vec![v],
+            WrittenValue::Of(v) | WrittenValue::ValuesOf(v) | WrittenValue::Slot { list: v, .. } => vec![v],
             WrittenValue::List(entries) => entries.iter().map(|e| &e.value).collect(),
             WrittenValue::ByAnother(v) => v.sources(),
         }
@@ -1767,7 +1771,7 @@ impl WrittenValue {
     #[cfg(feature = "pack-langs")]
     pub fn for_each_attachment_mut(&mut self, f: &mut dyn FnMut(&mut WitnessAttachment)) {
         match self {
-            WrittenValue::Of(v) | WrittenValue::Slot { list: v, .. } => f(v),
+            WrittenValue::Of(v) | WrittenValue::ValuesOf(v) | WrittenValue::Slot { list: v, .. } => f(v),
             WrittenValue::List(entries) => entries.iter_mut().for_each(|e| f(&mut e.value)),
             WrittenValue::ByAnother(v) => v.for_each_attachment_mut(f),
         }
