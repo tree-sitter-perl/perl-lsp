@@ -5435,7 +5435,11 @@ impl ReducerRegistry {
                 None => held,
             }));
         }
-        if let Some(v) = self.whatever_is_passed(bag, q, state) {
+        if let Some(known) = self.whatever_is_passed(bag, q) {
+            state.push_effect(Some(q));
+            let v = self.query_rec(bag, &q.passing(known), state);
+            state.pop_effect(Some(q));
+            state.answered_beneath(&v);
             return v;
         }
         // A call's arguments belong to the callable the call reaches
@@ -6002,28 +6006,26 @@ impl ReducerRegistry {
         })
     }
 
-    /// The answer of a callable whose row names nothing its caller passes, asked
-    /// with none of the values still being solved: it is one question whatever
-    /// they are. Asked with each, a circle of methods asks every one of them
-    /// again for each unknown another passes, all of it before any has an
-    /// answer to share (`answered_by_reads`). `None`: the callable has no such
-    /// row, or its answer read the arguments all the same (a row this reader
-    /// cannot answer is a body walked in place), and `q` is asked as it stands.
-    fn whatever_is_passed(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState) -> Option<std::sync::Arc<ReducedValue>> {
+    /// `q`, a call of a callable whose row names nothing its caller passes, with
+    /// none of the values still being solved: it is one question whatever they
+    /// are. Asked with each, a circle of methods asks every one of them again
+    /// for each unknown another passes, all of it before any has an answer to
+    /// share (`answered_by_reads`). `None`: `q` is no such call, or passes
+    /// none.
+    ///
+    /// A row this reader cannot answer is a body walked in place, and that is
+    /// walked for anything too. Asked again as it stood, it would be read by
+    /// what already met this question, and the answer turn on which came first
+    /// (formalisms `Solver/Once.lean`, `thrown_wrong`).
+    fn whatever_is_passed(&self, bag: &WitnessBag, q: &ReducerQuery) -> Option<CallArgs> {
         use super::solver::stored::StoredRow;
         let known = q.keyed().args.known()?;
-        self.on_own_row(bag, q, |_, row, _| match row {
-            StoredRow::System(sys) => sys.names_no_argument().then_some(()),
-            StoredRow::Nothing => Some(()),
-            StoredRow::Decode(_) => None,
-        })?;
-        state.push_effect(Some(q));
-        let v = self.query_rec(bag, &q.passing(known), state);
-        let effect = state.pop_effect(Some(q));
-        (!effect.reads.contains(super::Binders::ARGS)).then(|| {
-            state.answered_beneath(&v);
-            v
-        })
+        let names_none = |row: &StoredRow| match row {
+            StoredRow::System(sys) => sys.names_no_argument(),
+            StoredRow::Nothing => true,
+            StoredRow::Decode(_) => false,
+        };
+        self.on_own_row(bag, q, |_, row, knows_all| (knows_all && names_none(row)).then_some(known))
     }
 
     /// What the attachment's own facts fold to, before a stored place's

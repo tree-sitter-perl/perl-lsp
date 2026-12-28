@@ -436,9 +436,9 @@ fn load_named(s: &StoredSystem) -> Option<(InferredType, Vec<u32>)> {
 /// is, it names every argument, so each call that passes an unknown is a
 /// question of its own, and so is each call beneath it.
 ///
-/// What the solver answers alone is monotone in the free unknowns, so an
-/// element that is already the top with some value passed that nobody looked
-/// into is the top with any (formalisms `Solver/BothEnds.lean`).
+/// Each free unknown is solved for as a value of its own that no step may look
+/// into, so an answer that holds none of them is the same for whatever is
+/// passed (formalisms `Solver/Once.lean`, `unlooked`).
 ///
 /// `frame`: a name no unknown has.
 pub fn without_unread(s: StoredSystem, order: &dyn crate::model::file_analysis::TypeOrder, frame: u32) -> Result<StoredSystem, Unstorable> {

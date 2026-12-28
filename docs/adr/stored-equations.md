@@ -153,16 +153,19 @@ open (Math::BigInt 5.40: 14.5M steps for one `new`, 48K so held).
   whatever they are. Answers share by what they read, but only once they are
   answered, and inside a circle none is yet: 16 methods that make objects in a
   loop and hand them on asked every method again for each object another made.
-  Where such a row cannot be answered here and the body walked in its place
-  does read them, the question is asked again as it stood.
+  That this is exact, circles included, is proved (formalisms
+  `Solver/Once.lean`, `swap_exact`). Where such a row cannot be answered here
+  the body is walked in its place, for anything: asked again as it stood, the
+  answer would turn on which question came first (`thrown_wrong`).
 - An element of a list that is anything whatever is passed is written as that
   (`stored::without_unread`). `my ($x, @r) = @_` keeps the arguments in a list,
   and `$r[1]` read in a loop that may write `@r` would otherwise name them all.
   The row's equations that hold no question are solved once, each free name as
-  a value nobody has looked into; an element that comes out as the top is the
-  top for every caller (formalisms `Solver/BothEnds.lean`: `low_end`,
-  `rest_keeps`). A solve that cut a union to its width is not used: another
-  caller's class might have brought it under (`cap_wider`).
+  a value of its own that no step may look into; an element that comes out as
+  anything, with none of them in it, is that for every caller (formalisms
+  `Solver/Once.lean`, `unlooked`; `Solver/BothEnds.lean`, `rest_keeps`). A
+  solve that cut a union to its width, or an answer to its room, is not used:
+  another caller's class might have brought it under (`cap_wider`).
 
 ### The surface keeps the same form
 

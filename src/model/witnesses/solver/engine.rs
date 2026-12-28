@@ -33,8 +33,9 @@ pub enum Unspelled {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Untyped {
     Refused,
-    /// `Refused`, and so is a solve that cut a union to the width it may have:
-    /// a cut value is above what another right side may have brought it to.
+    /// `Refused`, and so is a solve that cut a union to the width it may have
+    /// (above what another right side may have brought it to), or an answer to
+    /// the room it has (spelled as anything).
     RefusedAndUncut,
     Anything,
 }
@@ -3358,6 +3359,10 @@ impl SysKey {
             return Err(Refusal::Spent);
         }
         if store.stats.print_cut > 0 {
+            // A value cut short is spelled as anything.
+            if untyped == Untyped::RefusedAndUncut {
+                return Err(Refusal::Refused("an answer cut to its room".into()));
+            }
             crate::util::ghost_stats::count("solver.print_cut");
         }
         Ok(Solved { values, named_by: named_by.into_inner() })
