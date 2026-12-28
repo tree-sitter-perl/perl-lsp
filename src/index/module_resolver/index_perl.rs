@@ -319,7 +319,7 @@ pub fn index_workspace_with_index(
                 return;
             }
             crate::util::timings::trace_file(&canon);
-            crate::util::timings::set_current_file(Some(&canon));
+            let _file = crate::util::timings::current_file_scope(crate::util::slow_files::Work::Reading, Some(&canon));
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 analyze_stamped(path, || {
                     // Per-file segments accumulate rather than print: a
@@ -467,7 +467,7 @@ pub fn index_workspace_with_index(
                     );
                 }
             }
-            crate::util::timings::set_current_file(None);
+            drop(_file);
             if let Some(cb) = progress {
                 let d = done.fetch_add(1, Ordering::Relaxed) + 1;
                 cb(d, total);

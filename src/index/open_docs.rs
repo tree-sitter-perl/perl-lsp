@@ -199,6 +199,7 @@ impl OpenDocs {
             return Some(EnrichedDoc { analysis: base, read_again: false });
         }
         crate::util::ghost_stats::count("enrich_open.perl");
+        let _file = crate::util::timings::current_file_scope(crate::util::slow_files::Work::Checking, base.origin());
         let again = base.owed_prototypes(idx, &|_| true).and_then(|owed| self.read_again(url, &base, &owed));
         let read_again = again.is_some();
         base = again.unwrap_or(base);

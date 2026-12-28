@@ -440,6 +440,7 @@ pub(crate) fn cli_heatmap(root: &str, opts: &[String]) {
                 let shared = resolve::SharedWalks::new(&ws, Some(&idx));
                 let facts = |i: usize| {
                     let item = &items[i];
+                    let _file = crate::util::timings::current_file_scope(crate::util::slow_files::Work::Counting, Some(item.path));
                     let (forced_fan_in, dead_export_override) = item.prune_verdict();
                     let facts = heatmap_symbol_facts(
                         &ws,

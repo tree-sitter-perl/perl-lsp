@@ -277,6 +277,7 @@ pub(super) fn parse_one_provider(
         return None;
     }
     let bytes = metadata.len();
+    let _file = crate::util::timings::current_file_scope(crate::util::slow_files::Work::Reading, Some(&path));
     let source = crate::util::text::read_source(&path).ok()?;
 
     let timing = crate::util::timings::is_enabled();

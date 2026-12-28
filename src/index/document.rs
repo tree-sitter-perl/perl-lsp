@@ -139,6 +139,7 @@ impl Document {
         path: Option<std::path::PathBuf>,
         imported: &[crate::model::file_analysis::PrototypeRow],
     ) -> Option<Self> {
+        let _file = crate::util::timings::current_file_scope(crate::util::slow_files::Work::Reading, path.as_deref());
         let mut parser = create_parser();
         let t0 = std::time::Instant::now();
         let read = builder::parse_as_read(&mut parser, text.as_bytes(), None, imported)?;
@@ -279,6 +280,7 @@ impl Document {
             });
         }
 
+        let _file = crate::util::timings::current_file_scope(crate::util::slow_files::Work::Reading, self.path.as_deref());
         let mut parser = create_parser();
         let t0 = std::time::Instant::now();
         // What it was read with stands until a publish asks the index again

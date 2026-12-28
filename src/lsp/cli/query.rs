@@ -1061,12 +1061,9 @@ fn sweep_one_file(
     hub: bool,
 ) -> Vec<(String, tower_lsp::lsp_types::Diagnostic)> {
     let file = path.display().to_string();
-    // Names the file on stderr if this one unit runs long. The sweep is
-    // where a single pathological file can grind for minutes while the run
-    // looks merely slow — and a run that never finishes never reaches an
-    // after-the-fact report, so the warning has to come from a watchdog
-    // while the unit is still held.
-    crate::util::timings::set_current_file(Some(path));
+    // Opened here, not only in the lints: enriching the file is part of
+    // what it costs.
+    let _file = timings::current_file_scope(crate::util::slow_files::Work::Checking, Some(path));
     let cached = std::sync::Arc::new(file_analysis::CachedModule::new(
         path.clone(),
         std::sync::Arc::clone(fa),
@@ -1119,7 +1116,6 @@ fn sweep_one_file(
         }
     }
     crate::util::ghost_stats::count_for_file("yield.total", diags.len() as u64);
-    crate::util::timings::set_current_file(None);
     diags.into_iter().map(|d| (file.clone(), d)).collect()
 }
 

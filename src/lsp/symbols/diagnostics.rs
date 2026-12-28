@@ -259,6 +259,7 @@ pub fn collect_diagnostics(
     module_index: &ModuleIndex,
     options: DiagnosticOptions,
 ) -> Vec<Diagnostic> {
+    let _file = crate::util::timings::current_file_scope(crate::util::slow_files::Work::Checking, analysis.origin());
     reported(analysis, module_index, collect_diagnostics_once(analysis, module_index, options), || {
         collect_diagnostics_once(analysis, module_index, DiagnosticOptions::every_check())
     })

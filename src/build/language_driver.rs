@@ -126,7 +126,7 @@ pub trait LanguageDriver: Send + Sync {
     /// also names it for the duration via `timings::current_file_scope`,
     /// so server-side open-doc builds attribute like indexed ones.
     fn analyze_with_path(&self, source: &str, path: Option<&Path>) -> FileAnalysis {
-        let _file = crate::util::timings::current_file_scope(path);
+        let _file = crate::util::timings::current_file_scope(crate::util::slow_files::Work::Reading, path);
         let mut fa = self.analyze(source);
         fa.set_origin(path);
         fa
@@ -462,7 +462,7 @@ impl LanguageDriver for PackDriver {
     /// others below, in order — don't inline new logic into an existing
     /// phase's body.
     fn analyze_with_path(&self, source: &str, path: Option<&Path>) -> FileAnalysis {
-        let _file = crate::util::timings::current_file_scope(path);
+        let _file = crate::util::timings::current_file_scope(crate::util::slow_files::Work::Reading, path);
         let mut fa = self.analyze_pipeline(source, path);
         fa.set_origin(path);
         let module = fa.pack.file_module.as_ref().map(|m| serde_json::to_string(m).expect("module serializes"));

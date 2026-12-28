@@ -528,7 +528,7 @@ pub(crate) fn cli_equiv_dump(out: &str, paths: &[String]) {
         .map(|path| {
             // Non-UTF-8 is skipped, as the workspace walk skips it.
             let Ok(src) = crate::util::text::read_source(path) else { return 1 };
-            let _file = timings::current_file_scope(Some(path));
+            let _file = timings::current_file_scope(crate::util::slow_files::Work::Reading, Some(path));
             served.analyze_with_path(&src, Some(path));
             0
         })

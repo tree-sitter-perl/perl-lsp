@@ -95,6 +95,7 @@ impl Backend {
                         // invalidator does; a file saved past 1 MB keeps
                         // registering here although the walk would skip it.
                         if let Ok(source) = crate::util::text::read_source(&path) {
+                            let _file = crate::util::timings::current_file_scope(crate::util::slow_files::Work::Reading, Some(&path));
                             let mut parser = crate::index::module_resolver::create_parser();
                             if let Some(tree) = parser.parse(&source, None) {
                                 let mut analysis = crate::build::builder::build(&tree, source.as_bytes());

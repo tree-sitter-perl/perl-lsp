@@ -115,6 +115,7 @@ pub fn pack_diagnostics(
     module_index: &ModuleIndex,
     options: DiagnosticOptions,
 ) -> Vec<Diagnostic> {
+    let _file = crate::util::timings::current_file_scope(crate::util::slow_files::Work::Checking, analysis.origin());
     reported(analysis, module_index, pack_findings(analysis, module_index, options), || {
         pack_findings(analysis, module_index, DiagnosticOptions::every_check())
     })
