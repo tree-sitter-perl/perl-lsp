@@ -6560,6 +6560,28 @@ function f($xs) {
     assert_eq!(got, ["array{string, int|float}", "Sequence<int|float, int|float|string…>", "array{int|float|string, int|float|string}"]);
 }
 
+/// `array_splice` adds the values of the list it is given, and a value that is
+/// no list as the one it is (php: `[1, 2]` becomes `[1, 'x', 2]` either way).
+#[cfg(feature = "php")]
+#[test]
+fn array_splice_adds_the_values_of_a_list_or_the_one_value() {
+    let src = "<?php
+function f() {
+    $more = ['x'];
+    $a = [1, 2];
+    array_splice($a, 1, 0, $more);
+    $b = [1, 2];
+    array_splice($b, 1, 0, 'x');
+    $z = 0;
+}
+";
+    let fa = php(src);
+    let shown = |v: &str| {
+        fa.inferred_type_via_bag(v, tree_sitter::Point { row: 7, column: 4 }).map(|t| fa.render_type(&t)).unwrap_or_default()
+    };
+    assert_eq!(["a", "b"].map(shown), ["Sequence<int|float, int|float|string…>"; 2]);
+}
+
 /// What stands before the offset stays; a computed one may be the front.
 #[cfg(feature = "php")]
 #[test]
