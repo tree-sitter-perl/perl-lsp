@@ -176,6 +176,7 @@ settings! {
         PhaseTiming = "PERL_LSP_PHASE_TIMING",
         /// Name each file on stderr before analyzing it.
         TraceFile = "PERL_LSP_TRACE_FILE",
+        /// Seconds one pass over a file may take before it is named.
         StallWarnSeconds = "PERL_LSP_STALL_WARN_SECONDS",
         QualDump = "PERL_LSP_QUAL_DUMP",
         BudgetTrace = "PERL_LSP_BUDGET_TRACE",
