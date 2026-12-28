@@ -62,6 +62,13 @@ impl KeyOwners {
         KeyOwners { owners: vec![Held { owner, role: OwnerRole::Source, home: None }] }
     }
 
+    /// Several, each a source of the value's keys.
+    pub fn each(owners: impl IntoIterator<Item = HashKeyOwner>) -> Self {
+        let mut owners: Vec<Held> = owners.into_iter().map(|owner| Held { owner, role: OwnerRole::Source, home: None }).collect();
+        owners.dedup();
+        KeyOwners { owners }
+    }
+
     /// The owner, when there is exactly one.
     pub fn single(&self) -> Option<&HashKeyOwner> {
         match self.owners.as_slice() {
@@ -286,7 +293,7 @@ impl FileAnalysis {
         chase: &mut KeyChase,
     ) -> KeyOwners {
         let Some(holder) = held_by else { return self.value_key_owners(of, &[], module_index, chase) };
-        if let Some(class) = self.expr_top(of, module_index).and_then(|t| t.key_class(&self.classes_in_reach(module_index))) {
+        if let Some(class) = self.expr_top(of, module_index).and_then(|t| t.dispatch_class(&self.classes_in_reach(module_index))) {
             return KeyOwners::of(HashKeyOwner::Class(class));
         }
         let Some(holder) = self.refs.get(holder.0 as usize) else { return KeyOwners::none() };
@@ -349,26 +356,18 @@ impl FileAnalysis {
             None => None,
         };
 
-        // A receiver whose type keys its verbs' arguments by a row's
-        // columns (`Value::keys_by_columns`: a ResultSet's `search`
-        // takes its row's columns): the row class is the one the index
-        // resolves. Both read only the argument the plugin names
-        // (`search(\%cond, \%attrs)`): the trailing `\%attrs` keys
-        // (`order_by`, `rows`) are the verb's own.
+        // A container's verbs key their arguments by the columns of what is
+        // in it (`$artists->search({ name => … })`). This and the next read
+        // only the argument the plugin names (`search(\%cond, \%attrs)`):
+        // the trailing `\%attrs` keys (`order_by`, `rows`) are the verb's own.
         let column_call = enclosing_call.and_then(|c| {
             let on: Vec<&str> = self.column_keyed_on(c.unqualified_target_name(self.names()), key_ref.arg_key_place()).collect();
             (!on.is_empty()).then_some((c, on))
         });
-        let keyed = |class: &str, on: &[&str]| on.iter().any(|c| self.class_isa(class, c, module_index));
         if let Some((enclosing, on)) = column_call.as_ref().filter(|(c, _)| matches!(c.kind, RefKind::MethodCall { .. })) {
-            if let Some(owner) = self
-                .method_call_invocant_top(enclosing, module_index)
-                .filter(|t| t.keys_by_columns())
-                .filter(|t| t.class_name().is_some_and(|class| keyed(class, on)))
-                .and_then(|t| t.key_class(&self.classes_in_reach(module_index)))
-                .map(|class| HashKeyOwner::Bridged { class })
-            {
-                return KeyOwners::of(owner);
+            let classes = self.contained_column_classes(enclosing, on, module_index);
+            if !classes.is_empty() {
+                return KeyOwners::each(classes.into_iter().map(|class| HashKeyOwner::Bridged { class }));
             }
         }
 
@@ -401,7 +400,7 @@ impl FileAnalysis {
                             // return-deref case below, which mints that.
                             .is_some_and(|p| p.has_class_key)
                     });
-                if is_column && keyed(&class, on) {
+                if is_column && on.iter().any(|c| self.class_isa(&class, c, module_index)) {
                     return KeyOwners::of(HashKeyOwner::Bridged { class });
                 }
             }
@@ -454,7 +453,7 @@ impl FileAnalysis {
         chase: &mut KeyChase,
     ) -> KeyOwners {
         if let Some(place) = &place {
-            if let Some(class) = self.place_top(place, read, module_index).and_then(|t| t.key_class(&self.classes_in_reach(module_index))) {
+            if let Some(class) = self.place_top(place, read, module_index).and_then(|t| t.dispatch_class(&self.classes_in_reach(module_index))) {
                 return KeyOwners::of(HashKeyOwner::Class(class));
             }
         }
@@ -510,7 +509,7 @@ impl FileAnalysis {
         if stated.iter().any(|p| matches!(p, WitnessPayload::Composite(c) if matches!(**c, Composite::Hash { .. }))) {
             return KeyOwners::literal(holder);
         }
-        if let Some(class) = self.expr_top(value, module_index).and_then(|t| t.key_class(&self.classes_in_reach(module_index))) {
+        if let Some(class) = self.expr_top(value, module_index).and_then(|t| t.dispatch_class(&self.classes_in_reach(module_index))) {
             return KeyOwners::of(HashKeyOwner::Class(class));
         }
         chase.through.push(at);

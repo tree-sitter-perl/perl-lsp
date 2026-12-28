@@ -124,7 +124,7 @@ fn listing_written_keys_types_each_hash_once() {
         src.push_str("}\n1;\n");
         let fa = analyze(&src);
         let before = crate::model::witnesses::query_rec_bodies();
-        let keys = fa.complete_hash_keys_for_class("Node", Point::new(0, 0), Some(&ModuleIndex::new_for_test()));
+        let keys = fa.complete_hash_keys_for_owner(&HashKeyOwner::Class("Node".into()), Some(&ModuleIndex::new_for_test()));
         (keys.len(), crate::model::witnesses::query_rec_bodies() - before)
     };
     let ((few, short), (many, long)) = (list(20), list(40));
@@ -140,7 +140,7 @@ fn a_key_written_again_asks_no_question() {
         let src = format!("package Node; sub new {{ bless {{}}, shift }}\nsub fill {{ my $n = Node->new;\n{}}}\n1;\n", "$n->{k} = 1;\n".repeat(1 + again));
         let fa = analyze(&src);
         let before = crate::model::witnesses::query_rec_bodies();
-        let keys = fa.complete_hash_keys_for_class("Node", Point::new(0, 0), Some(&ModuleIndex::new_for_test()));
+        let keys = fa.complete_hash_keys_for_owner(&HashKeyOwner::Class("Node".into()), Some(&ModuleIndex::new_for_test()));
         assert_eq!(keys.iter().map(|k| k.label.as_str()).collect::<Vec<_>>(), ["k"]);
         crate::model::witnesses::query_rec_bodies() - before
     };

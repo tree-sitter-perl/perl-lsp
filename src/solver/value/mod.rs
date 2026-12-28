@@ -339,7 +339,7 @@ pub enum Value<K: Kinds> {
     /// Parametric type — a sealed enum where each variant carries
     /// its own data shape (concrete flavors) or wraps an operand
     /// for type-level projections. Per-axis methods on
-    /// `ParametricType` (`class_name`, `column_row`) carry per-flavor policy. **Match
+    /// `ParametricType` (`class_name`) carry per-flavor policy. **Match
     /// invariant: never `_ => …`** — compiler exhaustiveness is
     /// the safety net for the future `Plugin` escape hatch variant.
     /// See `docs/adr/parametric-types.md`.
@@ -523,6 +523,14 @@ pub enum Value<K: Kinds> {
     /// `$x ? 'Foo' : Foo->new` may be the word. Kept at the END for bincode
     /// variant-index stability.
     Text(String),
+    /// An object and what it holds: `on` is the class it is of, `inside` what
+    /// its slots hold for good (`docs/adr/object-insides.md`). A class
+    /// alone (`ClassName`) is an object nothing is known of inside, so this
+    /// stands only where something is: built through [`Value::object_with`],
+    /// `on` is never a choice of classes nor an `Object`, and `inside` never
+    /// `Unknown` nor an `Object`. Who asks for a class reads `on`; who reads a
+    /// slot, `inside`. Kept at the END for bincode variant-index stability.
+    Object { on: Box<Value<K>>, inside: Held<K> },
 }
 
 /// Which builtin minted a [`Value::RefTagOf`] — what its string can
@@ -596,37 +604,14 @@ impl<K: Kinds> std::ops::Deref for UnionArms<K> {
     }
 }
 
-/// Concrete parametric flavors + type-level operators. Each
-/// concrete flavor carries the data its semantics need; operators
-/// (`RowOf`) wrap a sub-`InferredType` and project via the
-/// value-side accessors (`class_name` / `column_row`), or in
-/// symbol-declarative form via `ReturnExprReducer`'s `Operator(RowOf)`
-/// arm.
+/// Concrete parametric flavors: each carries the data its semantics need.
+/// Type-level operators over one are the deferred side's (`ParametricOp`).
 ///
 /// **Match invariant: never `_ => …` arms.** Every consumer
 /// explicitly handles every variant. The compiler enforces this
 /// when the (deferred) `Plugin` escape hatch lands.
 #[derive(Debug, Clone, PartialEq, Hash, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum ParametricType<K: Kinds> {
-    /// DBIC `$schema->resultset('Foo')` shape. `base` is the
-    /// resolved resultset class (default
-    /// `DBIx::Class::ResultSet`, or a discovered custom resultset
-    /// class — see `goto_def_offers_custom_resultset_method` red-
-    /// pin). `row` is the row class (where `add_columns`
-    /// synthesizes its column accessors). Two distinct fields
-    /// because the value carries dual identity:
-    ///   - method dispatch goes through `base`
-    ///   - hash-key arg owner / direct hash-key access go through `row`
-    ///
-    /// Pinned by internal-shape tests so a refactor to a single-class
-    /// encoding can't silently merge the two dimensions.
-    ///
-    /// The row-of projection (`find`/`first`/… → the row class) lives on
-    /// the deferred side as `ReturnExpr::Operator(RowOf)`, which
-    /// `eval_return_expr` projects eagerly to `ClassName(row)` — there is
-    /// no value-side `RowOf` variant.
-    ResultSet { base: String, row: RowSource },
-
     /// A template/generic instance — `Box<Widget> b;` peeled from its
     /// declared-type spelling. `base` is the unqualified template name
     /// (`Box`) — the dispatch axis, so member gd / completion / refs
@@ -636,27 +621,7 @@ pub enum ParametricType<K: Kinds> {
     /// they are the substitution witness instantiation-aware typing
     /// consumes, and what finds a specialization
     /// (`Value::dispatch_ladder`); nothing here interprets them.
-    ///
-    /// Kept AFTER `ResultSet` for bincode variant-index stability
-    /// (bump `EXTRACT_VERSION`).
     Instance { base: String, args: Vec<Value<K>> },
-
-    /// A row of a DBIC source named by its MONIKER (`Artist` in
-    /// `$schema->resultset('Artist')->first`), not yet a class: which
-    /// result class registers the moniker is an index question, answered
-    /// by `dispatch_ladder_of`'s `Row` arm. `schema` is the schema class the
-    /// `resultset` receiver was, when its type named one — it scopes the
-    /// moniker to that schema's sources.
-    Row { moniker: String, schema: Option<String> },
-}
-
-/// What a `resultset(...)` argument names, decided where it is read: a
-/// package name (qualified, or a package the file declares) is the row
-/// CLASS; anything else is a source MONIKER the schema registered.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub enum RowSource {
-    Class(String),
-    Moniker { moniker: String, schema: Option<String> },
 }
 
 /// The shapes of one cycle (`defs`), read from `root`. A slot of a def that

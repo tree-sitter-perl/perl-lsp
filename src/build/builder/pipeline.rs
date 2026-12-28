@@ -583,7 +583,6 @@ fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) 
         ctor_key_options: std::collections::HashMap::new(),
         extended_packages: std::collections::HashSet::new(),
         role_packages: std::collections::HashSet::new(),
-        dbic_source_name: None,
         topic_group_spans: Vec::new(),
         topic_verb_calls: Vec::new(),
         route_bases: Vec::new(),
@@ -613,7 +612,6 @@ fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) 
         held_literals: Vec::new(),
         element_value_keys: Vec::new(),
         call_sites: Vec::new(),
-        parametric_emitted_refs: std::collections::HashSet::new(),
         method_call_ref_dedup: std::collections::HashSet::new(),
         tag_narrowings: Vec::new(),
         ref_tag_sites: Vec::new(),
@@ -856,7 +854,7 @@ fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) 
             .iter()
             .filter(|w| {
                 w.payload.is_stated()
-                    || matches!(w.payload, WitnessPayload::Projected { .. } | WitnessPayload::Edge(WitnessAttachment::Join { .. }))
+                    || matches!(w.payload, WitnessPayload::Projected { .. } | WitnessPayload::Blessed { .. } | WitnessPayload::Edge(WitnessAttachment::Join { .. }))
             })
             .filter_map(|w| match &w.attachment {
                 WitnessAttachment::Place(p) => Some(&**p),
@@ -928,8 +926,8 @@ fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) 
         attr_projections: b.attr_projections,
         reassigned_vars,
         dynamic_dispatch_sites: b.dynamic_dispatch_sites,
-        dbic_source_name: b.dbic_source_name,
         column_keyed_verbs: b.plugins.column_keyed_verbs(),
+        containers: b.plugins.containers(),
         loader_config_params: b.loader_config_params,
         flow_edges: b.flow_edges,
     });

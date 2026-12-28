@@ -1,7 +1,7 @@
 //! The type a source site states: a declared spelling, a literal, a class
 //! named by where it is written.
 
-use super::super::{join::join_all, Kinds, ListForm, ObjectOf, ParametricType, RefTagFn, RowSource, Value};
+use super::super::{join::join_all, Kinds, ListForm, ObjectOf, ParametricType, RefTagFn, Value};
 use crate::solver::order::{Subsumption, TypeOrder};
 
 /// A value as a source site states it, the one thing a pack or an extractor
@@ -91,11 +91,6 @@ impl<K: Kinds> Stated<K> {
     /// The object a sub of `package` is called on.
     pub fn first_param(package: impl Into<String>) -> Self {
         Stated(Value::FirstParam { package: package.into() })
-    }
-
-    /// A `base` result set whose rows are objects of the class `row`.
-    pub fn result_set(base: impl Into<String>, row: impl Into<String>) -> Self {
-        Stated(Value::Parametric(ParametricType::ResultSet { base: base.into(), row: RowSource::Class(row.into()) }))
     }
 
     /// A reference to a list of anything.

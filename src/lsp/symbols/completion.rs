@@ -596,9 +596,10 @@ fn completion_items_native(
                 labels
             } else {
             let used = cursor_context::used_keys_in_enclosing_hash(tree, source.as_bytes(), point);
-            let class_name = owner.owner_type.as_ref().and_then(|t| analysis.key_class_of(t, Some(module_index)));
-            let mut candidates = if let Some(cn) = class_name {
-                analysis.complete_hash_keys_for_class(&cn, point, Some(module_index))
+            let classes = owner.owner_type.as_ref().map(|t| analysis.column_classes_of(t, Some(module_index))).unwrap_or_default();
+            let mut candidates = if !classes.is_empty() {
+                let owners = crate::model::file_analysis::KeyOwners::each(classes.into_iter().map(crate::model::file_analysis::HashKeyOwner::Class));
+                analysis.complete_hash_keys_for_owners(&owners, Some(module_index))
             } else if let Some(held) = &owner.held {
                 analysis.complete_hash_keys_for_owners(held, Some(module_index))
             } else if let Some(ref sub_name) = owner.source_sub {

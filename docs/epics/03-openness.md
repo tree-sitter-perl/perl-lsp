@@ -51,7 +51,7 @@ gained to flip diagnostic flags default-on per the promotion path.
 | Suppression rule to subsume | Where | Find it |
 | --- | --- | --- |
 | `framework_imports` string set (unresolved-function) | `lsp/symbols/diagnostics.rs` | `grep -n 'framework_imports' src/lsp/symbols/diagnostics.rs` |
-| The `UNIVERSAL::` list + `meta_methods` | `lsp/symbols/diagnostics.rs` | `grep -n 'meta_methods' src/lsp/symbols/diagnostics.rs` — Epic 2 Phase A split it (landed): the true `UNIVERSAL::` names stay inline, the framework half is the plugins' `meta_methods` manifest. Both are genuine facts and become INPUTS to the one walk, not a parallel path |
+| The `UNIVERSAL::` list + `meta_methods` | `lsp/symbols/diagnostics.rs` | `grep -n 'meta_methods' src/lsp/symbols/diagnostics.rs` — split (landed): the true `UNIVERSAL::` names stay inline, the framework half is the plugins' `meta_methods` manifest. Both are genuine facts and become INPUTS to the one walk, not a parallel path |
 | AUTOLOAD-in-MRO skip | `lsp/symbols/diagnostics.rs` | `grep -n 'AUTOLOAD' src/lsp/symbols/diagnostics.rs` — this IS an openness fact; fold it in |
 | Unresolved-ancestor skip | `model/file_analysis/` | `grep -rn 'class_has_unresolved_ancestor' src/` |
 | `SUPER::`/qualified-name syntactic skip | `lsp/symbols/diagnostics.rs` | `grep -n 'SUPER::' src/lsp/symbols/` — replace with real resolution (Phase C) |
