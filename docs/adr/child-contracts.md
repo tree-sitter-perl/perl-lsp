@@ -17,7 +17,7 @@ their own object, and nothing else.
 - **Not a use from outside.** A caller holding some object of the family picks
   the object as well as the use; only `$self->m` in the parent binds every
   child by construction. A call at that site still reads as the union of what
-  can run (`with_overrides`), so nothing here changes a type.
+  can run (`versions_below`), so nothing here changes a type.
 
 ## How it is asked
 

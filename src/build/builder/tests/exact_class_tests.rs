@@ -60,3 +60,40 @@ fn a_methods_own_calls_run_on_the_callers_object() {
     assert_eq!(read("my $r = Kid->new->go;\n$r;"), ["Numeric"]);
     assert_eq!(read("if ($y->isa('Lib')) {\nmy $r = $y->go;\n$r; }"), ["Numeric", "'x'"]);
 }
+
+/// A method that hands its own object back gives an object of any class that
+/// runs that version of it: the parent's gives the caller's own, a child's
+/// one of that child.
+#[test]
+fn a_returned_object_is_of_the_classes_that_run_the_method() {
+    let src = "package Lib;\nsub me { my $self = shift; return $self }\nsub kid { return }\npackage Kid;\nour @ISA = ('Lib');\n\
+               sub kid { my $self = shift; return $self }\npackage main;\nmy ($y) = @ARGV;\ndie unless $y->isa('Lib');\n\
+               my $me = $y->me;\nmy $kid = $y->kid;\n1;\n";
+    let fa = build_fa(src);
+    let read = |var: &str| fa.inferred_type_via_bag(var, Point::new(11, 0)).unwrap();
+    assert_eq!(read("$me").object_of(), Some(ObjectOf::or_below("Lib")), "{:?}", read("$me"));
+    assert_eq!(read("$kid").defined_part().and_then(|t| t.object_of()), Some(ObjectOf::exactly("Kid")), "{:?}", read("$kid"));
+}
+
+/// Past eight classes each version is asked once. A child between the parent
+/// and one with its own version, one that gets the method from a parent
+/// outside the family, and one that only inherits are each heard.
+#[test]
+fn a_large_family_is_asked_once_per_version() {
+    let mut src = String::from(
+        "package Lib;\nsub mk { return 'x' }\nsub go { my $self = shift; return $self->mk }\n\
+         package Kid;\nour @ISA = ('Lib');\npackage Grandkid;\nour @ISA = ('Kid');\nsub mk { return 1 }\n\
+         package Mixin;\nsub mk { return [] }\npackage Mixed;\nour @ISA = ('Mixin', 'Lib');\n",
+    );
+    for i in 0..6 {
+        src += &format!("package Plain{i};\nour @ISA = ('Lib');\n");
+    }
+    for call in ["mk", "go"] {
+        let src = format!("{src}package main;\nmy ($y) = @ARGV;\ndie unless $y->isa('Lib');\nmy $r = $y->{call};\n$r;\n1;\n");
+        let row = src.matches('\n').count() - 2;
+        let answer = build_fa(&src).inferred_type_via_bag("$r", Point::new(row, 0));
+        let Some(InferredType::Union(arms)) = answer else { panic!("{call}: {answer:?}") };
+        let arms: Vec<String> = arms.iter().map(format_inferred_type).collect();
+        assert_eq!(arms, ["ArrayRef", "Numeric", "'x'"], "{call}");
+    }
+}

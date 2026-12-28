@@ -408,6 +408,9 @@ fn use_lib_declares_the_files_own_search_path_roots() {
 use lib 't/lib';
 use lib qw(lib local/lib/perl5);
 use lib "$FindBin::Bin/../lib";
+use lib dirname($RealBin) . '/Kernel/cpan-lib';
+use lib "$Bin/../..", $conf_path;
+no lib 'gone';
 use strict;
 package App;
 1;
@@ -416,13 +419,11 @@ package App;
     let tree = parser.parse(src, None).unwrap();
     let fa = crate::build::builder::build(&tree, src.as_bytes());
     assert_eq!(
-        fa.lib_roots,
-        vec!["t/lib", "lib", "local/lib/perl5"],
-        "both the single-string and qw spellings count; a root whose text \
-         only a run knows is none",
+        fa.lib_roots.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        ["t/lib", "lib", "local/lib/perl5", "…/../lib", "…/Kernel/cpan-lib"],
+        "a computed root keeps what the source fixes; one that fixes no \
+         folder's name is none, and neither is `use strict` or `no lib`",
     );
-    // `use strict` is not a search-path declaration.
-    assert!(!fa.lib_roots.iter().any(|r| r == "strict"));
 }
 
 #[test]

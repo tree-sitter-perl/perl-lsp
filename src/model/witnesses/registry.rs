@@ -3558,7 +3558,17 @@ impl QueryState {
         // them in with every call they make. One solved with no case would
         // read a call on a known class as nothing.
         loop {
-            let mut grew = filling.take_in(eng::system(name, body), bag)?;
+            // Read over the cases in hand: one still to be filed may hold a
+            // name that takes its call out of the system.
+            let cut = std::mem::take(&mut filling.cut);
+            if cut {
+                self.file_cases(&mut filling, true, q);
+            }
+            let system = eng::system(name, body);
+            if cut {
+                filling.keep_only(&system);
+            }
+            let mut grew = filling.take_in(system, bag)?;
             let mut next = 0;
             while next < filling.sends.len() {
                 let i = next;
@@ -3622,7 +3632,7 @@ impl QueryState {
                         }
                         // The body doesn't read the call, so its value turns
                         // on neither: the rest is this system still.
-                        next = filling.keep_only(eng::system(name, body), next);
+                        next = filling.leave_out(i, next);
                         break;
                     };
                     filling.take_in(reached, bag)?;
@@ -4945,7 +4955,7 @@ fn self_receiver(recv: Option<InferredType>, ctx: Option<&BagContext>) -> Option
 /// answer may be either, so it stays that object, which may be of a child.
 fn settle_self(t: InferredType, receiver: &Option<InferredType>, args: &[InferredType], order: &dyn crate::model::file_analysis::TypeOrder) -> InferredType {
     match receiver {
-        Some(r) => t.settle_self(order, r, args),
+        Some(r) => t.settle_self(order, r, r, args),
         None => t,
     }
 }
@@ -9161,7 +9171,6 @@ impl ReducerRegistry {
                             (!strings).then_some(InferredType::Numeric)
                         }
                         super::Composite::Reference { of, hash } => {
-                            let rep = InferredType::bare_reference(*hash);
                             // A container the solver still holds by name is
                             // referenced by a term it applies once solved;
                             // read now, the frame had no equation for it.
@@ -9173,8 +9182,8 @@ impl ReducerRegistry {
                                 Some(t) if t.receiver_arms().iter().any(|a| a.without_hope().is_pending() && a.passes_named().into_iter().any(eng::solves)) => {
                                     eng::mint_aux(t, eng::AuxOp::Reference { hash: *hash })
                                 }
-                                Some(t) => t.referenced(*hash, class_order(q)).unwrap_or(rep),
-                                None => rep,
+                                Some(t) => reference_to(&t, *hash, class_order(q)),
+                                None => InferredType::bare_reference(*hash),
                             })
                         }
                         super::Composite::Each { key, value, form } => {
@@ -9824,8 +9833,10 @@ impl ReducerRegistry {
         }
     }
 
-    /// An `Invoke` on one materialized receiver: pick the lookup attachment
-    /// and query it with the receiver and argument types substituted.
+    /// An `Invoke` on one materialized receiver. An object that may be of any
+    /// class below the one it names (`or_below`) may run any version of the
+    /// method the file or the index knows there, each asked on the objects
+    /// that run it (`versions_below`).
     #[allow(clippy::too_many_arguments)]
     fn dispatch_invoke(
         &self,
@@ -9834,7 +9845,57 @@ impl ReducerRegistry {
         state: &mut QueryState,
         site: Point,
         callee: &Callee,
+        recv: Option<InferredType>,
+        arg_types: super::reducers::PassedArgs,
+        arity: ArgCount,
+        demand: super::reducers::Handed,
+    ) -> Option<InferredType> {
+        let Some(recv) = recv else { return self.dispatch_version(bag, q, state, site, callee, None, None, arg_types, arity, demand) };
+        let versions = match (callee, q.context, or_below(&recv)) {
+            (Callee::Method { name, lookup: Lookup::Receiver, .. }, Some(ctx), Some(class)) if !ctx.index.holds_exits() => versions_below(bag, ctx, class, name),
+            _ => Versions::One,
+        };
+        match versions {
+            Versions::One => self.dispatch_version(bag, q, state, site, callee, Some(recv), None, arg_types, arity, demand),
+            Versions::Each(asked) => {
+                crate::util::ghost_stats::count("dispatch.versions");
+                // The object is the same one whichever class it turns out to be
+                // of: what is known of its inside goes along.
+                let object_of = |of: Option<ObjectOf>| match (of.map(InferredType::ClassName), recv.defined_part().and_then(|t| t.inside())) {
+                    (None, _) => recv.clone(),
+                    (Some(on), Some(inside)) => InferredType::object_with(on, inside.clone()),
+                    (Some(on), None) => on,
+                };
+                let answers: Vec<_> = asked
+                    .into_iter()
+                    .map(|Asked { on, object }| {
+                        let (on, object) = (object_of(on), object_of(object));
+                        self.dispatch_version(bag, q, state, site, callee, Some(on), Some(&object), arg_types.clone(), arity, demand).unwrap_or(InferredType::Unknown)
+                    })
+                    .collect();
+                crate::model::file_analysis::join_all(&answers, class_order(q))
+            }
+            Versions::TooMany => Some(match self.dispatch_version(bag, q, state, site, callee, Some(recv), None, arg_types, arity, demand) {
+                Some(t) => crate::model::file_analysis::join(&t, &InferredType::Unknown, class_order(q)),
+                None => InferredType::Unknown,
+            }),
+        }
+    }
+
+    /// The version of the callee the receiver's own class answers: pick the
+    /// lookup attachment and query it with the receiver and argument types
+    /// substituted. A method that returns its own object gives `object`, the
+    /// receiver where none is told.
+    #[allow(clippy::too_many_arguments)]
+    fn dispatch_version(
+        &self,
+        bag: &WitnessBag,
+        q: &ReducerQuery,
+        state: &mut QueryState,
+        site: Point,
+        callee: &Callee,
         mut recv: Option<InferredType>,
+        object: Option<&InferredType>,
         arg_types: super::reducers::PassedArgs,
         arity: ArgCount,
         demand: super::reducers::Handed,
@@ -9952,7 +10013,10 @@ impl ReducerRegistry {
                 .with_receiver(this)
                 .with_args(CallArgs::passed_args(args, arity));
             match &*self.query_rec(bag, &sub_q, state) {
-                ReducedValue::Type(t) => Some(settle_self(t.clone(), on, &arg_types, class_order(q))),
+                ReducedValue::Type(t) => Some(match on {
+                    Some(on) => t.clone().settle_self(class_order(q), on, object.unwrap_or(on), &arg_types),
+                    None => t.clone(),
+                }),
                 ReducedValue::Effects(_) | ReducedValue::None => None,
             }
         });
@@ -9993,7 +10057,6 @@ impl ReducerRegistry {
                 let question = super::solver::engine::Question::Call(callee.clone());
                 return Some(hold_exit(q, question, recv, arg_types, arity, demand, found));
             }
-            Callee::Method { name, lookup: Lookup::Receiver, .. } => self.with_overrides(bag, q, state, found, name, &recv, arity, demand, &arg_types),
             _ => found,
         };
         let constructs = matches!(callee, Callee::Method { constructs: true, .. });
@@ -10015,7 +10078,7 @@ impl ReducerRegistry {
         if !constructs || (found.is_some() && !says_nothing) {
             return found;
         }
-        let Some(class) = recv.as_ref().and_then(InferredType::object_of).map(InferredType::ClassName) else { return found };
+        let Some(class) = object.or(recv.as_ref()).and_then(InferredType::object_of).map(InferredType::ClassName) else { return found };
         Some(match unseen_parent || says_nothing {
             true => crate::model::file_analysis::join(&class, &InferredType::Unknown, class_order(q)),
             false => class,
@@ -10074,64 +10137,6 @@ impl ReducerRegistry {
             ReducedValue::Effects(_) | ReducedValue::None => None,
         };
         found.map(|t| settle_self(t, &recv, &args, class_order(q)))
-    }
-
-    /// An object that may be of any class below the one it names
-    /// (`or_below`) may run any override of the method the file or the index
-    /// knows: what the base answers (`found`) joins with each. A class with
-    /// more descendants than the family holds may run any of them, which
-    /// answers anything beside.
-    #[allow(clippy::too_many_arguments)]
-    fn with_overrides(
-        &self,
-        bag: &WitnessBag,
-        q: &ReducerQuery,
-        state: &mut QueryState,
-        found: Option<InferredType>,
-        name: &str,
-        recv: &Option<InferredType>,
-        arity: ArgCount,
-        demand: super::reducers::Handed,
-        arg_types: &super::reducers::PassedArgs,
-    ) -> Option<InferredType> {
-        let Some(package) = recv.as_ref().and_then(or_below) else { return found };
-        let Some(ctx) = q.context else { return found };
-        let order = class_order(q);
-        let Some(family) = class_family(ctx, package) else {
-            return Some(match found {
-                Some(t) => crate::model::file_analysis::join(&t, &InferredType::Unknown, order),
-                None => InferredType::Unknown,
-            });
-        };
-        let overrides: Vec<&String> = family[1..]
-            .iter()
-            .filter(|d| {
-                defines_member_here(bag, d, crate::model::file_analysis::NamespaceId::CALLABLES, name)
-                    || ctx.index.lookup().is_some_and(|idx| idx.module_declaring_method_in_package(name, d).is_some())
-            })
-            .collect();
-        if overrides.is_empty() {
-            return found;
-        }
-        crate::util::ghost_stats::count("dispatch.overrides");
-        let mut out = found.unwrap_or(InferredType::Unknown);
-        for d in overrides {
-            let att = WitnessAttachment::returns_of(d.clone(), name.to_string());
-            let this = Some(InferredType::FirstParam { package: d.clone() });
-            let args = arg_types.clone().on(recv, &this);
-            let sub_q = q
-                .derive(&att)
-                .with_arity(arity)
-                .handed(demand)
-                .with_receiver(this)
-                .with_args(CallArgs::passed_args(args, arity));
-            let t = match &*self.query_rec(bag, &sub_q, state) {
-                ReducedValue::Type(t) => t.clone(),
-                ReducedValue::Effects(_) | ReducedValue::None => InferredType::Unknown,
-            };
-            out = crate::model::file_analysis::join(&out, &t, order);
-        }
-        Some(out)
     }
 
     /// A free name this file does not declare — `name`, then `fallback`
@@ -10901,6 +10906,73 @@ fn looks_in(q: &ReducerQuery, t: &InferredType) -> Vec<DispatchTarget> {
     }
 }
 
+/// The versions of a method an object of a class or any below it may run.
+enum Versions {
+    /// The class's own, on the object as it is.
+    One,
+    /// Each on the objects that run it, the class's own first.
+    Each(Vec<Asked>),
+    /// The classes below are past counting (`class_family`).
+    TooMany,
+}
+
+/// A version of a method: the object it is asked `on`, and the `object` its
+/// own is where it returns that, one of any class that runs the version.
+/// `None` is the call's receiver as it came.
+struct Asked {
+    on: Option<ObjectOf>,
+    object: Option<ObjectOf>,
+}
+
+/// The versions of `name` an object of `class` or any below it may run.
+/// Few classes are asked one by one, each on an object of exactly it, one
+/// that inherits its version too: what a body calls on itself is then that
+/// class's alone, where under `C or a child` each such call asks every
+/// version again, and in classes whose methods all call each other that never
+/// thins out. Past `ONE_BY_ONE` each version is asked once, for all who run
+/// it, which may answer more and never less (`docs/adr/exact-classes.md`).
+fn versions_below(bag: &WitnessBag, ctx: &BagContext, class: &str, name: &str) -> Versions {
+    const ONE_BY_ONE: usize = 8;
+    let Some(family) = class_family(ctx, class) else { return Versions::TooMany };
+    let idx = ctx.index.lookup();
+    let parents = |c: &str| crate::model::file_analysis::real_parents_of(c, ctx.package_parents, idx);
+    // A parent outside the family may be where a class gets it from.
+    let own = |c: &String| {
+        defines_member_here(bag, c, crate::model::file_analysis::NamespaceId::CALLABLES, name)
+            || idx.is_some_and(|idx| idx.module_declaring_method_in_package(name, c).is_some())
+            || parents(c).iter().any(|p| !family.contains(p))
+    };
+    let versions: Vec<&String> = std::iter::once(&family[0]).chain(family[1..].iter().filter(|c| own(c))).collect();
+    let of = |class: &str, exact: bool| (exact || class != family[0]).then(|| ObjectOf { class: class.to_string(), exact });
+    if (2..=ONE_BY_ONE).contains(&family.len()) {
+        let asked = family.iter().map(|c| {
+            let mut line = std::iter::successors(Some(c.clone()), |c| parents(c).into_iter().next());
+            // The class whose version it is; classes that name each other as
+            // parents have no such line, and the first stands for all.
+            let runs = line.by_ref().take(family.len()).find(|c| versions.contains(&c)).unwrap_or_else(|| family[0].clone());
+            Asked { on: of(c, true), object: of(&runs, runs == *c) }
+        });
+        return Versions::Each(asked.collect());
+    }
+    if versions.len() == 1 {
+        return Versions::One;
+    }
+    let asked = versions.iter().map(|c| {
+        let on = of(c, children_of(ctx, c).iter().all(|k| versions.contains(&k)));
+        Asked { object: on.clone(), on }
+    });
+    Versions::Each(asked.collect())
+}
+
+/// The classes the file or the index knows right below `class`.
+fn children_of(ctx: &BagContext, class: &str) -> Vec<String> {
+    let mut children = ctx.package_parents.local_children(class).to_vec();
+    if let Some(idx) = ctx.index.lookup() {
+        children.extend(idx.direct_children_of(class));
+    }
+    children
+}
+
 /// `class` and every class the file or the index knows below it, `class`
 /// first; `None` past `FAMILY_CAP` classes. A method called on an object
 /// of `class` may run any of theirs.
@@ -10913,11 +10985,7 @@ fn class_family(ctx: &BagContext, class: &str) -> Option<Vec<String>> {
             return None;
         }
         let current = family[i].clone();
-        let mut children = ctx.package_parents.local_children(&current).to_vec();
-        if let Some(idx) = ctx.index.lookup() {
-            children.extend(idx.direct_children_of(&current));
-        }
-        for c in children {
+        for c in children_of(ctx, &current) {
             if !family.contains(&c) {
                 family.push(c);
             }
@@ -11671,6 +11739,8 @@ struct Filling {
     in_body: Vec<u32>,
     /// Whether a dispatch may have settled a name since the last look.
     moved: bool,
+    /// Whether a call was left out since the system was last read.
+    cut: bool,
 }
 
 struct FilledSend {
@@ -11696,6 +11766,7 @@ impl Filling {
             on: super::solver::engine::Dispatched::following(),
             in_body: body.passes_named().to_vec(),
             moved: false,
+            cut: false,
         }
     }
 
@@ -11755,14 +11826,41 @@ impl Filling {
         Ok(self.sends.len() > met)
     }
 
-    /// The system is `system` now: the calls out of it are another's.
-    /// Where the call at `next` stands after.
-    fn keep_only(&mut self, system: Vec<u32>, next: usize) -> usize {
+    /// The call `send` waits for another system's name now, and with it all
+    /// that reads it: they go with that name's system. What only they
+    /// reached is let go when the system is next read (`cut`): read afresh
+    /// for each call left out, a system whose calls all wait is walked whole
+    /// once for every one of them. Where the call at `next` stands after.
+    fn leave_out(&mut self, send: usize, next: usize) -> usize {
         self.moved = true;
-        self.on = super::solver::engine::Dispatched::following();
-        self.inside = system.into_iter().collect();
+        self.cut = true;
+        let mut out = vec![self.sends[send].name];
+        let mut readers = Vec::new();
+        while let Some(k) = out.pop() {
+            if self.inside.remove(&k) {
+                readers.clear();
+                super::solver::engine::holders_of(k, &mut readers);
+                out.extend(readers.iter().filter(|r| self.inside.contains(r)));
+            }
+        }
+        self.keep_inside(next)
+    }
+
+    /// The system is `system` now: the calls out of it are another's.
+    fn keep_only(&mut self, system: &[u32]) {
+        let system: super::QuerySet<u32> = system.iter().copied().collect();
+        self.inside.retain(|k| system.contains(k));
+        self.keep_inside(0);
+    }
+
+    /// Drop the calls no longer `inside`. Where the call at `next` stands
+    /// after.
+    fn keep_inside(&mut self, next: usize) -> usize {
         let next = self.sends[..next].iter().filter(|s| self.inside.contains(&s.name)).count();
-        self.sends.retain(|s| self.inside.contains(&s.name));
+        for gone in self.sends.extract_if(.., |s| !self.inside.contains(&s.name)) {
+            // Read by what is filed from here on.
+            self.on.written(gone.name);
+        }
         self.at = self.sends.iter().enumerate().map(|(i, s)| (s.name, i)).collect();
         next
     }
@@ -11928,6 +12026,11 @@ fn meet_all(uses: &[Use], q: &ReducerQuery, v: ReducedValue) -> ReducedValue {
 
 /// How many unknowns an answer lists before it is one itself.
 const UNKNOWNS_LISTED: usize = 4;
+
+/// What `\@a` or, for a `hash`, `\%h` gives of a container read as `t`.
+fn reference_to(t: &InferredType, hash: bool, order: &dyn crate::model::file_analysis::TypeOrder) -> InferredType {
+    t.referenced(hash, order).unwrap_or_else(|| InferredType::bare_reference(hash))
+}
 
 /// An answer over many unknowns, held by a name of its own: whoever joins it
 /// or reads out of it then takes one name, not a list as long as all that ran
@@ -12431,7 +12534,24 @@ impl ReducerRegistry {
                                 }
                             }
                         }
-                        _ => continue,
+                        // One that lays no write is its base by a shorter
+                        // name (`one_past_few`).
+                        eng::AuxOp::Relay { writes } if writes.is_empty() => a.base.clone(),
+                        // A slot's writes run in any order and any number of
+                        // times: what they leave is the solver's to say, and
+                        // with every value in hand they are a system alone.
+                        eng::AuxOp::Relay { writes } if writes.iter().filter_map(|(_, v)| v.as_ref()).all(|v| v.passes_named().is_empty()) => {
+                            match eng::solve_frame(state.name_pass(), &InferredType::pending(k), class_order(q), eng::Untyped::Anything, &|_| None) {
+                                Ok((laid, _)) => laid.unwrap_or_else(least),
+                                Err(_) => continue,
+                            }
+                        }
+                        eng::AuxOp::Reference { hash } => reference_to(&a.base, *hash, class_order(q)),
+                        // Something it is given is still held. Every
+                        // operation is listed: one left out here never
+                        // closes, and nor does anything that reads it, so
+                        // each reader of the row solves them all over.
+                        eng::AuxOp::Send(_) | eng::AuxOp::Ask(_) | eng::AuxOp::Relay { .. } => continue,
                     };
                     // A step that reads back the unknown itself (an `Extend`
                     // whose value is still held interns to its own aux) has
