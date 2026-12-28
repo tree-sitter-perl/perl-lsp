@@ -55,6 +55,7 @@ impl BridgePlugin {
         Self {
             triggers: vec![Trigger::Always],
             patterns: vec![PatternSpec {
+                triggers: None,
                 name: "make".into(),
                 query: r#"
                     (method_call_expression
@@ -101,6 +102,7 @@ impl WidgetPlugin {
         Self {
             triggers: vec![Trigger::ClassIsa("Widget::Base".into())],
             patterns: vec![PatternSpec {
+                triggers: None,
                 name: "finish".into(),
                 query: r#"
                     (method_call_expression
@@ -313,6 +315,7 @@ impl QueuePlugin {
         Self {
             triggers: vec![Trigger::Always],
             patterns: vec![PatternSpec {
+                triggers: None,
                 name: "enqueue".into(),
                 query: r#"
                     (method_call_expression
@@ -432,6 +435,7 @@ impl ThrowerPlugin {
         Self {
             triggers: vec![Trigger::UsesModule("Thrower".into())],
             patterns: vec![PatternSpec {
+                triggers: None,
                 name: "use_thrower".into(),
                 query: r#"((use_statement) @use (#match? @use "^use Thrower"))"#.into(),
                 projections: Default::default(),

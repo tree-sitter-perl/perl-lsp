@@ -7,7 +7,7 @@ use super::*;
 pub use crate::solver::shared::Shared;
 pub use crate::solver::value::fit::{fit, written_under, Fit};
 pub use crate::solver::value::join::*;
-pub use crate::solver::value::{ListForm, Mark, MarkScope, ObjectOf, RefTagFn, RowSource};
+pub use crate::solver::value::{ListForm, Mark, MarkScope, ObjectOf, RefTagFn};
 
 /// The engine's kinds of value beyond the lattice's own: a callable's
 /// return is read at a witness attachment, a lazy right side is the

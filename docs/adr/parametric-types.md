@@ -1,189 +1,65 @@
-# ADR: Parametric types — sealed flavor enum, per-axis policy
+# ADR: Parametric types — a base applied to arguments
 
-A DBIC `$schema->resultset('Foo')` value carries two classes — the
-ResultSet base for method dispatch, the row class for hash-key
-args. One value, two type axes. The analyzer needs both.
+`Box<Widget>` is one type with two readings: its methods are looked up on
+`Box`, and what `get` returns is a `Widget`. `InferredType::Parametric` holds
+both:
 
-The flat-shape spike (`Parametric { base: String, type_args:
-Vec<TypeArg> }` with a `class_name()` / `hash_key_class()` accessor
-pair on `InferredType`) hit the same wall every flat encoding does:
-consumers special-cased on data layout (`if base == "ResultSet" {
-use type_args[0] }`), the dual-class question grew a method-name
-allowlist (`if target_name in {search, find}`), cross-file gating
-needed an `_open` emitter sibling. Each fix was a reflex against
-the encoding, not a structural answer.
+```rust
+pub enum ParametricType {
+    /// A template or generic instance, peeled from its declared spelling.
+    Instance { base: String, args: Vec<InferredType> },
+}
+```
+
+It is for a language that spells generics. Perl has none: a Perl object that
+is there for what it holds is an object holding it
+(`docs/adr/object-insides.md`), and a plugin says which classes are such
+containers (`containers()`, `docs/adr/plugin-system.md` §A container and what
+it holds). It is only *shown* as `ResultSet<Artist>`, by making an `Instance`
+for the label.
 
 ## Decisions worth keeping
 
-### Sealed flavor enum, not flat shape
+### No flavor for a framework
 
-```rust
-pub enum InferredType {
-    // ... existing flat variants ...
-    Parametric(ParametricType),
-}
+DBIC's resultset had a flavor of its own here, `ResultSet { base, row }`, with
+its methods' returns, its key-taking verbs and the way a source name finds its
+class all in core. A class that a framework defines needs none of it: the
+object remembers its row, the plugin's Perl reads it back, and core asks the
+same questions it asks of any object. A flavor that one library needs is a
+missing fact on objects or a missing word in the plugin API.
 
-pub enum ParametricType {
-    /// DBIC. `base` for dispatch, `row` for hash-key args.
-    /// Two distinct fields because the duality is intrinsic.
-    ResultSet { base: String, row: String },
+### The value answers per axis
 
-    /// A template/generic instance (`Box<Widget>`) peeled from its
-    /// declared-type spelling. `base` is the dispatch axis; `args`
-    /// ride along un-consumed for instantiation-aware typing.
-    Instance { base: String, args: Vec<InferredType> },
+A consumer never looks at the layout of the value (`if base == "…" { args[0]
+}`) nor at the name of the method called. It asks which class dispatches
+(`dispatch_class`, `dispatch_ladder`) and what a member reads there
+(`DispatchTarget::member_value`), and each kind of value answers for itself. Reading the wrong axis is the bug this
+prevents: a resultset's columns are its row's, its methods are its own.
 
-    // Future: Wrapped { class, inner } for Promise/Future/Lazy,
-    // ListOf { class?, element } for Mojo::Collection/ArrayRef,
-    // HashRef { key, value? }, Plugin { id, args } escape hatch.
-}
-```
+### Arguments are types, not strings
 
-There is no value-side `RowOf` variant — `find`/`first`/… project
-lazily through `ReturnExpr::Operator(RowOf)` on the deferred side
-(see "`RowOf` is a type, not a method-table entry" below).
-
-`Box<dyn Trait>` (literal "abstract base class") loses serde —
-trait objects don't roundtrip through bincode without `typetag`.
-The sealed enum gives the same expressivity, full serde derives,
-and exhaustiveness checking that catches missing-variant bugs at
-compile time.
-
-### Per-axis methods on the flavor, not on `InferredType`
-
-Each flavor declares its policy in its own impl:
-
-```rust
-impl ParametricType {
-    fn class_name(&self) -> Option<&str>;            // dispatch class
-    fn hash_key_class(&self) -> Option<&str>;        // direct $x->{key}
-    fn method_arg_owner(&self, m: &str) -> Option<HashKeyOwner>;  // recv->m({K=>...})
-}
-```
-
-`ResultSet` returns `&base` for `class_name`, `&row` for
-`hash_key_class`, and `Some(Bridged { class: row })` for
-`method_arg_owner` when `m` is a row-keyed method
-(search/find/create/update/...) — None otherwise. `Bridged` is
-deliberately distinct from `Class`: a DBIC column is addressable
-via `search`/`find` args and its accessor, but `$row->{col}` is
-not a literal hash slot (Rule #8 — plugin-owned content doesn't
-masquerade as the class's own keys). Future flavors carry their
-own policy inside their own match arm. **No data-layout-special-
-casing on `InferredType` accessors.** No method-name allowlist in
-consumers.
-
-### `RowOf` is a type, not a method-table entry
-
-`find`'s return type isn't "ClassName(row)" baked at the call site
-or hardcoded in a per-method table — it's `RowOf(receiver_type)`.
-`ReturnExprReducer`'s `eval_return_expr` evaluates by recursing
-into the operand. Composes: `ListOf<None, RowOf<Receiver>>` is the
-shape for `->all` when it lands.
-
-The "evil hardcoding list" of "method X returns Y" is structurally
-impossible — core knows projection rules (`RowOf<ResultSet>` → row
-class), not method tables. Plugins compose the rules.
+`map<string, Buf<int>>` nests, so `args` is `Vec<InferredType>`. A leaf stays
+the spelling it was written as (`int` is not folded to a number): substitution
+is `ReturnExpr::ParamOf`'s job, and a specialization is found by the source
+text (`docs/adr/cpp-templates.md`).
 
 ### Argument-key owners are read at query time
 
-`emit_method_call_arg_keys` binds every method call's pair keys to
-their call (`RefBinding::CallArgKey`) and names no owner: the
-receiver may type only in another file (`$c->sner_r->search({KEY})`,
-a helper and a cross-file row class). `FileAnalysis::
-deferred_hash_key_owner` reads the owner off the call with the index
-in hand: the receiver type's claim (`method_arg_owner`), else a
-column of the receiver's class, else the callee's named input. The
-first two read only the first argument's hash, so a trailing
-`\%attrs` stays the verb's.
+`emit_method_call_arg_keys` binds every method call's pair keys to their call
+(`RefBinding::CallArgKey`) and names no owner: the receiver may type only in
+another file (`$c->sner_r->search({KEY})`, a helper and a cross-file row
+class). `FileAnalysis::deferred_hash_key_owner` reads the owner off the call
+with the index in hand: a declared key slot's owner (a column of what a
+container holds, or of the receiver's class), else the callee's named input. A
+slot names one argument, so a trailing `\%attrs` stays the verb's.
 
-### Match invariant: zero `_ => …` fall-throughs on `ParametricType`
-
-Every match handles every variant explicitly. The compiler is the
-safety net for the (deferred) `Plugin` escape hatch — when it
-lands, every consumer lights up mechanically. A `_ => …` arm
-defeats that, so we ban them by convention.
-
-## Why recursive from day one
-
-Considered `Vec<String>` vs recursive shape. Recursive won.
-
-`HashRef[ArrayRef[Str]]` is already idiomatic Perl in Moo / Moose
-constraint expressions. Locking the data model against it would
-have been self-inflicted. Mojo::Promise<X> is a near-term motivator
-(CRM has it in 10+ files). Migration cost from flat → recursive
-later is real (~20 sites + every consumer that started threading
-inner-string structure as encoded format); cost of recursive from
-day one is ~10 LOC. Easy call.
-
-`Box<InferredType>` serde works fine through bincode + zstd + JSON.
-Flavors carry their own fields directly; there is no `Class(String)`
-fast-path on `TypeArg` or shoehorning into a `Vec<TypeArg>`.
-
-## Why two class accessors per flavor
-
-`ResultSet` answers two questions:
-
-1. What class do this value's *methods* come from? base
-   (`$rs->search`, `$rs->all`).
-2. What class do this value's *hash-key args* belong to? row
-   (the `add_columns`-synthesized columns).
-
-If we only exposed one accessor, consumers route through it for
-both questions and get the wrong answer for one. The first design
-attempt had a `hash_key_lookup_class` helper with a hardcoded
-`target_name in {search, find}` allowlist — wrong axis: the rule
-isn't about the method name, it's about which dimension of the
-type the consumer is reading. Push the rule onto the type, not
-the consumer.
-
-When a future flavor — `Wrapped<X>`, `ListOf<X>`, `Plugin<id>` —
-wants different narrowing, it implements its own per-axis
-methods. No core changes.
-
-## Trade-offs
-
-**Variant explosion is bounded.** Concrete Perl flavors are a
-small set (DBIC, Mojo Promise, Mojo Collection, Type::Tiny
-HashRef/ArrayRef, GraphQL types when we get there). Plugin
-escape hatch handles the long tail. Don't ship a variant without
-an emitter.
-
-**Cache invalidation.** A shape change bumps `EXTRACT_VERSION`; bumping
-is free, old blobs re-resolve lazily.
-
-## Where this is going
-
-`docs/adr/return-expr.md` carries the load-bearing decisions for the
-companion receiver-relative return-type pillar. The summary:
-`WitnessPayload::ReturnExpr(_)` admits
-`Concrete(t)` / `Receiver` / `Operator(RowOf(_))` / `UnionOnArgs`
-shapes; `ReturnExprReducer` substitutes `q.receiver` for
-`Receiver` placeholders and dispatches `UnionOnArgs` against
-`q.arity_hint`. DBIC `find` / `single` / etc. declare
-`Operator(RowOf(Receiver))` on `Member{base, method}`,
-collapsing the per-call-site projection emitter; Mojo `has`
-declares `UnionOnArgs` on `Member{package, name}`, retiring
-`FluentArityDispatch` and `TypeObservation::ArityReturn`.
-
-The deferred `Plugin` escape hatch and nested-hash-key tiers
-queue behind this — the ROADMAP carries their order.
+A column's owner is `Bridged`, never `Class`: it is addressable as a condition
+key and an accessor, but `$row->{col}` is not a slot of the object.
 
 ## Test discipline
 
-External-behavior tests assert against `find_definition` /
-`refs_to` / completion. They don't pattern-match on
-`InferredType::Parametric(...)` internals, so an encoding change
-to the variant's internal shape leaves them unchanged.
-
-One internal-shape pin
-(`parametric_resultset_carries_base_and_row`) deliberately
-matches on the variant: it asserts the resultset call's witness
-is `Parametric(ResultSet { base, row })` with both fields
-populated. Without it, a refactor to a single-class encoding
-silently breaks `RowOf` rather than tripping a test — external
-tests can't catch that class of regression because they only
-see the projection's output.
-
-Pattern: behavior tests (most) + one shape pin per load-bearing
-variant.
+`template_instance_tests.rs` pins the shape of an `Instance`: how a spelling is
+peeled, matched against a template and substituted into. `dbic_tests.rs` asks
+what an editor asks of a DBIC project (what is shown, where goto-definition
+goes, what a rename rewrites) and names no internal type.

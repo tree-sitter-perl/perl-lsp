@@ -65,14 +65,6 @@ impl Top {
         }
     }
 
-    pub fn key_class(&self, table: &dyn ClassTable) -> Option<String> {
-        self.0.key_class(table)
-    }
-
-    pub fn keys_by_columns(&self) -> bool {
-        self.0.keys_by_columns()
-    }
-
     pub fn marks(&self) -> &[Mark] {
         self.0.marks()
     }

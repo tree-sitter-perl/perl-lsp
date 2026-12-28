@@ -1,16 +1,8 @@
 -- E2E tests for DBIC parametric ResultSet — uses test_files/dbic_parametric_demo.pl.
 -- Usage: nvim --headless --clean -u e2e/init.lua -l e2e/dbic_parametric.lua
 --
--- Walks the typing chain residual Part 5c added:
---   $schema->resultset('Schema::Result::User')
---     → Parametric(ResultSet { base, row })
---   ->find(1)
---     → RowOf projection → ClassName("Schema::Result::User")
---   ->name / ->email
---     → resolves through the row's add_columns synthesis
---
--- AND validates column-key narrowing in search args:
---   $rs->search({ email => 'x@y' })  — `name` resolves to add_columns def.
+-- A resultset's row, its accessors, and the column a search condition names,
+-- as an editor asks for them.
 
 vim.opt.rtp:prepend(".")
 
@@ -20,8 +12,7 @@ local b   = require("test.buf")
 
 local buf = lsp.open_and_attach("test_files/dbic_parametric_demo.pl")
 
--- The parametric chain involves several reducer rounds. Poll on a
--- single expected effect (greet on $users[0]-style) before asserting.
+-- Polls until the server's answer holds one expected label.
 local function wait_for_label(buf, line, col, needle)
   for _ = 1, 40 do
     local labels = lsp.completion_labels(buf, line, col)
@@ -33,7 +24,7 @@ local function wait_for_label(buf, line, col, needle)
   return lsp.completion_labels(buf, line, col)
 end
 
--- ── (a) chain end-state: $user->name resolves through RowOf ─────────
+-- ── (a) chain end-state: $user is the row ─────────
 
 t.test("$user typed from ->find(...) carries Schema::Result::User", function()
   local N = "$user typed from ->find(...) carries Schema::Result::User"
@@ -61,13 +52,6 @@ t.test("$user-> completion offers column accessors", function()
 end)
 
 -- ── (b) column-key narrowing in search args ─────────────────────────
-
--- Note: completion-at-empty-search-hash (typing `$rs->search({ | })`
--- and expecting `name`/`email`/`id`) is a separate code path that
--- routes through `complete_keyval_args`, not through HashKey/parametric
--- narrowing. It's a follow-up — goto-def from a typed key and column-
--- accessor completion on a `find()` row already prove the parametric
--- chain wires through end-to-end.
 
 t.test("goto-def from column-key in search lands on add_columns", function()
   local N = "goto-def from column-key in search lands on add_columns"

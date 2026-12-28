@@ -1095,7 +1095,7 @@ impl SkeletonAnalysis {
                 if let Some(ret) = &self.symbols[i].return_type {
                     // A return that MENTIONS the owning class's template
                     // params publishes the deferred receiver-substituting
-                    // shape (`ParamOf` — lazy, like `RowOf`); a concrete
+                    // shape (`ParamOf`, lazy); a concrete
                     // class-shaped return edges into the alias graph (it may
                     // be a typedef) instead of committing the spelling;
                     // primitives are leaves. `TypeName` resolves the typedef

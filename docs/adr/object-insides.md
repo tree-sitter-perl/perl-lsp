@@ -66,7 +66,9 @@ would hold more at each reading, and its case is asked once.
 
 ## What is shown
 
-Hover, completion and warnings show the class. Two objects of one class that
+Hover, completion and warnings show the class, and a class a plugin calls a
+container (`containers()`, `docs/adr/plugin-system.md`) with what it holds:
+`ResultSet<Artist>`. Two objects of one class that
 hold different things are one class to a reader (`Value::classes_alone`), and
 join as one object holding either (`Core::with_its_twin`).
 

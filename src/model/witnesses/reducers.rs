@@ -1127,6 +1127,9 @@ pub struct BagContext<'a> {
     /// them via `parents_of`, matching the FA-side ancestor walks. Empty for
     /// in-file callers that carry none.
     pub rails: &'a [crate::model::file_analysis::Rail],
+    /// The classes whose objects are containers: of one, an answer keeps the
+    /// slot that says what is in it.
+    pub containers: &'a [crate::model::file_analysis::Container],
     /// The plugins' code the bag's facts are written as
     /// (`WitnessPayload::Code`).
     pub plugin_code: &'a crate::model::file_analysis::PluginCode,
@@ -1184,8 +1187,8 @@ impl<'a> BagContext<'a> {
     where
         'a: 'b,
     {
-        let BagContext { file, scopes, symbols, index: _, package_parents, rails, plugin_code, stands_in, equations, lattice, member_spaces, iteration, pack, imports } = *self;
-        BagContext { file, scopes, symbols, index, package_parents, rails, plugin_code, stands_in, equations, lattice, member_spaces, iteration, pack, imports }
+        let BagContext { file, scopes, symbols, index: _, package_parents, rails, containers, plugin_code, stands_in, equations, lattice, member_spaces, iteration, pack, imports } = *self;
+        BagContext { file, scopes, symbols, index, package_parents, rails, containers, plugin_code, stands_in, equations, lattice, member_spaces, iteration, pack, imports }
     }
 }
 
@@ -2257,7 +2260,7 @@ impl WitnessReducer for PluginOverrideReducer {
 // Claims `Symbol(_)` and `Member{...}` attachments carrying a
 // `ReturnExpr(_)` payload — the symbol-declarative return machinery.
 // Substitutes `q.receiver` for `Receiver`, dispatches `UnionOnArgs`
-// against `q.arity_hint`, and evaluates `Operator(RowOf(_))`. Registered
+// against `q.arity_hint`, and evaluates `Operator(_)`. Registered
 // before `MemberReturnsReducer` / `SubReturnReducer` so declarative
 // answers dominate primary-sym writeback.
 //
@@ -2322,8 +2325,8 @@ impl WitnessReducer for ReturnExprReducer {
             return ReducedValue::None;
         };
         // A stated contract that reads the shape of a stored system's free
-        // receiver or argument (`RowOf(Receiver)` on the resultset a reader
-        // will fill in) has no answer yet: the contract itself is the exit,
+        // receiver or argument (`ParamOf(Receiver)` on the instance a
+        // reader will fill in) has no answer yet: the contract itself is the exit,
         // applied by the reader once it fills the value in. It is never
         // applied to the free value here, since a reader may pass anything.
         if projects_free_value(re, q) {
@@ -2354,12 +2357,11 @@ fn projects_free_value(re: &ReturnExpr, q: &ReducerQuery) -> bool {
         matches!(eval_return_expr(inner, q), Some(InferredType::Pending { pass }) if super::solver::engine::is_free(pass))
     };
     match re {
-        ReturnExpr::Operator(ParametricOp::RowOf(inner) | ParametricOp::ParamOf { of: inner, .. }) | ReturnExpr::New(inner) => {
+        ReturnExpr::Operator(ParametricOp::ParamOf { of: inner, .. }) | ReturnExpr::New(inner) => {
             free(inner) || projects_free_value(inner, q)
         }
         ReturnExpr::Operator(ParametricOp::InstanceOf { args, .. }) => args.iter().any(|a| projects_free_value(a, q)),
-        ReturnExpr::Operator(ParametricOp::MonikerRows { schema, .. }) => free(schema) || projects_free_value(schema, q),
-        ReturnExpr::Operator(ParametricOp::ListOf(inner)) | ReturnExpr::StoredDefault(inner) | ReturnExpr::Constrained(inner) | ReturnExpr::Called(inner) => {
+        ReturnExpr::StoredDefault(inner) | ReturnExpr::Constrained(inner) | ReturnExpr::Called(inner) => {
             projects_free_value(inner, q)
         }
         ReturnExpr::UnionOnArgs { branches } => branches.iter().any(|(_, sub)| projects_free_value(sub, q)),
@@ -2372,7 +2374,7 @@ fn projects_free_value(re: &ReturnExpr, q: &ReducerQuery) -> bool {
 ///   - `Receiver` is encountered but `q.receiver` is `None`.
 ///   - No `UnionOnArgs` branch matches `q.arity_hint`.
 ///   - An operator's sub-expression evaluates to `None`, or to a type
-///     the operator can't project (`RowOf(NotAResultSet)` → `None`).
+///     the operator can't project (`ParamOf(NotAnInstance)` → `None`).
 pub(super) fn eval_return_expr(re: &ReturnExpr, q: &ReducerQuery) -> Option<InferredType> {
     match re {
         ReturnExpr::Concrete(BagType(t)) => Some(t.clone()),
@@ -2400,17 +2402,6 @@ pub(super) fn eval_return_expr(re: &ReturnExpr, q: &ReducerQuery) -> Option<Infe
         }),
         ReturnExpr::Constrained(inner) => eval_return_expr(inner, q).and_then(|t| t.constrained_inner().cloned()),
         ReturnExpr::Operator(op) => match op {
-            ParametricOp::RowOf(inner) => {
-                // Project eagerly: `RowOf` only has meaning over a
-                // `ResultSet` (→ its row class). Any other operand has no
-                // row dimension, so → `None`. A projected row is a plain
-                // class with no further row dimension, so nested
-                // `RowOf<RowOf<…>>` correctly bottoms out at `None`.
-                match eval_return_expr(inner, q)? {
-                    InferredType::Parametric(ParametricType::ResultSet { row, .. }) => Some(row.row_type()),
-                    _ => None,
-                }
-            }
             ParametricOp::ParamOf { index, of } => {
                 // The receiver's i-th type argument. Only a template
                 // `Instance` carries the positional-arg axis; anything
@@ -2434,18 +2425,6 @@ pub(super) fn eval_return_expr(re: &ReturnExpr, q: &ReducerQuery) -> Option<Infe
                     args: out,
                 }))
             }
-            ParametricOp::MonikerRows { base, moniker, schema } => {
-                let schema = eval_return_expr(schema, q).and_then(|t| t.into_invocant().class_name().map(str::to_string));
-                Some(InferredType::Parametric(ParametricType::ResultSet {
-                    base: base.clone(),
-                    row: crate::model::file_analysis::RowSource::Moniker { moniker: moniker.clone(), schema },
-                }))
-            }
-            // A values list of any length, each value the element.
-            ParametricOp::ListOf(elem) => Some(InferredType::list_of(
-                eval_return_expr(elem, q).unwrap_or(InferredType::Unknown),
-                crate::model::file_analysis::ListForm::Values,
-            )),
         },
         ReturnExpr::UnionOnArgs { branches } => {
             // A count picks the first guard that admits it; every arm under

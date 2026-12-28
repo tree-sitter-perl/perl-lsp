@@ -590,16 +590,6 @@ impl FileAnalysis {
             .collect()
     }
 
-    /// Complete hash keys for a known class name (from expression type resolution).
-    pub fn complete_hash_keys_for_class(
-        &self,
-        class_name: &str,
-        _point: Point,
-        module_index: Option<&dyn CrossFileLookup>,
-    ) -> Vec<CompletionCandidate> {
-        self.complete_hash_keys_for_owner(&HashKeyOwner::Class(class_name.to_string()), module_index)
-    }
-
     /// Complete hash keys for a sub's return value (from expression type resolution).
     ///
     /// Tries the caller's enclosing package first (local subs), then an

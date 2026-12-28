@@ -386,83 +386,14 @@ impl<K: Kinds> v::UnionArms<K> {
 }
 
 
-impl RowSource {
-    /// The type a row of this source is: the class itself, or a `Row`
-    /// that resolves its moniker at dispatch.
-    pub fn row_type<K: Kinds>(&self) -> Value<K> {
-        match self {
-            RowSource::Class(c) => Value::ClassName(ObjectOf::or_below(c)),
-            RowSource::Moniker { moniker, schema } => Value::Parametric(v::ParametricType::Row {
-                moniker: moniker.clone(),
-                schema: schema.clone(),
-            }),
-        }
-    }
-
-    /// The row class when the source names one; a moniker names none
-    /// until the index resolves it.
-    pub fn class(&self) -> Option<&str> {
-        match self {
-            RowSource::Class(c) => Some(c.as_str()),
-            RowSource::Moniker { .. } => None,
-        }
-    }
-
-}
-
-/// The source as written: a label shows the moniker the code spelled.
-impl std::fmt::Display for RowSource {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            RowSource::Class(c) => f.write_str(c),
-            RowSource::Moniker { moniker, .. } => f.write_str(moniker),
-        }
-    }
-}
-
 impl<K: Kinds> v::ParametricType<K> {
     /// Class to consult for method dispatch on this value.
     /// `$rs->all` resolves against `class_name()`'s answer.
     pub fn class_name(&self) -> Option<&str> {
         match self {
-            v::ParametricType::ResultSet { base, .. } => Some(base.as_str()),
             v::ParametricType::Instance { base, .. } => Some(base.as_str()),
-            // A moniker is a class only once the index says which.
-            v::ParametricType::Row { .. } => None,
         }
     }
-
-    /// The row whose columns key this value's verb arguments
-    /// (`$rs->search({ col => … })`): a ResultSet's. Which verbs take
-    /// column keys is the plugin's (`column_keyed_verbs()`); which class
-    /// the row is, the index's (`FileAnalysis::key_class_of`).
-    pub fn column_row(&self) -> Option<&RowSource> {
-        match self {
-            v::ParametricType::ResultSet { row, .. } => Some(row),
-            v::ParametricType::Instance { .. } | v::ParametricType::Row { .. } => None,
-        }
-    }
-
-    /// What `method` returns on a value of this flavor, when the flavor
-    /// itself says: a ResultSet's row-taking verbs answer its row. Read at
-    /// the call with the receiver's full type, after the receiver's class
-    /// declared nothing, so a file needs no `resultset('X')` of its own for
-    /// `$rs->first` to type, and a subclass's own `find` still answers first.
-    pub fn method_returns(&self, method: &str) -> Option<Value<K>> {
-        match self {
-            v::ParametricType::ResultSet { row, .. } => matches!(
-                method,
-                "find" | "first" | "single" | "next" | "create" | "find_or_new" | "find_or_create"
-                    | "update_or_create" | "new_result"
-            )
-            .then(|| row.row_type()),
-            // Members come from the base class's own defs; return
-            // projection (arg substitution) is instantiation-aware
-            // typing's job, not a declaration table.
-            v::ParametricType::Instance { .. } | v::ParametricType::Row { .. } => None,
-        }
-    }
-
 
     /// Structurally peel a `Base<Args>` type spelling into
     /// `Instance { base, args }` — the ONE peel every consumer routes
@@ -593,9 +524,6 @@ pub fn substitute_type_params<K: Kinds>(
             ty.clone()
         }
         Value::Parametric(p) => match p {
-            // A ResultSet's row/base are Perl package names — no C++
-            // template params can occur inside them.
-            v::ParametricType::ResultSet { .. } | v::ParametricType::Row { .. } => ty.clone(),
             v::ParametricType::Instance { base, args: inner } => {
                 Value::Parametric(v::ParametricType::Instance {
                     base: base.clone(),
@@ -633,10 +561,7 @@ pub fn match_template_pattern<K: Kinds>(
     let (
         v::ParametricType::Instance { base: pb, args: pa },
         v::ParametricType::Instance { base: cb, args: ca },
-    ) = (pattern, concrete)
-    else {
-        return None;
-    };
+    ) = (pattern, concrete);
     if pb != cb || pa.len() != ca.len() {
         return None;
     }
@@ -705,10 +630,7 @@ fn match_pattern_arg<K: Kinds>(
             let (
                 v::ParametricType::Instance { base: pb, args: pa },
                 v::ParametricType::Instance { base: cb, args: ca },
-            ) = (pp, cp)
-            else {
-                return None;
-            };
+            ) = (pp, cp);
             if pb != cb || pa.len() != ca.len() {
                 return None;
             }
@@ -793,18 +715,6 @@ impl<K: Kinds> Value<K> {
         let mapped = self.rewrite(&Unordered, &mut |_| None, &mut |t| match t {
             ClassName(c) => Some(ClassName(c.named(|c| f(c)))),
             FirstParam { package } => Some(FirstParam { package: f(package) }),
-            Parametric(v::ParametricType::ResultSet { base, row }) => Some(Parametric(v::ParametricType::ResultSet {
-                base: f(base),
-                row: match row {
-                    RowSource::Class(c) => RowSource::Class(f(c)),
-                    RowSource::Moniker { moniker, schema } => {
-                        RowSource::Moniker { moniker: moniker.clone(), schema: schema.as_deref().map(&mut *f) }
-                    }
-                },
-            })),
-            Parametric(v::ParametricType::Row { moniker, schema }) => {
-                Some(Parametric(v::ParametricType::Row { moniker: moniker.clone(), schema: schema.as_deref().map(&mut *f) }))
-            }
             Parametric(v::ParametricType::Instance { base, args }) => {
                 Some(Parametric(v::ParametricType::Instance { base: f(base), args: args.clone() }))
             }
@@ -821,14 +731,6 @@ impl<K: Kinds> Value<K> {
             match t {
                 ClassName(c) => f(&c.class),
                 FirstParam { package } => f(package),
-                Parametric(v::ParametricType::ResultSet { base, row }) => {
-                    f(base);
-                    match row {
-                        RowSource::Class(c) => f(c),
-                        RowSource::Moniker { schema, .. } => schema.iter().for_each(|s| f(s)),
-                    }
-                }
-                Parametric(v::ParametricType::Row { schema, .. }) => schema.iter().for_each(|s| f(s)),
                 Parametric(v::ParametricType::Instance { base, .. }) => f(base),
                 RefTagOf { names: Some(c), .. } => c.class_name().into_iter().for_each(&mut *f),
                 _ => {}
@@ -1527,8 +1429,7 @@ impl<K: Kinds> Value<K> {
     }
 
     /// Direct accessor to the parametric flavor, when this type
-    /// is `Parametric(_)`. Lets consumers route to flavor-specific
-    /// methods (`column_row`, etc.) without re-matching.
+    /// is `Parametric(_)`.
     pub fn as_parametric(&self) -> Option<&v::ParametricType<K>> {
         match self {
             Value::Parametric(p) => Some(p),
@@ -2128,8 +2029,6 @@ impl<K: Kinds> Value<K> {
             | T::Regexp
             | T::Numeric
             | T::String
-            | T::Parametric(v::ParametricType::ResultSet { .. })
-            | T::Parametric(v::ParametricType::Row { .. })
             | T::TypeConstraintOf(None)
             | T::Undef
             | T::Bool
