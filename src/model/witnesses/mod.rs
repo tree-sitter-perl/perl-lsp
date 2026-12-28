@@ -155,6 +155,9 @@ pub struct WitnessBag {
     /// (`writes_member`).
     #[serde(skip)]
     member_writers: std::sync::OnceLock<HashMap<String, HashSet<crate::model::file_analysis::SymbolId>>>,
+    /// The names every callable of comes back from.
+    #[serde(skip)]
+    come_back: comes_back::Kept,
     /// Which members a constructor fills for good (`handed_members`).
     #[serde(skip)]
     slot_origins: std::sync::OnceLock<SlotOrigins>,
@@ -673,6 +676,7 @@ impl<'de> Deserialize<'de> for WitnessBag {
             write_arms: Default::default(),
             silencing: Default::default(),
             member_writers: Default::default(),
+            come_back: Default::default(),
             slot_origins: Default::default(),
             lanes: Default::default(),
             uses: Default::default(),
@@ -768,6 +772,7 @@ impl WitnessBag {
             idx_bytes += std::mem::size_of::<(WitnessAttachment, part_window::WriteArms)>() + arms.heap_bytes();
         }
         idx_bytes += self.silencing.get().map_or(0, |s| s.capacity() * (std::mem::size_of::<WitnessAttachment>() + 1));
+        idx_bytes += self.come_back.heap_bytes();
         for (name, bodies) in self.member_writers.get().into_iter().flatten() {
             idx_bytes += std::mem::size_of_val(&(name, bodies)) + name.capacity() + bodies.capacity() * (std::mem::size_of::<crate::model::file_analysis::SymbolId>() + 1);
         }
@@ -884,6 +889,7 @@ impl WitnessBag {
         self.write_arms = Default::default();
         self.silencing = Default::default();
         self.member_writers = Default::default();
+        self.come_back = Default::default();
         self.slot_origins = Default::default();
         let idx = self.witnesses.len();
         let slot = self.index.entry(w.attachment.clone()).or_default();
@@ -1037,6 +1043,12 @@ impl WitnessBag {
             writers
         });
         writers.get(name).is_some_and(|bodies| bodies.contains(&sid))
+    }
+
+    /// The names every callable of comes back from, by what this file states
+    /// and the names `index` knows to stay away. `symbols` are the bag's file's.
+    pub(super) fn names_that_come_back(&self, symbols: &crate::model::file_analysis::SymbolTable, index: &IndexReads<'_>) -> std::sync::Arc<comes_back::Names> {
+        self.come_back.read(self, symbols, index)
     }
 
     /// The members the body of `sid` fills with something it was handed, each
@@ -1231,6 +1243,7 @@ impl WitnessBag {
         self.write_arms = Default::default();
         self.silencing = Default::default();
         self.member_writers = Default::default();
+        self.come_back = Default::default();
         self.slot_origins = Default::default();
         self.lanes.iter_mut().for_each(BagMap::clear);
         self.uses.clear();
