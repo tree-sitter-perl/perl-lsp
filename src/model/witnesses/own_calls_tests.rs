@@ -359,7 +359,9 @@ fn a_line_that_calls_its_own_method_costs_the_same_past_any_number_of_lines() {
         returned(&src, "start");
         crate::util::query_budget::used().bytes
     };
-    let (few, some, many) = (moved(16), moved(32), moved(64));
+    let (few, some, many) = (moved(8), moved(16), moved(32));
+    // A system for each value of `$h` moves 334 MB at 16 lines.
+    assert!(some < 1_000_000, "{some}");
     assert!(10 * (many - some) < 23 * (some - few), "{few}, {some}, {many}");
 }
 
