@@ -412,7 +412,7 @@
           "\"file\":\"Descriptive.pm\",\"line\":\"602\""
         ]
       },
-      "status": "provisional",
+      "status": "xfail",
       "note": "`my (%arg) = validate(@_, {...})` (Params::Validate) types `never`, so everything read from it does too. An option with both `default` and `implies` runs this branch."
     },
     {

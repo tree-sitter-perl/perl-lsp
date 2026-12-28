@@ -470,10 +470,8 @@ fn reftype_token(s: &str) -> Option<Option<StatedType>> {
     match s {
         // A container token is a meet with what the operand held
         // (`ref_tag_proof`), never a type standing alone.
-        "HASH" | "ARRAY" | "CODE" => Some(None),
         "Regexp" => Some(Some(StatedType::regexp())),
-        "SCALAR" | "REF" | "GLOB" | "LVALUE" | "FORMAT" | "IO" | "VSTRING" => Some(None),
-        _ => None,
+        s => crate::model::file_analysis::RefTagFn::is_reftype(s).then_some(None),
     }
 }
 

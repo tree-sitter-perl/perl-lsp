@@ -26,6 +26,12 @@ sub counted { return 's' if @_ == 1; return R->new if $_[1] eq 'read'; return W-
 sub each_of { for my $t (@_) { return R->new if $t eq 'r' } return W->new }
 sub shifted { my @l = @_; while (defined(my $t = shift @l)) { return R->new if $t eq 'r' } return W->new }
 sub turned { my ($t) = @_; for (1, 2) { return R->new if $t eq 'r'; $t = 'r' } return W->new }
+sub kind { my ($x) = @_; return R->new if ref $x eq 'HASH'; return W->new if 'ARRAY' eq ref $x; return 's' if ref $x eq ''; return 7 }
+sub kept { my ($x) = @_; my $r = ref $x; return $r eq 'HASH' ? R->new : W->new }
+sub other { my ($x) = @_; return R->new if ref $x ne 'HASH'; return W->new }
+sub made { my ($x) = @_; bless $x, 'R'; return kind($x) }
+sub lent { my ($x) = @_; named_elsewhere($x); return kind($x) }
+sub held_in { my ($x) = @_; return R->new if ref $x eq 'HASH' || ref $x eq 'ARRAY'; return W->new }
 sub plain { my ($m) = @_; return W->new if $m ne 'r' && $m ne 'R'; return R->new }
 sub mixed { my ($m, $n) = @_; return R->new if $m eq 'r' || $n eq 'x'; return W->new }
 sub known { my ($k) = @_; die 'no' unless $k eq 'a' || $k eq 'b'; return R->new }
@@ -122,6 +128,49 @@ fn an_unknown_text_reads_every_way() {
     ]);
 }
 
+/// `ref` of a value no code can have blessed says what it refers to.
+#[test]
+fn a_call_reads_the_ways_what_it_passes_refers_to() {
+    each_call_gives(&[
+        ("kind({ a => 1 })", "R"),
+        ("kind([1])", "W"),
+        ("kind('x')", "'s'"),
+        ("kind(5)", "'s'"),
+        ("kind(undef)", "'s'"),
+        ("kind(R->new)", "Numeric|'s'"),
+        ("kept({ a => 1 })", "R"),
+        ("kept([1])", "W"),
+        ("held_in({ a => 1 })", "R"),
+        ("held_in([1])", "R"),
+        ("held_in('x')", "W"),
+        ("other({ a => 1 })", "W"),
+        ("other([1])", "R"),
+        ("other(rand > 1 ? { a => 1 } : undef)", "R|W"),
+        ("kind(rand > 1 ? { a => 1 } : [1])", "R|W"),
+    ]);
+}
+
+/// Code handed a hash may bless it, so what `ref` gives of it is open.
+#[test]
+fn a_hash_other_code_was_handed_may_be_an_object() {
+    each_gives(&[
+        ("return lent({ a => 1 });", "Numeric|R|W|'s'"),
+        ("my $h = { a => 1 }; named_elsewhere($h); return kind($h);", "Numeric|R|W|'s'"),
+        ("my $h = { a => 1 }; print 1 if $h; return kind($h);", "R"),
+        ("return made({ a => 1 });", "Numeric|'s'"),
+    ]);
+}
+
+/// Past a test that lets no path through, the value it asked about is none.
+#[test]
+fn a_value_past_a_test_it_fails_is_never() {
+    let src = "sub list { my $f = [7]; return 1 unless ref $f eq 'HASH';\n$f; }\nsub text { my $m = 'x'; return 1 unless $m eq 'x';\n$m; }\n";
+    let fa = build_fa(src);
+    let at = |var: &str, row| fa.inferred_type_via_bag(var, Point::new(row, 0)).as_ref().map(format_type_shape);
+    assert_eq!(at("$f", 1).as_deref(), Some("never"));
+    assert_eq!(at("$m", 3).as_deref(), Some("'x'"));
+}
+
 /// Each test waits for the one above it, so the last of forty is read
 /// through all of them, once each.
 #[test]
@@ -131,4 +180,30 @@ fn a_call_reads_through_every_test_above_its_way_once() {
     let given = |sub: &str| fa.sub_return_type_at_arity(sub, None).as_ref().map(format_type_shape);
     assert_eq!(given("last_one").as_deref(), Some("'s'"));
     assert_eq!(given("none").as_deref(), Some("Numeric"));
+}
+
+/// Three subs that call each other, one asking `ref` of what the circle gives:
+/// a number at first, then an array too. The string is one that may be
+/// anything, not that one beside the empty string of the first round.
+#[test]
+fn a_ref_string_read_as_its_operand_grows_is_one_string() {
+    let fa = build_fa("package P;
+sub value {
+    return arr() if $ch eq '[';
+    return tag() if $ch eq '(';
+    return 1;
+}
+sub arr { while ($ch) { push @$a, value(); return $a if $r } }
+sub tag {
+    my $tag = value();
+    my $val = value();
+    die 'x' unless ref $val eq 'ARRAY';
+    $tag->THAW('JSON', @$val);
+}
+1;
+");
+    let _pass = crate::model::witnesses::FoldMemoScope::enter();
+    fa.sub_return_type_at_arity("tag", None);
+    let asked = fa.expr_type_at_span(Span { start: Point::new(10, 19), end: Point::new(10, 27) }, None);
+    assert!(matches!(&asked, Some(InferredType::RefTagOf { names: None, of: None, .. })), "{asked:?}");
 }

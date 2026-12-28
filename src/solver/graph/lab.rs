@@ -16,7 +16,13 @@ impl EngineRules for NoRules {
     fn invocants(&self, _: &crate::solver::ty::OpaqueValue) -> Option<(Vec<Made>, bool)> {
         None
     }
-    fn ref_tag(&self, _: &[TagArm<'_>], _: bool, _: bool, _: &crate::solver::ty::Opaque) -> Option<crate::solver::ty::Opaque> {
+    fn ref_tag(&self, _: &[TagArm<'_>], _: bool, _: bool, _: bool, _: &crate::solver::ty::Opaque) -> Option<crate::solver::ty::Opaque> {
+        None
+    }
+    fn tag(&self, _: &crate::solver::ty::OpaqueValue) -> Option<TagFacts> {
+        None
+    }
+    fn tags_joined(&self, _: &crate::solver::ty::OpaqueValue, _: &crate::solver::ty::OpaqueValue) -> Option<crate::solver::ty::Opaque> {
         None
     }
     fn code_ref(&self) -> crate::solver::ty::Opaque {
@@ -49,6 +55,10 @@ impl EngineRules for NoRules {
 
     fn text_of(&self, _: &crate::solver::ty::OpaqueValue) -> Option<String> {
         None
+    }
+
+    fn may_be_text(&self, _: &crate::solver::ty::OpaqueValue, _: &crate::solver::value::join::Texts) -> bool {
+        true
     }
 }
 

@@ -725,6 +725,11 @@ impl Texts {
         self.said.iter().any(|s| s == text) != self.others
     }
 
+    /// Whether some class's name may be let through.
+    pub fn admits_a_class(&self) -> bool {
+        self.others || self.said.iter().any(|s| !s.is_empty() && !RefTagFn::is_reftype(s))
+    }
+
     /// Those either lets through; `None` where that is every text, which says
     /// nothing, or more than `MOST_TEXTS` to name.
     pub fn or(self, other: Texts) -> Option<Texts> {
@@ -1005,7 +1010,7 @@ impl<K: Kinds> Value<K> {
     /// in, or that none runs at all.
     pub(crate) fn says_its_class(&self) -> bool {
         match self.without_hope() {
-            Value::RefTagOf { names, .. } => names.as_ref().is_some_and(|c| !c.receiver_is_open()),
+            t @ Value::RefTagOf { .. } => t.spelled_class().is_some_and(|c| !c.receiver_is_open()),
             Value::Text(_) | Value::Undef | Value::Never | Value::Parametric(_) | Value::Pending { .. } | Value::Lazy(_) => true,
             t => t.class_name().is_some(),
         }
@@ -1323,7 +1328,7 @@ impl<K: Kinds> Value<K> {
         match self {
             Value::Branded { base, .. } => base.constructed().map(|made| Value::branded(made, class)),
             Value::Object { on, .. } => on.constructed(),
-            Value::RefTagOf { names, .. } => names.and_then(|c| c.constructed()),
+            t @ Value::RefTagOf { .. } => t.spelled_class().cloned().and_then(Value::constructed),
             Value::Text(class) => Some(Value::ClassName(ObjectOf::exactly(class))),
             Value::Union(arms) => {
                 let made: Option<Vec<Value<K>>> = arms.iter().cloned().map(Value::constructed).collect();
@@ -1351,7 +1356,95 @@ impl<K: Kinds> Value<K> {
         if matches!(self, Value::Never) {
             return self.clone();
         }
-        Value::RefTagOf { subject, site, via, of: None, names: self.classes_named(order).map(Box::new) }
+        let names = match self.classes_named(order) {
+            None if !self.receiver_is_open() => {
+                let kinds = self.receiver_arms().iter().map(Value::unblessed_kind);
+                if let Some(tag) = Value::unblessed_tag(via, site.clone(), subject.clone(), kinds, self.may_be_undef() || self.may_be_absent()) {
+                    return tag;
+                }
+                None
+            }
+            names => names,
+        };
+        Value::RefTagOf { subject, site, via, of: None, names: names.map(Box::new) }
+    }
+
+    /// The string `via` gives of a value of the arms `kinds`, by the texts it
+    /// may be, where each arm is known to be no object
+    /// ([`Self::unblessed_kind`]); `undef`: the value may be that too.
+    pub fn unblessed_tag(
+        via: RefTagFn,
+        site: K::LocalSite,
+        subject: Option<String>,
+        kinds: impl Iterator<Item = Option<Option<&'static str>>>,
+        undef: bool,
+    ) -> Option<Value<K>> {
+        let texts: Option<Vec<Value<K>>> = kinds.chain(undef.then_some(Some(None))).map(|kind| Some(Value::Text(via.of_unblessed(kind?).into()))).collect();
+        Some(Value::RefTagOf { subject, site, via, of: None, names: Some(Box::new(join_all(&texts?, &Unordered)?)) })
+    }
+
+    /// Two strings `ref` made at one place, as the one it makes of a value
+    /// that may be either's operand ([`Self::ref_tag`]): the classes of both
+    /// or the texts of both; classes beside a text are open, as they are
+    /// beside an arm that says no class, save beside `''`, which is what
+    /// `undef` gives and no class's string leaves out.
+    pub fn tags_joined(&self, other: &Value<K>) -> Option<Value<K>> {
+        let (Value::RefTagOf { names, .. }, Value::RefTagOf { names: more, .. }) = (self, other) else { return None };
+        let names = match (names.as_deref(), more.as_deref(), self.spelled_class().is_some(), other.spelled_class().is_some()) {
+            // Past what a value may hold they are too many to be one.
+            (Some(a), Some(b), one, two) if one == two => Some(join_all(&[a.clone(), b.clone()], &Unordered).filter(Value::is_known)?),
+            (Some(class), text, true, _) | (text, Some(class), _, true) => match text {
+                Some(Value::Text(said)) if said.is_empty() => Some(class.clone()),
+                _ => Some(join(class, &Value::Unknown, &Unordered)),
+            },
+            _ => None,
+        };
+        let mut one = self.clone();
+        if let Value::RefTagOf { names: said, of, .. } = &mut one {
+            (*said, *of) = (names.map(Box::new), None);
+        }
+        Some(one)
+    }
+
+    /// The function and the call that made a `ref` string.
+    pub fn tag_made(&self) -> Option<(RefTagFn, &K::LocalSite)> {
+        let Value::RefTagOf { via, site, .. } = self else { return None };
+        Some((*via, site))
+    }
+
+    /// How much a `ref` string says it may be: texts, then any string, then
+    /// classes and any string, each more for what it names
+    /// (`TagFacts::rank`; [`Self::tags_joined`] only climbs).
+    pub fn tag_rank(&self) -> u64 {
+        const ANY: u64 = 16;
+        let Value::RefTagOf { names, .. } = self else { return 0 };
+        match (names, self.spelled_class()) {
+            (_, Some(c)) => (ANY + 1 + 2 * c.receiver_arms().len() as u64 + c.receiver_is_open() as u64).min(crate::solver::graph::TAG_RANKS - 1),
+            (Some(texts), None) => (texts.receiver_arms().len() as u64).min(ANY - 1),
+            (None, None) => ANY,
+        }
+    }
+
+    /// What this is a reference to, where it is known to be blessed into
+    /// nothing: `Some(None)` is a value that is no reference. A hash or a
+    /// list is known to be so while it holds only what was written into it:
+    /// code handed one may bless it, and may write to it, so there its rest
+    /// is open. A use (`$x->{k}`) says what the referent is, never whose.
+    pub fn unblessed_kind(&self) -> Option<Option<&'static str>> {
+        match self.without_hope() {
+            Value::HashWithKeys { rest: None, form: ListForm::Ref, .. } => Some(Some("HASH")),
+            Value::Sequence(s) if s.form == ListForm::Ref && s.rest().is_empty() => Some(Some("ARRAY")),
+            Value::Undef | Value::String | Value::Numeric | Value::Bool | Value::Text(_) | Value::RefTagOf { .. } => Some(None),
+            _ => None,
+        }
+    }
+
+    /// The class a `ref` string spells.
+    pub fn spelled_class(&self) -> Option<&Value<K>> {
+        match self {
+            Value::RefTagOf { names: Some(c), .. } if !c.receiver_arms().iter().any(|a| a.is_string()) => Some(c),
+            _ => None,
+        }
     }
 
     /// The classes the string `ref` gives of this value spells, as a class
@@ -1588,10 +1681,10 @@ impl<K: Kinds> Value<K> {
     /// a class's name or the object). Every reader that splits a receiver
     /// into the classes it dispatches on reads it through this.
     pub fn into_invocant(self) -> Value<K> {
-        let names = |t: &Value<K>| matches!(t, Value::RefTagOf { names: Some(_), .. } | Value::Text(_));
+        let names = |t: &Value<K>| matches!(t, Value::Text(_)) || t.spelled_class().is_some();
         match self {
             Value::Text(class) => Value::ClassName(ObjectOf::exactly(class)),
-            Value::RefTagOf { names: Some(c), .. } => *c,
+            ref t if let Some(c) = t.spelled_class() => c.clone(),
             Value::Union(arms) if arms.iter().any(names) => {
                 let called_on: Vec<Value<K>> = arms.iter().cloned().map(Value::into_invocant).collect();
                 join_all(&called_on, &Unordered).unwrap_or(Value::Unknown)
