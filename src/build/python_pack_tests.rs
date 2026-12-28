@@ -3030,6 +3030,20 @@ def f():
     assert_eq!(got, ["tuple[Numeric, String]", "list[Numeric|String]", "tuple[]", "{ a: Numeric, b: String, c: Numeric }"]);
 }
 
+/// `insert` puts in the list it is given as one value (python: `[['a'], [1]]`).
+#[test]
+fn an_inserted_list_is_one_value() {
+    let src = "\
+def f():
+    a = [['a']]
+    a.insert(1, [1])
+    b = a[1]
+    return 0
+";
+    let fa = py_in(src, None);
+    assert_eq!(fa.inferred_type_via_bag("b", Point::new(4, 4)).map(|t| fa.render_type(&t)).unwrap_or_default(), "Hopefully<tuple[Numeric]>");
+}
+
 /// What stands before the position stays; a computed one may be the front.
 #[test]
 fn a_list_edit_past_the_front_keeps_what_stands_before_it() {

@@ -827,7 +827,7 @@ spelled! {
 spelled! {
     /// A call that edits a list or map in place, by what it does: the
     /// `list` it edits and each `value` it adds or merges in (one match per
-    /// value). The call is the edit's capture: `append` / `prepend` a value
+    /// value), or the list whose `values` it adds. The call is the edit's capture: `append` / `prepend` a value
     /// at an end, `shift` / `pop` one off, `extend` by a list's values,
     /// `insert` past the front (with or without a value; `at` is the
     /// position it is written at), `clear`
@@ -848,6 +848,7 @@ spelled! {
         Remove = "remove",
         List = "list",
         Value = "value",
+        Values = "values",
         Key = "key",
         At = "at",
     }
