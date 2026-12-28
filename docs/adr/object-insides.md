@@ -26,15 +26,18 @@ with the slots that can differ from one object to the next
   part of one, or a value built out of one, or blesses a hash that came to it
   whole (`{ @_ }`, `bless $class->SUPER::new(@_), $class`);
 - **no code of the file replaces the slot** on an object made elsewhere
-  (`$self->{row} = …` in a method), nor does the file of a child class the
-  object is of (`registry::object_made`).
+  (`$self->{row} = …` in a method), nor does the file of another class whose
+  code runs on it: a child the object is of, or a parent the constructor's
+  class inherits from (`registry::object_made`). Math::BigRat's `copy` fills
+  `_a`, and Math::BigFloat's `round` replaces it.
 
 Any other slot is the same for every object, and its class answers. An object
 with no such slot is its class alone, at no cost. That is most of them.
 
-The value of a slot is the class's slot asked under the constructor's
-arguments (`Member { home, slot, Holds }`), so what else the constructor writes
-there still counts.
+The value of a slot is what the constructor's own body writes there, under its
+arguments (`WrittenAsCalled { every }`), and all of it: no other code of the
+file writes the slot of an object this one makes. Asked as the class's slot,
+every other constructor's writes would be read too, for each object made.
 
 ## It is fixed when it is blessed
 
@@ -69,7 +72,7 @@ join as one object holding either (`Core::with_its_twin`).
 
 ## Not covered
 
-- A slot replaced by a file that neither declares the class nor a child of it:
+- A slot replaced by a file that declares none of the object's classes:
   the object still says what its constructor put there.
 - A slot a method of the file sets (`sub row { … $self->{row} = $_[1] }`), and
   one a helper fills (`$self->_init(@_)`): the class answers.
