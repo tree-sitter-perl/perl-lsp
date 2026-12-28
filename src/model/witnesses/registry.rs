@@ -1081,7 +1081,7 @@ impl Paid {
 
 /// What one memo entry holds: an attachment's answer, a `SlotWrites`
 /// bucket's writes grouped by owner (`owned_slot_writes`), or a key-owner
-/// question asked of another file (`KeyOwnersQuestion`).
+/// question (`KeyOwnersQuestion`).
 #[derive(Clone)]
 enum MemoAnswer {
     Reduced(std::sync::Arc<ReducedValue>),
@@ -1096,7 +1096,9 @@ enum MemoAnswer {
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum MemoKey {
     Fold(FoldMemoKey),
-    KeyOwners(crate::model::file_analysis::KeyOwnersQuestion),
+    /// By the lookup asked under too (`lookup_addr`): one file's names
+    /// resolve by who asks.
+    KeyOwners(crate::model::file_analysis::KeyOwnersQuestion, usize),
     /// A place's write fold as far as its last read took it: the query's
     /// own key with no read point.
     /// One of the folds a place keeps (`WRITE_FOLDS_KEPT`).
@@ -1388,7 +1390,7 @@ fn fold_memo_entry_bytes(key: &MemoKey, answer: &MemoAnswer, effect: &ChaseTrace
     fn args(key: &MemoKey) -> usize {
         match key {
             MemoKey::Fold(fk) | MemoKey::WriteFold((fk, ..), _) => fk.1.as_ref().map_or(0, super::reducers::CallArgsKey::heap_bytes),
-            MemoKey::KeyOwners(_) => 0,
+            MemoKey::KeyOwners(..) => 0,
         }
     }
     let args = args(key);
@@ -1429,9 +1431,16 @@ impl FoldMemo {
         }
     }
 
-    /// Whether key-owner questions asked under `idx` may be shared here.
-    fn admits_lookup(&self, idx: &dyn crate::model::file_analysis::CrossFileLookup) -> bool {
-        self.owner.is_some_and(|o| o.index == Some(lookup_addr(idx)))
+    /// Whether the scope pins the lookup `asker`.
+    fn pins(&self, asker: usize) -> bool {
+        self.owner.is_some_and(|o| o.index == Some(asker))
+    }
+
+    /// Whether key-owner questions asked under the lookup `asker` may be
+    /// shared here: a pass's under the one it pins, a request's under any,
+    /// an entry's key naming which.
+    fn admits_asker(&self, asker: usize) -> bool {
+        self.pins(asker) || self.is_a_request_s()
     }
 
     /// A request's memo, which keeps no answer read with the index withheld.
@@ -1710,7 +1719,7 @@ fn fold_memo_stamp(bag: &WitnessBag, q: &ReducerQuery) -> Option<FoldMemoStamp> 
         // key names the row's file and content, and there is no bag
         // to move.
         super::BagId::Row(_) => index
-            .filter(|idx| FOLD_MEMO.with(|m| m.borrow().as_ref().is_some_and(|memo| memo.admits_lookup(*idx))))
+            .filter(|idx| FOLD_MEMO.with(|m| m.borrow().as_ref().is_some_and(|memo| memo.pins(lookup_addr(*idx)))))
             .map(|_| FoldMemoStamp { bag: None, epoch }),
         // A request's memo holds answers of many bags, each under its key.
         id => {
@@ -2087,60 +2096,57 @@ fn on_own_lane<R>(stamp: &FoldMemoStamp, key: u64, walk: impl FnOnce() -> R, sta
     Some((lane.value, Paid::of_lane(lane.node, lane.cut)))
 }
 
-/// How a key-owner question finds its answer in the open memo.
-pub(crate) enum KeyOwnersLookup {
-    Hit(std::sync::Arc<crate::model::file_analysis::KeyOwnersEntry>),
-    /// Not held yet: compute it and file it with `key_owners_remember`.
-    Miss(KeyOwnersSlot),
-    /// No memo may hold it.
-    Unshared,
-}
-
-/// Where a computed key-owner answer is filed, and the epoch it was asked at.
-pub(crate) struct KeyOwnersSlot {
+/// Where the answers of one key-owner solve are filed, and the epoch it was
+/// asked at.
+pub(crate) struct KeyOwnersFiling {
     stamp: FoldMemoStamp,
-    key: MemoKey,
-    /// The answer's cost, from the question to where it is filed.
+    asker: usize,
+    /// The solve's cost: every answer it settles is filed under it, so an
+    /// asker served any of them pays for the solve once.
     frame: crate::util::query_budget::CostFrame,
 }
 
-/// A key-owner question asked of another file under `idx`: answered from a
-/// request's or a pass's memo when one pinning `idx` is open.
-pub(crate) fn key_owners_lookup(
-    idx: &dyn crate::model::file_analysis::CrossFileLookup,
-    question: &crate::model::file_analysis::KeyOwnersQuestion,
-) -> KeyOwnersLookup {
-    if !FOLD_MEMO.with(|m| m.borrow().as_ref().is_some_and(|memo| memo.admits_lookup(idx))) {
-        return KeyOwnersLookup::Unshared;
-    }
-    let stamp = FoldMemoStamp { bag: None, epoch: Some(idx.resolution_epoch()) };
-    let key = MemoKey::KeyOwners(question.clone());
-    with_current_memo(&stamp, |memo| match memo.get(&key) {
-        Some((MemoAnswer::KeyOwners(entry), _, paid)) if paid.serve() => {
-            KeyOwnersLookup::Hit(std::sync::Arc::clone(entry))
-        }
-        _ => KeyOwnersLookup::Miss(KeyOwnersSlot { stamp, key, frame: crate::util::query_budget::open_frame() }),
-    })
-    .unwrap_or(KeyOwnersLookup::Unshared)
+/// Begin a solve under `idx`: `None` when no memo that may hold it is open.
+pub(crate) fn key_owners_filing(idx: &dyn crate::model::file_analysis::CrossFileLookup) -> Option<KeyOwnersFiling> {
+    let asker = lookup_addr(idx);
+    let admits = FOLD_MEMO.with(|m| m.borrow().as_ref().is_some_and(|memo| memo.admits_asker(asker)));
+    let stamp = admits.then(|| FoldMemoStamp { bag: None, epoch: Some(idx.resolution_epoch()) })?;
+    with_current_memo(&stamp, |_| ())?;
+    Some(KeyOwnersFiling { stamp, asker, frame: crate::util::query_budget::open_frame() })
 }
 
-/// File `entry` where `slot` says, unless the index moved while it was
-/// computed: an answer read across a mutation is no epoch's.
+impl KeyOwnersFiling {
+    /// The answer an earlier solve of this epoch settled for `question`.
+    pub(crate) fn settled(&self, question: &crate::model::file_analysis::KeyOwnersQuestion) -> Option<std::sync::Arc<crate::model::file_analysis::KeyOwnersEntry>> {
+        let key = MemoKey::KeyOwners(question.clone(), self.asker);
+        FOLD_MEMO.with(|m| match m.borrow_mut().as_mut().filter(|memo| self.stamp.matches(memo))?.get(&key) {
+            Some((MemoAnswer::KeyOwners(entry), _, paid)) if paid.serve() => Some(std::sync::Arc::clone(entry)),
+            _ => None,
+        })
+    }
+}
+
+/// File what a solve settled, unless the index moved while it ran: an answer
+/// read across a mutation is no epoch's.
 pub(crate) fn key_owners_remember(
     idx: &dyn crate::model::file_analysis::CrossFileLookup,
-    slot: KeyOwnersSlot,
-    entry: crate::model::file_analysis::KeyOwnersEntry,
+    filing: KeyOwnersFiling,
+    answers: impl Iterator<Item = (crate::model::file_analysis::KeyOwnersQuestion, crate::model::file_analysis::KeyOwnersEntry)>,
 ) {
-    // A spent budget stopped some frame of the query since: what it
-    // reached is its path's, never shared.
-    if slot.stamp.epoch != Some(idx.resolution_epoch()) || crate::util::query_budget::spent().is_some() {
+    // A spent budget stopped the solve short of its fixed point, or a type
+    // it read: what it reached is no answer.
+    if filing.stamp.epoch != Some(idx.resolution_epoch()) || crate::util::query_budget::spent().is_some() {
         return;
     }
+    let mut answers = answers.map(|(q, entry)| (MemoKey::KeyOwners(q, filing.asker), entry)).peekable();
+    let Some((first, _)) = answers.peek() else { return };
     // The question records no effect to say whether a consult beneath it was
     // refused, so past the session's budget it is filed as if one was.
     let no_effect = std::sync::Arc::new(ChaseTrace { refused: super::session::refusing().is_some(), ..ChaseTrace::default() });
-    let paid = Paid::of(slot.frame.close(cost_key(&slot.key), crate::util::query_budget::Walk::Whole));
-    fold_memo_insert(&slot.stamp, slot.key, MemoAnswer::KeyOwners(std::sync::Arc::new(entry)), &no_effect, paid);
+    let paid = Paid::of(filing.frame.close(cost_key(first), crate::util::query_budget::Walk::Whole));
+    for (key, entry) in answers {
+        fold_memo_insert(&filing.stamp, key, MemoAnswer::KeyOwners(std::sync::Arc::new(entry)), &no_effect, paid.clone());
+    }
 }
 
 /// A frame's computed subtree (`QueryState::frame`).
@@ -3547,7 +3553,17 @@ impl QueryState {
         // them in with every call they make. One solved with no case would
         // read a call on a known class as nothing.
         loop {
-            let mut grew = filling.take_in(eng::system(name, body), bag)?;
+            // Read over the cases in hand: one still to be filed may hold a
+            // name that takes its call out of the system.
+            let cut = std::mem::take(&mut filling.cut);
+            if cut {
+                self.file_cases(&mut filling, true, q);
+            }
+            let system = eng::system(name, body);
+            if cut {
+                filling.keep_only(&system);
+            }
+            let mut grew = filling.take_in(system, bag)?;
             let mut next = 0;
             while next < filling.sends.len() {
                 let i = next;
@@ -3611,7 +3627,7 @@ impl QueryState {
                         }
                         // The body doesn't read the call, so its value turns
                         // on neither: the rest is this system still.
-                        next = filling.keep_only(eng::system(name, body), next);
+                        next = filling.leave_out(i, next);
                         break;
                     };
                     filling.take_in(reached, bag)?;
@@ -9150,7 +9166,6 @@ impl ReducerRegistry {
                             (!strings).then_some(InferredType::Numeric)
                         }
                         super::Composite::Reference { of, hash } => {
-                            let rep = InferredType::bare_reference(*hash);
                             // A container the solver still holds by name is
                             // referenced by a term it applies once solved;
                             // read now, the frame had no equation for it.
@@ -9162,8 +9177,8 @@ impl ReducerRegistry {
                                 Some(t) if t.receiver_arms().iter().any(|a| a.without_hope().is_pending() && a.passes_named().into_iter().any(eng::solves)) => {
                                     eng::mint_aux(t, eng::AuxOp::Reference { hash: *hash })
                                 }
-                                Some(t) => t.referenced(*hash, class_order(q)).unwrap_or(rep),
-                                None => rep,
+                                Some(t) => reference_to(&t, *hash, class_order(q)),
+                                None => InferredType::bare_reference(*hash),
                             })
                         }
                         super::Composite::Each { key, value, form } => {
@@ -11692,6 +11707,8 @@ struct Filling {
     in_body: Vec<u32>,
     /// Whether a dispatch may have settled a name since the last look.
     moved: bool,
+    /// Whether a call was left out since the system was last read.
+    cut: bool,
 }
 
 struct FilledSend {
@@ -11717,6 +11734,7 @@ impl Filling {
             on: super::solver::engine::Dispatched::following(),
             in_body: body.passes_named().to_vec(),
             moved: false,
+            cut: false,
         }
     }
 
@@ -11776,14 +11794,41 @@ impl Filling {
         Ok(self.sends.len() > met)
     }
 
-    /// The system is `system` now: the calls out of it are another's.
-    /// Where the call at `next` stands after.
-    fn keep_only(&mut self, system: Vec<u32>, next: usize) -> usize {
+    /// The call `send` waits for another system's name now, and with it all
+    /// that reads it: they go with that name's system. What only they
+    /// reached is let go when the system is next read (`cut`): read afresh
+    /// for each call left out, a system whose calls all wait is walked whole
+    /// once for every one of them. Where the call at `next` stands after.
+    fn leave_out(&mut self, send: usize, next: usize) -> usize {
         self.moved = true;
-        self.on = super::solver::engine::Dispatched::following();
-        self.inside = system.into_iter().collect();
+        self.cut = true;
+        let mut out = vec![self.sends[send].name];
+        let mut readers = Vec::new();
+        while let Some(k) = out.pop() {
+            if self.inside.remove(&k) {
+                readers.clear();
+                super::solver::engine::holders_of(k, &mut readers);
+                out.extend(readers.iter().filter(|r| self.inside.contains(r)));
+            }
+        }
+        self.keep_inside(next)
+    }
+
+    /// The system is `system` now: the calls out of it are another's.
+    fn keep_only(&mut self, system: &[u32]) {
+        let system: super::QuerySet<u32> = system.iter().copied().collect();
+        self.inside.retain(|k| system.contains(k));
+        self.keep_inside(0);
+    }
+
+    /// Drop the calls no longer `inside`. Where the call at `next` stands
+    /// after.
+    fn keep_inside(&mut self, next: usize) -> usize {
         let next = self.sends[..next].iter().filter(|s| self.inside.contains(&s.name)).count();
-        self.sends.retain(|s| self.inside.contains(&s.name));
+        for gone in self.sends.extract_if(.., |s| !self.inside.contains(&s.name)) {
+            // Read by what is filed from here on.
+            self.on.written(gone.name);
+        }
         self.at = self.sends.iter().enumerate().map(|(i, s)| (s.name, i)).collect();
         next
     }
@@ -11949,6 +11994,11 @@ fn meet_all(uses: &[Use], q: &ReducerQuery, v: ReducedValue) -> ReducedValue {
 
 /// How many unknowns an answer lists before it is one itself.
 const UNKNOWNS_LISTED: usize = 4;
+
+/// What `\@a` or, for a `hash`, `\%h` gives of a container read as `t`.
+fn reference_to(t: &InferredType, hash: bool, order: &dyn crate::model::file_analysis::TypeOrder) -> InferredType {
+    t.referenced(hash, order).unwrap_or_else(|| InferredType::bare_reference(hash))
+}
 
 /// An answer over many unknowns, held by a name of its own: whoever joins it
 /// or reads out of it then takes one name, not a list as long as all that ran
@@ -12452,7 +12502,24 @@ impl ReducerRegistry {
                                 }
                             }
                         }
-                        _ => continue,
+                        // One that lays no write is its base by a shorter
+                        // name (`one_past_few`).
+                        eng::AuxOp::Relay { writes } if writes.is_empty() => a.base.clone(),
+                        // A slot's writes run in any order and any number of
+                        // times: what they leave is the solver's to say, and
+                        // with every value in hand they are a system alone.
+                        eng::AuxOp::Relay { writes } if writes.iter().filter_map(|(_, v)| v.as_ref()).all(|v| v.passes_named().is_empty()) => {
+                            match eng::solve_frame(state.name_pass(), &InferredType::pending(k), class_order(q), eng::Untyped::Anything, &|_| None) {
+                                Ok((laid, _)) => laid.unwrap_or_else(least),
+                                Err(_) => continue,
+                            }
+                        }
+                        eng::AuxOp::Reference { hash } => reference_to(&a.base, *hash, class_order(q)),
+                        // Something it is given is still held. Every
+                        // operation is listed: one left out here never
+                        // closes, and nor does anything that reads it, so
+                        // each reader of the row solves them all over.
+                        eng::AuxOp::Send(_) | eng::AuxOp::Ask(_) | eng::AuxOp::Relay { .. } => continue,
                     };
                     // A step that reads back the unknown itself (an `Extend`
                     // whose value is still held interns to its own aux) has

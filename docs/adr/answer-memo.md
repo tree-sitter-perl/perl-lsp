@@ -350,34 +350,32 @@ every loop pass.
 
 ## Key owners
 
-A key-owner question asked of another file — the keys of what a sub there
-returns, the values it writes under an owner's key — is the same question
-for every site that reads the key, and without the memo each site's chase walks it
-again (BMO's `Bugzilla->params->{maintainer}`: 62 sites re-walking
-`params` → `params_as_hash`, 74% of it re-typing the same return arms).
-It is filed as a `MemoAnswer::KeyOwners` entry keyed by the file's path and
-the question, and holds for one resolution epoch of the pinned lookup; a
-lookup the scope does not pin (an origin's `ScopedLookup`) is not shared.
+Whose keys a value carries is asked again by every site that reads the
+value (BMO's `Bugzilla->params->{maintainer}`: 62 sites re-walking `params`
+→ `params_as_hash`, 74% of it re-typing the same return arms), so a
+request answers each key-owner question once. A question is what is asked
+(a key, a value, a variable at a read, what a sub returns, what is stored
+under a key) and of which analysis: another file by its path, the analysis
+asking by its content, since two copies of one file (a clone being
+enriched, an overlay) share a path and answer differently. The content is
+`FileAnalysis::content_generation`, its bag's name and the generations of
+its refs and its symbols. `RefTable` and `SymbolTable` draw a fresh one on
+every `&mut` access, as the bag does on every push, so an enrichment that
+re-stamps refs and pushes no witness still moves the key
+(`layering_tests::lane_mutators_move_their_generation` pins the bump). A
+lane at 0 names nothing and is never shared.
 
-The same questions asked of the analysis walking them (a sub's return arms,
-a value's owners, the writes under a key) are filed by its content instead
-of a path, since two copies of one file (a clone being enriched, an overlay)
-share a path and answer differently: `FileAnalysis::content_generation`,
-its bag's name and the generations of its refs and its symbols. `RefTable`
-and `SymbolTable` draw a fresh one on every `&mut` access, as the bag does
-on every push, so an enrichment that re-stamps refs and pushes no witness
-still moves the key (`layering_tests::lane_mutators_move_their_generation`
-pins the bump). A lane at 0 names nothing and is never shared.
+An entry is a `MemoAnswer::KeyOwners`, filed under the question and the
+lookup it was asked under, since a name resolves by who asks, and holds for
+one resolution epoch.
 
-A key-owner walk is cut by its own guards (`KeyChase`: expressions, held
-keys, sub returns, the return-depth cap), not by the registry's frames, so
-an entry carries the guards its walk checked instead of an `Effect`. A walk
-that met a guard of the chase it was asked in was cut by its path and is
-not stored; an entry is served only to a chase whose guards it would meet
-none of, depths counted from where it is asked, and its guards are added
-to that chase's, so an enclosing walk is judged by them too. A served
-answer is therefore the one a fresh walk gives there. Walks that checked
-more than 512 guards are not stored.
+One solve settles every question it reaches (`structural-shapes.md` §Whose
+keys a held value carries), and files them all: none is cut by the path it
+was asked on, so there is no answer to hold back. They share one cost node,
+the whole solve's, which an asker served any of them pays once. A solve the
+budget stopped, or one the index moved under, files nothing. An entry keeps
+the round each owner landed in, and a later solve reads it round by round,
+so what a solve finds does not turn on what an earlier one left.
 
 ## Query budgets
 

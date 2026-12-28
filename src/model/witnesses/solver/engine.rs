@@ -629,6 +629,13 @@ thread_local! {
 /// to remember it.
 fn retest(k: u32) {
     note_written(k);
+    READING.with(|r| {
+        let r = &mut *r.borrow_mut();
+        // What a row takes up later is walked then.
+        if !r.holds_nothing() {
+            r.unseen.insert(k);
+        }
+    });
     RETEST.with(|r| r.borrow_mut().insert(k));
 }
 
@@ -730,7 +737,7 @@ impl Tables {
     }
 }
 
-/// Every live unknown the rows reached at the last look, by the one it was
+/// Every live unknown the rows reached when last asked, by the one it was
 /// reached through. One that loses another holder is held still, and only
 /// what was reached through one that is let go is looked at again.
 type HeldByRows = HashMap<u32, HeldBy>;
@@ -753,9 +760,13 @@ struct Reading {
     /// How many of `terms` hold each name.
     holding: HashMap<u32, u32>,
     held: HeldByRows,
-    /// The names that gained a row, or lost a holder, since the last look.
+    /// The names that gained a row, lost a holder, or were written, since
+    /// `held` was brought up to date.
     gained: Holders,
     let_go: Holders,
+    unseen: Holders,
+    /// Those `held` lost that `set_aside_closed` has not looked at yet.
+    freed: Holders,
 }
 
 impl Reading {
@@ -772,10 +783,20 @@ impl Reading {
         }
     }
 
-    /// Whether no row holds an unknown, and none has let one go since the
-    /// last look.
+    /// Whether no row holds an unknown, and none has let one go since
+    /// `held` was brought up to date.
     fn holds_nothing(&self) -> bool {
         self.holding.is_empty() && self.held.is_empty() && self.gained.is_empty() && self.let_go.is_empty()
+    }
+
+    /// Where it `holds_nothing`: forget what was written and freed before.
+    fn begin_over(&mut self) -> bool {
+        let nothing = self.holds_nothing();
+        if nothing {
+            self.unseen.clear();
+            self.freed.clear();
+        }
+        nothing
     }
 
     fn take_up(&mut self, names: &[u32]) {
@@ -1039,38 +1060,87 @@ struct Look {
 }
 
 impl Look {
-    /// What the rows hold brought up to date with what was `written` since
-    /// the last look; what they let go.
-    fn over(written: &[u32]) -> (Look, Vec<u32>) {
-        let (held, gained, let_go) = READING.with(|r| {
+    /// A look with what the rows hold up to date, and what they let go since
+    /// the last.
+    fn begin() -> (Look, Holders) {
+        rows_hold_now();
+        let (held, freed) = READING.with(|r| {
             let r = &mut *r.borrow_mut();
-            (std::mem::take(&mut r.held), std::mem::take(&mut r.gained), std::mem::take(&mut r.let_go))
+            (std::mem::take(&mut r.held), std::mem::take(&mut r.freed))
         });
-        let mut look = Look { held, found: HashMap::default(), walked: 0 };
+        (Look { held, found: HashMap::default(), walked: 0 }, freed)
+    }
+
+    /// Whether the live unknown `k` reaches, through the names it holds and
+    /// the frames it was asked beneath (`waits_for`), one still open, a frame
+    /// name that is no live unknown, or an unknown the rows being read hold.
+    fn held_open(&mut self, k: u32) -> bool {
+        let Look { held, found, walked } = self;
+        walk_meets(k, found, walked, &mut |at, next| held.contains_key(&at) || waits_on_a_frame(at, next))
+    }
+
+    /// The look is over: what the rows hold is kept for the next, and the
+    /// walk charged as the walk it is, so the query's budget sees a run of
+    /// closes.
+    fn end(self) {
+        READING.with(|r| r.borrow_mut().held = self.held);
+        crate::util::query_budget::charge_work(self.walked);
+    }
+}
+
+/// Bring what the rows being read hold (`Reading::held`) up to date with what
+/// was written since it was last asked. Everyone who asks what a row holds
+/// reads that one set: walked afresh for each asker, a row whose calls each
+/// close a system would be walked whole for every one of them.
+fn rows_hold_now() {
+    let (held, gained, let_go, unseen) = READING.with(|r| {
+        let r = &mut *r.borrow_mut();
+        (std::mem::take(&mut r.held), std::mem::take(&mut r.gained), std::mem::take(&mut r.let_go), std::mem::take(&mut r.unseen))
+    });
+    let mut now = HeldNow { held, walked: 0 };
+    let freed = now.over(&unseen, gained, let_go);
+    READING.with(|r| {
+        let r = &mut *r.borrow_mut();
+        r.held = now.held;
+        r.freed.extend(freed);
+    });
+    crate::util::query_budget::charge_work(now.walked);
+}
+
+/// `Reading::held` while it is brought up to date.
+struct HeldNow {
+    held: HeldByRows,
+    walked: u64,
+}
+
+impl HeldNow {
+    /// What is held no more, now that `written` was, and some names `gained`
+    /// a row or were `let_go`.
+    fn over(&mut self, written: &Holders, gained: Holders, let_go: Holders) -> Vec<u32> {
         let mut reached: Vec<(u32, Option<u32>)> = gained.into_iter().map(|k| (k, None)).collect();
         for &k in written {
             if !is_live(k) {
-                look.held.remove(&k);
-            } else if look.held.contains_key(&k) {
+                self.held.remove(&k);
+            } else if self.held.contains_key(&k) {
                 reached_by_rows_through(k, &mut reached);
             } else {
-                reached.extend(look.reached_through(k).map(|by| (k, by)));
+                reached.extend(self.reached_through(k).map(|by| (k, by)));
             }
         }
-        look.take_in(reached, &let_go);
-        let mut lost: Vec<u32> = let_go.into_iter().filter(|k| !look.stands(*k)).collect();
+        self.take_in(reached, &let_go);
+        let mut lost: Vec<u32> = let_go.into_iter().filter(|k| !self.stands(*k)).collect();
         let mut dropped: Vec<u32> = Vec::new();
         while let Some(k) = lost.pop() {
-            if look.held.remove(&k).is_some() {
-                look.walked += 1;
+            if self.held.remove(&k).is_some() {
+                self.walked += 1;
                 dropped.push(k);
-                with_names(k, |ns| lost.extend(ns.iter().filter(|n| look.held.get(n).is_some_and(|by| by.through == Some(k)))));
+                with_names(k, |ns| lost.extend(ns.iter().filter(|n| self.held.get(n).is_some_and(|by| by.through == Some(k)))));
             }
         }
-        let again = dropped.iter().filter_map(|k| look.reached_through(*k).map(|by| (*k, by))).collect();
-        look.take_in(again, &Holders::new());
-        dropped.retain(|k| !look.held.contains_key(k));
-        (look, dropped)
+        let again = dropped.iter().filter_map(|k| self.reached_through(*k).map(|by| (*k, by))).collect();
+        self.take_in(again, &Holders::new());
+        dropped.retain(|k| !self.held.contains_key(k));
+        dropped
     }
 
     /// Take in what was `reached`, and what it reaches. One of `let_go` held
@@ -1114,22 +1184,6 @@ impl Look {
             Some(Some(by)) => self.held.contains_key(&by) && with_names(by, |ns| ns.contains(&k)),
         }
     }
-
-    /// Whether the live unknown `k` reaches, through the names it holds and
-    /// the frames it was asked beneath (`waits_for`), one still open, a frame
-    /// name that is no live unknown, or an unknown the rows being read hold.
-    fn held_open(&mut self, k: u32) -> bool {
-        let Look { held, found, walked } = self;
-        walk_meets(k, found, walked, &mut |at, next| held.contains_key(&at) || waits_on_a_frame(at, next))
-    }
-
-    /// The look is over: what the rows hold is kept for the next, and the
-    /// walk charged as the walk it is, so the query's budget sees a run of
-    /// closes.
-    fn end(self) {
-        READING.with(|r| r.borrow_mut().held = self.held);
-        crate::util::query_budget::charge_work(self.walked);
-    }
 }
 
 /// What a row that holds `k` holds through it: nothing where `k` was asked
@@ -1150,28 +1204,6 @@ fn waits_beneath(k: u32) -> bool {
 /// Whether the term of a row being read names `k`.
 fn held_by_a_term(k: u32) -> bool {
     READING.with(|r| r.borrow().holding.contains_key(&k))
-}
-
-/// Whether the rows being read hold an unknown, asked of many between writes:
-/// each is walked once, up through what holds it (`reached_by_rows_through`),
-/// so one no row is near costs its own holders and not all the rows hold.
-#[derive(Default)]
-struct HeldByARow {
-    found: HashMap<u32, bool>,
-    walked: u64,
-}
-
-impl HeldByARow {
-    fn holds(&mut self, k: u32) -> bool {
-        if READING.with(|r| r.borrow().holding.is_empty()) {
-            return false;
-        }
-        walk_meets(k, &mut self.found, &mut self.walked, &mut |at, next| {
-            holders_of(at, next);
-            next.retain(|h| !waits_beneath(*h));
-            held_by_a_term(at)
-        })
-    }
 }
 
 /// Whether the live unknown `at` names, or was asked beneath, a frame no
@@ -1272,6 +1304,7 @@ impl Scope {
         }
         RETEST.with(|r| r.borrow_mut().clear());
         READY.with(|r| r.borrow_mut().clear());
+        READING.with(|r| r.borrow_mut().begin_over());
         // Who holds a name is asked to take a system in with all that waits
         // on it. None of these waits: left in, each run's systems took in
         // what every run before had made of the same question.
@@ -2675,10 +2708,10 @@ pub fn set_aside_closed() -> Option<(u32, Option<InferredType>, Vec<u32>)> {
     // walked then, so what was written before is let go here: the next look
     // would charge it to a question that didn't write it.
     let none_aside = DEFERRED.with(|d| d.borrow().is_empty()) && REREAD.with(|r| r.borrow().is_empty());
-    if none_aside && READING.with(|r| r.borrow().holds_nothing()) {
+    if none_aside && READING.with(|r| r.borrow_mut().begin_over()) {
         return None;
     }
-    let (mut look, free) = Look::over(&written);
+    let (mut look, free) = Look::begin();
     let ready = no_longer_held_open(&mut look, written.into_iter().chain(free).collect());
     // Frames set aside, and the aux a closing name was read into: an aux
     // still being built (no name of it closed yet) is its frame's to solve.
@@ -2799,11 +2832,15 @@ fn is_live(k: u32) -> bool {
 fn system_indexed(name: u32, body: &InferredType) -> Vec<u32> {
     type Set = HashSet<u32>;
     let reached: Set = unsettled_reached(body).into_iter().collect();
-    // Both tables are read in place for the whole walk: a call visits about
+    // What a stored row being read holds is its reader's to step, in order: a
+    // call of the row on a value this system closes is made once the value is
+    // there, whole.
+    rows_hold_now();
+    // The tables are read in place for the whole walk: a call visits about
     // a thousand candidates, and a copy of each one's names was the cost.
-    AUX.with(|a| {
+    READING.with(|r| AUX.with(|a| {
         DEFERRED.with(|d| {
-            let (a, d) = (a.borrow(), d.borrow());
+            let (r, a, d) = (r.borrow(), a.borrow(), d.borrow());
             let holders_of = |n: u32, out: &mut Vec<u32>| {
                 out.extend(a.held_by.get(&n).into_iter().flatten().copied());
                 out.extend(d.held_by.get(&n).into_iter().flatten().copied());
@@ -2858,26 +2895,21 @@ fn system_indexed(name: u32, body: &InferredType) -> Vec<u32> {
             let mut inside: Set = reached.clone();
             let mut stack: Vec<u32> = std::iter::once(name).chain(reached.iter().copied()).collect();
             let mut buf = Vec::new();
-            // What a stored row being read holds is its reader's to step, in
-            // order: a call of the row on a value this system closes is made
-            // once the value is there, whole.
-            let mut of_a_row = HeldByARow::default();
             while let Some(n) = stack.pop() {
                 buf.clear();
                 holders_of(n, &mut buf);
                 for &k in &buf {
-                    if !inside.contains(&k) && !a.standing.contains(&k) && !of_a_row.holds(k) && !leaves(k) {
+                    if !inside.contains(&k) && !a.standing.contains(&k) && !r.held.contains_key(&k) && !leaves(k) {
                         inside.insert(k);
                         stack.push(k);
                     }
                 }
             }
-            crate::util::query_budget::charge_work(of_a_row.walked);
             let mut v: Vec<u32> = inside.into_iter().collect();
             v.sort_unstable();
             v
         })
-    })
+    }))
 }
 
 /// The live aux unknowns that hold `name` (directly or through other aux).
