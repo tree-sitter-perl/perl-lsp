@@ -413,6 +413,43 @@ fn a_ref_tag_spells_the_class_of_a_held_value() {
     assert_eq!((text.spelled_class().cloned(), text.new_object()), (None, None), "which names no class");
 }
 
+/// `ref` gives a string whatever it is asked of, a value that may be
+/// anything included.
+#[test]
+fn a_ref_tag_of_anything_is_a_string() {
+    use crate::model::file_analysis::{InferredType, RefTagFn, Span, Unordered};
+    let at = tree_sitter::Point::new(3, 4);
+    let site = crate::model::witnesses::HeldSite::new(crate::model::witnesses::SourceMark::of(b""), Span { start: at, end: at });
+    let step = serde_json::to_string(&crate::model::witnesses::ProjectionStep::RefTag { via: RefTagFn::Ref, site, subject: None }).unwrap();
+    let mut s = graph::Store::new(&SOLVER_RULES);
+    let top = s.top;
+    let tag = s.read(top, &[graph::Step::P(graph::PStep::RefTag(ty::Opaque::spelled(step)))]);
+    s.settle();
+    let given = s.finalize(&[tag])[0].clone().map(|t| t.to_json());
+    let spelled = InferredType::Unknown.ref_tag(RefTagFn::Ref, site, None, &Unordered);
+    assert_eq!(given, Some(serde_json::to_value(&spelled).unwrap()));
+}
+
+/// Two `ref` strings of one place joined say what the string of the joined
+/// value does, whichever comes first, and never less than either.
+#[test]
+fn two_ref_tags_of_one_place_join_into_the_tag_of_the_joined_value() {
+    use crate::model::file_analysis::{InferredType as T, ListForm, RefTagFn, SharedKeys, Span, Unordered};
+    let at = tree_sitter::Point::new(3, 4);
+    let site = crate::model::witnesses::HeldSite::new(crate::model::witnesses::SourceMark::of(b""), Span { start: at, end: at });
+    let tag = |t: &T| t.ref_tag(RefTagFn::Ref, site, None, &Unordered);
+    let class = |c: &str| T::ClassName(c.into());
+    let values = [T::Undef, T::HashRef, T::HashWithKeys { keys: SharedKeys::in_order(vec![]), rest: None, form: ListForm::Ref }, class("A"), class("B"), T::Open(Box::new(class("A")))];
+    for a in &values {
+        for b in &values {
+            let whole = tag(&crate::model::file_analysis::join(a, b, &Unordered));
+            let joined = tag(a).tags_joined(&tag(b)).expect("one place");
+            assert_eq!(joined, whole, "{a:?} and {b:?}");
+            assert!(tag(a) == joined || tag(a).tag_rank() < joined.tag_rank(), "{a:?} to {joined:?}");
+        }
+    }
+}
+
 /// `my $n = { a => $v }; $n->{tail} = $n`: the value is the container the
 /// write lands in, which exists as its base does, so the write is laid at
 /// once and the slot reads the container exactly (`μ`), not no value.

@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use crate::solver::graph::{EngineRules, Made, TagArm, WholeKind};
+use crate::solver::graph::{EngineRules, Made, TagArm, TagFacts, WholeKind};
 use crate::solver::object::ObjectOf;
 use crate::solver::ty::{Opaque, OpaqueValue};
 use crate::model::witnesses::ProjectionStep;
@@ -123,6 +123,16 @@ impl EngineRules for SolverRules {
             _ => InferredType::Unknown,
         };
         whole(one.ref_tag(*via, *site, subject.clone(), &Unordered))
+    }
+
+    fn tag(&self, v: &OpaqueValue) -> Option<TagFacts> {
+        let v = value_of(v)?;
+        let (via, site) = v.tag_made()?;
+        Some(TagFacts { site: format!("{via:?} {site:?}"), rank: v.tag_rank() })
+    }
+
+    fn tags_joined(&self, a: &OpaqueValue, b: &OpaqueValue) -> Option<Opaque> {
+        whole(value_of(a)?.tags_joined(value_of(b)?)?)
     }
 
     fn code_ref(&self) -> Opaque {

@@ -251,6 +251,11 @@ pub trait EngineRules: Sync {
     /// it may be `undef`), by the step's own fields (`InferredType::ref_tag`). `None` where the tag
     /// names nothing the solver holds whole.
     fn ref_tag(&self, arms: &[TagArm<'_>], top: bool, open: bool, undef: bool, step: &super::ty::Opaque) -> Option<super::ty::Opaque>;
+    /// The `ref` string `v` is, where it is one.
+    fn tag(&self, v: &super::ty::OpaqueValue) -> Option<TagFacts>;
+    /// Two `ref` strings made at one place, as the one that says what either
+    /// may (`InferredType::tags_joined`).
+    fn tags_joined(&self, a: &super::ty::OpaqueValue, b: &super::ty::OpaqueValue) -> Option<super::ty::Opaque>;
     /// The code reference nothing names the body of.
     fn code_ref(&self) -> super::ty::Opaque;
     /// Which uses may hold the value (`Admits`): a code reference, a
@@ -287,7 +292,19 @@ struct OpaqueFacts {
     object: Option<ObjectOf<Name>>,
     /// Whether it is a string (`WholeKind::String`).
     string: bool,
+    tag: Option<TagFacts>,
 }
+
+/// What a join asks of a `ref` string.
+pub struct TagFacts {
+    /// Where it was made: two of one place join (`EngineRules::tags_joined`).
+    pub site: String,
+    /// How much it says it may be, below [`TAG_RANKS`]: what two join into
+    /// says more than either it differs from.
+    pub rank: u64,
+}
+
+pub const TAG_RANKS: u64 = 64;
 
 /// One object `EngineRules::new_object` builds.
 pub enum Made {
@@ -2922,7 +2939,8 @@ impl Core {
         let engine = self.cfg.engine;
         let object = v.as_ref().and_then(|v| engine.object_of(v)).map(|o| o.named(|c| Name::from(c)));
         let string = v.as_ref().is_some_and(|v| matches!(engine.kind(v), WholeKind::String));
-        self.opaque_facts.insert(name.clone(), OpaqueFacts { object, string });
+        let tag = v.as_ref().and_then(|v| engine.tag(v));
+        self.opaque_facts.insert(name.clone(), OpaqueFacts { object, string, tag });
         self.opaque.insert(name, v);
     }
 
@@ -3594,11 +3612,14 @@ impl Core {
     /// there are; no join drops an object.
     fn names_rank(&self, arms: &[Arm]) -> u64 {
         // more than the strings a value can hold
-        let many = (self.opaque.len() + 8) as u64;
+        let many = (self.opaque.len() + 8) as u64 * TAG_RANKS;
         arms.iter()
             .map(|a| match self.is_string_arm(a) && !self.is_tag(a) {
                 true => many,
-                false => (self.is_tag(a) || self.object_of(a).is_some()) as u64,
+                false => match self.opaque_facts(a).and_then(|f| f.tag.as_ref()) {
+                    Some(tag) => tag.rank,
+                    None => (self.is_tag(a) || self.object_of(a).is_some()) as u64,
+                },
             })
             .sum()
     }
@@ -4055,8 +4076,12 @@ impl Core {
             } else if self.is_tag(&t) && under.holds(&string) {
                 return;
             }
-            if !under.holds(&t) {
-                under.place(t);
+            if under.holds(&t) {
+                return;
+            }
+            match self.opaque_facts(&t).is_some_and(|f| f.tag.is_some()) {
+                true => under.join_in(t, |held, new| self.one_tag(held, new)),
+                false => under.place(t),
             }
             return;
         }
@@ -4067,6 +4092,20 @@ impl Core {
             let made = self.precise(held, new)?;
             Some(self.spelled(made))
         });
+    }
+
+    /// Two `ref` strings of one place joined. A loop reads the operand as it
+    /// grows and its answer keeps what every round said, so a string for each
+    /// round would say how the rounds went.
+    fn one_tag(&mut self, a: &Arm, b: &Arm) -> Option<Arm> {
+        let (Arm::Atom(x), Arm::Atom(y)) = (a, b) else { return None };
+        let at = |x: &Name| Some(self.opaque_facts.get(x)?.tag.as_ref()?.site.as_str());
+        if at(x)? != at(y)? {
+            return None;
+        }
+        let one = self.cfg.engine.tags_joined(self.opaque.get(x)?.as_ref()?, self.opaque.get(y)?.as_ref()?)?;
+        self.keep_opaque(&one);
+        Some(Arm::Atom(one.text.as_str().into()))
     }
 
     /// `t`, an object, joined with the arm `under` has for the same class,
@@ -4450,6 +4489,10 @@ impl Core {
             out.arm(any);
             let (dv, _) = out.done(self);
             return (self.join_all(pv, &[dv]), ns);
+        }
+        // `ref` gives a string of any value, as one read where it stands does
+        if let (true, Step::P(PStep::RefTag(step))) = (v.top, st) {
+            return (self.ref_tag(v, step), vec![]);
         }
         if v.top {
             out.top();

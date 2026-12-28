@@ -1383,6 +1383,48 @@ impl<K: Kinds> Value<K> {
         Some(Value::RefTagOf { subject, site, via, of: None, names: Some(Box::new(join_all(&texts?, &Unordered)?)) })
     }
 
+    /// Two strings `ref` made at one place, as the one it makes of a value
+    /// that may be either's operand ([`Self::ref_tag`]): the classes of both
+    /// or the texts of both; classes beside a text are open, as they are
+    /// beside an arm that says no class, save beside `''`, which is what
+    /// `undef` gives and no class's string leaves out.
+    pub fn tags_joined(&self, other: &Value<K>) -> Option<Value<K>> {
+        let (Value::RefTagOf { names, .. }, Value::RefTagOf { names: more, .. }) = (self, other) else { return None };
+        let names = match (names.as_deref(), more.as_deref(), self.spelled_class().is_some(), other.spelled_class().is_some()) {
+            // Past what a value may hold they are too many to be one.
+            (Some(a), Some(b), one, two) if one == two => Some(join_all(&[a.clone(), b.clone()], &Unordered).filter(Value::is_known)?),
+            (Some(class), text, true, _) | (text, Some(class), _, true) => match text {
+                Some(Value::Text(said)) if said.is_empty() => Some(class.clone()),
+                _ => Some(join(class, &Value::Unknown, &Unordered)),
+            },
+            _ => None,
+        };
+        let mut one = self.clone();
+        if let Value::RefTagOf { names: said, of, .. } = &mut one {
+            (*said, *of) = (names.map(Box::new), None);
+        }
+        Some(one)
+    }
+
+    /// The function and the call that made a `ref` string.
+    pub fn tag_made(&self) -> Option<(RefTagFn, &K::LocalSite)> {
+        let Value::RefTagOf { via, site, .. } = self else { return None };
+        Some((*via, site))
+    }
+
+    /// How much a `ref` string says it may be: texts, then any string, then
+    /// classes and any string, each more for what it names
+    /// (`TagFacts::rank`; [`Self::tags_joined`] only climbs).
+    pub fn tag_rank(&self) -> u64 {
+        const ANY: u64 = 16;
+        let Value::RefTagOf { names, .. } = self else { return 0 };
+        match (names, self.spelled_class()) {
+            (_, Some(c)) => (ANY + 1 + 2 * c.receiver_arms().len() as u64 + c.receiver_is_open() as u64).min(crate::solver::graph::TAG_RANKS - 1),
+            (Some(texts), None) => (texts.receiver_arms().len() as u64).min(ANY - 1),
+            (None, None) => ANY,
+        }
+    }
+
     /// What this is a reference to, where it is known to be blessed into
     /// nothing: `Some(None)` is a value that is no reference. A hash or a
     /// list is known to be so while it holds only what was written into it:

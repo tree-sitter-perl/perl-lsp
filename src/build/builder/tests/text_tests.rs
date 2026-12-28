@@ -181,3 +181,29 @@ fn a_call_reads_through_every_test_above_its_way_once() {
     assert_eq!(given("last_one").as_deref(), Some("'s'"));
     assert_eq!(given("none").as_deref(), Some("Numeric"));
 }
+
+/// Three subs that call each other, one asking `ref` of what the circle gives:
+/// a number at first, then an array too. The string is one that may be
+/// anything, not that one beside the empty string of the first round.
+#[test]
+fn a_ref_string_read_as_its_operand_grows_is_one_string() {
+    let fa = build_fa("package P;
+sub value {
+    return arr() if $ch eq '[';
+    return tag() if $ch eq '(';
+    return 1;
+}
+sub arr { while ($ch) { push @$a, value(); return $a if $r } }
+sub tag {
+    my $tag = value();
+    my $val = value();
+    die 'x' unless ref $val eq 'ARRAY';
+    $tag->THAW('JSON', @$val);
+}
+1;
+");
+    let _pass = crate::model::witnesses::FoldMemoScope::enter();
+    fa.sub_return_type_at_arity("tag", None);
+    let asked = fa.expr_type_at_span(Span { start: Point::new(10, 19), end: Point::new(10, 27) }, None);
+    assert!(matches!(&asked, Some(InferredType::RefTagOf { names: None, of: None, .. })), "{asked:?}");
+}
