@@ -35,3 +35,13 @@ fn a_slot_the_childs_file_replaces_is_the_childs() {
         Some(InferredType::Open(Box::new(InferredType::text("none")))),
     );
 }
+
+/// The constructor's file does not see the method it inherits replace the
+/// slot.
+#[test]
+fn a_slot_the_parents_file_replaces_is_the_classes() {
+    let made = ("/p/lib/Made.pm", "package Made;\nuse parent 'Base';\nsub new { my ($c, $row) = @_; return bless { row => $row }, $c }\nsub row { my ($self) = @_; return $self->{row} }\n1;\n");
+    let ask = |base: &str| x_in(&[("/p/a.pl", "my $x = Made->new(Row->new)->row;\n1;\n"), ROWS, made, ("/p/lib/Base.pm", base)]);
+    assert_eq!(ask("package Base;\nsub hide { my ($self) = @_; $self->{rows} = 'none' }\n1;\n"), row());
+    assert_eq!(ask("package Base;\nsub hide { my ($self) = @_; $self->{row} = 'none' }\n1;\n"), Some(InferredType::Unknown));
+}

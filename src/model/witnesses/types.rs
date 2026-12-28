@@ -225,11 +225,12 @@ pub enum WitnessAttachment {
     /// bincode variant-index stability.
     HeldSub(HeldSub),
     /// What the callable a stored row is made of writes to `slot` out of what
-    /// it is passed. A question of its own, so every read of the slot in the
-    /// body holds one name for it. Only the registry asks it, and no witness
-    /// is filed under it. Kept at the END for bincode variant-index
-    /// stability.
-    WrittenAsCalled { slot: Box<WitnessAttachment>, callable: SymbolId },
+    /// it is passed, or with `every` all it writes there: what an object the
+    /// body makes holds (`docs/adr/object-insides.md`). A question of its
+    /// own, so every read of the slot in the body holds one name for it. Only
+    /// the registry asks it, and no witness is filed under it. Kept at the
+    /// END for bincode variant-index stability.
+    WrittenAsCalled { slot: Box<WitnessAttachment>, callable: SymbolId, every: bool },
 }
 
 /// Which source text a file's facts were read from.
