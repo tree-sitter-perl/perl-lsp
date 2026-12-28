@@ -306,7 +306,8 @@ impl ModuleIndex {
     }
 
     /// When reads wait, ask for `name` and block until the resolver has
-    /// answered it at the current map generation; `true` once it has. A
+    /// answered it at the current map generation; `true` once it has. The
+    /// resolver lands it ahead of what no reader is blocked on. A
     /// name the map places nowhere, or one already answered, is not waited
     /// for, and no name is once the reader's time is up.
     ///
@@ -344,7 +345,7 @@ impl ModuleIndex {
         }
         crate::util::ghost_stats::count("demand.wait");
         crate::util::ghost_stats::timed("demand.waited", || {
-            self.core.ask([ask.clone()]);
+            self.core.queue.ask_and_wait(ask.clone());
             crate::model::witnesses::ResolutionSession::off_the_clock(|| {
                 self.wait_on_resolver(until, || self.read_may_resume(&ask, one_shot))
             })

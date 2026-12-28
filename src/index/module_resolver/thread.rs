@@ -6,7 +6,7 @@
 
 use super::*;
 use crate::build::dependency_map::Ask;
-use crate::index::module_index::{FrontDoor, Outcome};
+use crate::index::module_index::{Asks, FrontDoor, Outcome};
 
 /// The ONE resolver loop, server and headless alike. Mode differences are
 /// explicit `server` gates inside this body — the per-module resolve
@@ -199,7 +199,8 @@ pub(super) fn resolver_loop(core: Arc<IndexCore>, server: Option<ServerSession>)
             &readers,
             crate::index::cache_policy::PREPARE_AHEAD_STOCK,
         );
-        for ask in batch {
+        let mut batch = batch.into_iter().enumerate();
+        while let Some(ask) = prepared.next(&core, &map, &mut batch) {
             if core.asked.get(&ask).is_some_and(|e| e.0 == map_gen) {
                 continue;
             }
@@ -442,14 +443,14 @@ pub(super) fn drain_next_batch(queue: &ResolveQueue) -> Vec<Ask> {
     }
 }
 
-/// Take what is queued, or an empty batch when only a map flag is set or a
-/// reading is owed (the loop acts on either). Marks the queue busy
+/// Take what is read ahead: an empty batch when only waited-for asks are
+/// queued, a map flag is set or a reading is owed (the loop acts on each). Marks the queue busy
 /// under `pending`, so `wait_idle` never sees an empty queue with a batch in
 /// flight.
-fn take_batch(queue: &ResolveQueue, pending: &mut Vec<Ask>) -> Option<Vec<Ask>> {
+fn take_batch(queue: &ResolveQueue, pending: &mut Asks) -> Option<Vec<Ask>> {
     use std::sync::atomic::Ordering;
     let batch = if !pending.is_empty() {
-        Some(std::mem::take(pending))
+        Some(pending.take_batch())
     } else if queue.map_moved.load(Ordering::Acquire) || queue.map_inputs_moved.load(Ordering::Acquire) || queue.rereads.owed() {
         Some(Vec::new())
     } else {
