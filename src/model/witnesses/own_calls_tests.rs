@@ -62,8 +62,8 @@ fn a_method_that_calls_itself_on_its_receiver() {
         sub unwrapped { my ($self, $x) = @_; return $x unless ref $x; return $self->unwrapped($x->[0]); }\n\
         sub wraps { return T->wrapped('a') }\n\
         sub unwraps { return T->unwrapped([1]) }\n1;\n";
-    assert_eq!(returned(src, "wraps"), "Sequence<'a'|…, unknown…>");
-    assert_eq!(returned(src, "unwraps"), "Numeric|…");
+    assert_eq!(returned(src, "wraps"), "Sequence<'a'>");
+    assert_eq!(returned(src, "unwraps"), "Numeric");
     // From another file the inner call's argument, which is still being
     // solved, crosses as unknown (`arg_leaving`), and so does the answer.
     let other = "package U;\nsub wraps { return T->wrapped('a') }\n1;\n";

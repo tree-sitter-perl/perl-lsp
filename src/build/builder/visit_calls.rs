@@ -110,7 +110,8 @@ impl<'a> Builder<'a> {
             let access = self.determine_access(node);
             // A scalar READ anywhere but an element-access base hands the
             // reference to code that may mutate the referent (call arg,
-            // alias, invocant). An escape IS an unknown-key write:
+            // alias, invocant). A call that only asks (`ref $x`,
+            // `blessed $x`) keeps nothing of it. An escape IS an unknown-key write:
             // record it as an open-switching KeyWrite at the escape span,
             // and the mutation-extension pass widens the shape from that
             // point on — temporal, so reads BEFORE the first escape keep
@@ -137,6 +138,7 @@ impl<'a> Builder<'a> {
                 && text.starts_with('$')
                 && !crate::cst::is_element_access_base(self.syntax, node)
                 && !derefs_in_place
+                && !self.argument_of(node).is_some_and(|(call, ..)| self.only_asks(call))
             {
                 self.hand_on_scalar(text, super::extract::Handed::read(node));
             }
