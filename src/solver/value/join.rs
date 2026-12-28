@@ -702,6 +702,52 @@ impl Lengths {
     }
 }
 
+/// The most texts one test names. Each operator of a chain (`$m eq 'a' ||
+/// $m eq 'b' || …`) names those of the chain before it, so without an end N
+/// operators would name N²/2; past it each states its own side alone.
+const MOST_TEXTS: usize = 16;
+
+/// The texts a test of a string lets through: those of `said`, or, `others`,
+/// every one but those.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+pub struct Texts {
+    said: Vec<String>,
+    others: bool,
+}
+
+impl Texts {
+    /// `text` alone where the test holds, else every other one.
+    pub fn compared(text: impl Into<String>, equal: bool) -> Texts {
+        Texts { said: vec![text.into()], others: !equal }
+    }
+
+    pub fn admits(&self, text: &str) -> bool {
+        self.said.iter().any(|s| s == text) != self.others
+    }
+
+    /// Those either lets through; `None` where that is every text, which says
+    /// nothing, or more than `MOST_TEXTS` to name.
+    pub fn or(self, other: Texts) -> Option<Texts> {
+        let kept = |of: Vec<String>, keep: &dyn Fn(&str) -> bool| of.into_iter().filter(|s| keep(s)).collect::<Vec<_>>();
+        let either = match (self.others, other.others) {
+            (false, false) => {
+                let more = kept(other.said, &|s| !self.said.iter().any(|x| x == s));
+                Texts { said: self.said.into_iter().chain(more).collect(), others: false }
+            }
+            (true, _) => Texts { said: kept(self.said, &|s| !other.admits(s)), others: true },
+            (false, true) => Texts { said: kept(other.said, &|s| !self.admits(s)), others: true },
+        };
+        (either.said.len() <= MOST_TEXTS && !(either.others && either.said.is_empty())).then_some(either)
+    }
+
+    /// Those both let through; `None` where that is none, or more than
+    /// `MOST_TEXTS` to name.
+    pub fn and(self, other: Texts) -> Option<Texts> {
+        let not = |t: Texts| Texts { others: !t.others, ..t };
+        not(self).or(not(other)).map(not)
+    }
+}
+
 pub use crate::solver::graph::EntryGives;
 
 impl<K: Kinds> Value<K> {

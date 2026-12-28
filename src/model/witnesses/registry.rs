@@ -8669,7 +8669,7 @@ impl ReducerRegistry {
                     | WitnessPayload::Receives { .. }
                     | WitnessPayload::Parameter(_)
                     | WitnessPayload::Demanded(_)
-                    | WitnessPayload::Counted(_)
+                    | WitnessPayload::Tested(_)
                     | WitnessPayload::ScalarOf { .. }
                     | WitnessPayload::KeyedArm { .. }
                     | WitnessPayload::ArgWritten { .. }
@@ -8679,32 +8679,34 @@ impl ReducerRegistry {
         let mut dropped = vec![false; if gated { raw.len() } else { 0 }];
         // The calls each witness holds under, where this file does not say
         // how they end and the run holds what it does not say, and the tests
-        // of a list still being solved.
+        // of a value still being solved.
         let mut under: Vec<StandsUnder> = vec![StandsUnder::default(); if gated { raw.len() } else { 0 }];
         for (i, w) in raw.iter().enumerate().take_while(|_| gated) {
-            // What a count test guards is opened as any other payload is,
+            // What a test of a value guards is opened as any other payload is,
             // where the test lets it run.
-            let counted = match &w.payload {
-                WitnessPayload::Counted(c) => Some(c),
+            let tested = match &w.payload {
+                WitnessPayload::Tested(c) => Some(c),
                 _ => None,
             };
-            // What an object is is asked past both ways of a test: the length
-            // tested may be of a list the object holds, which no write fills
-            // until the object is known.
-            let runs = q.identity() || counted.is_none_or(|c| {
-                c.tests.iter().fold(true, |runs, (list, lengths)| {
-                    let test = if let WitnessAttachment::Expr(at) = list { at.start } else { w.span.start };
-                    let list_q = q.derive(list).at(Some(ReadPoint::position(test))).with_arity(ArgCount::NoCall).with_demand(None);
-                    // A list nothing types may be of any length.
+            let runs = q.identity() || tested.is_none_or(|c| {
+                // Every test is asked, also past one that fails: a loop's next
+                // round may ask what this one did not, and starts over for it.
+                c.tests.iter().fold(true, |runs, (value, holds)| {
+                    let test = if let WitnessAttachment::Expr(at) = value { at.start } else { w.span.start };
+                    let value_q = q.derive(value).at(Some(ReadPoint::position(test))).with_arity(ArgCount::NoCall).with_demand(None);
                     // An unknown call counts as the one value it is written as.
-                    let list_q = list_q.counted_as_written().unwrap_or(list_q);
-                    let ReducedValue::Type(list) = &*self.query_rec(bag, &list_q, state) else { return runs };
-                    match super::solver::engine::may_be_unsolved(list) {
+                    let value_q = match holds {
+                        super::Holds::Length(_) => value_q.counted_as_written().unwrap_or(value_q),
+                        super::Holds::Text(_) | super::Holds::Object(_) => value_q,
+                    };
+                    // A value nothing types may be any a test asks for.
+                    let ReducedValue::Type(value) = &*self.query_rec(bag, &value_q, state) else { return runs };
+                    match super::solver::engine::may_be_unsolved(value) {
                         true => {
-                            under[i].tests.push((list.clone(), *lengths));
+                            under[i].tests.push((value.clone(), holds.clone()));
                             runs
                         }
-                        false => runs && list.may_have_length(*lengths),
+                        false => runs && holds.may_hold(value),
                     }
                 })
             });
@@ -8713,7 +8715,7 @@ impl ReducerRegistry {
                 opened.push(None);
                 continue;
             }
-            let payload = match counted.map_or(&w.payload, |c| &c.arm) {
+            let payload = match tested.map_or(&w.payload, |c| &c.arm) {
                 WitnessPayload::Gated { gates, arm } => match (self.closed_gate(bag, q, state, gates), arm) {
                     (None, Some(a)) => {
                         under[i].calls = waits_of(bag, q, gates, EndsAsk::Ends);
@@ -8793,7 +8795,7 @@ impl ReducerRegistry {
                     continue;
                 }
                 stands => {
-                    opened.push(counted.map(|_| Witness { payload: stands.clone(), ..(*w).clone() }));
+                    opened.push(tested.map(|_| Witness { payload: stands.clone(), ..(*w).clone() }));
                     continue;
                 }
             };
@@ -13223,8 +13225,8 @@ struct Recurring<'w> {
 struct StandsUnder {
     /// The calls it holds under (`waits_of`).
     calls: Calls,
-    /// Lists still being solved, each with the lengths it holds for.
-    tests: Vec<(InferredType, crate::model::file_analysis::Lengths)>,
+    /// Values still being solved, each with what it must be.
+    tests: Vec<(InferredType, super::Holds)>,
 }
 
 impl StandsUnder {
@@ -13235,8 +13237,8 @@ impl StandsUnder {
     /// `value`, held under these: `None` is a value nothing types.
     fn held(self, value: Option<InferredType>) -> Option<InferredType> {
         use super::solver::engine::{mint_aux, AuxOp};
-        let tested = self.tests.into_iter().fold(value, |value, (list, lengths)| {
-            Some(mint_aux(list, AuxOp::When { holds: super::Holds::Length(lengths), value: value.unwrap_or(InferredType::Unknown) }))
+        let tested = self.tests.into_iter().fold(value, |value, (of, holds)| {
+            Some(mint_aux(of, AuxOp::When { holds, value: value.unwrap_or(InferredType::Unknown) }))
         });
         held_if(self.calls, Default::default(), tested)
     }

@@ -23,16 +23,16 @@ struct Condition<'t> {
 /// over them again.
 #[derive(Clone, Copy, Default)]
 pub(super) struct InForce<'t> {
-    counted: Option<CountedOutcome<'t>>,
+    tested: Option<TestedOutcome<'t>>,
     /// The demands every condition that tests the demand leaves.
     demands: Option<DemandSet>,
 }
 
-/// The innermost condition in force that counts a list, and how it came out:
-/// what runs there runs only where the lists have a length that outcome
+/// The innermost condition in force that tests a value, and how it came out:
+/// what runs there runs only where the values are such as that outcome
 /// leaves. The one around it is in force at the condition itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct CountedOutcome<'t> {
+pub(super) struct TestedOutcome<'t> {
     pub cond: Node<'t>,
     pub holds: bool,
 }
@@ -44,7 +44,7 @@ impl<'t> InForce<'t> {
             (Some(a), Some(b)) => Some(a.and(b)),
             (a, b) => a.or(b),
         };
-        InForce { counted: inner.counted.or(self.counted), demands }
+        InForce { tested: inner.tested.or(self.tested), demands }
     }
 }
 
@@ -358,33 +358,34 @@ impl<'a> Builder<'a> {
         out
     }
 
-    /// `cond` coming out as `holds`, where it counts a list.
-    pub(super) fn counted_outcome(&self, cond: Node<'a>, holds: bool) -> Option<CountedOutcome<'a>> {
-        (!super::arity::length_tests(cond, holds, self.source, |_, _| false).is_empty()).then_some(CountedOutcome { cond, holds })
+    /// `cond` coming out as `holds`, where it tests a value.
+    pub(super) fn tested_outcome(&self, cond: Node<'a>, holds: bool) -> Option<TestedOutcome<'a>> {
+        self.says(cond, holds).then_some(TestedOutcome { cond, holds })
     }
 
-    /// The innermost condition that counts a list in force at `node`.
-    pub(super) fn counted_at(&self, node: Node<'a>) -> Option<CountedOutcome<'a>> {
-        self.conditions_in_force(node).counted
+    /// The innermost condition that tests a value in force at `node`.
+    pub(super) fn tested_at(&self, node: Node<'a>) -> Option<TestedOutcome<'a>> {
+        self.conditions_in_force(node).tested
     }
 
     /// When a return arm written at `node` runs.
     pub(super) fn arm_runs(&self, node: Node<'a>) -> ArmRuns<'a> {
-        ArmRuns { counted: self.counted_at(node), runs: self.demands_at(node), reads: ScalarReads::Value }
+        ArmRuns { tested: self.tested_at(node), runs: self.demands_at(node), reads: ScalarReads::Value }
     }
 
     fn proves(&self, c: Condition<'a>) -> InForce<'a> {
-        InForce { counted: self.counted_outcome(c.cond, c.holds), demands: self.demands_where(c.cond, c.holds) }
+        InForce { tested: self.tested_outcome(c.cond, c.holds), demands: self.demands_where(c.cond, c.holds) }
     }
 
     /// The conditions that hold below `stmt` because it leaves on their other
-    /// outcome, outermost first: of an `if` whose block ends in a `return`,
+    /// outcome, outermost first: of an `if` whose block ends in a `return` or a `die`,
     /// its condition not holding, and so on down its `elsif`s as far as each
     /// block does.
     fn early_exits(&self, stmt: Node<'a>) -> Vec<Condition<'a>> {
+        let gone = |e: Node<'a>| crate::cst::handed_back(e).is_some() || self.builtin_ends_at(e).is_some();
         let leaves = |arm: Node<'a>| match arm.kind_of() {
-            Kind::Block => crate::cst::last_element(arm).and_then(|s| crate::cst::nth_element(s, 0)).is_some_and(|e| crate::cst::handed_back(e).is_some()),
-            _ => crate::cst::handed_back(arm).is_some(),
+            Kind::Block => crate::cst::last_element(arm).and_then(|s| crate::cst::nth_element(s, 0)).is_some_and(gone),
+            _ => gone(arm),
         };
         let mut next = match stmt.kind_of() {
             Kind::ExpressionStatement => crate::cst::nth_element(stmt, 0),
@@ -451,7 +452,7 @@ impl<'a> Builder<'a> {
     /// some demands or reads otherwise than as itself (`wantarray ? @rows :
     /// \@rows`, `eval { return $err if $bad; @rows }`); anything else is one.
     pub(super) fn ways_out(&self, expr: Node<'a>, runs: DemandSet) -> Vec<(Way<'a>, ArmRuns<'a>)> {
-        let at = |way: Way<'a>, runs| ArmRuns { counted: self.counted_at(way.node()), runs, reads: ScalarReads::Value };
+        let at = |way: Way<'a>, runs| ArmRuns { tested: self.tested_at(way.node()), runs, reads: ScalarReads::Value };
         let mut out = Vec::new();
         let mut apart = false;
         // A worklist, not recursion: choices nest as deep as the source.

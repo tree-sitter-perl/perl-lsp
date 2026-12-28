@@ -49,13 +49,13 @@ pub enum WitnessAttachment {
     /// Distinct from `Symbol(_)` so `SymbolReturnArmFold` claims by
     /// attachment shape, not source-tag exclusion.
     SymbolReturnArm(SymbolId),
-    /// The ways out of a sub that run only where a condition that counts a
-    /// list came out as `holds`: together one arm of the sub's, or of the set
-    /// under the condition around it (`docs/adr/return-expr.md` §Counts).
+    /// The ways out of a sub that run only where a condition that tests a
+    /// value came out as `holds`: together one arm of the sub's, or of the set
+    /// under the condition around it (`docs/adr/return-expr.md` §Tests).
     ReturnArmsUnder { sub: SymbolId, cond: Span, holds: bool },
-    /// `cond` coming out as `holds`: a value where the lists it counts let
+    /// `cond` coming out as `holds`: a value where the values it tests let
     /// it, `Never` where they do not, so that a longer condition names it
-    /// instead of repeating its tests (`docs/adr/return-expr.md` §Counts).
+    /// instead of repeating its tests (`docs/adr/return-expr.md` §Tests).
     Outcome { cond: Span, holds: bool },
     /// Per-arm collector for a ternary `$c ? A : B`, keyed by the
     /// conditional expression's span. Each arm pushes one
@@ -672,7 +672,7 @@ impl WitnessPayload {
         match self {
             WitnessPayload::Edge(to) => Some(to),
             WitnessPayload::Gated { arm: Some(arm), .. } => arm.arm_target(),
-            WitnessPayload::Counted(c) => c.arm.arm_target(),
+            WitnessPayload::Tested(c) => c.arm.arm_target(),
             _ => None,
         }
     }
@@ -737,7 +737,7 @@ impl WitnessPayload {
             WitnessPayload::Where { then, otherwise, .. } => then.is_windowed() || otherwise.as_ref().is_some_and(|a| a.is_windowed()),
             WitnessPayload::ArgWritten { arm, .. } | WitnessPayload::KeyedArm { arm, .. } => arm.is_windowed(),
             WitnessPayload::Demanded(d) => d.arm.is_windowed(),
-            WitnessPayload::Counted(c) => c.arm.is_windowed(),
+            WitnessPayload::Tested(c) => c.arm.is_windowed(),
             WitnessPayload::ScalarOf { .. } => true,
         }
     }
@@ -804,8 +804,8 @@ impl WitnessPayload {
                 arm.for_each_attachment_mut(f);
             }
             WitnessPayload::Demanded(d) => d.arm.for_each_attachment_mut(f),
-            WitnessPayload::Counted(c) => {
-                c.tests.iter_mut().for_each(|(list, _)| f(list));
+            WitnessPayload::Tested(c) => {
+                c.tests.iter_mut().for_each(|(value, _)| f(value));
                 c.arm.for_each_attachment_mut(f)
             }
             WitnessPayload::PassedIn(p) => {
@@ -856,7 +856,7 @@ impl WitnessPayload {
     pub fn written(&self) -> &WitnessPayload {
         match self {
             WitnessPayload::Demanded(d) => d.arm.written(),
-            WitnessPayload::Counted(c) => c.arm.written(),
+            WitnessPayload::Tested(c) => c.arm.written(),
             other => other,
         }
     }
@@ -893,7 +893,7 @@ impl WitnessPayload {
                 }
                 d.arm.for_each_span_mut(f)
             }
-            WitnessPayload::Counted(c) => c.arm.for_each_span_mut(f),
+            WitnessPayload::Tested(c) => c.arm.for_each_span_mut(f),
             WitnessPayload::ScalarOf { reads: ScalarReads::Of(s), .. } => f(s),
             WitnessPayload::ScalarOf { .. } => {}
             WitnessPayload::PassedIn(p) => p.place.as_one.iter_mut().for_each(|c| f(&mut c.span)),
@@ -1273,22 +1273,22 @@ pub enum WitnessPayload {
     /// `held` as it stood when it was blessed. Kept at the END for bincode
     /// variant-index stability (`docs/adr/object-insides.md`).
     Blessed { held: WitnessAttachment, class: Box<WitnessPayload> },
-    /// An arm that runs only where the lists its tests count have a length
-    /// they let through (`docs/adr/return-expr.md` §Counts). Read against
-    /// each list as it stands at its test; one still being solved decides
-    /// in the solver (`AuxOp::When`). Kept at the END for bincode
+    /// An arm that runs only where the values its tests read are such as they
+    /// let through (`docs/adr/return-expr.md` §Tests). Each is read as it
+    /// stands at its test; one still being solved decides in the solver
+    /// (`AuxOp::When`). Kept at the END for bincode
     /// variant-index stability.
-    Counted(Box<CountedArm>),
+    Tested(Box<TestedArm>),
 }
 
-/// A list a test counts, and the lengths one outcome of the test leaves it.
-pub type LengthTest = (WitnessAttachment, crate::model::file_analysis::Lengths);
+/// A value a condition tests, and what one outcome of the test leaves it.
+pub type ValueTest = (WitnessAttachment, Holds);
 
-/// A `WitnessPayload::Counted` arm.
+/// A `WitnessPayload::Tested` arm.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct CountedArm {
+pub struct TestedArm {
     /// Every test the arm runs under.
-    pub tests: Vec<LengthTest>,
+    pub tests: Vec<ValueTest>,
     pub arm: WitnessPayload,
 }
 
@@ -1299,6 +1299,8 @@ pub enum Holds {
     Object(String),
     /// It may be a list of a length these let through.
     Length(crate::model::file_analysis::Lengths),
+    /// Read as a string, it may be a text these let through.
+    Text(crate::model::file_analysis::Texts),
 }
 
 impl Holds {
@@ -1307,6 +1309,7 @@ impl Holds {
         match self {
             Holds::Object(class) => Guard::Object(class.clone()),
             Holds::Length(lengths) => Guard::Length(*lengths),
+            Holds::Text(texts) => Guard::Text(texts.clone()),
         }
     }
 
@@ -1315,6 +1318,7 @@ impl Holds {
         match self {
             Holds::Object(class) => t.receiver_arms().iter().any(|arm| arm.class_name() == Some(class)),
             Holds::Length(lengths) => t.may_have_length(*lengths),
+            Holds::Text(texts) => t.may_be_text(texts),
         }
     }
 }

@@ -144,7 +144,7 @@ pub enum AuxOp {
     /// `value` where the base may be as `holds` says, nothing where it can't:
     /// a slot write whose object the solver holds by name, read as the slot
     /// of a class, or an arm a test of a list's length guards
-    /// (`WitnessPayload::Counted`).
+    /// (`WitnessPayload::Tested`).
     When { holds: crate::model::witnesses::Holds, value: InferredType },
     /// An object of the base's class, with what its constructor put in it:
     /// what each class the base may be makes of that (`BlessedAs::cases`).

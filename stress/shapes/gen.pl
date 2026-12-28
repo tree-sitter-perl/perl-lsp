@@ -168,6 +168,20 @@ for my $n (200, 800) {
     emit("SameUse$n", $each->(sub { "package K$_[0]; use List::Util qw(max); sub f$_[0] { max(1, 2) }\n" }));
 }
 
+# A sub with N ways out, each for one text, written four ways, and the same
+# few calls of each: a call reads the tests above the way its text takes.
+for my $n (40, 320) {
+    my $each = sub { my ($join, $item) = @_; join $join, map { $item->($_) } 1 .. $n };
+    emit("SaidTexts$n", "sub leaves { my (\$m) = \@_;\n" . $each->('', sub { "    return { k$_[0] => 1 } if \$m eq 'k$_[0]';\n" }) . "    return 0 }\n"
+        . "sub sets { my (\$m) = \@_; my \$y;\n    if (\$m eq 'k0') { \$y = 0 }\n" . $each->('', sub { "    elsif (\$m eq 'k$_[0]') { \$y = [$_[0]] }\n" }) . "    return \$y }\n"
+        . "sub picks { my (\$m) = \@_; return \$m eq 'k0' ? 0\n" . $each->('', sub { "    : \$m eq 'k$_[0]' ? [$_[0]]\n" }) . "    : \$m }\n"
+        . "sub any { my (\$m) = \@_; return 1 if \$m eq 'k0'" . $each->('', sub { " || \$m eq 'k$_[0]'" }) . "; return [] }\n"
+        . join('', map { my $f = $_; map { "sub ${f}_$_ { my \$r = $f('$_'); return \$r->{x} }\n" } 'k0', 'k20', 'none' } qw(leaves sets picks any)));
+    # What `ref` gives is another value at each test.
+    emit("SaidKinds$n", "sub kinds { my (\$m) = \@_;\n" . $each->('', sub { "    return { k$_[0] => 1 } if ref \$m eq 'K$_[0]';\n" }) . "    return 0 }\n"
+        . join('', map { "sub kinds_$_ { my \$r = kinds('k$_'); return \$r->{x} }\n" } 0, 20));
+}
+
 # One list or one chain N long, of each kind a language has: which of its
 # siblings a node is, what encloses it and which statements a block holds are
 # the syntax tree's to answer without reading the list again. `tree.` counts

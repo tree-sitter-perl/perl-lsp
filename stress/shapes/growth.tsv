@@ -178,3 +178,6 @@ PassedKeys	--check	work.bytes
 MethodKeys	--check	work.steps
 MethodKeys	--check	work.bytes
 FieldReads	--check	work.steps
+SaidTexts	--check	work.steps
+SaidTexts	--check	hop.
+SaidKinds	--check	work.steps

@@ -39,7 +39,7 @@ fn an_arm_holding_a_leave_is_no_arm_of_the_join() {
         gates: Vec::new(),
         bodies: Vec::new(),
         returns: Vec::new(),
-        raises: Vec::new(), counted: Default::default(),
+        raises: Vec::new(), tested: Default::default(),
     };
     let plan = JoinPlan::new(&view);
     assert!(plan.drops_a_path(&view.constructs[0]));
@@ -64,7 +64,7 @@ fn a_nested_branch_leaves_its_arm_only_when_every_way_leaves() {
         gates: Vec::new(),
         bodies: Vec::new(),
         returns: Vec::new(),
-        raises: Vec::new(), counted: Default::default(),
+        raises: Vec::new(), tested: Default::default(),
     };
     let one = mk(vec![Leave { span: sp((0, 22), (0, 28)), kind: LeaveKind::Return, target: LeaveTarget::Nearest }]);
     let plan = JoinPlan::new(&one);
@@ -105,7 +105,7 @@ fn a_jump_leaves_the_construct_it_can_leave() {
         gates: Vec::new(),
         bodies: Vec::new(),
         returns: Vec::new(),
-        raises: Vec::new(), counted: Default::default(),
+        raises: Vec::new(), tested: Default::default(),
     };
     let plan = JoinPlan::new(&view);
     let c = &view.constructs[0];
@@ -128,7 +128,7 @@ fn a_named_or_counted_jump_leaves_the_loop_it_names() {
         gates: Vec::new(),
         bodies: Vec::new(),
         returns: Vec::new(),
-        raises: Vec::new(), counted: Default::default(),
+        raises: Vec::new(), tested: Default::default(),
     };
     let plan = JoinPlan::new(&view);
     let exits = joined(&plan, &view.constructs[0], JoinRole::Exit);
@@ -155,7 +155,7 @@ fn a_write_past_the_branch_that_ends_a_body_ends_the_pass() {
         gates: Vec::new(),
         bodies: Vec::new(),
         returns: Vec::new(),
-        raises: Vec::new(), counted: Default::default(),
+        raises: Vec::new(), tested: Default::default(),
     };
     let head = |v: &ControlView, tokens: Span| {
         let plan = JoinPlan::new(v);
@@ -197,7 +197,7 @@ fn a_join_names_the_ways_of_the_test_before_it() {
             gates: Vec::new(),
             bodies: Vec::new(),
             returns: Vec::new(),
-            raises: Vec::new(), counted: Default::default(),
+            raises: Vec::new(), tested: Default::default(),
         };
         let plan = JoinPlan::new(&view);
         let whole = view.constructs.last().expect("two terms or more");
@@ -225,7 +225,7 @@ fn the_rungs_that_never_touch_a_place_are_one_path() {
             }
         })
         .collect();
-    let view = ControlView { constructs, landings: Vec::new(), labels: Vec::new(), leaves: Vec::new(), gates: Vec::new(), bodies: Vec::new(), returns: Vec::new(), raises: Vec::new(), counted: Default::default() };
+    let view = ControlView { constructs, landings: Vec::new(), labels: Vec::new(), leaves: Vec::new(), gates: Vec::new(), bodies: Vec::new(), returns: Vec::new(), raises: Vec::new(), tested: Default::default() };
     let plan = JoinPlan::new(&view);
     let tokens = sp((5, 2), (5, 4));
     let at = WrittenAt::from(vec![Written { at: tokens.end, tokens, opens: false, escapes: false }]);
@@ -252,7 +252,7 @@ fn the_calls_of_an_arm_are_one_gate() {
         gates: vec![f, g],
         bodies: Vec::new(),
         returns: Vec::new(),
-        raises: Vec::new(), counted: Default::default(),
+        raises: Vec::new(), tested: Default::default(),
     };
     let plan = JoinPlan::new(&view);
     let gates: Vec<_> = after(&plan, &view.constructs[0]).into_iter().filter(|p| p.arm == Some(body)).map(|p| p.gates).collect();
@@ -275,7 +275,7 @@ fn a_loops_jumps_are_told_apart_only_where_the_place_changes() {
         gates: Vec::new(),
         bodies: Vec::new(),
         returns: Vec::new(),
-        raises: Vec::new(), counted: Default::default(),
+        raises: Vec::new(), tested: Default::default(),
     };
     let plan = JoinPlan::new(&view);
     let joins = plan.loop_joins(&view.constructs[0], None, Writes::NONE, Pass::Carries);
@@ -307,7 +307,7 @@ fn an_escape_is_read_past_the_branch_it_is_in_from_any_depth() {
         gates: Vec::new(),
         bodies: Vec::new(),
         returns: Vec::new(),
-        raises: Vec::new(), counted: Default::default(),
+        raises: Vec::new(), tested: Default::default(),
     };
     let plan = JoinPlan::new(&view);
     let escape = sp((2, 15), (2, 17));
