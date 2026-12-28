@@ -149,6 +149,82 @@ open (Math::BigInt 5.40: 14.5M steps for one `new`, 48K so held).
   value, is proved (formalisms `Solver/Leaving.lean`: `leave_exact`,
   `leave_both`, `more_same`).
 
+### Calls asked by value
+
+A system is filled one call at a time: a call is dispatched on what its
+receiver is, and its answer becomes the case of that receiver. What it passes
+may still be an unknown of the system. Passed by name, the answer is a term
+over that name, and a circle of methods that hands an argument on brings a
+new name with each way round it. So the work follows the ways through the
+circle, not its methods: eight methods that each call two others took 9.5M
+steps, and each method more nearly doubled it.
+
+So a call goes by name two steps, no further (`STEPS_BY_NAME`): one met in the
+body of a call asked by name, itself met in the body of one asked by name, is
+held back (`registry/by_value.rs`). Once nothing else can be filled, the fill solves the system with the cases in hand, asks each
+held call for the values its arguments have there, files the answers, and
+goes on until no call is asked anything new. An argument the solve gives no
+value waits, then is `never` (`sub f { f($x) }` passes one). Where the system
+can't be solved, its calls all go by name.
+
+- **The order is free.** Each value asked for is at or below the solution's,
+  and the last ones asked are the solution's own, so the answer is the one
+  that walking every way gives (formalisms `Solver/Climb.lean`,
+  `climb_within` and `climb_covers`), whichever calls go by name
+  (`Solver/Mixed.lean`, `mixed_within`). Two exceptions are wider, never
+  narrower: an argument past `MOST_NESTED`, folded by value and not by name,
+  and a call answered by one whose arguments are strictly wider than its own
+  (`taken_in_wide`). An argument with no value yet is asked
+  as `never`, not as unknown: unknown is above the solution and stays in the
+  answer (`guess_wrong`).
+- **A wider argument's answer takes the place of the one before.** Joined, an
+  early half-solved argument would show in the answer wherever a value was cut
+  on the way (`history_wrong`; without a cut joining adds nothing,
+  `climb_harmless`). After
+  `MOST_REPLACED` they are joined, so an argument that goes back and forth
+  still settles, on a wider answer.
+- **The calls a body itself makes go by name.** By name a call is asked once,
+  whatever its argument grows to; by value once for each step. Asked by value
+  alone, Math::BigInt's `objectify` was asked with over 200 half-solved
+  arguments and the file took seven times the steps, and a method with a line
+  `$h->{k} = { a1 => $self->slot($h, 1) }` for each of 32 keys never ended.
+  There are as many such calls as the source has, so they bring no new ways.
+  Which calls these are is read off the call, never counted: with a count of
+  calls over a run, a type would turn on what was asked before it.
+- **Two steps, not one or three.** With one, Math/BigInt.pm took 39M steps for
+  9M: each held call kept what reaches it open, so the file's methods became
+  one system of 41,000 unknowns, where they close as systems of at most
+  10,000. With three, eight methods that hand an argument on took 6.6M steps
+  for 1.1M, and sixteen did not end.
+- **A call that comes back round is held only where nothing takes it in.** A
+  round call already asked, or the call it comes back to, answers it where
+  its arguments take in what this one passes (`QueryState::round_taking_in`):
+  a method that calls itself on a line for each of N keys asks one. Any other
+  would be a round call more, with a name for each argument.
+- **Each solve takes only what is still to be read**: the equations reached
+  from the arguments of the calls not read yet, or whose arguments read
+  something written since (`engine::Changes`). Alone they give what the whole
+  system gives them. Solving the whole each time cost bigint.pm, whose circle
+  is 14,000 unknowns, ten seconds of twenty-five.
+- **A system that reads an equation not of it goes by name**, all of it
+  (`engine::whole_system`): it can't be solved, whatever is asked.
+- **An argument is told `MOST_NESTED` containers deep** (`solver::value::nested`).
+  `Net::Ping->new($host)` calls `new({ host => $host })`, and `sub m { m([$_[0]]) }`
+  wraps once more each call, so by value there is always a new question. Past
+  the depth, a place is the way to it cut at the depth and its last step, and
+  holds what any value at such a place does: a recursive type, wider than
+  what was passed. Everything wider passed gives something wider told
+  (formalisms `Solver/Routed.lean`), which holds only if a type already
+  recursive is told the same way (`exempt_wrong`) and hashes that meet at one
+  place are one hash, a key one of them lacks being perhaps missing. An
+  unknown value just past the depth counts as too deep: what it was cut from
+  may have gone on.
+- **A held call is open to every reader but the fill that holds it**
+  (`engine::Fill`): an answer that reaches one is not closed on it, and is
+  read again when the call has its answer. What waits for a held call is told
+  as open too while the fill asks (`Fill::tells_waiting`); each question
+  walking the open circle again was two thirds of BigFloat's work.
+
 ### The surface keeps the same form
 
 Two builds of a file are compared by what they answer: for every key another
