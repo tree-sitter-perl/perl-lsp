@@ -430,22 +430,32 @@ fn a_ref_tag_of_anything_is_a_string() {
     assert_eq!(given, Some(serde_json::to_value(&spelled).unwrap()));
 }
 
-/// Two `ref` strings of one place joined say what the string of the joined
-/// value does, whichever comes first, and never less than either.
+/// Two `ref` strings of one place are one string: the classes of both, `''`
+/// adding nothing to a class (`undef` gives it), and any other text leaving
+/// the class open. Each says more than either of the two did.
 #[test]
-fn two_ref_tags_of_one_place_join_into_the_tag_of_the_joined_value() {
+fn two_ref_tags_of_one_place_are_one_string() {
     use crate::model::file_analysis::{InferredType as T, ListForm, RefTagFn, SharedKeys, Span, Unordered};
     let at = tree_sitter::Point::new(3, 4);
     let site = crate::model::witnesses::HeldSite::new(crate::model::witnesses::SourceMark::of(b""), Span { start: at, end: at });
     let tag = |t: &T| t.ref_tag(RefTagFn::Ref, site, None, &Unordered);
     let class = |c: &str| T::ClassName(c.into());
-    let values = [T::Undef, T::HashRef, T::HashWithKeys { keys: SharedKeys::in_order(vec![]), rest: None, form: ListForm::Ref }, class("A"), class("B"), T::Open(Box::new(class("A")))];
-    for a in &values {
-        for b in &values {
-            let whole = tag(&crate::model::file_analysis::join(a, b, &Unordered));
-            let joined = tag(a).tags_joined(&tag(b)).expect("one place");
-            assert_eq!(joined, whole, "{a:?} and {b:?}");
-            assert!(tag(a) == joined || tag(a).tag_rank() < joined.tag_rank(), "{a:?} to {joined:?}");
+    let a_or_more = T::Open(Box::new(class("A")));
+    let unblessed = T::HashWithKeys { keys: SharedKeys::in_order(vec![]), rest: None, form: ListForm::Ref };
+    for (one, two, names) in [
+        (T::Undef, class("A"), Some(class("A"))),
+        (unblessed.clone(), class("A"), Some(a_or_more.clone())),
+        (T::HashRef, class("A"), Some(a_or_more)),
+        (T::Undef, T::HashRef, None),
+        (unblessed, T::HashRef, None),
+    ] {
+        for (a, b) in [(tag(&one), tag(&two)), (tag(&two), tag(&one))] {
+            let joined = a.tags_joined(&b).expect("one place");
+            let T::RefTagOf { names: said, .. } = &joined else { panic!("{joined:?}") };
+            assert_eq!(said.as_deref(), names.as_ref(), "{one:?} and {two:?}");
+            for part in [a, b] {
+                assert!(part == joined || part.tag_rank() < joined.tag_rank(), "{part:?} to {joined:?}");
+            }
         }
     }
 }
