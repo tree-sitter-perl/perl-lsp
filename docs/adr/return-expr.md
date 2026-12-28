@@ -339,7 +339,9 @@ states, exactly as before.
   - One rule, asked in two places: a call met on the path
     (`ReducerRegistry::answer_round`), and a call the solver dispatches once
     its receiver is known (`QueryState::dispatch_round`), which has left the
-    path and finds the call it is in by the names set aside under it.
+    path and finds the call it is in by the names set aside under it. One
+    that passes an unknown is asked for what it comes to instead
+    (`stored-equations.md` §Calls asked by value).
   - Two calls read the top whole: one that counts its places otherwise than
     the round call does (`f(@_, 1)` has no last count), and one inside a
     round call whose arguments a question of the body has already closed. The

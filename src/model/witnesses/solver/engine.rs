@@ -314,6 +314,11 @@ pub enum SendHome {
 }
 
 impl SendCall {
+    /// Whether it passes a value still being solved.
+    pub fn passes_unsolved(&self) -> bool {
+        self.args.iter().any(|a| a.names_a_pass())
+    }
+
     /// Are `args` every value the call passes, each in its place?
     pub fn whole(&self) -> bool {
         self.passes == crate::model::witnesses::ArgCount::Exactly(self.args.len() as u32)
@@ -617,7 +622,7 @@ thread_local! {
     /// unknowns of a system the solver will take. A query's frame names are
     /// its own (`QueryState::name_pass`), so they never reach another
     /// query's table.
-    static FRAMES_OPEN: std::cell::RefCell<HashSet<u32>> = Default::default();
+    static FRAMES_OPEN: std::cell::RefCell<FramesOpen> = Default::default();
     static CLOSED: std::cell::RefCell<ClosedNames> = Default::default();
     static WRITTEN: std::cell::RefCell<Written> = Default::default();
     /// The stored rows now being read, outermost first (`RowReading`).
@@ -703,7 +708,7 @@ struct Tables {
     reread: HashSet<u32>,
     retest: std::collections::BTreeSet<u32>,
     ready: std::collections::BTreeSet<u32>,
-    frames: HashSet<u32>,
+    frames: FramesOpen,
     closed: ClosedNames,
     written: Written,
     reading: Reading,
@@ -1193,9 +1198,10 @@ impl HeldNow {
 /// What a row that holds `k` holds through it: nothing where `k` was asked
 /// beneath a frame, whose system then holds all of it open. The arguments of
 /// a round call hold those of the one before, and each row read for one would
-/// take in every round call before it.
+/// take in every round call before it. Nor where a fill leaves `k` for later:
+/// its system is open as long as the question that reads the row.
 fn reached_by_rows_through(k: u32, reached: &mut Vec<(u32, Option<u32>)>) {
-    if !waits_beneath(k) {
+    if !waits_beneath(k) && !is_left(k) {
         with_names(k, |ns| reached.extend(ns.iter().map(|n| (*n, Some(k)))));
     }
 }
@@ -1206,7 +1212,7 @@ fn waits_beneath(k: u32) -> bool {
 }
 
 /// Whether the term of a row being read names `k`.
-fn held_by_a_term(k: u32) -> bool {
+pub fn held_by_a_term(k: u32) -> bool {
     READING.with(|r| r.borrow().holding.contains_key(&k))
 }
 
@@ -1367,12 +1373,150 @@ impl Drop for Scope {
     }
 }
 
+/// What is open: the frames a query chases and the calls it dispatches, and
+/// what each fill leaves for its own next solve.
+#[derive(Default)]
+struct FramesOpen {
+    frames: HashSet<u32>,
+    /// The unknowns a fill leaves for later, by the fill. Open to every other
+    /// reader, and a plain unknown to the fill itself.
+    left: HashMap<u32, u32>,
+    /// The fill reading the tables; 0 while it asks a question, whose frames
+    /// are other readers.
+    reading: u32,
+    fills: u32,
+}
+
+impl FramesOpen {
+    fn open(&self, name: u32) -> bool {
+        self.frames.contains(&name) || self.left.get(&name).is_some_and(|fill| *fill != self.reading)
+    }
+}
+
+/// One fill of a system's calls (`QueryState::fill_sends`), and what it
+/// leaves for later; let go when it ends, however it ends.
+pub struct Fill {
+    id: u32,
+    before: u32,
+    held: Vec<u32>,
+}
+
+/// While a fill asks a question, its tables are read by others.
+pub struct FillAsks {
+    fill: u32,
+}
+
+/// What waits for a call a fill holds back, open as long as the call: told
+/// while questions of the system are asked, one that comes to it need not
+/// walk on to the call. Each question would walk the whole open system.
+pub struct Waiting {
+    names: Vec<u32>,
+}
+
+impl Fill {
+    pub fn begin() -> Fill {
+        FRAMES_OPEN.with(|f| {
+            let f = &mut *f.borrow_mut();
+            f.fills += 1;
+            Fill { id: f.fills, before: std::mem::replace(&mut f.reading, f.fills), held: Vec::new() }
+        })
+    }
+
+    /// Leave the call `name` for this fill to ask once its arguments have a
+    /// value.
+    pub fn holds_back(&mut self, name: u32) {
+        if FRAMES_OPEN.with(|f| f.borrow_mut().left.insert(name, self.id)).is_none() {
+            self.held.push(name);
+        }
+    }
+
+    /// Hand back the calls held that `keep` says are no longer this fill's.
+    pub fn keeps(&mut self, keep: impl Fn(u32) -> bool) {
+        self.held.retain(|n| keep(*n) || { let_be(*n); false });
+    }
+
+    /// Hold no call back any more.
+    pub fn holds_none(&mut self) {
+        self.held.drain(..).for_each(let_be);
+    }
+
+    /// The calls held back may have new readers: what holds them is looked at
+    /// again.
+    pub fn read_again(&self) {
+        self.held.iter().for_each(|n| retest(*n));
+    }
+
+    /// Ask a question, until what this gives is dropped.
+    pub fn asks(&self) -> FillAsks {
+        FRAMES_OPEN.with(|f| f.borrow_mut().reading = 0);
+        FillAsks { fill: self.id }
+    }
+
+    /// Tell what of the system `inside`, of the frame `name`, waits for that
+    /// frame or for a call held back.
+    pub fn tells_waiting(&self, name: u32, inside: &HashSet<u32>) -> Waiting {
+        let mut stack: Vec<u32> = self.held.iter().copied().chain([name]).collect();
+        let mut seen: HashSet<u32> = stack.iter().copied().collect();
+        let mut names = Vec::new();
+        let mut above = Vec::new();
+        while let Some(n) = stack.pop() {
+            above.clear();
+            holders_of(n, &mut above);
+            for k in above.drain(..).filter(|k| inside.contains(k)) {
+                if seen.insert(k) {
+                    stack.push(k);
+                    names.push(k);
+                }
+            }
+        }
+        FRAMES_OPEN.with(|f| {
+            let left = &mut f.borrow_mut().left;
+            names.retain(|k| !left.contains_key(k));
+            left.extend(names.iter().map(|k| (*k, self.id)));
+        });
+        Waiting { names }
+    }
+}
+
+impl Drop for FillAsks {
+    fn drop(&mut self) {
+        FRAMES_OPEN.with(|f| f.borrow_mut().reading = self.fill);
+    }
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        FRAMES_OPEN.with(|f| {
+            let left = &mut f.borrow_mut().left;
+            self.names.iter().for_each(|k| { left.remove(k); });
+        });
+    }
+}
+
+impl Drop for Fill {
+    fn drop(&mut self) {
+        FRAMES_OPEN.with(|f| f.borrow_mut().reading = self.before);
+        self.holds_none();
+    }
+}
+
+/// The call `name` is held back no more.
+fn let_be(name: u32) {
+    FRAMES_OPEN.with(|f| f.borrow_mut().left.remove(&name));
+    retest(name);
+}
+
+/// Whether a fill leaves `k` for later.
+fn is_left(k: u32) -> bool {
+    FRAMES_OPEN.with(|f| f.borrow().left.contains_key(&k))
+}
+
 pub fn frame_opens(name: u32) {
-    FRAMES_OPEN.with(|f| f.borrow_mut().insert(name));
+    FRAMES_OPEN.with(|f| f.borrow_mut().frames.insert(name));
 }
 
 pub fn frame_closes(name: u32) {
-    FRAMES_OPEN.with(|f| f.borrow_mut().remove(&name));
+    FRAMES_OPEN.with(|f| f.borrow_mut().frames.remove(&name));
     // A call dispatched is an unknown still: what holds it waits for it no more.
     if is_aux(name) {
         retest(name);
@@ -1400,7 +1544,7 @@ pub fn foreign_kind(name: u32) -> &'static str {
     if is_deferred(name) {
         return "deferred";
     }
-    match OUTER.with(|o| o.borrow().iter().any(|t| t.frames.contains(&name))) {
+    match OUTER.with(|o| o.borrow().iter().any(|t| t.frames.open(name))) {
         true => "outer_query",
         false => "closed",
     }
@@ -1409,7 +1553,7 @@ pub fn foreign_kind(name: u32) -> &'static str {
 /// Whether `name` is a frame the innermost query is chasing, or a call it is
 /// dispatching.
 pub fn frame_open(name: u32) -> bool {
-    FRAMES_OPEN.with(|f| f.borrow().contains(&name))
+    FRAMES_OPEN.with(|f| f.borrow().open(name))
 }
 
 /// Set the frame `name`'s equation aside until the system of a frame open
@@ -2130,16 +2274,63 @@ fn unsettled_reached(t: &InferredType) -> Vec<u32> {
 /// `names`: what each frame of the system is the value of, where the
 /// engine knows (a recursion the solve closes is named by it).
 pub fn solve_frame(name: u32, body: &InferredType, order: &dyn TypeOrder, untyped: Untyped, names: &dyn Fn(u32) -> Option<DefName>) -> Result<(Option<InferredType>, Vec<(u32, Option<InferredType>)>), Unspelled> {
-    let inside = system(name, body);
+    let mut out = solve_with(Some((name, body)), &system(name, body), order, untyped, names)?;
+    let (_, frame) = out.remove(0);
+    Ok((frame, out))
+}
+
+/// Solve the unknowns `inside` as one system, with the frame `closing` first
+/// where they read it.
+fn solve_with(closing: Option<(u32, &InferredType)>, inside: &[u32], order: &dyn TypeOrder, untyped: Untyped, names: &dyn Fn(u32) -> Option<DefName>) -> Result<Vec<(u32, Option<InferredType>)>, Unspelled> {
     let auxes: Vec<(u32, Aux)> = AUX.with(|a| inside.iter().filter_map(|k| a.borrow().get(k).map(|x| (*k, x.clone()))).collect());
     let frames: Vec<(u32, InferredType)> = DEFERRED.with(|d| inside.iter().filter_map(|k| d.borrow().get(k).map(|b| (*k, b.clone()))).collect());
-    let mut eqs = vec![Equation { name, term: EqTerm::Body(body) }];
+    let mut eqs: Vec<Equation> = closing.iter().map(|(name, body)| Equation { name: *name, term: EqTerm::Body(body) }).collect();
     eqs.extend(frames.iter().map(|(k, b)| Equation { name: *k, term: EqTerm::Body(b) }));
     eqs.extend(auxes.iter().map(|(k, a)| Equation { name: *k, term: EqTerm::Aux(a) }));
-    let out = solve_frames_named(&eqs, order, untyped, names)?;
-    let mut it = out.into_iter();
-    let (_, frame) = it.next().expect("the frame's own equation");
-    Ok((frame, it.collect()))
+    solve_frames_named(&eqs, order, untyped, names)
+}
+
+/// What each unknown `terms` reach comes to in the system of the frame
+/// `name`, whose body is `body`: the equations they reach, solved alone, give
+/// what the whole system gives them.
+pub fn solve_reached(terms: &[InferredType], name: u32, body: &InferredType, order: &dyn TypeOrder, untyped: Untyped) -> Result<Vec<(u32, Option<InferredType>)>, Unspelled> {
+    let mut inside: HashSet<u32> = HashSet::default();
+    let mut read = false;
+    let mut stack: Vec<u32> = terms.iter().flat_map(|t| t.passes_named()).collect();
+    while let Some(n) = stack.pop() {
+        if n == name && !read {
+            read = true;
+            stack.extend(body.passes_named());
+        }
+        if is_unknown(n) && !is_standing(n) && inside.insert(n) {
+            with_names(n, |names| stack.extend_from_slice(names));
+        }
+    }
+    let mut inside: Vec<u32> = inside.into_iter().collect();
+    inside.sort_unstable();
+    solve_with(read.then_some((name, body)), &inside, order, untyped, &|_| None)
+}
+
+/// The unknowns of the system of the frame `name`; `None` where one reads an
+/// unknown whose equation is not of it, so that it can't be solved
+/// (`Unspelled::Foreign`).
+pub fn whole_system(name: u32, body: &InferredType) -> Option<HashSet<u32>> {
+    let inside: HashSet<u32> = system(name, body).into_iter().collect();
+    let lacks = |k: &u32| with_names(*k, |names| names.iter().any(|n| *n != name && is_aux(*n) && !inside.contains(n)));
+    (!inside.iter().any(lacks)).then_some(inside)
+}
+
+/// The unknowns of `inside` that read one of `changed`, however far down.
+pub fn readers_of(changed: &[u32], inside: &HashSet<u32>) -> HashSet<u32> {
+    let mut seen: HashSet<u32> = changed.iter().copied().collect();
+    let mut stack = changed.to_vec();
+    let mut above = Vec::new();
+    while let Some(n) = stack.pop() {
+        above.clear();
+        holders_of(n, &mut above);
+        stack.extend(above.iter().filter(|k| inside.contains(k) && seen.insert(**k)));
+    }
+    seen
 }
 
 /// Whether `a` is a question no index has answered yet.
@@ -2298,6 +2489,24 @@ impl Follows {
             let w = &mut *w.borrow_mut();
             w.followers += 1;
             Follows(w.names.len())
+        })
+    }
+}
+
+/// The equations written since they were last asked for.
+pub struct Changes(Follows);
+
+impl Changes {
+    pub fn from_now() -> Self {
+        Changes(Follows::from_now())
+    }
+
+    pub fn take(&mut self) -> Vec<u32> {
+        WRITTEN.with(|w| {
+            let w = w.borrow();
+            let written = w.names[self.0 .0..].to_vec();
+            self.0 .0 = w.names.len();
+            written
         })
     }
 }
