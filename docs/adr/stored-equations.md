@@ -132,6 +132,22 @@ open (Math::BigInt 5.40: 14.5M steps for one `new`, 48K so held).
 - A written or guarded value is asked only once its base is closed and keeps it
   (`OpenAbove::wanted`): a write to a key of a blessed object leaves nothing in
   its type, and those were most of the 36,000 unknowns of BigFloat's `round`.
+- Every operation closes once what it is given is closed: `answer_row` lists
+  them all, and only a call or a question with an open argument, or a slot with
+  an open write, waits. One that never closes keeps all that reads it open, and
+  each reader solves the lot again: with a `Relay` left waiting, 16 methods that
+  all call each other cost 7.4M steps, and 137K without. A slot's writes are
+  solved as a system of their own, never laid once in order, which is too
+  narrow. That closing an operation early gives the system's own value is
+  proved (formalisms `Solver/Alone.lean`: `alone_least`, `alone_rest`,
+  `one_pass_wrong`, `half_known_wrong`).
+- What the rows being read hold open is one set, brought up to date by what was
+  written since (`rows_hold_now`), and read by every system that closes.
+- A call whose answer waits for another system's name leaves with all that
+  reads it (`Filling::leave_out`), and the system is read whole once a round.
+  That this is the system read afresh, but for extra names that change no
+  value, is proved (formalisms `Solver/Leaving.lean`: `leave_exact`,
+  `leave_both`, `more_same`).
 
 ### The surface keeps the same form
 
