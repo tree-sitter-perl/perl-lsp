@@ -522,7 +522,7 @@
  (#eq? @_f "array_unshift"))
 ((function_call_expression
    function: (name) @_f
-   arguments: (arguments . (argument (_) @edit.list) . (argument (_) @edit.at) . (argument) . (argument (_) @edit.value))) @edit.insert
+   arguments: (arguments . (argument (_) @edit.list) . (argument (_) @edit.at) . (argument) . (argument (_) @edit.values))) @edit.insert
  (#eq? @_f "array_splice"))
 ((function_call_expression
    function: (name) @_f

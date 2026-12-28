@@ -7742,6 +7742,13 @@ impl ReducerRegistry {
         match v {
             WrittenValue::ByAnother(v) => return self.written_value(bag, &q.uncalled(), state, v),
             WrittenValue::Of(v) => value(v, state),
+            WrittenValue::ValuesOf(list) => {
+                let t = value(list, state)?;
+                match t.names_a_pass() {
+                    true => self.read_step(bag, q, state, t, &ProjectionStep::Deref { hash: false }),
+                    false => Some(t.dereferenced(false).unwrap_or(t)),
+                }
+            }
             WrittenValue::Slot { list, slot } => {
                 let t = value(list, state)?;
                 self.read_step(bag, q, state, t, &ProjectionStep::Slot(*slot))
