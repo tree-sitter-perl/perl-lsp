@@ -451,6 +451,16 @@ impl<'a> ReducerQuery<'a> {
         Some(entered)
     }
 
+    /// This question of a callable, passed `args`: what it reads of them this
+    /// one read.
+    pub(super) fn passing(&self, args: CallArgs) -> Self {
+        let mut asked = self.derive(self.attachment).at(self.point);
+        asked.args = args;
+        asked.passed = Binders::ALL;
+        asked.part = self.part.clone();
+        asked
+    }
+
     /// This query, of a place no call enters (a slot, a parameter's or an
     /// alias's type), without the call its asker stands in; `None` where there
     /// is none to leave. What a class's member holds is what every body that
@@ -902,6 +912,22 @@ impl CallArgs {
             Frame::Passed(t) => Frame::Passed(map(t, &mut f)),
             Frame::Bound(t, at) => Frame::Bound(map(t, &mut f), *at),
         })
+    }
+
+    /// These with each value still being solved read as anything; `None` where
+    /// none is. One a round call asks with is its own unknown, and one that
+    /// may be many (`f(@x)`) says how many are passed.
+    pub(super) fn known(&self) -> Option<CallArgs> {
+        let one = |i: usize| self.passed_as().get(i).is_none_or(|p| *p == PassedAs::ONE);
+        let solving = |i: usize, t: &InferredType| t.names_a_pass() && one(i);
+        if self.round().is_some() || !self.iter().enumerate().any(|(i, t)| solving(i, t)) {
+            return None;
+        }
+        let mut at = 0..;
+        Some(self.map_types(|t| match solving(at.next().unwrap_or_default(), t) {
+            true => InferredType::Unknown,
+            false => t.clone(),
+        }))
     }
 
     /// These, passed to any object of the class.

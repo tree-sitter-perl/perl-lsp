@@ -66,6 +66,10 @@ clique-called	--check	work.steps
 clique-called	--check	work.bytes
 clique-called	--heatmap	work.steps
 clique-called	--heatmap	work.bytes
+clique-makes	--check	work.steps
+clique-makes	--check	work.bytes
+clique-makes	--heatmap	work.steps
+clique-makes	--heatmap	work.bytes
 clique	--check	work.steps
 clique	--check	work.bytes
 clique	--heatmap	work.steps

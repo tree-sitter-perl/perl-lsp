@@ -2334,6 +2334,24 @@ impl ProjectionStep {
         matches!(self, ProjectionStep::HashKey(_) | ProjectionStep::Element | ProjectionStep::ValueHop { .. })
     }
 
+    /// Whether the step reads a list, and the solver alone says what it gives.
+    pub fn reads_a_list_alone(&self) -> bool {
+        matches!(
+            self,
+            ProjectionStep::ArrayIndex(_)
+                | ProjectionStep::Slot(_)
+                | ProjectionStep::Tail(_)
+                | ProjectionStep::Values { .. }
+                | ProjectionStep::ListElement { .. }
+                | ProjectionStep::Entries { .. }
+        )
+    }
+
+    /// Whether the step reads one element of a list.
+    pub fn reads_one_of_a_list(&self) -> bool {
+        matches!(self, ProjectionStep::ArrayIndex(_) | ProjectionStep::Slot(_) | ProjectionStep::ListElement { .. })
+    }
+
     /// Whether the step reads a part of a container, so of an object what it
     /// holds.
     pub fn goes_into_an_object(&self) -> bool {

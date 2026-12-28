@@ -27,6 +27,14 @@ pub struct StoredSystem {
     pub eqs: Vec<StoredEq>,
 }
 
+impl StoredSystem {
+    /// Whether the answer names nothing its caller passes but the object.
+    pub fn names_no_argument(&self) -> bool {
+        let receiver = engine::free(0).passes_named();
+        self.eqs.iter().flat_map(names_in).chain(self.term.passes_named()).all(|n| !engine::is_free(n) || receiver.contains(&n))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StoredEq {
     pub base: InferredType,
@@ -355,6 +363,11 @@ pub fn store(t: &InferredType) -> Result<StoredSystem, Unstorable> {
 /// term, holding them. `None` when the query's budget stops the renaming
 /// short (a half-renamed system would name another query's unknowns).
 pub fn load(s: &StoredSystem) -> Option<InferredType> {
+    load_named(s).map(|(term, _)| term)
+}
+
+/// [`load`], with the name each equation was given.
+fn load_named(s: &StoredSystem) -> Option<(InferredType, Vec<u32>)> {
     let placeholder = || Aux { base: InferredType::Unknown, op: AuxOp::Reference { hash: false } };
     let names: Vec<u32> = s.eqs.iter().map(|_| engine::adopt_aux(placeholder())).collect();
     let map = |n: u32| n.checked_sub(engine::AUX_BASE).and_then(|i| names.get(i as usize).copied());
@@ -412,5 +425,139 @@ pub fn load(s: &StoredSystem) -> Option<InferredType> {
         engine::forget_aux(&names);
         return None;
     }
-    Some(term)
+    Some((term, names))
+}
+
+/// `s` with each element of a list that is anything whatever its caller passes
+/// read as that, and what nothing names after that dropped.
+///
+/// `my ($x, @r) = @_` keeps the arguments in a list, and in a loop that writes
+/// `@r` a read of `$r[1]` is anything, whatever was passed. Left as the read it
+/// is, it names every argument, so each call that passes an unknown is a
+/// question of its own, and so is each call beneath it.
+///
+/// What the solver answers alone is monotone in the free unknowns, so an
+/// element that is already the top with some value passed that nobody looked
+/// into is the top with any (formalisms `Solver/BothEnds.lean`).
+///
+/// `frame`: a name no unknown has.
+pub fn without_unread(s: StoredSystem, order: &dyn crate::model::file_analysis::TypeOrder, frame: u32) -> Result<StoredSystem, Unstorable> {
+    // Only a call asks a question of its own for what it is passed.
+    if !s.eqs.iter().any(|eq| matches!(eq.op, StoredOp::Send { .. } | StoredOp::Ask { .. })) {
+        return Ok(s);
+    }
+    let anything = anything_whatever_is_passed(&s, order, frame);
+    if anything.is_empty() {
+        return Ok(s);
+    }
+    let Some((term, names)) = load_named(&s) else { return Err(Unstorable::Spent) };
+    let value = |n: u32| names.iter().position(|m| *m == n).filter(|i| anything.contains(i)).map(|_| top());
+    let read = store(&engine::bind_names(&term, order, &value));
+    engine::forget_aux(&names);
+    read
+}
+
+/// Anything, or nothing there: what every value is below.
+fn top() -> InferredType {
+    InferredType::Hopefully(Box::new(InferredType::Unknown))
+}
+
+/// The reads of one element of a list in `s` that are the top whatever is
+/// passed.
+fn anything_whatever_is_passed(s: &StoredSystem, order: &dyn crate::model::file_analysis::TypeOrder, frame: u32) -> Vec<usize> {
+    let alone = answered_alone(s);
+    let on_a_caller = reaches_a_caller(s);
+    let elements: Vec<usize> = (0..s.eqs.len())
+        .filter(|i| alone[*i] && on_a_caller[*i] && matches!(&s.eqs[*i].op, StoredOp::Project(step) if step.reads_one_of_a_list()))
+        .collect();
+    if elements.is_empty() {
+        return elements;
+    }
+    let all = StoredSystem { term: listed(elements.iter().map(|i| InferredType::pending(engine::AUX_BASE + *i as u32))), eqs: s.eqs.clone() };
+    let Some((term, names)) = load_named(&all) else { return Vec::new() };
+    // What is not asked may hold what is, and would be solved with it.
+    engine::forget_aux(&(0..names.len()).filter(|i| !alone[*i]).map(|i| names[i]).collect::<Vec<_>>());
+    let term = engine::instantiate(&term, order, &|n| Some(some_value(n)));
+    let solved = engine::solve_frame(frame, &term, order, engine::Untyped::RefusedAndUncut, &|_| None);
+    engine::forget_aux(&names);
+    let Ok((_, solved)) = solved else { return Vec::new() };
+    elements.into_iter().filter(|i| solved.iter().any(|(n, v)| *n == names[*i] && *v == Some(top()))).collect()
+}
+
+/// A value of its own for the free unknown `n`, which nothing is known of and
+/// no solve that answers has looked into (`Untyped::Refused`).
+fn some_value(n: u32) -> InferredType {
+    use crate::model::witnesses::{BagId, LazyRhs, RightSides, Span};
+    let at = tree_sitter::Point::new(n as usize, 0);
+    InferredType::Lazy(RightSides::from(LazyRhs {
+        bag: BagId::Unnamed,
+        file: None,
+        expr: WitnessAttachment::Expr(Span { start: at, end: at }),
+        slot: None,
+        point: None,
+        arity: ArgCount::NoCall,
+        demand: None,
+        receiver: None,
+        args: Default::default(),
+        opened: false,
+    }))
+}
+
+fn listed(of: impl Iterator<Item = InferredType>) -> InferredType {
+    use crate::model::file_analysis::{Held, ListForm, Seq, SharedSeq};
+    InferredType::Sequence(Seq::tuple(SharedSeq::new(of.map(Held::new).collect()), ListForm::Values))
+}
+
+/// Every name in `eq`.
+fn names_in(eq: &StoredEq) -> impl Iterator<Item = u32> + '_ {
+    let terms: Vec<&InferredType> = match &eq.op {
+        StoredOp::Extend { value, .. } => value.iter().collect(),
+        StoredOp::Relay { writes } => writes.iter().filter_map(|(_, v)| v.as_ref()).collect(),
+        StoredOp::When { value, .. } => vec![value],
+        StoredOp::Blessed(made) => vec![&made.inside],
+        StoredOp::Send { args, .. } => args.values.iter().collect(),
+        StoredOp::Ask { args, otherwise, .. } => args.values.iter().chain(otherwise).collect(),
+        StoredOp::Opened { .. } | StoredOp::Project(_) | StoredOp::Reference { .. } | StoredOp::Frame => Vec::new(),
+    };
+    std::iter::once(&eq.base).chain(terms).flat_map(|t| t.passes_named())
+}
+
+/// Which equations of `s` the solver answers with no call made, no question
+/// asked and no class looked at, in them or in any they read.
+fn answered_alone(s: &StoredSystem) -> Vec<bool> {
+    let mut alone: Vec<bool> = s.eqs.iter().map(|eq| match &eq.op {
+        StoredOp::Project(step) => step.reads_a_list_alone(),
+        // A test of a class says no of a value nothing is known of.
+        StoredOp::When { holds, .. } => matches!(holds, crate::model::witnesses::Holds::Length(_)),
+        StoredOp::Extend { .. } | StoredOp::Relay { .. } | StoredOp::Opened { .. } | StoredOp::Reference { .. } | StoredOp::Frame => true,
+        StoredOp::Send { .. } | StoredOp::Ask { .. } | StoredOp::Blessed(_) => false,
+    }).collect();
+    spread(s, &mut alone, false);
+    alone
+}
+
+/// Which equations of `s` read what the caller passes, or one that does.
+fn reaches_a_caller(s: &StoredSystem) -> Vec<bool> {
+    let mut reaches: Vec<bool> = s.eqs.iter().map(|eq| names_in(eq).any(engine::is_free)).collect();
+    spread(s, &mut reaches, true);
+    reaches
+}
+
+/// Give `mark` to every equation that reads one marked so.
+fn spread(s: &StoredSystem, marks: &mut [bool], mark: bool) {
+    let mut readers: Vec<Vec<usize>> = vec![Vec::new(); s.eqs.len()];
+    for (i, eq) in s.eqs.iter().enumerate() {
+        for of in names_in(eq).filter_map(|n| n.checked_sub(engine::AUX_BASE)) {
+            readers[of as usize].push(i);
+        }
+    }
+    let mut from: Vec<usize> = (0..marks.len()).filter(|i| marks[*i] == mark).collect();
+    while let Some(i) = from.pop() {
+        for r in &readers[i] {
+            if marks[*r] != mark {
+                marks[*r] = mark;
+                from.push(*r);
+            }
+        }
+    }
 }

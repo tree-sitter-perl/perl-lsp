@@ -33,6 +33,9 @@ pub enum Unspelled {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Untyped {
     Refused,
+    /// `Refused`, and so is a solve that cut a union to the width it may have:
+    /// a cut value is above what another right side may have brought it to.
+    RefusedAndUncut,
     Anything,
 }
 
@@ -3334,8 +3337,11 @@ impl SysKey {
             return Err(Refusal::Spent);
         }
         let seen = store.lazy_seen();
-        if untyped == Untyped::Refused && !seen.is_empty() {
+        if untyped != Untyped::Anything && !seen.is_empty() {
             return Err(Refusal::Lazy(seen));
+        }
+        if untyped == Untyped::RefusedAndUncut && store.stats.widened_top + store.stats.widened_seqs > 0 {
+            return Err(Refusal::Refused("a union cut to its width".into()));
         }
         // Every unknown asked for is printed as the value of its own root (what names
         // a def of a recursion it is).

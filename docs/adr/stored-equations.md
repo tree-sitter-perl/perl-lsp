@@ -148,6 +148,21 @@ open (Math::BigInt 5.40: 14.5M steps for one `new`, 48K so held).
   That this is the system read afresh, but for extra names that change no
   value, is proved (formalisms `Solver/Leaving.lean`: `leave_exact`,
   `leave_both`, `more_same`).
+- A callable whose row names nothing its caller passes is asked with none of
+  the values still being solved (`whatever_is_passed`): it is one question
+  whatever they are. Answers share by what they read, but only once they are
+  answered, and inside a circle none is yet: 16 methods that make objects in a
+  loop and hand them on asked every method again for each object another made.
+  Where such a row cannot be answered here and the body walked in its place
+  does read them, the question is asked again as it stood.
+- An element of a list that is anything whatever is passed is written as that
+  (`stored::without_unread`). `my ($x, @r) = @_` keeps the arguments in a list,
+  and `$r[1]` read in a loop that may write `@r` would otherwise name them all.
+  The row's equations that hold no question are solved once, each free name as
+  a value nobody has looked into; an element that comes out as the top is the
+  top for every caller (formalisms `Solver/BothEnds.lean`: `low_end`,
+  `rest_keeps`). A solve that cut a union to its width is not used: another
+  caller's class might have brought it under (`cap_wider`).
 
 ### The surface keeps the same form
 
@@ -270,5 +285,9 @@ file can ask, a digest of the key's system (`surface::edge_digest`,
   so siblings with other arguments work it out again: 56,037 of the 80,083
   answers a check of Moose stores (2026-12-27), 10 to 30% of its time. Reading
   only what the row's system names would let them share.
+- An argument a circle of methods hands on and never reads (`my ($x, $r) = @_;
+  $x->m1($r)`) is still named by every row it goes through, so each method is
+  asked again for each unknown it may be: 9.5M steps for 8 methods. That no
+  row reads it is known only once every callee is.
 - Rows are never collected beyond their file being forgotten or the
   derivation fingerprint moving.

@@ -421,3 +421,60 @@ fn a_row_holds_every_write_to_its_slot() {
         sub a { return T->new->open->mark->at }\n1;\n";
     assert_eq!(returned(src, "a"), "{ name?: 'n'|…, seen?: Sequence<'n'>|…, … }|…");
 }
+
+/// `methods` methods in a circle, each making an object in a loop and handing
+/// what it has to the next two.
+fn a_circle_that_makes_objects(methods: usize) -> String {
+    let subs: String = (0..methods)
+        .map(|i| {
+            let (a, b) = ((i + 1) % methods, (i + 2) % methods);
+            format!(
+                "sub m{i} {{ my ($x, @r) = @_; my $class = ref $x; my $y = $class->new;\n\
+                 while ($r[0]) {{ $x = $x->mul($y)->m{a}($r[1]); $y = $y->mul($x)->m{b}($x); }} return $x }}\n"
+            )
+        })
+        .collect();
+    format!(
+        "package T;\nsub new {{ my $class = shift; return bless {{}}, $class }}\n\
+         sub mul {{ my ($x, $y) = @_; $x = $x->m0($y) if ref $y; return $x }}\n{subs}\
+         sub start {{ return T->new->m0(1) }}\n1;\n"
+    )
+}
+
+/// Each method is asked once, not once for every object another one is still
+/// making: none of them says anything of what it is passed.
+#[test]
+fn a_circle_that_makes_objects_costs_what_its_calls_do() {
+    let src = a_circle_that_makes_objects(8);
+    let _query = crate::util::query_budget::enter();
+    assert_eq!(returned(&src, "start"), "T|…");
+    let work = crate::util::query_budget::used().work;
+    assert!(work < 60_000, "{work}");
+}
+
+/// Methods of a circle that do hand back what they are passed say which.
+#[test]
+fn a_circle_answers_with_the_argument_it_hands_back() {
+    let src = "package T;\nsub new { my $class = shift; return bless {}, $class }\n\
+        sub a { my ($x, @r) = @_; my $y = T->new; while (rand()) { $y = $y->b($x) } return $r[0] }\n\
+        sub b { my ($x, @r) = @_; while (rand()) { $x = $x->a($r[0]) } return $x }\n\
+        sub first { return T->new->a('one') }\n\
+        sub second { return T->new->a('one', 'two') }\n1;\n";
+    assert_eq!(returned(src, "first"), "'one'");
+    assert_eq!(returned(src, "second"), "'one'");
+}
+
+/// An element of the arguments keeps what was passed: beside anything, where a
+/// loop may have written over it, and past the end of them it is undef.
+#[test]
+fn an_element_of_what_is_passed_is_kept_where_it_is_told() {
+    let src = "package T;\nsub id { return $_[0] }\n\
+        sub looped { my ($x, @r) = @_; while (rand()) { $r[int rand 3] = $main::z; } return id($r[1]) }\n\
+        sub plain { my ($x, @r) = @_; return id($r[1]) }\n\
+        sub a { return looped(1, 'b', 'c') }\n\
+        sub b { return plain(1, 'b', 'c') }\n\
+        sub c { return plain(1, 'b') }\n1;\n";
+    assert_eq!(returned(src, "a"), "'c'|…");
+    assert_eq!(returned(src, "b"), "'c'");
+    assert_eq!(returned(src, "c"), "Undef");
+}

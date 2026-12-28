@@ -3045,15 +3045,7 @@ impl QueryState {
     /// no later pass binds.
     fn name_pass(&mut self) -> u32 {
         self.passes_named += 1;
-        // Unique on the thread, not only in this query: a query nested in
-        // this one (another file's answer) logs its passes in the same
-        // tables (`pass_begins`, the solver's frames).
-        PASS_NAMES.with(|n| {
-            let v = n.get();
-            // Below the free names, as every frame name is.
-            n.set(if v + 1 >= super::solver::engine::FREE_BASE { 1 } else { v + 1 });
-            v
-        })
+        next_pass_name()
     }
 
     /// `v` answered a question the innermost open frame asked.
@@ -5202,6 +5194,18 @@ thread_local! {
     static PASS_NAMES: std::cell::Cell<u32> = const { std::cell::Cell::new(1) };
 }
 
+/// Unique on the thread, not only in one query: a query nested in another
+/// (another file's answer) logs its passes in the same tables
+/// (`pass_begins`, the solver's frames).
+fn next_pass_name() -> u32 {
+    PASS_NAMES.with(|n| {
+        let v = n.get();
+        // Below the free names, as every frame name is.
+        n.set(if v + 1 >= super::solver::engine::FREE_BASE { 1 } else { v + 1 });
+        v
+    })
+}
+
 impl ReducerRegistry {
     pub fn new() -> Self {
         Self { reducers: Vec::new() }
@@ -5430,6 +5434,9 @@ impl ReducerRegistry {
                 Some(written) => crate::model::file_analysis::join(&held, &written, class_order(q)),
                 None => held,
             }));
+        }
+        if let Some(v) = self.whatever_is_passed(bag, q, state) {
+            return v;
         }
         // A call's arguments belong to the callable the call reaches
         // (`CallArgs::entering`).
@@ -5939,12 +5946,10 @@ impl ReducerRegistry {
         }
     }
 
-    /// What this file says of the callable `q` asks, read off its stored row
-    /// as another file reads it: the body is walked once for each way it is
-    /// asked, with its receiver and arguments left open, and each call puts
-    /// its own in. `None` where the body is to be walked in place: it is no
-    /// callable another file could name, or its row says nothing.
-    fn own_row(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState) -> Option<ReducedValue> {
+    /// `read` of the stored row of the callable `q` asks, how the row is asked,
+    /// and whether it knows all this copy of the file does. `None` where the
+    /// callable has no row of this file's: no other file could name it.
+    fn on_own_row<T>(&self, bag: &WitnessBag, q: &ReducerQuery, read: impl FnOnce(&ReducerQuery, &super::solver::stored::StoredRow, bool) -> Option<T>) -> Option<T> {
         if !q.attachment.answers_a_return() {
             return None;
         }
@@ -5977,14 +5982,48 @@ impl ReducerRegistry {
             Some(cached) => idx.stored_row(&cached.path, equations.stamp, &key)?,
             None => stored::scoped_row(bag.id(), key, || self.residual_row(bag, ctx, &asked, &ladder))?,
         };
-        crate::util::ghost_stats::count("own.row_read");
-        let answer = self.read_row(bag, &asked, state, &row);
-        // Which row was read turns on how it was asked, and `asked` stands in
-        // no frame of its own that would say so.
-        q.read(asked.take_reads().union(super::Binders::DEMAND));
-        let answer = answer?;
         // Enrichment may have told this copy what the row's does not know.
-        (answer != ReducedValue::None || indexed.is_none() || !equations.added_to).then_some(answer)
+        read(&asked, &row, indexed.is_none() || !equations.added_to)
+    }
+
+    /// What this file says of the callable `q` asks, read off its stored row
+    /// as another file reads it: the body is walked once for each way it is
+    /// asked, with its receiver and arguments left open, and each call puts
+    /// its own in. `None` where the body is to be walked in place: it is no
+    /// callable another file could name, or its row says nothing.
+    fn own_row(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState) -> Option<ReducedValue> {
+        self.on_own_row(bag, q, |asked, row, knows_all| {
+            crate::util::ghost_stats::count("own.row_read");
+            let answer = self.read_row(bag, asked, state, row);
+            // Which row was read turns on how it was asked, and `asked` stands in
+            // no frame of its own that would say so.
+            q.read(asked.take_reads().union(super::Binders::DEMAND));
+            answer.filter(|answer| *answer != ReducedValue::None || knows_all)
+        })
+    }
+
+    /// The answer of a callable whose row names nothing its caller passes, asked
+    /// with none of the values still being solved: it is one question whatever
+    /// they are. Asked with each, a circle of methods asks every one of them
+    /// again for each unknown another passes, all of it before any has an
+    /// answer to share (`answered_by_reads`). `None`: the callable has no such
+    /// row, or its answer read the arguments all the same (a row this reader
+    /// cannot answer is a body walked in place), and `q` is asked as it stands.
+    fn whatever_is_passed(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState) -> Option<std::sync::Arc<ReducedValue>> {
+        use super::solver::stored::StoredRow;
+        let known = q.keyed().args.known()?;
+        self.on_own_row(bag, q, |_, row, _| match row {
+            StoredRow::System(sys) => sys.names_no_argument().then_some(()),
+            StoredRow::Nothing => Some(()),
+            StoredRow::Decode(_) => None,
+        })?;
+        state.push_effect(Some(q));
+        let v = self.query_rec(bag, &q.passing(known), state);
+        let effect = state.pop_effect(Some(q));
+        (!effect.reads.contains(super::Binders::ARGS)).then(|| {
+            state.answered_beneath(&v);
+            v
+        })
     }
 
     /// What the attachment's own facts fold to, before a stored place's
@@ -12078,7 +12117,10 @@ impl ReducerRegistry {
         let id = bag.id();
         let mut solved = EdgeMemo { answers: with_scope_held(|kept: &mut stored::Kept| kept.take(id)), ..Default::default() };
         let ctx = of.reading(super::IndexReads::residual(q.attachment.clone()));
-        let (row, _) = self.edge_row(bag, &ctx, &q.derive(q.attachment), |q| ladder.keep_arity(q), &mut solved, super::solver::stored::store);
+        let asked = q.derive(q.attachment);
+        let of_file = asked.with_context(Some(&ctx));
+        let write = |t: &InferredType| super::solver::stored::store(t).and_then(|sys| super::solver::stored::without_unread(sys, class_order(&of_file), next_pass_name()));
+        let (row, _) = self.edge_row(bag, &ctx, &q.derive(q.attachment), |q| ladder.keep_arity(q), &mut solved, write);
         with_scope_held(|kept: &mut stored::Kept| kept.put(id, solved.answers));
         row
     }
