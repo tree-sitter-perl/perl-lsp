@@ -31,14 +31,26 @@ sub mixed { my ($m, $n) = @_; return R->new if $m eq 'r' || $n eq 'x'; return W-
 sub known { my ($k) = @_; die 'no' unless $k eq 'a' || $k eq 'b'; return R->new }
 ";
 
-fn given(body: &str) -> String {
-    let fa = build_fa(&format!("{PRELUDE}sub probe {{ {body} }}\n1;\n"));
-    fa.sub_return_type_at_arity("probe", None).as_ref().map_or_else(|| "-".into(), format_type_shape)
+/// Each of `bodies` is a sub's body, beside what that sub gives. One file
+/// holds them all: the subs they call are read once, not once a case.
+fn each_gives(bodies: &[(impl AsRef<str>, &str)]) {
+    let probes: String = bodies.iter().enumerate().map(|(i, (body, _))| format!("sub probe_{i} {{ {} }}\n", body.as_ref())).collect();
+    let fa = build_fa(&format!("{PRELUDE}{probes}1;\n"));
+    for (i, (body, gives)) in bodies.iter().enumerate() {
+        let given = fa.sub_return_type_at_arity(&format!("probe_{i}"), None).as_ref().map_or_else(|| "-".into(), format_type_shape);
+        assert_eq!(given, *gives, "{}", body.as_ref());
+    }
+}
+
+/// What each of `calls` gives where a sub returns it.
+fn each_call_gives(calls: &[(&str, &str)]) {
+    let bodies: Vec<_> = calls.iter().map(|(call, gives)| (format!("return {call};"), *gives)).collect();
+    each_gives(&bodies);
 }
 
 #[test]
 fn a_call_reads_the_ways_its_text_reaches() {
-    for (call, gives) in [
+    each_call_gives(&[
         ("early('read')", "R"),
         ("early('write')", "W"),
         ("early('nope')", "-"),
@@ -78,16 +90,14 @@ fn a_call_reads_the_ways_its_text_reaches() {
         ("known('c')", "-"),
         ("early(undef)", "-"),
         ("pick()", "W"),
-    ] {
-        assert_eq!(given(&format!("return {call};")), gives, "{call}");
-    }
+    ]);
 }
 
 /// A test inside a loop reads what any round tests, and the loop may run no
 /// round at all: the way past it stays open.
 #[test]
 fn a_test_in_a_loop_reads_what_every_round_tests() {
-    for (call, gives) in [
+    each_call_gives(&[
         ("each_of()", "W"),
         ("each_of('r')", "R|W"),
         ("each_of('w')", "W"),
@@ -96,24 +106,20 @@ fn a_test_in_a_loop_reads_what_every_round_tests() {
         ("shifted('w')", "W"),
         ("shifted('w', 'r')", "R|W"),
         ("turned('w')", "R|W"),
-    ] {
-        assert_eq!(given(&format!("return {call};")), gives, "{call}");
-    }
+    ]);
 }
 
 /// A text nothing fixes may be any of them.
 #[test]
 fn an_unknown_text_reads_every_way() {
-    for (body, gives) in [
+    each_gives(&[
         ("return early($ENV{MODE});", "R|W"),
         ("return early(\"$ENV{MODE}\");", "R|W"),
         ("return early(rand > 1 ? 'read' : 'write');", "R|W"),
         ("return early(rand > 1 ? 'read' : 'nope');", "R"),
         ("return early(lc 'READ');", "R|W"),
         ("return early(5);", "R|W"),
-    ] {
-        assert_eq!(given(body), gives, "{body}");
-    }
+    ]);
 }
 
 /// Each test waits for the one above it, so the last of forty is read
