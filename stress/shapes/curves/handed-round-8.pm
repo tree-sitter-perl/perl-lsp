@@ -1,0 +1,88 @@
+# handed-round: methods that hand their argument on to the next, each making its own object in a loop.
+# Grows with the number of methods: 8 here.
+package Ring;
+use strict;
+use warnings;
+sub new { my $class = shift; return bless {}, $class }
+sub mul { my ($x,$y)=@_; $x = $x->m0($y) if ref $y; return $x }
+sub m0 {
+  my ($x, $r) = @_;
+  my $class = ref $x;
+  my $y = $class->new;
+  while ($r) {
+    $x = $x->mul($y)->m1($r);
+    $y = $y->mul($x)->m2($x);
+  }
+  return $x;
+}
+sub m1 {
+  my ($x, $r) = @_;
+  my $class = ref $x;
+  my $y = $class->new;
+  while ($r) {
+    $x = $x->mul($y)->m2($r);
+    $y = $y->mul($x)->m3($x);
+  }
+  return $x;
+}
+sub m2 {
+  my ($x, $r) = @_;
+  my $class = ref $x;
+  my $y = $class->new;
+  while ($r) {
+    $x = $x->mul($y)->m3($r);
+    $y = $y->mul($x)->m4($x);
+  }
+  return $x;
+}
+sub m3 {
+  my ($x, $r) = @_;
+  my $class = ref $x;
+  my $y = $class->new;
+  while ($r) {
+    $x = $x->mul($y)->m4($r);
+    $y = $y->mul($x)->m5($x);
+  }
+  return $x;
+}
+sub m4 {
+  my ($x, $r) = @_;
+  my $class = ref $x;
+  my $y = $class->new;
+  while ($r) {
+    $x = $x->mul($y)->m5($r);
+    $y = $y->mul($x)->m6($x);
+  }
+  return $x;
+}
+sub m5 {
+  my ($x, $r) = @_;
+  my $class = ref $x;
+  my $y = $class->new;
+  while ($r) {
+    $x = $x->mul($y)->m6($r);
+    $y = $y->mul($x)->m7($x);
+  }
+  return $x;
+}
+sub m6 {
+  my ($x, $r) = @_;
+  my $class = ref $x;
+  my $y = $class->new;
+  while ($r) {
+    $x = $x->mul($y)->m7($r);
+    $y = $y->mul($x)->m0($x);
+  }
+  return $x;
+}
+sub m7 {
+  my ($x, $r) = @_;
+  my $class = ref $x;
+  my $y = $class->new;
+  while ($r) {
+    $x = $x->mul($y)->m0($r);
+    $y = $y->mul($x)->m1($x);
+  }
+  return $x;
+}
+1;
