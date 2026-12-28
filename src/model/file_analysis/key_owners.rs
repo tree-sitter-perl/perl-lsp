@@ -8,13 +8,10 @@
 
 use super::*;
 
-/// How many owners a union takes before it stops adding: a value wider
-/// than that is more than a rename can be read against. The holder that
-/// closes a set is always added.
-const OWNER_CAP: usize = 4;
+mod solve;
 
-/// How many sub returns deep `return other()` is followed.
-const RETURN_CHAIN_DEPTH: usize = 10;
+pub(crate) use solve::{KeyOwnersEntry, KeyOwnersQuestion};
+use solve::{Ask, Asking, Equation, Term, WrittenAt};
 
 /// What an owner is to the value: where its keys came into being, or a
 /// holder of a value made elsewhere. A rename reaches every holder of the
@@ -111,147 +108,9 @@ impl KeyOwners {
         self.owners.iter().filter(|h| h.role == OwnerRole::Source).map(|h| (&h.owner, h.home.as_ref()))
     }
 
-    /// The owners this file can read: a lexical's group minted in another
-    /// file names a scope of that file.
-    fn readable_here(&self) -> impl Iterator<Item = &HashKeyOwner> {
-        self.owners.iter().filter(|h| h.home.is_none()).map(|h| &h.owner)
-    }
-
-    /// These owners as another file reads them: a file-local owner this
-    /// answer minted is `home`'s.
-    fn homed(mut self, home: &CanonicalPath) -> Self {
-        for h in &mut self.owners {
-            if h.home.is_none() && file_local(&h.owner) {
-                h.home = Some(home.clone());
-            }
-        }
-        self
-    }
-
     /// The owners, in order, that `declares` says declare the key.
     pub fn declaring<'s>(&'s self, mut declares: impl FnMut(&HashKeyOwner) -> bool + 's) -> impl Iterator<Item = &'s HashKeyOwner> + 's {
         self.iter().filter(move |o| declares(o))
-    }
-
-    /// Add `other`'s owners after these, an owner both hold keeping the
-    /// first place and a source's role.
-    fn union(&mut self, other: KeyOwners) {
-        for held in other.owners {
-            let full = self.owners.len() >= OWNER_CAP;
-            match self.owners.iter_mut().find(|have| have.owner == held.owner && have.home == held.home) {
-                Some(have) => {
-                    if held.role == OwnerRole::Source {
-                        have.role = OwnerRole::Source;
-                    }
-                }
-                None if !full => self.owners.push(held),
-                None => {}
-            }
-        }
-    }
-
-    /// Close the set with the group that holds the value. With no source
-    /// in it the value's keys come into being in the group, under its
-    /// first role (a returned parameter's input).
-    fn hold(&mut self, group: &[HashKeyOwner]) {
-        let mut sourced = self.sources().next().is_some();
-        for o in group {
-            let role = if sourced { OwnerRole::Holder } else { OwnerRole::Source };
-            sourced = true;
-            if !self.owners.iter().any(|have| have.owner == *o && have.home.is_none()) {
-                self.owners.push(Held { owner: o.clone(), role, home: None });
-            }
-        }
-    }
-
-    /// A literal held by `group`: its keys are the group's own.
-    fn literal(group: &[HashKeyOwner]) -> Self {
-        let mut out = KeyOwners::none();
-        out.hold(group);
-        out
-    }
-}
-
-/// One key-owner question's walk: the held values, expressions and sub
-/// returns it is inside, so a value that leads back to one of them names
-/// no owner there. Constructed only by the public entries below.
-#[derive(Clone)]
-pub(crate) struct KeyChase {
-    held: Vec<(HashKeyOwner, String)>,
-    /// Expressions by file (its bag's name) and span.
-    through: Vec<(crate::model::witnesses::BagId, Span)>,
-    returns: Vec<HashKeyOwner>,
-    /// Every guard the walk has checked, in order: what a remembered
-    /// answer's walk would check again (`KeyOwnersEntry`).
-    visits: Vec<Visit>,
-}
-
-impl KeyChase {
-    fn new() -> Self {
-        KeyChase { held: Vec::new(), through: Vec::new(), returns: Vec::new(), visits: Vec::new() }
-    }
-
-    /// Whether a walk that checked `visits` met none of the guards this
-    /// chase is inside, `base` sub returns deep: then it is the walk a fresh
-    /// question asks, and its answer the same wherever it is asked.
-    /// An expression is matched by span alone, in any file: a walk that
-    /// could have met one is walked again.
-    fn clear_of(&self, visits: &[Visit], base: usize) -> bool {
-        visits.iter().all(|v| match v {
-            Visit::Through(span) => !self.through.iter().any(|(_, s)| s == span),
-            Visit::Held(owner, key) => !self.held.iter().any(|(o, k)| o == owner && k == key),
-            Visit::Return { owner, depth } => base + depth < RETURN_CHAIN_DEPTH && !self.returns.contains(owner),
-        })
-    }
-}
-
-/// A guard a key-owner walk checked: an expression, a held key, a sub
-/// return `depth` returns below the frame that remembers it.
-#[derive(Clone, PartialEq)]
-enum Visit {
-    Through(Span),
-    Held(HashKeyOwner, String),
-    Return { owner: HashKeyOwner, depth: usize },
-}
-
-/// A key-owner question asked of another file: the answer memo holds its
-/// answer for every reader of one request (`docs/adr/answer-memo.md`).
-#[derive(Clone, PartialEq, Eq, Hash)]
-pub(crate) enum KeyOwnersQuestion {
-    /// The owners of the keys of what `sub` in `file` returns.
-    Returned { file: CanonicalPath, sub: SymbolId },
-    /// The owners of the keys of the values `file` writes under `owner`'s `key`.
-    Written { file: CanonicalPath, owner: HashKeyOwner, key: String },
-    /// The same three questions of the asking analysis itself, named by its
-    /// content (`FileAnalysis::content_generation`) rather than a path: two
-    /// copies of one file (a clone being enriched, an overlay) share a path
-    /// and differ in what they answer.
-    ReturnedHere { content: Content, sub: SymbolId },
-    WrittenHere { content: Content, owner: HashKeyOwner, key: String },
-    /// The owners of the keys of the value at `value`, held by `holder`.
-    ValueHere { content: Content, value: Span, holder: Vec<HashKeyOwner> },
-}
-
-/// The generations of an analysis' bag, refs and symbols.
-pub(crate) type Content = (crate::model::witnesses::BagId, u64, u64);
-
-/// A remembered answer and the guards its walk checked, sub-return depths
-/// counted from the question. A walk that met a guard of the chase it was
-/// asked in was cut by its path and is not remembered; a remembered one is
-/// served only where it would meet none again (`KeyChase::clear_of`).
-pub(crate) struct KeyOwnersEntry {
-    owners: KeyOwners,
-    visits: Vec<Visit>,
-}
-
-/// A walk that checked more guards than this is not remembered: replaying
-/// it is checking each against the chase.
-const REMEMBERED_VISITS: usize = 512;
-
-impl KeyOwnersEntry {
-    /// How many owners and guards it holds, for the memo's byte cap.
-    pub(crate) fn weight(&self) -> usize {
-        self.owners.len() + self.visits.len()
     }
 }
 
@@ -261,12 +120,16 @@ impl FileAnalysis {
     /// variable's value is an instance of, the owners of the values that
     /// reach the variable, then its group).
     pub fn key_owner(&self, r: &Ref, module_index: Option<&dyn CrossFileLookup>) -> KeyOwners {
-        self.key_owner_in(r, module_index, &mut KeyChase::new())
+        match (r.hash_key_owner(), self.refs.index_of(r)) {
+            (Some(o), _) if !matches!(o, HashKeyOwner::Variable { .. }) => KeyOwners::of(o.clone()),
+            (_, Some(i)) => solve::ask(self, module_index, Ask::Key(crate::model::witnesses::RefIdx(i as u32))),
+            (_, None) => solve::read(self, module_index, |asking| self.key_equation(r, asking)),
+        }
     }
 
     /// The owners of the keys of what the sub `sid` returns.
     pub fn sub_returned_keys_owner(&self, sid: SymbolId, module_index: Option<&dyn CrossFileLookup>) -> KeyOwners {
-        self.sub_returned_key_owners(sid, module_index, &mut KeyChase::new())
+        solve::ask(self, module_index, Ask::Returned(sid))
     }
 
     /// The owners of the keys of the hash the expression at `span` yields,
@@ -278,30 +141,7 @@ impl FileAnalysis {
             .filter(|r| matches!(r.kind, RefKind::HashKeyAccess { .. }))
             .and_then(|r| self.refs.index_of(r))
             .map(|i| crate::model::witnesses::RefIdx(i as u32));
-        self.owners_of_value_at(span, held_by, module_index, &mut KeyChase::new())
-    }
-
-    /// Whose keys the value of the expression at `of` carries: its class's
-    /// alone when it is an instance; else, for a value a key holds, what is
-    /// stored under that key, under each owner the key has; else what the
-    /// expression yields.
-    fn owners_of_value_at(
-        &self,
-        of: Span,
-        held_by: Option<crate::model::witnesses::RefIdx>,
-        module_index: Option<&dyn CrossFileLookup>,
-        chase: &mut KeyChase,
-    ) -> KeyOwners {
-        let Some(holder) = held_by else { return self.value_key_owners(of, &[], module_index, chase) };
-        if let Some(class) = self.expr_top(of, module_index).and_then(|t| t.dispatch_class(&self.classes_in_reach(module_index))) {
-            return KeyOwners::of(HashKeyOwner::Class(class));
-        }
-        let Some(holder) = self.refs.get(holder.0 as usize) else { return KeyOwners::none() };
-        let mut out = KeyOwners::none();
-        for o in self.key_owner_in(holder, module_index, chase).readable_here() {
-            out.union(self.held_key_owners(o, &holder.target_name, module_index, chase));
-        }
-        out
+        solve::read(self, module_index, |asking| self.element_equation(span, held_by, asking))
     }
 
     /// The owners of the keys the variable `var_text` holds at `point`: the
@@ -315,13 +155,8 @@ impl FileAnalysis {
             .into_iter()
             .find_map(|n| self.resolve_variable(n, point).map(|s| HashKeyOwner::Variable { name: n.to_string(), def_scope: s.scope }));
         let place = (!var_text.is_empty()).then(|| Place::variable(self.variable_binding_of(var_text, point, scope).0));
-        self.variable_key_owners(
-            place,
-            crate::model::witnesses::ReadPoint::position(point),
-            group.as_ref(),
-            module_index,
-            &mut KeyChase::new(),
-        )
+        let read = crate::model::witnesses::ReadPoint::position(point);
+        solve::read(self, module_index, |asking| self.variable_equation(place, read, group.as_ref(), asking))
     }
 
     /// Query-time owners for a hash-key access the build couldn't own: a key
@@ -331,27 +166,56 @@ impl FileAnalysis {
     /// expression's value; a variable's key the owners of the values reaching the variable, then
     /// its group.
     pub fn deferred_hash_key_owner(&self, key_ref: &Ref, module_index: Option<&dyn CrossFileLookup>) -> KeyOwners {
-        self.deferred_owner_in(key_ref, module_index, &mut KeyChase::new())
+        solve::read(self, module_index, |asking| self.deferred_equation(key_ref, asking))
     }
 
-    fn key_owner_in(&self, r: &Ref, module_index: Option<&dyn CrossFileLookup>, chase: &mut KeyChase) -> KeyOwners {
-        match r.hash_key_owner() {
-            Some(o) if !matches!(o, HashKeyOwner::Variable { .. }) => KeyOwners::of(o.clone()),
-            lexical => {
-                let owners = self.deferred_owner_in(r, module_index, chase);
-                match lexical {
-                    Some(group) if owners.is_empty() => KeyOwners::of(group.clone()),
-                    _ => owners,
-                }
+    /// What `question` rests on in this file: the owners its syntax and
+    /// types state, and the questions whose owners it takes. Everything read
+    /// from types, flow and the index is read here, once per question; the
+    /// solver only moves owners between answers.
+    fn key_owner_equation(&self, question: &Ask, asking: &mut Asking) -> Equation {
+        match question {
+            Ask::Key(key) => match self.refs.get(key.0 as usize) {
+                Some(r) => self.key_equation(r, asking),
+                None => Equation::default(),
+            },
+            Ask::Value { value, holder } => self.value_equation(*value, holder, asking),
+            Ask::Variable { place, read } => {
+                let group = self.lexical_group(place);
+                self.variable_equation(Some((**place).clone()), *read, group.as_ref(), asking)
             }
+            Ask::Returned(sid) => self.returned_equation(*sid, asking),
+            Ask::Held { owner, key } => self.held_equation(owner, key, asking),
+            Ask::Written { owner, key } => Equation::terms(vec![Term::Stored { owner: owner.clone(), key: key.clone() }]),
         }
     }
 
-    fn deferred_owner_in(&self, key_ref: &Ref, module_index: Option<&dyn CrossFileLookup>, chase: &mut KeyChase) -> KeyOwners {
+    fn key_equation(&self, r: &Ref, asking: &mut Asking) -> Equation {
+        match r.hash_key_owner() {
+            Some(o) if !matches!(o, HashKeyOwner::Variable { .. }) => Equation::stated(o.clone()),
+            _ => self.deferred_equation(r, asking),
+        }
+    }
+
+    /// Whose keys the value of the expression at `of` carries: its class's
+    /// alone when it is an instance; else, for a value a key holds, what is
+    /// stored under that key, under each owner the key has; else what the
+    /// expression yields.
+    fn element_equation(&self, of: Span, held_by: Option<crate::model::witnesses::RefIdx>, asking: &mut Asking) -> Equation {
+        let Some(holder) = held_by else { return Equation::terms(vec![asking.here(Ask::Value { value: of, holder: Vec::new() })]) };
+        if let Some(class) = self.expr_top(of, asking.index).and_then(|t| t.dispatch_class(&self.classes_in_reach(asking.index))) {
+            return Equation::stated(HashKeyOwner::Class(class));
+        }
+        let Some(key) = self.refs.get(holder.0 as usize) else { return Equation::default() };
+        Equation::terms(vec![Term::Under { of: Ask::Key(holder), key: key.target_name.clone() }])
+    }
+
+    fn deferred_equation(&self, key_ref: &Ref, asking: &mut Asking) -> Equation {
+        let module_index = asking.index;
         let enclosing_call = match key_ref.arg_key_call() {
             Some(_) => match self.passed_key_call(key_ref, module_index) {
                 Some(c) => Some(c),
-                None => return KeyOwners::none(),
+                None => return Equation::default(),
             },
             None => None,
         };
@@ -367,7 +231,7 @@ impl FileAnalysis {
         if let Some((enclosing, on)) = column_call.as_ref().filter(|(c, _)| matches!(c.kind, RefKind::MethodCall { .. })) {
             let classes = self.contained_column_classes(enclosing, on, module_index);
             if !classes.is_empty() {
-                return KeyOwners::each(classes.into_iter().map(|class| HashKeyOwner::Bridged { class }));
+                return Equation::terms(classes.into_iter().map(|class| Term::Owner(HashKeyOwner::Bridged { class })).collect());
             }
         }
 
@@ -401,7 +265,7 @@ impl FileAnalysis {
                             .is_some_and(|p| p.has_class_key)
                     });
                 if is_column && on.iter().any(|c| self.class_isa(&class, c, module_index)) {
-                    return KeyOwners::of(HashKeyOwner::Bridged { class });
+                    return Equation::stated(HashKeyOwner::Bridged { class });
                 }
             }
         }
@@ -409,17 +273,17 @@ impl FileAnalysis {
         // A key of the call's arguments: the callee's named input.
         if let Some(enclosing) = enclosing_call {
             return match self.callee_of(enclosing, module_index) {
-                Some(c) => KeyOwners::of(c.input_at(self, module_index, key_ref.arg_key_place())),
-                None => KeyOwners::none(),
+                Some(c) => Equation::stated(c.input_at(self, module_index, key_ref.arg_key_place())),
+                None => Equation::default(),
             };
         }
         if let Some((of, held_by)) = key_ref.value_key_of() {
-            return self.owners_of_value_at(of, held_by, module_index, chase);
+            return self.element_equation(of, held_by, asking);
         }
-        let RefKind::HashKeyAccess { var_text, .. } = &key_ref.kind else { return KeyOwners::none() };
+        let RefKind::HashKeyAccess { var_text, .. } = &key_ref.kind else { return Equation::default() };
         let place = (!var_text.is_empty())
             .then(|| Place::variable(self.variable_binding_of(var_text, key_ref.span.start, key_ref.scope).0));
-        self.variable_key_owners(place, key_ref.read_point(), key_ref.hash_key_owner(), module_index, chase)
+        self.variable_equation(place, key_ref.read_point(), key_ref.hash_key_owner(), asking)
     }
 
     /// The owners the syntax names for the key group `group`: a lexical's
@@ -440,289 +304,192 @@ impl FileAnalysis {
         vec![group.clone()]
     }
 
+    /// The key group of the lexical at `place`.
+    fn lexical_group(&self, place: &Place) -> Option<HashKeyOwner> {
+        let Binding::Lexical(sid) = place.root else { return None };
+        let var = self.symbol(sid);
+        Some(HashKeyOwner::Variable { name: var.name.clone(), def_scope: var.scope })
+    }
+
     /// Whose keys the variable at `place` holds at `read`: its value's class
     /// alone when its type names one (a row's are its result class's);
     /// otherwise the owners of each value written there that reaches the
     /// read, then the group's.
-    fn variable_key_owners(
+    fn variable_equation(
         &self,
         place: Option<Place>,
         read: crate::model::witnesses::ReadPoint,
         group: Option<&HashKeyOwner>,
-        module_index: Option<&dyn CrossFileLookup>,
-        chase: &mut KeyChase,
-    ) -> KeyOwners {
+        asking: &mut Asking,
+    ) -> Equation {
         if let Some(place) = &place {
-            if let Some(class) = self.place_top(place, read, module_index).and_then(|t| t.dispatch_class(&self.classes_in_reach(module_index))) {
-                return KeyOwners::of(HashKeyOwner::Class(class));
+            if let Some(class) = self.place_top(place, read, asking.index).and_then(|t| t.dispatch_class(&self.classes_in_reach(asking.index))) {
+                return Equation::stated(HashKeyOwner::Class(class));
             }
         }
         let group = group.map(|g| self.group_owners(g)).unwrap_or_default();
-        let mut out = KeyOwners::none();
-        if let Some(place) = place {
-            let att = crate::model::witnesses::WitnessAttachment::Place(Box::new(place));
-            for value in self.witnesses.reaching_writes(&att, read) {
-                out.union(self.value_key_owners(value, &group, module_index, chase));
-            }
-        }
-        out.hold(&group);
-        out
+        let writes = match place {
+            Some(place) => self.witnesses.reaching_writes(&crate::model::witnesses::WitnessAttachment::Place(Box::new(place)), read),
+            None => Vec::new(),
+        };
+        let terms = writes.into_iter().map(|value| asking.here(Ask::Value { value, holder: group.clone() })).collect();
+        Equation { terms, group }
     }
 
     /// The owners of the keys of the hash the expression at `value` yields,
     /// held by `holder`: a literal's keys are the holder's own, an
     /// instance's its class's alone, a call's what the callee returns, a
     /// variable's what reaches it, an element's what its key holds, a
-    /// ternary's the union of its arms'. An expression whose value is its
-    /// own names no owner.
-    fn value_key_owners(
-        &self,
-        value: Span,
-        holder: &[HashKeyOwner],
-        module_index: Option<&dyn CrossFileLookup>,
-        chase: &mut KeyChase,
-    ) -> KeyOwners {
-        match (module_index, self.content_generation()) {
-            (Some(idx), Some(content)) => {
-                let question = KeyOwnersQuestion::ValueHere { content, value, holder: holder.to_vec() };
-                shared(question, idx, chase, |chase| self.walk_value_key_owners(value, holder, module_index, chase))
-            }
-            _ => self.walk_value_key_owners(value, holder, module_index, chase),
-        }
-    }
-
-    fn walk_value_key_owners(
-        &self,
-        value: Span,
-        holder: &[HashKeyOwner],
-        module_index: Option<&dyn CrossFileLookup>,
-        chase: &mut KeyChase,
-    ) -> KeyOwners {
-        use crate::model::witnesses::{Callee, Composite, ProjectionStep, WitnessAttachment, WitnessPayload};
-        let at = (self.witnesses.id(), value);
-        chase.visits.push(Visit::Through(value));
-        if chase.through.contains(&at) {
-            return KeyOwners::none();
-        }
+    /// ternary's the union of its arms'.
+    fn value_equation(&self, value: Span, holder: &[HashKeyOwner], asking: &mut Asking) -> Equation {
+        use crate::model::witnesses::{Callee, Composite, ProjectionStep, ScalarReads, WitnessAttachment, WitnessPayload};
         let stated: Vec<&WitnessPayload> =
             self.witnesses.iter_attachment(&WitnessAttachment::Expr(value)).map(|w| &w.payload).collect();
         if stated.iter().any(|p| matches!(p, WitnessPayload::Composite(c) if matches!(**c, Composite::Hash { .. }))) {
-            return KeyOwners::literal(holder);
+            return Equation { terms: Vec::new(), group: holder.to_vec() };
         }
-        if let Some(class) = self.expr_top(value, module_index).and_then(|t| t.dispatch_class(&self.classes_in_reach(module_index))) {
-            return KeyOwners::of(HashKeyOwner::Class(class));
+        if let Some(class) = self.expr_top(value, asking.index).and_then(|t| t.dispatch_class(&self.classes_in_reach(asking.index))) {
+            return Equation::stated(HashKeyOwner::Class(class));
         }
-        chase.through.push(at);
-        let owners = crate::util::stack::with_stack_headroom(|| {
-            let mut out = KeyOwners::none();
-            for payload in stated {
-                let found = match payload {
-                    WitnessPayload::Edge(WitnessAttachment::Expr(inner))
-                    | WitnessPayload::ScalarOf { reads: crate::model::witnesses::ScalarReads::Of(inner), .. } => {
-                        self.value_key_owners(*inner, holder, module_index, chase)
-                    }
-                    WitnessPayload::Edge(arms @ WitnessAttachment::BranchArm(_)) => {
-                        let arms: Vec<Span> = self
-                            .witnesses
-                            .iter_attachment(arms)
-                            .filter_map(|w| match w.payload.written() {
-                                WitnessPayload::Edge(WitnessAttachment::Expr(arm))
-                                | WitnessPayload::ScalarOf { reads: crate::model::witnesses::ScalarReads::Of(arm), .. } => Some(*arm),
-                                _ => None,
-                            })
-                            .collect();
-                        let mut each = KeyOwners::none();
-                        for arm in arms {
-                            each.union(self.value_key_owners(arm, holder, module_index, chase));
+        let read = || self.read_at(value).unwrap_or(crate::model::witnesses::ReadPoint::position(value.start));
+        let held = |inner: Span| Ask::Value { value: inner, holder: holder.to_vec() };
+        let variable = |place: &Place| {
+            matches!(place.root, Binding::Lexical(_)).then(|| Ask::Variable { place: Box::new(place.clone()), read: read() })
+        };
+        let mut terms = Vec::new();
+        for payload in stated {
+            match payload {
+                WitnessPayload::Edge(WitnessAttachment::Expr(inner)) | WitnessPayload::ScalarOf { reads: ScalarReads::Of(inner), .. } => {
+                    terms.push(asking.here(held(*inner)));
+                }
+                WitnessPayload::Edge(arms @ WitnessAttachment::BranchArm(_)) => {
+                    terms.extend(self.witnesses.iter_attachment(arms).filter_map(|w| match w.payload.written() {
+                        WitnessPayload::Edge(WitnessAttachment::Expr(arm)) | WitnessPayload::ScalarOf { reads: ScalarReads::Of(arm), .. } => {
+                            Some(asking.here(held(*arm)))
                         }
-                        each
-                    }
-                    WitnessPayload::Edge(WitnessAttachment::Expression(call)) => match self.refs.get(call.0 as usize) {
-                        Some(c) => self.returned_key_owners(c, module_index, chase),
-                        None => KeyOwners::none(),
-                    },
-                    WitnessPayload::Invoke { callee: callee @ (Callee::Function { name, .. } | Callee::Bare { name, .. } | Callee::Package { name, .. }), .. } => {
-                        // The call's ref spans its name's tail, inside the
-                        // expression and ahead of its arguments.
-                        let package = match callee {
-                            Callee::Package { package, .. } => Some(package.as_str()),
-                            _ => None,
-                        };
-                        let key = crate::model::conventions::name_match_key(name, self.names());
-                        let call = self.refs.by_key(&key).iter().map(|&i| &self.refs[i]).find(|r| {
-                            self.is_function_call(r, module_index)
-                                && value.contains(&r.span)
-                                && match package {
-                                    Some(p) => r.unqualified_target_name(self.names()) == name && self.call_package(r, module_index).as_deref() == Some(p),
-                                    None => r.target_name == *name,
-                                }
-                        });
-                        match call {
-                            Some(call) => self.returned_key_owners(call, module_index, chase),
-                            None => KeyOwners::none(),
-                        }
-                    }
-                    // `$obj->$m`: a ref over the call for each name `$m` is
-                    // known to hold.
-                    WitnessPayload::Invoke { callee: Callee::Held { .. }, .. } => {
-                        let mut each = KeyOwners::none();
-                        for call in self.refs.starting_at(value.start).filter(|r| r.span == value && matches!(r.kind, RefKind::MethodCall { .. })) {
-                            each.union(self.returned_key_owners(call, module_index, chase));
-                        }
-                        each
-                    }
-                    WitnessPayload::Edge(WitnessAttachment::Place(place)) if place.is_variable() => {
-                        let Binding::Lexical(sid) = place.root else { continue };
-                        let var = self.symbol(sid);
-                        let group = HashKeyOwner::Variable { name: var.name.clone(), def_scope: var.scope };
-                        let read = self.read_at(value).unwrap_or(crate::model::witnesses::ReadPoint::position(value.start));
-                        self.variable_key_owners(Some((**place).clone()), read, Some(&group), module_index, chase)
-                    }
-                    WitnessPayload::Projected { base, step: ProjectionStep::HashKey(key) } => {
-                        // `$h{k}` projects off the hash variable's place,
-                        // `$x->{k}` off the expression: their owners, one
-                        // level down.
-                        let of = match base {
-                            WitnessAttachment::Expr(base) => self.value_key_owners(*base, holder, module_index, chase),
-                            WitnessAttachment::Place(place) if place.is_variable() => {
-                                let Binding::Lexical(sid) = place.root else { continue };
-                                let var = self.symbol(sid);
-                                let group = HashKeyOwner::Variable { name: var.name.clone(), def_scope: var.scope };
-                                let read = self.read_at(value).unwrap_or(crate::model::witnesses::ReadPoint::position(value.start));
-                                self.variable_key_owners(Some((**place).clone()), read, Some(&group), module_index, chase)
+                        _ => None,
+                    }));
+                }
+                WitnessPayload::Edge(WitnessAttachment::Expression(call)) => {
+                    terms.extend(self.refs.get(call.0 as usize).and_then(|c| self.returned_term(c, asking)));
+                }
+                WitnessPayload::Invoke { callee: callee @ (Callee::Function { name, .. } | Callee::Bare { name, .. } | Callee::Package { name, .. }), .. } => {
+                    // The call's ref spans its name's tail, inside the
+                    // expression and ahead of its arguments.
+                    let package = match callee {
+                        Callee::Package { package, .. } => Some(package.as_str()),
+                        _ => None,
+                    };
+                    let key = crate::model::conventions::name_match_key(name, self.names());
+                    let call = self.refs.by_key(&key).iter().map(|&i| &self.refs[i]).find(|r| {
+                        self.is_function_call(r, asking.index)
+                            && value.contains(&r.span)
+                            && match package {
+                                Some(p) => r.unqualified_target_name(self.names()) == name && self.call_package(r, asking.index).as_deref() == Some(p),
+                                None => r.target_name == *name,
                             }
-                            _ => continue,
-                        };
-                        let mut each = KeyOwners::none();
-                        for o in of.readable_here() {
-                            each.union(self.held_key_owners(o, key, module_index, chase));
-                        }
-                        each
+                    });
+                    terms.extend(call.and_then(|c| self.returned_term(c, asking)));
+                }
+                // `$obj->$m`: a ref over the call for each name `$m` is
+                // known to hold.
+                WitnessPayload::Invoke { callee: Callee::Held { .. }, .. } => {
+                    for call in self.refs.starting_at(value.start).filter(|r| r.span == value && matches!(r.kind, RefKind::MethodCall { .. })) {
+                        terms.extend(self.returned_term(call, asking));
                     }
-                    _ => continue,
-                };
-                out.union(found);
+                }
+                WitnessPayload::Edge(WitnessAttachment::Place(place)) if place.is_variable() => {
+                    terms.extend(variable(place).map(|v| asking.here(v)));
+                }
+                WitnessPayload::Projected { base, step: ProjectionStep::HashKey(key) } => {
+                    // `$h{k}` projects off the hash variable's place,
+                    // `$x->{k}` off the expression: their owners, one
+                    // level down.
+                    let of = match base {
+                        WitnessAttachment::Expr(base) => Some(held(*base)),
+                        WitnessAttachment::Place(place) if place.is_variable() => variable(place),
+                        _ => None,
+                    };
+                    terms.extend(of.map(|of| Term::Under { of, key: key.to_string() }));
+                }
+                _ => {}
             }
-            out
-        });
-        chase.through.pop();
-        owners
+        }
+        Equation::terms(terms)
     }
 
     /// The owners of the keys of the hash `call` returns, wherever its
     /// callee is declared.
-    fn returned_key_owners(&self, call: &Ref, index: Option<&dyn CrossFileLookup>, chase: &mut KeyChase) -> KeyOwners {
-        let Some(at) = self.callee_of(call, index).and_then(|c| c.at) else { return KeyOwners::none() };
-        match at {
+    fn returned_term(&self, call: &Ref, asking: &mut Asking) -> Option<Term> {
+        match self.callee_of(call, asking.index)?.at? {
             // No source states what an installed keyword returns.
-            CalleeAt::Installed { .. } => KeyOwners::none(),
-            CalleeAt::Here(sid) => match (index, self.content_generation()) {
-                (Some(idx), Some(content)) => {
-                    shared(KeyOwnersQuestion::ReturnedHere { content, sub: sid }, idx, chase, |chase| {
-                        self.sub_returned_key_owners(sid, index, chase)
-                    })
-                }
-                _ => self.sub_returned_key_owners(sid, index, chase),
-            },
+            CalleeAt::Installed { .. } => None,
+            CalleeAt::Here(sid) => Some(asking.here(Ask::Returned(sid))),
             CalleeAt::There { module, span } => {
-                let Some(idx) = index else { return KeyOwners::none() };
-                let fa = idx.refs_present(&module);
-                let Some(sub) = fa.symbols().declared_at(span.start).find(|s| s.selection_span == span && matches!(s.detail, SymbolDetail::Sub { .. }))
-                else {
-                    return KeyOwners::none();
-                };
+                let fa = asking.index?.refs_present(&module);
+                let sub = fa.symbols().declared_at(span.start).find(|s| s.selection_span == span && matches!(s.detail, SymbolDetail::Sub { .. }))?;
                 // What the symbol states answers without the bag.
-                if let Some(own) = fa.own_returned_keys(sub) {
-                    return own;
+                match fa.own_returned_keys(sub) {
+                    Some(own) => own.map(Term::Owner),
+                    None => Some(asking.of_file(&module, Ask::Returned(sub.id))),
                 }
-                let sid = sub.id;
-                let question = KeyOwnersQuestion::Returned { file: module.path.clone(), sub: sid };
-                shared(question, idx, chase, |chase| idx.whole_present(&module).sub_returned_key_owners(sid, index, chase))
-                    .homed(&module.path)
             }
         }
     }
 
     /// `[Sub S]` for a sub marked `returns_own_keys`; a constructor's value
-    /// is an instance, keyed by its class, so it has none here.
-    fn own_returned_keys(&self, sub: &Symbol) -> Option<KeyOwners> {
+    /// is an instance, keyed by its class, so it states that it has none.
+    fn own_returned_keys(&self, sub: &Symbol) -> Option<Option<HashKeyOwner>> {
         if crate::model::conventions::is_constructor_name(&sub.name) {
-            return Some(KeyOwners::none());
+            return Some(None);
         }
         matches!(sub.detail, SymbolDetail::Sub { returns_own_keys: true, .. })
-            .then(|| KeyOwners::of(HashKeyOwner::Sub { package: sub.package.clone(), name: sub.name.clone() }))
+            .then(|| Some(HashKeyOwner::Sub { package: sub.package.clone(), name: sub.name.clone() }))
     }
 
     /// The owners of the keys of each value the sub `sid` returns, then the
     /// sub's own: `return other()` hands back the callee's keys and a
     /// returned lexical what reaches it, all of them keys of the sub's
     /// result too.
-    fn sub_returned_key_owners(&self, sid: SymbolId, index: Option<&dyn CrossFileLookup>, chase: &mut KeyChase) -> KeyOwners {
-        let sub = self.symbol(sid);
-        if let Some(own) = self.own_returned_keys(sub) {
-            // The stated answer is the walk's: the suite checks it.
-            #[cfg(test)]
-            if !own.is_empty() {
-                assert_eq!(own, self.walk_returned_key_owners(sid, index, &mut KeyChase::new()), "`returns_own_keys` disagrees with the walk on {}", sub.name);
-            }
-            return own;
+    fn returned_equation(&self, sid: SymbolId, asking: &mut Asking) -> Equation {
+        let Some(own) = self.own_returned_keys(self.symbol(sid)) else { return self.returned_arms_equation(sid, asking) };
+        // The stated answer is the arms': the suite checks it.
+        #[cfg(test)]
+        if let Some(own) = &own {
+            assert_eq!(
+                KeyOwners::of(own.clone()),
+                solve::read(self, asking.index, |asking| self.returned_arms_equation(sid, asking)),
+                "`returns_own_keys` disagrees with the arms of {}",
+                self.symbol(sid).name
+            );
         }
-        self.walk_returned_key_owners(sid, index, chase)
+        own.map(Equation::stated).unwrap_or_default()
     }
 
-    fn walk_returned_key_owners(&self, sid: SymbolId, index: Option<&dyn CrossFileLookup>, chase: &mut KeyChase) -> KeyOwners {
+    fn returned_arms_equation(&self, sid: SymbolId, asking: &mut Asking) -> Equation {
         use crate::model::witnesses::{WitnessAttachment, WitnessPayload};
         let sub = self.symbol(sid);
-        let owner = HashKeyOwner::Sub { package: sub.package.clone(), name: sub.name.clone() };
-        chase.visits.push(Visit::Return { owner: owner.clone(), depth: chase.returns.len() });
-        if chase.returns.contains(&owner) || chase.returns.len() >= RETURN_CHAIN_DEPTH {
-            return KeyOwners::none();
-        }
-        let arms: Vec<Span> = self
+        let group = vec![HashKeyOwner::Sub { package: sub.package.clone(), name: sub.name.clone() }];
+        let terms = self
             .witnesses
             .return_arms(sid)
             .into_iter()
             .filter_map(|w| match w.payload.written() {
-                WitnessPayload::Edge(WitnessAttachment::Expr(arm)) => Some(*arm),
+                WitnessPayload::Edge(WitnessAttachment::Expr(arm)) => Some(asking.here(Ask::Value { value: *arm, holder: group.clone() })),
                 _ => None,
             })
             .collect();
-        chase.returns.push(owner.clone());
-        let holder = [owner];
-        let mut out = KeyOwners::none();
-        for arm in arms {
-            out.union(self.value_key_owners(arm, &holder, index, chase));
-        }
-        chase.returns.pop();
-        out.hold(&holder);
-        out
+        Equation { terms, group }
     }
 
-    fn held_key_owners(
-        &self,
-        owner: &HashKeyOwner,
-        key: &str,
-        module_index: Option<&dyn CrossFileLookup>,
-        chase: &mut KeyChase,
-    ) -> KeyOwners {
-        chase.visits.push(Visit::Held(owner.clone(), key.to_string()));
-        if chase.held.iter().any(|(o, k)| o == owner && k == key) {
-            return KeyOwners::none();
-        }
-        chase.held.push((owner.clone(), key.to_string()));
-        let held = crate::util::stack::with_stack_headroom(|| {
-            let here = match (module_index, self.content_generation()) {
-                (Some(idx), Some(content)) => {
-                    let question = KeyOwnersQuestion::WrittenHere { content, owner: owner.clone(), key: key.to_string() };
-                    shared(question, idx, chase, |chase| self.written_key_owners(owner, key, module_index, chase))
-                }
-                _ => self.written_key_owners(owner, key, module_index, chase),
-            };
-            if !here.is_empty() {
-                return here;
-            }
-            // Written in the file that declares the owner (a level's root).
-            let Some(idx) = module_index else { return here };
+    /// The owners of the keys of the values stored under `key` in `owner`'s
+    /// hashes: written in this file, and in the files that declare the owner
+    /// (a level's root). The level itself closes the set: every value stored
+    /// there carries its keys, a literal's and later writes alike.
+    fn held_equation(&self, owner: &HashKeyOwner, key: &str, asking: &mut Asking) -> Equation {
+        let written = || Ask::Written { owner: owner.clone(), key: key.to_string() };
+        let mut terms = vec![asking.here(written())];
+        if let Some(idx) = asking.index {
             let homes = match owner.root() {
                 HashKeyOwner::Sub { package: Some(package), name } => {
                     idx.defining_module_cached(package, name).or_else(|| idx.candidate_defining_sub(package, name)).into_iter().collect()
@@ -730,33 +497,17 @@ impl FileAnalysis {
                 HashKeyOwner::Class(class) => idx.visible_def_candidates(class, Acquire::Land),
                 _ => Vec::new(),
             };
-            let mut out = KeyOwners::none();
-            for m in &homes {
-                if !m.is_file_of(self.origin(), self.witnesses.id()) {
-                    let fa = idx.whole_present(m);
-                    let question = KeyOwnersQuestion::Written { file: m.path.clone(), owner: owner.clone(), key: key.to_string() };
-                    let here = shared(question, idx, chase, |chase| fa.written_key_owners(owner, key, module_index, chase));
-                    out.union(here.homed(&m.path));
-                }
+            for m in homes.iter().filter(|m| !m.is_file_of(self.origin(), self.witnesses.id())) {
+                terms.push(asking.of_file(m, written()));
             }
-            out
-        });
-        chase.held.pop();
-        // The level under `key` is a group of its own: every value stored
-        // there carries its keys, a literal's and later writes alike.
-        let mut held = held;
-        held.hold(&[owner.held(key)]);
-        held
+        }
+        Equation { terms, group: vec![owner.held(key)] }
     }
 
-    /// `held_key_owners` over the writes this file makes.
-    fn written_key_owners(
-        &self,
-        owner: &HashKeyOwner,
-        key: &str,
-        module_index: Option<&dyn CrossFileLookup>,
-        chase: &mut KeyChase,
-    ) -> KeyOwners {
+    /// Every value this file writes under a key named `key`, and how it
+    /// knows whose hash it is: the values the key's declarations hold, then
+    /// those written to its refs.
+    fn values_written_under(&self, key: &str) -> Vec<(WrittenAt, Span)> {
         use crate::model::witnesses::{WitnessAttachment, WitnessPayload};
         let value_at = |site: Span| {
             self.witnesses.iter_attachment(&WitnessAttachment::KeyValue(site)).find_map(|w| match &w.payload {
@@ -764,104 +515,41 @@ impl FileAnalysis {
                 _ => None,
             })
         };
-        let holder = [owner.held(key)];
-        let mut out = KeyOwners::none();
-        let declared: Vec<Span> = self
-            .symbols
-            .keys_named(key)
-            .filter_map(|s| match &s.detail {
-                SymbolDetail::HashKeyDef { owner: o, .. } if o.found_by(owner) => value_at(s.selection_span),
-                _ => None,
-            })
-            .collect();
-        for value in declared {
-            out.union(self.value_key_owners(value, &holder, module_index, chase));
-        }
-        for &i in self.refs.by_key(key) {
+        let declared = self.symbols.keys_named(key).filter_map(|s| match &s.detail {
+            SymbolDetail::HashKeyDef { owner, .. } => Some((WrittenAt::Declared(owner.clone()), value_at(s.selection_span)?)),
+            _ => None,
+        });
+        let written = self.refs.by_key(key).iter().filter_map(|&i| {
             let r = &self.refs[i];
-            if !matches!(r.kind, RefKind::HashKeyAccess { .. }) || !r.access.is_write() {
-                continue;
-            }
-            let Some(value) = value_at(r.span) else { continue };
-            if !self.key_owner_in(r, module_index, chase).any(|o| o.found_by(owner)) {
-                continue;
-            }
-            out.union(self.value_key_owners(value, &holder, module_index, chase));
-        }
-        out
+            (matches!(r.kind, RefKind::HashKeyAccess { .. }) && r.access.is_write())
+                .then(|| Some((WrittenAt::Key(crate::model::witnesses::RefIdx(i as u32)), value_at(r.span)?)))?
+        });
+        declared.chain(written).collect()
     }
-}
 
-/// `question`'s answer from the open answer memo, else `walk`'s, remembered
-/// when the walk met no guard of the chase it was asked in. Every reader of
-/// one request asks the same producers again (each site of a key re-walks
-/// the sub that returns the hash), so a request answers each once.
-fn shared(
-    question: KeyOwnersQuestion,
-    idx: &dyn CrossFileLookup,
-    chase: &mut KeyChase,
-    walk: impl FnOnce(&mut KeyChase) -> KeyOwners,
-) -> KeyOwners {
-    use crate::model::witnesses::{key_owners_lookup, key_owners_remember, KeyOwnersLookup};
-    let base = chase.returns.len();
-    let slot = match key_owners_lookup(idx, &question) {
-        KeyOwnersLookup::Hit(entry) if chase.clear_of(&entry.visits, base) => {
-            crate::util::ghost_stats::count("key_owners.memo.hit");
-            chase.visits.extend(entry.visits.iter().map(|v| match v {
-                Visit::Return { owner, depth } => Visit::Return { owner: owner.clone(), depth: base + depth },
-                other => other.clone(),
-            }));
-            return entry.owners.clone();
-        }
-        KeyOwnersLookup::Hit(_) => {
-            crate::util::ghost_stats::count("key_owners.memo.path_bound");
-            None
-        }
-        KeyOwnersLookup::Miss(slot) => Some(slot),
-        KeyOwnersLookup::Unshared => None,
-    };
-    let start = chase.visits.len();
-    let owners = walk(chase);
-    if let Some(slot) = slot {
-        let walked = &chase.visits[start..];
-        if walked.len() > REMEMBERED_VISITS {
-            crate::util::ghost_stats::count("key_owners.memo.long_walk");
-        } else if chase.clear_of(walked, base) {
-            let mut visits: Vec<Visit> = Vec::with_capacity(walked.len());
-            for v in walked {
-                let v = match v {
-                    Visit::Return { owner, depth } => Visit::Return { owner: owner.clone(), depth: depth - base },
-                    other => other.clone(),
-                };
-                if !visits.contains(&v) {
-                    visits.push(v);
-                }
-            }
-            crate::util::ghost_stats::count("key_owners.memo.store");
-            key_owners_remember(idx, slot, KeyOwnersEntry { owners: owners.clone(), visits });
-        } else {
-            crate::util::ghost_stats::count("key_owners.memo.cut");
-        }
-    }
-    owners
-}
-
-impl FileAnalysis {
     /// What names this analysis' content for the answer memo: its bag's
     /// name, its refs' and symbols' generations, every one moved by any
-    /// mutation of its lane. `None` while the bag is empty or a generation
-    /// is 0, a lane no mutation has named.
+    /// mutation of its lane.
+    pub(crate) fn content(&self) -> Content {
+        (self.witnesses.id(), self.refs.generation(), self.symbols.generation())
+    }
+
+    /// `content`, unless the bag is empty or a generation is 0, a lane no
+    /// mutation has named: then it names no one analysis.
     pub(crate) fn content_generation(&self) -> Option<Content> {
-        let g = (self.witnesses.id(), self.refs.generation(), self.symbols.generation());
+        let g = self.content();
         (!self.witnesses.is_empty() && g.1 != 0 && g.2 != 0).then_some(g)
     }
 }
 
+/// The generations of an analysis' bag, refs and symbols.
+pub(crate) type Content = (crate::model::witnesses::BagId, u64, u64);
+
 #[cfg(test)]
 impl FileAnalysis {
-    /// The walk `returns_own_keys` stands for, for the test that holds the
-    /// two to one answer.
+    /// The arms' answer `returns_own_keys` stands for, for the test that
+    /// holds the two to one answer.
     pub(crate) fn walked_returned_keys_owner(&self, sid: SymbolId) -> KeyOwners {
-        self.walk_returned_key_owners(sid, None, &mut KeyChase::new())
+        solve::read(self, None, |asking| self.returned_arms_equation(sid, asking))
     }
 }
