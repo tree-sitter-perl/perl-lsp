@@ -427,10 +427,11 @@ fn subs_that_hold_each_other_round_a_loop() {
             "μT1. { lhs?: μT2. { lhs?: μT3. { lhs?: T3, params?: μT4. { lhs?: T2, params?: T1, rhs?: μT5. { params?: T4, … } }|…, rhs?: μT6. { params?: T4, … }|…, … }|…, params?: T4, rhs?: T6, … }, params?: T1, rhs?: T5 }",
         ),
         // `tree` hands `climb` its `$self->item` as a term of the ring, one
-        // value, so the `0` after it is `$min` and never a `$lhs`.
+        // value, so the `0` after it is `$min` and never a `$lhs`. `item`
+        // wraps whatever `tree` gives it: no `climb` has a `type`.
         (
             "tree",
-            "{ lhs?: μT1. { lhs?: μT2. { lhs?: T2, params?: μT3. { lhs?: T1, list?: μT4. Sequence<T1>, params?: μT5. { lhs?: T1, list?: T4, params?: T5, rhs?: T1, type?: 'list' }, rhs?: T1, type?: 'list' }|…, rhs?: T2, … }|…, params?: T3, rhs?: T2, … }, params?: T5, rhs?: T1 }",
+            "{ lhs?: μT1. { lhs?: μT2. { lhs?: T2, params?: μT3. { list: μT4. Sequence<T1>, type: 'list' }|…, rhs?: T2, … }|…, params?: T3, rhs?: T2, … }, params?: { list: T4, type: 'list' }, rhs?: T1 }",
         ),
     ] {
         assert_eq!(shape(&fa, sub), expected, "{sub}");

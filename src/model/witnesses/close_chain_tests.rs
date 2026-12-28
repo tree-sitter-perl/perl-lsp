@@ -28,22 +28,37 @@ fn many_systems_set_aside_on_one_name_close_on_a_small_stack() {
         .expect("closing them must not overflow the stack");
 }
 
-/// A value names thirty unknowns, stepped one after another. It is put in
-/// again at each step, and stays listed once under each unknown it still
-/// names: listed again each time, the last step would read it 2^29 times.
+/// A chain of ten thousand values, each naming the next, stepped from its
+/// start: a value taken in is left as it is until it is asked for, and then
+/// read through all of them. Read again at each step, the chain would cost its
+/// length squared; read from its start by recursion, it would need the stack.
 #[test]
-fn a_value_put_in_again_is_listed_once_under_each_name() {
+fn a_chain_of_stepped_values_is_read_when_it_is_asked_for() {
+    use crate::model::file_analysis::Unordered;
+    const LINKS: u32 = 10_000;
+    let mut stepped = Stepped::default();
+    for k in 0..LINKS {
+        assert!(stepped.insert(k, InferredType::pending(k + 1), &Unordered));
+    }
+    assert_eq!(stepped.values.borrow()[&0], InferredType::pending(1));
+    assert_eq!(stepped.get(0, &Unordered), Some(InferredType::pending(LINKS)));
+    assert!(!stepped.insert(LINKS, InferredType::pending(0), &Unordered), "it would come back round to itself");
+    assert!(stepped.insert(LINKS, InferredType::String, &Unordered));
+    let values = stepped.into_values(&Unordered);
+    assert!((0..=LINKS).all(|k| values[&k] == InferredType::String));
+}
+
+/// A value names thirty unknowns, stepped one after another: each is read as
+/// its value, once.
+#[test]
+fn a_value_reads_every_unknown_stepped_after_it() {
     use crate::model::file_analysis::{Held, ListForm, Seq, Unordered};
     const NAMES: u32 = 30;
     let list = |of: &dyn Fn(u32) -> InferredType| Seq::new((1..=NAMES).map(|n| Held::new(of(n))).collect(), Vec::new(), ListForm::Ref).into_value();
     let mut stepped = Stepped::default();
     assert!(stepped.insert(0, list(&InferredType::pending), &Unordered));
-    for n in 1..=4 {
+    for n in 1..=NAMES {
         assert!(stepped.insert(n, InferredType::String, &Unordered));
     }
-    assert_eq!(stepped.naming[&5].iter().copied().collect::<Vec<_>>(), [0]);
-    for n in 5..=NAMES {
-        assert!(stepped.insert(n, InferredType::String, &Unordered));
-    }
-    assert_eq!(stepped.values[&0], list(&|_| InferredType::String));
+    assert_eq!(stepped.get(0, &Unordered), Some(list(&|_| InferredType::String)));
 }

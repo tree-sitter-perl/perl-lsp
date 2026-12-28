@@ -1735,6 +1735,23 @@ sub consumer { my ($p) = @_; my $q = producer($p, 1); if (defined $q) { if (not 
     assert!(typos.is_empty(), "{:?}", typos);
 }
 
+/// A call that only asks what `$q` is hands it to nobody: past `ref $q` the
+/// hash is still as it was written, as it is with no such call. Handed to any
+/// other, it may have gained any key.
+#[test]
+fn a_call_that_only_asks_leaves_a_shape_closed() {
+    let typos = |before: &str| -> Vec<String> {
+        let fa = build_fa(&format!("package T;\nuse Scalar::Util qw(blessed reftype);\nsub reader {{ my $q = {{ x => 1 }}; {before} return $q->{{shape}} }}\n1;\n"));
+        fa.closed_shape_key_typos(None).into_iter().map(|t| t.key).collect()
+    };
+    for asks in ["", "return if ref $q ne 'HASH';", "return if blessed($q);", "my $kind = reftype $q;"] {
+        assert_eq!(typos(asks), ["shape"], "{asks}");
+    }
+    for hands in ["fill($q);", "$q->fill;", "push @main::kept, $q;", "my $s = [$q];"] {
+        assert!(typos(hands).is_empty(), "{hands}");
+    }
+}
+
 /// A fallback floor written against a value nothing types says what kind
 /// of value the author expects, not that it is the empty literal: `$o->{y}
 /// // {}` may hold any keys (98_Modbus.pm, TablePlugin Core.pm).

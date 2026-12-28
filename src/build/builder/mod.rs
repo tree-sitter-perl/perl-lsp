@@ -85,6 +85,7 @@ pub(crate) mod pipeline;
 pub use pipeline::*;
 mod arity;
 mod demand;
+mod value_tests;
 use arity::*;
 mod infra;
 mod plugin_emit;
@@ -208,11 +209,11 @@ pub(super) enum TailArm<'t> {
 }
 
 /// When a return arm runs, and what it gives where one value is asked
-/// (`docs/adr/return-expr.md` §Counts, §Demand).
+/// (`docs/adr/return-expr.md` §Tests, §Demand).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct ArmRuns<'t> {
-    /// The innermost test of a list's length it runs under.
-    pub(self) counted: Option<demand::CountedOutcome<'t>>,
+    /// The innermost test of a value it runs under.
+    pub(self) tested: Option<demand::TestedOutcome<'t>>,
     /// The caller demands it runs under.
     pub runs: crate::model::witnesses::DemandSet,
     pub reads: crate::model::witnesses::ScalarReads,
@@ -221,7 +222,7 @@ pub(super) struct ArmRuns<'t> {
 impl ArmRuns<'_> {
     /// Whenever the sub does.
     pub fn always() -> Self {
-        ArmRuns { counted: None, runs: crate::model::witnesses::DemandSet::ALL, reads: crate::model::witnesses::ScalarReads::Value }
+        ArmRuns { tested: None, runs: crate::model::witnesses::DemandSet::ALL, reads: crate::model::witnesses::ScalarReads::Value }
     }
 
     /// The arm's payload, guarded where its demand matters.
@@ -625,6 +626,11 @@ struct Builder<'a> {
     /// The control document's roles per construct node, read on first use
     /// (`control::ControlRoles`).
     control_roles: std::cell::OnceCell<control::ControlRoles<'a>>,
+    /// The ways a condition comes out so (`Builder::ways`), by its node.
+    cond_ways: std::cell::RefCell<std::collections::HashMap<(usize, bool), std::rc::Rc<[value_tests::DecidedBy<'a>]>>>,
+    /// The one string a condition coming out so tests, and the texts it
+    /// leaves (`Builder::one_text`), by the condition's node.
+    one_texts: std::cell::RefCell<std::collections::HashMap<(usize, bool), Option<value_tests::OneText<'a>>>>,
     /// What each block's early exits leave holding below them, at each of its
     /// statements.
     past_exits: std::cell::RefCell<std::collections::HashMap<crate::cst::NodeId, demand::Exits<'a>>>,

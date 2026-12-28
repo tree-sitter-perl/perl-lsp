@@ -247,10 +247,15 @@ pub trait EngineRules: Sync {
     /// may name others. `None` where the value is no string naming a class.
     fn invocants(&self, v: &super::ty::OpaqueValue) -> Option<(Vec<Made>, bool)>;
     /// The string `ref` makes of a value of the arms `arms` (`top`: it may
-    /// be anything; `open`: it may also be a value nothing types), by the
-    /// step's own fields (`InferredType::ref_tag`). `None` where the tag
+    /// be anything; `open`: it may also be a value nothing types; `undef`:
+    /// it may be `undef`), by the step's own fields (`InferredType::ref_tag`). `None` where the tag
     /// names nothing the solver holds whole.
-    fn ref_tag(&self, arms: &[TagArm<'_>], top: bool, open: bool, step: &super::ty::Opaque) -> Option<super::ty::Opaque>;
+    fn ref_tag(&self, arms: &[TagArm<'_>], top: bool, open: bool, undef: bool, step: &super::ty::Opaque) -> Option<super::ty::Opaque>;
+    /// The `ref` string `v` is, where it is one.
+    fn tag(&self, v: &super::ty::OpaqueValue) -> Option<TagFacts>;
+    /// Two `ref` strings made at one place, as the one that says what either
+    /// may (`InferredType::tags_joined`).
+    fn tags_joined(&self, a: &super::ty::OpaqueValue, b: &super::ty::OpaqueValue) -> Option<super::ty::Opaque>;
     /// The code reference nothing names the body of.
     fn code_ref(&self) -> super::ty::Opaque;
     /// Which uses may hold the value (`Admits`): a code reference, a
@@ -276,6 +281,9 @@ pub trait EngineRules: Sync {
     fn is_placeholder(&self, v: &super::ty::OpaqueValue) -> bool;
     /// What the value says, where it is a text (`Value::Text`).
     fn text_of(&self, v: &super::ty::OpaqueValue) -> Option<String>;
+    /// Whether the value may be a text `texts` lets through
+    /// (`Value::may_be_text`).
+    fn may_be_text(&self, v: &super::ty::OpaqueValue, texts: &super::value::join::Texts) -> bool;
 }
 
 /// What the join asks of a value held whole.
@@ -284,7 +292,19 @@ struct OpaqueFacts {
     object: Option<ObjectOf<Name>>,
     /// Whether it is a string (`WholeKind::String`).
     string: bool,
+    tag: Option<TagFacts>,
 }
+
+/// What a join asks of a `ref` string.
+pub struct TagFacts {
+    /// Where it was made: two of one place join (`EngineRules::tags_joined`).
+    pub site: String,
+    /// How much it says it may be, below [`TAG_RANKS`]: what two join into
+    /// says more than either it differs from.
+    pub rank: u64,
+}
+
+pub const TAG_RANKS: u64 = 64;
 
 /// One object `EngineRules::new_object` builds.
 pub enum Made {
@@ -304,7 +324,11 @@ pub enum WholeKind {
 pub enum TagArm<'a> {
     Class(&'a ObjectOf<Name>),
     Whole(&'a super::ty::OpaqueValue),
-    /// An arm the engine holds no object for (a shape, a reference, a unit).
+    /// An arm known to be blessed into nothing (`Value::unblessed_kind`): a
+    /// hash or a list that holds only what was written into it, or (`None`)
+    /// no reference.
+    Unblessed(Option<&'static str>),
+    /// Any other the engine holds no object for (a shape, a reference).
     NoObject,
 }
 
@@ -843,6 +867,9 @@ pub enum Guard {
     /// The value may be a list of a length these let through, one rule with
     /// the engine (`Value::may_have_length`).
     Length(super::value::join::Lengths),
+    /// The value, read as a string, may be a text these let through, one rule
+    /// with the engine (`Value::may_be_text`).
+    Text(super::value::join::Texts),
 }
 
 /// Which arm of a value a position is in. A value holds at most one arm of
@@ -2912,7 +2939,8 @@ impl Core {
         let engine = self.cfg.engine;
         let object = v.as_ref().and_then(|v| engine.object_of(v)).map(|o| o.named(|c| Name::from(c)));
         let string = v.as_ref().is_some_and(|v| matches!(engine.kind(v), WholeKind::String));
-        self.opaque_facts.insert(name.clone(), OpaqueFacts { object, string });
+        let tag = v.as_ref().and_then(|v| engine.tag(v));
+        self.opaque_facts.insert(name.clone(), OpaqueFacts { object, string, tag });
         self.opaque.insert(name, v);
     }
 
@@ -3584,11 +3612,14 @@ impl Core {
     /// there are; no join drops an object.
     fn names_rank(&self, arms: &[Arm]) -> u64 {
         // more than the strings a value can hold
-        let many = (self.opaque.len() + 8) as u64;
+        let many = (self.opaque.len() + 8) as u64 * TAG_RANKS;
         arms.iter()
             .map(|a| match self.is_string_arm(a) && !self.is_tag(a) {
                 true => many,
-                false => (self.is_tag(a) || self.object_of(a).is_some()) as u64,
+                false => match self.opaque_facts(a).and_then(|f| f.tag.as_ref()) {
+                    Some(tag) => tag.rank,
+                    None => (self.is_tag(a) || self.object_of(a).is_some()) as u64,
+                },
             })
             .sum()
     }
@@ -3866,6 +3897,18 @@ impl Core {
                         _ => true,
                     })
             }
+            Guard::Text(texts) => {
+                v.open
+                    || v.abs != Abs::Proven && texts.admits("")
+                    || v.arms.iter().any(|a| match a {
+                        Arm::Atom(x) => self
+                            .opaque
+                            .get(&**x)
+                            .and_then(Option::as_ref)
+                            .is_none_or(|v| self.cfg.engine.may_be_text(v, texts)),
+                        _ => true,
+                    })
+            }
             Guard::Uncased => {
                 v.open
                     || v.arms.iter().any(|a| match &*a.bare() {
@@ -4033,8 +4076,12 @@ impl Core {
             } else if self.is_tag(&t) && under.holds(&string) {
                 return;
             }
-            if !under.holds(&t) {
-                under.place(t);
+            if under.holds(&t) {
+                return;
+            }
+            match self.opaque_facts(&t).is_some_and(|f| f.tag.is_some()) {
+                true => under.join_in(t, |held, new| self.one_tag(held, new)),
+                false => under.place(t),
             }
             return;
         }
@@ -4045,6 +4092,20 @@ impl Core {
             let made = self.precise(held, new)?;
             Some(self.spelled(made))
         });
+    }
+
+    /// Two `ref` strings of one place joined. A loop reads the operand as it
+    /// grows and its answer keeps what every round said, so a string for each
+    /// round would say how the rounds went.
+    fn one_tag(&mut self, a: &Arm, b: &Arm) -> Option<Arm> {
+        let (Arm::Atom(x), Arm::Atom(y)) = (a, b) else { return None };
+        let at = |x: &Name| Some(self.opaque_facts.get(x)?.tag.as_ref()?.site.as_str());
+        if at(x)? != at(y)? {
+            return None;
+        }
+        let one = self.cfg.engine.tags_joined(self.opaque.get(x)?.as_ref()?, self.opaque.get(y)?.as_ref()?)?;
+        self.keep_opaque(&one);
+        Some(Arm::Atom(one.text.as_str().into()))
     }
 
     /// `t`, an object, joined with the arm `under` has for the same class,
@@ -4428,6 +4489,10 @@ impl Core {
             out.arm(any);
             let (dv, _) = out.done(self);
             return (self.join_all(pv, &[dv]), ns);
+        }
+        // `ref` gives a string of any value, as one read where it stands does
+        if let (true, Step::P(PStep::RefTag(step))) = (v.top, st) {
+            return (self.ref_tag(v, step), vec![]);
         }
         if v.top {
             out.top();
@@ -4872,11 +4937,17 @@ impl Core {
                 .iter()
                 .map(|a| match &**a {
                     Arm::Class(c) => TagArm::Class(c),
-                    Arm::Atom(x) => self.opaque.get(&**x).and_then(Option::as_ref).map_or(TagArm::NoObject, TagArm::Whole),
+                    Arm::Atom(x) => match self.opaque.get(&**x).and_then(Option::as_ref) {
+                        Some(whole) => TagArm::Whole(whole),
+                        None if matches!(&**x, "Undef" | "String" | "Numeric" | "Bool") => TagArm::Unblessed(None),
+                        None => TagArm::NoObject,
+                    },
+                    Arm::Hash { form, rest: None, .. } if *form == crate::solver::value::ListForm::Ref as u8 => TagArm::Unblessed(Some("HASH")),
+                    Arm::Seq { form, rest: 0, .. } if *form == crate::solver::value::ListForm::Ref as u8 => TagArm::Unblessed(Some("ARRAY")),
                     _ => TagArm::NoObject,
                 })
                 .collect();
-            self.cfg.engine.ref_tag(&arms, v.top, v.open, step)
+            self.cfg.engine.ref_tag(&arms, v.top, v.open, v.abs != Abs::Proven, step)
         };
         match tag {
             Some(o) => {

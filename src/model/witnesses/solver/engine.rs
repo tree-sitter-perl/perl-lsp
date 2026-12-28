@@ -144,7 +144,7 @@ pub enum AuxOp {
     /// `value` where the base may be as `holds` says, nothing where it can't:
     /// a slot write whose object the solver holds by name, read as the slot
     /// of a class, or an arm a test of a list's length guards
-    /// (`WitnessPayload::Counted`).
+    /// (`WitnessPayload::Tested`).
     When { holds: crate::model::witnesses::Holds, value: InferredType },
     /// An object of the base's class, with what its constructor put in it:
     /// what each class the base may be makes of that (`BlessedAs::cases`).
@@ -982,11 +982,14 @@ impl AnothersOwn {
     /// wanted once that is closed and `keeps` it (a blessed object takes no
     /// writes, whatever its slots are given). What a made object holds is
     /// wanted once its class is known, by which some of it may go
-    /// (`AuxOp::Blessed`). Neither `known` nor what only
-    /// they reach is looked at again.
-    pub fn wanted<S: std::hash::BuildHasher>(&mut self, t: &InferredType, known: &std::collections::HashSet<u32, S>, keeps: &dyn Fn(&AuxOp, &InferredType) -> bool) -> Vec<u32> {
+    /// (`AuxOp::Blessed`). Neither `known` nor what only they reach is looked
+    /// at again, and one of them that `closed` has a value for reads as it: a
+    /// chain of guards on one value is wanted whole, not each once the one
+    /// before it is stepped.
+    pub fn wanted<S: std::hash::BuildHasher>(&mut self, t: &InferredType, known: &std::collections::HashSet<u32, S>, closed: Bind, keeps: &dyn Fn(&AuxOp, &InferredType) -> bool) -> Vec<u32> {
         // What the first of a chain of writes is written to: the rest go by it.
         let mut first: HashMap<u32, InferredType> = HashMap::default();
+        let as_closed = |base: InferredType| bound(&base, closed).unwrap_or(base);
         let mut written_to = |k: u32| -> InferredType {
             let mut chain = vec![k];
             let base = loop {
@@ -1020,6 +1023,7 @@ impl AnothersOwn {
             }) {
                 Some(by @ (By::Write | By::Guard)) => {
                     let base = if matches!(by, By::Write) { written_to(k) } else { with_aux(k, |a| a.base.clone()).unwrap_or(InferredType::Unknown) };
+                    let base = as_closed(base);
                     !base.passes_named().is_empty() || with_aux(k, |a| keeps(&a.op, &base)) != Some(true)
                 }
                 Some(By::Class) => true,

@@ -408,6 +408,56 @@ fn a_ref_tag_spells_the_class_of_a_held_value() {
     let a_or_more = InferredType::Open(Box::new(InferredType::ClassName("A".into())));
     assert!(matches!(unblessed.ref_tag(RefTagFn::Ref, site, None, &crate::model::file_analysis::Unordered), InferredType::RefTagOf { names: Some(n), .. } if *n == a_or_more));
     assert!(matches!(InferredType::HashRef.ref_tag(RefTagFn::Ref, site, None, &crate::model::file_analysis::Unordered), InferredType::RefTagOf { names: None, .. }));
+    let text = InferredType::Numeric.ref_tag(RefTagFn::Ref, site, None, &crate::model::file_analysis::Unordered);
+    assert!(matches!(&text, InferredType::RefTagOf { names: Some(n), .. } if **n == InferredType::text("")), "a number is no reference: {text:?}");
+    assert_eq!((text.spelled_class().cloned(), text.new_object()), (None, None), "which names no class");
+}
+
+/// `ref` gives a string whatever it is asked of, a value that may be
+/// anything included.
+#[test]
+fn a_ref_tag_of_anything_is_a_string() {
+    use crate::model::file_analysis::{InferredType, RefTagFn, Span, Unordered};
+    let at = tree_sitter::Point::new(3, 4);
+    let site = crate::model::witnesses::HeldSite::new(crate::model::witnesses::SourceMark::of(b""), Span { start: at, end: at });
+    let step = serde_json::to_string(&crate::model::witnesses::ProjectionStep::RefTag { via: RefTagFn::Ref, site, subject: None }).unwrap();
+    let mut s = graph::Store::new(&SOLVER_RULES);
+    let top = s.top;
+    let tag = s.read(top, &[graph::Step::P(graph::PStep::RefTag(ty::Opaque::spelled(step)))]);
+    s.settle();
+    let given = s.finalize(&[tag])[0].clone().map(|t| t.to_json());
+    let spelled = InferredType::Unknown.ref_tag(RefTagFn::Ref, site, None, &Unordered);
+    assert_eq!(given, Some(serde_json::to_value(&spelled).unwrap()));
+}
+
+/// Two `ref` strings of one place are one string: the classes of both, `''`
+/// adding nothing to a class (`undef` gives it), and any other text leaving
+/// the class open. Each says more than either of the two did.
+#[test]
+fn two_ref_tags_of_one_place_are_one_string() {
+    use crate::model::file_analysis::{InferredType as T, ListForm, RefTagFn, SharedKeys, Span, Unordered};
+    let at = tree_sitter::Point::new(3, 4);
+    let site = crate::model::witnesses::HeldSite::new(crate::model::witnesses::SourceMark::of(b""), Span { start: at, end: at });
+    let tag = |t: &T| t.ref_tag(RefTagFn::Ref, site, None, &Unordered);
+    let class = |c: &str| T::ClassName(c.into());
+    let a_or_more = T::Open(Box::new(class("A")));
+    let unblessed = T::HashWithKeys { keys: SharedKeys::in_order(vec![]), rest: None, form: ListForm::Ref };
+    for (one, two, names) in [
+        (T::Undef, class("A"), Some(class("A"))),
+        (unblessed.clone(), class("A"), Some(a_or_more.clone())),
+        (T::HashRef, class("A"), Some(a_or_more)),
+        (T::Undef, T::HashRef, None),
+        (unblessed, T::HashRef, None),
+    ] {
+        for (a, b) in [(tag(&one), tag(&two)), (tag(&two), tag(&one))] {
+            let joined = a.tags_joined(&b).expect("one place");
+            let T::RefTagOf { names: said, .. } = &joined else { panic!("{joined:?}") };
+            assert_eq!(said.as_deref(), names.as_ref(), "{one:?} and {two:?}");
+            for part in [a, b] {
+                assert!(part == joined || part.tag_rank() < joined.tag_rank(), "{part:?} to {joined:?}");
+            }
+        }
+    }
 }
 
 /// `my $n = { a => $v }; $n->{tail} = $n`: the value is the container the

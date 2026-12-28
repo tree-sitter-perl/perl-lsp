@@ -6773,6 +6773,8 @@ impl ReducerRegistry {
             } else {
                 "mocfetch.other"
             });
+            // A file slow because of this one says so.
+            let _asking = crate::util::slow_files::asking(&cached.path);
             // The three costs of one cross-file consult, split
             // because a conclusion layer would remove the first
             // two and CANNOT remove the third (enrichment is bag
@@ -8662,7 +8664,7 @@ impl ReducerRegistry {
                     | WitnessPayload::Receives { .. }
                     | WitnessPayload::Parameter(_)
                     | WitnessPayload::Demanded(_)
-                    | WitnessPayload::Counted(_)
+                    | WitnessPayload::Tested(_)
                     | WitnessPayload::ScalarOf { .. }
                     | WitnessPayload::KeyedArm { .. }
                     | WitnessPayload::ArgWritten { .. }
@@ -8670,43 +8672,47 @@ impl ReducerRegistry {
         });
         let mut opened: Vec<Option<Witness>> = Vec::with_capacity(if gated { raw.len() } else { 0 });
         let mut dropped = vec![false; if gated { raw.len() } else { 0 }];
+        let mut failed_a_test = false;
         // The calls each witness holds under, where this file does not say
         // how they end and the run holds what it does not say, and the tests
-        // of a list still being solved.
+        // of a value still being solved.
         let mut under: Vec<StandsUnder> = vec![StandsUnder::default(); if gated { raw.len() } else { 0 }];
         for (i, w) in raw.iter().enumerate().take_while(|_| gated) {
-            // What a count test guards is opened as any other payload is,
+            // What a test of a value guards is opened as any other payload is,
             // where the test lets it run.
-            let counted = match &w.payload {
-                WitnessPayload::Counted(c) => Some(c),
+            let tested = match &w.payload {
+                WitnessPayload::Tested(c) => Some(c),
                 _ => None,
             };
-            // What an object is is asked past both ways of a test: the length
-            // tested may be of a list the object holds, which no write fills
-            // until the object is known.
-            let runs = q.identity() || counted.is_none_or(|c| {
-                c.tests.iter().fold(true, |runs, (list, lengths)| {
-                    let test = if let WitnessAttachment::Expr(at) = list { at.start } else { w.span.start };
-                    let list_q = q.derive(list).at(Some(ReadPoint::position(test))).with_arity(ArgCount::NoCall).with_demand(None);
-                    // A list nothing types may be of any length.
+            let runs = q.identity() || tested.is_none_or(|c| {
+                // Every test is asked, also past one that fails: a loop's next
+                // round may ask what this one did not, and starts over for it.
+                c.tests.iter().fold(true, |runs, (value, holds)| {
+                    let test = if let WitnessAttachment::Expr(at) = value { at.start } else { w.span.start };
+                    let value_q = q.derive(value).at(Some(ReadPoint::position(test))).with_arity(ArgCount::NoCall).with_demand(None);
                     // An unknown call counts as the one value it is written as.
-                    let list_q = list_q.counted_as_written().unwrap_or(list_q);
-                    let ReducedValue::Type(list) = &*self.query_rec(bag, &list_q, state) else { return runs };
-                    match super::solver::engine::may_be_unsolved(list) {
+                    let value_q = match holds {
+                        super::Holds::Length(_) => value_q.counted_as_written().unwrap_or(value_q),
+                        super::Holds::Text(_) | super::Holds::Object(_) => value_q,
+                    };
+                    // A value nothing types may be any a test asks for.
+                    let ReducedValue::Type(value) = &*self.query_rec(bag, &value_q, state) else { return runs };
+                    match super::solver::engine::may_be_unsolved(value) {
                         true => {
-                            under[i].tests.push((list.clone(), *lengths));
+                            under[i].tests.push((value.clone(), holds.clone()));
                             runs
                         }
-                        false => runs && list.may_have_length(*lengths),
+                        false => runs && holds.may_hold(value),
                     }
                 })
             });
             if !runs {
                 dropped[i] = true;
+                failed_a_test = true;
                 opened.push(None);
                 continue;
             }
-            let payload = match counted.map_or(&w.payload, |c| &c.arm) {
+            let payload = match tested.map_or(&w.payload, |c| &c.arm) {
                 WitnessPayload::Gated { gates, arm } => match (self.closed_gate(bag, q, state, gates), arm) {
                     (None, Some(a)) => {
                         under[i].calls = waits_of(bag, q, gates, EndsAsk::Ends);
@@ -8786,7 +8792,7 @@ impl ReducerRegistry {
                     continue;
                 }
                 stands => {
-                    opened.push(counted.map(|_| Witness { payload: stands.clone(), ..(*w).clone() }));
+                    opened.push(tested.map(|_| Witness { payload: stands.clone(), ..(*w).clone() }));
                     continue;
                 }
             };
@@ -8809,8 +8815,9 @@ impl ReducerRegistry {
             raw
         };
         // No path a construct names comes out of it: whoever names it takes
-        // none of them, which is not the same as one that brings nothing.
-        let names_ways = |att: &WitnessAttachment| matches!(att, WitnessAttachment::Join { role, .. } if role.names_ways());
+        // none of them, which is not the same as one that brings nothing. So
+        // is a join whose tests let no path through: nothing gets past it.
+        let names_ways = |att: &WitnessAttachment| matches!(att, WitnessAttachment::Join { role, .. } if role.names_ways() || failed_a_test);
         let nowhere = |w: &Witness| Witness { payload: WitnessPayload::InferredType(BagType(InferredType::Never)), ..w.clone() };
         if let (true, Some(w)) = (gated && raw.is_empty() && (names_ways(q.attachment) || matches!(q.attachment, WitnessAttachment::ReturnArmsUnder { .. } | WitnessAttachment::Outcome { .. })), first) {
             return vec![nowhere(w)];
@@ -9328,17 +9335,9 @@ impl ReducerRegistry {
                         Some(t) if t.holds_solver_name() => {
                             eng::mint_aux(t, eng::AuxOp::Project(ProjectionStep::RefTag { via: *via, site: *site, subject: subject.clone() }))
                         }
-                        Some(t) => match t.ref_tag(*via, *site, subject.clone(), class_order(q)) {
-                            InferredType::RefTagOf { names, .. } => InferredType::RefTagOf {
-                                subject: subject.clone(),
-                                site: *site,
-                                via: *via,
-                                // The operand is read where the string names no class yet.
-                                of: names.is_none().then_some(*of),
-                                names,
-                            },
-                            other => other,
-                        },
+                        Some(t) => t.ref_tag(*via, *site, subject.clone(), class_order(q)),
+                        // Nothing says the operand yet: it is read where the
+                        // string is used.
                         None => InferredType::RefTagOf { subject: subject.clone(), site: *site, via: *via, of: Some(*of), names: None },
                     };
                     out.push(Witness {
@@ -11371,17 +11370,14 @@ impl Turns {
     }
 }
 
-/// The unknowns a reading of a stored row stepped, each with its value. No
-/// value names one that was stepped: each is put in with those read as their
-/// values, and read again when one it names is stepped after it. So none comes
-/// back round to itself.
+/// The unknowns a reading of a stored row stepped, each with its value. A
+/// value is taken in with those it names read as theirs; one stepped after it
+/// is read in only when the value is asked for, once for all of them: a chain
+/// where each value names the next is read from its end, not again from its
+/// start at every step. No value comes back round to itself.
 #[derive(Default)]
 struct Stepped {
-    values: super::QueryMap<u32, InferredType>,
-    /// The values naming each unknown, some of which may have let it go. A
-    /// value is put in again each time one it names is stepped: listed once
-    /// more each time, it would be read twice as often at every step.
-    naming: super::QueryMap<u32, std::collections::BTreeSet<u32>>,
+    values: std::cell::RefCell<super::QueryMap<u32, InferredType>>,
     taken: Vec<u32>,
     /// How many of `taken` were looked into.
     looked: usize,
@@ -11391,15 +11387,40 @@ struct Stepped {
 
 impl Stepped {
     fn is_empty(&self) -> bool {
-        self.values.is_empty()
-    }
-
-    fn get(&self, k: &u32) -> Option<&InferredType> {
-        self.values.get(k)
+        self.taken.is_empty()
     }
 
     fn contains_key(&self, k: &u32) -> bool {
-        self.values.contains_key(k)
+        self.values.borrow().contains_key(k)
+    }
+
+    /// The value of `k`: it names none of those stepped.
+    fn get(&self, k: u32, order: &dyn crate::model::file_analysis::TypeOrder) -> Option<InferredType> {
+        let mut open = vec![k];
+        while let Some(&at) = open.last() {
+            let (v, stale) = {
+                let values = self.values.borrow();
+                let v = values.get(&at)?;
+                (v.clone(), v.passes_named().into_iter().filter(|n| values.contains_key(n)).collect::<Vec<u32>>())
+            };
+            let before = open.len();
+            open.extend(stale.iter().copied().filter(|n| self.names_a_stepped(*n)));
+            if open.len() > before {
+                continue;
+            }
+            if !stale.is_empty() {
+                let now = super::solver::engine::bind_names_in(&v, Vec::new(), order, &|n| self.values.borrow().get(&n).cloned());
+                self.values.borrow_mut().insert(at, now);
+            }
+            open.pop();
+        }
+        self.values.borrow().get(&k).cloned()
+    }
+
+    /// Whether the value of `k`, as it stands, names one stepped after it.
+    fn names_a_stepped(&self, k: u32) -> bool {
+        let values = self.values.borrow();
+        values.get(&k).is_some_and(|v| v.passes_named().iter().any(|n| values.contains_key(n)))
     }
 
     /// `k` is `v`, unless `v` waits for `k` itself: closed over itself it
@@ -11409,29 +11430,18 @@ impl Stepped {
         if v.passes_named().contains(&k) {
             return false;
         }
-        self.put(k, v);
+        self.values.borrow_mut().insert(k, v);
         self.taken.push(k);
         super::solver::engine::holders_of(k, &mut self.holders);
-        for holder in self.naming.remove(&k).unwrap_or_default() {
-            let now = self.read_in(self.values[&holder].clone(), order);
-            self.put(holder, now);
-        }
         true
     }
 
     /// `v` with each unknown it names that was stepped read as its value.
     fn read_in(&self, v: InferredType, order: &dyn crate::model::file_analysis::TypeOrder) -> InferredType {
-        match v.passes_named().iter().any(|n| self.values.contains_key(n)) {
-            true => super::solver::engine::bind_names_in(&v, Vec::new(), order, &|n| self.values.get(&n).cloned()),
+        match v.passes_named().iter().any(|n| self.contains_key(n)) {
+            true => super::solver::engine::bind_names_in(&v, Vec::new(), order, &|n| self.get(n, order)),
             false => v,
         }
-    }
-
-    fn put(&mut self, k: u32, v: InferredType) {
-        for n in v.passes_named() {
-            self.naming.entry(n).or_default().insert(k);
-        }
-        self.values.insert(k, v);
     }
 
     /// Those taken since this was last asked.
@@ -11442,18 +11452,32 @@ impl Stepped {
     }
 
     /// The value of `k` read again `by`, where it names something.
-    fn settle(&mut self, k: u32, order: &dyn crate::model::file_analysis::TypeOrder, by: impl Fn(&mut InferredType)) {
-        let mut v = self.values[&k].clone();
+    fn settle(&mut self, k: u32, order: &dyn crate::model::file_analysis::TypeOrder, by: impl Fn(&mut InferredType)) -> InferredType {
+        let was = self.values.borrow()[&k].clone();
+        let mut v = was.clone();
         by(&mut v);
-        let v = self.read_in(v, order);
-        if v != self.values[&k] && !v.passes_named().contains(&k) {
-            self.put(k, v);
+        if v != was {
+            let v = self.read_in(v, order);
+            if !v.passes_named().contains(&k) {
+                self.values.borrow_mut().insert(k, v.clone());
+                return v;
+            }
         }
+        was
     }
 
-    /// What the values name.
-    fn names(&self) -> impl Iterator<Item = u32> + '_ {
-        self.values.values().flat_map(|v| v.passes_named())
+    /// What the values name that was not stepped.
+    fn names(&self) -> Vec<u32> {
+        let values = self.values.borrow();
+        values.values().flat_map(|v| v.passes_named()).filter(|n| !values.contains_key(n)).collect()
+    }
+
+    /// Every value.
+    fn into_values(self, order: &dyn crate::model::file_analysis::TypeOrder) -> super::QueryMap<u32, InferredType> {
+        for k in &self.taken {
+            self.get(*k, order);
+        }
+        self.values.into_inner()
     }
 }
 
@@ -12242,7 +12266,7 @@ impl ReducerRegistry {
         let k = *waiting.iter().find(|k| !closed.contains_key(k) && eng::with_aux(**k, asks) == Some(true))?;
         let a = match closed.is_empty() {
             true => eng::aux_of(k)?,
-            false => eng::bind_aux(k, class_order(q), &|n| closed.get(&n).cloned())?,
+            false => eng::bind_aux(k, class_order(q), &|n| closed.get(n, class_order(q)))?,
         };
         let eng::AuxOp::Ask(ask) = &a.op else { return None };
         crate::util::ghost_stats::count("own.asked_held");
@@ -12338,7 +12362,7 @@ impl ReducerRegistry {
             // Where none is ready (a loop through what a write is given, a
             // name another system closes), one whose base alone is goes
             // ahead.
-            let mut waiting: Vec<u32> = if whole { askers.left_out(&t) } else { askers.wanted(&t, &super::QuerySet::default(), &keeps) };
+            let mut waiting: Vec<u32> = if whole { askers.left_out(&t) } else { askers.wanted(&t, &super::QuerySet::default(), &|_| None, &keeps) };
             waiting.reverse();
             waiting.retain(|k| !nothing.contains(k));
             let in_place = q.context.is_some_and(|c| c.file.is_some());
@@ -12367,9 +12391,9 @@ impl ReducerRegistry {
                         if !new.is_empty() {
                             let known = known.get_or_insert_with(|| turn.all.iter().copied().collect());
                             for k in new {
-                                closed.settle(k, class_order(q), |v| state.settle_in_hand(v, class_order(q)));
+                                let now = closed.settle(k, class_order(q), |v| state.settle_in_hand(v, class_order(q)));
                                 let from = more.len();
-                                more.extend(askers.wanted(closed.get(&k).expect("just stepped"), known, &keeps));
+                                more.extend(askers.wanted(&now, known, &|n| closed.get(n, class_order(q)), &keeps));
                                 more[from..].reverse();
                                 known.extend(&more[from..]);
                             }
@@ -12403,7 +12427,7 @@ impl ReducerRegistry {
                     // was, whatever the value.
                     let left_as = eng::with_aux(k, |a| {
                         let base = match &a.base {
-                            InferredType::Pending { pass } => closed.get(pass)?,
+                            InferredType::Pending { pass } => &closed.get(*pass, class_order(q))?,
                             base => base,
                         };
                         match &a.op {
@@ -12447,7 +12471,7 @@ impl ReducerRegistry {
                         }
                     };
                     if !closed.is_empty() {
-                        let Some(now) = eng::bind_aux(k, class_order(q), &|n| closed.get(&n).cloned()) else { continue };
+                        let Some(now) = eng::bind_aux(k, class_order(q), &|n| closed.get(n, class_order(q))) else { continue };
                         a = now;
                         // A value put in may hold a name of its own.
                         if !a.base.passes_named().is_empty() {
@@ -12611,7 +12635,7 @@ impl ReducerRegistry {
             lo.extend(brought.into_iter().filter(|k| !closed.contains_key(k)));
             lo.sort_unstable();
             lo.dedup();
-            let closed = closed.values;
+            let closed = closed.into_values(class_order(q));
             t = eng::bind_names_in(&t, lo, class_order(q), &|n| closed.get(&n).cloned());
             reading.holds(t.passes_named());
             // Closed as a solved system's unknowns are: an answer the
@@ -13164,8 +13188,8 @@ struct Recurring<'w> {
 struct StandsUnder {
     /// The calls it holds under (`waits_of`).
     calls: Calls,
-    /// Lists still being solved, each with the lengths it holds for.
-    tests: Vec<(InferredType, crate::model::file_analysis::Lengths)>,
+    /// Values still being solved, each with what it must be.
+    tests: Vec<(InferredType, super::Holds)>,
 }
 
 impl StandsUnder {
@@ -13176,8 +13200,8 @@ impl StandsUnder {
     /// `value`, held under these: `None` is a value nothing types.
     fn held(self, value: Option<InferredType>) -> Option<InferredType> {
         use super::solver::engine::{mint_aux, AuxOp};
-        let tested = self.tests.into_iter().fold(value, |value, (list, lengths)| {
-            Some(mint_aux(list, AuxOp::When { holds: super::Holds::Length(lengths), value: value.unwrap_or(InferredType::Unknown) }))
+        let tested = self.tests.into_iter().fold(value, |value, (of, holds)| {
+            Some(mint_aux(of, AuxOp::When { holds, value: value.unwrap_or(InferredType::Unknown) }))
         });
         held_if(self.calls, Default::default(), tested)
     }

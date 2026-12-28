@@ -2760,9 +2760,9 @@ fn a_kept_ref_tag_guards_the_variable_it_names() {
         subject: Some("$p".into()),
         site: here(Span { start: Point::new(3, 13), end: Point::new(3, 19) }),
         via: crate::model::file_analysis::RefTagFn::Ref,
-        of: Some(here(Span { start: Point::new(3, 17), end: Point::new(3, 19) })),
+        of: None,
         names: None,
-    }));
+    }), "an argument may hold anything, and nothing is left to read later");
 }
 
 /// `blessed`/`reftype` are Scalar::Util's: a file's own `sub blessed`

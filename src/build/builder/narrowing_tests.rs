@@ -1840,7 +1840,7 @@ fn type_check_function_narrows_its_arm() {
         "package P;\nuse Types::Standard qw(is_ArrayRef);\nsub f {\n    my ($x) = @_;\n    if (is_ArrayRef($x)) {\n        my $v = $x;\n    }\n    my $w = $x;\n}",
     );
     assert_eq!(fa.inferred_type_via_bag("$x", Point::new(5, 16)), Some(InferredType::ArrayRef));
-    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(7, 13)), Some(InferredType::Unknown), "the arm's narrowing stays in the arm");
+    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(7, 13)), Some(InferredType::Open(Box::new(InferredType::ArrayRef))), "past the arm, what it proved or anything else");
 }
 
 #[test]
@@ -1879,7 +1879,7 @@ fn check_function_reads_the_constraint_its_library_declares() {
     assert_eq!(at("$x", 5, 16), Some(InferredType::String), "add_type's parent is what `Name` constrains");
     assert_eq!(at("$y", 9, 13), Some(InferredType::String), "a parent named by the library's own constant chains through it");
     assert_eq!(at("$z", 9, 13), Some(InferredType::ClassName("My::Widget".into())), "Type::Utils `declare … as`");
-    assert_eq!(at("$x", 7, 4), Some(InferredType::Unknown), "the arm's narrowing stays in the arm");
+    assert_eq!(at("$x", 7, 4), Some(InferredType::Open(Box::new(InferredType::String))), "past the arm, what it proved or anything else");
 }
 
 #[test]
@@ -2053,9 +2053,9 @@ fn narrow_an_open_maybe_keeps_its_unknown_part() {
          \x20   return mystery();\n\
          }\n\
          package main;\n\
-         my $p = Foo->parse('a');\n\
+         my $p = Foo->parse($ARGV[0]);\n\
          print $p if defined $p;\n\
-         my $q = Foo->parse('a') // die;\n\
+         my $q = Foo->parse($ARGV[0]) // die;\n\
          print $q;\n",
     );
     let open = |t: InferredType| Some(InferredType::Open(Box::new(t)));

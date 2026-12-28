@@ -470,10 +470,8 @@ fn reftype_token(s: &str) -> Option<Option<StatedType>> {
     match s {
         // A container token is a meet with what the operand held
         // (`ref_tag_proof`), never a type standing alone.
-        "HASH" | "ARRAY" | "CODE" => Some(None),
         "Regexp" => Some(Some(StatedType::regexp())),
-        "SCALAR" | "REF" | "GLOB" | "LVALUE" | "FORMAT" | "IO" | "VSTRING" => Some(None),
-        _ => None,
+        s => crate::model::file_analysis::RefTagFn::is_reftype(s).then_some(None),
     }
 }
 
@@ -1242,9 +1240,18 @@ impl<'a> Builder<'a> {
         self.place_read(node).map(|r| r.place)
     }
 
+    /// The place `node` reads, a variable or a part of one, when every
+    /// subscript names its slot: two nodes with one place read one value.
+    pub(super) fn exact_place(&self, node: Node<'a>) -> Option<Place> {
+        self.exact_read(node).map(|r| r.place)
+    }
+
     fn place_read(&self, node: Node<'a>) -> Option<crate::cst::PlaceRead> {
-        let read = crate::cst::read_place(self.syntax, node, self.source, &mut WalkBinder(self))?;
-        (read.exact && !read.place.is_variable()).then_some(read)
+        self.exact_read(node).filter(|r| !r.place.is_variable())
+    }
+
+    fn exact_read(&self, node: Node<'a>) -> Option<crate::cst::PlaceRead> {
+        crate::cst::read_place(self.syntax, node, self.source, &mut WalkBinder(self)).filter(|r| r.exact)
     }
 
     /// `__PACKAGE__` as a class operand: the enclosing package.

@@ -205,8 +205,10 @@ fn a_band_whose_return_may_be_skipped_falls_through() {
 #[test]
 fn a_band_one_side_of_a_conjunction_guards_falls_through() {
     // `@_ > 0 && ref $_[0] ne 'HASH' and return`: one argument is needed for
-    // the return, not enough for it; a hash argument reaches the next one.
-    let t = returns("my $o = P->new; return $o->checked({});");
+    // the return, not enough for it; a hash argument reaches the next one,
+    // and one nothing types may take either.
+    assert_eq!(returns("my $o = P->new; return $o->checked({});"), Some(InferredType::text("v")));
+    let t = returns("my $o = P->new; return $o->checked($main::x);");
     assert!(matches!(&t, Some(InferredType::Optional(inner)) if inner.is_string()), "{t:?}");
 }
 
