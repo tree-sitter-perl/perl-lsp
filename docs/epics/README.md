@@ -54,8 +54,8 @@ Status as of the 2026-12-27 audit (see "Audit at every release" below).
 
 | # | Epic | Size | Depends on | Status |
 |---|---|---|---|---|
-| 1 | [Provider identity — retire the single-winner assumption](01-provider-identity.md) | M | — | A, B.2, E landed; B.1/B.3, C, D open (30 `get_cached` sites) |
-| 3 | [Openness — one answer to "is this name real?"](03-openness.md) | M | — | A and B landed |
+| 1 | [Provider identity — retire the single-winner assumption](01-provider-identity.md) | M | — | A, B.2, E landed; B.1/B.3, C, D open (20 `get_cached` calls) |
+| 3 | [Openness — one answer to "is this name real?"](03-openness.md) | M | — | A and B landed; C, D, E open |
 | 4 | [Value provenance, tier 1](04-value-provenance.md) | L | — | C landed except go-to-definition on a spread key; A, B, D open |
 | 6 | [Rename provenance (residual)](06-rename-provenance.md) | S–M | 1 gates Phase B | C's mechanism landed (negative pin owed); A, B open |
 | 7 | [Diagnostic framework: codes, config, SARIF](07-diagnostic-framework.md) | L | after 3's promotions | C (ignore comments) and the check registry half of A landed; PL codes, config, SARIF open |
@@ -65,7 +65,7 @@ Status as of the 2026-12-27 audit (see "Audit at every release" below).
 | 13 | [Pack-language ceiling: diagnostics, framework tier, calibration](13-pack-language-ceiling.md) | L | — | A done for C and C++, open for PHP and Python; D open; B's first codes shipped with PHP; C open, not in 0.11 |
 | 14 | [The per-file stall — C++ beta → GA](14-per-file-stall.md) | M | — | not started; only `is_context_free_safe` of the ranked fixes landed |
 | 15 | [Query paths at scale — Tier 1 residual](15-query-paths-at-scale.md) | L | 1 interlocks (candidate sets) | open; its 138k board dates from 2026-08-17 |
-| 16 | [The CFG tier — path sensitivity on the bag](16-cfg-tier.md) | L | **4, 7 and 12 carry pointers to it** — see above | A–C landed (`adr/cfg-tier.md`); D open, with one slice of D9 there (`never-runs`) |
+| 16 | [The CFG tier — path sensitivity on the bag](16-cfg-tier.md) | L | **4 and 7 carry pointers to it** — see above | A–C landed (`adr/cfg-tier.md`); D open, with one slice of D9 there (`never-runs`) |
 | 17 | [Builder decomposition](17-builder-decomposition.md) | S–M | — | not started |
 
 **Suggested order.** The release plan comes first, and most of it is not an
@@ -73,9 +73,9 @@ epic: `docs/ROADMAP.md` §"Work with no epic file" lists it. 0.11 ships array
 types, named arguments, one solver for every type and plugin API 2; 0.12 leads
 with inferred bounds, then callables. Between releases: 1 first (it is a class
 of confidently-wrong answers); then 14 and 15, because they are the two places
-the product is currently *unusable* rather than merely incomplete; then 3 and 4, which finish the standing
-type-intelligence commitments; then the rest pull-driven, Epic 7 ahead of the
-others.
+the product is currently *unusable* rather than merely incomplete; then 3 and
+4, which finish the standing type-intelligence commitments; then the rest
+pull-driven, Epic 7 ahead of the others.
 
 ## Coverage map — every open design doc and item
 
