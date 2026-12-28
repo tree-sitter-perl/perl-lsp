@@ -198,7 +198,7 @@ fn post_walk_fold_is_observably_idempotent() {
         let tagged = |tag: &str| fa.witnesses.all().iter().filter(|w| format!("{:?}", w.source) == format!("Builder({tag:?})")).count();
         assert_eq!(
             (fa.witnesses.len(), tagged("method_call_return"), tagged("local_return")),
-            (120, 7, 10),
+            (121, 7, 10),
             "fold {fold}: the bag, and what the re-emittable passes wrote"
         );
     }

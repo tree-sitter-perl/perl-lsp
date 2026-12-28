@@ -856,7 +856,7 @@ fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) 
             .iter()
             .filter(|w| {
                 w.payload.is_stated()
-                    || matches!(w.payload, WitnessPayload::Projected { .. } | WitnessPayload::Edge(WitnessAttachment::Join { .. }))
+                    || matches!(w.payload, WitnessPayload::Projected { .. } | WitnessPayload::Blessed { .. } | WitnessPayload::Edge(WitnessAttachment::Join { .. }))
             })
             .filter_map(|w| match &w.attachment {
                 WitnessAttachment::Place(p) => Some(&**p),

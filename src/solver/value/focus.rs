@@ -240,6 +240,8 @@ fn containers<'v, K: Kinds>(v: &'v Value<K>, out: &mut Vec<&'v Value<K>>) {
         Value::HashWithKeys { .. } | Value::Sequence(_) | Value::Rec(_) | Value::HashRef | Value::ArrayRef => out.push(v),
         Value::Optional(t) | Value::Open(t) | Value::Hopefully(t) => containers(t, out),
         Value::Branded { base, .. } => containers(base, out),
+        // a question goes through an object to what it holds
+        Value::Object { inside, .. } => containers(inside.term(), out),
         Value::Union(arms) => arms.iter().for_each(|a| containers(a, out)),
         _ => {}
     }
@@ -630,7 +632,9 @@ impl<'o, K: Kinds> Parts<'o, K> {
                 }
                 self.along(vs, below, written)
             }
-            Step::P(PStep::Unblessed | PStep::Defined | PStep::Stored | PStep::Present | PStep::Scalar(_)) => self.along(vs, below, written),
+            // Whether a part is sure is lost where a name stands for it.
+            Step::P(PStep::Untold(_) | PStep::Unsure(_)) => self.whole = true,
+            Step::P(PStep::Unblessed | PStep::Kept | PStep::Defined | PStep::Stored | PStep::Present | PStep::Scalar(_)) => self.along(vs, below, written),
             // Which arms stand turns on the kind of each alone. An untyped
             // part stands as a bare container, which meets a spelled one by
             // rules of its own.
@@ -890,6 +894,7 @@ impl<'o, K: Kinds> Parts<'o, K> {
             (Value::Open(t), _) => Value::Open(Box::new(self.cut(t))),
             (Value::Hopefully(t), _) => Value::Hopefully(Box::new(self.cut(t))),
             (Value::Branded { base, marks }, _) => Value::Branded { base: Box::new(self.cut(base)), marks: marks.clone() },
+            (Value::Object { on, inside }, _) => Value::object_with((**on).clone(), self.cut_slot(inside)),
             (Value::Union(arms), _) => Value::union_of(arms.iter().map(|a| self.cut(a)).collect()),
             _ => v.clone(),
         }
@@ -965,6 +970,7 @@ impl<'o, K: Kinds> Parts<'o, K> {
             Value::Open(t) => Value::Open(Box::new(self.told(t, back)?)),
             Value::Hopefully(t) => Value::Hopefully(Box::new(self.told(t, back)?)),
             Value::Branded { base, marks } => Value::Branded { base: Box::new(self.told(base, back)?), marks: marks.clone() },
+            Value::Object { on, inside } => Value::object_with((**on).clone(), self.told_slot(inside, back)?),
             Value::Union(arms) => {
                 let mut kinds: Vec<Kind> = Vec::new();
                 let named = arms.iter().any(|a| stands_for(a).is_some());

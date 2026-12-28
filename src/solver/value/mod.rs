@@ -523,6 +523,14 @@ pub enum Value<K: Kinds> {
     /// `$x ? 'Foo' : Foo->new` may be the word. Kept at the END for bincode
     /// variant-index stability.
     Text(String),
+    /// An object and what it holds: `on` is the class it is of, `inside` what
+    /// its slots hold for good (`docs/adr/object-insides.md`). A class
+    /// alone (`ClassName`) is an object nothing is known of inside, so this
+    /// stands only where something is: built through [`Value::object_with`],
+    /// `on` is never a choice of classes nor an `Object`, and `inside` never
+    /// `Unknown` nor an `Object`. Who asks for a class reads `on`; who reads a
+    /// slot, `inside`. Kept at the END for bincode variant-index stability.
+    Object { on: Box<Value<K>>, inside: Held<K> },
 }
 
 /// Which builtin minted a [`Value::RefTagOf`] — what its string can

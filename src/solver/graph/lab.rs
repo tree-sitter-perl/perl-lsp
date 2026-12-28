@@ -160,6 +160,18 @@ impl Core {
             // a frame keyed by its receiver's class hands it on unsettled
             Ty::Other(o) => self.opaque(o),
             Ty::Class(c) => self.object(c),
+            Ty::Object { on, inside } => {
+                let on = match &**on {
+                    Ty::Other(o) => {
+                        self.opaque(o);
+                        On::Whole(o.text.as_str().into())
+                    }
+                    Ty::Class(c) => On::Class(c.named(|c| Name::from(c))),
+                    on => unreachable!("an object of no class: {on}"),
+                };
+                let inside = self.slot_of(inside, env);
+                self.object_holding(on, inside)
+            }
             Ty::Hash { form, keys, rest } => {
                 for (k, _) in keys {
                     self.note_key(k);
@@ -522,6 +534,9 @@ impl Store {
         }
         match (x, y) {
             _ if x == y => true,
+            // of one class, the one whose inside sits where the other's does
+            (Arm::Object { on: a, inside: i }, Arm::Object { on: b, inside: j }) => a == b && self.slot_le(*i, *j, assumed),
+            (Arm::Object { .. }, y @ (Arm::Atom(_) | Arm::Class(_))) => *x.bare() == *y,
             (Arm::Atom(_) | Arm::Class(_), Arm::Atom(_) | Arm::Class(_)) => self.name_under(x, y),
             // the join's own absorptions, read as order: a bare container is
             // the one it spells. A class and a hash overlap, neither under
@@ -768,6 +783,7 @@ impl Writer<'_> {
             Arm::Atom(x) if let Some(value) = self.opaque.get(&**x) => Ty::Other(crate::solver::ty::Opaque { text: x.to_string(), value: value.clone() }),
             Arm::Atom(x) => Ty::Unit(x.to_string()),
             Arm::Class(c) => Ty::Class(c.named(|c| c.to_string())),
+            Arm::Object { on, inside } => Ty::Object { on: Box::new(self.arm(&on.bare(), ctx)), inside: Box::new(self.slot(*inside, ctx)) },
             Arm::Hash { form, keys, rest } => Ty::Hash {
                 form: *form,
                 keys: keys
@@ -796,6 +812,7 @@ fn erase_backs(t: Ty) -> Ty {
             rest: rest.map(|(k, v)| (b(k), b(v))),
         },
         Ty::Seq { form, slots, rest } => Ty::Seq { form, slots: slots.into_iter().map(erase_backs).collect(), rest },
+        Ty::Object { on, inside } => Ty::Object { on, inside: b(inside) },
         Ty::Optional(x) => Ty::Optional(b(x)),
         Ty::Hopefully(x) => Ty::Hopefully(b(x)),
         Ty::Open(x) => Ty::Open(b(x)),
