@@ -4839,21 +4839,21 @@ fn delete_takes_the_element_out() {
 fn a_guard_takes_a_guessed_invocant_away_on_its_own_side() {
     // No caller is in hand in a sub's body, so its first argument is
     // guessed to be the invocant. `ref $e eq 'ARRAY'` says what one branch
-    // holds, and nothing of the rest of the body.
+    // holds, and past both branches it is what either left.
     let src = "package T;\nsub new { bless {}, shift }\n\
          sub meth { my ($s) = @_; return $s->{x} }\n\
          sub guarded { my ($e) = @_; if (ref $e eq 'ARRAY') { $e; 1 } else { $e; 2 } $e; 3 }\n1;\n";
     let fa = build_fa_from_source(src);
-    let class_before = |mark: &str, row: usize, var: &str| {
+    let shape_before = |mark: &str, row: usize, var: &str| {
         let line = src.lines().nth(row).unwrap();
         let col = line[..line.find(mark).unwrap()].rfind(var).unwrap();
         let t = fa.inferred_type_via_bag_ctx(var, crate::model::witnesses::ReadPoint::position(Point { row, column: col }), None);
-        t.and_then(|t| t.class_name().map(str::to_string))
+        t.map(|t| format_type_shape(&t))
     };
-    assert_eq!(class_before("->{x}", 2, "$s").as_deref(), Some("T"));
-    assert_eq!(class_before("; 1", 3, "$e"), None, "the array side");
-    assert_eq!(class_before("; 2", 3, "$e").as_deref(), Some("T"), "the other side");
-    assert_eq!(class_before("; 3", 3, "$e").as_deref(), Some("T"), "past the guard");
+    assert_eq!(shape_before("->{x}", 2, "$s").as_deref(), Some("T"));
+    assert_eq!(shape_before("; 1", 3, "$e").as_deref(), Some("ArrayRef"), "the array side");
+    assert_eq!(shape_before("; 2", 3, "$e").as_deref(), Some("T"), "the other side");
+    assert_eq!(shape_before("; 3", 3, "$e").as_deref(), Some("ArrayRef|T"), "past the guard");
 }
 
 #[test]

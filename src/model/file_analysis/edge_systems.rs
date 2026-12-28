@@ -6,7 +6,7 @@
 use super::*;
 use crate::model::witnesses::solver::equations::{Equations, Said};
 use crate::model::witnesses::solver::stored::{Spell, StoredRow};
-use crate::model::witnesses::{ArgCount, ArgGuard, Binders, CallArgs, CallDemand, ConclusionKey, EdgeMemo, EdgeReads, IndexReads, MemberAspect, PassedArgs, ProjectionStep, ReadPoint, ReducerQuery, ReducerRegistry, ReturnExpr, Takes, WitnessAttachment, WitnessPayload};
+use crate::model::witnesses::{ArgCount, ArgGuard, Binders, CallArgs, CallDemand, ConclusionKey, EdgeMemo, EdgeReads, Holds, IndexReads, MemberAspect, PassedArgs, ProjectionStep, ReadPoint, ReducerQuery, ReducerRegistry, ReturnExpr, Takes, WitnessAttachment, WitnessPayload};
 
 /// The most argument places a question is asked with. A file that reads one
 /// past it says what it answers by its equations instead
@@ -186,7 +186,10 @@ impl Shapes {
         let (mut lengths, mut tail) = (Vec::new(), 0u32);
         for w in fa.witnesses.all() {
             match &w.payload {
-                WitnessPayload::Counted(c) => lengths.extend(c.tests.iter().map(|(_, l)| l.bound())),
+                WitnessPayload::Tested(c) => lengths.extend(c.tests.iter().filter_map(|(_, holds)| match holds {
+                    Holds::Length(lengths) => Some(lengths.bound()),
+                    Holds::Text(_) | Holds::Object(_) => None,
+                })),
                 WitnessPayload::Projected { step, .. } => match step {
                     ProjectionStep::Tail(n) => {
                         tail = tail.max(*n);

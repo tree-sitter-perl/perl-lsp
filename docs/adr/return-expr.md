@@ -78,7 +78,7 @@ path.
 ### `UnionOnArgs` picks by the call's count, joining the arms it may take
 
 A `UnionOnArgs` is a declaration: a plugin's or a generated accessor's. A
-sub the file writes out states its own ways out instead (§Counts).
+sub the file writes out states its own ways out instead (§Tests).
 
 `ArgCount` says how many values the asking call passes: `Exactly(n)`,
 `AtLeast(n)` past a list nothing measured (`f(1, @_)` is at least one), or
@@ -194,7 +194,7 @@ in any other file, calling the value has no known type.
 A declared count is `ReturnExpr::UnionOnArgs`, evaluated by
 `ReturnExprReducer`, which runs before `SubReturnReducer` — the latter
 claims only a plain `Symbol + InferredType` attachment. A written one is a
-`Counted` arm (§Counts), opened by the registry.
+`Tested` arm (§Tests), opened by the registry.
 
 Tests in `return_expr_tests.rs` pin the cross-shape uniformity:
 
@@ -427,43 +427,71 @@ demand (`open_demanded`), dropping an arm that does not run under it. A
 query with no demand reads every arm, so it answers their join. The demand
 set is closed: there is one arm type, and a demand the set lacks is no arm.
 
-## Counts
+## Tests
 
-An arm of a choice whose condition counts a list (`@_ == 1 ? $_[0] :
-{@_}`, `@$x > 2`, `!@_`, `1 < @x`) runs only where the list has a length
-that outcome leaves. The build records each list the condition counts,
-where it stands, with those lengths (`arity::length_tests`): both sides of
-an `&&` that holds and of an `||` that fails, and nothing of the other
-outcome, which either side may have decided. The arm is
-`WitnessPayload::Counted`, and the reader asks each list what it holds at
-its test: only one whose values are counted drops the arm
-(`Value::may_have_length`), so a list of unknown length reads both.
+An arm of a choice whose condition tests a value runs only where the value
+may be what that outcome leaves. The build records two kinds of test, where
+each stands (`builder::value_tests`):
+
+- a list the condition counts (`@_ == 1 ? $_[0] : {@_}`, `@$x > 2`, `!@_`,
+  `1 < @x`), with the lengths that outcome leaves (`Holds::Length`);
+- a string it compares with a text the source fixes (`$mode eq 'read'`,
+  `'x' ne $h->{k}`), with that text or with every other one
+  (`Holds::Text`).
+
+Of an `&&` that holds and of an `||` that fails, both sides say so. The
+other outcome either side may have decided, so it says something only where
+both sides test one string, by the place that holds it (`Builder::one_text`):
+`$m eq 'r' || $m eq 'R'` is one test of `$m` that leaves two texts, and
+`$s ne '+' && $s ne '-'` one that leaves every other. Such a test names up
+to 16 texts (`MOST_TEXTS`). Where the sides test different values
+(`$x->{sign} eq '+' && $y->{sign} eq '-'` that fails), nothing is said: a
+way out behind it is read by every call. Saying "one of these two failed"
+there makes each call of a comparison ask both its arguments' fields, and
+took perl 5.40's Math::BigInt from 38 to 230 s.
+
+The arm is `WitnessPayload::Tested`, and the reader asks each value what it
+holds at its test. A value drops the arm only where all it may be is known:
+a list whose values are counted (`Value::may_have_length`), an exact text or
+`undef`, which compares as `''` (`Value::may_be_text`). A list of unknown
+length or a string nobody spelled reads both arms. So a call reads the ways
+out its own text reaches:
+
+    sub open_it {
+        my ($mode) = @_;
+        return Reader->new if $mode eq 'read';
+        return Writer->new if $mode eq 'write';
+        die "bad mode";
+    }
+    open_it('read')        # Reader
+    open_it($ENV{MODE})    # Reader|Writer
 
 A write under such a test is read the same way. Each path into a join past
 a branch (`docs/adr/cfg-tier.md`) that runs one of its arms, or none of
-them, is `Counted` by the lengths that way leaves (`CountedPaths`), so past
+them, is `Tested` by what that way leaves (`TestedPaths`), so past
 `if (@_ == 1) { $x = 's' }` a call with one argument reads the write alone
-and any other reads what came in. A loop's test is not read: how many
-values a list holds as the loop ends is not what it held at the first test.
+and any other reads what came in. A loop's test is not read: what a
+value is as the loop ends is not what it was at the first test. A test
+inside a loop's body reads its value as every round leaves it.
 
 In a chain (`@a || @b || …`) each operator is a branch, and its test is the
 whole chain before it. The build reads the tests inner first
-(`Builder::counted_conds`), and a longer one names the shorter one's outcome
-(`WitnessAttachment::Outcome { cond, holds }`, `Never` where the lists rule
-it out) instead of repeating its lists, so N operators state N tests.
+(`Builder::tested_conds`), and a longer one names the shorter one's outcome
+(`WitnessAttachment::Outcome { cond, holds }`, `Never` where the values rule
+it out) instead of repeating its tests, so N operators state N tests.
 
-A list still being solved decides in the solver: the arm's value goes
-under `AuxOp::When { holds: Holds::Length }`, `Guard::Length` there, the
-same filter that reads a slot write by the class of its object. A list's
-arms only grow from round to round, and so do the lengths it may have, so
-an arm let in is never taken back out.
+A value still being solved decides in the solver: the arm's value goes
+under `AuxOp::When { holds }`, `Guard::Length` or `Guard::Text` there, the
+same filter that reads a slot write by the class of its object. A value's
+arms only grow from round to round, and so do the lengths and the texts it
+may have, so an arm let in is never taken back out.
 
 A way out of a sub is such an arm too. Each condition in force at a
 `return` or at the last statement (the arm it stands in, and each early
 exit above it: `return X unless @_;` leaves `@_` with a value for the rest
-of the body) that counts a list puts the ways out under it in a set of
+of the body, and `die` leaves as a `return` does) that tests a value puts the ways out under it in a set of
 their own, `ReturnArmsUnder { sub, cond, holds }`, and the set is one
-`Counted` arm of the set around it, up to `SymbolReturnArm(sub)`
+`Tested` arm of the set around it, up to `SymbolReturnArm(sub)`
 (`Builder::return_arms`). So a sub with N such tests states each test once,
 and a call reads the sets it can reach. A set none of whose arms the call
 can reach is `Never`: nothing comes out of it, which is not an arm nothing
@@ -477,9 +505,22 @@ that states a count): the values nothing types are counted ones
 (`Untyped`). An unknown call counts as the one value it is written as. A
 question with no call behind it knows no count, and reads every arm.
 
-What this does not say: below a block, that a `return` inside a test in it
-was not taken (`if (@_ > 1) { return 1 if @_ == 2 }` leaves `@_ == 2`
-standing below).
+What this does not say:
+
+- below a block, that a `return` inside a test in it was not taken
+  (`if (@_ > 1) { return 1 if @_ == 2 }` leaves `@_ == 2` standing below);
+- that a call dies when no way out takes its text: `open_it('nope')` types
+  as nothing, and the code after it still reads as reachable. How a call
+  ends is asked of the callable, without its arguments
+  (`docs/adr/cfg-tier.md` §Effects, `TODO(effect-by-argument)`: a gate, the
+  names that come back, an index row, a stored wait and the surface would
+  each carry them; whole-program engine);
+- that a test for truth fails (`if ($mode)`);
+- two conditions on one value are read apart: a value that may be `'a'` or
+  `'b'` passes both `return if $m eq 'a'` and `return if $m eq 'b'`.
+
+Cost: a call reads the tests of a sub up to the one its text passes, so N
+calls of a sub with N texts read about N²/2 of them.
 
 A call's `arity_hint` is the length of the list it passes, measured where
 the call is read: a spread argument (`f(@pair)`, `f(%h)`) gives its values

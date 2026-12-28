@@ -1572,7 +1572,7 @@ package Zoo::Bird; sub new { bless {}, shift }\n\
         std::path::PathBuf::from("/tmp/perl_lsp_qualified_call_Zoo.pm"),
         std::sync::Arc::new(parse_analysis(provider_src)),
     );
-    let consumer_src = "use Zoo;\nmy $q = Zoo::adopt('cat');\nmy $n = Zoo::count();\n";
+    let consumer_src = "use Zoo;\nmy $q = Zoo::adopt('cat');\nmy $r = Zoo::adopt('crow');\nmy $n = Zoo::count();\n";
     let consumer = parse_analysis(consumer_src);
     let hover_at = |needle: &str| {
         let byte = consumer_src.find(needle).expect("declaration present") + 1;
@@ -1584,7 +1584,9 @@ package Zoo::Bird; sub new { bless {}, shift }\n\
         consumer.hover_info(point, consumer_src, Some(&idx)).unwrap_or_default()
     };
     let q = hover_at("$q");
-    assert!(q.contains("*type: Zoo::Bird|Zoo::Cat*"), "{q}");
+    assert!(q.contains("*type: Zoo::Cat*"), "{q}");
+    let r = hover_at("$r");
+    assert!(r.contains("*type: Zoo::Bird*"), "{r}");
     let n = hover_at("$n");
     assert!(n.contains("*type: Numeric*"), "{n}");
 }

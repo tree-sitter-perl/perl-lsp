@@ -1,5 +1,5 @@
 //! An arm of a choice that counts a list runs only where the list has a
-//! length its test lets through (`docs/adr/return-expr.md` §Counts).
+//! length its test lets through (`docs/adr/return-expr.md` §Tests).
 
 use super::*;
 use crate::model::file_analysis::format_type_shape;

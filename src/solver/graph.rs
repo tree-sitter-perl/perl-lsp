@@ -843,6 +843,9 @@ pub enum Guard {
     /// The value may be a list of a length these let through, one rule with
     /// the engine (`Value::may_have_length`).
     Length(super::value::join::Lengths),
+    /// The value, read as a string, may be a text these let through, one rule
+    /// with the engine (`Value::may_be_text`).
+    Text(super::value::join::Texts),
 }
 
 /// Which arm of a value a position is in. A value holds at most one arm of
@@ -3863,6 +3866,19 @@ impl Core {
                 v.open
                     || v.arms.iter().any(|a| match a {
                         Arm::Seq { form: 1, slots, rest, .. } => lengths.may_admit(slots.len() as u32 - rest, *rest > 0),
+                        _ => true,
+                    })
+            }
+            Guard::Text(texts) => {
+                v.open
+                    || v.abs != Abs::Proven && texts.admits("")
+                    || v.arms.iter().any(|a| match a {
+                        Arm::Atom(x) => self
+                            .opaque
+                            .get(&**x)
+                            .and_then(Option::as_ref)
+                            .and_then(|v| self.cfg.engine.text_of(v))
+                            .is_none_or(|said| texts.admits(&said)),
                         _ => true,
                     })
             }

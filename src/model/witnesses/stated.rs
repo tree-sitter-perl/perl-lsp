@@ -169,10 +169,10 @@ impl BoundType {
 
 impl WitnessPayload {
     /// This, holding only where every one of `tests` does.
-    pub fn counted(self, tests: Vec<super::LengthTest>) -> WitnessPayload {
+    pub fn under(self, tests: Vec<super::ValueTest>) -> WitnessPayload {
         match tests.is_empty() {
             true => self,
-            false => WitnessPayload::Counted(Box::new(super::CountedArm { tests, arm: self })),
+            false => WitnessPayload::Tested(Box::new(super::TestedArm { tests, arm: self })),
         }
     }
 }
