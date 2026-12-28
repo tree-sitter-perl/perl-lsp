@@ -959,7 +959,9 @@ impl AnothersOwn {
     /// [`left_out`](Self::left_out), but for what only a value reaches that
     /// what it is written to, or guarded by, may leave out: such a value is
     /// wanted once that is closed and `keeps` it (a blessed object takes no
-    /// writes, whatever its slots are given). Neither `known` nor what only
+    /// writes, whatever its slots are given). What a made object holds is
+    /// wanted once its class is known, by which some of it may go
+    /// (`AuxOp::Blessed`). Neither `known` nor what only
     /// they reach is looked at again.
     pub fn wanted<S: std::hash::BuildHasher>(&mut self, t: &InferredType, known: &std::collections::HashSet<u32, S>, keeps: &dyn Fn(&AuxOp, &InferredType) -> bool) -> Vec<u32> {
         // What the first of a chain of writes is written to: the rest go by it.
@@ -988,16 +990,19 @@ impl AnothersOwn {
                 continue;
             }
             out.push(k);
+            enum By { Write, Guard, Class, All }
             let only_base = match with_aux(k, |a| match a.op {
-                AuxOp::Extend { value: Some(_), .. } => Some(true),
-                AuxOp::When { .. } => Some(false),
-                _ => None,
+                AuxOp::Extend { value: Some(_), .. } => By::Write,
+                AuxOp::When { .. } => By::Guard,
+                AuxOp::Blessed(_) => By::Class,
+                _ => By::All,
             }) {
-                Some(Some(write)) => {
-                    let base = if write { written_to(k) } else { with_aux(k, |a| a.base.clone()).unwrap_or(InferredType::Unknown) };
+                Some(by @ (By::Write | By::Guard)) => {
+                    let base = if matches!(by, By::Write) { written_to(k) } else { with_aux(k, |a| a.base.clone()).unwrap_or(InferredType::Unknown) };
                     !base.passes_named().is_empty() || with_aux(k, |a| keeps(&a.op, &base)) != Some(true)
                 }
-                Some(None) | None => false,
+                Some(By::Class) => true,
+                Some(By::All) | None => false,
             };
             match only_base {
                 true => stack.extend(with_aux(k, |a| a.base.passes_named()).into_iter().flatten()),
