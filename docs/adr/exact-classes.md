@@ -52,11 +52,40 @@ A person is shown the topmost classes alone (`Value::topmost`): a hover over
 
 ## Which classes a call asks
 
-`registry.rs::with_overrides` and `receiver_ends`: an exact entry asks the
-class and what it inherits; any other also asks each child the file or the
-index knows (`class_family`, 64 classes, past which the answer is open). The
-method's own body runs under the same object: `self_receiver` hands an exact
-entry on as it is where the class has children, so `$self->mk` inside
+`registry.rs::versions_below`, for every method call (`dispatch_invoke`), and
+`receiver_ends`: an exact entry asks the class and what it inherits; any other
+also asks each class below it the file or the index knows (`class_family`).
+How, by the number of classes in the family (proofs: formalisms
+`Solver/EachClass.lean`):
+
+- **2 to 8: one by one**, each on an object of exactly that class, one that
+  only inherits the method too. This reads what the one entry reads
+  (`each_same`), and what a body calls on itself is that class's alone.
+- **9 to 64: once per version** of the method: the class itself, and each below
+  it that defines the method or has a parent outside the family to get it from.
+  A version is asked on exactly its class where every direct child has its own,
+  else on "it or a child". No class is missed (`versions_cover`); an answer may
+  be wider than one by one.
+- **Past 64** the answer is open.
+
+Asking a version on "it or a child" where the class could be named asks every
+version again at each call the body makes on itself, and once more for each
+kind of argument. In classes whose methods all call each other that never thins
+out: three classes with four methods took 6.5 million solver steps and take
+177 thousand one by one (stress family `override-circle`). Math::BigInt's first
+check went from 45 s to 29 s (28 Dec 2026). One by one at any size is no
+answer either: a family of 23 controllers walks one inherited `new` 23 times,
+17% of Conch's CPU.
+
+A method that returns its own object, or builds one of its class, gives an
+object of any class that runs that version: `Lib`'s gives the caller's own,
+one only `Kid` has gives a `Kid`. The call says so as it takes the answer
+(`Asked::object`). Folding "exactly each class of the family" into "C or a
+child" afterwards would let a larger answer hold fewer entries, and the cap
+would then depend on the order (`replace_wrong`).
+
+The method's own body runs under the same object: `self_receiver` hands an
+exact entry on as it is where the class has children, so `$self->mk` inside
 `Lib::go` asks `Lib` alone when `go` was called on `Lib->new`. A class with
 no children is entered as its own invocant, which asks the same and shares
 one answer between callers inside and out.

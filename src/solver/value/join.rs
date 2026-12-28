@@ -1372,6 +1372,12 @@ impl<K: Kinds> Value<K> {
             // a value that may also be one nothing types carries the marks
             // of the instance it names (`Route<controller=x>|…`)
             Value::Open(known) => known.marks(),
+            // a value that may be several carries what every one of them does
+            // (exactly a `Route` or one of its children, on one controller)
+            Value::Union(arms) => match arms.split_first() {
+                Some((first, rest)) if rest.iter().all(|a| a.marks() == first.marks()) => first.marks(),
+                _ => &[],
+            },
             _ => &[],
         }
     }
@@ -1515,13 +1521,16 @@ impl<K: Kinds> Value<K> {
     /// class, which is no Self (`registry::self_receiver`), and every one of
     /// an answer to a call whose `args` name an invocant of the same class:
     /// it may be that object, which may be of a child.
-    pub fn settle_self(self, order: &dyn TypeOrder, receiver: &Value<K>, args: &[Value<K>]) -> Value<K> {
+    ///
+    /// The Self comes back as `object`: the receiver, or a wider one it was
+    /// asked for.
+    pub fn settle_self(self, order: &dyn TypeOrder, receiver: &Value<K>, object: &Value<K>, args: &[Value<K>]) -> Value<K> {
         let Value::ClassName(ObjectOf { class: own, .. }) = receiver.bare() else { return self };
         if !self.names_invocant() || args.iter().any(|a| a.names_invocant_of(own)) {
             return self;
         }
         self.settle_invocant(order, &mut |package| match package == own {
-            true => receiver.clone(),
+            true => object.clone(),
             false => Value::FirstParam { package: package.to_string() },
         })
     }
