@@ -19,6 +19,12 @@ impl EngineRules for NoRules {
     fn ref_tag(&self, _: &[TagArm<'_>], _: bool, _: bool, _: bool, _: &crate::solver::ty::Opaque) -> Option<crate::solver::ty::Opaque> {
         None
     }
+    fn tag(&self, _: &crate::solver::ty::OpaqueValue) -> Option<TagFacts> {
+        None
+    }
+    fn tags_joined(&self, _: &crate::solver::ty::OpaqueValue, _: &crate::solver::ty::OpaqueValue) -> Option<crate::solver::ty::Opaque> {
+        None
+    }
     fn code_ref(&self) -> crate::solver::ty::Opaque {
         crate::solver::ty::Opaque::spelled("CodeRef".into())
     }

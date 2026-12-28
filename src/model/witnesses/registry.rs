@@ -9323,17 +9323,9 @@ impl ReducerRegistry {
                         Some(t) if t.holds_solver_name() => {
                             eng::mint_aux(t, eng::AuxOp::Project(ProjectionStep::RefTag { via: *via, site: *site, subject: subject.clone() }))
                         }
-                        Some(t) => match t.ref_tag(*via, *site, subject.clone(), class_order(q)) {
-                            InferredType::RefTagOf { names, .. } => InferredType::RefTagOf {
-                                subject: subject.clone(),
-                                site: *site,
-                                via: *via,
-                                // The operand is read where the string names no class yet.
-                                of: names.is_none().then_some(*of),
-                                names,
-                            },
-                            other => other,
-                        },
+                        Some(t) => t.ref_tag(*via, *site, subject.clone(), class_order(q)),
+                        // Nothing says the operand yet: it is read where the
+                        // string is used.
                         None => InferredType::RefTagOf { subject: subject.clone(), site: *site, via: *via, of: Some(*of), names: None },
                     };
                     out.push(Witness {
