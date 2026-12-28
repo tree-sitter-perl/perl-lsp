@@ -10,6 +10,7 @@
 //! Open a pass through `timings::current_file_scope`, which also names the
 //! file for the other instruments.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -28,7 +29,7 @@ const NAMED: usize = 3;
 const LEAST_SHARE: u32 = 5;
 
 /// What is being done with the file.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Work {
     /// Parsed and built into an analysis.
     Reading,
@@ -36,15 +37,27 @@ pub enum Work {
     Checking,
     /// Its symbols' uses counted, one symbol a pass.
     Counting,
+    /// A request about it answered: the request's name.
+    Answering(Cow<'static, str>),
+}
+
+impl Work {
+    /// Whether one job on the file is many passes, so that its time is their
+    /// sum. Such work is kept for every file it touches, slow or not, until
+    /// the process ends: only a batch run may do it.
+    fn adds_up(&self) -> bool {
+        matches!(self, Work::Counting)
+    }
 }
 
 impl fmt::Display for Work {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Work::Reading => "reading",
-            Work::Checking => "checking",
-            Work::Counting => "counting uses in",
-        })
+        match self {
+            Work::Reading => f.write_str("reading"),
+            Work::Checking => f.write_str("checking"),
+            Work::Counting => f.write_str("counting uses in"),
+            Work::Answering(request) => write!(f, "answering {request} in"),
+        }
     }
 }
 
@@ -70,6 +83,13 @@ impl Samples {
         match self.elsewhere.get_mut(at) {
             Some(n) => *n += 1,
             None => drop(self.elsewhere.insert(at.to_path_buf(), 1)),
+        }
+    }
+
+    fn append(&mut self, more: Samples) {
+        self.looks += more.looks;
+        for (path, n) in more.elsewhere {
+            *self.elsewhere.entry(path).or_default() += n;
         }
     }
 }
@@ -205,7 +225,7 @@ impl Drop for Pass {
         let done = WORKER.with(|w| lock(w).0.pop());
         if let Some(done) = done {
             let took = done.since.elapsed();
-            if took >= limit() {
+            if took >= limit() || done.work.adds_up() {
                 lock(slow()).add(done.work, done.path, took, done.samples);
             }
         }
@@ -232,39 +252,50 @@ impl Drop for Asking {
 }
 
 struct Took {
-    longest: Duration,
+    /// The longest pass, or all of them for work that adds up.
+    time: Duration,
     samples: Samples,
     passes: u32,
 }
 
-/// The passes that ran past the limit, by file.
+/// The passes that ran past the limit, and every pass of work that adds up,
+/// by file.
 #[derive(Default)]
 struct Slow(HashMap<(Work, PathBuf), Took>);
 
 impl Slow {
     fn add(&mut self, work: Work, path: PathBuf, took: Duration, samples: Samples) {
+        let adds_up = work.adds_up();
         match self.0.entry((work, path)) {
-            std::collections::hash_map::Entry::Vacant(e) => drop(e.insert(Took { longest: took, samples, passes: 1 })),
+            std::collections::hash_map::Entry::Vacant(e) => drop(e.insert(Took { time: took, samples, passes: 1 })),
             std::collections::hash_map::Entry::Occupied(mut e) => {
                 let seen = e.get_mut();
                 seen.passes += 1;
-                if took > seen.longest {
-                    (seen.longest, seen.samples) = (took, samples);
+                if adds_up {
+                    seen.time += took;
+                    seen.samples.append(samples);
+                } else if took > seen.time {
+                    (seen.time, seen.samples) = (took, samples);
                 }
             }
         }
     }
 
-    fn report(&self) -> Vec<String> {
-        let mut all: Vec<_> = self.0.iter().collect();
-        all.sort_by(|((_, a), x), ((_, b), y)| y.longest.cmp(&x.longest).then(a.cmp(b)));
+    /// The files whose time reached `limit`, slowest first.
+    fn report(&self, limit: Duration) -> Vec<String> {
+        let mut all: Vec<_> = self.0.iter().filter(|(_, t)| t.time >= limit).collect();
+        all.sort_by(|((_, a), x), ((_, b), y)| y.time.cmp(&x.time).then(a.cmp(b)));
         let mut lines = Vec::new();
         if !all.is_empty() {
             lines.push("Slow files:".to_string());
         }
         for ((work, path), t) in all.iter().take(LISTED) {
-            let again = if t.passes > 1 { format!(" ({} times, this the longest)", t.passes) } else { String::new() };
-            lines.push(format!("  {:.1}s {work} {}{again}{}", t.longest.as_secs_f64(), path.display(), t.samples));
+            let again = match t.passes {
+                1 => String::new(),
+                n if work.adds_up() => format!(" ({n} symbols)"),
+                n => format!(" ({n} times, this the longest)"),
+            };
+            lines.push(format!("  {:.1}s {work} {}{again}{}", t.time.as_secs_f64(), path.display(), t.samples));
         }
         if all.len() > LISTED {
             lines.push(format!("  and {} more", all.len() - LISTED));
@@ -281,7 +312,7 @@ fn slow() -> &'static Mutex<Slow> {
 /// The slowest files of the run, on stderr. Every exit prints it
 /// (`ghost_stats::emit_all`).
 pub fn report() {
-    for line in lock(slow()).report() {
+    for line in lock(slow()).report(limit()) {
         eprintln!("{line}");
     }
 }

@@ -25,7 +25,7 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 
-use crate::build::builder::build_with_plugins;
+use crate::build::builder::build_file_with_plugins;
 use crate::model::file_analysis::{FileAnalysis, Namespace, Symbol};
 use crate::index::module_resolver;
 use crate::build::plugin::rhai_host::{make_engine, RhaiPlugin};
@@ -184,6 +184,7 @@ fn load_single_plugin(path: &Path) -> Result<RhaiPlugin, String> {
 }
 
 fn run_plugin_on_fixture(plugin: RhaiPlugin, fixture: &Path) -> Value {
+    let file = crate::util::timings::current_file_scope(crate::util::slow_files::Work::Reading, Some(fixture));
     let source = crate::util::text::read_source(fixture).unwrap_or_else(|e| {
         eprintln!("Cannot read {}: {}", fixture.display(), e);
         crate::lsp::cli::exit_with(1, "exit");
@@ -196,12 +197,12 @@ fn run_plugin_on_fixture(plugin: RhaiPlugin, fixture: &Path) -> Value {
 
     let bytes = source.as_bytes();
 
-    let baseline = build_with_plugins(&tree, bytes, Arc::new(PluginRegistry::new()));
+    let baseline = build_file_with_plugins(&file, &tree, bytes, Arc::new(PluginRegistry::new()));
 
     let mut reg = PluginRegistry::new();
     let plugin_id = plugin.id().to_string();
     reg.register(Box::new(plugin));
-    let with_plugin = build_with_plugins(&tree, bytes, Arc::new(reg));
+    let with_plugin = build_file_with_plugins(&file, &tree, bytes, Arc::new(reg));
 
     diff_emissions(&baseline, &with_plugin, &plugin_id)
 }

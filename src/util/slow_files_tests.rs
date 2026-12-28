@@ -56,7 +56,7 @@ fn the_list_names_each_file_once_slowest_first_and_counts_the_rest() {
         add(path, secs);
     }
     assert_eq!(
-        slow.report(),
+        slow.report(Duration::from_secs(5)),
         [
             "Slow files:",
             "  40.0s checking b",
@@ -76,5 +76,36 @@ fn the_list_names_each_file_once_slowest_first_and_counts_the_rest() {
 
 #[test]
 fn a_run_with_no_slow_file_says_nothing() {
-    assert_eq!(Slow::default().report(), Vec::<String>::new());
+    assert_eq!(Slow::default().report(Duration::from_secs(5)), Vec::<String>::new());
+}
+
+#[test]
+fn a_file_of_many_quick_symbols_is_listed_by_their_sum() {
+    let mut slow = Slow::default();
+    let mut count = |path: &str, millis, reads: &str| {
+        let mut samples = Samples::default();
+        samples.note(Path::new(path), Path::new(reads));
+        slow.add(Work::Counting, path.into(), Duration::from_millis(millis), samples);
+    };
+    count("big.pm", 2_000, "big.pm");
+    count("big.pm", 2_500, "other.pm");
+    count("big.pm", 1_500, "big.pm");
+    count("small.pm", 4_000, "small.pm");
+    assert_eq!(slow.report(Duration::from_secs(5)), ["Slow files:", "  6.0s counting uses in big.pm (3 symbols): 33% in other.pm"]);
+}
+
+#[test]
+fn a_quick_pass_is_kept_only_for_work_that_adds_up() {
+    drop(pass(Work::Checking, Path::new("quick.pl")));
+    drop(pass(Work::Counting, Path::new("quick.pl")));
+    let kept = lock(slow());
+    let kept: Vec<_> = kept.0.keys().filter(|(_, path)| path == Path::new("quick.pl")).map(|(work, _)| work.clone()).collect();
+    assert_eq!(kept, [Work::Counting]);
+}
+
+#[test]
+fn a_slow_request_is_named() {
+    let start = Instant::now();
+    let mut w = Worker(vec![open(Work::Answering("hover".into()), "app.pl", start)]);
+    assert_eq!(w.look(start + Duration::from_secs(5)), ["[slow] 5s and still answering hover in app.pl"]);
 }

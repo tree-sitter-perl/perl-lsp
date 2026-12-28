@@ -326,8 +326,8 @@ fn read_as_imported(
 ) {
     if let Some(owed) = analysis.owed_prototypes(idx, &|_| true) {
         let path = analysis.origin().map(std::path::Path::to_path_buf);
-        *analysis = crate::build::builder::build_with_prototypes(tree, source.as_bytes(), &owed);
-        analysis.set_origin(path.as_deref());
+        let file = timings::current_file_scope(crate::util::slow_files::Work::Reading, path.as_deref());
+        *analysis = crate::build::builder::build_file(&file, tree, source.as_bytes(), &owed);
     }
 }
 
@@ -345,6 +345,8 @@ fn run_one(
     // Graceful miss instead of process exit — a bad path must not kill --batch.
     // The request's answer memo, as `Backend::run_query` opens one.
     let _answers = crate::model::witnesses::FoldMemoScope::for_request(idx);
+    let about = (!file.is_empty()).then(|| std::path::Path::new(file));
+    let _file = timings::current_file_scope(crate::util::slow_files::Work::Answering(req.q.clone().into()), about);
     let needs_file = !matches!(req.q.as_str(), "workspace-symbol" | "diagnostics");
     if needs_file && (file.is_empty() || !std::path::Path::new(file).exists()) {
         return Err(format!("file not found: {}", file));

@@ -7,10 +7,10 @@ mod nextest_only;
 use std::path::Path;
 use std::process::Command;
 
-/// What `verb` lists as slow in a project of one script that uses one
-/// installed module: the lines after the heading, without their times and
+/// What `verb`, given `files` of the project, lists as slow in a project of
+/// one script that uses one installed module: the lines after the heading, without their times and
 /// with the project's directory left out, sorted.
-fn listed(name: &str, verb: &str) -> Vec<String> {
+fn listed(name: &str, verb: &str, files: &[&str]) -> Vec<String> {
     let dir = std::env::temp_dir().join(format!("perl-lsp-slow-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let (root, inc) = (dir.join("project"), dir.join("inc"));
@@ -20,6 +20,7 @@ fn listed(name: &str, verb: &str) -> Vec<String> {
     std::fs::write(inc.join("Dep.pm"), "package Dep;\nsub new { return bless {}, shift }\n1;\n").unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_perl-lsp"))
         .args([verb, root.to_str().unwrap()])
+        .args(files.iter().map(|f| root.join(f)))
         .env("XDG_CACHE_HOME", dir.join("cache"))
         .env("PERL5LIB", &inc)
         .env("PERL_LSP_STALL_WARN_SECONDS", "0")
@@ -44,10 +45,15 @@ fn listed(name: &str, verb: &str) -> Vec<String> {
 
 #[test]
 fn check_names_the_files_it_reads_and_checks() {
-    assert_eq!(listed("check", "--check"), ["checking project/app.pl", "reading inc/Dep.pm", "reading project/app.pl"]);
+    assert_eq!(listed("check", "--check", &[]), ["checking project/app.pl", "reading inc/Dep.pm", "reading project/app.pl"]);
 }
 
 #[test]
 fn heatmap_names_the_files_whose_uses_it_counts() {
-    assert_eq!(listed("heatmap", "--heatmap"), ["counting uses in project/app.pl", "reading inc/Dep.pm", "reading project/app.pl"]);
+    assert_eq!(listed("heatmap", "--heatmap", &[]), ["counting uses in project/app.pl", "reading inc/Dep.pm", "reading project/app.pl"]);
+}
+
+#[test]
+fn a_request_names_the_file_it_is_about() {
+    assert_eq!(listed("outline", "--outline", &["app.pl"]), ["answering outline in project/app.pl", "reading inc/Dep.pm", "reading project/app.pl"]);
 }

@@ -22,6 +22,24 @@
 //! `DiagCtx::publish`), or a spawned task.
 
 use super::*;
+use crate::util::slow_files::Work;
+use crate::util::timings::current_file_scope;
+
+/// The request being answered and the file it is about.
+pub(super) struct Question {
+    request: &'static str,
+    file: Option<std::path::PathBuf>,
+}
+
+impl Question {
+    pub(super) fn about(request: &'static str, uri: &Url) -> Self {
+        Question { request, file: uri.to_file_path().ok() }
+    }
+
+    pub(super) fn of_the_workspace(request: &'static str) -> Self {
+        Question { request, file: None }
+    }
+}
 
 impl Backend {
     /// The one blocking hop for query verbs: moves the store + hub handles
@@ -29,11 +47,14 @@ impl Backend {
     /// open-doc state (`Arc<FileAnalysis>`, text, language) BEFORE calling —
     /// the guard discipline on `Document::analysis` is unchanged.
     ///
+    /// `question` is what the slow-file report says of a verb that takes
+    /// seconds.
+    ///
     /// `policy` is what the verb owes its reader. All but an `Interactive`
     /// verb's reads wait for each dependency they miss, up to the policy's
     /// limit: a call whose type comes through a class still loading would
     /// otherwise drop out of the answer without a word.
-    pub(super) async fn run_query<T, F>(&self, policy: WaitPolicy, f: F) -> Result<T>
+    pub(super) async fn run_query<T, F>(&self, question: Question, policy: WaitPolicy, f: F) -> Result<T>
     where
         F: FnOnce(&QueryCx) -> T + Send + 'static,
         T: Send + 'static,
@@ -44,6 +65,7 @@ impl Backend {
             module_index: Arc::clone(&self.module_index),
         };
         let (answer, missed) = tokio::task::spawn_blocking(move || {
+            let _file = current_file_scope(Work::Answering(question.request.into()), question.file.as_deref());
             // One answer memo per request: every reader the verb runs asks
             // the same cross-file key owners (`docs/adr/answer-memo.md`).
             let _answers = crate::model::witnesses::FoldMemoScope::for_request(cx.lookup());
@@ -60,6 +82,20 @@ impl Backend {
             self.fell_short(policy, Missing::Dependencies).await?;
         }
         Ok(answer)
+    }
+
+    /// The one way a verb answers on the handler's own thread, from the open
+    /// document. Every other request waits meanwhile (see the module doc), so
+    /// a verb that walks other files belongs in `run_query`.
+    pub(super) fn answer_open<T>(
+        &self,
+        request: &'static str,
+        uri: &Url,
+        f: impl FnOnce(&crate::index::document::Document) -> Option<T>,
+    ) -> Result<Option<T>> {
+        let Some(doc) = self.open_docs.get_open(uri) else { return self.not_ready_or_null(uri) };
+        let _file = current_file_scope(Work::Answering(request.into()), doc.path.as_deref());
+        Ok(f(&doc))
     }
 }
 
@@ -143,3 +179,27 @@ impl QueryCx {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::util::timings::current_file;
+    use tower_lsp::{LanguageServer, LspService};
+
+    /// Both ways a verb answers name the file it is about, for the slow-file
+    /// report.
+    #[tokio::test]
+    async fn a_verb_names_the_file_it_is_about() {
+        let (service, _socket) = LspService::new(Backend::new);
+        let backend = service.inner();
+        let uri = Url::from_file_path("/w/shop.pl").unwrap();
+        backend
+            .did_open(DidOpenTextDocumentParams {
+                text_document: TextDocumentItem::new(uri.clone(), "perl".into(), 1, "sub total { 1 }\n".into()),
+            })
+            .await;
+        let hopped = backend.run_query(Question::about("hover", &uri), WaitPolicy::Interactive, |_| current_file()).await;
+        assert_eq!(hopped.unwrap().as_deref(), Some("/w/shop.pl"));
+        let inline = backend.answer_open("foldingRange", &uri, |_| current_file());
+        assert_eq!(inline.unwrap().as_deref(), Some("/w/shop.pl"));
+    }
+}

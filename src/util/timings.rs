@@ -361,9 +361,23 @@ thread_local! {
 /// deep inside a build, the per-file counters and the slow-file report
 /// (`slow_files`). The file named before comes back on drop, so a scope inside
 /// another (a check that builds a module) hands attribution back.
+///
+/// Every production build takes one, so a file can't be built unnamed. It
+/// names the file for ONE thread, so it is not `Send`: an async handler can't
+/// hold it across an `.await`.
+#[must_use]
 pub struct CurrentFileScope {
+    path: Option<std::path::PathBuf>,
     before: Option<(std::path::PathBuf, std::sync::Arc<str>)>,
     pass: Option<super::slow_files::Pass>,
+    one_thread: std::marker::PhantomData<*const ()>,
+}
+
+impl CurrentFileScope {
+    /// The file named, `None` for a pathless buffer.
+    pub fn path(&self) -> Option<&std::path::Path> {
+        self.path.as_deref()
+    }
 }
 
 /// `None` for a pathless buffer: nothing to name, and no file is current.
@@ -373,8 +387,10 @@ pub fn current_file_scope(work: super::slow_files::Work, path: Option<&std::path
     super::ghost_stats::flush_file_stage();
     let named = path.map(|p| (p.to_path_buf(), std::sync::Arc::from(p.display().to_string())));
     CurrentFileScope {
+        path: path.map(std::path::Path::to_path_buf),
         before: CURRENT_FILE.with(|c| std::mem::replace(&mut *c.borrow_mut(), named)),
         pass: path.and_then(|p| super::slow_files::pass(work, p)),
+        one_thread: std::marker::PhantomData,
     }
 }
 
