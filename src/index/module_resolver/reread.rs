@@ -211,11 +211,10 @@ fn read_one(due: Reread, role: FileRole, store: bool) -> Option<Read> {
     let path = held.path.as_path();
     let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         analyze_stamped(path, || {
+            let file = crate::util::timings::current_file_scope(crate::util::slow_files::Work::Reading, Some(path));
             let source = crate::util::text::read_source(path).ok()?;
             let tree = create_parser().parse(&source, None)?;
-            let mut fa = crate::build::builder::build_with_prototypes(&tree, source.as_bytes(), &prototypes);
-            fa.set_origin(Some(path));
-            Some(fa)
+            Some(crate::build::builder::build_file(&file, &tree, source.as_bytes(), &prototypes))
         })
     }));
     let Ok(read) = read else {

@@ -319,7 +319,7 @@ pub fn index_workspace_with_index(
                 return;
             }
             crate::util::timings::trace_file(&canon);
-            crate::util::timings::set_current_file(Some(&canon));
+            let file = crate::util::timings::current_file_scope(crate::util::slow_files::Work::Reading, Some(path));
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 analyze_stamped(path, || {
                     // Per-file segments accumulate rather than print: a
@@ -332,10 +332,9 @@ pub fn index_workspace_with_index(
                     let tree = crate::util::ghost_stats::timed("walk.parse", || parser.parse(&source, None))?;
                     let parse_dur = t_parse.map(|s| s.elapsed()).unwrap_or_default();
                     let t_build = if timing { Some(std::time::Instant::now()) } else { None };
-                    let mut analysis = crate::util::ghost_stats::timed("walk.build", || {
-                        crate::build::builder::build(&tree, source.as_bytes())
+                    let analysis = crate::util::ghost_stats::timed("walk.build", || {
+                        crate::build::builder::build_file(&file, &tree, source.as_bytes(), &[])
                     });
-                    analysis.set_origin(Some(path));
                     let build_dur = t_build.map(|s| s.elapsed()).unwrap_or_default();
                     if timing {
                         crate::util::timings::record_built(
@@ -467,7 +466,7 @@ pub fn index_workspace_with_index(
                     );
                 }
             }
-            crate::util::timings::set_current_file(None);
+            drop(file);
             if let Some(cb) = progress {
                 let d = done.fetch_add(1, Ordering::Relaxed) + 1;
                 cb(d, total);

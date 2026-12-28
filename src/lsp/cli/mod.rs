@@ -280,6 +280,7 @@ pub(crate) fn print_usage() {
 /// is the message a single-shot verb prints before exiting (`or_exit`) and
 /// `--batch` returns for that row alone.
 fn parse_file(path: &str) -> Result<(String, tree_sitter::Tree, file_analysis::FileAnalysis), String> {
+    let file = timings::current_file_scope(crate::util::slow_files::Work::Reading, Some(std::path::Path::new(path)));
     let source = crate::util::text::read_source(path).map_err(|e| format!("Cannot read {}: {}", path, e))?;
     // The served driver, as the LSP server would analyze it. A driver that
     // builds from the caller's tree (no pre-parse transform) analyzes the
@@ -287,13 +288,9 @@ fn parse_file(path: &str) -> Result<(String, tree_sitter::Tree, file_analysis::F
     let driver = lock_for_file(std::path::Path::new(path));
     let mut parser = driver.make_parser();
     let tree = parser.parse(&source, None).ok_or_else(|| format!("Parse failed: {}", path))?;
-    let analysis = match driver.analyze_from_tree(&tree, &source) {
-        Some(mut fa) => {
-            fa.set_origin(Some(std::path::Path::new(path)));
-            fa
-        }
-        None => driver.analyze_with_path(&source, Some(std::path::Path::new(path))),
-    };
+    let analysis = driver
+        .analyze_from_tree(&file, &tree, &source)
+        .unwrap_or_else(|| driver.analyze_with_path(&source, file.path()));
     Ok((source, tree, analysis))
 }
 
@@ -528,7 +525,6 @@ pub(crate) fn cli_equiv_dump(out: &str, paths: &[String]) {
         .map(|path| {
             // Non-UTF-8 is skipped, as the workspace walk skips it.
             let Ok(src) = crate::util::text::read_source(path) else { return 1 };
-            let _file = timings::current_file_scope(Some(path));
             served.analyze_with_path(&src, Some(path));
             0
         })

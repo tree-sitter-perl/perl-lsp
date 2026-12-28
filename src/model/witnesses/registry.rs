@@ -6778,6 +6778,8 @@ impl ReducerRegistry {
             } else {
                 "mocfetch.other"
             });
+            // A file slow because of this one says so.
+            let _asking = crate::util::slow_files::asking(&cached.path);
             // The three costs of one cross-file consult, split
             // because a conclusion layer would remove the first
             // two and CANNOT remove the third (enrichment is bag

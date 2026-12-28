@@ -10,6 +10,8 @@
 //! *workspace* earn its keep — see `docs/gold-roadmap.md`.
 
 use crate::model::file_analysis::FileAnalysis;
+use crate::util::slow_files::Work;
+use crate::util::timings::{current_file_scope, CurrentFileScope};
 use std::path::Path;
 
 /// Per-language behavioral capabilities — the properties core layers ask
@@ -104,15 +106,18 @@ pub trait LanguageDriver: Send + Sync {
     /// macro expansion) internally, so the two trees can differ on
     /// macro-heavy files (the span-remap follow-up reconciles them).
     fn make_parser(&self) -> tree_sitter::Parser;
-    /// Source → `FileAnalysis`.
-    fn analyze(&self, source: &str) -> FileAnalysis;
+    /// A text of no file → `FileAnalysis`.
+    #[cfg(test)]
+    fn analyze(&self, source: &str) -> FileAnalysis {
+        self.analyze_with_path(source, None)
+    }
     /// Build an analysis directly from the CALLER's already-parsed tree —
     /// only possible when the driver runs no pre-parse transform, so its
     /// analysis speaks the same tree/coordinates the caller holds (the
     /// native Perl builder). `None` = the driver analyzes independently
     /// (`analyze_with_path` may transform + reparse internally), so callers
     /// keep their tree for positions only.
-    fn analyze_from_tree(&self, _tree: &tree_sitter::Tree, _source: &str) -> Option<FileAnalysis> {
+    fn analyze_from_tree(&self, _file: &CurrentFileScope, _tree: &tree_sitter::Tree, _source: &str) -> Option<FileAnalysis> {
         None
     }
     /// The behavioral capabilities this driver declares — see `DriverCaps`.
@@ -125,12 +130,7 @@ pub trait LanguageDriver: Send + Sync {
     /// headers so namespace/export macros expand); every implementation
     /// also names it for the duration via `timings::current_file_scope`,
     /// so server-side open-doc builds attribute like indexed ones.
-    fn analyze_with_path(&self, source: &str, path: Option<&Path>) -> FileAnalysis {
-        let _file = crate::util::timings::current_file_scope(path);
-        let mut fa = self.analyze(source);
-        fa.set_origin(path);
-        fa
-    }
+    fn analyze_with_path(&self, source: &str, path: Option<&Path>) -> FileAnalysis;
     /// Completion trigger characters for this language — the LSP
     /// `completionProvider` slot, so the client auto-fires completion (e.g.
     /// on `.`/`->`).
@@ -260,15 +260,16 @@ impl LanguageDriver for PerlDriver {
     fn make_parser(&self) -> tree_sitter::Parser {
         crate::build::builder::create_parser()
     }
-    fn analyze(&self, source: &str) -> FileAnalysis {
+    fn analyze_with_path(&self, source: &str, path: Option<&Path>) -> FileAnalysis {
+        let file = current_file_scope(Work::Reading, path);
         let mut parser = crate::build::builder::create_parser();
         match parser.parse(source, None) {
-            Some(tree) => crate::build::builder::build(&tree, source.as_bytes()),
+            Some(tree) => crate::build::builder::build_file(&file, &tree, source.as_bytes(), &[]),
             None => FileAnalysis::new(Default::default()),
         }
     }
-    fn analyze_from_tree(&self, tree: &tree_sitter::Tree, source: &str) -> Option<FileAnalysis> {
-        Some(crate::build::builder::build(tree, source.as_bytes()))
+    fn analyze_from_tree(&self, file: &CurrentFileScope, tree: &tree_sitter::Tree, source: &str) -> Option<FileAnalysis> {
+        Some(crate::build::builder::build_file(file, tree, source.as_bytes(), &[]))
     }
     fn caps(&self) -> DriverCaps {
         DriverCaps {
@@ -418,9 +419,6 @@ impl LanguageDriver for PackDriver {
     fn make_parser(&self) -> tree_sitter::Parser {
         (self.make_parser)()
     }
-    fn analyze(&self, source: &str) -> FileAnalysis {
-        self.analyze_with_path(source, None)
-    }
     /// Source + path → `FileAnalysis` for a pack-driven language (C++/Python/
     /// R/CMake). Fixed pipeline, each phase consuming state the previous
     /// produced — the phase fns live in the `impl PackDriver` block below,
@@ -462,7 +460,7 @@ impl LanguageDriver for PackDriver {
     /// others below, in order — don't inline new logic into an existing
     /// phase's body.
     fn analyze_with_path(&self, source: &str, path: Option<&Path>) -> FileAnalysis {
-        let _file = crate::util::timings::current_file_scope(path);
+        let _file = current_file_scope(Work::Reading, path);
         let mut fa = self.analyze_pipeline(source, path);
         fa.set_origin(path);
         let module = fa.pack.file_module.as_ref().map(|m| serde_json::to_string(m).expect("module serializes"));
