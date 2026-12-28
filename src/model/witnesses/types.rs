@@ -191,7 +191,7 @@ pub enum WitnessAttachment {
     /// pair (`{ next => $n }`), an element assignment (`$h->{next} = $n`).
     /// One `Edge(Expr(value))` per site, so whose keys the stored value
     /// carries is read off the value where the key's owner is asked
-    /// (`FileAnalysis::held_keys_owner_at`). Kept at the END for bincode
+    /// (`FileAnalysis::key_owner`). Kept at the END for bincode
     /// variant-index stability.
     KeyValue(Span),
     /// The arguments this file's calls pass in a slot a plugin's callback

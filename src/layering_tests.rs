@@ -1750,7 +1750,7 @@ fn key_owner_stamps_are_read_through_the_ladder() {
         "key-owner stamp read outside the ladder",
         &seen,
         &[
-            ("model/file_analysis/key_owners.rs", 2, "the ladder: a stamp other than a group is exclusive; a group closes the set"),
+            ("model/file_analysis/key_owners.rs", 3, "the ladder: a stamp other than a group is exclusive, asked at once or as an equation; a group closes the set"),
             ("model/file_analysis/core_types.rs", 2, "the bake gate (a group is unbaked) and the row seed's owner column"),
             ("model/file_analysis/cursor_queries.rs", 1, "absence of a stamp: an unbound call-argument key"),
             ("model/file_analysis/lifecycle.rs", 1, "verbatim: links a ref to the def minted under the same stamp"),
@@ -2330,8 +2330,8 @@ fn the_chase_reads_the_index_through_its_handle() {
     let seen = count_lines(&files, &|l| l.contains("CrossFileLookup"));
     let allow: &[(&str, usize, &str)] = &[
         ("model/witnesses/index_reads.rs", 7, "the handle itself"),
-        ("model/witnesses/registry.rs", 17, "the copy the index holds of a bag's file (`indexed_copy`: which row stands for a bag, never an answer), a memo scope keyed by the index it was opened on (identity only), \
-          a request's scope and the key-owner entries it admits (the pinned index's identity and \
+        ("model/witnesses/registry.rs", 16, "the copy the index holds of a bag's file (`indexed_copy`: which row stands for a bag, never an answer), a memo scope keyed by the index it was opened on (identity only), \
+          a request's scope and the key-owner answers a solve files in it (the asking lookup's identity and \
           resolution epoch, read to file an answer, never to answer one), and consult helpers handed the \
           handle's own `lookup()`, among them the two that remember a candidate's answer once its \
           passes have closed, the sweep filing that refuses a walk a spent budget may have stopped, \
