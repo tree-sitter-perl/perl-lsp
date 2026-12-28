@@ -967,7 +967,7 @@ fn enriched_present_default_is_the_raw_bag() {
             ref_indexed_paths,
             cached_by_path,
             module_has_symbol,
-            search_roots, project_folders,
+            search_roots,
             file_role,
             workspace_root_path,
             module_path_cached,

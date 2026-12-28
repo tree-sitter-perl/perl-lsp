@@ -14,9 +14,8 @@
 //! way round: whether it names a folder is asked at the read, so a folder that
 //! comes after the line is known as soon as it is there.
 
-use super::path_shape::PathShape;
 use crate::model::conventions::conventions_of;
-use crate::model::file_analysis::{FileAnalysis, LibFolder, StringPattern};
+use crate::model::file_analysis::{FileAnalysis, LibFolder, PathShape, StringPattern};
 use crate::util::canonical_path::CanonicalPath;
 use dashmap::DashMap;
 use std::collections::{HashMap, HashSet};
@@ -88,15 +87,7 @@ impl KnownRoots {
         held.and_then(|roots| roots.get(root).map(|n| n.iter().cloned().collect())).unwrap_or_default()
     }
 
-    /// The folders project modules load from that a line in a file of
-    /// `file_dir` may be naming, the nearest to that file first.
-    pub(crate) fn spelled_by(&self, path: &StringPattern, workspace: Option<&Path>, file_dir: Option<&Path>) -> Vec<PathBuf> {
-        let mut folders = self.folders_of(&Spelled::new(path, workspace, file_dir));
-        let shared = |dir: &Path| file_dir.map_or(0, |own| own.components().zip(dir.components()).take_while(|(a, b)| a == b).count());
-        folders.sort_by(|a, b| shared(b).cmp(&shared(a)).then_with(|| a.cmp(b)));
-        folders
-    }
-
+    /// The folders project modules load from that `line` may name.
     fn folders_of(&self, line: &Spelled) -> Vec<PathBuf> {
         let shape = PathShape::of(&line.path);
         let named = |roots: &HashMap<PathBuf, HashSet<String>>| -> Vec<PathBuf> {

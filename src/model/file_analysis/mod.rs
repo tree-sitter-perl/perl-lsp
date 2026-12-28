@@ -58,6 +58,8 @@ mod imports;
 pub use imports::*;
 mod loads;
 pub use loads::*;
+mod path_shape;
+pub(crate) use path_shape::{Anchor, PathShape};
 mod openness;
 pub use openness::*;
 mod outline;

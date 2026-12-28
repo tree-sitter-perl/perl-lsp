@@ -3,12 +3,12 @@
 //! "$Bin/../../Kernel/cpan-lib"` against its folders. One matcher, so a load
 //! and a search root read a computed path alike.
 
-use crate::model::file_analysis::{Piece, StringPattern};
+use super::{Piece, StringPattern};
 use std::path::{Path, PathBuf};
 
 /// Where a path starts.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Anchor {
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Anchor {
     /// `/etc/app/config.pl`.
     Root,
     /// `./web-lib.pl`, `../web-lib.pl`: this many directories up.
@@ -20,13 +20,14 @@ pub(super) enum Anchor {
 /// A path by component, each as far as the source fixes it. A gap
 /// stays inside its component, except at the front, where it stands for any
 /// directory.
-pub(super) struct PathShape {
-    pub(super) anchor: Anchor,
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct PathShape {
+    pub(crate) anchor: Anchor,
     parts: Vec<StringPattern>,
 }
 
 impl PathShape {
-    pub(super) fn of(path: &StringPattern) -> PathShape {
+    pub(crate) fn of(path: &StringPattern) -> PathShape {
         let mut shape = PathShape {
             anchor: match path.pieces().first() {
                 Some(Piece::Gap) => Anchor::Anywhere,
@@ -70,7 +71,7 @@ impl PathShape {
     }
 
     /// The directory the parts start in, when they are how `path` ends.
-    pub(super) fn start_in<'p>(&self, path: &'p Path) -> Option<&'p Path> {
+    pub(crate) fn start_in<'p>(&self, path: &'p Path) -> Option<&'p Path> {
         let mut names = path.components().rev();
         for part in self.parts.iter().rev() {
             if !part.may_spell(names.next()?.as_os_str().to_str()?) {
@@ -80,18 +81,18 @@ impl PathShape {
         path.ancestors().nth(self.parts.len())
     }
 
-    pub(super) fn is_relative(&self) -> bool {
+    pub(crate) fn is_relative(&self) -> bool {
         matches!(self.anchor, Anchor::Relative { .. })
     }
 
     /// The last component; `None` for a path that fixes none.
-    pub(super) fn last(&self) -> Option<&StringPattern> {
+    pub(crate) fn last(&self) -> Option<&StringPattern> {
         self.parts.last()
     }
 
     /// Whether the path may be the folder `dir`, a relative one starting from
     /// one of `bases`.
-    pub(super) fn names_folder(&self, dir: &Path, bases: &[PathBuf]) -> bool {
+    pub(crate) fn names_folder(&self, dir: &Path, bases: &[PathBuf]) -> bool {
         self.start_in(dir).is_some_and(|start| match self.anchor {
             Anchor::Root => start == Path::new("/"),
             Anchor::Relative { up } => bases.iter().any(|base| base.ancestors().nth(up) == Some(start)),

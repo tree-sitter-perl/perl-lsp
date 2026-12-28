@@ -17,8 +17,7 @@ use std::sync::{Arc, OnceLock};
 use dashmap::DashMap;
 
 use crate::model::conventions::perl_module_rel_path;
-use super::path_shape::{Anchor, PathShape};
-use crate::model::file_analysis::{CachedModule, CrossFileLookup, FileAnalysis, FileRole, LibFolder, SharedImport, StringPattern};
+use crate::model::file_analysis::{Anchor, CachedModule, CrossFileLookup, FileAnalysis, FileRole, LibFolder, PathShape, SharedImport, StringPattern};
 use crate::util::canonical_path::CanonicalPath;
 
 use super::joined_packages::Joins;
