@@ -564,7 +564,15 @@ bitflags! { pub struct Ends: u8 { const COMPLETES = 1; const UNWINDS = 2; const 
   when every callable of it does. Asked one at a time, a name met inside its
   own recursion was still open and its receivers were typed: 33 of 15,187
   asks were most of what loading Math::BigInt cost. A name the set leaves
-  out may still come back, and is asked as before.
+  out may still come back, and is asked as before. The bag keeps the set
+  (`comes_back::Kept`), one read without an index and one under the last
+  index asked, so every run over the bag has it: one that works out a stored
+  row, and one that reads the file in the middle of another file's question,
+  may share no answers, and without the set they guessed. A call whose object
+  is still open then ran on a guess, and every answer made on it was dropped
+  and made again: a circle of methods calling each other's names on objects
+  of the parent class took 10 times the work for twice the methods (stress
+  family `same-name-circle`).
 - Later variants (`OnParam` writes, moves, kills) go on the same lane with
   their own join; set union is the join of `Ends`, not of the lane.
 

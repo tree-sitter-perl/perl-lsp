@@ -1447,7 +1447,7 @@ fn comparing_an_edit_costs_each_sub_the_same() {
         crate::model::witnesses::query_rec_bodies() - before
     };
     let (few, some, many) = (work(4), work(8), work(16));
-    assert_eq!((some - few, many - some), (4 * 84, 8 * 84));
+    assert_eq!((some - few, many - some), (4 * 82, 8 * 82));
 }
 
 /// didClose reconcile: consumers flip back to the indexed disk copy, so
