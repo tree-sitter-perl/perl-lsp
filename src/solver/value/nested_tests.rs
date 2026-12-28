@@ -70,6 +70,15 @@ fn nothing_is_told_beside_an_unknown_value() {
     assert_eq!(deep.key_value("k").flatten().map(|t| t.key_value("a")), Some(Some(None)));
 }
 
+/// One unknown just past the depth may have been cut from a value that went
+/// on, whose keys would meet those beside it, so the same is told of it.
+#[test]
+fn nothing_is_told_beside_an_unknown_value_just_past_the_depth() {
+    let of = |j| told(&under(&["c"], hash(&[("j", j), ("k", T::Numeric)]))).expect("too deep");
+    assert_eq!(at(&of(under(&["k"], T::String)), &["c", "k"]), either(T::Numeric, T::String));
+    assert_eq!(of(T::Unknown).key_value("c").flatten().map(|t| t.key_value("k")), Some(Some(None)));
+}
+
 /// Two hashes that meet at one place past the depth are one hash there, and
 /// the key only one of them has may be missing.
 #[test]

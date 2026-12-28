@@ -44,13 +44,15 @@ struct Below<K: Kinds> {
 /// each time it is made is then one of finitely many. Whatever makes `t`
 /// wider makes this wider (`Solver/Routed.lean`), which an unknown value past
 /// the depth would break: it says nothing of what it holds, so nothing is
-/// told of the places it stands among. `None` where `t` ends by the depth.
+/// told of the places it stands among. One just past the depth is such a value
+/// too: what it was cut from may have gone on. `None` where `t` ends by the
+/// depth.
 ///
 /// What stands below a way turns only on the value at its end, so equal
 /// values are read once and share their places: a hash of `n` keys that each
 /// hold it again has `n` cubed ways three steps long, and one value.
 pub fn folded<K: Kinds>(t: &Value<K>, most: usize, order: &dyn TypeOrder, name: &mut dyn FnMut() -> u32) -> Option<Folded<K>> {
-    if !nests_past(t, most + 1) {
+    if !nests_past(t, most + 1) && !untold_at(t, most + 1) {
         return None;
     }
     let mut fold = Fold { order, name, told: HashMap::default(), system: Vec::new() };
@@ -175,6 +177,21 @@ fn nests_past<K: Kinds>(t: &Value<K>, most: usize) -> bool {
         Value::Union(arms) => arms.iter().any(|a| nests_past(a, most)),
         Value::Object { inside, .. } => nests_past(&inside.open(), most),
         Value::Rec(r) => nests_past(&r.open(), most),
+        _ => false,
+    })
+}
+
+/// Whether nothing is known of a value `depth` containers down in `t`.
+fn untold_at<K: Kinds>(t: &Value<K>, depth: usize) -> bool {
+    let held = |h: &Held<K>| untold_at(&h.open(), depth - 1);
+    with_stack_headroom(|| match t {
+        _ if depth == 0 => says_nothing(t),
+        Value::HashWithKeys { keys, rest, .. } => keys.iter().any(|(_, h)| h.as_ref().map_or(depth == 1, held)) || rest.as_ref().is_some_and(|r| held(&r.value)),
+        Value::Sequence(s) => s.slots().iter().any(held),
+        Value::Optional(x) | Value::Hopefully(x) | Value::Open(x) => untold_at(x, depth),
+        Value::Union(arms) => arms.iter().any(|a| untold_at(a, depth)),
+        Value::Object { inside, .. } => untold_at(&inside.open(), depth),
+        Value::Rec(r) => untold_at(&r.open(), depth),
         _ => false,
     })
 }

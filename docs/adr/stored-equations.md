@@ -170,11 +170,17 @@ can't be solved, its calls all go by name.
 - **The order is free.** Each value asked for is at or below the solution's,
   and the last ones asked are the solution's own, so the answer is the one
   that walking every way gives (formalisms `Solver/Climb.lean`,
-  `climb_within` and `climb_covers`). An argument with no value yet is asked
+  `climb_within` and `climb_covers`), whichever calls go by name
+  (`Solver/Mixed.lean`, `mixed_within`). Two exceptions are wider, never
+  narrower: an argument past `MOST_NESTED`, folded by value and not by name,
+  and a call answered by one whose arguments are strictly wider than its own
+  (`taken_in_wide`). An argument with no value yet is asked
   as `never`, not as unknown: unknown is above the solution and stays in the
   answer (`guess_wrong`).
 - **A wider argument's answer takes the place of the one before.** Joined, an
-  early half-solved argument would show in the answer (`history_wrong`). After
+  early half-solved argument would show in the answer wherever a value was cut
+  on the way (`history_wrong`; without a cut joining adds nothing,
+  `climb_harmless`). After
   `MOST_REPLACED` they are joined, so an argument that goes back and forth
   still settles, on a wider answer.
 - **The calls a body itself makes go by name.** By name a call is asked once,
@@ -210,7 +216,9 @@ can't be solved, its calls all go by name.
   what was passed. Everything wider passed gives something wider told
   (formalisms `Solver/Routed.lean`), which holds only if a type already
   recursive is told the same way (`exempt_wrong`) and hashes that meet at one
-  place are one hash, a key one of them lacks being perhaps missing.
+  place are one hash, a key one of them lacks being perhaps missing. An
+  unknown value just past the depth counts as too deep: what it was cut from
+  may have gone on.
 - **A held call is open to every reader but the fill that holds it**
   (`engine::Fill`): an answer that reaches one is not closed on it, and is
   read again when the call has its answer. What waits for a held call is told
