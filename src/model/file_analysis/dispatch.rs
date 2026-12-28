@@ -1800,15 +1800,16 @@ impl FileAnalysis {
         self.plugin.namespaces.iter().any(|ns| ns.bridges.iter().any(|b| b.node() == class))
     }
 
-    /// Does this file bridge a Sub/Method named `name` onto `class`?
+    /// Does a namespace of this file, which is there once the file is loaded,
+    /// bridge a Sub/Method named `name` onto `class`? One that lives on a
+    /// rail itself (`housing_node`) needs no loading.
     pub fn bridges_callable(&self, class: &str, name: &str) -> bool {
-        self.for_each_entity_bridged_to(class, |s| {
-            if matches!(s.kind, SymKind::Sub | SymKind::Method) && s.name == name {
-                std::ops::ControlFlow::Break(())
-            } else {
-                std::ops::ControlFlow::Continue(())
-            }
-        })
-        .is_break()
+        self.plugin
+            .namespaces
+            .iter()
+            .filter(|ns| ns.bridges.iter().any(|b| b.node() == class))
+            .flat_map(|ns| &ns.entities)
+            .filter_map(|id| self.symbols.get(id.0 as usize))
+            .any(|s| matches!(s.kind, SymKind::Sub | SymKind::Method) && s.name == name)
     }
 }
