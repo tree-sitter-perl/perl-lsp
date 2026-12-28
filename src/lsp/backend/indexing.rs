@@ -95,10 +95,10 @@ impl Backend {
                         // invalidator does; a file saved past 1 MB keeps
                         // registering here although the walk would skip it.
                         if let Ok(source) = crate::util::text::read_source(&path) {
+                            let file = crate::util::timings::current_file_scope(crate::util::slow_files::Work::Reading, Some(&path));
                             let mut parser = crate::index::module_resolver::create_parser();
                             if let Some(tree) = parser.parse(&source, None) {
-                                let mut analysis = crate::build::builder::build(&tree, source.as_bytes());
-                                analysis.set_origin(Some(&path));
+                                let analysis = crate::build::builder::build_file(&file, &tree, source.as_bytes(), &[]);
                                 let arc = Arc::new(analysis);
                                 // A save can name a module nothing asked for yet.
                                 module_index.request_demand_of(&arc);
