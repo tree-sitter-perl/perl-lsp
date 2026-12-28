@@ -29,6 +29,7 @@ loop-keys	--check	materialize.witnesses_read
 merge	--check	solver.system_equations
 merge	--heatmap	hop.
 mutator	--check	hop.
+override-circle	--check	work.steps
 own-key	--check	work.steps
 ring	--check	hop.
 ring	--heatmap	hop.
