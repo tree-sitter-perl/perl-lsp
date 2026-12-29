@@ -19,8 +19,8 @@ class picked from a hash is a class.
 - **A class looked up in a hash has a type.** After
   `my %class_for = (read => 'Reader', write => 'Writer')`,
   `$class_for{$mode}->new` is a `Reader|Writer`. When perl-lsp knows
-  what `$mode` is, you get the one class. Any hash or array element read
-  through a variable works the same way. (#1244)
+  what `$mode` is, you get the one class. Any hash value read by a key in
+  a variable works the same way. (#1244)
 
 ### Fixes
 
