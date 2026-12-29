@@ -377,39 +377,13 @@ impl CrossFileLookup for IndexReads<'_> {
         self.asked("imported_elsewhere", &[package, name]);
         self.inner().and_then(|i| i.imported_elsewhere(package, name))
     }
-    fn candidate_defining_sub(&self, pkg: &str, member: &str) -> Option<Arc<CachedModule>> {
-        self.asked("candidate_defining_sub", &[pkg, member]);
-        self.inner().and_then(|i| i.candidate_defining_sub(pkg, member))
-    }
-    fn candidate_defining_sub_in_package(&self, module_key: &str, pkg: &str, member: &str) -> Option<Arc<CachedModule>> {
-        self.asked("candidate_defining_sub_in_package", &[module_key, pkg, member]);
-        self.inner().and_then(|i| i.candidate_defining_sub_in_package(module_key, pkg, member))
-    }
     fn parents_cached(&self, module_name: &str) -> Vec<String> {
         self.asked("parents_cached", &[module_name]);
         self.inner().map_or_else(Vec::new, |i| i.parents_cached(module_name))
     }
-    fn defining_module_cached(&self, entry: &str, name: &str) -> Option<Arc<CachedModule>> {
-        self.asked("defining_module_cached", &[entry, name]);
-        self.inner().and_then(|i| i.defining_module_cached(entry, name))
-    }
-    fn module_declaring_method_in_package(&self, name: &str, class: &str) -> Option<String> {
-        self.asked("module_declaring_method_in_package", &[name, class]);
-        self.inner().and_then(|i| i.module_declaring_method_in_package(name, class))
-    }
     fn module_path_cached(&self, module_name: &str) -> Option<CanonicalPath> {
         self.asked("module_path_cached", &[module_name]);
         self.inner().and_then(|i| i.module_path_cached(module_name))
-    }
-    fn for_each_reexport_module(
-        &self,
-        start: Vec<String>,
-        visit: &mut dyn FnMut(&Arc<CachedModule>) -> std::ops::ControlFlow<()>,
-    ) {
-        self.asked("for_each_reexport_module", &start.iter().map(String::as_str).collect::<Vec<_>>());
-        if let Some(i) = self.inner() {
-            i.for_each_reexport_module(start, visit)
-        }
     }
     fn for_each_entity_bridged_to(
         &self,

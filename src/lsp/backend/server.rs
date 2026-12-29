@@ -1261,7 +1261,10 @@ impl LanguageServer for Backend {
             // The verb is declared per language.
             crate::build::language_driver::LanguageRegistry::caps(doc.language)
                 .signature_help
-                .then(|| symbols::signature_help(&doc.analysis, &doc.tree, &doc.text, pos, &self.module_index))
+                .then(|| {
+                    let scoped = crate::index::resolve::origin_scope(&*self.module_index, &doc.analysis, Some(&doc.canonical_path));
+                    symbols::signature_help(&doc.analysis, &doc.tree, &doc.text, pos, &scoped)
+                })
                 .flatten()
         })
     }

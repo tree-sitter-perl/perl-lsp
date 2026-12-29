@@ -19,7 +19,6 @@ measured scaling envelope, and both are properties of every seam.
 
 | # | Epic | Why now |
 |---|---|---|
-| 1 | [Provider identity](epics/01-provider-identity.md) | A class of confidently-wrong answers, not misses; the relation and `@INC` landed, 20 consumer calls left |
 | 3 | [Openness](epics/03-openness.md) | The one verdict landed; checking `SUPER::` calls and turning the opt-in warnings on are left |
 | 4 | [Value provenance, tier 1](epics/04-value-provenance.md) | The named gate for instance brands and the untyped-receiver residual; hash spreads landed |
 | 6 | [Rename provenance](epics/06-rename-provenance.md) | `folded_from` and override scoping landed; import-list pin and package→file rename left |
@@ -33,8 +32,8 @@ measured scaling envelope, and both are properties of every seam.
 | 16 | [The CFG tier](epics/16-cfg-tier.md) | facts landed (`adr/cfg-tier.md`); UAM, the cpp D-codes and D9 are its open Phase D |
 | 17 | [Builder decomposition](epics/17-builder-decomposition.md) | Grab-bag parts hid a duplicated type table until it mistyped 12 Moose types |
 
-**Suggested order:** the release plan below comes first. Between releases: 1
-first, then 14 and 15 — those two are where the product is unusable rather
+**Suggested order:** the release plan below comes first. Between releases: 14
+and 15 first — those two are where the product is unusable rather
 than merely incomplete — then 3 and 4, then pull-driven, Epic 7 ahead of the
 others. Epic 16's tier is built and its Phase D diagnostics are open; Epics 4
 and 7 carry pointers back to it.

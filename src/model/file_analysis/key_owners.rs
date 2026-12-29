@@ -425,13 +425,13 @@ impl FileAnalysis {
             // No source states what an installed keyword returns.
             CalleeAt::Installed { .. } => None,
             CalleeAt::Here(sid) => Some(asking.here(Ask::Returned(sid))),
-            CalleeAt::There { module, span } => {
-                let fa = asking.index?.refs_present(&module);
-                let sub = fa.symbols().declared_at(span.start).find(|s| s.selection_span == span && matches!(s.detail, SymbolDetail::Sub { .. }))?;
+            CalleeAt::There(at) => {
+                let fa = asking.index?.refs_present(&at.module);
+                let sub = at.symbol(&fa).filter(|s| matches!(s.detail, SymbolDetail::Sub { .. }))?;
                 // What the symbol states answers without the bag.
                 match fa.own_returned_keys(sub) {
                     Some(own) => own.map(Term::Owner),
-                    None => Some(asking.of_file(&module, Ask::Returned(sub.id))),
+                    None => Some(asking.of_file(&at.module, Ask::Returned(sub.id))),
                 }
             }
         }
@@ -492,7 +492,7 @@ impl FileAnalysis {
         if let Some(idx) = asking.index {
             let homes = match owner.root() {
                 HashKeyOwner::Sub { package: Some(package), name } => {
-                    idx.defining_module_cached(package, name).or_else(|| idx.candidate_defining_sub(package, name)).into_iter().collect()
+                    declaration_of(idx, package, name).into_iter().map(|at| at.module).collect()
                 }
                 HashKeyOwner::Class(class) => idx.visible_def_candidates(class, Acquire::Land),
                 _ => Vec::new(),

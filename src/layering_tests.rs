@@ -528,7 +528,7 @@ fn a_whole_read_says_why() {
         ("lsp/symbols/hover.rs", 1, "hover shows the receiver's own arguments"),
         ("model/file_analysis/callee.rs", 1, "a list's length, which a slot that never finishes moves"),
         ("model/file_analysis/child_contracts.rs", 1, "a value handed to a parent's method"),
-        ("model/file_analysis/class_queries.rs", 3, "a member's declared type, shown or gone into"),
+        ("model/file_analysis/class_queries.rs", 2, "a member's declared type, shown or gone into"),
         ("model/file_analysis/completion.rs", 1, "a parameter's type, shown"),
         ("model/file_analysis/cross_file.rs", 1, "a parameter's type, shown"),
         ("model/file_analysis/enrichment.rs", 2, "a load's config; the arms a message names, once there is one"),
@@ -2296,6 +2296,26 @@ fn file_roles_are_read_from_the_record() {
         ("index/module_index/lookup.rs", 1, "`for_each_cached_file`: every held file, every role"),
     ];
     drift.extend(allowlist_drift("sweep over the path home", &seen, allow));
+    assert!(drift.is_empty(), "{}", drift.join("\n"));
+}
+
+/// A package lives in any number of files, so a reader that takes one by the
+/// package's name (`get_cached`) answers from the wrong one whenever another
+/// holds what was asked. Which symbol a name runs is `declaration_of`'s and
+/// `declared_in_package`'s, and a reader of a whole package goes over
+/// `visible_def_candidates`. What is left keeps the index itself.
+#[test]
+fn a_file_is_never_picked_by_its_package_name() {
+    let files = layer_files(&[Layer::Solver, Layer::Model, Layer::Build, Layer::Index, Layer::Lsp]);
+    let seen = count_lines(&files, &|l| l.contains(".get_cached("));
+    let allow: &[(&str, usize, &str)] = &[
+        ("index/module_index/lookup.rs", 3, "the trait's delegation; the split's nudge to land a name and its fallback to the slot"),
+        ("index/module_index/queries.rs", 2, "`get_cached_scoped`, when nothing of the name is reachable, and a test-only read"),
+        ("lsp/cli/query.rs", 1, "`--dump-package` for a package no walked file declares: any file of it"),
+        ("model/file_analysis/cross_file.rs", 6, "the trait's defaults for an index of one file a name, whether a class is held at all, `ScopedLookup` delegating to the index it scopes, and C's answer when no file it includes has the name"),
+        ("model/witnesses/index_reads.rs", 1, "`IndexReads` delegates to the index it reads through"),
+    ];
+    let drift = allowlist_drift("a file picked by its package's name", &seen, allow);
     assert!(drift.is_empty(), "{}", drift.join("\n"));
 }
 

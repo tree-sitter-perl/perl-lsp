@@ -464,7 +464,7 @@ fn collect_diagnostics_once(
         // the shared honest-silent guard for both.
         let is_local_class = analysis.symbols().types_named(class_name).next().is_some();
         let is_cached_class =
-            options.unresolved_method_cross_file && module_index.get_cached(class_name, Acquire::Land).is_some();
+            options.unresolved_method_cross_file && module_index.holds_class(class_name, Acquire::Land);
         if !is_local_class && !is_cached_class {
             return false;
         }

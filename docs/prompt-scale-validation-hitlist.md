@@ -39,7 +39,7 @@ Detail for each is in its section below.
 | item | status |
 |---|---|
 | `@INC` single-provider tier | **CLOSED** (C) — all four stages, PR #122 |
-| ~10 bookkeeping `get_cached` sites | **OPEN** — deliberate |
+| `get_cached` readers | **CLOSED** — bookkeeping only, counted by `a_file_is_never_picked_by_its_package_name` |
 | `cursor_slot.rs:205` | **CLOSED** (B) — `detect_slot` reads `DriverCaps::cursor_context` |
 | Merge the two index families | **OPEN** |
 | Iterative builder walk | **CLOSED** PR #123 — both walks byte-agree over the whole suite |
@@ -788,9 +788,9 @@ named inputs.
   `incdual-*` rows whose twins live outside the workspace. The residual is
   ACQUISITION — a `use lib` root outside the workspace that is not on the
   process `@INC` is ranked but never scanned; see `gold-corpus/KNOWN-GAPS.md`.
-- **~10 bookkeeping `get_cached` sites** left on the derived winner
-  deliberately (existence checks equivalent by construction, last-resort
-  fallbacks, CLI).
+- **`get_cached` is bookkeeping only**: existence checks, the index's own
+  fallbacks, `--dump-package`. Each is listed with its reason in
+  `layering_tests::a_file_is_never_picked_by_its_package_name`.
 - ~~**`cursor_slot.rs:205`**~~ — **CLOSED (B).** It was `language == "perl"`
   selecting the detector. `DriverCaps::cursor_context` already existed and
   already documented that exact split ("slots derive from the LIVE document

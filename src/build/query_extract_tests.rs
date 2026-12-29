@@ -123,7 +123,7 @@ y = x
 /// `module_paths` predicate and a parser factory; registration rides
 /// `insert_cache`, which feeds the production reverse indexes
 /// (`ModuleEdgeIndexes`), so `modules_with_symbol` /
-/// `module_declaring_method_in_package` / the MRO walk all work
+/// `declared_in_package` / the MRO walk all work
 /// unchanged on pack-built modules.
 fn resolve_imports_with_pack(
     imports: &[String],
@@ -278,9 +278,9 @@ fn python_cross_file_method_dispatch_through_mro_walk() {
         "no name-case guess: `g` is untyped until the callee resolves to a known type",
     );
     match fa_b.resolve_method_in_ancestors("Greeter", "greet", Some(&idx)) {
-        Some(crate::model::file_analysis::MethodResolution::CrossFile { class, def_module, .. }) => {
+        Some(crate::model::file_analysis::MethodResolution::CrossFile { class, at, .. }) => {
             assert_eq!(class, "Greeter");
-            assert_eq!(def_module.as_deref(), Some("a"));
+            assert_eq!(at.unwrap().module.path.file_stem().unwrap(), "a");
         }
         other => panic!("expected cross-file resolution of greet, got {other:?}"),
     }

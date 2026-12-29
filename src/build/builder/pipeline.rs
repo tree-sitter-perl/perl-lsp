@@ -1148,6 +1148,16 @@ impl<'a> Builder<'a> {
                 },
             };
             let Some(source) = source else { continue };
+            // A source that is an install itself hands on what it was handed.
+            let body = match self.symbols[source.0 as usize].detail {
+                SymbolDetail::Sub { installs: Some(body), .. } => body,
+                _ => source,
+            };
+            self.symbols.edit(*alias, |s| {
+                if let SymbolDetail::Sub { installs, .. } = s.detail {
+                    *installs = (body != *alias).then_some(body);
+                }
+            });
             let span = self.symbols[alias.0 as usize].span;
             self.push_return_arm(*alias, span, WitnessPayload::Edge(WitnessAttachment::Symbol(source)), every);
             self.push_witness(Witness {
@@ -1480,6 +1490,7 @@ impl<'a> Builder<'a> {
                     is_constant: false,
                     lexical: false,
                     returns_own_keys: false,
+                    installs: None,
                 },
             );
             self.symbols.edit(id, |s| *s.flags |= crate::model::file_analysis::SymbolFlags::FALLBACK);

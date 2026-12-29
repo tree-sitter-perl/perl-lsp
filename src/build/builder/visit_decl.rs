@@ -517,6 +517,7 @@ impl<'a> Builder<'a> {
                     is_constant: false,
                     lexical: false,
                     returns_own_keys: false,
+                    installs: None,
                 },
             );
         }
@@ -797,7 +798,7 @@ impl<'a> Builder<'a> {
             if is_method { SymKind::Method } else { SymKind::Sub },
             node_to_span(node),
             selection,
-            SymbolDetail::Sub { params: params.clone(), is_method, doc, opaque_return: false, is_constant: false, lexical, returns_own_keys: false },
+            SymbolDetail::Sub { params: params.clone(), is_method, doc, opaque_return: false, is_constant: false, lexical, returns_own_keys: false, installs: None },
             Namespace::Language,
             package.clone(),
         );
@@ -1041,6 +1042,7 @@ impl<'a> Builder<'a> {
                 is_constant: false,
                 lexical: false,
                 returns_own_keys: false,
+                installs: None,
             },
         );
         // Not a nameable entity — resolvable, never listed.
@@ -1800,7 +1802,7 @@ impl<'a> Builder<'a> {
                         SymKind::Method,
                         node_to_span(node),
                         bare_span,
-                        SymbolDetail::Sub { params: vec![], is_method: true, doc: None, opaque_return: false, is_constant: false, lexical: false, returns_own_keys: false },
+                        SymbolDetail::Sub { params: vec![], is_method: true, doc: None, opaque_return: false, is_constant: false, lexical: false, returns_own_keys: false, installs: None },
                     );
                 }
                 if has_writer {
@@ -1824,6 +1826,7 @@ impl<'a> Builder<'a> {
                     is_constant: false,
                     lexical: false,
                     returns_own_keys: false,
+                    installs: None,
                         },
                     );
                 }

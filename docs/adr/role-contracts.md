@@ -35,7 +35,7 @@ checks fail in **both** directions:
   `requires`, so every fetch symbol here is a marker" → the
   default impl doesn't count as provision);
 - the names reverse index contains the marker symbol, so a name-keyed
-  provision probe (`module_declaring_method_in_package`) finds the
+  provision probe (`declared_in_package`) finds the
   marker itself and every requires satisfies itself — the diagnostic
   goes permanently silent.
 

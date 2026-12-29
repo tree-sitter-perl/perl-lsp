@@ -951,8 +951,6 @@ fn enriched_present_default_is_the_raw_bag() {
             visible_declarers,
             by_program,
             visible_def_candidates_widening,
-            candidate_defining_sub,
-            candidate_defining_sub_in_package,
             bag_present,
             enriched_present,
             serves_enriched,
@@ -995,27 +993,7 @@ fn enriched_present_default_is_the_raw_bag() {
         fn find_exporters(&self, _n: &str) -> Vec<String> {
             Vec::new()
         }
-        fn defining_module_cached(
-            &self,
-            _entry: &str,
-            _name: &str,
-        ) -> Option<Arc<CachedModule>> {
-            None
-        }
-        fn module_declaring_method_in_package(
-            &self,
-            _p: &str,
-            _m: &str,
-        ) -> Option<String> {
-            None
-        }
         fn for_each_cached(&self, _f: &mut dyn FnMut(&str, &Arc<CachedModule>)) {}
-        fn for_each_reexport_module(
-            &self,
-            _start: Vec<String>,
-            _visit: &mut dyn FnMut(&Arc<CachedModule>) -> std::ops::ControlFlow<()>,
-        ) {
-        }
         fn for_each_entity_bridged_to(
             &self,
             _c: &str,
@@ -2365,6 +2343,11 @@ fn unregistering_a_workspace_file_retracts_its_loader_shapes() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// The file a declaration was found in.
+fn home(at: &Option<crate::model::file_analysis::Declared>) -> &str {
+    at.as_ref().and_then(|at| at.module.path.to_str()).unwrap_or_default()
+}
+
 /// A cross-package typeglob install (`*{'DateTime::_ymd2rd'} = sub {…}`
 /// inside `package DateTime::PP`) attributes the synthesized sub to the
 /// TARGET package at build time. Nothing in the file DECLARES `DateTime`,
@@ -2407,16 +2390,15 @@ fn typeglob_install_is_found_through_the_class_keyed_provider_index() {
     // End-to-end: a caller's `DateTime->_ymd2rd` resolves to the installer.
     let caller = build_fa("package Caller;\nsub go { return DateTime->_ymd2rd(1); }\n1;\n");
     match caller.resolve_method_in_ancestors("DateTime", "_ymd2rd", Some(&idx)) {
-        Some(MethodResolution::CrossFile { class, def_module, .. }) => {
+        Some(MethodResolution::CrossFile { class, at, .. }) => {
             assert_eq!(class, "DateTime");
-            assert_eq!(def_module.as_deref(), Some("DateTime::PP"));
+            assert_eq!(home(&at), "/fake/glob/DateTime_PP.pm");
         }
         other => panic!("expected the installing module as the def home, got {other:?}"),
     }
     assert_eq!(
-        idx.module_declaring_method_in_package("_ymd2rd", "DateTime")
-            .as_deref(),
-        Some("DateTime::PP"),
+        home(&crate::model::file_analysis::declared_in_package(&idx, "DateTime", "_ymd2rd")),
+        "/fake/glob/DateTime_PP.pm",
         "the installing module is the home of DateTime::_ymd2rd"
     );
     // The candidate set stays CLASS-keyed: the eight same-named noise
@@ -2483,16 +2465,15 @@ fn typeglob_fallback_still_answers_from_a_candidate_the_ancestor_walk_rejected()
     );
 
     assert_eq!(
-        idx.module_declaring_method_in_package("paint", "Widget")
-            .as_deref(),
-        Some("Widget"),
+        home(&crate::model::file_analysis::declared_in_package(&idx, "Widget", "paint")),
+        "/fake/overlap/Widget.pm",
         "the fallback does not see through the re-export the walk sees through"
     );
     let caller = build_fa("package Caller;\nsub go { return Widget->paint(); }\n1;\n");
     match caller.resolve_method_in_ancestors("Widget", "paint", Some(&idx)) {
-        Some(MethodResolution::CrossFile { class, def_module, .. }) => {
+        Some(MethodResolution::CrossFile { class, at, .. }) => {
             assert_eq!(class, "Widget");
-            assert_eq!(def_module.as_deref(), Some("Widget"));
+            assert_eq!(home(&at), "/fake/overlap/Widget.pm");
         }
         other => panic!("the walk-rejected candidate must still answer, got {other:?}"),
     }
@@ -2529,10 +2510,10 @@ fn typeglob_fallback_keeps_its_provider_ordering_across_the_overlap() {
 
     let caller = build_fa("package Caller;\nsub go { return Widget->paint(); }\n1;\n");
     match caller.resolve_method_in_ancestors("Widget", "paint", Some(&idx)) {
-        Some(MethodResolution::CrossFile { def_module, .. }) => {
+        Some(MethodResolution::CrossFile { at, .. }) => {
             assert_eq!(
-                def_module.as_deref(),
-                Some("Aaa::Painter"),
+                home(&at),
+                "/fake/order/Aaa_Painter.pm",
                 "the sorted provider scan decides, not the walk's fetch order"
             );
         }
@@ -3340,7 +3321,7 @@ fn only_a_file_at_the_module_s_path_hides_an_installed_one() {
     let asker = build_fa("package App;\n1;\n");
     let scoped = ScopedLookup::for_origin(&idx, &asker, None, PackVisibility::Host);
     assert_eq!(paths(scoped.visible_def_candidates("Installed::Thing", Acquire::Land)), [installed.clone(), extras.clone()]);
-    let holder = |sub: &str| scoped.candidate_defining_sub("Installed::Thing", sub).map(|c| c.path.clone());
+    let holder = |sub: &str| crate::model::file_analysis::declaration_of(&scoped, "Installed::Thing", sub).map(|at| at.module.path.clone());
     assert_eq!(holder("theirs"), Some(installed.clone()));
     assert_eq!(holder("ours"), Some(extras.clone()));
 
@@ -3539,10 +3520,10 @@ fn a_gated_file_decides_its_gates_once_until_the_index_moves() {
     assert_eq!(decided(), 2, "the index moved: decided once more");
 }
 
-/// `defining_module_cached` over a name two files declare: the rows prove
-/// A.pm declares no sub of the name, so only B.pm, the answer, is read back.
+/// A name one of a package's two files declares: the index says which, so
+/// only B.pm, the answer, is read back.
 #[test]
-fn defining_module_skips_candidates_whose_rows_prove_absence() {
+fn a_declaration_reads_back_only_the_file_declaring_it() {
     use crate::index::pack_bag_cache::PackBagCache;
     use crate::util::canonical_path::CanonicalPath;
     let sources = [
@@ -3571,7 +3552,7 @@ fn defining_module_skips_candidates_whose_rows_prove_absence() {
     idx.set_ref_rows_opener(Arc::new(move || rusqlite::Connection::open(&rows).ok()));
     assert_eq!(idx.def_candidates("Shop", Acquire::Land).len(), 2, "fixture: both files declare Shop");
 
-    let answer = idx.defining_module_cached("Shop", "hw_mapping").map(|m| m.path.to_path_buf());
+    let answer = crate::model::file_analysis::declaration_of(&idx, "Shop", "hw_mapping").map(|at| at.module.path.to_path_buf());
     assert_eq!(answer, Some(wanted.clone()));
     assert_eq!(*read_back.lock().unwrap(), [wanted]);
     let _ = std::fs::remove_file(&db);

@@ -10951,7 +10951,7 @@ fn versions_below(bag: &WitnessBag, ctx: &BagContext, class: &str, name: &str) -
     // A parent outside the family may be where a class gets it from.
     let own = |c: &String| {
         defines_member_here(bag, c, crate::model::file_analysis::NamespaceId::CALLABLES, name)
-            || idx.is_some_and(|idx| idx.module_declaring_method_in_package(name, c).is_some())
+            || idx.is_some_and(|idx| crate::model::file_analysis::declared_in_package(idx, c, name).is_some())
             || parents(c).iter().any(|p| !family.contains(p))
     };
     let versions: Vec<&String> = std::iter::once(&family[0]).chain(family[1..].iter().filter(|c| own(c))).collect();
@@ -11071,7 +11071,7 @@ fn file_shows_absent(bag: &WitnessBag, ctx: &BagContext, class: &str, name: &str
 fn class_defines(bag: &WitnessBag, ctx: &BagContext, att: &WitnessAttachment) -> bool {
     let WitnessAttachment::Member { owner, space, name, aspect: MemberAspect::Returns } = att else { return false };
     defines_member_here(bag, owner, *space, name)
-        || ctx.index.answering().is_some_and(|idx| idx.module_declaring_method_in_package(name, owner).is_some())
+        || ctx.index.answering().is_some_and(|idx| crate::model::file_analysis::declared_in_package(idx, owner, name).is_some())
 }
 
 /// The sub `package::name` runs, by the package that declares it and its name
@@ -11084,11 +11084,8 @@ pub(super) fn package_sub(bag: &WitnessBag, ctx: &BagContext, package: &str, nam
     }
     let idx = ctx.index.lookup()?;
     // Another script's `main` is no package of this one's.
-    let elsewhere = match package == crate::model::conventions::PERL_ROOT_PACKAGE {
-        true => idx.is_scoped() && !idx.declaring_files(package, name).is_empty(),
-        false => idx.module_declaring_method_in_package(name, package).is_some(),
-    };
-    if elsewhere {
+    let told_apart = package != crate::model::conventions::PERL_ROOT_PACKAGE || idx.is_scoped();
+    if told_apart && crate::model::file_analysis::declared_in_package(idx, package, name).is_some() {
         return own();
     }
     ctx.declarer_of(package, name)
