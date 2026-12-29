@@ -85,6 +85,10 @@ merge	--heatmap	work.steps
 merge	--heatmap	work.bytes
 mutator	--check	work.steps
 mutator	--check	work.bytes
+handed-round	--check	work.steps
+handed-round	--check	work.bytes
+handed-list	--check	work.steps
+handed-list	--check	work.bytes
 ring	--check	work.steps
 ring	--check	work.bytes
 ring	--heatmap	work.steps

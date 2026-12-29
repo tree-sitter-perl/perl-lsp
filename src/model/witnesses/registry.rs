@@ -2474,6 +2474,8 @@ pub(super) struct QueryState {
     /// a value here that named a frame open when it was solved, reads it
     /// there, whichever frame asked.
     settled: super::QueryMap<u32, Option<InferredType>>,
+    /// What each call held back was asked for on each receiver, in order.
+    asked_for: super::QueryMap<(u32, super::solver::engine::Receiver), Vec<by_value::Question>>,
     /// Each remembered answer that has held a pass, once, so a pass's list
     /// is a list of small ids that dedup without hashing a key.
     holder_table: Vec<Holder>,
@@ -3545,6 +3547,7 @@ impl QueryState {
             return Err(SendGap::Open);
         }
         let mut filling = Filling::of(body);
+        let mut held = by_value::HeldBack::default();
         // A case names a receiver only for the calls whose receiver its
         // answer reaches: each call's receivers are read afresh, as the
         // cases filled so far stand, until no call has one left to fill.
@@ -3583,21 +3586,38 @@ impl QueryState {
                 let mut todo: Vec<_> = receivers.iter().filter(|(k, _)| !filling.sends[i].cases.contains_key(k)).map(|(k, r)| (k.clone(), r.clone())).collect();
                 todo.sort_by_key(|(_, r)| or_below(r).is_none());
                 for (key, receiver) in todo {
+                    let send = &filling.sends[i];
+                    let asked = match &send.op {
+                        eng::AuxOp::Send(call) => call.callee.asked_on(receiver.class_name()).map(|att| (att, receiver_key(&self_receiver(Some(receiver.clone()), q.context)))),
+                        _ => None,
+                    };
+                    let round = self.dispatches.round_of(send.name, &send.op, &key, asked.as_ref());
+                    // One round call answers for every call it takes in.
+                    let taken_in = match (&round, &send.op) {
+                        (Some(outer), eng::AuxOp::Send(call)) => self.round_taking_in(outer, &key, call, class_order(q)).is_some(),
+                        _ => false,
+                    };
+                    if !taken_in && held.waits_for_value(send.name, &send.op, &key, self.dispatches.met_by_name(send.name)) {
+                        // What another fill filed answers for what it had
+                        // passed so far.
+                        let filed = send.filed.contains_key(&key);
+                        filling.hold(i);
+                        held.take(filling.sends[i].name, key.clone(), receiver.clone());
+                        if !filed {
+                            continue;
+                        }
+                    }
                     grew = true;
                     if let Some(answer) = filling.answered_for(i, &receiver, &receivers, class_order(q)) {
                         filling.fill(i, key, answer);
                         continue;
                     }
                     let send = &mut filling.sends[i];
-                    let asked = match &send.op {
-                        eng::AuxOp::Send(call) => call.callee.asked_on(receiver.class_name()).map(|att| (att, receiver_key(&self_receiver(Some(receiver.clone()), q.context)))),
-                        _ => None,
-                    };
-                    let round = self.dispatches.round_of(send.name, &send.op, &key, asked.as_ref());
-                    let made = self.dispatches.enter(MetUnder::Call { call: send.name, on: key.clone() });
+                    let made = self.dispatches.enter(MetUnder::Call { call: send.name, on: key.clone(), by_name: matches!(&send.op, eng::AuxOp::Send(call) if call.passes_unsolved()) });
                     // The call has no answer yet: a system its dispatch meets
                     // that comes back round to it is this one's to solve.
                     eng::frame_opens(send.name);
+                    let asks = filling.fill.asks();
                     let ret = match (send.filed.remove(&key), &send.op) {
                         (Some(ret), _) => self.settled_case(ret, q),
                         (None, eng::AuxOp::Send(call)) => match round {
@@ -3608,6 +3628,7 @@ impl QueryState {
                         (None, eng::AuxOp::Blessed(of)) => Some(reg.object_made(q, receiver, of.made.clone())),
                         (None, eng::AuxOp::Extend { .. } | eng::AuxOp::Project(_) | eng::AuxOp::Reference { .. } | eng::AuxOp::Ask(_) | eng::AuxOp::Relay { .. } | eng::AuxOp::Opened { .. } | eng::AuxOp::When { .. }) => None,
                     };
+                    drop(asks);
                     eng::frame_closes(send.name);
                     self.dispatches.leave(made);
                     filling.moved = true;
@@ -3645,12 +3666,55 @@ impl QueryState {
                     filling.fill(i, key, ret);
                 }
             }
-            if !grew {
-                break;
+            if filling.moved {
+                filling.fill.read_again();
+            }
+            if grew {
+                continue;
+            }
+            match self.ask_by_value(reg, bag, q, name, body, &mut filling, &mut held, &waited_for)? {
+                by_value::Asked::More => {}
+                by_value::Asked::Nothing => break,
+                by_value::Asked::Elsewhere => return Err(SendGap::Open),
             }
         }
         self.file_cases(&mut filling, false, q);
         Ok(())
+    }
+
+    /// The round calls that may answer a call `of`, which comes back round to
+    /// `outer`.
+    fn rounds_for(&self, outer: &RoundTo, of: &RoundSent) -> Vec<(u32, usize)> {
+        let of_frame = match outer {
+            RoundTo::Frame(Walked { name: Some(name), round: Some(round), .. }) => Some((*name, *round)),
+            _ => None,
+        };
+        of_frame.into_iter().chain(self.rounds_sent.get(of).into_iter().flatten().copied()).collect()
+    }
+
+    /// What answers `call` on `key`, which comes back round to `outer`, with
+    /// no call sent anew: one that takes in what it passes.
+    fn round_taking_in(&mut self, outer: &RoundTo, key: &super::solver::engine::Receiver, call: &super::solver::engine::SendCall, order: &dyn crate::solver::order::TypeOrder) -> Option<TakenIn> {
+        use super::solver::engine as eng;
+        let by = |name| Some(TakenIn::By(InferredType::pending(name)));
+        match outer {
+            RoundTo::Call(outer) => {
+                if matches!(eng::aux_of(*outer).map(|a| a.op), Some(eng::AuxOp::Send(o)) if takes_in(&o.args, o.whole(), &call.args, call.whole(), order)) {
+                    return by(*outer);
+                }
+            }
+            RoundTo::Frame(Walked { name: Some(_), round: Some(_), .. }) => {}
+            RoundTo::Frame(Walked { name, args, .. }) => {
+                let (with, whole) = args.clone().unwrap_or_else(|| (call.args.clone(), call.whole()));
+                if takes_in(&with, whole, &call.args, call.whole(), order) {
+                    // A frame that met no name of its own is a value whose
+                    // calls are the unknowns: asked again, the memo holds it.
+                    return name.map_or(Some(TakenIn::Again(with)), by);
+                }
+            }
+        }
+        let asked = self.rounds_for(outer, &(call.callee.clone(), key.clone(), call.demand));
+        self.rounds.read(&asked, &call.args, call.whole(), order).map(|(_, name)| TakenIn::By(name))
     }
 
     /// The case of the call `send` on `receiver`, which comes back round to
@@ -3659,34 +3723,14 @@ impl QueryState {
     /// on a receiver while the system it is of is unsolved.
     #[allow(clippy::too_many_arguments)]
     fn dispatch_round(&mut self, reg: &ReducerRegistry, bag: &WitnessBag, q: &ReducerQuery, name: u32, outer: RoundTo, send: u32, key: &super::solver::engine::Receiver, receiver: InferredType, call: &super::solver::engine::SendCall) -> Option<InferredType> {
-        use super::solver::engine as eng;
         let order = class_order(q);
-        let mut of_frame = None;
-        let covered = match outer {
-            RoundTo::Call(outer) => matches!(eng::aux_of(outer).map(|a| a.op), Some(eng::AuxOp::Send(o)) if takes_in(&o.args, o.whole(), &call.args, call.whole(), order)).then_some(outer),
-            RoundTo::Frame(Walked { name: Some(name), round: Some(round), .. }) => {
-                of_frame = Some((name, round));
-                None
-            }
-            RoundTo::Frame(Walked { name, args, .. }) => {
-                let (with, whole) = args.unwrap_or_else(|| (call.args.clone(), call.whole()));
-                match (takes_in(&with, whole, &call.args, call.whole(), order), name) {
-                    // A frame that met no name of its own is a value whose
-                    // calls are the unknowns: asked again, the memo holds it.
-                    (true, None) => return reg.dispatch_invoke(bag, q, self, call.site, &call.callee, Some(receiver), with, call.passes, call.demand),
-                    (true, name) => name,
-                    (false, _) => None,
-                }
-            }
-        };
-        if let Some(name) = covered {
-            return self.settled_case(Some(InferredType::pending(name)), q);
+        match self.round_taking_in(&outer, key, call, order) {
+            Some(TakenIn::By(name)) => return self.settled_case(Some(name), q),
+            Some(TakenIn::Again(with)) => return reg.dispatch_invoke(bag, q, self, call.site, &call.callee, Some(receiver), with, call.passes, call.demand),
+            None => {}
         }
         let of = (call.callee.clone(), key.clone(), call.demand);
-        let asked: Vec<(u32, usize)> = of_frame.into_iter().chain(self.rounds_sent.get(&of).into_iter().flatten().copied()).collect();
-        if let Some((_, name)) = self.rounds.read(&asked, &call.args, call.whole(), order) {
-            return self.settled_case(Some(name), q);
-        }
+        let asked = self.rounds_for(&outer, &of);
         crate::util::ghost_stats::count("args.round_call.sent");
         let passed = self.rounds.widened(&asked, call.args.clone(), call.whole(), order);
         let held = self.round_call(&passed, call.whole(), name);
@@ -4318,6 +4362,7 @@ impl QueryState {
             passes_named: 0,
             holders: Default::default(),
             settled: Default::default(),
+            asked_for: Default::default(),
             holder_table: Vec::new(),
             holder_names: Vec::new(),
             holder_ids: Default::default(),
@@ -11243,6 +11288,12 @@ fn scope_point(scopes: &[Scope], scope: ScopeId) -> tree_sitter::Point {
         .unwrap_or(tree_sitter::Point { row: 0, column: 0 })
 }
 
+mod by_value;
+
+#[cfg(test)]
+#[path = "by_value_tests.rs"]
+mod by_value_tests;
+
 #[cfg(test)]
 #[path = "consult_prefilter_tests.rs"]
 mod consult_prefilter_tests;
@@ -11634,7 +11685,8 @@ struct Under {
 }
 
 enum MetUnder {
-    Call { call: u32, on: super::solver::engine::Receiver },
+    /// `by_name`: it passes a value still being solved.
+    Call { call: u32, on: super::solver::engine::Receiver, by_name: bool },
     Frame(Walked),
 }
 
@@ -11688,6 +11740,27 @@ impl Dispatches {
         self.from[i].1
     }
 
+    /// Whether `send` was met `STEPS_BY_NAME` calls down, each asked by name in
+    /// the body of the one before, whatever frames its walk went through.
+    fn met_by_name(&self, send: u32) -> bool {
+        let mut steps = 0;
+        let mut at = self.minted_under(send);
+        while let Some(made) = at.map(|at| &self.all[at]) {
+            match &made.what {
+                MetUnder::Call { by_name: false, .. } => return false,
+                MetUnder::Call { call, .. } => {
+                    steps += 1;
+                    if steps == by_value::STEPS_BY_NAME {
+                        return true;
+                    }
+                    at = self.minted_under(*call);
+                }
+                MetUnder::Frame(_) => at = made.under,
+            }
+        }
+        false
+    }
+
     /// What `send`, on the receiver `on`, comes back round to: the same
     /// callee on the same receiver, that `send` was met under. While the
     /// callee's frame is on the path, `ReducerRegistry::answer_round` answers
@@ -11703,7 +11776,7 @@ impl Dispatches {
         loop {
             let made = &self.all[at?];
             match &made.what {
-                MetUnder::Call { call: outer, on: outer_on } => match aux_of(*outer).map(|a| a.op) {
+                MetUnder::Call { call: outer, on: outer_on, .. } => match aux_of(*outer).map(|a| a.op) {
                     Some(AuxOp::Send(o)) if outer_on == on && o.callee == call.callee && o.demand == call.demand => return Some(RoundTo::Call(*outer)),
                     _ => at = self.minted_under(*outer),
                 },
@@ -11718,8 +11791,18 @@ impl Dispatches {
     }
 }
 
+/// What answers a call that comes back round.
+enum TakenIn {
+    /// The unknown the call it comes back to is, or a round call's.
+    By(InferredType),
+    /// The frame it comes back to, asked again with what that was asked.
+    Again(PassedArgs),
+}
+
 /// The calls and member reads of a system whose cases are being filled.
 struct Filling {
+    /// What this fill leaves for later.
+    fill: super::solver::engine::Fill,
     /// The system's unknowns, as far as it has been read.
     inside: std::collections::HashSet<u32, crate::model::witnesses::FixedState>,
     sends: Vec<FilledSend>,
@@ -11752,6 +11835,7 @@ impl Filling {
     /// The system of a frame whose body is `body`, nothing of it read yet.
     fn of(body: &InferredType) -> Self {
         Filling {
+            fill: super::solver::engine::Fill::begin(),
             inside: Default::default(),
             sends: Vec::new(),
             at: Default::default(),
@@ -11793,6 +11877,11 @@ impl Filling {
         }
         send.cases.insert(key, ret);
         send.unfiled = true;
+    }
+
+    /// Leave the call `send` to be asked for what its arguments come to.
+    fn hold(&mut self, send: usize) {
+        self.fill.holds_back(self.sends[send].name);
     }
 
     /// Take the unknowns `system` in; whether one of them is a call or a
@@ -11854,6 +11943,7 @@ impl Filling {
             self.on.written(gone.name);
         }
         self.at = self.sends.iter().enumerate().map(|(i, s)| (s.name, i)).collect();
+        self.fill.keeps(|n| self.at.contains_key(&n));
         next
     }
 }

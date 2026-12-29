@@ -19,8 +19,8 @@ measured scaling envelope, and both are properties of every seam.
 
 | # | Epic | Why now |
 |---|---|---|
-| 1 | [Provider identity](epics/01-provider-identity.md) | A class of confidently-wrong answers, not misses; the relation and `@INC` landed, 30 consumers left |
-| 3 | [Openness](epics/03-openness.md) | One verdict replaces six partial suppression rules; unlocks flag promotion |
+| 1 | [Provider identity](epics/01-provider-identity.md) | A class of confidently-wrong answers, not misses; the relation and `@INC` landed, 20 consumer calls left |
+| 3 | [Openness](epics/03-openness.md) | The one verdict landed; checking `SUPER::` calls and turning the opt-in warnings on are left |
 | 4 | [Value provenance, tier 1](epics/04-value-provenance.md) | The named gate for instance brands and the untyped-receiver residual; hash spreads landed |
 | 6 | [Rename provenance](epics/06-rename-provenance.md) | `folded_from` and override scoping landed; import-list pin and package→file rename left |
 | 7 | [Diagnostic framework](epics/07-diagnostic-framework.md) | The CI-readiness gate; ignore comments landed, config and SARIF left |

@@ -220,8 +220,7 @@ write any key. A call that only asks about its argument (`ref $r`,
 keeps nothing, so the shape stands. Any other test (`if ($r)`,
 `defined $r`) still opens it (`TODO(tests-keep-nothing)`: keeping shapes
 past those too made Math::BigInt's own solve more than 1.7 times as
-dear, for no diagnostic that moved on nine codebases; owner: the
-growth-fix work). A deref (`@$r`, `@{ $r }`, `$r->@*`) reads or edits the
+dear, for no diagnostic that moved on nine codebases). A deref (`@$r`, `@{ $r }`, `$r->@*`) reads or edits the
 referent where it stands and hands nothing on, unless the deref is
 itself taken a reference of (`\@$r`). That IS a dynamic-key write, so the walk
 records it as a `KeyWrite { key: None }` at the escape span (first

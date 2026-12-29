@@ -4,6 +4,225 @@ All notable changes to perl-lsp are documented here. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions are the published
 crate / VS Code extension versions.
 
+## v0.11.0 — 2026-12-29
+
+The headline is types that follow the value. Put an object in a list,
+pass it through a call or store it in another object, and it comes out
+the other side with its type. Underneath is a new type engine, which
+works out concrete types for a lot more of your code. And the editor
+stays interactive.
+
+### Docs and demo
+
+- **[Reading and writing
+  types](https://github.com/tree-sitter-perl/perl-lsp/blob/main/docs/TYPES.md)**
+  is a new guide to the types you'll see in hover and inlay hints, such
+  as `Hopefully<Cart>` and `{ unit?: String }`. It also shows how to
+  write code so perl-lsp can work out more of them. The rest of these
+  notes use the same types.
+- **[Try it in your
+  browser](https://tree-sitter-perl.github.io/perl-lsp/).** The demo
+  runs the real server on a small shop project, with nothing to install.
+  Its scenes walk you through types, guards, unions and more.
+
+### Lists and hashes
+
+- **Lists know what's in them.** `my @carts = (Cart->new, Cart->new)`
+  types the loop variable, `shift @carts`, `$carts[0]`, and `$a` and
+  `$b` in a `sort`. `map` and `grep` give typed lists back. (#704–#718,
+  #726)
+- **A `grep` proves its list.** `grep { $_->isa('Cart') } @things` keeps
+  only Carts, and after `die if grep { !$_->isa('Cart') } @things` the
+  whole list is Carts. (#1114, #1138)
+- **List and scalar calls are told apart.** `my ($x) = f()` and
+  `my $x = f()` each get their own type, including through `wantarray`.
+  This also fixes `my $n = @list`, which got the list's type and is now
+  a number. (#713, #718)
+- **Hover says when a value may not be there.** The first item of a
+  `grep` that may have found nothing reads `Hopefully<Cart>`, and a hash
+  key only some paths write reads `{ unit?: String }`. (#704, #1219)
+- **Fixed: a deleted key stayed in the hash's type** after `delete`.
+  (#785)
+- **Trees have names.** A hash that holds more of itself reads
+  `{ depth: Numeric, kid?: tree() }` instead of plain `HashRef`. (#693)
+
+### Calls and objects
+
+- **A sub that returns its argument returns your argument.** With
+  `sub same { my ($x) = @_; return $x }`, `same(Cart->new)` is a Cart.
+  (#691)
+- **Objects remember what you gave them.** After
+  `Holder->new(Cart->new)`, `->row` is a Cart if that's where the
+  constructor put it. This works across files too. (#1205, #1211)
+- **A string is its own type.** `my $mode = 'read'` hovers as `'read'`,
+  and `open_it('read')` gives only what the `'read'` branch returns.
+  `$obj->$name` finds the method when the name is known. (#1163, #1165,
+  #1171, #1173, #1177, #1230–#1233)
+- **Fixed: a call used directly could lose its type.** `mk->go` was read
+  as a method on a class called `mk`, even when `mk` was a sub you'd
+  imported. Other calls found their method only if you stored the result
+  in a variable first. (#1038, #1040, #1044, #1050, #1149)
+- **Methods that return their object say so.** The inlay hint is
+  `→ $self`, or `→ Self` for a new object of the same class. (#601)
+- **Tests narrow more.** A test kept in a variable
+  (`my $ok = $x->isa('Cart')`) proves as much as one written in the
+  `if`, and every way of writing an isa test counts. (#1119, #1139)
+- **Fixed: calls that went to the wrong sub, or to none.**
+  `next::method` gave back the object instead of what the next method
+  returns. With two subs of one name, a call went to the first; Perl
+  runs the last. A sub your class imported was "not defined" when called
+  as a method, and so was a method installed in a loop over a hash's
+  keys. (#973, #1116, #1117, #1125)
+- **Signature defaults have types**, and so do 44 more builtins. (#903,
+  #1151)
+
+### Fewer false warnings
+
+- **Files that `require` or `do` each other share their subs**, so a
+  script split over several files no longer reports its own functions.
+  (#931–#933, #935, #947)
+- **Export lists are read when they're built from other lists**, tags
+  included. (#940, #941, #950, #1179)
+- **A missing module is mentioned once**, on its `use` line, and calls
+  it may explain stay quiet. (#960)
+- **`defined &f` and `->can('m')` count as checks**, so the call they
+  guard isn't reported. (#951)
+- **Prototypes from the modules you use are read**, so
+  `isa => ArrayRef[Str], default => ...` and friends parse the way Perl
+  parses them. (#1175, #1187)
+- **`try` blocks from Error and Try::Tiny**, and a type library's
+  `where { ... }`, are read as the subs they are. (#1104, #1113)
+
+### New warnings, and how to turn them off
+
+- **Ignore comments.** Name the check and say why. Your editor's quick
+  fix writes the comment for you, and another removes one that hides
+  nothing. `ignore-file(...)` at the top covers the whole file. A
+  misspelled check name is itself a warning. (#1134–#1136, #1167)
+
+  ```perl
+  # perl-lsp: ignore(unresolved-method) kids are always nodes here
+  push @atoms, $kids[0]->query_atoms;
+  ```
+
+- **On by default:**
+  - `never-runs`: no value gets to this branch.
+  - `sub-defined-again`: a later sub with the same name replaces this
+    one. `disableSubDefinedAgain` turns it off. (#1116)
+  - `list-in-pairs`: in `Foo->new(name => two(), age => 3)`, `two()`
+    returns two values, so `age` isn't a key any more.
+  - `import-hides-method`: an imported sub hides an inherited method.
+    (#1127)
+  - `module-not-installed`, a hint. (#960)
+- **Off by default**, each with a setting and a `--check` flag:
+  `uncheckedIndex`, `uncheckedKey`, `misspelledClass` (#982) and
+  `overrideBreaksParent` (#970).
+
+### Editor
+
+- **Completion offers more:** the keywords Moo and Moose give you, `has`
+  options with their docs, Perl's special variables, and `CORE::` and
+  `builtin::`. (#727, #742, #752, #754, #756)
+- **Hover on Perl's own syntax** shows the perldoc section for it.
+  (#757)
+- **Package names work wherever they're written.** Go to definition,
+  references and rename all work on the `Foo` in `Foo::bar()` and
+  `$Foo::x`, and on `__PACKAGE__`. (#745)
+- **Class names in inlay hints are links.** (#694)
+- **Fixed: hover in VS Code dropped part of a type.**
+  `DBIx::Class::ResultSet<Product>` showed as `DBIx::Class::ResultSet`.
+  (#586)
+- **Fixed: references and rename on `has x` missed the calls in other
+  files.** (#1059)
+- **Fixed: rename could leave places out** while dependencies were still
+  loading. It now waits for them, and refuses if it still can't see
+  every place. References say when their list is incomplete. (#1045)
+- **Fixed: one slow file held back every open file's warnings.** Each
+  file's warnings now show up as soon as they're ready. (#1019, #1237)
+- **Outline names start with the call you wrote:**
+  `helper current_user`, not `<helper> current_user`. (#597)
+
+### Frameworks and plugins
+
+- **Mojolicious:** hook callbacks get typed arguments, and a helper's
+  parameters take what it's called with. (#657, #1160)
+- **Minion:** hover and go to definition work on `enqueue` options.
+  (#654)
+- **New bundled plugins:** AnyEvent, Mojolicious hooks,
+  namespace::clean, re, Test::More, Test2, try blocks and warnings.
+- **Plugin API 2.** A plugin can now write a type as Perl, say what a
+  callback is passed, list the keys a method reads, and report warnings
+  people can ignore. API 1 plugins need changes; see the
+  [guide](https://github.com/tree-sitter-perl/perl-lsp/blob/main/docs/PLUGIN_API_2.md).
+
+### Parser and crashes
+
+- **tree-sitter-perl 2.1.4** (via 2.1.3). These now parse: `1..10`, more
+  numbers and v-strings, `$s x10`, package names with a segment that
+  starts with a digit, and `CONST < 5`.
+- **Very deeply nested source no longer crashes the server**, such as
+  one string joined from 20,000 parts. (#1208)
+
+### PHP, Python and C++ (feature builds only)
+
+- Array types, narrowing and the new type engine work in these languages
+  too, and PHP and Python parameters take the types they're called with.
+  The release binaries are still Perl only. (#1037)
+
+### Performance
+
+- **The editor stays interactive.** In Mojolicious and Bugzilla, hover
+  and go to definition take about a millisecond, and completion
+  typically lands in under 0.2 seconds (0.10.0: under 0.05).
+- **A full check of a big project takes seconds.** That's
+  `perl-lsp --check` on a laptop:
+
+  | Project | Perl files | First run, 0.10.0 | First run, 0.11.0 | Next run, 0.10.0 | Next run, 0.11.0 |
+  |---|---|---|---|---|---|
+  | WeBWorK | 226 | 2.8 s | 12.0 s | 0.6 s | 3.3 s |
+  | Conch | 228 | 2.6 s | 15.6 s | 0.5 s | 6.0 s |
+  | Bugzilla (Mozilla's) | 785 | 5.5 s | 20.5 s | 1.0 s | 6.6 s |
+  | Webmin | 1,399 | 4.9 s | 13.3 s | 1.1 s | 4.8 s |
+  | Znuny | 3,096 | 11.4 s | 25.2 s | 2.7 s | 9.9 s |
+
+- **The new engine keeps more in memory:** a peak of 790 MB with
+  Mojolicious open (0.10.0: 326 MB) and 1.7 GB with Bugzilla (0.10.0:
+  639 MB).
+- **Fixed: methods that call each other in a circle, passing an argument
+  along, could take very long to check.** A test file with 24 of them
+  went from 21 seconds to 2.5. (#1228, #1238)
+- **Slow files get named.** Any file that takes over 5 seconds is
+  reported while it runs, with a list at the end.
+  `PERL_LSP_STALL_WARN_SECONDS` changes the limit. If one of yours shows
+  up, don't be shy: [open an
+  issue](https://github.com/tree-sitter-perl/perl-lsp/issues). (#1236)
+
+### Upgrading
+
+- The first start after upgrading re-indexes the project once.
+- **Plugins written for API 1 won't load.** You'll get a warning that
+  names the plugin, and `perl-lsp --plugin-check my-plugin.rhai` gives
+  the reason.
+- **`--check` in CI may find new things.** The checks that are on by
+  default can fail a build that used to pass. Fix them or ignore them by
+  name.
+- **`--outline`, `--hover` and `--type-at` always take the project root
+  first now:** `perl-lsp --hover <root> <file> <line> <col>`. The short
+  forms without it are gone.
+- **DBIC resultsets need a schema perl-lsp can see.**
+  `$schema->resultset('Artist')` is typed when `$schema` is known to be
+  your schema class and DBIx::Class is installed.
+
+### Thanks
+
+- **[@vvovgonik](https://github.com/vvovgonik)** sent eleven PRs: most
+  of the new completion, hover on Perl's own syntax, package names that
+  work everywhere, constants declared in quotes or `qw`, and bare calls
+  to subs a plugin declares. They also reported the deep nesting crash.
+  (#742, #745–#748, #752–#757, #1199)
+- **[@pmb0](https://github.com/pmb0)** wrote most of the parser fixes in
+  tree-sitter-perl 2.1.4. (tree-sitter-perl #316, #317)
+
 ## v0.10.0 — 2026-11-20
 
 The headline is control flow. Types now follow the paths a program can

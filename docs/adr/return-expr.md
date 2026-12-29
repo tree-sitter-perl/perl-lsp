@@ -339,7 +339,9 @@ states, exactly as before.
   - One rule, asked in two places: a call met on the path
     (`ReducerRegistry::answer_round`), and a call the solver dispatches once
     its receiver is known (`QueryState::dispatch_round`), which has left the
-    path and finds the call it is in by the names set aside under it.
+    path and finds the call it is in by the names set aside under it. One
+    that passes an unknown is asked for what it comes to instead
+    (`stored-equations.md` §Calls asked by value).
   - Two calls read the top whole: one that counts its places otherwise than
     the round call does (`f(@_, 1)` has no last count), and one inside a
     round call whose arguments a question of the body has already closed. The
@@ -530,8 +532,9 @@ What this does not say:
   each carry them; whole-program engine);
 - which class's name `ref $x` is: a class known only as "that or one below
   it" spells either's, so `ref $x eq 'Foo'` reads both ways
-  (`TODO(ref-of-an-exact-class)`: once a type says a class is exactly the
-  one, its name is the text);
+  (`TODO(ref-of-an-exact-class)`: a value says when its class is exactly the
+  one, `docs/adr/exact-classes.md`, and `ref` does not read that yet; its
+  name should then be the text);
 - that `ref $x` is `HASH` where a use alone says what `$x` refers to
   (`$x->{k}` proves a hash, blessed or not), and `CODE` of any sub;
 - that a test for truth fails (`if ($mode)`), but for a count and a `ref`;

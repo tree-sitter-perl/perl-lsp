@@ -235,6 +235,6 @@ perl-lsp knows the default, but not what a caller might pass. The check settles 
 | `→ $self` | returns the object it was called on |
 | `→ Self` | returns a new object of the class it was called on |
 | `tree()`, `T1` inside a type | the same type again, one level down |
-| `DBIx::Class::ResultSet<User>`, `Row<User>` | a DBIx::Class result set of `User` rows, one such row |
+| `DBIx::Class::ResultSet<User>` | a DBIx::Class result set of `User` rows |
 | `TypeConstraint<T>` | a type object that checks for `T`, such as `ArrayRef[Int]` itself |
 | `unknown` | no type known for this part |

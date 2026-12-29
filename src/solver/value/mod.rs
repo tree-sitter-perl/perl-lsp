@@ -68,6 +68,7 @@ pub mod questions;
 pub mod join;
 pub mod list;
 pub mod lower;
+pub mod nested;
 pub mod readback;
 pub mod recursion;
 pub mod store;

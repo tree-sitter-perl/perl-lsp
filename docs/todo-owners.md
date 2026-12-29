@@ -19,8 +19,8 @@ diff <(git grep -hoE 'TODO\([a-z][a-z0-9-]+\)' -- src queries frameworks docs/ad
 ### Whole program
 
 `accessor-result-writes`, `arg-key-flows-to-slot`, `closed-stored-reads`,
-`closure-call-writes`, `effect-wrappers`, `imported-variable-binding`,
-`named-arg-binding`, `named-parameter-default`, `readonly-closure-writes`,
+`closure-call-writes`, `effect-by-argument`, `effect-wrappers`,
+`imported-variable-binding`, `named-arg-binding`, `named-parameter-default`, `readonly-closure-writes`,
 `readonly-construction-calls`
 
 ### Callables
@@ -34,14 +34,14 @@ diff <(git grep -hoE 'TODO\([a-z][a-z0-9-]+\)' -- src queries frameworks docs/ad
 
 ### Solver follow-ups
 
-`begin-order`, `chain-depth-cap`, `cut-answer-order`, `cycle-charge`,
-`cycle-close-binders`, `dispatched-arg-writes`, `escape-own-read`,
-`held-list-splice`, `list-any-positions`,
+`begin-order`, `cap-forgets-classes`, `chain-depth-cap`, `cut-answer-order`,
+`cycle-charge`, `cycle-close-binders`, `dispatched-arg-writes`,
+`escape-own-read`, `held-list-splice`, `list-any-positions`,
 `list-context-builtins`, `list-of-top`, `magic-increment`, `memo-spelling`,
 `no-arity-case-terms`, `one-rest-per-map`, `open-into-binder`,
-`open-stored-rest`, `recursion-normal-form`,
+`open-stored-rest`, `partly-known-constructor`, `recursion-normal-form`,
 `reference-gate`, `returned-argument`, `scalar-entry-one-value`,
-`shared-print`, `slurpy-parameter`, `write-spelling`
+`shared-print`, `slurpy-parameter`, `tests-keep-nothing`, `write-spelling`
 
 ### C/C++ macros
 
@@ -81,9 +81,9 @@ commitment.
 ### Would fit: Solver follow-ups
 
 `brand-join`, `cut-consults-on-own-lane`, `def-use`, `element-typed-array`,
-`evaluation-order-later-writes`, `falsy-part`, `held-spread`,
-`held-sub-elsewhere`, `kept-key-after-death`, `nested-modifier-skips`,
-`prototypes`, `solver-cycle-none`
+`evaluation-order-later-writes`, `falsy-part`, `held-sub-elsewhere`,
+`kept-key-after-death`, `nested-modifier-skips`, `prototypes`,
+`ref-of-an-exact-class`, `solver-cycle-none`
 
 ### Would fit: Whole program
 
