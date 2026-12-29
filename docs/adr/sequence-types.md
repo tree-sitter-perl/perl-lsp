@@ -410,9 +410,11 @@ point its key starts: the key's own span holds the key's value.
 - **A computed key that gives one value** (`@h{$k, 'a'}`) keeps its place
   and types nothing there: `TODO(slice-computed-key)`.
 
-`delete` is its operand's own read, element or slice. It, `pop` and `shift`
-read the container as it stood before they changed it, through every level
-above it (`read_as_it_is_taken`).
+`splice` gives what it takes out, `ListOp::Cut`, never more than the array
+has. Where a number is not written it is `ListOp::Grep`, any number of the
+values. `delete` is its operand's own read, element or slice. Both, and
+`pop` and `shift`, read the container as it stood before they changed it,
+through every level above it (`read_as_it_is_taken`).
 
 ### Top-level scripts seed `current_package = Some("main")`
 

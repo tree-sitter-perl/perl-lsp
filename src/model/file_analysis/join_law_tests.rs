@@ -727,6 +727,9 @@ fn reads_are_monotone(rounds: usize, seed: u64) {
         Some(P::List(ListOp::Reverse)),
         Some(P::List(ListOp::Grep)),
         Some(P::List(ListOp::Repeat(Some(2)))),
+        Some(P::List(ListOp::Cut { at: 0, len: Some(1) })),
+        Some(P::List(ListOp::Cut { at: 1, len: None })),
+        Some(P::List(ListOp::Cut { at: -1, len: None })),
         Some(P::List(ListOp::Run { from: 0, to: 2 })),
         Some(P::List(ListOp::Run { from: -2, to: -1 })),
         Some(P::List(ListOp::Pick)),
@@ -800,6 +803,24 @@ fn a_reversed_list_of_pairs_is_pairs() {
     let either = |a: T, b: T| join(&a, &b, &Unordered);
     let turned = held([either(T::Regexp, T::Numeric), either(T::Bool, T::String)]);
     assert_eq!(back, list(vec![], turned));
+}
+
+/// A list of pairs of unknown length comes in whole pairs, and a cut inside
+/// one does not: what it takes is any number of any of them.
+#[test]
+fn a_cut_inside_a_pair_is_any_number_of_either() {
+    use crate::model::file_analysis::ListOp;
+    use crate::model::witnesses::solver::engine::read_closed;
+    use crate::model::witnesses::ProjectionStep as P;
+    use InferredType as T;
+    let held = |ts: Vec<T>| ts.into_iter().map(Held::new).collect::<Vec<_>>();
+    let list = |prefix, rest| T::Sequence(Seq::new(held(prefix), held(rest), ListForm::Values));
+    let cut = |at, len| read_closed(&list(vec![T::Bool], vec![T::String, T::Numeric]), &P::List(ListOp::Cut { at, len }), &Unordered).unwrap();
+    assert_eq!(cut(0, Some(1)), list(vec![T::Bool], vec![]), "all before the pairs");
+    assert_eq!(cut(1, None), list(vec![], vec![T::String, T::Numeric]), "whole pairs");
+    let any = join(&join(&T::Bool, &T::String, &Unordered), &T::Numeric, &Unordered);
+    assert_eq!(cut(0, Some(2)), list(vec![], vec![any.clone()]));
+    assert_eq!(cut(2, None), list(vec![], vec![any]));
 }
 
 /// A slot that may be missing and may hold more kinds than an answer names

@@ -3650,7 +3650,7 @@ pub fn list_term(
             InferredType::Sequence(Seq::new(vec![Held::new(values(source))], vec![Held::new(pass)], ListForm::Ref))
         }
         ListOp::Keys | ListOp::Values | ListOp::Each | ListOp::EachPair | ListOp::Pick | ListOp::Run { .. } => source.0,
-        ListOp::Grep | ListOp::Sort | ListOp::Reverse | ListOp::Repeat(_) => values(source),
+        ListOp::Grep | ListOp::Sort | ListOp::Reverse | ListOp::Repeat(_) | ListOp::Cut { .. } => values(source),
     }
 }
 

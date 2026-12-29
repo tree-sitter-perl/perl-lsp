@@ -373,6 +373,12 @@ impl<'a> Builder<'a> {
                     step: crate::model::witnesses::ProjectionStep::ArrayIndex(index),
                 })
             }
+            // `splice @q, 0, 2` gives the slots it takes out.
+            Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression | Kind::Func1opCallExpression
+                if crate::cst::callee_word(node, self.source).is_some_and(crate::model::builtins::takes_a_run) =>
+            {
+                self.taken_run_payload(node)
+            }
             // `delete $h{k}`, `delete @h{qw(a b)}`: what it takes out.
             Kind::Func1opCallExpression | Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression
                 if self.taken_element(node).is_some() =>
@@ -1330,6 +1336,23 @@ impl<'a> Builder<'a> {
         };
         let run = Composite::Transform { source: ListEntry { value: source, gives: EntryGives::List }, op, pass: None };
         self.picked_part(slice, node_to_span(key), WitnessPayload::Composite(Box::new(run)))
+    }
+
+    /// `splice @a, AT, LEN, …`: the values it takes out, those of the array
+    /// as it stood. A position or length no number spells takes any of them.
+    #[inline(never)]
+    fn taken_run_payload(&mut self, call: Node<'a>) -> Option<crate::model::witnesses::WitnessPayload> {
+        use crate::model::file_analysis::ListOp;
+        use crate::model::witnesses::{Composite, WitnessPayload};
+        let source = self.list_entry(crate::cst::call_arg(call, 0)?);
+        let number = |n: usize| crate::cst::call_arg(call, n).map(|a| crate::cst::constant_index(a, self.source));
+        let op = match (number(1), number(2)) {
+            (None, _) => ListOp::Cut { at: 0, len: None },
+            (Some(Some(at)), None) => ListOp::Cut { at, len: None },
+            (Some(Some(at)), Some(Some(len))) => ListOp::Cut { at, len: Some(len) },
+            _ => ListOp::Grep,
+        };
+        Some(WitnessPayload::Composite(Box::new(Composite::Transform { source, op, pass: None })))
     }
 
     /// The element or slice `call` takes out of its container and gives

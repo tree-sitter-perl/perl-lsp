@@ -70,6 +70,7 @@ const GMN: Option<ScalarReads> = Some(ScalarReads::Gives(OneValueKind::NumericOr
 const GMS: Option<ScalarReads> = Some(ScalarReads::Gives(OneValueKind::StringOrUndef));
 const GB: Option<ScalarReads> = Some(ScalarReads::Gives(OneValueKind::Bool));
 const UK: Option<ScalarReads> = Some(ScalarReads::Unknown);
+const LS: Option<ScalarReads> = Some(ScalarReads::Last);
 const XS: Option<ScalarReads> = None;
 
 /// What a builtin does with what it is handed, where that is more than a
@@ -349,7 +350,7 @@ static BUILTINS: &[(&str, BuiltinKind, Option<OneValueKind>, Option<ScalarUse>, 
     ("socket", K::Function, X, XU, XE, Some(Handles::Assigns(&[0])), XS),
     ("socketpair", K::Function, X, XU, XE, Some(Handles::Assigns(&[0, 1])), XS),
     ("sort", K::Function, X, XU, XE, XH, UK),
-    ("splice", K::Function, X, XU, XE, Some(Handles::Edits(WriteKey::Insert(0))), UK),
+    ("splice", K::Function, X, XU, XE, Some(Handles::Edits(WriteKey::Insert(0))), LS),
     ("split", K::Function, X, XU, XE, XH, CT),
     ("sprintf", K::Function, S, XU, XE, XH, XS),
     ("sqrt", K::Function, N, NU, XE, XH, XS),
@@ -533,10 +534,16 @@ pub fn takes_list_end(name: &str) -> Option<i32> {
     }
 }
 
-/// Whether an edit of the array it is handed gives back the value it takes
-/// out (`shift`, `pop`), not a count (`push`, `unshift`).
+/// Whether an edit of the array it is handed gives back the values it takes
+/// out (`shift`, `pop`, `splice`), not a count (`push`, `unshift`).
 pub fn gives_what_it_takes_out(name: &str) -> bool {
-    matches!(handles(name), Some(Handles::Edits(WriteKey::Shift | WriteKey::Pop)))
+    matches!(handles(name), Some(Handles::Edits(WriteKey::Shift | WriteKey::Pop | WriteKey::Insert(_))))
+}
+
+/// Whether a builtin takes a run of values out of the middle of the array it
+/// is handed and gives them (`splice @a, 1, 2`).
+pub fn takes_a_run(name: &str) -> bool {
+    matches!(handles(name), Some(Handles::Edits(WriteKey::Insert(_))))
 }
 
 /// The builtins whose value is their operand read as one value

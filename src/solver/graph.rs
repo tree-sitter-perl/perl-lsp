@@ -607,6 +607,34 @@ enum Hold {
 /// computed one this many.
 pub const COMPUTED_SLOTS: usize = 64;
 
+/// The list `ListOp::Cut` takes of one holding `slots`, whose last `rest`
+/// repeat: the slots it can count to, and the repeated part where it reaches
+/// it. `None` where it counts from an end nothing places, or ends inside a
+/// repeated group.
+fn cut(slots: &[Slot], rest: usize, at: i32, len: Option<i32>) -> Option<Arm> {
+    let (n, sure) = (slots.len(), slots.len() - rest);
+    if rest == 0 {
+        // where a count lands, from the front or back from the end
+        let from_end = |i: i32| n.saturating_sub(i.unsigned_abs() as usize);
+        let from = if at < 0 { from_end(at) } else { (at as usize).min(n) };
+        let to = match len {
+            None => n,
+            Some(k) if k < 0 => from_end(k).max(from),
+            Some(k) => (from + k as usize).min(n),
+        };
+        return Some(Arm::seq(1, slots[from..to].to_vec(), 0));
+    }
+    let at = usize::try_from(at).ok()?;
+    let len = len.map(usize::try_from).transpose().ok()?;
+    match len {
+        Some(k) if at + k <= sure => Some(Arm::seq(1, slots[at..at + k].to_vec(), 0)),
+        // a group of more than one comes whole, and a cut inside it does not
+        _ if rest == 1 => Some(Arm::seq(1, slots[at.min(sure)..].to_vec(), 1)),
+        None if at <= sure => Some(Arm::seq(1, slots[at..].to_vec(), rest as u32)),
+        _ => None,
+    }
+}
+
 /// How many of `n` positions a computed list keeps before a group of `g`
 /// that repeats past them. Whole groups are dropped, so the group still says
 /// what stands at each position: cut anywhere else, a list would no longer
@@ -663,6 +691,10 @@ pub enum ListOp {
     Repeat(Option<u32>),
     /// `Each` where a loop's test takes it: the body runs only on an entry.
     EachPair,
+    /// The values from `at` on, `len` of them or to the end, no more than the
+    /// list has (`splice @a, AT, LEN`). A negative `at` counts from the end,
+    /// and a negative `len` leaves that many there.
+    Cut { at: i32, len: Option<i32> },
     /// The elements at `from ..= to`, one per index, undef where the list has
     /// none there (`@a[0 .. 2]`).
     Run { from: i32, to: i32 },
@@ -3192,6 +3224,7 @@ impl Core {
             Step::UnderKey(k) | Step::W(Hop::Hash(k) | Hop::Default(k)) | Step::P(PStep::HashKey(k)) => self.note_key(k),
             Step::W(Hop::Index(i)) | Step::P(PStep::ArrayIndex(i)) => self.note_len(idx(*i)),
             Step::P(PStep::Slot(k) | PStep::Tail(k)) => self.note_len(*k as usize + 1),
+            Step::P(PStep::List(ListOp::Cut { at, len })) => self.note_len(idx(i64::from(*at)) + idx(i64::from(len.unwrap_or(0)))),
             Step::P(PStep::List(ListOp::Run { from, to })) => self.note_len(idx(i64::from(*from)).max(idx(i64::from(*to)))),
             _ => {}
         }
@@ -4991,7 +5024,7 @@ impl Core {
         let values;
         let v = match op {
             L::Keys | L::Values | L::Each | L::EachPair | L::Map | L::IfAny | L::Pick | L::Run { .. } => v,
-            L::Grep | L::Sort | L::Reverse | L::Repeat(_) => {
+            L::Grep | L::Sort | L::Reverse | L::Repeat(_) | L::Cut { .. } => {
                 let n = self.read(base, &[Step::P(PStep::Values)]);
                 values = self.cur(vals, n);
                 &values
@@ -5099,6 +5132,10 @@ impl Core {
                             let (slots, rest) = self.folded(slots.iter().rev().copied().collect(), rest, (n - r) as u32);
                             Arm::seq(1, slots, rest)
                         }
+                        L::Cut { at, len } => cut(&slots, r, at, len).unwrap_or_else(|| {
+                            let e = self.join(&ns);
+                            any_list(e)
+                        }),
                         L::Repeat(Some(0)) => exact(vec![]),
                         L::Repeat(Some(k)) if r == 0 && n.saturating_mul(k as usize) <= COMPUTED_SLOTS => {
                             exact((0..k).flat_map(|_| slots.iter().copied()).collect())
