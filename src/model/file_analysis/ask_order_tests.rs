@@ -872,3 +872,32 @@ sub bpow {
 "#;
     reads_from_either_end(src, "$x->bpow(1)->bpow($r)->bpow", Some(InferredType::Open(Box::new(an("P")))));
 }
+
+/// `Rat->new` builds a Rat and nothing else, also where its answer was still
+/// being worked out when the call took it: putting the object it was called
+/// on into that answer waits for it. From Math::BigRat.
+#[test]
+fn an_answer_still_worked_out_is_about_the_object_it_was_called_on() {
+    let src = r#"package Rat;
+sub new {
+    my ($class, $n) = @_;
+    my $self = bless {}, $class;
+    if (ref($n)) { return }
+    $self
+}
+sub root {
+    my $x = $_[0];
+    my $text = $lib->str($x->{n});
+    my $other = Rat->new($text);
+    $x->{n} = $other;
+}
+"#;
+    reads_from_either_end(src, "Rat->new($text)", Some(InferredType::Optional(Box::new(an("Rat")))));
+}
+
+/// The object a method was called on goes into an answer that holds itself.
+#[test]
+fn an_answer_that_holds_itself_is_about_the_object_it_was_called_on() {
+    let src = "package Tree;\nsub new { bless {}, shift }\nsub node { my $self = shift; return { tag => 1, next => Tree->new->node }; }\n1;\n";
+    assert_eq!(returned(src, "node"), "{ next: node(), tag: Numeric }");
+}

@@ -3626,7 +3626,7 @@ impl QueryState {
                         },
                         (None, eng::AuxOp::Member(read)) => reg.read_step(bag, q, self, receiver, &read.step),
                         (None, eng::AuxOp::Blessed(of)) => Some(reg.object_made(q, receiver, of.made.clone())),
-                        (None, eng::AuxOp::Extend { .. } | eng::AuxOp::Project(_) | eng::AuxOp::Reference { .. } | eng::AuxOp::Ask(_) | eng::AuxOp::Relay { .. } | eng::AuxOp::Opened { .. } | eng::AuxOp::When { .. }) => None,
+                        (None, eng::AuxOp::Extend { .. } | eng::AuxOp::Project(_) | eng::AuxOp::Reference { .. } | eng::AuxOp::Ask(_) | eng::AuxOp::Relay { .. } | eng::AuxOp::Opened { .. } | eng::AuxOp::When { .. } | eng::AuxOp::Settled(_)) => None,
                     };
                     drop(asks);
                     eng::frame_closes(send.name);
@@ -4999,9 +4999,26 @@ fn self_receiver(recv: Option<InferredType>, ctx: Option<&BagContext>) -> Option
 /// answer may be either, so it stays that object, which may be of a child.
 fn settle_self(t: InferredType, receiver: &Option<InferredType>, args: &[InferredType], order: &dyn crate::model::file_analysis::TypeOrder) -> InferredType {
     match receiver {
-        Some(r) => t.settle_self(order, r, r, args),
+        Some(r) => settle_on(t, r, r, args, order),
         None => t,
     }
+}
+
+/// `settle_self`, the invocant put back as `object`: the receiver, or a
+/// wider one the method was asked for. An answer the solver still holds, or
+/// one that is an invocant while what the call passes is held, is a term
+/// over it: what it names is not known yet, and an invocant left in it would
+/// be taken for the reader's own.
+fn settle_on(t: InferredType, receiver: &InferredType, object: &InferredType, args: &[InferredType], order: &dyn crate::model::file_analysis::TypeOrder) -> InferredType {
+    use super::solver::engine::{mint_aux, AuxOp, SettledOn};
+    let InferredType::ClassName(of) = receiver.bare() else { return t };
+    let args_held = args.iter().any(InferredType::names_a_pass);
+    if !t.names_a_pass() && !(args_held && t.names_invocant_of(&of.class)) {
+        return t.settle_self(order, receiver, object, args);
+    }
+    let may_name = |a: &&InferredType| a.names_a_pass() || a.names_invocant_of(&of.class);
+    let on = SettledOn { own: of.class.clone(), object: object.clone(), args: args.iter().filter(may_name).cloned().collect() };
+    mint_aux(t, AuxOp::Settled(Box::new(on)))
 }
 
 /// A type its sub states over the object it is called on
@@ -8478,8 +8495,7 @@ impl ReducerRegistry {
                         ReducedValue::Type(t) => Some(match &dispatched {
                             // The call's arguments went down the edge with
                             // it, and count only where Self comes back.
-                            Some(recv) if t.names_invocant() => settle_self(t.clone(), recv, q.args(), class_order(q)),
-                            Some(_) => t.clone(),
+                            Some(recv) => settle_self(t.clone(), recv, q.args(), class_order(q)),
                             None => t.clone(),
                         }),
                         ReducedValue::Effects(_)
@@ -10061,7 +10077,7 @@ impl ReducerRegistry {
                 .with_args(CallArgs::passed_args(args, arity));
             match &*self.query_rec(bag, &sub_q, state) {
                 ReducedValue::Type(t) => Some(match on {
-                    Some(on) => t.clone().settle_self(class_order(q), on, object.unwrap_or(on), &arg_types),
+                    Some(on) => settle_on(t.clone(), on, object.unwrap_or(on), &arg_types, class_order(q)),
                     None => t.clone(),
                 }),
                 ReducedValue::Effects(_) | ReducedValue::None => None,
@@ -12612,6 +12628,10 @@ impl ReducerRegistry {
                                 super::mutation_extension::extend_in_place_typing(&mut shape, hops, value.as_ref(), *replaces, class_order(q), Some(&mut |l| self.force_lazy(bag, q.context, state, l)));
                             }
                             shape
+                        }
+                        eng::AuxOp::Settled(on) => {
+                            let receiver = InferredType::ClassName(crate::model::file_analysis::ObjectOf::or_below(&on.own));
+                            settle_on(a.base.clone(), &receiver, &on.object, &on.args, class_order(q))
                         }
                         eng::AuxOp::Opened { by } => self.opened_by(bag, q, state, a.base.clone(), by.clone()),
                         eng::AuxOp::Send(call) if call.fills_in(bag) && call.args.iter().all(|a| a.passes_named().is_empty()) => {

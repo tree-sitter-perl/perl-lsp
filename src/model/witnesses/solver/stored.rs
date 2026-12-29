@@ -56,6 +56,8 @@ pub enum StoredOp {
     Frame,
     /// `AuxOp::When`.
     When { holds: crate::model::witnesses::Holds, value: InferredType },
+    /// `AuxOp::Settled`.
+    Settled(super::engine::SettledOn),
     /// `AuxOp::Blessed`. Its cases are the reader's to fill, as a call's are.
     Blessed(super::engine::Made),
 }
@@ -286,6 +288,11 @@ pub(super) fn equation(k: u32, to_local: &dyn Fn(&InferredType) -> Result<Inferr
         AuxOp::Member(read) => StoredOp::Project(read.step),
         AuxOp::Reference { hash } => StoredOp::Reference { hash },
         AuxOp::When { holds, value } => StoredOp::When { holds, value: to_local(&value)? },
+        AuxOp::Settled(on) => StoredOp::Settled(engine::SettledOn {
+            object: to_local(&on.object)?,
+            args: on.args.iter().map(to_local).collect::<Result<_, _>>()?,
+            own: on.own,
+        }),
         AuxOp::Blessed(of) => StoredOp::Blessed(engine::Made { inside: to_local(&of.made.inside)?, ..of.made }),
         AuxOp::Send(call) => match call.home {
             engine::SendHome::Index => StoredOp::Send { callee: call.callee, args: args(&call.args)?, passes: call.passes, demand: demand_of(call.demand) },
@@ -376,6 +383,7 @@ pub fn load(s: &StoredSystem) -> Option<InferredType> {
             StoredOp::Project(step) => AuxOp::read(step.clone()),
             StoredOp::Reference { hash } => AuxOp::Reference { hash: *hash },
             StoredOp::When { holds, value } => AuxOp::When { holds: holds.clone(), value: read(value) },
+            StoredOp::Settled(on) => AuxOp::Settled(Box::new(engine::SettledOn { own: on.own.clone(), object: read(&on.object), args: on.args.iter().map(read).collect() })),
             StoredOp::Blessed(made) => AuxOp::Blessed(Box::new(engine::BlessedAs { made: engine::Made { inside: read(&made.inside), ..made.clone() }, cases: Vec::new() })),
             // A loaded call was met at no site of the reader's.
             StoredOp::Send { callee, args: a, passes, demand } => AuxOp::Send(Box::new(engine::SendCall {

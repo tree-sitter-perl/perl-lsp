@@ -39,6 +39,7 @@ pub enum KTerm<K: Kinds> {
     Object(Box<Value<K>>, Box<KTerm<K>>),
     Extend(Box<KTerm<K>>, Vec<Step>, Box<KTerm<K>>),
     When(Box<KTerm<K>>, Guard, Box<KTerm<K>>),
+    Settled(Box<KTerm<K>>, String, Box<KTerm<K>>),
 }
 
 /// As `Term`'s: each level hands its children to a stack with room.
@@ -58,7 +59,7 @@ impl<K: Kinds> Drop for KTerm<K> {
             }
             KTerm::Seq { slots, .. } => kids = std::mem::take(slots),
             KTerm::Read(b, _) | KTerm::Object(_, b) => kids.push(std::mem::replace(&mut **b, KTerm::X(0))),
-            KTerm::Extend(b, _, v) | KTerm::When(b, _, v) => {
+            KTerm::Extend(b, _, v) | KTerm::When(b, _, v) | KTerm::Settled(b, _, v) => {
                 kids.push(std::mem::replace(&mut **b, KTerm::X(0)));
                 kids.push(std::mem::replace(&mut **v, KTerm::X(0)));
             }
@@ -88,7 +89,7 @@ impl<K: Kinds> KTerm<K> {
             KTerm::Read(b, _) | KTerm::Object(_, b) => b.holds_lazy(),
             KTerm::Join(ts) | KTerm::Seq { slots: ts, .. } => ts.iter().any(KTerm::holds_lazy),
             KTerm::Hash { keys, rest, .. } => keys.iter().any(|(_, t)| t.holds_lazy()) || rest.as_ref().is_some_and(|r| r.0.holds_lazy() || r.1.holds_lazy()),
-            KTerm::Extend(b, _, v) | KTerm::When(b, _, v) => b.holds_lazy() || v.holds_lazy(),
+            KTerm::Extend(b, _, v) | KTerm::When(b, _, v) | KTerm::Settled(b, _, v) => b.holds_lazy() || v.holds_lazy(),
         }
     }
 
@@ -100,7 +101,7 @@ impl<K: Kinds> KTerm<K> {
             KTerm::Object(_, b) => b.runs_list_op(),
             KTerm::Join(ts) | KTerm::Seq { slots: ts, .. } => ts.iter().any(KTerm::runs_list_op),
             KTerm::Hash { keys, rest, .. } => keys.iter().any(|(_, t)| t.runs_list_op()) || rest.as_ref().is_some_and(|r| r.0.runs_list_op() || r.1.runs_list_op()),
-            KTerm::Extend(b, _, v) | KTerm::When(b, _, v) => b.runs_list_op() || v.runs_list_op(),
+            KTerm::Extend(b, _, v) | KTerm::When(b, _, v) | KTerm::Settled(b, _, v) => b.runs_list_op() || v.runs_list_op(),
         }
     }
 
@@ -139,7 +140,7 @@ impl<K: Kinds> KTerm<K> {
                 1 + keys.iter().map(|(_, t)| t.count(of, value)).fold(0, u64::saturating_add) + rest.as_ref().map_or(0, |r| r.0.count(of, value) + r.1.count(of, value))
             }
             KTerm::Seq { slots, .. } => 1 + slots.iter().map(|t| t.count(of, value)).fold(0, u64::saturating_add),
-            KTerm::Extend(b, _, v) | KTerm::When(b, _, v) => 1 + b.count(of, value) + v.count(of, value),
+            KTerm::Extend(b, _, v) | KTerm::When(b, _, v) | KTerm::Settled(b, _, v) => 1 + b.count(of, value) + v.count(of, value),
         }
     }
 }
@@ -684,6 +685,10 @@ impl<'s, K: Kinds> Lower<'s, K> {
             KTerm::When(s, g, t) => {
                 let s = self.term(s);
                 Rc::new(Term::When(s, g.clone(), self.term(t)))
+            }
+            KTerm::Settled(b, own, to) => {
+                let b = self.term(b);
+                Rc::new(Term::Settled(b, own.clone(), self.term(to)))
             }
         }
     }

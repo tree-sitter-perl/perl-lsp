@@ -870,6 +870,10 @@ pub enum Guard {
     /// The value, read as a string, may be a text these let through, one rule
     /// with the engine (`Value::may_be_text`).
     Text(super::value::join::Texts),
+    /// The value is, or holds at any depth, an invocant of the class
+    /// (`Value::names_invocant_of`). Read off the cells it reaches
+    /// (`Core::holds_invocant`), never off its arms alone.
+    Holds(String),
 }
 
 /// Which arm of a value a position is in. A value holds at most one arm of
@@ -956,6 +960,9 @@ enum Op {
     Read(N, Step),
     Extend(N, Vec<Step>, N),
     When(N, Guard, N),
+    /// The first, each invocant of the class it holds replaced by the last
+    /// (`Core::settled`).
+    Settled(N, Name, N),
     /// e's write, laid on the old value at the site's position of e's base
     Below(Site),
 }
@@ -969,7 +976,7 @@ impl Op {
             Op::Ctor(a) => a.slots().iter().map(|s| s.n).collect(),
             Op::Join(set) | Op::Part(set) => set.clone(),
             Op::Read(b, _) => vec![*b],
-            Op::Extend(b, _, v) | Op::When(b, _, v) => vec![*b, *v],
+            Op::Extend(b, _, v) | Op::When(b, _, v) | Op::Settled(b, _, v) => vec![*b, *v],
             Op::Below(site) => {
                 let (b, _, v) = &sites[&site.e];
                 vec![*b, *v]
@@ -1082,6 +1089,7 @@ pub struct Core {
     holding_cycles: HashMap<N, u32>,
     ext_memo: HashMap<(N, Vec<Step>, N), N>,
     when_memo: HashMap<(N, Guard, N), N>,
+    settled_memo: HashMap<(N, Name, N), N>,
     atom_memo: HashMap<String, N>,
     /// Each opaque atom's value, by its spelling (`ty::Opaque`).
     opaque: HashMap<Name, Option<super::ty::OpaqueValue>>,
@@ -2303,6 +2311,7 @@ impl Core {
             holding_cycles: HashMap::default(),
             ext_memo: HashMap::default(),
             when_memo: HashMap::default(),
+            settled_memo: HashMap::default(),
             atom_memo: HashMap::default(),
             opaque: HashMap::default(),
             lazy: HashSet::default(),
@@ -2559,6 +2568,7 @@ impl Core {
                     self.ops[c] = Op::Extend(b, p, v);
                 }
                 Op::When(x, g, t) => self.ops[c] = Op::When(r(self, x), g, r(self, t)),
+                Op::Settled(x, own, o) => self.ops[c] = Op::Settled(r(self, x), own, r(self, o)),
                 _ => {}
             }
         }
@@ -2763,8 +2773,9 @@ impl Core {
 
     /// The cells the value of `n` holds and is one container with: the
     /// members of a join, what a narrowing or a later write is laid on
-    /// (which leaves the same container), the lists spliced into it, and the
-    /// slots of a literal. A part read off a value is another value.
+    /// (which leaves the same container), what an answer settled is the answer
+    /// of, the lists spliced into it, and the slots of a literal. A part read
+    /// off a value is another value.
     fn held_in(&self, n: N) -> Vec<N> {
         match &self.ops[n as usize] {
             Op::Join(set) | Op::Part(set) => set.iter().copied().collect(),
@@ -2776,6 +2787,8 @@ impl Core {
             Op::Extend(b, path, x) if matches!(path[..], [Step::W(Hop::Append | Hop::Prepend | Hop::Insert(_) | Hop::Extend)]) => vec![*b, *x],
             Op::Read(b, Step::P(PStep::Values | PStep::List(_))) => vec![*b],
             Op::Extend(b, _, _) => vec![*b],
+            // the same container, about the object in place of the invocant
+            Op::Settled(b, _, to) => vec![*b, *to],
             Op::Below(site) => vec![self.sites[&site.e].0],
             _ => vec![],
         }
@@ -3282,6 +3295,9 @@ impl Core {
             Op::When(b, g, v) => {
                 drop_from(&mut self.when_memo, &(*b, g.clone(), *v), c);
             }
+            Op::Settled(b, own, v) => {
+                drop_from(&mut self.settled_memo, &(*b, own.clone(), *v), c);
+            }
             Op::Below(site) => {
                 drop_from(&mut self.below_memo, site, c);
             }
@@ -3317,6 +3333,17 @@ impl Core {
         }
         let n = self.thunk(Op::When(key.0, key.1.clone(), key.2));
         self.when_memo.insert(key, n);
+        n
+    }
+
+    /// `n` with each invocant of `own` it holds the object `to` is.
+    pub fn settle_invocants(&mut self, n: N, own: &Name, to: N) -> N {
+        let key = (self.resolve(n), own.clone(), self.resolve(to));
+        if let Some(n) = self.settled_memo.get(&key) {
+            return *n;
+        }
+        let n = self.thunk(Op::Settled(key.0, key.1.clone(), key.2));
+        self.settled_memo.insert(key, n);
         n
     }
 
@@ -3523,6 +3550,14 @@ impl Core {
                 let bv = self.at(vals, b, &site.pi);
                 self.lay(vals, bv, &path, v, &site)
             }
+            Op::Settled(b, own, to) => {
+                let v = self.cur(vals, b);
+                self.settled(vals, v, &own, to)
+            }
+            Op::When(s, Guard::Holds(own), t) => match self.holds_invocant(vals, s, &own.as_str().into()) {
+                true => self.cur(vals, t),
+                false => Val::default(),
+            },
             Op::When(s, g, t) => {
                 let sv = self.cur(vals, s);
                 let sv = self.opened(vals, sv);
@@ -3909,6 +3944,7 @@ impl Core {
                         _ => true,
                     })
             }
+            Guard::Holds(own) => v.arms.iter().any(|a| self.is_invocant_of(a, &own.as_str().into())),
             Guard::Uncased => {
                 v.open
                     || v.arms.iter().any(|a| match &*a.bare() {
@@ -4896,6 +4932,73 @@ impl Core {
                 Arm::Atom(o.text.as_str().into())
             }
         }
+    }
+
+    /// Whether the arm is an invocant of `own`, whatever it is known to hold.
+    fn is_invocant_of(&self, a: &Arm, own: &Name) -> bool {
+        let Arm::Atom(x) = &*a.bare() else { return false };
+        let class = self.opaque.get(&**x).and_then(Option::as_ref).and_then(|v| self.cfg.engine.invocant_class(v));
+        class.is_some_and(|c| c.as_str() == &**own)
+    }
+
+    /// Whether the value of `n` is an invocant of `own` or holds one.
+    fn holds_invocant(&mut self, vals: &[Val], n: N, own: &Name) -> bool {
+        let mut seen: HashSet<N> = HashSet::default();
+        let mut stack = vec![n];
+        while let Some(n) = stack.pop() {
+            let n = self.resolve(n);
+            if !seen.insert(n) {
+                continue;
+            }
+            for a in &self.cur(vals, n).arms {
+                if self.is_invocant_of(a, own) {
+                    return true;
+                }
+                stack.extend(a.slots().iter().map(|s| s.n));
+            }
+        }
+        false
+    }
+
+    /// `v`, the answer of a method that ran under its own invocant of `own`,
+    /// with the object `to` in the place of each one it holds
+    /// (`Value::settle_self`). A slot that holds one is settled in its turn.
+    fn settled(&mut self, vals: &[Val], v: Val, own: &Name, to: N) -> Val {
+        if v.top {
+            return v;
+        }
+        let mut objects: Option<Val> = None;
+        let mut arms = Vec::with_capacity(v.arms.len());
+        let mut on: Vec<Val> = Vec::new();
+        for a in &v.arms {
+            let a = a.map_slots(&mut |s| match self.holds_invocant(vals, s.n, own) {
+                true => Slot { n: self.settle_invocants(s.n, own, to) },
+                false => s,
+            });
+            if !self.is_invocant_of(&a, own) {
+                arms.push(a);
+                continue;
+            }
+            let object = match &objects {
+                Some(o) => o.clone(),
+                None => objects.insert(self.cur(vals, to)).clone(),
+            };
+            on.push(match &a {
+                Arm::Object { inside, .. } => {
+                    let held = object.arms.iter().map(|o| match &*o.bare() {
+                        Arm::Class(c) => Arm::Object { on: On::Class(c.clone()), inside: *inside },
+                        Arm::Atom(x) => Arm::Object { on: On::Whole(x.clone()), inside: *inside },
+                        o => o.clone(),
+                    });
+                    let held: Vec<Arm> = held.collect();
+                    Val { arms: self.joined(held), ..object }
+                }
+                _ => object,
+            });
+        }
+        let arms = self.joined(arms);
+        let out = self.join_all(Val { arms, ..v }, &on);
+        self.norm(out)
     }
 
     /// `PStep::Invocant`: each string arm as the classes it names.
