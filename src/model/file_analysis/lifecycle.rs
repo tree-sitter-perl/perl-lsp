@@ -667,7 +667,7 @@ impl FileAnalysis {
     /// exporting nothing answers with what the `import` it inherits exports
     /// (`inherited_import_lists`), and every re-exported module's surface
     /// (default ∪ optional ∪ tags) is merged in, walked cross-file via
-    /// `ModuleIndex::for_each_reexport_module` (seen-set for cycles, fan-out
+    /// `walk_reexports` (seen-set for cycles, fan-out
     /// cap). With neither, the result is `export_surface` (own-only, zero
     /// extra storage). `module` is the name the consumer `use`d — the
     /// package whose MRO `use` finds `import` on. The stored analysis is
@@ -714,10 +714,8 @@ impl FileAnalysis {
         // Merge every re-exported module's surface, walking the edges through the
         // one shared traversal (cycle-bounded + fan-out-capped). Own surface is
         // already seeded above, so we seed the queue with `reexport_modules`.
-        module_index.for_each_reexport_module(
-            self.reexport_modules.to_vec(),
-            &mut |cached| {
-                let a = &cached.analysis;
+        walk_reexports(module_index, self.reexport_modules.iter().cloned(), &mut |_, files| {
+            for a in files.iter().map(|f| &f.analysis) {
                 unread.add(a.unread_exports);
                 for n in &a.export {
                     if !default_set.contains(n) {
@@ -737,12 +735,12 @@ impl FileAnalysis {
                         }
                     }
                 }
-                std::ops::ControlFlow::Continue(())
-            },
-        );
+            }
+            std::ops::ControlFlow::Continue(())
+        });
 
         // What it takes from a module nobody has can't be told.
-        unread.default |= self.reexport_modules.iter().any(|m| module_index.get_cached(m, Acquire::Held).is_none());
+        unread.default |= self.reexport_modules.iter().any(|m| !module_index.holds_class(m, Acquire::Held));
 
         let mut all_names: HashSet<String> = HashSet::new();
         all_names.extend(default_set.iter().cloned());

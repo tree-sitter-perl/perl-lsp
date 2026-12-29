@@ -858,6 +858,8 @@ is_constant: bool,
 lexical: bool,
 #[serde(default)]
 returns_own_keys: bool,
+#[serde(default)]
+installs: Option<SymbolId>,
 },
 Class {
 parent: Option<String>,

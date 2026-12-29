@@ -165,15 +165,10 @@ impl FileAnalysis {
                     )
                 ))
             }
-            Some(MethodResolution::CrossFile { ref class, ref def_module, member: ref mname, .. }) => {
+            Some(MethodResolution::CrossFile { ref class, at: Some(at), member: ref mname, .. }) => {
                 let idx = module_index?;
-                // Bridged helper lives in `def_module`; real inherited method
-                // in `class`'s own module. Either name maps to a SET of files —
-                // the definer may be a losing candidate.
-                let module = def_module.as_deref().unwrap_or(class.as_str());
-                let cached = idx.candidate_defining_sub_in_package(module, class, mname)?;
-                let whole = idx.bag_present(&cached);
-                let sub_info = whole.sub_info_view(mname)?;
+                let whole = idx.bag_present(&at.module);
+                let sub_info = at.sub_info(&whole)?;
                 let sig = format_cross_file_signature(mname, &sub_info);
                 // Asked of the class the call is made on first, as the local
                 // arm asks, so a receiver-relative return (`return $self`,
@@ -188,9 +183,8 @@ impl FileAnalysis {
                 // as its bag, so it asks for the whole copy, and only when
                 // there is a return to qualify.
                 let relation = returns.as_ref().and_then(|_| {
-                    let full = idx.whole_present(&cached);
-                    let sym = full.sub_info_view(mname)?.symbol();
-                    full.return_relation(sym, module_index)
+                    let full = idx.whole_present(&at.module);
+                    full.return_relation(at.symbol(&full)?, module_index)
                 });
                 Some(format!(
                     "```perl\n{}\n```{}",
@@ -203,7 +197,7 @@ impl FileAnalysis {
                     )
                 ))
             }
-            None => None,
+            Some(MethodResolution::CrossFile { at: None, .. }) | None => None,
         }
     }
 
@@ -288,16 +282,10 @@ impl FileAnalysis {
                         MethodResolution::Local { sym_id, .. } => {
                             Some(self.format_symbol_hover(self.symbol(sym_id), source, module_index))
                         }
-                        MethodResolution::CrossFile { ref class, .. } => {
-                            let idx = module_index?;
-                            idx.visible_def_candidates(class, Acquire::Land).into_iter().find_map(|cached| {
-                                let whole = idx.whole_present(&cached);
-                                let sym = whole.symbols().named_in(member, Some(class.as_str())).find(|s| {
-                                    !matches!(s.kind, SymKind::Sub | SymKind::Method)
-                                        && whole.symbol_is_class_content(s)
-                                })?;
-                                Some(whole.format_symbol_hover(sym, "", Some(idx)))
-                            })
+                        MethodResolution::CrossFile { at, .. } => {
+                            let (at, idx) = (at.filter(|at| !at.is_callable())?, module_index?);
+                            let whole = idx.whole_present(&at.module);
+                            Some(whole.format_symbol_hover(at.symbol(&whole)?, "", Some(idx)))
                         }
                     };
                     let sections: Vec<String> =
@@ -354,7 +342,7 @@ impl FileAnalysis {
     /// cross-file class. Drives goto-def on `obj->field`. Same cross-file
     /// ancestor walk as member completion.
     /// `field: type` for hover on `obj->field`, resolved through the SAME
-    /// `resolve_method_in_ancestors` walk goto-def uses — no parallel walk.
+    /// `resolve_member_in_ancestors` walk goto-def uses — no parallel walk.
     /// Type read from the field's OWNING analysis; rendered via the one
     /// `display_type` projection.
     pub fn member_hover(
@@ -362,6 +350,7 @@ impl FileAnalysis {
         class: &str,
         field: &str,
         module_index: Option<&dyn CrossFileLookup>,
+        want: MemberKind,
     ) -> Option<String> {
         let render = |analysis: &FileAnalysis, sym: &Symbol| {
             let base = match analysis.variable_type_whole(field, crate::model::witnesses::ReadPoint::position(sym.span.end), module_index)
@@ -378,22 +367,13 @@ impl FileAnalysis {
                 _ => base,
             }
         };
-        match self.resolve_method_in_ancestors(class, field, module_index)? {
+        match self.resolve_member_in_ancestors(class, field, module_index, want)? {
             MethodResolution::Local { sym_id, .. } => Some(render(self, self.symbol(sym_id))),
-            MethodResolution::CrossFile { class, .. } => {
-                let idx = module_index?;
-                // The declaring file is whichever of `class`'s candidates
-                // holds the field, not the name-slot winner. `render` reads
-                // the field's flow type from its OWNING bag — the symbol
-                // scan needs symbols too; take the whole view.
-                idx.visible_def_candidates(&class, Acquire::Land).iter().find_map(|cached| {
-                    let full = idx.whole_present(cached);
-                    let sym = full.symbols.named_in(field, Some(class.as_str())).find(|s| {
-                        matches!(s.kind, SymKind::Variable | SymKind::Field)
-                            && full.symbol_is_class_content(s)
-                    })?;
-                    Some(render(&full, sym))
-                })
+            MethodResolution::CrossFile { at, .. } => {
+                let at = at.filter(|at| !at.is_callable())?;
+                // `render` reads the field's flow type from its OWNING bag.
+                let full = module_index?.whole_present(&at.module);
+                Some(render(&full, at.symbol(&full)?))
             }
         }
     }

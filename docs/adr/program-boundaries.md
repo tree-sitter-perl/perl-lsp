@@ -131,6 +131,33 @@ stops there.
 A scanned file asks through its own scope (`callee_scope` in
 `resolve/collect.rs`), because its `main` and its joined packages are its own.
 
+## A symbol, not a file
+
+A package lives in any number of files and a file holds any number of
+packages, so neither says which symbol a name runs: `Two::Inner->make` is not
+the first `make` of Two.pm, and `Split->b_one` is not in the first file that
+opens `Split`. Whoever finds the symbol hands it on as a `Declared` (the file,
+and which of its symbols), and every reader reads that one: go to definition,
+hover, signature help, completion, a call's arguments.
+
+- `declaration_of(package, name)` is where a call lands: the package's own
+  declaration, one a module it re-exports has, or the one `declaring_package`
+  leads to.
+- `declared_in_package` asks one package, through the scope of the asker, so a
+  test that says `use lib 't/lib'` reads `t/lib/Dup.pm` and an app file reads
+  `lib/Dup.pm`. The files come from the (package, name) table, in memory: a
+  name nobody declares costs no file read, however many files the package has.
+- A name no file declares lands on the package, in every file that opens it.
+
+A sub a typeglob hands a name (`*DateTime::_ymd2rd = \&_ymd2rd`,
+`= __PACKAGE__->can('_ymd2rd')`) is that sub under a second name.
+`SymbolDetail::Sub` keeps which one (`installs`), and `FileAnalysis::body_of` reads it: its
+line, its parameters and its documentation are the name's.
+
+`get_cached(name)`, one file of a package, is the index's own. The readers left
+are counted, with why any file of the package will do, by
+`layering_tests::a_file_is_never_picked_by_its_package_name`.
+
 ## The C++ sibling
 
 A header's include closure (`VisibilityAxis::IncludeClosure`) is the same

@@ -3534,7 +3534,7 @@ fn a_write_after_a_test_ends_what_it_proved() {
 }
 
 /// A test in a chain holds over every operand still tried where it went its
-/// way, up to a write; two tests of one variable that each state a type both
+/// way, up to a write; two tests of one variable that each state a class both
 /// stand. Where one operand of several may have gone the other way, none is known.
 #[cfg(feature = "php")]
 #[test]
@@ -3550,8 +3550,8 @@ fn a_test_holds_over_the_rest_of_its_condition() {
     assert_eq!(read("!(!($x instanceof Foo) || r()) && r() && $x->run()"), class("Foo"), "one chain through the `!`");
     assert_eq!(read("$x instanceof Foo && !(r() || $x->run())"), class("Foo"));
     assert_eq!(read("$x instanceof Foo && $x instanceof Foo && $x->run()"), class("Foo"));
-    assert_eq!(shown("$x instanceof Foo && $x instanceof Bar && r() && $x->run()"), "Bar|Foo");
-    assert_eq!(shown("$x instanceof Foo && $x instanceof Bar && r() && $x instanceof Baz && $x->run()"), "Bar|Baz|Foo");
+    assert_eq!(shown("$x instanceof Foo && $x instanceof Bar && r() && $x->run()"), "Bar&Foo");
+    assert_eq!(shown("$x instanceof Foo && $x instanceof Bar && r() && $x instanceof Baz && $x->run()"), "Bar&Baz&Foo");
     assert_eq!(read("$x instanceof Foo && ($x = r()) && $x instanceof Bar && $x->run()"), class("Bar"));
     assert_eq!(read("$x instanceof Foo && ($x = new Bar()) && r() && $x->run()"), Some(InferredType::ClassName(ObjectOf::exactly("Bar"))));
     assert_eq!(read("($x instanceof Foo && r()) || r() || $x->run()"), None, "either operand may have failed");

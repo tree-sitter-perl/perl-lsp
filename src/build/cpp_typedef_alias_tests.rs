@@ -110,7 +110,7 @@ fn member_type_spelling_recovers_the_alias_edge() {
     // Edge(TypeName(spelling))` witness; `member_type_spelling` recovers that
     // spelling — the macro/alias name hover walks for the concrete leaf.
     let fa = fa("typedef unsigned short U16;\nstruct S { U16 op_type; };\n");
-    assert_eq!(fa.member_type_spelling("S", "op_type", None).as_deref(), Some("U16"));
+    assert_eq!(fa.member_type_spelling("S", "op_type", None, crate::model::file_analysis::MemberKind::VALUE).as_deref(), Some("U16"));
 }
 
 #[test]
