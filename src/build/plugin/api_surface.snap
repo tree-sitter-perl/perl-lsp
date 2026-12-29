@@ -397,6 +397,8 @@ pub built: Option<String>,
 pub built_by: Vec<String>,
 #[serde(default)]
 pub unkept: Vec<String>,
+#[serde(default)]
+pub set_by: Vec<String>,
 }
 
 pub struct InputAlias {

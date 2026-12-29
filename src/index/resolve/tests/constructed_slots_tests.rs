@@ -2,7 +2,6 @@
 //! nobody wrote its constructor (`docs/adr/object-insides.md` §A constructor
 //! nobody wrote).
 
-use super::bare_call_tests::x_in;
 use crate::model::file_analysis::{InferredType, ObjectOf};
 
 const BOX: (&str, &str) = (
@@ -11,6 +10,12 @@ const BOX: (&str, &str) = (
 );
 const CRATE: (&str, &str) = ("/p/lib/Crate.pm", "package Crate;\nuse Moo;\nhas thing => (is => 'ro');\nhas made => (is => 'ro', default => sub { Row->new });\n1;\n");
 const ROWS: (&str, &str) = ("/p/lib/Row.pm", "package Row;\nsub new { my ($c) = @_; return bless {}, $c }\n1;\n");
+
+/// The type of `$x` in the first file, each file asked through its stored
+/// rows as a running program asks it.
+fn x_in(files: &[(&str, &str)]) -> Option<InferredType> {
+    super::bare_call_tests::x_by(&crate::index::module_index::ModuleIndex::keeping_rows_for_test(Default::default()), files)
+}
 
 fn row() -> Option<InferredType> {
     Some(InferredType::ClassName(ObjectOf::exactly("Row")))
@@ -55,4 +60,20 @@ fn an_attribute_the_childs_file_replaces_is_the_classes() {
         x_in(&[("/p/a.pl", "my $x = Case->new(thing => Row->new)->thing;\n1;\n"), kid, CRATE, ROWS]),
         Some(InferredType::Open(Box::new(InferredType::text("none")))),
     );
+}
+
+/// What `new` was given, or what the class's own file sets it to, or anything.
+#[test]
+fn an_attribute_with_a_setter_in_another_file_holds_what_new_was_passed() {
+    let own = "sub get { my ($self) = @_; return $self->thing }\nsub clear { my ($self) = @_; $self->set([]); return }\n1;\n";
+    let moo = format!("package Case;\nuse Moo;\nhas thing => (is => 'rw');\nhas set => (is => 'rw');\n{own}");
+    let mojo = format!("package Case;\nuse Mojo::Base -base;\nhas 'thing';\nhas 'set';\n{own}");
+    for class in [&moo, &mojo] {
+        let ask = |read: &str| {
+            let asker = format!("my $x = Case->new(thing => Row->new, set => Row->new)->{read};\n1;\n");
+            let x = x_in(&[("/p/a.pl", &asker), ("/p/lib/Case.pm", class), ROWS]).expect("typed");
+            crate::model::file_analysis::format_inferred_type(&x)
+        };
+        assert_eq!([ask("thing"), ask("get"), ask("set")], ["Row|…", "Row|…", "ArrayRef|Row|…"]);
+    }
 }
