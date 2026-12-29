@@ -15,6 +15,8 @@ mod completion;
 pub use completion::*;
 mod gates;
 use gates::*;
+mod index_handle;
+use index_handle::IndexHandle;
 mod indexing;
 use indexing::*;
 mod lifecycle;
@@ -67,7 +69,7 @@ impl Drop for IndexDoneGuard {
 pub struct Backend {
     client: Client,
     open_docs: Arc<OpenDocs>,
-    module_index: Arc<ModuleIndex>,
+    module_index: IndexHandle,
     /// Per-document rebuild debounce (`DebouncedLatest`): each `did_change`
     /// fires it, and only the fire that survives the settle window rebuilds —
     /// so a burst of keystrokes triggers ONE analysis (~0.7s on a big
@@ -282,9 +284,9 @@ impl PullRefresh {
 #[derive(Clone)]
 struct PackHealCtx {
     open_docs: Arc<OpenDocs>,
-    module_index: Arc<ModuleIndex>,
+    module_index: IndexHandle,
     client: Client,
-    options: symbols::DiagnosticOptions,
+    diag: DiagCtx,
     degraded_open: Arc<dashmap::DashMap<Url, Arc<ReadyGate>>>,
     degraded_progress: Arc<dashmap::DashMap<Url, NumberOrString>>,
     gather_reg: Arc<GatherRegistry>,

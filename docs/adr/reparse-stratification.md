@@ -118,6 +118,12 @@ reads as `::try sub { … }, catch sub { … };`. Each block then has its own
 `@_`, and a `return` in it leaves the block. `try { … } catch ($e) { … }` is
 the language's, module or not.
 
+A by-reference slot (`\@`, `\$`, `\&`, `\[$@%]`, and `+` for a whole array or
+hash) gets `\` before its argument, so `kept(@l)` of `sub kept(\@)` reads as
+`kept(\@l)`. The `\` has no width once edited out, which leaves the reference
+and its operand at one span; the argument there is the reference, and the
+operand's value is filed at the point it starts at (`Builder::witness_span`).
+
 **It needs no span map.** Each insertion is then edited back out of the tree
 (`Tree::edit`, last first), so every node reports the bytes and points it has
 in the file as written and the inserted parentheses are zero-width tokens.

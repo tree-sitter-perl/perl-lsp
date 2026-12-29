@@ -881,8 +881,17 @@ pub fn variable_of_glob(name: &str, glob: &str) -> String {
 /// Conventional constructor method name. Perl has no `new` keyword — this is
 /// pure convention, but it's the convention every framework and the inference
 /// rules ("`Class->new` returns `Class`") build on.
+pub const CONSTRUCTOR: &str = "new";
+
 pub fn is_constructor_name(name: &str) -> bool {
-    name == "new"
+    name == CONSTRUCTOR
+}
+
+/// The slot of an object the field `variable` of `class` is. A field is seen
+/// in its own class block alone, so a child's of the same name is another
+/// slot; no hash key is spelled this way.
+pub fn field_slot(class: &str, variable: &str) -> String {
+    format!("{class}::{variable}")
 }
 
 /// The methods that say whether an object is of a class. Every class answers
@@ -1437,6 +1446,13 @@ impl<'a> MethodToken<'a> {
 
 /// The name an anonymous sub's scope and symbol carry.
 pub const ANONYMOUS_SUB: &str = "(anon)";
+
+/// The name of the `nth` callable (from 1) a package runs in the place of
+/// its method `method` (`around`). No call spells it, and nothing reads the
+/// method back out of it: a lookup makes the name it asks for.
+pub fn wrapper_name(method: &str, nth: u32) -> String {
+    format!("(around {nth} {method})")
+}
 
 /// Whether a method token re-dispatches to the next class (`next::method`,
 /// `maybe::next::method`): a call of the method the enclosing sub is, which

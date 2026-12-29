@@ -59,6 +59,8 @@ mod element_reads_tests;
 mod slot_writes_tests;
 #[cfg(test)]
 mod object_insides_tests;
+#[cfg(test)]
+mod constructed_tests;
 pub use index_reads::{EdgeReads, IndexReads, Wait};
 pub(crate) mod read_audit;
 
@@ -541,9 +543,7 @@ impl SpanOrder {
     }
 
     fn live_at<'b>(&self, ws: &'b [Witness], read: ReadPoint) -> Option<Vec<&'b Witness>> {
-        // With fewer than two point facts the full read can hold a sole
-        // witness, and only the caller can count it.
-        if self.opaque || self.zero_width < 2 {
+        if self.opaque {
             return None;
         }
         let floor = self.floor(ws, read);
@@ -551,9 +551,10 @@ impl SpanOrder {
         picked.extend(floor.map(|f| f.before));
         picked.extend(self.kept.iter().copied().filter(|&i| !read.skips_site(ws[i].span.start)));
         picked.retain(|&i| reaches(&ws[i], read.at));
-        // A skipped point fact is one of those `zero_width` counts, so what
-        // is left may be a sole witness after all.
-        if read.skips.is_some() && picked.len() < 2 {
+        // The full read may hold a sole witness, which only the caller can
+        // count, unless two point facts reach every read: a skipped one, and
+        // a region that ended before the read, reach none.
+        if picked.len() < 2 && (self.zero_width < 2 || read.skips.is_some()) {
             return None;
         }
         picked.sort_unstable();
@@ -1089,6 +1090,7 @@ impl WitnessBag {
                     // a call is no write: whether its callee is a setter is another question
                     (WitnessAttachment::SlotWrites { space: NamespaceId::CALLABLES, .. }, _) => continue,
                     (WitnessAttachment::SlotWrites { space, name }, WitnessPayload::SlotWrite { receiver, value }) => (*space, name, Some(receiver), value),
+                    (_, WitnessPayload::Starts(_)) => continue,
                     (WitnessAttachment::Member { name, aspect: MemberAspect::Holds, .. }, _) => {
                         of.replaced.insert(name.clone());
                         continue;
@@ -1148,7 +1150,7 @@ impl WitnessBag {
             return true;
         }
         let from: Vec<&WitnessAttachment> = match payload {
-            WitnessPayload::Edge(a) | WitnessPayload::ScalarOf { of: a, .. } | WitnessPayload::MayBe(a) => vec![a],
+            WitnessPayload::Edge(a) | WitnessPayload::Starts(a) | WitnessPayload::ScalarOf { of: a, .. } | WitnessPayload::MayBe(a) => vec![a],
             WitnessPayload::Gated { arm: Some(arm), .. } | WitnessPayload::KeyedArm { arm, .. } => return self.payload_leads(arm, on, passed),
             WitnessPayload::Where { then, otherwise, .. } => {
                 return self.payload_leads(then, on, passed) || otherwise.as_ref().is_some_and(|o| self.payload_leads(o, on, passed));
@@ -1279,8 +1281,8 @@ impl WitnessBag {
     /// payload (`WitnessPayload::is_windowed`) before that write is retired
     /// once an earlier write already answers "was anything bound before",
     /// and one after `point` is not there yet. Every other payload is kept
-    /// wherever it sits. It answers only for an attachment with two point
-    /// facts, so the full read it stands for never holds a sole witness.
+    /// wherever it sits. It answers only where the full read it stands for
+    /// can't hold a sole witness.
     pub(crate) fn live_at(&self, att: &WitnessAttachment, read: ReadPoint) -> Option<Vec<&Witness>> {
         self.temporal_order(att)?.live_at(&self.witnesses, read)
     }
@@ -1598,3 +1600,5 @@ mod budget_tests;
 mod force_top_tests;
 #[cfg(test)]
 mod lazy_tests;
+#[cfg(test)]
+mod wrapped_method_tests;

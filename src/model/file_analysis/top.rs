@@ -56,6 +56,11 @@ impl Top {
         self.0.dispatch_class(table)
     }
 
+    /// (`Value::dispatch_classes`)
+    pub fn dispatch_classes(&self, table: &dyn ClassTable) -> Option<Vec<String>> {
+        self.0.dispatch_classes(table)
+    }
+
     /// The classes a member access on a template instance looks in, in
     /// order; empty for any other value.
     pub fn template_classes(&self, table: &dyn ClassTable) -> Vec<String> {

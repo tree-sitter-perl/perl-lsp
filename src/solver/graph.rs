@@ -271,8 +271,9 @@ pub trait EngineRules: Sync {
     fn lazy_escaped(&self, v: &super::ty::OpaqueValue) -> Option<super::ty::Opaque>;
     /// A lab document's atom read from its spelling.
     fn read_spelled(&self, text: &str) -> Option<super::ty::OpaqueValue>;
-    /// The class the value is an object of (`InferredType::object_of`).
-    fn object_of(&self, v: &super::ty::OpaqueValue) -> Option<ObjectOf>;
+    /// Every class the value is an object of, at once
+    /// (`InferredType::facts`); none where it is no object.
+    fn objects_of(&self, v: &super::ty::OpaqueValue) -> Vec<ObjectOf>;
     /// Whether a call on the value runs in a class it says, or in none
     /// (`InferredType::dispatches_open`).
     fn says_its_class(&self, v: &super::ty::OpaqueValue) -> bool;
@@ -288,8 +289,8 @@ pub trait EngineRules: Sync {
 
 /// What the join asks of a value held whole.
 struct OpaqueFacts {
-    /// The class it is an object of (`EngineRules::object_of`).
-    object: Option<ObjectOf<Name>>,
+    /// The classes it is an object of (`EngineRules::objects_of`).
+    objects: Vec<ObjectOf<Name>>,
     /// Whether it is a string (`WholeKind::String`).
     string: bool,
     tag: Option<TagFacts>,
@@ -569,7 +570,7 @@ impl Step {
     pub(super) fn reads_part(&self) -> bool {
         match self {
             Step::UnderKey(_) | Step::P(PStep::HashKey(_) | PStep::ArrayIndex(_) | PStep::Element | PStep::ListElement { .. } | PStep::Slot(_)) => true,
-            Step::W(_) | Step::Refs | Step::Single | Step::P(PStep::Deref(_) | PStep::Values | PStep::Tail(_) | PStep::Defined | PStep::Unblessed | PStep::Stored | PStep::Present | PStep::Admits(_) | PStep::Refuses(_) | PStep::Referring | PStep::Scalar(_) | PStep::Reference(_) | PStep::Constructed | PStep::Invocant | PStep::RefTag(_) | PStep::List(_) | PStep::Entries(..) | PStep::Every(_) | PStep::Named | PStep::Kept | PStep::Untold(_) | PStep::Unsure(_) | PStep::Other(_)) => false,
+            Step::W(_) | Step::Refs | Step::Single | Step::P(PStep::Deref(_) | PStep::Values | PStep::Tail(_) | PStep::Defined | PStep::Unblessed | PStep::Stored | PStep::Present | PStep::Admits(_) | PStep::Refuses(_) | PStep::Referring | PStep::Scalar(_) | PStep::Reference(_) | PStep::Constructed | PStep::Invocant | PStep::RefTag(_) | PStep::List(_) | PStep::Lookup(_) | PStep::Entries(..) | PStep::Every(_) | PStep::Named | PStep::Kept | PStep::Untold(_) | PStep::Unsure(_) | PStep::Other(_)) => false,
         }
     }
 
@@ -663,6 +664,38 @@ pub enum ListOp {
     Repeat(Option<u32>),
     /// `Each` where a loop's test takes it: the body runs only on an entry.
     EachPair,
+    /// The elements at `from ..= to`, one per index, undef where the list has
+    /// none there (`@a[0 .. 2]`).
+    Run { from: i32, to: i32 },
+    /// Any number of the container's values, each undef where a key names
+    /// none (`@h{@keys}`).
+    Pick,
+    /// What the pass gives, once, where the list has a value, and no values
+    /// where it has none (`(LIST)[0, 1]`).
+    IfAny,
+}
+
+/// What a subscript whose key is a value reads by: its syntax says whether
+/// the container is a map or a list, where the language tells them apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+pub enum LookupBy {
+    /// `$h{$k}`: a map's key.
+    Key,
+    /// `$a[$i]`: a list's position.
+    Index,
+    /// `xs[i]`: either, as the container is.
+    Either,
+}
+
+impl LookupBy {
+    /// The read of the part `text` names; `None` where it names no place of a
+    /// list. A text is a map's key where the syntax does not say.
+    pub fn at(self, text: &str) -> Option<PStep> {
+        match self {
+            LookupBy::Key | LookupBy::Either => Some(PStep::HashKey(text.to_string())),
+            LookupBy::Index => text.parse().ok().map(PStep::ArrayIndex),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -720,6 +753,9 @@ pub enum PStep {
     /// `ProjectionStep::List`: a list op over the base
     /// (`InferredType::list_op`); for `map` the base is `[list, pass]`.
     List(ListOp),
+    /// `ProjectionStep::Lookup`: what a container holds at a key that is a
+    /// value too; the base is the pair of them.
+    Lookup(LookupBy),
     /// `ProjectionStep::Entries`: the list, of this form, that the entries
     /// the base holds one per slot give, each as its syntax says
     /// (`InferredType::listed`).
@@ -752,7 +788,7 @@ impl PStep {
         match self {
             PStep::Defined | PStep::Unblessed | PStep::Stored | PStep::Present | PStep::Admits(_) | PStep::Refuses(_) | PStep::Referring | PStep::Scalar(_) | PStep::Named => true,
             PStep::HashKey(_) | PStep::ArrayIndex(_) | PStep::Element | PStep::ListElement { .. } | PStep::Values | PStep::Deref(_) | PStep::Slot(_) | PStep::Tail(_) => false,
-            PStep::Reference(_) | PStep::Constructed | PStep::Invocant | PStep::RefTag(_) | PStep::List(_) | PStep::Entries(..) | PStep::Every(_) | PStep::Kept | PStep::Untold(_) | PStep::Unsure(_) | PStep::Other(_) => false,
+            PStep::Reference(_) | PStep::Constructed | PStep::Invocant | PStep::RefTag(_) | PStep::List(_) | PStep::Lookup(_) | PStep::Entries(..) | PStep::Every(_) | PStep::Kept | PStep::Untold(_) | PStep::Unsure(_) | PStep::Other(_) => false,
         }
     }
 }
@@ -1285,11 +1321,13 @@ impl LangRules {
     }
 }
 
-/// The most classes a value holds, those another of them covers too.
+/// The most classes a value holds, those another of them covers too, and the
+/// most strings known by what they say: a table of class names gives as many
+/// classes as a table of their objects.
 pub const OBJECT_CAP: usize = 16;
 
 impl SolveConfig {
-    /// The most objects a value holds: none for a join another takes as its
+    /// The most objects a value holds, and the most such strings: none for a join another takes as its
     /// own part, whose width is unbounded too.
     pub fn object_cap(&self) -> usize {
         match self.width_cap {
@@ -1315,7 +1353,7 @@ impl SolveConfig {
 
 /// Each list form counts once (its lists merge past the cap), and so do the
 /// strings that name a subject and the objects, whichever their classes
-/// (`SolveConfig::object_cap` bounds those); every other arm counts itself. Past
+/// (`SolveConfig::object_cap` bounds each of the two); every other arm counts itself. Past
 /// `width_cap` kinds a value is Top.
 fn kinds_of(arms: &[Arm], placeholder: &dyn Fn(&Name) -> bool, tag: &dyn Fn(&Arm) -> bool, object: &dyn Fn(&Arm) -> bool) -> usize {
     let forms = [0u8, 1].iter().filter(|f| arms.iter().any(|a| matches!(a, Arm::Seq { form, .. } if form == *f))).count();
@@ -1329,7 +1367,7 @@ impl Core {
     /// `kinds_of`, an atom standing for a value still being solved counted
     /// as none.
     fn kinds_of(&self, arms: &[Arm]) -> usize {
-        kinds_of(arms, &|x| self.placeholders.contains(x), &|a| self.is_tag(a), &|a| self.object_of(a).is_some())
+        kinds_of(arms, &|x| self.placeholders.contains(x), &|a| self.is_tag(a), &|a| !self.objects_of(a).is_empty())
     }
 }
 
@@ -2957,10 +2995,10 @@ impl Core {
             self.placeholders.insert(name.clone());
         }
         let engine = self.cfg.engine;
-        let object = v.as_ref().and_then(|v| engine.object_of(v)).map(|o| o.named(|c| Name::from(c)));
+        let objects = v.as_ref().map(|v| engine.objects_of(v)).unwrap_or_default().iter().map(|o| o.named(|c| Name::from(c))).collect();
         let string = v.as_ref().is_some_and(|v| matches!(engine.kind(v), WholeKind::String));
         let tag = v.as_ref().and_then(|v| engine.tag(v));
-        self.opaque_facts.insert(name.clone(), OpaqueFacts { object, string, tag });
+        self.opaque_facts.insert(name.clone(), OpaqueFacts { objects, string, tag });
         self.opaque.insert(name, v);
     }
 
@@ -3203,6 +3241,7 @@ impl Core {
             Step::UnderKey(k) | Step::W(Hop::Hash(k) | Hop::Default(k)) | Step::P(PStep::HashKey(k)) => self.note_key(k),
             Step::W(Hop::Index(i)) | Step::P(PStep::ArrayIndex(i)) => self.note_len(idx(*i)),
             Step::P(PStep::Slot(k) | PStep::Tail(k)) => self.note_len(*k as usize + 1),
+            Step::P(PStep::List(ListOp::Run { from, to })) => self.note_len(idx(i64::from(*from)).max(idx(i64::from(*to)))),
             _ => {}
         }
     }
@@ -3479,6 +3518,68 @@ impl Core {
         crate::util::stack::with_stack_headroom(|| self.eval_cell(vals, c))
     }
 
+    /// What the read `st` of `v` knows inline, joined with the slots it names.
+    fn read_through(&mut self, vals: &[Val], v: &Val, st: &Step, base: N) -> Val {
+        let (acc, mut ids) = self.read_val(v, st, base);
+        ids.sort_unstable();
+        ids.dedup();
+        let held: Vec<Val> = ids.into_iter().map(|p| self.cur(vals, p)).collect();
+        self.join_all(acc, &held)
+    }
+
+    /// `PStep::Lookup` of the pair `v`: each text the key may be reads the
+    /// part it names, and a key that may be anything else reads any part, or
+    /// one that is not there. The second is above the first for every text,
+    /// so a key still growing never takes an answer back.
+    fn looked_up(&mut self, vals: &[Val], v: &Val, by: LookupBy) -> Val {
+        let unnamed = Val { open: true, abs: Abs::from_flags(true, false), ..Val::default() };
+        let [Arm::Seq { form: 0, slots, .. }] = &v.arms[..] else { return self.norm(unnamed) };
+        let [held, key] = slots[..] else { return self.norm(unnamed) };
+        let key = self.cur(vals, key.n);
+        let key = self.opened(vals, key);
+        if key.is_bottom() {
+            return Val::default();
+        }
+        let named = self.texts_of(&key).and_then(|texts| texts.iter().map(|t| by.at(t)).collect::<Option<Vec<PStep>>>());
+        if let Some(steps) = named {
+            let parts: Vec<Val> = steps
+                .into_iter()
+                .map(|s| {
+                    let part = self.read(held.n, &[Step::P(s)]);
+                    self.cur(vals, part)
+                })
+                .collect();
+            return self.join_all(Val::default(), &parts);
+        }
+        let of = self.cur(vals, held.n);
+        let mut of = self.opened(vals, of);
+        if of.is_bottom() {
+            return of;
+        }
+        // The other sort of container dies there.
+        let lists_are_maps = self.cfg.rules.list_into_map;
+        of.arms = of.arms.kept(|a| match a {
+            Arm::Seq { .. } => by != LookupBy::Key || lists_are_maps,
+            Arm::Hash { .. } => by != LookupBy::Index,
+            _ => true,
+        });
+        let any = self.read_through(vals, &of, &Step::P(PStep::Element), held.n);
+        let missing = Val { abs: Abs::from_flags(true, false), ..Val::default() };
+        self.join_all(any, &[missing])
+    }
+
+    /// Every text `v` may be, where it is known by them: `undef` is `''`.
+    fn texts_of(&self, v: &Val) -> Option<Vec<String>> {
+        if v.top || v.open || v.never {
+            return None;
+        }
+        let said = v.arms.iter().map(|a| match a {
+            Arm::Atom(x) => self.opaque.get(&**x)?.as_ref().and_then(|v| self.cfg.engine.text_of(v)),
+            _ => None,
+        });
+        said.chain((v.abs != Abs::Proven).then(|| Some(String::new()))).collect()
+    }
+
     fn eval_cell(&mut self, vals: &[Val], c: N) -> Val {
         self.stats.evals += 1;
         self.cell_evals[c as usize] += 1;
@@ -3518,6 +3619,9 @@ impl Core {
                     let l = self.list_op(vals, &v, *op, b);
                     return self.norm(l);
                 }
+                if let Step::P(PStep::Lookup(by)) = &st {
+                    return self.looked_up(vals, &v, *by);
+                }
                 if let Step::P(PStep::Every(passed)) = &st {
                     let v = self.lazy_opened(&v).into_owned();
                     let l = self.every_passed(vals, &v, *passed);
@@ -3527,12 +3631,7 @@ impl Core {
                     let l = self.entries(vals, &v, c, *form, gives);
                     return self.norm(l);
                 }
-                // what the read knows inline, joined with the slots it names
-                let (acc, mut ids) = self.read_val(&v, &st, b);
-                ids.sort_unstable();
-                ids.dedup();
-                let held: Vec<Val> = ids.into_iter().map(|p| self.cur(vals, p)).collect();
-                self.join_all(acc, &held)
+                self.read_through(vals, &v, &st, b)
             }
             Op::Extend(b, path, v) => {
                 // a write happens once its value exists; a value that names
@@ -3660,7 +3759,7 @@ impl Core {
                 true => many,
                 false => match self.opaque_facts(a).and_then(|f| f.tag.as_ref()) {
                     Some(tag) => tag.rank,
-                    None => (self.is_tag(a) || self.object_of(a).is_some()) as u64,
+                    None => (self.is_tag(a) || !self.objects_of(a).is_empty()) as u64,
                 },
             })
             .sum()
@@ -3926,7 +4025,7 @@ impl Core {
                 let on = Arm::Class(c.named(|c| c.as_str().into()));
                 v.arms.iter().any(|a| *a.bare() == on)
             }
-            Guard::Object(class) => v.arms.iter().any(|a| self.object_of(a).is_some_and(|x| x.class == *class)),
+            Guard::Object(class) => v.arms.iter().any(|a| self.objects_of(a).iter().any(|x| x.class == *class)),
             Guard::Atom(c) => {
                 let on = Arm::Atom(c.as_str().into());
                 v.arms.iter().any(|a| *a.bare() == on || self.name_under(&on, a))
@@ -4160,7 +4259,7 @@ impl Core {
         let (on, inside) = match &t {
             Arm::Object { on, inside } => (on.clone(), *inside),
             Arm::Class(c) => (On::Class(c.clone()), any),
-            Arm::Atom(x) if self.object_of(&t).is_some() => (On::Whole(x.clone()), any),
+            Arm::Atom(x) if !self.objects_of(&t).is_empty() => (On::Whole(x.clone()), any),
             _ => return t,
         };
         let held = match (under.held_on(&on), &t) {
@@ -4210,13 +4309,15 @@ impl Core {
         matches!(a, Arm::Class(_) | Arm::Object { .. }) || matches!(a, Arm::Atom(x) if x == "String") || self.opaque_facts(a).is_some()
     }
 
-    /// The class `a` is an object of: its own, or an opaque atom's.
-    fn object_of<'a>(&'a self, a: &'a Arm) -> Option<&'a ObjectOf<Name>> {
-        match a {
-            Arm::Class(c) | Arm::Object { on: On::Class(c), .. } => Some(c),
-            Arm::Object { on: On::Whole(x), .. } => self.opaque_facts.get(x)?.object.as_ref(),
-            a => self.opaque_facts(a)?.object.as_ref(),
-        }
+    /// The classes `a` is an object of, all at once: its own, or an opaque
+    /// atom's; none where it is no object.
+    fn objects_of<'a>(&'a self, a: &'a Arm) -> &'a [ObjectOf<Name>] {
+        let facts = match a {
+            Arm::Class(c) | Arm::Object { on: On::Class(c), .. } => return std::slice::from_ref(c),
+            Arm::Object { on: On::Whole(x), .. } => self.opaque_facts.get(x),
+            a => self.opaque_facts(a),
+        };
+        facts.map_or(&[], |f| &f.objects)
     }
 
     /// A string: `String`, or an atom the engine holds as one (a tag).
@@ -4461,7 +4562,7 @@ impl Core {
     /// (`%{"Foo::"}`), whose contents are out of sight.
     fn any_container(&mut self, v: &Val, st: &Step) -> Option<(Arm, Val)> {
         let (hash, unnamed): (bool, fn(&mut Self, &Arm) -> bool) = match st {
-            Step::P(PStep::Deref(hash)) => (*hash, |core, a| core.object_of(a).is_some() || core.names_a_variable(a)),
+            Step::P(PStep::Deref(hash)) => (*hash, |core, a| !core.objects_of(a).is_empty() || core.names_a_variable(a)),
             Step::P(PStep::Values | PStep::Tail(_)) => (false, |_, _| false),
             _ => return None,
         };
@@ -4536,6 +4637,11 @@ impl Core {
         // `ref` gives a string of any value, as one read where it stands does
         if let (true, Step::P(PStep::RefTag(step))) = (v.top, st) {
             return (self.ref_tag(v, step), vec![]);
+        }
+        // what a test or a store says of a value being there, it says of one
+        // nothing names too
+        if let Step::P(ps @ (PStep::Stored | PStep::Present | PStep::Defined)) = st {
+            return self.project_val(v, ps, base);
         }
         if v.top {
             out.top();
@@ -4651,7 +4757,7 @@ impl Core {
             if v.top {
                 return (v.clone(), vec![]);
             }
-            let rest = Val { arms: v.arms.kept(|a| self.object_of(a).is_none()), ..v.clone() };
+            let rest = Val { arms: v.arms.kept(|a| self.objects_of(a).is_empty()), ..v.clone() };
             let held = v.arms.iter().filter_map(|a| if let Arm::Object { inside, .. } = a { Some(inside.n) } else { None }).collect::<Vec<_>>();
             let held = held.into_iter().map(|n| self.read(n, &[Step::P(PStep::Kept)])).collect();
             return (self.norm(rest), held);
@@ -4667,7 +4773,7 @@ impl Core {
             return (Val { arms: self.joined(arms), ..v.clone() }, vec![]);
         }
         if let PStep::Untold(part) = ps {
-            let arms = v.arms.kept(|a| self.object_of(a).is_some() && !matches!(a, Arm::Object { .. }));
+            let arms = v.arms.kept(|a| !self.objects_of(a).is_empty() && !matches!(a, Arm::Object { .. }));
             let held: Vec<(On, N)> = v.arms.iter().filter_map(|a| if let Arm::Object { on, inside } = a { Some((on.clone(), inside.n)) } else { None }).collect();
             let unsure = held.into_iter().map(|(on, n)| self.read(n, &[Step::P(PStep::Kept), Step::P((**part).clone()), Step::P(PStep::Unsure(on.named(Name::to_string)))])).collect();
             return (self.norm(Val { arms, open: v.open, top: v.top, ..Val::default() }), unsure);
@@ -5130,11 +5236,15 @@ impl Core {
         if v.is_bottom() {
             return v.clone();
         }
+        if let L::Run { from, to } = op {
+            let slots = (from..=to).map(|i| Slot { n: self.read(base, &[Step::P(PStep::ArrayIndex(i64::from(i))), Step::P(PStep::Stored)]) }).collect();
+            return Val { open: false, abs: Abs::Proven, arms: Arms::one(Arm::seq(1, slots, 0)), never: false, top: false };
+        }
         // an operator reads its operand as a list assignment does; a view
         // reads the container itself
         let values;
         let v = match op {
-            L::Keys | L::Values | L::Each | L::EachPair | L::Map => v,
+            L::Keys | L::Values | L::Each | L::EachPair | L::Map | L::IfAny | L::Pick | L::Run { .. } => v,
             L::Grep | L::Sort | L::Reverse | L::Repeat(_) => {
                 let n = self.read(base, &[Step::P(PStep::Values)]);
                 values = self.cur(vals, n);
@@ -5157,7 +5267,9 @@ impl Core {
         let each = matches!(op, L::Each | L::EachPair);
         // something nothing here names is iterated
         let unnamed = v.open || v.top || (arms.is_empty() && !nothing);
-        if (nothing && op != L::EachPair) || (unnamed && op == L::Each) {
+        if nothing && op == L::Pick {
+            lists.push(any_list(self.undef));
+        } else if (nothing && op != L::EachPair) || (unnamed && op == L::Each) {
             // nothing to iterate
             lists.push(exact(vec![]));
         }
@@ -5172,7 +5284,7 @@ impl Core {
         }
         for a in &arms {
             let made = match op {
-                L::Keys | L::Values | L::Each | L::EachPair => {
+                L::Keys | L::Values | L::Each | L::EachPair | L::Pick => {
                     let (n, key, value) = match a {
                         Arm::Hash { keys, rest, .. } => {
                             let mut ks = vec![self.atom("String")];
@@ -5195,6 +5307,11 @@ impl Core {
                     if each && n == Some(0) {
                         continue;
                     }
+                    if op == L::Pick {
+                        let value = self.join(&[value, self.undef]);
+                        lists.push(any_list(value));
+                        continue;
+                    }
                     let (key, value) = (known(self, key), known(self, value));
                     match (op, n) {
                         (L::Each | L::EachPair, _) => exact(vec![Slot { n: key }, Slot { n: value }]),
@@ -5202,7 +5319,7 @@ impl Core {
                         _ => any_list(if op == L::Keys { key } else { value }),
                     }
                 }
-                L::Map => {
+                L::Map | L::IfAny => {
                     // the pass is the repeated part: a map over no values
                     // runs none, so a pass with no value yet leaves the list
                     let (list, pass) = match a {
@@ -5219,7 +5336,7 @@ impl Core {
                             continue;
                         }
                     };
-                    self.mapped(vals, list.n, pass.n, &mut lists);
+                    self.mapped(vals, list.n, pass.n, op == L::IfAny, &mut lists);
                     continue;
                 }
                 _ => {
@@ -5270,8 +5387,9 @@ impl Core {
     /// `map` of a pass giving `pass` over `list`: each element gives what one
     /// pass does, so a pass of k values over n elements makes k×n, and over a
     /// list of unknown length a repeated group of k. Passes that may differ in
-    /// length make a repeated group too (`passes_mixed`).
-    fn mapped(&mut self, vals: &[Val], list: N, pass: N, out: &mut Vec<Arm>) {
+    /// length make a repeated group too (`passes_mixed`). With `at_most_once`,
+    /// one pass stands for them all: a list with any value runs one.
+    fn mapped(&mut self, vals: &[Val], list: N, pass: N, at_most_once: bool, out: &mut Vec<Arm>) {
         let (lists, passes) = (self.read(list, &[Step::P(PStep::Values)]), self.read(pass, &[Step::P(PStep::Values)]));
         let (lists, passes) = (self.cur(vals, lists), self.cur(vals, passes));
         // (positions counted, more after them)
@@ -5282,6 +5400,11 @@ impl Core {
                 Arm::Seq { slots, rest, .. } => Some((slots.len() - *rest as usize, *rest > 0)),
                 _ => None,
             }))
+            .flat_map(|(n, more)| match (at_most_once, n) {
+                (false, _) => vec![(n, more)],
+                (true, 0) if more => vec![(0, false), (1, false)],
+                (true, _) => vec![(n.min(1), false)],
+            })
             .collect();
         let any = Arm::seq(1, vec![Slot { n: self.unknown }], 1);
         let gives: Vec<Arm> = (passes.open || passes.top).then_some(any).into_iter().chain(passes.arms.iter().cloned()).collect();
@@ -5314,7 +5437,7 @@ impl Core {
                         let slots = slots.iter().copied().cycle().take(kept).collect();
                         Arm::seq(1, slots, if exact { 0 } else { k as u32 })
                     }
-                    (false, _) if once => {
+                    (false, _) if once && !at_most_once => {
                         let ns: Vec<N> = slots.iter().map(|s| s.n).collect();
                         let e = self.join(&ns);
                         Arm::seq(1, vec![Slot { n: e }], 1)
@@ -6801,9 +6924,9 @@ impl Core {
     /// form merge (least join) only once there are more than the cap of them,
     /// and only those: exact lists of different lengths sit under nothing
     /// but lists of their length or an open list, so a bigger value has at
-    /// least as many or is already merged. Strings that name a subject
-    /// (`is_tag`) become `String` by the same count. The value goes Top only
-    /// when its kinds (`kinds_of`) pass the cap.
+    /// least as many or is already merged. Strings known by what they say
+    /// (`is_tag`) become `String` past `SolveConfig::object_cap` of them. The
+    /// value goes Top only when its kinds (`kinds_of`) pass the cap.
     fn widened(&mut self, v: Val) -> Val {
         if v.arms.len() <= self.cfg.width_cap {
             return v;
@@ -6836,7 +6959,7 @@ impl Core {
         }
         let (tags, mut others): (Vec<Arm>, Vec<Arm>) = v.arms.iter().filter(|a| !matches!(a, Arm::Seq { .. })).cloned().partition(|a| self.is_tag(a));
         // strings go the lists' way: the one form above them
-        if tags.len() > self.cfg.width_cap {
+        if tags.len() > self.cfg.object_cap() {
             let string = Arm::Atom("String".into());
             if let Some(log) = &mut self.widen_log {
                 let step = Widened::Merged(tags, string.clone());
@@ -6851,7 +6974,7 @@ impl Core {
         // every class met counts, one another covers too: what is covered is
         // the class order's to say, and leaving those out of the count makes
         // the answer hang on which join met them (Lean: `cap_drop_wrong`)
-        let objects = v.arms.iter().filter(|a| self.object_of(a).is_some()).count();
+        let objects = v.arms.iter().filter(|a| !self.objects_of(a).is_empty()).count();
         if kinds > self.cfg.width_cap || objects > self.cfg.object_cap() {
             self.stats.widened_top += 1;
             if let Some(log) = &mut self.widen_log {
