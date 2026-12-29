@@ -3737,10 +3737,14 @@ impl QueryState {
         let of = (call.callee.clone(), key.clone(), call.demand);
         let asked = self.rounds_for(&outer, &of);
         crate::util::ghost_stats::count("args.round_call.sent");
-        let passed = self.rounds.widened(&asked, call.args.clone(), call.whole(), order);
-        let held = self.round_call(&passed, call.whole(), name);
+        let (passed, whole) = self.rounds.widened(&asked, call.args.clone(), call.whole(), order);
+        let passes = match whole == call.whole() && passed.len() == call.args.len() {
+            true => call.passes,
+            false => ArgCount::of_call(passed.places(), whole),
+        };
+        let held = self.round_call(&passed, whole, name);
         self.rounds_sent.entry(of).or_default().push((send, self.rounds.0.len() - 1));
-        reg.dispatch_invoke(bag, q, self, call.site, &call.callee, Some(receiver), held, call.passes, call.demand)
+        reg.dispatch_invoke(bag, q, self, call.site, &call.callee, Some(receiver), held, passes, call.demand)
     }
 
     /// File the cases `fill_sends` gathered on their calls. `stopped` short,
@@ -5922,9 +5926,13 @@ impl ReducerRegistry {
             return Some(std::sync::Arc::new(state.read_settled(ReducedValue::Type(v), q)));
         }
         crate::util::ghost_stats::count("args.round_call.path");
-        let passed = state.rounds.widened(&asked_before, passed, args.whole(), order);
-        let held = state.round_call(&passed, args.whole(), with);
-        let asked = q.whole().whole_as(q).with_args(CallArgs::passed_args(held, ArgCount::of_call(passed.places(), args.whole())));
+        // One still open above counts too: a body that passes one argument
+        // more each time never comes back to be met.
+        let open = state.rounds_open.get(&round_key).map_or(&[][..], |open| open);
+        let asked = [open, &asked_before].concat();
+        let (passed, whole) = state.rounds.widened(&asked, passed, args.whole(), order);
+        let held = state.round_call(&passed, whole, with);
+        let asked = q.whole().whole_as(q).with_args(CallArgs::passed_args(held, ArgCount::of_call(passed.places(), whole)));
         state.push_effect(Some(q));
         let round = state.rounds.0.len() - 1;
         let v = self.query_rec(bag, &asked, state);
@@ -11801,39 +11809,43 @@ impl Rounds {
     /// What a call that passes `args` reads, and of which of the round calls
     /// `asked` of its callee, each with the name of its answer: the one that
     /// takes it in.
-    /// `None`: it asks its own (`widened`), as where all those asked count as
-    /// many places and are solved for less, or only the syntax of one differs (`f($x)`,
-    /// `f(g())`): read off whichever came first, the answer would turn on the
-    /// order. How many places a recursion counts has no end (`f(@_, 1)`), so
-    /// a call that counts them otherwise asks none and reads the top, which
-    /// is always sound (`top_sound`).
+    /// `None`: it asks its own (`widened`), as where those asked are solved
+    /// for less, count their places otherwise, or only the syntax of one
+    /// differs (`f($x)`, `f(g())`): read off whichever came first, the answer
+    /// would turn on the order.
     fn read(&mut self, asked: &[(u32, usize)], args: &super::reducers::PassedArgs, whole: bool, order: &dyn crate::model::file_analysis::TypeOrder) -> Option<(usize, InferredType)> {
-        if let Some(&(name, round)) = asked.iter().rev().find(|(_, r)| self.0[*r].takes(args, whole, order)) {
-            return Some((round, InferredType::pending(name)));
-        }
-        let counts_otherwise = |r: &RoundCall| r.whole != whole || r.passed.len() != args.len();
-        let (_, round) = asked.iter().rev().find(|(_, r)| counts_otherwise(&self.0[*r]))?;
-        Some((*round, InferredType::Unknown))
+        let &(name, round) = asked.iter().rev().find(|(_, r)| self.0[*r].takes(args, whole, order))?;
+        Some((round, InferredType::pending(name)))
     }
 
     /// `args`, which none of `asked` takes in, as a round call of its own
-    /// walks for them: anything in a place that holds more than the last one
-    /// counted alike was solved for, and did so once before. The first time,
+    /// walks for them, and whether they are the whole of what it passes.
+    ///
+    /// How many places a recursion counts has no end (`f(@_, 1)`), so the
+    /// first call that counts them otherwise than one asked before asks for a
+    /// call that passes anything, which takes in every one after it.
+    ///
+    /// One that counts them alike asks for anything in a place that holds
+    /// more than the last one counted alike was solved for, and did so once before. The first time,
     /// that one may have met too few of the calls. Again, and the place may
     /// hold what the last one answered (`{@_}` handed on), so there is no end
     /// of what it is asked for next. A place grows once and is anything the
     /// next time, so a callee has at most twice as many round calls as places,
-    /// and one.
-    fn widened(&self, asked: &[(u32, usize)], mut args: super::reducers::PassedArgs, whole: bool, order: &dyn crate::model::file_analysis::TypeOrder) -> super::reducers::PassedArgs {
+    /// one, and the one that passes anything.
+    fn widened(&self, asked: &[(u32, usize)], mut args: super::reducers::PassedArgs, whole: bool, order: &dyn crate::model::file_analysis::TypeOrder) -> (super::reducers::PassedArgs, bool) {
+        let counts_otherwise = |r: &RoundCall| r.whole != whole || r.passed.len() != args.len();
+        if asked.iter().any(|(_, r)| counts_otherwise(&self.0[*r])) {
+            return (super::reducers::PassedArgs::default(), false);
+        }
         let alike: Vec<&super::reducers::PassedArgs> = asked.iter().map(|(_, r)| &self.0[*r]).filter(|r| r.lines_up(&args, whole)).map(|r| &r.passed).collect();
-        let Some(last) = alike.last() else { return args };
+        let Some(last) = alike.last() else { return (args, whole) };
         for (i, a) in args.iter_mut().enumerate() {
             let grew = || alike.windows(2).any(|w| !is_no_wider(&w[1][i], &w[0][i], order));
             if matches!(last[i], InferredType::Unknown) || (!is_no_wider(a, &last[i], order) && grew()) {
                 *a = InferredType::Unknown;
             }
         }
-        args
+        (args, whole)
     }
 }
 
@@ -11849,11 +11861,20 @@ impl RoundCall {
         lines_up(&self.passed, self.whole, args, whole)
     }
 
+    /// Whether it was asked for a call that passes anything.
+    fn passes_anything(&self) -> bool {
+        !self.whole && self.passed.is_empty()
+    }
+
     /// Take in a call that passes `args`, if it passes them in the same
-    /// places and the system the unknowns are of is still to be solved, or
-    /// was solved for as much; whether it did.
+    /// places (any do where it was asked for a call that passes anything) and
+    /// the system the unknowns are of is still to be solved, or was solved for
+    /// as much; whether it did.
     fn takes(&mut self, args: &super::reducers::PassedArgs, whole: bool, order: &dyn crate::model::file_analysis::TypeOrder) -> bool {
         use super::solver::engine as eng;
+        if self.passes_anything() {
+            return true;
+        }
         if !self.lines_up(args, whole) {
             return false;
         }
