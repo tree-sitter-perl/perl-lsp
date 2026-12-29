@@ -149,6 +149,30 @@ sub any { my ($b) = @_; $b->isa('Base') or die; $b->show(9) }
     );
 }
 
+/// An object that may be of a class below is held to the method where every
+/// class below answers with that one.
+#[test]
+fn a_method_no_child_replaces_is_held_against_on_any_object() {
+    let src = r#"package Base;
+sub new { my $c = shift; return bless {}, $c }
+sub kept { my ($self, $h) = @_; return $h->{x} }
+sub replaced { my ($self, $h) = @_; return $h->{x} }
+sub run { my ($self) = @_; $self->kept(1); $self->replaced(2); $self->hand(3); $self->give(4) }
+sub hand { my ($self, $h) = @_; return $self->kept($h) }
+sub give { my ($self, $h) = @_; return $self->replaced($h) }
+package Kid; our @ISA = ('Base');
+sub replaced { my ($self, $h) = @_; $self->SUPER::replaced(5); return 1 }
+"#;
+    assert_eq!(
+        broken(src),
+        [
+            "4: 1: argument 1 is Numeric, but 'kept' uses it as a hash reference; this dies at runtime",
+            "4: 3: argument 1 is Numeric, but 'hand' hands it on to 'kept', which uses it as a hash reference; this dies at runtime",
+            "8: 5: argument 1 is Numeric, but 'SUPER::replaced' uses it as a hash reference; this dies at runtime",
+        ]
+    );
+}
+
 /// `around` runs in the method's place, and may pass it something else.
 #[test]
 fn a_wrapped_method_is_not_held_against() {
@@ -194,6 +218,87 @@ fn a_saved_change_to_what_a_sub_needs_is_read() {
     assert_eq!(broken_in(src, &idx), ["2: []: argument 1 is Sequence<>, but 'Near::pass' hands it on to 'take', which uses it as a hash reference; this dies at runtime"]);
     save("Far", "package Far;\nsub take { my ($x) = @_; return $x->[0] }\n1;\n");
     assert_eq!(broken_in(src, &idx), Vec::<String>::new());
+}
+
+/// The sub an argument is handed on to may be a method of a value the body
+/// makes, of the object it was found on, or of another argument.
+#[test]
+fn an_argument_is_followed_through_a_method_of_a_value() {
+    let src = r#"package Far;
+sub new { return bless {}, shift }
+sub get { my ($self, $h) = @_; return $h->{x} }
+package Near;
+sub new { return bless { far => Far->new }, shift }
+sub get { my ($self, $l) = @_; return $l->[0] }
+sub made { my ($self, $v) = @_; my $f = Far->new; return $f->get($v) }
+sub held { my ($self, $v) = @_; return $self->get($v) }
+sub handed { my ($o, $v) = @_; return $o->get($v) }
+sub twice { my ($v, $o) = @_; return handed($o, $v) }
+package main;
+Near->new->made([]);
+Near->new->held({});
+Near::handed(Far->new, []);
+Near::handed(Near->new, []);
+Near::twice({}, Near->new);
+Near::twice({}, Far->new);
+"#;
+    assert_eq!(
+        broken(src),
+        [
+            "11: []: argument 1 is Sequence<>, but 'made' hands it on to 'get', which uses it as a hash reference; this dies at runtime",
+            "12: {}: argument 1 is HashRef, but 'held' hands it on to 'get', which uses it as an array reference; this dies at runtime",
+            "13: []: argument 2 is Sequence<>, but 'Near::handed' hands it on to 'get', which uses it as a hash reference; this dies at runtime",
+            "15: {}: argument 1 is HashRef, but 'Near::twice' hands it on to 'handed', which uses it as an array reference; this dies at runtime",
+        ]
+    );
+}
+
+/// A value of another file is typed off what that file stored: its whole
+/// analysis is read once, for the row, and by nobody after.
+#[test]
+fn a_method_of_another_files_value_is_followed_off_its_rows() {
+    let rows = std::sync::Arc::default();
+    let check = || {
+        let idx = ModuleIndex::keeping_rows_for_test(std::sync::Arc::clone(&rows));
+        for (name, src) in [
+            ("Far", "package Far;\nsub new { return bless {}, shift }\nsub get { my ($self, $h) = @_; return $h->{x} }\n1;\n"),
+            ("Near", "package Near;\nuse Far;\nsub make { return Far->new }\nsub show { my ($v) = @_; my $f = make(); return $f->get($v) }\n1;\n"),
+        ] {
+            idx.insert_cache(name, Some(cached_under(name, src)));
+        }
+        broken_in("use strict;\nuse Near;\nNear::show([]);\nNear::show({});\n", &idx)
+    };
+    let want = vec!["2: []: argument 1 is Sequence<>, but 'Near::show' hands it on to 'get', which uses it as a hash reference; this dies at runtime".to_string()];
+    let counted = || crate::util::ghost_stats::counted("needs.receiver_solved", check);
+    assert_eq!(counted(), (want.clone(), 1));
+    assert_eq!(counted(), (want, 0));
+}
+
+/// An open file is checked again after a save elsewhere only where one of its
+/// calls is then held to something else, two files away included.
+#[test]
+fn only_a_need_the_file_reads_calls_for_another_check() {
+    let idx = ModuleIndex::new_for_test();
+    let save = |name: &str, src: &str| {
+        idx.register_workspace_resident(std::path::PathBuf::from(format!("/fake/{name}.pm")), std::sync::Arc::new(parse_analysis(src)))
+    };
+    let far = |take: &str, other: &str| format!("package Far;\nsub take {{ my ($x) = @_; {take} }}\nsub _other {{ my ($x) = @_; {other} }}\n1;\n");
+    save("Far", &far("return $x->{a}", "return $x->{a}"));
+    save("Near", "package Near;\nsub pass { my ($x) = @_; return Far::take($x) }\n1;\n");
+    let mut open = parse_analysis("use strict;\nuse Near;\nNear::pass([]);\n");
+    open.set_origin(Some(std::path::Path::new("/fake/open.pl")));
+    let path = crate::util::canonical_path::CanonicalPath::resolve(std::path::Path::new("/fake/open.pl"));
+    idx.mark_doc_open(path.as_path());
+    let on = DiagnosticOptions { argument_breaks_sub: true, ..Default::default() };
+    assert!(idx.needs_moved(&path, &open), "not checked yet");
+    assert_eq!(collect_diagnostics(&open, &idx, on).len(), 1);
+
+    assert!(save("Far", &far("return $x->{a}", "return $x->[0]")).dirty.may_move_needs());
+    assert!(!idx.needs_moved(&path, &open), "`_other` is not what it calls");
+    save("Far", &far("my $y = 1; return $x->{b}", "return $x->[0]"));
+    assert!(!idx.needs_moved(&path, &open), "`take` still needs a hash");
+    save("Far", &far("return $x->[0]", "return $x->[0]"));
+    assert!(idx.needs_moved(&path, &open), "`take` needs an array now");
 }
 
 /// A chain of subs costs one visit to each, whoever is called.

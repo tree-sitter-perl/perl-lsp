@@ -37,6 +37,17 @@ pub enum CalleeAt {
     Installed { names_at: Option<u32> },
 }
 
+impl CalleeAt {
+    /// Whether both are the one body.
+    pub(super) fn is_where(&self, other: &CalleeAt) -> bool {
+        match (self, other) {
+            (CalleeAt::Here(a), CalleeAt::Here(b)) => a == b,
+            (CalleeAt::There(a), CalleeAt::There(b)) => a.module.path == b.module.path && a.decl_span == b.decl_span,
+            _ => false,
+        }
+    }
+}
+
 impl Callee {
     /// The callee's parameters as its own file reads them
     /// (`FileAnalysis::params_of`): a call binds a guessed invocant past

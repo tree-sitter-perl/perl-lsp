@@ -1,7 +1,7 @@
 //! `ReducerRegistry`: registration order, the recursive edge-chasing
 //! query (`query_rec`), and its cycle-guard/memo state.
 
-use crate::model::file_analysis::{Acquire, DispatchTarget, SymbolTable};
+use crate::model::file_analysis::{Acquire, DispatchTarget, FileAnalysis, SymbolTable};
 use crate::model::file_analysis::ObjectOf;
 use crate::solver::shared::NodeMark;
 use super::solver::listed::{Calls, Listed};
@@ -253,6 +253,11 @@ impl<'a> ClassLadder<'a> {
             },
             _ => return None,
         })
+    }
+
+    /// The ladder of a value written at one place, which no class answers for.
+    fn of_a_value() -> ClassLadder<'static> {
+        ClassLadder { owner: "", rows_member: None, callable: None, cross_file: false, rekey: None, untyped_settles: true, site: "written", fetch_tag: "mocsite.written" }
     }
 
     /// The arity a rung is asked under: the caller's, handed down, when the
@@ -5400,7 +5405,58 @@ impl ReducerRegistry {
         Some((v, std::sync::Arc::new(effect)))
     }
 
+    /// The value the file `cached` holds writes at `at`, read off its stored
+    /// row for it: the file itself is read the first time alone, or where no
+    /// row can say it. `ctx` is the file's own, with the asker's index.
+    pub fn written_in(&self, cached: &std::sync::Arc<crate::model::file_analysis::CachedModule>, at: crate::model::file_analysis::Span, ctx: &BagContext, reads: Reads) -> ReducedValue {
+        let Some(idx) = ctx.index.lookup() else { return ReducedValue::None };
+        let ladder = ClassLadder::of_a_value();
+        let att = WitnessAttachment::Expr(at);
+        let whole = |full: &FileAnalysis| self.query_reading(&full.witnesses, &ReducerQuery::new(&att, Some(&full.bag_context(Some(idx)))), reads);
+        let Some(stamp) = cached.analysis.equations_stamp() else { return whole(&idx.bag_present(cached)) };
+        let key = stored::written_at(at);
+        let row = match idx.reserve_stored_row(&cached.path, stamp, &key) {
+            true => {
+                crate::util::ghost_stats::count("needs.receiver_solved");
+                let full = idx.bag_present(cached);
+                let ctx = full.bag_context(None);
+                let row = self.residual_row(&full.witnesses, &ctx, &ReducerQuery::new(&att, Some(&ctx)), &ladder);
+                idx.record_stored_row(&cached.path, stamp, &key, row.clone());
+                Some(std::sync::Arc::new(row))
+            }
+            false => idx.stored_row(&cached.path, stamp, &key),
+        };
+        let q = ReducerQuery::new(&att, Some(ctx));
+        let bag = WitnessBag::of_rows(&cached.path, stamp);
+        let answered = row.and_then(|row| {
+            let mut held = true;
+            let (v, _) = self.query_effect_by(&bag, &q, reads, |state| {
+                let v = self.answer_stored(&bag, &q, &ladder, state, &row, None, CallArgs::default());
+                held = v.is_some();
+                std::sync::Arc::new(v.unwrap_or(ReducedValue::None))
+            });
+            held.then_some(v)
+        });
+        match answered {
+            Some(ReducedValue::Type(t)) => ReducedValue::Type(t.for_reader(class_order(&q))),
+            Some(v) => v,
+            None => {
+                crate::util::ghost_stats::count("needs.receiver_read_back");
+                whole(&idx.bag_present(cached))
+            }
+        }
+    }
+
     fn query_effect(&self, bag: &WitnessBag, q: &ReducerQuery, reads: Reads) -> (ReducedValue, ChaseTrace) {
+        self.query_effect_by(bag, q, reads, |state| match bag.part_named(q.attachment, &reads.part()) {
+            part @ Part::Under(_) => self.query_rec(bag, &q.whole().for_part(part), state),
+            Part::Whole | Part::Identity => self.query_rec(bag, q, state),
+        })
+    }
+
+    /// A query from outside the chase: what `ask` answers, told to a reader of
+    /// `reads`.
+    fn query_effect_by(&self, bag: &WitnessBag, q: &ReducerQuery, reads: Reads, ask: impl FnOnce(&mut QueryState) -> std::sync::Arc<ReducedValue>) -> (ReducedValue, ChaseTrace) {
         // A query with no scope open answers through one of its own, so a
         // slot read resolves the bucket's owners by the same index a scoped
         // query does: an index-free answer does not depend on where it is asked.
@@ -5431,10 +5487,7 @@ impl ReducerRegistry {
         }
         // Sole boundary where an owned `ReducedValue` is required; the
         // internal recursion threads `Arc` to avoid deep clones per hop.
-        let answered = match bag.part_named(q.attachment, &reads.part()) {
-            part @ Part::Under(_) => self.query_rec(bag, &q.whole().for_part(part), &mut state),
-            Part::Whole | Part::Identity => self.query_rec(bag, q, &mut state),
-        };
+        let answered = ask(&mut state);
         // The right sides forced below are other questions, asked in what
         // this one left of the budget: one cut there is asked again on a
         // lane of its own, never filed as if it had had the whole budget.
@@ -13804,6 +13857,11 @@ mod stored {
             arity: if callable { q.arity_hint() } else { super::ArgCount::NoCall },
             demand: if callable { q.keyed().demand } else { None },
         })
+    }
+
+    /// The row of what is written at `at`: asked by nobody's call.
+    pub(super) fn written_at(at: crate::model::file_analysis::Span) -> StoredKey {
+        StoredKey { key: ConclusionKey::Written(at), receiver: false, nargs: 0, passed_as: Vec::new(), arity: super::ArgCount::NoCall, demand: None }
     }
 
     /// The rows of a bag the index holds no copy of, for the memo scope: an

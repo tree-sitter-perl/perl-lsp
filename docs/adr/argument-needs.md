@@ -17,13 +17,17 @@ use on the value the call passed. That leaves out:
   never run;
 - a variable written since it was bound, one handed to a call that may write
   it, and a `$_[0]` read after something moved `@_` along;
-- a parameter with a default, which the call may leave out;
+- a parameter whose default may replace what the call passed (`$h //= {}`,
+  `shift || {}`); one that only fills in for a missing argument (`$h = {}`)
+  keeps its need;
 - the receiver of a method (`$self`, `$class`): the object the method was found
   on is one it was written for.
 
-There are three kinds: used as a reference (`ArgumentUse::Reference`, with what
-the use makes of an undef and of a string under the hints in force there), a
-method called on it, and handed on to another call as its argument `to`.
+A body uses an argument itself (`SubNeeds::uses`) as a reference
+(`ArgumentUse::Reference`, with what the use makes of an undef and of a string
+under the hints in force there) or by calling a method on it. Or it hands
+arguments on to another call (`SubNeeds::hands`), one entry per call, with
+where each of its own arguments lands among the callee's.
 
 `FileAnalysis::sub_needs` holds one row per body that needs anything. The row
 names the body by where it starts, which is how a callee finds it
@@ -43,19 +47,39 @@ as the exports do. They hold no type and conclude nothing about a call.
 call's name with the package it is written in, or a class and a method.
 Finding the sub is left to the reader, with the index.
 
-A method on a value (`$ua->get($url)`) is not followed. Which `get` that is
-takes the type of `$ua`, and typing it takes the whole file. Over nine
-codebases that is 60 of 4,024 links, and the same warnings (2026-12-29).
+A method on a value names the value (`HandedTo::OnArgument`,
+`HandedTo::OnValue`), and there are three:
 
-## Other files are told
+- *the object the method was found on* (`$self->show($h)`). The caller knows its
+  class, so the body is solved once per class it is run on, and only where it
+  makes such a call.
+- *another argument* (`sub f { my ($o, $h) = @_; $o->show($h) }`). Which `show`
+  that is differs from call to call, so the body's answer holds the question:
+  "`$h`, as the first argument of `show` on argument 1". It travels to callers
+  like a use does, and the call that passes an object of a known class answers
+  it. The call's arguments travel together, so `f($a, $b)` and `f($b, $a)` in
+  one body stay two questions.
+- *a value the file makes* (`my $ua = Agent->new; $ua->get($url)`). Its type is
+  a row of the file's stored equations, `ConclusionKey::Written` for the place
+  it is written at, like the row of a sub's return. It is solved once, when
+  first asked, and kept with the others (`stored-equations.md`); the reader
+  puts its own index in. The file is not read back.
 
-The rows are part of the file's `Surface`, without their places: a caller's
-check reads them, so a saved change to them checks the caller again, and an
-edit that only moves lines does not. A private sub's rows count too, since a
-visible one may hand its argument on to it. So a change to what `_helper` needs
-checks the file's readers again though none of them may call it. Storing each
-visible sub's needs with the calls inside the file already followed would avoid
-that, for more work in every build.
+A body keeps at most 32 questions about other arguments: subs that pass their
+arguments round in another order make one per order. Past that a warning is
+missed, never made up.
+
+## Another file is saved
+
+The rows are not part of the file's `Surface`. What a caller depends on is not a
+row but what the rows it reaches add up to, and a rename of `$h` or a new
+`_helper` moves rows without moving that.
+
+So the reader compares answers. A check of an open file leaves one number: what
+each of its calls was held to (`needs_read`). When another file is saved, each
+open file not already due for a check works its number out again, and is
+checked if it differs (`ModuleIndex::needs_moved`). That solves the bodies its
+calls reach and types none of its arguments.
 
 ## Checking a call
 
@@ -64,11 +88,16 @@ warns on an argument every value of which dies on some use the sub makes of it
 (`index/sub_needs.rs`). It says nothing of:
 
 - an open value, one with an arm the use takes, or one no type is known of;
-- a method on anything but an object of exactly one class (`Foo->new`, `Foo`),
-  as a class below may answer with its own;
+- a method on an object that may be of a class below, where some class below
+  answers with another method (`FileAnalysis::method_run`): `$self->show(5)` is
+  held to `show` only while no class the index holds replaces or wraps it.
+  With 500 calls of Foswiki broken on purpose, this caught 49 where exact
+  classes alone caught 32, and it added no warning to seven codebases as
+  written (2026-12-29);
 - a sub that a wrapper (`around`) runs in the place of, which may pass on
   something else;
-- an argument written after a list, whose place is not known;
+- an argument written after a list, or after a call that may give more values
+  than one or none, whose place is not known;
 - a method called on a string, which may name a class, or on a hash known only
   by its reads, which may be an object.
 

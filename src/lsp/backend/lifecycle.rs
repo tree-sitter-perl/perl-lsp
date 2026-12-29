@@ -488,21 +488,22 @@ impl DiagCtx {
     /// its own task: the first ask after a change builds the load graph, and
     /// the message pipeline must not wait for that.
     pub(super) fn republish_dirty(&self, dirty: crate::index::module_index::Stale) {
-        if dirty.is_empty() {
+        let checks_needs = self.options.lock().unwrap().argument_breaks_sub && dirty.may_move_needs();
+        if dirty.is_empty() && !checks_needs {
             return;
         }
         let ctx = self.clone();
         tokio::spawn(async move {
-            let mut open: Vec<(Url, crate::util::canonical_path::CanonicalPath)> = Vec::new();
+            let mut open: Vec<(Url, crate::util::canonical_path::CanonicalPath, Arc<crate::model::file_analysis::FileAnalysis>)> = Vec::new();
             ctx.open_docs.for_each_open(|u, doc| {
                 if u.to_file_path().is_ok() {
-                    open.push((u.clone(), doc.canonical_path.clone()));
+                    open.push((u.clone(), doc.canonical_path.clone(), Arc::clone(&doc.analysis)));
                 }
             });
             // Outside the walk over the open files, which holds their locks.
             let stale = ctx.module_index.read(move |index| {
-                open.retain(|(_, path)| index.is_stale(path, &dirty));
-                open.into_iter().map(|(uri, _)| uri).collect()
+                open.retain(|(_, path, fa)| index.is_stale(path, &dirty) || checks_needs && index.needs_moved(path, fa));
+                open.into_iter().map(|(uri, ..)| uri).collect()
             });
             ctx.refresh(stale.await.unwrap_or_default());
         });

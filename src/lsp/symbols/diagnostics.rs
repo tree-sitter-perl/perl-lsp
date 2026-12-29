@@ -653,7 +653,9 @@ fn collect_diagnostics_once(
     }
 
     if options.argument_breaks_sub {
-        for b in crate::index::sub_needs::broken_needs(analysis, module_index, &scoped) {
+        let (broken, read) = crate::index::sub_needs::broken_needs(analysis, module_index, &scoped);
+        module_index.note_needs_read(analysis, read);
+        for b in broken {
             diagnostics.push(render_broken_need(analysis, b));
         }
     }

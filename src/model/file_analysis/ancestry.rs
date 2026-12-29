@@ -473,7 +473,7 @@ impl FileAnalysis {
 
     /// Every transitive descendant of `class` over PROVEN inheritance edges
     /// only (`GraphView`'s `INHERITS_INV` walk), `class` left out.
-    fn descendants(&self, class: &str, module_index: Option<&dyn CrossFileLookup>) -> Vec<String> {
+    pub(super) fn descendants(&self, class: &str, module_index: Option<&dyn CrossFileLookup>) -> Vec<String> {
         use crate::model::graph::{EdgeKindMask, GraphView, Node, WalkControl};
         let mut descendants = Vec::new();
         GraphView::new(self, module_index).walk(Node::Class(class.to_string()), EdgeKindMask::INHERITS_INV, &mut |n| {
