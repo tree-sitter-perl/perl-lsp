@@ -9,9 +9,9 @@ crate / VS Code extension versions.
 The headline is types that follow the value. Put an object in a list,
 pass it through a call or store it in another object, and it comes out
 the other side with its type. Underneath is a new type engine, which
-works out concrete types for a lot more of your code. The editor still
-answers in milliseconds; a full check of a project takes longer than it
-did (see Performance).
+works out concrete types for a lot more of your code. Hover and go to
+definition still answer in milliseconds; completion and a full check of
+a project take longer than they did (see Performance).
 
 ### Docs and demo
 
@@ -172,10 +172,11 @@ did (see Performance).
 
 ### Performance
 
-- **The editor still answers in milliseconds.** In Mojolicious and
-  Bugzilla, a typical hover takes [GAP: 4 ms], go to definition [GAP: 1
-  ms] and completion [GAP: 1 to 3 ms]. The slowest completion took [GAP:
-  a quarter of a second].
+- **Hover and go to definition still take about a millisecond** in
+  Mojolicious and Bugzilla. Completion is slower than it was: it
+  typically takes 21 to 169 ms, up from 2 to 49. The slowest one took
+  1.8 seconds, the first time Bugzilla was opened. On the next start,
+  the slowest took 0.4 seconds.
 - **A full check of a big project takes seconds, and more of them than
   before.** That's `perl-lsp --check` on a laptop:
 
@@ -188,8 +189,8 @@ did (see Performance).
   | Znuny | 3,096 | 11.4 s | 25.2 s | 2.7 s | 9.9 s |
 
 - **It uses more memory.** With Mojolicious open, the server peaks at
-  [GAP: 484 MB] (0.10.0: 143 MB), and with Bugzilla at [GAP: 1 GB]
-  (0.10.0: 202 MB).
+  790 MB (0.10.0: 326 MB), and with Bugzilla at 1.7 GB (0.10.0:
+  639 MB). That's on a first start; the next one peaks lower.
 - **Fixed: methods that call each other in a circle, passing an argument
   along, could take very long to check.** A test file with 24 of them
   went from 21 seconds to 2.5. (#1228, #1238)
