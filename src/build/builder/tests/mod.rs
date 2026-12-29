@@ -62,6 +62,7 @@ mod args_front_tests;
 mod comes_round_tests;
 mod arity_guards_tests;
 mod length_tests;
+mod lookup_tests;
 mod text_tests;
 
 #[path = "../narrowing_tests.rs"]

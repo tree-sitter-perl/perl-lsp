@@ -1,6 +1,7 @@
 //! Expression witness emission: literal typing, `expr_payload`,
 //! `emit_expr_witness`, return/branch-arm witnesses, operator typing.
 
+use crate::solver::graph::LookupBy;
 use super::demand::Way;
 use super::*;
 use crate::cst::KnownText;
@@ -222,6 +223,34 @@ impl<'a> Builder<'a> {
         hint_in(&self.scopes, self.scope_of(base), base.start_position(), LexicalHint::SymbolicRefs)
     }
 
+    /// An element read by a key the source does not write out: the container
+    /// (`named` by the element itself, `$h{$k}`, or what the reference before
+    /// the arrow holds) at the key's value.
+    #[inline(never)]
+    fn lookup_payload(&mut self, node: Node<'a>, named: Option<Node<'a>>, key: Node<'a>, by: LookupBy) -> Option<crate::model::witnesses::WitnessPayload> {
+        use crate::model::witnesses::{Composite, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        let of = match named {
+            Some(container) => {
+                let name = crate::cst::canonical_container_name(self.syntax, container, self.source)?;
+                let scope = self.scope_stack.last().copied().unwrap_or_else(|| self.scope_of(node));
+                let span = node_to_span(container);
+                let read = WitnessAttachment::Expr(span);
+                if !self.has_expression_witness(span) {
+                    self.push_witness(Witness {
+                        attachment: read.clone(),
+                        source: WitnessSource::Builder("expression".into()),
+                        payload: WitnessPayload::Edge(WitnessAttachment::Variable { name, scope }),
+                        span,
+                    });
+                }
+                read
+            }
+            None => self.element_container(node.elements().next()?),
+        };
+        self.emit_expr_witness(key);
+        Some(WitnessPayload::Composite(Box::new(Composite::Lookup { of, key: WitnessAttachment::Expr(node_to_span(key)), by })))
+    }
+
     pub(super) fn expr_payload(&mut self, node: Node<'a>) -> Option<crate::model::witnesses::WitnessPayload> {
         use crate::model::witnesses::{RefIdx, WitnessAttachment, WitnessPayload};
         // What a reference is, named for the variable it was asked of (a
@@ -268,9 +297,10 @@ impl<'a> Builder<'a> {
             // base materializes to — including an imported literal's
             // structural type the build-time chain pass can't see.
             Kind::HashElementExpression => {
-                let (key, is_dynamic) = self.extract_key_text(node.field(Field::Key)?)?;
+                let key_node = node.field(Field::Key)?;
+                let (key, is_dynamic) = self.extract_key_text(key_node)?;
                 if is_dynamic {
-                    return None;
+                    return self.lookup_payload(node, node.field(Field::Hash), key_node, LookupBy::Key);
                 }
                 Some(WitnessPayload::Projected { base: self.subscripted(node)?, step: crate::model::witnesses::ProjectionStep::HashKey(key) })
             }
@@ -278,6 +308,10 @@ impl<'a> Builder<'a> {
             // `$_[N]` reads `@_`'s argument window as the shifts before it
             // left it.
             Kind::ArrayElementExpression => {
+                // TODO(lookup-by-index): an index in a variable (`$a[$i]`)
+                // reads nothing. Rule: a `LookupBy::Index` lookup, as a hash's
+                // key is; it waits on `Math::BigInt::objectify`, whose loop
+                // over `$a[$i]` then takes three times as long to answer.
                 let index = crate::cst::constant_index(node.field(Field::Index)?, self.source)?;
                 Some(WitnessPayload::Projected { base: self.subscripted(node)?, step: crate::model::witnesses::ProjectionStep::ArrayIndex(index) })
             }

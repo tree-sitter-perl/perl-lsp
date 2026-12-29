@@ -157,6 +157,20 @@ fn a_window_stands_on_the_latest_write_the_read_does_not_skip() {
     assert_eq!(stands(rows(0, 9)), (None, vec![10, 10]), "nothing before the latest is left to retire");
 }
 
+/// The topic is rebound by each `for` in a body, every binding a region to
+/// the body's end: a read stands on the latest, as it does among writes no
+/// region bounds.
+#[test]
+fn a_window_stands_on_the_latest_of_writes_that_are_all_regions() {
+    let mut bag = WitnessBag::new();
+    for row in 0..20 {
+        bag.push(witness(var(), WitnessPayload::Reset, at(row, 0), at(30, 0)));
+        bag.push(witness(var(), WitnessPayload::InferredType(BagType(InferredType::String)), at(row, 0), at(30, 0)));
+    }
+    let seen: Vec<usize> = bag.live_at(&var(), ReadPoint::position(at(10, 5))).unwrap().iter().map(|w| w.span.start.row).collect();
+    assert_eq!(seen, vec![0, 10, 10]);
+}
+
 /// Every write in a block holds to the block's end. A read in the block
 /// stands on the latest of them and is told of none before it; a read past
 /// the block is told once that the block ended.
