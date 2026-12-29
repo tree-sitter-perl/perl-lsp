@@ -412,7 +412,8 @@ const CYCLE_CHARGE_SLACK: u64 = 25;
 /// Every sub of `src` asked after every other, under a budget at every
 /// 47th unit of work up to the dearer one's whole cost. A budget may cut the
 /// question on one side alone only where it lies between what the two are
-/// charged, and those may be `slack` apart.
+/// charged, and those may be `slack` apart. One that finishes answers what it
+/// does with no budget.
 fn sweep_order(src: &str, package: &str, subs: &[&str], slack: u64) {
     let fa = analyze(src);
     let whole = |s: &str| ask_returns(&fa, package, s, Budgets::UNBOUNDED).2.work;
@@ -428,7 +429,16 @@ fn sweep_order(src: &str, package: &str, subs: &[&str], slack: u64) {
                     };
                     let _scope = FoldMemoScope::enter();
                     let _ = ask_returns(&fa, package, first, work(w));
-                    (w, alone, whole(target))
+                    // Under `w` a shared answer it cannot pay for is walked,
+                    // reading the shared answers beneath it, which charges
+                    // less than the answer does: the charge is the one it
+                    // finished on.
+                    let after = ask_returns(&fa, package, target, work(w));
+                    if after.1.cut {
+                        return (w, alone, whole(target));
+                    }
+                    assert_eq!(after.0, ask_returns(&fa, package, target, Budgets::UNBOUNDED).0, "{target} after {first}, finished on {w}");
+                    (w, alone, after.2.work)
                 })
                 .filter(|&(w, alone, after)| alone.abs_diff(after) > slack || !(alone.min(after)..alone.max(after)).contains(&w))
                 .collect();
