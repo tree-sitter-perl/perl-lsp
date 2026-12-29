@@ -402,6 +402,29 @@ impl Drop for SweepMemoGuard {
     }
 }
 
+/// A file whose open document closed, and what is left to do about it.
+#[must_use = "until it is reconciled, readers of the file keep what the buffer said"]
+pub struct ClosedDoc(crate::util::canonical_path::CanonicalPath);
+
+impl ClosedDoc {
+    /// Consumers flip back to reading the indexed DISK copy, so re-record it
+    /// (whole view: the resident copy may be stripped) and hand back whoever
+    /// that flip dirtied. `None` when no indexed copy exists (never indexed,
+    /// or deleted — the watcher's delete arm owns record removal): the
+    /// open-doc record stays as the last truth until a background write
+    /// corrects it. A document open again by now keeps its own record.
+    pub fn reconcile(self, index: &ModuleIndex) -> Option<SurfaceDirty> {
+        let ClosedDoc(canon) = self;
+        // Either tier's copy: a landed dependency is recorded like a project
+        // file, so an installed module opened and closed hands its record
+        // back to the disk state its row describes.
+        index.core.records.role_of(&canon)?;
+        let cm = index.core.all_files.get(&canon).map(|e| e.value().clone())?;
+        let whole = crate::model::file_analysis::CrossFileLookup::whole_present(index, &cm);
+        Some(index.record_and_dirty(&canon, &whole, SurfaceWrite::Background))
+    }
+}
+
 impl ModuleIndex {
     /// Land a resolved module as a dependency — a thin front over
     /// `IndexCore::land_providers`, the one spelling shared
@@ -637,6 +660,13 @@ impl ModuleIndex {
         SurfaceDirty { verdict, dirty }
     }
 
+    /// `record_and_dirty` for the open document at `path`: what its build
+    /// shows, worked out here if nothing asked before.
+    pub fn record_open_doc(&self, path: &std::path::Path, built: &crate::index::document::BuiltSurface) -> SurfaceDirty {
+        let (surface, answers) = built.read();
+        self.record_and_dirty_value(path, surface, || Some(answers), SurfaceWrite::OpenDoc)
+    }
+
     /// Project + record `fa`'s span-free surface for `path` — the
     /// freshness engine's write half. Call with a WHOLE analysis (the
     /// projection reads symbols + the bag). Returns the early-cutoff
@@ -728,23 +758,12 @@ impl ModuleIndex {
         self.core.open_doc_paths.insert(canon, super::index_core::OpenDocRecord { recorded: false, registered });
     }
 
-    /// didClose: release the record to background writers and reconcile —
-    /// consumers flip back to reading the indexed DISK copy, so re-record it
-    /// (whole view: the resident copy may be stripped) and hand back whoever
-    /// that flip dirtied. `None` when no indexed copy exists (never indexed,
-    /// or deleted — the watcher's delete arm owns record removal): the
-    /// open-doc record stays as the last truth until a background write
-    /// corrects it.
-    pub fn mark_doc_closed(&self, path: &std::path::Path) -> Option<SurfaceDirty> {
+    /// didClose: release the record to background writers. What is left to do
+    /// is `ClosedDoc::reconcile`, which reads the file and may take seconds.
+    pub fn mark_doc_closed(&self, path: &std::path::Path) -> ClosedDoc {
         let canon = crate::util::canonical_path::CanonicalPath::resolve(path);
         self.core.open_doc_paths.remove(canon.as_path());
-        // Either tier's copy: a landed dependency is recorded like a project
-        // file, so an installed module opened and closed hands its record
-        // back to the disk state its row describes.
-        self.core.records.role_of(&canon)?;
-        let cm = self.core.all_files.get(&canon).map(|e| e.value().clone())?;
-        let whole = crate::model::file_analysis::CrossFileLookup::whole_present(self, &cm);
-        Some(self.record_and_dirty(&canon, &whole, SurfaceWrite::Background))
+        ClosedDoc(canon)
     }
 
     /// Every registration bumps this — the enrichment key's freshness

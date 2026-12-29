@@ -12,11 +12,11 @@ impl Backend {
     /// following didChange behind it — and a save is the most frequent trigger
     /// this path has.
     pub(super) fn spawn_reindex_saved_perl(&self, path: PathBuf) {
-        let module_index = Arc::clone(&self.module_index);
+        let module_index = self.module_index.clone();
         let ctx = self.diag.clone();
         tokio::spawn(async move {
             let dirty = Self::reindex_perl_blocking(
-                module_index,
+                &module_index,
                 vec![(path, FileChangeType::CHANGED)],
             )
             .await;
@@ -32,7 +32,7 @@ impl Backend {
         perl_changes: Vec<(PathBuf, FileChangeType)>,
     ) {
         let dirty = Self::reindex_perl_blocking(
-            Arc::clone(&self.module_index),
+            &self.module_index,
             perl_changes,
         )
         .await;
@@ -51,15 +51,14 @@ impl Backend {
     /// session. The pack languages were given this (`schedule_pack_invalidate`,
     /// the H1 fix); Perl was not. `e2e/saved_dep_edit.lua` is the guard.
     ///
-    /// Over Arcs only, so the spawned caller can move it into a task.
     async fn reindex_perl_blocking(
-        module_index: Arc<ModuleIndex>,
+        module_index: &IndexHandle,
         perl_changes: Vec<(PathBuf, FileChangeType)>,
     ) -> crate::index::module_index::Stale {
         if perl_changes.is_empty() {
             return Default::default();
         }
-        tokio::task::spawn_blocking(move || {
+        module_index.read(move |module_index| {
             // Externally changed deps break their consumers' enrichment too
             // — collect the dirty closure while the records are in hand and
             // hand it back for the open-doc republish below.
@@ -136,9 +135,6 @@ impl Backend {
         .await
         .unwrap_or_default()
     }
-    pub(super) fn diagnostic_options(&self) -> symbols::DiagnosticOptions {
-        *self.diag_options.lock().unwrap()
-    }
 
     /// The configured method-override fan-out scope for references + rename.
     pub(super) fn override_scope(&self) -> crate::index::resolve::OverrideScope {
@@ -156,7 +152,6 @@ impl Backend {
             return; // already indexed (or in flight)
         }
         let client = self.client.clone();
-        let module_index = Arc::clone(&self.module_index);
         let root = self.module_index.workspace_root();
         // Server-initiated progress requires the client capability; a client
         // that never advertised it may also never ANSWER the create request —
@@ -178,7 +173,7 @@ impl Backend {
         if let Some(ref inv) = pack_invalidator {
             inv.begin_bulk_index();
         }
-        tokio::task::spawn_blocking(move || {
+        self.module_index.read(move |module_index| {
             // Announces completion (or the no-root early-out) to bounded waiters
             // on Drop — every exit path of this closure, panic included.
             let _done = IndexDoneGuard { ready: index_ready };
@@ -319,7 +314,7 @@ impl Backend {
                     walk_done.as_ref().map(|c| c as &(dyn Fn() + Sync));
                 crate::index::module_resolver::index_workspace_with_index(
                     &root_path,
-                    &module_index,
+                    module_index,
                     cb_ref,
                     walk_done_ref,
                 )
@@ -328,7 +323,7 @@ impl Backend {
                     crate::build::language_driver::LanguageRegistry::served(),
                     &root_path,
                     Some(root.cache_key()),
-                    &module_index,
+                    module_index,
                     cb_ref,
                     bag_cache_bytes,
                 )
@@ -373,7 +368,7 @@ impl Backend {
             // (its own lock + H9-1 generation guard; open docs are covered by
             // `heal_open_docs` below, so no per-path refresh set is needed).
             if let Some(inv) = pack_invalidator {
-                inv.finish_bulk_index(Some(root.cache_key()), &module_index);
+                inv.finish_bulk_index(Some(root.cache_key()), module_index);
             }
             // Heal the cold-open degraded window: the index has now LANDED
             // (the latch marked KICKOFF; this is the completion signal).
