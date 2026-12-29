@@ -4,8 +4,8 @@
 use super::*;
 use super::visit_calls::Assigned;
 use crate::cst::LiteralShape;
-use crate::model::file_analysis::{EntryGives, FileLoad, StringPattern};
-use crate::model::witnesses::{ListEntry, ScalarReads, WitnessAttachment, WitnessPayload};
+use crate::model::file_analysis::{Binding, EntryGives, FileLoad, Place, StringPattern};
+use crate::model::witnesses::{JoinRole, ListEntry, ScalarReads, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
 
 impl<'a> Builder<'a> {
     pub(super) fn visit_use(&mut self, node: Node<'a>) {
@@ -684,7 +684,7 @@ impl<'a> Builder<'a> {
         if let Some((n, name_node)) = name {
             self.write_constant(&n, list, Some(pair_values));
             let sub = self.register_constant_symbol(&n, node_to_span(name_node));
-            self.return_constant_value(sub, entries, node_to_span(list));
+            self.return_constant_value(sub, &n, entries, node_to_span(list));
         }
     }
 
@@ -729,7 +729,7 @@ impl<'a> Builder<'a> {
         for (name, span, values, returns) in decls {
             let sub = self.register_constant_symbol(&name, span);
             if let Some(value) = returns {
-                self.return_constant_value(sub, vec![value], span);
+                self.return_constant_value(sub, &name, vec![value], span);
             }
             self.write_constant(&name, hash, Some(values));
         }
@@ -817,7 +817,30 @@ impl<'a> Builder<'a> {
     /// written `return`. Several values come back as their count where one
     /// is asked for; one that is itself a list (`=> @names`) may hold one
     /// value or many, and then nothing says which it gives.
-    fn return_constant_value(&mut self, sub: SymbolId, entries: Vec<ListEntry>, span: Span) {
+    ///
+    /// Each value was made once, and every caller is handed that one: whoever
+    /// calls the constant may write to the hash or list it refers to
+    /// (`use constant cache => {}; cache->{x} = 1`), so it reads as a place
+    /// whose writes are not all in sight.
+    fn return_constant_value(&mut self, sub: SymbolId, name: &str, mut entries: Vec<ListEntry>, span: Span) {
+        let package = self.current_package.clone().unwrap_or_else(|| "main".to_string());
+        let place = Place::variable(Binding::Package(package, name.to_string()));
+        for entry in &mut entries {
+            let WitnessAttachment::Expr(of) = entry.value else { continue };
+            // A list the constant copied: what it was copied from may change,
+            // the constant's own does not.
+            if entry.gives == EntryGives::List {
+                continue;
+            }
+            let held = WitnessAttachment::Join { place: Box::new(place.clone()), of, role: JoinRole::WritesOpen };
+            let value = std::mem::replace(&mut entry.value, held.clone());
+            self.push_witness(Witness {
+                attachment: held,
+                source: WitnessSource::Builder("constant_value".into()),
+                payload: WitnessPayload::Edge(value),
+                span: of,
+            });
+        }
         let (value, reads) = match entries.as_slice() {
             [] => return self.push_return_undef_arm(sub, span, crate::model::witnesses::tags::UndefArm::EmptyList, ArmRuns::always()),
             [ListEntry { value, gives: EntryGives::One | EntryGives::Call | EntryGives::OneIfReached }] => {
