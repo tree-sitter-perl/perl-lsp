@@ -3502,6 +3502,74 @@ fn a_write_after_a_test_ends_what_it_proved() {
     assert_eq!(read("if ($x instanceof Foo && ($y = 1)) { $x->run(); }", "x"), class("Foo"));
 }
 
+/// A test in a chain holds over every operand still tried where it went its
+/// way, up to a write; two tests of one variable that each state a type both
+/// stand. Where one operand of several may have gone the other way, none is known.
+#[cfg(feature = "php")]
+#[test]
+fn a_test_holds_over_the_rest_of_its_condition() {
+    let read = |cond: &str| {
+        let src = format!("<?php\nclass Foo {{}}\nclass Bar {{}}\nfunction f($x, $y) {{\n    if ({cond}) {{ g(); }}\n}}\n");
+        php(&src).inferred_type_via_bag("x", at(&src, "$x->run", 0))
+    };
+    let class = |c: &str| Some(InferredType::ClassName(c.into()));
+    let shown = |cond: &str| read(cond).as_ref().map(crate::model::file_analysis::format_inferred_type).unwrap_or_default();
+    assert_eq!(read("$x instanceof Foo && r() && r() && $x->run()"), class("Foo"));
+    assert_eq!(read("!($x instanceof Foo) || r() || r() || $x->run()"), class("Foo"));
+    assert_eq!(read("!(!($x instanceof Foo) || r()) && r() && $x->run()"), class("Foo"), "one chain through the `!`");
+    assert_eq!(read("$x instanceof Foo && !(r() || $x->run())"), class("Foo"));
+    assert_eq!(read("$x instanceof Foo && $x instanceof Foo && $x->run()"), class("Foo"));
+    assert_eq!(shown("$x instanceof Foo && $x instanceof Bar && r() && $x->run()"), "Bar|Foo");
+    assert_eq!(shown("$x instanceof Foo && $x instanceof Bar && r() && $x instanceof Baz && $x->run()"), "Bar|Baz|Foo");
+    assert_eq!(read("$x instanceof Foo && ($x = r()) && $x instanceof Bar && $x->run()"), class("Bar"));
+    assert_eq!(read("$x instanceof Foo && ($x = new Bar()) && r() && $x->run()"), Some(InferredType::ClassName(ObjectOf::exactly("Bar"))));
+    assert_eq!(read("($x instanceof Foo && r()) || r() || $x->run()"), None, "either operand may have failed");
+    assert_eq!(read("($x instanceof Foo || r()) && r() && $x->run()"), None, "either operand may have held");
+}
+
+/// What a test proves is stated once over the operands after it, and once
+/// over the body, however many operands there are.
+#[cfg(feature = "php")]
+#[test]
+fn a_test_of_a_chain_is_stated_once_for_the_rest_of_it() {
+    use crate::model::witnesses::{WitnessAttachment, WitnessPayload};
+    let line = "    if ($a instanceof Foo && $b instanceof Foo && $c->f instanceof Foo && r()) { g(); }";
+    let fa = php(&format!("<?php\nclass Foo {{}}\nfunction f($a, $b, $c) {{\n{line}\n}}\n"));
+    let stated: Vec<&str> = fa
+        .witnesses
+        .all()
+        .iter()
+        .filter(|w| matches!(w.attachment, WitnessAttachment::Place(_)) && matches!(w.payload, WitnessPayload::Proof))
+        .map(|w| &line[w.span.start.column..w.span.end.column])
+        .collect();
+    let body = "{ g(); }";
+    let mut expected = vec![
+        "$b instanceof Foo && $c->f instanceof Foo && r()", body,
+        "$c->f instanceof Foo && r()", body,
+        "r()", body,
+    ];
+    let mut stated = stated;
+    stated.sort_unstable();
+    expected.sort_unstable();
+    assert_eq!(stated, expected);
+}
+
+/// A read of one field of a PHP object says nothing of its other fields; a
+/// call on the object may say something of each.
+#[cfg(feature = "php")]
+#[test]
+fn a_read_of_one_field_mentions_no_other() {
+    use crate::model::file_analysis::{Binding, Mentions, PathStep, Place};
+    let src = "<?php\nfunction f($x) {\n    $x->a;\n    $x->b;\n    $x->go();\n}\n";
+    let fa = php(src);
+    let x = fa.symbols().iter().find(|s| s.kind == SymKind::Variable && s.name == "x").unwrap().id;
+    let place = Place { root: Binding::Lexical(x), path: vec![PathStep::Member("a".into())] };
+    let mentions = Mentions::new(fa.refs().every(), fa.witnesses.all().iter(), []);
+    let touches = mentions.of(&place, Some("x"), []);
+    let on = |row: usize| touches.first_in(Point::new(row, 0), Point::new(row, 80)).is_some();
+    assert_eq!((on(2), on(3), on(4)), (true, false, true));
+}
+
 /// An `if` with no later clause whose body leaves the block leaves the
 /// rest of the block to run where its condition fails: `die` in either
 /// spelling, `exit`, and an exit after work or a comment, or before more

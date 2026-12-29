@@ -70,6 +70,11 @@ guard's region runs up to the write. A declaration writes at its binding
 token instead, since its RHS cannot name the variable it declares. One
 speller, `Builder::assignment_write_point`, serves the walk, the flow lane
 and chain typing.
+The name on the left is another matter: it stands before the write in the
+source, but a person pointing at it asks what it is being given. So a write
+keeps the token it names its variable by (`FlowEdge::target_token`), and
+hover and `--type-at` read a written token where its write lands
+(`FileAnalysis::denoted_at`). Every other reader keeps the read point.
 A pack's document says which of its assignments are writes of this kind
 by anchoring the pattern on `@flow.assign` (php's `$x = …`, python's, R's
 and cpp's assignments): every target of the match is written at the
@@ -225,6 +230,16 @@ on a bare name records both a variable and a place narrowing; assembly
 keeps the place only when the name roots at the receiver. A receiver carries its place (`Invocant::Place`) only
 where a narrowing gives that place a value; elsewhere the place would
 answer nothing, so the ref keeps its plain receiver.
+
+A pack's test is stated once over the operands still tried and once over
+each arm the whole condition decides, however long the chain: the grammars
+nest `a && b && c` as `(a && b) && c`, and `Conditions`
+(`query_extract/extract/narrowing.rs`) answers what a node decides from what
+its parent does, so a chain is climbed once for all its tests. Regions of
+one chain end together, so the later test's is the narrower and speaks. Where
+both state a type (`$x instanceof A && $x instanceof B`) the later region
+also carries an edge to the value its own test read, and the subject answers
+to both.
 
 Truncation is `Place::disturbed_by`: a **write** disturbs the place and
 everything under it — the place itself, a proper prefix, or an

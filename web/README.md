@@ -60,6 +60,10 @@ built page, and `python3 ../e2e/demo_scenes.py <perl-lsp> <perl5-dir>` asks
 the native binary the same thing over LSP. A scene red in both is the engine;
 one red only in the browser is the runtime.
 
+A scene's `id` is also its link: `<page>#<id>` opens the page on that scene, and
+clicking a scene puts its link in the address bar. Renaming an id breaks links
+people have shared.
+
 Each scene also has a `since`: the first release it works in or, before there
 is one, the commit on main that made it work (for a feature in the same pull
 request, its commit there). `build-site.mjs` shows a commit as the first

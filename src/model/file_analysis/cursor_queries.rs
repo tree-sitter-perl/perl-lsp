@@ -2,6 +2,7 @@
 //! rename and field-group projection machinery.
 
 use super::*;
+use crate::model::witnesses::ReadPoint;
 use std::borrow::Cow;
 
 impl FileAnalysis {
@@ -19,13 +20,24 @@ impl FileAnalysis {
     }
 
     /// Where the write whose target token holds `point` lands — the point
-    /// from which the token's variable holds the value that write gives.
+    /// from which the token's variable holds the value that write gives. The
+    /// last to land, where one token is written twice (`local $x = 1` clears
+    /// `$x`, then stores).
     /// `None` off a written token.
     pub fn write_lands_at(&self, point: Point) -> Option<Point> {
         self.flow_edges
             .iter()
-            .find(|fe| fe.target_token.is_some_and(|t| contains_point(&t, point)))
+            .filter(|fe| fe.target_token.is_some_and(|t| contains_point(&t, point)))
             .map(|fe| fe.target_at)
+            .max()
+    }
+
+    /// Where the value the token read at `read` denotes is asked for: a
+    /// written token denotes what its write leaves, any other what holds at
+    /// the token. A declaration's write lands ahead of its token (`my $x`
+    /// binds where it starts), so the token already reads it.
+    pub fn denoted_at(&self, read: ReadPoint) -> ReadPoint {
+        self.write_lands_at(read.at).filter(|lands| *lands > read.at).map_or(read, ReadPoint::position)
     }
 
     /// The construction a class token at `point` makes (`new Foo(…)`): the

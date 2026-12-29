@@ -547,6 +547,10 @@ impl<'a> Builder<'a> {
                 }
             }
 
+            // `defined &f` asks about the sub and runs nothing.
+            Kind::FunctionCallExpression
+                if crate::cst::sub_taken_by(self.syntax, node, self.source) == Some(crate::cst::SubTaker::Names) => None,
+
             // `$cb->(…)`, `&$cb(…)`: call whatever the operand holds.
             Kind::CoderefCallExpression | Kind::FunctionCallExpression if crate::cst::called_value(node).is_some() => {
                 let operand = crate::cst::called_value(node)?;
@@ -729,7 +733,7 @@ impl<'a> Builder<'a> {
     /// caller's own `@_` as it stands at the call.
     pub(super) fn passed_to_sub(&mut self, call: Node<'a>) -> Vec<crate::model::witnesses::CallArg> {
         use crate::model::witnesses::{CallArg, WitnessAttachment};
-        if !crate::cst::hands_args_on(call, self.source) {
+        if !crate::cst::hands_args_on(self.syntax, call, self.source) {
             let args = self.extract_call_args(call);
             return self.call_operands(&args);
         }
@@ -978,7 +982,7 @@ impl<'a> Builder<'a> {
         };
         self.emit_expr_witness(operand);
         Some(WitnessPayload::Composite(Box::new(crate::model::witnesses::Composite::Reference {
-            of: WitnessAttachment::Expr(node_to_span(operand)),
+            of: WitnessAttachment::Expr(self.witness_span(operand)),
             hash,
         })))
     }
@@ -1309,9 +1313,22 @@ impl<'a> Builder<'a> {
             .any(|w| matches!(&w.source, WitnessSource::Builder(t) if t == "expression"))
     }
 
+    /// The span `node`'s `Expr` witness is filed under. The `\` a prototype
+    /// puts before an argument (`prototypes::plan`) is of zero width, so the
+    /// reference and what it is taken of are written at one span: the
+    /// argument there is the reference, and its operand is filed at the point
+    /// it starts at.
+    fn witness_span(&self, node: Node<'a>) -> Span {
+        let span = node_to_span(node);
+        match self.syntax.parent(node) {
+            Some(p) if p.is(Kind::RefgenExpression) && node_to_span(p) == span => Span { start: span.start, end: span.start },
+            _ => span,
+        }
+    }
+
     fn emit_expr_witness_inner(&mut self, node: Node<'a>) {
         use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
-        let span = node_to_span(node);
+        let span = self.witness_span(node);
         if node.is(Kind::ConditionalExpression) {
             let arm_att = WitnessAttachment::BranchArm(span);
             let cond = node.field(Field::Condition);

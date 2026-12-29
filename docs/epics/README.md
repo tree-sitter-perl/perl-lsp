@@ -67,6 +67,7 @@ Status as of the 2026-12-27 audit (see "Audit at every release" below).
 | 15 | [Query paths at scale — Tier 1 residual](15-query-paths-at-scale.md) | L | 1 interlocks (candidate sets) | open; its 138k board dates from 2026-08-17 |
 | 16 | [The CFG tier — path sensitivity on the bag](16-cfg-tier.md) | L | **4 and 7 carry pointers to it** — see above | A–C landed (`adr/cfg-tier.md`); D open, with one slice of D9 there (`never-runs`) |
 | 17 | [Builder decomposition](17-builder-decomposition.md) | S–M | — | not started |
+| 18 | [Editor features](18-editor-features.md) | L | D shares its codes with 7; E's extract sub reads 16's flow facts | not started; A, B and D planned for 0.11.2, C for 0.12 |
 
 **Suggested order.** The release plan comes first, and most of it is not an
 epic: `docs/ROADMAP.md` §"Work with no epic file" lists it. 0.11 ships array
@@ -113,6 +114,7 @@ residuals, or (d) explicitly out of scope. Nothing is unaccounted for.
 | `prompt-method-resolution-residuals.md` | §§1–3 landed; probe-based plugin generation **parked** (needs a runtime-probe design); §4 rides Epic 4 |
 | `prompt-flow-narrowing.md` / `prompt-optional-types.md` | Landed; residuals parked in-doc |
 | `prompt-sequence-types.md` | **Parked — QA pulls** |
+| `prompt-value-flow-gaps.md` | Queued, in its own order: what the Jedi comparison (2026-12-28) typed and we did not. Each item names its owner in `docs/ROADMAP.md` §"Work with no epic file" |
 | `prompt-value-lane.md` (constant folds as values on the bag) | **Design, not ratified.** Rides Epic 16's `Place` and joins; replaces the builder's fold table. Overlaps Epic 4 (keyed returns, hash-key unions) without being it — reconcile the two before either starts |
 | `prompt-type-constraint-flow.md` (the import installs the sub) | **Unscheduled.** Its phase 3 (check-guards) landed with Epic 12; the other phases (retire the name gate, the isa projection on the bag, home minting, per-name import spans) wait for a motivating case |
 | Class identity | **Landed** — promoted to `adr/class-identity.md` (CLAUDE.md's class-identity paragraph); its in-doc residuals are unscheduled |
@@ -127,7 +129,7 @@ residuals, or (d) explicitly out of scope. Nothing is unaccounted for.
 | `prompt-cfg-tier.md` §5 — interprocedural effects (ladder step 4) | **How a call ends** (`Ends`, the effect lane) **landed with Epic 16** (`adr/cfg-tier.md` §Effects). **Argument effects are blocked on a design round, not on an epic.** §5.2 is a deliberately open hole: parameter identity for dependent effects, where positional vs invocant vs Perl `@_` flattening/aliasing vs kwargs vs unpacking projections disagree about what a parameter *is*. The brief enumerates the axes and the requirements any answer must satisfy. Its own arc once that round closes; note it is also the phase where summaries join the Surface |
 | `prompt-cfg-tier.md` §8 — path-symbolic refinement | **Forward-looking and additive.** P1 (the chase reports its arm trail) is carried in span form: each join arm records its condition as `(Span, bool)` (`adr/cfg-tier.md`). P2 (guards keep a decidable-fragment `SymExpr`) is not built (`SymExpr` has no hits). The checker ladder (atom-SAT → intervals → optional SMT) and its placement are all later |
 | `adr/use-after-move.md` residual classes | **Epic 16** Phase D: `adr/cfg-tier.md` lists must/may use-after-move among the diagnostics not in the tier yet. The ADR's decidable subset is the honest floor until then |
-| `prompt-lsp-surface-parity.md` | Type-hierarchy / call-hierarchy / typeDefinition and a re-scoped documentLink landed, each with gold rows; pull diagnostics and codeLens are the forward verbs, unscheduled. The brief's own non-goals stand; `linkedEditingRange` stays OFF |
+| `prompt-lsp-surface-parity.md` | Type-hierarchy / call-hierarchy / typeDefinition and a re-scoped documentLink landed, each with gold rows; pull diagnostics and codeLens are the forward verbs, **Epic 18** Phase F. The brief's own non-goals stand; `linkedEditingRange` stays OFF |
 | `adr/wasm-target.md` forward work | The VS Code web extension and the single-threaded build (hosts without cross-origin isolation); store persistence (`TODO(wasm-store-persistence)`). Unscheduled |
 | Indirect-object calls only another file can decide (`throw Error::Simple(..)` under `use Error`) | The type **landed**: the site holds both readings and the index picks (`IndirectReading::Held`, `build/builder/visit_method.rs`). Left, unscheduled: go-to-definition and references take the method reading only where the file names the class |
 | `parser-shortcomings.md` | Upstream tree-sitter-perl bugs, handed off to the parser team. Not schedulable here; `adr/error-recovery.md` is what we do about them meanwhile |
@@ -165,6 +167,7 @@ residuals, or (d) explicitly out of scope. Nothing is unaccounted for.
 | `scaling-limits.md` §5 (`--heatmap` is a batch verb) | **Landed** (2026-09-06). The residuals it records — the 8-thread knee (allocation churn in the walk) and the pack-only per-visit costs — are Epic 15 Phase A and Epic 14, not Epic 8 |
 | `prompt-incremental-build.md` | **Parked** with a named bar in-doc; Epic 15 Phase D's measurements are its forcing function |
 | `prompt-storage-residuals.md` | Known unbounded residuals, deliberately listed; not an epic until one is measured to hurt |
+| `scaling-limits.md` §9 (three slow shapes) | Queued under solver follow-ups; found by the Jedi comparison; real code not searched for them |
 | `prompt-enrichment-delta.md` (enrichment as a delta artifact) | **Design, not started.** Its three named pressures — level-indexed enrichment's rejection, the FHEM crest, the overlay retention story — are all Epic 15 territory; it is the candidate design if Phase B's dedup proves insufficient. Do not start it before Epic 15 Phase C measures the enrichment path fresh |
 | `build/builder/` grab-bag parts | **Epic 17** — behavior-frozen decomposition; the split rule is CLAUDE.md's own, applied per concern rather than per line count |
 | `bench/RESULTS.md` + `bench/baselines.jsonl` | The standing record. Every epic that moves a KPI updates it — see the house rules |
