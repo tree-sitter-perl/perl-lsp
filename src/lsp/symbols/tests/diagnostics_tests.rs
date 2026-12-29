@@ -1790,6 +1790,38 @@ fn a_method_neither_class_of_an_object_has_names_both() {
     assert_eq!(both_pets_diags("bark"), ["'bark' is not defined in Bird or Cat"]);
 }
 
+/// What warns on `$pet`, a `Cat`, over the statement `code`.
+fn cat_diags(code: &str) -> Vec<String> {
+    let src = format!("{UNION_PETS}use Scalar::Util qw(blessed reftype); sub g {{ my $pet = Cat->new; {code} }}\n1;\n");
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    unresolved_method_diags(&src, &idx, DiagnosticOptions::default())
+}
+
+#[test]
+fn a_pattern_that_picked_the_class_may_have_picked_a_child() {
+    for code in [
+        "$pet->bark if ref($pet) =~ /Loud$/;",
+        "$pet->bark if blessed $pet && blessed($pet) =~ $re;",
+        "return unless ref($pet) =~ /Loud$/; $pet->bark;",
+        "return if ref($pet) !~ /Loud$/; $pet->bark;",
+    ] {
+        assert!(cat_diags(code).is_empty(), "{code}");
+    }
+}
+
+#[test]
+fn a_pattern_speaks_only_for_the_value_it_was_asked_of_where_it_matched() {
+    let warned = ["'bark' is not defined in Cat"];
+    for code in [
+        "$pet->bark if ref($other) =~ /Loud$/;",
+        "$pet->bark if ref($pet) !~ /Loud$/;",
+        "if (ref($pet) =~ /Loud$/) { 1 } $pet->bark;",
+        "$pet->bark if reftype($pet) =~ /HASH/;",
+    ] {
+        assert_eq!(cat_diags(code), warned, "{code}");
+    }
+}
+
 /// `use strict;` and `use Moo;` are bare imports: until their producers are
 /// cached the valve keeps the file silent, so the lint's tests seed them the
 /// way @INC resolution does in the server.
