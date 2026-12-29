@@ -1351,28 +1351,47 @@ impl SolveConfig {
     }
 }
 
-/// Each list form counts once (its lists merge past the cap), and so do the
-/// strings that name a subject and the objects, whichever their classes
-/// (`SolveConfig::object_cap` bounds each of the two); every other arm counts itself. Past
-/// `width_cap` kinds a value is Top.
-fn kinds_of(arms: &[Arm], placeholder: &dyn Fn(&Name) -> bool, tag: &dyn Fn(&Arm) -> bool, object: &dyn Fn(&Arm) -> bool) -> usize {
-    let forms = [0u8, 1].iter().filter(|f| arms.iter().any(|a| matches!(a, Arm::Seq { form, .. } if form == *f))).count();
-    let tags = arms.iter().any(tag) as usize;
-    let objects = arms.iter().any(object) as usize;
-    let other = |a: &&Arm| !matches!(a, Arm::Seq { .. }) && !tag(a) && !object(a) && !matches!(a, Arm::Atom(x) if placeholder(x));
-    forms + tags + objects + arms.iter().filter(other).count()
+/// What one arm of a union counts as, where a cut counts its kinds.
+pub enum CountsAs {
+    /// A list of the form: the lists of one merge past the cap.
+    List(u8),
+    /// A string that says what it is.
+    Tag,
+    Object,
+    Itself,
+    /// It stands for a value still to come, or left out of the question.
+    Nothing,
+}
+
+/// The kinds `arms` are of. Each list form counts once, and so do the strings
+/// that say what they are and the objects, whichever their classes
+/// (`SolveConfig::object_cap` bounds each of the two); every other arm counts
+/// itself. Past `width_cap` kinds a value is Top.
+pub fn kinds(arms: impl Iterator<Item = CountsAs>) -> usize {
+    let (mut lists, mut tags, mut objects, mut others) = ([false; 2], false, false, 0);
+    for a in arms {
+        match a {
+            CountsAs::List(form) => lists[usize::from(form)] = true,
+            CountsAs::Tag => tags = true,
+            CountsAs::Object => objects = true,
+            CountsAs::Itself => others += 1,
+            CountsAs::Nothing => {}
+        }
+    }
+    lists.iter().chain([&tags, &objects]).filter(|met| **met).count() + others
 }
 
 impl Core {
-    /// `kinds_of`, an atom standing for a value still being solved counted
-    /// as none.
     fn kinds_of(&self, arms: &[Arm]) -> usize {
-        kinds_of(arms, &|x| self.placeholders.contains(x), &|a| self.is_tag(a), &|a| !self.objects_of(a).is_empty())
+        kinds(arms.iter().map(|a| match a {
+            Arm::Seq { form, .. } => CountsAs::List(*form),
+            a if self.is_tag(a) => CountsAs::Tag,
+            a if !self.objects_of(a).is_empty() => CountsAs::Object,
+            Arm::Atom(x) if self.placeholders.contains(x) => CountsAs::Nothing,
+            _ => CountsAs::Itself,
+        }))
     }
 }
-
-
-
 
 impl Store {
     /// Whether the asker's query budget ran out: the rounds stopped short

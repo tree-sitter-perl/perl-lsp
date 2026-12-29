@@ -1954,7 +1954,7 @@ pub(crate) fn opened_in_store<K: Kinds>(base: &Value<K>, paths: &[Vec<crate::sol
 ///
 /// An answer that would print past the inputs and [`JOIN_ROOM`] is the top.
 fn joined<K: Kinds>(values: &[&Value<K>], order: &dyn TypeOrder, cap: usize) -> Value<K> {
-    in_store(values, order, &mut |stores, values, budget| stores.join_within(values, order, budget, cap))
+    in_store(values, order, cap, &mut |stores, values, budget| stores.join_within(values, order, budget, cap))
 }
 
 /// Nodes a join's answer may print as past what its inputs do.
@@ -1966,9 +1966,10 @@ pub(super) const JOIN_ROOM: usize = 1 << 14;
 fn in_store<K: Kinds>(
     values: &[&Value<K>],
     order: &dyn TypeOrder,
+    cap: usize,
     ask: &mut dyn FnMut(&mut super::store::ValueStores<K>, &[&Value<K>], usize) -> Option<Value<K>>,
 ) -> Value<K> {
-    let v = super::focus::joined(values, order, lists_are_maps(order), &mut |values| {
+    let v = super::focus::joined(values, order, lists_are_maps(order), cap, &mut |values| {
         let budget = values.iter().map(|v| super::lower::printed_size(*v)).fold(JOIN_ROOM, usize::saturating_add);
         let v = K::with_value_stores(|stores| ask(stores, values, budget));
         super::store::charge(values, v.as_ref());
