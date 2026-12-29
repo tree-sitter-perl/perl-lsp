@@ -97,6 +97,19 @@ fn another_servers_diagnostic_gets_no_fix() {
     assert_eq!(fix(&doc, &[theirs]), None);
 }
 
+/// `unused-ignore` from a plugin is a finding like any other, not core's word
+/// that an ignore is spent.
+#[test]
+fn a_plugins_finding_gets_the_ignore_fix_whatever_its_name() {
+    let doc = Document::new("nowhere();\n".to_string(), None).unwrap();
+    let plugins = Diagnostic {
+        source: Some("perl-lsp/house".into()),
+        code: Some(NumberOrString::String("unused-ignore".into())),
+        ..Default::default()
+    };
+    assert_eq!(fix(&doc, &[plugins]).unwrap(), "# perl-lsp: ignore(unused-ignore)\nnowhere();\n");
+}
+
 #[cfg(feature = "php")]
 #[test]
 fn a_php_ignore_is_a_php_comment() {

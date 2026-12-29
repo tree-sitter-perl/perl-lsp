@@ -223,10 +223,7 @@ impl AskCall {
     /// `rq` asked as this question was: with its arguments, their count and
     /// its demand, and none of what the asker of the whole answer passes.
     pub fn asked<'q>(&self, rq: crate::model::witnesses::ReducerQuery<'q>) -> crate::model::witnesses::ReducerQuery<'q> {
-        rq.at(None)
-            .with_arity(self.arity)
-            .handed(self.demand)
-            .with_args(crate::model::witnesses::reducers::CallArgs::passed_args(self.args.clone(), self.arity))
+        rq.same_call(self.args.clone(), self.arity).at(None).handed(self.demand)
     }
 }
 
@@ -2801,10 +2798,10 @@ impl Receiver {
 impl Ord for Receiver {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         // A class name and a spelling never coincide (a spelling is a JSON
-        // object), so the text and a class's exactness are a total order.
+        // object), so the text and a class's marks are a total order.
         let kind = |r: &Receiver| match r {
-            Receiver::Class(c) => c.exact as u8,
-            Receiver::Whole(_) => 2,
+            Receiver::Class(c) => c.exact as u8 + 2 * c.supposed as u8,
+            Receiver::Whole(_) => 4,
         };
         self.text().cmp(other.text()).then_with(|| kind(self).cmp(&kind(other)))
     }

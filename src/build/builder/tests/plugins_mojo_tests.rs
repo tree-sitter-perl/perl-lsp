@@ -2307,6 +2307,29 @@ sub _log {
     assert_eq!(first_param_type(&fa, "$c", 11, 8), class("Mojolicious::Controller"));
 }
 
+/// What a plugin says is passed is a class in part where that class's `new`
+/// types nothing: it still stands over the class the sub is written in.
+#[test]
+fn a_class_passed_in_part_stands_over_the_subs_own() {
+    let src = r#"
+package Mojolicious::Controller;
+sub new { my $c = shift; return Thing::Unseen::build($c) }
+
+package MyApp;
+use Mojo::Base 'Mojolicious';
+sub startup {
+    my $self = shift;
+    $self->hook(before_dispatch => \&_log);
+}
+sub _log {
+    my $c = shift;
+    $c->res;
+}
+"#;
+    let shown = first_param_type(&build_fa(src), "$c", 12, 4).map(|t| crate::model::file_analysis::format_type_shape(&t));
+    assert_eq!(shown.as_deref(), Some("Mojolicious::Controller|…"));
+}
+
 /// A handler held by a variable is the callable its one write passes: the
 /// constant fold reads `my $h = sub {...}` at the route, so the route
 /// takes the sub's params as if it were written in place. A later write the

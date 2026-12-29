@@ -151,13 +151,9 @@ interface Store { public function load(); public function save(); }
     };
     let module_index = crate::index::module_index::ModuleIndex::new_for_test();
     module_index.register_symbols(std::path::PathBuf::from("/ws/Store.php"), std::sync::Arc::new(php(contract)));
-    let diags: Vec<_> = collect_diagnostics(&php(src), &module_index, Default::default())
+    let diags: Vec<_> = found_by(crate::model::checks::Check::RoleRequiresUnfulfilled, &php(src), &module_index)
         .into_iter()
-        .filter(|d| {
-            matches!(&d.code, Some(tower_lsp::lsp_types::NumberOrString::String(c))
-                if c == "role-requires-unfulfilled")
-        })
-        .map(|d| (d.message, d.range.start.line, d.range.start.character, d.range.end.character))
+        .map(|d| (d.message.clone(), d.range.start.line, d.range.start.character, d.range.end.character))
         .collect();
     assert_eq!(
         diags,
