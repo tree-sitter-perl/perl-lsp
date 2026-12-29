@@ -83,6 +83,19 @@ fn test_use_parent_norequire() {
     );
 }
 
+/// Every slot the conventions declare gives a parent edge and a reference to
+/// each class it names, and brings in no sub of that name.
+#[test]
+fn a_declared_class_slot_names_parents() {
+    for slot in crate::model::conventions::PERL_CONVENTIONS.class_slots() {
+        let flag = slot.loads_nothing.map_or(String::new(), |flag| format!("{flag}, "));
+        let fa = build_fa(&format!("package Item;\nuse {} {flag}'Shop::Thing';\n", slot.import_of));
+        assert_eq!(fa.declared_parents("Item"), ["Shop::Thing"], "{slot:?}");
+        let named: Vec<_> = fa.refs().iter().filter(|r| r.target_name == "Shop::Thing").map(|r| &r.kind).collect();
+        assert!(matches!(named[..], [RefKind::PackageRef]), "{slot:?}: {named:?}");
+    }
+}
+
 #[test]
 fn a_bareword_parent_is_the_class_it_spells() {
     let fa = build_fa(

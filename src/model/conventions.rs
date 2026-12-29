@@ -82,6 +82,8 @@ pub struct LanguageConventions {
     /// Whether a bare call of this name runs the runtime's own function even
     /// where its package declares one of that name.
     runs_over_a_sub: fn(&str) -> bool,
+    /// The slots whose words name classes.
+    class_slots: &'static [ClassSlot],
     /// The language's own word for an engine type tag (`Bool` → php
     /// `bool`); `None` keeps the engine's.
     type_display: fn(&str) -> Option<&'static str>,
@@ -117,6 +119,32 @@ pub enum RuntimeVocabulary {
     Versions,
     /// What starts a paragraph of the language's documentation (`=head1`).
     DocCommands,
+}
+
+/// An import list whose words name classes the package inherits from, by where
+/// it is written and never by how a word in it looks. The one declaration the
+/// build makes its references and parent edges from, and the cursor its slot.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ClassSlot {
+    /// The module whose import list it is.
+    pub import_of: &'static str,
+    /// The first word after which the module loads no file, so that a class may
+    /// be a package some file at hand declares. `None` where the module finds
+    /// such a package by itself.
+    pub loads_nothing: Option<&'static str>,
+}
+
+impl ClassSlot {
+    /// Whether `word` of the list names a class: a flag (`-norequire`) is none.
+    pub fn names_class(&self, word: &str) -> bool {
+        !word.starts_with('-')
+    }
+
+    /// Whether a class of a list that starts with `first` may be a package no
+    /// file is loaded for.
+    pub fn finds_declared(&self, first: Option<&str>) -> bool {
+        self.loads_nothing.is_none_or(|flag| first == Some(flag))
+    }
 }
 
 /// What one pass of a loop over a class value binds, read from the
@@ -286,6 +314,7 @@ impl LanguageConventions {
             runtime_functions: no_runtime_functions,
             runtime_words: no_runtime_words,
             runs_over_a_sub: |_| false,
+            class_slots: &[],
             type_display,
             carrier_display,
             back_reference: named_as_written,
@@ -326,6 +355,16 @@ impl LanguageConventions {
     /// push`).
     pub fn runs_over_a_sub(&self, name: &str) -> bool {
         (self.runs_over_a_sub)(name)
+    }
+
+    #[cfg(test)]
+    pub fn class_slots(&self) -> &'static [ClassSlot] {
+        self.class_slots
+    }
+
+    /// The slot `module`'s import list is, where its words name classes.
+    pub fn class_slot(&self, module: &str) -> Option<&'static ClassSlot> {
+        self.class_slots.iter().find(|slot| slot.import_of == module)
     }
 
     /// How a human surface spells the engine type tag `tag` in this
@@ -434,6 +473,10 @@ pub static PERL_CONVENTIONS: LanguageConventions = LanguageConventions {
     runtime_functions: perl_runtime_functions,
     runtime_words: perl_runtime_words,
     runs_over_a_sub: crate::model::builtins::runs_over_a_sub,
+    class_slots: &[
+        ClassSlot { import_of: "parent", loads_nothing: Some("-norequire") },
+        ClassSlot { import_of: "base", loads_nothing: None },
+    ],
     type_display: engine_type_words,
     carrier_display: perl_carriers,
     back_reference: named_as_written,
@@ -486,6 +529,7 @@ static UNREGISTERED: LanguageConventions =
         runtime_functions: no_runtime_functions,
         runtime_words: no_runtime_words,
         runs_over_a_sub: |_| false,
+        class_slots: &[],
         type_display: engine_type_words,
         carrier_display: engine_carriers,
         back_reference: named_as_written,

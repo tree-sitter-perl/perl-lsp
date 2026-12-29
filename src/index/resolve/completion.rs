@@ -225,6 +225,22 @@ impl<'a> CandidateSet<'a> {
             .collect()
     }
 
+    /// The classes the package at the cursor can inherit from: the loadable
+    /// modules and, where `declared_here`, the origin file's own packages.
+    pub fn complete_parent_candidates(&self, prefix: &str, declared_here: bool) -> Vec<CompletionCandidate> {
+        let mut out = Vec::new();
+        if declared_here {
+            out.extend(
+                self.complete(prefix, false).into_iter().filter(|c| matches!(c.kind, SymKind::Package | SymKind::Class)),
+            );
+        }
+        out.extend(self.complete_module_candidates(prefix));
+        let child = self.origin.package_at(self.point);
+        let mut seen = std::collections::HashSet::new();
+        out.retain(|c| Some(c.label.as_str()) != child && seen.insert(c.label.clone()));
+        out
+    }
+
     /// Candidates for a `Package::<cursor>` drill: the subs declared in (or
     /// inherited by) `package` — bare-name inserts so the typed prefix stays
     /// put (tier 10) — plus the sub-packages nested under it, both the

@@ -48,6 +48,8 @@ pub enum CursorContext {
     },
     /// Where only a word of the runtime's own closed vocabulary can stand.
     RuntimeWord(RuntimeWordAt),
+    /// Where a word names a class: in the import list of `use parent`.
+    Class(ClassAt),
     /// After `next`, `last`, `redo` or `goto`, where it has labels to name,
     /// the nearest first.
     Jump { labels: Vec<String> },
@@ -72,6 +74,20 @@ pub struct RuntimeWordAt {
     pub typed: Span,
     /// The word has to be written as a string here: `use feature |`.
     pub unquoted: bool,
+}
+
+/// A class being named in a slot that takes one.
+#[derive(Debug, PartialEq)]
+pub struct ClassAt {
+    pub prefix: String,
+    /// What an accepted name replaces, and whether it needs quotes, as in
+    /// `RuntimeWordAt`.
+    pub typed: Span,
+    pub unquoted: bool,
+    /// A package this file declares can be the class, too.
+    pub declared_here: bool,
+    /// The slot's flag, where it can still be written.
+    pub flag: Option<&'static str>,
 }
 
 /// Context about a function/method call enclosing the cursor.
@@ -419,14 +435,23 @@ pub fn context_of_position(position: CursorPosition, conventions: &LanguageConve
         CursorPosition::Module { prefix } => {
             CursorContext::UseStatement { module_prefix: prefix, in_import_list: false, module_name: None }
         }
-        CursorPosition::Import { module, typed, unquoted } => {
+        CursorPosition::Import { module, first, prefix, typed, unquoted } => {
+            if let Some(slot) = conventions.class_slot(&module) {
+                return CursorContext::Class(ClassAt {
+                    prefix,
+                    typed,
+                    unquoted,
+                    declared_here: slot.finds_declared(first.as_deref()),
+                    flag: slot.loads_nothing.filter(|_| first.is_none()),
+                });
+            }
             let vocabulary = RuntimeVocabulary::PragmaWords(module);
             if !conventions.runtime_words(&vocabulary).is_empty() {
                 return word(vocabulary, typed, unquoted);
             }
             let RuntimeVocabulary::PragmaWords(module) = vocabulary else { unreachable!("made above") };
             // What these take is no list of the module's own exports.
-            if matches!(module.as_str(), "parent" | "base" | "utf8" | "constant" | "lib") {
+            if matches!(module.as_str(), "utf8" | "constant" | "lib") {
                 return CursorContext::General;
             }
             CursorContext::UseStatement { module_prefix: String::new(), in_import_list: true, module_name: Some(module) }
