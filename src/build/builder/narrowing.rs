@@ -2300,7 +2300,7 @@ impl<'a> Builder<'a> {
             // type TBD). Both record the rebind for the narrowing cutoff.
             if let Some(bare) = caps.clear {
                 let at = bare.start_position();
-                for name in self.bare_bind_names(bare) {
+                for (name, token) in self.bare_binds(bare) {
                     // `my %h;` is an empty hash, a closed shape its element
                     // writes extend — the same value as `my %h = ()`.
                     if name.starts_with('%') && bare.is(Kind::VariableDeclaration) {
@@ -2318,6 +2318,7 @@ impl<'a> Builder<'a> {
                     // region+cutoff compose), not as a plain bag witness here.
                     self.push_flow_edge(
                         name,
+                        token,
                         bare,
                         at,
                         node_to_span(bare),
@@ -2332,6 +2333,7 @@ impl<'a> Builder<'a> {
                     let site = caps.pass.unwrap_or(loopvar);
                     self.push_flow_edge(
                         name.to_string(),
+                        loopvar,
                         site,
                         site.start_position(),
                         node_to_span(src),
@@ -2375,8 +2377,8 @@ impl<'a> Builder<'a> {
                         .filter(|p| p.is(Kind::AssignmentExpression))
                         .map_or(true, |a| crate::cst::assign_op(a) == Some(crate::cst::AssignOp::Plain));
                     for slot in slots {
-                        let (vt, extraction) = match slot {
-                            ListSlot::Var(vt, extraction) => (vt, extraction),
+                        let (vt, token, extraction) = match slot {
+                            ListSlot::Var(vt, token, extraction) => (vt, token, extraction),
                             ListSlot::Referent(target) => {
                                 let write = self.syntax.parent(src).unwrap_or(target);
                                 self.record_referent_write(write, target, super::visit_calls::Assigned::Unseen, self.scope_of(target));
@@ -2402,9 +2404,9 @@ impl<'a> Builder<'a> {
                             }
                             _ => (source_span, extraction),
                         };
-                        self.push_flow_edge(vt, lhs_node, at, source, extraction, reassigns);
+                        self.push_flow_edge(vt, token, lhs_node, at, source, extraction, reassigns);
                     }
-                } else if let Some(vt) = self.get_var_text_from_lhs(lhs_node) {
+                } else if let (Some(token), Some(vt)) = (self.lhs_variable(lhs_node), self.get_var_text_from_lhs(lhs_node)) {
                     let reassigns = !lhs_node.is(Kind::VariableDeclaration);
                     // An array or hash stores the list as its sigil reads it,
                     // which the assignment's own value states
@@ -2416,6 +2418,7 @@ impl<'a> Builder<'a> {
                     }
                     self.push_flow_edge(
                         vt,
+                        token,
                         lhs_node,
                         write_at.unwrap_or_else(|| lhs_node.start_position()),
                         source_span,
@@ -2438,21 +2441,21 @@ impl<'a> Builder<'a> {
             .collect()
     }
 
-    /// The variable name(s) a clear (`@flow.clear`) targets — a
+    /// The variables a clear (`@flow.clear`) targets, each with its token: a
     /// `variable_declaration` (single or paren list) or a `localization`
     /// name.
-    pub(super) fn bare_bind_names(&self, bare: Node<'a>) -> Vec<String> {
-        if bare.is(Kind::VariableDeclaration) {
-            if let Some(targets) = self.lhs_list_targets(bare) {
-                return targets.into_iter().map(|(n, _)| n).collect();
-            }
-            return self.get_var_text_from_lhs(bare).into_iter().collect();
+    fn bare_binds(&self, bare: Node<'a>) -> Vec<(String, Node<'a>)> {
+        if let Some(slots) = self.lhs_list_slots(bare).filter(|_| bare.is(Kind::VariableDeclaration)) {
+            return slots
+                .into_iter()
+                .filter_map(|slot| match slot {
+                    ListSlot::Var(name, token, _) => Some((name, token)),
+                    ListSlot::Element(..) | ListSlot::Referent(_) => None,
+                })
+                .collect();
         }
-        bare.utf8_text(self.source)
-            .ok()
-            .map(|s| s.to_string())
-            .into_iter()
-            .collect()
+        let token = if bare.is(Kind::VariableDeclaration) { self.lhs_variable(bare) } else { Some(bare) };
+        token.and_then(|t| Some((t.utf8_text(self.source).ok()?.to_string(), t))).into_iter().collect()
     }
 
     /// Mint a FlowEdge and lower it to the variable's value edge. Every
@@ -2463,6 +2466,7 @@ impl<'a> Builder<'a> {
     pub(super) fn push_flow_edge(
         &mut self,
         name: String,
+        token: Node<'a>,
         site: Node<'a>,
         at: Point,
         source: Span,
@@ -2477,7 +2481,7 @@ impl<'a> Builder<'a> {
             target_name: name,
             target_scope: scope,
             target_at: at,
-            target_token: None,
+            target_token: Some(node_to_span(token)),
             source,
             extraction,
             reassigns,

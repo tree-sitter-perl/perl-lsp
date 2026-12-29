@@ -11,7 +11,9 @@ use crate::cst::LiteralShape;
 
 /// One target of a list-assignment LHS.
 pub(super) enum ListSlot<'a> {
-    Var(String, crate::model::file_analysis::Extraction),
+    /// A written variable: its name, the token it is written as, and what of
+    /// the list it takes.
+    Var(String, Node<'a>, crate::model::file_analysis::Extraction),
     /// A written element and its position, `None` past a slurpy target.
     Element(Node<'a>, Option<usize>),
     /// A whole array or hash written through a reference (`(…, @$r) = f()`).
@@ -1584,25 +1586,24 @@ impl<'a> Builder<'a> {
     }
 
     pub(super) fn get_var_text_from_lhs(&self, lhs: Node<'a>) -> Option<String> {
+        self.lhs_variable(lhs)?.utf8_text(self.source).ok().map(|s| s.to_string())
+    }
+
+    /// The token a single-target LHS names its variable by.
+    pub(super) fn lhs_variable(&self, lhs: Node<'a>) -> Option<Node<'a>> {
         if lhs.is(Kind::VariableDeclaration) {
-            if let Some(var) = lhs.field(Field::Variable) {
-                return var.utf8_text(self.source).ok().map(|s| s.to_string());
-            }
             // A paren list (`my ($x) = ...`, the `variables` field) binds in
             // LIST context — its slots are `lhs_list_targets`' job, and
             // handing back the first slot here would type it as the whole
             // RHS.
-            return None;
+            return lhs.field(Field::Variable);
         }
         if matches!(lhs.kind_of(), Kind::Scalar | Kind::Array | Kind::Hash) && crate::cst::whole_referent(lhs).is_none() {
-            return lhs.utf8_text(self.source).ok().map(|s| s.to_string());
+            return Some(lhs);
         }
         // `local $x = …` assigns the variable it localizes.
         let target = crate::cst::localized_target(lhs);
-        if target != lhs {
-            return self.get_var_text_from_lhs(target);
-        }
-        None
+        (target != lhs).then(|| self.lhs_variable(target)).flatten()
     }
 
     /// The targets of a LIST/destructuring assignment LHS (`my ($a, $b) =
@@ -1618,7 +1619,7 @@ impl<'a> Builder<'a> {
             .lhs_list_slots(lhs)?
             .into_iter()
             .filter_map(|slot| match slot {
-                ListSlot::Var(name, extraction) => Some((name, extraction)),
+                ListSlot::Var(name, _, extraction) => Some((name, extraction)),
                 ListSlot::Element(..) | ListSlot::Referent(_) => None,
             })
             .collect();
@@ -1664,7 +1665,7 @@ impl<'a> Builder<'a> {
                     let extraction =
                         if slurpy { Extraction::Slurpy(pos) } else { Extraction::Positional(pos) };
                     if let Ok(t) = child.utf8_text(self.source) {
-                        out.push(ListSlot::Var(t.to_string(), extraction));
+                        out.push(ListSlot::Var(t.to_string(), child, extraction));
                     }
                     slurped |= slurpy;
                 }
