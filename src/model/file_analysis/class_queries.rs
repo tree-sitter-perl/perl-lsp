@@ -51,16 +51,14 @@ impl FileAnalysis {
         receiver: Option<InferredType>,
     ) -> Option<InferredType> {
         use crate::model::witnesses::{
-            ReducedValue, ReducerQuery, ReducerRegistry,
+            Called, PassedArgs, ReducedValue, ReducerQuery, ReducerRegistry,
             WitnessAttachment,
         };
-        let att = WitnessAttachment::Symbol(sym_id);
+        // What this one body gives, whatever the class wraps it in.
+        let sub = Called::unwrapped(WitnessAttachment::Symbol(sym_id));
         let reg = ReducerRegistry::with_defaults();
         let ctx = self.bag_context(module_index);
-        let q = ReducerQuery::new(&att, Some(&ctx))
-            .with_arity(ArgCount::stated(arg_count))
-            .with_receiver(receiver)
-            .with_args(crate::model::witnesses::CallArgs::passed(Vec::new(), ArgCount::stated(arg_count)));
+        let q = ReducerQuery::of_call(&sub, Some(&ctx), PassedArgs::default(), ArgCount::stated(arg_count)).with_receiver(receiver);
         match reg.query(&self.witnesses, &q) {
             ReducedValue::Type(t) => Some(t),
             ReducedValue::Effects(_) | ReducedValue::None => None,
@@ -106,15 +104,12 @@ impl FileAnalysis {
         arg_count: ArgCount,
     ) -> Option<InferredType> {
         use crate::model::witnesses::{
-            ReducedValue, ReducerQuery, ReducerRegistry,
+            Called, PassedArgs, ReducedValue, ReducerQuery, ReducerRegistry,
             WitnessAttachment,
         };
         let ctx = self.bag_context(module_index);
-        let att = crate::model::witnesses::called_as(&self.witnesses, Some(&ctx), WitnessAttachment::returns_of(on.class.clone(), method_name.to_string()));
-        let q = ReducerQuery::new(&att, Some(&ctx))
-            .with_arity(arg_count)
-            .with_receiver(Some(on.receiver.clone()))
-            .with_args(crate::model::witnesses::CallArgs::passed(Vec::new(), arg_count));
+        let method = Called::looked_up(&self.witnesses, Some(&ctx), WitnessAttachment::returns_of(on.class.clone(), method_name.to_string()));
+        let q = ReducerQuery::of_call(&method, Some(&ctx), PassedArgs::default(), arg_count).with_receiver(Some(on.receiver.clone()));
         let reg = ReducerRegistry::with_defaults();
         match reg.query(&self.witnesses, &q) {
             ReducedValue::Type(t) => Some(t),

@@ -6,7 +6,7 @@
 use super::*;
 use crate::model::witnesses::solver::equations::{Equations, Said};
 use crate::model::witnesses::solver::stored::{Spell, StoredRow};
-use crate::model::witnesses::{ArgCount, ArgGuard, Binders, CallArgs, CallDemand, ConclusionKey, EdgeMemo, EdgeReads, Holds, IndexReads, MemberAspect, PassedArgs, ProjectionStep, ReadPoint, ReducerQuery, ReducerRegistry, ReturnExpr, Takes, WitnessAttachment, WitnessPayload};
+use crate::model::witnesses::{ArgCount, ArgGuard, Binders, CallDemand, Called, ConclusionKey, EdgeMemo, EdgeReads, Holds, IndexReads, MemberAspect, PassedArgs, ProjectionStep, ReadPoint, ReducerQuery, ReducerRegistry, ReturnExpr, Takes, WitnessAttachment, WitnessPayload};
 
 /// The most argument places a question is asked with. A file that reads one
 /// past it says what it answers by its equations instead
@@ -330,11 +330,10 @@ struct Shape<'n> {
 fn ask(fa: &FileAnalysis, att: &WitnessAttachment, site: Option<Point>, shape: Shape<'_>, reads: &EdgeReads, solved: &mut EdgeMemo, said: &mut Equations, spell: &Spell) -> (StoredRow<Said>, Binders) {
     let args = PassedArgs::with_names(vec![InferredType::Unknown; shape.places as usize], shape.names.iter().map(|n| (n.clone(), InferredType::Unknown)));
     let at = site.filter(|_| att.is_temporal()).map(ReadPoint::position);
-    let q = ReducerQuery::new(att, None)
+    let own = Called::unwrapped(att.clone());
+    let q = ReducerQuery::of_call(&own, None, args, shape.arity)
         .with_receiver(shape.receiver.then_some(InferredType::Unknown))
-        .with_arity(shape.arity)
-        .with_demand(shape.demand)
-        .with_args(CallArgs::passed_args(args, shape.arity));
+        .with_demand(shape.demand);
     let row = ReducerRegistry::with_defaults().edge_row(&fa.witnesses, &fa.bag_context_reading(IndexReads::residual_of(att.clone(), reads)), &q, |q| q.at(at), solved, |t| said.answer(t, spell));
     said.keep(|n| solved.exits.hold(n));
     row

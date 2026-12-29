@@ -17,6 +17,12 @@ fn build(src: &str) -> FileAnalysis {
     crate::build::builder::build(&tree, src.as_bytes())
 }
 
+/// `src` as the module `name` of `idx`.
+fn put(idx: &ModuleIndex, name: &str, src: &str) {
+    let path = crate::util::canonical_path::CanonicalPath::fixture(format!("/fake/{name}.pm"));
+    idx.insert_cache(name, Some(std::sync::Arc::new(CachedModule::new(path, std::sync::Arc::new(build(src))))));
+}
+
 /// The class's own wrapper, a child's, and one outside another: the last
 /// written runs first.
 #[test]
@@ -136,10 +142,7 @@ before make => sub { my ($self) = @_;
 #[test]
 fn a_roles_wrapper_runs_for_the_class_that_composes_it() {
     let idx = ModuleIndex::new_for_test();
-    let file = |name: &str, src: &str| {
-        let path = crate::util::canonical_path::CanonicalPath::fixture(format!("/fake/{name}.pm"));
-        idx.insert_cache(name, Some(std::sync::Arc::new(CachedModule::new(path, std::sync::Arc::new(build(src))))));
-    };
+    let file = |name: &str, src: &str| put(&idx, name, src);
     for step in STEPS.lines() {
         file(&step[8..9], step);
     }
@@ -156,4 +159,74 @@ sub outside { return Outside->new->make }
     );
     let answers = ["base", "composes", "through", "outside"].map(|sub| fa.sub_return_type_at_arity_ctx(sub, crate::model::witnesses::ArgCount::NoCall, Some(&idx)).map(|t| fa.render_type(&t)));
     assert_eq!(answers.each_ref().map(Option::as_deref), [Some("A"), Some("B"), Some("B"), Some("C")]);
+}
+
+/// A module's wrapped sub is wrapped for whoever imports it, however the
+/// importer calls it.
+#[test]
+fn an_imported_sub_answers_as_its_module_wraps_it() {
+    let idx = ModuleIndex::new_for_test();
+    let file = |name: &str, src: &str| put(&idx, name, src);
+    for step in STEPS.lines() {
+        file(&step[8..9], step);
+    }
+    file(
+        "Kit",
+        "package Kit; use Moo; use Exporter 'import'; our @EXPORT_OK = qw(made);
+sub made { return A->new }
+around made => sub { my $orig = shift; return $orig->(@_)->next_one };
+1;",
+    );
+    let fa = build(
+        "package User; use Kit qw(made);
+sub by_name { return made() }
+sub by_full_name { return Kit::made() }
+sub by_reference { my $code = \\&made; return $code->() }
+sub as_method { return User->made }
+",
+    );
+    let answers = ["by_name", "by_full_name", "by_reference", "as_method"]
+        .map(|sub| fa.sub_return_type_at_arity_ctx(sub, crate::model::witnesses::ArgCount::NoCall, Some(&idx)).map(|t| fa.render_type(&t)));
+    assert_eq!(answers.each_ref().map(Option::as_deref), [Some("B"); 4]);
+}
+
+/// The parent's wrapper may catch what its method dies of, so a call through
+/// `SUPER` comes back and proves nothing of `$x`; without the wrapper it does.
+#[test]
+fn a_call_of_the_parents_wrapped_method_may_come_back() {
+    let after = |wrapper: &str| {
+        let fa = build(&format!(
+            "package Risk; use Moo; sub risky {{ die 'no' }} {wrapper}
+package Kid; use Moo; extends 'Risk';
+sub risky {{ my ($self, $c) = @_; my $x = $c ? A->new : undef;
+$self->SUPER::risky() unless defined $x;
+$x;
+}}
+"
+        ));
+        fa.inferred_type_via_bag("$x", tree_sitter::Point::new(4, 0)).map(|t| fa.render_type(&t))
+    };
+    assert_eq!(after("").as_deref(), Some("A"));
+    assert_eq!(after("around risky => sub { my ($orig, $self) = @_; eval { $self->$orig }; return 1 };").as_deref(), Some("Maybe<A>"));
+}
+
+/// The same for a wrapped sub another file exports.
+#[test]
+fn a_call_of_an_imported_wrapped_sub_may_come_back() {
+    let after = |wrapper: &str| {
+        let idx = ModuleIndex::new_for_test();
+        let src = format!("package Risk; use Moo; use Exporter 'import'; our @EXPORT_OK = qw(risky);\nsub risky {{ die 'no' }}\n{wrapper}\n1;\n");
+        idx.register_workspace_module("/fake/Risk.pm".into(), std::sync::Arc::new(build(&src)));
+        let fa = build(
+            "package User; use Risk qw(risky);
+sub f { my ($c) = @_; my $x = $c ? A->new : undef;
+risky() unless defined $x;
+$x;
+}
+",
+        );
+        fa.inferred_type_via_bag_ctx("$x", crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(3, 0)), Some(&idx)).map(|t| fa.render_type(&t))
+    };
+    assert_eq!(after("").as_deref(), Some("A"));
+    assert_eq!(after("around risky => sub { my $orig = shift; eval { $orig->(@_) }; return 1 };").as_deref(), Some("Maybe<A>"));
 }
