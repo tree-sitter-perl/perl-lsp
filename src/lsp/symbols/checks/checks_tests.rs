@@ -19,7 +19,7 @@ fn an_input_is_worked_out_once_however_many_checks_read_it() {
     names(DEREFS, DiagnosticOptions::every_check());
     let parts = timings::check_parts();
     let times = |name: &str| parts.iter().find(|p| p.name == name).map(|p| p.times);
-    assert_eq!(ROWS.iter().filter(|r| r.reads.contains(&"input.derefs")).count(), 7);
+    assert_eq!(PERL.iter().filter(|r| r.reads.contains(&"input.derefs")).count(), 7);
     assert_eq!(times("input.derefs"), Some(1));
     assert_eq!(times("optional-deref"), Some(1));
 }
@@ -36,12 +36,14 @@ fn an_input_only_an_off_check_reads_is_not_worked_out() {
 /// A check may have a row per reach, but one finding of it has one source.
 #[test]
 fn a_check_is_on_through_one_row_at_a_time() {
-    let twice = |options: &DiagnosticOptions| -> Vec<&str> {
+    let twice = |rows: &[Row], options: &DiagnosticOptions| -> Vec<&str> {
         let mut seen = std::collections::HashSet::new();
-        ROWS.iter().filter(|r| (r.on)(options)).map(|r| r.check.name()).filter(|name| !seen.insert(*name)).collect()
+        rows.iter().filter(|r| (r.on)(options)).map(|r| r.check.name()).filter(|name| !seen.insert(*name)).collect()
     };
-    assert_eq!(twice(&DiagnosticOptions::default()), [""; 0]);
-    assert_eq!(twice(&DiagnosticOptions::every_check()), [""; 0]);
+    for rows in [PERL, PACKS] {
+        assert_eq!(twice(rows, &DiagnosticOptions::default()), [""; 0]);
+        assert_eq!(twice(rows, &DiagnosticOptions::every_check()), [""; 0]);
+    }
 }
 
 /// `stress/shapes/run.sh` holds the work under each row's counter to its

@@ -448,3 +448,11 @@ PIECE
     }
     emit("Checks$n", $body);
 }
+
+# The same for the inputs of the C++ and the PHP checks.
+for my $n (16, 64) {
+    emit_as("ChecksCpp$n.cpp", "struct W { int v; void use(); };\nvoid sink(W);\n"
+        . join('', map { "void f$_(W* p, W** q) {\n    W x;\n    p.use();\n    q->use();\n    sink(std::move(x));\n    x.use();\n}\n" } 1 .. $n));
+    emit_as("ChecksPhp$n.php", "<?php\nnamespace App;\n"
+        . join('', map { "class Point$_ { public readonly int \$x; }\nfunction f$_(Point$_ \$p, \\Other\\Point$_ \$q) { \$p->x = 1; \$q->go(); }\n" } 1 .. $n));
+}

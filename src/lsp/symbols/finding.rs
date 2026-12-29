@@ -107,8 +107,7 @@ pub(super) fn check_of(diagnostic: &Diagnostic) -> Option<Check> {
 }
 
 /// The findings a person is shown, for every language: the last step of
-/// `collect_diagnostics` and `pack_diagnostics`, so the editor and `--check`
-/// leave out the same ones. `every_check` is what the file's language finds
+/// `collect_diagnostics`, so the editor and `--check` leave out the same ones. `every_check` is what the file's language finds
 /// with all of its checks on, asked only where an ignore hid nothing.
 pub(super) fn reported(
     analysis: &FileAnalysis,

@@ -1,69 +1,6 @@
 //! Diagnostics: unresolved names, the narrowing family, `DiagnosticOptions`.
 
-use crate::model::checks::Check;
 use super::*;
-
-/// `resolved-by-widening`: a class or function reference whose identity
-/// nothing indexed declares, answered by a same-leaf one of another
-/// namespace (`FileAnalysis::widened_references`). Always on, because the
-/// widened answer is a guess every verb now acts on; the lookup is the
-/// file's own scope, so only a use-map language reaches it.
-pub fn widening_diagnostics(analysis: &FileAnalysis, module_index: &ModuleIndex) -> Vec<Finding> {
-    use crate::build::language_driver::LanguageRegistry;
-    use crate::model::file_analysis::{CrossFileLookup, PackVisibility};
-    if LanguageRegistry::pack_visibility(&analysis.language) != PackVisibility::NameKeyed {
-        return Vec::new();
-    }
-    let base: &dyn CrossFileLookup = module_index;
-    let scoped = crate::index::resolve::origin_scope(base, analysis, None);
-    analysis
-        .widened_references(&scoped)
-        .into_iter()
-        .map(|w| Finding::new(Check::ResolvedByWidening, w.span, DiagnosticSeverity::INFORMATION, format!(
-                "nothing indexed declares `{}`; resolved by its leaf to `{}`",
-                w.named, w.resolved
-            )))
-        .collect()
-}
-
-/// `readonly-write`: a member written where it may not be set
-/// (`FileAnalysis::misplaced_member_writes`). Always on: from outside the
-/// member's set scope, or again once set, it fails at runtime every time
-/// (WARNING); a write-once member set by its class family outside a
-/// constructor is bad form (HINT).
-/// One code at two severities, so one switch silences the family. Resolves
-/// through the file's own scope, as navigation does.
-pub fn readonly_write_diagnostics(analysis: &FileAnalysis, module_index: &ModuleIndex) -> Vec<Finding> {
-    use crate::model::file_analysis::{CrossFileLookup, MisplacedWriteKind};
-    let base: &dyn CrossFileLookup = module_index;
-    let scoped = crate::index::resolve::origin_scope(base, analysis, None);
-    analysis
-        .misplaced_member_writes(Some(&scoped))
-        .into_iter()
-        .map(|w| {
-            let classes = w.classes.join(" or ");
-            let (severity, message) = match w.kind {
-                MisplacedWriteKind::AlreadySet => (
-                    DiagnosticSeverity::WARNING,
-                    format!("readonly property `{}` of {classes} is already set here", w.member),
-                ),
-                MisplacedWriteKind::OutsideClass => (
-                    DiagnosticSeverity::WARNING,
-                    format!("`{}` of {classes} cannot be set from outside {classes}", w.member),
-                ),
-                MisplacedWriteKind::OutsideFamily => (
-                    DiagnosticSeverity::WARNING,
-                    format!("`{}` of {classes} cannot be set from outside {classes} or a subclass", w.member),
-                ),
-                MisplacedWriteKind::OutsideConstructor => (
-                    DiagnosticSeverity::HINT,
-                    format!("readonly property `{}` of {classes} is set outside the constructor", w.member),
-                ),
-            };
-            Finding::new(Check::ReadonlyWrite, w.span, severity, message)
-        })
-        .collect()
-}
 
 // ---- Diagnostics ----
 

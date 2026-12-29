@@ -34,8 +34,8 @@ statements), and the list and item rules are read off commas. A file that
 never says `perl-lsp:` runs no query.
 
 Whether a name is a check is asked when findings are reported
-(`lsp::symbols::finding::reported`), the one step both `collect_diagnostics`
-and `pack_diagnostics` end with, so the editor and `--check` hide the same
+(`lsp::symbols::finding::reported`), the step `collect_diagnostics` ends with
+for every language, so the editor and `--check` hide the same
 findings. A finding is hidden when it starts in covered text.
 
 Every finding is a `Finding`, made from a `Check` or by a plugin, so a check

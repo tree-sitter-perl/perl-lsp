@@ -10,9 +10,11 @@ mod classes;
 mod derefs;
 mod inputs;
 mod names;
+mod packs;
 mod values;
 
 use super::*;
+use crate::build::language_driver::LanguageRegistry;
 use crate::model::checks::Check;
 use crate::util::timings;
 use inputs::*;
@@ -29,8 +31,8 @@ struct Row {
 }
 
 macro_rules! rows {
-    ($($check:ident $severity:ident on($on:expr) reads($($input:ident),+) => $run:path;)*) => {
-        const ROWS: &[Row] = &[$(Row {
+    ($table:ident: $($check:ident $severity:ident on($on:expr) reads($($input:ident),+) => $run:path;)*) => {
+        const $table: &[Row] = &[$(Row {
             check: Check::$check,
             severity: DiagnosticSeverity::$severity,
             on: $on,
@@ -40,7 +42,7 @@ macro_rules! rows {
     };
 }
 
-rows! {
+rows! { PERL:
     UnresolvedFunction      HINT        on(|_| true)                            reads(Calls) => names::unresolved_function;
     MissingDeclaration      WARNING     on(|o| !o.disable_missing_declaration)  reads(Undeclared) => names::missing_declaration;
     ModuleNotInstalled      HINT        on(|_| true)                            reads(Calls, Undeclared, MissingModules) => names::module_not_installed;
@@ -71,6 +73,23 @@ rows! {
     ListInPairs             WARNING     on(|_| true)                            reads(PairLists) => values::list_in_pairs;
 }
 
+rows! { PACKS:
+    MemberAccessOperator WARNING     on(|_| true)            reads(ArrowUses) => packs::member_access_operator;
+    MemberAccessPeel     WARNING     on(|_| true)            reads(ArrowUses) => packs::member_access_peel;
+    ResolvedByWidening   INFORMATION on(|_| true)            reads(WidenedNames) => packs::resolved_by_widening;
+    ReadonlyWrite        WARNING     on(|_| true)            reads(MemberWrites) => packs::readonly_write;
+    UseAfterMove         WARNING     on(|o| o.use_after_move) reads(MovedReads) => packs::use_after_move;
+}
+
+/// The checks a file's language has: Perl's own, or those the other
+/// languages share.
+fn rows_for(analysis: &FileAnalysis) -> &'static [Row] {
+    match LanguageRegistry::is_pack_language(&analysis.language) {
+        true => PACKS,
+        false => PERL,
+    }
+}
+
 /// Where a check puts what it finds. It holds the row's check and severity,
 /// so a function reports under its own name and no other.
 struct Findings {
@@ -93,6 +112,19 @@ impl Findings {
 /// Every check that is on, over one file, after what its plugins found while
 /// it was built.
 pub(super) fn run(analysis: &FileAnalysis, module_index: &ModuleIndex, options: &DiagnosticOptions) -> Vec<Finding> {
+    let mut found: Vec<Finding> = analysis.plugin.diagnostics.iter().map(Finding::of_plugin).collect();
+    found.extend(run_rows(analysis, module_index, rows_for(analysis).iter().filter(|row| (row.on)(options))));
+    found
+}
+
+/// What one check finds, on or off, whatever language the test wrote.
+#[cfg(test)]
+pub fn found_by(check: Check, analysis: &FileAnalysis, module_index: &ModuleIndex) -> Vec<Finding> {
+    let widest = DiagnosticOptions::every_check();
+    run_rows(analysis, module_index, PERL.iter().chain(PACKS).filter(|row| row.check == check && (row.on)(&widest)))
+}
+
+fn run_rows<'r>(analysis: &FileAnalysis, module_index: &ModuleIndex, rows: impl Iterator<Item = &'r Row>) -> Vec<Finding> {
     crate::util::ghost_stats::count("collect_diagnostics");
     // One resolution of each receiver, and one pass of answers, serve every
     // input. Both ride the caller's when it opened them.
@@ -100,8 +132,8 @@ pub(super) fn run(analysis: &FileAnalysis, module_index: &ModuleIndex, options: 
     let _pass = analysis.query_pass(Some(module_index));
     let file = File::new(analysis, module_index);
     let inputs = Inputs::of(&file);
-    let mut found: Vec<Finding> = analysis.plugin.diagnostics.iter().map(Finding::of_plugin).collect();
-    for row in ROWS.iter().filter(|row| (row.on)(options)) {
+    let mut found = Vec::new();
+    for row in rows {
         let mut out = Findings { check: row.check, severity: row.severity, found: Vec::new() };
         let _part = timings::check_part(row.check.name());
         (row.run)(&inputs, &mut out);
@@ -123,7 +155,7 @@ pub fn report_check_timings() {
     eprintln!("{:>10}  {:>8}  what", "ms", "files");
     for part in &parts {
         let readers: Vec<&str> =
-            ROWS.iter().filter(|r| r.reads.contains(&part.name) && ran(r.check.name())).map(|r| r.check.name()).collect();
+            PERL.iter().chain(PACKS).filter(|r| r.reads.contains(&part.name) && ran(r.check.name())).map(|r| r.check.name()).collect();
         let what = match &readers[..] {
             [] => format!("check  {}", part.name),
             readers => format!("input  {}, read by {}", part.name.trim_start_matches(inputs::PREFIX), readers.join(", ")),

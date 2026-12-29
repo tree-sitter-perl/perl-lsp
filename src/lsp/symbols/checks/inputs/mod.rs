@@ -3,6 +3,7 @@
 
 mod classes;
 mod names;
+mod packs;
 mod values;
 
 use super::*;
@@ -12,6 +13,7 @@ use std::cell::OnceCell;
 
 pub(super) use classes::*;
 pub(super) use names::*;
+pub(super) use packs::*;
 pub(super) use values::*;
 
 /// What marks an input's name among the timings and counters.
@@ -87,6 +89,10 @@ inputs! {
     dispatches: Dispatches = "dispatches";
     key_reads: KeyReads = "key-reads";
     pair_lists: PairLists = "pair-lists";
+    arrow_uses: ArrowUses = "arrow-uses";
+    widened_names: WidenedNames = "widened-names";
+    member_writes: MemberWrites = "member-writes";
+    moved_reads: MovedReads = "moved-reads";
 }
 
 impl<'a> Inputs<'a> {

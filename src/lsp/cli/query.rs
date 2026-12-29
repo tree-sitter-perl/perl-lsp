@@ -1088,7 +1088,7 @@ fn sweep_one_file(
         // A pack language's file is not cross-file-enriched: its
         // diagnostics read the whole copy, as the server publishes them.
         let whole = file_analysis::CrossFileLookup::whole_present(idx, &cached);
-        symbols::pack_diagnostics(&whole, idx, options)
+        symbols::collect_diagnostics(&whole, idx, options)
     } else {
         // The overlay's stamp and the lints share receiver resolutions.
         let _session = crate::model::witnesses::ResolutionSession::enter_with_receivers(idx);

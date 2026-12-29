@@ -30,6 +30,10 @@ Checks	--check	input.role-needs.work
 Checks	--check	input.dispatches.work
 Checks	--check	input.key-reads.work
 Checks	--check	input.pair-lists.work
+ChecksCpp	--check	input.arrow-uses.work
+ChecksCpp	--check	input.moved-reads.work
+ChecksPhp	--check	input.widened-names.work
+ChecksPhp	--check	input.member-writes.work
 clique	--check	hop.
 clique	--heatmap	hop.
 fold	--check	hop.
