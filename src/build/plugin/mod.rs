@@ -1179,6 +1179,31 @@ pub struct FrameworkModeMaker {
     /// of its name (Moo's `init_arg`); `undef` there means no key.
     #[serde(default)]
     pub ctor_key_option: Option<String>,
+    /// What fills an attribute's slot. Without it the module's `new` is not
+    /// said to put anything in one.
+    #[serde(default)]
+    pub fills: Option<FillOptions>,
+}
+
+/// The `has` options that say what an attribute's slot holds once `new` has
+/// returned.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct FillOptions {
+    /// The option that gives the value of one the call leaves out (Moo's
+    /// `default`): a value, or a callable that returns it.
+    pub default: String,
+    /// The option that names a method returning it (Moo's `builder`); `1`
+    /// there names `builder_prefix` and the attribute.
+    pub builder: String,
+    pub builder_prefix: String,
+    /// The `is` that has the builder of that name without the option.
+    #[serde(default)]
+    pub built: Option<String>,
+    /// Options under which the slot may not hold what was passed: one that
+    /// changes the value (`coerce`), or gives a method that sets it later
+    /// (`writer`).
+    #[serde(default)]
+    pub unkept: Vec<String>,
 }
 
 /// In a package a framework makes, the input of callable `from` at `slot`
