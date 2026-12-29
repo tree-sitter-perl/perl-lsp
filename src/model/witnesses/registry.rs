@@ -10263,6 +10263,9 @@ impl ReducerRegistry {
         // has no `title`. The class it was called on belongs in place of the
         // untyped part (`Kid|Meta|…`), and a class only the body names must
         // not raise the hint where the call's own class answers the method.
+        // It is one mistake with a stored row that says part of its answer and
+        // is read as saying none (`asks_itself`): an answer known in part has
+        // to say who fills the rest, for both.
         let unseen_parent = matches!(callee, Callee::Method { lookup: Lookup::Super { .. } | Lookup::Next { .. }, .. });
         let says_nothing = found.as_ref().is_some_and(|t| !t.is_known());
         if !constructs || (found.is_some() && !says_nothing) {
