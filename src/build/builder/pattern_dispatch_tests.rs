@@ -356,7 +356,13 @@ impl FrameworkPlugin for QueuePlugin {
         let Some(name) = task.string_value.clone() else {
             return vec![];
         };
-        vec![EmitAction::DispatchCall {
+        let warning = EmitAction::Diagnostic {
+            message: format!("queued `{name}`"),
+            span: task.span,
+            severity: crate::model::file_analysis::LintSeverity::Hint,
+            code: "queued".into(),
+        };
+        vec![warning, EmitAction::DispatchCall {
             name: name.into(),
             dispatcher: "enqueue_thing".into(),
             owner: crate::model::file_analysis::HandlerOwner::Class("Widget::Queue".into()),
@@ -400,6 +406,18 @@ fn receiver_isa_gate_defers_dispatch_to_query_time() {
     // applies it (local walk, no module index needed).
     let view = fa.with_view_verdicts(&fa.view_verdicts(None));
     assert_eq!(dispatch_refs(&view), vec!["resize".to_string()]);
+}
+
+/// A warning under the gate shows where the receiver is of the class.
+#[test]
+fn a_warning_under_a_receiver_gate_shows_where_the_gate_holds() {
+    let warnings = |receiver: &str| -> Vec<String> {
+        let fa = build_queue_fa(&format!("package P;\nmy $q = {receiver};\n$q->enqueue_thing('resize');\n"));
+        fa.plugin_findings(None).into_iter().map(|d| format!("{} {}", d.code, d.message)).collect()
+    };
+    assert_eq!(warnings("Widget::Queue->new"), ["queued queued `resize`"]);
+    assert_eq!(warnings("My::Other->new"), [""; 0]);
+    assert_eq!(warnings("shift"), [""; 0]);
 }
 
 #[test]

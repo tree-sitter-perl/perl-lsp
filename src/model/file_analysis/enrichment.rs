@@ -104,6 +104,18 @@ impl FileAnalysis {
             .collect()
     }
 
+    /// What this file's plugins found: at the build, and in each pattern
+    /// whose gate holds under `module_index`.
+    pub fn plugin_findings(&self, module_index: Option<&dyn CrossFileLookup>) -> Vec<&PluginDiagnostic> {
+        let mut found: Vec<&PluginDiagnostic> = self.plugin.diagnostics.iter().collect();
+        let gated = &self.plugin.gated_emissions;
+        if gated.iter().any(|em| !em.diagnostics.is_empty()) {
+            let holds = self.gate_verdicts(module_index);
+            found.extend(gated.iter().zip(holds).filter(|(_, v)| v.fires()).flat_map(|(em, _)| &em.diagnostics));
+        }
+        found
+    }
+
     /// The class each receiver owner's expression (`receiver_owners`) has
     /// under `module_index`, aligned with that list.
     pub fn receiver_owner_classes(&self, module_index: Option<&dyn CrossFileLookup>) -> Vec<Option<String>> {

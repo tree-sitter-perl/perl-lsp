@@ -837,7 +837,7 @@ impl<'a> Builder<'a> {
     ///
     /// Symbol-emitting actions (`Method`/`HashKeyDef`/`Handler`/`Symbol`) and
     /// the reference actions that link call sites to them
-    /// (`DispatchCall`/`HashKeyAccess`) are captured; other kinds under a
+    /// (`DispatchCall`/`HashKeyAccess`) are captured, and so are warnings; other kinds under a
     /// deferred gate are logged and skipped (out of scope — none are emitted
     /// by the bundled class-triggered plugins on this path).
     fn record_gated_pattern_emission(
@@ -850,11 +850,12 @@ impl<'a> Builder<'a> {
         actions: Vec<plugin::EmitAction>,
     ) {
         use crate::model::file_analysis::{
-            GatedEmission, GatedRef, GatedSymbol, RefKind, SymKind, SymbolDetail,
+            GatedEmission, GatedRef, GatedSymbol, PluginDiagnostic, RefKind, SymKind, SymbolDetail,
         };
         use plugin::EmitAction;
         let mut symbols: Vec<GatedSymbol> = Vec::new();
         let mut refs: Vec<GatedRef> = Vec::new();
+        let mut diagnostics: Vec<PluginDiagnostic> = Vec::new();
         for a in actions {
             match a {
                 // Marks gate themselves on the value's class, so they need no
@@ -995,6 +996,9 @@ impl<'a> Builder<'a> {
                         declared_class: None,
                     });
                 }
+                EmitAction::Diagnostic { message, span, severity, code } => {
+                    diagnostics.push(PluginDiagnostic { message, span, severity, code, plugin_id: plugin_id.to_string() });
+                }
                 other => {
                     log::debug!(
                         "plugin `{}`: deferred cross-file emission drops \
@@ -1005,7 +1009,7 @@ impl<'a> Builder<'a> {
                 }
             }
         }
-        if symbols.is_empty() && refs.is_empty() {
+        if symbols.is_empty() && refs.is_empty() && diagnostics.is_empty() {
             return;
         }
         self.gated_emissions.push(GatedEmission {
@@ -1016,6 +1020,7 @@ impl<'a> Builder<'a> {
             plugin_id: plugin_id.to_string(),
             symbols,
             refs,
+            diagnostics,
         });
     }
 

@@ -1257,6 +1257,9 @@ pub struct GatedEmission {
     /// Refs the pattern produced (dispatch-call / method-call / hash-key
     /// access sites) so cross-file references reach the re-fired symbols.
     pub refs: Vec<GatedRef>,
+    /// Warnings the pattern gave; shown while the gate holds
+    /// (`FileAnalysis::plugin_findings`).
+    pub diagnostics: Vec<PluginDiagnostic>,
 }
 
 /// A plugin's class triggers, asked cross-file.

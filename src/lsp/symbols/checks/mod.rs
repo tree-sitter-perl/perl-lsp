@@ -109,10 +109,9 @@ impl Findings {
     }
 }
 
-/// Every check that is on, over one file, after what its plugins found while
-/// it was built.
+/// Every check that is on, over one file, after what its plugins found.
 pub(super) fn run(analysis: &FileAnalysis, module_index: &ModuleIndex, options: &DiagnosticOptions) -> Vec<Finding> {
-    let mut found = of_plugins(analysis);
+    let mut found = of_plugins(analysis, module_index);
     found.extend(run_rows(analysis, module_index, rows_for(analysis).iter().filter(|row| (row.on)(options))));
     found
 }
@@ -124,8 +123,8 @@ pub(super) fn run_named(analysis: &FileAnalysis, module_index: &ModuleIndex, nam
     run_rows(analysis, module_index, rows_for(analysis).iter().filter(|row| named.contains(&row.check) && (row.on)(&widest)))
 }
 
-fn of_plugins(analysis: &FileAnalysis) -> Vec<Finding> {
-    analysis.plugin.diagnostics.iter().map(Finding::of_plugin).collect()
+fn of_plugins(analysis: &FileAnalysis, module_index: &ModuleIndex) -> Vec<Finding> {
+    analysis.plugin_findings(Some(module_index)).into_iter().map(Finding::of_plugin).collect()
 }
 
 /// What one check finds, on or off, whatever language the test wrote.
