@@ -280,13 +280,13 @@ my $unlike = same(undef);
     );
 }
 
-/// Two tests written after what they guard hold over the same words: the class
-/// one names stands beside what the other left.
+/// A test written after what it guards holds there, inside another's region
+/// too, though it reads the value past where its own begins.
 #[test]
-fn tests_after_what_they_guard_both_hold_there() {
+fn a_test_after_what_it_guards_holds_there() {
     holds(
-        "sub f { my ($v) = @_; my $x = $v ? A->new : B->new; my $y = 0; $y = $x if ref $x and $x->isa('A'); return $y }\nmy $got = f($ENV{A});\n",
-        &[("$got", "Numeric|A")],
+        "my $k = $ENV{A} ? 'a' : $ENV{B} ? 'b' : 'c';\nmy $got = 0;\nif ($k ne 'c') { $got = $k if $k eq 'a' }\n",
+        &[("$got", "Numeric|'a'")],
     );
 }
 
