@@ -291,7 +291,16 @@ pub fn edge_digest(fa: &FileAnalysis) -> u64 {
         unnamed.sort_unstable();
         (named, e.asked, e.ends, e.waits, unnamed)
     });
-    crate::model::witnesses::wire_hash(&(said, equations))
+    // The object a constructor nobody wrote makes is put together by whoever
+    // calls it, so no answer here says what this file has it do.
+    use crate::model::witnesses::{WitnessAttachment, WitnessPayload};
+    let stated = fa.witnesses.all().iter().filter_map(|w| match (&w.attachment, &w.payload) {
+        (WitnessAttachment::Member { owner, .. }, WitnessPayload::Constructs(c)) => Some((owner, c.shown())),
+        _ => None,
+    });
+    let mut constructors: Vec<_> = stated.collect();
+    constructors.sort_by_key(|(class, _)| *class);
+    crate::model::witnesses::wire_hash(&(said, equations, constructors))
 }
 
 /// The classes the pack named for the file (`ANONYMOUS`), which have no

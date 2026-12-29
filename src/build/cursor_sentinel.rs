@@ -696,9 +696,8 @@ pub fn domain_compare_ctx(
     // The field slot is `recv OP field` — recover the receiver's class and
     // the field name, then ask usage what enum this field is used AS.
     let base_ty = resolve_node_type(slot.recv, &doc, cfg, &patched, analysis, module_index)?;
-    let class = base_ty.class_name()?;
     let field_name = slot.name.utf8_text(patched.as_bytes()).ok()?;
-    let dom = analysis.field_domain(class, field_name, module_index)?;
+    let dom = base_ty.class_names().find_map(|class| analysis.field_domain(class, field_name, module_index))?;
     Some(object_of(dom.domain))
 }
 

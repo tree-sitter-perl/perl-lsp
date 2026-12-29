@@ -13,7 +13,7 @@ fn classes_without_the_bag(fa: &FileAnalysis, method: &str) -> Vec<String> {
     let mut stripped = fa.clone();
     stripped.evict_to(Residency::RowsOnly);
     let r = call(&stripped, method);
-    stripped.receiver_classes(r, None, crate::model::file_analysis::ReceiverPolicy::Edge).into_iter().collect()
+    stripped.receiver_classes(r, None, crate::model::file_analysis::ReceiverPolicy::Edge).anywhere().map(str::to_string).collect()
 }
 
 #[cfg(feature = "php")]

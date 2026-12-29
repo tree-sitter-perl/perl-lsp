@@ -1317,8 +1317,8 @@ pub fn build_plugin_query_context(
             }),
             receiver_isa: {
                 let mut isa: Vec<String> = Vec::new();
-                for class in analysis.written_receiver_classes(c.receiver.as_ref(), module_index) {
-                    analysis.for_each_ancestor_class(&class, module_index, |above| {
+                for class in analysis.written_receiver_classes(c.receiver.as_ref(), module_index).anywhere() {
+                    analysis.for_each_ancestor_class(class, module_index, |above| {
                         if !isa.iter().any(|c| c == above) {
                             isa.push(above.to_string());
                         }

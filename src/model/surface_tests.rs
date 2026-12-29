@@ -500,6 +500,20 @@ fn an_edit_to_what_a_slot_holds_changes_the_surface() {
     assert_ne!(surface(a), surface(&a.replace("Acme::Pg", "Acme::Lite")), "the slot's class changed");
 }
 
+/// What a constructor nobody wrote does with an argument is what the class
+/// declares: the name it is passed under, and what stands in for it.
+#[test]
+fn an_edit_to_what_a_declared_constructor_fills_changes_the_surface() {
+    let core = "use v5.38;\nuse experimental 'class';\nclass Box {\n  field $x :param(cart) //= 'none';\n  method open { return $x }\n}\n1;\n";
+    for (from, to) in [(":param(cart)", ":param(hat)"), ("//=", "||="), ("'none'", "[]")] {
+        assert_ne!(surface(core), surface(&core.replace(from, to)), "`{from}` -> `{to}` must change the surface");
+    }
+    let moo = "package Box;\nuse Moo;\nhas x => (is => 'ro', init_arg => 'cart', default => sub { 'none' });\n1;\n";
+    for (from, to) in [("'cart'", "'hat'"), ("'none'", "[]"), ("'ro'", "'rw'"), ("1;", "around BUILDARGS => sub { my ($o, $c) = @_; return $c->$o() };\n1;")] {
+        assert_ne!(surface(moo), surface(&moo.replace(from, to)), "`{from}` -> `{to}` must change the surface");
+    }
+}
+
 /// A recursive type is named after the variable it was built in, and the name
 /// remembers where that variable is declared: presentation, no part of the
 /// type, so moving it is no change.

@@ -3575,13 +3575,13 @@ fn a_union_receiver_read_under_the_index_lives_in_the_session_memo() {
     let _session = ResolutionSession::enter_with_receivers(&idx);
     assert_eq!(
         fa.receiver_classes(&fa.refs[i], Some(&idx), ReceiverPolicy::Navigate)
-            .iter()
+            .anywhere()
             .collect::<Vec<_>>(),
         ["A", "B"]
     );
     let (classes, _) = ResolutionSession::receiver_answer(&idx, fa.instance.id(), i)
         .expect("the read left its answer in the memo");
-    assert_eq!(classes.iter().collect::<Vec<_>>(), ["A", "B"]);
+    assert_eq!(classes.anywhere().collect::<Vec<_>>(), ["A", "B"]);
     assert!(fa.refs[i].frozen_receiver().is_none(), "nothing is frozen on the ref");
 
     let copy = fa.clone();
@@ -3814,7 +3814,7 @@ pet->x; maybe->x; count->x;
         "#,
     );
     let point = Point { row: 10, column: 5 };
-    let classes = |word| fa.written_receiver_classes(Some(&WrittenReceiver::name(word, point)), None).into_iter().collect::<Vec<_>>();
+    let classes = |word| fa.written_receiver_classes(Some(&WrittenReceiver::name(word, point)), None).anywhere().map(str::to_string).collect::<Vec<_>>();
     assert_eq!(classes("pet"), ["Cat", "Dog"]);
     assert_eq!(classes("maybe"), ["Cat"]);
     assert_eq!(classes("count"), ["count"]);

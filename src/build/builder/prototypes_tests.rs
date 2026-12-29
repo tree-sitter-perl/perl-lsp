@@ -393,3 +393,46 @@ fn a_kits_use_brings_its_modules_prototypes() {
     let past = fa.inferred_type_via_bag("$c", Point::new(3, 0)).as_ref().map(crate::model::file_analysis::format_type_shape);
     assert_eq!(past.as_deref(), Some("Maybe<Foo>"));
 }
+
+/// Each argument perl passes by reference in a `\` slot, and a value, which
+/// such a slot refuses.
+#[test]
+fn a_reference_slot_takes_whatever_has_a_sigil() {
+    for (prototype, written, read) in [
+        ("\\@", "f(@l)", "f(\\@l)"),
+        ("\\@", "f(my @l)", "f(\\my @l)"),
+        ("\\%", "f($h->%*)", "f(\\$h->%*)"),
+        ("\\$", "f($h{k})", "f(\\$h{k})"),
+        ("\\$", "f($r->[0])", "f(\\$r->[0])"),
+        ("\\$", "f(my $x)", "f(\\my $x)"),
+        ("\\&", "f(&g)", "f(\\&g)"),
+        ("\\&", "f(&$g)", "f(\\&$g)"),
+        ("\\*", "f(*g)", "f(\\*g)"),
+        ("+", "f(@l)", "f(\\@l)"),
+        ("+", "f($h{k})", "f($h{k})"),
+        ("\\&", "f(&g())", "f(&g())"),
+        ("$", "f(@l)", "f(@l)"),
+    ] {
+        let imported = [row("main", "f", prototype)];
+        assert_eq!(rewritten_with(&format!("{written};\n"), &imported), format!("{read};\n"), "sub f({prototype})");
+    }
+}
+
+/// What a file's calls are written with says which prototypes of another
+/// file it must be read again for.
+#[test]
+fn a_call_with_a_sigil_is_read_again_for_a_reference_prototype() {
+    use crate::model::file_analysis::CallForms;
+    for (call, forms) in [
+        ("f(@l)", CallForms::CONTAINER),
+        ("f($h{k})", CallForms::SCALAR),
+        ("f(&g)", CallForms::SUB_OR_GLOB),
+    ] {
+        let src = format!("{call};\n");
+        let tree = create_parser().parse(&src, None).unwrap();
+        let fa = build(&tree, src.as_bytes());
+        let called = &fa.prototypes.calls[0].names[0];
+        assert_eq!((&*called.name, called.forms), ("f", forms), "{call}");
+        assert!(called.forms.read_by("\\[$@&]"), "{call}");
+    }
+}

@@ -1047,7 +1047,7 @@ impl FileAnalysis {
         // Inheritance-aware class-scoped lookup first: the sub each class the
         // receiver may be dispatches to, one per arm that defines it.
         let per_class: Vec<ResolvedSub<'s>> = classes
-            .iter()
+            .anywhere()
             .filter_map(|cn| match self.resolve_method_in_ancestors(cn, name, module_index)? {
                 MethodResolution::Local { sym_id, .. } => Some(ResolvedSub::Local(self.symbol(sym_id))),
                 MethodResolution::CrossFile { ref class, .. } => {

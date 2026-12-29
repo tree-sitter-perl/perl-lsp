@@ -230,3 +230,17 @@ $x;
     assert_eq!(after("").as_deref(), Some("A"));
     assert_eq!(after("around risky => sub { my $orig = shift; eval { $orig->(@_) }; return 1 };").as_deref(), Some("Maybe<A>"));
 }
+
+/// A constructor fills a slot by calling the builder, wrapped.
+#[test]
+fn a_wrapped_builder_fills_the_slot_with_what_its_wrapper_returns() {
+    let src = format!(
+        "{STEPS}package Builds; use Moo; has made => (is => 'ro', builder => '_build_made');
+sub _build_made {{ return A->new }}
+around _build_made => sub {{ my ($orig, $self) = @_; return $self->$orig->next_one }};
+package main;
+sub calls_made {{ return Builds->new->made }}
+"
+    );
+    assert_eq!(returned(&src, ["calls_made"]), ["B"]);
+}

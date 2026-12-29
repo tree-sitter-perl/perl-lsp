@@ -64,7 +64,7 @@ fn a_receiver_that_may_be_several_names_each_once() {
 
     let two = either(vec![class("Foo"), spelled("formatter<int>"), class("Bar"), class("Foo")]);
     let classes = two.classes(&Table);
-    assert_eq!(classes.iter().collect::<Vec<_>>(), ["Bar", "Foo", "formatter<int>"]);
+    assert_eq!(classes.anywhere().collect::<Vec<_>>(), ["Bar", "Foo", "formatter<int>"]);
     assert!(!classes.is_open());
     assert_eq!(classes.single(), None);
 

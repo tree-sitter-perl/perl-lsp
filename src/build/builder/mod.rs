@@ -103,6 +103,7 @@ mod visit_calls;
 mod frameworks;
 mod visit_method;
 mod visit_bless;
+mod constructors;
 mod extract;
 mod fold;
 mod consts;
@@ -189,6 +190,7 @@ struct FrameworkModeGrant {
     base: Option<String>,
     inputs: Vec<crate::build::plugin::InputAlias>,
     ctor_key_option: Option<String>,
+    fills: Option<crate::build::plugin::FillOptions>,
 }
 
 /// One way a sub leaves by falling off its end.
@@ -775,6 +777,19 @@ struct Builder<'a> {
     /// Package → the `has` option spelling its constructor keys
     /// (`FrameworkModeMaker::ctor_key_option`).
     ctor_key_options: std::collections::HashMap<String, String>,
+    /// Package → the `has` options that say what fills its slots
+    /// (`FrameworkModeMaker::fills`).
+    fill_options: std::collections::HashMap<String, crate::build::plugin::FillOptions>,
+    /// Package → the class whose `new` runs its constructor
+    /// (`FrameworkModeMaker::base`).
+    constructor_runners: std::collections::HashMap<String, String>,
+    /// The methods each package has something run around, before or after
+    /// (`EmitAction::WrapMethod`; `around BUILDARGS`).
+    modified_methods: std::collections::HashSet<(String, String)>,
+    /// The slots its classes' constructors fill (`state_constructors`).
+    declared_fills: Vec<constructors::DeclaredFill>,
+    /// By node, the declaration of a `:param` field: its place there.
+    param_fields: std::collections::HashMap<usize, usize>,
     /// Packages that called `extends`: their declared parent replaces the
     /// framework base, as Moo's and Moose's `extends` reset `@ISA`.
     extended_packages: std::collections::HashSet<String>,

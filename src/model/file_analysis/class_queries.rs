@@ -210,14 +210,23 @@ impl FileAnalysis {
     }
 
     /// The members a receiver offers, `members_of` completing one class:
-    /// those every class it may be offers (the first class's candidate
-    /// kept), so an accepted name dispatches whichever the value is.
+    /// those every value it may be offers (the first one's candidate kept), so
+    /// an accepted name dispatches whichever the value is. A value of several
+    /// classes at once offers what any of them does.
     pub fn shared_members(
         &self,
         classes: &ReceiverClasses,
         members_of: impl Fn(&str) -> Vec<CompletionCandidate>,
     ) -> Vec<CompletionCandidate> {
-        shared_candidates(classes.iter().map(members_of))
+        shared_candidates(classes.each_value().map(|of| {
+            let mut seen: HashSet<String> = HashSet::new();
+            let mut members = Vec::new();
+            for class in of {
+                members.extend(members_of(class).into_iter().filter(|c| !seen.contains(&c.label)));
+                seen.extend(members.iter().map(|c: &CompletionCandidate| c.label.clone()));
+            }
+            members
+        }))
     }
 
     /// Complete methods for a known class name, walking the inheritance chain.
@@ -597,7 +606,7 @@ impl FileAnalysis {
             let member = r.unqualified_target_name(self.names());
             let mut classes: Vec<String> = Vec::new();
             let mut kind = MisplacedWriteKind::AlreadySet;
-            let reported = arms.iter().all(|cn| {
+            let mut misplaced = |cn: &str| {
                 let Some(res) = self.resolve_field_in_ancestors(cn, member, module_index) else {
                     return false;
                 };
@@ -639,7 +648,10 @@ impl FileAnalysis {
                     classes.push(declaring.to_string());
                 }
                 true
-            });
+            };
+            // Every value the receiver may be, on whichever of its classes has
+            // the member.
+            let reported = arms.each_value().all(|of| of.iter().any(|cn| misplaced(cn)));
             if reported {
                 out.push(MisplacedWrite { span: site.name_span, member: member.to_string(), classes, kind });
             }
