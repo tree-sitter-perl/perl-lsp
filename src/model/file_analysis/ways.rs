@@ -9,7 +9,7 @@ use super::control::{Gate, JoinArm, Ways};
 use super::{Binding, PathStep, Place, Ref, RefKind, Slot, Slots, Span, SymbolId};
 use crate::model::conventions;
 use crate::model::witnesses::{ProjectionStep, Witness, WitnessAttachment, WitnessPayload};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use tree_sitter::Point;
 
 /// What may change what a place holds, or what a test says of it, by where
@@ -133,6 +133,17 @@ impl Mentions {
                 reads.insert(of.start, Part::Member(r.target_name.clone()));
             }
         }
+        // A pack reads a part off the expression that reads the variable, whose
+        // name may stand inside it (php's `x` in `$x`): by where that
+        // expression ends, where it starts and the part.
+        let variables: HashSet<Span> = facts
+            .clone()
+            .filter_map(|w| match (&w.attachment, &w.payload) {
+                (WitnessAttachment::Expr(e), WitnessPayload::Edge(WitnessAttachment::Place(p))) if p.is_variable() => Some(*e),
+                _ => None,
+            })
+            .collect();
+        let mut within: HashMap<Point, (Point, Part)> = HashMap::new();
         for w in facts.clone() {
             let WitnessPayload::Projected { base, step } = &w.payload else { continue };
             let part = match step {
@@ -140,6 +151,12 @@ impl Mentions {
                 ProjectionStep::ValueHop { member, .. } => Part::Member(member.clone()),
                 _ => continue,
             };
+            if let WitnessAttachment::Expr(of) = base {
+                if variables.contains(of) {
+                    within.insert(of.end, (of.start, part));
+                }
+                continue;
+            }
             let of_variable = match base {
                 WitnessAttachment::Variable { .. } => true,
                 WitnessAttachment::Place(p) => p.is_variable(),
@@ -149,9 +166,10 @@ impl Mentions {
                 reads.insert(w.span.start, part);
             }
         }
+        let part_at = |over: Span| reads.get(&over.start).or_else(|| within.get(&over.end).filter(|(start, _)| *start <= over.start).map(|(_, part)| part));
         let mut m = Mentions::default();
         for r in refs {
-            let part = reads.get(&r.span.start);
+            let part = part_at(r.span);
             let name = conventions::last_word(&r.target_name);
             match r.resolved_symbol() {
                 Some(sym) => m.bound.entry(sym).or_default().add(part, r.span),
@@ -164,7 +182,7 @@ impl Mentions {
             while let WitnessAttachment::Uses(of) = on {
                 on = of;
             }
-            let read = reads.get(&w.span.start);
+            let read = part_at(w.span);
             match on {
                 WitnessAttachment::Place(p) | WitnessAttachment::PlaceWrites(p) => {
                     let part = if p.is_variable() { read.cloned() } else { Part::of(&p.path) };

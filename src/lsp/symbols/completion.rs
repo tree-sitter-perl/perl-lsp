@@ -494,7 +494,7 @@ fn completion_items_native(
     if let Some(call_ctx) = cursor_context::find_call_context(tree, source.as_bytes(), point) {
         if call_ctx.is_method {
             let dispatch_class = analysis.written_receiver_classes(call_ctx.receiver.as_ref(), Some(module_index));
-            let has_any_handlers = dispatch_class.iter().any(|c|
+            let has_any_handlers = dispatch_class.anywhere().any(|c|
                 class_has_dispatch_handlers(analysis, module_index, c, &call_ctx.name)
             );
             // Debug line for dispatch completion — one-shot diagnoses

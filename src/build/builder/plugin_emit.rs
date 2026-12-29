@@ -802,6 +802,7 @@ impl<'a> Builder<'a> {
     fn wrap_method(&mut self, plugin_id: String, name: String, span: Span, callable: Span, around: bool) {
         use crate::model::witnesses::{Callee, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
         let Some(package) = self.current_package.clone() else { return };
+        self.modified_methods.insert((package.clone(), name.clone()));
         let of = around.then(|| {
             let nth = self.wrappers.entry((package.clone(), name.clone())).or_default();
             *nth += 1;

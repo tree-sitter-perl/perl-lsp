@@ -5,6 +5,7 @@
 
 use super::keyed::KeyedList;
 pub use super::object::ObjectOf;
+pub use all_of::AllOf;
 use super::shared::{HoldsShared, Shared};
 use serde::{Deserialize, Serialize};
 
@@ -62,6 +63,7 @@ impl<K: Kinds> Held<K> {
     }
 }
 
+pub mod all_of;
 pub mod fit;
 pub mod focus;
 pub mod questions;
@@ -534,6 +536,13 @@ pub enum Value<K: Kinds> {
     /// `Unknown` nor an `Object`. Who asks for a class reads `on`; who reads a
     /// slot, `inside`. Kept at the END for bincode variant-index stability.
     Object { on: Box<Value<K>>, inside: Held<K> },
+    /// `A&B`: one object that is of several classes at once, as two class
+    /// tests that both passed say (`$x->isa('A') && $x->isa('B')`). Built
+    /// through [`Value::all_of`]. NOT a class (`class_name()` → `None`), as
+    /// no one class answers for it: who asks for its classes reads
+    /// [`Value::facts`], all of which hold. Kept at the END for bincode
+    /// variant-index stability (`docs/adr/both-classes.md`).
+    AllOf(AllOf<K>),
 }
 
 /// Which builtin minted a [`Value::RefTagOf`] — what its string can

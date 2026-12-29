@@ -205,7 +205,7 @@ impl FileAnalysis {
             return None;
         }
         if !matches!(kind, RefKind::FunctionCall) {
-            let class = self.receiver_classes(call, index, ReceiverPolicy::Edge).hoped()?.to_string();
+            let class = self.class_answering(call, index, ReceiverPolicy::Edge)?;
             let receiver = Some(self.names().receiver);
             return self.member_callee(call, &class, index).map(|c| Callee { receiver, ..c });
         }

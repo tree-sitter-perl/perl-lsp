@@ -538,7 +538,7 @@ fn string_dispatch_signature(
     handler_name: &str,
     active_param: usize,
 ) -> Option<SignatureHelp> {
-    analysis.written_receiver_classes(receiver, module_index).iter().find_map(|class| {
+    analysis.written_receiver_classes(receiver, module_index).anywhere().find_map(|class| {
         string_dispatch_signature_for(analysis, module_index, class, dispatcher, handler_name, None, active_param)
     })
 }
