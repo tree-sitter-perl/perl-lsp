@@ -2187,6 +2187,11 @@ pub enum ProjectionStep {
     /// may be any string or number, any part or none. Kept at the END for
     /// bincode variant-index stability (bump `EXTRACT_VERSION`).
     Lookup(crate::solver::graph::LookupBy),
+    /// The base where a test of its text (`$m eq 'read'`) let these through:
+    /// the arms that may be one of them, and in place of a string that said
+    /// nothing, or of what nothing types, the texts themselves. Kept at the
+    /// END for bincode variant-index stability (bump `EXTRACT_VERSION`).
+    Compared(crate::model::file_analysis::Texts),
 }
 
 /// What each value of a list passed (`ProjectionStep::Every`): all of these
@@ -2349,6 +2354,7 @@ impl ProjectionStep {
                 | ProjectionStep::Entries { .. }
                 | ProjectionStep::Every(_)
                 | ProjectionStep::Lookup(_)
+                | ProjectionStep::Compared(_)
         )
     }
 
@@ -2388,7 +2394,7 @@ impl ProjectionStep {
     pub(in crate::model::witnesses) fn reads_a_part(&self) -> bool {
         !matches!(
             self,
-            ProjectionStep::Defined(_) | ProjectionStep::Admits(_) | ProjectionStep::ConstrainedInner | ProjectionStep::Constructed | ProjectionStep::Invocant | ProjectionStep::Named | ProjectionStep::RefTag { .. } | ProjectionStep::List(_) | ProjectionStep::Entries { .. } | ProjectionStep::Every(_)
+            ProjectionStep::Defined(_) | ProjectionStep::Admits(_) | ProjectionStep::ConstrainedInner | ProjectionStep::Constructed | ProjectionStep::Invocant | ProjectionStep::Named | ProjectionStep::RefTag { .. } | ProjectionStep::List(_) | ProjectionStep::Entries { .. } | ProjectionStep::Every(_) | ProjectionStep::Compared(_)
         )
     }
 

@@ -8801,7 +8801,7 @@ impl ReducerRegistry {
                     (!undef).then(|| (**arm).clone())
                 }
                 WitnessPayload::TagGuard(g) => {
-                    let tag_q = q.derive(&g.tag).at(Some(ReadPoint::position(w.span.start))).with_arity(ArgCount::NoCall).with_demand(None);
+                    let tag_q = q.derive(&g.tag).with_arity(ArgCount::NoCall).with_demand(None);
                     let read = match &*self.query_rec(bag, &tag_q, state) {
                         ReducedValue::Type(t) => matches!(t, InferredType::RefTagOf { site, .. } if bag.here(*site) == Some(g.site)),
                         ReducedValue::Effects(_) | ReducedValue::None => false,
@@ -9055,8 +9055,9 @@ impl ReducerRegistry {
                     let base_t = match self.bound_stood_in(bag, q, state, w.span.start, base_t.clone()) {
                         // A kind test the assumption passes leaves it as it
                         // was (`reftype $o eq 'HASH'` takes a blessed hash);
-                        // one that refuses it tested a value nothing typed.
-                        None if matches!(step, ProjectionStep::Admits(_)) => {
+                        // one that refuses it tested a value nothing typed, as
+                        // does a text test, which says what that was.
+                        None if matches!(step, ProjectionStep::Admits(_) | ProjectionStep::Compared(_)) => {
                             let passed = base_t.and_then(|t| self.read_step(bag, q, state, t.clone(), step).filter(|p| !p.is_never()).map(|_| t));
                             Some(passed.unwrap_or(InferredType::Unknown))
                         }
@@ -12786,6 +12787,16 @@ impl ReducerRegistry {
         if let ProjectionStep::Lookup(by) = step {
             return self.looked_up(bag, q, state, base, *by);
         }
+        // What a test leaves of a value still being solved is the solver's to
+        // say once it has the value: read now, the test is lost.
+        let waits = match step {
+            ProjectionStep::Every(_) => super::solver::engine::holds_unsolved(&base),
+            ProjectionStep::Compared(_) => super::solver::engine::may_be_unsolved(&base) && super::solver::engine::holds_unsolved(&base),
+            _ => false,
+        };
+        if waits {
+            return Some(super::solver::engine::mint_aux(base, super::solver::engine::AuxOp::read(step.clone())));
+        }
         // A key or member read out of an object nothing names yet is a slot
         // of the class whose callable reads it, should it be one of those.
         let written = match step {
@@ -12958,7 +12969,7 @@ impl ReducerRegistry {
                         // Built whole by `InferredType::listed`; read here
                         // only as a system's term is filled in.
                         ProjectionStep::Entries { form, .. } => Some(entries_listed(t, step, *form, class_order(q))),
-                        ProjectionStep::Every(_) => Some(super::solver::engine::read_closed(t, step, class_order(q)).unwrap_or_else(|| t.clone())),
+                        ProjectionStep::Every(_) | ProjectionStep::Compared(_) => Some(super::solver::engine::read_closed(t, step, class_order(q)).unwrap_or_else(|| t.clone())),
                         ProjectionStep::Lookup(by) => self.looked_up(bag, q, state, t.clone(), *by),
                         ProjectionStep::Element => t
                             .any_element(class_order(q))
@@ -13102,7 +13113,7 @@ impl ReducerRegistry {
                     // does.
                     ProjectionStep::List(op) => Some(list_made(&base_ty, *op, class_order(q))),
                     ProjectionStep::Entries { form, .. } => Some(entries_listed(&base_ty, step, *form, class_order(q))),
-                    ProjectionStep::Every(_) => Some(super::solver::engine::read_closed(&base_ty, step, class_order(q)).unwrap_or_else(|| base_ty.clone())),
+                    ProjectionStep::Every(_) | ProjectionStep::Compared(_) => Some(super::solver::engine::read_closed(&base_ty, step, class_order(q)).unwrap_or_else(|| base_ty.clone())),
                     // A string names a container out of sight; every other
                     // arm is itself.
                     ProjectionStep::Named => Some(base_ty.named_container(class_order(q)).unwrap_or(base_raw)),

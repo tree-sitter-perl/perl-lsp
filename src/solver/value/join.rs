@@ -725,6 +725,16 @@ impl Texts {
         self.said.iter().any(|s| s == text) != self.others
     }
 
+    /// Each text let through, where the test names them all.
+    pub fn named(&self) -> Option<&[String]> {
+        (!self.others).then_some(self.said.as_slice())
+    }
+
+    /// What the test lets through where it comes out the other way.
+    pub fn refused(self) -> Texts {
+        Texts { others: !self.others, ..self }
+    }
+
     /// Whether some class's name may be let through.
     pub fn admits_a_class(&self) -> bool {
         self.others || self.said.iter().any(|s| !s.is_empty() && !RefTagFn::is_reftype(s))
@@ -748,8 +758,7 @@ impl Texts {
     /// Those both let through; `None` where that is none, or more than
     /// `MOST_TEXTS` to name.
     pub fn and(self, other: Texts) -> Option<Texts> {
-        let not = |t: Texts| Texts { others: !t.others, ..t };
-        not(self).or(not(other)).map(not)
+        self.refused().or(other.refused()).map(Texts::refused)
     }
 }
 
