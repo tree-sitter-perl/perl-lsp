@@ -654,7 +654,8 @@ fn run_one(
         }
         "signature-help" => {
             let doc = cli_open_document(file, idx)?;
-            match symbols::signature_help(&doc.analysis, &doc.tree, &doc.text, pos, idx) {
+            let scope = crate::index::resolve::origin_scope(idx, &doc.analysis, Some(&doc.canonical_path));
+            match symbols::signature_help(&doc.analysis, &doc.tree, &doc.text, pos, &scope) {
                 Some(sh) => {
                     let active = sh.active_signature.unwrap_or(0) as usize;
                     let mut out = String::new();

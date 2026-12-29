@@ -56,7 +56,7 @@ fn offered(line: &str, among: &[&str]) -> Vec<String> {
 
 fn signature(line: &str) -> Option<String> {
     let (tree, text, analysis, pos, idx) = served(line);
-    signature_help(&analysis, &tree, &text, pos, &idx).map(|s| s.signatures[0].label.clone())
+    signature_help_for_test(&analysis, &tree, &text, pos, &idx).map(|s| s.signatures[0].label.clone())
 }
 
 #[test]

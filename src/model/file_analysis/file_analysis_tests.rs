@@ -171,6 +171,7 @@ fn test_resolve_sub_return_type() {
                 is_constant: false,
                 lexical: false,
                 returns_own_keys: false,
+                installs: None,
             },
             namespace: Namespace::Language,
             presentation: Default::default(),
@@ -3962,7 +3963,7 @@ fn a_plain_call_reaches_what_its_sub_takes_not_what_it_returns() {
 #[test]
 fn a_callable_takes_one_key_set_and_returns_another() {
     let fa = build_fa_from_source("sub cfg { my %o = @_; my $v = $o{verbose}; return { host => 1 } }\n");
-    let info = fa.sub_info_view("cfg").unwrap();
+    let info = fa.sub_info(fa.symbols().callables_named("cfg").next().unwrap());
     assert_eq!(info.input_keys(), ["verbose".to_string()]);
     let returned = HashKeyOwner::Sub { package: Some("main".into()), name: "cfg".into() };
     assert_eq!(fa.hash_key_defs_for_owner(&returned).iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["host"]);
@@ -4288,8 +4289,7 @@ fn a_scope_asks_its_index_for_facts_the_same_whoever_asks() {
         imported_elsewhere,
             identity, ancestry_identity, resolution_epoch, callable_ends, callable_never_completes, callable_declared, member_ends, get_cached_scoped,
             def_candidates, def_candidates_split, leaf_def_candidates, module_member_target, visible_def_candidates, visible_declarers, by_program,
-            visible_def_candidates_widening, candidate_defining_sub,
-            candidate_defining_sub_in_package, bag_present, enriched_present, serves_enriched,
+            visible_def_candidates_widening, bag_present, enriched_present, serves_enriched,
             whole_present, symbols_present, sweep_consult_answer, remember_sweep_consult,
             candidate_may_declare, candidate_bag_may_answer, refs_present, ref_candidate_paths,
             ref_indexed_paths, cached_by_path, parents_cached, module_has_symbol,
@@ -4329,19 +4329,7 @@ fn a_scope_asks_its_index_for_facts_the_same_whoever_asks() {
         fn find_exporters(&self, _n: &str) -> Vec<String> {
             Vec::new()
         }
-        fn defining_module_cached(&self, _e: &str, _n: &str) -> Option<Arc<CachedModule>> {
-            None
-        }
-        fn module_declaring_method_in_package(&self, _n: &str, _c: &str) -> Option<String> {
-            None
-        }
         fn for_each_cached(&self, _f: &mut dyn FnMut(&str, &Arc<CachedModule>)) {}
-        fn for_each_reexport_module(
-            &self,
-            _s: Vec<String>,
-            _v: &mut dyn FnMut(&Arc<CachedModule>) -> std::ops::ControlFlow<()>,
-        ) {
-        }
         fn for_each_entity_bridged_to(
             &self,
             _c: &str,

@@ -924,21 +924,28 @@ impl FileAnalysis {
         module_index: Option<&dyn CrossFileLookup>,
     ) -> Option<String> {
         let res = self.resolve_method_in_ancestors(class, name, module_index)?;
-        let MethodResolution::CrossFile { class: on_class, def_module: Some(module), .. } = res
-        else {
+        let MethodResolution::CrossFile { class: on_class, at: Some(at), .. } = res else {
             return None;
         };
-        // CrossFile{def_module: Some} covers typeglob installs too —
-        // bridge-classify by the providing module's own declaration. The
-        // provider may be a losing candidate of its own name slot — pick
-        // the candidate that defines the sub.
+        // An inherited method, a typeglob install and a rail's method are
+        // found the same way and are no bridges: the providing file says
+        // which it is. Its namespaces are never evicted, so a file with none
+        // on the class, as nearly every one is, is not read again.
         let idx = module_index?;
-        let cached = idx
-            .candidate_defining_sub_in_package(&module, &on_class, &name)
-            .or_else(|| idx.get_cached(&module, Acquire::Land))?;
-        let whole = idx.whole_present(&cached);
-        let is_bridge = whole.bridges_callable(&on_class, &name);
-        is_bridge.then_some(module)
+        if !at.module.analysis.namespaces_bridge_to(&on_class)
+            || !idx.symbols_present(&at.module).bridges_callable(&on_class, name)
+        {
+            return None;
+        }
+        let mut provider = None;
+        idx.for_each_entity_bridged_to_named(&on_class, name, &mut |module, cached, sym| {
+            if cached.path != at.module.path || sym.selection_span != at.span || sym.name != name {
+                return std::ops::ControlFlow::Continue(());
+            }
+            provider = Some(module.to_string());
+            std::ops::ControlFlow::Break(())
+        });
+        provider
     }
 
     /// Is `pkg` a role? Single source of the property — consumers ask
@@ -1086,14 +1093,9 @@ impl FileAnalysis {
                             // re-check the home module package-attributed
                             // and contract-excluded, or every requires
                             // satisfies itself.
-                            idx.module_declaring_method_in_package(&name, a)
-                                .is_some_and(|home| {
-                                    // The definer may be a losing candidate
-                                    // of its own name slot.
-                                    idx.visible_def_candidates(&home, Acquire::Land).iter().any(|c| {
-                                        idx.whole_present(c).provides_method_in_package(&name, a)
-                                    })
-                                }) || {
+                            idx.declaring_files(a, &name)
+                                .iter()
+                                .any(|c| idx.symbols_present(c).provides_method_in_package(&name, a)) || {
                                 let mut hit = false;
                                 idx.for_each_entity_bridged_to_named(a, &name, &mut |_m, _c, sym| {
                                     if matches!(sym.kind, SymKind::Sub | SymKind::Method)
@@ -1458,8 +1460,8 @@ impl FileAnalysis {
     /// `sym`'s parameters as a reader with no call in hand takes them: a
     /// guessed head is the invocant. A call binds a guessed head by what
     /// it passes (`ParamInfo::is_invocant`).
-    pub fn params_of<'s>(&self, sym: &'s Symbol) -> std::borrow::Cow<'s, [ParamInfo]> {
-        match &sym.detail {
+    pub fn params_of<'s>(&'s self, sym: &'s Symbol) -> std::borrow::Cow<'s, [ParamInfo]> {
+        match &self.body_of(sym).detail {
             SymbolDetail::Sub { params, .. } | SymbolDetail::Handler { params, .. } => settle_params(params),
             _ => std::borrow::Cow::Borrowed(&[]),
         }
@@ -1508,7 +1510,7 @@ fn settle_params(params: &[ParamInfo]) -> std::borrow::Cow<'_, [ParamInfo]> {
 impl ClassTable for crate::model::witnesses::BagContext<'_> {
     fn declares(&self, class: &str) -> bool {
         self.symbols.types_named(class).next().is_some()
-            || self.index.lookup().is_some_and(|mi| mi.get_cached(class, Acquire::Land).is_some())
+            || self.index.lookup().is_some_and(|mi| mi.holds_class(class, Acquire::Land))
     }
 
     /// This file's `specializes` edges, then the index's spec map. A

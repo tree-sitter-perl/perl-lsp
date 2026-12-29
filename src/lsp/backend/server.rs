@@ -1238,8 +1238,8 @@ impl LanguageServer for Backend {
         let pos = params.text_document_position_params.position;
         self.await_open_ready(uri, WaitPolicy::Interactive).await;
         // Snapshot + drop the store guard; see `Document::analysis`.
-        let (analysis, tree, text, language) = match self.open_docs.get_open(uri) {
-            Some(doc) => (Arc::clone(&doc.analysis), doc.tree.clone(), doc.text.clone(), doc.language),
+        let (analysis, tree, text, language, path) = match self.open_docs.get_open(uri) {
+            Some(doc) => (Arc::clone(&doc.analysis), doc.tree.clone(), doc.text.clone(), doc.language, doc.canonical_path.clone()),
             None => return self.not_ready_or_null(uri),
         };
         // The verb is declared per language.
@@ -1247,7 +1247,8 @@ impl LanguageServer for Backend {
             return Ok(None);
         }
         self.run_query(Question::about("signatureHelp", uri), WaitPolicy::Interactive, move |cx| {
-            symbols::signature_help(&analysis, &tree, &text, pos, cx.index())
+            let scoped = crate::index::resolve::origin_scope(cx.lookup(), &analysis, Some(&path));
+            symbols::signature_help(&analysis, &tree, &text, pos, &scoped)
         })
         .await
     }

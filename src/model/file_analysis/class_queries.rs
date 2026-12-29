@@ -517,36 +517,21 @@ impl FileAnalysis {
         module_index: Option<&dyn CrossFileLookup>,
         want: MemberKind,
     ) -> Option<InferredType> {
-        match self.resolve_member_in_ancestors(class, field, module_index, want)? {
-            MethodResolution::Local { sym_id, .. } => {
-                let sym = self.symbol(sym_id);
-                // A stored member's value; a callable the ask reached has none.
-                if MemberKind::of_symbol(sym).mode != MemberMode::Value {
-                    return None;
-                }
-                self.place_type_whole(&self.declared_place(sym_id), crate::model::witnesses::ReadPoint::position(sym.span.end), module_index)
+        let theirs;
+        let (home, sym, index) = match self.resolve_member_in_ancestors(class, field, module_index, want)? {
+            MethodResolution::Local { sym_id, .. } => (self, self.symbol(sym_id), module_index),
+            // The field's type lives in the OWNING file's bag.
+            MethodResolution::CrossFile { at, .. } => {
+                let at = at?;
+                theirs = module_index?.whole_present(&at.module);
+                (&*theirs, at.symbol(&theirs)?, None)
             }
-            MethodResolution::CrossFile { class, .. } => {
-                let idx = module_index?;
-                // Whichever of `class`'s candidate files holds the field.
-                // The field's type lives in the OWNING file's bag; the symbol
-                // scan needs symbols too; take the whole view.
-                // Legal namespaces first, the illegal ones only as the
-                // fallback, as the resolution walks.
-                let candidates = idx.visible_def_candidates(&class, Acquire::Land);
-                std::iter::once(want.legal()).chain(want.illegal_only()).find_map(|ask| {
-                    candidates.iter().find_map(|cached| {
-                        let full = idx.whole_present(cached);
-                        let sym = full.symbols.named_in(field, Some(class.as_str())).find(|s| {
-                            matches!(s.kind, SymKind::Variable | SymKind::Field)
-                                && ask.admits_decl(s.kind, s.member_space, full.member_spaces())
-                                && full.symbol_is_class_content(s)
-                        })?;
-                        full.place_type_whole(&full.declared_place(sym.id), crate::model::witnesses::ReadPoint::position(sym.span.end), None)
-                    })
-                })
-            }
+        };
+        // A stored member's value; a callable the ask reached has none.
+        if MemberKind::of_symbol(sym).mode != MemberMode::Value {
+            return None;
         }
+        home.place_type_whole(&home.declared_place(sym.id), crate::model::witnesses::ReadPoint::position(sym.span.end), index)
     }
 
     /// Member writes made where the member may not be set. The rule, in
@@ -672,23 +657,14 @@ impl FileAnalysis {
         class: &str,
         field: &str,
         module_index: Option<&dyn CrossFileLookup>,
+        want: MemberKind,
     ) -> Option<String> {
-        match self.resolve_method_in_ancestors(class, field, module_index)? {
-            MethodResolution::Local { sym_id, .. } => {
-                self.type_name_edge_of(sym_id)
-            }
-            MethodResolution::CrossFile { class, .. } => {
-                let idx = module_index?;
-                // `type_name_edge_of` reads the field's `Edge(TypeName(_))`
-                // witness — plus the symbol scan; take the whole view of
-                // whichever candidate file holds the field.
-                idx.visible_def_candidates(&class, Acquire::Land).iter().find_map(|cached| {
-                    let full = idx.whole_present(cached);
-                    let sym = full.symbols.named_in(field, Some(class.as_str())).find(|s| {
-                        matches!(s.kind, SymKind::Variable | SymKind::Field)
-                    })?;
-                    full.type_name_edge_of(sym.id)
-                })
+        match self.resolve_member_in_ancestors(class, field, module_index, want)? {
+            MethodResolution::Local { sym_id, .. } => self.type_name_edge_of(sym_id),
+            MethodResolution::CrossFile { at, .. } => {
+                let at = at.filter(|at| !at.is_callable())?;
+                let full = module_index?.whole_present(&at.module);
+                full.type_name_edge_of(at.symbol(&full)?.id)
             }
         }
     }

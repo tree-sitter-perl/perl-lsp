@@ -625,7 +625,6 @@ impl FileAnalysis {
             // same-named class must not hijack the walk — while Perl gets
             // the whole relation. The goto-def consumer re-picks the
             // defining candidate with the same test.
-            crate::util::ghost_stats::mroc_begin();
             // The set may be WIDENED: nothing indexed declares `cls`, so
             // the same-leaf classes of other namespaces stand in. Each
             // then answers under its OWN identity — the member lives on
@@ -660,7 +659,6 @@ impl FileAnalysis {
                 // only while the copy still HAS symbols, and the workspace tier
                 // strips them, so at scale this is a decode per candidate.
                 crate::util::ghost_stats::count("mroc.candidate_fetched");
-                crate::util::ghost_stats::mroc_note(&cached.path);
                 let whole = crate::util::ghost_stats::in_ancestor_walk(|| {
                     idx.symbols_present(&cached)
                 });
@@ -694,7 +692,7 @@ impl FileAnalysis {
                     "mroc.candidate_wasted"
                 });
                 if let Some(sym) = found {
-                    return Some(MethodResolution::CrossFile { class: cand_cls, member: sym.name.clone(), def_module: None, widened, flags: sym.flags });
+                    return Some(MethodResolution::CrossFile { class: cand_cls, member: sym.name.clone(), at: Some(Declared::new(&cached, &whole, sym)), widened, flags: sym.flags });
                 }
                 // A cross-file DBIC result class's column/relationship accessors
                 // are deferred plugin emissions (`GatedEmission`); the index's
@@ -705,31 +703,30 @@ impl FileAnalysis {
             }
             // Cross-package typeglob install: the method is attributed to `cls`
             // but lives in a differently-named module file (`*{'DateTime::'.
-            // $sub} = …` inside `package DateTime::PP`). Record the home module.
+            // $sub} = …` inside `package DateTime::PP`).
             // The remaining lanes are keyed by name.
             let (true, Some(method_name)) = (reaches_callables, member.name()) else {
                 return None;
             };
-            if let Some(home) = idx.module_declaring_method_in_package(method_name, cls) {
-                return Some(MethodResolution::CrossFile { class: cls.to_string(), member: method_name.to_string(), def_module: Some(home), widened: false, flags: SymbolFlags::empty() });
+            if let Some(at) = declared_in_package(idx, cls, method_name) {
+                return Some(MethodResolution::CrossFile { class: cls.to_string(), member: method_name.to_string(), at: Some(at), widened: false, flags: SymbolFlags::empty() });
             }
             // Plugin-bridged method (a Mojo helper synthesized in another file,
-            // bridged to `cls`). Record the registration module so the def
-            // lookup hits the right file, not `cls`'s own module.
-            let mut bridged_module: Option<(String, SymbolFlags)> = None;
-            idx.for_each_entity_bridged_to_named(cls, method_name, &mut |mod_name, _cached, sym| {
+            // bridged to `cls`).
+            let mut bridged: Option<(Declared, SymbolFlags)> = None;
+            idx.for_each_entity_bridged_to_named(cls, method_name, &mut |_, cached, sym| {
                 use std::ops::ControlFlow;
                 if !matches!(sym.kind, SymKind::Sub | SymKind::Method) {
                     return ControlFlow::Continue(());
                 }
                 if sym.name == method_name {
-                    bridged_module = Some((mod_name.to_string(), sym.flags));
+                    bridged = Some((Declared::new(cached, &idx.symbols_present(cached), sym), sym.flags));
                     return ControlFlow::Break(());
                 }
                 ControlFlow::Continue(())
             });
-            if let Some((module, flags)) = bridged_module {
-                return Some(MethodResolution::CrossFile { class: cls.to_string(), member: method_name.to_string(), def_module: Some(module), widened: false, flags });
+            if let Some((at, flags)) = bridged {
+                return Some(MethodResolution::CrossFile { class: cls.to_string(), member: method_name.to_string(), at: Some(at), widened: false, flags });
             }
         }
         None
@@ -898,7 +895,7 @@ impl FileAnalysis {
             hop = self.method_import(&at.module, &at.remote, ImportEvidence::Likely, index).filter(|next| !seen.contains(next));
             seen.push(at);
         }
-        Some(MethodResolution::CrossFile { class: cls.to_string(), member: name.to_string(), def_module: None, widened: false, flags: SymbolFlags::empty() })
+        Some(MethodResolution::CrossFile { class: cls.to_string(), member: name.to_string(), at: None, widened: false, flags: SymbolFlags::empty() })
     }
 
     fn resolve_member_key_walk(
@@ -982,7 +979,7 @@ impl FileAnalysis {
             }
             let whole = idx.symbols_present(&cached);
             if let Some(slot) = whole.slot_named(name, cls) {
-                return Some(MethodResolution::CrossFile { class: cls.to_string(), member: name.to_string(), def_module: None, widened: false, flags: slot.flags });
+                return Some(MethodResolution::CrossFile { class: cls.to_string(), member: name.to_string(), at: Some(Declared::new(&cached, &whole, slot)), widened: false, flags: slot.flags });
             }
         }
         None

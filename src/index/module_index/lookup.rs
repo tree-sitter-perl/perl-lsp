@@ -434,8 +434,6 @@ impl CrossFileLookup for ModuleIndex {
         visible_declarers,
         by_program,
         visible_def_candidates_widening,
-        candidate_defining_sub,
-        candidate_defining_sub_in_package,
         parents_cached,
         is_scoped,
         include_scope,
@@ -746,14 +744,6 @@ impl CrossFileLookup for ModuleIndex {
         self.find_exporters(func_name)
     }
 
-    fn defining_module_cached(&self, entry: &str, name: &str) -> Option<Arc<CachedModule>> {
-        self.defining_module_cached(entry, name)
-    }
-
-    fn module_declaring_method_in_package(&self, name: &str, class: &str) -> Option<String> {
-        self.module_declaring_method_in_package(name, class)
-    }
-
     fn for_each_cached(&self, f: &mut dyn FnMut(&str, &Arc<CachedModule>)) {
         self.for_each_cached(f)
     }
@@ -835,11 +825,8 @@ impl CrossFileLookup for ModuleIndex {
                 // load meant than a file that only opens the package.
                 rest.into_iter().partition(|c| c.loads_as(name))
             }
-            // No workspace candidates: fall back to the name-slot winner.
-            // The @INC tier lands here — single-provider by CURRENT
-            // construction (one resolve per name), not by Perl semantics:
-            // @INC is per-entrypoint, so the honest shape there is the same
-            // candidate relation scoped by the asker's @INC.
+            // No candidate held: what the name slot answers, the ask above
+            // included, is all there is.
             _ => (self.get_cached(name, acquire).into_iter().collect(), Vec::new()),
         }
     }
@@ -875,14 +862,6 @@ impl CrossFileLookup for ModuleIndex {
         for file in &files {
             f(file);
         }
-    }
-
-    fn for_each_reexport_module(
-        &self,
-        start: Vec<String>,
-        visit: &mut dyn FnMut(&Arc<CachedModule>) -> std::ops::ControlFlow<()>,
-    ) {
-        self.for_each_reexport_module(start, visit)
     }
 
     fn for_each_entity_bridged_to(

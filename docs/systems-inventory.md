@@ -261,7 +261,7 @@ Every entry has the same bullets, in the same order.
 
 - **Decides:** which provider `get_cached(name)` answers.
 - **Owner:** `index_core.rs::IndexCore::set_slot` / `clear_slot` / `offer_slot` (with #367), with `best_candidate` as the tie-break.
-- **Tripwires:** `name_slot_writes_move_the_epoch` (with #367).
+- **Tripwires:** `name_slot_writes_move_the_epoch` (with #367); `a_file_is_never_picked_by_its_package_name` counts its readers.
 - **Nets:** `cargo test`, gold (warm pass), e2e.
 - **Second-copy signature:** `.cache.insert(` / `.cache.remove(` / `.cache.entry(` in `index/`.
 - **Known debt:** none.
