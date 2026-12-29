@@ -1,6 +1,7 @@
 //! Expression witness emission: literal typing, `expr_payload`,
 //! `emit_expr_witness`, return/branch-arm witnesses, operator typing.
 
+use crate::solver::graph::LookupBy;
 use super::demand::Way;
 use super::*;
 use crate::cst::KnownText;
@@ -219,6 +220,34 @@ impl<'a> Builder<'a> {
         hint_in(&self.scopes, self.scope_of(base), base.start_position(), LexicalHint::SymbolicRefs)
     }
 
+    /// An element read by a key the source does not write out: the container
+    /// (`named` by the element itself, `$h{$k}`, or what the reference before
+    /// the arrow holds) at the key's value.
+    #[inline(never)]
+    fn lookup_payload(&mut self, node: Node<'a>, named: Option<Node<'a>>, key: Node<'a>, by: LookupBy) -> Option<crate::model::witnesses::WitnessPayload> {
+        use crate::model::witnesses::{Composite, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        let of = match named {
+            Some(container) => {
+                let name = crate::cst::canonical_container_name(self.syntax, container, self.source)?;
+                let scope = self.scope_stack.last().copied().unwrap_or_else(|| self.scope_of(node));
+                let span = node_to_span(container);
+                let read = WitnessAttachment::Expr(span);
+                if !self.has_expression_witness(span) {
+                    self.push_witness(Witness {
+                        attachment: read.clone(),
+                        source: WitnessSource::Builder("expression".into()),
+                        payload: WitnessPayload::Edge(WitnessAttachment::Variable { name, scope }),
+                        span,
+                    });
+                }
+                read
+            }
+            None => self.element_container(node.elements().next()?),
+        };
+        self.emit_expr_witness(key);
+        Some(WitnessPayload::Composite(Box::new(Composite::Lookup { of, key: WitnessAttachment::Expr(node_to_span(key)), by })))
+    }
+
     pub(super) fn expr_payload(&mut self, node: Node<'a>) -> Option<crate::model::witnesses::WitnessPayload> {
         use crate::model::witnesses::{RefIdx, WitnessAttachment, WitnessPayload};
         // What a reference is, named for the variable it was asked of (a
@@ -268,7 +297,7 @@ impl<'a> Builder<'a> {
                 let key_node = node.field(Field::Key)?;
                 let (key, is_dynamic) = self.extract_key_text(key_node)?;
                 if is_dynamic {
-                    return None;
+                    return self.lookup_payload(node, node.field(Field::Hash), key_node, LookupBy::Key);
                 }
                 // Container form `$h{k}` (grammar field `hash:`) — the
                 // subject is `%h`, not scalar `$h`; project off the
@@ -295,7 +324,9 @@ impl<'a> Builder<'a> {
             Kind::ArrayElementExpression if node.field(Field::Array).is_none() => {
                 let base = node.named_child(0)?;
                 let idx_node = node.field(Field::Index)?;
-                let idx: i32 = idx_node.utf8_text(self.source).ok()?.parse().ok()?;
+                let Ok(idx) = idx_node.utf8_text(self.source).ok()?.parse::<i32>() else {
+                    return self.lookup_payload(node, None, idx_node, LookupBy::Index);
+                };
                 Some(WitnessPayload::Projected {
                     base: self.element_container(base),
                     step: crate::model::witnesses::ProjectionStep::ArrayIndex(idx),
@@ -544,8 +575,10 @@ impl<'a> Builder<'a> {
             // left it.
             Kind::ArrayElementExpression => {
                 let container = node.field(Field::Array)?;
-                let idx: i32 =
-                    node.field(Field::Index)?.utf8_text(self.source).ok()?.parse().ok()?;
+                let idx_node = node.field(Field::Index)?;
+                let Ok(idx) = idx_node.utf8_text(self.source).ok()?.parse::<i32>() else {
+                    return self.lookup_payload(node, Some(container), idx_node, LookupBy::Index);
+                };
                 let name = crate::cst::canonical_container_name(self.syntax, container, self.source)?;
                 Some(WitnessPayload::Projected {
                     base: WitnessAttachment::Variable {

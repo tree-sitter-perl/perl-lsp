@@ -428,6 +428,9 @@ fn proj_step(v: &Value) -> PStep {
     if let Some(op) = v.get("List").and_then(|o| serde_json::from_value(o.clone()).ok()) {
         return PStep::List(op);
     }
+    if let Some(by) = v.get("Lookup").and_then(|b| serde_json::from_value(b.clone()).ok()) {
+        return PStep::Lookup(by);
+    }
     if let Some((form, gives)) = v.get("Entries").and_then(|e| Some((e.get("form")?.as_u64()?, serde_json::from_value::<Vec<_>>(e.get("gives")?.clone()).ok()?))) {
         return PStep::Entries(form as u8, gives.into());
     }
