@@ -598,3 +598,12 @@ fn an_edit_to_a_replaced_sub_keeps_the_surface() {
     assert_eq!(of("1", "2"), of("[]", "2"));
     assert_ne!(of("1", "2"), of("1", "[]"));
 }
+
+/// A wrapper changes what a call of the method runs in every file that reaches
+/// it, so adding one is a change they are told of.
+#[test]
+fn a_wrapper_added_to_a_role_changes_its_surface() {
+    let role = "package Role;\nuse Moo::Role;\nrequires 'make';\n1;\n";
+    let wrapping = role.replace("1;\n", "around make => sub { return 5 };\n1;\n");
+    assert_ne!(surface(role), surface(&wrapping));
+}

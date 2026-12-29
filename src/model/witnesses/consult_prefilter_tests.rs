@@ -38,7 +38,7 @@ impl CrossFileLookup for RowsSay {
         ancestry_identity,
         resolution_epoch,
         callable_ends,
-        callable_never_completes,
+        callable_never_completes, callable_declared,
         member_ends,
         get_cached_scoped,
         def_candidates,

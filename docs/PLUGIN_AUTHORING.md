@@ -305,6 +305,8 @@ error, so a field that changes shape breaks nothing loudly on its own.
   (`#{ reach: "all" | "above", names: #{ AllBut: [...] } | #{ Only: [...] }, span }`):
   the `use` removes names the package imported, so no method call finds them
   (`namespace::autoclean`, `namespace::clean`).
+- New action `WrapMethod` (`#{ name, span, callable, around }`): a callable
+  that runs in a method's place, or beside it.
 - A string handed to a plugin is one core knows whole: escapes read, constants
   folded (`my $type = 'user'; … "copy_$type"` is `copy_user`). `strs` (a
   capture's, or `args[N].string_values`) has every string the value may be,
@@ -483,6 +485,15 @@ The most common emissions:
   of the package, or `"above"` for the ones written above `span`. `names`
   is `#{ AllBut: ["import"] }` for every name but those, or
   `#{ Only: ["croak"] }` for just those.
+
+- **`WrapMethod`** — `#{ name, span, callable, around }`: the callable
+  written at `callable` wraps method `name` of the current package. With
+  `around: true` it runs in the method's place, handed the method as it was,
+  the object and the call's arguments, so a call answers what it returns; the
+  one emitted last runs outermost, and a role's run for each class that
+  composes it. With `around: false` it runs beside the method: it is handed
+  the object and the arguments, and what it returns is dropped.
+  `frameworks/moo.rhai` emits it for `around`, `before` and `after`.
 
 ### Saying what an object of your app is
 

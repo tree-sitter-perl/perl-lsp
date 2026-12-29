@@ -430,6 +430,9 @@ impl<'a> Builder<'a> {
                     });
                 }
             }
+            plugin::EmitAction::WrapMethod { name, span, callable, around } => {
+                self.wrap_method(plugin_id, name, span, callable, around);
+            }
             plugin::EmitAction::HashKeyDef { name, owner, span, selection_span } => {
                 let detail = SymbolDetail::HashKeyDef { owner, is_dynamic: false };
                 let pkg = self.current_package.clone();
@@ -792,6 +795,54 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// The callable at `callable` wraps method `name` of the current package.
+    /// One that runs in the method's place is a callable of the package under
+    /// a name no call spells (`conventions::wrapper_name`), so whoever looks
+    /// the method up finds it as it finds a sub of any file.
+    fn wrap_method(&mut self, plugin_id: String, name: String, span: Span, callable: Span, around: bool) {
+        use crate::model::witnesses::{Callee, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        let Some(package) = self.current_package.clone() else { return };
+        let of = around.then(|| {
+            let nth = self.wrappers.entry((package.clone(), name.clone())).or_default();
+            *nth += 1;
+            (name.clone(), *nth)
+        });
+        self.wrapping_bodies.push(super::WrappingBody { callable, package, around: of.clone() });
+        let Some((_, nth)) = of else { return };
+        let detail = SymbolDetail::Sub {
+            params: Vec::new(),
+            is_method: false,
+            doc: None,
+            opaque_return: false,
+            is_constant: false,
+            lexical: false,
+            returns_own_keys: false,
+        };
+        let sid = self.add_symbol_ns(
+            crate::model::conventions::wrapper_name(&name, nth),
+            SymKind::Method,
+            span,
+            span,
+            detail,
+            Namespace::framework(plugin_id.clone()),
+        );
+        self.symbols.edit(sid, |s| {
+            s.presentation.hide_in_outline = true;
+            *s.flags |= crate::model::file_analysis::SymbolFlags::ANONYMOUS;
+        });
+        self.push_witness(Witness {
+            attachment: WitnessAttachment::Symbol(sid),
+            source: WitnessSource::Plugin(plugin_id),
+            payload: WitnessPayload::Invoke {
+                callee: Callee::Runs(WitnessAttachment::Expr(callable)),
+                receiver: None,
+                args: None,
+                demand: None,
+            },
+            span,
+        });
+    }
+
     /// The expression written at `at`, a span a plugin was handed.
     pub(super) fn value_at(&self, at: Span) -> Option<Node<'a>> {
         let node = self.syntax.covering(at.start, at.end)?;
@@ -801,7 +852,7 @@ impl<'a> Builder<'a> {
     }
 
     /// The callable the value at `at` is, as written.
-    fn callable_at(&self, at: Span) -> Option<crate::model::witnesses::WitnessAttachment> {
+    pub(super) fn callable_at(&self, at: Span) -> Option<crate::model::witnesses::WitnessAttachment> {
         self.coderef_return_edge_for(self.passed_callable(self.value_at(at)?)?)
     }
 

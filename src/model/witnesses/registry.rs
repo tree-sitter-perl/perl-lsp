@@ -189,6 +189,9 @@ struct ClassLadder<'a> {
 impl<'a> ClassLadder<'a> {
     fn of(att: &'a WitnessAttachment) -> Option<ClassLadder<'a>> {
         Some(match att {
+            // Which callables run in a method's place is told apart per class
+            // (`ReducerRegistry::beneath`), so no class up the ladder answers.
+            WitnessAttachment::Member { aspect: MemberAspect::Beneath(_), .. } => return None,
             WitnessAttachment::Member { owner, name, aspect, .. } => {
                 // How a member ends is a callable's question too, and a
                 // call dispatches to the nearest definition whatever it
@@ -209,12 +212,12 @@ impl<'a> ClassLadder<'a> {
                     }),
                     untyped_settles: callable,
                     site: match aspect {
-                        MemberAspect::Returns => "moc_primary",
+                        MemberAspect::Returns | MemberAspect::Beneath(_) => "moc_primary",
                         MemberAspect::Holds => "field",
                         MemberAspect::Effects => "effects",
                     },
                     fetch_tag: match aspect {
-                        MemberAspect::Returns => "mocsite.primary",
+                        MemberAspect::Returns | MemberAspect::Beneath(_) => "mocsite.primary",
                         MemberAspect::Holds => "mocsite.field",
                         MemberAspect::Effects => "mocsite.effects",
                     },
@@ -5965,6 +5968,9 @@ impl ReducerRegistry {
         if let WitnessAttachment::WrittenAsCalled { slot, callable, every } = q.attachment {
             return self.writes_as_called(bag, q, state, slot, *callable, *every).map_or(ReducedValue::None, ReducedValue::Type);
         }
+        if let WitnessAttachment::Member { owner, name, aspect: MemberAspect::Beneath(off), .. } = q.attachment {
+            return self.beneath(bag, q, state, owner, name, *off);
+        }
         if let Some(v) = self.own_row(bag, q, state) {
             return self.settled(bag, q, pos, state, v);
         }
@@ -5983,6 +5989,35 @@ impl ReducerRegistry {
             }
             v => v,
         }
+    }
+
+    /// What method `name` of `class` returns with `off` of the callables that
+    /// run in its place taken off: what the next one returns, handed the
+    /// method beneath it, the object and the call's arguments, else what the
+    /// method as declared does.
+    fn beneath(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, class: &str, name: &str, off: u32) -> ReducedValue {
+        let Some(ctx) = q.context else { return ReducedValue::None };
+        if ctx.index.holds_exits() {
+            return ReducedValue::Type(hold_asked(question_of(q.attachment, q), q, None));
+        }
+        let wrappers = wrappers_of(bag, ctx, class, name);
+        let Some((package, nth)) = wrappers.get(off as usize) else {
+            let declared = WitnessAttachment::returns_of(class, name);
+            let sub_q = q.derive(&declared).with_values_handed(q.receiver().clone(), q.args().clone());
+            return (*self.query_rec(bag, &sub_q, state)).clone();
+        };
+        let runs = WitnessAttachment::returns_of(package.clone(), crate::model::conventions::wrapper_name(name, *nth));
+        let original = InferredType::CodeRef { return_edge: Some(WitnessAttachment::beneath(class, name, off + 1)) };
+        let passed = q.args().passed_values();
+        let object = passed.object().cloned().or_else(|| q.receiver().clone()).unwrap_or(InferredType::Unknown);
+        let args = passed.on_any().after(object).after(original);
+        let arity = match q.arity_hint() {
+            ArgCount::NoCall => ArgCount::AtLeast(0),
+            count => count,
+        };
+        let arity = arity.with_object(true).with_object(true);
+        let sub_q = q.derive(&runs).with_arity(arity).with_receiver(None).with_args(CallArgs::passed_args(args, arity));
+        (*self.query_rec(bag, &sub_q, state)).clone()
     }
 
     /// What this file says of the callable `q` asks, read off its stored row
@@ -6347,7 +6382,7 @@ impl ReducerRegistry {
         state.first_answering(&protocol.through, |state, chain| {
             chain.iter().try_fold(t.clone(), |receiver, method| {
                 state.first_answering(looks_in(q, &receiver), |state, on| {
-                    let att = WitnessAttachment::returns_of(on.class, method.clone());
+                    let att = called_as(bag, q.context, WitnessAttachment::returns_of(on.class, method.clone()));
                     let on = Some(on.receiver);
                     let sub_q = q.derive(&att).with_arity(ArgCount::NoCall).with_demand(None).with_receiver(self_receiver(on.clone(), q.context));
                     match &*self.query_rec(bag, &sub_q, state) {
@@ -9821,7 +9856,7 @@ impl ReducerRegistry {
         // (its own or inherited, in any file) hides every free function of
         // the name, with the class itself as the receiver.
         if let Callee::Function { name, member_of: Some(class), .. } = callee {
-            let att = WitnessAttachment::returns_of(class.clone(), name.clone());
+            let att = called_as(bag, q.context, WitnessAttachment::returns_of(class.clone(), name.clone()));
             let on = Some(InferredType::ClassName(class.as_str().into()));
             let sub_q = q.derive(&att)
                 .with_arity(count)
@@ -9992,7 +10027,7 @@ impl ReducerRegistry {
                 }
                 lookup_classes(lookup, &recv)
                     .into_iter()
-                    .map(|(package, on)| (WitnessAttachment::returns_of(package, name.clone()), on))
+                    .map(|(package, on)| (called_as(bag, q.context, WitnessAttachment::returns_of(package, name.clone())), on))
                     .collect()
             }
             Callee::Function { name, local: None, constructs, fallback, .. } => {
@@ -10010,7 +10045,7 @@ impl ReducerRegistry {
                     }
                 }
             }
-            Callee::Function { local: Some(sid), .. } => vec![(WitnessAttachment::Symbol(*sid), recv.clone())],
+            Callee::Function { local: Some(sid), .. } => vec![(called_as(bag, q.context, WitnessAttachment::Symbol(*sid)), recv.clone())],
             Callee::Code(code) => {
                 let this = recv.clone().map(InferredType::into_bare);
                 let args = arg_types.on(&recv, &this);
@@ -10033,7 +10068,7 @@ impl ReducerRegistry {
                     return Some(hold_exit(q, question, recv, arg_types, arity, demand, None));
                 }
                 let (owner, remote) = package_sub(bag, ctx, package, name)?;
-                vec![(WitnessAttachment::returns_of(owner, remote), recv.clone())]
+                vec![(called_as(bag, q.context, WitnessAttachment::returns_of(owner, remote)), recv.clone())]
             }
             Callee::Runs(_) => unreachable!("answered before a lookup"),
             Callee::Value(att) | Callee::Held { method: att, .. } => {
@@ -10147,14 +10182,14 @@ impl ReducerRegistry {
             };
             return Some(hold_exit(q, question, Some(called.clone()), args, arity, demand, None));
         }
-        let target = bag.called(called.callable_return_edge()?)?;
+        let target = called_as(bag, q.context, bag.called(called.callable_return_edge()?)?);
         let named = match &target {
             WitnessAttachment::Symbol(sub) => q.context.is_some_and(|ctx| {
                 use crate::model::file_analysis::{SymKind, SymbolFlags};
                 let sub = ctx.symbols.get(sub.0 as usize);
                 sub.is_some_and(|s| matches!(s.kind, SymKind::Sub | SymKind::Method) && !s.flags.contains(SymbolFlags::ANONYMOUS))
             }),
-            WitnessAttachment::Member { aspect: MemberAspect::Returns, .. } => true,
+            WitnessAttachment::Member { aspect: MemberAspect::Returns | MemberAspect::Beneath(_), .. } => true,
             _ => false,
         };
         // Invoking a method through a coderef passes its invocant as the
@@ -10544,6 +10579,8 @@ impl ReducerRegistry {
                     }
                 }
                 match local {
+                    // TODO(wrapped-ends)
+                    Some(sid) if runs_wrapped(bag, q.context, &WitnessAttachment::Symbol(*sid)).is_some() => None,
                     Some(sid) => ask(state, WitnessAttachment::SymbolEffects(*sid)),
                     // One defined elsewhere answers from the index's resident
                     // table, never by chasing that file's bag: a name no
@@ -10625,6 +10662,10 @@ impl ReducerRegistry {
             }
             // A qualified call runs the package's own sub: no MRO.
             Callee::Package { package, name } => {
+                // TODO(wrapped-ends)
+                if runs_wrapped(bag, q.context, &WitnessAttachment::returns_of(package.clone(), name.clone())).is_some() {
+                    return None;
+                }
                 let att = WitnessAttachment::effects_of(package.clone(), name.clone());
                 let WitnessAttachment::Member { space, .. } = &att else { unreachable!("effects_of is a member") };
                 if bag.iter_attachment(&att).next().is_some() || defines_member_here(bag, package, *space, name) {
@@ -10711,6 +10752,12 @@ impl ReducerRegistry {
     fn resolved_member_ends(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, class: &str, name: &str, want: EndsAsk) -> Option<Ends> {
         const MRO_CAP: usize = 64;
         let ctx = q.context?;
+        // TODO(wrapped-ends): a call of a wrapped method ends as the callable
+        // run in its place does, with each call of the original it is handed
+        // ending as what is beneath. Until that is asked, it may come back.
+        if !wrappers_of(bag, ctx, class, name).is_empty() {
+            return None;
+        }
         let mut seen: Vec<(String, String)> = Vec::new();
         let mut stack: Vec<(String, String)> = vec![(class.to_string(), name.to_string())];
         while let Some((k, name)) = stack.pop() {
@@ -10952,6 +10999,7 @@ fn versions_below(bag: &WitnessBag, ctx: &BagContext, class: &str, name: &str) -
     let own = |c: &String| {
         defines_member_here(bag, c, crate::model::file_analysis::NamespaceId::CALLABLES, name)
             || idx.is_some_and(|idx| idx.module_declaring_method_in_package(name, c).is_some())
+            || wraps_method(ctx, c, name, 1)
             || parents(c).iter().any(|p| !family.contains(p))
     };
     let versions: Vec<&String> = std::iter::once(&family[0]).chain(family[1..].iter().filter(|c| own(c))).collect();
@@ -10974,6 +11022,101 @@ fn versions_below(bag: &WitnessBag, ctx: &BagContext, class: &str, name: &str) -
         Asked { object: on.clone(), on }
     });
     Versions::Each(asked.collect())
+}
+
+/// `att` as a call asks it: a method the class runs something in the place of
+/// (`wrappers_of`) is asked with everything that wraps it on.
+pub(crate) fn called_as(bag: &WitnessBag, ctx: Option<&BagContext>, att: WitnessAttachment) -> WitnessAttachment {
+    match runs_wrapped(bag, ctx, &att) {
+        Some((class, name)) => WitnessAttachment::beneath(class, name, 0),
+        None => att,
+    }
+}
+
+/// The class and method `att` answers for, where something runs in its place:
+/// a method the class has, or a sub of this file, which a call by its name
+/// reaches the same way.
+fn runs_wrapped(bag: &WitnessBag, ctx: Option<&BagContext>, att: &WitnessAttachment) -> Option<(String, String)> {
+    let ctx = ctx?;
+    let (class, name) = match att {
+        WitnessAttachment::Member { owner, name, aspect: MemberAspect::Returns, .. } => (owner.as_str(), name.as_str()),
+        WitnessAttachment::Symbol(sid) => {
+            let sub = ctx.symbols.get(sid.0 as usize)?;
+            (sub.package.as_deref()?, sub.name.as_str())
+        }
+        _ => return None,
+    };
+    (!wrappers_of(bag, ctx, class, name).is_empty()).then(|| (class.to_string(), name.to_string()))
+}
+
+/// Whether `package` itself has an `nth` callable that runs in the place of
+/// its method `name`.
+fn wraps_method(ctx: &BagContext, package: &str, name: &str, nth: u32) -> bool {
+    let wrapper = crate::model::conventions::wrapper_name(name, nth);
+    ctx.symbols.callables_in(&wrapper, Some(package)).next().is_some()
+        || ctx.index.lookup().is_some_and(|idx| idx.module_declaring_method_in_package(&wrapper, package).is_some())
+}
+
+/// The callables that run in the place of method `name` when an object of
+/// `class` is asked it, outermost first: each as the package that says it
+/// and which of that package's it is. A class's own are outside those of the
+/// roles it composes, which are outside the method the class or a role
+/// declares, or else what its parents run.
+// TODO(wrapper-order): a class that writes `around` above its `with` runs
+// the role's outside its own. The order is the source's; a role is taken to
+// be composed first, as the manuals write it.
+fn wrappers_of(bag: &WitnessBag, ctx: &BagContext, class: &str, name: &str) -> Vec<(String, u32)> {
+    let mut out = Vec::new();
+    // Most names are wrapped nowhere, and answer here.
+    let first = crate::model::conventions::wrapper_name(name, 1);
+    if ctx.symbols.callables_named(&first).next().is_none() && !ctx.index.lookup().is_some_and(|idx| idx.callable_declared(&first)) {
+        return out;
+    }
+    const MRO_CAP: usize = 64;
+    let own = |package: &str, out: &mut Vec<(String, u32)>| {
+        let last = (1..).take_while(|&nth| wraps_method(ctx, package, name, nth)).last().unwrap_or(0);
+        out.extend((1..=last).rev().map(|nth| (package.to_string(), nth)));
+    };
+    let is_role = |package: &str| {
+        ctx.package_parents.is_role(package)
+            || ctx.index.lookup().is_some_and(|idx| idx.def_candidates(package, Acquire::Land).iter().any(|c| c.analysis.is_role_package(package)))
+    };
+    let parents = |c: &str| crate::model::file_analysis::real_parents_of(c, ctx.package_parents, ctx.index.lookup());
+    let defines = |c: &str| {
+        defines_member_here(bag, c, crate::model::file_analysis::NamespaceId::CALLABLES, name)
+            || ctx.index.lookup().is_some_and(|idx| idx.module_declaring_method_in_package(name, c).is_some())
+    };
+    let mut seen: Vec<String> = Vec::new();
+    let mut line = vec![class.to_string()];
+    // Depth first, left to right: Perl's default MRO.
+    while let Some(c) = line.pop() {
+        if seen.contains(&c) {
+            continue;
+        }
+        if seen.len() >= MRO_CAP {
+            break;
+        }
+        own(&c, &mut out);
+        seen.push(c.clone());
+        // Every role under `c`, one composed by another included, the one
+        // applied last first.
+        let (mut roles, classes): (Vec<String>, Vec<String>) = parents(&c).into_iter().partition(|p| is_role(p));
+        let mut defined = defines(&c);
+        while let Some(role) = roles.pop() {
+            if seen.contains(&role) || seen.len() >= MRO_CAP {
+                continue;
+            }
+            own(&role, &mut out);
+            defined |= defines(&role);
+            roles.extend(parents(&role));
+            seen.push(role);
+        }
+        if defined {
+            break;
+        }
+        line.extend(classes.into_iter().rev());
+    }
+    out
 }
 
 /// The classes the file or the index knows right below `class`.
@@ -12336,7 +12479,7 @@ impl ReducerRegistry {
                 // slot is read under the receiver as held,
                 // so a read of the slot being read is the
                 // same question and closes its loop.
-                let returns = matches!(att, WitnessAttachment::Member { aspect: MemberAspect::Returns, .. });
+                let returns = matches!(att, WitnessAttachment::Member { aspect: MemberAspect::Returns | MemberAspect::Beneath(_), .. });
                 let under = if returns { self_receiver(recv.clone(), q.context) } else { recv.clone() };
                 let rq = ask.asked(q.derive(att)).with_receiver(under);
                 let read = match &*self.query_rec(bag, &rq, state) {

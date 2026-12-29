@@ -476,6 +476,18 @@ pub enum EmitAction {
         #[serde(default)]
         callable: Option<Span>,
     },
+    /// `callable` runs whenever method `name` of the current package does
+    /// (Moo's `around`, `before`, `after`). An `around` one runs in the
+    /// method's place: it is handed what the method was before, then the
+    /// object and the call's arguments, and what it returns is what the call
+    /// returns. Any other is handed the object and the arguments, and what it
+    /// returns goes nowhere. `span` is the name as written.
+    WrapMethod {
+        name: String,
+        span: Span,
+        callable: Span,
+        around: bool,
+    },
     /// Synthesize a `HashKeyDef` for a constructor/stash/etc. key.
     HashKeyDef {
         name: String,
@@ -819,6 +831,7 @@ impl EmitAction {
             EmitAction::Method { returns_value, callable, .. } => {
                 returns_value.iter().chain(callable).copied().map(Value).collect()
             }
+            EmitAction::WrapMethod { callable, .. } => vec![Value(*callable)],
             EmitAction::Handler { owner, callable, qualifier, .. } => {
                 owned(Some(owner)).into_iter().chain(callable.map(Value)).chain(qualifier.as_ref().map(|q| Value(q.at))).collect()
             }

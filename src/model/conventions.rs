@@ -1438,6 +1438,13 @@ impl<'a> MethodToken<'a> {
 /// The name an anonymous sub's scope and symbol carry.
 pub const ANONYMOUS_SUB: &str = "(anon)";
 
+/// The name of the `nth` callable (from 1) a package runs in the place of
+/// its method `method` (`around`). No call spells it, and nothing reads the
+/// method back out of it: a lookup makes the name it asks for.
+pub fn wrapper_name(method: &str, nth: u32) -> String {
+    format!("(around {nth} {method})")
+}
+
 /// Whether a method token re-dispatches to the next class (`next::method`,
 /// `maybe::next::method`): a call of the method the enclosing sub is, which
 /// the token never names.

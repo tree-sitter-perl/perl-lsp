@@ -568,6 +568,9 @@ pub trait CrossFileLookup {
     /// `is_some`: a callable that comes back and writes its arguments has
     /// a row too.
     fn callable_never_completes(&self, _name: &str) -> bool;
+    /// Whether any indexed file declares a callable named `name`, in
+    /// whichever package.
+    fn callable_declared(&self, _name: &str) -> bool;
     /// How a call to the `name` that `class` itself defines ends, from the
     /// files that provide `class`. `Unknown` where nothing indexed provides
     /// it.
@@ -1048,6 +1051,13 @@ macro_rules! lookup_defaults {
     (@one callable_never_completes) => {
         fn callable_never_completes(&self, _name: &str) -> bool {
             false
+        }
+    };
+    (@one callable_declared) => {
+        fn callable_declared(&self, name: &str) -> bool {
+            let mut found = false;
+            self.for_each_cached(&mut |_, c| found |= self.symbols_present(c).symbols().callables_named(name).next().is_some());
+            found
         }
     };
     (@one member_ends) => {
@@ -2034,6 +2044,9 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
     }
     fn callable_never_completes(&self, name: &str) -> bool {
         self.inner.callable_never_completes(name)
+    }
+    fn callable_declared(&self, name: &str) -> bool {
+        self.inner.callable_declared(name)
     }
     fn member_ends(&self, class: &str, name: &str) -> MemberEnds {
         self.inner.member_ends(class, name)

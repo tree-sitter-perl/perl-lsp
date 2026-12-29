@@ -109,8 +109,8 @@ impl FileAnalysis {
             ReducedValue, ReducerQuery, ReducerRegistry,
             WitnessAttachment,
         };
-        let att = WitnessAttachment::returns_of(on.class.clone(), method_name.to_string());
         let ctx = self.bag_context(module_index);
+        let att = crate::model::witnesses::called_as(&self.witnesses, Some(&ctx), WitnessAttachment::returns_of(on.class.clone(), method_name.to_string()));
         let q = ReducerQuery::new(&att, Some(&ctx))
             .with_arity(arg_count)
             .with_receiver(Some(on.receiver.clone()))

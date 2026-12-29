@@ -84,6 +84,32 @@ fn patterns() {
                 #{ src: "$obj->has('x', 1);", matches: 0 },
             ],
         },
+        // `around NAMES => CALLABLE` and its siblings: names first, one or
+        // more or a list of them, and the callable last.
+        #{
+            name: "method_modifier",
+            triggers: modifier_triggers(),
+            query: `
+([
+  (ambiguous_function_call_expression
+    function: (_) @verb
+    arguments: (_) @args) @call
+  (function_call_expression
+    function: (_) @verb
+    arguments: (_) @args) @call
+]
+(#any-of? @verb "around" "before" "after"))
+`,
+            projections: #{ args: ["args"] },
+            expect: [
+                #{ src: "around save => sub { my ($orig, $self) = @_; $self->$orig };", matches: 1,
+                   captures: #{ verb: "around" } },
+                #{ src: "before(['load', 'save'] => sub { 1 });", matches: 1 },
+                #{ src: "after 'load', 'save', \\&log_it;", matches: 1 },
+                #{ src: "around;", matches: 0 },
+                #{ src: "$obj->around('x', sub { 1 });", matches: 0 },
+            ],
+        },
     ]
 }
 
@@ -262,6 +288,12 @@ fn triggers() {
     out
 }
 
+// The makers that import `around`, and the module that is nothing but the
+// modifiers.
+fn modifier_triggers() {
+    triggers() + [ #{ UsesModule: "Class::Method::Modifiers" } ]
+}
+
 // Keywords whose value names a method to synthesize. Any OTHER option keyword
 // (`is`/`isa`/`default`/`lazy`/`coerce`/`required`/`trigger`/…) carries data,
 // not a method name — its value (`'ro'`, `'Str'`, …) must NOT mint a symbol.
@@ -342,7 +374,34 @@ fn handles_pairs(val) {
     out
 }
 
+// What a call of each modifier wraps. `around` runs in the method's place;
+// the other two run beside it, and what they return is dropped.
+fn modifier_emissions(m) {
+    let out = [];
+    let args = m.captures.args.args;
+    if args == () || args.len() < 2 { return out; }
+    let callable = args[args.len() - 1];
+    for i in 0..(args.len() - 1) {
+        let arg = args[i];
+        let names = arg.value_shape.ArrayItems;
+        if names == () { names = arg.string_values; }
+        for name in names {
+            if !is_callable_sub_name(name) { continue; }
+            out += #{
+                WrapMethod: #{
+                    name: name,
+                    span: if arg.content_span != () { arg.content_span } else { arg.span },
+                    callable: callable.span,
+                    around: m.captures.verb.text == "around",
+                }
+            };
+        }
+    }
+    out
+}
+
 fn on_match(pattern, m) {
+    if pattern == "method_modifier" { return modifier_emissions(m); }
     let out = [];
     let attrs_cap = m.captures.attrs;
     let args_cap = m.captures.args;

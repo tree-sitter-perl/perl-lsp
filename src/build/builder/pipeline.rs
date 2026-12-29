@@ -654,7 +654,8 @@ fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) 
         guard_sites: Vec::new(),
         arrow_deref_sites: Vec::new(),
         anon_sub_symbols: std::collections::HashMap::new(),
-        modifier_invocant_pos: None,
+        wrappers: Default::default(),
+        wrapping_bodies: Vec::new(),
         expr_type_depth: 0,
         walk_stack: Vec::new(),
     };
@@ -747,6 +748,7 @@ fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) 
     // Before the invocants: an exported sub is called without one.
     b.fold_export_writes();
     b.bind_callback_contracts();
+    b.state_wrapping_bodies();
     b.guess_invocants();
     b.flag_receiver_symbols();
 

@@ -495,26 +495,6 @@ impl<'a> Builder<'a> {
 
                 self.note_call_wrapped_write(node);
 
-                // Moose/Moo method modifiers: `around`/`before`/`after foo => sub {...}`.
-                // The anonymous sub body is a method body — its invocant parameter needs to
-                // be typed as the enclosing class. `around` takes `($orig, $self, @args)`,
-                // so the invocant is at position 1; `before`/`after` take `($self, @args)`,
-                // position 0. Set `modifier_invocant_pos` so `visit_anonymous_sub` (called
-                // when `visit_children` descends into the sub arg) marks the right param.
-                // Only applies in Moo/Moose contexts; other frameworks/plain-Perl `around`
-                // calls aren't affected because `framework_modes` won't contain the package.
-                let is_modifier = matches!(name, "around" | "before" | "after");
-                if is_modifier {
-                    if let Some(pkg) = self.current_package.as_ref() {
-                        if matches!(
-                            self.framework_modes.get(pkg),
-                            Some(FrameworkMode::Moo | FrameworkMode::Moose)
-                        ) {
-                            self.modifier_invocant_pos = Some(if name == "around" { 1 } else { 0 });
-                        }
-                    }
-                }
-
                 // Runtime-exporter setup in function-call form:
                 // `Sub::Exporter::setup_exporter({ exports => [...] })`.
                 // Match on the unqualified tail so the package prefix
@@ -571,10 +551,7 @@ impl<'a> Builder<'a> {
                 self.topic_verb_calls.push(node_to_span(node));
             }
         }
-        // If `modifier_invocant_pos` wasn't consumed by a nested `visit_anonymous_sub`
-        // (malformed or modifier-without-sub-body code), clear it so it doesn't leak
-        // to the next anonymous sub in the file.
-        self.queue_children_then(node, |b| b.modifier_invocant_pos = None);
+        self.queue_children(node);
     }
 
     /// True when `node` is the bareword-filehandle argument of a

@@ -268,6 +268,15 @@ enum HeldBy {
     Elsewhere,
 }
 
+/// A callable, by where it is written, that wraps a method of `package`: the
+/// method's name and which of its wrappers this is, for one that runs in its
+/// place.
+struct WrappingBody {
+    callable: Span,
+    package: String,
+    around: Option<(String, u32)>,
+}
+
 /// The sub a glob assignment installs under another name.
 enum GlobSource<'a> {
     /// `*a = \&Pkg::b`, as `(package, name)`, and the assignment.
@@ -894,14 +903,12 @@ struct Builder<'a> {
     /// placeholders without any per-shape dispatch in the chase
     /// site.
     anon_sub_symbols: std::collections::HashMap<crate::cst::NodeId, SymbolId>,
-
-    /// Invocant parameter index for the next anonymous sub to be visited.
-    /// Set by `visit_function_call` when it detects a Moose/Moo method
-    /// modifier (`around`/`before`/`after`): 1 for `around` (first param
-    /// is `$orig`), 0 for `before`/`after`. Consumed and cleared by
-    /// `visit_anonymous_sub` so it applies only to the immediately
-    /// following anon sub, not to nested lambdas.
-    modifier_invocant_pos: Option<usize>,
+    /// How many callables run in the place of each method of a package so
+    /// far (`EmitAction::WrapMethod`).
+    wrappers: std::collections::HashMap<(String, String), u32>,
+    /// The bodies written here that wrap a method, whose parameters
+    /// `state_wrapping_bodies` states after the walk.
+    wrapping_bodies: Vec<WrappingBody>,
 
     /// Current nesting of expression-shape typing — see
     /// `MAX_EXPR_TYPE_DEPTH`. Post-order type construction cannot be
