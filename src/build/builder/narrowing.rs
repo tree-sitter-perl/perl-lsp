@@ -470,10 +470,8 @@ fn reftype_token(s: &str) -> Option<Option<StatedType>> {
     match s {
         // A container token is a meet with what the operand held
         // (`ref_tag_proof`), never a type standing alone.
-        "HASH" | "ARRAY" | "CODE" => Some(None),
         "Regexp" => Some(Some(StatedType::regexp())),
-        "SCALAR" | "REF" | "GLOB" | "LVALUE" | "FORMAT" | "IO" | "VSTRING" => Some(None),
-        _ => None,
+        s => crate::model::file_analysis::RefTagFn::is_reftype(s).then_some(None),
     }
 }
 
@@ -503,9 +501,9 @@ fn ref_tag_proof(via: crate::model::file_analysis::RefTagFn, s: &str, read: Span
 fn tag_string_to_type(via: crate::model::file_analysis::RefTagFn, s: &str) -> Option<StatedType> {
     use crate::model::file_analysis::RefTagFn;
     match via {
-        RefTagFn::Ref => reftype_token(s).unwrap_or_else(|| Some(StatedType::class(s))),
+        RefTagFn::Ref => reftype_token(s).unwrap_or_else(|| Some(StatedType::exactly(s))),
         RefTagFn::RefType => reftype_token(s).flatten(),
-        RefTagFn::Blessed => (!s.is_empty()).then(|| StatedType::class(s)),
+        RefTagFn::Blessed => (!s.is_empty()).then(|| StatedType::exactly(s)),
     }
 }
 
@@ -1064,7 +1062,7 @@ fn recognize_ref_eq_guard<'a>(builder: &Builder<'a>, eq: Node<'a>, source: &[u8]
     if let Some(((via, operand), lit)) = call(left).map(|c| (c, right)).or_else(|| call(right).map(|c| (c, left))) {
         let op = match crate::cst::string_content_text(lit, source) {
             Some(s) => ref_tag_proof(via, &s, node_to_span(operand))?,
-            None => NarrowOp::Exactly(StatedType::class(builder.current_package_literal(lit)?)),
+            None => NarrowOp::Exactly(StatedType::exactly(builder.current_package_literal(lit)?)),
         };
         return Some(GuardFact {
             subject: builder.narrow_subject_of(operand)?,
@@ -1242,9 +1240,18 @@ impl<'a> Builder<'a> {
         self.place_read(node).map(|r| r.place)
     }
 
+    /// The place `node` reads, a variable or a part of one, when every
+    /// subscript names its slot: two nodes with one place read one value.
+    pub(super) fn exact_place(&self, node: Node<'a>) -> Option<Place> {
+        self.exact_read(node).map(|r| r.place)
+    }
+
     fn place_read(&self, node: Node<'a>) -> Option<crate::cst::PlaceRead> {
-        let read = crate::cst::read_place(self.syntax, node, self.source, &mut WalkBinder(self))?;
-        (read.exact && !read.place.is_variable()).then_some(read)
+        self.exact_read(node).filter(|r| !r.place.is_variable())
+    }
+
+    fn exact_read(&self, node: Node<'a>) -> Option<crate::cst::PlaceRead> {
+        crate::cst::read_place(self.syntax, node, self.source, &mut WalkBinder(self)).filter(|r| r.exact)
     }
 
     /// `__PACKAGE__` as a class operand: the enclosing package.

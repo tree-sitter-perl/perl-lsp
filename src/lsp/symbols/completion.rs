@@ -596,9 +596,10 @@ fn completion_items_native(
                 labels
             } else {
             let used = cursor_context::used_keys_in_enclosing_hash(tree, source.as_bytes(), point);
-            let class_name = owner.owner_type.as_ref().and_then(|t| analysis.key_class_of(t, Some(module_index)));
-            let mut candidates = if let Some(cn) = class_name {
-                analysis.complete_hash_keys_for_class(&cn, point, Some(module_index))
+            let classes = owner.owner_type.as_ref().map(|t| analysis.column_classes_of(t, Some(module_index))).unwrap_or_default();
+            let mut candidates = if !classes.is_empty() {
+                let owners = crate::model::file_analysis::KeyOwners::each(classes.into_iter().map(crate::model::file_analysis::HashKeyOwner::Class));
+                analysis.complete_hash_keys_for_owners(&owners, Some(module_index))
             } else if let Some(held) = &owner.held {
                 analysis.complete_hash_keys_for_owners(held, Some(module_index))
             } else if let Some(ref sub_name) = owner.source_sub {
@@ -960,6 +961,7 @@ pub(super) fn format_imported_signature(
     analysis: &FileAnalysis,
     name: &str,
     sub_info: &SubInfo<'_>,
+    module_index: Option<&dyn crate::model::file_analysis::CrossFileLookup>,
 ) -> String {
     let params_str = sub_info
         .params()
@@ -968,7 +970,7 @@ pub(super) fn format_imported_signature(
         .collect::<Vec<_>>()
         .join(", ");
     let mut sig = format!("sub {}({})", name, params_str);
-    if let Some(rt) = sub_info.return_type(None).and_then(crate::model::file_analysis::Shown::known) {
+    if let Some(rt) = sub_info.return_type(None).and_then(|t| analysis.shown(t, module_index)) {
         sig.push_str(&format!(" → {}", analysis.render_type(&rt)));
     }
     sig

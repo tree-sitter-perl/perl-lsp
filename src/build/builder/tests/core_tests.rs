@@ -570,7 +570,7 @@ fn test_implicit_self_type_inference() {
     let inferred = fa.inferred_type_via_bag("$self", Point::new(4, 8));
     assert!(inferred.is_some(), "$self type should be inferred");
     match inferred.unwrap() {
-        InferredType::ClassName(name) => assert_eq!(name, "Point"),
+        InferredType::ClassName(name) => assert_eq!(name.class, "Point"),
         InferredType::FirstParam { package } => assert_eq!(package, "Point"),
         other => panic!("expected ClassName or FirstParam, got {:?}", other),
     }
@@ -599,7 +599,7 @@ fn test_invocant_class_survives_nested_hash_access() {
     // after the `$self->{flag}` read on the previous line.
     let inferred = fa.inferred_type_via_bag("$self", Point::new(7, 8));
     match inferred {
-        Some(InferredType::ClassName(name)) => assert_eq!(name, "Widget"),
+        Some(InferredType::ClassName(name)) => assert_eq!(name.class, "Widget"),
         Some(InferredType::FirstParam { package }) => assert_eq!(package, "Widget"),
         other => panic!("expected Widget class identity, got {:?}", other),
     }
@@ -621,7 +621,7 @@ fn test_invocant_class_survives_nested_hash_access_use_base() {
     let fa = build_fa(source);
     let inferred = fa.inferred_type_via_bag("$self", Point::new(6, 8));
     match inferred {
-        Some(InferredType::ClassName(name)) => assert_eq!(name, "Bug"),
+        Some(InferredType::ClassName(name)) => assert_eq!(name.class, "Bug"),
         Some(InferredType::FirstParam { package }) => assert_eq!(package, "Bug"),
         other => panic!("expected Bug class identity, got {:?}", other),
     }
@@ -896,7 +896,7 @@ fn test_hash_element_extracted_to_scalar_is_not_container_class() {
 
     let ty = fa.inferred_type_via_bag("$h", probe);
     assert!(
-        !matches!(ty, Some(InferredType::ClassName(ref c)) if c == "Foo"),
+        !matches!(ty, Some(InferredType::ClassName(ref c)) if c.class == "Foo"),
         "$h must NOT be typed as the container's class Foo; got {:?}",
         ty
     );
@@ -1033,6 +1033,72 @@ fn deep_file_gets_a_real_analysis() {
     );
 }
 
+
+/// `src` built on a stack far too small for a recursion as deep as these
+/// files nest: the build makes its own room (`with_stack_for`).
+fn built_on_a_small_stack(src: String) -> FileAnalysis {
+    std::thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(move || build_fa(&src))
+        .expect("spawn")
+        .join()
+        .expect("the build must not overflow the stack")
+}
+
+/// Issue 1199. The string a long `.` chain spells is read to its last part:
+/// the method the call names is all 1,000 of them.
+#[test]
+fn a_long_concatenation_names_its_method() {
+    let parts = vec!["'a'"; 1_000].join(" . ");
+    let fa = built_on_a_small_stack(format!("my $m = {parts};\nThing->$m();\n"));
+    let called: Vec<&str> =
+        fa.refs().iter().filter(|r| matches!(r.kind, RefKind::MethodCall { .. })).map(|r| r.target_name.as_str()).collect();
+    assert_eq!(called, ["a".repeat(1_000)]);
+}
+
+/// The class `$x` has inside `if (condition)`, built on a small stack.
+fn class_inside(condition: String) -> Option<String> {
+    let fa = built_on_a_small_stack(format!("sub f {{\n my ($x, $y) = @_;\n if ({condition}) {{\n  $x;\n }}\n}}\n"));
+    fa.inferred_type_via_bag("$x", Point::new(3, 2)).and_then(|t| t.class_name().map(str::to_string))
+}
+
+/// A condition is read to the check at the bottom of it, however deep.
+#[test]
+fn a_chain_of_and_narrows_by_its_first_check() {
+    assert_eq!(class_inside(format!("$x->isa('Foo'){}", " && $y".repeat(400))).as_deref(), Some("Foo"));
+}
+
+#[test]
+fn an_even_run_of_nots_narrows_by_what_it_negates() {
+    assert_eq!(class_inside(format!("{}$x->isa('Foo')", "!".repeat(400))).as_deref(), Some("Foo"));
+}
+
+/// `!($y || !$x->isa('Foo'))` holds only where the check did, and so does
+/// one more `$y ||` around it.
+#[test]
+fn a_nested_refusal_narrows_by_its_innermost_check() {
+    let inner = "!$x->isa('Foo')";
+    assert_eq!(class_inside(format!("!({}{inner}{})", "($y || ".repeat(400), ")".repeat(400))).as_deref(), Some("Foo"));
+}
+
+/// Nested groups in an export list are one flat list, however deep.
+#[test]
+fn a_deeply_grouped_export_list_keeps_its_innermost_name() {
+    let list = format!("{}'last'{}", "('first', ".repeat(1_000), ")".repeat(1_000));
+    let fa = built_on_a_small_stack(format!("package P;\nour @EXPORT = {list};\nsub first {{ 1 }}\nsub last {{ 1 }}\n1;\n"));
+    assert!(fa.export.iter().any(|n| n == "last"));
+}
+
+/// A replacement run as code nests on top of the statement it stands in, and
+/// the depth limit counts both.
+#[test]
+fn the_depth_limit_counts_a_replacement_run_as_code() {
+    let half = crate::build::builder::pipeline::MAX_CST_DEPTH / 2 + 10;
+    let nested = |inner: &str| format!("{}{inner}{}", "[".repeat(half), "]".repeat(half));
+    let fa = built_on_a_small_stack(format!("my $x = {};\n", nested(&format!("s/a/{}/e", nested("1")))));
+    let codes: Vec<&str> = fa.plugin.diagnostics.iter().map(|d| d.code.as_str()).collect();
+    assert_eq!(codes, ["cst-too-deep"]);
+}
 
 // ---- builtin call keyword refs (rule 7) ----
 

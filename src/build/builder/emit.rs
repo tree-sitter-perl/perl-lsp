@@ -369,6 +369,7 @@ impl<'a> Builder<'a> {
                 self.ensure_anon_sub_symbol(node, &params);
                 Some(self.holding(self.coderef_return_edge_for(node)).into())
             }
+            Kind::Func1opCallExpression if self.sub_in_place_of_unary(node).is_some() => self.local_function_payload(node),
             // A bare `shift` or `pop` gives the end of `@_` it takes off.
             _ if crate::cst::bare_list_end_taken(node, self.source).is_some() => Some(WitnessPayload::Projected {
                 base: WitnessAttachment::Variable {
@@ -531,26 +532,7 @@ impl<'a> Builder<'a> {
                 if self.is_bless_call(node) =>
             {
                 let args = self.extract_call_args(node);
-                match args.get(1) {
-                    // A spelled class is source text; any other class
-                    // argument is a value, and the object is a new one of
-                    // the class it names, read at query time (`$class`,
-                    // `shift`, `ref $self || $self` all read the receiver
-                    // through `@_`).
-                    Some(c) => {
-                        let c = *c;
-                        Some(match self.bless_class_spelled(c) {
-                            Some(class) => StatedType::class(class).into(),
-                            None => self.bless_class_value(c),
-                        })
-                    }
-                    // One-arg `bless {}` blesses into the CURRENT package (not the
-                    // receiver — Perl's one-arg bless uses __PACKAGE__).
-                    None => self
-                        .current_package
-                        .clone()
-                        .map(|c| StatedType::class(c).into()),
-                }
+                self.blessed_payload(*args.first()?, args.get(1).copied())
             }
 
             Kind::FunctionCallExpression
@@ -660,13 +642,23 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// The class a piece of source names or makes an object of: that class
+    /// and none below it. A plugin's text says what some call returns, which
+    /// may be an object of a child (`$c->app` is the user's own app).
+    pub(super) fn class_named(&self, class: impl Into<String>) -> StatedType {
+        match self.written_by_plugins {
+            true => StatedType::class(class),
+            false => StatedType::exactly(class),
+        }
+    }
+
     /// The receiver at `span` is the class `class` itself.
     pub(super) fn push_invocant_class(&mut self, span: Span, class: String) {
         use crate::model::witnesses::{Witness, WitnessAttachment, WitnessSource};
         let w = Witness {
             attachment: WitnessAttachment::Expr(span),
             source: WitnessSource::Builder("invocant_class".into()),
-            payload: StatedType::class(class).into(),
+            payload: self.class_named(class).into(),
             span,
         };
         if !self.bag.for_attachment(&w.attachment).iter().any(|o| o.payload == w.payload && o.source == w.source) {
@@ -762,7 +754,7 @@ impl<'a> Builder<'a> {
         use crate::model::witnesses::{
             tags, Witness, WitnessPayload, WitnessSource,
         };
-        let attachment = self.return_arms(sym_id, runs.counted, span);
+        let attachment = self.return_arms(sym_id, runs.tested, span);
         self.push_witness(Witness {
             attachment,
             source: WitnessSource::Builder(tags::FACT_UNDEF_ARM.into()),
@@ -789,7 +781,7 @@ impl<'a> Builder<'a> {
 
     /// An arm of the sub that hands back `value`.
     pub(super) fn push_return_arm(&mut self, sym_id: SymbolId, span: Span, value: crate::model::witnesses::WitnessPayload, runs: ArmRuns<'a>) {
-        let attachment = self.return_arms(sym_id, runs.counted, span);
+        let attachment = self.return_arms(sym_id, runs.tested, span);
         self.push_arm_of(attachment, span, value, runs);
     }
 
@@ -814,7 +806,7 @@ impl<'a> Builder<'a> {
         });
     }
 
-    /// Where a way out of `sym_id` that runs under `counted` goes: with the
+    /// Where a way out of `sym_id` that runs under `tested` goes: with the
     /// others under that outcome, which are together one way out under the
     /// outcome around it, up to the sub's own ways out. So a way out names
     /// the nearest test alone, however many it stands behind.
@@ -822,32 +814,34 @@ impl<'a> Builder<'a> {
     /// Each set is linked into the one around it once, at its first arm, and
     /// the sub's onto `Symbol(sub)`: a copy per arm would point at the same
     /// set and re-enter it on every query of the sub's return.
-    fn return_arms(&mut self, sym_id: SymbolId, counted: Option<super::demand::CountedOutcome<'a>>, span: Span) -> crate::model::witnesses::WitnessAttachment {
+    fn return_arms(&mut self, sym_id: SymbolId, tested: Option<super::demand::TestedOutcome<'a>>, span: Span) -> crate::model::witnesses::WitnessAttachment {
         use crate::model::witnesses::{tags, FactValue, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
-        let set = |counted: Option<super::demand::CountedOutcome<'a>>| match counted {
+        let set = |tested: Option<super::demand::TestedOutcome<'a>>| match tested {
             Some(c) => WitnessAttachment::ReturnArmsUnder { sub: sym_id, cond: node_to_span(c.cond), holds: c.holds },
             None => WitnessAttachment::SymbolReturnArm(sym_id),
         };
-        let own = set(counted);
+        let own = set(tested);
         let mut linked = !self.bag.for_attachment(&own).is_empty();
-        let mut next = counted;
+        let mut next = tested;
         while let Some(outcome) = next.filter(|_| !linked) {
             let arms = set(next);
             let at = node_to_span(outcome.cond);
-            let tests = self.length_tests(outcome.cond, outcome.holds);
-            next = self.counted_at(outcome.cond);
+            let ways = self.value_tests(outcome.cond, outcome.holds);
+            next = self.tested_at(outcome.cond);
             let around = set(next);
             linked = !self.bag.for_attachment(&around).is_empty();
             for (source, payload) in [
                 ("return_arm", WitnessPayload::Edge(arms)),
                 (tags::FACT_VALUE_ARM, WitnessPayload::Fact { family: tags::FACT_VALUE_ARM.into(), key: String::new(), value: FactValue::Bool(true) }),
             ] {
-                self.push_witness(Witness {
-                    attachment: around.clone(),
-                    source: WitnessSource::Builder(source.into()),
-                    payload: payload.counted(tests.clone()),
-                    span: at,
-                });
+                for tests in &ways {
+                    self.push_witness(Witness {
+                        attachment: around.clone(),
+                        source: WitnessSource::Builder(source.into()),
+                        payload: payload.clone().under(tests.clone()),
+                        span: at,
+                    });
+                }
             }
         }
         if linked {
@@ -886,11 +880,7 @@ impl<'a> Builder<'a> {
     /// no sub, so no `Invoke` reaches it; the table is its one home.
     pub(super) fn push_builtin_ends(&mut self, node: Node<'a>) {
         use crate::model::witnesses::{Effect, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
-        let name = match node.kind_of() {
-            Kind::Func1opCallExpression | Kind::Func0opCallExpression | Kind::Function => self.builtin_call_name(node),
-            _ => self.forward_callee_name(node),
-        };
-        let Some(ends) = name.as_deref().and_then(crate::model::builtins::builtin_ends) else { return };
+        let Some(ends) = self.builtin_ends_at(node) else { return };
         let span = node_to_span(node);
         self.push_witness(Witness {
             attachment: WitnessAttachment::Expr(span),
@@ -898,6 +888,17 @@ impl<'a> Builder<'a> {
             payload: WitnessPayload::Effect(Effect::Ends(ends)),
             span,
         });
+    }
+
+    /// How `node` ends, where it calls a builtin the language says ends a
+    /// fixed way.
+    pub(super) fn builtin_ends_at(&self, node: Node<'a>) -> Option<crate::model::witnesses::Ends> {
+        let name = match node.kind_of() {
+            Kind::Func1opCallExpression | Kind::Func0opCallExpression | Kind::Function => self.builtin_call_name(node),
+            Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression => self.forward_callee_name(node),
+            _ => None,
+        };
+        name.as_deref().and_then(crate::model::builtins::builtin_ends)
     }
 
     /// The builtin a bare-word call (`die;`, `exit 1`) names: its operator
@@ -1284,8 +1285,9 @@ impl<'a> Builder<'a> {
             let arms = [(node.field(Field::Consequent), true), (node.field(Field::Alternative), false)];
             for (arm, holds) in arms {
                 let Some(arm) = arm else { continue };
-                let tests = cond.map(|c| self.length_tests(c, holds)).unwrap_or_default();
-                self.push_branch_arm(&arm_att, Way::of(arm), arm, tests);
+                for tests in cond.map_or_else(|| vec![Vec::new()], |c| self.value_tests(c, holds)) {
+                    self.push_branch_arm(&arm_att, Way::of(arm), arm, tests);
+                }
             }
             // The ternary's value IS the agreed arm type: point its
             // Expr(span) at the BranchArm fold.
@@ -1381,79 +1383,13 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// What `cond`, coming out as `holds`, says of the lists it counts, each
-    /// read where the condition stands.
-    fn length_tests(&mut self, cond: Node<'a>, holds: bool) -> Vec<crate::model::witnesses::LengthTest> {
-        let tests = super::arity::length_tests(cond, holds, self.source, |_, _| false);
-        self.stated_tests(tests)
-    }
-
-    fn stated_tests(&mut self, tests: Vec<(Node<'a>, crate::model::file_analysis::Lengths)>) -> Vec<crate::model::witnesses::LengthTest> {
-        tests
-            .into_iter()
-            .map(|(array, lengths)| {
-                self.emit_expr_witness(array);
-                (crate::model::witnesses::WitnessAttachment::Expr(node_to_span(array)), lengths)
-            })
-            .collect()
-    }
-
-    /// `length_tests` of each of `conds`, both ways, where they say anything.
-    /// A chain (`@a || @b || …`) is a condition per operator, each starting
-    /// with the one before, so each states its own operands' tests and names
-    /// that one ([`WitnessAttachment::Outcome`]): N operators are N tests.
-    pub(super) fn counted_conds(&mut self, mut conds: Vec<Node<'a>>) -> Vec<(Span, bool, Vec<crate::model::witnesses::LengthTest>)> {
-        use crate::model::file_analysis::{Lengths, ListForm};
-        use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
-        // A condition inside another ends no later than it does.
-        conds.sort_by_key(|c| (c.end_byte(), std::cmp::Reverse(c.start_byte())));
-        let read: std::collections::HashMap<usize, usize> = conds.iter().enumerate().map(|(i, c)| (c.id(), i)).collect();
-        // What each condition's outcomes say: by a list of one test at most,
-        // the condition itself where it says more.
-        let mut said: Vec<[Vec<crate::model::witnesses::LengthTest>; 2]> = Vec::with_capacity(conds.len());
-        let mut out = Vec::new();
-        for (i, &cond) in conds.iter().enumerate() {
-            let mut sides = [Vec::new(), Vec::new()];
-            for holds in [false, true] {
-                let mut inner = Vec::new();
-                let own = super::arity::length_tests(cond, holds, self.source, |part, holds| {
-                    let before = read.get(&part.id()).filter(|&&j| j < i);
-                    inner.extend(before.map(|&j| (j, holds)));
-                    before.is_some()
-                });
-                let mut tests: Vec<_> = inner.into_iter().flat_map(|(j, holds)| said[j][holds as usize].clone()).collect();
-                tests.extend(self.stated_tests(own));
-                if tests.is_empty() {
-                    continue;
-                }
-                let span = node_to_span(cond);
-                out.push((span, holds, tests.clone()));
-                sides[holds as usize] = match tests.len() {
-                    1 => tests,
-                    _ => {
-                        let outcome = WitnessAttachment::Outcome { cond: span, holds };
-                        self.push_witness(Witness {
-                            attachment: outcome.clone(),
-                            source: WitnessSource::Builder("outcome".into()),
-                            payload: WitnessPayload::from(StatedType::tuple_of(Vec::new(), ListForm::Values)).counted(tests),
-                            span,
-                        });
-                        vec![(outcome, Lengths::AtLeast(0))]
-                    }
-                };
-            }
-            said.push(sides);
-        }
-        out
-    }
-
     /// `way` as one of the arms on `of`, a [`WitnessAttachment::BranchArm`].
     /// One with no value of its own (`undef`, `()`, the die path of `eval`)
     /// is marked like a `return undef` arm, so `BranchArmFold` lifts
     /// `{T, undef}` to `Optional<T>`, except that `()` where a list is asked
     /// of the choice, as `asked` stands, gives no values (`tags::UndefArm`).
     /// It runs only where `tests` hold.
-    fn push_branch_arm(&mut self, of: &crate::model::witnesses::WitnessAttachment, way: Way<'a>, asked: Node<'a>, tests: Vec<crate::model::witnesses::LengthTest>) {
+    fn push_branch_arm(&mut self, of: &crate::model::witnesses::WitnessAttachment, way: Way<'a>, asked: Node<'a>, tests: Vec<crate::model::witnesses::ValueTest>) {
         use crate::model::file_analysis::ListForm;
         use crate::model::witnesses::{tags, CallDemand, SiteDemand, Witness, WitnessPayload, WitnessSource};
         let (source, payload, at) = match way {
@@ -1471,7 +1407,7 @@ impl<'a> Builder<'a> {
                 ("branch_arm", self.slot_value(arm), arm)
             }
         };
-        let payload = payload.counted(tests);
+        let payload = payload.under(tests);
         self.push_witness(Witness {
             attachment: of.clone(),
             source: WitnessSource::Builder(source.into()),
@@ -1579,6 +1515,9 @@ impl<'a> Builder<'a> {
         if !self.declarations_settled {
             return None;
         }
+        if self.forward_callee_name(node).is_some_and(|written| self.runs_over_own_sub(&written, node)) {
+            return None;
+        }
         match self.called_sub_at(&called, node) {
             super::HeldBy::Sub(sid) => Some(self.call_invoke(node, called, Some(sid))),
             super::HeldBy::Unknown => Some(StatedType::unknown().into()),
@@ -1604,7 +1543,7 @@ impl<'a> Builder<'a> {
         let method = io.method.utf8_text(self.source).ok()?.to_string();
         let class = io.class.utf8_text(self.source).ok()?.to_string();
         if crate::model::conventions::is_constructor_name(&method) {
-            return Some(StatedType::class(class).into());
+            return Some(self.class_named(class).into());
         }
         let method_ref = self.call_refs.get(&node.id()).and_then(|refs| {
             refs.iter().copied().find(|&i| matches!(self.refs[i].kind, RefKind::MethodCall { .. }))
@@ -1668,7 +1607,7 @@ impl<'a> Builder<'a> {
     /// return slot from `model::builtins`.
     fn imported_call_payload(&mut self, node: Node<'a>, classes: &std::collections::HashSet<String>) -> Option<crate::model::witnesses::WitnessPayload> {
         let calls = match node.kind_of() {
-            Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression => true,
+            Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression | Kind::Func1opCallExpression => true,
             // A bare word may call another file's sub (`my $v = mk;`): the
             // `Invoke` answers when one is found. Before an arrow it is the
             // class it spells unless its package has a sub of the name,
@@ -1717,7 +1656,7 @@ impl<'a> Builder<'a> {
         let package = match qualifier {
             // A builtin's value is its own return slot, the same one the
             // named-unary arm reads; a builtin with none says nothing.
-            _ if crate::model::builtins::is_builtin(&written) => {
+            _ if self.runs_builtin(&written, node) => {
                 return crate::model::builtins::builtin_returns(&written)
                     .map(|kind| StatedType::from(kind).into());
             }
@@ -1763,7 +1702,7 @@ impl<'a> Builder<'a> {
                 node.field(Field::Function)?.utf8_text(self.source).ok()?
             }
             Kind::Bareword => node.utf8_text(self.source).ok()?,
-            _ => return None,
+            _ => self.sub_in_place_of_unary(node)?,
         };
         Some(raw.to_string())
     }
@@ -1931,7 +1870,7 @@ impl<'a> Builder<'a> {
                     // under `package Foo;` sits in the file scope, whose
                     // package is `main`.
                     Some(CompileTimeToken::Package) => {
-                        return self.package_at_pos(node.start_position()).map(StatedType::class);
+                        return self.package_at_pos(node.start_position()).map(|c| self.class_named(c));
                     }
                     Some(CompileTimeToken::Sub) => {
                         return Some(self.holding(Some(self.coderef_return_edge_for(node)?)));

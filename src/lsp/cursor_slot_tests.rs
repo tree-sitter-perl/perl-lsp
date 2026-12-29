@@ -60,7 +60,7 @@ fn expected_type_is_none_off_arg_position() {
 fn expected_type_returns_carried_domain() {
     let src = "package Foo;\nsub bar { 1 }\n";
     let (_tree, analysis) = build(src);
-    let dom = InferredType::ClassName("opcode".to_string());
+    let dom = InferredType::ClassName("opcode".into());
     let slot = Slot::ArgPosition { callee: None, index: 0, expected: Some(dom.clone()) };
     assert_eq!(slot.expected_type(&analysis, Point::new(0, 0), None), Some(dom));
 }
@@ -341,19 +341,39 @@ fn syntax_doc_at_names_the_section_of_the_construct_under_the_cursor() {
 /// analysis of it. The receiver typed in the last edit is not in that
 /// analysis, and types all the same; an answer for one text is not given
 /// for another, and the rebuild of an older text does not count as caught up.
-#[cfg(all(feature = "cpp", feature = "php", feature = "python"))]
+/// A test per language: loading a language's query document is most of the
+/// time here, and a process loads one.
+#[cfg(feature = "php")]
 #[test]
-fn a_receiver_typed_since_the_last_rebuild_has_its_type() {
-    // (language, the file, the line typed at `|`, the receiver's class)
-    let cases = [
-        ("php", "<?php\nclass A { function m() {\n|\n$this->m();\n} }\n", "$this->", Some("A")),
-        ("php", "<?php\nclass A {}\nclass B {}\nfunction f(A $a, B $b) {\n|\n}\n", "$b->", Some("B")),
-        ("php", "<?php\nclass A {}\nfunction f($a) {\n|\n}\n", "$nope->", None),
-        ("cpp", "struct A { int x; };\nvoid f(A *a) {\n|\n}\n", "a->", Some("A")),
-        ("python", "class A:\n    def m(self):\n        |\n        pass\n", "self.", Some("A")),
-    ];
-    for (lang, file, typed, want) in cases {
-        let driver = crate::build::language_driver::LanguageRegistry::compiled().for_id(lang).unwrap();
+fn a_php_receiver_typed_since_the_last_rebuild_has_its_type() {
+    receivers_typed_since_the_last_rebuild("php", &[
+        ("<?php\nclass A { function m() {\n|\n$this->m();\n} }\n", "$this->", Some("A")),
+        ("<?php\nclass A {}\nclass B {}\nfunction f(A $a, B $b) {\n|\n}\n", "$b->", Some("B")),
+        ("<?php\nclass A {}\nfunction f($a) {\n|\n}\n", "$nope->", None),
+    ]);
+}
+
+#[cfg(feature = "cpp")]
+#[test]
+fn a_cpp_receiver_typed_since_the_last_rebuild_has_its_type() {
+    receivers_typed_since_the_last_rebuild("cpp", &[
+        ("struct A { int x; };\nvoid f(A *a) {\n|\n}\n", "a->", Some("A")),
+    ]);
+}
+
+#[cfg(feature = "python")]
+#[test]
+fn a_python_receiver_typed_since_the_last_rebuild_has_its_type() {
+    receivers_typed_since_the_last_rebuild("python", &[
+        ("class A:\n    def m(self):\n        |\n        pass\n", "self.", Some("A")),
+    ]);
+}
+
+/// Each case: the file, the line typed at `|`, the receiver's class.
+#[cfg(any(feature = "cpp", feature = "php", feature = "python"))]
+fn receivers_typed_since_the_last_rebuild(lang: &str, cases: &[(&str, &str, Option<&str>)]) {
+    let driver = crate::build::language_driver::LanguageRegistry::compiled().for_id(lang).unwrap();
+    for &(file, typed, want) in cases {
         let mut doc = crate::index::document::Document::new_routed(file.replace('|', ""), driver, None).unwrap();
         let class_at_cursor = |doc: &crate::index::document::Document, typed: &str| {
             let before = file.split('|').next().unwrap().to_string() + typed;

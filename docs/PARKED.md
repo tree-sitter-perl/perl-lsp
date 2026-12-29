@@ -131,15 +131,7 @@ marked otherwise; the drain re-derived each rationale against current code.
   do that, not a fifth bespoke helper. The walk contract now carries what
   the collapse needs: the `WalkControl` prune verdict and the maskable
   `RAIL` edge kind (bare `INHERITS` = rails excluded, the isa
-  gates' seam scope). The DBIC base-name set
-  (`class_is_dbic_result`'s Core/Row-vs-Schema/ResultSet polarity) still
-  lives in the Model layer; its plugin-manifest move rides the
-  `role_makers` precedent (follow-on, est M).
-- **`class_is_dbic_result` vs `class_descends_from(Under("DBIx::Class"))`**: NOT a
-  merge — the result gate encodes row-vs-schema POLARITY (accepts Core/Row
-  roots, rejects `::Schema`/`::ResultSet`) that a prefix test cannot; a
-  schema class is a DBIx::Class descendant but not a result class.
-  [recorded 2026-07-17]
+  gates' seam scope).
 - **Three byte-capped LRU eviction cores** (PackBagCache plain; enrichment
   overlay adds entry-count cap; GatherCache adds single-flight condvar):
   shared discipline (`evict_to_cap`, never-evict-just-inserted), genuinely
@@ -277,25 +269,12 @@ marked otherwise; the drain re-derived each rationale against current code.
 - **`emit('x')` ↔ `on(x =>)` event linking in references** (mojo F9): the
   `dispatchers` field exists on the outline but is unreachable from the
   references verb — emit sites and handler registrations aren't cross-linked.
-- **H7-8 inline `->search(...)->first` loses parametric row type** (DBIC F4):
-  a RowOf verb composed on a fluent-verb result inside ONE expression types
-  nothing; the same composition through an intermediate variable works.
-  Wave-3 candidate. Unblock: compose the parametric type across chained
-  method calls without an intermediate binding.
 - **H7-13 cpp member-field receiver completion doesn't narrow** (leveldb
   task 4, re2 F3): `field_->` / `field.` dumps the in-scope grab-bag instead
   of the field's real members; parameter/local receivers narrow correctly.
   Narrowed lists also leak private + nested-struct members and truncate
   trailing-underscore names (`cleanup_head_` → `cleanup_head`). Wave-3
   candidate.
-- **H7-15 DBIC resultset moniker never resolves to the FQ result class**
-  (split from H7-7): `$schema->resultset('Artist')->create(...)` types the
-  row as the literal source moniker `"Artist"`, not `DBICTest::Schema::
-  Artist`, so cross-file goto-def on the row's methods can't start its walk
-  (proven: forcing the FQ class reaches Row.pm perfectly). The schema class
-  is discarded from `ParametricType::ResultSet{base,row}`. Wave-3 candidate.
-  Unblock: moniker→class resolution (schema receiver's class + registered
-  source names + cross-file index) at the parametric-type seam.
 
 ## Residual-bug tier (pinned, xfail'd where reducible)
 
@@ -507,6 +486,8 @@ marked otherwise; the drain re-derived each rationale against current code.
   in the rename target. Destructive-if-applied.
 
 ## Cross-references
+- `TODO(<tag>)` markers in the code and who closes each:
+  `docs/todo-owners.md`
 - Gap shapes behind open xfails: `gold-corpus/KNOWN-GAPS.md`
 - Open architectural forks: `docs/open-forks.md`; resolved ledger:
   `docs/forks-resolved.md`; deferred storage/residency work:

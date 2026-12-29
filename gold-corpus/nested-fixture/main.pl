@@ -2,7 +2,7 @@ use strict;
 use warnings;
 use lib 'lib';
 use NestedCfg qw(cfg make_items);
-
+use DeepSchema; my $schema = DeepSchema->connect;
 # Tier 2: structural hash narrowing through an assignment hop and a
 # direct double-drill.
 my $config = cfg();

@@ -44,7 +44,7 @@ first type parameter*." Two halves:
   under a template spelling (`vector<T>`) → `Operator(InstanceOf { base, args })`.
   Trailing returns (`auto f() -> T*`) extract via sibling skeleton patterns with
   rettype-preferring dedup.
-- **Reducer side.** `ParamOf` evaluates beside `RowOf` in `eval_return_expr` —
+- **Reducer side.** `ParamOf` evaluates in `eval_return_expr` —
   the receiver's i-th instance arg, lazily at query time; the receiver rides the
   existing `Member` chase (inheritance hops included, so
   `basic_memory_buffer<char>` reaching `buffer<T>::data()` substitutes `char`).

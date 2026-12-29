@@ -52,9 +52,17 @@ become known long after the files under it were registered, so a root that
 comes or goes derives again exactly the names it decides. `t/old/Class/DBI.pm`
 that nobody names hides nothing, and still answers where nothing is installed.
 
-A root the source computes (`use lib "$FindBin::Bin/../perllib"`) or sets
-outside itself is not known, so an installed copy of a project's own module
-comes ahead of the project's there.
+A line may compute its folder. It is kept as far as the source fixes it, by
+the reader a computed `do` path goes through: `"$Bin/../../Kernel/cpan-lib"` and
+`dirname($RealBin) . '/Kernel/cpan-lib'` are both "a folder ending in
+`/Kernel/cpan-lib`", and name each project folder modules load from that ends
+so. `$FindBin::Bin` is not read as the script's folder: that would be exact,
+but it is a rule for one module, and does nothing for `"$ENV{APP_ROOT}/lib"`.
+The price is that `"$x/lib"` names every `lib` in the project, so a fake
+`t/mock/lib/DBI.pm` hides the installed `DBI`. For the file with the line, the
+folder nearest to it comes first. A path that fixes no folder's name
+(`"$Bin/../.."`) names nothing, nor does a root set outside the source
+(`PERL5LIB` in a wrapper) or by `push @INC`.
 
 Rule: **don't add a third home**. New file sources (REPL buffers, virtual
 docs, whatever) become a new `FileRole`, not a new map.

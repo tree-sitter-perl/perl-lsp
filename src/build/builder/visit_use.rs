@@ -16,7 +16,7 @@ impl<'a> Builder<'a> {
         // runtime statement of the file, but its effects sit at the line's
         // position, so file-level code above it reads the place as the
         // declaration left it. Rule: a use line's and a BEGIN block's effects
-        // reach every runtime read in the file. Owner: solver thread.
+        // reach every runtime read in the file.
         if let Some(args) = crate::cst::argument_list(node) {
             self.queue_node(args);
         }
@@ -40,6 +40,25 @@ impl<'a> Builder<'a> {
         args
     }
 
+    /// The folders a `use lib` line names, each as far as it is spelled.
+    fn record_lib_roots(&mut self, node: Node<'a>) {
+        for arg in self.flat_call_args(crate::cst::call_args(node)) {
+            let folders = if arg.is(Kind::QuotedWordList) {
+                let mut words = Vec::new();
+                self.extract_qw_word_spans(arg, &mut words);
+                words.iter().map(|(word, _)| StringPattern::from(word)).collect()
+            } else {
+                self.string_patterns(arg)
+            };
+            for folder in folders {
+                let says_which = folder.complete().map_or_else(|| folder.names_a_file(), |whole| !whole.is_empty());
+                if says_which && !self.lib_roots.contains(&folder) {
+                    self.lib_roots.push(folder);
+                }
+            }
+        }
+    }
+
     fn visit_use_line(&mut self, node: Node<'a>) {
         // Thin shim: pull the value triple off the CST node and hand it
         // to the value-taking worker. `process_use` runs the actual
@@ -59,14 +78,9 @@ impl<'a> Builder<'a> {
         // `use lib` is not an import — it prepends search-path roots to the
         // asker's @INC, which is what decides WHICH file a module name means
         // for this file (`t/lib` for a test, `lib` for the app). Recorded as
-        // written; resolution against a root happens at query time.
-        if module_name == "lib" {
-            for arg in &imports {
-                if arg.is_empty() || self.lib_roots.iter().any(|r| r == arg) {
-                    continue;
-                }
-                self.lib_roots.push(arg.clone());
-            }
+        // spelled; which folders that is, is the reader's question.
+        if module_name == "lib" && !negated {
+            self.record_lib_roots(node);
         }
 
         // `use if COND, Foo => LIST` is `use Foo LIST` where COND holds, and
@@ -1632,6 +1646,34 @@ impl<'a> Builder<'a> {
         let (qualifier, bare) = crate::model::file_analysis::split_qualified(name, &crate::model::conventions::PERL_SPELLINGS);
         let at = self.import_scope_at(call.start_position());
         self.held_by(bare, qualifier.map_or_else(|| at.package(), qualifier_package), call)
+    }
+
+    /// Whether a call whose callee is written `written` runs Perl's own
+    /// function rather than a sub: a name Perl owns, unless a `use` put a sub
+    /// in its place. One that gives way to the package's own sub counts here,
+    /// and is asked with [`Self::runs_over_own_sub`]. `&push` and `Foo::push`
+    /// are not names Perl owns.
+    pub(super) fn runs_builtin(&self, written: &str, call: Node<'a>) -> bool {
+        crate::model::builtins::is_builtin(written)
+            && self.import_bound_callee(call, written).is_none_or(|(module, _)| crate::model::conventions::turns_on_features(&module))
+    }
+
+    /// `runs_builtin`, where the package may declare a sub of the name too.
+    // TODO(enabled-features): `say` runs Perl's own under any `use` that turns
+    // the feature on; only `use feature 'say'` is read. Rule: a scope states
+    // the features in force, as it states strict's (`Scope::declaration_rules`),
+    // from `use VERSION` and a plugin's word for a module that turns them on.
+    pub(super) fn runs_over_own_sub(&self, written: &str, call: Node<'a>) -> bool {
+        self.runs_builtin(written, call)
+            && (crate::model::builtins::runs_over_a_sub(written) || self.import_bound_callee(call, written).is_some())
+    }
+
+    /// The sub a named unary runs where its word gives way to one Perl has
+    /// seen by then (`sub lock {…}` above `lock($f)`).
+    pub(super) fn sub_in_place_of_unary(&self, node: Node<'a>) -> Option<&'a str> {
+        let word = node.is(Kind::Func1opCallExpression).then(|| crate::cst::callee_word(node, self.source)).flatten()?;
+        let gives_way = crate::model::builtins::is_builtin(word) && !crate::model::builtins::runs_over_a_sub(word);
+        (gives_way && !self.runs_over_own_sub(word, node) && self.sub_declared_before(word, node.start_position())).then_some(word)
     }
 
     /// The subs of this file `name`, as written at `at`, may be.

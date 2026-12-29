@@ -2351,6 +2351,17 @@ pub struct ColumnKeyedVerbs {
     pub verbs: Vec<String>,
 }
 
+/// A class whose objects are there for what they keep in one slot: a
+/// resultset for its rows. Its columns are that thing's, and it is shown
+/// with it (`ResultSet<Artist>`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Container {
+    pub class: String,
+    /// The slot.
+    pub holds: String,
+}
+
 /// An argument call an [`ArgPlace`] counted as one value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct CountedCall {
@@ -2704,6 +2715,12 @@ impl Ref {
             RefKind::Constant => Some(super::NameTable::Constant),
             _ => None,
         }
+    }
+
+    /// Whether the call runs one of Perl's own functions, which no sub of the
+    /// name declares and nothing renames.
+    pub fn runs_builtin(&self) -> bool {
+        self.resolved_package() == Some(crate::model::conventions::PERL_CORE)
     }
 
     pub fn resolved_package(&self) -> Option<&str> {

@@ -97,6 +97,19 @@ for my $n (2, 3, 60) {
     emit('ManyUnions', $out);
 }
 
+# N methods in a ring, each passing its two arguments on the other way round,
+# and N readers of what one of them answers: a call comes back round to its
+# callee passing other things, at every one of them.
+for my $n (40, 320) {
+    my $out = '';
+    for my $i (0 .. $n - 1) {
+        my $next = ($i + 1) % $n;
+        $out .= "sub f$i { my (\$self, \$x, \$y) = \@_; return \$y if !\$x; return \$self->f$next(\$y, \$x) }\n";
+        $out .= "sub u$i { my \$self = shift; my \$r = \$self->f$i({ k => 1 }, 1); return \$r->{k} }\n";
+    }
+    emit("CallRing$n", $out);
+}
+
 # One sub of N call statements: each call asks whether it ends its block,
 # which must not cost a walk over the block.
 {
@@ -153,6 +166,24 @@ for my $n (200, 800) {
     emit("SameFunc$n", $each->(sub { "package K$_[0]; sub run { return $_[0] } sub go { return run(1) + K$_[0]\::run(2) }\n" }));
     emit("NoType$n", $each->(sub { "package K$_[0]; sub run { my (\$s, \$x) = \@_; \$x->run; return $_[0] }\n" }));
     emit("SameUse$n", $each->(sub { "package K$_[0]; use List::Util qw(max); sub f$_[0] { max(1, 2) }\n" }));
+}
+
+# A sub with N ways out, each for one text, written four ways, and the same
+# few calls of each: a call reads the tests above the way its text takes.
+for my $n (40, 320) {
+    my $each = sub { my ($join, $item) = @_; join $join, map { $item->($_) } 1 .. $n };
+    emit("SaidTexts$n", "sub leaves { my (\$m) = \@_;\n" . $each->('', sub { "    return { k$_[0] => 1 } if \$m eq 'k$_[0]';\n" }) . "    return 0 }\n"
+        . "sub sets { my (\$m) = \@_; my \$y;\n    if (\$m eq 'k0') { \$y = 0 }\n" . $each->('', sub { "    elsif (\$m eq 'k$_[0]') { \$y = [$_[0]] }\n" }) . "    return \$y }\n"
+        . "sub picks { my (\$m) = \@_; return \$m eq 'k0' ? 0\n" . $each->('', sub { "    : \$m eq 'k$_[0]' ? [$_[0]]\n" }) . "    : \$m }\n"
+        . "sub any { my (\$m) = \@_; return 1 if \$m eq 'k0'" . $each->('', sub { " || \$m eq 'k$_[0]'" }) . "; return [] }\n"
+        . join('', map { my $f = $_; map { "sub ${f}_$_ { my \$r = $f('$_'); return \$r->{x} }\n" } 'k0', 'k20', 'none' } qw(leaves sets picks any)));
+    # Either of two tests lets a way by, and one condition holds N of them.
+    emit("SaidEither$n", "sub either { my (\$m, \$n) = \@_;\n" . $each->('', sub { "    return { k$_[0] => 1 } if \$m eq 'k$_[0]' || \$n eq 'k$_[0]';\n" }) . "    return 0 }\n"
+        . "sub long { my (\$m, \$n) = \@_; return 1 if (\$m eq 'k0' || \$n eq 'k0')" . $each->('', sub { " && \$_[$_[0]] eq 'k$_[0]'" }) . "; return [] }\n"
+        . join('', map { my $f = $_; map { "sub ${f}_$_ { my \$r = $f('$_', 'none'); return \$r->{x} }\n" } 'k0', 'k20', 'none' } qw(either long)));
+    # What `ref` gives is another value at each test.
+    emit("SaidKinds$n", "sub kinds { my (\$m) = \@_;\n" . $each->('', sub { "    return { k$_[0] => 1 } if ref \$m eq 'K$_[0]';\n" }) . "    return 0 }\n"
+        . join('', map { "sub kinds_$_ { my \$r = kinds('k$_'); return \$r->{x} }\n" } 0, 20));
 }
 
 # One list or one chain N long, of each kind a language has: which of its
@@ -337,4 +368,21 @@ for my $n (32, 256) {
     emit_as("ElementsPhp$n.php", "<?php\nclass A {\n    public function bar() { return 1; }\n}\nfunction all() {\n    \$k = [];\n"
         . join('', map { "    \$k[] = new A();\n    \$k[@{[$_ - 1]}]->bar();\n" } 1 .. $n)
         . "    return 1;\n}\n");
+}
+
+# N keys of one hash, each written where a test holds: in a loop, and in a
+# sub that calls itself with the hash, as a function and as a method. Each
+# line adds a key to a hash that holds all the ones before it, and `asked`
+# reads the whole. (A hash of a few dozen keys is one list, so the loop is
+# told of past that.)
+for my $n (160, 640) {
+    emit("LoopedKeys$n", "sub run {\n    my (\$c) = \@_;\n    my \$h = {};\n    while (\$c--) {\n"
+        . join('', map { "        \$h->{k$_} = $_ if \$c == $_;\n" } 0 .. $n - 1) . "    }\n    return \$h;\n}\nsub asked { return run(\$_[0])->go }\n");
+}
+for my $n (40, 160) {
+    my $given = "    \$h = { k => 1 } unless \$h;\n";
+    emit("PassedKeys$n", "sub f {\n    my (\$h, \$c) = \@_;\n$given"
+        . join('', map { "    \$h->{k} = { a$_ => f(\$h, $_) } if \$c == $_;\n" } 0 .. $n - 1) . "    return \$h->{k};\n}\nsub asked { return f(\$_[0])->go }\n");
+    emit("MethodKeys$n", "sub f {\n    my (\$self, \$h, \$c) = \@_;\n$given"
+        . join('', map { "    \$h->{k} = { a$_ => \$self->f(\$h, $_) } if \$c == $_;\n" } 0 .. $n - 1) . "    return \$h->{k};\n}\nsub asked { return \$_[0]->f->go }\n");
 }

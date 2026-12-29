@@ -28,10 +28,10 @@ sub pushed { my $s = shift; return $s->{pushed} }
 "#,
         ["keys_of", "twice", "paths", "pushed"],
     );
-    assert_eq!(keys, "{ a: Hopefully<Numeric|…>, b: Hopefully<'x'|…>, … }|…");
-    assert_eq!(twice, "{ a: Hopefully<Numeric|'x'|…>, … }|…");
-    assert_eq!(paths, "{ a: Hopefully<{ x: Hopefully<Numeric|…>, y: Hopefully<'x'|…>, … }|…>, b: Hopefully<{ x: Numeric, … }|…>, … }|…");
-    assert_eq!(pushed, "{ a: Hopefully<Sequence<Numeric|'x', Numeric|'x'…>|…>, b: Hopefully<Sequence<Numeric, Numeric…>|…>, … }|…");
+    assert_eq!(keys, "{ a?: Numeric|…, b?: 'x'|…, … }|…");
+    assert_eq!(twice, "{ a?: Numeric|'x'|…, … }|…");
+    assert_eq!(paths, "{ a?: { x?: Numeric|…, y?: 'x'|…, … }|…, b?: { x: Numeric, … }|…, … }|…");
+    assert_eq!(pushed, "{ a?: Sequence<Numeric|'x', Numeric|'x'…>|…, b?: Sequence<Numeric, Numeric…>|…, … }|…");
 }
 
 /// A push under a key goes by what the key holds already, whichever write put
@@ -56,13 +56,13 @@ sub deep { my $s = shift; return $s->{deep} }
 "#,
         ["set", "computed", "deleted", "object", "deep"],
     );
-    assert_eq!(set, "{ a: Hopefully<Sequence<Numeric|'x', Numeric…>|…>, … }|…");
-    assert_eq!(computed, "{ a: Hopefully<Sequence<Numeric, Numeric…>|…>, … }|…");
-    assert_eq!(deleted, "{ a: Hopefully<Numeric|…>, … }|…");
+    assert_eq!(set, "{ a?: Sequence<Numeric|'x', Numeric…>|…, … }|…");
+    assert_eq!(computed, "{ a?: Sequence<Numeric, Numeric…>|…, … }|…");
+    assert_eq!(deleted, "{ a?: Numeric|…, … }|…");
     // What else stands under a key, an object here, is no part of the hash
     // the push goes into.
-    assert_eq!(object, "{ a: Hopefully<R|{ x: Sequence<Numeric, Numeric…>, … }|…>, … }|…");
-    assert_eq!(deep, "{ a: Hopefully<{ x: Sequence<Numeric, Numeric…>, … }|…>, … }|…");
+    assert_eq!(object, "{ a?: R|{ x: Sequence<Numeric, Numeric…>, … }|…, … }|…");
+    assert_eq!(deep, "{ a?: { x: Sequence<Numeric, Numeric…>, … }|…, … }|…");
 }
 
 /// Writes at places of a list run or not, in any order, so the list is of
@@ -86,7 +86,7 @@ sub mixed { my $s = shift; return $s->{mixed} }
         ["places", "below", "grid", "mixed"],
     );
     assert_eq!(places, "ArrayRef[Numeric|R|'x'|…]|…");
-    assert_eq!(below, "ArrayRef[{ a: Hopefully<Numeric|'y'|…>, b: Hopefully<'x'|…>, … }|…]|…");
+    assert_eq!(below, "ArrayRef[{ a?: Numeric|'y'|…, b?: 'x'|…, … }|…]|…");
     assert_eq!(grid, "ArrayRef[ArrayRef[Maybe<Numeric|'x'>]|…]|…");
-    assert_eq!(mixed, "{ k: Hopefully<Numeric|…>, … }|ArrayRef[Numeric|'x'|'y'|…]|…");
+    assert_eq!(mixed, "{ k?: Numeric|…, … }|ArrayRef[Numeric|'x'|'y'|…]|…");
 }

@@ -130,7 +130,7 @@ fn types_standard_instanceof_constraint_typing_still_works() {
     // Accessor `x` must return Foo (constraint-projection)
     assert_eq!(
         analysis.sub_return_type_at_arity("x", Some(0)),
-        Some(InferredType::ClassName("Foo".to_string())),
+        Some(InferredType::ClassName("Foo".into())),
         "InstanceOf['Foo'] isa must give the accessor a Foo return type",
     );
     // No unresolved-function diagnostics for Str, Int, InstanceOf
@@ -1345,7 +1345,7 @@ sub draw { my $self = shift; my $area = $self->{_area}; return $area->{_typo} }
 ",
     );
     let area = analysis.inferred_type_via_bag_ctx("$area", crate::model::witnesses::ReadPoint::position(tree_sitter::Point { row: 2, column: 60 }), Some(&idx));
-    assert_eq!(area.as_ref().map(crate::model::file_analysis::format_type_shape).as_deref(), Some("{ _layout: Hopefully<Numeric|…>, … }|…"));
+    assert_eq!(area.as_ref().map(crate::model::file_analysis::format_type_shape).as_deref(), Some("{ _layout?: Numeric|…, … }|…"));
     // A slot is open to writes no file in hand makes, so a key Base
     // never wrote is not a typo.
     let diags = collect_diagnostics(&analysis, &idx, DiagnosticOptions::default());
@@ -1823,5 +1823,5 @@ fn a_call_of_an_imported_method_has_the_type_of_the_sub_that_runs() {
         let fa = parse_analysis(&src);
         crate::model::file_analysis::format_inferred_type(&fa.inferred_type_via_bag_ctx("$x", crate::model::witnesses::ReadPoint::position(tree_sitter::Point { row: 2, column: 0 }), Some(&idx)).unwrap())
     };
-    assert_eq!([ty("Kid"), ty("Tidy"), ty("Base")], ["{ of: Hopefully<'txt'|…>, … }", "Sequence<Numeric|…, unknown…>", "Sequence<Numeric|…, unknown…>"]);
+    assert_eq!([ty("Kid"), ty("Tidy"), ty("Base")], ["{ of?: 'txt'|…, … }", "Sequence<Numeric|…, unknown…>", "Sequence<Numeric|…, unknown…>"]);
 }

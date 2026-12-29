@@ -124,7 +124,7 @@ fn listing_written_keys_types_each_hash_once() {
         src.push_str("}\n1;\n");
         let fa = analyze(&src);
         let before = crate::model::witnesses::query_rec_bodies();
-        let keys = fa.complete_hash_keys_for_class("Node", Point::new(0, 0), Some(&ModuleIndex::new_for_test()));
+        let keys = fa.complete_hash_keys_for_owner(&HashKeyOwner::Class("Node".into()), Some(&ModuleIndex::new_for_test()));
         (keys.len(), crate::model::witnesses::query_rec_bodies() - before)
     };
     let ((few, short), (many, long)) = (list(20), list(40));
@@ -140,7 +140,7 @@ fn a_key_written_again_asks_no_question() {
         let src = format!("package Node; sub new {{ bless {{}}, shift }}\nsub fill {{ my $n = Node->new;\n{}}}\n1;\n", "$n->{k} = 1;\n".repeat(1 + again));
         let fa = analyze(&src);
         let before = crate::model::witnesses::query_rec_bodies();
-        let keys = fa.complete_hash_keys_for_class("Node", Point::new(0, 0), Some(&ModuleIndex::new_for_test()));
+        let keys = fa.complete_hash_keys_for_owner(&HashKeyOwner::Class("Node".into()), Some(&ModuleIndex::new_for_test()));
         assert_eq!(keys.iter().map(|k| k.label.as_str()).collect::<Vec<_>>(), ["k"]);
         crate::model::witnesses::query_rec_bodies() - before
     };
@@ -439,4 +439,73 @@ sub new {
     let before = laid();
     fa.expr_type_at_span(read(10), None);
     assert_eq!(laid(), before, "the first branch's read lays nothing again");
+}
+
+/// A parser's outer loop over `ifs` tests inside an inner loop, past an inner
+/// loop that writes a slot the next one reads: what reading every receiver
+/// opens, and what reading them all again in the same session does.
+fn nested_loop_reads(ifs: usize) -> (u64, u64) {
+    let mut src = String::from("package A;\nsub f {\n  my $self; my $w = 0;\n  P: while ($self->fetch) {\n    while (@{ $self->{line} }) {\n      $w = $self->g($w);\n      ($self, $w) = other($self, $w);\n    }\n    while (@{ $self->{line} }) {\n");
+    for i in 0..ifs {
+        src.push_str(&format!("      if (!$self->{{a{i}}}) {{ $self->{{v{i}}}->{{T}} = \"$w *\"; }}\n"));
+    }
+    src.push_str("      last if $_ eq 'E';\n    }\n  }\n  return 1;\n}\n1;\n");
+    let fa = analyze(&src);
+    let vars: Vec<_> = fa.refs().iter().filter(|r| r.target_name == "$self").map(|r| r.span).collect();
+    let _session = crate::model::witnesses::FoldMemoScope::enter();
+    let read_all = || {
+        let before = crate::model::witnesses::query_rec_bodies();
+        for span in &vars {
+            fa.expr_type_at_span(*span, None);
+        }
+        crate::model::witnesses::query_rec_bodies() - before
+    };
+    (read_all(), read_all())
+}
+
+/// An inner loop waits for the loop around it to be solved, and what it
+/// answered meanwhile is kept: a statement more costs the same few questions
+/// wherever it stands, and none of them is asked twice.
+#[test]
+fn an_inner_loop_waiting_for_the_outer_one_is_asked_once() {
+    let (few, some, many) = (nested_loop_reads(8), nested_loop_reads(16), nested_loop_reads(32));
+    assert_eq!((some.0 - few.0, many.0 - some.0), (8 * 10, 16 * 10));
+    assert_eq!((few.1, some.1, many.1), (0, 0, 0));
+}
+
+/// `[$self->f(..)]` is written into the hash `g` returns and typed only when
+/// someone reads it. The recursion through `f` settles before anyone has, and
+/// a call of `g` asked afterwards still says what the list holds.
+#[test]
+fn a_call_settled_by_another_read_keeps_its_type() {
+    let src = r#"sub f {
+    my ($self, $h, $c) = @_;
+    $h = { k => 1 } unless $h;
+    return $self->f($c, 0) if $c == 0;
+    return $self->g([$t], 1) if $c == 1;
+    $h->{k} = $h->{j} || $self->f($c, 2) if $c == 2;
+    $h->{k} = { a3 => $self->f($h, 3) } if $c == 3;
+    return $h->{k};
+}
+sub g {
+    my ($self, $h, $c) = @_;
+    $h = { k => 1 } unless $h;
+    $h->{k} = [$self->f([$t], 2)] if $c == 2;
+    return $h;
+}
+"#;
+    let fa = analyze(src);
+    let _session = crate::model::witnesses::FoldMemoScope::enter();
+    let call = Span { start: Point::new(4, 11), end: Point::new(4, 28) };
+    for w in fa.witnesses.all() {
+        match w.attachment {
+            crate::model::witnesses::WitnessAttachment::Expr(span) if span == call => break,
+            crate::model::witnesses::WitnessAttachment::Expr(span) => drop(fa.expr_type_at_span(span, None)),
+            _ => {}
+        }
+    }
+    assert_eq!(
+        fa.expr_type_at_span(call, None).map(|t| fa.render_type(&t)).as_deref(),
+        Some("{ k: Numeric|ArrayRef[μT1. Numeric|{ a3?: T1, k?: …, … }|Sequence<unknown, unknown…>|…] }|Sequence<unknown, unknown…>"),
+    );
 }

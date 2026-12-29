@@ -73,3 +73,19 @@ fn a_verb_dispatches_into_a_rail() {
     fa.for_each_dispatch_handler_on_class("Kiosk", &["fire"], None, |h| listed.push(h.sym.name.clone()));
     assert_eq!(listed, ["own"], "completion lists the rail's handlers from a class that reaches it");
 }
+
+/// A plugin's method on the rail is there whether or not the program loads
+/// the file it is written in, so no file is named as one to load for it.
+#[test]
+fn a_method_on_a_rail_is_no_files_to_load() {
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    let provider = with_hub("package Rows::Artist;\nmain->put('artists');\n1;\n");
+    idx.register_workspace_module(std::path::PathBuf::from("/fake/Rows/Artist.pm"), std::sync::Arc::new(provider));
+    let fa = with_hub("package Shop;\nsub new { bless {}, shift }\n1;\n");
+    let found = fa.resolve_method_in_ancestors("Shop", "artists", Some(&idx));
+    assert!(
+        matches!(&found, Some(crate::model::file_analysis::MethodResolution::CrossFile { class, def_module: Some(m), .. }) if class == "hub rail" && m == "Rows::Artist"),
+        "{found:?}"
+    );
+    assert_eq!(fa.bridged_helper_provider("Shop", "artists", Some(&idx)), None);
+}

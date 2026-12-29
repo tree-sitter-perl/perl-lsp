@@ -9,8 +9,7 @@ with it" — the `Expr(span)` vs. `Expression(refidx)` emission contract is
 now in CLAUDE.md's build-pipeline description (step 1 and step 6). Graph
 walking (`docs/adr/graph-walking.md`) landed without collapsing the two
 attachments. What remains open is the meta-question at the bottom: does a
-FUTURE axis — especially a plugin-emitted one (DBIC's parametric
-semantics, `docs/prompt-dbic-as-plugin.md`) — want the stronger encoding
+FUTURE axis — especially a plugin-emitted one — want the stronger encoding
 this brief describes, or does the plain-method discipline keep scaling?
 Revisit only if a new axis produces a wrong-axis-read bug the way the
 dual-class case did.

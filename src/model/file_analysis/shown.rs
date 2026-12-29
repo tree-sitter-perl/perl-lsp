@@ -47,11 +47,27 @@ pub enum BareContainer {
     Array,
 }
 
-impl Shown {
-    /// The answer, where it says something: an unknown type is not shown.
-    pub fn known(answer: impl Into<Shown>) -> Option<Shown> {
-        Some(answer.into()).filter(|s| s.0.is_known())
+impl FileAnalysis {
+    /// The answer as this file writes it, where it says something: an
+    /// unknown type is not shown, nor a class beside one above it (`Kid|Lib`
+    /// reads `Lib`, though a call on it asks both).
+    pub fn shown(&self, answer: InferredType, module_index: Option<&dyn CrossFileLookup>) -> Option<Shown> {
+        answer.is_known().then(|| {
+            let order = self.type_order(module_index);
+            // An object is its class, a container's with what is in it.
+            let mut object = |t: &InferredType| {
+                matches!(t, InferredType::Object { .. }).then(|| match (self.contained_in(t, module_index), t.class_name()) {
+                    (Some(held), Some(class)) => InferredType::Parametric(ParametricType::Instance { base: class.to_string(), args: vec![held] }),
+                    _ => t.bare().clone(),
+                })
+            };
+            let shown = answer.rewrite(&order, &mut |_| None, &mut object).unwrap_or(answer);
+            Shown(shown.topmost(&order))
+        })
     }
+}
+
+impl Shown {
 
     /// Whether the type names one class.
     pub fn names_a_class(&self) -> bool {
@@ -61,7 +77,7 @@ impl Shown {
     /// Whether the type is `class` and no more: no template arguments, no
     /// marks, not a guess at an invocant.
     pub fn is_exactly(&self, class: &str) -> bool {
-        matches!(&self.0, InferredType::ClassName(c) if c == class)
+        matches!(&self.0, InferredType::ClassName(c) if c.class == class)
     }
 
     /// Whether the type is a number or a string, which the literal beside a
@@ -144,17 +160,6 @@ impl FileAnalysis {
             .collect()
     }
 
-    /// The class a label's piece names, as this file sees it: the class
-    /// itself, or the one the index says a source's moniker is.
-    pub fn class_of_label(&self, target: &LabelTarget, module_index: Option<&dyn CrossFileLookup>) -> Option<String> {
-        match target {
-            LabelTarget::Site(_) => None,
-            LabelTarget::Class(class) => Some(class.clone()),
-            LabelTarget::Source { moniker, schema } => {
-                self.resolve_dbic_source_moniker(moniker.clone(), schema.as_deref(), module_index)
-            }
-        }
-    }
 }
 
 /// A language's words for a rendering, consulted per part at render time
@@ -241,9 +246,6 @@ pub enum LabelTarget {
     Site(super::DeclSite),
     /// A class, by its name.
     Class(String),
-    /// The result class of a DBIC source, by the moniker the code wrote; the
-    /// index says which class that is (`FileAnalysis::class_of_label`).
-    Source { moniker: String, schema: Option<String> },
 }
 
 impl TypeLabel {
@@ -651,8 +653,11 @@ impl<'v> TypeRender<'v> {
 
     fn fmt_node(&mut self, ty: &InferredType) -> TypeLabel {
         match ty {
-            InferredType::ClassName(name) => TypeLabel::class(name),
+            InferredType::ClassName(name) => TypeLabel::class(&name.class),
             InferredType::FirstParam { package } => TypeLabel::class(package),
+            // What an object holds is its class's affair: the class is what
+            // the reader of a label asks for.
+            InferredType::Object { on, .. } => self.fmt(on),
             InferredType::HashRef => self.tag_label("HashRef"),
             InferredType::HashWithKeys { rest: Some(rest), .. } if self.carrier_of(ty).is_some_and(|(k, _)| k == CarrierKind::Map) => {
                 let (_, sp) = self.carrier_of(ty).expect("guarded");
@@ -673,11 +678,16 @@ impl<'v> TypeRender<'v> {
                     r.depth += 1;
                     let mut parts: Vec<TypeLabel> = shown
                         .iter()
-                        .map(|(k, v)| match v {
-                            Some(t) if r.writes_values() => {
-                                TypeLabel::text(format!("{k}: ")).then(r.fmt_held(t))
+                        .map(|(k, v)| {
+                            // The mark goes on the key: it is the key that
+                            // may be missing, whatever its value is.
+                            let mark = if v.as_ref().is_some_and(|t| t.is_hoped()) { "?" } else { "" };
+                            match v {
+                                Some(t) if r.writes_values() => {
+                                    TypeLabel::text(format!("{k}{mark}: ")).then(r.fmt(t.term()))
+                                }
+                                _ => TypeLabel::text(format!("{k}{mark}")),
                             }
-                            _ => TypeLabel::text(k.clone()),
                         })
                         .collect();
                     r.depth -= 1;
@@ -813,19 +823,6 @@ fn holds_list(t: &InferredType) -> bool {
 /// projects the base; the args render through the same vocabulary.
 fn parametric_label(p: &ParametricType, vocab: TypeVocab) -> TypeLabel {
     match p {
-        ParametricType::ResultSet { base, row } => {
-            let target = match row {
-                RowSource::Class(class) => LabelTarget::Class(class.clone()),
-                RowSource::Moniker { moniker, schema } => LabelTarget::Source { moniker: moniker.clone(), schema: schema.clone() },
-            };
-            let row = TypeLabel::named(row.to_string(), target);
-            TypeLabel::class(base).then_str("<").then(row).then_str(">")
-        }
-        ParametricType::Row { moniker, schema } => {
-            let target = LabelTarget::Source { moniker: moniker.clone(), schema: schema.clone() };
-            let row = TypeLabel::named(moniker.clone(), target);
-            TypeLabel::text("Row<").then(row).then_str(">")
-        }
         ParametricType::Instance { base, args } => {
             let args = args.iter().map(|a| type_label_in(a, vocab, TypeDetail::Label));
             TypeLabel::class(base).then(TypeLabel::wrapped("<", args, ", ", ">"))

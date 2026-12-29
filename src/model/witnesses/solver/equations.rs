@@ -354,6 +354,10 @@ impl Says<'_> {
                 self.plain(holds);
                 self.ty(value);
             }
+            StoredOp::Blessed(made) => {
+                self.plain(&(&made.home, made.space));
+                self.ty(&made.inside);
+            }
         }
     }
 }

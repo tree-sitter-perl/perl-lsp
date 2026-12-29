@@ -1,7 +1,7 @@
 # Epic 8 — Heatmap residuals: Handlers + plugin-owned reachability
 
-> **Status:** not started (audited 2026-11-19: Handlers are still not
-> heatmap-eligible, `adr/heatmap.md` §residuals).
+> **Status:** not started (audited 2026-12-27: `heatmap_symbol_eligible`
+> still leaves out Handlers, `adr/heatmap.md` §residuals).
 > **Design owner-doc:** `docs/adr/heatmap.md` — the honest
 > over-approximation, the guard table, the failure modes, and the two
 > residuals this epic closes.
@@ -194,7 +194,7 @@ Facts to respect:
 
 ## Verification gate
 
-`cargo test` (both feature sets) · gold 0 FAIL / 0 XPASS ·
+`cargo nextest run` (both feature sets) · gold 0 FAIL / 0 XPASS ·
 `./e2e/run.sh` · a `--heatmap` run over the substrate committed as a
 before/after summary in the PR: **dead candidates by kind** — Handlers
 should ADD candidates (orphans found) while framework-consumed REMOVES

@@ -144,7 +144,7 @@ fn cpp_enumerator_carries_parent_enum_as_container_and_type() {
         "enum member's container is its enum");
     assert_eq!(
         fa.declared_value_type(red.id, red.span.start, None),
-        Some(InferredType::ClassName("Color".to_string())),
+        Some(InferredType::ClassName("Color".into())),
         "enum member's type is its own binding's, so hover renders `RED: Color`"
     );
     // A bare `enum` (no @scope) keeps members in the enclosing scope, so a
@@ -209,7 +209,7 @@ fn ctor_convention_unresolvable_uppercase_call_no_phantom_class() {
         .expect("rcpv->refcount minted a member ref with an invocant span");
     let ty = fa.expr_type_at_span(inv, None);
     assert!(
-        !matches!(&ty, Some(InferredType::ClassName(n)) if n == "RCPVx"),
+        !matches!(&ty, Some(InferredType::ClassName(n)) if n.class == "RCPVx"),
         "unresolvable uppercase call must not mint a phantom ClassName: {ty:?}"
     );
 }

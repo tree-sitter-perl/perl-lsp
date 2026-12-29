@@ -39,3 +39,24 @@ fn inlay_label_parts_carry_their_declarations() {
     // closes at that inner call, and is still `tree`'s return.
     assert_eq!(linked(5, "tree()"), Location { uri: Url::from_file_path("/w/lib/Foo.pm").unwrap(), range: Range::new(Position::new(3, 4), Position::new(3, 8)) });
 }
+
+/// A key that may be missing is marked on the key, in the hint's keys alone
+/// and in a label's `key?: T`; the value read from it has no key to mark.
+#[test]
+fn a_key_that_may_be_missing_is_marked_on_the_key() {
+    let fa = parse_analysis(
+        "sub dish {\n    my %d = (w => 1);\n    $d{unit} = 'g' if $ENV{UNIT};\n    return \\%d;\n}\nmy $d = dish();\nmy $u = $d->{unit};\nmy $w = $d->{w};\n",
+    );
+    let key = crate::index::open_docs::FileKey::Path(crate::util::canonical_path::CanonicalPath::resolve("/w/app.pl"));
+    let range = Range { start: Position::new(5, 0), end: Position::new(8, 0) };
+    let hints: Vec<String> = inlay_hints(&fa, &key, range, None)
+        .into_iter()
+        .map(|h| match h.label {
+            InlayHintLabel::String(s) => s,
+            InlayHintLabel::LabelParts(parts) => parts.into_iter().map(|p| p.value).collect(),
+        })
+        .collect();
+    assert_eq!(hints, [": { unit?, w }", ": Hopefully<'g'>", ": Numeric"]);
+    let dish = fa.inferred_type_via_bag("$d", tree_sitter::Point::new(6, 0)).expect("typed");
+    assert_eq!(fa.render_type(&dish), "{ unit?: 'g', w: Numeric }");
+}

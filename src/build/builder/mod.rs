@@ -85,6 +85,7 @@ pub(crate) mod pipeline;
 pub use pipeline::*;
 mod arity;
 mod demand;
+mod value_tests;
 use arity::*;
 mod infra;
 mod plugin_emit;
@@ -208,11 +209,11 @@ pub(super) enum TailArm<'t> {
 }
 
 /// When a return arm runs, and what it gives where one value is asked
-/// (`docs/adr/return-expr.md` §Counts, §Demand).
+/// (`docs/adr/return-expr.md` §Tests, §Demand).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct ArmRuns<'t> {
-    /// The innermost test of a list's length it runs under.
-    pub(self) counted: Option<demand::CountedOutcome<'t>>,
+    /// The innermost test of a value it runs under.
+    pub(self) tested: Option<demand::TestedOutcome<'t>>,
     /// The caller demands it runs under.
     pub runs: crate::model::witnesses::DemandSet,
     pub reads: crate::model::witnesses::ScalarReads,
@@ -221,7 +222,7 @@ pub(super) struct ArmRuns<'t> {
 impl ArmRuns<'_> {
     /// Whenever the sub does.
     pub fn always() -> Self {
-        ArmRuns { counted: None, runs: crate::model::witnesses::DemandSet::ALL, reads: crate::model::witnesses::ScalarReads::Value }
+        ArmRuns { tested: None, runs: crate::model::witnesses::DemandSet::ALL, reads: crate::model::witnesses::ScalarReads::Value }
     }
 
     /// The arm's payload, guarded where its demand matters.
@@ -450,7 +451,7 @@ struct Builder<'a> {
     reexport_modules: Vec<String>,
     /// `use lib` arguments, as written. Flushed into
     /// `FileAnalysis.lib_roots` — the per-asker half of module visibility.
-    lib_roots: Vec<String>,
+    lib_roots: Vec<crate::model::file_analysis::StringPattern>,
     /// Flushed into `FileAnalysis.file_loads`.
     file_loads: Vec<crate::model::file_analysis::FileLoad>,
     /// Flushed into `FileAnalysis.computed_subs`.
@@ -526,6 +527,9 @@ struct Builder<'a> {
     /// The loops and bodies around each node asked about (`reruns_of`).
     reruns: crate::cst::Climbed<Option<std::rc::Rc<narrowing::Rerun<'a>>>>,
     current_package: Option<String>,
+    /// The source is code plugins wrote about a file (`plugin_code`), where
+    /// `Mojolicious->new` says what a call returns and not what it runs.
+    written_by_plugins: bool,
     next_scope_id: u32,
     next_symbol_id: u32,
 
@@ -622,6 +626,11 @@ struct Builder<'a> {
     /// The control document's roles per construct node, read on first use
     /// (`control::ControlRoles`).
     control_roles: std::cell::OnceCell<control::ControlRoles<'a>>,
+    /// The ways a condition comes out so (`Builder::ways`), by its node.
+    cond_ways: std::cell::RefCell<std::collections::HashMap<(usize, bool), std::rc::Rc<[value_tests::DecidedBy<'a>]>>>,
+    /// The one string a condition coming out so tests, and the texts it
+    /// leaves (`Builder::one_text`), by the condition's node.
+    one_texts: std::cell::RefCell<std::collections::HashMap<(usize, bool), Option<value_tests::OneText<'a>>>>,
     /// What each block's early exits leave holding below them, at each of its
     /// statements.
     past_exits: std::cell::RefCell<std::collections::HashMap<crate::cst::NodeId, demand::Exits<'a>>>,
@@ -766,10 +775,6 @@ struct Builder<'a> {
     /// set, never re-derives from use lists.
     role_packages: std::collections::HashSet<String>,
 
-    /// DBIC `__PACKAGE__->source_name('X')` override captured during the
-    /// walk (see `FileAnalysis::dbic_source_name`).
-    dbic_source_name: Option<String>,
-
     /// Spans of topic-DSL group-scope calls (`group { … }` in lite): a
     /// route base set inside one is restored when it closes.
     topic_group_spans: Vec<crate::model::file_analysis::Span>,
@@ -824,16 +829,6 @@ struct Builder<'a> {
     /// Each `MethodCall` ref's call site on the main tree, in mint order;
     /// they become `NodeFacts` when the walk ends. **Build-only**.
     call_sites: Vec<(crate::cst::NodeId, CallSite<'a>)>,
-
-    /// MethodCall ref indices for which we've published an
-    /// result-set witness on `Expression(refidx)`
-    /// — `recv->resultset('Foo')` and search-family threading
-    /// targets. `emit_method_call_return_edges` consults this set
-    /// and skips publishing its standard `Edge(Member)` for
-    /// these refs, so the Parametric isn't masked by the receiver
-    /// class's plain return-type entry. **Build-only**, like
-    /// `method_call_invocant`.
-    parametric_emitted_refs: std::collections::HashSet<usize>,
 
     /// Dedup for plugin-emitted `MethodCallRef`s, keyed by
     /// `(span, method_name)`. The fold-phase pattern dispatch re-runs

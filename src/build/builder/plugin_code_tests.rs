@@ -35,6 +35,18 @@ fn one_text_is_one_sub() {
     let mut texts = CodeTexts::default();
     texts.value(&"Foo->new".into(), None);
     texts.value(&"Bar->new".into(), None);
+    texts.value(&"Foo->new".into(), None);
+    let code = texts.analysed();
+    assert!(code.sub(1).is_some());
+    assert!(code.sub(2).is_none());
+}
+
+/// `__PACKAGE__` and `SUPER::` in a text are the package's it is said of.
+#[test]
+fn a_text_said_of_another_package_is_a_sub_of_its_own() {
+    let mut texts = CodeTexts::default();
+    texts.value(&"Foo->new".into(), None);
+    texts.value(&"Foo->new".into(), Some("Baz"));
     texts.value(&"Foo->new".into(), Some("Baz"));
     let code = texts.analysed();
     assert!(code.sub(1).is_some());

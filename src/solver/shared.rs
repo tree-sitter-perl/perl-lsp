@@ -145,12 +145,11 @@ pub struct OrderLog<'a> {
     order: &'a dyn TypeOrder,
     asked: std::cell::RefCell<Vec<Asked>>,
     classes: std::cell::RefCell<Vec<Ancestry>>,
-    cut: std::cell::Cell<bool>,
 }
 
 impl<'a> OrderLog<'a> {
     pub fn new(order: &'a dyn TypeOrder) -> Self {
-        OrderLog { order, asked: Default::default(), classes: Default::default(), cut: Default::default() }
+        OrderLog { order, asked: Default::default(), classes: Default::default() }
     }
 
     fn note(&self, a: Asked) {
@@ -160,11 +159,10 @@ impl<'a> OrderLog<'a> {
         }
     }
 
-    /// The answers given, or `None` when too many were asked to keep, or a
-    /// union was cut early.
+    /// The answers given, or `None` when too many were asked to keep.
     fn answers(self) -> Option<Answers> {
         let (asked, classes) = (self.asked.into_inner(), self.classes.into_inner());
-        (asked.len() + classes.len() <= KEPT_ANSWERS && !self.cut.get()).then_some(Answers { classes, asked })
+        (asked.len() + classes.len() <= KEPT_ANSWERS).then_some(Answers { classes, asked })
     }
 }
 
@@ -188,19 +186,6 @@ impl TypeOrder for OrderLog<'_> {
         let yes = self.order.ancestry_closed(class);
         self.note(Asked::Closed(class.to_string(), yes));
         yes
-    }
-
-    fn withholds(&self) -> bool {
-        self.order.withholds()
-    }
-
-    /// The asker hears of it, so what it was made for is never kept: a
-    /// reader of the kept value would not.
-    fn note_early_cut(&self) {
-        if self.order.withholds() {
-            self.cut.set(true);
-            self.order.note_early_cut();
-        }
     }
 }
 
@@ -234,7 +219,7 @@ pub struct Met<L> {
 pub type Each<'a, T> = &'a dyn Fn(&[T], &<T as HoldsShared>::Joined, &dyn TypeOrder) -> Option<Met<Vec<T>>>;
 
 /// A fact of a whole subtree a [`SharedList`] remembers: (known bit, holds bit).
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum NodeMark {
     /// A pass's hold (`Pending`).
     Pass,
@@ -293,6 +278,14 @@ impl<T: HoldsShared> SharedList<T> {
     }
 }
 
+/// Whether a store's count of bytes held has this list in it
+/// ([`Shared::count_in`]), beside the marks' bits.
+const COUNTED: u32 = 1 << 31;
+
+/// Whether the list is the one a table of them holds
+/// (`keyed::KeptLists::one_of`).
+const KNOWN: u32 = 1 << 30;
+
 impl<T: HoldsShared> Drop for Shared<T> {
     fn drop(&mut self) {
         // SAFETY: the one drop of the field, which nothing reads after.
@@ -310,6 +303,30 @@ impl<T: HoldsShared> Shared<T> {
 
     pub fn as_slice(&self) -> &[T] {
         &self.0
+    }
+
+    /// Counts the list among the bytes a store holds: whether it was not
+    /// counted yet. One held in many places is one allocation.
+    pub(super) fn count_in(&self) -> bool {
+        self.0.facts.fetch_or(COUNTED, std::sync::atomic::Ordering::Relaxed) & COUNTED == 0
+    }
+
+    pub(super) fn is_known(&self) -> bool {
+        self.0.facts.load(std::sync::atomic::Ordering::Relaxed) & KNOWN != 0
+    }
+
+    pub(super) fn set_known(&self) {
+        self.0.facts.fetch_or(KNOWN, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Whether the list goes when this holder does.
+    pub(super) fn is_held_once(&self) -> bool {
+        std::sync::Arc::strong_count(&self.0) == 1
+    }
+
+    /// What the list itself takes, not what its items hold elsewhere.
+    pub(super) fn own_bytes(&self) -> usize {
+        std::mem::size_of::<SharedList<T>>() + self.0.items.capacity() * std::mem::size_of::<T>()
     }
 
     /// The allocation's identity, what a walker memoizes by.
@@ -644,11 +661,18 @@ impl<T: Ord + HoldsShared> Ord for Shared<T> {
 /// their parts are shared.
 impl<T: std::hash::Hash + HoldsShared> std::hash::Hash for Shared<T> {
     fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
-        h.write_u64(self.0.digest.get(|| {
+        h.write_u64(self.digest());
+    }
+}
+
+impl<T: std::hash::Hash + HoldsShared> Shared<T> {
+    /// What the list holds, as one number: the same for equal lists.
+    pub(super) fn digest(&self) -> u64 {
+        self.0.digest.get(|| {
             let mut own = std::collections::hash_map::DefaultHasher::new();
-            with_stack_headroom(|| self.0.items.hash(&mut own));
+            with_stack_headroom(|| std::hash::Hash::hash(&self.0.items, &mut own));
             std::hash::Hasher::finish(&own)
-        }));
+        })
     }
 }
 

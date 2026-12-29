@@ -110,7 +110,8 @@ impl<'a> Builder<'a> {
             let access = self.determine_access(node);
             // A scalar READ anywhere but an element-access base hands the
             // reference to code that may mutate the referent (call arg,
-            // alias, invocant). An escape IS an unknown-key write:
+            // alias, invocant). A call that only asks (`ref $x`,
+            // `blessed $x`) keeps nothing of it. An escape IS an unknown-key write:
             // record it as an open-switching KeyWrite at the escape span,
             // and the mutation-extension pass widens the shape from that
             // point on — temporal, so reads BEFORE the first escape keep
@@ -137,6 +138,7 @@ impl<'a> Builder<'a> {
                 && text.starts_with('$')
                 && !crate::cst::is_element_access_base(self.syntax, node)
                 && !derefs_in_place
+                && !self.argument_of(node).is_some_and(|(call, ..)| self.only_asks(call))
             {
                 self.hand_on_scalar(text, super::extract::Handed::read(node));
             }
@@ -392,7 +394,8 @@ impl<'a> Builder<'a> {
                 // node-aligned text for span math.
                 let name = crate::cst::sub_by_sigil(node, self.source).unwrap_or(raw);
                 let qualifier = qualifier_of(name);
-                if let Some(pkg) = qualifier.clone().or_else(|| self.current_package.clone()) {
+                let builtin = self.runs_over_own_sub(raw, node);
+                if let Some(pkg) = qualifier.clone().or_else(|| self.current_package.clone()).filter(|_| !builtin) {
                     self.plain_called_subs.insert((pkg, bare_name(name).to_string()));
                 }
                 // Narrowest span (rule #7): for a qualified call
@@ -410,7 +413,7 @@ impl<'a> Builder<'a> {
                     ref_span,
                     name.to_string(),
                     AccessKind::Read,
-                    qualifier.map(|package| RefBinding::Function { package }),
+                    qualifier.or_else(|| builtin.then(|| crate::model::conventions::PERL_CORE.to_string())).map(|package| RefBinding::Function { package }),
                 );
                 self.call_refs.entry(node.id()).or_default().push(self.refs.len() - 1);
                 // Even-position stringy args → HashKeyAccess refs

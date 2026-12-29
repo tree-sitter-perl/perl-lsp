@@ -1,3 +1,4 @@
+use crate::model::file_analysis::ObjectOf;
 use crate::model::file_analysis::Acquire;
 use super::*;
 use tree_sitter::Point;
@@ -214,12 +215,6 @@ impl TypeOrder for Perl {
     fn holds(&self, rule: Subsumption) -> bool {
         crate::model::conventions::PERL_CONVENTIONS.lattice.holds(rule)
     }
-
-    fn withholds(&self) -> bool {
-        false
-    }
-
-    fn note_early_cut(&self) {}
 }
 
 #[test]
@@ -299,25 +294,10 @@ impl TypeOrder for Farm {
     fn holds(&self, rule: Subsumption) -> bool {
         Perl.holds(rule)
     }
-
-    fn withholds(&self) -> bool {
-        false
-    }
-
-    fn note_early_cut(&self) {}
 }
 
 fn class(c: &str) -> InferredType {
     InferredType::ClassName(c.into())
-}
-
-#[test]
-fn join_takes_the_ancestor_of_related_classes() {
-    assert_eq!(join(&class("Dog"), &class("Animal"), &Farm), class("Animal"));
-    assert_eq!(join(&class("Animal"), &class("Dog"), &Farm), class("Animal"));
-    // An ancestor arriving later folds the union's arms into it.
-    let dog_or_cat = join(&class("Dog"), &class("Cat"), &Farm);
-    assert_eq!(join(&dog_or_cat, &class("Animal"), &Farm), class("Animal"));
 }
 
 #[test]
@@ -350,17 +330,15 @@ fn an_unknown_arm_opens_a_union() {
 }
 
 #[test]
-fn past_the_cap_classes_are_the_top() {
-    // No class widens to an ancestor: the pick is monotone only on a tree,
-    // and the class graph arrives late (Lean review of the solver port).
-    let animals: Vec<InferredType> = ["Dog", "Cat", "Cow", "Pig"].iter().map(|c| class(c)).collect();
-    // At the cap: still a union.
-    assert!(matches!(join_all(&animals, &Farm), Some(InferredType::Union(_))));
-    let mut five = animals.clone();
-    five.push(class("Hen"));
+fn past_the_cap_kinds_are_the_top() {
+    // Classes are one kind, however many: at the cap, still a union.
+    let four = [class("Dog"), class("Cat"), InferredType::Numeric, InferredType::String, InferredType::Regexp];
+    assert!(matches!(join_all(&four, &Farm), Some(InferredType::Union(_))));
+    let mut five = four.to_vec();
+    five.push(InferredType::ArrayRef);
     let (t, steps) = join_all_traced(&five, &Farm).unwrap();
     assert_eq!(t, InferredType::Unknown);
-    assert!(matches!(&steps[..], [Widening::Top { members }] if members.len() == 5));
+    assert!(matches!(&steps[..], [Widening::Top { members }] if members.len() == 6));
     // The cap is a function of the set: any order lands the same.
     let mut rev = five.clone();
     rev.reverse();
@@ -468,8 +446,8 @@ fn past_the_cap_sequences_merge_to_a_prefix_and_a_rest() {
     };
     assert!(seq.is_exact());
     assert_eq!(seq.slots().len(), 2);
-    // Five classes in one slot are past the cap: the top.
-    assert_eq!(*seq.slots()[0].open(), InferredType::Unknown);
+    // The classes in one slot are one kind.
+    assert_eq!(seq.slots()[0].open().receiver_arms().len(), 5);
 }
 
 #[test]
@@ -983,7 +961,7 @@ fn defined_strips_an_optional_only_the_index_types() {
     let fa = build_fa_from_source(consumer);
     let idx = ModuleIndex::new_for_test();
     idx.register_workspace_module(std::path::PathBuf::from("/tmp/Maker.pm"), Arc::new(build_fa_from_source(producer)));
-    let foo = InferredType::ClassName("Foo".into());
+    let foo = InferredType::ClassName(ObjectOf::exactly("Foo"));
     assert_eq!(
         fa.inferred_type_via_bag_ctx("$r", crate::model::witnesses::ReadPoint::position(Point::new(4, 0)), Some(&idx)),
         Some(InferredType::Optional(Box::new(foo.clone()))),
@@ -1010,7 +988,7 @@ fn a_parameter_read_across_files_answers_the_calls_argument() {
     let idx = ModuleIndex::new_for_test();
     idx.register_workspace_module(std::path::PathBuf::from("/tmp/Util.pm"), Arc::new(build_fa_from_source(util)));
     idx.register_workspace_module(std::path::PathBuf::from("/tmp/Box.pm"), Arc::new(build_fa_from_source(boxed)));
-    let cart = Some(InferredType::ClassName("Cart".into()));
+    let cart = Some(InferredType::ClassName(ObjectOf::exactly("Cart")));
     for var in ["$a", "$b", "$d"] {
         let at = crate::model::witnesses::ReadPoint::position(Point::new(7, 4));
         assert_eq!(fa.inferred_type_via_bag_ctx(var, at, Some(&idx)), cart, "{var}");
@@ -1105,7 +1083,7 @@ $v;
     );
     fa.enrich_imported_types_with_keys(Some(&idx));
     let held = fa.inferred_type_via_bag_ctx("$v", crate::model::witnesses::ReadPoint::position(Point::new(4, 0)), Some(&idx));
-    assert_eq!(held, Some(InferredType::Optional(Box::new(InferredType::ClassName("A".into())))));
+    assert_eq!(held, Some(InferredType::Optional(Box::new(InferredType::ClassName(ObjectOf::exactly("A"))))));
 }
 
 #[test]
@@ -1694,7 +1672,7 @@ sub name {
     let point_in_body = Point { row: 6, column: 4 };
     let t = fa.inferred_type_via_bag("$self", point_in_body);
     assert!(
-        matches!(t, Some(InferredType::ClassName(ref n)) if n == "Mojolicious::Routes::Route"),
+        matches!(t, Some(InferredType::ClassName(ref n)) if n.class == "Mojolicious::Routes::Route"),
         "via-bag type at body point should be ClassName(Route), got {:?}",
         t
     );
@@ -1752,7 +1730,7 @@ $r->get('/x')->to('Y#z');
     // FirstParam → ClassName projection).
     let t = fa.call_value_type(get_ref_idx, None);
     assert!(
-        matches!(t, Some(InferredType::ClassName(ref n)) if n == "MyApp::Route"),
+        matches!(t, Some(InferredType::ClassName(ref n)) if n.class == "MyApp::Route"),
         "->get's return type via bag should be ClassName(MyApp::Route), got {:?}",
         t
     );
@@ -1952,7 +1930,7 @@ sub disagree {
     let return_type = fa.symbol_return_type_stated(choose.id, None);
     assert!(
         matches!(&return_type, Some(InferredType::FirstParam { package }) if package == "MyApp::Widget")
-            || matches!(&return_type, Some(InferredType::ClassName(n)) if n == "MyApp::Widget"),
+            || matches!(&return_type, Some(InferredType::ClassName(n)) if n.class == "MyApp::Widget"),
         "choose's return: ternary arms both $self → class; got {:?}",
         return_type
     );
@@ -2656,7 +2634,7 @@ fn cross_file_slot_write_types_the_read() {
     );
     assert_eq!(
         t,
-        Some(InferredType::Open(Box::new(InferredType::ClassName("My::Conn".into())))),
+        Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("My::Conn"))))),
         "read at {read_span:?} should narrow via the parent file's slot write, open to writes no file in hand makes",
     );
     // and the variable that received it — `$x` rides Edge(Expr(read))
@@ -2665,7 +2643,7 @@ fn cross_file_slot_write_types_the_read() {
         crate::model::witnesses::ReadPoint::position(Point { row: 6, column: 0 }),
         Some(&idx),
     );
-    assert_eq!(t2, Some(InferredType::Open(Box::new(InferredType::ClassName("My::Conn".into())))));
+    assert_eq!(t2, Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("My::Conn"))))));
 }
 
 
@@ -2702,7 +2680,7 @@ fn constructor_slot_write_through_an_inherited_new_types_the_read() {
 
     let t = fa.inferred_type_via_bag_ctx("$x", crate::model::witnesses::ReadPoint::position(Point { row: 11, column: 0 }), Some(&idx));
     // A slot is open to writes no file in hand makes.
-    assert_eq!(t, Some(InferredType::Open(Box::new(InferredType::ClassName("My::Conn".into())))));
+    assert_eq!(t, Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("My::Conn"))))));
 }
 
 /// Deterministic cost pin: every class's read of a key the build filed
@@ -2724,7 +2702,7 @@ fn reads_of_a_filed_key_resolve_its_writes_once() {
         let before = materialize_reads();
         for i in 0..classes {
             let at = crate::model::witnesses::ReadPoint::position(Point { row: 5 * i + 4, column: 0 });
-            assert_eq!(fa.inferred_type_via_bag_ctx("$x", at, None), Some(InferredType::Open(Box::new(InferredType::ClassName("My::Conn".into())))), "class P{i}");
+            assert_eq!(fa.inferred_type_via_bag_ctx("$x", at, None), Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("My::Conn"))))), "class P{i}");
         }
         materialize_reads() - before
     };
@@ -2980,8 +2958,8 @@ fn a_bless_into_a_string_that_names_no_class_builds_no_string() {
     let at = |var: &str| fa.inferred_type_via_bag_ctx(var, crate::model::witnesses::ReadPoint::position(Point { row: 8, column: 0 }), None);
     assert_eq!(fa.sub_return_type_at_arity("copy_of", None), Some(InferredType::Unknown));
     assert_eq!(fa.sub_return_type_at_arity("kind_of", None), Some(InferredType::Unknown));
-    assert_eq!(fa.sub_return_type_at_arity("twin", None), Some(InferredType::ClassName("Cart".into())));
-    assert_eq!(at("$c2"), Some(InferredType::ClassName("Cart".into())), "the call's argument names the class");
+    assert_eq!(fa.sub_return_type_at_arity("twin", None), Some(InferredType::ClassName(ObjectOf::exactly("Cart"))));
+    assert_eq!(at("$c2"), Some(InferredType::ClassName(ObjectOf::exactly("Cart"))), "the call's argument names the class");
     assert_eq!(at("$c3"), Some(InferredType::Unknown), "a call that passes nothing names no class");
 }
 
@@ -3261,7 +3239,7 @@ fn fluent_chain_return_on_small_stack(n: usize) -> Option<InferredType> {
 fn a_fluent_chain_deeper_than_the_stack_resolves() {
     assert_eq!(
         fluent_chain_return_on_small_stack(120),
-        Some(InferredType::ClassName("P".into())),
+        Some(InferredType::ClassName(ObjectOf::exactly("P"))),
     );
 }
 
@@ -3270,7 +3248,7 @@ fn a_fluent_chain_deeper_than_the_stack_resolves() {
 fn a_very_long_fluent_chain_resolves() {
     assert_eq!(
         fluent_chain_return_on_small_stack(300),
-        Some(InferredType::ClassName("P".into())),
+        Some(InferredType::ClassName(ObjectOf::exactly("P"))),
     );
 }
 
@@ -3813,7 +3791,7 @@ shop->buy;
     );
     let point = Point { row: 7, column: 6 };
     assert_eq!(fa.written_receiver_classes(Some(&WrittenReceiver::name("shop", point)), None).single(), Some("Shop"));
-    assert_eq!(fa.written_receiver_type(&WrittenReceiver::name("shop", point), None), Some(InferredType::ClassName("Shop".into())));
+    assert_eq!(fa.written_receiver_type(&WrittenReceiver::name("shop", point), None), Some(InferredType::ClassName(ObjectOf::exactly("Shop"))));
 }
 
 /// The sub's value may be several classes, or undef on some path: the word
@@ -3915,10 +3893,11 @@ fn used_identities_are_what_a_file_names_across_files() {
 }
 
 /// A class only a value's type names is demand too: nothing in the file
-/// spells `DBIx::Class::ResultSet`, and `->search` is looked up on it.
+/// but a plugin's Perl spells `DBIx::Class::ResultSet`, and `->search` is
+/// looked up on it.
 #[test]
 fn a_class_a_values_type_names_is_demand() {
-    let fa = build_fa_from_source("my $rs = $schema->resultset('Product');\n$rs->search({});\n");
+    let fa = build_fa_from_source("package My::Result::Artist;\nuse base 'DBIx::Class::Core';\n__PACKAGE__->has_many(cds => 'My::Result::CD');\n");
     let used = fa.used_identities();
     assert!(used.iter().any(|u| u == "DBIx::Class::ResultSet"), "{used:?}");
 }
@@ -3970,11 +3949,11 @@ fn call_keys_reach_the_collecting_read_not_the_returned_slot() {
 /// key the sub takes, never the identically named key it returns.
 #[test]
 fn a_plain_call_reaches_what_its_sub_takes_not_what_it_returns() {
-    let src = "connect(timeout => 30);\nsub connect { my %o = @_; return { timeout => $o{timeout} } }\n";
+    let src = "dial(timeout => 30);\nsub dial { my %o = @_; return { timeout => $o{timeout} } }\n";
     let fa = build_fa_from_source(src);
     let line1 = src.lines().nth(1).unwrap();
     let read_col = line1.find("$o{timeout}").unwrap() + "$o{".len();
-    let def = fa.find_definition(Point::new(0, 8), None).expect("timeout at the call has a def");
+    let def = fa.find_definition(Point::new(0, 5), None).expect("timeout at the call has a def");
     assert_eq!((def.start.row, def.start.column), (1, read_col));
 }
 
@@ -4412,12 +4391,6 @@ fn where_a_list_is_a_map_a_list_joins_a_keyed_shape() {
         fn holds(&self, rule: Subsumption) -> bool {
             rule == Subsumption::ListIntoMap
         }
-
-        fn withholds(&self) -> bool {
-            false
-        }
-
-        fn note_early_cut(&self) {}
     }
     let list = tuple(ListForm::Ref, &[InferredType::Numeric]);
     let map = InferredType::HashWithKeys {
@@ -4427,7 +4400,7 @@ fn where_a_list_is_a_map_a_list_joins_a_keyed_shape() {
     };
     // `[1]` is `[0 => 1]`: one array holding both keys, each hoped for.
     let joined = join(&list, &map, &Php);
-    assert_eq!(format_type_shape(&joined), "{ 0: Hopefully<Numeric>, k: Hopefully<String> }");
+    assert_eq!(format_type_shape(&joined), "{ 0?: Numeric, k?: String }");
     // Elsewhere a list and a map stay two arms.
     assert!(matches!(join(&list, &map, &Unordered), InferredType::Union(_)));
 }
@@ -4786,7 +4759,7 @@ fn a_read_through_a_level_vivifies_it() {
 #[test]
 fn an_escape_through_a_maybe_missing_key_makes_it() {
     let rows: &[(&str, &str, &str)] = &[
-        ("f($h{n}{m})", "{ k: Numeric, n: { c: Hopefully<Numeric> } }", "{k=>1,n=>{}} or {k=>1,n=>{c=>1}}"),
+        ("f($h{n}{m})", "{ k: Numeric, n: { c?: Numeric } }", "{k=>1,n=>{}} or {k=>1,n=>{c=>1}}"),
     ];
     let mut wrong = Vec::new();
     for (line, want, _perl) in rows {
@@ -4843,8 +4816,8 @@ fn delete_takes_the_element_out() {
         ("my %h = (k => 1); delete $h{n}{m}", "%h", "{ k: Numeric, n: {  } }", "{k=>1,n=>{}}"),
         ("my %h = (k => 1); delete $h{n}{m}{o}", "%h", "{ k: Numeric, n: { m: {  } } }", "{k=>1,n=>{m=>{}}}"),
         ("my %h = (k => 1, n => {m => 1, z => 'a'}); delete $h{n}{m}", "%h", "{ k: Numeric, n: { z: 'a' } }", "{k=>1,n=>{z=>'a'}}"),
-        ("my %h = (k => 1, n => 2); if ($c) { delete $h{n} }", "%h", "{ k: Numeric, n: Hopefully<Numeric> }", "{k=>1} ($c true), {k=>1,n=>2} ($c false)"),
-        ("my %h = (k => 1, n => 2); delete $h{$q}", "%h", "{ k: Hopefully<Numeric>, n: Hopefully<Numeric> }", "{k=>1} ($q = 'n')"),
+        ("my %h = (k => 1, n => 2); if ($c) { delete $h{n} }", "%h", "{ k: Numeric, n?: Numeric }", "{k=>1} ($c true), {k=>1,n=>2} ($c false)"),
+        ("my %h = (k => 1, n => 2); delete $h{$q}", "%h", "{ k?: Numeric, n?: Numeric }", "{k=>1} ($q = 'n')"),
         ("my $r = {k => 1}; delete $r->{n}{m}", "$r", "{ k: Numeric, n: {  } }", "{k=>1,n=>{}}"),
         ("my $r; delete $r->{n}", "$r", "{  }", "{}"),
         ("my @a = (1, 'x', 2); delete $a[1]", "@a", "Sequence<Numeric, Maybe<Numeric|'x'>…>", "[1,undef,2]"),
@@ -4866,21 +4839,21 @@ fn delete_takes_the_element_out() {
 fn a_guard_takes_a_guessed_invocant_away_on_its_own_side() {
     // No caller is in hand in a sub's body, so its first argument is
     // guessed to be the invocant. `ref $e eq 'ARRAY'` says what one branch
-    // holds, and nothing of the rest of the body.
+    // holds, and past both branches it is what either left.
     let src = "package T;\nsub new { bless {}, shift }\n\
          sub meth { my ($s) = @_; return $s->{x} }\n\
          sub guarded { my ($e) = @_; if (ref $e eq 'ARRAY') { $e; 1 } else { $e; 2 } $e; 3 }\n1;\n";
     let fa = build_fa_from_source(src);
-    let class_before = |mark: &str, row: usize, var: &str| {
+    let shape_before = |mark: &str, row: usize, var: &str| {
         let line = src.lines().nth(row).unwrap();
         let col = line[..line.find(mark).unwrap()].rfind(var).unwrap();
         let t = fa.inferred_type_via_bag_ctx(var, crate::model::witnesses::ReadPoint::position(Point { row, column: col }), None);
-        t.and_then(|t| t.class_name().map(str::to_string))
+        t.map(|t| format_type_shape(&t))
     };
-    assert_eq!(class_before("->{x}", 2, "$s").as_deref(), Some("T"));
-    assert_eq!(class_before("; 1", 3, "$e"), None, "the array side");
-    assert_eq!(class_before("; 2", 3, "$e").as_deref(), Some("T"), "the other side");
-    assert_eq!(class_before("; 3", 3, "$e").as_deref(), Some("T"), "past the guard");
+    assert_eq!(shape_before("->{x}", 2, "$s").as_deref(), Some("T"));
+    assert_eq!(shape_before("; 1", 3, "$e").as_deref(), Some("ArrayRef"), "the array side");
+    assert_eq!(shape_before("; 2", 3, "$e").as_deref(), Some("T"), "the other side");
+    assert_eq!(shape_before("; 3", 3, "$e").as_deref(), Some("ArrayRef|T"), "past the guard");
 }
 
 #[test]

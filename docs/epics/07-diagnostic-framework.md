@@ -1,8 +1,12 @@
 # Epic 7 — The diagnostic framework: PL-codes, config, suppressions, SARIF
 
-> **Status:** not started (audited 2026-11-19: diagnostics carry string
-> codes only; no registry, `.perl-lsp.json` config, suppression comments or
-> SARIF). The CI-readiness gate.
+> **Status:** Phase C landed; half of Phase A (audited 2026-12-27).
+> `perl-lsp: ignore(check-name)` comments work in every language
+> (`docs/adr/ignore-comments.md`), and every diagnostic is a `Finding` made
+> from a row of the `Check` enum (`src/model/checks.rs`), so an unregistered
+> check does not compile. Open: PL codes, a check's languages and default
+> severity in that table, the `.perl-lsp.json` config (B) and SARIF (D).
+> The CI-readiness gate.
 > **Design owner-docs:** `docs/prompt-cli-tools.md` §"Diagnostic
 > framework" (codes table, config JSON, suppression comments, SARIF) and
 > `docs/prompt-config-schema.md` (whose "forcing function" section says
@@ -86,9 +90,8 @@ are LAST.
 
 ### Phase A — the registry + codes for existing diagnostics
 
-1. New `src/lsp/diagnostics.rs` (add it to `src/layering_tests.rs`'
-   layer map — an `.rs` outside a layer directory fails the walk, so
-   placing the file places it in the architecture). A static registry:
+1. The registry exists: `Check` in `src/model/checks.rs`, one row per
+   check with its name. What it lacks is the rest of the row:
    ```rust
    struct DiagnosticCode {
        pl: &'static str, name: &'static str,
@@ -259,7 +262,7 @@ constraint:
 
 ## Verification gate
 
-`cargo test` (both feature sets) · gold 0 FAIL / 0 XPASS · `./e2e/run.sh` ·
+`cargo nextest run` (both feature sets) · gold 0 FAIL / 0 XPASS · `./e2e/run.sh` ·
 substrate audit at **exact parity** for Phases A–D (pure packaging),
 per-lint audited deltas in Phase E · Koha `--check` wall + peak RSS,
 three runs, dated, for D and E · the promotion states from

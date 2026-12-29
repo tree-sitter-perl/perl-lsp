@@ -19,17 +19,17 @@ impl TypeOrder for Tree {
         self.1.set(self.1.get() + 1);
         Ancestry::of(class, self.0.iter().filter(|(c, _)| c == class).flat_map(|(_, up)| up.clone()))
     }
-    fn holds(&self, rule: Subsumption) -> bool {
-        rule == Subsumption::ClassNameIsClass
-    }
-    fn withholds(&self) -> bool {
+    fn holds(&self, _: Subsumption) -> bool {
         false
     }
-    fn note_early_cut(&self) {}
 }
 
 fn object(c: &str) -> InferredType {
     InferredType::ClassName(c.into())
+}
+
+fn exactly(c: &str) -> InferredType {
+    InferredType::ClassName(crate::solver::value::ObjectOf::exactly(c))
 }
 
 fn invocant(c: &str) -> InferredType {
@@ -76,41 +76,85 @@ fn values_still_to_come_stand_beside_every_other() {
     assert_eq!(arms, want);
 }
 
-/// N unrelated classes are N asks of the order, and N under one parent are
-/// that parent for N + 1.
+/// A join keeps every class it meets, the ones below another among them, and
+/// asks the order about none: what one stands for of another is for the
+/// reader to leave out.
 #[test]
-fn a_join_of_many_classes_asks_about_each_once() {
-    let names: Vec<String> = (0..200).map(|i| format!("K{i:03}")).collect();
-    let join = |order: &Tree, more: Option<&str>| {
-        let arms: Vec<_> = names.iter().map(String::as_str).chain(more).map(object).collect();
-        let mut out = join_part(&arms, order).expect("some arm").receiver_arms().to_vec();
+fn a_join_keeps_every_class() {
+    let order = Tree::of(&[("Twig", &["Leaf", "Node"]), ("Leaf", &["Node"]), ("Ring1", &["Ring2"]), ("Ring2", &["Ring1"])]);
+    let arms = [
+        exactly("Leaf"), object("Leaf"), object("Node"), object("Ring1"), object("Ring2"), exactly("Twig"),
+        invocant("Leaf"), tag(1, Some("Twig")), tag(2, Some("Node")),
+    ];
+    let mut want = arms.to_vec();
+    want.sort();
+    assert_eq!(left(&arms, &order), want);
+    assert_eq!(order.1.get(), 0);
+}
+
+/// The answer a reader gets: `exactly Twig` and `ref` of a `Leaf` say no more
+/// than `Node or a child` does, and `exactly Node` beside a child it is not
+/// says something the child does not.
+#[test]
+fn a_reader_is_told_each_class_once() {
+    let order = Tree::of(&[("Twig", &["Leaf", "Node"]), ("Leaf", &["Node"]), ("Ring1", &["Ring2"]), ("Ring2", &["Ring1"])]);
+    let told = |arms: &[InferredType]| {
+        let mut out = join_all(arms, &order).expect("some arm").uncovered(&order).receiver_arms().to_vec();
         out.sort();
-        (out, order.1.take())
+        out
     };
-    let each: Vec<_> = names.iter().map(|c| object(c)).collect();
-    assert_eq!(join(&Tree::of(&[]), None), (each, 200));
-    let kids: Vec<(&str, &[&str])> = names.iter().map(|c| (c.as_str(), &["Base"][..])).collect();
-    assert_eq!(join(&Tree::of(&kids), Some("Base")), (vec![object("Base")], 201));
+    for (held, left) in [
+        (vec![exactly("Twig"), object("Leaf"), object("Node"), tag(1, Some("Leaf")), tag(2, Some("Node"))], vec![object("Node")]),
+        (vec![exactly("Node"), object("Leaf"), exactly("Twig")], vec![exactly("Node"), object("Leaf")]),
+        (vec![exactly("Leaf"), exactly("Node")], vec![exactly("Leaf"), exactly("Node")]),
+        (vec![object("Leaf"), tag(1, Some("Leaf"))], vec![object("Leaf")]),
+        // the string may name a child, which `exactly Leaf` is not
+        (vec![exactly("Leaf"), tag(1, Some("Leaf"))], vec![exactly("Leaf"), tag(1, Some("Leaf"))]),
+        (vec![object("Ring1"), object("Ring2")], vec![object("Ring1"), object("Ring2")]),
+        (vec![object("Node"), tag(1, Some("Other"))], vec![object("Node"), tag(1, Some("Other"))]),
+    ] {
+        let mut left = left;
+        left.sort();
+        assert_eq!(told(&held), left, "{held:?}");
+    }
 }
 
-/// An object takes in those of every class below its own and the strings that
-/// name one, whichever comes first; `ref $x` of an unrelated class stays.
+/// A call asks `Node or a child`, and not again the classes it covers. An
+/// object of exactly a class covers no other, a child not its parent, and a
+/// generic object, which answers by what it holds too, none.
 #[test]
-fn an_object_takes_in_what_stands_below_its_class() {
-    let order = Tree::of(&[("Twig", &["Leaf", "Node"]), ("Leaf", &["Node"]), ("Sib", &["Node"])]);
-    let arms = [object("Twig"), invocant("Leaf"), tag(1, Some("Twig")), tag(2, Some("Node")), tag(3, Some("Other")), object("Node"), object("Sib")];
-    assert_eq!(left(&arms, &order), [object("Node"), tag(3, Some("Other"))]);
-    assert_eq!(left(&[object("Leaf"), object("Sib"), object("Twig"), object("Node")], &order), [object("Node")]);
+fn an_object_or_a_child_stands_for_the_classes_below() {
+    let order = Tree::of(&[("Twig", &["Leaf", "Node"]), ("Leaf", &["Node"])]);
+    let generic = InferredType::Parametric(crate::model::file_analysis::ParametricType::Instance {
+        base: "Node".into(),
+        args: Vec::new(),
+    });
+    for (asked, other, covers) in [
+        (object("Node"), exactly("Node"), true),
+        (object("Node"), exactly("Twig"), true),
+        (object("Node"), object("Leaf"), true),
+        (invocant("Node"), exactly("Twig"), true),
+        (exactly("Node"), exactly("Twig"), false),
+        (exactly("Node"), object("Node"), false),
+        (object("Leaf"), exactly("Node"), false),
+        (object("Node"), exactly("Other"), false),
+        (generic, exactly("Node"), false),
+    ] {
+        assert_eq!(asked.stands_for(&other, &order), covers, "{asked:?} for {other:?}");
+    }
 }
 
-/// One class spelled two ways is two arms, and two classes that inherit
-/// from each other are two, but one above the pair takes in both.
+/// Sixteen classes are held, and one more is any object at all, whichever
+/// order they come in and however few kinds they are.
 #[test]
-fn classes_that_tie_stand_side_by_side() {
-    let order = Tree::of(&[("Ring1", &["Ring2", "Top"]), ("Ring2", &["Ring1", "Top"])]);
-    let ring = [object("Ring1"), object("Ring2"), invocant("Ring1")];
-    assert_eq!(left(&ring, &order), ring);
-    assert_eq!(left(&[&ring[..], &[object("Top")]].concat(), &order), [object("Top")]);
+fn a_value_holds_sixteen_classes() {
+    let classes = |n: usize| (0..n).map(|i| exactly(&format!("K{i:02}"))).collect::<Vec<_>>();
+    assert_eq!(join_all(&classes(16), &Unordered).expect("some arm").receiver_arms().len(), 16);
+    assert_eq!(join_all(&classes(17), &Unordered), Some(InferredType::Unknown));
+    let kids = [&classes(16)[..], &[object("Base")]].concat();
+    let under: Vec<(String, [&str; 1])> = (0..16).map(|i| (format!("K{i:02}"), ["Base"])).collect();
+    let order = Tree::of(&under.iter().map(|(c, up)| (c.as_str(), &up[..])).collect::<Vec<_>>());
+    assert_eq!(join_all(&kids, &order), Some(InferredType::Unknown), "the covered ones count");
 }
 
 /// `String` takes in every string that says what it names.

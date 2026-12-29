@@ -615,16 +615,6 @@ impl FileAnalysis {
             .collect()
     }
 
-    /// Complete hash keys for a known class name (from expression type resolution).
-    pub fn complete_hash_keys_for_class(
-        &self,
-        class_name: &str,
-        _point: Point,
-        module_index: Option<&dyn CrossFileLookup>,
-    ) -> Vec<CompletionCandidate> {
-        self.complete_hash_keys_for_owner(&HashKeyOwner::Class(class_name.to_string()), module_index)
-    }
-
     /// Complete hash keys for a sub's return value (from expression type resolution).
     ///
     /// Tries the caller's enclosing package first (local subs), then an
@@ -1101,7 +1091,11 @@ impl FileAnalysis {
         // A method whose receiver says no class is any of that name; a call
         // is the sub in the package it is written in.
         let here = if is_method { self.symbols.callables_named(name) } else { self.bare_callables(name, point) };
-        if let Some(sym) = here.into_iter().next() {
+        // What is being typed has no ref to say so yet.
+        let builtin = !is_method
+            && crate::model::conventions::conventions_of(&self.language).runs_over_a_sub(name)
+            && self.imports.binding(self.import_scope_at(point), name).is_none();
+        if let Some(sym) = here.into_iter().next().filter(|_| !builtin) {
             return vec![ResolvedSub::Local(sym)];
         }
 

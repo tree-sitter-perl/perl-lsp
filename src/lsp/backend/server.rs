@@ -1,6 +1,7 @@
 //! The `LanguageServer` trait impl — request routing for every LSP verb
 //! (one trait impl, kept whole) — plus its perltidy formatting subprocess.
 
+use super::query::Question;
 use super::*;
 
 #[tower_lsp::async_trait]
@@ -578,12 +579,9 @@ impl LanguageServer for Backend {
     ) -> Result<Option<DocumentSymbolResponse>> {
         let uri = &params.text_document.uri;
         self.await_open_ready(uri, WaitPolicy::Complete).await;
-        let doc = match self.open_docs.get_open(uri) {
-            Some(doc) => doc,
-            None => return self.not_ready_or_null(uri),
-        };
-        let syms = symbols::extract_symbols(&doc.analysis);
-        Ok(Some(DocumentSymbolResponse::Nested(syms)))
+        self.answer_open("documentSymbol", uri, |doc| {
+            Some(DocumentSymbolResponse::Nested(symbols::extract_symbols(&doc.analysis)))
+        })
     }
 
     async fn goto_definition(
@@ -606,7 +604,7 @@ impl LanguageServer for Backend {
             None => return self.not_ready_or_null(uri),
         };
         let uri = uri.clone();
-        self.run_query(WaitPolicy::Interactive, move |cx| {
+        self.run_query(Question::about("definition", &uri), WaitPolicy::Interactive, move |cx| {
             let base_idx = cx.lookup();
             // Forward projection of the set. The source text unlocks the macro
             // variant lane (ranked, never pruned, see-through delegate) for pack
@@ -655,7 +653,7 @@ impl LanguageServer for Backend {
             None => return self.not_ready_or_null(uri),
         };
         let uri = uri.clone();
-        self.run_query(WaitPolicy::Interactive, move |cx| {
+        self.run_query(Question::about("typeDefinition", &uri), WaitPolicy::Interactive, move |cx| {
             // The type axis of the same set goto-def projects: value type →
             // dispatch class → class definition(s). Honest miss when the
             // type doesn't infer — no name-only fallback.
@@ -685,7 +683,7 @@ impl LanguageServer for Backend {
             None => return self.not_ready_or_null(uri),
         };
         let uri = uri.clone();
-        self.run_query(WaitPolicy::Partial, move |cx| {
+        self.run_query(Question::about("prepareTypeHierarchy", &uri), WaitPolicy::Partial, move |cx| {
             let cs = cx.set(
                 cx.lookup(),
                 &analysis,
@@ -708,7 +706,7 @@ impl LanguageServer for Backend {
         let item = params.item;
         self.await_index_ready(WaitPolicy::Partial).await?;
         self.await_open_full(&item.uri, WaitPolicy::Partial).await?;
-        self.run_query(WaitPolicy::Partial, move |cx| {
+        self.run_query(Question::about("supertypes", &item.uri), WaitPolicy::Partial, move |cx| {
             // Re-anchor at the item's own declaration file — the analysis
             // that carries the class's local parent edges.
             let (analysis, key) = cx.item_anchor(&item.uri)?;
@@ -736,7 +734,7 @@ impl LanguageServer for Backend {
         let item = params.item;
         self.await_index_ready(WaitPolicy::Partial).await?;
         self.await_open_full(&item.uri, WaitPolicy::Partial).await?;
-        self.run_query(WaitPolicy::Partial, move |cx| {
+        self.run_query(Question::about("subtypes", &item.uri), WaitPolicy::Partial, move |cx| {
             let (analysis, key) = cx.item_anchor(&item.uri)?;
             let cs = cx.set_at(
                 cx.lookup(),
@@ -769,7 +767,7 @@ impl LanguageServer for Backend {
             None => return self.not_ready_or_null(uri),
         };
         let uri = uri.clone();
-        self.run_query(WaitPolicy::Partial, move |cx| {
+        self.run_query(Question::about("prepareCallHierarchy", &uri), WaitPolicy::Partial, move |cx| {
             let cs = cx.set(
                 cx.lookup(),
                 &analysis,
@@ -793,7 +791,7 @@ impl LanguageServer for Backend {
         self.await_index_ready(WaitPolicy::Partial).await?;
         self.await_open_full(&item.uri, WaitPolicy::Partial).await?;
         let scope = self.override_scope();
-        self.run_query(WaitPolicy::Partial, move |cx| {
+        self.run_query(Question::about("incomingCalls", &item.uri), WaitPolicy::Partial, move |cx| {
             let (analysis, key) = cx.item_anchor(&item.uri)?;
             // The set minted at the DECLARATION — incoming is its
             // `references()` image (the same projection heatmap fan-in
@@ -827,7 +825,7 @@ impl LanguageServer for Backend {
         let item = params.item;
         self.await_index_ready(WaitPolicy::Partial).await?;
         self.await_open_full(&item.uri, WaitPolicy::Partial).await?;
-        self.run_query(WaitPolicy::Partial, move |cx| {
+        self.run_query(Question::about("outgoingCalls", &item.uri), WaitPolicy::Partial, move |cx| {
             let (analysis, key) = cx.item_anchor(&item.uri)?;
             let cs = cx.set_at(
                 cx.lookup(),
@@ -869,7 +867,7 @@ impl LanguageServer for Backend {
             .ok()
             .and_then(|p| p.parent().map(|d| d.to_path_buf()));
         let root = self.module_index.workspace_root().map(|r| r.dir().to_path_buf());
-        self.run_query(WaitPolicy::Interactive, move |cx| {
+        self.run_query(Question::about("documentLink", uri), WaitPolicy::Interactive, move |cx| {
             let links: Vec<DocumentLink> = symbols::document_links(
                 &text,
                 self_dir.as_deref(),
@@ -915,7 +913,7 @@ impl LanguageServer for Backend {
         // and rename resolve from — pack routing is a construction fact, so
         // the resolved target can't diverge across the three verbs.
         let uri = uri.clone();
-        self.run_query(WaitPolicy::Complete, move |cx| {
+        self.run_query(Question::about("implementation", &uri), WaitPolicy::Complete, move |cx| {
             let cs = cx.set(
                 cx.lookup(),
                 &analysis,
@@ -950,7 +948,7 @@ impl LanguageServer for Backend {
         let scope = self.override_scope();
         let degraded = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let degraded_flag = Arc::clone(&degraded);
-        let out = self.run_query(WaitPolicy::Complete, move |cx| {
+        let out = self.run_query(Question::about("references", &uri), WaitPolicy::Complete, move |cx| {
             let base_idx = cx.lookup();
             // (The reverse domain bridge — enum type → field-slot sites — is a
             // goto-implementation projection, NOT part of plain references.)
@@ -1014,7 +1012,7 @@ impl LanguageServer for Backend {
         let point = symbols::position_to_point(params.position);
         let uri = params.text_document.uri.clone();
         let scope = self.override_scope();
-        self.run_query(WaitPolicy::Interactive, move |cx| {
+        self.run_query(Question::about("prepareRename", &uri), WaitPolicy::Interactive, move |cx| {
             // Same store routing as the rename handler, so this gate probes
             // the target rename would actually act on.
             // The rename box's range + placeholder.
@@ -1071,7 +1069,7 @@ impl LanguageServer for Backend {
         let uri = uri.clone();
         let new_name = new_name.clone();
         let scope = self.override_scope();
-        self.run_query(WaitPolicy::Whole, move |cx| {
+        self.run_query(Question::about("rename", &uri), WaitPolicy::Whole, move |cx| {
             let cs = cx.set(cx.lookup(), &analysis, &uri, point, scope);
             cs.rename_edits(&new_name)
                 .map(edit_pairs_to_workspace_edit)
@@ -1100,7 +1098,7 @@ impl LanguageServer for Backend {
         // hover projection (top-ranked candidate), Perl renders through the
         // model primitives + the set's call-binding accessor.
         let uri = uri.clone();
-        self.run_query(WaitPolicy::Interactive, move |cx| {
+        self.run_query(Question::about("hover", &uri), WaitPolicy::Interactive, move |cx| {
             let base_idx = cx.lookup();
             let cs = cx
                 .set(
@@ -1154,7 +1152,7 @@ impl LanguageServer for Backend {
         if !crate::build::language_driver::LanguageRegistry::caps(language).cursor_context {
             let point = symbols::position_to_point(pos);
             let ((items, is_incomplete), pending) = self
-                .run_query(WaitPolicy::Interactive, move |cx| {
+                .run_query(Question::about("completion", &uri), WaitPolicy::Interactive, move |cx| {
                     cx.index().collect_pending(|| {
                         pack_completion(
                             cx.open_docs(),
@@ -1190,7 +1188,7 @@ impl LanguageServer for Backend {
         // flag that decides `isIncomplete` below.
         let key = self.open_docs.key_of(&uri);
         let ((items, capped), pending) = self
-            .run_query(WaitPolicy::Interactive, move |cx| {
+            .run_query(Question::about("completion", &uri), WaitPolicy::Interactive, move |cx| {
                 cx.index().collect_pending(|| {
                     symbols::completion_items(
                         cx.open_docs(),
@@ -1238,7 +1236,7 @@ impl LanguageServer for Backend {
             return Ok(item);
         };
         let typed = self
-            .run_query(WaitPolicy::Interactive, move |cx| {
+            .run_query(Question::about("completionItem/resolve", &uri), WaitPolicy::Interactive, move |cx| {
                 let rows = [row];
                 // The list's own lookup, per language (`pack_completion`).
                 if crate::build::language_driver::LanguageRegistry::caps(language).cursor_context {
@@ -1259,14 +1257,13 @@ impl LanguageServer for Backend {
         let uri = &params.text_document_position_params.text_document.uri;
         let pos = params.text_document_position_params.position;
         self.await_open_ready(uri, WaitPolicy::Interactive).await;
-        let doc = match self.open_docs.get_open(uri) {
-            Some(doc) => doc,
-            None => return self.not_ready_or_null(uri),
-        };
-        if !crate::build::language_driver::LanguageRegistry::caps(doc.language).signature_help {
-            return Ok(None); // the verb is declared per language
-        }
-        Ok(symbols::signature_help(&doc.analysis, &doc.tree, &doc.text, pos, &self.module_index))
+        self.answer_open("signatureHelp", uri, |doc| {
+            // The verb is declared per language.
+            crate::build::language_driver::LanguageRegistry::caps(doc.language)
+                .signature_help
+                .then(|| symbols::signature_help(&doc.analysis, &doc.tree, &doc.text, pos, &self.module_index))
+                .flatten()
+        })
     }
 
     async fn document_highlight(
@@ -1286,7 +1283,7 @@ impl LanguageServer for Backend {
         // projection, so the two verbs answer one resolution.
         let uri = uri.clone();
         let scope = self.override_scope();
-        self.run_query(WaitPolicy::Interactive, move |cx| {
+        self.run_query(Question::about("documentHighlight", &uri), WaitPolicy::Interactive, move |cx| {
             let cs = cx.set(
                 cx.lookup(),
                 &analysis,
@@ -1306,19 +1303,12 @@ impl LanguageServer for Backend {
     ) -> Result<Option<Vec<SelectionRange>>> {
         let uri = &params.text_document.uri;
         self.await_open_ready(uri, WaitPolicy::Interactive).await;
-        let doc = match self.open_docs.get_open(uri) {
-            Some(doc) => doc,
-            None => return self.not_ready_or_null(uri),
-        };
-        if !crate::build::language_driver::LanguageRegistry::caps(doc.language).selection_range {
-            return Ok(None); // tree-shape handler, declared per language
-        }
-        let ranges: Vec<SelectionRange> = params
-            .positions
-            .iter()
-            .map(|pos| symbols::selection_ranges(&doc.tree, *pos))
-            .collect();
-        Ok(Some(ranges))
+        self.answer_open("selectionRange", uri, |doc| {
+            // A tree-shape verb, declared per language.
+            crate::build::language_driver::LanguageRegistry::caps(doc.language)
+                .selection_range
+                .then(|| params.positions.iter().map(|pos| symbols::selection_ranges(&doc.tree, *pos)).collect())
+        })
     }
 
     async fn folding_range(
@@ -1327,16 +1317,10 @@ impl LanguageServer for Backend {
     ) -> Result<Option<Vec<FoldingRange>>> {
         let uri = &params.text_document.uri;
         self.await_open_ready(uri, WaitPolicy::Interactive).await;
-        let doc = match self.open_docs.get_open(uri) {
-            Some(doc) => doc,
-            None => return self.not_ready_or_null(uri),
-        };
-        let ranges = symbols::folding_ranges(&doc.analysis);
-        if ranges.is_empty() {
-            Ok(None)
-        } else {
-            Ok(Some(ranges))
-        }
+        self.answer_open("foldingRange", uri, |doc| {
+            let ranges = symbols::folding_ranges(&doc.analysis);
+            (!ranges.is_empty()).then_some(ranges)
+        })
     }
 
     async fn formatting(
@@ -1402,19 +1386,13 @@ impl LanguageServer for Backend {
     async fn code_action(&self, params: CodeActionParams) -> Result<Option<CodeActionResponse>> {
         let uri = &params.text_document.uri;
         self.await_open_ready(uri, WaitPolicy::Interactive).await;
-        let doc = match self.open_docs.get_open(uri) {
-            Some(doc) => doc,
-            None => return self.not_ready_or_null(uri),
-        };
-        let found = &params.context.diagnostics;
-        let mut actions = symbols::code_actions(found, &doc.analysis, uri);
-        let open = symbols::OpenText { uri, text: &doc.text, tree: &doc.tree, language: doc.language, analysis: &doc.analysis };
-        actions.extend(symbols::ignore_actions(found, &open));
-        if actions.is_empty() {
-            Ok(None)
-        } else {
-            Ok(Some(actions))
-        }
+        self.answer_open("codeAction", uri, |doc| {
+            let found = &params.context.diagnostics;
+            let mut actions = symbols::code_actions(found, &doc.analysis, uri);
+            let open = symbols::OpenText { uri, text: &doc.text, tree: &doc.tree, language: doc.language, analysis: &doc.analysis };
+            actions.extend(symbols::ignore_actions(found, &open));
+            (!actions.is_empty()).then_some(actions)
+        })
     }
 
     async fn semantic_tokens_full(
@@ -1429,7 +1407,7 @@ impl LanguageServer for Backend {
             Some(doc) => Arc::clone(&doc.analysis),
             None => return self.not_ready_or_null(uri),
         };
-        let tokens = self.run_query(WaitPolicy::Interactive, move |cx| symbols::semantic_tokens(&analysis, Some(cx.lookup()))).await?;
+        let tokens = self.run_query(Question::about("semanticTokens", uri), WaitPolicy::Interactive, move |cx| symbols::semantic_tokens(&analysis, Some(cx.lookup()))).await?;
         Ok(Some(SemanticTokensResult::Tokens(SemanticTokens {
             result_id: None,
             data: tokens,
@@ -1448,7 +1426,7 @@ impl LanguageServer for Backend {
         let range = params.range;
         let uri = uri.clone();
         let hints = self
-            .run_query(WaitPolicy::Interactive, move |cx| symbols::inlay_hints(&analysis, &cx.open_docs().key_of(&uri), range, Some(cx.lookup())))
+            .run_query(Question::about("inlayHint", &uri), WaitPolicy::Interactive, move |cx| symbols::inlay_hints(&analysis, &cx.open_docs().key_of(&uri), range, Some(cx.lookup())))
             .await?;
         if hints.is_empty() {
             Ok(None)
@@ -1465,7 +1443,7 @@ impl LanguageServer for Backend {
         self.await_index_ready(WaitPolicy::Partial).await?;
         // The resident sweeps read whole stores and the rows pass reads
         // SQLite — the whole verb runs behind the blocking hop.
-        self.run_query(WaitPolicy::Partial, move |cx| {
+        self.run_query(Question::of_the_workspace("workspace/symbol"), WaitPolicy::Partial, move |cx| {
             let mut results = Vec::new();
             // Paths a symbols-present resident copy already answered — the
             // rows pass skips these (open docs and un-evicted copies are

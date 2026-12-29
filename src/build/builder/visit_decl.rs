@@ -976,7 +976,7 @@ impl<'a> Builder<'a> {
                     };
                     if let Some(cond) = last_arm.cond {
                         let runs = self.arm_runs(cond);
-                        let not_taken = ArmRuns { counted: self.counted_outcome(cond, !last_arm.enter).or(runs.counted), ..runs };
+                        let not_taken = ArmRuns { tested: self.tested_outcome(cond, !last_arm.enter).or(runs.tested), ..runs };
                         if chain.len() == 1 && !last_arm.enter {
                             self.emit_expr_witness(cond);
                             arms.push(TailArm::Value(node_to_span(cond), not_taken));
@@ -1336,13 +1336,12 @@ impl<'a> Builder<'a> {
                                 self.symbols.edit(id, |s| *s.in_force = Some(from));
                                 // TODO(slurpy-parameter): a slurpy parameter is the window's
                                 // tail from `slot` on: a `Tail(slot)` read of `@_` minted here,
-                                // never a branch at the reader. Owner: the unification stack.
+                                // never a branch at the reader.
                                 // TODO(named-parameter-default): `:$s = D` gives the
                                 // parameter no type. Rule: it holds what a call passes
                                 // by its key (open until TODO(named-arg-binding) binds
                                 // it), or `D` where no call names it, read as a
-                                // positional default is (`push_param_slot`). Owner: the
-                                // whole-program epic, with TODO(named-arg-binding).
+                                // positional default is (`push_param_slot`).
                                 if p.pass == ParamPass::Positional {
                                     self.push_param_slot(&p.name, scope, slot, param_node, var);
                                 }

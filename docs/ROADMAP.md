@@ -19,28 +19,44 @@ measured scaling envelope, and both are properties of every seam.
 
 | # | Epic | Why now |
 |---|---|---|
-| 1 | [Provider identity](epics/01-provider-identity.md) | A class of confidently-wrong answers, not misses; the relation and `@INC` landed, 30 consumers left |
-| 2 | [DBIC out of core](epics/02-dbic-out-of-core.md) | Finishes "core is plugin-free except generic dispatch"; `meta_methods` landed |
-| 3 | [Openness](epics/03-openness.md) | One verdict replaces six partial suppression rules; unlocks flag promotion |
-| 4 | [Value provenance, tier 1](epics/04-value-provenance.md) | The named gate for instance brands and the untyped-receiver residual |
+| 1 | [Provider identity](epics/01-provider-identity.md) | A class of confidently-wrong answers, not misses; the relation and `@INC` landed, 20 consumer calls left |
+| 3 | [Openness](epics/03-openness.md) | The one verdict landed; checking `SUPER::` calls and turning the opt-in warnings on are left |
+| 4 | [Value provenance, tier 1](epics/04-value-provenance.md) | The named gate for instance brands and the untyped-receiver residual; hash spreads landed |
 | 6 | [Rename provenance](epics/06-rename-provenance.md) | `folded_from` and override scoping landed; import-list pin and package→file rename left |
-| 7 | [Diagnostic framework](epics/07-diagnostic-framework.md) | The CI-readiness gate |
+| 7 | [Diagnostic framework](epics/07-diagnostic-framework.md) | The CI-readiness gate; ignore comments landed, config and SARIF left |
 | 8 | [Heatmap residuals](epics/08-heatmap-residuals.md) | Orphan routes/tasks/events never reach the dead-code queue, and a verified FP (`sub startup`) breaks its own promise |
 | 9 | [Mojo polish](epics/09-mojo-polish.md) | User-facing feature work |
 | 10 | [CLI analysis + `--migrate`](epics/10-cli-analysis-and-migrate.md) | Rounds out the CLI surface |
-| 11 | [Program boundaries](epics/11-program-boundaries.md) | MAIN-1; ~270 FPs each direction on the AWStats shape |
-| 13 | [Pack-language ceiling](epics/13-pack-language-ceiling.md) | Calibration is the ship gate and nobody owns it; the framework tier rides the PHP arc in 0.11 |
+| 13 | [Pack-language ceiling](epics/13-pack-language-ceiling.md) | Calibration is the ship gate, and PHP and Python have none |
 | 14 | [The per-file stall](epics/14-per-file-stall.md) | C/C++ is unusable at Godot size; nobody has profiled it yet |
 | 15 | [Query paths at scale](epics/15-query-paths-at-scale.md) | Storage holds at 122x; query paths break |
 | 16 | [The CFG tier](epics/16-cfg-tier.md) | facts landed (`adr/cfg-tier.md`); UAM, the cpp D-codes and D9 are its open Phase D |
 | 17 | [Builder decomposition](epics/17-builder-decomposition.md) | Grab-bag parts hid a duplicated type table until it mistyped 12 Moose types |
 
-**Suggested order:** 0.11 is whole-program analysis and the frameworks
-(rails, Laravel, PHPUnit, Symfony), with Epic 7 the runner-up. Past that: 1
+**Suggested order:** the release plan below comes first. Between releases: 1
 first, then 14 and 15 — those two are where the product is unusable rather
-than merely incomplete — then 2–4, then pull-driven. Epic 16's tier is built and
-its Phase D diagnostics are open (effects through wrappers in other files
-wait on the whole-program engine); Epics 4 and 7 carry pointers back to it.
+than merely incomplete — then 3 and 4, then pull-driven, Epic 7 ahead of the
+others. Epic 16's tier is built and its Phase D diagnostics are open; Epics 4
+and 7 carry pointers back to it.
+
+## Work with no epic file
+
+0.11 ships array types, named arguments, one solver for every type and plugin
+API 2. What follows has no epic yet; each gets a brief
+before it is built, and `docs/todo-owners.md` names these as owners.
+
+- **Inferred bounds** (0.12's lead). What a sub's body does with a parameter
+  limits what a caller may pass it: direct calls to regular subs first.
+- **Callables** (0.12). Callbacks and names of subs held in strings, callable
+  signatures, `__invoke` / `__call__`, and the iterators.
+- **PHP's next round** (0.12). Trait aliases, stubs for built-ins, docblock
+  types, signature help.
+- **Whole program.** Every caller and every write of a value, so a stored
+  value nothing else can reach reads closed. No release yet.
+- **Solver follow-ups.** Answers that still depend on which question came
+  first, and one spelling for one type. After 0.11.
+- **False warnings.** The causes the corpus runs found that are still open.
+- **C/C++ macros.** The rework of how a macro body is read. After 0.11.
 
 ## Not in an epic
 
@@ -48,7 +64,8 @@ Small items that have no epic home and need none. Take them
 opportunistically; each is a commit, not an arc.
 
 - Cursor-context qualified-path/invocant detection should ask the tree,
-  not byte-walk (`extract_package_from_prefix` and sibling).
+  not byte-walk (`extract_package_from_prefix` and sibling,
+  `TODO(cursor-path-from-tree)`).
 - `return_via_edge` chases lack `TypeProvenance` — stamp
   `Delegation { kind: "callable_return_edge" }` on the chase.
 - Unify autoquoted-key-as-literal into `cst::string_list`. **Blocked

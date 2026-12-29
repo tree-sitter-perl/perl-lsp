@@ -4,12 +4,8 @@
 use super::*;
 use crate::solver::laws_tests::shown;
 
-/// `K1` and `K2` stand under `Base`.
 fn store() -> Store {
-    let mut s = Store::with_config(SolveConfig::new(&NoRules));
-    let told = |k: &str| Ancestry::of(k, (k != "Base").then(|| "Base".to_string()));
-    assert!(s.order_classes(["K1", "K2", "Base"].map(told).to_vec()));
-    s
+    Store::with_config(SolveConfig::new(&NoRules))
 }
 
 fn classes(s: &mut Store) -> Vec<N> {
@@ -29,13 +25,13 @@ fn solved(s: &mut Store, holes: usize, of: impl FnOnce(&mut Store, &[N]) -> Vec<
     x.into_iter().map(|h| shown(s, h)).collect()
 }
 
-const TOP: &str = r#""Top""#;
-const BASE_AND_THREE: &str = r#"{"Union":[{"ClassName":"Base"},{"ClassName":"K3"},{"ClassName":"K4"},{"ClassName":"K5"}]}"#;
+const FIVE: &str = r#"{"Union":[{"ClassName":"K1"},{"ClassName":"K2"},{"ClassName":"K3"},{"ClassName":"K4"},{"ClassName":"K5"}]}"#;
+const BASE_AND_FIVE: &str = r#"{"Union":[{"ClassName":"Base"},{"ClassName":"K1"},{"ClassName":"K2"},{"ClassName":"K3"},{"ClassName":"K4"},{"ClassName":"K5"}]}"#;
 
-/// `$x = K1..K5; $y = $x | Base`: `$x` read is cut at four kinds, and `$y`
-/// takes K1 and K2 into Base before anything is cut.
+/// `$x = K1..K5; $y = $x | Base`: `$y` holds every member of `$x`, as the
+/// join that spells them does.
 #[test]
-fn a_wide_join_is_cut_where_it_is_read_and_not_where_it_is_joined() {
+fn a_wide_join_gives_each_member_to_the_join_over_it() {
     let mut s = store();
     let k = classes(&mut s);
     let base = s.class("Base");
@@ -43,7 +39,7 @@ fn a_wide_join_is_cut_where_it_is_read_and_not_where_it_is_joined() {
         let flat: Vec<N> = k.iter().copied().chain([base]).collect();
         vec![s.join(&k), s.join(&[x[0], base]), s.join(&flat)]
     });
-    assert_eq!(got, [TOP, BASE_AND_THREE, BASE_AND_THREE]);
+    assert_eq!(got, [FIVE, BASE_AND_FIVE, BASE_AND_FIVE]);
 }
 
 /// `$x = $y | K1..K5; $y = $x | Base`: joins that name each other are one.
@@ -56,13 +52,13 @@ fn wide_joins_that_name_each_other_are_one() {
         let all: Vec<N> = k.iter().copied().chain([x[1]]).collect();
         vec![s.join(&all), s.join(&[x[0], base])]
     });
-    assert_eq!(got, [BASE_AND_THREE; 2]);
+    assert_eq!(got, [BASE_AND_FIVE; 2]);
 }
 
 /// A hash key that may be missing, over a wide join beside Base: the escape
-/// of the hash opens what the key holds member by member, still uncut.
+/// of the hash opens what the key holds, every member still in it.
 #[test]
-fn an_escape_opens_a_wide_join_uncut() {
+fn an_escape_opens_a_wide_join_whole() {
     let mut s = store();
     let k = classes(&mut s);
     let base = s.class("Base");
@@ -74,7 +70,7 @@ fn an_escape_opens_a_wide_join_uncut() {
         let escaped = s.extend(hash, vec![Step::W(Hop::Unknown)], none);
         vec![s.join(&k), s.read(escaped, &[Step::P(PStep::HashKey("a".into()))])]
     });
-    assert_eq!(got, [TOP.to_string(), format!(r#"{{"Hopefully":{{"Open":{BASE_AND_THREE}}}}}"#)]);
+    assert_eq!(got, [FIVE.to_string(), format!(r#"{{"Hopefully":{{"Open":{BASE_AND_FIVE}}}}}"#)]);
 }
 
 /// N joins, each of the one before and one value more: 20 more joins write
@@ -92,7 +88,7 @@ fn a_chain_of_joins_costs_its_length() {
 
 /// `$x` in a loop, over K1..K5 and over a join two names deep that holds
 /// Base, each valued in the same round: the held joins are up to date when
-/// `$x` first reads them, or it hears of K1..K5 alone and is cut for good.
+/// `$x` first reads them, or it hears of K1..K5 alone.
 #[test]
 fn a_held_join_is_up_to_date_before_anything_reads_it() {
     let mut s = store();
@@ -106,21 +102,7 @@ fn a_held_join_is_up_to_date_before_anything_reads_it() {
         all.extend([x[1], copy(x[2], PStep::Stored)]);
         vec![s.join(&inner), s.join(&outer), s.join(&all)]
     });
-    assert_eq!(got[2], BASE_AND_THREE);
-}
-
-/// `$y = $x | Base`, where `$x` gains K1..K5 the round after `$y` took Base
-/// in: what comes is cut with what is held, never before it.
-#[test]
-fn what_a_join_gains_is_cut_with_what_it_holds() {
-    let mut s = store();
-    let k = classes(&mut s);
-    let base = s.class("Base");
-    let got = solved(&mut s, 2, |s, x| {
-        let later: Vec<N> = k.iter().map(|&k| s.read(k, &[Step::P(PStep::Stored)])).collect();
-        vec![s.join(&later), s.join(&[x[0], base])]
-    });
-    assert_eq!(got, [TOP, BASE_AND_THREE]);
+    assert_eq!(got[2], BASE_AND_FIVE);
 }
 
 /// `$x = {a => 1} | {a => 's'} | {b => 1} | {c => 1} | $x read as stored`:
@@ -171,7 +153,59 @@ fn a_slot_that_gains_a_member_never_holds_fewer() {
     s.settle();
     let of_d = s.read(node, &[Step::P(PStep::HashKey("d".into())), Step::P(PStep::Defined)]);
     s.settle();
-    let five = r#"{"Union":[{"ClassName":"Base"},{"ClassName":"K3"},{"ClassName":"K4"}]}"#;
+    let five = r#"{"Union":[{"ClassName":"Base"},{"ClassName":"K1"},{"ClassName":"K2"},{"ClassName":"K3"},{"ClassName":"K4"}]}"#;
     assert_eq!(shown(&mut s, all), five);
     assert_eq!(shown(&mut s, of_d), five);
+}
+
+/// `$h = $x ? {k0 => K1, ..., k59 => K1} : {}`, asked once beside a third hash
+/// and then alone. The check on a settled store joins the two again in passing
+/// and throws away what it made, so the next join of them makes its own: a key
+/// it holds is `K1` where it is there at all.
+#[test]
+fn two_hashes_joined_in_passing_are_joined_afresh() {
+    let mut s = store();
+    let [one, other] = ["K1", "K3"].map(|k| s.class(k));
+    s.join(&[one, other]);
+    let start = s.next_node();
+    let of = |s: &mut Store, v: N| {
+        let keys = (0..60).map(|i| (format!("k{i}"), Slot { n: v })).collect();
+        s.lit_hash(0, keys, None)
+    };
+    let a = of(&mut s, one);
+    let none = s.lit_hash(0, vec![], None);
+    let holder = s.lit_hash(0, vec![("in".into(), Slot { n: none })], None);
+    // a round after the other two
+    let b = s.read(holder, &[Step::P(PStep::HashKey("in".into()))]);
+    let c = of(&mut s, other);
+    s.join(&[a, b, c]);
+    s.seal(start);
+    s.settle();
+    let two = s.join(&[a, b]);
+    let k7 = s.read(two, &[Step::P(PStep::HashKey("k7".into()))]);
+    s.settle();
+    assert_eq!(shown(&mut s, k7), r#"{"Hopefully":{"ClassName":"K1"}}"#);
+}
+
+/// `$h = $h | K1` with `$h = {k => K1}{k} | K2`, joined on with four more once
+/// `$h` is written: the wide join takes the narrow one's members, `$h` among
+/// them by the name it had while it was open.
+#[test]
+fn a_wide_join_hears_a_variable_written_after_it_was_named() {
+    let mut s = store();
+    let [k1, k2] = ["K1", "K2"].map(|k| s.class(k));
+    let four: Vec<N> = ["Y0", "Y1", "Y2", "Y3"].map(|k| (k.to_string(), Slot { n: s.class(k) })).map(|kv| s.lit_hash(0, vec![kv], None)).to_vec();
+    let start = s.next_node();
+    let h = s.hole();
+    let first = s.join(&[h, k1]);
+    let of = s.lit_hash(0, vec![("k".into(), Slot { n: k1 })], None);
+    let read = s.read(of, &[Step::P(PStep::HashKey("k".into()))]);
+    let written = s.join(&[read, k2]);
+    s.fill_hole(h, written);
+    let all = s.join(&[vec![first], four].concat());
+    s.seal(start);
+    s.settle();
+    let keys = [0, 1, 2, 3].map(|i| format!(r#"["Y{i}",{{"Hopefully":{{"ClassName":"Y{i}"}}}}]"#)).join(",");
+    let hash = format!(r#"{{"HashWithKeys":{{"form":0,"keys":{{"Def":[{keys}]}},"rest":null}}}}"#);
+    assert_eq!(shown(&mut s, all), format!(r#"{{"Union":[{{"ClassName":"K1"}},{{"ClassName":"K2"}},{hash}]}}"#));
 }

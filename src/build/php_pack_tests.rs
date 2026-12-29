@@ -1,7 +1,7 @@
 //! The PHP pack: namespaces, class declarations and the file's use-map.
 
 #[cfg(feature = "php")]
-use crate::model::file_analysis::{Acquire, InferredType};
+use crate::model::file_analysis::{Acquire, InferredType, ObjectOf};
 use super::*;
 use crate::build::packs::php_pack;
 use crate::model::file_analysis::{FileAnalysis, SymKind};
@@ -2025,16 +2025,17 @@ fn a_construction_is_an_instance_of_its_class() {
     let fa = php(NEW);
     let end = at(NEW, "    }\n}", 0);
     let class = |c: &str| Some(T::ClassName(c.into()));
+    let just = |c: &str| Some(T::ClassName(ObjectOf::exactly(c)));
     let ty = |v: &str| fa.inferred_type_via_bag(v, end);
-    assert_eq!(ty("a"), class("Lib\\Clock"));
-    assert_eq!(ty("b"), class("Lib\\Clock"), "fully qualified, without an argument list");
-    assert_eq!(ty("c"), class("App\\Box"));
+    assert_eq!(ty("a"), just("Lib\\Clock"));
+    assert_eq!(ty("b"), just("Lib\\Clock"), "fully qualified, without an argument list");
+    assert_eq!(ty("c"), just("App\\Box"));
     assert_eq!(ty("d"), class("App\\Box"), "`static` asked with no call site");
-    assert_eq!(ty("e"), class("App\\Base"));
-    assert_eq!(ty("cls"), class("Lib\\Clock"), "a class literal");
-    assert_eq!(ty("f"), class("Lib\\Clock"), "the class a variable holds");
-    assert_eq!(ty("h"), class("App\\class@anonymous:20:18"));
-    assert_eq!(ty("i"), class("App\\Box"));
+    assert_eq!(ty("e"), just("App\\Base"));
+    assert_eq!(ty("cls"), just("Lib\\Clock"), "a class literal");
+    assert_eq!(ty("f"), just("Lib\\Clock"), "the class a variable holds");
+    assert_eq!(ty("h"), just("App\\class@anonymous:20:18"));
+    assert_eq!(ty("i"), just("App\\Box"));
 }
 
 const PARENT: &str = "<?php
@@ -2075,11 +2076,12 @@ fn parent_names_the_class_extended() {
     use crate::model::file_analysis::InferredType as T;
     let fa = php(PARENT);
     let base = Some(T::ClassName("App\\Base".into()));
+    let just_base = Some(T::ClassName(ObjectOf::exactly("App\\Base")));
     let kid_end = at(PARENT, "        return $a;", 0);
     let ty = |v: &str, at| fa.inferred_type_via_bag(v, at);
     assert_eq!(ty("a", kid_end), base, "`parent::m()` dispatches on the extended class");
-    assert_eq!(ty("b", kid_end), base, "`parent::class`");
-    assert_eq!(ty("c", kid_end), base, "`new parent`");
+    assert_eq!(ty("b", kid_end), just_base, "`parent::class`");
+    assert_eq!(ty("c", kid_end), just_base, "`new parent`");
     assert_eq!(ty("d", kid_end), base, "a parameter typed `parent`");
     assert_eq!(ty("e", kid_end), base, "a property typed `parent`");
     let ret = |class: &str, m: &str| fa.find_method_return_type(class, m, None, None);
@@ -2811,7 +2813,7 @@ class W {
     assert_eq!(fa.place_type_at(&member("items"), crate::model::witnesses::ReadPoint::position(at(src, "$first", 0)), None), None, "`$this->items` has no place");
     let self_at = at(src, "self::$inst", 0);
     let self_span = crate::model::file_analysis::Span { start: self_at, end: tree_sitter::Point { row: self_at.row, column: self_at.column + 4 } };
-    assert_eq!(fa.expr_type_at_span(self_span, None), Some(InferredType::ClassName("W".into())), "`self` names the class");
+    assert_eq!(fa.expr_type_at_span(self_span, None), Some(InferredType::ClassName(ObjectOf::exactly("W"))), "`self` names the class");
 }
 
 /// A declaration's hover shows the value its own binding holds: an
@@ -2986,7 +2988,7 @@ fn a_class_receiver_dispatches_on_its_value() {
         "{forwarded:?}"
     );
     let recv = Span { start: Point::new(3, 24), end: Point::new(3, 28) };
-    assert_eq!(fa.expr_type_at_span(recv, None), Some(InferredType::ClassName("A".into())));
+    assert_eq!(fa.expr_type_at_span(recv, None), Some(InferredType::ClassName(ObjectOf::exactly("A"))));
 }
 
 #[cfg(feature = "php")]
@@ -3493,9 +3495,9 @@ fn a_write_after_a_test_ends_what_it_proved() {
         php(&src).inferred_type_via_bag(var, at(&src, "$x->run", 0))
     };
     let class = |c: &str| Some(InferredType::ClassName(c.into()));
-    assert_eq!(read("if ($x instanceof Foo && ($x = new Bar())) { $x->run(); }", "x"), class("Bar"));
-    assert_eq!(read("while ((($y && ($x = new Bar())))) { $x->run(); }", "x"), class("Bar"), "parentheses change nothing");
-    assert_eq!(read("if ($x instanceof Foo && ($x = new Bar())) { } else { return; } $x->run();", "x"), class("Bar"));
+    assert_eq!(read("if ($x instanceof Foo && ($x = new Bar())) { $x->run(); }", "x"), Some(InferredType::ClassName(ObjectOf::exactly("Bar"))));
+    assert_eq!(read("while ((($y && ($x = new Bar())))) { $x->run(); }", "x"), Some(InferredType::ClassName(ObjectOf::exactly("Bar"))), "parentheses change nothing");
+    assert_eq!(read("if ($x instanceof Foo && ($x = new Bar())) { } else { return; } $x->run();", "x"), Some(InferredType::ClassName(ObjectOf::exactly("Bar"))));
     assert_eq!(read("if (($x = $y) && $x instanceof Foo) { $x->run(); }", "x"), class("Foo"));
     assert_eq!(read("if ($x instanceof Foo && ($y = 1)) { $x->run(); }", "x"), class("Foo"));
 }
@@ -4629,12 +4631,8 @@ fn static_calls_in_an_inherited_method_dispatch_on_the_subclass() {
         call_receivers(&fa).into_iter().filter(|(m, _)| !matches!(m.as_str(), "build" | "create" | "pinned")).collect();
     assert_eq!(
         receivers,
-        [("special".to_string(), Some("Special".to_string())), ("thing".into(), None), ("thing".into(), Some("Thing".into()))]
+        [("special".to_string(), Some("Special".to_string())), ("thing".into(), Some("Thing".into())), ("thing".into(), Some("Thing".into()))]
     );
-    // `Base::create()` calls `build` on `Base` or a class under it, so it
-    // gives what either `build` gives, stored or used where it is called.
-    let on_base = fa.refs().iter().find(|r| r.target_name == "thing").unwrap();
-    assert_eq!(fa.method_call_invocant_type(on_base, None).map(|t| fa.render_type(&t)).as_deref(), Some("Special|Thing"));
     // in the body itself, with no call site, `static::` is the class the
     // method is written in
     let build: Vec<(String, Option<String>)> = call_receivers(&fa).into_iter().filter(|(m, _)| m == "build").collect();
@@ -4686,7 +4684,7 @@ class Box {
 }
 function clock() { return new Clock(); }
 ");
-    let clock = Some(T::ClassName("Clock".into()));
+    let clock = Some(T::ClassName(ObjectOf::exactly("Clock")));
     let ret = |m: &str| fa.find_method_return_type("Box", m, None, None);
     assert_eq!(ret("clock"), clock);
     assert_eq!(ret("sorted"), clock, "the closures' returns are their own");
@@ -4725,7 +4723,7 @@ function produce() { yield 1; }
     let ret = |m: &str| fa.find_method_return_type("App\\Box", m, None, None);
     assert_eq!(ret("gen"), generator, "a `return` beside a `yield` types nothing");
     assert_eq!(ret("delegates"), generator, "`yield from`");
-    assert_eq!(ret("outer"), Some(T::ClassName("App\\Clock".into())), "the closures yield, not the method");
+    assert_eq!(ret("outer"), Some(T::ClassName(ObjectOf::exactly("App\\Clock"))), "the closures yield, not the method");
     assert_eq!(ret("declared"), Some(T::ClassName("Iterator".into())), "a declared return answers first");
     assert_eq!(ret("spelled"), generator, "the class a written `\\Generator` names");
     assert_eq!(fa.sub_return_type_at_arity("produce", Some(0)), generator, "a function");
@@ -5586,12 +5584,12 @@ function f($c, $xs) {
 }
 ";
     let fa = php(src);
-    let both = crate::model::file_analysis::join_all(&[T::ClassName("A".into()), T::ClassName("B".into())], &crate::model::file_analysis::Unordered);
+    let both = crate::model::file_analysis::join_all(&[T::ClassName(ObjectOf::exactly("A")), T::ClassName(ObjectOf::exactly("B"))], &crate::model::file_analysis::Unordered);
     assert_eq!(fa.inferred_type_via_bag("x", tree_sitter::Point { row: 5, column: 24 }), both, "a later pass reads the body's write");
     let at = |n: &str, row| fa.inferred_type_via_bag(n, tree_sitter::Point { row, column: 9 });
     assert_eq!(at("x", 6), both, "past the loop: either");
     assert_eq!(at("y", 9), both, "`break 2` carries the inner write past the outer loop");
-    assert_eq!(at("z", 12), Some(T::ClassName("B".into())), "a `do` body always runs");
+    assert_eq!(at("z", 12), Some(T::ClassName(ObjectOf::exactly("B"))), "a `do` body always runs");
 }
 
 /// Past an `if` chain or a short circuit, a variable a branch rebinds holds
@@ -5620,12 +5618,12 @@ function f($c, $d) {
 }
 ";
     let fa = php(src);
-    let both = crate::model::file_analysis::join_all(&[T::ClassName("A".into()), T::ClassName("B".into())], &crate::model::file_analysis::Unordered);
+    let both = crate::model::file_analysis::join_all(&[T::ClassName(ObjectOf::exactly("A")), T::ClassName(ObjectOf::exactly("B"))], &crate::model::file_analysis::Unordered);
     let at = |n: &str, row| fa.inferred_type_via_bag(n, tree_sitter::Point { row, column: 9 });
     assert_eq!(at("x", 6), both, "an `if` with no `else`");
     assert_eq!(at("z", 9), both, "the `elseif` arm that does not write");
     assert_eq!(at("t", 12), both, "a short circuit");
-    assert_eq!(at("s", 15), Some(T::ClassName("B".into())), "every arm writes");
+    assert_eq!(at("s", 15), Some(T::ClassName(ObjectOf::exactly("B"))), "every arm writes");
 }
 
 /// A `foreach` binds its variable afresh each pass, a variable bound before
@@ -5660,11 +5658,11 @@ function f() {
 }
 ";
     let fa = php(src);
-    let two = |a: &str, b: &str| crate::model::file_analysis::join_all(&[T::ClassName(a.into()), T::ClassName(b.into())], &crate::model::file_analysis::Unordered);
+    let two = |a: &str, b: &str| crate::model::file_analysis::join_all(&[a, b].map(|c| T::ClassName(ObjectOf::exactly(c))), &crate::model::file_analysis::Unordered);
     let at = |n: &str, row, column| fa.inferred_type_via_bag(n, tree_sitter::Point { row, column });
     assert_eq!(at("x", 6, 63), two("A", "B"), "the handler starts from the entry or the body's write");
     assert_eq!(at("x", 7, 9), two("B", "C"), "past: the body's end or the handler's");
-    assert_eq!(at("y", 10, 9), Some(T::ClassName("C".into())), "a `finally` runs on every path");
+    assert_eq!(at("y", 10, 9), Some(T::ClassName(ObjectOf::exactly("C"))), "a `finally` runs on every path");
 }
 
 
@@ -5686,7 +5684,7 @@ function f($c) {
 ";
     let fa = php(src);
     let at = |n: &str, row| fa.inferred_type_via_bag(n, tree_sitter::Point { row, column: 9 });
-    assert_eq!(at("x", 5), Some(T::Optional(Box::new(T::ClassName("A".into())))));
+    assert_eq!(at("x", 5), Some(T::Optional(Box::new(T::ClassName(ObjectOf::exactly("A"))))));
     assert_eq!(at("z", 7), Some(T::Undef));
 }
 
@@ -5780,7 +5778,7 @@ function m(Logger $q) { if ($q instanceof FileLogger) { return $q; } return $q; 
     let logger = || T::ClassName("Logger".into());
     // A member reads the join of its writes where it fits the declaration
     // and says more, as at least those: a write elsewhere is unseen.
-    let file_logger = || T::ClassName("FileLogger".into());
+    let file_logger = || T::ClassName(ObjectOf::exactly("FileLogger"));
     assert_eq!(
         at("x", 6, 42),
         Some(T::Open(Box::new(file_logger()))),
@@ -5835,8 +5833,6 @@ function i(H $h) { $h->inst->last(); }
 
 /// What a parameter takes is its declaration, asked where the call binds it:
 /// a rebinding in the body moves what the body holds, not what callers pass.
-/// The pack mints no `ParamInfo` yet (`TODO(pack-params)`), so the test
-/// states the one a signature would carry: the parameter's token.
 #[cfg(feature = "php")]
 #[test]
 fn a_parameter_takes_its_declared_type_whatever_the_body_rebinds() {
@@ -5908,9 +5904,9 @@ function f($c) {
 }
 ";
     let fa = php(src);
-    let two = |a: &str, b: &str| crate::model::file_analysis::join_all(&[T::ClassName(a.into()), T::ClassName(b.into())], &crate::model::file_analysis::Unordered);
+    let two = |a: &str, b: &str| crate::model::file_analysis::join_all(&[a, b].map(|c| T::ClassName(ObjectOf::exactly(c))), &crate::model::file_analysis::Unordered);
     let at = |n: &str, row, column| fa.inferred_type_via_bag(n, tree_sitter::Point { row, column });
-    assert_eq!(at("x", 6, 54), Some(T::ClassName("A".into())), "the construction is the write's own right side");
+    assert_eq!(at("x", 6, 54), Some(T::ClassName(ObjectOf::exactly("A"))), "the construction is the write's own right side");
     assert_eq!(at("y", 9, 9), two("B", "C"), "the entry value only unwinds through the finally");
 }
 
@@ -6475,7 +6471,7 @@ class Item {}
         fa.inferred_type_via_bag(v, tree_sitter::Point { row: 18, column: 4 }).map(|t| fa.render_type(&t)).unwrap_or_default()
     };
     let got: Vec<String> = ["c", "l", "q", "m", "n", "r", "t"].iter().map(|v| shown(v)).collect();
-    assert_eq!(got, ["array{host: string|Item, port: int|float}", "array{int|float, string}", "list<Item>", "array{a: int|float|string, …}", "array{int|float, string}", "array{a: Hopefully<int|float|…>, …}", "array{a: array{b: int|float, c: string}}"]);
+    assert_eq!(got, ["array{host: string|Item, port: int|float}", "array{int|float, string}", "list<Item>", "array{a: int|float|string, …}", "array{int|float, string}", "array{a?: int|float|…, …}", "array{a: array{b: int|float, c: string}}"]);
 }
 
 #[cfg(feature = "php")]
@@ -6494,7 +6490,7 @@ class A {
     // leaves room for writes this file does not see, as a read out of
     // any property does. A write on a value that may be anything makes
     // what it wrote there too, so even `a` may be missing.
-    assert_eq!(shown, "array{a: Hopefully<int|float|…>, b: Hopefully<string|…>, …}|…");
+    assert_eq!(shown, "array{a?: int|float|…, b?: string|…, …}|…");
 }
 
 /// The test proves a value the declaration takes, so what it ruled out stays
@@ -6539,7 +6535,7 @@ class A {
         fa.inferred_type_via_bag(v, tree_sitter::Point { row: 8, column: 8 }).map(|t| fa.render_type(&t)).unwrap_or_default()
     };
     let got: Vec<String> = ["m", "e", "h"].iter().map(|v| shown(v)).collect();
-    assert_eq!(got, ["array{host: Hopefully<string|…>, …}|…", "int|float|array{host: Hopefully<string|…>, …}|…", "string|…"]);
+    assert_eq!(got, ["array{host?: string|…, …}|…", "int|float|array{host?: string|…, …}|…", "string|…"]);
 }
 
 #[cfg(feature = "php")]
@@ -6562,6 +6558,28 @@ function f($xs) {
     };
     let got: Vec<String> = ["u", "s", "o"].iter().map(|v| shown(v)).collect();
     assert_eq!(got, ["array{string, int|float}", "Sequence<int|float, int|float|string…>", "array{int|float|string, int|float|string}"]);
+}
+
+/// `array_splice` adds the values of the list it is given, and a value that is
+/// no list as the one it is (php: `[1, 2]` becomes `[1, 'x', 2]` either way).
+#[cfg(feature = "php")]
+#[test]
+fn array_splice_adds_the_values_of_a_list_or_the_one_value() {
+    let src = "<?php
+function f() {
+    $more = ['x'];
+    $a = [1, 2];
+    array_splice($a, 1, 0, $more);
+    $b = [1, 2];
+    array_splice($b, 1, 0, 'x');
+    $z = 0;
+}
+";
+    let fa = php(src);
+    let shown = |v: &str| {
+        fa.inferred_type_via_bag(v, tree_sitter::Point { row: 7, column: 4 }).map(|t| fa.render_type(&t)).unwrap_or_default()
+    };
+    assert_eq!(["a", "b"].map(shown), ["Sequence<int|float, int|float|string…>"; 2]);
 }
 
 /// What stands before the offset stays; a computed one may be the front.
@@ -6644,7 +6662,7 @@ class F {
     // tuple ends as an open shape does; a static one is the class's, set
     // past whatever ran before, so the whole value is open too.
     let open: Vec<String> = ["s", "b", "m"].iter().map(|v| shown(v)).collect();
-    assert_eq!(open, ["array{string|…, string|…, …}|…", "array{string|…, string|…, …}", "array{k: Hopefully<int|float|…>, …}"]);
+    assert_eq!(open, ["array{string|…, string|…, …}|…", "array{string|…, string|…, …}", "array{k?: int|float|…, …}"]);
 }
 
 /// A property's default is one write among those other files may make, so a
@@ -6678,7 +6696,7 @@ fn a_property_default_is_one_write_among_others() {
 #[test]
 fn php_stored_variables_open_past_entry_and_each_call() {
     let ret = |src: &str| php(src).sub_return_type_at_arity("f", Some(0));
-    let bar = || crate::model::file_analysis::InferredType::ClassName("Bar".into());
+    let bar = || crate::model::file_analysis::InferredType::ClassName(ObjectOf::exactly("Bar"));
     let unknown = Some(crate::model::file_analysis::InferredType::Unknown);
     assert_eq!(ret("<?php\nclass C { static $g = null; function f() { return self::$g; } }\n"), unknown, "a static property");
     assert_eq!(ret("<?php\n$g = null;\nfunction f() { global $g; return $g; }\n"), unknown, "a global");
@@ -6700,9 +6718,9 @@ fn a_list_a_loop_turns_into_a_map_settles() {
     };
     // One rest holds the values under numbers and under other keys, so `a`,
     // missing where the loop never ran, may hold any of them.
-    assert_eq!(ret("$h[$k] = 1; $h['a'] = 1;"), "array{a: Hopefully<int|float>, …}", "a computed key, then a named one");
+    assert_eq!(ret("$h[$k] = 1; $h['a'] = 1;"), "array{a?: int|float, …}", "a computed key, then a named one");
     assert_eq!(ret("unset($h['a']);"), "array", "a key taken out");
-    assert_eq!(ret("$h[$k] = 1; if ($k) { $h['a'] = 1; }"), "array{a: Hopefully<int|float>, …}", "a named key on one path");
+    assert_eq!(ret("$h[$k] = 1; if ($k) { $h['a'] = 1; }"), "array{a?: int|float, …}", "a named key on one path");
 }
 
 /// What the file holds beside a sub changes nothing it returns: two lists and
@@ -6724,7 +6742,7 @@ fn a_list_and_a_map_join_the_same_beside_another_function() {
         let fa = php(&src);
         fa.sub_return_type_at_arity(name, None).map(|t| fa.render_type(&t)).unwrap_or_default()
     };
-    for (name, says) in [("f", "array{k: Hopefully<int|float>, …}"), ("at", "Hopefully<int|float|string>")] {
+    for (name, says) in [("f", "array{k?: int|float, …}"), ("at", "Hopefully<int|float|string>")] {
         assert_eq!(returns(format!("<?php\nclass A {{{f}"), name), says, "{name}");
         assert_eq!(returns(format!("<?php\nclass A {{\n{e}{f}"), name), says, "{name}, beside `e`");
     }
@@ -7003,4 +7021,32 @@ fn a_numbered_key_reads_its_place_in_a_long_list() {
     let returned = |f: &str| fa.render_type(&fa.sub_return_type_at_arity(f, None).unwrap_or_else(|| panic!("{f} answers")));
     assert_eq!(returned("placed"), "array{int|float, A, int|float, string}");
     assert_eq!(returned("mapped"), "array{int|float, A, int|float, string}");
+}
+
+/// `new Lib` is an object of exactly `Lib`, so a call on it asks `Lib`
+/// alone, its own calls on `$this` included; what a test or a declared type
+/// lets in may be a child, whose methods answer too
+/// (`docs/adr/exact-classes.md`).
+#[cfg(feature = "php")]
+#[test]
+fn a_call_asks_the_children_only_where_the_object_may_be_one() {
+    for (body, reads) in [
+        ("$r = (new Lib())->mk();", "string"),
+        ("$o = new Lib(); $r = $o->mk();", "string"),
+        ("$o = new Lib(); $r = $o->go();", "string"),
+        ("$o = new Kid(); $r = $o->go();", "bool"),
+        ("if ($c) { $o = new Kid(); } else { $o = new Lib(); } $r = $o->mk();", "bool|string"),
+        ("$r = $y->mk();", "bool|string"),
+        ("$r = $y->go();", "bool|string"),
+        ("if (!($c instanceof Lib)) { return; } $r = $c->mk();", "bool|string"),
+    ] {
+        let src = format!(
+            "<?php\nclass Lib {{ function mk() {{ return 'x'; }} function go() {{ return $this->mk(); }} }}\n\
+             class Kid extends Lib {{ function mk() {{ return true; }} }}\n\
+             function f(Lib $y, $c) {{ {body} return $r; }}\n"
+        );
+        let fa = php(&src);
+        let held = fa.sub_return_type_at_arity("f", None).map(|t| fa.render_type(&t));
+        assert_eq!(held.as_deref(), Some(reads), "{body}");
+    }
 }

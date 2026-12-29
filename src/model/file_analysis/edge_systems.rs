@@ -6,7 +6,7 @@
 use super::*;
 use crate::model::witnesses::solver::equations::{Equations, Said};
 use crate::model::witnesses::solver::stored::{Spell, StoredRow};
-use crate::model::witnesses::{ArgCount, ArgGuard, Binders, CallArgs, CallDemand, ConclusionKey, EdgeMemo, EdgeReads, IndexReads, MemberAspect, PassedArgs, ProjectionStep, ReadPoint, ReducerQuery, ReducerRegistry, ReturnExpr, Takes, WitnessAttachment, WitnessPayload};
+use crate::model::witnesses::{ArgCount, ArgGuard, Binders, CallArgs, CallDemand, ConclusionKey, EdgeMemo, EdgeReads, Holds, IndexReads, MemberAspect, PassedArgs, ProjectionStep, ReadPoint, ReducerQuery, ReducerRegistry, ReturnExpr, Takes, WitnessAttachment, WitnessPayload};
 
 /// The most argument places a question is asked with. A file that reads one
 /// past it says what it answers by its equations instead
@@ -162,7 +162,10 @@ struct Shapes {
     names: Vec<String>,
     /// Whether a parameter holds something where the call passes it nothing.
     defaults: bool,
-    arities: Vec<u32>,
+    arities: std::collections::BTreeSet<u32>,
+    /// The counts around each length a test asks of a list, which may be
+    /// what is left of the arguments.
+    lengths: std::collections::BTreeSet<u32>,
     /// How much the rows so far wrote (`Equations::written`), and the most they may.
     written: std::cell::Cell<usize>,
     most: usize,
@@ -183,7 +186,10 @@ impl Shapes {
         let (mut lengths, mut tail) = (Vec::new(), 0u32);
         for w in fa.witnesses.all() {
             match &w.payload {
-                WitnessPayload::Counted(c) => lengths.extend(c.tests.iter().map(|(_, l)| l.bound())),
+                WitnessPayload::Tested(c) => lengths.extend(c.tests.iter().filter_map(|(_, holds)| match holds {
+                    Holds::Length(lengths) => Some(lengths.bound()),
+                    Holds::Text(_) | Holds::Object(_) => None,
+                })),
                 WitnessPayload::Projected { step, .. } => match step {
                     ProjectionStep::Tail(n) => {
                         tail = tail.max(*n);
@@ -228,13 +234,13 @@ impl Shapes {
         let from = shifts.into_values().max().unwrap_or(0);
         // A counted list may be what is left of the arguments, after what is
         // shifted off them and what a tail of them leaves out.
-        for n in lengths {
-            arities.extend(n.saturating_sub(1)..=n.saturating_add(from + tail + 1).min(MOST_PLACES + 1));
-            arities.insert(n);
-        }
-        let most = arities.last().copied().unwrap_or(0).max(from + index);
+        let lengths: std::collections::BTreeSet<u32> = lengths
+            .into_iter()
+            .flat_map(|n| (n.saturating_sub(1)..=n.saturating_add(from + tail + 1).min(MOST_PLACES + 1)).chain([n]))
+            .collect();
+        let most = arities.last().max(lengths.last()).copied().unwrap_or(0).max(from + index);
         let places = (most <= MOST_PLACES).then_some(from + index);
-        Shapes { places, names: names.into_iter().collect(), defaults, arities: arities.into_iter().collect(), written: Default::default(), most: copies * fa.witnesses.len() }
+        Shapes { places, names: names.into_iter().collect(), defaults, arities, lengths, written: Default::default(), most: copies * fa.witnesses.len() }
     }
 
     /// Whether the rows wrote more than the file is worth.
@@ -278,9 +284,16 @@ impl Shapes {
                 true => &[None, Some(CallDemand::List), Some(CallDemand::Scalar), Some(CallDemand::Void)],
                 false => &[None],
             };
-            // Any number of arguments, then each count a guard tells apart.
-            let counts = std::iter::once(ArgCount::AtLeast(0)).chain(self.arities.iter().map(|n| ArgCount::Exactly(*n)));
-            let counted = counts.filter(|_| read.contains(Binders::ARITY));
+            // Any number of arguments, then each count a guard tells apart. A
+            // length test sees the places passed, so asked with every place
+            // taken it has let no shorter list through.
+            let counts: std::collections::BTreeSet<u32> = [(Binders::ARITY, &self.arities), (Binders::ARITY, &self.lengths), (Binders::ARG_SHAPE, &self.lengths)]
+                .into_iter()
+                .filter(|(told, _)| read.contains(*told))
+                .flat_map(|(_, counts)| counts.iter().copied())
+                .collect();
+            let any = std::iter::once(ArgCount::AtLeast(0)).filter(|_| read.contains(Binders::ARITY));
+            let counted = any.chain(counts.into_iter().map(ArgCount::Exactly));
             for arity in std::iter::once(ArgCount::NoCall).chain(counted) {
                 for demand in demands {
                     if (arity, *demand) != (ArgCount::NoCall, None) {
@@ -288,7 +301,7 @@ impl Shapes {
                     }
                 }
             }
-            if read.contains(Binders::ARGS) {
+            if read.contains(Binders::ARG_SHAPE) {
                 if self.defaults && !read.contains(Binders::ARITY) {
                     take(ArgCount::Exactly(0), None, &[])?;
                 }
@@ -322,7 +335,7 @@ fn ask(fa: &FileAnalysis, att: &WitnessAttachment, site: Option<Point>, shape: S
         .with_arity(shape.arity)
         .with_demand(shape.demand)
         .with_args(CallArgs::passed_args(args, shape.arity));
-    let row = ReducerRegistry::with_defaults().edge_row(fa, IndexReads::residual_of(att.clone(), reads), &q, |q| q.at(at), solved, |t| said.answer(t, spell));
+    let row = ReducerRegistry::with_defaults().edge_row(&fa.witnesses, &fa.bag_context_reading(IndexReads::residual_of(att.clone(), reads)), &q, |q| q.at(at), solved, |t| said.answer(t, spell));
     said.keep(|n| solved.exits.hold(n));
     row
 }

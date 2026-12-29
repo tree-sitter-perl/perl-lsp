@@ -15,7 +15,7 @@ pub enum Ty {
     /// A unit variant: `Numeric`, `String`, `Bool`, `HashRef`, `ArrayRef`,
     /// `Regexp`, `Unknown`, `Never`, `Undef`.
     Unit(String),
-    Class(String),
+    Class(crate::solver::object::ObjectOf),
     /// keys in key order; `None` = a proven key nothing types.
     Hash { form: u8, keys: Vec<(String, Option<Ty>)>, rest: Option<(Box<Ty>, Box<Ty>)> },
     /// slots = prefix ++ a group of `rest` slots, 0 = exact.
@@ -28,6 +28,8 @@ pub enum Ty {
     Back(u32),
     /// Any other variant, held whole ([`Opaque`]).
     Other(Opaque),
+    /// An object with what it holds: `on`, its class alone.
+    Object { on: Box<Ty>, inside: Box<Ty> },
 }
 
 #[derive(Debug)]
@@ -54,7 +56,7 @@ impl Ty {
             Value::Object(m) if m.len() == 1 => {
                 let (k, x) = m.iter().next().unwrap();
                 match k.as_str() {
-                    "ClassName" => Ok(Ty::Class(x.as_str().ok_or_else(|| TyErr("ClassName".into()))?.to_string())),
+                    "ClassName" => serde_json::from_value(x.clone()).map(Ty::Class).map_err(|_| TyErr("ClassName".into())),
                     "HashWithKeys" => {
                         let form = x["form"].as_u64().unwrap_or(0) as u8;
                         let mut keys = Vec::new();
@@ -84,6 +86,7 @@ impl Ty {
                         let defs = list(&x["defs"])?.iter().map(Ty::from_json).collect::<Result<_, _>>()?;
                         Ok(Ty::Rec { defs, root: x["root"].as_u64().unwrap_or(0) as u32 })
                     }
+                    "Object" => Ok(Ty::Object { on: Box::new(Ty::from_json(&x["on"])?), inside: Box::new(Ty::from_json(&x["inside"])?) }),
                     "RecVar" => Ok(Ty::Back(x.as_u64().unwrap_or(0) as u32)),
                     _ => Ok(Ty::Other(Opaque::spelled(v.to_string()))),
                 }
@@ -124,6 +127,7 @@ impl Ty {
                 json!({ "Rec": { "defs": { "Def": defs.iter().map(|t| t.to_json()).collect::<Vec<_>>() }, "names": null, "root": root } })
             }
             Ty::Back(i) => json!({ "RecVar": i }),
+            Ty::Object { on, inside } => json!({ "Object": { "on": on.to_json(), "inside": inside.to_json() } }),
             Ty::Other(s) => serde_json::from_str(&s.text).unwrap_or(Value::Null),
         }
     }
@@ -133,7 +137,7 @@ impl std::fmt::Display for Ty {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Ty::Unit(s) => write!(f, "{s}"),
-            Ty::Class(c) => write!(f, "{c}"),
+            Ty::Class(c) => write!(f, "{}{}", if c.exact { "=" } else { "" }, c.class),
             Ty::Hash { form, keys, rest } => {
                 write!(f, "{}{{", if *form == 1 { "%" } else { "" })?;
                 for (i, (k, v)) in keys.iter().enumerate() {
@@ -188,6 +192,7 @@ impl std::fmt::Display for Ty {
                 write!(f, ">")
             }
             Ty::Back(i) => write!(f, "T{i}"),
+            Ty::Object { on, inside } => write!(f, "{on}<{inside}>"),
             Ty::Other(s) => write!(f, "{}", s.text),
         }
     }
@@ -228,7 +233,7 @@ impl Ty {
         let b = |t: Box<Ty>| Box::new(t.settled(rules));
         match self {
             Ty::Other(s) => match fp(&s) {
-                Some(p) => Ty::Class(p),
+                Some(p) => Ty::Class(p.into()),
                 None => Ty::Other(s),
             },
             Ty::Hash { form, keys, rest } => Ty::Hash {
@@ -237,6 +242,7 @@ impl Ty {
                 rest: rest.map(|(k, v)| (b(k), b(v))),
             },
             Ty::Seq { form, slots, rest } => Ty::Seq { form, slots: slots.into_iter().map(|t| t.settled(rules)).collect(), rest },
+            Ty::Object { on, inside } => Ty::Object { on: b(on), inside: b(inside) },
             Ty::Optional(t) => Ty::Optional(b(t)),
             Ty::Hopefully(t) => Ty::Hopefully(b(t)),
             Ty::Open(t) => Ty::Open(b(t)),

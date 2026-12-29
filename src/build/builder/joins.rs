@@ -6,7 +6,7 @@
 
 use super::control::ReturnsFrom;
 use super::*;
-use crate::model::file_analysis::{body_joins, kept_joins, Asked, BoundWrite, Binding, BranchJoin, Construct, ControlKind, CountedPaths, JoinPlan, Laid, Mentions, Minted, Place, Proofs, Reach, Stored, Touches, WriteSite, WrittenAt, Writes, Written};
+use crate::model::file_analysis::{body_joins, kept_joins, Asked, BoundWrite, Binding, BranchJoin, Construct, ControlKind, TestedPaths, JoinPlan, Laid, Mentions, Minted, Place, Proofs, Reach, Stored, Touches, WriteSite, WrittenAt, Writes, Written};
 use crate::model::witnesses::{JoinRole, Witness, WitnessAttachment};
 use std::collections::{HashMap, HashSet};
 
@@ -103,8 +103,8 @@ impl<'a> Builder<'a> {
         let conds = walk.conds();
         let mut view = walk.finish();
         drop(local);
-        let counted = self.counted_conds(conds);
-        view.counted = CountedPaths::of(&view.constructs, counted);
+        let tested = self.tested_conds(conds);
+        view.tested = TestedPaths::of(&view.constructs, tested);
         self.gate_calls = gates;
         if !bodies.is_empty() {
             // A `goto` may land anywhere; a `return` comes back from its own
@@ -437,8 +437,8 @@ impl<'a> Builder<'a> {
         let here = local
             .get(bare)
             .is_some_and(|subs| subs.iter().any(|(_, pkg)| super::visit_use::qualifier_admits_local_sub(qualifier, pkg.as_deref())));
-        here
-            || !crate::model::builtins::is_builtin(&name)
+        (here && !self.runs_over_own_sub(&name, node))
+            || !self.runs_builtin(&name, node)
             || crate::model::builtins::builtin_ends(&name).is_some_and(|e| !e.completes())
     }
 

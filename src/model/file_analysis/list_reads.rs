@@ -183,7 +183,7 @@ impl InferredType {
             T::Sequence(seq) if seq.form == ListForm::Ref => meet(needs.rep == RefRep::Array),
             // A container by value is no scalar a use could hold.
             T::HashWithKeys { form: ListForm::Values, .. } | T::Sequence(_) => self.clone(),
-            T::ClassName(_) | T::FirstParam { .. } | T::Parametric(_) | T::TypeConstraintOf(_) => meet(needs.objects),
+            T::ClassName(_) | T::Object { .. } | T::FirstParam { .. } | T::Parametric(_) | T::TypeConstraintOf(_) => meet(needs.objects),
             T::String | T::Numeric | T::Bool | T::RefTagOf { .. } | T::Text(_) => meet(needs.strings),
             // A compiled pattern is a blessed scalar: no container is in it.
             T::Regexp => T::Never,
@@ -227,7 +227,7 @@ impl InferredType {
             T::Sequence(seq) if seq.form == ListForm::Ref => drop_if(test.array),
             T::CodeRef { .. } => drop_if(test.code),
             // A class type is its objects and its name alike.
-            T::ClassName(_) | T::FirstParam { .. } | T::Parametric(_) | T::TypeConstraintOf(_) | T::Regexp => self.clone(),
+            T::ClassName(_) | T::Object { .. } | T::FirstParam { .. } | T::Parametric(_) | T::TypeConstraintOf(_) | T::Regexp => self.clone(),
             T::Pending { .. } => held(self),
             T::Unknown | T::Undef | T::Never | T::String | T::Numeric | T::Bool | T::RefTagOf { .. } | T::Text(_) => self.clone(),
             // A container by value is no reference; the rest say nothing
@@ -249,7 +249,7 @@ impl InferredType {
             T::Pending { .. } => held(self),
             T::Unknown | T::Never => self.clone(),
             T::HashRef | T::ArrayRef | T::CodeRef { .. } | T::HashWithKeys { .. } | T::Sequence(_) => self.clone(),
-            T::ClassName(_) | T::FirstParam { .. } | T::Parametric(_) | T::TypeConstraintOf(_) | T::Regexp => self.clone(),
+            T::ClassName(_) | T::Object { .. } | T::FirstParam { .. } | T::Parametric(_) | T::TypeConstraintOf(_) | T::Regexp => self.clone(),
             T::Rec(_) | T::RecVar(_) | T::Lazy(_) | T::Branded { .. } => self.clone(),
         }
     }

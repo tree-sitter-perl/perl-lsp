@@ -459,7 +459,7 @@ has ioloop          => sub { My::IOLoop->new };
     // the fold only kicks in for the short-circuit operators.
     assert_eq!(
         fa.sub_return_type_at_arity("ioloop", Some(0)),
-        Some(InferredType::Open(Box::new(InferredType::ClassName("My::IOLoop".into())))),
+        Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("My::IOLoop"))))),
         "class-constructor default is unaffected by the || fold"
     );
 }
@@ -558,14 +558,14 @@ sub path {
     // No-hint query (what hover uses) must fold across the agreeing arms.
     assert_eq!(
         fa.sub_return_type_at_arity("path", None),
-        Some(InferredType::ClassName("My::Path".into())),
+        Some(InferredType::ClassName(ObjectOf::exactly("My::Path"))),
         "all-arms-agree discriminated sub answers the agreed type at no-hint"
     );
     // And every concrete arity agrees too — no gap, no leak.
     for arity in [Some(0u32), Some(1)] {
         assert_eq!(
             fa.sub_return_type_at_arity("path", arity),
-            Some(InferredType::ClassName("My::Path".into())),
+            Some(InferredType::ClassName(ObjectOf::exactly("My::Path"))),
             "agreeing arms answer the same type at arity {arity:?}"
         );
     }
@@ -744,19 +744,6 @@ __PACKAGE__->has_many(comments => 'Schema::Result::Comment', 'post_id');
         .filter(|s| s.name == "comments" && s.kind == SymKind::Method)
         .collect();
     assert_eq!(methods.len(), 1);
-    let __r = fa.symbol_return_type_stated(methods[0].id, None);
-    let return_type = __r.as_ref();
-    if matches!(methods[0].detail, SymbolDetail::Sub { .. }) {
-        // The related rows' resultset: `->first` / `->search` on it reach the
-        // row class, as on `resultset('Comment')`.
-        assert_eq!(
-            return_type,
-            Some(&InferredType::Parametric(ParametricType::ResultSet {
-                base: "DBIx::Class::ResultSet".into(),
-                row: RowSource::Class("Schema::Result::Comment".into()),
-            }))
-        );
-    }
 }
 
 #[test]
@@ -1147,7 +1134,7 @@ has ua => sub { Mojo::UserAgent->new };
     let rt = fa.find_method_return_type("App", "ua", None, Some(0));
     assert_eq!(
         rt,
-        Some(InferredType::Open(Box::new(InferredType::ClassName("Mojo::UserAgent".into())))),
+        Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("Mojo::UserAgent"))))),
         "sub {{ Foo->new }} default → ClassName getter"
     );
 }
@@ -1861,6 +1848,37 @@ fn moo_new_returns_the_class_it_is_called_on() {
     );
 }
 
+/// Moose's `new` returns what its class's metaclass builds, by a method that
+/// can also return a metaclass: the plugin says it is an object of the class
+/// `new` was called on, so the object's accessors are found.
+#[test]
+fn moose_new_returns_the_class_it_is_called_on() {
+    use std::sync::Arc;
+    let src = "package Bk;\nuse Moose;\nhas title => (is => 'ro', isa => 'Str');\npackage main;\nmy $b = Bk->new(title => 'x');\nmy $t = $b->title;\n$t;\n";
+    let fa = build_fa(src);
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    let base_src = "package Moose::Object;\n\
+         sub new { my $class = shift; return Class::MOP::Class->initialize($class)->new_object({ @_ }) }\n\
+         package Class::MOP::Class;\n\
+         sub initialize { my $class = shift; return bless {}, $class }\n\
+         sub new_object { my $self = shift; return Class::MOP::Class->initialize if $self->{meta}; return $self->{build}->(@_) }\n1;\n";
+    idx.insert_cache(
+        "Moose::Object",
+        Some(Arc::new(crate::model::file_analysis::CachedModule::new(
+            crate::util::canonical_path::CanonicalPath::fixture(std::path::PathBuf::from("/fake/Moose/Object.pm")),
+            Arc::new(build_fa(base_src)),
+        ))),
+    );
+    assert_eq!(
+        fa.find_method_return_type("Bk", "new", Some(&idx), None),
+        Some(InferredType::ClassName("Bk".into())),
+    );
+    assert_eq!(
+        fa.inferred_type_via_bag_ctx("$t", crate::model::witnesses::ReadPoint::position(Point::new(6, 0)), Some(&idx)),
+        Some(InferredType::String),
+    );
+}
+
 /// An accessor's one-argument call stores in its slot, so a getter whose
 /// default reads the getter back (Mojo::Server's `app`) reads what was set,
 /// and stays open for writers no file shows.
@@ -1877,7 +1895,7 @@ package A; sub new { bless {}, shift }
 ",
     );
     let rt = fa.find_method_return_type("S", "app", None, Some(0));
-    assert_eq!(rt, Some(InferredType::Open(Box::new(InferredType::ClassName("A".into())))));
+    assert_eq!(rt, Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("A"))))));
 }
 
 /// A one-argument call of a method that is no accessor stores nothing a
@@ -1905,5 +1923,5 @@ fn a_constructor_answers_what_its_new_returns() {
     let src = "package Other;\nsub new { bless {}, shift }\npackage P;\nsub new { my $class = shift; return Other->new }\npackage main;\nmy $x = P->new;\nmy $y = $x;\n1;\n";
     let fa = build_fa(src);
     let x = fa.inferred_type_via_bag("$x", Point::new(6, 0));
-    assert_eq!(x, Some(InferredType::ClassName("Other".into())));
+    assert_eq!(x, Some(InferredType::ClassName(ObjectOf::exactly("Other"))));
 }

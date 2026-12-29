@@ -194,7 +194,7 @@ impl FileAnalysis {
     /// What the use dies on when the method around it runs on a `class`
     /// object and does not when it runs on a `parent` one, whose own trouble
     /// is no child's.
-    // TODO(own-question-guards) (owner: the receivers thread): a use that runs
+    // TODO(own-question-guards): a use that runs
     // only where `$self->has_x` held is no breach for a class whose `has_x`
     // answers no. Needs, per use, the conditions it runs under as a stored
     // fact; a use guarded by a method the class answers itself then says
@@ -240,7 +240,7 @@ impl FileAnalysis {
         let ctx = self.bag_context(idx);
         let q = ReducerQuery::new(&att, Some(&ctx))
             .at(Some(ReadPoint::position(span.start)))
-            .with_receiver(Some(InferredType::ClassName(class.to_string())));
+            .with_receiver(Some(InferredType::ClassName(ObjectOf::exactly(class))));
         match ReducerRegistry::with_defaults().query_reading(&self.witnesses, &q, Reads::Whole) {
             ReducedValue::Type(t) => Some(t),
             ReducedValue::Effects(_) | ReducedValue::None => None,

@@ -6,7 +6,7 @@
 //! declarations, asked through [`ClassTable`], which the model implements.
 
 use super::super::join::{match_template_pattern, substitute_type_params};
-use super::super::{Kinds, Mark, ParametricType, Value};
+use super::super::{Kinds, Mark, ObjectOf, ParametricType, Value};
 
 /// What dispatch asks of the classes in reach.
 pub trait ClassTable {
@@ -18,14 +18,11 @@ pub trait ClassTable {
     /// The parameters `class` declares, in order; none for a class that is
     /// no template.
     fn template_params(&self, class: &str) -> Vec<String>;
-    /// The class registered as the source `moniker`, in `schema` when the
-    /// value names one.
-    fn source_class(&self, moniker: &str, schema: Option<&str>) -> Option<String>;
 }
 
-/// An object of `class`.
+/// An object of `class`, or of one below it.
 pub fn object_of<K: Kinds>(class: impl Into<String>) -> Value<K> {
-    Value::ClassName(class.into())
+    Value::ClassName(ObjectOf::or_below(class))
 }
 
 /// One class a member access on a value looks in, and the value a member
@@ -139,14 +136,14 @@ impl<K: Kinds> ParametricType<K> {
     /// The spelling a full specialization of this template instance is
     /// declared under (`formatter<int, char>`): its arguments were made
     /// canonical where they were read (`canonical_template_spelling`).
-    /// `None` for any other flavor, and for an instance with an argument
-    /// that names no class, which no declaration can spell.
+    /// `None` where an argument names no class, which no declaration can
+    /// spell.
     fn specialization(&self) -> Option<String> {
-        let ParametricType::Instance { base, args } = self else { return None };
+        let ParametricType::Instance { base, args } = self;
         let args: Option<Vec<String>> = args
             .iter()
             .map(|a| match a {
-                Value::ClassName(n) => Some(n.clone()),
+                Value::ClassName(n) => Some(n.class.clone()),
                 Value::Parametric(p) => p.specialization(),
                 _ => None,
             })
@@ -157,7 +154,7 @@ impl<K: Kinds> ParametricType<K> {
     /// The partial specializations this instance matches, the most literal
     /// first (then by spelling), each with the instance rebound to it.
     fn partial_matches(&self, table: &dyn ClassTable) -> Vec<DispatchTarget<K>> {
-        let ParametricType::Instance { base, .. } = self else { return Vec::new() };
+        let ParametricType::Instance { base, .. } = self;
         let mut found: Vec<(u32, DispatchTarget<K>)> = table
             .partial_specs(base)
             .into_iter()
@@ -176,8 +173,7 @@ impl<K: Kinds> ParametricType<K> {
 impl<K: Kinds> Value<K> {
     /// Where a member access on this one value looks, in the order it
     /// looks: a declared full specialization, the partial ones it matches,
-    /// then the class it names. A row of a source looks in the class that
-    /// registers it. Empty for a value that says no class.
+    /// then the class it names. Empty for a value that says no class.
     ///
     /// One arm of a receiver: a value that may be several is asked arm by
     /// arm ([`Self::receiver_arms`], [`Self::classes`]).
@@ -186,16 +182,9 @@ impl<K: Kinds> Value<K> {
         let Some(t) = t.defined_part() else { return Vec::new() };
         let on_itself = |class: String| DispatchTarget { class, receiver: t.clone() };
         let mut out: Vec<DispatchTarget<K>> = Vec::new();
-        match t.as_parametric() {
-            // A moniker is no class until the table says which.
-            Some(ParametricType::Row { moniker, schema }) => {
-                return table.source_class(moniker, schema.as_deref()).map(on_itself).into_iter().collect();
-            }
-            Some(p) => {
-                out.extend(p.specialization().filter(|s| table.declares(s)).map(on_itself));
-                out.extend(p.partial_matches(table));
-            }
-            None => {}
+        if let Some(p) = t.as_parametric() {
+            out.extend(p.specialization().filter(|s| table.declares(s)).map(on_itself));
+            out.extend(p.partial_matches(table));
         }
         out.extend(t.class_name().map(|c| on_itself(c.to_string())));
         let mut seen = crate::solver::HashSet::default();
@@ -235,23 +224,6 @@ impl<K: Kinds> Value<K> {
             [one] => Some(one.clone()),
             arms => arms.iter().find(|a| a.dispatch_class(table).as_deref() == Some(class)).cloned(),
         }
-    }
-
-    /// The class whose keys `->{key}` reads on this value and whose columns
-    /// its verbs' arguments name: a row's own class, for a set of rows as
-    /// for one (never a source's bare moniker), else the class it names.
-    pub fn key_class(&self, table: &dyn ClassTable) -> Option<String> {
-        match self.as_parametric() {
-            Some(p @ ParametricType::ResultSet { .. }) => p.column_row()?.row_type::<K>().dispatch_class(table),
-            Some(ParametricType::Row { .. }) => self.dispatch_class(table),
-            Some(ParametricType::Instance { .. }) | None => self.class_name().map(str::to_string),
-        }
-    }
-
-    /// Whether this value's verbs take arguments keyed by a row's columns
-    /// (`$rs->search({ name => … })`).
-    pub fn keys_by_columns(&self) -> bool {
-        self.as_parametric().is_some_and(|p| p.column_row().is_some())
     }
 
     /// This value for a reader that will ask its class by name with no

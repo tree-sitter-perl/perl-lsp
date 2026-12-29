@@ -597,8 +597,9 @@ impl ModuleEdgeIndexes {
     /// unresolved).
     // TODO(effect-visibility): every declaring module is a candidate, not
     // only those the caller sees, so a name a returning callable shares
-    // anywhere answers the top. The owner is the free-function visibility
-    // tier the definition lookup grows (`ScopedLookup`).
+    // anywhere answers the top. Rule: the declaring modules the
+    // caller sees, once the definition lookup grows a free-function tier
+    // (`ScopedLookup`).
     pub fn callable_ends(&self, name: &str) -> Option<crate::model::witnesses::Ends> {
         use crate::model::witnesses::Ends;
         let rows = self.ends.get(name)?;

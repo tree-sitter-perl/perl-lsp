@@ -22,11 +22,6 @@ impl<'a> Builder<'a> {
     /// determines leaves `$ref` an object of an unknown one: whatever class
     /// it had, it no longer has.
     ///
-    /// Class for the 2nd arg: the receiver idiom is deferred to the call
-    /// site; `__PACKAGE__` or a string/bareword literal is its text; any
-    /// other expression is read at query time; a missing 2nd arg (`bless
-    /// {}`) is the current package (Perl's one-arg bless blesses into the
-    /// caller's package).
     pub(super) fn visit_bless_call(&mut self, node: Node<'a>) {
         if let Some(p) = self.current_package.clone() {
             self.blessing_packages.insert(p);
@@ -44,32 +39,41 @@ impl<'a> Builder<'a> {
             self.record_key_write_through(obj, Some(made), true, self.current_scope(), Some(edit));
             return;
         }
-        let class = match args.get(1) {
-            Some(class_node) => self.bless_class_spelled(*class_node),
-            // One-arg `bless {}` blesses into the current package.
-            None => self.current_package.clone(),
-        };
         let (true, Ok(name)) = (obj.is(Kind::Scalar), obj.utf8_text(self.source)) else { return };
         let (name, scope) = (name.to_string(), self.current_scope());
         let landing = super::extract::past_node(self.syntax, node);
         self.blesses_of_variables.push((node, name.clone()));
-        match (class, args.get(1)) {
-            (Some(class), _) => {
-                let stated = crate::model::witnesses::StatedType::class(class);
-                self.push_type_constraint(TypeConstraint::stated(name, scope, landing, stated));
+        let Some(payload) = self.blessed_payload(obj, args.get(1).copied()) else { return };
+        self.push_reset_marker(name.clone(), scope, landing.start);
+        self.push_witness(crate::model::witnesses::Witness {
+            attachment: crate::model::witnesses::WitnessAttachment::Variable { name, scope },
+            source: crate::model::witnesses::WitnessSource::Builder("bless_class".into()),
+            payload,
+            span: landing,
+        });
+    }
+
+    /// The object `bless obj, class` makes, holding what `obj` refers to. The
+    /// class is source text where it is spelled, the current package where it
+    /// is left out (Perl's one-arg bless takes `__PACKAGE__`, never the
+    /// receiver), and any other argument is a value whose class is read at
+    /// query time (`$class`, `shift`, `ref $self || $self` all read the
+    /// receiver through `@_`). `None` outside any package.
+    pub(super) fn blessed_payload(&mut self, obj: Node<'a>, class: Option<Node<'a>>) -> Option<crate::model::witnesses::WitnessPayload> {
+        use crate::model::witnesses::{WitnessAttachment, WitnessPayload};
+        let class: WitnessPayload = match class {
+            Some(c) => match self.bless_class_spelled(c) {
+                Some(class) => self.class_named(class).into(),
+                None => self.bless_class_value(c),
+            },
+            None => {
+                let class = self.current_package.clone()?;
+                self.class_named(class).into()
             }
-            (None, Some(class_node)) => {
-                self.push_reset_marker(name.clone(), scope, landing.start);
-                let payload = self.bless_class_value(*class_node);
-                self.push_witness(crate::model::witnesses::Witness {
-                    attachment: crate::model::witnesses::WitnessAttachment::Variable { name, scope },
-                    source: crate::model::witnesses::WitnessSource::Builder("bless_class".into()),
-                    payload,
-                    span: landing,
-                });
-            }
-            (None, None) => {}
-        }
+        };
+        let obj = crate::cst::peel_groups(obj);
+        self.emit_expr_witness(obj);
+        Some(WitnessPayload::Blessed { held: WitnessAttachment::Expr(node_to_span(obj)), class: Box::new(class) })
     }
 
     /// The class a `bless`'s class argument spells: `__PACKAGE__`, or a

@@ -16,14 +16,8 @@ impl TypeOrder for Order {
         Ancestry::of(class, (class == "Leaf").then(|| "Base".to_string()))
     }
     fn holds(&self, r: Subsumption) -> bool {
-        matches!(r, Subsumption::BoolIntoNumeric | Subsumption::ClassNameIsClass)
+        r == Subsumption::BoolIntoNumeric
     }
-
-    fn withholds(&self) -> bool {
-        false
-    }
-
-    fn note_early_cut(&self) {}
 }
 
 fn class(c: &str) -> T {
@@ -36,14 +30,12 @@ fn ref_string(row: usize, names: Option<&str>) -> T {
     T::RefTagOf { subject: None, site: crate::model::witnesses::HeldSite::new(crate::model::witnesses::SourceMark::of(b""), Span { start: p, end: p }), via: RefTagFn::Ref, of: None, names: names.map(|c| Box::new(class(c))) }
 }
 
-/// A store that knows `Leaf` is a `Base`; `schedule` picks the order its
+/// A store by Perl's rules; `schedule` picks the order its
 /// rounds commit in (`None`: the one production runs). No width cap: a
 /// value may pass it by which arms are in when it is counted
 /// (`docs/adr/union-types.md`), whatever a call answers.
 fn store(schedule: Option<u64>) -> ValueStore<EngineKinds> {
-    let mut vs = ValueStore::new(SolveConfig { rules: LangRules::of(&Order), chaos: schedule, width_cap: usize::MAX, ..SolveConfig::new(EngineKinds::engine()) });
-    assert!(vs.store.order_classes(["Leaf", "Base"].map(|c| Order.ancestry(c)).to_vec()));
-    vs
+    ValueStore::new(SolveConfig { rules: LangRules::of(&Order), chaos: schedule, width_cap: usize::MAX, ..SolveConfig::new(EngineKinds::engine()) })
 }
 
 fn lowered(vs: &mut ValueStore<EngineKinds>, values: &[T]) -> Vec<N> {
@@ -61,7 +53,7 @@ fn call(vs: &mut ValueStore<EngineKinds>, receiver: N, cases: &[(T, T)]) -> N {
     for ((on, _), answer) in cases.iter().zip(answers) {
         dispatched_in(on, &mut |d| {
             let guard = match d {
-                Dispatched::Class(c) => Guard::Isa(c.to_string()),
+                Dispatched::Object(of) => Guard::Is(of.clone()),
                 Dispatched::Atom(a) => Guard::Atom(opaque_text(a).expect("a spelling")),
             };
             arms.push(vs.store.when(receiver, guard, answer));
@@ -92,8 +84,8 @@ fn called_in_a_loop(starts: &[T], cases: &[(T, T)], schedule: Option<u64>) -> St
 
 /// A round asserts that a cell's rank rises with its value (`Store::commit`),
 /// so an arm weighs more than all the arms it takes in: `String` over any
-/// number of strings `ref` gave, a class over the string that names it, a
-/// parent over its classes.
+/// number of strings `ref` gave. A class takes in nothing, so what the call
+/// answers stands beside what it was made on.
 #[test]
 fn a_receiver_taken_in_by_what_the_call_answers_settles() {
     let strings = |n: usize| (0..n).map(|i| ref_string(i, None)).collect::<Vec<_>>();
@@ -104,12 +96,12 @@ fn a_receiver_taken_in_by_what_the_call_answers_settles() {
     }
     let named = [ref_string(1, Some("Leaf"))];
     let x = called_in_a_loop(&named, &answering(&named, class("Leaf")), None);
-    assert!(x.contains("Leaf") && !x.contains("RefTagOf"), "{x}");
+    assert!(x.contains("Leaf") && x.contains("RefTagOf"), "{x}");
     let x = called_in_a_loop(&[class("Leaf")], &answering(&[class("Leaf")], class("Base")), None);
-    assert!(x.contains("Base") && !x.contains("Leaf"), "{x}");
+    assert!(x.contains("Base") && x.contains("Leaf"), "{x}");
     let both = [named[0].clone(), class("Leaf")];
     let x = called_in_a_loop(&named, &[(both[0].clone(), class("Leaf")), (both[1].clone(), class("Base"))], None);
-    assert!(x.contains("Base") && !x.contains("Leaf"), "{x}");
+    assert!(x.contains("Base") && x.contains("Leaf"), "{x}");
 }
 
 /// Every receiver a call tells apart, and every kind of value beside them.

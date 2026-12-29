@@ -31,7 +31,7 @@
 //!   field) routes through the same edge chase as
 //!   `coderef_call_expression` with `$obj` as receiver.
 //!
-//! Convention mirrors `parametric_resultset_tests`: each test is
+//! Convention mirrors `template_instance_tests`: each test is
 //! self-contained (no fixtures), uses `inferred_type_via_bag` /
 //! `find_definition` so it doesn't pin internal encoding.
 
@@ -116,55 +116,9 @@ my $sentinel;
     let ty = fa.inferred_type_via_bag("$x", pt);
     assert_eq!(
         ty,
-        Some(InferredType::ClassName("Foo".into())),
+        Some(InferredType::ClassName(ObjectOf::exactly("Foo"))),
         "coderef call of Mojo writer (arity 1 after dropping receiver) must \
          resolve through ReturnExpr's UnionOnArgs::Any => Receiver arm"
-    );
-}
-
-// ---- Test B: ResultSet find via coderef projects through RowOf ----
-
-/// `my $cb = \&...::find; $cb->($rs, $id)->{column}` — coderef
-/// invocation of `find`, with a Parametric receiver.
-///
-/// The coderef call passes `$rs` as `find`'s receiver;
-/// `Member{"DBIx::Class::ResultSet", "find"}` declares nothing, so the
-/// receiver's `Parametric(ResultSet { row, .. })` answers its row class
-/// (`ParametricType::method_returns`).
-#[test]
-fn coderef_to_resultset_find_returns_row_class() {
-    let src = "\
-package Schema::Result::Users;
-use base 'DBIx::Class::Core';
-__PACKAGE__->add_columns(
-    name => { data_type => 'varchar' },
-);
-
-package main;
-my $schema;
-my $rs = $schema->resultset('Schema::Result::Users');
-my $cb = \\&DBIx::Class::ResultSet::find;
-my $row = $cb->($rs, 1);
-$row->{name};
-";
-    let fa = parse(src);
-
-    // `find`'s `RowOf(Receiver)` over the ResultSet receiver projects
-    // eagerly to the row class, so $row is typed `ClassName(row)`. Pin it
-    // so a regression to a flat / unrelated encoding trips here before
-    // any user-visible feature breaks.
-    let pt_row = point_at(src, "$row->{name}");
-    let ty = fa.inferred_type_via_bag("$row", pt_row);
-    assert_eq!(
-        ty.as_ref().and_then(|t| t.class_name()),
-        Some("Schema::Result::Users"),
-        "coderef call of `find` with a Parametric receiver projects to the \
-         row class for downstream method dispatch"
-    );
-    assert_eq!(
-        ty.as_ref().and_then(|t| fa.key_class_of(t, None)).as_deref(),
-        Some("Schema::Result::Users"),
-        "...and the same row class for hash-key access"
     );
 }
 
@@ -212,7 +166,7 @@ my $sentinel;
     let w_ty = fa.inferred_type_via_bag("$w", pt);
     assert_eq!(
         w_ty,
-        Some(InferredType::ClassName("Foo".into())),
+        Some(InferredType::ClassName(ObjectOf::exactly("Foo"))),
         "anon-sub called with arity 1 falls through to the default arm \
          (returning Foo->new); chain typer threads arity_hint=1"
     );

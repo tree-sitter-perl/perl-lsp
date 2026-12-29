@@ -182,7 +182,7 @@ fn test_type_inference_constructor() {
     let ty = fa.inferred_type_via_bag("$p", Point::new(2, 20));
     assert!(ty.is_some(), "should infer type for $p");
     if let Some(InferredType::ClassName(cn)) = ty {
-        assert_eq!(cn, "Point");
+        assert_eq!(cn.class, "Point");
     } else {
         panic!("expected ClassName, got {:?}", ty);
     }
@@ -223,7 +223,7 @@ fn test_bless_fat_arrow_and_package() {
     let src = "package Widget;\nsub build {\n  my $self = {};\n  bless $self => __PACKAGE__;\n  return $self;\n}\n";
     let fa = build_fa(src);
     let ty = fa.inferred_type_via_bag("$self", Point::new(4, 9));
-    assert_eq!(ty, Some(InferredType::ClassName("Widget".into())));
+    assert_eq!(ty, Some(InferredType::ClassName(ObjectOf::exactly("Widget"))));
 }
 
 #[test]
@@ -232,7 +232,7 @@ fn test_bless_literal_class() {
     let src = "package Factory;\nsub mk {\n  my $self = {};\n  bless $self, \"Other\";\n  return $self;\n}\n";
     let fa = build_fa(src);
     let ty = fa.inferred_type_via_bag("$self", Point::new(4, 9));
-    assert_eq!(ty, Some(InferredType::ClassName("Other".into())));
+    assert_eq!(ty, Some(InferredType::ClassName(ObjectOf::exactly("Other"))));
 }
 
 #[test]
@@ -276,7 +276,7 @@ sub search {
             // A `(` is never a type — a plain class name or None is fine.
             if let Some(InferredType::ClassName(ref c)) = ty {
                 assert!(
-                    crate::model::conventions::is_bareword_class_name(c, &crate::model::conventions::PERL_SPELLINGS),
+                    crate::model::conventions::is_bareword_class_name(&c.class, &crate::model::conventions::PERL_SPELLINGS),
                     "{sub} at arity {arity:?} returned garbage ClassName({c:?})"
                 );
             }
@@ -410,10 +410,15 @@ fn a_parenthesized_bless_class_reads_like_a_bare_one() {
     let fa = build_fa(
         "package Base;\nsub new { my $class = shift; bless {}, (ref $class || $class) }\nsub clone { my $self = shift; my $c = {}; bless $c, (ref $self || $self); return $c }\nsub fixed { my $h = {}; bless $h, ('Base'); return $h }\npackage Child;\nuse parent -norequire, 'Base';\n",
     );
-    for (class, method, want) in [("Child", "new", "Child"), ("Child", "clone", "Child"), ("Base", "clone", "Base"), ("Base", "fixed", "Base")] {
+    for (class, method, want) in [
+        ("Child", "new", ObjectOf::or_below("Child")),
+        ("Child", "clone", ObjectOf::or_below("Child")),
+        ("Base", "clone", ObjectOf::or_below("Base")),
+        ("Base", "fixed", ObjectOf::exactly("Base")),
+    ] {
         assert_eq!(
             fa.find_method_return_type(class, method, None, Some(0)),
-            Some(InferredType::ClassName(want.into())),
+            Some(InferredType::ClassName(want)),
             "{class}->{method}",
         );
     }
@@ -493,7 +498,7 @@ fn an_invocant_escapes_at_the_call() {
     use crate::model::file_analysis::format_type_shape;
     let fa = build_fa("sub t { my $obj = { a => 1 }; my $o2 = $obj->set(1); return $obj }\n");
     let t = fa.sub_return_type_at_arity("t", None).expect("typed");
-    assert_eq!(format_type_shape(&t), "{ a: Hopefully<Numeric|…>, … }");
+    assert_eq!(format_type_shape(&t), "{ a?: Numeric|…, … }");
 }
 
 /// An escape reaches everything the value holds: a key read through the
@@ -645,7 +650,7 @@ fn a_write_after_a_closure_keeps_what_the_closure_may_write() {
     // write on an open value keeps its keys hoped. What the closure hands
     // back is what `$h{a}` holds, so whoever takes it may write there too:
     // `a` holds anything, which the open rest says already.
-    assert_eq!(format_type_shape(&t), "{ b: Hopefully<Numeric|…>, … }");
+    assert_eq!(format_type_shape(&t), "{ b?: Numeric|…, … }");
 }
 
 #[test]
@@ -893,7 +898,7 @@ fn a_loop_joins_its_entry_its_passes_and_its_exits() {
     assert!(union(2)(&fa.inferred_type_via_bag("$x", Point::new(5, 0))), "past the loop: either");
     assert_eq!(
         fa.inferred_type_via_bag("$n", Point::new(5, 0)),
-        Some(InferredType::ClassName("Foo".into())),
+        Some(InferredType::ClassName(ObjectOf::exactly("Foo"))),
         "a write of the value's own successor adds nothing"
     );
     let y = fa.inferred_type_via_bag("$y", Point::new(6, 0));
@@ -1179,7 +1184,7 @@ fn test_extract_constructor_still_works() {
     // Existing constructor detection should still work
     let fa = build_fa("my $obj = Foo->new();");
     let ty = fa.inferred_type_via_bag("$obj", Point::new(0, 21));
-    assert_eq!(ty, Some(InferredType::ClassName("Foo".into())));
+    assert_eq!(ty, Some(InferredType::ClassName(ObjectOf::exactly("Foo"))));
 }
 
 // ---- Operator-based type inference tests (Step 3) ----
@@ -1585,7 +1590,7 @@ fn test_return_type_constructor() {
     let fa = build_fa("package User;\nsub new { bless {}, shift }\npackage main;\nsub get_user {\n    return User->new();\n}");
     assert_eq!(
         fa.sub_return_type_at_arity("get_user", None),
-        Some(InferredType::ClassName("User".into()))
+        Some(InferredType::ClassName(ObjectOf::exactly("User")))
     );
 }
 
@@ -1663,7 +1668,7 @@ fn test_return_type_guard_clause_constructor_is_optional() {
     );
     let t = fa.sub_return_type_at_arity("new", None);
     assert!(
-        matches!(&t, Some(InferredType::Optional(inner)) if matches!(&**inner, InferredType::ClassName(c) if c == "Widget")),
+        matches!(&t, Some(InferredType::Optional(inner)) if matches!(&**inner, InferredType::ClassName(c) if c.class == "Widget")),
         "Optional<Widget>, got {t:?}",
     );
 }
@@ -1779,7 +1784,7 @@ fn test_return_type_trailing_if_is_cond_and_block() {
     // perl compiles `if (C) {B}` to `C && B` (op.c `newCONDOP`): the sub
     // yields B's tail, or the falsy C. The tail must not fall back to the
     // statement before it (`my $self = shift`, the invocant).
-    let a = || InferredType::ClassName("A".into());
+    let a = || InferredType::ClassName(ObjectOf::exactly("A"));
     let opt_a = || Some(InferredType::Optional(Box::new(a())));
     assert_eq!(tail_return("if ($self->{x}) { A->new }"), opt_a());
     assert_eq!(tail_return("if ($self->{x}) { A->new } elsif ($self->{y}) { A->new }"), opt_a());
@@ -1790,13 +1795,13 @@ fn test_return_type_trailing_if_is_cond_and_block() {
 fn test_return_type_trailing_if_else_is_its_branches() {
     // `if (C) {B} else {E}` is `C ? B : E`: no condition arm, and nested
     // chains contribute their own branch tails.
-    let a = Some(InferredType::ClassName("A".into()));
+    let a = Some(InferredType::ClassName(ObjectOf::exactly("A")));
     assert_eq!(tail_return("if ($self->{x}) { A->new } else { A->new }"), a);
     assert_eq!(
         tail_return("if ($self->{x}) { if ($self->{y}) { A->new } else { A->new } } else { A->new }"),
         a,
     );
-    assert_eq!(tail_return("if ($self->{x}) { A->new } else { return; }"), Some(InferredType::Optional(Box::new(InferredType::ClassName("A".into())))));
+    assert_eq!(tail_return("if ($self->{x}) { A->new } else { return; }"), Some(InferredType::Optional(Box::new(InferredType::ClassName(ObjectOf::exactly("A"))))));
 }
 
 #[test]
@@ -1805,7 +1810,7 @@ fn test_return_type_trailing_unless_yields_its_condition() {
     // value, not undef.
     assert_eq!(
         tail_return("my $o = A->new;\n    unless ($o) { A->new }"),
-        Some(InferredType::ClassName("A".into())),
+        Some(InferredType::ClassName(ObjectOf::exactly("A"))),
     );
 }
 
@@ -1819,7 +1824,7 @@ fn test_return_type_trailing_loop_is_undef() {
 
 #[test]
 fn test_return_type_trailing_bare_block_is_its_tail() {
-    assert_eq!(tail_return("{ A->new }"), Some(InferredType::ClassName("A".into())));
+    assert_eq!(tail_return("{ A->new }"), Some(InferredType::ClassName(ObjectOf::exactly("A"))));
 }
 
 #[test]
@@ -1831,7 +1836,7 @@ fn test_anon_sub_return_reads_the_same_tail_arms() {
     );
     assert_eq!(
         fa.inferred_type_via_bag("$r", Point::new(7, 6)),
-        Some(InferredType::Optional(Box::new(InferredType::ClassName("A".into())))),
+        Some(InferredType::Optional(Box::new(InferredType::ClassName(ObjectOf::exactly("A"))))),
     );
 }
 
@@ -1841,7 +1846,7 @@ fn test_return_type_tail_skips_trailing_comment() {
     let fa = build_fa("package A;\nsub new { bless {}, shift }\nsub make {\n    A->new;\n    # done\n}");
     assert_eq!(
         fa.sub_return_type_at_arity("make", None),
-        Some(InferredType::ClassName("A".into())),
+        Some(InferredType::ClassName(ObjectOf::exactly("A"))),
     );
 }
 
@@ -1916,7 +1921,7 @@ fn test_resolve_expr_type_method_call_return() {
     // First verify get_bar has the right return type
     assert_eq!(
         fa.sub_return_type_at_arity("get_bar", None),
-        Some(InferredType::ClassName("Bar".into()))
+        Some(InferredType::ClassName(ObjectOf::exactly("Bar")))
     );
 }
 
@@ -1973,7 +1978,7 @@ fn test_resolve_expr_type_constructor() {
     let call = find_node_at(tree.root_node(), Point::new(3, 0), "method_call_expression")
         .expect("should find method_call_expression");
     let ty = crate::lsp::cursor_context::resolve_expression_type(&fa, call, src.as_bytes(), None);
-    assert_eq!(ty, Some(InferredType::ClassName("Foo".into())));
+    assert_eq!(ty, Some(InferredType::ClassName(ObjectOf::exactly("Foo"))));
 }
 
 #[test]
@@ -2442,8 +2447,8 @@ fn test_indirect_object_call_is_a_method_call_on_its_class() {
         "package Mine;\nuse Other::Pkg;\nsub new { bless {}, shift }\nsub Helper { 1 }\nsub go {\n    my $a = new Other::Pkg(1, 2);\n    my $b = new Other::Pkg;\n    my $c = new Helper(1);\n    return;\n}\n",
     );
     let at = |v: &str| fa.inferred_type_via_bag(v, Point::new(8, 0));
-    assert_eq!(at("$a"), Some(InferredType::ClassName("Other::Pkg".into())));
-    assert_eq!(at("$b"), Some(InferredType::ClassName("Other::Pkg".into())));
+    assert_eq!(at("$a"), Some(InferredType::ClassName(ObjectOf::exactly("Other::Pkg"))));
+    assert_eq!(at("$b"), Some(InferredType::ClassName(ObjectOf::exactly("Other::Pkg"))));
     assert_ne!(at("$c"), Some(InferredType::ClassName("Helper".into())), "{:?}", at("$c"));
     let calls: Vec<_> = fa
         .refs()
@@ -2465,8 +2470,8 @@ fn test_method_on_the_invocant_param_keeps_the_callers_receiver() {
         "package Base;\nsub new { my $class = shift; return bless {}, $class; }\nsub make { my $class = shift; return $class->new; }\npackage Server;\nour @ISA = ('Base');\nsub new {\n    my $self = shift;\n    return $self if ref $self;\n    my $class = $self;\n    $self = $class->SUPER::new(@_);\n    return $self;\n}\npackage Daemon;\nour @ISA = ('Server');\nsub new {\n    my $self = shift;\n    my $class = $self;\n    $self = $class->SUPER::new;\n    return $self;\n}\nmy $d = Daemon->new;\nmy $m = Daemon->make;\n1;\n",
     );
     let at = |v: &str| fa.inferred_type_via_bag(v, Point::new(22, 0));
-    assert_eq!(at("$d"), Some(InferredType::ClassName("Daemon".into())));
-    assert_eq!(at("$m"), Some(InferredType::ClassName("Daemon".into())));
+    assert_eq!(at("$d"), Some(InferredType::ClassName(ObjectOf::exactly("Daemon"))));
+    assert_eq!(at("$m"), Some(InferredType::ClassName(ObjectOf::exactly("Daemon"))));
 }
 
 #[test]
@@ -2697,7 +2702,7 @@ fn a_failed_reference_test_drops_what_it_passes_inside_a_loop() {
         "return $refs }\n",
     ));
     let ret = |n: &str| format_type_shape(&fa.sub_return_type_at_arity(n, None).expect(n));
-    assert_eq!(ret("f"), "Maybe<{ a: Hopefully<Sequence<Numeric|…, unknown…>|…>, … }|'done'>");
+    assert_eq!(ret("f"), "Maybe<{ a?: Sequence<Numeric|…, unknown…>|…, … }|'done'>");
     assert_eq!(ret("g"), "Numeric|Sequence<Numeric|'done'|…, unknown…>");
 }
 
@@ -2755,9 +2760,9 @@ fn a_kept_ref_tag_guards_the_variable_it_names() {
         subject: Some("$p".into()),
         site: here(Span { start: Point::new(3, 13), end: Point::new(3, 19) }),
         via: crate::model::file_analysis::RefTagFn::Ref,
-        of: Some(here(Span { start: Point::new(3, 17), end: Point::new(3, 19) })),
+        of: None,
         names: None,
-    }));
+    }), "an argument may hold anything, and nothing is left to read later");
 }
 
 /// `blessed`/`reftype` are Scalar::Util's: a file's own `sub blessed`
@@ -2956,7 +2961,7 @@ fn a_guard_on_a_carried_key_reads_the_passes_that_set_it() {
     let ret = |s: &str| fa.sub_return_type_at_arity(s, None).map(|t| format_type_shape(&t)).unwrap_or_default();
     for s in ["p", "w"] {
         let t = ret(s);
-        assert!(t.contains("a: ") && !t.contains("Maybe") && !t.contains("Undef"), "{s}: only a pass that set $k reaches the guard: {t}");
+        assert!(t.contains("a?: ") && !t.contains("Maybe") && !t.contains("Undef"), "{s}: only a pass that set $k reaches the guard: {t}");
     }
     // `$k` written in the pass before the guard: its entry is not the key.
     let q = ret("q");

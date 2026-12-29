@@ -20,6 +20,9 @@ pub(crate) struct Reader<'w, 'a, 'n, K: Kinds> {
     /// Per node: its value (`None`: the engine has no spelling for it) and
     /// the budget its tree charged.
     read: std::cell::RefCell<crate::solver::HashMap<usize, (Option<Value<K>>, usize)>>,
+    /// `read`, per list of a hash's keys: hashes made of the same lists read
+    /// into values that are.
+    keys: std::cell::RefCell<crate::solver::HashMap<usize, (Option<SharedKeys<K>>, usize)>>,
     /// Per recursion (strongly connected class), the defs it was first
     /// written with, and the recursion they make.
     entered: std::cell::RefCell<crate::solver::HashMap<usize, Rc<Entered<K>>>>,
@@ -33,12 +36,13 @@ struct Entered<K: Kinds> {
     whole: std::cell::OnceCell<(Option<Recursion<K>>, usize)>,
 }
 
-use crate::solver::graph::{Arm, DefOrder, Slot, Writer};
+use crate::solver::graph::{Arm, DefOrder, Keys, Slot, Writer};
+use crate::solver::keyed::Node;
 use std::rc::Rc;
 
 impl<'w, 'a, 'n, K: Kinds> Reader<'w, 'a, 'n, K> {
     pub(crate) fn new(w: &'w Writer<'a>, names: Option<DefNameOf<'n, K>>) -> Self {
-        Reader { w, names, read: Default::default(), entered: Default::default() }
+        Reader { w, names, read: Default::default(), keys: Default::default(), entered: Default::default() }
     }
 
     /// A root's value: `None` for the bottom, `Some(None)` where the engine
@@ -160,7 +164,7 @@ impl<'w, 'a, 'n, K: Kinds> Reader<'w, 'a, 'n, K> {
     // itself and escaped reads `{ tail: (μT. {tail: T?}|…)? }` or
     // `μR. { tail: (R|…)? }`, and the closing graph picks by which path built
     // it. Rule: an open def's `|…` is written on the slots that hold the
-    // recursion, as absence is. Owner: the unify thread.
+    // recursion, as absence is.
     /// The recursion `w` stands in, read from `w`; `None` past the budget.
     /// One def order for each, from where the read first met it, so every
     /// slot into it holds the same recursion re-rooted.
@@ -255,6 +259,46 @@ impl<'w, 'a, 'n, K: Kinds> Reader<'w, 'a, 'n, K> {
         Some(Held::from_wire(self.slot(s, ctx)?))
     }
 
+    /// A hash's keys, list by list, each read once as a node is (`head`): but
+    /// for those that lead back into the recursion `ctx`, read by where they
+    /// stand in it.
+    fn keys(&self, keys: &Keys, ctx: Option<&DefOrder>) -> Option<SharedKeys<K>> {
+        let ctx = ctx.filter(|d| self.w.leads_into(keys, self.w.scc[d.at[0]]));
+        if ctx.is_some() {
+            return self.keys_fresh(keys, ctx);
+        }
+        if let Some((v, cost)) = self.keys.borrow().get(&keys.addr()) {
+            if *cost <= self.w.left.get() {
+                self.w.left.set(self.w.left.get() - cost);
+                return v.clone();
+            }
+        }
+        let (before, cut_before) = (self.w.left.get(), self.w.cut.get());
+        let v = self.keys_fresh(keys, None);
+        if !cut_before && !self.w.cut.get() {
+            self.keys.borrow_mut().insert(keys.addr(), (v.clone(), before - self.w.left.get()));
+        }
+        v
+    }
+
+    fn keys_fresh(&self, keys: &Keys, ctx: Option<&DefOrder>) -> Option<SharedKeys<K>> {
+        let node = match keys.node() {
+            Node::Items(l) => {
+                crate::util::ghost_stats::count_by("shape.keys.in_order", l.len() as u64);
+                let item = |(k, s): &(_, Slot)| {
+                    let h = match self.w.is_unknown(*s) && !self.w.cyclic[s.n as usize] {
+                        true => None,
+                        false => super::join::typed_part(self.held(*s, ctx)?),
+                    };
+                    Some((ToString::to_string(k), h))
+                };
+                l.iter().map(item).collect::<Option<Vec<_>>>().map(|l| Node::Items(Shared::new(l)))
+            }
+            Node::Below(l) => l.iter().map(|k| Some(self.keys(&Keys::like(k.clone()), ctx)?.node().clone())).collect::<Option<Vec<_>>>().map(Node::below),
+        };
+        node.map(SharedKeys::like)
+    }
+
     /// An arm's value, charged what it spells: a list of anything and a hash
     /// of anything come out as one name (`ArrayRef`, `HashRef`), so as one
     /// node, whatever slots the solver held them by.
@@ -273,16 +317,10 @@ impl<'w, 'a, 'n, K: Kinds> Reader<'w, 'a, 'n, K> {
                 Some(value) => value.as_ref()?.downcast_ref::<Value<K>>()?.clone(),
                 None => unit(x)?,
             },
-            Arm::Class(c) => Value::ClassName(c.to_string()),
+            Arm::Class(c) => Value::ClassName(c.named(|c| c.to_string())),
+            Arm::Object { on, inside } => Value::object_with(self.arm_parts(&on.bare(), ctx)?, self.held(*inside, ctx)?),
             Arm::Hash { form, keys, rest } => {
-                let mut ks = Vec::with_capacity(keys.len());
-                for (k, s) in keys {
-                    let h = match self.w.is_unknown(*s) && !self.w.cyclic[s.n as usize] {
-                        true => None,
-                        false => Some(self.held(*s, ctx)?),
-                    };
-                    ks.push((k.to_string(), h));
-                }
+                let keys = self.keys(keys, ctx)?;
                 let rest = match rest {
                     Some((k, v)) => {
                         let key = self.held(*k, ctx)?;
@@ -290,7 +328,7 @@ impl<'w, 'a, 'n, K: Kinds> Reader<'w, 'a, 'n, K> {
                     }
                     None => None,
                 };
-                let hash = Value::HashWithKeys { keys: SharedKeys::in_order(ks), rest, form: ListForm::try_from(*form).ok()? };
+                let hash = Value::HashWithKeys { keys, rest, form: ListForm::try_from(*form).ok()? };
                 // the engine's canonical spelling of an untyped hash ref
                 match matches!(hash, Value::HashWithKeys { form: ListForm::Ref, .. }) && hash.is_any_hash() {
                     true => Value::HashRef,
@@ -350,6 +388,7 @@ pub(super) fn arm_order<K: Kinds>(a: &Value<K>, b: &Value<K>) -> std::cmp::Order
             Value::Union(_) => 7,
             Value::Rec(_) => 8,
             Value::RecVar(_) => 9,
+            Value::Object { .. } => 11,
             _ => 10,
         }
     }
@@ -441,6 +480,7 @@ pub(super) fn arm_order<K: Kinds>(a: &Value<K>, b: &Value<K>) -> std::cmp::Order
             x.defs().len().cmp(&y.defs().len()).then(x.root().cmp(&y.root()))
         }
         (Value::RecVar(x), Value::RecVar(y)) => x.get().cmp(&y.get()),
+        (Value::Object { on: x, inside: p }, Value::Object { on: y, inside: q }) => arm_order(x, y).then_with(|| held(p, q)),
         _ if ra == 0 => unit_name(a).cmp(unit_name(b)),
         _ => super::lower::opaque_text(a).cmp(&super::lower::opaque_text(b)),
     }

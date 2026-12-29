@@ -6,9 +6,10 @@
 //! folded into concrete answers by **reducers** — pure projections that
 //! claim the witnesses they care about.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 
+use crate::model::file_analysis::NamespaceId;
 use crate::model::file_analysis::{
     PluginCode,
     HashKeyOwner, InferredType, ParametricType, Scope, ScopeId, Span, SymbolId,
@@ -56,10 +57,52 @@ mod other_args_tests;
 mod element_reads_tests;
 #[cfg(test)]
 mod slot_writes_tests;
+#[cfg(test)]
+mod object_insides_tests;
 pub use index_reads::{EdgeReads, IndexReads, Wait};
 pub(crate) mod read_audit;
 
 // ---- Witness bag ----
+
+/// A member of an object: the namespace its name lives in, and the name.
+pub(super) type HandedMember = (NamespaceId, String);
+
+/// How far `WitnessBag::leads` follows a value.
+#[derive(Clone, Copy, PartialEq)]
+enum Trace {
+    /// Through the names it goes by.
+    Same,
+    /// And into what it is read off or built of.
+    Parts,
+}
+
+/// Where the members this file writes are written.
+#[derive(Debug, Clone, Default)]
+struct SlotOrigins {
+    /// By callable: what it fills with something it was handed.
+    handed: HashMap<crate::model::file_analysis::SymbolId, Vec<HandedMember>>,
+    /// The names code replaces on an object made elsewhere.
+    replaced: HashSet<String>,
+    /// Each value blessed that its body was handed, or a call gave it.
+    taken: HashSet<WitnessAttachment>,
+}
+
+/// One question asked of many values (`WitnessBag::leads`), each walked
+/// once.
+struct Trail<'h> {
+    trace: Trace,
+    /// The witness that answers yes.
+    hit: &'h dyn Fn(&WitnessPayload) -> bool,
+    yes: HashSet<WitnessAttachment>,
+    /// The values that lead to none, and every one passed on the way.
+    no: HashSet<WitnessAttachment>,
+}
+
+impl<'h> Trail<'h> {
+    fn new(trace: Trace, hit: &'h dyn Fn(&WitnessPayload) -> bool) -> Self {
+        Trail { trace, hit, yes: HashSet::new(), no: HashSet::new() }
+    }
+}
 
 /// Attachment-indexed bag. Kept separate from the raw witness vec so
 /// callers can iterate all witnesses for one attachment without scanning.
@@ -106,12 +149,18 @@ pub struct WitnessBag {
     /// The named ways out (`JoinRole::names_ways`) that hold a path which
     /// speaks for nothing, or name one that does (`silencing_gates`).
     #[serde(skip)]
-    silencing: std::sync::OnceLock<std::collections::HashSet<WitnessAttachment>>,
+    silencing: std::sync::OnceLock<HashSet<WitnessAttachment>>,
     /// The callables whose bodies write a member's stored value, by the
     /// member's name, made when a question asked from a call first meets one
     /// (`writes_member`).
     #[serde(skip)]
-    member_writers: std::sync::OnceLock<HashMap<String, std::collections::HashSet<crate::model::file_analysis::SymbolId>>>,
+    member_writers: std::sync::OnceLock<HashMap<String, HashSet<crate::model::file_analysis::SymbolId>>>,
+    /// The names every callable of comes back from.
+    #[serde(skip)]
+    come_back: comes_back::Kept,
+    /// Which members a constructor fills for good (`handed_members`).
+    #[serde(skip)]
+    slot_origins: std::sync::OnceLock<SlotOrigins>,
     /// Names this bag's content (`BagId`): every mutation draws a fresh one.
     #[serde(skip)]
     id: BagId,
@@ -137,9 +186,10 @@ pub enum BagId {
     /// shared over one.
     #[default]
     Unnamed,
-    /// The empty bag a stored row is answered over (`WitnessBag::of_row`),
-    /// by its row: what a row asks speaks in the ids of its own file, so two
-    /// rows' questions are never one question though neither holds a witness.
+    /// The empty bag a file's stored rows are answered over
+    /// (`WitnessBag::of_rows`), by the file: what a row asks speaks in the ids
+    /// of its own file, so two files' rows never ask one question though
+    /// neither bag holds a witness.
     Row(u64),
     /// A settled bag, by its file, what it holds and what the file declares
     /// beside it (`WitnessBag::settle`), since an answer reads both:
@@ -205,7 +255,7 @@ fn read_by_its_lane(w: &Witness) -> bool {
 pub(crate) use crate::solver::FixedState;
 
 pub(crate) type QueryMap<K, V> = HashMap<K, V, FixedState>;
-pub(crate) type QuerySet<K> = std::collections::HashSet<K, FixedState>;
+pub(crate) type QuerySet<K> = HashSet<K, FixedState>;
 
 /// One process-wide counter for every generation stamp, so two stamped
 /// stores never share a value unless their content is the same.
@@ -626,6 +676,8 @@ impl<'de> Deserialize<'de> for WitnessBag {
             write_arms: Default::default(),
             silencing: Default::default(),
             member_writers: Default::default(),
+            come_back: Default::default(),
+            slot_origins: Default::default(),
             lanes: Default::default(),
             uses: Default::default(),
             id: BagId::default(),
@@ -720,8 +772,14 @@ impl WitnessBag {
             idx_bytes += std::mem::size_of::<(WitnessAttachment, part_window::WriteArms)>() + arms.heap_bytes();
         }
         idx_bytes += self.silencing.get().map_or(0, |s| s.capacity() * (std::mem::size_of::<WitnessAttachment>() + 1));
+        idx_bytes += self.come_back.heap_bytes();
         for (name, bodies) in self.member_writers.get().into_iter().flatten() {
             idx_bytes += std::mem::size_of_val(&(name, bodies)) + name.capacity() + bodies.capacity() * (std::mem::size_of::<crate::model::file_analysis::SymbolId>() + 1);
+        }
+        if let Some(of) = self.slot_origins.get() {
+            idx_bytes += of.handed.values().map(|members| std::mem::size_of_val(members) + members.iter().map(|m| std::mem::size_of_val(m) + m.1.capacity()).sum::<usize>()).sum::<usize>();
+            idx_bytes += of.replaced.iter().map(|n| std::mem::size_of_val(n) + n.capacity()).sum::<usize>();
+            idx_bytes += of.taken.capacity() * std::mem::size_of::<WitnessAttachment>();
         }
         idx_bytes += self.uses.capacity() * std::mem::size_of::<(WitnessAttachment, Vec<UseKind>)>();
         for kinds in self.uses.values() {
@@ -767,12 +825,13 @@ impl WitnessBag {
         };
     }
 
-    /// The empty bag the stored row `key` of `file` is answered over.
-    pub(crate) fn of_row(file: &std::path::Path, stamp: u64, key: &impl std::hash::Hash) -> Self {
+    /// The empty bag every stored row of `file` is answered over: one, so a
+    /// row whose answer asks a row of the same file again is met by the cycle
+    /// guard, which is keyed by bag.
+    pub(crate) fn of_rows(file: &std::path::Path, stamp: u64) -> Self {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         (file, stamp).hash(&mut h);
-        key.hash(&mut h);
         WitnessBag { id: BagId::Row(h.finish()), ..Default::default() }
     }
 
@@ -830,6 +889,8 @@ impl WitnessBag {
         self.write_arms = Default::default();
         self.silencing = Default::default();
         self.member_writers = Default::default();
+        self.come_back = Default::default();
+        self.slot_origins = Default::default();
         let idx = self.witnesses.len();
         let slot = self.index.entry(w.attachment.clone()).or_default();
         if slot.is_empty() {
@@ -971,7 +1032,7 @@ impl WitnessBag {
     /// some class holds, by any object: `scopes` are the bag's file's.
     pub(super) fn writes_member(&self, scopes: &crate::model::file_analysis::Nested<crate::model::file_analysis::Scope>, sid: crate::model::file_analysis::SymbolId, name: &str) -> bool {
         let writers = self.member_writers.get_or_init(|| {
-            let mut writers: HashMap<String, std::collections::HashSet<_>> = HashMap::new();
+            let mut writers: HashMap<String, HashSet<_>> = HashMap::new();
             for w in &self.witnesses {
                 let name = match &w.attachment {
                     WitnessAttachment::Member { name, aspect: MemberAspect::Holds, .. } | WitnessAttachment::SlotWrites { name, .. } => name,
@@ -982,6 +1043,124 @@ impl WitnessBag {
             writers
         });
         writers.get(name).is_some_and(|bodies| bodies.contains(&sid))
+    }
+
+    /// The names every callable of comes back from, by what this file states
+    /// and the names `index` knows to stay away. `symbols` are the bag's file's.
+    pub(super) fn names_that_come_back(&self, symbols: &crate::model::file_analysis::SymbolTable, index: &IndexReads<'_>) -> std::sync::Arc<comes_back::Names> {
+        self.come_back.read(self, symbols, index)
+    }
+
+    /// The members the body of `sid` fills with something it was handed, each
+    /// once, that nothing here replaces once their object is made.
+    pub(super) fn handed_members(&self, scopes: &crate::model::file_analysis::Nested<crate::model::file_analysis::Scope>, sid: crate::model::file_analysis::SymbolId) -> &[HandedMember] {
+        self.slot_origins(scopes).handed.get(&sid).map_or(&[], Vec::as_slice)
+    }
+
+    /// Whether code here replaces the member `name` of an object made
+    /// elsewhere, by whichever name holds it: what a constructor put there
+    /// does not stand.
+    pub(super) fn replaced_later(&self, scopes: &crate::model::file_analysis::Nested<crate::model::file_analysis::Scope>, name: &str) -> bool {
+        self.slot_origins(scopes).replaced.contains(name)
+    }
+
+    /// Whether what is blessed at `held` came to its body from outside: it was
+    /// handed it, or a call gave it.
+    pub(super) fn blesses_taken(&self, scopes: &crate::model::file_analysis::Nested<crate::model::file_analysis::Scope>, held: &WitnessAttachment) -> bool {
+        self.slot_origins(scopes).taken.contains(held)
+    }
+
+    fn slot_origins(&self, scopes: &crate::model::file_analysis::Nested<crate::model::file_analysis::Scope>) -> &SlotOrigins {
+        self.slot_origins.get_or_init(|| {
+            let held: Vec<&WitnessAttachment> = self.witnesses.iter().filter_map(|w| if let WitnessPayload::Blessed { held, .. } = &w.payload { Some(held) } else { None }).collect();
+            // every name a blessed value goes by
+            let mut blessed = Trail::new(Trace::Same, &|_| false);
+            held.iter().for_each(|held| _ = self.leads(held, &mut blessed));
+            let mut made = Trail::new(Trace::Same, &|p| matches!(p, WitnessPayload::Blessed { .. }));
+            let mut called = Trail::new(Trace::Same, &|p| matches!(p, WitnessPayload::Invoke { .. }));
+            // Built out of it counts: `$x` past `my ($x) = @_`, `{ of => $x }`,
+            // `$x->{k}`. What a call gives back is the call's, whatever it was
+            // passed.
+            let mut handed = Trail::new(Trace::Parts, &|p| matches!(p, WitnessPayload::ReturnExpr(ReturnExpr::Passed { .. }) | WitnessPayload::Parameter(_)));
+            let mut of = SlotOrigins::default();
+            of.taken = held.into_iter().filter(|held| self.leads(held, &mut handed) || self.leads(held, &mut called)).cloned().collect();
+            for w in &self.witnesses {
+                let (space, name, on, value) = match (&w.attachment, &w.payload) {
+                    // a call is no write: whether its callee is a setter is another question
+                    (WitnessAttachment::SlotWrites { space: NamespaceId::CALLABLES, .. }, _) => continue,
+                    (WitnessAttachment::SlotWrites { space, name }, WitnessPayload::SlotWrite { receiver, value }) => (*space, name, Some(receiver), value),
+                    (WitnessAttachment::Member { name, aspect: MemberAspect::Holds, .. }, _) => {
+                        of.replaced.insert(name.clone());
+                        continue;
+                    }
+                    _ => continue,
+                };
+                if !on.is_some_and(|on| !self.leads(on, &mut handed) && (blessed.no.contains(on) || self.leads(on, &mut made))) {
+                    // A write into what the slot holds leaves it held.
+                    if matches!(value, SlotValue::Holds(_)) {
+                        of.replaced.insert(name.clone());
+                    }
+                } else if matches!(value, SlotValue::Holds(v) if self.leads(v, &mut handed)) {
+                    for body in scopes.around(w.span.start).filter_map(|s| s.owner) {
+                        let members = of.handed.entry(body).or_default();
+                        if !members.iter().any(|(s, n)| (*s, n) == (space, name)) {
+                            members.push((space, name.clone()));
+                        }
+                    }
+                }
+            }
+            for members in of.handed.values_mut() {
+                members.retain(|(_, name)| !of.replaced.contains(name));
+            }
+            of
+        })
+    }
+
+    /// Whether the value at `att` comes from a witness `on` asks for, through
+    /// the names and values this body states it by.
+    fn leads(&self, att: &WitnessAttachment, on: &mut Trail) -> bool {
+        let mut passed = Vec::new();
+        let led = self.leads_from(att, on, &mut passed);
+        if led {
+            // one passed on the way was not walked to its end
+            passed.iter().for_each(|a| _ = on.no.remove(a));
+        }
+        led
+    }
+
+    fn leads_from(&self, att: &WitnessAttachment, on: &mut Trail, passed: &mut Vec<WitnessAttachment>) -> bool {
+        if on.yes.contains(att) {
+            return true;
+        }
+        if !on.no.insert(att.clone()) {
+            return false;
+        }
+        passed.push(att.clone());
+        let led = crate::util::stack::with_stack_headroom(|| self.iter_attachment(att).any(|w| self.payload_leads(&w.payload, on, passed)));
+        if led {
+            on.yes.insert(att.clone());
+        }
+        led
+    }
+
+    fn payload_leads(&self, payload: &WitnessPayload, on: &mut Trail, passed: &mut Vec<WitnessAttachment>) -> bool {
+        if (on.hit)(payload) {
+            return true;
+        }
+        let from: Vec<&WitnessAttachment> = match payload {
+            WitnessPayload::Edge(a) | WitnessPayload::ScalarOf { of: a, .. } | WitnessPayload::MayBe(a) => vec![a],
+            WitnessPayload::Gated { arm: Some(arm), .. } | WitnessPayload::KeyedArm { arm, .. } => return self.payload_leads(arm, on, passed),
+            WitnessPayload::Where { then, otherwise, .. } => {
+                return self.payload_leads(then, on, passed) || otherwise.as_ref().is_some_and(|o| self.payload_leads(o, on, passed));
+            }
+            _ if on.trace == Trace::Same => return false,
+            WitnessPayload::Projected { base: a, .. } => vec![a],
+            WitnessPayload::Tuple(entries) => entries.iter().map(|e| &e.value).collect(),
+            WitnessPayload::Extend(x) => x.value.as_ref().map(WrittenValue::sources).unwrap_or_default(),
+            WitnessPayload::Composite(c) => c.sources(),
+            _ => return false,
+        };
+        from.into_iter().any(|a| self.leads_from(a, on, passed))
     }
 
     /// The gates of each path of `join`, its own or one of the ways out it
@@ -1064,6 +1243,8 @@ impl WitnessBag {
         self.write_arms = Default::default();
         self.silencing = Default::default();
         self.member_writers = Default::default();
+        self.come_back = Default::default();
+        self.slot_origins = Default::default();
         self.lanes.iter_mut().for_each(BagMap::clear);
         self.uses.clear();
         for (i, w) in self.witnesses.iter().enumerate() {
@@ -1135,8 +1316,10 @@ impl WitnessBag {
         kept.sort_unstable();
         kept.dedup();
         if cfg!(any(test, debug_assertions)) {
-            let shut = |i: usize| (start(i) < f.latest && i != f.before && f.closes_past(&ws[i])).then(|| ws[i].span.end);
-            let shut_at: std::collections::HashSet<Point> = kept.iter().filter_map(|&i| shut(i)).collect();
+            // The earlier marker stands for its end too: read where a block
+            // ends, it may be a write of that block.
+            let shut = |i: usize| (start(i) < f.latest && f.closes_past(&ws[i])).then(|| ws[i].span.end);
+            let shut_at: HashSet<Point> = kept.iter().filter_map(|&i| shut(i)).collect();
             assert!(kept.iter().all(|&i| !f.retires(i, &ws[i])), "floor_window keeps a retired witness on {att:?}");
             assert!(
                 self.iter_attachment_indexed(att).filter(|&(i, w)| !f.retires(i, w)).all(|(i, _)| shut(i).map_or(kept.contains(&i), |end| shut_at.contains(&end))),

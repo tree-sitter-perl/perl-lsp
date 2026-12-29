@@ -1,3 +1,4 @@
+use crate::model::file_analysis::ObjectOf;
 use super::*;
 
 #[test]
@@ -64,7 +65,7 @@ fn test_detect_method_context_class_mid_word() {
     assert_eq!(
         ctx,
         CursorContext::Method {
-            invocant_type: Some(InferredType::ClassName("Foo".to_string())),
+            invocant_type: Some(InferredType::ClassName("Foo".into())),
             receiver: WrittenReceiver::name("Foo", Point::new(0, 0)),
         }
     );
@@ -144,7 +145,7 @@ fn test_detect_class_method_context() {
     assert_eq!(
         ctx,
         CursorContext::Method {
-            invocant_type: Some(InferredType::ClassName("Calculator".to_string())),
+            invocant_type: Some(InferredType::ClassName("Calculator".into())),
             receiver: WrittenReceiver::name("Calculator", Point::new(0, 0)),
         }
     );
@@ -346,7 +347,7 @@ fn test_tree_context_simple_var_method() {
     assert_eq!(
         ctx,
         Some(CursorContext::Method {
-            invocant_type: Some(InferredType::ClassName("Foo".to_string())),
+            invocant_type: Some(InferredType::ClassName(ObjectOf::exactly("Foo"))),
             receiver: WrittenReceiver::name("$obj", Point::new(1, 0)),
         })
     );
@@ -356,7 +357,7 @@ fn test_tree_context_simple_var_method() {
     assert_eq!(
         ctx,
         CursorContext::Method {
-            invocant_type: Some(InferredType::ClassName("Foo".to_string())),
+            invocant_type: Some(InferredType::ClassName(ObjectOf::exactly("Foo"))),
             receiver: WrittenReceiver::name("$obj", Point::new(1, 0)),
         }
     );

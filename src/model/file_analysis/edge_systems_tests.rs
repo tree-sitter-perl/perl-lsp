@@ -224,22 +224,6 @@ sub Init {
     assert!(e.whole, "no digest for {without:?}");
 }
 
-/// A union past the cap is cut by the reader, which knows which of its
-/// classes takes in another (`KidA` may be an `A1`), so the file writes no
-/// digest of it. Four classes are within the cap.
-#[test]
-fn a_union_cut_before_its_classes_are_ordered_has_no_digest() {
-    let without = |classes: &[&str]| -> Vec<String> {
-        let arms: String = classes.iter().enumerate().map(|(i, c)| format!("if ($_[0] == {i}) {{ return bless {{}}, '{c}' }} ")).collect();
-        let fa = analyze(&format!("package P;\nsub h {{ {arms}return bless {{}}, 'A1' }}\nsub one {{ return 1 }}\n1;\n"));
-        let e = fa.edge_answers(&Spell { nameless: &[] }).expect("within the file's worth");
-        e.keys.iter().filter(|(_, d)| d.is_none()).map(|(k, _)| format!("{k:?}")).collect()
-    };
-    assert_eq!(without(&["A2", "A3", "A4"]), Vec::<String>::new());
-    let cut = without(&["A2", "A3", "A4", "KidA"]);
-    assert!(cut.iter().any(|k| k.contains("\"h\"")), "{cut:?}");
-}
-
 /// What a call passes by name, and what stands where it passes nothing, is
 /// part of what a function answers: each pair answers alike every call that
 /// fills each place.
@@ -330,7 +314,7 @@ fn a_run_of_calls_another_file_decides_is_read_once_a_line() {
 #[test]
 fn an_answer_is_counted_by_every_type_it_holds() {
     let written = |classes: u32| {
-        let slots: Vec<_> = (0..classes).map(|i| InferredType::ClassName(format!("A{i}"))).collect();
+        let slots: Vec<_> = (0..classes).map(|i| InferredType::ClassName(format!("A{i}").into())).collect();
         let list = InferredType::Sequence(Seq::tuple(slots.into(), ListForm::Values));
         let mut said = Equations::default();
         said.answer(&list, &Spell { nameless: &[] }).expect("nothing is spent");
@@ -361,7 +345,7 @@ fn what_an_edit_puts_in_a_slot_no_read_here_names_shows_in_the_surface() {
     }
 }
 
-/// Cost: 59 questions a call, past any number of calls. Whether each call in
+/// Cost: 70 questions a call, past any number of calls. Whether each call in
 /// a loop comes back is another file's to say, so the loop never has a value
 /// here; it is worked out once all the same, and every question after reads
 /// it by name.
@@ -381,7 +365,7 @@ fn a_loop_other_files_decide_is_worked_out_once() {
         crate::model::witnesses::query_rec_bodies() - before
     };
     let (few, some, many) = (cost(8), cost(16), cost(32));
-    assert_eq!((some - few, many - some), (8 * 59, 16 * 59));
+    assert_eq!((some - few, many - some), (8 * 70, 16 * 70));
 }
 
 /// Subs that share a name (every unnamed one of a package does) are told

@@ -136,8 +136,10 @@ fn slot_type(fa: &FileAnalysis, class: &str, key: &str) -> Option<InferredType> 
         index: crate::model::witnesses::IndexReads::new(None),
         package_parents: &fa.packages,
         rails: &fa.plugin.rails,
+        containers: &[],
         plugin_code: crate::model::file_analysis::PluginCode::NONE,
         stands_in: None,
+        equations: None,
         lattice: crate::model::conventions::lattice_for(&fa.language),
 
         member_spaces: crate::model::conventions::member_spaces_for(&fa.language),
@@ -308,7 +310,7 @@ fn test_fq_method_call_dispatches_from_named_class() {
     );
     assert_eq!(
         fa.inferred_type_via_bag("$r", Point::new(7, 4)),
-        Some(InferredType::ClassName("Invoker".into())),
+        Some(InferredType::ClassName(ObjectOf::exactly("Invoker"))),
         "FQ call dispatches build from Maker (receiver-poly → invocant), not from Invoker"
     );
 }
@@ -322,7 +324,7 @@ fn test_bless_return_strands_class_arg_recovered() {
     let lit = build_fa("package P;\nsub make { return bless {}, 'Widget' }\n");
     assert_eq!(
         lit.find_method_return_type("P", "make", None, Some(0)),
-        Some(InferredType::ClassName("Widget".into())),
+        Some(InferredType::ClassName(ObjectOf::exactly("Widget"))),
         "return bless {{}}, 'Widget' must type to Widget, not the enclosing package"
     );
     // The receiver-polymorphic spelling with `return` is the common inherited
@@ -1733,6 +1735,23 @@ sub consumer { my ($p) = @_; my $q = producer($p, 1); if (defined $q) { if (not 
     assert!(typos.is_empty(), "{:?}", typos);
 }
 
+/// A call that only asks what `$q` is hands it to nobody: past `ref $q` the
+/// hash is still as it was written, as it is with no such call. Handed to any
+/// other, it may have gained any key.
+#[test]
+fn a_call_that_only_asks_leaves_a_shape_closed() {
+    let typos = |before: &str| -> Vec<String> {
+        let fa = build_fa(&format!("package T;\nuse Scalar::Util qw(blessed reftype);\nsub reader {{ my $q = {{ x => 1 }}; {before} return $q->{{shape}} }}\n1;\n"));
+        fa.closed_shape_key_typos(None).into_iter().map(|t| t.key).collect()
+    };
+    for asks in ["", "return if ref $q ne 'HASH';", "return if blessed($q);", "my $kind = reftype $q;"] {
+        assert_eq!(typos(asks), ["shape"], "{asks}");
+    }
+    for hands in ["fill($q);", "$q->fill;", "push @main::kept, $q;", "my $s = [$q];"] {
+        assert!(typos(hands).is_empty(), "{hands}");
+    }
+}
+
 /// A fallback floor written against a value nothing types says what kind
 /// of value the author expects, not that it is the empty literal: `$o->{y}
 /// // {}` may hold any keys (98_Modbus.pm, TablePlugin Core.pm).
@@ -1857,14 +1876,14 @@ fn a_shape_wrapping_its_own_recurrence_is_a_recursion() {
         assert_eq!(node, first);
     }
     let shape = crate::model::file_analysis::format_type_shape(&t);
-    assert!(shape.starts_with("μT1. { lhs: Hopefully<μT2. { lhs: Hopefully<μT3. { lhs: Hopefully<T3>, of: Hopefully<μT4. { "), "{shape}");
+    assert!(shape.starts_with("μT1. { lhs?: μT2. { lhs?: μT3. { lhs?: T3, of?: μT4. { "), "{shape}");
     assert!(shape.len() < 1000, "{shape}");
     // What `prim` returns holds `expr`'s nodes and its own alike, the nodes
     // `expr` stored opened as in `expr`'s own answer.
     let prim = fa.sub_return_type_at_arity("prim", None).expect("typed");
     assert_eq!(
         crate::model::file_analysis::format_type_shape(&prim),
-        "μT1. { lhs: Hopefully<μT2. { lhs: Hopefully<μT3. { lhs: Hopefully<T3>, of: Hopefully<μT4. { lhs: Hopefully<T2>, of: Hopefully<T1>, rhs: Hopefully<T2>, type: 'complement'|'expression'|'primary' }|…>, rhs: Hopefully<T3>, type: Hopefully<'complement'|'expression'|'primary'|…>, … }|…>, of: Hopefully<T4>, rhs: Hopefully<T3>, type: Hopefully<'complement'|'expression'|'primary'|…>, … }>, of: Hopefully<T1>, rhs: Hopefully<T2>, type: 'complement'|'expression'|'primary' }"
+        "μT1. { lhs?: μT2. { lhs?: μT3. { lhs?: T3, of?: μT4. { lhs?: T2, of?: T1, rhs?: T2, type: 'complement'|'expression'|'primary' }|…, rhs?: T3, type?: 'complement'|'expression'|'primary'|…, … }|…, of?: T4, rhs?: T3, type?: 'complement'|'expression'|'primary'|…, … }, of?: T1, rhs?: T2, type: 'complement'|'expression'|'primary' }"
     );
     // `of` holds what `prim` returns, itself a recursion read as deep as asked.
     let mut of = t.key_value("of").flatten().expect("held").without_hope().clone();
@@ -1889,7 +1908,7 @@ fn a_sub_holding_its_own_return_is_a_recursion() {
     let t = fa.sub_return_type_at_arity("list", None).expect("typed");
     assert_eq!(
         crate::model::file_analysis::format_type_shape(&t),
-        "μT1. { head: Numeric, tail: Hopefully<T1> }"
+        "μT1. { head: Numeric, tail?: T1 }"
     );
     assert_eq!(
         fa.sub_return_type_at_arity("probe", None),
@@ -1947,7 +1966,7 @@ fn recursions_join_without_unrolling() {
     let both = join(&list, &names, &Unordered);
     assert_eq!(
         format_type_shape(&both),
-        "μT1. { head: Hopefully<Numeric>, name: Hopefully<'a'>, tail: T1 }"
+        "μT1. { head?: Numeric, name?: 'a', tail: T1 }"
     );
     assert_eq!(both.key_value("tail"), Some(Some(both.clone())));
     // A finite shape beside a recursion is joined level by level until it ends.
@@ -2052,12 +2071,12 @@ fn a_hash_stored_into_itself_is_a_recursion() {
          sub nested { my $n = { x => 1 }; $n->{me}{again} = $n; return $n }\n",
     );
     let mk = fa.sub_return_type_at_arity("mk", None).expect("typed");
-    assert_eq!(format_type_shape(&mk), "{ head: Hopefully<Numeric|…>, tail: Hopefully<μT1. { head: Hopefully<Numeric|…>, tail: Hopefully<T1>, … }|…>, … }");
+    assert_eq!(format_type_shape(&mk), "{ head?: Numeric|…, tail?: μT1. { head?: Numeric|…, tail?: T1, … }|…, … }");
     // `$n` is stored into itself, so the store escapes it: the hold is the
     // hash itself, hoped and open.
     assert_eq!(mk.key_value("tail"), Some(Some(InferredType::Hopefully(Box::new(InferredType::Open(Box::new(mk.clone())))))));
     let t = fa.inferred_type_via_bag("$t", Point::new(2, 0)).expect("typed");
-    assert_eq!(format_type_shape(&t), "μT1. { head: Hopefully<Numeric|…>, tail: Hopefully<T1>, … }|…");
+    assert_eq!(format_type_shape(&t), "μT1. { head?: Numeric|…, tail?: T1, … }|…");
     // Every level read is the escaped hash, so `head` is open.
     assert_eq!(
         fa.sub_return_type_at_arity("deep", None),
@@ -2065,7 +2084,7 @@ fn a_hash_stored_into_itself_is_a_recursion() {
     );
     // Stored a level down, the hold is a level down.
     let nested = fa.sub_return_type_at_arity("nested", None).expect("typed");
-    assert_eq!(format_type_shape(&nested), "μT1. { me: Hopefully<{ again: T1 }|…>, x: Hopefully<Numeric|…>, … }");
+    assert_eq!(format_type_shape(&nested), "μT1. { me?: { again: T1 }|…, x?: Numeric|…, … }");
 }
 
 /// A label writes a reference back to a recursion's shape by what the shape
@@ -2086,8 +2105,8 @@ fn a_label_names_a_recursion_by_what_it_is_the_value_of() {
     assert_eq!(fa.render_type_formal(&tree).as_deref(), Some("μT1. { kids: Sequence<T1, T1>, val: Numeric }"));
     assert_eq!(format_type_shape(&tree), "μT1. { kids: Sequence<T1, T1>, val: Numeric }");
     let n = fa.inferred_type_via_bag("$n", Point::new(3, 0)).expect("typed");
-    assert_eq!(fa.render_type(&n), "{ head: Hopefully<Numeric|…>, tail: Hopefully<μT1. { head: Hopefully<Numeric|…>, tail: Hopefully<T1>, … }|…>, … }");
-    assert_eq!(format_type_shape(&n), "{ head: Hopefully<Numeric|…>, tail: Hopefully<μT1. { head: Hopefully<Numeric|…>, tail: Hopefully<T1>, … }|…>, … }");
+    assert_eq!(fa.render_type(&n), "{ head?: Numeric|…, tail?: μT1. { head?: Numeric|…, tail?: T1, … }|…, … }");
+    assert_eq!(format_type_shape(&n), "{ head?: Numeric|…, tail?: μT1. { head?: Numeric|…, tail?: T1, … }|…, … }");
     // Each turn copies `$h` into the new node, which escapes it where it is
     // read, so the nodes below the newest read opened and are not `$h`'s
     // value: nothing names them.
@@ -2096,7 +2115,7 @@ fn a_label_names_a_recursion_by_what_it_is_the_value_of() {
     let w = fa.sub_return_type_at_arity("w", None).expect("typed");
     assert_eq!(
         fa.render_type(&w),
-        "{ i: Hopefully<Numeric>, leaf: Hopefully<Numeric>, prev: Hopefully<{ i: Hopefully<Numeric|…>, leaf: Hopefully<Numeric|…>, prev: Hopefully<…>, … }> }"
+        "{ i?: Numeric, leaf?: Numeric, prev?: { i?: Numeric|…, leaf?: Numeric|…, prev?: …, … } }"
     );
     // A type with no recursion has no formal line.
     assert_eq!(fa.render_type_formal(&InferredType::Numeric), None);
@@ -2117,8 +2136,8 @@ fn a_recursion_with_no_one_name_keeps_its_binder() {
     );
     let read = |v: &str| fa.inferred_type_via_bag(v, Point::new(5, 0)).expect("typed");
     let (a, c) = (read("$a"), read("$c"));
-    assert_eq!(fa.render_type(&a), "{ s: Hopefully<μT1. { s: Hopefully<T1>, x: Hopefully<Numeric|…>, … }|…>, x: Hopefully<Numeric|…>, … }");
-    assert_eq!(fa.render_type(&c), "{ s: Hopefully<μT1. { s: Hopefully<T1>, x: Hopefully<Numeric|…>, … }|…>, x: Hopefully<Numeric|…>, … }");
+    assert_eq!(fa.render_type(&a), "{ s?: μT1. { s?: T1, x?: Numeric|…, … }|…, x?: Numeric|…, … }");
+    assert_eq!(fa.render_type(&c), "{ s?: μT1. { s?: T1, x?: Numeric|…, … }|…, x?: Numeric|…, … }");
     // Equal shapes closed on different variables are one type.
     assert_eq!(a, c);
     let hash = |t: &InferredType| BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::default().hash_one(t);
@@ -2127,7 +2146,7 @@ fn a_recursion_with_no_one_name_keeps_its_binder() {
     // Unlike recursions join into one that is neither variable's value.
     assert_eq!(
         fa.render_type(&read("$x")),
-        "{ s: Hopefully<μT1. { s: Hopefully<T1>, x: Hopefully<Numeric|…>, y: Hopefully<Numeric|…>, … }|…>, x: Hopefully<Numeric|…>, y: Hopefully<Numeric|…>, … }"
+        "{ s?: μT1. { s?: T1, x?: Numeric|…, y?: Numeric|…, … }|…, x?: Numeric|…, y?: Numeric|…, … }"
     );
 }
 
@@ -2157,11 +2176,11 @@ fn a_hint_label_names_its_declarations() {
     fa.set_origin(Some(file));
     let labels = hints(&fa);
     let texts: Vec<String> = labels.iter().map(TypeLabel::to_string).collect();
-    assert_eq!(texts, ["→ Sequence<>|Sequence<Numeric, tree()>", "→ Sequence<μT1. { head, tail, … }|…, T1>", "→ Self", "→ Shop::Item"]);
+    assert_eq!(texts, ["→ Sequence<>|Sequence<Numeric, tree()>", "→ Sequence<μT1. { head?, tail?, … }|…, T1>", "→ Self", "→ Shop::Item"]);
     assert_eq!(labels[0].parts(), [text("→ Sequence<>|Sequence<Numeric, "), named("tree()", site(0, 4, 4)), text(">")]);
     // The store escapes `$n`, so the cycle runs through the escaped copy
     // (`$n` opened), which no name holds: the back-reference is `T1`.
-    assert_eq!(labels[1].parts(), [text("→ Sequence<μT1. { head, tail, … }|…, T1>")]);
+    assert_eq!(labels[1].parts(), [text("→ Sequence<μT1. { head?, tail?, … }|…, T1>")]);
     let class = LabelTarget::Class("Shop::Item".into());
     assert_eq!(labels[3].parts(), [text("→ "), named("Shop::Item", class)]);
 
@@ -2192,7 +2211,7 @@ fn a_loop_recursion_names_its_variable() {
     // value, and nothing names it yet. Holding the escape from the end of
     // its read brings back `Hopefully<$n>`, named at the declaration.
     assert_eq!(site.map(|s| s.span.start), None);
-    assert_eq!(texts, ["→ Sequence<Maybe<{ next, v, … }>, Maybe<{ next, v, … }>>"]);
+    assert_eq!(texts, ["→ Sequence<Maybe<{ next?, v?, … }>, Maybe<{ next?, v?, … }>>"]);
 }
 
 /// A recursion closed in another file names its declaration there.
@@ -2257,8 +2276,7 @@ fn a_list_assignment_reading_its_own_target_after_a_branch() {
     let t = fa.sub_return_type_at_arity("p", None).expect("typed");
     // TODO(scalar-entry-one-value): `($v)` is one value by its syntax
     // whatever `$v` holds, so slot 1 is `Undef`; an open or untyped
-    // scalar entry counts as a list of unknown length today (owner: the
-    // solver port thread).
+    // scalar entry counts as a list of unknown length today.
     assert_eq!(crate::model::file_analysis::format_type_shape(&t), "unknown");
 }
 
@@ -2318,7 +2336,7 @@ fn every_write_in_a_loop_reaches_the_head_past_guards_and_inner_loops() {
     for (src, want) in [
         (
             "package C;\nsub p { my ($fh) = @_; my %m; while (<$fh>) { $m{A} = 1 if /a/; $m{B} = 2 if /b/; $m{C} = 3 if /c/; } return \\%m; }\n1;\n",
-            "{ A: Hopefully<Numeric>, B: Hopefully<Numeric>, C: Hopefully<Numeric> }",
+            "{ A?: Numeric, B?: Numeric, C?: Numeric }",
         ),
         (
             "package C;\nsub p { my ($a, $b) = @_; my %rgb; for my $x (@$a) { for (@$b) { $rgb{$1} = 1 if $x =~ /(\\w+)/; } } return $rgb{red}; }\n1;\n",
@@ -2346,6 +2364,6 @@ fn a_write_reads_its_own_variable_as_it_was_but_hands_on_the_place() {
     let shape = |name| format_type_shape(&fa.sub_return_type_at_arity(name, None).expect("typed"));
     assert_eq!(shape("grow"), "Sequence<Numeric>");
     assert_eq!(shape("count"), "Numeric");
-    assert_eq!(shape("kids"), "μT1. { kids: Hopefully<Sequence<T1>|…>, … }");
+    assert_eq!(shape("kids"), "μT1. { kids?: Sequence<T1>|…, … }");
 }
 

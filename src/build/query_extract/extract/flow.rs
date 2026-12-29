@@ -866,7 +866,8 @@ pub(super) fn finish(st: &mut ExtractState) {
     // through: a variable's, once its binding is known, or a member's
     // slot, whose object only a reader can type.
     let values = st.pack.member_spaces.values;
-    let part = |st_minted: &[Minted], out: &mut SkeletonAnalysis, at: &Event, tail: Vec<WriteKey>, lands: Point, value: Option<Span>, replaces: bool| {
+    use crate::model::witnesses::WrittenValue;
+    let part = |st_minted: &[Minted], out: &mut SkeletonAnalysis, at: &Event, tail: Vec<WriteKey>, lands: Point, value: Option<WrittenValue>, replaces: bool| {
         let Some((root, mut hops)) = part_path(ad, st_minted, at) else { return };
         hops.extend(tail);
         // A removal takes a part out of a container: a whole name it
@@ -885,14 +886,13 @@ pub(super) fn finish(st: &mut ExtractState) {
                     path,
                     scope: read.scope,
                     span: Span { start: lands, end: lands },
-                    rhs: value.map(|s| crate::model::witnesses::WrittenValue::Of(WitnessAttachment::Expr(s))),
+                    rhs: value,
                     replaces,
                     written_by: None,
                 });
             }
             PartRoot::Member(receiver, member) => {
                 let hops = std::iter::once(key).chain(path).collect();
-                let value = value.map(|s| crate::model::witnesses::WrittenValue::Of(WitnessAttachment::Expr(s)));
                 out.witnesses.push(skeleton_witness(
                     WitnessAttachment::SlotWrites { space: values, name: member },
                     "mutation_extension",
@@ -906,9 +906,10 @@ pub(super) fn finish(st: &mut ExtractState) {
         }
     };
     for place in ad.by_match().filter(|e| e.cap == Capture::Flow(FlowCap::Place)) {
-        let value = ad.in_match(place.match_id, Capture::Flow(FlowCap::Source)).map(Event::span);
+        let value = ad.in_match(place.match_id, Capture::Flow(FlowCap::Source)).map(|v| WrittenValue::Of(WitnessAttachment::Expr(v.span())));
         let tail = ad.in_match(place.match_id, Capture::Flow(FlowCap::Remove)).map(|_| WriteKey::Remove).into_iter().collect();
-        part(&st.minted, out, place, tail, written_at(ad, place).0, value, value.is_some());
+        let flows = value.is_some();
+        part(&st.minted, out, place, tail, written_at(ad, place).0, value, flows);
         if !ad.on_ixs(place).any(|i| st.minted[i].projects.is_some()) {
             continue;
         }
@@ -963,17 +964,21 @@ pub(super) fn finish(st: &mut ExtractState) {
             .into_iter()
             .find_map(|(k, key)| ad.in_match(mid, Capture::Edit(k)).map(|c| (vec![key], c.end))));
         let Some((tail, lands)) = found else { continue };
-        let value = ad.in_match(mid, Capture::Edit(EditCap::Value)).map(|v| v.span());
+        let one = ad.in_match(mid, Capture::Edit(EditCap::Value)).map(|v| (v.end, WrittenValue::Of(WitnessAttachment::Expr(v.span()))));
+        let value = one.or_else(|| {
+            let list = ad.in_match(mid, Capture::Edit(EditCap::Values))?;
+            Some((list.end, WrittenValue::ValuesOf(WitnessAttachment::Expr(list.span()))))
+        });
         // An edit that adds says what it adds.
         if value.is_none() && matches!(tail.as_slice(), [WriteKey::Append | WriteKey::Prepend | WriteKey::Extend | WriteKey::Merge | WriteKey::Default(_)]) {
             continue;
         }
         // Each value lands where it is read, so two appended by one call
         // stand in order.
-        let lands = value.map_or(lands, |v| v.end);
+        let lands = value.as_ref().map_or(lands, |(end, _)| *end);
         // A removal stores nothing to replace with.
         let replaces = !WriteKey::removes(&tail);
-        part(&st.minted, out, list, tail, lands, value, replaces);
+        part(&st.minted, out, list, tail, lands, value.map(|(_, v)| v), replaces);
     }
     for init in ad.by_match().filter(|e| e.cap == Capture::Flow(FlowCap::Init)) {
         // A write that only fills an empty member.

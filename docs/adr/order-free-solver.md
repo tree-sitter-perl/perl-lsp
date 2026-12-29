@@ -5,13 +5,29 @@ subs, a slot written from its own read) has to be answered without the
 answer depending on which question was asked first. Asking order showed up
 as different answers for the same file in a shared and an unshared dump.
 The solver (`src/solver/`, a layer of its own below the model) computes the **least fixed point** of
-the group's equations by **synchronous rounds**. Within a round every cell
-reads only the values the previous round committed, so the order a round
-evaluates its cells in cannot change what it commits. The Lean development
-(formalisms, `Full.lean`; checklist in
+the group's equations, one cell of one equation at a time, each step adding
+what the cell's equation says of the values as they stand. Every operation is
+monotone and the join takes its members in any order, so whatever order the
+steps come in, as long as none is left out, they end at the same answer. The
+Lean development (formalisms, `Full.lean`; checklist in
 `design/term-algebra/lean/PORT-CHECKLIST.md`) proves this for every operation
-here. The solver's tests check it: a shuffled one-cell-at-a-time schedule
-(`SolveConfig::chaos`) must give the same answers.
+here. The solver's tests check it: a shuffled schedule (`SolveConfig::chaos`)
+must give the same answers.
+
+One case is outside the proof: the join is a least upper bound only up to the
+union's cap. Past four classes it answers "anything", and the classes it met
+are forgotten, so a later round that brings their common parent comes too
+late (`TODO(cap-forgets-classes)` at `graph::Turns`; Lean: `cut_order_wrong`
+in `InnerLoops.lean`).
+
+The order decides the cost. A round takes the cells that wait **in the order
+values flow** (`graph::Turns`): each after what it reads, the way back round
+a loop last. All that a loop's body writes then goes round together, and the
+rounds are as many as the loops are deep, not as the body is long. Where each
+round reads only what the round before it left, a value moves one step a
+round and each key of a hash makes the trip on its own, so a loop of N writes
+to N keys costs N². ExtUtils::ParseXS's `process_file` (one loop of over 600
+lines over `$self`) takes 8 rounds in order and 336 that way.
 
 ## The lattice
 
@@ -183,12 +199,44 @@ through named keys, a join of two steps of one value and a read down a path.
 `Places.lean` for the slots of lists cut alike; `Lengths.lean` for several
 lengths, whose lengths and places are proved and whose join is only tested.
 
+## A hash of the solver is a tree too
+
+The solver's own hash (`Arm::Hash`) keeps its keys in the same tree
+(`graph::Keys`). A loop of N lines that each write a key of their own joins N
+hashes a key apart, every round, so whatever goes over a hash whole is N
+squared. The lists a write leaves alone are the same lists, and each step does
+them once:
+
+- **A join** meets two trees list by list (`KeyedList::met`). Lists that are
+  one list, or that met before, are not gone into (`KeptLists`).
+- **A round, the settle and the minimise** go over the lists no earlier one
+  told them of (`KeyedList::each_untold`, `ListTable`): the minimised graph has
+  a node for each list, so its classes, its recursions and what waits on what
+  are counted by the lists.
+- **Lowering and readback** keep an answer for each list
+  (`LowerMemo::keys`, `Reader::keys`). Inside a recursion a list that leads
+  back into it reads by where it stands, so those are read each time.
+- **A charge** counts equal lists once, over all the values it is for
+  (`held_size`): by what they hold, not by which are one allocation, which
+  goes by what was asked before.
+
+`Keys` has no push and no sort, so a hash cannot be built up flat. What still
+goes over every key is listed with its reason
+(`layering_tests::a_walk_over_every_key_of_a_solver_hash_says_why`), and
+`stress/shapes` holds the loop, the recursive sub and the recursive method to
+work that grows with their lines (`LoopedKeys`, `PassedKeys`, `MethodKeys`).
+
+`KeptLists` keeps the lists it has met for as long as the store stands, so
+that an address names one list.
+
 ## Joins held as one member
 
 `$x = $x->m if ...` on N lines is N joins, each of the one before and a
 value more. Spelled out as leaves they list N squared members, and every
 round reads them. `Core::seal` therefore holds more than `MOST_SPELLED`
 members as one `Op::Part`, and a join that takes the join in takes its part.
+A part of many members is itself cut into parts, by what the members are and
+not by where they stand, so joins a member apart share all but a few.
 
 - **A part is not cut.** `K1..K5` alone is anything (more than four kinds),
   but beside `Base`, over `K1` and `K2`, it is `Base|K3|K4|K5`. The join the

@@ -26,8 +26,10 @@ fn raw_effects(fa: &FileAnalysis, att: &WitnessAttachment) -> ReducedValue {
         index: crate::model::witnesses::IndexReads::new(None),
         package_parents: &fa.packages,
         rails: &fa.plugin.rails,
+        containers: &[],
         plugin_code: crate::model::file_analysis::PluginCode::NONE,
         stands_in: None,
+        equations: None,
         lattice: crate::model::conventions::lattice_for(&fa.language),
         member_spaces: crate::model::conventions::member_spaces_for(&fa.language),
         iteration: &crate::model::conventions::conventions_of(&fa.language).iteration,
@@ -43,7 +45,7 @@ fn a_local_die_helper_narrows_past_its_call() {
         "sub fatal { my ($m) = @_; die $m }\nsub f {\nmy ($c) = @_;\nmy $x = $c ? Foo->new : undef;\nfatal('no') unless defined $x;\nreturn $x;\n}\n",
     );
     assert_eq!(ends_of(&fa, "fatal"), Ends::UNWINDS);
-    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(5, 0)), Some(InferredType::ClassName("Foo".into())));
+    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(5, 0)), Some(InferredType::ClassName(ObjectOf::exactly("Foo"))));
 }
 
 /// A sub of the file named like a dying builtin but that comes back is no
@@ -54,7 +56,7 @@ fn a_local_croak_that_returns_narrows_nothing() {
         "sub croak { warn @_ }\nsub f {\nmy ($c) = @_;\nmy $x = $c ? Foo->new : undef;\ncroak('no') unless defined $x;\nreturn $x;\n}\n",
     );
     assert!(ends_of(&fa, "croak").contains(Ends::COMPLETES));
-    let foo = InferredType::ClassName("Foo".into());
+    let foo = InferredType::ClassName(ObjectOf::exactly("Foo"));
     assert_eq!(fa.inferred_type_via_bag("$x", Point::new(5, 0)), Some(InferredType::Optional(Box::new(foo))));
 }
 
@@ -157,7 +159,7 @@ fn a_sub_another_file_defines_ends_as_that_file_says() {
     let provider = |body: &str| format!("package Util;\nuse Exporter 'import';\nour @EXPORT = ('fatal');\nsub fatal {{ {body} }}\n1;\n");
     let consumer = "package C;\nuse Util;\nsub f {\nmy ($c) = @_;\nmy $x = $c ? Foo->new : undef;\nfatal('no') unless defined $x;\nreturn $x;\n}\n";
     let fa = build_fa(consumer);
-    let foo = InferredType::ClassName("Foo".into());
+    let foo = InferredType::ClassName(ObjectOf::exactly("Foo"));
     let optional = Some(InferredType::Optional(Box::new(foo.clone())));
     let idx = ModuleIndex::new_for_test();
     let path = std::path::PathBuf::from("/tmp/Util.pm");
@@ -188,14 +190,14 @@ fn a_method_that_dies_narrows_past_its_call() {
     let fa = build_fa(
         "package P;\nsub fail { die $_[1] }\nsub f {\nmy ($self, $c) = @_;\nmy $x = $c ? Foo->new : undef;\n$self->fail('no') unless defined $x;\nreturn $x;\n}\n1;\n",
     );
-    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(6, 0)), Some(InferredType::ClassName("Foo".into())));
+    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(6, 0)), Some(InferredType::ClassName(ObjectOf::exactly("Foo"))));
 }
 
 /// The receiver may be any subclass of its class: an override that comes
 /// back keeps the arm, as does a receiver whose class nothing says.
 #[test]
 fn an_override_that_returns_or_an_untyped_receiver_keeps_the_arm() {
-    let foo = InferredType::ClassName("Foo".into());
+    let foo = InferredType::ClassName(ObjectOf::exactly("Foo"));
     let optional = Some(InferredType::Optional(Box::new(foo)));
     let fa = build_fa(
         "package P;\nsub fail { die $_[1] }\nsub f {\nmy ($self, $c) = @_;\nmy $x = $c ? Foo->new : undef;\n$self->fail('no') unless defined $x;\nreturn $x;\n}\npackage Q;\nuse parent -norequire, 'P';\nsub fail { warn $_[1] }\n1;\n",
@@ -216,7 +218,7 @@ fn a_method_another_file_defines_ends_as_that_file_says() {
     use std::sync::Arc;
     let consumer = "package C;\nuse parent 'Base';\nsub f {\nmy ($self, $c) = @_;\nmy $x = $c ? Foo->new : undef;\n$self->fail('no') unless defined $x;\nreturn $x;\n}\n1;\n";
     let fa = build_fa(consumer);
-    let foo = InferredType::ClassName("Foo".into());
+    let foo = InferredType::ClassName(ObjectOf::exactly("Foo"));
     let optional = Some(InferredType::Optional(Box::new(foo.clone())));
     let idx = ModuleIndex::new_for_test();
     let at = |idx: &ModuleIndex| fa.inferred_type_via_bag_ctx("$x", crate::model::witnesses::ReadPoint::position(Point::new(6, 0)), Some(idx));
@@ -242,7 +244,7 @@ fn a_used_modules_sub_decides_the_gate_not_its_files_other_packages() {
         "/tmp/Util.pm".into(),
         Arc::new(build_fa("package Util;\nuse Exporter 'import';\nour @EXPORT = ('fatal');\nsub fatal { die @_ }\npackage Util::Soft;\nsub fatal { warn @_ }\n1;\n")),
     );
-    assert_eq!(fa.inferred_type_via_bag_ctx("$x", crate::model::witnesses::ReadPoint::position(Point::new(6, 0)), Some(&idx)), Some(InferredType::ClassName("Foo".into())));
+    assert_eq!(fa.inferred_type_via_bag_ctx("$x", crate::model::witnesses::ReadPoint::position(Point::new(6, 0)), Some(&idx)), Some(InferredType::ClassName(ObjectOf::exactly("Foo"))));
 }
 
 /// A `die` whose message comes from a call that may or may not come back

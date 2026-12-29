@@ -397,10 +397,10 @@ fn upward(node: Node) -> impl Iterator<Item = Node> {
 /// Character-aware on purpose: Perl under `use utf8` allows Unicode
 /// word characters in identifiers (e.g. `Acmé::Util`), so we can't
 /// walk bytes — a UTF-8 continuation byte would stop the walkback
-/// early. TODO: ideally lean on the tree-sitter parser here — the
-/// cursor's enclosing node already knows what's a qualified-name
-/// token. For now the text walkback covers the common case and
-/// degrades gracefully when the tree is mid-edit (ERROR nodes).
+/// early.
+/// TODO(cursor-path-from-tree): the cursor's enclosing node already knows
+/// what is a qualified name. Rule: ask it, and walk the text only inside an
+/// ERROR node.
 fn extract_package_from_prefix(prefix: &str) -> String {
     let end_byte = prefix.len();
     let mut start_byte = end_byte;

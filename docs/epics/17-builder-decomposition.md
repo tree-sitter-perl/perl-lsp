@@ -1,7 +1,7 @@
 # Epic 17 — Builder decomposition: parts that name one concern
 
-> **Status:** not started (audited 2026-11-19: no `exporters.rs` or
-> `constraints.rs`; `fold.rs` is still the largest part). Tech debt, behavior-frozen throughout — no
+> **Status:** not started (audited 2026-12-27: no `exporters.rs` or
+> `constraints.rs`). Tech debt, behavior-frozen throughout — no
 > phase here may change a single answer.
 > **Design owner-doc:** none, and it does not need one. CLAUDE.md
 > already states the rule this epic applies: *"Oversized modules are
@@ -26,28 +26,30 @@ vocabulary for long enough that 12 of Moose's registered types typed as
 nonexistent classes. Nobody looking at "frameworks" had reason to think
 a type table lived there.
 
-## Current shape (measure again before starting — these move)
+## Current shape (2026-12-27; measure again before starting — these move)
 
 ```
-2161  fold.rs
-1722  visit_calls.rs
-1715  visit_use.rs
-1661  visit_decl.rs
-1373  pattern_dispatch.rs
-1310  frameworks.rs
-1039  pipeline.rs
- 954  emit.rs
+2490  narrowing.rs
+2362  extract.rs
+2233  visit_decl.rs
+2088  emit.rs
+1793  visit_use.rs
+1682  visit_calls.rs
+1488  pipeline.rs
+1335  frameworks.rs
+1191  pattern_dispatch.rs
+1088  aliases.rs
 ```
 
 `frameworks.rs`, 31 functions, at least four concerns:
 
 | lines | concern |
 | --- | --- |
-| 16–217 | class-relationship verbs (`requires`, `extends`, `load_components`) + the accessor-witness plumbing |
-| 218–649 | `visit_has_call` — **432 lines in one function**, the Moo/Moose/Mojo attribute synthesis |
-| 650–900 | option/value-shape extraction helpers, and the constraint parameter walk |
-| 919–1220 | Sub::Exporter modeling — 9 functions, zero entanglement with anything above |
-| 1221–end | the isa/constraint fold and its re-parse path |
+| 16–264 | class-relationship verbs (`requires`, `extends`, `load_components`) + the accessor-witness plumbing |
+| 265–717 | `visit_has_call` — **about 450 lines in one function**, the Moo/Moose/Mojo attribute synthesis |
+| 718–917 | option/value-shape extraction helpers |
+| 918–1165 | Sub::Exporter modeling — 9 functions, zero entanglement with anything above |
+| 1166–end | the isa/constraint fold and its re-parse path |
 
 ## Phase breakdown
 
@@ -64,11 +66,9 @@ exporter modeling arrived while someone had that file open.
 
 ### Phase B — `constraints.rs`
 
-The isa/constraint machinery: `isa_type_of`, `isa_type_of_string`,
-`fold_constraint_tree`, `walk_constraint_params`,
-`constraint_param_nodes`, `constraint_param_for`,
-`extract_constraint_params`, `find_constraint_call`,
-`bare_identifier_text`.
+The isa/constraint machinery: `isa_type_of`, `isa_spelled`,
+`isa_type_of_string`, `fold_constraint`, `owned_constraint_name`,
+`constraint_param_nodes`, `constraint_call`, `bare_identifier_text`.
 
 **This part earns its name by what it will NOT contain.** The gate that
 is scheduled to leave — `type_constraint_names()`, the `Builder` field,
@@ -81,7 +81,7 @@ visibly not part of it.
 
 ### Phase C — `visit_has_call` is not one function
 
-432 lines with a `match mode` spanning most of it. Split by what the
+About 450 lines with a `match mode` spanning most of it. Split by what the
 arms actually do — attribute-name extraction, the isa projection, the
 per-flavor accessor synthesis, the constructor-key emission — not by
 cutting it at a line count. This is the phase most likely to surface a
@@ -91,15 +91,11 @@ rather than being forced.
 
 ### Phase D — the rest, only where a name is available
 
-`fold.rs` at 2161 lines is the largest part, and the candidates are
-visible (`bag_query_*` is a query surface; the chain-typing pass is a
-concern; `emit_*_witnesses` are re-emittable fold passes). Do **not**
-split it just because it is biggest — split it where a part can be
+`narrowing.rs` and `extract.rs` are the largest parts. Do **not**
+split a part just because it is biggest — split it where a piece can be
 named for a concern, and stop where it cannot. A part called
-`fold_misc.rs` is worse than a long file.
-
-Same test for `visit_calls.rs` / `visit_use.rs` / `visit_decl.rs`:
-propose a name first; if the name is a list, the split is wrong.
+`extract_misc.rs` is worse than a long file. For each, and for
+`visit_calls.rs` / `visit_use.rs` / `visit_decl.rs` / `emit.rs`: propose a name first; if the name is a list, the split is wrong.
 
 ## Non-goals
 
@@ -129,7 +125,7 @@ The one live risk: a "shared-looking" helper lifted into a new part and
 later reached for by pack code because its name reads generic.
 `src/layering_tests.rs` enforces the layer DAG and the model's
 Point-only tree-sitter surface, so a cross-layer reach fails
-`cargo test` — but nothing catches a Perl *semantic* wearing a general
+`cargo nextest run` — but nothing catches a Perl *semantic* wearing a general
 name. Keep the parts named for Perl concerns.
 
 ## Scaling beat
@@ -154,7 +150,7 @@ rather than assume.**
 The bar is higher than a normal epic's, because "pure move" is a claim
 and claims get checked:
 
-- `cargo test` and `cargo test --features cpp`, unchanged counts.
+- `cargo nextest run` and `cargo nextest run --features cpp,php,python`, unchanged counts.
 - gold 0 FAIL / 0 XPASS built `--features cpp`, `lang-skip 0`.
 - `./e2e/run.sh`.
 - **Substrate audit at EXACT parity, per code, every phase.** Not

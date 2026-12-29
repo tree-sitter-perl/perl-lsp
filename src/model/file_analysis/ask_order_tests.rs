@@ -25,8 +25,9 @@ fn reads_from_either_end(src: &str, text: &str, answer: Option<InferredType>) {
     }
 }
 
+/// An object of exactly `class`.
 fn an(class: &str) -> InferredType {
-    InferredType::ClassName(class.into())
+    InferredType::ClassName(ObjectOf::exactly(class))
 }
 
 fn at(src: &str, needle: &str) -> Point {
@@ -68,7 +69,7 @@ sub parse_option {
 }
 1;
 "#;
-    assert_eq!(shown(src, "$o", "$o->{style} = $1"), "{ style: Hopefully<'X'|…>, … }");
+    assert_eq!(shown(src, "$o", "$o->{style} = $1"), "{ style?: 'X'|…, … }");
 }
 
 /// A loop entered with a value nothing types still has an entry, so what the
@@ -90,7 +91,7 @@ sub f {
 }
 1;
 "#;
-    assert_eq!(shown(src, "%opts", "template_mode}) ."), "{ template_mode: Hopefully<unknown>, … }|…");
+    assert_eq!(shown(src, "%opts", "template_mode}) ."), "{ template_mode?: unknown, … }|…");
 }
 
 /// A call handed an object and one of its parts may write either. What it
@@ -132,8 +133,8 @@ sub _resolv {
 }
 1;
 "#;
-    assert_eq!(shown(src, "$ip", "$ip;"), "{ host: Hopefully<String|{ host: Hopefully<$name>, … }|…>, … }");
-    assert_eq!(returned(src, "_resolv"), "{ host: Hopefully<String|…>, … }");
+    assert_eq!(shown(src, "$ip", "$ip;"), "{ host?: String|{ host?: $name, … }|…, … }");
+    assert_eq!(returned(src, "_resolv"), "{ host?: String|…, … }");
 }
 
 /// `local $h->{k} = V` runs `V` before it stores, as `$h->{k} = V` does. Read
@@ -275,8 +276,8 @@ sub f2 {
 }
 1;
 "#;
-    assert_eq!(returned(src, "f1"), "ArrayRef[μT1. { k: Hopefully<ArrayRef[T1]|…>, … }|…]");
-    assert_eq!(shown(src, "%h", "1;"), "{ k: Hopefully<μT1. ArrayRef[{ k: Hopefully<T1>, … }|…]|…>, … }");
+    assert_eq!(returned(src, "f1"), "ArrayRef[μT1. { k?: ArrayRef[T1]|…, … }|…]");
+    assert_eq!(shown(src, "%h", "1;"), "{ k?: μT1. ArrayRef[{ k?: T1, … }|…]|…, … }");
 }
 
 /// `$x = f0($c)` asks for one value of the list `f1` gives: how many it
@@ -426,7 +427,7 @@ sub _log_10 {
 }
 1;
 "#;
-    reads_from_either_end(src, "$class->new()", Some(an("main")));
+    reads_from_either_end(src, "$class->new()", Some(InferredType::ClassName("main".into())));
     // nothing says what `badd` gives, which is not that it gives nothing
     reads_from_either_end(src, "$l_10->badd($l_2)", None);
     reads_from_either_end(src, "$l_10->copy()", None);
@@ -573,9 +574,8 @@ fn bodies_that_share_the_writes_of_a_variable_read_all_of_them() {
 /// by itself left the read naming the one more alone.
 #[test]
 fn more_kinds_than_the_cap_are_too_many_to_name() {
-    let classes: String = ["Dog", "Cow", "Pig", "Hen", "Cat"].map(|c| format!("package {c}; sub new {{ return bless {{}}, shift }}\n")).concat();
-    let kinds = ["Dog->new", "Cow->new", "Pig->new", "Hen->new", "Cat->new", "'a'"];
-    assert_eq!(read_past_all_writes(&format!("{classes}package main;\n"), 33, &kinds, false).0, "unknown");
+    let kinds = ["Dog->new", "qr/a/", "sub { 1 }", "[]", "{}", "'a'"];
+    assert_eq!(read_past_all_writes("package Dog; sub new { return bless {}, shift }\npackage main;\n", 33, &kinds, false).0, "unknown");
 }
 
 /// Perl evaluates what a store writes before it stores: code in there reads
@@ -688,7 +688,7 @@ fn a_slot_with_many_writes_leaves_out_a_key_only_read() {
     let start = at(src, "$self->{c}{b}) {");
     let end = Point::new(start.row, start.column + "$self->{c}".len());
     let read = fa.expr_type_at_span(Span { start, end }, None).map(|t| fa.render_type(&t));
-    assert_eq!(read.as_deref(), Some("{ a: Hopefully<unknown>, b: Hopefully<unknown>, … }|…"));
+    assert_eq!(read.as_deref(), Some("{ a?: unknown, b?: unknown, … }|…"));
 }
 
 /// A hash stored in one slot of itself, whose other keys nobody names: the
@@ -708,13 +708,13 @@ fn a_slot_typed_inside_the_hash_it_holds_is_that_hash() {
 }
 1;
 ";
-    assert_eq!(returned(src, "f"), "{ k: Hopefully<f()>, … }|…");
+    assert_eq!(returned(src, "f"), "{ k?: f(), … }|…");
 }
 
 /// Sub classes of one parent, each written to the key on a path of its own
-/// beside a recursive call, and the parent last: more kinds than a type
-/// names, until the parent covers them. The lines the writes stand on say how
-/// the set of them parts, and on these the parent is not with the five.
+/// beside a recursive call, and the parent last: the slot holds each, none
+/// standing for another. The lines the writes stand on say how the set of
+/// them parts, and on these the parent is not with the five.
 #[test]
 fn the_right_sides_of_a_slot_are_widened_as_one_join() {
     let write = |i: usize, class: &str| format!("    $h->{{k}} = ($n > 9 ? {class}->new : pick($n - 1)) if $n == {i};\n");
@@ -722,7 +722,7 @@ fn the_right_sides_of_a_slot_are_widened_as_one_join() {
     let writes: String = (1..=5).map(|i| write(i, &format!("A{i}"))).chain([write(6, "Base")]).collect();
     let lines = "\n".repeat(9);
     let src = format!("package Base; sub new {{ return bless {{}}, shift }}\n{subs}package Lean;{lines}\nsub pick {{\n    my ($n) = @_;\n    my $h = {{}};\n{writes}    return $h->{{k}};\n}}\n1;\n");
-    assert_eq!(returned(&src, "pick"), "Hopefully<Maybe<Base>>");
+    assert_eq!(returned(&src, "pick"), "Hopefully<Maybe<A1|A2|A3|A4|A5|Base>>");
 }
 
 /// The call the key is written from may leave the key unwritten.
@@ -796,4 +796,44 @@ fn a_hash_lists_its_keys_in_one_order_however_it_was_filled() {
     };
     assert_eq!(keys("my %f = ('2' => 1, '1.4' => 'a');\n1;\n"), ["2", "1.4"]);
     assert_eq!(keys("my %f = ('2' => 1); $f{'1.4'} = 'a';\n1;\n"), ["2", "1.4"]);
+}
+
+/// Which object a write lands on does not wait on how long a list the object
+/// holds is: a test of that list stands between the two, and the list is
+/// filled by the write. From Pod::Simple::PullParser.
+#[test]
+fn an_object_is_known_past_a_test_of_a_list_it_holds() {
+    let src = r#"package P;
+{ @ISA = ('Q') }
+sub filter { ($self) = @_; $self->new }
+sub new { $class = shift->SUPER::new->{tokens} ||= [] }
+sub get_token { my $self = shift; (@{$self->{tokens}} ? $self->{tokens}[1] : undef) }
+1;
+"#;
+    reads_from_either_end(src, "shift->SUPER::new->{tokens}", Some(InferredType::Open(Box::new(InferredType::ArrayRef))));
+}
+
+/// A `splice` met while the loop round it is solved adds what one met on its
+/// own does: the reference it is given, one value of a list whose others
+/// nothing names.
+#[test]
+fn a_splice_in_a_loop_adds_what_it_adds_outside_one() {
+    let src = r#"while ($more) {
+    for my $n (@names) {
+        my $q = $deep ? [@Stack] : 0;
+        splice @Stack, $top, 0, [1];
+    }
+}
+"#;
+    reads_from_either_end(src, "[@Stack]", Some(InferredType::ArrayRef));
+}
+
+#[test]
+fn a_spliced_in_reference_is_one_value() {
+    let src = r#"my @list = ('a');
+splice @list, 1, 0, [1];
+my $put = $list[1];
+my $all = 0;
+"#;
+    assert_eq!(shown(src, "$put", "my $all"), "Hopefully<Sequence<Numeric>>");
 }

@@ -696,6 +696,32 @@ fn a_join_nothing_reads_may_lag_when_its_system_settles() {
     assert_eq!(shown(&mut s, chain), hope(&format!(r#"{{"Union":[{foo},{any},{pushed_on_none},{pushed_on_two}]}}"#)));
 }
 
+/// `while (..) { $h->{k0} = Foo; $h->{k1} = Foo; ... }`: each write is over
+/// the one before it, and the first over the last. Every key the body writes
+/// goes round with the others: one round lays them, one takes them round to
+/// the first write, and one finds nothing new, however many there are.
+#[test]
+fn a_loop_takes_every_key_it_writes_round_at_once() {
+    let settled = |writes: usize| {
+        let mut s = Store::new(&super::graph::NoRules);
+        let (foo, empty) = (s.class("Foo"), s.lit_hash(0, vec![], None));
+        let start = s.next_node();
+        let head = s.hole();
+        let last = (0..writes).fold(head, |h, i| s.extend(h, vec![Step::W(Hop::Hash(format!("k{i:02}")))], foo));
+        let all = s.join(&[empty, last]);
+        s.fill_hole(head, all);
+        s.seal(start);
+        let rounds = s.settle();
+        (rounds, shown(&mut s, head))
+    };
+    let held = |writes: usize| {
+        let keys: Vec<String> = (0..writes).map(|i| format!(r#"["k{i:02}",{{"Hopefully":{{"ClassName":"Foo"}}}}]"#)).collect();
+        format!(r#"{{"HashWithKeys":{{"form":0,"keys":{{"Def":[{}]}},"rest":null}}}}"#, keys.join(","))
+    };
+    assert_eq!(settled(4), (3, held(4)));
+    assert_eq!(settled(64), (3, held(64)));
+}
+
 /// How many of `seeds` systems move after they settled, and the first few.
 fn systems_that_move(rules: LangRules, seeds: std::ops::Range<u64>) -> Vec<u64> {
     seeds.filter(|&seed| std::panic::catch_unwind(|| solve_a_random_system(rules, seed)).is_err()).collect()
@@ -706,7 +732,7 @@ fn systems_that_move(rules: LangRules, seeds: std::ops::Range<u64>) -> Vec<u64> 
 /// so it hears of every key that map gains.
 #[test]
 fn a_read_of_one_key_beside_a_reference_hears_of_the_others() {
-    let rules = LangRules { bool_into_numeric: false, list_into_map: true, class_name_is_class: false, string_into_letters: true };
+    let rules = LangRules { bool_into_numeric: false, list_into_map: true, string_into_letters: true };
     let mut s = Store::with_config(SolveConfig { rules, ..SolveConfig::new(&super::graph::NoRules) });
     let (any_hash, string, undef) = (s.atom("HashRef"), s.atom("String"), s.atom("Undef"));
     let start = s.next_node();
@@ -736,7 +762,7 @@ fn fuzz_a_solved_system_stays_as_it_settled() {
 
 #[test]
 fn fuzz_a_solved_system_stays_as_it_settled_where_a_list_is_a_map() {
-    let bad = systems_that_move(LangRules { bool_into_numeric: false, list_into_map: true, class_name_is_class: false, string_into_letters: true }, 0..150_000);
+    let bad = systems_that_move(LangRules { bool_into_numeric: false, list_into_map: true, string_into_letters: true }, 0..150_000);
     assert!(bad.is_empty(), "{} systems, first {:?}", bad.len(), &bad[..bad.len().min(20)]);
 }
 

@@ -11,7 +11,7 @@ const E1: (&str, &str) = ("/p/lib/E1.pm", "package E1;\nuse Exporter 'import';\n
 const E2: (&str, &str) = ("/p/lib/E2.pm", "package E2;\nuse Exporter 'import';\nour @EXPORT = ('foo');\nsub foo { return 'a' }\n1;\n");
 
 /// The type of `$x` at the end of the first of `files`.
-fn x_in(files: &[(&str, &str)]) -> Option<InferredType> {
+pub(super) fn x_in(files: &[(&str, &str)]) -> Option<InferredType> {
     let index = ModuleIndex::new_for_test();
     let read = |(path, source): &(&str, &str)| {
         let mut analysis = parse(source);

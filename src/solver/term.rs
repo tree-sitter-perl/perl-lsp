@@ -1,6 +1,6 @@
 //! TERM per lab/IR.md, over closed values held in a [`Store`].
 
-use super::graph::{Guard, Step, Store, N};
+use super::graph::{Guard, On, Step, Store, N};
 use std::collections::BTreeSet;
 use super::HashMap;
 use std::rc::Rc;
@@ -16,6 +16,8 @@ pub enum Term {
     Join(Vec<T>),
     Hash { form: u8, keys: Vec<(String, T)>, rest: Option<(T, T)> },
     Seq { form: u8, slots: Vec<T>, rest: u32 },
+    /// An object of the class `On` says, holding the term.
+    Object(On, T),
     Read(T, Vec<Step>),
     Extend(T, Vec<Step>, T),
     /// `then` where the guard may hold on `subject`, else bottom.
@@ -39,7 +41,7 @@ impl Drop for Term {
                 }
             }
             Term::Seq { slots, .. } => kids = std::mem::take(slots),
-            Term::Read(b, _) => kids.push(std::mem::replace(b, leaf())),
+            Term::Read(b, _) | Term::Object(_, b) => kids.push(std::mem::replace(b, leaf())),
             Term::Extend(b, _, v) | Term::When(b, _, v) => {
                 kids.push(std::mem::replace(b, leaf()));
                 kids.push(std::mem::replace(v, leaf()));
@@ -114,7 +116,7 @@ impl Fv {
                     s.extend(self.of(c).iter());
                 }
             }
-            Term::Read(b, _) => s.extend(self.of(b).iter()),
+            Term::Read(b, _) | Term::Object(_, b) => s.extend(self.of(b).iter()),
             Term::Extend(b, _, v) | Term::When(b, _, v) => {
                 s.extend(self.of(b).iter());
                 s.extend(self.of(v).iter());
@@ -152,6 +154,7 @@ pub fn subst(t: &T, map: &HashMap<u32, T>, fv: &mut Fv, count: &mut u64) -> T {
             }),
             Term::Seq { form, slots, rest } => Rc::new(Term::Seq { form: *form, slots: slots.iter().map(|c| g(c, fv, memo)).collect(), rest: *rest }),
             Term::Read(b, p) => Rc::new(Term::Read(g(b, fv, memo), p.clone())),
+            Term::Object(on, b) => Rc::new(Term::Object(on.clone(), g(b, fv, memo))),
             Term::Extend(b, p, v) => Rc::new(Term::Extend(g(b, fv, memo), p.clone(), g(v, fv, memo))),
             Term::When(s, gd, v) => Rc::new(Term::When(g(s, fv, memo), gd.clone(), g(v, fv, memo))),
         };
@@ -198,6 +201,10 @@ pub fn build_in(t: &T, bound: &[(u32, N)], store: &mut Store, fv: &mut Fv) -> N 
             Term::Read(b, p) => {
                 let b = go(b, env, store, fv, memo);
                 store.read(b, p)
+            }
+            Term::Object(on, inside) => {
+                let inside = slot(go(inside, env, store, fv, memo));
+                store.lit_object(on.clone(), inside)
             }
             Term::Extend(b, p, v) => {
                 let b = go(b, env, store, fv, memo);

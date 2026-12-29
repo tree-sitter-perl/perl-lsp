@@ -214,12 +214,19 @@ fn moose_has_options() {
 // body says so only on paths it can type: its `->BUILDALL` arm calls a
 // method Moo generates at runtime, so without this every Moo-built value is
 // open (`Shop::Item|…`), and an open value never warns that it may be undef.
+// Moose::Object's hands the work to `new_object`, one of whose two ways out
+// is a metaclass and the other untyped. Mouse's body types on its own.
 fn overrides() {
     [
         #{
             target: #{ Method: #{ class: "Moo::Object", name: "new" } },
             returns: "$_[0]",
             reason: "Moo's constructor returns the object it builds; its BUILDALL path calls a method generated at runtime",
+        },
+        #{
+            target: #{ Method: #{ class: "Moose::Object", name: "new" } },
+            returns: "$_[0]",
+            reason: "Moose's constructor returns the object its class's metaclass builds",
         },
     ]
 }

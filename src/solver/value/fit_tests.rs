@@ -24,10 +24,6 @@ impl TypeOrder for Farm {
     fn ancestry_closed(&self, class: &str) -> bool {
         class != "Stray"
     }
-    fn withholds(&self) -> bool {
-        false
-    }
-    fn note_early_cut(&self) {}
 }
 
 fn class(c: &str) -> T {

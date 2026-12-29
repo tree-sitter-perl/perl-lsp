@@ -1,6 +1,6 @@
 # Epic 15 — Query paths at scale: the Tier 1 residual
 
-> **Status:** open (audited 2026-11-19; the board below still dates from
+> **Status:** open (audited 2026-12-27; the board below still dates from
 > 2026-08-17). **High priority by impact** — with
 > Epic 14 it is one of the two places the product is unusable rather
 > than incomplete, and it is the one that bounds the stated target
@@ -103,7 +103,7 @@ FHEM shape, with the arithmetic:
    providing `package main` is what FHEM is — so narrowing it would be
    wrong. The fix is at the sweep level, not the relation level.
 2. **This interlocks hard with Epic 1**, which converts the remaining
-   consumers (30 non-test `get_cached` sites on 2026-11-12) from the
+   consumers (22 non-test `.get_cached(` sites on 2026-12-27) from the
    single winner to the candidate set. If Epic 1 lands first,
    this phase's arithmetic gets worse before it gets better and its
    value goes up correspondingly. Coordinate: Epic 1's PR reports the
@@ -174,8 +174,8 @@ reason, but do not leave them unlabelled:
 
 - `query_rec` 512-depth cap — retired: the query's work and bytes budgets bound a chase.
 - Merge the two index families (Tier 3, structural — likely its own
-  arc, and Epic 11's ADR is asked to note the same debt from the
-  closure side).
+  arc; `docs/adr/program-boundaries.md` holds the closure side of the
+  same debt).
 - The grammar-kind tripwire — LANDED, accepting DECLARED future kinds so
   it cannot eat a forward-compat arm (`parenthesized_expression` was the
   live example until ts-parser-perl 2.0.0 landed it).
@@ -217,7 +217,7 @@ So:
    proven not to hurt the pack side.** The row store, stored
    equations, the eviction/residency discipline,
    and the warm-stub path all serve both. Every phase
-   runs `cargo test --features cpp` and the gold suite with
+   runs `cargo nextest run --features cpp,php,python` and the gold suite with
    `lang-skip 0`.
 3. **Phase C's startup row is settled by one language per process** —
    it existed because pack indexing dominated startup on a *Perl*
@@ -258,7 +258,7 @@ non-negotiable here more than anywhere:
 
 ## Verification gate
 
-`cargo test` (both feature sets) · gold 0 FAIL / 0 XPASS with
+`cargo nextest run` (both feature sets) · gold 0 FAIL / 0 XPASS with
 `lang-skip 0` · `./e2e/run.sh` · substrate audit at exact parity
 (**this epic must not change a single answer** — it changes what they
 cost) · references identical to the commit below for Phase A · the status board in

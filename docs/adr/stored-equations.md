@@ -25,19 +25,13 @@ The row is a `StoredRow`: `System { term, eqs }` (aux names renamed to
 `AUX_BASE + i`), `Nothing` (the file answers nothing whatever is passed), or
 `Decode(Unstorable)` (the system names something only the file's bag can
 read: a lazy write's site, a handed-out frame, a deferred frame, a callee
-of its own, a local read, a filled call; or a union cut too early, below).
+of its own, a local read, a filled call).
 A refusal is counted under
 `stored.refused.*`; `Spent` (a budget cut) is never kept.
 
-A union of more than four kinds is cut to unknown, and a subclass beside its
-parent is no kind of its own. A run without the index cannot tell: `A1`,
-`A2`, `A3`, `A4` and `KidA` are five kinds to it and four to a reader who
-knows `KidA` is an `A1`. The reader's cut is the right one (formalisms
-`Solver/LateOrder.lean`, `cut_late`, `cut_early_wrong`), so a run that cut
-such a union (`TypeOrder::note_early_cut`) leaves no system: its row is
-`Decode(CutEarly)`. No memo may hide the cut: a value store whose order
-withholds classes is kept apart and dropped once it cut, the solve memo keeps
-the fact beside the answer, and a shared list's join is not kept.
+A run without the index cuts a union where a reader would: a join asks
+nothing of how classes stand (`docs/adr/exact-classes.md`), so the kinds it
+counts are the same whatever is indexed.
 
 A reader loads the system under fresh names, binds the frees to its own
 receiver and arguments, and answers it with its own index
@@ -82,6 +76,154 @@ store forgets go with it (`forget_stored_rows`). The derivation fingerprint
 (`schema::derivation_fingerprint`: the derivation sources, the
 answer-steering flags, the query budgets) clears the table when it moves;
 blobs are kept.
+
+### The file reads its own rows
+
+A row stops at the file's own callables, as the digests below do: a call to
+another sub of the file is an `Ask` of that sub's key. Walked in place, each
+row held a copy of every sub it reaches, once more for each argument it left
+open (Math::BigInt 5.40: 14.5M steps for one `new`, 48K so held).
+
+- A query of a callable, in its own file, reads the same row
+  (`ReducerRegistry::own_row`) with the receiver and arguments it passes. One
+  body is walked once for each shape it is asked at, whoever asks.
+- All rows of a file are answered over one bag name (`BagId::Row`: file and
+  content), so an answer one row's reader worked out serves the next.
+- A row says what its own file knows. What another file adds is the reader's.
+- A call that comes back round to a callable still open above it, with other
+  arguments, is asked once with unknown arguments (`answer_round`), and those
+  unknowns are solved by the system that waits for them. That this gives no
+  type too narrow is proved (formalisms `Solver/OtherArgs.lean`,
+  `round_sound`, `joined_sound`); that it does not turn on the order of asking
+  is only tested.
+- A question of a place no call enters (what a slot holds, a parameter's
+  declared type, an alias) is asked without the arguments its asker was called
+  with (`ReducerQuery::leaving_call`). A slot holds what its writers put there,
+  whoever reads it. Carrying them made one slot of Math::BigFloat 245
+  questions.
+  That this changes no answer is proved where no equation of the place reads
+  the arguments (formalisms `Solver/OutOfCall.lean`, `drop_args`). One does:
+  a write in the body of the callable being asked (`$s->{n} = $x`). Those
+  writes are part of the row, joined beside the slot's question on the
+  condition that the object is of the class (`written_as_called`).
+- A member read off an object the row leaves open is held like any other step
+  (`ProjectionStep::waits_for_its_base`); its reader's class answers it.
+- An answer read off a row says what the row was picked by: receiver,
+  arguments, their count and the demand. The memo files it under those.
+- A call the row holds is asked the way one read in place is asked
+  (`dispatch_on_each`), once its receiver and arguments are closed, so it meets
+  the callables open above it. In a system of its own it never came back round
+  to them: a method that calls itself on N lines was walked once for each value
+  it was passed. A call that passes nothing (`$o->f`) is a call all the same
+  (`CallArgs::of_a_call`).
+- One callable has one name in what is open above a question (`as_named`),
+  whether it was asked as the sub or as the member of its class.
+- An answer reads its arguments as `Binders::ARG_SHAPE` where only how many
+  there are and how each is passed bears on it, and as `ARGS` where a value
+  does. A solve shares by the same reads (`memo_by_reads`), so a body that
+  only counts its arguments is walked once for each count.
+- What the front of a list holds is known whatever follows it: `shift`, `$_[0]`
+  and a test of the length read past an open tail. A list asked with every
+  place taken is therefore at least that long, so the surface asks each count a
+  length test tells apart for itself (`edge_systems.rs`, `Shapes::answers`).
+- A system reads the classes in each of its equations once for all of its calls
+  (`engine::Dispatched`). Each call walking them for itself was the square of
+  the calls.
+- A written or guarded value is asked only once its base is closed and keeps it
+  (`OpenAbove::wanted`): a write to a key of a blessed object leaves nothing in
+  its type, and those were most of the 36,000 unknowns of BigFloat's `round`.
+- Every operation closes once what it is given is closed: `answer_row` lists
+  them all, and only a call or a question with an open argument, or a slot with
+  an open write, waits. One that never closes keeps all that reads it open, and
+  each reader solves the lot again: with a `Relay` left waiting, 16 methods that
+  all call each other cost 7.4M steps, and 137K without. A slot's writes are
+  solved as a system of their own, never laid once in order, which is too
+  narrow. That closing an operation early gives the system's own value is
+  proved (formalisms `Solver/Alone.lean`: `alone_least`, `alone_rest`,
+  `one_pass_wrong`, `half_known_wrong`).
+- What the rows being read hold open is one set, brought up to date by what was
+  written since (`rows_hold_now`), and read by every system that closes.
+- A call whose answer waits for another system's name leaves with all that
+  reads it (`Filling::leave_out`), and the system is read whole once a round.
+  That this is the system read afresh, but for extra names that change no
+  value, is proved (formalisms `Solver/Leaving.lean`: `leave_exact`,
+  `leave_both`, `more_same`).
+
+### Calls asked by value
+
+A system is filled one call at a time: a call is dispatched on what its
+receiver is, and its answer becomes the case of that receiver. What it passes
+may still be an unknown of the system. Passed by name, the answer is a term
+over that name, and a circle of methods that hands an argument on brings a
+new name with each way round it. So the work follows the ways through the
+circle, not its methods: eight methods that each call two others took 9.5M
+steps, and each method more nearly doubled it.
+
+So a call goes by name two steps, no further (`STEPS_BY_NAME`): one met in the
+body of a call asked by name, itself met in the body of one asked by name, is
+held back (`registry/by_value.rs`). Once nothing else can be filled, the fill solves the system with the cases in hand, asks each
+held call for the values its arguments have there, files the answers, and
+goes on until no call is asked anything new. An argument the solve gives no
+value waits, then is `never` (`sub f { f($x) }` passes one). Where the system
+can't be solved, its calls all go by name.
+
+- **The order is free.** Each value asked for is at or below the solution's,
+  and the last ones asked are the solution's own, so the answer is the one
+  that walking every way gives (formalisms `Solver/Climb.lean`,
+  `climb_within` and `climb_covers`), whichever calls go by name
+  (`Solver/Mixed.lean`, `mixed_within`). Two exceptions are wider, never
+  narrower: an argument past `MOST_NESTED`, folded by value and not by name,
+  and a call answered by one whose arguments are strictly wider than its own
+  (`taken_in_wide`). An argument with no value yet is asked
+  as `never`, not as unknown: unknown is above the solution and stays in the
+  answer (`guess_wrong`).
+- **A wider argument's answer takes the place of the one before.** Joined, an
+  early half-solved argument would show in the answer wherever a value was cut
+  on the way (`history_wrong`; without a cut joining adds nothing,
+  `climb_harmless`). After
+  `MOST_REPLACED` they are joined, so an argument that goes back and forth
+  still settles, on a wider answer.
+- **The calls a body itself makes go by name.** By name a call is asked once,
+  whatever its argument grows to; by value once for each step. Asked by value
+  alone, Math::BigInt's `objectify` was asked with over 200 half-solved
+  arguments and the file took seven times the steps, and a method with a line
+  `$h->{k} = { a1 => $self->slot($h, 1) }` for each of 32 keys never ended.
+  There are as many such calls as the source has, so they bring no new ways.
+  Which calls these are is read off the call, never counted: with a count of
+  calls over a run, a type would turn on what was asked before it.
+- **Two steps, not one or three.** With one, Math/BigInt.pm took 39M steps for
+  9M: each held call kept what reaches it open, so the file's methods became
+  one system of 41,000 unknowns, where they close as systems of at most
+  10,000. With three, eight methods that hand an argument on took 6.6M steps
+  for 1.1M, and sixteen did not end.
+- **A call that comes back round is held only where nothing takes it in.** A
+  round call already asked, or the call it comes back to, answers it where
+  its arguments take in what this one passes (`QueryState::round_taking_in`):
+  a method that calls itself on a line for each of N keys asks one. Any other
+  would be a round call more, with a name for each argument.
+- **Each solve takes only what is still to be read**: the equations reached
+  from the arguments of the calls not read yet, or whose arguments read
+  something written since (`engine::Changes`). Alone they give what the whole
+  system gives them. Solving the whole each time cost bigint.pm, whose circle
+  is 14,000 unknowns, ten seconds of twenty-five.
+- **A system that reads an equation not of it goes by name**, all of it
+  (`engine::whole_system`): it can't be solved, whatever is asked.
+- **An argument is told `MOST_NESTED` containers deep** (`solver::value::nested`).
+  `Net::Ping->new($host)` calls `new({ host => $host })`, and `sub m { m([$_[0]]) }`
+  wraps once more each call, so by value there is always a new question. Past
+  the depth, a place is the way to it cut at the depth and its last step, and
+  holds what any value at such a place does: a recursive type, wider than
+  what was passed. Everything wider passed gives something wider told
+  (formalisms `Solver/Routed.lean`), which holds only if a type already
+  recursive is told the same way (`exempt_wrong`) and hashes that meet at one
+  place are one hash, a key one of them lacks being perhaps missing. An
+  unknown value just past the depth counts as too deep: what it was cut from
+  may have gone on.
+- **A held call is open to every reader but the fill that holds it**
+  (`engine::Fill`): an answer that reaches one is not closed on it, and is
+  read again when the call has its answer. What waits for a held call is told
+  as open too while the fill asks (`Fill::tells_waiting`); each question
+  walking the open circle again was two thirds of BigFloat's work.
 
 ### The surface keeps the same form
 
@@ -200,5 +342,9 @@ file can ask, a digest of the key's system (`surface::edge_digest`,
 - A reader's solve over a large system costs more than a decode on some
   dependencies (Math::BigFloat); rows that fail to answer at read time
   should be decided when recorded.
+- An answer over a row files its arguments as read, whatever it used of them,
+  so siblings with other arguments work it out again: 56,037 of the 80,083
+  answers a check of Moose stores (2026-12-27), 10 to 30% of its time. Reading
+  only what the row's system names would let them share.
 - Rows are never collected beyond their file being forgotten or the
   derivation fingerprint moving.
