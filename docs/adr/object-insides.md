@@ -121,6 +121,30 @@ A setter is no write that replaces the slot, unlike `$self->{item} = …`: it is
 declared with the attribute, so its calls can be read back beside what the
 object holds.
 
+## A write that does not say what it leaves
+
+```perl
+sub new  { my $c = shift; return bless { @_ }, $c }
+sub fill { my ($s) = @_; $s->{$_} = Hat->new for keys %$s }
+
+Box->new(item => Cart->new)->{item};    # Cart|…
+```
+
+The object may say a finished type only where every write that can reach the
+slot is told of (Lean `MadeOf.lean`). `slot_origins` tells of those that name a
+slot and store a value. Every other one leaves the slot open, as a setter does
+(`WitnessBag::touches`): a computed key, a slice, `delete`, `undef`, the whole
+hash assigned, a loop that writes its own variable over `values %$s`, a write
+through a reference to the slot, and a slot handed to a sub that writes its
+arguments. One that names no slot opens them all. This holds in the
+constructor, in any code of its file, and in the files of the object's other
+classes, which say beside their bag whether they write such a slot
+(`FileAnalysis::writes_unnamed_slots`).
+
+They are read off the writes to the place (`PlaceWrites`), the one list every
+write is on, and not off its spellings. A hash the file only fills (`my %h`)
+or makes and never blesses is no object.
+
 ## A constructor in another file
 
 A stored answer (`docs/adr/stored-equations.md`) is solved before its reader's
@@ -160,6 +184,10 @@ join as one object holding either (`Core::with_its_twin`).
 
 ## Not covered
 
+- A write to an unnamed slot of an object held by a slot of another
+  (`$x->{box}{$k} = …`): whether `$x->{box}` is an object is not asked.
+- A slot handed to code nothing here has read, which may write its arguments.
+- `delete @$s{qw(item)}`: the slice is recorded as handed on, not as taken out.
 - A slot replaced by a file that declares none of the object's classes:
   the object still says what its constructor put there. A setter called there
   adds nothing, but the slot is open already (`Cart|…`).

@@ -52,3 +52,59 @@ fn a_constructor_that_hands_itself_the_object_keeps_what_was_passed() {
     let new = "my $c = shift; my $s = bless { @_ }, $c; return $c->new(up => $s) if $s->{up}; return $s";
     assert_eq!(row_of(new, "Rest->new(row => Cart->new)->{row}", false), "Cart|…");
 }
+
+/// A slot stands as it was brought only where every write that can reach it
+/// is told by name and value (Lean `MadeOf.lean`): any other write leaves it
+/// open, made by the constructor or by a method.
+#[test]
+fn a_write_that_does_not_say_what_it_leaves_opens_the_slot() {
+    let writes = [
+        "for my $k (keys %$s) { $s->{$k} = Hat->new }",
+        "$s->{lc 'ROW'} = Hat->new;",
+        "delete $s->{row};",
+        "undef $s->{row};",
+        "%$s = ();",
+        "%$s = (row => Hat->new);",
+        "@$s{qw(row)} = (Hat->new);",
+        "my $u = Hat->new; ($s->{row}) = ($u);",
+        "$_ = Hat->new for values %$s;",
+        "my $p = \\$s->{row}; $$p = Hat->new;",
+        "swap($s->{row});",
+    ];
+    for write in writes {
+        for apart in [false, true] {
+            for (made_of, call) in [("@_", "Rest->new(row => Cart->new)->{row}"), ("row => $_[0]", "Rest->new(Cart->new)->{row}")] {
+                let swap = "sub swap { $_[0] = Hat->new; return }";
+                let own = format!("my $c = shift; my $s = bless {{ {made_of} }}, $c; {write} return $s }} {swap} sub nop {{");
+                assert_eq!(row_of(&own, call, apart), "Cart|…", "{made_of}, apart {apart}: {write}");
+                let method = format!("my $c = shift; return bless {{ {made_of} }}, $c }} {swap} sub fill {{ my ($s) = @_; {write} return");
+                assert_eq!(row_of(&method, call, apart), "Cart|…", "{made_of}, apart {apart}, in a method: {write}");
+            }
+        }
+    }
+}
+
+/// What the object holds is not opened by code that only reads it, or that
+/// writes some other hash.
+#[test]
+fn code_that_writes_no_slot_leaves_the_object_as_it_was_made() {
+    let reads = "my ($s, %a) = @_; my $h = {}; $h->{$_} = 1 for keys %$s; $a{$_} = $s->{$_} for keys %$s; see($s->{row}); return $h } sub see { return $_[0]";
+    for apart in [false, true] {
+        let new = format!("my $c = shift; my $s = bless {{ @_ }}, $c; return $s }} sub all {{ {reads}");
+        assert_eq!(row_of(&new, "Rest->new(row => Cart->new)->{row}", apart), "Cart");
+    }
+}
+
+/// A child's method runs on the object too, whichever file it is in.
+#[test]
+fn a_child_that_writes_slots_it_does_not_name_opens_them() {
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    let rest = format!("{THINGS}package Rest;\nsub new {{ my $c = shift; return bless {{ @_ }}, $c }}\n1;\n");
+    idx.insert_workspace_for_test("/w/Rest.pm".into(), super::called_on_tests::build("/w/Rest.pm", &rest));
+    for (kid, body) in [("Fills", "my ($s) = @_; $s->{$_} = Hat->new for keys %$s; return"), ("Drops", "my ($s) = @_; delete $s->{row}; return"), ("Reads", "my ($s) = @_; return $s->{row}")] {
+        let src = format!("package {kid};\nuse parent 'Rest';\nsub run {{ {body} }}\n1;\n");
+        idx.insert_workspace_for_test(format!("/w/{kid}.pm").into(), super::called_on_tests::build(&format!("/w/{kid}.pm"), &src));
+    }
+    let row = |class: &str| super::called_on_tests::asked(&idx, &format!("{class}->new(row => Cart->new)->{{row}}"));
+    assert_eq!([row("Rest"), row("Reads"), row("Fills"), row("Drops")], ["Cart", "Cart", "Cart|…", "Cart|…"]);
+}

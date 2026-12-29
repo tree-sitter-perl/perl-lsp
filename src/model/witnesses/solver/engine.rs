@@ -304,6 +304,9 @@ pub struct Taken {
     pub held: InferredType,
     /// By slot, each once: one not here holds what it was brought.
     pub said: Vec<(String, SaidOfSlot)>,
+    /// Code of the file writes slots it does not name, so each slot may hold
+    /// anything beside what it was brought.
+    pub open: bool,
 }
 
 /// What a constructor's own file says of a slot its object was brought.

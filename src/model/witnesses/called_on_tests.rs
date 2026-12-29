@@ -5,7 +5,7 @@
 use crate::index::module_index::ModuleIndex;
 use crate::model::file_analysis::{format_type_shape, FileAnalysis};
 
-fn build(path: &str, src: &str) -> FileAnalysis {
+pub(super) fn build(path: &str, src: &str) -> FileAnalysis {
     let tree = crate::build::builder::create_parser().parse(src, None).unwrap();
     let mut fa = crate::build::builder::build(&tree, src.as_bytes());
     fa.set_origin(Some(std::path::Path::new(path)));
@@ -24,9 +24,18 @@ pub(super) fn made(classes: &str, call: &str, apart: bool) -> String {
         }
         false => format!("{classes}{asks}"),
     };
-    let fa = build("/w/use.pl", &asker);
+    held(&idx, &asker)
+}
+
+/// What `my $x = <call>` holds in a file of its own, with `idx`.
+pub(super) fn asked(idx: &ModuleIndex, call: &str) -> String {
+    held(idx, &format!("package main;\nmy $x = {call};\n1;\n"))
+}
+
+fn held(idx: &ModuleIndex, asker: &str) -> String {
+    let fa = build("/w/use.pl", asker);
     let end = tree_sitter::Point::new(asker.lines().count() - 1, 0);
-    let t = fa.inferred_type_via_bag_ctx("$x", crate::model::witnesses::ReadPoint::position(end), Some(&idx));
+    let t = fa.inferred_type_via_bag_ctx("$x", crate::model::witnesses::ReadPoint::position(end), Some(idx));
     t.map_or("-".into(), |t| format_type_shape(&t))
 }
 

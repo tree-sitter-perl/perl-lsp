@@ -91,6 +91,36 @@ struct SlotOrigins {
     written: HashMap<crate::model::file_analysis::SymbolId, Vec<HandedMember>>,
     /// The slots whose class declares a setter.
     settable: Vec<WitnessAttachment>,
+    /// The writes to an object that `handed`, `replaced` and `written` do not
+    /// tell of: what they store, or whether they leave anything, is not said.
+    touched: Vec<Touched>,
+}
+
+/// A write to an object that may leave a slot other than it was made: taken
+/// out (`delete $s->{k}`), emptied (`%$s = ()`), stored under a key nobody
+/// names (`$s->{$k} = …`), or through another name of the slot.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Touched {
+    /// The slot it writes; `None` where it may be any.
+    pub(crate) slot: Option<String>,
+    /// The call handed the slot, where the write is only made if what it
+    /// runs writes its arguments (`KeyExtension::written_by`).
+    pub(crate) by: Option<WitnessAttachment>,
+}
+
+impl Touched {
+    /// The slot a write on an object goes to, `None` for one that goes below
+    /// a slot, or that hands the object on (`docs/adr/object-insides.md`
+    /// §Not covered).
+    fn of(x: &KeyExtension) -> Option<Touched> {
+        use crate::model::file_analysis::WriteKey as K;
+        let slot = match &x.hops[..] {
+            [K::Hash(name)] | [K::Hash(name), K::Remove] | [K::Default(name)] => Some(name.clone()),
+            [K::AnyKey | K::AnyEntry | K::Clear | K::Merge] | [K::AnyKey | K::AnyEntry, K::Remove] => None,
+            _ => return None,
+        };
+        Some(Touched { slot, by: x.written_by.as_deref().cloned() })
+    }
 }
 
 /// Whether a slot's witness is what the calls of its setter pass: an edge to
@@ -1083,7 +1113,8 @@ impl WitnessBag {
             WitnessAttachment::Member { name, .. } if *slot == WitnessAttachment::holds_of(home.to_string(), space, name.clone()) => Some(name),
             _ => None,
         });
-        by_body.chain(&of.replaced).chain(settable).cloned().collect()
+        let touched = of.touched.iter().filter_map(|t| t.slot.as_ref());
+        by_body.chain(&of.replaced).chain(settable).chain(touched).cloned().collect()
     }
 
     /// Whether code here replaces the member `name` of an object made
@@ -1148,11 +1179,69 @@ impl WitnessBag {
                     }
                 }
             }
+            of.touched = self.touched_slots(&blessed.no);
             for members in of.handed.values_mut() {
                 members.retain(|(_, name)| !of.replaced.contains(name));
             }
             of
         })
+    }
+
+    /// Every write in the file to what may be an object, told by the place it
+    /// goes through: one of `blessed`, or a reference that came from outside
+    /// the body. A hash filled from a list (`my %h = @_`) is none, nor is one
+    /// the file makes and never blesses.
+    fn touched_slots(&self, blessed: &HashSet<WitnessAttachment>) -> Vec<Touched> {
+        use crate::model::file_analysis::{Binding, WriteKey};
+        let told: HashSet<(&str, &WitnessAttachment)> = self
+            .witnesses
+            .iter()
+            .filter_map(|w| match (&w.attachment, &w.payload) {
+                (WitnessAttachment::SlotWrites { name, .. }, WitnessPayload::SlotWrite { value: SlotValue::Holds(v), .. }) => Some((name.as_str(), v)),
+                _ => None,
+            })
+            .collect();
+        let writes = || {
+            self.witnesses.iter().filter_map(|w| match (&w.attachment, &w.payload) {
+                (WitnessAttachment::PlaceWrites(p), WitnessPayload::Extend(x)) => Some((p, x)),
+                _ => None,
+            })
+        };
+        let mut brought = Trail::new(Trace::Same, &|p| match p {
+            WitnessPayload::Blessed { .. } | WitnessPayload::Invoke { .. } | WitnessPayload::Parameter(_) | WitnessPayload::OverInvocant(_) => true,
+            WitnessPayload::Projected { step, .. } => {
+                use ProjectionStep as S;
+                !matches!(step, S::Tail(_) | S::Entries { .. } | S::List(_) | S::Splice | S::Values { .. })
+            }
+            _ => false,
+        });
+        let mut touched = Vec::new();
+        for (place, x) in writes() {
+            // `$_[0]{k} = …`
+            let first_passed = matches!(place.root, Binding::Arguments(_)) && matches!(x.hops[..], [WriteKey::Index(0), _, ..]);
+            let t = match first_passed {
+                true => Touched::of(&KeyExtension { hops: x.hops[1..].to_vec(), ..x.clone() }),
+                false => Touched::of(x),
+            };
+            let Some(t) = t else { continue };
+            if let (Some(name), Some(WrittenValue::Of(v))) = (&t.slot, &x.value) {
+                if told.contains(&(name.as_str(), v)) {
+                    continue;
+                }
+            }
+            let at = WitnessAttachment::Place(place.clone());
+            if (first_passed || blessed.contains(&at) || self.leads(&at, &mut brought)) && !touched.contains(&t) {
+                touched.push(t);
+            }
+        }
+        touched
+    }
+
+    /// The writes that may leave the slot `name` of an object of this file's
+    /// making other than it was made (`Touched`); `None` for those that may
+    /// be to any slot.
+    pub(crate) fn touches<'b>(&'b self, scopes: &crate::model::file_analysis::Nested<crate::model::file_analysis::Scope>, name: Option<&'b str>) -> impl Iterator<Item = &'b Touched> + 'b {
+        self.slot_origins(scopes).touched.iter().filter(move |t| t.slot.as_deref() == name)
     }
 
     /// Whether the value at `att` comes from a witness `on` asks for, through

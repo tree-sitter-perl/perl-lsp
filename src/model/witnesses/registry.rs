@@ -4956,12 +4956,14 @@ fn classes_run_on(ctx: &BagContext, class: &InferredType, home: &str) -> Vec<Str
     met
 }
 
-/// Each file declaring `class`, with those of `keys` it spells. One whose
-/// rows never spell a name is not read.
+/// Each file declaring `class`, with those of `keys` it spells: all of them
+/// where it writes slots it does not name. One whose rows never spell a name,
+/// and that writes none unnamed, is not read.
 fn files_naming(idx: &dyn crate::model::file_analysis::CrossFileLookup, class: &str, keys: &crate::model::file_analysis::SharedKeys) -> Vec<(std::sync::Arc<crate::model::file_analysis::FileAnalysis>, Vec<String>)> {
     let mut out = Vec::new();
     for (_, cached) in super::session::visible_declarers(idx, class).each() {
-        let named: Vec<String> = keys.iter().map(|(name, _)| name).filter(|name| idx.candidate_bag_may_answer(cached, name, class, false)).cloned().collect();
+        let any = cached.analysis.writes_unnamed_slots;
+        let named: Vec<String> = keys.iter().map(|(name, _)| name).filter(|name| any || idx.candidate_bag_may_answer(cached, name, class, false)).cloned().collect();
         if !named.is_empty() {
             out.push((idx.bag_present(cached), named));
         }
@@ -4993,7 +4995,7 @@ fn brought_by(taken: super::solver::engine::Taken, order: &dyn crate::model::fil
     let as_left = |(name, t): &(String, Option<Held>)| {
         let t = t.as_ref()?.open().into_owned();
         let t = match taken.said.iter().find(|(n, _)| n == name).map(|(_, said)| said) {
-            None => t,
+            None => settable_as(taken.open, t, order)?,
             Some(SaidOfSlot::Replaced) => return None,
             Some(SaidOfSlot::Stands { also, settable }) => {
                 let t = also.as_ref().map_or_else(|| t.clone(), |also| crate::model::file_analysis::join(&t, also, order));
@@ -8073,9 +8075,13 @@ impl ReducerRegistry {
             }
         };
         let mut keys: Vec<(String, Option<Held>)> = Vec::new();
-        let setter = |name: &str| bag.has_setter(&WitnessAttachment::holds_of(home.clone(), space, name.to_string()));
+        let open = self.is_touched(bag, q, state, ctx.scopes, None);
+        let setter = |state: &mut QueryState, name: &str| {
+            open || bag.has_setter(&WitnessAttachment::holds_of(home.clone(), space, name.to_string())) || self.is_touched(bag, q, state, ctx.scopes, Some(name))
+        };
         for (_, name) in handed.iter().filter(|(at, _)| *at == space) {
-            if let Some(t) = slot(state, name).and_then(|t| settable_as(setter(name), t, class_order(q))) {
+            let settable = setter(state, name);
+            if let Some(t) = slot(state, name).and_then(|t| settable_as(settable, t, class_order(q))) {
                 keys.push((name.clone(), Some(Held::new(t))));
             }
         }
@@ -8094,7 +8100,7 @@ impl ReducerRegistry {
         let said = brought.into_iter().map(|name| {
             let said = match handed.iter().any(|(_, n)| *n == name) || bag.replaced_later(ctx.scopes, &name) {
                 true => eng::SaidOfSlot::Replaced,
-                false => eng::SaidOfSlot::Stands { also: slot(state, &name), settable: setter(&name) },
+                false => eng::SaidOfSlot::Stands { also: slot(state, &name), settable: setter(state, &name) },
             };
             (name, said)
         });
@@ -8106,11 +8112,11 @@ impl ReducerRegistry {
         match given {
             Some(Operand::Waits(held)) => {
                 return Some(held.then(class, |held| {
-                    made.taken = Some(Box::new(eng::Taken { held, said }));
+                    made.taken = Some(Box::new(eng::Taken { held, said, open }));
                     later(made)
                 }));
             }
-            Some(Operand::Known(held @ InferredType::HashWithKeys { .. })) => made.taken = Some(Box::new(eng::Taken { held, said })),
+            Some(Operand::Known(held @ InferredType::HashWithKeys { .. })) => made.taken = Some(Box::new(eng::Taken { held, said, open })),
             Some(Operand::Known(_)) | None if keys.is_empty() => return Some(class),
             Some(Operand::Known(_)) | None => {}
         }
@@ -8120,6 +8126,16 @@ impl ReducerRegistry {
         Some(match eng::may_be_unsolved(&class) || left() {
             true => eng::mint_aux(class, later(made)),
             false => self.object_made(q, class, made),
+        })
+    }
+
+    /// Whether code of the file may leave the slot `name` of an object other
+    /// than it was made, by a write that does not say with what
+    /// (`WitnessBag::touches`); `None` asks for the writes that name no slot.
+    fn is_touched(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, scopes: &crate::model::file_analysis::Nested<crate::model::file_analysis::Scope>, name: Option<&str>) -> bool {
+        bag.touches(scopes, name).any(|t| match &t.by {
+            None => true,
+            Some(call) => self.expr_ends(bag, q, state, call, EndsAsk::ArgWrites).is_some_and(|e| e.contains(super::types::Ends::WRITES_ARGS)),
         })
     }
 
@@ -8138,13 +8154,15 @@ impl ReducerRegistry {
         if let Some(idx) = ctx.index.answering() {
             for c in classes_run_on(ctx, &class, &home).iter().skip(1) {
                 for (file, names) in files_naming(idx, c, &keys) {
+                    let touched = |name: Option<&str>| file.witnesses.touches(&file.scopes, name).any(|t| t.by.is_none());
+                    let any = touched(None);
                     kept.retain_mut(|(name, held)| {
                         if !names.contains(name) {
                             return true;
                         }
                         let slot = WitnessAttachment::holds_of(c.clone(), space, name.clone());
                         let value = held.as_ref().map(|t| t.open().into_owned());
-                        *held = value.and_then(|t| settable_as(file.witnesses.has_setter(&slot), t, class_order(q))).map(Held::new);
+                        *held = value.and_then(|t| settable_as(any || file.witnesses.has_setter(&slot) || touched(Some(name)), t, class_order(q))).map(Held::new);
                         held.is_some() && !file.witnesses.replaced_later(&file.scopes, name)
                     });
                 }
