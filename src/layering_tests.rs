@@ -2507,6 +2507,7 @@ fn callables_are_read_through_passed_callable() {
         ("build/builder/frameworks.rs", 1, "Sub::Exporter generator values to skip: a value-shape list"),
         ("build/builder/infra.rs", 1, "`coderef_return_edge_for`, reached with the passed callable"),
         ("build/builder/plugin_emit.rs", 1, "params of the callable `passed_callable` returned"),
+        ("build/builder/prototypes.rs", 2, "a sub a glob is given, and whose body code is in: read off the tree before there is a builder to ask"),
         ("build/builder/visit_calls.rs", 2, "Exporter::Declare pair-form signal: any reference value, not a callable read; the written sub a glob takes, out of what `passed_callable` returned"),
         ("build/builder/visit_decl.rs", 2, "walk dispatch and the scope-creator list"),
     ];
