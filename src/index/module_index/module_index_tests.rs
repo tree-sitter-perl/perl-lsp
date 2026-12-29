@@ -1519,16 +1519,20 @@ fn a_reopened_file_keeps_its_record_through_the_close_before_it() {
     use crate::model::surface::SurfaceVerdict;
     let idx = ModuleIndex::new_for_test();
     let path = PathBuf::from("/fake/prov/Again.pm");
-    let buffer = || build_fa("package Again;\nsub base { 1 }\nsub unsaved { 2 }\n1;\n");
+    let buffer = build_fa("package Again;\nsub base { 1 }\nsub unsaved { 2 }\n1;\n");
     idx.mark_doc_open(&path);
     let _ = idx.register_workspace_resident(path.clone(), Arc::new(build_fa("package Again;\nsub base { 1 }\n1;\n")));
 
     let closed = idx.mark_doc_closed(&path);
     idx.mark_doc_open(&path);
-    let _ = idx.record_and_dirty(&path, &buffer(), SurfaceWrite::OpenDoc);
+    let _ = idx.record_and_dirty(&path, &buffer, SurfaceWrite::OpenDoc);
     closed.reconcile(&idx);
 
-    assert_eq!(idx.record_and_dirty(&path, &buffer(), SurfaceWrite::OpenDoc).verdict, SurfaceVerdict::Unchanged);
+    // The next edit is compared with the buffer's record, so it reads as a
+    // change; compared with nothing it would be dropped.
+    let edited = build_fa("package Again;\nsub base { 1 }\nsub renamed { 2 }\n1;\n");
+    assert_eq!(idx.record_and_dirty(&path, &edited, SurfaceWrite::OpenDoc).verdict, SurfaceVerdict::Changed);
+    assert_eq!(idx.record_and_dirty(&path, &edited, SurfaceWrite::OpenDoc).verdict, SurfaceVerdict::Unchanged);
 }
 
 /// D2 drift pin: a plugin-carrying module resolved VIA THE RESOLVER THREAD
