@@ -897,17 +897,20 @@ impl<K: Kinds> Value<K> {
     /// asker's class order, and a stored value must not.
     pub fn uncovered(self, order: &dyn TypeOrder) -> Value<K> {
         self.all_of_told(order).without_arms(&|arms| {
-            // A class put in only as supposed covers none the code states.
+            // A class put in only as supposed covers none the code states, and
+            // is covered by the same class stated alone: beside a stated
+            // `Lib or a child` a supposed `Kid` is what tells a reader that
+            // the answer may be one (Lean `CalledOn.lean`: `warn_drop_wrong`).
             let wide_beside = |supposed: bool| -> Vec<&str> {
                 arms.iter()
                     .filter_map(|a| match a {
-                        Value::ClassName(of) if !of.exact && (supposed || !of.supposed) => Some(of.class.as_str()),
-                        Value::FirstParam { package } => Some(package.as_str()),
+                        Value::ClassName(of) if !of.exact && of.supposed == supposed => Some(of.class.as_str()),
+                        Value::FirstParam { package } if !supposed => Some(package.as_str()),
                         _ => None,
                     })
                     .collect()
             };
-            let (stated, any) = (wide_beside(false), wide_beside(true));
+            let (stated, supposed) = (wide_beside(false), wide_beside(true));
             let named = |a: &Value<K>| match a {
                 Value::ClassName(of) => Some(of.clone()),
                 Value::RefTagOf { names: Some(c), .. } => c.object_of(),
@@ -932,7 +935,7 @@ impl<K: Kinds> Value<K> {
                     if a.is_string() && held(&of) {
                         return true;
                     }
-                    let wide = if of.supposed { &any } else { &stated };
+                    let wide = if of.supposed { &supposed } else { &stated };
                     if of.supposed && (held(&ObjectOf { supposed: false, ..of.clone() }) || stated.contains(&&*of.class)) {
                         return true;
                     }

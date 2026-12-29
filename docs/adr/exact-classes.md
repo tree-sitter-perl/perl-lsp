@@ -50,7 +50,14 @@ The entry is marked `ObjectOf::supposed`, because no code states it. "Not
 defined" is raised only for a class the code states, and only where no class
 of such an answer has the method (`ReceiverClasses::values_that_lack`,
 `warn_no_more`). An entry the code does state covers a supposed one of the
-same class, and a supposed one covers none.
+same class and no other: beside `Lib or a child`, the supposed `Kid` below it
+is what says that `Kid`'s own methods may be there (formalisms
+`Solver/CalledOn.lean`: `warn_drop_wrong`). A supposed one covers none.
+
+A class with a parent nobody can see (`use parent 'Not::There'`) is still a
+finished answer of `new`: "no file writes one" is taken from the files there
+are. What reads a class to warn asks for unseen parents itself
+(`openness.rs`).
 
 ## The join keeps them all
 
