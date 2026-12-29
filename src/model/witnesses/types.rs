@@ -1540,6 +1540,10 @@ pub enum Composite {
     /// value that is no collection counting as one. Kept at the END for
     /// bincode variant-index stability (bump `EXTRACT_VERSION`).
     Concat(Vec<WitnessAttachment>),
+    /// `$h{$k}` / `$a[$i]`: the part of the container `of` at the value of
+    /// `key` (`ProjectionStep::Lookup`). Kept at the END for bincode
+    /// variant-index stability (bump `EXTRACT_VERSION`).
+    Lookup { of: WitnessAttachment, key: WitnessAttachment, by: crate::solver::graph::LookupBy },
 }
 
 /// One entry of a list written out: where its value is, and how many
@@ -1585,6 +1589,7 @@ impl Composite {
             Composite::Each { key, value, .. } => key.iter().chain([value]).collect(),
             Composite::Transform { source, pass, .. } => [&source.value].into_iter().chain(pass.iter().map(|p| &p.value)).collect(),
             Composite::Bitwise { left, right } => vec![left, right],
+            Composite::Lookup { of, key, .. } => vec![of, key],
         }
     }
 
@@ -1613,6 +1618,10 @@ impl Composite {
             Composite::Bitwise { left, right } => {
                 f(left);
                 f(right);
+            }
+            Composite::Lookup { of, key, .. } => {
+                f(of);
+                f(key);
             }
         }
     }
@@ -2215,6 +2224,12 @@ pub enum ProjectionStep {
     /// being solved does (`ref($p) || $p` through `SUPER::new`). Kept at the
     /// END for bincode variant-index stability (bump `EXTRACT_VERSION`).
     Invocant,
+    /// What a container holds at a key that is a value too (`$h{$k}`,
+    /// `$a[$i]`), the base being the pair `[container, key]`
+    /// ([`Composite::Lookup`]): the parts the key's texts name, or where it
+    /// may be any string or number, any part or none. Kept at the END for
+    /// bincode variant-index stability (bump `EXTRACT_VERSION`).
+    Lookup(crate::solver::graph::LookupBy),
 }
 
 /// What each value of a list passed (`ProjectionStep::Every`): all of these
@@ -2343,6 +2358,17 @@ impl ProjectionStep {
     /// Any value a list takes the base for: a loop of one name.
     pub const EACH_LISTED: ProjectionStep = ProjectionStep::ListElement { at: 0, every: 1 };
 
+    /// The read of the part `text` names in a lookup by `by`
+    /// (`LookupBy::at`).
+    pub(super) fn at_text(by: crate::solver::graph::LookupBy, text: &str) -> Option<ProjectionStep> {
+        use crate::solver::graph::PStep;
+        match by.at(text)? {
+            PStep::HashKey(k) => Some(ProjectionStep::HashKey(k)),
+            PStep::ArrayIndex(i) => i32::try_from(i).ok().map(ProjectionStep::ArrayIndex),
+            _ => None,
+        }
+    }
+
     /// A step the order-free solver reads the way the registry does
     /// (`solver::term::proj_step`); any other read out of a value held by
     /// name answers the top.
@@ -2365,6 +2391,7 @@ impl ProjectionStep {
                 | ProjectionStep::List(_)
                 | ProjectionStep::Entries { .. }
                 | ProjectionStep::Every(_)
+                | ProjectionStep::Lookup(_)
         )
     }
 
