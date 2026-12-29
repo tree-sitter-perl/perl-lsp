@@ -679,7 +679,8 @@ answersMoved.event(() => {
   replay = setTimeout(playAgain, 200);
 });
 addEventListener('hashchange', openLinked);
-if (!openLinked()) show('app.pl');
+show('app.pl');
+openLinked();
 
 // A deployment that wants visits counted names its GoatCounter endpoint at
 // build time. The count waits until here so the load that only installs
