@@ -89,7 +89,9 @@ so a default never counts as code replacing what the call passed. A default
 that reads the object is asked with the slots filled before it; one that does
 not is asked without them, or a class of N defaults would copy its slots N
 times at every `new`. The options
-that say all this are the plugin's (`FillOptions`).
+that say all this are the plugin's (`FillOptions`). A `builder` names a method
+and declares none: the class, a child, or whoever takes the role writes it, so
+the name is a reference to it, and one nobody wrote is no finding.
 
 ## A constructor in another file
 

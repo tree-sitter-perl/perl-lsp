@@ -180,7 +180,7 @@ anything else one value. The syntax decides only the part nothing types
 - `One`: a scalar variable, an element or key read, a literal, a
   reference, an operator that makes one value. It counts as one value.
 - `List`: an array or hash, a dereference (`@$x`, `@{…}`, `$x->@*`,
-  `%$x`), a slice, a match, a range, a block's last value, a builtin whose
+  `%$x`), a slice by a list of keys, a match, a range, a block's last value, a builtin whose
   table row says it gives a list. It is a list of unknown length, and what
   follows may stand anywhere after it.
 - `Call`: a function, a method, a coderef `->()`. It is guessed to be one
@@ -386,6 +386,33 @@ flip-flop and a repetition a string, so neither is a list there. Read as
 one value, a list operator gives what its builtin row states, through the
 scalar operator (`return-expr.md` §Demand): `map`, `grep`, `keys` and
 `values` their count, `reverse` a string, `sort` nothing typed.
+
+### A slice is a list of element reads
+
+`@a[0, 1]` and `@h{qw(a b)}` are a written list with one entry per key,
+each the read `$a[0]` or `$h{a}` makes, so a slice is measured, guarded and
+joined as any written list is. `%h{qw(a b)}` is the hash of those keys.
+`cst::slice_slots` is the one reader of a slice's keys, for its reads, its
+writes and the refs on its key words. Each entry's read is a witness at the
+point its key starts: the key's own span holds the key's value.
+
+- **A list slice of an empty list is empty.** `(stat $f)[7, 9]` gives no
+  values where the file is missing, not two undefs, and code tests for
+  that (`my @st = (stat $f)[7, 9]; return unless @st`). `ListOp::IfAny`
+  gives the picks where the list has a value and nothing where it has none.
+- **A slice by one key is the element** (`cst::picks_one`):
+  `{ size => (stat $f)[7] }` is written for one value. The empty list a
+  missing file gives there is not modelled.
+- **A key that gives a list** is a run of entries. A range between two
+  written numbers is `ListOp::Run`, one read per step; any other
+  (`@h{@names}`, `@h{keys %h}`) is `ListOp::Pick`, any number of the
+  container's values, each of which may be undef.
+- **A computed key that gives one value** (`@h{$k, 'a'}`) keeps its place
+  and types nothing there: `TODO(slice-computed-key)`.
+
+`delete` is its operand's own read, element or slice. It, `pop` and `shift`
+read the container as it stood before they changed it, through every level
+above it (`read_as_it_is_taken`).
 
 ### Top-level scripts seed `current_package = Some("main")`
 

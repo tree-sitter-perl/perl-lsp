@@ -89,9 +89,9 @@ fn a_sub_that_passes_itself_one_more_argument_each_time() {
     use crate::util::query_budget::{self as budget, Budgets};
     let other = "package U;\nsub start { return T::grow([1]) }\n1;\n";
     let idx = index(&[("/w/T.pm", GROW), ("/w/U.pm", other)]);
-    let here = "Sequence<Sequence<Numeric>>|Sequence<Sequence<Numeric|…, unknown…>, 'z'>|…";
-    let elsewhere = format!("Sequence<unknown, unknown, unknown>|{here}");
-    for (fa, answer) in [(build("/w/T.pm", GROW), here), (build("/w/U.pm", other), &elsewhere)] {
+    let here = "Sequence<Sequence<Numeric|…, unknown…>|…, ('z'|…)…>";
+    let elsewhere = "Sequence<unknown, unknown, unknown>|Sequence<unknown, unknown, unknown, unknown>|Sequence<Sequence<Numeric>>|Sequence<Sequence<Numeric|…, unknown…>, 'z'>";
+    for (fa, answer) in [(build("/w/T.pm", GROW), here), (build("/w/U.pm", other), elsewhere)] {
         budget::with_budgets(Budgets::UNBOUNDED, || {
             let _query = budget::enter();
             assert_eq!(returns(&fa, &idx, "start"), answer);

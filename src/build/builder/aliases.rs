@@ -116,8 +116,10 @@ pub(super) struct NameWrite<'a> {
     pub site: Node<'a>,
     pub var_text: String,
     pub binding: Binding,
-    /// Past `site` the scalar may hold anything (`Written::opens`).
-    pub opens: bool,
+    /// What it may hold past `site`, besides what it held.
+    pub written: crate::model::witnesses::WitnessPayload,
+    /// `site` writes it as it ends (`Written::closing`), not as it opens.
+    pub closing: bool,
 }
 
 /// A site past which the file cannot say what a stored place holds.
@@ -597,8 +599,7 @@ impl<'a> Builder<'a> {
                     None => written.clone(),
                 };
                 self.lay_weak_write(binding.clone(), site, stored.map_or(HeldBefore::Read(at), HeldBefore::Stored), span.end, &written);
-                let opens = written == crate::model::witnesses::StatedType::unknown().into();
-                self.name_writes.push(NameWrite { site, var_text, binding, opens });
+                self.name_writes.push(NameWrite { site, var_text, binding, written, closing: true });
             }
             NamedPlace::Part { var_text, binding, key, path } => {
                 use crate::model::witnesses::{JoinRole, Witness, WitnessAttachment, WitnessSource};
@@ -651,29 +652,25 @@ impl<'a> Builder<'a> {
         if aliases.is_empty() {
             return;
         }
+        let top = WitnessPayload::from(crate::model::witnesses::StatedType::unknown());
         // Each write of a name, and whether the file follows what it wrote:
-        // an assignment does; a call or a second name handed it writes
-        // what it held or anything.
+        // an assignment does, and an edit whose value is known; a call or a
+        // second name handed it writes what it held or anything.
         let mut sites: std::collections::HashMap<Binding, Vec<(Node<'a>, bool)>> = std::collections::HashMap::new();
         for (node, var) in self.variable_write_sites() {
             let at = crate::cst::assignment_write_point(self.syntax, node);
             let binding = self.binding_key_in(&var, at, self.scope_at_point(node.start_position()));
             sites.entry(binding).or_default().push((node, true));
         }
-        let named = self.name_writes.iter().map(|w| (w.site, &w.binding));
-        for (node, binding) in self.call_writes.iter().map(|(n, _, b)| (*n, b)).chain(named) {
-            sites.entry(binding.clone()).or_default().push((node, false));
+        let named = self.name_writes.iter().map(|w| (w.site, &w.binding, !matches!(w.written, WitnessPayload::ArgWritten { .. }) && w.written != top));
+        for (node, binding, followed) in self.call_writes.iter().map(|(n, _, b, _)| (*n, b, false)).chain(named) {
+            sites.entry(binding.clone()).or_default().push((node, followed));
         }
-        let topic_edits = self.topic_edit_sites();
-        let top = WitnessPayload::from(crate::model::witnesses::StatedType::unknown());
         for alias in aliases {
             let at = alias.region.start_position();
             let binding = self.binding_key_in(&alias.name, at, self.scope_at_point(at));
             let within = |n: &Node<'a>| alias.region.start_byte() <= n.start_byte() && n.end_byte() <= alias.region.end_byte();
-            let mut written: Vec<(Node<'a>, bool)> = sites.get(&binding).into_iter().flatten().copied().filter(|(n, _)| within(n)).collect();
-            if alias.name == crate::model::conventions::TOPIC_VARIABLE {
-                written.extend(topic_edits.iter().copied().filter(within).map(|n| (n, false)));
-            }
+            let written: Vec<(Node<'a>, bool)> = sites.get(&binding).into_iter().flatten().copied().filter(|(n, _)| within(n)).collect();
             if written.is_empty() {
                 continue;
             }
@@ -916,7 +913,7 @@ impl<'a> Builder<'a> {
             let spans: Vec<(Span, Span)> = own.iter().map(|&(u, holds)| (u.span(), holds)).collect();
             let opening = |b: &mut Self, block: Node<'a>| {
                 b.lay_weak_write(binding.clone(), block, HeldBefore::Read(block.start_position()), opened(block), &top);
-                b.name_writes.push(NameWrite { site: block, var_text: var_text.clone(), binding: binding.clone(), opens: false });
+                b.name_writes.push(NameWrite { site: block, var_text: var_text.clone(), binding: binding.clone(), written: top.clone(), closing: false });
             };
             for at in crate::model::file_analysis::untraced_points(body.map(crate::cst::node_to_span), &spans, &written) {
                 match at {
@@ -1060,27 +1057,52 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// Edits of `$_` that name no variable: a bare `s///` or `tr///`, a
-    /// `chomp` or `chop` handed nothing.
-    fn topic_edit_sites(&self) -> Vec<Node<'a>> {
-        self.syntax
-            .file_nodes_of_kind(&[Kind::SubstitutionRegexp, Kind::TransliterationExpression, Kind::Func1opCallExpression, Kind::FunctionCallExpression])
-            .into_iter()
-            .map(|n| n.ts())
-            .filter(|n| match n.kind_of() {
-                Kind::SubstitutionRegexp | Kind::TransliterationExpression => {
-                    !self.syntax.parent(*n).is_some_and(|p| p.is(Kind::BinaryExpression) && p.field(Field::Right) == Some(*n))
+    /// Each edit of a string where it stands: `$x =~ s///` and `$x =~ tr///`
+    /// write `$x`, and one that names nothing writes `$_`, as a `chomp` or
+    /// `chop` handed nothing does. A match that fails leaves the string as it
+    /// was, so past the edit the place holds what it held or the string made.
+    pub(super) fn lay_string_edits(&mut self) {
+        use crate::model::witnesses::{StatedType, WitnessPayload};
+        let made = WitnessPayload::from(StatedType::string());
+        let top = WitnessPayload::from(StatedType::unknown());
+        for node in self.syntax.file_nodes_of_kind(&[
+            Kind::SubstitutionRegexp,
+            Kind::TransliterationExpression,
+            Kind::Func1opCallExpression,
+            Kind::FunctionCallExpression,
+        ]) {
+            let node = node.ts();
+            let regex = matches!(node.kind_of(), Kind::SubstitutionRegexp | Kind::TransliterationExpression);
+            if regex && !crate::cst::edits_its_target(node, self.source) || !regex && !self.edits_the_topic(node) {
+                continue;
+            }
+            let bound = self.syntax.parent(node).filter(|p| regex && p.is(Kind::BinaryExpression) && p.field(Field::Right) == Some(node));
+            let written = if regex { &made } else { &top };
+            match bound {
+                Some(matched) => {
+                    let Some(target) = matched.field(Field::Left) else { continue };
+                    for place in self.named_places(target) {
+                        self.lay_second_name_write(place, matched, written, None);
+                    }
                 }
-                _ => {
-                    let name = match n.kind_of() {
-                        Kind::Func1opCallExpression => n.child(0),
-                        _ => n.field(Field::Function),
-                    };
-                    name.and_then(|k| k.utf8_text(self.source).ok()).is_some_and(crate::model::builtins::assigns_every_argument)
-                        && n.field(Field::Arguments).is_none()
-                        && crate::cst::nth_element(*n, 0).is_none()
+                None => {
+                    let var_text = crate::model::conventions::TOPIC_VARIABLE.to_string();
+                    let at = node.start_position();
+                    let binding = self.binding_key_in(&var_text, at, self.scope_at_point(at));
+                    self.lay_second_name_write(NamedPlace::Whole { var_text, binding, stored: None }, node, written, None);
                 }
-            })
-            .collect()
+            }
+        }
+    }
+
+    /// Whether `call` is a `chomp` or `chop` handed nothing.
+    fn edits_the_topic(&self, call: Node<'a>) -> bool {
+        let name = match call.kind_of() {
+            Kind::Func1opCallExpression => call.child(0),
+            _ => call.field(Field::Function),
+        };
+        name.and_then(|k| k.utf8_text(self.source).ok()).is_some_and(crate::model::builtins::assigns_every_argument)
+            && call.field(Field::Arguments).is_none()
+            && crate::cst::nth_element(call, 0).is_none()
     }
 }
