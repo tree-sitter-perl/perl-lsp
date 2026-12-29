@@ -510,8 +510,9 @@ struct Builder<'a> {
     /// paths produce byte-identical witnesses (same span, same
     /// `expression` source tag).
     unresolved_expr_nodes: Vec<Node<'a>>,
-    /// The calls the joins' gates name. Each needs its `Expr` witness, which
-    /// the walk gives only a call something reads; they are emitted with
+    /// The calls the joins' gates name, a bareword (`throw_io;`) and a
+    /// builtin among them, which `state_every_call` passes over. Each needs
+    /// its `Expr` witness; they are emitted with
     /// the forward references, so no pass before the fold types a stored
     /// call's value through a callee the walk had not reached.
     gate_calls: Vec<Node<'a>>,

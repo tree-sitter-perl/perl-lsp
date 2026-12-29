@@ -76,6 +76,12 @@ between two items would have to be listed to keep it going. A wildcard item
 still matches the grammar's extras; the extractor drops any capture on an
 extra, whatever the pattern.
 
+Perl states every call that runs a sub this way, wherever it is written
+(`state_every_call`): `save($row);` as a statement of its own as much as
+`my $ok = save($row);`. A check on what a call passes would otherwise see only
+the calls whose answer something reads. A builtin's call runs no sub and is
+left out.
+
 ## Current state
 
 - Pack free calls (`@ref.call` beside `@expr.call`) mint `Function`. A

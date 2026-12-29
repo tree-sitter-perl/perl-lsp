@@ -1935,6 +1935,24 @@ impl<'a> Builder<'a> {
         crate::cst::sub_by_sigil(node, self.source).map(str::to_string).or_else(|| self.forward_callee_name(node))
     }
 
+    /// Every call that runs a sub is stated as its `Invoke`, a statement of
+    /// its own included, so what it passes is there to be asked about whether
+    /// or not anything reads what it answers
+    /// (`docs/adr/calls-are-invokes.md`). A builtin's call has no callee to
+    /// ask.
+    fn state_every_call(&mut self) {
+        const CALLS: [Kind; 4] =
+            [Kind::FunctionCallExpression, Kind::AmbiguousFunctionCallExpression, Kind::CoderefCallExpression, Kind::MethodCallExpression];
+        for call in self.syntax.file_nodes_of_kind(&CALLS) {
+            let call = call.ts();
+            let runs_builtin = crate::cst::called_value(call).is_none()
+                && self.forward_callee_name(call).is_some_and(|name| self.runs_builtin(&name, call));
+            if !runs_builtin {
+                self.emit_expr_witness(call);
+            }
+        }
+    }
+
     /// Post-walk: re-call `expr_payload` on every queued node. By
     /// this point the symbol table is final (forward sub refs
     /// resolve) and every node's Ref has been emitted (parent
@@ -1950,6 +1968,7 @@ impl<'a> Builder<'a> {
         for call in std::mem::take(&mut self.gate_calls) {
             self.emit_expr_witness(call);
         }
+        self.state_every_call();
         let classes = self.classes_spelled();
         // A call's payload emits its arguments, which may queue in their turn.
         let mut tried = std::collections::HashSet::new();
