@@ -3517,6 +3517,9 @@ impl Core {
     /// one that is not there. The second is above the first for every text,
     /// so a key still growing never takes an answer back.
     fn looked_up(&mut self, vals: &[Val], v: &Val, by: LookupBy) -> Val {
+        if v.is_bottom() {
+            return Val::default();
+        }
         let unnamed = Val { open: true, abs: Abs::from_flags(true, false), ..Val::default() };
         let [Arm::Seq { form: 0, slots, .. }] = &v.arms[..] else { return self.norm(unnamed) };
         let [held, key] = slots[..] else { return self.norm(unnamed) };
