@@ -3456,6 +3456,19 @@ function f($x, $y) {
     assert_eq!(fa.inferred_type_via_bag("y", at(src, "return", 0)), None, "not the exit's own arm");
 }
 
+/// A null test beside an `instanceof` of a child leaves the child: the null
+/// test keeps the declared `A`, and an `A` that is a `B` is a `B`.
+#[cfg(feature = "php")]
+#[test]
+fn a_null_test_beside_an_instanceof_keeps_the_child() {
+    let read = |body: &str| {
+        let src = format!("<?php\nclass A {{}}\nclass B extends A {{}}\nfunction f(?A $x) {{\n    {body}\n}}\n");
+        php(&src).inferred_type_via_bag("x", at(&src, "run(", 0)).as_ref().map(crate::model::file_analysis::format_inferred_type)
+    };
+    assert_eq!(read("if ($x !== null && $x instanceof B) { run($x); }").as_deref(), Some("B"));
+    assert_eq!(read("if ($x === null || !($x instanceof B)) { return; } run($x);").as_deref(), Some("B"));
+}
+
 /// Two `instanceof` tests prove an object of both, and so does one on a
 /// parameter declared as the other: a call runs in whichever has the method.
 #[cfg(feature = "php")]
