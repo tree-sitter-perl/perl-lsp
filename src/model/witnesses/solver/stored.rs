@@ -88,6 +88,8 @@ pub enum StoredQuestion {
     HoldsIfAny(super::listed::Calls),
     /// `Question::Spelled`.
     Spelled { writer: Option<Box<str>> },
+    /// `Question::Constructed`.
+    Constructed,
 }
 
 /// Why a system stays with its file.
@@ -306,6 +308,7 @@ pub(super) fn equation(k: u32, to_local: &dyn Fn(&InferredType) -> Result<Inferr
                 Question::HoldsIf(waits) => StoredQuestion::HoldsIf(waits),
                 Question::HoldsIfAny(waits) => StoredQuestion::HoldsIfAny(waits),
                 Question::Spelled { writer } => StoredQuestion::Spelled { writer },
+                Question::Constructed => StoredQuestion::Constructed,
             };
             StoredOp::Ask {
                 question,
@@ -396,6 +399,7 @@ pub fn load(s: &StoredSystem) -> Option<InferredType> {
                     StoredQuestion::HoldsIf(waits) => Question::HoldsIf(waits.clone()),
                     StoredQuestion::HoldsIfAny(waits) => Question::HoldsIfAny(waits.clone()),
                     StoredQuestion::Spelled { writer } => Question::Spelled { writer: writer.clone() },
+                    StoredQuestion::Constructed => Question::Constructed,
                 },
                 args: args(a),
                 arity: *arity,
