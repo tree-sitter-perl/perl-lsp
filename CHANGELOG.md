@@ -4,6 +4,33 @@ All notable changes to perl-lsp are documented here. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions are the published
 crate / VS Code extension versions.
 
+## v0.11.1 — 2026-12-29
+
+Objects keep their type through constructors you didn't write, and a
+class picked from a hash is a class.
+
+### Types
+
+- **What you pass to `new` keeps its type.** With core `class` or Moo,
+  after `my $box = Box->new(item => Cart->new)`, `$box->item` is a
+  `Cart`. It works for `:param` fields, `:reader`, defaults and
+  read-only `has` attributes, where only a hand-written `bless` worked
+  before.
+- **A class looked up in a hash has a type.** After
+  `my %class_for = (read => 'Reader', write => 'Writer')`,
+  `$class_for{$mode}->new` is a `Reader|Writer`. When perl-lsp knows
+  what `$mode` is, you get the one class. Any hash or array element read
+  through a variable works the same way. (#1244)
+
+### Fixes
+
+- **Fixed: hovering a variable where it's assigned showed the old
+  value.** In `$x = Cart->new`, hovering `$x` now says `Cart`, not what
+  it held on the line before.
+- **Fixed: a string changed in place kept its old text.** After
+  `my $s = 'abc'; $s =~ s/a/b/`, 0.11.0 still said `$s` was exactly
+  `'abc'`. `tr`, `chomp` and the other in-place edits had the same bug.
+
 ## v0.11.0 — 2026-12-29
 
 The headline is types that follow the value. Put an object in a list,
