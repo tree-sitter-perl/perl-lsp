@@ -2357,6 +2357,10 @@ pub(super) struct QueryState {
     /// `visited` and `memo`.
     /// Each with the round call it is asked for, as `VisitedKey` holds it.
     fan_outs: super::QueryMap<(FanOutKey, Option<u32>), u32>,
+    /// The arguments the fan-out at each path position was asked with, and
+    /// whether it was met again under others: its name is then not the
+    /// question it answers (`own_answer`).
+    fan_out_args: super::QueryMap<u32, (Option<super::reducers::ArgTypes>, bool)>,
     fan_out_memo: super::QueryMap<(FanOutKey, Option<super::reducers::ArgTypes>), (std::sync::Arc<ReducedValue>, std::sync::Arc<ChaseTrace>, u32)>,
     /// The buckets sorted by owner while an object of theirs was still being
     /// solved (`slot_owners`), by bag and bucket: what each says holds as
@@ -2863,7 +2867,9 @@ impl QueryState {
             return (*v != ReducedValue::None).then(|| (*v).clone());
         }
         let framed = self.frame(q, |s| &mut s.fan_outs, &on_path, |s, pos| {
+            s.fan_out_args.insert(pos, (memo_key.1.clone(), false));
             let v = walk(s, pos);
+            s.fan_out_args.remove(&pos);
             let named = s.frame_names.get(&pos).copied();
             match (named, &returns) {
                 (Some(name), Some(closing)) => {
@@ -2885,12 +2891,10 @@ impl QueryState {
                         (Some(ReducedValue::Type(t)), None) => Some(ReducedValue::Type(s.bail_group(name, &t, closing))),
                         (v, _) => v,
                     };
-                    // A fan-out is a search, not a value: files that only
-                    // led back to it found nothing.
-                    let body = match FrameBody::of(v.as_ref().unwrap_or(&ReducedValue::None), name) {
-                        FrameBody::Least => FrameBody::Untold,
-                        body => body,
-                    };
+                    // Only a file holding the callable answers the
+                    // fan-out's own name (`own_answer`): a body that calls
+                    // itself and nothing else, whose value is the least.
+                    let body = FrameBody::of(v.as_ref().unwrap_or(&ReducedValue::None), name);
                     s.unname_frame(pos);
                     s.close_named(name, closing, |s| s.close_pass_over(name, body, closing, fan_out_name(&key)).map(ReducedValue::Type))
                 }
@@ -2906,6 +2910,9 @@ impl QueryState {
             Ok(framed) => framed,
             Err(at) => {
                 returns?;
+                if let Some((asked, otherwise)) = self.fan_out_args.get_mut(&at) {
+                    *otherwise |= *asked != memo_key.1;
+                }
                 let name = self.frame_name(at);
                 return Some(ReducedValue::Type(InferredType::pending(name)));
             }
@@ -2923,11 +2930,19 @@ impl QueryState {
     }
 
     /// What one of the files of the fan-out at `pos` answered, without the
-    /// fan-out's own name among the values it may be: a file that reached
-    /// the fan-out again in place of answering said nothing.
-    fn own_answer(&self, pos: u32, v: ReducedValue) -> ReducedValue {
+    /// fan-out's own name among the values it may be. One that answered only
+    /// that name said nothing where it does not hold the callable: it asked
+    /// the other files in place of answering. Where it does (`defines`), its
+    /// body comes back only through itself, and the name says so, unless a
+    /// call on the way passed other arguments: what that one answers was
+    /// never asked.
+    fn own_answer(&self, pos: u32, v: ReducedValue, defines: impl FnOnce() -> bool) -> ReducedValue {
         match (self.frame_names.get(&pos), v) {
-            (Some(&name), ReducedValue::Type(t)) => t.without_pass(name).map_or(ReducedValue::None, ReducedValue::Type),
+            (Some(&name), ReducedValue::Type(t)) => match t.without_pass(name) {
+                Some(rest) => ReducedValue::Type(rest),
+                None if self.fan_out_args.get(&pos).is_some_and(|(_, otherwise)| !otherwise) && defines() => ReducedValue::Type(t),
+                None => ReducedValue::None,
+            },
             (_, v) => v,
         }
     }
@@ -4338,6 +4353,7 @@ impl QueryState {
             whole_query: false,
             visited: Default::default(),
             fan_outs: Default::default(),
+            fan_out_args: Default::default(),
             fan_out_memo: Default::default(),
             slot_indices: Default::default(),
             asked_bag: None,
@@ -6919,6 +6935,10 @@ impl ReducerRegistry {
                 Some((sk, stamp)) => idx.stored_row(&cached.path, *stamp, sk),
                 None => None,
             };
+            let own = |state: &QueryState, v| match fan_out {
+                Some(pos) => state.own_answer(pos, v, || defines(cached)),
+                None => v,
+            };
             if let Some(row) = row {
                 let answered = stored_key.as_ref().and_then(|(_, stamp)| {
                     let bag = WitnessBag::of_rows(&cached.path, *stamp);
@@ -6926,6 +6946,7 @@ impl ReducerRegistry {
                 });
                 if let Some(v) = answered {
                     crate::util::ghost_stats::count("consult.stored_answer");
+                    let v = own(state, v);
                     let read = state.open_reads_since_aside(q, keyed);
                     state.remember_candidate(idx, &cached.path, &memo_q, &verdict_key, cand_frame.take().and_then(|f| f.close(cost_key(&(&*cached.path, &verdict_key)), crate::util::query_budget::Walk::Whole)), &v, read, None);
                     match answers.offer(ladder, state, v, || defines(cached)) {
@@ -6977,10 +6998,7 @@ impl ReducerRegistry {
                 }
             };
             let walk_effect = Some(state.pop_candidate_effect(q));
-            let v = match fan_out {
-                Some(pos) => state.own_answer(pos, v),
-                None => v,
-            };
+            let v = own(state, v);
             let read = state.open_reads_since_aside(q, keyed);
             state.remember_candidate(idx, &cached.path, &memo_q, &verdict_key, cand_frame.take().and_then(|f| f.close(cost_key(&(&*cached.path, &verdict_key)), crate::util::query_budget::Walk::Whole)), &v, read, walk_effect);
             if let ControlFlow::Break(v) = answers.offer(ladder, state, v, || defines(cached)) {
@@ -9761,7 +9779,7 @@ impl ReducerRegistry {
         }
         // A receiver the solver holds by name: the call is a term of its
         // system, a case per class the receiver may be.
-        let held_receiver = matches!(callee, Callee::Method { lookup: Lookup::Receiver, .. }) && recv.as_ref().is_some_and(holds_solver_name);
+        let held_receiver = matches!(callee, Callee::Method { lookup: Lookup::Receiver, .. } | Callee::Construct { lookup: Lookup::Receiver }) && recv.as_ref().is_some_and(holds_solver_name);
         let held = match held_receiver {
             true => recv.clone(),
             false => None,
