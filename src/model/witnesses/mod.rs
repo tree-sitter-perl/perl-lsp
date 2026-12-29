@@ -382,7 +382,8 @@ struct SpanOrder {
     /// the latest and leaves the ones behind it (`LiveWindow::is_dead`).
     proofs: Reaching,
     /// The windowed witnesses that share their region with a proof, by the
-    /// same order: they are not in `windowed`.
+    /// same order: they are not in `windowed`, and a read at a point takes
+    /// them from `guards_at`.
     guarded: Vec<usize>,
     /// The part writes of a part-write bucket, by what they touch.
     parts: part_window::PartOrder,
@@ -576,6 +577,26 @@ impl SpanOrder {
         list[from..skipped].iter().chain(&list[resumed..to]).copied().collect::<Vec<_>>().into_iter()
     }
 
+    /// The guards holding at `read`, the last first, back to the one another
+    /// read its subject under: each one's proof, and what it proved where no
+    /// write since (`from` on) took that away. What a guard proved is in no
+    /// other list, so every read of an order's windowed facts asks here too.
+    fn guards_at(&self, ws: &[Witness], from: Option<Point>, read: ReadPoint) -> Vec<usize> {
+        let mut picked = Vec::new();
+        let mut restated: Option<Point> = None;
+        let mut proof = self.proofs.latest_reaching(ws, read);
+        while let Some(site) = proof.map(|i| ws[i].span.start).filter(|&site| restated.is_none_or(|from| from < site)) {
+            picked.extend(starting(ws, &self.proofs.members, site).filter(|&i| reaches(&ws[i], read.at)));
+            for i in starting(ws, &self.guarded, site).filter(|&i| reaches(&ws[i], read.at)) {
+                let narrows = starting(ws, &self.proofs.members, site).any(|p| ws[p].span == ws[i].span && matches!(ws[p].payload, WitnessPayload::Proof(types::Proves::Narrows)));
+                restated = restated.max(ws[i].restates_from().filter(|_| narrows));
+                picked.extend(from.is_none_or(|from| from <= site).then_some(i));
+            }
+            proof = self.proofs.latest_reaching_before(ws, site, read);
+        }
+        picked
+    }
+
     fn live_at<'b>(&self, ws: &'b [Witness], read: ReadPoint) -> Option<Vec<&'b Witness>> {
         if self.opaque {
             return None;
@@ -583,19 +604,7 @@ impl SpanOrder {
         let floor = self.floor(ws, read);
         let mut picked: Vec<usize> = Self::made(ws, &self.windowed, floor.map(|f| f.latest), read).collect();
         picked.extend(floor.map(|f| f.before));
-        // The guards holding at the read, the last first, back to the one
-        // another read its subject under.
-        let mut restated: Option<Point> = None;
-        let mut proof = self.proofs.latest_reaching(ws, read);
-        while let Some(site) = proof.map(|i| ws[i].span.start).filter(|&site| restated.is_none_or(|from| from < site)) {
-            picked.extend(starting(ws, &self.proofs.members, site));
-            for i in starting(ws, &self.guarded, site).filter(|&i| reaches(&ws[i], read.at)) {
-                let narrows = starting(ws, &self.proofs.members, site).any(|p| ws[p].span == ws[i].span && matches!(ws[p].payload, WitnessPayload::Proof(types::Proves::Narrows)));
-                restated = restated.max(ws[i].restates_from().filter(|_| narrows));
-                picked.extend(floor.is_none_or(|f| f.latest <= site).then_some(i));
-            }
-            proof = self.proofs.latest_reaching_before(ws, site, read);
-        }
+        picked.extend(self.guards_at(ws, floor.map(|f| f.latest), read));
         picked.extend(self.kept.iter().copied().filter(|&i| !read.skips_site(ws[i].span.start)));
         picked.retain(|&i| reaches(&ws[i], read.at));
         // The full read may hold a sole witness, which only the caller can
