@@ -543,9 +543,7 @@ impl SpanOrder {
     }
 
     fn live_at<'b>(&self, ws: &'b [Witness], read: ReadPoint) -> Option<Vec<&'b Witness>> {
-        // With fewer than two point facts the full read can hold a sole
-        // witness, and only the caller can count it.
-        if self.opaque || self.zero_width < 2 {
+        if self.opaque {
             return None;
         }
         let floor = self.floor(ws, read);
@@ -553,9 +551,10 @@ impl SpanOrder {
         picked.extend(floor.map(|f| f.before));
         picked.extend(self.kept.iter().copied().filter(|&i| !read.skips_site(ws[i].span.start)));
         picked.retain(|&i| reaches(&ws[i], read.at));
-        // A skipped point fact is one of those `zero_width` counts, so what
-        // is left may be a sole witness after all.
-        if read.skips.is_some() && picked.len() < 2 {
+        // The full read may hold a sole witness, which only the caller can
+        // count, unless two point facts reach every read: a skipped one, and
+        // a region that ended before the read, reach none.
+        if picked.len() < 2 && (self.zero_width < 2 || read.skips.is_some()) {
             return None;
         }
         picked.sort_unstable();
@@ -1281,8 +1280,8 @@ impl WitnessBag {
     /// payload (`WitnessPayload::is_windowed`) before that write is retired
     /// once an earlier write already answers "was anything bound before",
     /// and one after `point` is not there yet. Every other payload is kept
-    /// wherever it sits. It answers only for an attachment with two point
-    /// facts, so the full read it stands for never holds a sole witness.
+    /// wherever it sits. It answers only where the full read it stands for
+    /// can't hold a sole witness.
     pub(crate) fn live_at(&self, att: &WitnessAttachment, read: ReadPoint) -> Option<Vec<&Witness>> {
         self.temporal_order(att)?.live_at(&self.witnesses, read)
     }
