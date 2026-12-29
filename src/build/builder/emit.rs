@@ -547,6 +547,10 @@ impl<'a> Builder<'a> {
                 }
             }
 
+            // `defined &f` asks about the sub and runs nothing.
+            Kind::FunctionCallExpression
+                if crate::cst::sub_taken_by(self.syntax, node, self.source) == Some(crate::cst::SubTaker::Names) => None,
+
             // `$cb->(…)`, `&$cb(…)`: call whatever the operand holds.
             Kind::CoderefCallExpression | Kind::FunctionCallExpression if crate::cst::called_value(node).is_some() => {
                 let operand = crate::cst::called_value(node)?;
@@ -729,7 +733,7 @@ impl<'a> Builder<'a> {
     /// caller's own `@_` as it stands at the call.
     pub(super) fn passed_to_sub(&mut self, call: Node<'a>) -> Vec<crate::model::witnesses::CallArg> {
         use crate::model::witnesses::{CallArg, WitnessAttachment};
-        if !crate::cst::hands_args_on(call, self.source) {
+        if !crate::cst::hands_args_on(self.syntax, call, self.source) {
             let args = self.extract_call_args(call);
             return self.call_operands(&args);
         }

@@ -1238,7 +1238,7 @@ impl<'a> Builder<'a> {
             let hit = match n.kind_of() {
                 Kind::Array | Kind::ContainerVariable => crate::cst::names_arg_array(n, self.source),
                 Kind::GotoExpression => true,
-                Kind::FunctionCallExpression => crate::cst::hands_args_on(n, self.source),
+                Kind::FunctionCallExpression => crate::cst::hands_args_on(self.syntax, n, self.source),
                 _ => crate::cst::bare_list_end_taken(n, self.source).is_some(),
             };
             if hit {

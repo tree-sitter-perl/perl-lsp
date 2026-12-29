@@ -982,6 +982,42 @@ fn a_symbolic_reference_reads_values_nothing_types() {
     }
 }
 
+/// What takes a sub without calling it looks a string up as the sub's name,
+/// under `strict refs` too, so the string goes on past it. A call dies on
+/// one. Each answer was checked against perl 5.38.
+#[test]
+fn a_string_passes_what_names_its_sub_and_dies_where_it_is_called() {
+    for (used, dies) in [
+        ("my $r = \\&$n;", false),
+        ("my $r = \\&{ $n };", false),
+        ("my @r = \\(&$n);", false),
+        ("my @r = \\(&$n, &$n);", false),
+        ("my $ok = defined &$n;", false),
+        ("my $ok = defined(&{ $n });", false),
+        ("my $ok = exists &$n;", false),
+        ("undef &$n;", false),
+        ("goto &$n if $_[0];", false),
+        ("&$n;", true),
+        ("&{ $n }();", true),
+        ("$n->();", true),
+        ("my $r = \\&$n();", true),
+        ("my $ok = defined &$n();", true),
+    ] {
+        let src = format!("use strict;\nsub f {{ my $n = 'main'; {used}\n$n->can('m') }}\n");
+        assert_eq!(never_runs_lines(&src), if dies { vec![2] } else { vec![] }, "{used}");
+    }
+}
+
+/// Naming a sub takes an undef too, and leaves it one; `goto` and a call
+/// die on it.
+#[test]
+fn an_undef_passes_what_names_its_sub() {
+    for (used, dies) in [("my $r = \\&$n;", false), ("my $ok = defined &$n;", false), ("undef &$n;", false), ("goto &$n;", true), ("&$n;", true)] {
+        let src = format!("use strict;\nsub f {{ my $n; {used}\n$n->can('m') }}\n");
+        assert_eq!(never_runs_lines(&src), if dies { vec![2] } else { vec![] }, "{used}");
+    }
+}
+
 /// The `never-runs` warnings a file raises, by 0-based line.
 fn never_runs_lines(source: &str) -> Vec<u32> {
     let analysis = parse_analysis(source);
