@@ -115,7 +115,7 @@ fn pack_token_hover(cs: &crate::index::resolve::CandidateSet, language: &str) ->
 /// assignment lands once its right side is read); any other token, what
 /// holds at the token.
 fn value_point(analysis: &FileAnalysis, point: Point) -> Point {
-    analysis.write_lands_at(point).unwrap_or(point)
+    analysis.denoted_at(crate::model::witnesses::ReadPoint::position(point)).at
 }
 
 /// What a call knows about the callable it reaches that the declaration

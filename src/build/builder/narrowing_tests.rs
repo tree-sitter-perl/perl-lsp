@@ -565,7 +565,7 @@ fn a_test_written_after_its_arm_never_reads_the_arm() {
     for (body, want) in [
         ("return $i->{m} if $i && $i->{m};", ["HashRef", "unknown", "unknown"]),
         ("$h->{g} = $i->{m} if $i && exists $i->{m};", ["HashRef", "unknown", "unknown"]),
-        ("return '' unless $h ? $i->{w} : ($i->{w} //= 1); $i->go;", ["nothing", "unknown", "{ w?: Numeric|…, … }|…"]),
+        ("return '' unless $h ? $i->{w} : ($i->{w} //= 1); $i->go;", ["unknown", "unknown", "{ w?: Numeric|…, … }"]),
     ] {
         let fa = build_fa(&format!("package P;\nour %INFO;\nsub f {{\n    my ($h) = @_;\n    my $i = $INFO{{$h}};\n{body}\n}}"));
         let reads: Vec<String> = body

@@ -9245,6 +9245,10 @@ impl ReducerRegistry {
                                 None => Seq::new(Vec::new(), vec![value], *form).into_value(),
                             })
                         }
+                        super::Composite::Lookup { of, key, by } => {
+                            let pair = part(of).map(|held| held.at_key(|| part(key)));
+                            pair.and_then(|pair| self.read_step(bag, q, state, pair, &ProjectionStep::Lookup(*by)))
+                        }
                         super::Composite::Transform { source, op, pass } => {
                             let mut entry = |e: &super::ListEntry| part(&e.value).unwrap_or(InferredType::Unknown);
                             let given = entry(source);
@@ -9265,7 +9269,7 @@ impl ReducerRegistry {
                     let strict = matches!(
                         &**c,
                         super::Composite::Hash { .. } | super::Composite::Array(_) | super::Composite::Concat(_)
-                            | super::Composite::Bitwise { .. } | super::Composite::Reference { .. }
+                            | super::Composite::Bitwise { .. } | super::Composite::Reference { .. } | super::Composite::Lookup { .. }
                     );
                     let value = match strict && unbuilt.get() {
                         true => Some(InferredType::Never),
@@ -9690,9 +9694,6 @@ impl ReducerRegistry {
         // types nothing holds its position as `Unknown`. A named argument
         // fills no place: the places after it count without it, and it goes
         // to the parameter that takes its name (`Takes`).
-        // TODO(prototypes): `sub kept(\@)` called `kept(@l)` passes `\@l`. The
-        // reparse gives it one place, and its value still reads as unknown.
-        // Rule: it is the reference `kept(\@l)` would pass.
         let mut arg_types = super::reducers::PassedArgs::default();
         // How many values the call surely passes, whether they are all of
         // them, and whether the next one's place is known.
@@ -12776,6 +12777,9 @@ impl ReducerRegistry {
     }
 
     pub(super) fn read_step(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, base: InferredType, step: &ProjectionStep) -> Option<InferredType> {
+        if let ProjectionStep::Lookup(by) = step {
+            return self.looked_up(bag, q, state, base, *by);
+        }
         // A key or member read out of an object nothing names yet is a slot
         // of the class whose callable reads it, should it be one of those.
         let written = match step {
@@ -12800,6 +12804,23 @@ impl ReducerRegistry {
             (Some(r), Some(w)) => Some(crate::model::file_analysis::join(&r, &w, class_order(q))),
             (r, _) => r,
         }
+    }
+
+    /// `ProjectionStep::Lookup` of the pair `base`: each text the key may be is
+    /// the read of that part, asked of a class's members as a written key is;
+    /// any other key reads any part, as the solver does (`Core::looked_up`).
+    fn looked_up(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, base: InferredType, by: crate::solver::graph::LookupBy) -> Option<InferredType> {
+        let step = ProjectionStep::Lookup(by);
+        if super::solver::engine::holds_unsolved(&base) {
+            return Some(super::solver::engine::mint_aux(base, super::solver::engine::AuxOp::read(step)));
+        }
+        let (held, texts) = base.container_and_texts()?;
+        let steps = texts.and_then(|texts| texts.iter().map(|t| ProjectionStep::at_text(by, t)).collect::<Option<Vec<_>>>());
+        let Some(steps) = steps else {
+            return super::solver::engine::read_closed(&base, &step, class_order(q));
+        };
+        let parts = steps.iter().map(|s| self.read_step(bag, q, state, held.clone(), s)).collect();
+        InferredType::joined_answers(parts, class_order(q))
     }
 
     fn read_step_of(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, base_raw: InferredType, step: &ProjectionStep) -> Option<InferredType> {
@@ -12932,6 +12953,7 @@ impl ReducerRegistry {
                         // only as a system's term is filled in.
                         ProjectionStep::Entries { form, .. } => Some(entries_listed(t, step, *form, class_order(q))),
                         ProjectionStep::Every(_) => Some(super::solver::engine::read_closed(t, step, class_order(q)).unwrap_or_else(|| t.clone())),
+                        ProjectionStep::Lookup(by) => self.looked_up(bag, q, state, t.clone(), *by),
                         ProjectionStep::Element => t
                             .any_element(class_order(q))
                             .or_else(|| self.iterated(bag, q, state, t, IteratedPart::Element)),

@@ -1334,10 +1334,8 @@ pub struct FlowEdge {
     /// ordering).
     #[serde(with = "PointDef")]
     pub target_at: Point,
-    /// The token the write names its target by, where its producer states
-    /// it (the pack extractor; the Perl builder states none,
-    /// `TODO(perl-write-token)`): what the token denotes is the value the
-    /// write leaves at `target_at` (`FileAnalysis::write_lands_at`).
+    /// The token the write names its target by: what it denotes is the value
+    /// the write leaves at `target_at` (`FileAnalysis::write_lands_at`).
     #[serde(default)]
     pub target_token: Option<Span>,
     /// The source expression's span — resolved to a type at query time via

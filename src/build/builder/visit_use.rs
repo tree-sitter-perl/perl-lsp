@@ -1542,9 +1542,10 @@ impl<'a> Builder<'a> {
         // The target's value is the edge to what the write stored, minted
         // now so walk-time readers downstream see it.
         if self.lhs_list_targets(left).is_none() {
-            if let Some(vt) = self.get_var_text_from_lhs(left) {
+            if let (Some(token), Some(vt)) = (self.lhs_variable(left), self.get_var_text_from_lhs(left)) {
                 self.push_flow_edge(
                     vt,
+                    token,
                     left,
                     at,
                     value_span,

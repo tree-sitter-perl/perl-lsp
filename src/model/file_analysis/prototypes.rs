@@ -51,8 +51,10 @@ impl CallForms {
     pub const BLOCK: CallForms = CallForms(1 << 1);
     /// A whole array or hash.
     pub const CONTAINER: CallForms = CallForms(1 << 2);
-    /// A scalar variable.
+    /// A scalar variable or an element.
     pub const SCALAR: CallForms = CallForms(1 << 3);
+    /// A sub or a glob by its sigil.
+    pub const SUB_OR_GLOB: CallForms = CallForms(1 << 4);
 
     pub fn is_empty(self) -> bool {
         self.0 == 0
@@ -67,7 +69,7 @@ impl CallForms {
         self.any(CallForms::OPEN_ENDED) && prototype_is_unary(prototype)
             || self.any(CallForms::BLOCK) && prototype_takes_block(prototype)
             || prototype_slots(prototype).iter().any(|slot| match slot {
-                PrototypeSlot::Reference => self.any(CallForms::CONTAINER | CallForms::SCALAR),
+                PrototypeSlot::Reference => self.any(CallForms::CONTAINER | CallForms::SCALAR | CallForms::SUB_OR_GLOB),
                 PrototypeSlot::ContainerReference => self.any(CallForms::CONTAINER),
                 PrototypeSlot::Value | PrototypeSlot::Rest => false,
             })

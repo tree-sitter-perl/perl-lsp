@@ -376,3 +376,36 @@ neither started:
   defer on `Pending` and re-run on the resolver's refresh, and treat
   `Absent` as settled instead of honest-silent. The CLI resolves eagerly,
   so every `--check` miss is already `Absent` by construction.
+
+## 9. Wrapping two ways, deep literals, thousands of classes — measured, not fixed
+
+Generated files, timed with `--type-at` (2026-12-29, 0.11.0, release
+build, 4-core cloud box, one run each). Real code has not been searched for
+them.
+
+| Shape | Size | Wall | Peak memory |
+|---|---|---|---|
+| Functions that wrap their argument two ways and pass both on | 12 | 4.1 s | 295 MB |
+| | 14 | 19 s | 1 GB |
+| | 16 | killed at 60 s | 2.7 GB |
+| Lists nested in one literal (`[[[ … ]]]`) | 1,000 deep | 2.5 s | 386 MB |
+| | 5,000 deep | stopped at 16 s | 4.5 GB |
+| Classes in one file that use each other | 1,000 | 3.5 s | 243 MB |
+| | 2,000 | 7.7 s | 405 MB |
+| | 5,000 | 21 s | 1 GB |
+
+- **Wrapping two ways.** `sub e0 { my ($x) = @_; return e1(A->new($x)) if $c;
+  return e1(B->new($x)) }`, and so on down: the last function is asked with
+  2^N different argument types. With four wrappers per function, 7 functions
+  take 7.1 s; 8 were killed at 20 s (2026-12-28, not run again). Asking a function once per argument
+  value does not help, since the values really are that many. The cure is a
+  limit on how many different argument types one function is solved for,
+  joined past it; the open question is a limit whose answer does not turn on
+  the order the calls are read in.
+- **Nested lists.** Memory is what ends it. At 90 levels the innermost
+  element has no type either; at 50 it does.
+- **Many classes in a file.** This one grows with the file and no faster: what
+  is wrong is the price, about 4 ms and 200 KB a class.
+
+Each becomes a `stress/shapes/` family with an `xfail.tsv` row when its fix
+starts, so the fix is what removes the row.

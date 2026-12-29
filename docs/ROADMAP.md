@@ -31,6 +31,7 @@ measured scaling envelope, and both are properties of every seam.
 | 15 | [Query paths at scale](epics/15-query-paths-at-scale.md) | Storage holds at 122x; query paths break |
 | 16 | [The CFG tier](epics/16-cfg-tier.md) | facts landed (`adr/cfg-tier.md`); UAM, the cpp D-codes and D9 are its open Phase D |
 | 17 | [Builder decomposition](epics/17-builder-decomposition.md) | Grab-bag parts hid a duplicated type table until it mistyped 12 Moose types |
+| 18 | [Editor features](epics/18-editor-features.md) | The types are ahead of what the editor does with them: no import on a class name, no refactorings |
 
 **Suggested order:** the release plan below comes first. Between releases: 14
 and 15 first — those two are where the product is unusable rather
@@ -54,6 +55,10 @@ before it is built, and `docs/todo-owners.md` names these as owners.
   value nothing else can reach reads closed. No release yet.
 - **Solver follow-ups.** Answers that still depend on which question came
   first, and one spelling for one type. After 0.11.
+- **Type gaps from the Jedi comparison.** Objects filled by a setter first;
+  `prompt-value-flow-gaps.md` lists them in order with an owner each, and the
+  three slow shapes are `scaling-limits.md` §9. Slices and
+  overloaded operators go first, in 0.11.1.
 - **False warnings.** The causes the corpus runs found that are still open.
 - **C/C++ macros.** The rework of how a macro body is read. After 0.11.
 

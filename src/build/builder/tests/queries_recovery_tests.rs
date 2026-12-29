@@ -294,6 +294,51 @@ fn test_highlights_read_write() {
     let _ = (has_write, has_read); // suppress unused warnings if assertions change
 }
 
+/// A name being written denotes what the write leaves, whatever the write is;
+/// the reads of the same name on its right side are of the value replaced.
+#[test]
+fn a_written_name_hovers_as_what_the_write_leaves() {
+    let src = "\
+package Cart { sub new { bless {}, shift } }
+my $x;
+$x = Cart->new;
+$x = [$x];
+my ($p, $q);
+($p, $q) = (Cart->new, 5);
+my $u;
+$u //= Cart->new;
+my $n = 'one';
+$n++;
+for my $item (Cart->new) { 1 }
+for my ($k, $v) (1, 2) { 1 }
+our $g = 'x';
+local $g = 5;
+my $t;
+try { $t = Cart->new } catch ($e) { 1 }
+";
+    let fa = build_fa(src);
+    let hover = |line: usize, column: usize| {
+        let text = fa.hover_info(Point::new(line, column), src, None).unwrap_or_default();
+        text.split("*type: ").nth(1).map(|t| t.trim_end_matches('*').to_string()).unwrap_or_default()
+    };
+    // Each write, at the name it writes.
+    for (what, line, column, ty) in [
+        ("a declaration with no value", 1, 4, "Undef"),
+        ("an assignment", 2, 1, "Cart"),
+        ("the first of a list", 5, 2, "Cart"),
+        ("the second of a list", 5, 6, "Numeric"),
+        ("//=", 7, 1, "Cart"),
+        ("++", 9, 1, "Numeric"),
+        ("a loop variable", 10, 9, "Cart"),
+        ("the second loop variable", 11, 13, "Numeric"),
+        ("local", 13, 7, "Numeric"),
+        ("inside try", 15, 7, "Cart"),
+    ] {
+        assert_eq!(hover(line, column), ty, "{what}");
+    }
+    assert_eq!(hover(3, 6), "Cart", "the read in `$x = [$x]` is of the old value");
+}
+
 #[test]
 fn test_hover_variable() {
     let src = "my $greeting = 'hello';\nprint $greeting;";
