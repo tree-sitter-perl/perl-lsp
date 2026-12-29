@@ -15,7 +15,7 @@ every language, on facts the model holds.
 
 ## Where each language stands
 
-Tried over LSP on main `e1e9fad5`, 2026-12-28, with small files. PHPantom's
+Tried over LSP on 0.11.0, 2026-12-29, with small files. PHPantom's
 column is the 2026-12-27 rerun. "One build" says whether the same code can
 serve every language once the language states its own spellings.
 
@@ -119,8 +119,9 @@ shop_total(1, 2, 3|)      # shop_total takes one: no sign of it
 4. PHP and Python: the call slot for each grammar, the active parameter by
    place, and a named argument picking its parameter by name.
 
-Typing the popup's label runs on the server's main thread today; moving it off
-is part of this phase, because (4) brings it to larger files.
+Typing the popup's label runs on the server's main thread today. Moving it off
+is its own fix in 0.11.1, and comes first: (4) brings the label to larger
+files.
 
 **Acceptance:** one gold row per bullet and language, with the active
 parameter asserted; an unclosed call still answers.
@@ -152,7 +153,8 @@ Shop::Nope->new;          # no such file: silent today
 $cart->_secret;           # another class's private method: silent today
 ```
 
-In order:
+Built on checks that declare what they read, so that a new one is priced and
+shares its inputs; that design comes first in 0.11.2. In order:
 
 1. **Syntax errors.** The tree already marks them. Our parser is not perl, so
    the check waits for a corpus count of files perl accepts and we mark; it
@@ -196,11 +198,18 @@ program prints the same before and after.
 4. Formatting for PHP and Python runs the tool the project uses, as Perl runs
    perltidy.
 
-## Suggested order
+## Order and releases
 
-A, B, C, then D's argument counts, E, and F when someone wants it. A and B are
-used on almost every line typed, and A to C need no new analysis. E is the
-largest and the one where a wrong answer breaks code.
+As planned on 2026-12-29:
+
+| Release | Phases |
+|---|---|
+| 0.11.2 | A, B, and D |
+| 0.12 | C |
+| no release yet | E, F |
+
+A and B are used on almost every line typed, and A to C need no new analysis.
+E is the largest and the one where a wrong answer breaks code.
 
 ## Non-goals
 

@@ -379,25 +379,25 @@ neither started:
 
 ## 9. Wrapping two ways, deep literals, thousands of classes — measured, not fixed
 
-Generated files, timed with `--type-at` (2026-12-28, main `e1e9fad5`, release
+Generated files, timed with `--type-at` (2026-12-29, 0.11.0, release
 build, 4-core cloud box, one run each). Real code has not been searched for
 them.
 
 | Shape | Size | Wall | Peak memory |
 |---|---|---|---|
-| Functions that wrap their argument two ways and pass both on | 12 | 6.6 s | 294 MB |
-| | 14 | 22 s | 1 GB |
-| | 16 | killed at 60 s | 2.8 GB |
-| Lists nested in one literal (`[[[ … ]]]`) | 1,000 deep | 2.2 s | 384 MB |
-| | 5,000 deep | stopped at 18 s | 4.5 GB |
-| Classes in one file that use each other | 1,000 | 3.5 s | 252 MB |
-| | 2,000 | 9.8 s | 406 MB |
+| Functions that wrap their argument two ways and pass both on | 12 | 4.1 s | 295 MB |
+| | 14 | 19 s | 1 GB |
+| | 16 | killed at 60 s | 2.7 GB |
+| Lists nested in one literal (`[[[ … ]]]`) | 1,000 deep | 2.5 s | 386 MB |
+| | 5,000 deep | stopped at 16 s | 4.5 GB |
+| Classes in one file that use each other | 1,000 | 3.5 s | 243 MB |
+| | 2,000 | 7.7 s | 405 MB |
 | | 5,000 | 21 s | 1 GB |
 
 - **Wrapping two ways.** `sub e0 { my ($x) = @_; return e1(A->new($x)) if $c;
   return e1(B->new($x)) }`, and so on down: the last function is asked with
   2^N different argument types. With four wrappers per function, 7 functions
-  take 7.9 s and 8 are killed at 20 s. Asking a function once per argument
+  take 7.1 s; 8 were killed at 20 s (2026-12-28, not run again). Asking a function once per argument
   value does not help, since the values really are that many. The cure is a
   limit on how many different argument types one function is solved for,
   joined past it; the open question is a limit whose answer does not turn on

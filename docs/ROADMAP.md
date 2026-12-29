@@ -58,8 +58,8 @@ before it is built, and `docs/todo-owners.md` names these as owners.
   first, and one spelling for one type. After 0.11.
 - **Type gaps from the Jedi comparison.** Objects filled by a setter first;
   `prompt-value-flow-gaps.md` lists them in order with an owner each, and the
-  three slow shapes are `scaling-limits.md` §9. Slices are the one
-  with a release: 0.11.1.
+  three slow shapes are `scaling-limits.md` §9. Slices and
+  overloaded operators go first, in 0.11.1.
 - **False warnings.** The causes the corpus runs found that are still open.
 - **C/C++ macros.** The rework of how a macro body is read. After 0.11.
 

@@ -1,20 +1,25 @@
 # Type gaps a Jedi comparison found
 
 Ninety-nine small Perl programs were typed by perl-lsp and their Python twins
-by Jedi 0.20.2 (2026-12-28, main `e1e9fad5`). perl-lsp gave the exact type in
-76, Jedi in 70. This is the list of what perl-lsp got wrong or left open, each
+by Jedi 0.20.2 (2026-12-28, just before 0.11.0). perl-lsp gave the exact type
+in 76, Jedi in 70. The Perl half was run again on 0.11.0 (2026-12-29), with the
+same 99 answers. This is the list of what perl-lsp got wrong or left open, each
 with the work that owns it. The programs were written for the comparison, so
 the counts say nothing about how often a shape occurs in real code.
 
 Each program declares `Cart` and `Dog`, two plain classes. "Answer" is what
 `--type-at` says for `$p`; "true" is the class Perl puts there.
 
-Array and hash slices (`my @s = @l[1..2]; $s[0]`) have no type either. They
-are scheduled for 0.11.1 and are not repeated below.
+Two of the gaps are in 0.11.1 already and are not repeated below: array, hash
+and list slices (`my @s = @l[1..2]; $s[0]` has no type), and operators a class
+defines with `use overload` (`Num->new + Num->new` answers `Numeric` whatever
+the class's `+` returns, the one wrong answer of the 99).
+
+The releases named here are the plan of 2026-12-29.
 
 ## In order
 
-### 1. An object filled by a setter
+### 1. An object filled by a setter (0.13)
 
 ```perl
 package Late;
@@ -45,7 +50,7 @@ There are two steps, and the first is useful alone:
   (`$l->{x} = Cart->new; $m->{x} = Dog->new;`, answer `Cart|Dog|…`) needs the
   same step.
 
-### 2. What callers pass
+### 2. What callers pass (0.12, in hover and completion)
 
 ```perl
 sub show_it { my ($x) = @_; my $p = $x; return }   # answer: unknown, true: Cart
@@ -53,10 +58,11 @@ show_it(Cart->new);
 ```
 
 The body's side of whole program. A Moo attribute with no `isa`, filled by
-`->new(x => Cart->new)`, is the same question about a constructor key. Owner:
-whole program.
+`->new(x => Cart->new)`, is the same question about a constructor key. The answer
+always stays open (`Cart|…`), since other code may call the sub too, so no
+warning rests on it. Owner: whole program.
 
-### 3. Named arguments passed on whole
+### 3. Named arguments passed on whole (0.13)
 
 ```perl
 sub inner { my (%o) = @_; return $o{b} }
@@ -69,7 +75,7 @@ constructor that calls `$class->SUPER::new(%o)` loses them the same way: an
 attribute read answers `Maybe<Cart|Dog>` through the subclass and `Cart`
 through the base class. Owner: solver follow-ups.
 
-### 4. Subs that hold a value
+### 4. Subs that hold a value (0.12)
 
 ```perl
 sub maker { my ($x) = @_; return sub { return $x } }
@@ -88,7 +94,7 @@ A returned sub keeps what it captured only when that is fixed: over an outer
 `my $c = Cart->new` the answer is `Cart`. Owner: callables
 (`callable-values`).
 
-### 5. A number or a flag that picks the branch
+### 5. A number or a flag that picks the branch (0.13)
 
 ```perl
 sub nth  { my ($n) = @_; if ($n == 1) { return Cart->new } return Dog->new }
@@ -101,7 +107,7 @@ The same test on a string (`$m eq 'read'`) already picks. A number needs an
 exact numeric value next to the exact string, and a flag needs the truth of
 one. Owner: solver follow-ups.
 
-### 6. A name built from strings
+### 6. A name built from strings (0.13)
 
 ```perl
 my $m = 'ro' . 'w';
@@ -119,7 +125,7 @@ A single name in a variable works, and so does `$t{read}->()`. Joining known
 strings must keep its cap on how many strings one value may hold. Owner:
 solver follow-ups for the join, callables for the table.
 
-### 7. A list changed by the sub it is passed to
+### 7. A list changed by the sub it is passed to (no release yet)
 
 ```perl
 sub fill { my ($l) = @_; push @$l, Cart->new; return }
@@ -129,21 +135,7 @@ my $p = $l->[0];                                   # answer: unknown, true: Cart
 
 Item 1 for a list in place of an object. Owner: solver follow-ups.
 
-### 8. Operators a class defines
-
-```perl
-package Num;
-use overload '+' => sub { return Dog->new };
-sub new { return bless {}, shift }
-
-my $p = Num->new + Num->new;                       # answer: Numeric, true: Dog
-```
-
-The one wrong answer of the 99, where the rest are missing or too wide. The
-operator is a call to the sub in the import list when an operand is an object
-whose class overloads it. Owner: solver follow-ups.
-
-### 9. Smaller ones
+### 8. Smaller ones (no release yet)
 
 | Shape | Answer | True | Owner |
 |---|---|---|---|
