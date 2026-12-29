@@ -251,6 +251,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+        with:
+          # The scene labels read tags and history. Commits only: no old file
+          # is fetched.
+          fetch-depth: 0
+          filter: blob:none
 
       - uses: ./.github/actions/wasm-toolchain
 

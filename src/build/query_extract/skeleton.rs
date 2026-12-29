@@ -1095,7 +1095,7 @@ impl SkeletonAnalysis {
                 if let Some(ret) = &self.symbols[i].return_type {
                     // A return that MENTIONS the owning class's template
                     // params publishes the deferred receiver-substituting
-                    // shape (`ParamOf` — lazy, like `RowOf`); a concrete
+                    // shape (`ParamOf`, lazy); a concrete
                     // class-shaped return edges into the alias graph (it may
                     // be a typedef) instead of committing the spelling;
                     // primitives are leaves. `TypeName` resolves the typedef
@@ -1213,7 +1213,7 @@ impl SkeletonAnalysis {
                 if matches!(sym.kind, SymKind::Class) {
                     bag.push(mk(
                         WA::Symbol(sym.id),
-                        StatedType::class(sym.name.clone()).into(),
+                        StatedType::exactly(sym.name.clone()).into(),
                         sym.span,
                     ));
                 }
@@ -1306,7 +1306,7 @@ impl SkeletonAnalysis {
                 bag.push(Witness {
                     attachment: WA::Expr(r.span),
                     source: WitnessSource::Builder("receiver_class".into()),
-                    payload: r.names.value(class),
+                    payload: r.names.value(class, r.object),
                     span: r.span,
                 });
             }
@@ -1854,11 +1854,12 @@ impl SkeletonAnalysis {
             bag.push(w);
         }
         // The `(identifier) @expr.read.var` catch-all also fires on a call's
-        // function-name (`foo` in `foo()`) and on a def's OWN name (`compute`
-        // in `int compute(...)`), neither of which is a bare value read — the
-        // first already carries a FunctionCall ref, the second IS the
-        // declaration. Don't shadow either with a stray unresolved Variable
-        // ref (it would displace the decl from references/highlight). Claims
+        // function-name (`foo` in `foo()`) and on the name of a def that is
+        // itself a variable (`#define LIMIT 3`), neither of which is a bare
+        // value read — the first already carries a FunctionCall ref, the
+        // second IS the declaration. Don't shadow either with a stray
+        // unresolved Variable ref (it would displace the decl from
+        // references/highlight). Claims
         // are NAME-keyed (a ref by its unqualified TAIL, so a qualified
         // call's name token still claims the read at its own start): a read
         // spelling a DIFFERENT name at the same start is a different token —

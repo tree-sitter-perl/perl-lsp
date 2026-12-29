@@ -432,7 +432,7 @@ fn branch_arm_edge_resolves_through_variable() {
 fn wsym(sym_id: u32, payload: WitnessPayload) -> Witness {
     Witness {
         attachment: WitnessAttachment::Symbol(crate::model::file_analysis::SymbolId(sym_id)),
-        source: WitnessSource::Builder("arity_detection".into()),
+        source: WitnessSource::Builder("declared".into()),
         payload,
         span: span(0, 0, 0, 0),
     }
@@ -543,7 +543,7 @@ fn plugin_override_priority_dominates_builder_inferred_type() {
     match reg.query(&bag, &q) {
         ReducedValue::Type(InferredType::ClassName(name)) => {
             assert_eq!(
-                name, "Baz",
+                name.class, "Baz",
                 "Plugin priority must dominate Builder-source InferredType on the same Symbol attachment"
             );
         }
@@ -709,39 +709,6 @@ fn return_expr_union_on_args_dispatches_by_arity() {
     );
 }
 
-/// `Operator(RowOf(Receiver))` substitutes Receiver, wraps into the
-/// value-side `ParametricType::RowOf` operator. Downstream consumers
-/// of `ParametricType::class_name()` evaluate it correctly.
-#[test]
-fn return_expr_operator_rowof_wraps_receiver() {
-    let sym_id = SymbolId(14);
-    let mut bag = WitnessBag::new();
-    bag.push(Witness {
-        attachment: WitnessAttachment::Symbol(sym_id),
-        source: WitnessSource::Builder("test".into()),
-        payload: WitnessPayload::ReturnExpr(ReturnExpr::Operator(
-            ParametricOp::RowOf(Box::new(ReturnExpr::Receiver)),
-        )),
-        span: span(0, 0, 0, 0),
-    });
-    let reg = ReducerRegistry::with_defaults();
-    let att = WitnessAttachment::Symbol(sym_id);
-    let receiver = InferredType::Parametric(ParametricType::ResultSet {
-        base: "DBIx::Class::ResultSet".into(),
-        row: crate::model::file_analysis::RowSource::Class("Schema::Result::Users".into()),
-    });
-    let q = ReducerQuery::new(&att, None)
-        .with_receiver(Some(receiver.clone()));
-    let result = reg.query(&bag, &q);
-    let ReducedValue::Type(InferredType::ClassName(class)) = result else {
-        panic!("expected ClassName(row); got {:?}", result);
-    };
-    assert_eq!(
-        class, "Schema::Result::Users",
-        "RowOf(Receiver) over a ResultSet projects eagerly to the row class"
-    );
-}
-
 // ---- Query memo soundness: receiver identity in the key ----
 
 /// Regression: the per-query result memo must distinguish receivers by
@@ -783,8 +750,10 @@ fn query_memo_keeps_inherited_receiver_per_child_in_one_query() {
         index: crate::model::witnesses::IndexReads::new(None),
         package_parents: &package_parents,
         rails: &[],
+        containers: &[],
         plugin_code: crate::model::file_analysis::PluginCode::NONE,
         stands_in: None,
+        equations: None,
         lattice: &crate::model::conventions::PERL_CONVENTIONS.lattice,
 
         member_spaces: &crate::model::file_analysis::MemberSpaces::PER_FAMILY,
@@ -892,13 +861,13 @@ fn folds_that_could_read_a_map_answer_as_written() {
     let named = |rows: &[(&str, &str)]| rows.iter().map(|(n, t)| (n.to_string(), t.to_string())).collect::<Vec<_>>();
     assert_eq!(
         returns("package B;\nsub pick { my $c = shift;\n  if ($c) { return 'x' } else { return 'y' }\n}\nsub num { return 1 + 1 }\n1;\n"),
-        named(&[("num", "Numeric"), ("pick", "String")])
+        named(&[("num", "Numeric"), ("pick", "'x'|'y'")])
     );
     assert_eq!(
         returns("package P;\nsub make { my $c = shift; return bless {}, $c }\npackage C;\nour @ISA = ('P');\nsub run { my $s = shift; return $s->make }\n1;\n"),
         named(&[("make", "P"), ("run", "C")])
     );
-    assert_eq!(returns("package H;\nsub cfg { return { host => 'h', port => 1 } }\n1;\n"), named(&[("cfg", "{ host: String, port: Numeric }")]));
+    assert_eq!(returns("package H;\nsub cfg { return { host => 'h', port => 1 } }\n1;\n"), named(&[("cfg", "{ host: 'h', port: Numeric }")]));
 }
 
 /// `WitnessAttachment` is a PLUGIN-FACING serde contract: Rhai manifests
@@ -1171,8 +1140,10 @@ fn a_parent_class_aliased_position_answers_the_child_dispatch() {
         index: crate::model::witnesses::IndexReads::new(None),
         package_parents: &packages,
         rails: &[],
+        containers: &[],
         plugin_code: crate::model::file_analysis::PluginCode::NONE,
         stands_in: None,
+        equations: None,
         lattice: &crate::model::conventions::PERL_CONVENTIONS.lattice,
 
         member_spaces: &crate::model::file_analysis::MemberSpaces::PER_FAMILY,
@@ -1299,6 +1270,19 @@ fn call_args_bind_to_the_callee_the_call_reaches_and_no_other() {
     assert!(CallArgs::default().entering(&bag, SymbolId(1), true).is_none());
     // A call passing nothing, with no receiver, leaves no frame to key.
     assert_eq!(CallArgs::passed(Vec::new(), crate::model::witnesses::ArgCount::NoCall).entering(&bag, SymbolId(1), false), Some(CallArgs::default()));
+}
+
+/// What a class's member holds is asked without what the asker's call passed;
+/// what its method returns is asked with it.
+#[test]
+fn a_member_is_asked_for_without_its_askers_arguments() {
+    let bag = WitnessBag::new();
+    let on_the_way = CallArgs::passed(vec![InferredType::ClassName("Cart".into())], crate::model::witnesses::ArgCount::Exactly(1));
+    let holds = WitnessAttachment::holds_of("Box", crate::model::file_analysis::NamespaceId::default(), "k");
+    let returns = WitnessAttachment::returns_of("Box", "k");
+    let asked_with = |att: &WitnessAttachment, args: &CallArgs| ReducerQuery::new(att, None).with_args(args.clone()).leaving_call(Some(&bag)).map(|q| q.args().clone());
+    assert_eq!(asked_with(&holds, &on_the_way), Some(CallArgs::default()));
+    assert_eq!(asked_with(&returns, &on_the_way), None);
 }
 
 #[test]

@@ -158,10 +158,11 @@ fn typed_keywords() {
         ["engine",           "Dancer2::Core::Factory::Engine->new",
                              "Returns the named engine (template, session, logger, serializer)."],
         // uri_for_route returns a full URL string, like uri_for but keyed by route name.
-        ["uri_for_route",    "''",
+        // `"$_[0]"` is some string; a quoted one (`'x'`) would be that very string.
+        ["uri_for_route",    `"$_[0]"`,
                              "Returns the URL for the named route."],
         // JSON encode/decode: encode → String, decode → unblessed HashRef (typical use).
-        ["encode_json",      "''",
+        ["encode_json",      `"$_[0]"`,
                              "Serializes a Perl data structure to a JSON string."],
         ["decode_json",      "\\%Dancer2::settings",
                              "Deserializes a JSON string to a Perl data structure (typically a hashref)."],

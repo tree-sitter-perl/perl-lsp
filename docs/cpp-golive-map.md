@@ -150,7 +150,7 @@ all landed. Durable structure:
    outline, aliases/concepts, ScopeKind fix, union DX. (b) the instance
    joins the class (`ParametricType::Instance`, exact-spelling dispatch).
    (c) instantiation-aware typing: lazy `ParamOf`/`InstanceOf` receiver
-   substitution beside `RowOf` (methods, incl. trailing returns) +
+   substitution (methods, incl. trailing returns) +
    `substitute_type_params` (fields), the partial-pattern spec-selection
    ladder (exact > partial > primary; `match_template_pattern` binds the
    spec's params from the concrete spelling), ranked never-pruned family

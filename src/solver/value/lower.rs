@@ -4,7 +4,8 @@
 //! with no text in between.
 
 use super::{Held, Kinds, ParametricType, Value};
-use crate::solver::graph::{Guard, PStep, Slot, Step, Store, N};
+use crate::solver::graph::{Guard, Keys, Name, On, PStep, Slot, Step, Store, N};
+use crate::solver::keyed::Node;
 use crate::solver::shared::{NodeMark, Shared};
 use crate::solver::term::{self, Term, T};
 use crate::util::stack::with_stack_headroom;
@@ -34,6 +35,8 @@ pub enum KTerm<K: Kinds> {
     Join(Vec<KTerm<K>>),
     Hash { form: u8, keys: Vec<(String, KTerm<K>)>, rest: Option<Box<(KTerm<K>, KTerm<K>)>> },
     Seq { form: u8, slots: Vec<KTerm<K>>, rest: u32 },
+    /// An object of the class the value says, and what it holds.
+    Object(Box<Value<K>>, Box<KTerm<K>>),
     Extend(Box<KTerm<K>>, Vec<Step>, Box<KTerm<K>>),
     When(Box<KTerm<K>>, Guard, Box<KTerm<K>>),
 }
@@ -54,7 +57,7 @@ impl<K: Kinds> Drop for KTerm<K> {
                 }
             }
             KTerm::Seq { slots, .. } => kids = std::mem::take(slots),
-            KTerm::Read(b, _) => kids.push(std::mem::replace(&mut **b, KTerm::X(0))),
+            KTerm::Read(b, _) | KTerm::Object(_, b) => kids.push(std::mem::replace(&mut **b, KTerm::X(0))),
             KTerm::Extend(b, _, v) | KTerm::When(b, _, v) => {
                 kids.push(std::mem::replace(&mut **b, KTerm::X(0)));
                 kids.push(std::mem::replace(&mut **v, KTerm::X(0)));
@@ -82,7 +85,7 @@ impl<K: Kinds> KTerm<K> {
         match self {
             KTerm::Value(t) => t.holds_lazy(),
             KTerm::Const(_) | KTerm::X(_) => false,
-            KTerm::Read(b, _) => b.holds_lazy(),
+            KTerm::Read(b, _) | KTerm::Object(_, b) => b.holds_lazy(),
             KTerm::Join(ts) | KTerm::Seq { slots: ts, .. } => ts.iter().any(KTerm::holds_lazy),
             KTerm::Hash { keys, rest, .. } => keys.iter().any(|(_, t)| t.holds_lazy()) || rest.as_ref().is_some_and(|r| r.0.holds_lazy() || r.1.holds_lazy()),
             KTerm::Extend(b, _, v) | KTerm::When(b, _, v) => b.holds_lazy() || v.holds_lazy(),
@@ -94,6 +97,7 @@ impl<K: Kinds> KTerm<K> {
         match self {
             KTerm::Value(_) | KTerm::Const(_) | KTerm::X(_) => false,
             KTerm::Read(b, path) => crate::solver::graph::runs_list_op(path) || b.runs_list_op(),
+            KTerm::Object(_, b) => b.runs_list_op(),
             KTerm::Join(ts) | KTerm::Seq { slots: ts, .. } => ts.iter().any(KTerm::runs_list_op),
             KTerm::Hash { keys, rest, .. } => keys.iter().any(|(_, t)| t.runs_list_op()) || rest.as_ref().is_some_and(|r| r.0.runs_list_op() || r.1.runs_list_op()),
             KTerm::Extend(b, _, v) | KTerm::When(b, _, v) => b.runs_list_op() || v.runs_list_op(),
@@ -108,29 +112,34 @@ impl<K: Kinds> KTerm<K> {
     /// shared list once within one closed value, and again in each other
     /// value or term that holds it (an over-count, never an under-count).
     pub fn nodes(&self) -> u64 {
-        self.nodes_by(&|_| 1)
+        self.count(&|_| 1, &|t| {
+            let mut n = 0u64;
+            t.any_node(&mut |_| {
+                n += 1;
+                false
+            });
+            n
+        })
     }
 
-    /// `nodes`, an unknown `x` counted as the `of(x)` nodes it stands for.
-    pub fn nodes_by(&self, of: &dyn Fn(u32) -> u64) -> u64 {
+    /// Type nodes the term is written out, a shared list wherever it stands:
+    /// an unknown `x` is the `of(x)` nodes it stands for.
+    pub fn printed_by(&self, of: &dyn Fn(u32) -> u64) -> u64 {
+        self.count(of, &|t| printed_size(t) as u64)
+    }
+
+    fn count(&self, of: &dyn Fn(u32) -> u64, value: &dyn Fn(&Value<K>) -> u64) -> u64 {
         match self {
-            KTerm::Value(t) => {
-                let mut n = 0u64;
-                t.any_node(&mut |_| {
-                    n += 1;
-                    false
-                });
-                n
-            }
+            KTerm::Value(t) => value(t),
             KTerm::Const(_) => 1,
             KTerm::X(x) => of(*x),
-            KTerm::Read(b, _) => 1 + b.nodes_by(of),
-            KTerm::Join(ts) => 1 + ts.iter().map(|t| t.nodes_by(of)).fold(0, u64::saturating_add),
+            KTerm::Read(b, _) | KTerm::Object(_, b) => 1 + b.count(of, value),
+            KTerm::Join(ts) => 1 + ts.iter().map(|t| t.count(of, value)).fold(0, u64::saturating_add),
             KTerm::Hash { keys, rest, .. } => {
-                1 + keys.iter().map(|(_, t)| t.nodes_by(of)).fold(0, u64::saturating_add) + rest.as_ref().map_or(0, |r| r.0.nodes_by(of) + r.1.nodes_by(of))
+                1 + keys.iter().map(|(_, t)| t.count(of, value)).fold(0, u64::saturating_add) + rest.as_ref().map_or(0, |r| r.0.count(of, value) + r.1.count(of, value))
             }
-            KTerm::Seq { slots, .. } => 1 + slots.iter().map(|t| t.nodes_by(of)).fold(0, u64::saturating_add),
-            KTerm::Extend(b, _, v) | KTerm::When(b, _, v) => 1 + b.nodes_by(of) + v.nodes_by(of),
+            KTerm::Seq { slots, .. } => 1 + slots.iter().map(|t| t.count(of, value)).fold(0, u64::saturating_add),
+            KTerm::Extend(b, _, v) | KTerm::When(b, _, v) => 1 + b.count(of, value) + v.count(of, value),
         }
     }
 }
@@ -412,6 +421,7 @@ impl<'a, K: Kinds> Keyer<'a, K> {
                     Ok(KTerm::Seq { form: u8::from(s.form), slots, rest })
                 })?
             }
+            I::Object { on, inside } => KTerm::Object(on.clone(), Box::new(slot(self, inside)?)),
             I::Optional(x) => KTerm::join2(self.tmpl(x)?, Const::Undef),
             I::Hopefully(x) => KTerm::join2(self.tmpl(x)?, Const::Hope),
             I::Open(x) => KTerm::join2(self.tmpl(x)?, Const::Unknown),
@@ -457,6 +467,7 @@ impl<'a, K: Kinds> Keyer<'a, K> {
             I::Parametric(ParametricType::Instance { args, .. }) => args.iter().try_for_each(|a| self.check_holds(a)),
             I::Optional(x) | I::Open(x) | I::Hopefully(x) | I::TypeConstraintOf(Some(x)) => self.check_holds(x),
             I::Branded { base, .. } => self.check_holds(base),
+            I::Object { inside, .. } => self.check_holds(inside.term()),
             I::Rec(r) => r.defs().iter().try_for_each(|d| self.check_holds(d)),
             _ => Ok(()),
         })
@@ -528,7 +539,9 @@ impl<K: Kinds> CellNames<K> {
 /// names that list for as long as the entry stands.
 pub struct LowerMemo<K: Kinds> {
     slots: HashMap<(usize, Vec<N>), (SharedSeq<K>, Vec<Slot>, CellNames<K>)>,
-    keys: HashMap<(usize, Vec<N>), (SharedKeys<K>, Vec<(String, Slot)>, CellNames<K>)>,
+    /// Each list a hash's keys are made of (`KeyedList`), so two hashes a
+    /// write apart are lowered as far as they differ.
+    keys: HashMap<(usize, Vec<N>), (SharedKeys<K>, Keys, CellNames<K>)>,
     /// The names of the recursions the question being lowered holds: what
     /// its answer names its own by. One question's alone (`Lower::with_memo`
     /// clears them), so no answer shows a name an earlier question brought.
@@ -567,11 +580,14 @@ impl<K: Kinds> LowerMemo<K> {
         self.slots.insert(key, (list.clone(), s.to_vec(), names));
     }
 
-    fn keep_keys(&mut self, key: (usize, Vec<N>), list: &SharedKeys<K>, s: &[(String, Slot)], names: CellNames<K>) {
+    fn keep_keys(&mut self, key: (usize, Vec<N>), list: &SharedKeys<K>, s: &Keys, names: CellNames<K>) {
         use std::mem::size_of;
-        let spelled: usize = list.iter().map(|(k, _)| k.len()).sum();
-        self.keep(size_of::<N>() * key.1.len() + 2 * spelled + list.len() * (size_of::<(String, Option<Held<K>>)>() + size_of::<(String, Slot)>()) + size_of_val(&names[..]));
-        self.keys.insert(key, (list.clone(), s.to_vec(), names));
+        let own = match list.node() {
+            Node::Items(l) => l.iter().map(|(k, _)| 2 * k.len()).sum::<usize>() + l.len() * (size_of::<(String, Option<Held<K>>)>() + size_of::<(Name, Slot)>()),
+            Node::Below(l) => 2 * l.len() * size_of::<Node<(Name, Slot)>>(),
+        };
+        self.keep(size_of::<N>() * key.1.len() + own + size_of_val(&names[..]));
+        self.keys.insert(key, (list.clone(), s.clone(), names));
     }
 
     fn keep_rec(&mut self, defs: &Shared<Value<K>>, holes: &[N], names: CellNames<K>) {
@@ -654,6 +670,13 @@ impl<'s, K: Kinds> Lower<'s, K> {
             KTerm::Seq { form, slots, rest } => {
                 Rc::new(Term::Seq { form: *form, slots: slots.iter().map(|t| self.term(t)).collect(), rest: *rest })
             }
+            KTerm::Object(on, inside) => {
+                let inside = self.term(inside);
+                match self.on(on) {
+                    Some(on) => Rc::new(Term::Object(on, inside)),
+                    None => term::val(self.store.unknown),
+                }
+            }
             KTerm::Extend(b, p, v) => {
                 let b = self.term(b);
                 Rc::new(Term::Extend(b, p.clone(), self.term(v)))
@@ -663,6 +686,20 @@ impl<'s, K: Kinds> Lower<'s, K> {
                 Rc::new(Term::When(s, g.clone(), self.term(t)))
             }
         }
+    }
+
+    /// What says an object's class, its value held where it is held whole.
+    /// `None` where it has no spelling.
+    fn on(&mut self, on: &Value<K>) -> Option<On> {
+        if let Value::ClassName(c) = on {
+            return Some(On::Class(c.named(|c| c.as_str().into())));
+        }
+        let Some(text) = opaque_text(on) else {
+            self.refused = true;
+            return None;
+        };
+        self.store.opaque_with(&text, || Arc::new(on.clone()));
+        Some(On::Whole(text.into()))
     }
 
     /// A closed value as a cell.
@@ -677,12 +714,9 @@ impl<'s, K: Kinds> Lower<'s, K> {
     fn closed_node(&mut self, t: &Value<K>, env: &[N]) -> N {
         use Value as I;
         match t {
-            I::ClassName(c) => self.store.class(c),
+            I::ClassName(c) => self.store.object(c),
             I::HashWithKeys { keys, rest, form } => {
                 let ks = self.key_slots(keys, env);
-                for (k, _) in &ks {
-                    self.store.note_key(k);
-                }
                 let rest = rest.as_ref().map(|r| (self.slot(&r.key, env), self.slot(&r.value, env)));
                 self.store.closed_hash(u8::from(*form), ks, rest)
             }
@@ -690,6 +724,13 @@ impl<'s, K: Kinds> Lower<'s, K> {
                 let slots = self.seq_slots(s.slots(), env);
                 self.store.note_len(slots.len());
                 self.store.closed_seq(u8::from(s.form), slots, s.rest().len() as u32)
+            }
+            I::Object { on, inside } => {
+                let inside = self.slot(inside, env);
+                match self.on(on) {
+                    Some(on) => self.store.object_holding(on, inside),
+                    None => self.store.unknown,
+                }
             }
             I::Optional(x) => {
                 let n = self.closed_in(x, env);
@@ -788,7 +829,7 @@ impl<'s, K: Kinds> Lower<'s, K> {
         s
     }
 
-    fn key_slots(&mut self, list: &SharedKeys<K>, env: &[N]) -> Vec<(String, Slot)> {
+    fn key_slots(&mut self, list: &SharedKeys<K>, env: &[N]) -> Keys {
         let key = (list.addr(), env.to_vec());
         if let Some((_, s, names)) = self.memo.keys.get(&key) {
             let s = s.clone();
@@ -797,16 +838,21 @@ impl<'s, K: Kinds> Lower<'s, K> {
         }
         let before = self.memo.enter();
         let refused = std::mem::replace(&mut self.refused, false);
-        let s: Vec<(String, Slot)> = list
-            .iter()
-            .map(|(k, h)| {
-                let s = match h {
-                    None => Slot { n: self.store.unknown },
-                    Some(h) => self.slot(h, env),
+        let node = match list.node() {
+            Node::Items(l) => {
+                let item = |(k, h): &(String, Option<Held<K>>)| {
+                    self.store.note_key(k);
+                    let s = match h {
+                        None => Slot { n: self.store.unknown },
+                        Some(h) => self.slot(h, env),
+                    };
+                    (Name::from(k.as_str()), s)
                 };
-                (k.clone(), s)
-            })
-            .collect();
+                Node::Items(Shared::new(l.iter().map(item).collect()))
+            }
+            Node::Below(l) => Node::below(l.iter().map(|k| self.key_slots(&SharedKeys::like(k.clone()), env).node().clone()).collect()),
+        };
+        let s = Keys::like(node);
         let names = self.memo.entry_names(before);
         if !self.refused {
             self.memo.keep_keys(key, list, &s, names);
@@ -816,7 +862,7 @@ impl<'s, K: Kinds> Lower<'s, K> {
     }
 }
 
-/// Nodes `t` prints as a tree in the solver's spelling (`Ty::size`): heads,
+/// Nodes `t` prints as a tree in the solver's spelling: heads,
 /// slots and back-references, a shared list counted wherever it stands. A
 /// list is sized once, however many values hold it (`Shared::printed`).
 pub fn printed_size<K: Kinds>(t: &Value<K>) -> usize {
@@ -835,34 +881,39 @@ pub fn printed_size<K: Kinds>(t: &Value<K>) -> usize {
             I::Optional(x) | I::Hopefully(x) | I::Open(x) => go(x),
             I::Union(arms) => arms.iter().map(go).fold(0, u64::saturating_add),
             I::Rec(r) => r.defs().printed(go),
+            I::Object { inside, .. } => held(inside),
             _ => 0,
         }))
     }
     usize::try_from(go(t)).unwrap_or(usize::MAX)
 }
 
-/// Nodes `t` holds, a list it shares counted once: what lowering it lays
-/// and reading it back reads.
-pub fn held_size<K: Kinds>(t: &Value<K>) -> usize {
-    fn held<K: Kinds>(h: &Held<K>, seen: &mut crate::solver::HashSet<usize>) -> usize {
+/// Nodes `values` hold among them, equal lists counted once: what lowering
+/// them lays and reading them back reads. Counted by what the lists hold, not
+/// by which are one allocation, which is up to what was asked before.
+pub fn held_size<'a, K: Kinds>(values: impl IntoIterator<Item = &'a Value<K>>) -> usize {
+    fn held<K: Kinds>(h: &Held<K>, seen: &mut crate::solver::HashSet<u64>) -> usize {
         let (hoped, t) = held_parts(h);
         usize::from(hoped).saturating_add(go(t, seen))
     }
-    fn go<K: Kinds>(t: &Value<K>, seen: &mut crate::solver::HashSet<usize>) -> usize {
+    fn go<K: Kinds>(t: &Value<K>, seen: &mut crate::solver::HashSet<u64>) -> usize {
         use Value as I;
         1usize.saturating_add(with_stack_headroom(|| match t {
             I::HashWithKeys { keys, rest, .. } => {
-                let ks = if seen.insert(keys.addr()) { keys.iter().filter_map(|(_, h)| h.as_ref()).map(|h| held(h, seen)).fold(0, usize::saturating_add) } else { 0 };
+                let mut ks = 0usize;
+                keys.each_unlike(seen, &mut |(_, h), seen| ks = ks.saturating_add(h.as_ref().map_or(0, |h| held(h, seen))));
                 ks.saturating_add(rest.as_ref().map_or(0, |r| held(&r.key, seen).saturating_add(held(&r.value, seen))))
             }
-            I::Sequence(s) if seen.insert(s.slots().addr()) => s.slots().iter().map(|h| held(h, seen)).fold(0, usize::saturating_add),
+            I::Sequence(s) if seen.insert(s.slots().digest()) => s.slots().iter().map(|h| held(h, seen)).fold(0, usize::saturating_add),
             I::Optional(x) | I::Hopefully(x) | I::Open(x) => go(x, seen),
             I::Union(arms) => arms.iter().map(|a| go(a, seen)).fold(0, usize::saturating_add),
-            I::Rec(r) if seen.insert(r.defs().addr()) => r.defs().iter().map(|d| go(d, seen)).fold(0, usize::saturating_add),
+            I::Object { inside, .. } => held(inside, seen),
+            I::Rec(r) if seen.insert(r.defs().digest()) => r.defs().iter().map(|d| go(d, seen)).fold(0, usize::saturating_add),
             _ => 0,
         }))
     }
-    go(t, &mut Default::default())
+    let mut seen = Default::default();
+    values.into_iter().map(|t| go(t, &mut seen)).fold(0, usize::saturating_add)
 }
 
 /// A slot's term and whether it is hoped for (a `Hopefully` term counts
@@ -893,10 +944,10 @@ fn unit_name<K: Kinds>(t: &Value<K>) -> Option<&'static str> {
 }
 
 /// What a value the solver lowers can be told apart by where a call is
-/// dispatched on it (`Guard::Isa`, `Guard::Atom`).
+/// dispatched on it (`Guard::Is`, `Guard::Atom`).
 pub enum Dispatched<'a, K: Kinds> {
-    /// A class, by its name.
-    Class(&'a str),
+    /// An object, by its class.
+    Object(&'a crate::solver::object::ObjectOf),
     /// A value the solver holds as an atom (`opaque_text`), whole: what is
     /// inside it is no value the call is made on.
     Atom(&'a Value<K>),
@@ -911,13 +962,17 @@ pub fn dispatched_in<'a, K: Kinds>(t: &'a Value<K>, f: &mut dyn FnMut(Dispatched
     fn walk_node<'a, K: Kinds>(t: &'a Value<K>, f: &mut dyn FnMut(Dispatched<'a, K>), seen: &mut crate::solver::HashSet<usize>) {
         use Value as I;
         match t {
-            I::ClassName(c) => f(Dispatched::Class(c)),
+            I::ClassName(c) => f(Dispatched::Object(c)),
+            I::Object { on, inside } => {
+                walk(on, f, seen);
+                walk(held_parts(inside).1, f, seen);
+            }
             I::HashWithKeys { keys, rest, .. } => {
-                if seen.insert(keys.addr()) {
-                    for h in keys.iter().filter_map(|(_, h)| h.as_ref()) {
+                keys.each_unseen(seen, &mut |(_, h), seen| {
+                    if let Some(h) = h {
                         walk(held_parts(h).1, f, seen);
                     }
-                }
+                });
                 if let Some(r) = rest {
                     walk(held_parts(&r.key).1, f, seen);
                     walk(held_parts(&r.value).1, f, seen);
@@ -948,7 +1003,8 @@ pub fn dispatched_in<'a, K: Kinds>(t: &'a Value<K>, f: &mut dyn FnMut(Dispatched
 pub fn dispatched_as<'a, K: Kinds>(t: &'a Value<K>, f: &mut dyn FnMut(Dispatched<'a, K>), named: &mut dyn FnMut(u32)) {
     use Value as I;
     match t {
-        I::ClassName(c) => f(Dispatched::Class(c)),
+        I::ClassName(c) => f(Dispatched::Object(c)),
+        I::Object { on, .. } => dispatched_as(on, f, named),
         I::Optional(x) | I::Hopefully(x) | I::Open(x) => dispatched_as(x, f, named),
         I::Union(arms) => arms.iter().for_each(|a| dispatched_as(a, f, named)),
         // Every def, not the root alone: an arm may stand as another def.
@@ -971,6 +1027,6 @@ pub fn opaque_text<K: Kinds>(t: &Value<K>) -> Option<String> {
     if let Value::Pending { pass } = t {
         return Some(format!("{{\"Pending\":{{\"pass\":{pass}}}}}"));
     }
-    serde_json::to_value(t).ok().and_then(|v| ty::expand_shared(&v).ok()).map(|v| v.to_string())
+    serde_json::to_value(t).ok().and_then(|v| ty::expand_shared(&v)).map(|v| v.to_string())
 }
 

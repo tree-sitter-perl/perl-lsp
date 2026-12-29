@@ -203,7 +203,7 @@ my $get = E->new->get(1);
     );
     let open = |t: InferredType| InferredType::Open(Box::new(t));
     assert_eq!(set, open(InferredType::Numeric));
-    assert_eq!(set_if, open(InferredType::String));
+    assert_eq!(set_if, open(InferredType::text("a")));
     assert_eq!(get, open(InferredType::ArrayRef));
 }
 
@@ -232,7 +232,7 @@ sub f {
 }
 1;
 ";
-    assert_eq!(returned(src), "Numeric|{ a: Hopefully<f()>, b: Hopefully<f()>, c: Hopefully<f()>, d: Hopefully<f()>, … }|…");
+    assert_eq!(returned(src), "Numeric|{ a?: f(), b?: f(), c?: f(), d?: f(), … }|…");
 }
 
 /// `g` is not being walked when `f` calls it, but each of its walks comes
@@ -256,5 +256,5 @@ sub g {
 }
 1;
 ";
-    assert_eq!(returned(src), "Numeric|String|Sequence<Numeric|…, unknown…>|…");
+    assert_eq!(returned(src), "Numeric|Sequence<Numeric|…, unknown…>|'s'|…");
 }

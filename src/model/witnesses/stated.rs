@@ -167,6 +167,16 @@ impl BoundType {
     }
 }
 
+impl WitnessPayload {
+    /// This, holding only where every one of `tests` does.
+    pub fn under(self, tests: Vec<super::ValueTest>) -> WitnessPayload {
+        match tests.is_empty() {
+            true => self,
+            false => WitnessPayload::Tested(Box::new(super::TestedArm { tests, arm: self })),
+        }
+    }
+}
+
 impl ReturnExpr {
     /// The receiver's class, or `fallback` where no call supplies one
     /// ([`ReturnExpr::ReceiverOr`]).

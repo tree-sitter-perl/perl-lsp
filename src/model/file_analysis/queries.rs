@@ -461,8 +461,10 @@ impl FileAnalysis {
             index,
             package_parents: &self.packages,
             rails: &self.plugin.rails,
+            containers: &self.containers,
             plugin_code: self.witnesses.code(),
             stands_in: None,
+            equations: self.equations(),
             lattice: crate::model::conventions::lattice_for(&self.language),
 
             member_spaces: crate::model::conventions::member_spaces_for(&self.language),
@@ -845,10 +847,6 @@ impl FileAnalysis {
     /// The type parameter `param` is DECLARED to take: its declaration's
     /// bound, read where the call binds it (`ParamInfo::binding_site`), so
     /// no write in the body moves it. `None` when no declaration bounds it.
-    ///
-    /// TODO(pack-params): pack languages mint no `ParamInfo` yet, so their
-    /// signatures reach no consumer of this; a pack that mints them states
-    /// the binding site at the parameter's name token.
     pub fn param_declared_type(
         &self,
         param: &ParamInfo,

@@ -71,7 +71,7 @@ impl<T: Keyed + HoldsShared> Node<T> {
         }
     }
 
-    fn below(kids: Vec<Node<T>>) -> Node<T> {
+    pub(crate) fn below(kids: Vec<Node<T>>) -> Node<T> {
         Node::Below(Shared::new(kids))
     }
 
@@ -82,10 +82,61 @@ impl<T: Keyed + HoldsShared> Node<T> {
         }
     }
 
-    fn addr(&self) -> usize {
+    fn first_key(&self) -> &str {
+        match self {
+            Node::Items(l) => l.first().expect("no empty list below another").key(),
+            Node::Below(l) => l.first().expect("no empty list below another").first_key(),
+        }
+    }
+
+    pub(crate) fn addr(&self) -> usize {
         match self {
             Node::Items(l) => l.addr(),
             Node::Below(l) => l.addr(),
+        }
+    }
+
+    /// How many lists of lists stand over its items.
+    fn height(&self) -> u32 {
+        match self {
+            Node::Items(_) => 0,
+            Node::Below(l) => 1 + l.first().expect("no empty list below another").height(),
+        }
+    }
+
+    /// The nodes of height `h` below it, itself of height `own`.
+    fn at_height(&self, own: u32, h: u32, out: &mut Vec<Node<T>>) {
+        match self {
+            Node::Below(l) if own > h => l.iter().for_each(|k| k.at_height(own - 1, h, out)),
+            n => out.push(n.clone()),
+        }
+    }
+
+    /// The bytes of the lists no holder has counted yet, which count as
+    /// counted from now on.
+    fn newly_held(&self) -> usize {
+        match self {
+            Node::Items(l) if l.count_in() => l.own_bytes(),
+            Node::Below(l) if l.count_in() => l.own_bytes() + l.iter().map(Node::newly_held).sum::<usize>(),
+            _ => 0,
+        }
+    }
+
+    /// The bytes that go when this holder does.
+    fn held_alone(&self) -> usize {
+        match self {
+            Node::Items(l) if l.is_held_once() => l.own_bytes(),
+            Node::Below(l) if l.is_held_once() => l.own_bytes() + l.iter().map(Node::held_alone).sum::<usize>(),
+            _ => 0,
+        }
+    }
+}
+
+fn each_new<'a, T: Keyed + HoldsShared, I: Eq + std::hash::Hash>(n: &'a Node<T>, name: &dyn Fn(&Node<T>) -> I, seen: &mut super::HashSet<I>, f: &mut dyn FnMut(&'a T, &mut super::HashSet<I>)) {
+    if seen.insert(name(n)) {
+        match n {
+            Node::Items(l) => l.iter().for_each(|t| f(t, seen)),
+            Node::Below(l) => l.iter().for_each(|k| each_new(k, name, seen, f)),
         }
     }
 }
@@ -184,6 +235,25 @@ impl<T: Keyed + HoldsShared + Clone> KeyedList<T> {
             Node::Items(l) if !self.nests() => l.iter().any(|t| f(t, seen)),
             n => go(n, seen, f),
         }
+    }
+
+    /// `f` of each item of the lists `seen` does not name, which it names
+    /// from here on.
+    pub(crate) fn each_unseen<'a>(&'a self, seen: &mut super::HashSet<usize>, f: &mut dyn FnMut(&'a T, &mut super::HashSet<usize>)) {
+        each_new(&self.0, &Node::addr, seen, f)
+    }
+
+    /// `each_unseen`, a list named by what it holds: what is met does not
+    /// turn on which equal lists happen to be one.
+    pub(crate) fn each_unlike<'a>(&'a self, seen: &mut super::HashSet<u64>, f: &mut dyn FnMut(&'a T, &mut super::HashSet<u64>))
+    where
+        T: std::hash::Hash,
+    {
+        let digest = |n: &Node<T>| match n {
+            Node::Items(l) => l.digest(),
+            Node::Below(l) => l.digest(),
+        };
+        each_new(&self.0, &digest, seen, f)
     }
 
     /// Each item changed as `f` says, `None` leaving it, its key kept. `None`
@@ -371,6 +441,427 @@ impl<T: Keyed + HoldsShared + Clone> KeyedList<T> {
                 }
             }
         }
+    }
+}
+
+impl<T: Keyed + HoldsShared> KeyedList<T> {
+    /// The list it is, or the lists it is made of.
+    pub(crate) fn node(&self) -> &Node<T> {
+        &self.0
+    }
+
+    /// The list `node` is the whole of: its items, or lists, stand under the
+    /// keys of another list's, one for one, so it is cut where that one is.
+    pub(crate) fn like(node: Node<T>) -> Self {
+        KeyedList(node)
+    }
+}
+
+/// The lists many keyed lists are made of, each once: what a walk over all
+/// of them goes over, in place of every key of each.
+pub(crate) struct ListTable<T: Keyed + HoldsShared> {
+    at: super::HashMap<usize, usize>,
+    /// Each list, and where the ones it is made of stand, all before it.
+    lists: Vec<(Node<T>, Vec<usize>)>,
+}
+
+impl<T: Keyed + HoldsShared> Default for ListTable<T> {
+    fn default() -> Self {
+        ListTable { at: Default::default(), lists: Vec::new() }
+    }
+}
+
+impl<T: Keyed + HoldsShared> ListTable<T> {
+    /// Where `list` stands.
+    pub(crate) fn add(&mut self, list: &KeyedList<T>) -> usize {
+        self.add_node(&list.0)
+    }
+
+    fn add_node(&mut self, n: &Node<T>) -> usize {
+        if let Some(&at) = self.at.get(&n.addr()) {
+            return at;
+        }
+        let kids = match n {
+            Node::Items(_) => Vec::new(),
+            Node::Below(l) => l.iter().map(|k| self.add_node(k)).collect(),
+        };
+        self.lists.push((n.clone(), kids));
+        self.at.insert(n.addr(), self.lists.len() - 1);
+        self.lists.len() - 1
+    }
+
+    pub(crate) fn at(&self, list: &KeyedList<T>) -> usize {
+        self.at[&list.0.addr()]
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.lists.len()
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = ListOf<'_, T>> {
+        self.lists.iter().map(|(n, kids)| match n {
+            Node::Items(l) => ListOf::Items(l),
+            Node::Below(_) => ListOf::Lists(kids),
+        })
+    }
+}
+
+/// What a list of a [`ListTable`] holds.
+pub(crate) enum ListOf<'a, T> {
+    Items(&'a [T]),
+    /// Where the lists it is made of stand.
+    Lists(&'a [usize]),
+}
+
+/// What a maker of many like lists keeps while it makes them: each list of a
+/// tree once, and what two trees came to run by run ([`KeyedList::met`]). It
+/// holds the nodes it names, so an address in it is of a list that stands;
+/// they go with it.
+pub(crate) struct KeptLists<T: Keyed + HoldsShared> {
+    runs: super::HashMap<Box<[usize]>, Run<T>>,
+    lists: super::HashMap<u64, Vec<Node<T>>>,
+    /// What was told of all of a list held here (`each_untold`).
+    told: super::HashSet<(usize, Told)>,
+}
+
+struct Run<T: Keyed + HoldsShared> {
+    _of: Vec<Node<T>>,
+    made: Vec<Node<T>>,
+}
+
+impl<T: Keyed + HoldsShared> Default for KeptLists<T> {
+    fn default() -> Self {
+        KeptLists { runs: Default::default(), lists: Default::default(), told: Default::default() }
+    }
+}
+
+impl<T: Keyed + HoldsShared> KeptLists<T> {
+    /// What two lists came to is asked afresh: `items` may answer otherwise
+    /// from here on.
+    pub(crate) fn forget_runs(&mut self) {
+        self.runs.clear();
+    }
+
+    /// `f` of each item of `list` that `so` does not hold of, passing over
+    /// the lists `seen` names. What is told of an item once holds of it for
+    /// good, so a list kept here is asked once whether it holds of all of it:
+    /// past the lists it does hold of, only what a write made is asked.
+    pub(crate) fn each_untold(&mut self, list: &KeyedList<T>, told: Told, so: &dyn Fn(&T) -> bool, seen: &mut super::HashSet<usize>, f: &mut dyn FnMut(&T)) {
+        self.untold(&list.0, told, so, seen, f);
+    }
+
+    /// Whether `so` held of all of `n`.
+    fn untold(&mut self, n: &Node<T>, told: Told, so: &dyn Fn(&T) -> bool, seen: &mut super::HashSet<usize>, f: &mut dyn FnMut(&T)) -> bool {
+        if self.told.contains(&(n.addr(), told)) {
+            return true;
+        }
+        let kept = match n {
+            Node::Items(l) => l.is_known(),
+            Node::Below(l) => l.is_known(),
+        };
+        if kept && !seen.insert(n.addr()) {
+            return false;
+        }
+        let mut all = true;
+        match n {
+            Node::Items(l) => l.iter().filter(|t| !so(t)).for_each(|t| {
+                all = false;
+                f(t);
+            }),
+            Node::Below(l) => l.iter().for_each(|k| all &= self.untold(k, told, so, seen, f)),
+        }
+        if all && kept {
+            self.told.insert((n.addr(), told));
+        }
+        all
+    }
+}
+
+/// What a list may be told to hold of every item of it
+/// ([`KeptLists::each_untold`]).
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Told {
+    /// Its slot has a value.
+    Valued,
+    /// Its slot names a cell no round changes any more.
+    Final,
+}
+
+impl<T: Keyed + HoldsShared + Clone + PartialEq + std::hash::Hash> KeptLists<T> {
+    /// `list` made of the lists held here: two that hold the same are one,
+    /// however each was made, and are told to be by their address.
+    pub(crate) fn one_of(&mut self, list: &KeyedList<T>) -> KeyedList<T> {
+        match list.is_long() {
+            true => KeyedList(self.one(&list.0)),
+            false => list.clone(),
+        }
+    }
+
+    fn one(&mut self, n: &Node<T>) -> Node<T> {
+        use std::hash::{BuildHasher, Hash, Hasher};
+        let known = match n {
+            Node::Items(l) => l.is_known(),
+            Node::Below(l) => l.is_known(),
+        };
+        if known {
+            return n.clone();
+        }
+        let mut h = super::FixedState.build_hasher();
+        let n = match n {
+            Node::Items(l) => {
+                l.hash(&mut h);
+                n.clone()
+            }
+            Node::Below(l) => {
+                let kids: Vec<Node<T>> = l.iter().map(|k| self.one(k)).collect();
+                kids.iter().for_each(|k| k.addr().hash(&mut h));
+                match kids.iter().zip(l.iter()).all(|(a, b)| a.addr() == b.addr()) {
+                    true => n.clone(),
+                    false => Node::below(kids),
+                }
+            }
+        };
+        let alike = self.lists.entry(h.finish()).or_default();
+        if let Some(one) = alike.iter().find(|o| n.is_made_of(o)) {
+            return one.clone();
+        }
+        match &n {
+            Node::Items(l) => l.set_known(),
+            Node::Below(l) => l.set_known(),
+        }
+        alike.push(n.clone());
+        n
+    }
+}
+
+/// What the item under a key comes to, of the one each list has there, and
+/// whether that is the same whenever the two are asked of again. Equal items
+/// come to themselves.
+pub(crate) type MeetItems<'f, T> = &'f mut dyn FnMut(Option<&T>, Option<&T>) -> (T, bool);
+
+/// Two lists met node by node.
+struct Meeting<'m, 'f, T: Keyed + HoldsShared> {
+    by: [usize; 4],
+    runs: &'m mut KeptLists<T>,
+    items: MeetItems<'f, T>,
+}
+
+impl<T: Keyed + HoldsShared + Clone + PartialEq> Meeting<'_, '_, T> {
+    /// The nodes of height `h` over what `a` and `b` hold, two rows of nodes
+    /// of that height, and whether they are to be kept.
+    fn rows(&mut self, a: &[Node<T>], b: &[Node<T>], h: u32) -> (Vec<Node<T>>, bool) {
+        let (mut i, mut j) = (0, 0);
+        let (mut out, mut stays) = (Vec::with_capacity(a.len().max(b.len())), true);
+        while i < a.len() || j < b.len() {
+            // the least run of each row that ends where the other's does
+            let (mut x, mut y) = (i, j);
+            match (a.get(i), b.get(j)) {
+                (Some(p), Some(q)) if p.addr() == q.addr() => {
+                    out.push(p.clone());
+                    (i, j) = (i + 1, j + 1);
+                    continue;
+                }
+                (Some(p), Some(q)) => {
+                    let before = |p: &Node<T>, q: &Node<T>| T::order(p.last_key(), q.first_key()).is_lt() && rises(p.last_key()) > h;
+                    if before(p, q) {
+                        x += 1;
+                    } else if before(q, p) {
+                        y += 1;
+                    } else {
+                        (x, y) = (x + 1, y + 1);
+                        loop {
+                            match T::order(a[x - 1].last_key(), b[y - 1].last_key()) {
+                                Ordering::Less if x < a.len() => x += 1,
+                                Ordering::Greater if y < b.len() => y += 1,
+                                _ => break,
+                            }
+                        }
+                    }
+                }
+                (Some(_), None) => x += 1,
+                _ => y += 1,
+            }
+            let (made, stay) = self.run(&a[i..x], &b[j..y], h);
+            out.extend(made);
+            stays &= stay;
+            (i, j) = (x, y);
+        }
+        (out, stays)
+    }
+
+    fn run(&mut self, a: &[Node<T>], b: &[Node<T>], h: u32) -> (Vec<Node<T>>, bool) {
+        let named = self.by.into_iter().chain(a.iter().map(Node::addr)).chain([0]).chain(b.iter().map(Node::addr)).collect::<Box<[usize]>>();
+        if let Some(run) = self.runs.runs.get(&named) {
+            return (run.made.clone(), true);
+        }
+        let (mut made, stays) = match h {
+            0 => self.leaves(a, b),
+            _ => {
+                let kids = |row: &[Node<T>]| {
+                    let mut kids = Vec::new();
+                    row.iter().for_each(|n| n.at_height(h, h - 1, &mut kids));
+                    kids
+                };
+                let (kids, stays) = self.rows(&kids(a), &kids(b), h - 1);
+                (gathered(kids, h), stays)
+            }
+        };
+        // a list equal to one of theirs is that one
+        for n in &mut made {
+            if let Some(same) = a.iter().chain(b).find(|o| n.is_made_of(o)) {
+                *n = same.clone();
+            }
+        }
+        if stays {
+            self.runs.runs.insert(named, Run { _of: a.iter().chain(b).cloned().collect(), made: made.clone() });
+        }
+        (made, stays)
+    }
+
+    /// `rows` of lists of items: one for each stretch no list of either ends
+    /// within.
+    fn leaves(&mut self, a: &[Node<T>], b: &[Node<T>]) -> (Vec<Node<T>>, bool) {
+        fn items<T: Keyed + HoldsShared>(n: Option<&Node<T>>) -> &[T] {
+            match n {
+                Some(Node::Items(l)) => l,
+                Some(Node::Below(_)) => unreachable!("a row of lists of items"),
+                None => &[],
+            }
+        }
+        let (mut i, mut j) = (0, 0);
+        let (mut p, mut q) = (items(a.first()), items(b.first()));
+        let (mut out, mut stays) = (Vec::new(), true);
+        loop {
+            if p.is_empty() && i < a.len() {
+                i += 1;
+                p = items(a.get(i));
+            }
+            if q.is_empty() && j < b.len() {
+                j += 1;
+                q = items(b.get(j));
+            }
+            // a last list that ends nowhere in particular goes on as the other does
+            let upto = |s: &[T], end: &str| s.partition_point(|t| T::order(t.key(), end).is_le());
+            let (m, n) = match (p.last(), q.last()) {
+                (None, None) => return (out, stays),
+                (Some(x), Some(y)) => match T::order(x.key(), y.key()) {
+                    Ordering::Less if rises(x.key()) > 0 => (p.len(), upto(q, x.key())),
+                    Ordering::Greater if rises(y.key()) > 0 => (upto(p, y.key()), q.len()),
+                    _ => (p.len(), q.len()),
+                },
+                _ => (p.len(), q.len()),
+            };
+            let several = a.len() + b.len() > 1;
+            let whole = match (m, n) {
+                (_, 0) if several && m == items(a.get(i)).len() => Some((&a[i..=i], &b[..0])),
+                (0, _) if several && n == items(b.get(j)).len() => Some((&a[..0], &b[j..=j])),
+                _ => None,
+            };
+            let (made, stay) = match whole {
+                Some((a, b)) => self.run(a, b, 0),
+                None => {
+                    let (made, stay) = met_items(&p[..m], &q[..n], self.items);
+                    (vec![Node::Items(Shared::new(made))], stay)
+                }
+            };
+            out.extend(made);
+            stays &= stay;
+            (p, q) = (&p[m..], &q[n..]);
+        }
+    }
+}
+
+fn met_items<T: Keyed>(a: &[T], b: &[T], meet: MeetItems<T>) -> (Vec<T>, bool) {
+    let (mut i, mut j) = (0, 0);
+    let (mut out, mut stays) = (Vec::with_capacity(a.len().max(b.len())), true);
+    while i < a.len() || j < b.len() {
+        let (x, y) = match (a.get(i), b.get(j)) {
+            (Some(x), Some(y)) => match T::order(x.key(), y.key()) {
+                Ordering::Less => (Some(x), None),
+                Ordering::Greater => (None, Some(y)),
+                Ordering::Equal => (Some(x), Some(y)),
+            },
+            alone => alone,
+        };
+        let (t, stay) = meet(x, y);
+        out.push(t);
+        stays &= stay;
+        (i, j) = (i + x.is_some() as usize, j + y.is_some() as usize);
+    }
+    (out, stays)
+}
+
+impl<T: Keyed + HoldsShared + PartialEq> Node<T> {
+    /// Whether it holds just what `other` does, its lists the same ones.
+    fn is_made_of(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Node::Items(a), Node::Items(b)) => a == b,
+            (Node::Below(a), Node::Below(b)) => a.len() == b.len() && a.iter().zip(b.iter()).all(|(a, b)| a.addr() == b.addr()),
+            _ => false,
+        }
+    }
+}
+
+impl<T: Keyed + HoldsShared + Clone + PartialEq> KeyedList<T> {
+    /// The list with an item under each key either has, as `items` makes it.
+    ///
+    /// Where the two are one list the answer is that list, and a run of lists
+    /// met before under the same `by` (what `items` reads besides the two
+    /// items) is what `runs` says it came to. So N lists, each a write apart
+    /// from the one before, are met by N others alike in what the writes
+    /// made, not in N times what they hold.
+    pub(crate) fn met(&self, other: &Self, by: [usize; 4], runs: &mut KeptLists<T>, items: MeetItems<T>) -> Self {
+        if self.addr() == other.addr() {
+            return self.clone();
+        }
+        if let (Node::Items(a), Node::Items(b), false, false) = (&self.0, &other.0, self.is_long(), other.is_long()) {
+            let (made, _) = met_items(a, b, items);
+            return match () {
+                _ if made[..] == a[..] => self.clone(),
+                _ if made[..] == b[..] => other.clone(),
+                _ => Self::new(made),
+            };
+        }
+        let (own, others) = (self.0.height(), other.0.height());
+        let h = own.min(others);
+        let row = |list: &Self, own: u32| match &list.0 {
+            // one list whatever its keys say, till it meets a longer one
+            Node::Items(l) if !list.is_long() => leaves(l.to_vec()),
+            n => {
+                let mut row = Vec::new();
+                n.at_height(own, h, &mut row);
+                row
+            }
+        };
+        let (a, b) = (row(self, own), row(other, others));
+        let (made, _) = Meeting { by, runs, items }.rows(&a, &b, h);
+        let made = Self::over(made, h);
+        match () {
+            _ if made.0.is_made_of(&self.0) => self.clone(),
+            _ if made.0.is_made_of(&other.0) => other.clone(),
+            _ => made,
+        }
+    }
+
+    /// Whether it is more than the one list a short one is.
+    pub(crate) fn is_long(&self) -> bool {
+        !matches!(&self.0, Node::Items(l) if l.len() <= WHOLE)
+    }
+
+    /// The bytes of its lists no holder has counted yet, counted from now on.
+    pub(crate) fn newly_held(&self) -> usize {
+        self.0.newly_held()
+    }
+
+    /// The bytes that go when this holder does.
+    pub(crate) fn held_alone(&self) -> usize {
+        self.0.held_alone()
+    }
+}
+
+impl<T: Keyed + HoldsShared + Clone> Default for KeyedList<T> {
+    fn default() -> Self {
+        KeyedList::new(Vec::new())
     }
 }
 
@@ -630,9 +1121,13 @@ impl<T: Keyed + HoldsShared + Clone> KeyedList<T> {
     }
 }
 
+/// Items each of a key of its own, in any order.
 impl<T: Keyed + HoldsShared + Clone> FromIterator<T> for KeyedList<T> {
     fn from_iter<I: IntoIterator<Item = T>>(i: I) -> Self {
-        KeyedList::new(i.into_iter().collect())
+        let mut items: Vec<T> = i.into_iter().collect();
+        // a walk of another list hands them over in order: one pass
+        items.sort_by(|a, b| T::order(a.key(), b.key()));
+        KeyedList::new(items)
     }
 }
 

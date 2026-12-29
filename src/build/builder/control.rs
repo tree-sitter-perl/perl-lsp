@@ -229,11 +229,12 @@ pub(super) struct ViewWalk<'s, 'f, 't> {
     seen: std::collections::HashSet<usize>,
     gates: Vec<Span>,
     bodies: Vec<CallableBody>,
+    conds: Vec<Node<'t>>,
 }
 
 impl<'s, 'f, 't> ViewWalk<'s, 'f, 't> {
     pub(super) fn new(syntax: &'f crate::cst::SyntaxForest<'t>) -> Self {
-        ViewWalk { syntax, out: Vec::new(), seen: Default::default(), gates: Vec::new(), bodies: Vec::new() }
+        ViewWalk { syntax, out: Vec::new(), seen: Default::default(), gates: Vec::new(), bodies: Vec::new(), conds: Vec::new() }
     }
 
     /// Adds the constructs at `nodes`, and every statement a construct
@@ -293,7 +294,9 @@ impl<'s, 'f, 't> ViewWalk<'s, 'f, 't> {
                         continue;
                     }
                     if caps[c.index as usize] == CtlCap::Cond {
-                        tests.push(crate::cst::ungrouped(c.node));
+                        let cond = crate::cst::ungrouped(c.node);
+                        self.conds.push(cond);
+                        tests.push(cond);
                     }
                     if !caps[c.index as usize].is_arm() {
                         continue;
@@ -362,6 +365,11 @@ impl<'s, 'f, 't> ViewWalk<'s, 'f, 't> {
         self.walk(statements_of(body), source, gate)
     }
 
+    /// Every test it found.
+    pub(super) fn conds(&mut self) -> Vec<Node<'t>> {
+        std::mem::take(&mut self.conds)
+    }
+
     pub(super) fn finish(self) -> ControlView {
         let mut view = control_view(self.out);
         view.gates = self.gates;
@@ -422,9 +430,6 @@ pub(super) struct KeptClimbs<'t> {
     pub(super) in_force: crate::cst::Climbed<super::demand::InForce<'t>>,
     /// The demand on each node asked about ([`super::Builder::call_demand`]).
     pub(super) demands: crate::cst::Climbed<Option<crate::model::witnesses::SiteDemand>>,
-    /// The statement of its callable's body each node asked about is in, with
-    /// the body ([`super::Builder::args_taken_before`]).
-    pub(super) body_statements: crate::cst::Climbed<Option<(Node<'t>, Node<'t>)>>,
     /// Whether a node's value goes to the caller ([`super::Builder::is_returned_value`]).
     pub(super) returned: crate::cst::Climbed<bool>,
     /// The block a node runs in, and whether it always does
@@ -443,14 +448,13 @@ impl KeptClimbs<'_> {
     /// Forgets what is kept inside `call`. Every field is named: a new one
     /// does not compile until it is forgotten too.
     fn forget_inside(&self, call: crate::cst::SyntaxNode<'_, '_>) {
-        let KeptClimbs { arms_in_sub, arms_in_block, late, returns, in_force, demands, body_statements, returned, run_in, turned_by, held, tails } = self;
+        let KeptClimbs { arms_in_sub, arms_in_block, late, returns, in_force, demands, returned, run_in, turned_by, held, tails } = self;
         arms_in_sub.forget_inside(call);
         arms_in_block.forget_inside(call);
         late.forget_inside(call);
         returns.forget_inside(call);
         in_force.forget_inside(call);
         demands.forget_inside(call);
-        body_statements.forget_inside(call);
         returned.forget_inside(call);
         run_in.forget_inside(call);
         turned_by.forget_inside(call);

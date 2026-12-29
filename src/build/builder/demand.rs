@@ -6,7 +6,6 @@
 //! control structure (`queries/perl/ctl.scm`) has in force at it.
 
 use super::control::ReturnsFrom;
-use super::visit_calls::ArgsTaken;
 use super::*;
 use crate::model::witnesses::tags::UndefArm;
 use crate::model::witnesses::{CallDemand, DemandSet, ScalarReads, SiteDemand};
@@ -17,9 +16,6 @@ use crate::model::witnesses::{CallDemand, DemandSet, ScalarReads, SiteDemand};
 struct Condition<'t> {
     cond: Node<'t>,
     holds: bool,
-    /// The node sits in an arm of the branch `cond` tests; else `cond` is an
-    /// earlier exit's test, which control has already passed.
-    arm: bool,
 }
 
 /// What the conditions in force at a node prove together, folded as each is
@@ -27,47 +23,29 @@ struct Condition<'t> {
 /// over them again.
 #[derive(Clone, Copy, Default)]
 pub(super) struct InForce<'t> {
-    arity: ArityTest<'t>,
+    tested: Option<TestedOutcome<'t>>,
     /// The demands every condition that tests the demand leaves.
     demands: Option<DemandSet>,
 }
 
-/// What the conditions met so far say of the argument count.
-#[derive(Clone, Copy, Default)]
-enum ArityTest<'t> {
-    /// None tests it, and none is an arm of another test.
-    #[default]
-    Exit,
-    /// None tests it; the node sits in an arm of another test.
-    Other,
-    /// The innermost that does.
-    Tests(ArityGuard<'t>),
+/// The innermost condition in force that tests a value, and how it came out:
+/// what runs there runs only where the values are such as that outcome
+/// leaves. The one around it is in force at the condition itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct TestedOutcome<'t> {
+    pub cond: Node<'t>,
+    pub holds: bool,
 }
 
 impl<'t> InForce<'t> {
     /// `self` with `inner` in force inside it.
     fn within(self, inner: InForce<'t>) -> InForce<'t> {
-        let arity = match (inner.arity, self.arity) {
-            (ArityTest::Tests(g), _) => ArityTest::Tests(g),
-            (ArityTest::Exit, outer) => outer,
-            (ArityTest::Other, ArityTest::Tests(g)) => ArityTest::Tests(ArityGuard { tested_inside: true, ..g }),
-            (ArityTest::Other, _) => ArityTest::Other,
-        };
         let demands = match (self.demands, inner.demands) {
             (Some(a), Some(b)) => Some(a.and(b)),
             (a, b) => a.or(b),
         };
-        InForce { arity, demands }
+        InForce { tested: inner.tested.or(self.tested), demands }
     }
-}
-
-#[derive(Clone, Copy)]
-struct ArityGuard<'t> {
-    branch: ArityBranch,
-    guard: Node<'t>,
-    in_arm: bool,
-    /// An arm of another test sits between the node and the guard.
-    tested_inside: bool,
 }
 
 /// The conditions a block's early exits leave holding, nearest last, each at
@@ -355,7 +333,7 @@ impl<'a> Builder<'a> {
                 let mut arms: Vec<_> = roles.branch_arms(self.syntax, n);
                 arms.sort_by_key(|(by, _)| *by);
                 for (_, (cond, holds)) in arms {
-                    found = found.within(self.proves(Condition { cond, holds, arm: true }));
+                    found = found.within(self.proves(Condition { cond, holds }));
                 }
                 found
             },
@@ -370,7 +348,7 @@ impl<'a> Builder<'a> {
         }
         let mut out: Vec<(usize, InForce<'a>)> = Vec::new();
         for (i, stmt) in crate::cst::NodeExt::elements(&block.ts()).enumerate() {
-            if let Some(exit) = self.early_exit(stmt) {
+            for exit in self.early_exits(stmt) {
                 let before = out.last().map_or_else(InForce::default, |(_, f)| *f);
                 out.push((i, before.within(self.proves(exit))));
             }
@@ -380,149 +358,47 @@ impl<'a> Builder<'a> {
         out
     }
 
+    /// `cond` coming out as `holds`, where it tests a value.
+    pub(super) fn tested_outcome(&self, cond: Node<'a>, holds: bool) -> Option<TestedOutcome<'a>> {
+        self.says(cond, holds).then_some(TestedOutcome { cond, holds })
+    }
+
+    /// The innermost condition that tests a value in force at `node`.
+    pub(super) fn tested_at(&self, node: Node<'a>) -> Option<TestedOutcome<'a>> {
+        self.conditions_in_force(node).tested
+    }
+
+    /// When a return arm written at `node` runs.
+    pub(super) fn arm_runs(&self, node: Node<'a>) -> ArmRuns<'a> {
+        ArmRuns { tested: self.tested_at(node), runs: self.demands_at(node), reads: ScalarReads::Value }
+    }
+
     fn proves(&self, c: Condition<'a>) -> InForce<'a> {
-        let keyword = if c.holds { "if" } else { "unless" };
-        let arity = match super::arity::classify_arity_condition(c.cond, self.source, keyword) {
-            Some(branch) => ArityTest::Tests(ArityGuard { branch, guard: c.cond, in_arm: c.arm, tested_inside: false }),
-            None if c.arm => ArityTest::Other,
-            None => ArityTest::Exit,
-        };
-        InForce { arity, demands: self.demands_where(c.cond, c.holds) }
+        InForce { tested: self.tested_outcome(c.cond, c.holds), demands: self.demands_where(c.cond, c.holds) }
     }
 
-    /// The arity guard a `return` runs under: the innermost condition in
-    /// force that tests the argument count, else none (`Default`).
-    ///
-    /// A guard tests what is left of `@_`; a branch counts what the call put
-    /// there, a method's object included. So each value taken off `@_` ahead
-    /// of the guard moves the branch up by one, and each value added moves it
-    /// down: `my $self = shift; return … unless @_` is the arm of a call that
-    /// passes its object alone, or nothing at all.
-    ///
-    /// Also whether a call in the guard's band may pass the `return` and
-    /// return past the guarded arm: an arm of another test sits between them
-    /// (`if (@_) { $fh->open(@_) or return undef } $fh`), or the guard is a
-    /// conjunction whose other side is another test (`@_ > 0 && ref $_[0] ne
-    /// 'HASH' and return`): the band is necessary for the return, not
-    /// enough. Past an early exit the guard holds to the callable's end, so
-    /// the band's later returns are its own.
-    pub(super) fn arity_branch_at(&self, ret: Node<'a>) -> (ArityBranch, bool) {
-        let ArityTest::Tests(ArityGuard { branch, guard, in_arm, tested_inside }) = self.conditions_in_force(ret).arity else {
-            return (ArityBranch::Default, false);
+    /// The conditions that hold below `stmt` because it leaves on their other
+    /// outcome, outermost first: of an `if` whose block ends in a `return` or a `die`,
+    /// its condition not holding, and so on down its `elsif`s as far as each
+    /// block does.
+    fn early_exits(&self, stmt: Node<'a>) -> Vec<Condition<'a>> {
+        let gone = |e: Node<'a>| crate::cst::handed_back(e).is_some() || self.builtin_ends_at(e).is_some();
+        let leaves = |arm: Node<'a>| match arm.kind_of() {
+            Kind::Block => crate::cst::last_element(arm).and_then(|s| crate::cst::nth_element(s, 0)).is_some_and(gone),
+            _ => gone(arm),
         };
-        // Counted where the guard tests `@_`, not at the arm it leaves.
-        let Some(taken) = self.args_taken_before(guard) else {
-            return (ArityBranch::Default, false);
+        let mut next = match stmt.kind_of() {
+            Kind::ExpressionStatement => crate::cst::nth_element(stmt, 0),
+            _ => Some(stmt),
         };
-        let ahead = taken.front + taken.back;
-        let passed = |n: u32| u32::try_from(i64::from(n) + ahead).ok();
-        let shifted = match branch {
-            b if ahead == 0 => Some(b),
-            // Taking from an empty `@_` leaves it empty.
-            ArityBranch::Zero | ArityBranch::Exact(0) => passed(0).map(ArityBranch::AtMost),
-            ArityBranch::Exact(n) => passed(n).map(ArityBranch::Exact),
-            ArityBranch::AtMost(n) => passed(n).map(ArityBranch::AtMost),
-            // At or below zero, every call passes the test.
-            ArityBranch::AtLeast(0) => Some(ArityBranch::AtLeast(0)),
-            ArityBranch::AtLeast(n) => Some(ArityBranch::AtLeast(passed(n).unwrap_or(0))),
-            ArityBranch::Default => None,
-        };
-        let Some(branch) = shifted else {
-            return (ArityBranch::Default, false);
-        };
-        let conjunction = guard.is(Kind::BinaryExpression);
-        (branch, (tested_inside && in_arm) || conjunction)
-    }
-
-    /// How many arguments the edits of `@_` that run on every path before
-    /// the statement of its callable's body holding `node` leave it short by,
-    /// `None` past one whose count is not written. One under a branch
-    /// statement, a loop, a statement modifier, one arm alone of a choice or
-    /// short-circuit or a nested callable may not run, and is not counted.
-    fn args_taken_before(&self, node: Node<'a>) -> Option<ArgsTaken> {
-        let none = Some(ArgsTaken::default());
-        let Some(at) = self.syntax.lift(node) else { return none };
-        let found = self.control_roles().kept.body_statements.from(
-            at,
-            |p| crate::cst::is_callable_boundary(p.kind_of()),
-            |n, above| {
-                let p = n.up()?;
-                let is_body = p.kind_of::<Kind>() == Kind::Block && p.up().is_some_and(|h| crate::cst::is_callable_boundary(h.kind_of()));
-                if is_body { Some((n.ts(), p.ts())) } else { above.flatten() }
-            },
-        );
-        let Some((stmt, body)) = found else { return none };
-        let Some(id) = self.syntax.lift(body).map(|b| b.id()) else { return none };
-        if !self.taken_before.borrow().contains_key(&id) {
-            let mut taken = none;
-            let mut before = std::collections::HashMap::new();
-            for stmt in crate::cst::NodeExt::elements(&body) {
-                before.insert(stmt.id(), taken);
-                taken = taken.and_then(|t| self.args_taken_by(stmt, t));
-            }
-            self.taken_before.borrow_mut().insert(id, before);
+        let mut out = Vec::new();
+        while let Some((Some(cond), arms)) = next.and_then(|n| super::control::branch_at(self.syntax, self.control_roles(), n)) {
+            let left: Vec<bool> = arms.iter().filter(|(_, arm)| leaves(*arm)).map(|(holds, _)| *holds).collect();
+            let [holds] = left[..] else { break };
+            out.push(Condition { cond, holds: !holds });
+            next = arms.iter().find(|(h, arm)| *h != holds && arm.is(Kind::Elsif)).map(|(_, arm)| *arm);
         }
-        self.taken_before.borrow()[&id].get(&stmt.id()).copied().unwrap_or(none)
-    }
-
-    /// `taken` with what the edits of `@_` in `stmt` take, `None` past one
-    /// whose count is not written.
-    fn args_taken_by(&self, stmt: Node<'a>, taken: ArgsTaken) -> Option<ArgsTaken> {
-        if !stmt.is(Kind::ExpressionStatement) {
-            return Some(taken);
-        }
-        self.args_taken_in(stmt, taken)
-    }
-
-    /// `args_taken_by` for one expression. A choice takes what both its
-    /// outcomes do: `ref $_[0] ? ref shift : shift` takes one, whichever
-    /// runs, and `$f ? shift : 1` is one that may not run.
-    fn args_taken_in(&self, expr: Node<'a>, mut taken: ArgsTaken) -> Option<ArgsTaken> {
-        let mut stack = vec![expr];
-        while let Some(n) = stack.pop() {
-            if let Some(count) = self.args_taken(n) {
-                let count = count?;
-                taken.front += count.front;
-                taken.back += count.back;
-                continue;
-            }
-            let kind: Kind = n.kind_of();
-            if crate::cst::is_callable_boundary(kind) || crate::cst::MODIFIER_KINDS.contains(&kind) {
-                continue;
-            }
-            if let Some((cond, arms)) = super::control::branch_at(self.syntax, self.control_roles(), n) {
-                if let Some(cond) = cond {
-                    taken = crate::util::stack::with_stack_headroom(|| self.args_taken_in(cond, taken))?;
-                }
-                let after = |holds: bool| match arms.iter().find(|(h, _)| *h == holds) {
-                    Some((_, arm)) => crate::util::stack::with_stack_headroom(|| self.args_taken_in(*arm, taken)),
-                    None => Some(taken),
-                };
-                let (then, other) = (after(true)?, after(false)?);
-                if then == other {
-                    taken = then;
-                }
-                continue;
-            }
-            stack.extend(crate::cst::NodeExt::elements(&n));
-        }
-        Some(taken)
-    }
-
-    /// The condition that holds below `stmt` because `stmt` leaves on its
-    /// other outcome: a branch with one arm, that arm a `return`.
-    fn early_exit(&self, stmt: Node<'a>) -> Option<Condition<'a>> {
-        let construct = match stmt.kind_of() {
-            Kind::ExpressionStatement => crate::cst::nth_element(stmt, 0)?,
-            _ => stmt,
-        };
-        let (Some(cond), arms) = super::control::branch_at(self.syntax, self.control_roles(), construct)? else { return None };
-        let [(holds, arm)] = arms.as_slice() else { return None };
-        let leaves = match arm.kind_of() {
-            Kind::Block => crate::cst::last_element(*arm).and_then(|s| crate::cst::nth_element(s, 0)).is_some_and(|e| crate::cst::handed_back(e).is_some()),
-            _ => crate::cst::handed_back(*arm).is_some(),
-        };
-        leaves.then_some(Condition { cond, holds: !holds, arm: false })
+        out
     }
 
     /// The demands under which `cond` takes the outcome `holds`, where it
@@ -575,17 +451,18 @@ impl<'a> Builder<'a> {
     /// choices, `do`s and `eval`s it is made of where an arm runs only under
     /// some demands or reads otherwise than as itself (`wantarray ? @rows :
     /// \@rows`, `eval { return $err if $bad; @rows }`); anything else is one.
-    pub(super) fn ways_out(&self, expr: Node<'a>, runs: DemandSet) -> Vec<(Way<'a>, ArmDemand)> {
+    pub(super) fn ways_out(&self, expr: Node<'a>, runs: DemandSet) -> Vec<(Way<'a>, ArmRuns<'a>)> {
+        let at = |way: Way<'a>, runs| ArmRuns { tested: self.tested_at(way.node()), runs, reads: ScalarReads::Value };
         let mut out = Vec::new();
         let mut apart = false;
         // A worklist, not recursion: choices nest as deep as the source.
         let mut pending = vec![(Way::of(expr), runs)];
         while let Some((way, runs)) = pending.pop() {
             let Way::Value(e) = way else {
-                out.push((way, ArmDemand::runs(runs)));
+                out.push((way, at(way, runs)));
                 continue;
             };
-            let at = pending.len();
+            let before = pending.len();
             match e.kind_of() {
                 Kind::ConditionalExpression => {
                     if let (Some(cond), Some(then), Some(other)) = (e.field(Field::Condition), e.field(Field::Consequent), e.field(Field::Alternative)) {
@@ -602,16 +479,16 @@ impl<'a> Builder<'a> {
                 }
                 _ => {}
             }
-            if pending.len() == at {
+            if pending.len() == before {
                 let reads = self.scalar_reads(e);
                 apart |= reads != ScalarReads::Value;
-                out.push((way, ArmDemand { runs, reads }));
+                out.push((way, ArmRuns { reads, ..at(way, runs) }));
             }
         }
         if apart {
             out
         } else {
-            vec![(Way::of(expr), ArmDemand::runs(runs))]
+            vec![(Way::of(expr), at(Way::of(expr), runs))]
         }
     }
 

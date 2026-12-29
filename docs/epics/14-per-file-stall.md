@@ -1,6 +1,6 @@
 # Epic 14 — The per-file stall: C/C++ beta → GA
 
-> **Status:** not started (audited 2026-11-19: no attribution of the
+> **Status:** not started (audited 2026-12-27: no attribution of the
 > stall; of the ranked fixes only `is_context_free_safe` has landed). **High priority by impact** — this is
 > the one place the product is measurably unusable rather than merely
 > incomplete.
@@ -270,7 +270,7 @@ instead:
 
 ## Verification gate
 
-`cargo test --features cpp` · gold built `--features cpp` with
+`cargo nextest run --features cpp,php,python` · gold built `--features cpp` with
 **`lang-skip 0`**, 0 FAIL / 0 XPASS · the pack e2e lane · Perl substrate
 audit at exact parity (Phases C and D touch shared machinery) ·
 **the specimen-file wall + peak RSS, three runs, dated, in the PR and in

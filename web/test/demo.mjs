@@ -91,6 +91,18 @@ try {
 
   const ids = await page.$$eval('[data-scene]', buttons => buttons.map(b => b.dataset.scene));
   assert.deepEqual(ids.filter(id => !EXPECT[id]), [], 'every scene has an expectation');
+  const labels = await page.$$eval('#scenes li', items => items.map(li => li.querySelector('.since')?.textContent));
+  assert.deepEqual(labels.filter(l => !/^since (v\d+\.\d+\.\d+|[0-9a-f]{9})$/.test(l)), [], 'every scene says since when it works');
+
+  const found = async query => {
+    await page.fill('#scene-search', query);
+    return page.$$eval('[data-scene]', buttons => buttons.filter(b => b.offsetParent).map(b => b.dataset.scene));
+  };
+  assert.deepEqual(await found('Return early'), ['flow-return'], 'every word counts, in any order and case');
+  assert.deepEqual(await found('control eval'), ['flow-eval'], 'a group name counts');
+  assert.deepEqual(await found('no such scene'), []);
+  assert.equal(await page.textContent('#no-scenes'), 'No scene matches.');
+  assert.deepEqual(await found(''), ids, 'an empty search shows every scene');
 
   for (const id of ids) {
     const expected = EXPECT[id];

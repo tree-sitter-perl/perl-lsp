@@ -1,6 +1,6 @@
 //! The solver. Per SCC (dependencies first): one hole per unknown, each
 //! equation built over the holes as written, the holes aliased to their heads,
-//! and the SCC's cells settled by synchronous rounds to the least fixed point
+//! and the SCC's cells settled in rounds to the least fixed point
 //! in the store's lattice (`Store::settle`). A list that grows round a cycle
 //! stops at the join's own cap on arms, so no write needs a closure form. The answer is that fixed point: a
 //! function of the equations alone, whatever the order of unknowns, arms or ids.
@@ -173,7 +173,7 @@ pub fn solve_system(s: &mut Solver, sys: &System, shuffle: Option<&mut Rng>) -> 
     // The answer of each SCC is the least fixed point of its equations in the
     // store's lattice: one hole per unknown, every equation built over the
     // holes as written, the holes aliased to their heads, and every cell of
-    // the SCC settled by synchronous rounds. Nothing symbolic decides an
+    // the SCC settled in rounds. Nothing symbolic decides an
     // answer, so no order of unknowns can change one; `--order` shuffles the
     // hole order to check it.
     // the positions a write below its base is named by come from the file's
@@ -287,6 +287,7 @@ fn note_shapes_in(t: &T, store: &mut Store, seen: &mut HashSet<usize>) {
             p.iter().for_each(|st| store.note_step(st));
             note_shapes(b, store, seen);
         }
+        Term::Object(_, inside) => note_shapes(inside, store, seen),
         Term::Extend(b, p, v) => {
             p.iter().for_each(|st| store.note_step(st));
             note_shapes(b, store, seen);

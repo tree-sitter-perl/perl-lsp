@@ -719,9 +719,10 @@ fn native_signature_help(
                     if p.is_invocant() {
                         return base;
                     }
-                    // A type that says nothing is not shown.
+                    // A type that says nothing past the name is not shown.
                     let ty = analysis.taken_type(&sig_info, i, Some(module_index));
-                    if let Some(ty) = ty.and_then(crate::model::file_analysis::Shown::known) {
+                    let says_more = |ty: &crate::model::file_analysis::Shown| !ty.container_alone().is_some_and(|c| p.name_states(c));
+                    if let Some(ty) = ty.and_then(|t| analysis.shown(t, Some(module_index))).filter(says_more) {
                         format!("{}: {}", base, analysis.render_type(&ty))
                     } else {
                         base

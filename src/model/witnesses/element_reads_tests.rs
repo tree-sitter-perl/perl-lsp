@@ -34,7 +34,7 @@ sub either { my ($s) = @_; my @k = (1, 1, 1, 1, 1, A->new, 1, 1, 1, 1, 1, 1);
   return [$k[5], $k[8], $k[9]] }
 "#;
     let answers = returned(&format!("{CLASSES}{subs}"), ["run", "either"]);
-    assert_eq!(answers, ["Sequence<A, Numeric, B, String>", "Sequence<A, Numeric, Numeric|B>"]);
+    assert_eq!(answers, ["Sequence<A, Numeric, B, 'x'>", "Sequence<A, Numeric, Numeric|B>"]);
 }
 
 /// Of a list nothing says the length of, an element handed out may be

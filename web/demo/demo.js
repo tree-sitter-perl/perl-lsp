@@ -554,10 +554,20 @@ function runScene(scene) {
 }
 
 const sceneList = document.getElementById('scenes');
+const sections = [];
+// What people call an action where the scenes' own word for it differs.
+const ALSO_CALLED = {
+  complete: 'completion',
+  codeAction: 'code action quick fix',
+  incomingCalls: 'call hierarchy',
+  outgoingCalls: 'call hierarchy',
+  subtypes: 'type hierarchy',
+};
 for (const { group, scenes } of SCENES) {
   const heading = document.createElement('h2');
   heading.textContent = group;
   const ol = document.createElement('ol');
+  const items = [];
   for (const scene of scenes) {
     const li = document.createElement('li'), b = document.createElement('button');
     const title = document.createElement('strong'), note = document.createElement('span');
@@ -566,11 +576,36 @@ for (const { group, scenes } of SCENES) {
     b.dataset.scene = scene.id;
     b.append(title, note);
     b.onclick = () => runScene(scene);
-    li.append(b);
+    const since = document.createElement('a');
+    since.className = 'since';
+    since.textContent = `since ${scene.since.name}`;
+    since.href = scene.since.url;
+    since.target = '_blank';
+    since.rel = 'noopener';
+    li.append(b, since);
     ol.append(li);
+    // The words a visitor can read, plus the editor action it plays, so
+    // "definition" finds every jump and not only those whose text says so.
+    items.push({ li, text: [group, li.textContent, scene.action, ALSO_CALLED[scene.action]].join('\n').toLowerCase() });
   }
   sceneList.append(heading, ol);
+  sections.push({ heading, ol, items });
 }
+
+// Every word typed has to be in the scene, in any order.
+const scenePanel = document.getElementById('scene-panel');
+document.getElementById('scene-search').addEventListener('input', ({ target }) => {
+  const words = target.value.toLowerCase().split(/\s+/).filter(Boolean);
+  let found = false;
+  for (const { heading, ol, items } of sections) {
+    for (const { li, text } of items) li.hidden = !words.every(w => text.includes(w));
+    heading.hidden = ol.hidden = items.every(({ li }) => li.hidden);
+    found ||= !ol.hidden;
+  }
+  document.getElementById('no-scenes').textContent = found ? '' : 'No scene matches.';
+  // Typed from far down the list, the matches would be above the view.
+  if (scenePanel.getBoundingClientRect().top < scenePanel.parentElement.getBoundingClientRect().top) scenePanel.scrollIntoView();
+});
 
 show('app.pl');
 

@@ -13,7 +13,7 @@ gold-corpus/run.pl --emit <capability> <file> <line> <col>   # 0-based line/col
 
 None are ref-graph (those are all closed).
 
-One gap is a **warm gap** rather than an xfail: the assertion holds on a cold
+A gap can also be a **warm gap**: the assertion holds on a cold
 cache and stops holding on a warm one. Those are declared `"warm": "xfail"` on
 the row and written up in the last section here.
 
@@ -66,78 +66,36 @@ the row and written up in the last section here.
   `docs/epics/03-openness.md` Phase D, which owns the precise-vs-coarse
   provenance decision; do not hand-roll a narrower version here.
 
-## 2. Completion harvest
+## 2. Objects
 
-### `completion-typetiny-imported-blessed` — imported subs absent from bareword completion
-- **Cursor:** `Type/Tiny.pm:165:15` (a partial bareword in statement position)
-- **Expect:** `blessed` (imported via `use Scalar::Util qw(blessed)`) is offered.
-- **Actual:** only local subs are offered; imported names are missing.
-- **Root cause:** bareword-statement completion sources candidates from local
-  symbols (and maybe builtins) but doesn't fold the file's import surface
-  (`imports[].imported_symbols`) into the candidate set.
-- **Fix sketch:** add imported names to the bareword/function completion
-  candidates (they're already in `analysis.imports`; the goto-def/diagnostic paths
-  use them — completion just doesn't). Contained.
-- **Difficulty:** low.
+### `ti-10`: a key written before the bless
+- **Cursor:** `Type/Tiny.pm:400:6`, `my $uniq = $self->{uniq}`. **Expect:** Numeric.
+- **Actual:** no type. The constructor writes `$params{uniq} = $uniq++` and then `bless \%params, $class`, and that write is not a write to the object's slot.
 
----
+### `hover-catalyst-has-private-path-isa`: a Moose attribute without `is`
+- **Cursor:** `Catalyst/Action.pm:34:4`, `has private_path => (reader => 'private_path', isa => 'Str', ...)`.
+- **Actual:** no hover, no definition, no references, and no constructor key.
+- **Root cause:** `build/builder/frameworks.rs` returns early when `is` is absent. Moose takes `reader`, `writer` and the constructor key without it; Moo dies ("Must have an is"), so the early return is right there.
 
-## 3. Signature-help invocant elision
-
-### `sig-uri-check-path-function-noinvocant` — first arg dropped on a plain call
-- **Cursor:** `URI/_generic.pm:58:13` (inside `_check_path( ... )`)
-- **Expect:** `_check_path($path, $pre)` with `active param: 0 ($path)`.
-- **Actual:** signature shows only `($pre)` — `$path` is wrongly elided as if it
-  were an invocant.
-- **Construct:** a **plain function call** `_check_path($rest, $$self)` (not a
-  method call) whose sub is `sub _check_path { my ($path, $pre) = @_; ... }`.
-- **Root cause:** signature-help drops the first parameter as the implicit
-  invocant (`$self`) — correct for `$obj->meth(...)`, wrong for a plain
-  `func(...)`. The call-shape (method vs function) isn't consulted before eliding.
-- **Fix sketch:** gate the first-param-is-invocant elision on the call actually
-  being a method call (`->`); plain function calls keep all params. The call ref
-  already knows its kind (FunctionCall vs MethodCall) — signature-help should ask.
-- **Difficulty:** low. A shape the producer already has; just consult it.
+### `ch-incoming-abstract-base-template-method`: a call only a child can answer
+- The base's `run` calls `$self->fetch_raw`, which only `My::Concrete` defines. Incoming calls on that `fetch_raw` are empty: nothing records that the base asks for the method.
 
 ---
 
-## 4. `--type-at` single-file CLI boundary
+## 3. False warnings
 
-### `ti-12` — `$self = shift->SUPER::new` types only via the cross-file path
-- **Cursor:** `Minion.pm:108:6` (the `$self` in `my $self = shift->SUPER::new;`)
-- **Expect:** `$self` typed `Minion` (the enclosing class).
-- **Resolved in the LSP.** Explicitly-qualified method dispatch (`SUPER::X` and
-  fully-qualified `Foo::Bar::X`) now composes end-to-end. `emit_method_call_
-  return_edges` peels the dispatch class from any `::`-bearing method token via
-  one seam — `SUPER` → the *enclosing package's parents*, any other qualifier →
-  that literal class — and emits a `QualifiedCallReturn` witness that looks the
-  method up on the named class while typing the result relative to the invocant.
-  `Mojo::Base::new` is receiver-polymorphic (`bless …, ref $class || $class` →
-  `ReturnExpr::ReceiverOr`), so the parent ctor blesses into `Minion` and `$self`
-  types `Minion`. Locked in by the **gold** `hover-minion-super-new` and the
-  unit tests `test_super_new_types_to_calling_class`,
-  `test_fq_method_call_dispatches_from_named_class`.
-- **Why this row stays xfail:** the `--type-at` CLI mode is *single-file*
-  (`cli_type_at` parses one file, no module index), so it cannot reach
-  `Mojo::Base` cross-file to resolve `SUPER::new`. This is an inherent boundary
-  of that debug CLI mode, not an LSP limitation — every cross-file query mode
-  (`--hover`, `--definition`, the LSP server) takes a `<root>` and resolves it.
-- **Reproduce:** `gold-corpus/run.pl hover` → `hover-minion-super-new` passes
-  (`Minion`); `--type-at Minion.pm 108 6` returns `No type info` (no root).
+### `diag-never-runs-fp-app-cmd`: an override installed at run time
+- **Site:** `App/Cmd.pm:45`, the body of `for my $plugin ($self->_plugin_plugins)`.
+- The class has `sub _plugin_plugins { return }`, and App::Cmd::Setup installs the real one into the subclass with Sub::Install. An override written as a `sub` is read, and then nothing is reported.
+
+### `diag-never-runs-fp-gld`: `validate` types `never`
+- **Site:** `Getopt/Long/Descriptive.pm:603`. `my (%arg) = validate(@_, {...})` types `never`, and so does all that is read from it.
+- **Root cause:** not traced. It shows with the whole substrate as the root, not with that file alone.
+
+### `diag-minion-admin-c`: a route handler's first argument
+- **Site:** `Mojolicious/Plugin/Minion/Admin.pm:36`. In `$prefix->get('/' => \&_dashboard)`, `$c` in `_dashboard` is a controller; it is typed as the plugin, and every method call on it is hinted.
 
 ---
-
-## Triage summary
-
-| gap | subsystem | difficulty |
-|---|---|---|
-| sig-uri-check-path-function-noinvocant | signature-help invocant | **low** |
-| completion-typetiny-imported-blessed | completion candidates | **low** |
-| def-16-codegen-type-function | Type::Library synthesis | medium |
-
-Quickest wins: the signature-help invocant gate, imported-names in completion,
-and the `(shift, shift)` param extraction —
-all "the producer already has the signal, just consult it."
 
 ## C++ (multi-language tier)
 
@@ -193,11 +151,6 @@ yet — they were observed on real corpora (json.hpp/abseil), not minimal repros
   (`op_slabbed` works at op.c:394, dark at op.c:633 in the same function's
   `#ifdef` twin). NOT a per-field synthesis gap — the config-superposition-
   on-declarations tier (PARKED).
-- References on a macro miss uses inside OTHER macros' `#define` bodies
-  (`FLAGS` used inside `IS_OK`; perl5 `SvFLAGS` 190/347, `SvANY` 111/207) —
-  macro definition bodies are preproc-excluded from ref minting. goto-def
-  through the same nested sites works; index-population only. Pinned
-  `cpp-macro-nested-ref-in-macro-body` (xfail).
 
 ## Refs symmetry (gd↔gr) — honest residuals
 
@@ -214,7 +167,7 @@ references of the wrapped function). Deliberately out of scope / honest gaps:
 | role-macro (`BASEOP`) gr does not list composer structs as "uses" | the standalone-in-struct-body use IS listed (the blanked token is re-minted); the composing struct itself shows via goto-implementation semantics, not references |
 | template extraction (slice a) landed | primaries + per-spec Class identity (`formatter<int, char>`), out-of-line `Buf<T>::` join, explicit-instantiation outline items, `using` alias + concept symbols — `thousands_sep_result` gd/gr green (7 refs / 3 files on fmt); residuals: `extern template` spellings parse as ERROR in tree-sitter-cpp (refs come from catch-alls only), instantiation typing is slice (c) |
 | template instance joins the class (slice b) landed | `Box<Widget> b; b.size()` — declared spelling peels to `ParametricType::Instance{base, args}`; dispatch keys the base (exact canonical spelling wins when a per-spec class exists), so member gd/gr/completion ride the plain-class machinery; hover keeps the full spelling; typedef/`using`-to-template-spelling chases through (`tmpl_instance.cpp` rows). Residuals: args carried un-consumed (`T get()` returns untyped until slice (c) substitutes); on fmt itself the landing line for inherited members is spoiled by pre-existing macro-damage orphans (`buffer::size` extracts unowned in base.h) + package-blind `sub_info` — the clean 3-file replay of the same shape (alias header + qualified template base + lambda-in-template use) lands exactly |
-| instantiation-aware typing (slice c) landed | `Crate<int> ci; ci.get()` → `int` — param-shaped member returns substitute the receiver's instance args lazily (`ReturnExpr::ParamOf` beside `RowOf`; fields via `substitute_type_params`; trailing `-> T*` returns extract), chains compose (`cw.get().spin()` gd), and spec selection runs the ladder exact > partial-pattern (`codec<T*, char>` matches `codec<Widget*, char>`, binding `T`) > primary with ranked never-pruned family goto-def (`tmpl_typing.cpp` / `tmpl_dangle.cpp` rows). Real-fmt pin: `iterator_buffer<double*, double>` gd offers the `<T*, T>` partial spec's `out()` first + primary kept, hover substitutes `double`; `basic_memory_buffer<char>`'s `data` stays dark on fmt itself — `FMT_CONSTEXPR`-prefixed members don't extract (macro-arc lane, parked). Parked rungs: dependent types (`T::value_type`), value-arg deduction, template-template params |
+| instantiation-aware typing (slice c) landed | `Crate<int> ci; ci.get()` → `int` — param-shaped member returns substitute the receiver's instance args lazily (`ReturnExpr::ParamOf`; fields via `substitute_type_params`; trailing `-> T*` returns extract), chains compose (`cw.get().spin()` gd), and spec selection runs the ladder exact > partial-pattern (`codec<T*, char>` matches `codec<Widget*, char>`, binding `T`) > primary with ranked never-pruned family goto-def (`tmpl_typing.cpp` / `tmpl_dangle.cpp` rows). Real-fmt pin: `iterator_buffer<double*, double>` gd offers the `<T*, T>` partial spec's `out()` first + primary kept, hover substitutes `double`; `basic_memory_buffer<char>`'s `data` stays dark on fmt itself — `FMT_CONSTEXPR`-prefixed members don't extract (macro-arc lane, parked). Parked rungs: dependent types (`T::value_type`), value-arg deduction, template-template params |
 
 ## LSP session determinism (C++ tier)
 
@@ -239,8 +192,7 @@ repros; recorded here so a fix flips a real observation, not just narrative.
   under-emission above).
 - **Field/member uses inside `#define` bodies undercounted.** `op_next` counts
   85 vs grep's 134 (~37% miss): `collect_macro_body_uses` recovers macro-*name*
-  uses inside macro bodies but not `->field` / identifier member drills. Broader
-  than the tracked `cpp-macro-nested-ref-in-macro-body` xfail (macro-name only).
+  uses inside macro bodies but not `->field` / identifier member drills.
 - **Enumerator hover shows type but drops value.** `OP_NULL` hovers as `opcode`
   but not `OP_NULL = 0: opcode`; extraction doesn't capture the enumerator value.
 - **`workspace/symbol` exact short-name ranking.** `workspace/symbol "OP"`
@@ -275,27 +227,6 @@ repros; recorded here so a fix flips a real observation, not just narrative.
   already carries the roots and `IndexCore.inc_roots` already publishes the
   process set. Deferred because acquisition widening changes what gets
   parsed at startup, and that wants its own measurement.
-
-## A class-name string literal is not a dispatch receiver
-
-`my $x = 'Widget'; $x->new()` types `$x` as `String`, so the scalar never
-becomes a receiver and member completion on it answers nothing. Neither is
-this about `||`, despite the shape it was found in
-(`$args{metaclass} || 'Moose::Meta::Class'`), nor about Moose: the two-line
-form above reproduces it, and so does 0.6.1.
-
-`dispatch_class_of` already does the right thing given
-`InferredType::ClassName` — a bareword receiver (`Widget->new()`) completes
-correctly. The missing half is the literal's witness carrying `ClassName`
-when its value names a known package. That is a property of the value, so it
-belongs on the witness (rule #10), not as a branch in the completion
-consumer.
-
-Pinned by `fixtures/type-at.json::ti-classname-string` (xfail). Found by
-`bench/sweep`; it was the only `only-base` row in that run which was not the
-`(anon)` fix, and adjudicating it showed 0.6.1 fails the same way — it just
-fell back to offering the ENCLOSING PACKAGE's own subs, which are not the
-receiver's methods at all.
 
 ## Completion's residual nondeterminism (17 of 4,302 answers)
 

@@ -470,11 +470,11 @@ sub action {
     // Hash-key completion on the same class — synthesized by
     // `has 'name'`, reachable across files. Cross-file hash-key
     // completion flows through enrichment; the local
-    // `complete_hash_keys_for_class` doesn't gate on `ModuleIndex`,
+    // `complete_hash_keys_for_owner` doesn't gate on `ModuleIndex`,
     // so this stays a soft observation for the spike rather than a
     // hard assert. The load-bearing claim is the array hop, not the
     // FA-side hash-key API.
-    let keys = app_fa.complete_hash_keys_for_class("Some::User", Point::new(0, 0), None);
+    let keys = app_fa.complete_hash_keys_for_owner(&HashKeyOwner::Class("Some::User".into()), None);
     let key_names: std::collections::HashSet<&str> =
         keys.iter().map(|c| c.label.as_str()).collect();
     let _ = key_names; // intentionally not asserted in the spike
@@ -540,7 +540,7 @@ fn moo_instanceof_isa_types_accessor_to_inner_class() {
     );
     assert_eq!(
         fa.sub_return_type_at_arity("thing", Some(0)),
-        Some(InferredType::ClassName("My::Thing".to_string())),
+        Some(InferredType::ClassName("My::Thing".into())),
         "InstanceOf['My::Thing'] isa must give the getter a My::Thing return",
     );
 }
@@ -559,7 +559,7 @@ fn instanceof_expression_is_a_type_constraint_not_the_class() {
         .expect("$t should carry a type");
     assert!(
         matches!(&ty, InferredType::TypeConstraintOf(Some(inner))
-            if matches!(inner.as_ref(), InferredType::ClassName(c) if c == "My::Thing")),
+            if matches!(inner.as_ref(), InferredType::ClassName(c) if c.class == "My::Thing")),
         "InstanceOf['My::Thing'] is a TypeConstraintOf(ClassName(My::Thing)), got {:?}",
         ty,
     );
@@ -579,7 +579,7 @@ fn moo_isa_via_constraint_variable_projects_inner() {
     );
     assert_eq!(
         fa.sub_return_type_at_arity("thing", Some(0)),
-        Some(InferredType::ClassName("My::Thing".to_string())),
+        Some(InferredType::ClassName("My::Thing".into())),
         "isa => $constraint_var must project the constrained inner onto the accessor",
     );
 }
@@ -626,7 +626,7 @@ fn moo_instanceof_isa_types_both_getter_and_writer() {
     let fa = build_fa(
         "package T;\nuse Moo;\nuse Types::Standard qw/InstanceOf/;\nhas thing => (is=>'rw', isa=>InstanceOf['My::Thing']);\n1;\n",
     );
-    let want = Some(InferredType::ClassName("My::Thing".to_string()));
+    let want = Some(InferredType::ClassName("My::Thing".into()));
     assert_eq!(fa.sub_return_type_at_arity("thing", Some(0)), want.clone(), "getter");
     assert_eq!(fa.sub_return_type_at_arity("thing", Some(1)), want, "rw writer");
 }
@@ -719,7 +719,7 @@ fn moo_consumerof_isa_types_accessor() {
     );
     assert_eq!(
         fa.sub_return_type_at_arity("r", Some(0)),
-        Some(InferredType::ClassName("My::Role".to_string())),
+        Some(InferredType::ClassName("My::Role".into())),
     );
 }
 
@@ -732,7 +732,7 @@ fn moo_instanceof_isa_handles_space_before_bracket() {
     );
     assert_eq!(
         fa.sub_return_type_at_arity("thing", Some(0)),
-        Some(InferredType::ClassName("My::Thing".to_string())),
+        Some(InferredType::ClassName("My::Thing".into())),
     );
 }
 
@@ -744,7 +744,7 @@ fn moose_instanceof_isa_types_accessor() {
     );
     assert_eq!(
         fa.sub_return_type_at_arity("thing", Some(0)),
-        Some(InferredType::ClassName("My::Thing".to_string())),
+        Some(InferredType::ClassName("My::Thing".into())),
     );
 }
 
@@ -924,7 +924,7 @@ mod param_types_manifest {
             .inferred_type_via_bag("$app", Point::new(4, 10))
             .expect("$app should be typed by the param_types manifest");
         assert!(
-            matches!(&ty, InferredType::ClassName(c) if c == "Mojolicious"),
+            matches!(&ty, InferredType::ClassName(c) if c.class == "Mojolicious"),
             "role-contract param typing should make $app a Mojolicious, got {:?}",
             ty,
         );
@@ -1059,10 +1059,8 @@ mod param_types_manifest {
     /// synthesis.
     #[test]
     fn dbic_class_isa_synthesis_through_two_cross_file_hops() {
-        use crate::index::module_index::ModuleIndex;
         use std::path::PathBuf;
-        let idx = ModuleIndex::new_for_test();
-        idx.set_workspace_root(None);
+        let idx = crate::index::module_index::stub_index::with_dbic_stubs();
         // File 3-ish: the intermediate base whose OWN parent list carries
         // `DBIx::Class::Core` (mirrors `DBICTest::BaseResult`'s
         // `use base qw(DBICTest::Base DBIx::Class::Core)`).
@@ -1105,12 +1103,8 @@ mod param_types_manifest {
                 && matches!(&s.namespace, Namespace::Framework { id } if id == "dbic")
         });
         assert!(rel.is_some(), "the `comments` has_many accessor should synthesize");
-        let rt = fa.symbol_return_type_stated(rel.unwrap().id, None);
-        assert!(
-            rt.as_ref().and_then(|t| t.class_name()) == Some("DBIx::Class::ResultSet"),
-            "has_many accessor must return a ResultSet, got {:?}",
-            rt,
-        );
+        let rt = fa.sub_return_type_at_arity_ctx("comments", crate::model::witnesses::ArgCount::NoCall, Some(&idx));
+        assert_eq!(rt.as_ref().and_then(|t| t.class_name()), Some("DBIx::Class::ResultSet"));
         // Idempotent: a second enrichment must not double the accessors.
         fa.enrich_imported_types_with_keys(Some(&idx));
         assert_eq!(
@@ -1245,7 +1239,7 @@ mod param_types_manifest {
             .inferred_type_via_bag("$c", Point::new(4, 14))
             .expect("$c should be typed by wildcard param_types manifest");
         assert!(
-            matches!(&ty, InferredType::ClassName(c) if c == "Catalyst"),
+            matches!(&ty, InferredType::ClassName(c) if c.class == "Catalyst"),
             "wildcard param_types should make $c a Catalyst in every controller action, got {:?}",
             ty,
         );
@@ -1261,7 +1255,7 @@ mod param_types_manifest {
             .inferred_type_via_bag("$c", Point::new(4, 12))
             .expect("$c should be typed regardless of action method name");
         assert!(
-            matches!(&ty, InferredType::ClassName(c) if c == "Catalyst"),
+            matches!(&ty, InferredType::ClassName(c) if c.class == "Catalyst"),
             "wildcard param_types must apply to any action name, got {:?}",
             ty,
         );
@@ -1298,7 +1292,7 @@ mod param_types_manifest {
             .inferred_type_via_bag_ctx("$c", crate::model::witnesses::ReadPoint::position(Point::new(4, 14)), Some(&idx))
             .expect("$c should type via the cross-file Catalyst::Controller ancestry");
         assert!(
-            matches!(&ty, InferredType::ClassName(c) if c == "Catalyst"),
+            matches!(&ty, InferredType::ClassName(c) if c.class == "Catalyst"),
             "wildcard param_types must type $c when Catalyst::Controller is a \
              cross-file ancestor, got {:?}",
             ty,
@@ -1372,7 +1366,7 @@ mod param_types_manifest {
             .inferred_type_via_bag("$c", Point::new(4, 12))
             .expect("action $c should be typed");
         assert!(
-            matches!(&c_ty, InferredType::ClassName(c) if c == "Catalyst"),
+            matches!(&c_ty, InferredType::ClassName(c) if c.class == "Catalyst"),
             "action method's $c must type as Catalyst, got {:?}",
             c_ty,
         );
@@ -1399,7 +1393,7 @@ mod param_types_manifest {
             .inferred_type_via_bag("$c", Point::new(4, 12))
             .expect("private-action end: $c should be typed even without an attribute");
         assert!(
-            matches!(&ty, InferredType::ClassName(c) if c == "Catalyst"),
+            matches!(&ty, InferredType::ClassName(c) if c.class == "Catalyst"),
             "sub end without action attr must type $c as Catalyst, got {:?}",
             ty,
         );
@@ -1497,7 +1491,7 @@ fn moose_isa_string_still_names_a_real_class() {
     );
     assert_eq!(
         fa.sub_return_type_at_arity("r", Some(0)),
-        Some(InferredType::ClassName("My::Real::Class".to_string())),
+        Some(InferredType::ClassName("My::Real::Class".into())),
     );
 }
 
@@ -1575,7 +1569,7 @@ fn type_tiny_containers_state_their_elements() {
     assert_eq!(shown("pair"), "Sequence<String, Numeric>");
     assert_eq!(shown("head"), "Sequence<String, Numeric…>");
     assert_eq!(shown("maybe_two"), "Sequence<String, Numeric…>");
-    assert_eq!(shown("conf"), "{ host: String, port: Hopefully<Numeric> }");
+    assert_eq!(shown("conf"), "{ host: String, port?: Numeric }");
     assert_eq!(shown("open_conf"), "{ host: String, … }");
 }
 
@@ -1588,7 +1582,7 @@ fn moose_isa_string_instance_of_reaches_the_class() {
     );
     assert_eq!(
         fa.sub_return_type_at_arity("x", Some(0)),
-        Some(InferredType::ClassName("Foo".to_string())),
+        Some(InferredType::ClassName("Foo".into())),
     );
     let y = fa.sub_return_type_at_arity("y", Some(0));
     assert!(

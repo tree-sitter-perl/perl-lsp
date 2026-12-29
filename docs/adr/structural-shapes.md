@@ -66,6 +66,32 @@ Return-arm folding stays coarse: arms that are all hash-shaped unify
 to `HashRef`, not to a key union — arm disagreement is not a shape
 claim.
 
+### Keys a list names
+
+A list read into a hash (`my %o = @_`, `{ @_ }`, `my ($self, %args) = @_`)
+is its values taken in pairs, and a pair whose first place holds an exact
+string (`Value::Text`) is a named key. So `f(kind => $dog)` read through
+`my %o = @_` is `{ kind: Dog }`, not a hash whose every key may be a dog.
+One reading does it for every such place (`Pairs::of` in `solver/graph.rs`,
+`Value::spread_keys` for a value already known): the named keys, and one
+key type and one value type for the pairs whose key has no exact text,
+which land in the shape's `rest`. The later pair of one name wins, as in
+Perl, and a pair of unknown name may be any key, so a named one may hold its
+value too, whichever stands first.
+
+A list still being solved may yet name its keys, so a pair waits for its key
+place (a write of it is a term the solver applies, and its merge passes over
+a key with no value yet) instead of being filed under `rest` first and named
+later: a shape's keys never move from one to the other.
+
+A hash that takes the rest of a list assignment is the same spread, past the
+places the names ahead of it take: `HashPart::Spread { of, past }`.
+
+What names nothing: a list of unknown length whose repeated group is not
+even (either place may be a key), and a hash given back to a list
+(`f(%opts, n => 0)`), whose own names are lost to the one pair type a list's
+rest slot holds.
+
 ### Drills are `Projected` edge witnesses, not values
 
 ```rust
@@ -189,7 +215,12 @@ and imported values fold in at read time.
 
 An escape — a scalar READ in any non-element-access position: call
 argument, RHS alias, invocant — hands the reference to code that may
-write any key. A deref (`@$r`, `@{ $r }`, `$r->@*`) reads or edits the
+write any key. A call that only asks about its argument (`ref $r`,
+`blessed $r`: `Builder::only_asks`, the rule for what a call writes)
+keeps nothing, so the shape stands. Any other test (`if ($r)`,
+`defined $r`) still opens it (`TODO(tests-keep-nothing)`: keeping shapes
+past those too made Math::BigInt's own solve more than 1.7 times as
+dear, for no diagnostic that moved on nine codebases). A deref (`@$r`, `@{ $r }`, `$r->@*`) reads or edits the
 referent where it stands and hands nothing on, unless the deref is
 itself taken a reference of (`\@$r`). That IS a dynamic-key write, so the walk
 records it as a `KeyWrite { key: None }` at the escape span (first
@@ -402,9 +433,12 @@ the index) to a wall, a work and a size bound.
 One renderer writes every type (`TypeRender`). A label — hover, inlay
 hints, signatures, completion detail, all through
 `FileAnalysis::render_type` — is one line beside code, so it writes a
-shape's first four keys with their value types and two levels of shapes
+shape's keys with their value types, four at most, and two levels of shapes
 inside one another, and `…` for what it left out: `{ name: String, limits:
-{ depth: Numeric, burst: {…} }, … }`. A recursion that would start past the
+{ depth: Numeric, burst: {…} }, … }`. Short of room it writes the keys whose
+value has a type before those the code only tests for (`exists $args{k}`),
+and beside a name whose sigil says it is a hash or an array it writes no
+`HashRef` or `ArrayRef`. A recursion that would start past the
 label's room is elided with it. A shape with no key to write reads
 `HashRef`. `--dump-package`'s `bag_return_shape` writes the whole value,
 naming what it shares.
@@ -446,10 +480,10 @@ value that passes through a second holder has more than one: `sub wrap {
 my $c = get_config(); $c->{extra} = 1; return $c }` hands its caller a
 hash whose keys are `get_config`'s and `wrap`'s. So the key-owner query
 (`FileAnalysis::key_owner`, `model/file_analysis/key_owners.rs`) answers
-`KeyOwners`, an ordered, deduplicated set, held first and holder last. It
-is a query answer only, never stored, and has no conversion to a lone
-owner: each reader says which reading it wants (`single`, `iter`, `any`,
-`declaring`).
+`KeyOwners`, an ordered, deduplicated set, held first and holder last at
+every depth. It is a query answer only, never stored, and has no
+conversion to a lone owner: each reader says which reading it wants
+(`single`, `iter`, `any`, `declaring`).
 
 One rule builds the set. A value's owners: a literal's keys are its
 holder's own, an instance's its class's alone, a call's what the callee
@@ -465,10 +499,35 @@ argument key, the parameter's own key and the caller's read are one group.
 
 A stamped owner other than a lexical's group (a plugin's, a pack's), a
 call-argument key, a `Bridged` column and a class-typed value stay
-exclusive. A union stops adding at four owners; the holder that closes a
-set is always added. One `KeyChase` per question carries the cycle guards
-(held values, expressions, sub returns), so `$a = $b; $b = $a` in a loop
-ends.
+exclusive.
+
+The rule is an equation per question: an answer's owners are its terms'
+(other answers, and what is stored under a key of each owner of another
+answer), then its group. `key_owners.rs` reads each question into its
+equation once, which is where types, flow and the index are asked, and
+`key_owners/solve.rs` moves owners between the answers until none grows. A
+question that leads back to itself is the same unknown, so a cycle (`$a =
+$b; $b = $a` in a loop, or a key name that occurs inside itself, `{ map =>
+{ list => { map => 1 } } }`, where whose `map` the inner one is rests on
+every `map` written in the file) costs what its members cost. A walk that
+followed each path round such a cycle enumerated them: twenty times the
+work for each line of that shape, 6.5 GB for one hover on
+`CPAN::Meta::Validator`.
+
+- Whose key a write is of is itself an answer, so the values written under
+  a name are listed by owner as those answers land (`KeyWrites`), one list
+  for every owner asked about.
+- An owner lands at a round, one past the latest it was derived from, and a
+  question reads only earlier rounds. What is found therefore rests on the
+  equations, never on which question was asked first.
+- Levels can be without end: `$n->{next} = $n->{next}{next}` puts every
+  deeper `next` under the first. An answer finds sixteen owners and stops;
+  a reader is handed four, those the fewest levels down first, and always
+  the group that closes the set.
+- What is stored under a level is what this file writes there and what the
+  files declaring the owner write, together.
+- The solve is charged to the query budget, a unit for each question read
+  and each of its terms.
 
 Each owner is a source (where the keys came into being: a literal's
 holder, a class, a stamped owner, a holder nothing reaches) or a holder of
@@ -496,17 +555,16 @@ a value made elsewhere. The projections read the set:
 A callee in another file answers from its symbols when
 `bind_returned_keys` marked it `returns_own_keys`: every return arm is a
 hash literal, or a lexical only hash literals write. That answer is
-`[Sub S]`, the walk's own, and the suite asserts the two agree. Any other
+`[Sub S]`, what its arms would give, and the suite asserts the two agree. Any other
 callee decodes its file whole to walk its return arms.
 
 A key read off another key's value (`$n->{next}{job}`) is bound to that
-key (`RefBinding::ElementValueKey`), and its owners are the owners of the
-keys of the values stored there (`FileAnalysis::held_keys_owner_at`): every
-write of a key — a literal's pair, an element assignment — states its
-value (`WitnessAttachment::KeyValue`), and the value names its owners by
-the rule above, then the level itself closes the set. A key read off a
-call's value (`pick(1)->{job}`, `$o->conf->{k}`) is bound to that call
-(`RefBinding::CallValueKey`).
+key (`RefBinding::ValueKey`), and its owners are the owners of the keys of
+the values stored there: every write of a key — a literal's pair, an
+element assignment — states its value (`WitnessAttachment::KeyValue`), and
+the value names its owners by the rule above, then the level itself closes
+the set. A key read off a call's value (`pick(1)->{job}`, `$o->conf->{k}`)
+is bound to that call the same way.
 
 Not followed: a value reached through an array element
 (`$n->{items}[0]{id}`, `$a[0]{`), which has no owner, and a key of a
@@ -522,7 +580,7 @@ whatever hash sits under `db` in `cfg`'s hashes", and it nests
 that level's keys, never its holder's, so `{ a => { id => 1 }, b => { id
 => 2 } }` keeps the two `id`s apart and `$order{options}{` offers the
 options' keys. Every level of a nested literal mints its key refs, bound to
-the key that holds them (`RefBinding::ElementValueKey`), for lexicals,
+the key that holds them (`RefBinding::ValueKey`), for lexicals,
 returns, call arguments and element writes alike.
 
 The alternative was one owner per literal (a shape id carried with the

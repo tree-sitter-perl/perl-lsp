@@ -9,7 +9,7 @@
       "line": 13,
       "col": 4,
       "status": "gold",
-      "expect": { "all": ["Sequence&lt;String"] }
+      "expect": { "all": ["Sequence&lt;'apple', 'banana', 'cherry'>"] }
     },
     {
       "id": "nested-crossfile-drill-host",
@@ -18,7 +18,7 @@
       "line": 9,
       "col": 4,
       "status": "gold",
-      "expect": { "all": ["String"] }
+      "expect": { "all": ["'localhost'"] }
     },
     {
       "id": "nested-crossfile-drill-port",

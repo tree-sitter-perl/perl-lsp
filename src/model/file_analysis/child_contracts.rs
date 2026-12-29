@@ -194,7 +194,7 @@ impl FileAnalysis {
     /// What the use dies on when the method around it runs on a `class`
     /// object and does not when it runs on a `parent` one, whose own trouble
     /// is no child's.
-    // TODO(own-question-guards) (owner: the receivers thread): a use that runs
+    // TODO(own-question-guards): a use that runs
     // only where `$self->has_x` held is no breach for a class whose `has_x`
     // answers no. Needs, per use, the conditions it runs under as a stored
     // fact; a use guarded by a method the class answers itself then says
@@ -240,7 +240,7 @@ impl FileAnalysis {
         let ctx = self.bag_context(idx);
         let q = ReducerQuery::new(&att, Some(&ctx))
             .at(Some(ReadPoint::position(span.start)))
-            .with_receiver(Some(InferredType::ClassName(class.to_string())));
+            .with_receiver(Some(InferredType::ClassName(ObjectOf::exactly(class))));
         match ReducerRegistry::with_defaults().query_reading(&self.witnesses, &q, Reads::Whole) {
             ReducedValue::Type(t) => Some(t),
             ReducedValue::Effects(_) | ReducedValue::None => None,
@@ -263,12 +263,8 @@ impl FileAnalysis {
             return named(class, false).map(|s| s.selection_span).into_iter().collect();
         };
         let mut at: Vec<Span> = Vec::new();
-        for w in self.witnesses.iter_attachment(&WitnessAttachment::SymbolReturnArm(sym.id)) {
-            let arm = match &w.payload {
-                WitnessPayload::Demanded(d) => &d.arm,
-                p => p,
-            };
-            let (span, gave) = match arm {
+        for w in self.witnesses.return_arms(sym.id) {
+            let (span, gave) = match w.payload.written() {
                 WitnessPayload::Edge(WitnessAttachment::Expr(span)) => (*span, match (self.value_run_on(*span, class, idx), gives) {
                     (Some(t), ContractGives::Undef { .. }) => matches!(t.undefness(), Undefness::Undef | Undefness::MayBeUndef),
                     (Some(t), ContractGives::Arms { arms, .. }) => t.receiver_arms().iter().any(|a| arms.contains(a)),
@@ -328,7 +324,7 @@ impl FileAnalysis {
                     (*b, ContractNeed::Reference(rep))
                 }
                 WitnessPayload::Invoke { callee: Callee::Value(WitnessAttachment::Expr(b)), .. } => (*b, ContractNeed::Reference(RefRep::Code)),
-                WitnessPayload::Invoke { callee: Callee::Method { .. }, receiver: Some(WitnessAttachment::Expr(b)), .. } => (*b, ContractNeed::Object),
+                WitnessPayload::Invoke { callee: Callee::Method { .. } | Callee::Held { .. }, receiver: Some(WitnessAttachment::Expr(b)), .. } => (*b, ContractNeed::Object),
                 _ => continue,
             };
             let Some((call, value)) = self.came_from_call(subject, &calls) else { continue };

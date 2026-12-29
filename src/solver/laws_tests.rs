@@ -109,15 +109,25 @@ fn writes() -> Vec<Write> {
     ]
 }
 
+/// The read of one key, as the engine asks it.
+fn key(k: &str) -> Step {
+    Step::P(PStep::HashKey(k.into()))
+}
+
+/// The read of one index.
+fn index(i: i64) -> Step {
+    Step::P(PStep::ArrayIndex(i))
+}
+
 fn reads() -> Vec<Vec<Step>> {
     vec![
-        vec![Step::EKey("a".into())],
-        vec![Step::EKey("a".into()), Step::EKey("b".into())],
-        vec![Step::ERestValue],
-        vec![Step::Index(0)],
-        vec![Step::Index(1)],
-        vec![Step::Elem],
-        vec![Step::AnyKey],
+        vec![key("a")],
+        vec![key("a"), key("b")],
+        vec![index(0)],
+        vec![index(1)],
+        vec![Step::P(PStep::Element)],
+        vec![Step::P(PStep::Slot(0))],
+        vec![Step::P(PStep::Slot(1))],
     ]
 }
 
@@ -305,7 +315,7 @@ fn one_round(at: (u64, u64), laws: &mut Laws) -> (u64, u64) {
             let split = s.join(&[jl, jr]);
             let flat = s.join(&wrapped);
             laws.check(&mut s, "join ACI", "cap split nested", split, flat, false, &|_| format!("split at {cut} of {k} arms, under a key"));
-            let inner = s.read(flat, &[Step::EKey("k".into())]);
+            let inner = s.read(flat, &[key("k")]);
             let ki = s.kinds(inner);
             let kt = s.kinds(acc);
             let e = laws.tally.entry("kinds monotone".into()).or_default();
@@ -427,9 +437,9 @@ fn one_round(at: (u64, u64), laws: &mut Laws) -> (u64, u64) {
             // a write is seen: reading the written place gives at least the value
             if wr.has_value {
                 let rd: Option<Vec<Step>> = match wr.hops.as_slice() {
-                    [Hop::Hash(k)] => Some(vec![Step::EKey(k.clone())]),
-                    [Hop::Hash(k), Hop::Hash(k2)] => Some(vec![Step::EKey(k.clone()), Step::EKey(k2.clone())]),
-                    [Hop::Index(i)] => Some(vec![Step::Index(*i)]),
+                    [Hop::Hash(k)] => Some(vec![key(k)]),
+                    [Hop::Hash(k), Hop::Hash(k2)] => Some(vec![key(k), key(k2)]),
+                    [Hop::Index(i)] => Some(vec![index(*i)]),
                     _ => None,
                 };
                 if let Some(rd) = rd {
@@ -512,13 +522,13 @@ fn is_information(law: &str) -> bool {
 /// rounds settle; update the row in the commit that moves it, saying why.
 const PRECISION: &[(u64, &str, u64)] = &[
     (0x9e3779b97f4a7c15, "parallel max rounds", 7),
-    (0x9e3779b97f4a7c15, "read distributes (lossy)", 11),
+    (0x9e3779b97f4a7c15, "read distributes (lossy)", 6),
     (0x9e3779b97f4a7c15, "write distributes (lossy)", 4),
     (0x7, "parallel max rounds", 7),
-    (0x7, "read distributes (lossy)", 8),
+    (0x7, "read distributes (lossy)", 2),
     (0x7, "write distributes (lossy)", 7),
     (0x8, "parallel max rounds", 7),
-    (0x8, "read distributes (lossy)", 4),
+    (0x8, "read distributes (lossy)", 2),
     (0x8, "write distributes (lossy)", 8),
 ];
 
@@ -664,7 +674,7 @@ fn a_join_nothing_reads_may_lag_when_its_system_settles() {
     let put_in = s.extend(pair, vec![Step::W(Hop::Insert(0))], any_hash);
     let all = s.join(&[put_in, given]);
     s.fill_hole(pair, all);
-    let second = s.read(pair, &[Step::Index(1)]);
+    let second = s.read(pair, &[index(1)]);
     let all = s.join(&[given, second]);
     s.fill_hole(part, all);
     s.seal(start);
@@ -686,6 +696,32 @@ fn a_join_nothing_reads_may_lag_when_its_system_settles() {
     assert_eq!(shown(&mut s, chain), hope(&format!(r#"{{"Union":[{foo},{any},{pushed_on_none},{pushed_on_two}]}}"#)));
 }
 
+/// `while (..) { $h->{k0} = Foo; $h->{k1} = Foo; ... }`: each write is over
+/// the one before it, and the first over the last. Every key the body writes
+/// goes round with the others: one round lays them, one takes them round to
+/// the first write, and one finds nothing new, however many there are.
+#[test]
+fn a_loop_takes_every_key_it_writes_round_at_once() {
+    let settled = |writes: usize| {
+        let mut s = Store::new(&super::graph::NoRules);
+        let (foo, empty) = (s.class("Foo"), s.lit_hash(0, vec![], None));
+        let start = s.next_node();
+        let head = s.hole();
+        let last = (0..writes).fold(head, |h, i| s.extend(h, vec![Step::W(Hop::Hash(format!("k{i:02}")))], foo));
+        let all = s.join(&[empty, last]);
+        s.fill_hole(head, all);
+        s.seal(start);
+        let rounds = s.settle();
+        (rounds, shown(&mut s, head))
+    };
+    let held = |writes: usize| {
+        let keys: Vec<String> = (0..writes).map(|i| format!(r#"["k{i:02}",{{"Hopefully":{{"ClassName":"Foo"}}}}]"#)).collect();
+        format!(r#"{{"HashWithKeys":{{"form":0,"keys":{{"Def":[{}]}},"rest":null}}}}"#, keys.join(","))
+    };
+    assert_eq!(settled(4), (3, held(4)));
+    assert_eq!(settled(64), (3, held(64)));
+}
+
 /// How many of `seeds` systems move after they settled, and the first few.
 fn systems_that_move(rules: LangRules, seeds: std::ops::Range<u64>) -> Vec<u64> {
     seeds.filter(|&seed| std::panic::catch_unwind(|| solve_a_random_system(rules, seed)).is_err()).collect()
@@ -696,7 +732,7 @@ fn systems_that_move(rules: LangRules, seeds: std::ops::Range<u64>) -> Vec<u64> 
 /// so it hears of every key that map gains.
 #[test]
 fn a_read_of_one_key_beside_a_reference_hears_of_the_others() {
-    let rules = LangRules { bool_into_numeric: false, list_into_map: true, class_name_is_class: false, string_into_letters: true };
+    let rules = LangRules { bool_into_numeric: false, list_into_map: true, string_into_letters: true };
     let mut s = Store::with_config(SolveConfig { rules, ..SolveConfig::new(&super::graph::NoRules) });
     let (any_hash, string, undef) = (s.atom("HashRef"), s.atom("String"), s.atom("Undef"));
     let start = s.next_node();
@@ -707,7 +743,7 @@ fn a_read_of_one_key_beside_a_reference_hears_of_the_others() {
     let written = s.extend(list, vec![Step::W(Hop::AnyKey)], list);
     let all = s.join(&[literal, reference, empty, written]);
     s.fill_hole(map, all);
-    let entry = s.read(list, &[Step::AnyKey]);
+    let entry = s.read(list, &[Step::P(PStep::Element)]);
     let all = s.join(&[undef, entry]);
     s.fill_hole(list, all);
     let read = s.read(map, &[Step::P(PStep::HashKey("a".into()))]);
@@ -726,7 +762,7 @@ fn fuzz_a_solved_system_stays_as_it_settled() {
 
 #[test]
 fn fuzz_a_solved_system_stays_as_it_settled_where_a_list_is_a_map() {
-    let bad = systems_that_move(LangRules { bool_into_numeric: false, list_into_map: true, class_name_is_class: false, string_into_letters: true }, 0..150_000);
+    let bad = systems_that_move(LangRules { bool_into_numeric: false, list_into_map: true, string_into_letters: true }, 0..150_000);
     assert!(bad.is_empty(), "{} systems, first {:?}", bad.len(), &bad[..bad.len().min(20)]);
 }
 
@@ -895,7 +931,7 @@ fn g5(s: &mut Store, r: &mut Rng, laws: &mut Laws, a: N, b: N, ws: &[Write], rs:
     }
     // a key or index read off undef is undef
     let u = s.undef;
-    for rd in [vec![Step::Key("a".into())], vec![Step::Index(1)], vec![Step::EKey("a".into())]] {
+    for rd in [vec![key("a")], vec![index(1)]] {
         let got = s.read(u, &rd);
         laws.check(s, "undef read", &format!("{rd:?}"), got, u, false, &|s| ctx(s, "read undef"));
     }
@@ -1016,11 +1052,11 @@ fn an_escape_below_a_key_the_rest_covers_opens_that_key_only() {
     let wr = w(&[Hop::Hash("b".into()), Hop::Hash("a".into()), Hop::Unknown], false);
     let unused = s.atom("String");
     let after = apply(&mut s, h, &wr, unused);
-    let key = |k: &str| Step::EKey(k.into());
     let handed = s.read(after, &[key("b"), key("a"), key("z")]);
     assert_eq!(shown(&mut s, handed), r#"{"Hopefully":"Unknown"}"#);
     let other = s.read(after, &[key("c"), key("a"), key("z")]);
-    assert_eq!(shown(&mut s, other), "none");
+    // no such key: the read says it is missing
+    assert_eq!(shown(&mut s, other), r#"{"Hopefully":"Never"}"#);
 }
 
 /// `{a: String} | {a: []} | {a: Numeric}`, whose middle arm is a read that
@@ -1035,7 +1071,7 @@ fn a_join_a_settle_passed_through_has_its_value() {
     let string = hash_of(&mut s, &[("a", st)], None);
     let listed = hash_of(&mut s, &[("a", empty)], None);
     let outer = hash_of(&mut s, &[("k", listed)], None);
-    let late = s.read(outer, &[Step::EKey("k".into())]);
+    let late = s.read(outer, &[key("k")]);
     let number = hash_of(&mut s, &[("a", num)], None);
     let all = s.join(&[string, late, number]);
     s.finalize(&[all]);
@@ -1106,7 +1142,7 @@ fn an_escaped_empty_list_may_hold_anything_at_an_index() {
     let num = s.atom("Numeric");
     let empty = list(&mut s, &[], 0);
     let x = s.extend(empty, vec![Step::W(Hop::Unknown)], num);
-    let at0 = s.read(x, &[Step::Index(0)]);
+    let at0 = s.read(x, &[index(0)]);
     assert_eq!(shown(&mut s, at0), r#"{"Hopefully":"Unknown"}"#);
 }
 

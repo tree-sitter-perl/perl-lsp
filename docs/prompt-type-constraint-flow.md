@@ -66,7 +66,7 @@ load-bearing before implementing.
   `Maybe[T]` even in principle, and would not carry `assert_Str($x)`
   either.
 - **`ReturnExpr` shapes** (`witnesses/types.rs:295`): `Concrete`,
-  `Receiver`, `ReceiverOr`, `Operator(RowOf | ParamOf | InstanceOf{base,
+  `Receiver`, `ReceiverOr`, `Operator(ParamOf | InstanceOf{base,
   args})`, `UnionOnArgs`, `Arg(u32)`. Every operand is a *type*. There is
   no shape that reads a literal *value* out of an argument, and
   `InstanceOf['Foo']` needs one: the class name is the string `'Foo'`,

@@ -7,7 +7,8 @@
 
 use std::sync::Arc;
 
-use crate::solver::graph::{EngineRules, Made, TagArm, WholeKind};
+use crate::solver::graph::{EngineRules, Made, TagArm, TagFacts, WholeKind};
+use crate::solver::object::ObjectOf;
 use crate::solver::ty::{Opaque, OpaqueValue};
 use crate::model::witnesses::ProjectionStep;
 
@@ -86,7 +87,7 @@ impl EngineRules for SolverRules {
         Some((out, open))
     }
 
-    fn ref_tag(&self, arms: &[TagArm<'_>], top: bool, open: bool, step: &Opaque) -> Option<Opaque> {
+    fn ref_tag(&self, arms: &[TagArm<'_>], top: bool, open: bool, undef: bool, step: &Opaque) -> Option<Opaque> {
         let read;
         let step = match step.value.as_ref().and_then(|v| v.downcast_ref::<ProjectionStep>()) {
             Some(s) => s,
@@ -97,14 +98,22 @@ impl EngineRules for SolverRules {
             }
         };
         let ProjectionStep::RefTag { via, site, subject } = step else { return None };
-        // An arm the engine holds no object for (a shape, a reference, a
-        // unit) says no class: the tag names the others, open.
+        let unblessed = arms.iter().map(|a| match a {
+            TagArm::Unblessed(kind) => Some(*kind),
+            TagArm::Whole(v) => value_of(v)?.unblessed_kind(),
+            TagArm::Class(_) | TagArm::NoObject => None,
+        });
+        if let Some(tag) = (!top && !open).then(|| InferredType::unblessed_tag(*via, *site, subject.clone(), unblessed, undef)).flatten() {
+            return whole(tag);
+        }
+        // An arm the engine holds no object for says no class: the tag names
+        // the others, open.
         let known: Vec<InferredType> = arms
             .iter()
             .filter_map(|a| match a {
-                TagArm::Class(c) => Some(InferredType::ClassName(c.to_string())),
+                TagArm::Class(c) => Some(InferredType::ClassName(c.named(|c| c.to_string()))),
                 TagArm::Whole(v) => value_of(v).cloned(),
-                TagArm::NoObject => None,
+                TagArm::Unblessed(_) | TagArm::NoObject => None,
             })
             .collect();
         let open = open || known.len() < arms.len();
@@ -114,6 +123,16 @@ impl EngineRules for SolverRules {
             _ => InferredType::Unknown,
         };
         whole(one.ref_tag(*via, *site, subject.clone(), &Unordered))
+    }
+
+    fn tag(&self, v: &OpaqueValue) -> Option<TagFacts> {
+        let v = value_of(v)?;
+        let (via, site) = v.tag_made()?;
+        Some(TagFacts { site: format!("{via:?} {site:?}"), rank: v.tag_rank() })
+    }
+
+    fn tags_joined(&self, a: &OpaqueValue, b: &OpaqueValue) -> Option<Opaque> {
+        whole(value_of(a)?.tags_joined(value_of(b)?)?)
     }
 
     fn code_ref(&self) -> Opaque {
@@ -129,7 +148,7 @@ impl EngineRules for SolverRules {
     fn kind(&self, v: &OpaqueValue) -> WholeKind {
         match value_of(v) {
             Some(InferredType::CodeRef { .. }) => WholeKind::Code,
-            Some(InferredType::RefTagOf { .. }) => WholeKind::String,
+            Some(InferredType::RefTagOf { .. } | InferredType::Text(_)) => WholeKind::String,
             Some(InferredType::FirstParam { .. } | InferredType::Parametric(_) | InferredType::TypeConstraintOf(_)) => WholeKind::Object,
             _ => WholeKind::Other,
         }
@@ -151,8 +170,8 @@ impl EngineRules for SolverRules {
         whole(InferredType::Lazy(l.opened()))
     }
 
-    fn class_name(&self, v: &OpaqueValue) -> Option<String> {
-        value_of(v)?.class_name().map(str::to_string)
+    fn object_of(&self, v: &OpaqueValue) -> Option<ObjectOf> {
+        value_of(v)?.object_of()
     }
 
     fn says_its_class(&self, v: &OpaqueValue) -> bool {
@@ -163,11 +182,12 @@ impl EngineRules for SolverRules {
         value_of(v).is_some_and(InferredType::is_to_come)
     }
 
-    fn names_class(&self, v: &OpaqueValue) -> Option<String> {
-        match value_of(v)? {
-            InferredType::RefTagOf { names: Some(c), .. } => c.class_name().map(str::to_string),
-            _ => None,
-        }
+    fn text_of(&self, v: &OpaqueValue) -> Option<String> {
+        value_of(v).and_then(InferredType::written_text).map(str::to_string)
+    }
+
+    fn may_be_text(&self, v: &OpaqueValue, texts: &crate::solver::value::join::Texts) -> bool {
+        value_of(v).is_none_or(|v| v.may_be_text(texts))
     }
 
     fn read_spelled(&self, text: &str) -> Option<OpaqueValue> {

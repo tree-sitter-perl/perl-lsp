@@ -596,9 +596,10 @@ fn completion_items_native(
                 labels
             } else {
             let used = cursor_context::used_keys_in_enclosing_hash(tree, source.as_bytes(), point);
-            let class_name = owner.owner_type.as_ref().and_then(|t| analysis.key_class_of(t, Some(module_index)));
-            let mut candidates = if let Some(cn) = class_name {
-                analysis.complete_hash_keys_for_class(&cn, point, Some(module_index))
+            let classes = owner.owner_type.as_ref().map(|t| analysis.column_classes_of(t, Some(module_index))).unwrap_or_default();
+            let mut candidates = if !classes.is_empty() {
+                let owners = crate::model::file_analysis::KeyOwners::each(classes.into_iter().map(crate::model::file_analysis::HashKeyOwner::Class));
+                analysis.complete_hash_keys_for_owners(&owners, Some(module_index))
             } else if let Some(held) = &owner.held {
                 analysis.complete_hash_keys_for_owners(held, Some(module_index))
             } else if let Some(ref sub_name) = owner.source_sub {
@@ -649,19 +650,7 @@ fn completion_items_native(
         }
         Slot::RuntimeWord(ref at) => {
             let words = crate::model::conventions::conventions_of(&analysis.language).runtime_words(&at.vocabulary);
-            let items = words.iter().map(|word| replacing(keyword_item(word), at.typed, at.unquoted));
-            return (items.collect(), false);
-        }
-        Slot::Parent(ref at) => {
-            let classes = cs.complete_parent_candidates(&at.prefix, at.declared_here);
-            let mut items: Vec<CompletionItem> = classes
-                .into_iter()
-                .map(|c| replacing(candidate_to_completion_item(c), at.typed, at.unquoted))
-                .collect();
-            // A flag quotes itself.
-            let flag = at.flag.filter(|flag| flag.starts_with(&at.prefix));
-            items.extend(flag.map(|flag| replacing(keyword_item(flag), at.typed, false)));
-            return finish_completion(items, &slot, false);
+            return (words.iter().map(|word| runtime_word_item(word, at)).collect(), false);
         }
         Slot::ModulePath { ref prefix } => {
             // `use Foo::<cursor>` → the loadable-module half; `Foo::<cursor>`
@@ -816,18 +805,16 @@ fn completion_items_native(
     finish_completion(items, &slot, held_back)
 }
 
-fn keyword_item(word: &str) -> CompletionItem {
-    CompletionItem { label: word.to_string(), kind: Some(CompletionItemKind::KEYWORD), ..Default::default() }
-}
-
-/// `item` with its label in place of the word `typed` spans, as a string
-/// where the word stands outside quotes.
-fn replacing(item: CompletionItem, typed: crate::model::file_analysis::Span, unquoted: bool) -> CompletionItem {
-    let new_text = if unquoted { format!("'{}'", item.label) } else { item.label.clone() };
+/// One of the runtime's words, replacing the one typed.
+fn runtime_word_item(word: &str, at: &cursor_context::RuntimeWordAt) -> CompletionItem {
     CompletionItem {
-        text_edit: Some(CompletionTextEdit::Edit(TextEdit { range: span_to_range(typed), new_text })),
-        insert_text: None,
-        ..item
+        label: word.to_string(),
+        kind: Some(CompletionItemKind::KEYWORD),
+        text_edit: Some(CompletionTextEdit::Edit(TextEdit {
+            range: span_to_range(at.typed),
+            new_text: if at.unquoted { format!("'{word}'") } else { word.to_string() },
+        })),
+        ..Default::default()
     }
 }
 
@@ -974,6 +961,7 @@ pub(super) fn format_imported_signature(
     analysis: &FileAnalysis,
     name: &str,
     sub_info: &SubInfo<'_>,
+    module_index: Option<&dyn crate::model::file_analysis::CrossFileLookup>,
 ) -> String {
     let params_str = sub_info
         .params()
@@ -982,7 +970,7 @@ pub(super) fn format_imported_signature(
         .collect::<Vec<_>>()
         .join(", ");
     let mut sig = format!("sub {}({})", name, params_str);
-    if let Some(rt) = sub_info.return_type(None).and_then(crate::model::file_analysis::Shown::known) {
+    if let Some(rt) = sub_info.return_type(None).and_then(|t| analysis.shown(t, module_index)) {
         sig.push_str(&format!(" → {}", analysis.render_type(&rt)));
     }
     sig

@@ -1,3 +1,4 @@
+use crate::model::file_analysis::ObjectOf;
 use super::*;
 use rusqlite::Connection;
 
@@ -1267,7 +1268,7 @@ fn readonly_open_failure_recovers_through_read_write() {
     )
     .expect("RW fallback must recover the row a failed read-only open couldn't reach");
     assert!(!recovered.analysis.bag_is_evicted());
-    assert_eq!(recovered.analysis.sub_return_type_at_arity("f", None), Some(crate::model::file_analysis::InferredType::String));
+    assert_eq!(recovered.analysis.sub_return_type_at_arity("f", None), Some(crate::model::file_analysis::InferredType::text("x")));
 
     // Read-only "open failed" AND no RW recovery conn → honest OpenerFailed,
     // NOT a fabricated presence: the strict tripwire must still fire on a
@@ -2521,12 +2522,12 @@ my $line = Foo->new->put;
     let enc = encode_analysis(fa).expect("encode");
     let whole = decode_analysis_parts(&enc.analysis, Some(&enc.bag), true).expect("decode");
     let end = ReadPoint::position(tree_sitter::Point::new(8, 0));
-    assert_eq!(whole.variable_type_whole("$line", end, None), Some(InferredType::ClassName("Line".into())));
+    assert_eq!(whole.variable_type_whole("$line", end, None), Some(InferredType::ClassName(ObjectOf::exactly("Line"))));
     let (code, put) = whole.witnesses.code().sub(0).expect("the code of `put`");
     assert_eq!(code.symbols().named(&code.symbol(put).name).map(|s| s.id).collect::<Vec<_>>(), [put]);
 
     let mut stripped = decode_analysis_parts(&enc.analysis, None, false).expect("decode");
     assert!(stripped.witnesses.code().sub(0).is_none());
     restore_packed_bag(&mut stripped, &enc.bag).expect("unpack");
-    assert_eq!(stripped.variable_type_whole("$line", end, None), Some(InferredType::ClassName("Line".into())));
+    assert_eq!(stripped.variable_type_whole("$line", end, None), Some(InferredType::ClassName(ObjectOf::exactly("Line"))));
 }

@@ -131,10 +131,15 @@ fn fable_no_silent_bottom() {
 #[test]
 fn arm_key_cmp_is_key_order() {
     use crate::solver::graph::{Arm, Slot};
+    use crate::solver::value::ObjectOf;
     let s = |n| Slot { n };
-    let keys = |ks: &[&str]| ks.iter().map(|k| (crate::solver::graph::Name::from(*k), s(1))).collect::<Vec<_>>();
+    let keys = |ks: &[&str]| {
+        let mut ks: Vec<_> = ks.iter().map(|k| (crate::solver::graph::Name::from(*k), s(1))).collect();
+        ks.sort_by(|a, b| <(crate::solver::graph::Name, Slot) as crate::solver::keyed::Keyed>::order(&a.0, &b.0));
+        crate::solver::graph::Keys::new(ks)
+    };
     let mut arms = vec![
-        Arm::Atom("Numeric".into()), Arm::Atom("HashRef".into()), Arm::Atom("{\"x\":1}".into()), Arm::Class("Foo".into()), Arm::Class("Bar::Baz".into()),
+        Arm::Atom("Numeric".into()), Arm::Atom("HashRef".into()), Arm::Atom("{\"x\":1}".into()), Arm::Class(ObjectOf::or_below("Foo")), Arm::Class(ObjectOf::or_below("Bar::Baz")), Arm::Class(ObjectOf::exactly("Foo")),
         Arm::Hash { form: 0, keys: keys(&[]), rest: None }, Arm::Hash { form: 0, keys: keys(&["a"]), rest: None },
         Arm::Hash { form: 0, keys: keys(&["a", "b"]), rest: Some((s(1), s(2))) }, Arm::Hash { form: 1, keys: keys(&["ab"]), rest: None },
         Arm::Hash { form: 0, keys: keys(&["a b", "z"]), rest: None }, Arm::Hash { form: 0, keys: keys(&["a\"q"]), rest: None },
@@ -233,10 +238,10 @@ fn does_not_hold() {
     }
 }
 
-// ---- the engine's types and the solver's TYPEs are one spelling ----
+// ---- a value held in the solver's cells reads back as itself ----
 #[test]
-fn engine_types_round_trip_through_the_solver() {
-    use crate::model::file_analysis::InferredType;
+fn a_value_reads_back_from_its_cells_as_itself() {
+    use crate::model::file_analysis::{EngineKinds, InferredType};
     for j in [
         r#""Numeric""#,
         r#"{"Hopefully":"Unknown"}"#,
@@ -246,10 +251,13 @@ fn engine_types_round_trip_through_the_solver() {
         // a class and a key named like the solver's top keep their names
         r#"{"ClassName":"Top"}"#,
         r#"{"HashWithKeys":{"form":0,"keys":{"Def":[["Top","Numeric"]]},"rest":null}}"#,
+        // a tree whose nodes hold lists of nodes, met first at the list
+        r#"{"HashWithKeys":{"form":0,"keys":{"Def":[["kids",{"Hopefully":{"Rec":{"defs":{"Def":[{"HashWithKeys":{"form":0,"keys":{"Def":[["kids",{"Hopefully":{"RecVar":1}}],["leaf","Numeric"]]},"rest":null}},{"Sequence":{"form":0,"rest":1,"slots":{"Def":[{"RecVar":0}]}}}]},"names":null,"root":1}}}],["leaf","Numeric"]]},"rest":null}}"#,
     ] {
         let t: InferredType = serde_json::from_str(j).unwrap();
-        let back = ty::Ty::of_inferred(&t).and_then(|x| x.to_inferred());
-        assert_eq!(back.as_ref(), Some(&t), "{j}");
+        let mut s = graph::Store::new(&SOLVER_RULES);
+        let n = s.from_ty(&ty::Ty::parse(&serde_json::from_str(j).unwrap()).unwrap());
+        assert_eq!(s.read_back::<EngineKinds>(&[n], &[None], &[], None), [Some(t)], "{j}");
     }
 }
 #[test]
@@ -288,7 +296,7 @@ fn a_lazy_term_is_carried_and_reads_anything() {
     let lazy = s.opaque(&ty::Opaque::of(r#"{"Lazy":0}"#.to_string(), std::sync::Arc::new(value)));
     let num = s.atom("Numeric");
     let j = s.join(&[lazy, num]);
-    let key = s.read(lazy, &[Step::Key("a".into())]);
+    let key = s.read(lazy, &[Step::P(graph::PStep::HashKey("a".into()))]);
     s.settle();
     let tys = s.finalize(&[j, key]);
     let show = |t: &Option<ty::Ty>| t.as_ref().map(|t| t.to_json().to_string()).unwrap_or_default();
@@ -400,6 +408,56 @@ fn a_ref_tag_spells_the_class_of_a_held_value() {
     let a_or_more = InferredType::Open(Box::new(InferredType::ClassName("A".into())));
     assert!(matches!(unblessed.ref_tag(RefTagFn::Ref, site, None, &crate::model::file_analysis::Unordered), InferredType::RefTagOf { names: Some(n), .. } if *n == a_or_more));
     assert!(matches!(InferredType::HashRef.ref_tag(RefTagFn::Ref, site, None, &crate::model::file_analysis::Unordered), InferredType::RefTagOf { names: None, .. }));
+    let text = InferredType::Numeric.ref_tag(RefTagFn::Ref, site, None, &crate::model::file_analysis::Unordered);
+    assert!(matches!(&text, InferredType::RefTagOf { names: Some(n), .. } if **n == InferredType::text("")), "a number is no reference: {text:?}");
+    assert_eq!((text.spelled_class().cloned(), text.new_object()), (None, None), "which names no class");
+}
+
+/// `ref` gives a string whatever it is asked of, a value that may be
+/// anything included.
+#[test]
+fn a_ref_tag_of_anything_is_a_string() {
+    use crate::model::file_analysis::{InferredType, RefTagFn, Span, Unordered};
+    let at = tree_sitter::Point::new(3, 4);
+    let site = crate::model::witnesses::HeldSite::new(crate::model::witnesses::SourceMark::of(b""), Span { start: at, end: at });
+    let step = serde_json::to_string(&crate::model::witnesses::ProjectionStep::RefTag { via: RefTagFn::Ref, site, subject: None }).unwrap();
+    let mut s = graph::Store::new(&SOLVER_RULES);
+    let top = s.top;
+    let tag = s.read(top, &[graph::Step::P(graph::PStep::RefTag(ty::Opaque::spelled(step)))]);
+    s.settle();
+    let given = s.finalize(&[tag])[0].clone().map(|t| t.to_json());
+    let spelled = InferredType::Unknown.ref_tag(RefTagFn::Ref, site, None, &Unordered);
+    assert_eq!(given, Some(serde_json::to_value(&spelled).unwrap()));
+}
+
+/// Two `ref` strings of one place are one string: the classes of both, `''`
+/// adding nothing to a class (`undef` gives it), and any other text leaving
+/// the class open. Each says more than either of the two did.
+#[test]
+fn two_ref_tags_of_one_place_are_one_string() {
+    use crate::model::file_analysis::{InferredType as T, ListForm, RefTagFn, SharedKeys, Span, Unordered};
+    let at = tree_sitter::Point::new(3, 4);
+    let site = crate::model::witnesses::HeldSite::new(crate::model::witnesses::SourceMark::of(b""), Span { start: at, end: at });
+    let tag = |t: &T| t.ref_tag(RefTagFn::Ref, site, None, &Unordered);
+    let class = |c: &str| T::ClassName(c.into());
+    let a_or_more = T::Open(Box::new(class("A")));
+    let unblessed = T::HashWithKeys { keys: SharedKeys::in_order(vec![]), rest: None, form: ListForm::Ref };
+    for (one, two, names) in [
+        (T::Undef, class("A"), Some(class("A"))),
+        (unblessed.clone(), class("A"), Some(a_or_more.clone())),
+        (T::HashRef, class("A"), Some(a_or_more)),
+        (T::Undef, T::HashRef, None),
+        (unblessed, T::HashRef, None),
+    ] {
+        for (a, b) in [(tag(&one), tag(&two)), (tag(&two), tag(&one))] {
+            let joined = a.tags_joined(&b).expect("one place");
+            let T::RefTagOf { names: said, .. } = &joined else { panic!("{joined:?}") };
+            assert_eq!(said.as_deref(), names.as_ref(), "{one:?} and {two:?}");
+            for part in [a, b] {
+                assert!(part == joined || part.tag_rank() < joined.tag_rank(), "{part:?} to {joined:?}");
+            }
+        }
+    }
 }
 
 /// `my $n = { a => $v }; $n->{tail} = $n`: the value is the container the
@@ -549,7 +607,7 @@ fn a_part_of_an_object_held_whole_reads_as_anything() {
     let mut key_of = |t: InferredType| {
         let text = opaque_text(&t).expect("a closed value has a spelling");
         let held = s.opaque(&ty::Opaque::of(text, std::sync::Arc::new(t)));
-        let part = s.read(held, &[graph::Step::Key("k".into())]);
+        let part = s.read(held, &[graph::Step::P(graph::PStep::HashKey("k".into()))]);
         s.settle();
         s.finalize(&[part]).pop().flatten().map(|t| t.to_json().to_string())
     };
@@ -569,34 +627,12 @@ fn a_name_is_spelled_as_its_serde_form() {
     assert_eq!(spelled(1 << 30).as_deref(), Some(r#"{"Pending":{"pass":1073741824}}"#));
 }
 
-/// `Twig` is a `Leaf` and a `Leaf` is a `Node`, but the walk up from `Twig`
-/// ran out before `Node`: an object of `Leaf` that grows to one of
-/// `Node` still rises.
-#[test]
-fn a_class_outranks_the_one_below_it_whichever_was_told_of_first() {
-    use crate::model::file_analysis::{opaque_text, Ancestry, InferredType as T};
-    let told = |c: &str| Ancestry::of(c, match c { "Twig" => vec!["Leaf".into()], "Leaf" => vec!["Node".into()], _ => vec![] });
-    for pairs in [[["Twig", "Leaf"], ["Leaf", "Node"]], [["Leaf", "Node"], ["Twig", "Leaf"]]] {
-        let mut s = graph::Store::with_config(graph::SolveConfig { rules: graph::LangRules::PERL, ..graph::SolveConfig::new(&SOLVER_RULES) });
-        for pair in pairs {
-            assert!(s.order_classes(pair.map(told).to_vec()));
-        }
-        let [leaf, node] = ["Leaf", "Node"].map(|c| {
-            let t = T::FirstParam { package: c.to_string() };
-            let n = s.opaque(&ty::Opaque::of(opaque_text(&t).expect("a closed value has a spelling"), std::sync::Arc::new(t)));
-            s.force(n)
-        });
-        assert_eq!(s.join_vals(&leaf, &node), node);
-        assert!(s.rank(&node) > s.rank(&leaf), "told {pairs:?}: {:?} -> {:?}", s.rank(&leaf), s.rank(&node));
-    }
-}
-
 /// A join that changes a value raises its rank (`Store::commit` asserts it in
-/// every build), however many strings, values held whole and classes one arm
-/// takes in.
+/// every build), however many strings one arm takes in. A class takes in
+/// nothing.
 #[test]
 fn the_rank_rises_over_every_name_a_join_drops() {
-    use crate::model::file_analysis::{opaque_text, Ancestry, InferredType as T, Mark, ParametricType, RefTagFn, Span};
+    use crate::model::file_analysis::{opaque_text, InferredType as T, Mark, ParametricType, RefTagFn, Span};
     let tag = |row: usize, names: Option<&str>| {
         let p = tree_sitter::Point { row, column: 0 };
         T::RefTagOf { subject: None, site: crate::model::witnesses::HeldSite::new(crate::model::witnesses::SourceMark::of(b""), Span { start: p, end: p }), via: RefTagFn::Ref, of: None, names: names.map(|c| Box::new(T::ClassName(c.into()))) }
@@ -610,23 +646,19 @@ fn the_rank_rises_over_every_name_a_join_drops() {
     let class = |c: &str| T::ClassName(c.into());
     let held = |s: &mut graph::Store, t: T| match t {
         T::String => s.atom("String"),
-        T::ClassName(c) => s.class(&c),
+        T::ClassName(c) => s.object(&c),
         t => {
             let text = opaque_text(&t).expect("a closed value has a spelling");
             s.opaque(&ty::Opaque::of(text, std::sync::Arc::new(t)))
         }
     };
-    let told = |c: &str| Ancestry::of(c, match c { "Twig" => vec!["Leaf".into(), "Node".into()], "Leaf" | "Sib" => vec!["Node".into()], _ => vec![] });
-    // `Twig` is a `Leaf`, `Leaf` and `Sib` are each a `Node`. Each value
-    // changes the join of those before it, and the last takes in some of
-    // them, leaving `arms`.
+    // Each value changes the join of those before it, leaving `arms`.
     for (arms, steps) in [
         (1, vec![tag(1, None), tag(2, None), tag(3, Some("Leaf")), tag(4, Some("Sib")), T::String]),
-        (4, vec![tag(1, Some("Leaf")), tag(2, Some("Leaf")), invocant("Leaf"), instance("Leaf"), marked("Leaf"), class("Leaf")]),
-        (1, vec![tag(1, Some("Twig")), tag(2, Some("Sib")), class("Twig"), invocant("Leaf"), instance("Sib"), class("Node")]),
+        (6, vec![tag(1, Some("Leaf")), tag(2, Some("Leaf")), invocant("Leaf"), instance("Leaf"), marked("Leaf"), class("Leaf")]),
+        (6, vec![tag(1, Some("Twig")), tag(2, Some("Sib")), class("Twig"), invocant("Leaf"), instance("Sib"), class("Node")]),
     ] {
-        let mut s = graph::Store::with_config(graph::SolveConfig { rules: graph::LangRules { class_name_is_class: true, ..graph::LangRules::PERL }, ..graph::SolveConfig::new(&SOLVER_RULES) });
-        assert!(s.order_classes(["Twig", "Leaf", "Sib", "Node"].map(told).to_vec()));
+        let mut s = graph::Store::with_config(graph::SolveConfig { rules: graph::LangRules::PERL, ..graph::SolveConfig::new(&SOLVER_RULES) });
         let mut acc = graph::Val::default();
         for step in steps {
             let shown = format!("{step:?}");
@@ -637,47 +669,6 @@ fn the_rank_rises_over_every_name_a_join_drops() {
             acc = more;
         }
         assert_eq!(acc.arms.len(), arms, "{acc:?}");
-    }
-}
-
-/// A class takes in every one below it, whichever is met first. Two that
-/// inherit from each other stay two, and unrelated ones stay apart.
-#[test]
-fn a_class_takes_in_those_below_it_before_or_after() {
-    use crate::model::file_analysis::Ancestry;
-    let above = |c: &str| -> Vec<String> {
-        let above: &[&str] = match c {
-            "Twig" => &["Leaf", "Node"],
-            "Leaf" | "Sib" => &["Node"],
-            "Ring1" => &["Ring2", "Node"],
-            "Ring2" => &["Ring1", "Node"],
-            _ => &[],
-        };
-        above.iter().map(|c| c.to_string()).collect()
-    };
-    for (met, left) in [
-        (&["Twig", "Leaf", "Sib", "Node"][..], &["Node"][..]),
-        (&["Node", "Other", "Twig", "Leaf"], &["Node", "Other"]),
-        (&["Twig", "Sib", "Leaf"], &["Leaf", "Sib"]),
-        (&["Ring1", "Ring2"], &["Ring1", "Ring2"]),
-        (&["Ring1", "Node", "Ring2"], &["Node"]),
-    ] {
-        for turned in [false, true] {
-            let mut s = graph::Store::new(&SOLVER_RULES);
-            assert!(s.order_classes(met.iter().map(|c| Ancestry::of(c, above(c))).collect()));
-            let mut met = met.to_vec();
-            if turned {
-                met.reverse();
-            }
-            let mut acc = graph::Val::default();
-            for c in &met {
-                let n = s.class(c);
-                let v = s.force(n);
-                acc = s.join_vals(&acc, &v);
-            }
-            let held: Vec<graph::Arm> = left.iter().map(|c| graph::Arm::Class((*c).into())).collect();
-            assert_eq!(acc.arms.to_vec(), held, "{met:?}");
-        }
     }
 }
 

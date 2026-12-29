@@ -94,6 +94,9 @@ fn surface_changing_edits_are_unequal() {
     assert_ne!(k, surface(&named.replace("size", "size trim")), "an imported name must change the surface");
     assert_ne!(k, surface(&named.replace("use namespace::clean;", "use namespace::clean -except => 'size';")), "what is cleaned must change the surface");
     assert_eq!(k, surface(&named.replace("use Txt", "\n\nuse Txt")), "a moved line must not");
+    // Two lines may bring one name, and the later one holds it.
+    let two = |first: &str, second: &str| surface(&format!("package K;\nuse {first};\nuse {second};\n1;\n"));
+    assert_ne!(two("E1", "E2"), two("E2", "E1"), "the order of two `use` lines must change the surface");
 
     // How a call ends: a sub that dies turned into one that comes back.
     let dies = "package Acme::W;\nsub fatal { die 'x' }\n1;\n";
@@ -167,19 +170,15 @@ fn export_tag_regrouping_flips_the_verdict() {
 }
 
 /// DBIC `source_name` is cross-file semantics: consumers' `resultset('X')`
-/// resolve through it, and the edit changes no other projected field —
-/// the verdict must flip to Changed on the header-only edit.
+/// find the class by it, so the verdict must flip to Changed on the
+/// header-only edit.
 #[test]
 fn dbic_source_name_edit_flips_the_verdict() {
     use std::path::PathBuf;
-    let base = "package Acme::Schema::Result::Widget;\n__PACKAGE__->source_name('Widget');\nsub table { return 'widgets' }\n1;\n";
+    let base = "package Acme::Schema::Result::Widget;\nuse base 'DBIx::Class::Core';\n__PACKAGE__->source_name('Widget');\nsub table { return 'widgets' }\n1;\n";
     let edited = base.replace("source_name('Widget')", "source_name('Gadget')");
     let s0 = surface(base);
     let s1 = surface(&edited);
-    assert_eq!(s0.dbic_source_name.as_deref(), Some("Widget"));
-    assert_eq!(s1.dbic_source_name.as_deref(), Some("Gadget"));
-    assert_ne!(s0, s1, "source_name edit must change the surface");
-
     let idx = FreshnessIndex::default();
     let f = PathBuf::from("/w/Widget.pm");
     assert_eq!(record(&idx, &f, s0), SurfaceVerdict::FirstSeen);

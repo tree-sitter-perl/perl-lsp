@@ -289,7 +289,7 @@ fn render_symbol_hover(
     if matches!(sym.kind, FaSymKind::Variable | FaSymKind::Field | FaSymKind::Enumerator) {
         if let Some(ty) = analysis
             .declared_value_type(sym.id, type_point, module_index)
-            .and_then(Shown::known)
+            .and_then(|t| analysis.shown(t, module_index))
         {
             // Config-variant macro type → display the concrete leaf recovered
             // from the config-active variant's alias chain, not the join
@@ -342,7 +342,7 @@ fn render_symbol_hover(
     let word = if via.is_some() || sym.kind == FaSymKind::Method { "class" } else { "namespace" };
     let returns = match via {
         Some(v) => v.returns.clone(),
-        None => analysis.symbol_return_type_via_bag_ctx(sym.id, None, module_index).and_then(Shown::known),
+        None => analysis.symbol_return_type_via_bag_ctx(sym.id, None, module_index).and_then(|t| analysis.shown(t, module_index)),
     };
     let relation = returns.as_ref().and_then(|_| analysis.return_relation(sym, module_index));
     out.push_str(&analysis.callable_hover_tail(
@@ -466,7 +466,7 @@ fn perl_hover_named(
                     // Present the sig under the LOCAL name — that's
                     // what the user typed and what hover should lead
                     // with; the remote name is just how we fetched it.
-                    let sig = format_imported_signature(analysis, &r.target_name, &sub_info);
+                    let sig = format_imported_signature(analysis, &r.target_name, &sub_info, Some(module_index));
                     parts.push(format!("```perl\n{}\n```", sig));
                     if let Some(doc) = sub_info.doc() {
                         parts.push(doc.to_string());
@@ -491,7 +491,7 @@ fn perl_hover_named(
             let cached = module_index.candidate_defining_sub(&pkg, bare)?;
             let whole = module_index.bag_present(&cached);
             let sub_info = whole.sub_info_view(bare)?;
-            let sig = format_imported_signature(analysis, bare, &sub_info);
+            let sig = format_imported_signature(analysis, bare, &sub_info, Some(module_index));
             let mut parts = vec![format!("```perl\n{}\n```", sig)];
             if let Some(doc) = sub_info.doc() {
                 parts.push(doc.to_string());
@@ -525,7 +525,7 @@ fn member_hover_on(
     let call_returns = || {
         recv.and_then(|t| analysis.member_value_type(t, field, Some(midx), crate::model::witnesses::ArgCount::NoCall))
             .or_else(|| analysis.find_method_return_type(cn, field, Some(midx), None))
-            .and_then(Shown::known)
+            .and_then(|t| analysis.shown(t, Some(midx)))
     };
     let resolution = analysis.resolve_member_in_ancestors(cn, field, Some(midx), want);
     if let Some(crate::model::file_analysis::MethodResolution::Local { sym_id, .. }) = resolution {
@@ -549,7 +549,7 @@ fn member_hover_on(
     // on `Box<int>` reads `v_: int`); one they leave as declared takes the
     // richer lines below.
     let declared = analysis.field_type_on_class(cn, field, Some(midx), want);
-    if let Some(sub) = recv.and_then(|t| analysis.field_value_type(t, field, Some(midx), want)).filter(|t| Some(t) != declared.as_ref()) {
+    if let Some(sub) = recv.and_then(|t| analysis.field_value_type(t, field, Some(midx), want)).filter(|t| Some(t) != declared.as_ref()).and_then(|t| analysis.shown(t, Some(midx))) {
         return Some(format!(
             "```{}\n{}: {}\n```\n\n*field*",
             language,

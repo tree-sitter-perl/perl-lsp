@@ -4,6 +4,7 @@
 //! an engine kind carries its payload as `K`'s types.
 
 use super::keyed::KeyedList;
+pub use super::object::ObjectOf;
 use super::shared::{HoldsShared, Shared};
 use serde::{Deserialize, Serialize};
 
@@ -67,6 +68,7 @@ pub mod questions;
 pub mod join;
 pub mod list;
 pub mod lower;
+pub mod nested;
 pub mod readback;
 pub mod recursion;
 pub mod store;
@@ -235,6 +237,7 @@ impl<K: Kinds> HoldsShared for Value<K> {
                 | Value::Regexp
                 | Value::Numeric
                 | Value::String
+                | Value::Text(_)
                 | Value::Undef
                 | Value::Bool
                 | Value::Unknown
@@ -294,8 +297,9 @@ pub enum MarkScope {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Value<K: Kinds> {
-    /// `$p = Point->new(...)` — variable is an instance of ClassName.
-    ClassName(String),
+    /// An object of a class: of exactly it (`Point->new`), or of it or any
+    /// class below it (`$p->isa('Point')`), which an unmarked name says.
+    ClassName(ObjectOf),
     /// `my ($self) = @_` in `package Foo` — first param is the class.
     FirstParam { package: String },
     /// `$x = {}` or `$x = { ... }` — unblessed hash reference.
@@ -336,7 +340,7 @@ pub enum Value<K: Kinds> {
     /// Parametric type — a sealed enum where each variant carries
     /// its own data shape (concrete flavors) or wraps an operand
     /// for type-level projections. Per-axis methods on
-    /// `ParametricType` (`class_name`, `column_row`) carry per-flavor policy. **Match
+    /// `ParametricType` (`class_name`) carry per-flavor policy. **Match
     /// invariant: never `_ => …`** — compiler exhaustiveness is
     /// the safety net for the future `Plugin` escape hatch variant.
     /// See `docs/adr/parametric-types.md`.
@@ -441,8 +445,7 @@ pub enum Value<K: Kinds> {
     /// it to a literal is a guard on that variable
     /// (`docs/adr/flow-narrowing.md`). `of` is where the operand is, for a
     /// function whose string can name a class; the registry lowers it into
-    /// `names`, the class the string spells, and a class name meets its
-    /// class in the join (`Subsumption::ClassNameIsClass`). A `String` to
+    /// `names`, the class the string spells. A `String` to
     /// every other consumer; it means nothing outside the sub that computed
     /// it, so the Surface sees `String`. Kept at the END for bincode
     /// variant-index stability (bump `EXTRACT_VERSION`).
@@ -453,15 +456,17 @@ pub enum Value<K: Kinds> {
         of: Option<K::LocalSite>,
         /// The class the string spells, as a class value: its class marks
         /// ride along, so `(ref $self)->new` builds on the class the call
-        /// was made on, `Self` included.
+        /// was made on, `Self` included. Of an operand known to be no
+        /// object, the text it is instead (`'HASH'`, `''`), which names no
+        /// class to any reader ([`Value::spelled_class`]).
         names: Option<Box<Value<K>>>,
     },
     /// `A|B`: a value that is one of several types the join could not
     /// put a single type above. Built only by [`join`], so the arms are
     /// canonical: two or more, sorted, deduped, none a union, an
     /// `Optional`, `Undef` or `Unknown` (a maybe-undef union is
-    /// `Optional(Union)`), no class beside one of its ancestors, and at
-    /// most [`UNION_WIDTH_CAP`]. NOT a class (`class_name()` → `None`):
+    /// `Optional(Union)`), at most [`UNION_WIDTH_CAP`] kinds, and every class
+    /// met, one beside its ancestor too ([`Value::uncovered`]). NOT a class (`class_name()` → `None`):
     /// a union is not definitely any one class. Kept at the END for
     /// bincode variant-index stability (bump `EXTRACT_VERSION`).
     Union(UnionArms<K>),
@@ -514,6 +519,21 @@ pub enum Value<K: Kinds> {
     /// every answer it hands out is forced (`ReducerRegistry::query`). Kept
     /// at the END for bincode variant-index stability.
     Lazy(K::Lazy),
+    /// A string whose text the source says (`'Row'`, the `mode` of `mode =>
+    /// 1`): `String` to a reader that asks for a string, and the class of
+    /// that name to a call made on it ([`Value::into_invocant`]). Unlike a
+    /// `ref` string, an object of the class it spells does not take it in:
+    /// `$x ? 'Foo' : Foo->new` may be the word. Kept at the END for bincode
+    /// variant-index stability.
+    Text(String),
+    /// An object and what it holds: `on` is the class it is of, `inside` what
+    /// its slots hold for good (`docs/adr/object-insides.md`). A class
+    /// alone (`ClassName`) is an object nothing is known of inside, so this
+    /// stands only where something is: built through [`Value::object_with`],
+    /// `on` is never a choice of classes nor an `Object`, and `inside` never
+    /// `Unknown` nor an `Object`. Who asks for a class reads `on`; who reads a
+    /// slot, `inside`. Kept at the END for bincode variant-index stability.
+    Object { on: Box<Value<K>>, inside: Held<K> },
 }
 
 /// Which builtin minted a [`Value::RefTagOf`] — what its string can
@@ -527,6 +547,22 @@ pub enum RefTagFn {
 }
 
 impl RefTagFn {
+    /// The string made of a value blessed into nothing, a reference to a
+    /// `kind` (`HASH`) or no reference at all. `blessed` and `reftype` give
+    /// `undef` where they name nothing, which compares as `''`.
+    fn of_unblessed(self, kind: Option<&'static str>) -> &'static str {
+        match self {
+            RefTagFn::Ref | RefTagFn::RefType => kind.unwrap_or(""),
+            RefTagFn::Blessed => "",
+        }
+    }
+
+    /// Whether `text` is what a reference blessed into nothing says it is:
+    /// a fixed constant of Perl, never a class's name.
+    pub fn is_reftype(text: &str) -> bool {
+        matches!(text, "HASH" | "ARRAY" | "CODE" | "SCALAR" | "REF" | "GLOB" | "LVALUE" | "FORMAT" | "IO" | "VSTRING")
+    }
+
     /// Can the string name a class? `reftype`'s never does.
     pub fn can_name_a_class(self) -> bool {
         match self {
@@ -587,37 +623,14 @@ impl<K: Kinds> std::ops::Deref for UnionArms<K> {
     }
 }
 
-/// Concrete parametric flavors + type-level operators. Each
-/// concrete flavor carries the data its semantics need; operators
-/// (`RowOf`) wrap a sub-`InferredType` and project via the
-/// value-side accessors (`class_name` / `column_row`), or in
-/// symbol-declarative form via `ReturnExprReducer`'s `Operator(RowOf)`
-/// arm.
+/// Concrete parametric flavors: each carries the data its semantics need.
+/// Type-level operators over one are the deferred side's (`ParametricOp`).
 ///
 /// **Match invariant: never `_ => …` arms.** Every consumer
 /// explicitly handles every variant. The compiler enforces this
 /// when the (deferred) `Plugin` escape hatch lands.
 #[derive(Debug, Clone, PartialEq, Hash, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum ParametricType<K: Kinds> {
-    /// DBIC `$schema->resultset('Foo')` shape. `base` is the
-    /// resolved resultset class (default
-    /// `DBIx::Class::ResultSet`, or a discovered custom resultset
-    /// class — see `goto_def_offers_custom_resultset_method` red-
-    /// pin). `row` is the row class (where `add_columns`
-    /// synthesizes its column accessors). Two distinct fields
-    /// because the value carries dual identity:
-    ///   - method dispatch goes through `base`
-    ///   - hash-key arg owner / direct hash-key access go through `row`
-    ///
-    /// Pinned by internal-shape tests so a refactor to a single-class
-    /// encoding can't silently merge the two dimensions.
-    ///
-    /// The row-of projection (`find`/`first`/… → the row class) lives on
-    /// the deferred side as `ReturnExpr::Operator(RowOf)`, which
-    /// `eval_return_expr` projects eagerly to `ClassName(row)` — there is
-    /// no value-side `RowOf` variant.
-    ResultSet { base: String, row: RowSource },
-
     /// A template/generic instance — `Box<Widget> b;` peeled from its
     /// declared-type spelling. `base` is the unqualified template name
     /// (`Box`) — the dispatch axis, so member gd / completion / refs
@@ -625,31 +638,9 @@ pub enum ParametricType<K: Kinds> {
     /// plain class uses. `args` ride along un-consumed (each is a
     /// `ClassName(canonical spelling)` leaf or a nested `Instance`):
     /// they are the substitution witness instantiation-aware typing
-    /// consumes; nothing here interprets them. `exact_spelling()`
-    /// reconstructs the canonical full spelling (`Box<Widget>`) —
-    /// presentation, and the per-spec dispatch key when a
-    /// specialization class by that exact spelling exists.
-    ///
-    /// Kept AFTER `ResultSet` for bincode variant-index stability
-    /// (bump `EXTRACT_VERSION`).
+    /// consumes, and what finds a specialization
+    /// (`Value::dispatch_ladder`); nothing here interprets them.
     Instance { base: String, args: Vec<Value<K>> },
-
-    /// A row of a DBIC source named by its MONIKER (`Artist` in
-    /// `$schema->resultset('Artist')->first`), not yet a class: which
-    /// result class registers the moniker is an index question, answered
-    /// by `dispatch_ladder_of`'s `Row` arm. `schema` is the schema class the
-    /// `resultset` receiver was, when its type named one — it scopes the
-    /// moniker to that schema's sources.
-    Row { moniker: String, schema: Option<String> },
-}
-
-/// What a `resultset(...)` argument names, decided where it is read: a
-/// package name (qualified, or a package the file declares) is the row
-/// CLASS; anything else is a source MONIKER the schema registered.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub enum RowSource {
-    Class(String),
-    Moniker { moniker: String, schema: Option<String> },
 }
 
 /// The shapes of one cycle (`defs`), read from `root`. A slot of a def that

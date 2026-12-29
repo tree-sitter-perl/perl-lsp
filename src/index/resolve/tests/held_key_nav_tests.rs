@@ -206,18 +206,17 @@ fn a_held_value_is_followed_through_a_ternary() {
 }
 
 #[test]
-fn a_value_written_through_its_own_key_names_no_owner() {
-    // `next` holds only what `next` already held: the question ends with
-    // no value's owner, leaving the level's own group, and the first drill
-    // still answers.
+fn a_value_written_through_its_own_key_is_the_levels_below_too() {
+    // After the write `next` holds what `next` of `next` held, so its `job`
+    // is that level's as well as its own, and the next one's: levels without
+    // end, stopped at the cap. The first drill is untouched.
     let src = "package L;\nsub walk { my $n = { job => 1, next => undef }; $n->{next} = $n->{next}{next}; return $n->{next}{job} }\n1;\n";
     let fa = parse(src);
-    let read = fa.refs().iter().rfind(|r| r.target_name == "job").unwrap();
-    assert!(
-        matches!(fa.key_owner(read, None).single(), Some(HashKeyOwner::Held { holder, key }) if matches!(**holder, HashKeyOwner::Variable { .. }) && &**key == "next")
-    );
-    let first = fa.refs().iter().rfind(|r| r.target_name == "next").unwrap();
-    assert!(matches!(fa.key_owner(first, None).single(), Some(HashKeyOwner::Variable { .. })));
+    let owners = |name: &str| -> Vec<String> {
+        fa.key_owner(fa.refs().iter().rfind(|r| r.target_name == name).unwrap(), None).iter().map(level_path).collect()
+    };
+    assert_eq!(owners("job"), ["$n.next.next.next.next", "$n.next.next.next", "$n.next.next", "$n.next"]);
+    assert_eq!(owners("next"), ["$n"]);
 }
 
 // ---- A value several holders hold: the key's owners are a set ----
@@ -610,3 +609,86 @@ fn a_level_of_a_returned_hash_is_reached_from_another_file() {
     assert_eq!(sites(&inner, &cp), vec![(1, col(conf, 1, "name", 1))], "{inner:?}");
 }
 
+
+/// `n` lines of `my $v0 = { map => { list => { map => { deep => 1 } } } };`,
+/// where the name `map` sits inside itself on every line.
+fn a_name_inside_itself(n: usize) -> String {
+    (0..n).map(|i| format!("my $v{i} = {{ map => {{ list => {{ map => {{ deep => 1 }} }} }} }};\n")).collect::<String>()
+        + "print $v0->{map}{list}{map}{deep};\n1;\n"
+}
+
+#[test]
+fn a_key_name_inside_itself_belongs_to_its_own_line() {
+    // Whose key each `map` is rests on every other `map` in the file, its own
+    // enclosing one too, so the walk that followed each way round grew
+    // twentyfold a line; eight lines ran out of memory.
+    let src = a_name_inside_itself(40);
+    let (store, idx) = indexed(&[("/tmp/hk_inside.pm", &src)]);
+    let path = PathBuf::from("/tmp/hk_inside.pm");
+    let fa = idx.workspace_file_for_test(&path).unwrap();
+    let f = Fixture { store, idx, queue: path.clone(), worker: path.clone() };
+    let _request = crate::model::witnesses::FoldMemoScope::for_request(&f.idx);
+    let refs_of = |row: usize, token: &str, nth: usize| sites(&at(&f, &fa, &path, &src, row, token, nth).references(), &path);
+    let read = 40;
+    assert_eq!(refs_of(0, "map", 0), vec![(0, col(&src, 0, "map", 0)), (read, col(&src, read, "map", 0))], "the outer `map`");
+    assert_eq!(refs_of(0, "map", 1), vec![(0, col(&src, 0, "map", 1)), (read, col(&src, read, "map", 1))], "the inner `map`");
+    assert_eq!(refs_of(0, "deep", 0), vec![(0, col(&src, 0, "deep", 0)), (read, col(&src, read, "deep", 0))]);
+    assert_eq!(refs_of(1, "map", 1), vec![(1, col(&src, 1, "map", 1))], "another line's `map` is another key");
+}
+
+#[test]
+fn a_key_written_through_its_own_name_joins_the_level_it_is_written_at() {
+    let src = "my $v = { map => { list => {} } };\n$v->{map}{list}{map} = { deep => 1 };\nprint $v->{map}{list}{map}{deep}, $v->{map}{deep};\n1;\n";
+    let path = PathBuf::from("/tmp/hk_through.pm");
+    let (store, idx) = indexed(&[("/tmp/hk_through.pm", src)]);
+    let fa = idx.workspace_file_for_test(&path).unwrap();
+    let f = Fixture { store, idx, queue: path.clone(), worker: path.clone() };
+    let refs_of = |row: usize, token: &str, nth: usize| sites(&at(&f, &fa, &path, src, row, token, nth).references(), &path);
+    assert_eq!(refs_of(2, "deep", 0), vec![(1, col(src, 1, "deep", 0)), (2, col(src, 2, "deep", 0))]);
+    assert_eq!(refs_of(2, "deep", 1), vec![(2, col(src, 2, "deep", 1))], "one level up is another hash");
+}
+
+/// An owner as the path of keys to it: `$n.next`, `list.next.next`.
+fn level_path(o: &HashKeyOwner) -> String {
+    match o {
+        HashKeyOwner::Held { holder, key } => format!("{}.{key}", level_path(holder)),
+        HashKeyOwner::Variable { name, .. } | HashKeyOwner::Sub { name, .. } => name.clone(),
+        other => format!("{other:?}"),
+    }
+}
+
+/// The owners of `src`'s last read of `job` on `row`, in order, asked in
+/// one request after every other key when `last`, before any when not.
+fn job_owners(src: &str, row: usize, last: bool) -> Vec<String> {
+    let (_store, idx) = indexed(&[("/tmp/hk_order.pm", src)]);
+    let _request = crate::model::witnesses::FoldMemoScope::for_request(&idx);
+    let fa = idx.workspace_file_for_test(Path::new("/tmp/hk_order.pm")).unwrap();
+    if last {
+        for r in fa.refs().iter().filter(|r| matches!(r.kind, crate::model::file_analysis::RefKind::HashKeyAccess { .. })) {
+            fa.key_owner(r, Some(&idx));
+        }
+    }
+    let read = fa.refs().iter().rfind(|r| r.target_name == "job" && r.span.start.row == row).unwrap();
+    fa.key_owner(read, Some(&idx)).iter().map(level_path).collect()
+}
+
+#[test]
+fn a_list_walked_in_place_holds_the_list_and_the_level_below() {
+    let src = "package W;\nsub list { return { job => 1, next => { job => 2, next => undef } } }\n\
+        sub walk { my $n = list(); while ($n) { $n = $n->{next}; print $n->{job}; } }\n1;\n";
+    let want = ["list", "list.next", "$n.next", "$n"];
+    assert_eq!(job_owners(src, 2, false), want, "asked first");
+    assert_eq!(job_owners(src, 2, true), want, "asked last");
+}
+
+#[test]
+fn slots_written_from_each_other_keep_the_same_levels_whichever_is_asked_first() {
+    // Each slot takes a level of the other's, so both hold levels without
+    // end, and which four stay is a choice.
+    let src = "package W;\nsub walk { my $n = { job => 1, l => undef, r => undef }; $n->{l} = $n->{r}{l}; $n->{r} = $n->{l}{r};\n\
+        print $n->{l}{job};\nprint $n->{r}{job}; }\n1;\n";
+    for (row, want) in [(2, &["$n.r.l.r.l", "$n.l.r.l", "$n.r.l", "$n.l"]), (3, &["$n.l.r.l.r", "$n.r.l.r", "$n.l.r", "$n.r"])] {
+        assert_eq!(job_owners(src, row, true), want, "row {row} asked last");
+        assert_eq!(job_owners(src, row, false), want, "row {row} asked first");
+    }
+}

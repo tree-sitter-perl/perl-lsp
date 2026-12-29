@@ -1,6 +1,7 @@
 //! The Python pack's use-map: the module a file is, its import rows, and
 //! the identities its classes and class spellings carry.
 
+use crate::model::file_analysis::ObjectOf;
 #[cfg(feature = "python")]
 use crate::model::file_analysis::Acquire;
 use super::*;
@@ -199,11 +200,11 @@ def g(v):
     assert_eq!(run.package.as_deref(), Some("pkg.mod.K"));
     assert_eq!(
         fa.inferred_type_via_bag("x", Point::new(14, 0)),
-        Some(InferredType::ClassName("a.b.C".to_string()))
+        Some(InferredType::ClassName("a.b.C".into()))
     );
     assert_eq!(
         fa.inferred_type_via_bag("v", Point::new(16, 8)),
-        Some(InferredType::ClassName("a.b.C".to_string()))
+        Some(InferredType::ClassName("a.b.C".into()))
     );
 }
 
@@ -267,7 +268,7 @@ fn calling_a_local_class_constructs_it() {
     let fa = py_in("class Widget:\n    def grow(self):\n        pass\n\nw = Widget()\n", Some(&m));
     assert_eq!(
         fa.inferred_type_via_bag("w", Point::new(5, 0)),
-        Some(InferredType::ClassName("app.shapes.Widget".to_string()))
+        Some(InferredType::ClassName(ObjectOf::exactly("app.shapes.Widget")))
     );
     // and its members file under that identity
     let members: Vec<String> =
@@ -282,7 +283,7 @@ fn calling_a_local_class_constructs_it() {
 fn a_value_inside_the_right_hand_side_is_not_the_variables() {
     let src = "class Widget:\n    pass\n\nw = Widget()[0]\np = (Widget())\nq = ((p))\n";
     let fa = py_in(src, None);
-    let widget = Some(InferredType::ClassName("Widget".to_string()));
+    let widget = Some(InferredType::ClassName(ObjectOf::exactly("Widget")));
     assert_eq!(fa.inferred_type_via_bag("w", Point::new(6, 0)), Some(InferredType::Unknown));
     assert_eq!(fa.inferred_type_via_bag("p", Point::new(6, 0)), widget);
     assert_eq!(fa.inferred_type_via_bag("q", Point::new(6, 0)), widget, "parentheses hold a variable's value too");
@@ -294,11 +295,11 @@ fn a_value_inside_the_right_hand_side_is_not_the_variables() {
 fn an_assignment_read_as_a_value_is_what_it_assigns() {
     let src = "class Widget:\n    pass\n\na = b = Widget()\nc = (m := Widget())\n\nclass Box:\n    def __init__(self):\n        self.w = w = Widget()\n    def run(self):\n        got = self.w\n        return got\n";
     let fa = py_in(src, None);
-    let widget = Some(InferredType::ClassName("Widget".to_string()));
+    let widget = Some(InferredType::ClassName(ObjectOf::exactly("Widget")));
     assert_eq!(fa.inferred_type_via_bag("a", Point::new(5, 0)), widget);
     assert_eq!(fa.inferred_type_via_bag("b", Point::new(5, 0)), widget);
     assert_eq!(fa.inferred_type_via_bag("c", Point::new(5, 0)), widget);
-    let member = Some(InferredType::Open(Box::new(InferredType::ClassName("Widget".to_string()))));
+    let member = Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("Widget")))));
     assert_eq!(fa.inferred_type_via_bag("got", Point::new(11, 8)), member, "written through a member another file may write too");
 }
 
@@ -324,7 +325,7 @@ fn calling_a_class_names_it() {
         Some(RenameKind::Package(ref c)) if c == "app.Foo"
     ));
     let call_span = Span { start: Point::new(4, 0), end: Point::new(4, 5) };
-    assert_eq!(fa.expr_type_at_span(call_span, None), Some(InferredType::ClassName("app.Foo".to_string())));
+    assert_eq!(fa.expr_type_at_span(call_span, None), Some(InferredType::ClassName(ObjectOf::exactly("app.Foo"))));
 
     // the class's references, from its parent clause, take in the call
     let path = std::path::PathBuf::from("/fake/py/app.py");
@@ -865,7 +866,7 @@ fn a_dotted_spelling_reaches_a_nested_class_across_modules() {
     assert_eq!(fa.declared_parents("pkg.views.V"), ["pkg.models.Outer.Inner"]);
     assert_eq!(
         fa.inferred_type_via_bag("v", Point::new(6, 0)),
-        Some(InferredType::ClassName("pkg.models.Outer.Inner".to_string()))
+        Some(InferredType::ClassName("pkg.models.Outer.Inner".into()))
     );
     assert!(matches!(
         member_on(&idx, &views, "pkg.views.V"),
@@ -1554,9 +1555,9 @@ def spelled() -> Generator:
     assert_eq!(ret("gen"), generator, "a `return` beside a `yield` types nothing");
     assert_eq!(ret("delegates"), generator, "`yield from`");
     assert_eq!(ret("inner"), generator, "a nested def");
-    let widget = Some(InferredType::ClassName("Widget".into()));
+    let widget = Some(InferredType::ClassName(ObjectOf::exactly("Widget")));
     assert_eq!(ret("outer"), widget, "the nested def and the lambda yield, not the def");
-    assert_eq!(ret("declared"), widget, "a declared return answers first");
+    assert_eq!(ret("declared"), Some(InferredType::ClassName("Widget".into())), "a declared return answers first");
 }
 
 /// Calling a class another file declares constructs it: the call is an
@@ -1956,7 +1957,7 @@ fn an_untyped_member_read_leaves_a_return_join_open() {
     let fa = py_in(src, None);
     assert_eq!(
         fa.inferred_type_via_bag("r", Point { row: 11, column: 0 }),
-        Some(InferredType::Open(Box::new(InferredType::ClassName("Ref".into()))))
+        Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("Ref")))))
     );
 }
 
@@ -2046,8 +2047,8 @@ def f(c, xs):
     z = y
 ";
     let fa = py_in(src, None);
-    let a = InferredType::ClassName("A".into());
-    let b = InferredType::ClassName("B".into());
+    let a = InferredType::ClassName(ObjectOf::exactly("A"));
+    let b = InferredType::ClassName(ObjectOf::exactly("B"));
     let both = crate::model::file_analysis::join_all(&[a.clone(), b.clone()], &crate::model::file_analysis::Unordered);
     let at = |n: &str, row| fa.inferred_type_via_bag(n, Point::new(row, 12));
     assert_eq!(at("x", 7), both, "a later pass reads the body's write");
@@ -2194,8 +2195,8 @@ def f(c, d):
     t = s
 ";
     let fa = py_in(src, None);
-    let a = InferredType::ClassName("A".into());
-    let b = InferredType::ClassName("B".into());
+    let a = InferredType::ClassName(ObjectOf::exactly("A"));
+    let b = InferredType::ClassName(ObjectOf::exactly("B"));
     let both = crate::model::file_analysis::join_all(&[a.clone(), b.clone()], &crate::model::file_analysis::Unordered);
     let at = |n: &str, row| fa.inferred_type_via_bag(n, Point::new(row, 8));
     assert_eq!(at("x", 8), both, "a write in the arm, the value before where it does not run");
@@ -2219,7 +2220,7 @@ def f(c, d):
 fn a_recurrence_asked_from_inside_the_loop_drops_out() {
     let src = "class PreparedRequest:\n    def copy(self) -> \"PreparedRequest\":\n        return PreparedRequest()\n\ndef resolve(req: PreparedRequest, url):\n    while url:\n        prepared_request = req.copy()\n        h = prepared_request\n        req = prepared_request\n    return req\n";
     let fa = py_in(src, None);
-    assert_eq!(fa.inferred_type_via_bag("prepared_request", Point::new(7, 12)), Some(InferredType::ClassName("PreparedRequest".into())));
+    assert_eq!(fa.inferred_type_via_bag("prepared_request", Point::new(7, 12)), Some(InferredType::ClassName(ObjectOf::exactly("PreparedRequest"))));
 }
 
 /// A `for` binds its target afresh each pass: what the body wrote to it last
@@ -2269,14 +2270,14 @@ def f():
     let fa = py_in(src, None);
     let two = |a: &str, b: &str| {
         crate::model::file_analysis::join_all(
-            &[InferredType::ClassName(a.into()), InferredType::ClassName(b.into())],
+            &[a, b].map(|c| InferredType::ClassName(ObjectOf::exactly(c))),
             &crate::model::file_analysis::Unordered,
         )
     };
     let at = |n: &str, row| fa.inferred_type_via_bag(n, Point::new(row, 8));
     assert_eq!(at("x", 13), two("B", "C"), "the body's end or the handler's");
     assert_eq!(at("z", 21), two("A", "B"), "the `else` runs when the body ends, the handler leaves the entry");
-    assert_eq!(at("s", 27), Some(InferredType::ClassName("C".into())), "a `finally` runs on every path");
+    assert_eq!(at("s", 27), Some(InferredType::ClassName(ObjectOf::exactly("C"))), "a `finally` runs on every path");
 }
 
 /// A `del` unbinds a name: a read past it raises, so a path through it
@@ -2304,10 +2305,10 @@ def f(c):
 ";
     let fa = py_in(src, None);
     let at = |n: &str, row| fa.inferred_type_via_bag(n, Point::new(row, 8));
-    assert_eq!(at("x", 8), Some(InferredType::ClassName("A".into())), "the path through `del` raises at the read");
+    assert_eq!(at("x", 8), Some(InferredType::ClassName(ObjectOf::exactly("A"))), "the path through `del` raises at the read");
     assert_eq!(at("z", 11), Some(InferredType::Never), "a read with nothing bound raises");
     let both = crate::model::file_analysis::join_all(
-        &[InferredType::ClassName("A".into()), InferredType::ClassName("B".into())],
+        &[InferredType::ClassName(ObjectOf::exactly("A")), InferredType::ClassName(ObjectOf::exactly("B"))],
         &crate::model::file_analysis::Unordered,
     );
     assert_eq!(at("v", 16), both, "a write after `del` binds it again");
@@ -2333,7 +2334,7 @@ def f():
 ";
     let fa = py_in(src, None);
     assert_eq!(fa.inferred_type_via_bag("e", Point::new(9, 12)), Some(InferredType::ClassName("E".into())));
-    assert_eq!(fa.inferred_type_via_bag("e", Point::new(10, 8)), Some(InferredType::ClassName("A".into())));
+    assert_eq!(fa.inferred_type_via_bag("e", Point::new(10, 8)), Some(InferredType::ClassName(ObjectOf::exactly("A"))));
 }
 
 /// `None` holds no value: joined with a typed path it makes the name
@@ -2352,7 +2353,7 @@ def f(c):
     let fa = py_in(src, None);
     assert_eq!(
         fa.inferred_type_via_bag("x", Point::new(6, 8)),
-        Some(InferredType::Optional(Box::new(InferredType::ClassName("A".into()))))
+        Some(InferredType::Optional(Box::new(InferredType::ClassName(ObjectOf::exactly("A")))))
     );
 }
 
@@ -2402,7 +2403,7 @@ def f(p: P):
     let undeclared = py_in(&src.replace("    headers: CID[str]\n", ""), None);
     assert_eq!(
         undeclared.inferred_type_via_bag("headers", Point::new(9, 11)),
-        Some(InferredType::Open(Box::new(InferredType::ClassName("CID".into()))))
+        Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("CID")))))
     );
 }
 
@@ -2429,7 +2430,7 @@ def p(a: int):
 ";
     let fa = py_in(src, None);
     let class = |c: &str| Some(InferredType::ClassName(c.into()));
-    assert_eq!(fa.inferred_type_via_bag("y", Point::new(5, 0)), class("Sub"), "a fitting write narrows");
+    assert_eq!(fa.inferred_type_via_bag("y", Point::new(5, 0)), Some(InferredType::ClassName(ObjectOf::exactly("Sub"))), "a fitting write narrows");
     assert_eq!(fa.inferred_type_via_bag("y", Point::new(7, 0)), class("Base"), "an untyped write reads the bound");
     assert_eq!(fa.inferred_type_via_bag("z", Point::new(10, 0)), Some(InferredType::String), "a write past the bound stands");
     assert_eq!(fa.inferred_type_via_bag("a", Point::new(13, 11)), Some(InferredType::Numeric), "a parameter's too");
@@ -2447,7 +2448,7 @@ def f(path: str):
     path.exists()
 ";
     let fa = py_in(src, None);
-    assert_eq!(fa.inferred_type_via_bag("path", Point::new(4, 4)), Some(InferredType::ClassName("Path".into())));
+    assert_eq!(fa.inferred_type_via_bag("path", Point::new(4, 4)), Some(InferredType::ClassName(ObjectOf::exactly("Path"))));
 }
 
 /// A member write through an annotated local is filed under the class the
@@ -2473,7 +2474,7 @@ class H:
         let slot = fa.symbols().iter().any(|s| s.name == "k" && s.package.as_deref() == Some(class));
         member || slot
     };
-    assert_eq!(fa.inferred_type_via_bag("p", Point::new(7, 8)), Some(InferredType::Open(Box::new(InferredType::ClassName("Sub".into())))));
+    assert_eq!(fa.inferred_type_via_bag("p", Point::new(7, 8)), Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("Sub"))))));
     assert!(on("Sub"), "the write lands on the settled receiver's class");
     assert!(!on("Base"), "and on no class an unsettled round read");
 }
@@ -2518,11 +2519,11 @@ def f(c):
     let fa = py_in(src, None);
     let two = |a: &str, b: &str| {
         crate::model::file_analysis::join_all(
-            &[InferredType::ClassName(a.into()), InferredType::ClassName(b.into())],
+            &[a, b].map(|c| InferredType::ClassName(ObjectOf::exactly(c))),
             &crate::model::file_analysis::Unordered,
         )
     };
-    assert_eq!(fa.inferred_type_via_bag("x", Point::new(11, 12)), Some(InferredType::ClassName("A".into())), "nothing raises past the write");
+    assert_eq!(fa.inferred_type_via_bag("x", Point::new(11, 12)), Some(InferredType::ClassName(ObjectOf::exactly("A"))), "nothing raises past the write");
     assert_eq!(fa.inferred_type_via_bag("y", Point::new(19, 8)), two("B", "C"), "the entry value only unwinds through the finally");
 }
 
@@ -2846,6 +2847,24 @@ def f(a: list[int], b: dict[str, int], c: tuple[int, str], d: tuple[int, ...], *
 }
 
 
+/// An annotation is read as deep as it is written, on a stack too small for a
+/// recursion that deep: the build makes its own room (`with_stack_for`).
+#[cfg(feature = "python")]
+#[test]
+fn a_deeply_nested_annotation_is_read() {
+    let src = format!("def f(a: {}int{}):\n    return a\n", "list[".repeat(500), "]".repeat(500));
+    let is_a_list = std::thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(move || {
+            let fa = crate::build::language_driver::LanguageRegistry::compiled().for_id("python").expect("compiled in").analyze(&src);
+            fa.inferred_type_via_bag("a", Point::new(1, 4)).is_some_and(|t| t.is_array_shaped())
+        })
+        .expect("spawn")
+        .join()
+        .expect("the build must not overflow the stack");
+    assert!(is_a_list);
+}
+
 /// A loop variable holds an element of a list, a key of a dict.
 #[cfg(feature = "python")]
 #[test]
@@ -2947,7 +2966,7 @@ class Item: pass
     let fa = py_in(src, None);
     let shown = |v: &str| fa.inferred_type_via_bag(v, Point::new(16, 4)).map(|t| fa.render_type(&t)).unwrap_or_default();
     let got: Vec<String> = ["c", "q", "l", "m", "e", "t"].iter().map(|v| shown(v)).collect();
-    assert_eq!(got, ["{ host: String|Item, port: Numeric }", "list[Item]", "tuple[Numeric]", "{ a: Numeric|String, … }", "{ a: Hopefully<Numeric|…>, … }", "tuple[Item, String]"]);
+    assert_eq!(got, ["{ host: String|Item, port: Numeric }", "list[Item]", "tuple[Numeric]", "{ a: Numeric|String, … }", "{ a?: Numeric|…, … }", "tuple[Item, String]"]);
 }
 
 #[test]
@@ -2968,7 +2987,7 @@ class A:
     let shown = fa.inferred_type_via_bag("o", Point::new(9, 8)).map(|t| fa.render_type(&t)).unwrap_or_default();
     // `set` may not have run: `b` is hoped for, and a read out of a member
     // is open to writes this file does not see.
-    assert_eq!(shown, "{ a: Hopefully<Numeric|…>, b: Hopefully<String|…>, … }|…");
+    assert_eq!(shown, "{ a?: Numeric|…, b?: String|…, … }|…");
 }
 
 #[test]
@@ -3009,6 +3028,20 @@ def f():
     let shown = |v: &str| fa.inferred_type_via_bag(v, Point::new(11, 4)).map(|t| fa.render_type(&t)).unwrap_or_default();
     let got: Vec<String> = ["e", "i", "c", "d"].iter().map(|v| shown(v)).collect();
     assert_eq!(got, ["tuple[Numeric, String]", "list[Numeric|String]", "tuple[]", "{ a: Numeric, b: String, c: Numeric }"]);
+}
+
+/// `insert` puts in the list it is given as one value (python: `[['a'], [1]]`).
+#[test]
+fn an_inserted_list_is_one_value() {
+    let src = "\
+def f():
+    a = [['a']]
+    a.insert(1, [1])
+    b = a[1]
+    return 0
+";
+    let fa = py_in(src, None);
+    assert_eq!(fa.inferred_type_via_bag("b", Point::new(4, 4)).map(|t| fa.render_type(&t)).unwrap_or_default(), "Hopefully<tuple[Numeric]>");
 }
 
 /// What stands before the position stays; a computed one may be the front.
@@ -3098,7 +3131,7 @@ class A:
 ";
     let fa = py_in(src, None);
     let shown = |v: &str| fa.inferred_type_via_bag(v, Point::new(8, 8)).map(|t| fa.render_type(&t)).unwrap_or_default();
-    assert_eq!((shown("p"), shown("o")), ("tuple[String|…, Numeric|…, …]|…".to_string(), "{ a: Hopefully<Numeric|…>, … }|…".to_string()));
+    assert_eq!((shown("p"), shown("o")), ("tuple[String|…, Numeric|…, …]|…".to_string(), "{ a?: Numeric|…, … }|…".to_string()));
 }
 
 /// A name's spelling states its role: a leading underscore marks a method
@@ -3135,7 +3168,7 @@ fn a_names_spelling_marks_it_internal_or_a_hook() {
 #[test]
 fn a_module_global_opens_past_entry_and_each_call() {
     let ret = |src: &str| py_in(src, None).sub_return_type_at_arity("f", Some(0));
-    let bar = || InferredType::ClassName("Bar".into());
+    let bar = || InferredType::ClassName(ObjectOf::exactly("Bar"));
     assert_eq!(ret("G = None\ndef f():\n    return G\n"), Some(InferredType::Unknown), "open past the entry swallows undef");
     let written = "class Bar: pass\nG = None\ndef f():\n    global G\n    G = Bar()\n    return G\n";
     assert_eq!(ret(written), Some(bar()), "a write the body follows replaces what came before");
@@ -3163,16 +3196,16 @@ fn list_and_dict_edits_say_what_they_leave() {
     let lines = |ls: &[&str]| ls.iter().map(|l| format!("    {l}\n")).collect::<String>();
     // The caller holds what is returned, so each part reads open beside it.
     let all = [
-        (lines(&["v = {'a': 1}", "v.setdefault('a', 'x')"]), "{ a: Hopefully<Numeric|…>, … }"),
-        (lines(&["v = {'a': 1}", "v.setdefault('b', 'x')"]), "{ a: Hopefully<Numeric|…>, b: Hopefully<String|…>, … }"),
-        (lines(&["v = {}", "if c: v['a'] = 1", "v.setdefault('a', 'x')"]), "{ a: Hopefully<Numeric|String|…>, … }"),
+        (lines(&["v = {'a': 1}", "v.setdefault('a', 'x')"]), "{ a?: Numeric|…, … }"),
+        (lines(&["v = {'a': 1}", "v.setdefault('b', 'x')"]), "{ a?: Numeric|…, b?: String|…, … }"),
+        (lines(&["v = {}", "if c: v['a'] = 1", "v.setdefault('a', 'x')"]), "{ a?: Numeric|String|…, … }"),
         (lines(&["v = [1]", "v.extend(['x'])"]), "tuple[Numeric|…, String|…, …]"),
         (lines(&["v = [1]", "v.extend(ys)"]), "tuple[Numeric|…, …]"),
         (lines(&["v = [1]", "for y in ys: v.extend(['x'])"]), "Sequence<Numeric|…, (String|…)…>"),
         (lines(&["v = ['b', 1]", "v.sort()"]), "tuple[Numeric|String|…, Numeric|String|…, …]"),
-        (lines(&["v = {'a': 1}", "v[k] = 'x'"]), "{ a: Hopefully<Numeric|String|…>, … }"),
+        (lines(&["v = {'a': 1}", "v[k] = 'x'"]), "{ a?: Numeric|String|…, … }"),
         (lines(&["v = [1, 2]", "v[k] = 'x'"]), "Sequence<Numeric|String|…, Numeric|String|…, (String|…)…>"),
-        (lines(&["v = {'p': {}}", "v['p'][k] = 'x'"]), "{ p: Hopefully<dict[String, String]|…>, … }"),
+        (lines(&["v = {'p': {}}", "v['p'][k] = 'x'"]), "{ p?: dict[String, String]|…, … }"),
     ];
     for (body, want) in &all {
         assert_eq!(shown(body), *want, "{body}");
@@ -3239,7 +3272,7 @@ end = 0
         ("starred", "B"),
         ("recursive", "B"),
     ] {
-        assert_eq!(fa.inferred_type_via_bag(var, end), Some(InferredType::ClassName(holds.into())), "{var}");
+        assert_eq!(fa.inferred_type_via_bag(var, end), Some(InferredType::ClassName(ObjectOf::exactly(holds))), "{var}");
     }
 }
 
@@ -3266,4 +3299,28 @@ fn a_comprehension_runs_its_element_for_each_item() {
         .analyze("class B:\n    pass\ndef f(xs):\n    h = []\n    r = [h.append(B()) for i in xs]\n    return h\n");
     let h = fa.inferred_type_via_bag("h", tree_sitter::Point::new(5, 11)).map(|t| fa.render_type(&t));
     assert_eq!(h.as_deref(), Some("list[B|…]"));
+}
+
+/// `Lib()` is an object of exactly `Lib`, so a call on it asks `Lib` alone,
+/// its own calls on `self` included; what a test or an annotation lets in
+/// may be a child, whose methods answer too (`docs/adr/exact-classes.md`).
+#[test]
+fn a_call_asks_the_children_only_where_the_object_may_be_one() {
+    for (body, reads) in [
+        ("r = Lib().mk()", "String"),
+        ("o = Lib()\n    r = o.go()", "String"),
+        ("o = Kid()\n    r = o.go()", "Numeric"),
+        ("o = Kid()\n    if c:\n        o = Lib()\n    r = o.mk()", "Numeric|String"),
+        ("r = y.mk()", "Numeric|String"),
+        ("if not isinstance(c, Lib):\n        return 'x'\n    r = c.mk()", "Numeric|String"),
+    ] {
+        let src = format!(
+            "class Lib:\n    def mk(self):\n        return 'x'\n    def go(self):\n        return self.mk()\n\
+             class Kid(Lib):\n    def mk(self):\n        return 1\n\
+             def f(y: Lib, c):\n    {body}\n    return r\n"
+        );
+        let fa = py_in(&src, None);
+        let held = fa.sub_return_type_at_arity("f", None).map(|t| fa.render_type(&t));
+        assert_eq!(held.as_deref(), Some(reads), "{body}");
+    }
 }

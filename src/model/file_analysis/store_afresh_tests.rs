@@ -17,9 +17,9 @@ struct Order(&'static [Subsumption]);
 
 /// Perl's rules, PHP's (a list is a map), and both at once: an answer hangs
 /// on no order asked in under any of them.
-const PERL: Order = Order(&[Subsumption::BoolIntoNumeric, Subsumption::ClassNameIsClass]);
+const PERL: Order = Order(&[Subsumption::BoolIntoNumeric]);
 const PHP: Order = Order(&[Subsumption::ListIntoMap, Subsumption::StringIntoLetters]);
-const EVERY: Order = Order(&[Subsumption::BoolIntoNumeric, Subsumption::ClassNameIsClass, Subsumption::ListIntoMap]);
+const EVERY: Order = Order(&[Subsumption::BoolIntoNumeric, Subsumption::ListIntoMap]);
 
 impl TypeOrder for Order {
     fn ancestry(&self, class: &str) -> Ancestry {
@@ -35,12 +35,6 @@ impl TypeOrder for Order {
     fn holds(&self, r: Subsumption) -> bool {
         self.0.contains(&r)
     }
-
-    fn withholds(&self) -> bool {
-        false
-    }
-
-    fn note_early_cut(&self) {}
 }
 
 enum Question {
@@ -206,23 +200,25 @@ fn an_answer_names_a_recursion_by_its_own_questions_names() {
 fn a_join_is_cut_to_its_width_once_every_member_is_in() {
     let (keyed, listed) = (hash(vec![("k".into(), T::String)]), list(vec![T::String], false));
     let vs = [class("Kid1"), class("Kid2"), T::Numeric, keyed.clone(), listed.clone(), class("Base")];
-    assert_eq!(one_answer_in_every_order(&vs), union(vec![T::Numeric, class("Base"), keyed, listed]));
+    assert_eq!(one_answer_in_every_order(&vs), union(vec![T::Numeric, class("Base"), class("Kid1"), class("Kid2"), keyed, listed]));
 }
 
 #[test]
-fn strings_that_name_different_subjects_stay_apart() {
+fn a_string_that_names_a_class_stays_beside_it() {
     let (named, other) = (ref_string(1, Some("Leaf")), ref_string(2, None));
-    let class_and_other = union(vec![class("Leaf"), other.clone()]);
-    assert_eq!(one_answer_in_every_order(&[class("Leaf"), other.clone()]), class_and_other);
-    // the class takes in the string that names it, whoever met first
-    assert_eq!(one_answer_in_every_order(&[named.clone(), other.clone(), class("Leaf")]), class_and_other);
-    // and an ancestor of the class does
-    assert_eq!(one_answer_in_every_order(&[named.clone(), class("Leaf"), class("Base")]), class("Base"));
-    assert_eq!(one_answer_in_every_order(&[named.clone(), class("Base")]), class("Base"));
+    let all = [class("Leaf"), named.clone(), other.clone()];
+    let held = |t: &T| {
+        let mut arms = t.receiver_arms().to_vec();
+        arms.sort();
+        arms
+    };
+    let mut want = all.to_vec();
+    want.sort();
+    let joined = one_answer_in_every_order(&all);
+    assert_eq!(held(&joined), want);
     // joined two at a time it is the same join
-    let mut stores = ValueStores::default();
-    let two = stores.join(&[&named, &other], &PERL, WIDE).expect("joined");
-    assert_eq!(after(&[], join(vec![two, class("Leaf")])), Some(class_and_other));
+    let two = ValueStores::default().join(&[&named, &other], &PERL, WIDE).expect("joined");
+    assert_eq!(after(&[], join(vec![two, class("Leaf")])), Some(joined));
     // `String` takes in every one
     assert_eq!(one_answer_in_every_order(&[named, other, T::String]), T::String);
 }

@@ -24,6 +24,7 @@ fn escaped_empty_hash_shape() -> InferredType {
     InferredType::HashWithKeys { keys: SharedKeys::new(Vec::new()), rest: Some(crate::model::file_analysis::KeyRest::unknown()), form: crate::model::file_analysis::ListForm::Ref }
 }
 
+mod key_names_tests;
 mod core_tests;
 mod invoke_tests;
 mod refs_types_tests;
@@ -43,6 +44,7 @@ mod paren_spelling_tests;
 mod comment_trivia_tests;
 mod const_fold_tests;
 mod union_tests;
+mod exact_class_tests;
 mod alias_groups_tests;
 mod eval_returns_tests;
 mod rails_tests;
@@ -58,6 +60,8 @@ mod args_count_tests;
 mod args_front_tests;
 mod comes_round_tests;
 mod arity_guards_tests;
+mod length_tests;
+mod text_tests;
 
 #[path = "../narrowing_tests.rs"]
 mod narrowing;

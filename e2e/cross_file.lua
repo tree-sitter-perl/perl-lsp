@@ -66,7 +66,7 @@ end
 
 t.test("hover: $cfg shows the keyed shape from imported get_config", function()
   hover_has("hover: $cfg shows the keyed shape from imported get_config",
-    "$cfg = get_config()", 0, "{ host: String, name: String, port: Numeric }")
+    "$cfg = get_config()", 0, "{ host: 'localhost', name: 'mydb', port: Numeric }")
 end)
 
 t.test("hover: $items shows the imported tuple type from make_items", function()

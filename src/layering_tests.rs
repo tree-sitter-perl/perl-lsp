@@ -538,7 +538,7 @@ fn a_whole_read_says_why() {
         ("model/file_analysis/shown.rs", 1, "the return's arms, shown"),
         ("model/file_analysis/type_hints.rs", 1, "the type, shown"),
         ("model/surface.rs", 1, "a load's config, kept in the surface"),
-        ("model/witnesses/registry.rs", 5, "the registry's own: the default entries, and what `Whole` does"),
+        ("model/witnesses/registry.rs", 6, "the registry's own: the default entries, what `Whole` does, and whether a container's slot leaves with it"),
     ];
     let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
     let files: Vec<(String, String)> = source_files()
@@ -552,6 +552,38 @@ fn a_whole_read_says_why() {
     });
     let drift = allowlist_drift("a whole read", &seen, SITES);
     assert!(drift.is_empty(), "ask for the top (`variable_top`, `expr_top`, `place_top`), or add the site with what it does with the slots:\n{}", drift.join("\n"));
+}
+
+/// The solver's hash is a tree whose lists the hashes a write apart share, and
+/// a loop makes one hash a line: a step that goes over every key of each is N
+/// squared (`docs/adr/order-free-solver.md`, "A hash of the solver is a tree
+/// too"). A step goes over the lists (`met`, `each_untold`, `ListTable`,
+/// `node`), and this pins what still goes over the keys, with why.
+#[test]
+fn a_walk_over_every_key_of_a_solver_hash_says_why() {
+    const SITES: &[(&str, usize, &str)] = &[(
+        "solver/graph.rs",
+        15,
+        "a literal, as it is written: its names, its slots, what each holds (6 lines); \
+         `for` over a hash, `keys` and `values`, a read by a key nothing names, and a hash read as a list: each asks of every key (5); \
+         the numbered keys a rest takes in (2); \
+         a hash as it is read back, less the keys that can only be missing (1); the names a hash is ordered by, each compared only as far as two hashes agree (1)",
+    )];
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+    let files: Vec<(String, String)> = source_files()
+        .into_iter()
+        .map(|(path, _, stem)| (path.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/"), stem.to_string(), path))
+        .filter(|(rel, stem, _)| rel.starts_with("solver/") && !rel.starts_with("solver/value/") && !stem.ends_with("_tests") && rel != "solver/graph/lab.rs")
+        .map(|(rel, _, path)| (rel, without_test_modules(&code_only(&fs::read_to_string(&path).unwrap()))))
+        .filter(|(_, code)| code.contains("Arm::Hash"))
+        .collect();
+    let seen = count_lines(&files, &|l| {
+        let whole = ["keys.iter()", "in keys ", "in &keys ", "keys.to_vec()"].iter().any(|n| l.contains(n));
+        // one list of the tree
+        whole && !l.contains("ListOf::Items(")
+    });
+    let drift = allowlist_drift("a walk over every key", &seen, SITES);
+    assert!(drift.is_empty(), "go over the lists, or add the site with why it asks of every key:\n{}", drift.join("\n"));
 }
 
 /// The build reads no type: it records syntax, edges and witnesses, and a
@@ -658,27 +690,27 @@ fn only_the_solver_and_presentation_destructure_types() {
         ("model/file_analysis/dispatch.rs", 3, "(b) key owners, narrowing and the lints they decide: deref verdicts and guard predicates; receiver owners are (a) receivers and dispatch"),
         ("model/file_analysis/enrichment.rs", 4, "(b) key owners, narrowing and the lints they decide: guard redundancy, deref verdicts; loader config params are (c) packs and the plugin API's declarations"),
         ("model/file_analysis/hover.rs", 1, "hover applies the use to the read (`used`): (b) key owners, narrowing and the lints they decide"),
-        ("model/file_analysis/invocants.rs", 19, "(a) receivers and dispatch: the invocant ladder and dispatch projections (+1 the object `shift` and `$_[0]` read while it is still first)"),
-        ("model/file_analysis/mod.rs", 5, "the `DefNameOf`, `KTerm`, `Keyer` and `Lower` aliases and plugin loader config ((c) packs and the plugin API's declarations)"),
+        ("model/file_analysis/invocants.rs", 22, "(a) receivers and dispatch: the invocant ladder and dispatch projections (+3 `contained_in`: what an object of a container's class holds; +1 the object `shift` and `$_[0]` read while it is still first)"),
+        ("model/file_analysis/mod.rs", 4, "the `KTerm`, `Keyer` and `Lower` aliases and plugin loader config ((c) packs and the plugin API's declarations)"),
         ("model/file_analysis/queries.rs", 20, "(a) receivers and dispatch: the query front doors shape their answers"),
         ("model/file_analysis/top.rs", 4, "(a) receivers and dispatch: `Top` holds an answer and passes its questions on"),
         ("model/file_analysis/recursion.rs", 5, "the engine's aliases for the solver's recursion types: go with the alias at layer 6"),
-        ("model/file_analysis/solver_rules.rs", 23, "the typed bridge: deleted at layer 6 (the engine-kind rules)"),
+        ("model/file_analysis/solver_rules.rs", 24, "what the solver asks the engine about a value it holds whole (`EngineRules`); +1 `ref_tag`: what `ref` gives of a value no code can have blessed; `text_of` reads the exact string a list names a key by"),
         ("model/surface.rs", 9, "the stored form: layer 6"),
         ("model/file_analysis/edge_systems.rs", 2, "the stored form: layer 6 (a place is passed: which type is no matter)"),
         ("model/witnesses/index_reads.rs", 2, "(c) packs and the plugin API's declarations: loader shapes"),
         ("model/witnesses/lazy.rs", 3, "minted payloads and literal types: layer 4 (the bag speaks it)"),
         ("model/witnesses/mod.rs", 2, "minted payloads and literal types: layer 4 (the bag speaks it)"),
-        ("model/witnesses/mutation_extension.rs", 40, "engine value rules: layer 3 (one join, write, part read) (what a write makes where nothing stands; +1 typing the right sides a write looks into; +5 `SlotWrites`: what the writes to a class's slot leave in it)"),
+        ("model/witnesses/mutation_extension.rs", 39, "engine value rules: layer 3 (one join, write, part read) (what a write makes where nothing stands; +1 typing the right sides a write looks into; +5 `SlotWrites`: what the writes to a class's slot leave in it)"),
         ("model/witnesses/query.rs", 10, "engine value rules: layer 3 (one join, write, part read) (+2 the object a sub is asked to be called on, and what is first in its `@_` then) (+1 what a package's sub returns, handed on)"),
-        ("model/witnesses/reducers.rs", 113, "engine value rules: layer 3 (one join, write, part read) (+9 `PassedArgs` and `Given`: the values a call passes by name, and what a parameter finds among them; +1 a branch nothing types leaves a call of unknown count open)"),
-        ("model/witnesses/registry.rs", 417, "engine value rules: layer 3 (one join, write, part read); payload reads: layer 4 (+1 `plugin_code`: what a plugin's code answers, as the witness its text stands for; +2 `settle_in_hand`: a value held while others were asked, read again before it is written on; +5 `HeldRun`: the values a run of calls may write, whether one is anything at all, and what stood under them; +2 `Filling`: the body a call's receivers are looked for in, and the case it is given; +15 `RoundCall`: arguments held as unknowns, those it has taken in, what a call reads of it, and the top a further one takes; +1 `one_past_few`: a value of many unknowns under one name; +1 `edge_row`: what takes a row's answer down; +7 `held_at`: what a write put under the keys asked for; +4 the read a later one continues from: what it is told, and whether writes are laid over it; +1 `asks_itself`: a stored system that says nothing but its own question; +9 `unpacked` and `Parameter`: what a collection unpacked into a call gives, and what a parameter holds; +1 `receiver_under`: the object a method asked again is asked on; +1 what a slot starts from where only its own writes fill it)"),
-        ("model/witnesses/solver/engine.rs", 115, "the typed bridge: deleted at layer 6 (+2 `or_else`: what a call answers when the reader finds nothing; +6 what an answer names: whether it names an open system, which names still settle, the one name many stand as; +2 `Closed::Lazy`: which right sides a write looks into; +1 `opened_closed`: the store read as a type; +5 `TypedLazies`: a right side a solve met, and what it reads as; +1 `makes`: a write with no type to give yet)"),
-        ("model/witnesses/solver/mod.rs", 5, "the typed bridge: deleted at layer 6"),
+        ("model/witnesses/reducers.rs", 119, "engine value rules: layer 3 (one join, write, part read) (+9 the object a call is made on, passed with what it holds, and the class one is known by; +9 `PassedArgs` and `Given`: the values a call passes by name, and what a parameter finds among them; +1 a choice whose every arm that runs gives `undef`; +2 `PassedArgs`: the receiver a held call is asked with; +1 `push_first`: the name a held call waits on)"),
+        ("model/witnesses/registry.rs", 483, "engine value rules: layer 3 (one join, write, part read); payload reads: layer 4 (+8 `containers_told`: which of an object's slots leave the solver with it; +11 `blessed` and `object_made`: what a constructor puts in the object it makes; +10 `arm_by_arm`, `invocant_where_not_held` and `or_below`: the receiver a call hands on while it is still solved for, and whether an object may be of a child; +1 `answered_for`: the receiver another one stands for, passed whole; +1 `plugin_code`: what a plugin's code answers, as the witness its text stands for; +2 `settle_in_hand`: a value held while others were asked, read again before it is written on; +5 `HeldRun`: the values a run of calls may write, whether one is anything at all, and what stood under them; +2 `Filling`: the body a call's receivers are looked for in, and the case it is given; +16 `RoundCall` and `TakenIn`: arguments held as unknowns, those it has taken in, what a call reads of it, and the top a further one takes; +1 `one_past_few`: a value of many unknowns under one name; +4 `StandsUnder`: the lists still being solved an arm is counted by, and the arm held under them; +1 `edge_row`: what takes a row's answer down; +7 `held_at`: what a write put under the keys asked for; +4 the read a later one continues from: what it is told, and whether writes are laid over it; +1 `asks_itself`: a stored system that says nothing but its own question; +9 `unpacked` and `Parameter`: what a collection unpacked into a call gives, and what a parameter holds; +1 `receiver_under`: the object a method asked again is asked on; +1 what a slot starts from where only its own writes fill it; +4 `answer_ask`, `call_value`: a held question asked for each of its askers, a callback's call among them; +4 a list only the asker measures, as one entry of a held call; +1 `force_crowds`: the value whose fullest slots are typed; +1 `answer_residual`: an arm nothing answers, joined as open; +2 `CandidateAnswers`: what the files that open one package each say of a member, and the one nothing types; +1 `dispatch_on_each`: the call of a method held by name; +3 `keeps`: whether what is written into, or guarded, is any part of a value, and what a dropped write leaves; +7 `written_as_called`: what a callable writes to a slot out of what it was passed; +1 `written_when`: the object of a write still being solved; +2 `ask_held`: a question whose answer is its own unknown, and the name that stands for it; +5 `Stepped`: the values a reading puts in for the unknowns it stepped; +3 `reference_to`: a reference to a container that may be of another kind or is not known, and the slot whose writes a row's reader solves)"),
+        ("model/witnesses/registry/by_value.rs", 11, "engine value rules: layer 3 (one join, write, part read) (what a held call passes, read as the solve has it, and what it answers)"),
+        ("model/witnesses/solver/engine.rs", 168, "the equations set aside for a solve, whose terms are values (+1 `wanted`: a base read as what has closed; +2 `hand_whole`: the object a call is made on, given whole to its case; +3 `Made`: what an object of a class not known yet holds; +2 `untold`: the objects whose class is asked for a part they do not hold; +2 `or_else`: what a call answers when the reader finds nothing; +6 what an answer names: whether it names an open system, which names still settle, the one name many stand as; +2 `Closed::Lazy`: which right sides a write looks into; +1 `opened_closed`: the store read as a type; +5 `TypedLazies`: a right side a solve met, and what it reads as; +1 `makes`: a write with no type to give yet; +4 `Asking`, `AskCall::measured`: whether a value reaches a question, and the lists it is asked with; +1 `reading_row`: the names a row's answer leaves to the row around it; +1 `Solved`: what a kept system answered; +1 `TurnsOnAnother`: whether a value turns on what a caller passes; +9 `wanted`, `Dispatched`: what a write is laid over, whether that keeps it, and the classes read off each equation; +25 `read_off_front`: whether a value may be a list, the first values of a list still being solved, what is left past them, and whether its length passes a test; +3 `solve_reached`: the values a call held back passes, and what they reach)"),
         ("model/witnesses/solver/equations.rs", 5, "the stored form: layer 6 (what a digest hashes of each equation)"),
         ("model/witnesses/solver/stored.rs", 23, "the stored form: layer 6"),
         ("model/witnesses/stated.rs", 10, "the form the bag holds a type in (`BagType`) and what opens a stated one: layer 6"),
-        ("model/witnesses/types.rs", 27, "minted payloads and literal types: layer 4 (the bag speaks it) (the payload enum)"),
+        ("model/witnesses/types.rs", 28, "minted payloads and literal types: layer 4 (the bag speaks it) (the payload enum; +1 `Holds`: a value asked whether it may be what it must)"),
     ];
 
     let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -750,6 +782,7 @@ fn a_shown_type_has_no_way_back() {
 fn never_is_made_only_by_the_registry() {
     const SITES: &[(&str, usize, &str)] = &[
         ("model/witnesses/registry.rs", 6, "an expression that states it leaves; a join's arm that no path comes out of; a call whose callee cannot come back; a read of a name a write unbound; the solver's least value an equation set aside reads for a name that answered nothing; what a slot starts from where only its own writes fill it"),
+        ("model/witnesses/solver/engine.rs", 1, "what a guard on a list's length leaves where the front of the list alone says it cannot pass"),
     ];
     let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut found: Vec<(String, usize)> = Vec::new();
@@ -1718,7 +1751,7 @@ fn key_owner_stamps_are_read_through_the_ladder() {
         "key-owner stamp read outside the ladder",
         &seen,
         &[
-            ("model/file_analysis/key_owners.rs", 2, "the ladder: a stamp other than a group is exclusive; a group closes the set"),
+            ("model/file_analysis/key_owners.rs", 3, "the ladder: a stamp other than a group is exclusive, asked at once or as an equation; a group closes the set"),
             ("model/file_analysis/core_types.rs", 2, "the bake gate (a group is unbaked) and the row seed's owner column"),
             ("model/file_analysis/cursor_queries.rs", 1, "absence of a stamp: an unbound call-argument key"),
             ("model/file_analysis/lifecycle.rs", 1, "verbatim: links a ref to the def minted under the same stamp"),
@@ -2279,7 +2312,7 @@ fn a_file_is_told_by_its_path_never_by_its_bag() {
         ("model/file_analysis/cross_file.rs", 1, "`is_file_of`, for an analysis nobody named a file for"),
         ("model/witnesses/registry.rs", 5, "whether the enriched copy is another than the one just asked (twice), \
           which copy a lazy right side was read from (twice), and whether a memo's pass is over this bag"),
-        ("model/witnesses/reducers.rs", 2, "a symbol id is read in the bag that holds it"),
+        ("model/witnesses/reducers.rs", 3, "a symbol id is read in the bag that holds it"),
         ("model/witnesses/solver/engine.rs", 1, "which copy a call of a bag's own runs in"),
     ];
     let drift = allowlist_drift("bags compared", &seen, allow);
@@ -2299,12 +2332,13 @@ fn the_chase_reads_the_index_through_its_handle() {
     let seen = count_lines(&files, &|l| l.contains("CrossFileLookup"));
     let allow: &[(&str, usize, &str)] = &[
         ("model/witnesses/index_reads.rs", 7, "the handle itself"),
-        ("model/witnesses/registry.rs", 15, "a memo scope keyed by the index it was opened on (identity only), \
-          a request's scope and the key-owner entries it admits (the pinned index's identity and \
+        ("model/witnesses/registry.rs", 16, "the copy the index holds of a bag's file (`indexed_copy`: which row stands for a bag, never an answer), a memo scope keyed by the index it was opened on (identity only), \
+          a request's scope and the key-owner answers a solve files in it (the asking lookup's identity and \
           resolution epoch, read to file an answer, never to answer one), and consult helpers handed the \
           handle's own `lookup()`, among them the two that remember a candidate's answer once its \
           passes have closed, the sweep filing that refuses a walk a spent budget may have stopped, \
-          and the candidate walk beneath the wrapper that holds its reads aside"),
+          the candidate walk beneath the wrapper that holds its reads aside, and what a child's file \
+          replaces on an object (`children_writing`)"),
         ("model/witnesses/session.rs", 20, "resolution sessions keyed by the index's identity, the epoch an answer began \
           under and is kept under (`AsOf`), the query \
           budget meters read off it, and the sweep's receiver memo keyed by its identity and epoch; \
@@ -2328,6 +2362,7 @@ fn rendered_strings_are_not_reparsed() {
     let allow: &[(&str, usize, &str)] = &[
         ("model/conventions.rs", 7, "source text: a name split on its language's declared separator, the last word of a name as written, class-token segments, Perl method tokens, a `use VERSION` number, and an iteration document's comments and `key=N` words"),
         ("solver/value/join.rs", 1, "canonical_template_spelling — a C++ instance as written in source"),
+        ("model/file_analysis/path_shape.rs", 1, "a `do` path or a `use lib` folder as the source wrote it, by component"),
         ("model/file_analysis/use_map.rs", 2, "a WRITTEN spelling's leaf and its qualifier's head segment"),
         ("lsp/cli/positions.rs", 1, "a `file:line:col` CLI argument: what the user typed, not what we rendered"),
         ("lsp/cursor_context.rs", 1, "Perl source text at the cursor, split on Perl's own separator"),
@@ -2673,6 +2708,7 @@ fn tree_steps_go_through_the_syntax_tree() {
         ("build/cpp_reparse/gather.rs", 2, "std::path::Path, not a tree"),
         ("build/cpp_reparse/synthetic.rs", 1, "the C++ reparse's own trees, outside any build forest"),
         ("build/cpp_reparse/validate.rs", 3, "the C++ reparse's own trees, outside any build forest"),
+        ("build/cursor_positions.rs", 3, "cursor time: one climb per request over the finished buffer's tree"),
         ("build/cursor_sentinel.rs", 2, "cursor time: one climb per request over the sentinel reparse"),
         ("build/syntax_docs.rs", 1, "cursor time: one climb per hover request, to the token's grandparent the query runs under"),
         ("build/dependency_map.rs", 1, "std::path::Path, not a tree"),
@@ -2682,7 +2718,7 @@ fn tree_steps_go_through_the_syntax_tree() {
         ("lsp/backend/server.rs", 1, "std::path::Path, not a tree"),
         ("lsp/cli/mod.rs", 1, "std::path::Path, not a tree"),
         ("lsp/cli/query.rs", 1, "std::path::Path, not a tree"),
-        ("lsp/cursor_context.rs", 13, "the Perl cursor detector (rule #6): one climb per request"),
+        ("lsp/cursor_context.rs", 12, "the Perl cursor detector (rule #6): one climb per request"),
         ("lsp/symbols/signature.rs", 3, "cursor time: one climb per signature-help request"),
     ];
     let drift = allowlist_drift("tree steps (cst::SyntaxForest)", &seen, allow);
@@ -2731,7 +2767,7 @@ fn raw_scope_climbs_are_containment_only() {
     });
     let allow: &[(&str, usize, &str)] = &[
         ("cst/syntax.rs", 4, "the syntax tree's own node parents, not scopes"),
-        ("lsp/cursor_context.rs", 1, "`upward`: the live tree's own node parents, not scopes"),
+        ("build/cursor_positions.rs", 1, "`labels`: the finished tree's own node parents, not scopes"),
         ("build/builder/visit_use.rs", 2, "find_sub_symbol_for[_scope]: the Sub/Method body a scope sits in"),
         ("model/file_analysis/core_types.rs", 2, "scope_depth: nesting depth, the innermost-scope tie-break and the variable-completion rank; owning_callable: the first body up the tree that names its callable"),
         ("model/file_analysis/class_queries.rs", 3, "a member's declaring scope inside its class body; package_at's innermost scope that names a package; whether a member write sits inside a constructor body, its closures included"),

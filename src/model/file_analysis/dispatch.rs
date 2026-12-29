@@ -387,7 +387,14 @@ pub struct Rail {
 /// The node a rail is in the class graph. The space keeps it apart from
 /// every class, and it is shown to a person as it stands.
 pub fn rail_node(name: &str) -> String {
-    format!("{name} rail")
+    format!("{name}{RAIL_MARK}")
+}
+
+const RAIL_MARK: &str = " rail";
+
+/// Whether a node of the class graph is a rail's (`rail_node`).
+pub fn is_rail_node(node: &str) -> bool {
+    node.ends_with(RAIL_MARK)
 }
 
 /// The bridge key a handler owned by an unsettled receiver files under: no
@@ -396,25 +403,22 @@ pub fn rail_node(name: &str) -> String {
 pub const RECEIVER_OWNED: &str = "<receiver-owned>";
 
 /// Every class this file's entities are reachable from: each namespace
-/// bridge, and the owner of each Handler, rails included. Owning a handler
-/// IS bridging it to the owner — one stored fact, read as both. A handler
+/// bridge, the owner of each Handler, and the rail each Method on one is on.
+/// Living there IS being bridged to it: one stored fact, read as both. A handler
 /// whose owner waits on its receiver bridges `RECEIVER_OWNED`.
 pub(crate) fn bridge_classes<'a>(
     symbols: impl Iterator<Item = &'a Symbol>,
     namespaces: &'a [PluginNamespace],
 ) -> impl Iterator<Item = std::borrow::Cow<'a, str>> {
     let bridged = namespaces.iter().flat_map(|ns| ns.bridges.iter().map(Home::node));
-    let owners = symbols.filter_map(|s| match &s.detail {
-        SymbolDetail::Handler { owner, .. } => {
-            owner.node().or_else(|| owner.receiver_at().map(|_| RECEIVER_OWNED.into()))
-        }
-        _ => None,
+    let housed = symbols.filter_map(|s| {
+        housing_node(s).or_else(|| s.detail.owning_handler()?.receiver_at().map(|_| RECEIVER_OWNED.into()))
     });
-    bridged.chain(owners)
+    bridged.chain(housed)
 }
 
 /// The entities this file makes visible from `class`, each once: the
-/// entities of namespaces bridged to it, and the Handlers it owns.
+/// entities of namespaces bridged to it, and what lives there (`housing_node`).
 pub(crate) fn for_each_entity_bridged_to<'a>(
     symbols: &'a SymbolTable,
     namespaces: &'a [PluginNamespace],
@@ -429,7 +433,7 @@ pub(crate) fn for_each_entity_bridged_to<'a>(
             if seen.insert(*id) { visit(sym)?; }
         }
     }
-    for sym in symbols.handlers_of(class) {
+    for sym in symbols.housed_on(class) {
         if seen.insert(sym.id) {
             visit(sym)?;
         }
@@ -973,7 +977,7 @@ impl HashKeyOwner {
     ///
     /// Why: bless-inside-a-sub registers HashKeyDefs as `Sub{C,
     /// sub_name}` (the constructor sub). `has` does the same. But
-    /// `$obj->{key}` deref refs and `complete_hash_keys_for_class`
+    /// `$obj->{key}` deref refs and `complete_hash_keys_for_owner`
     /// callers carry `Class(C)` — that's the "any key for objects of
     /// C" lookup. The asymmetry keeps strict `Sub{C, M}` lookups
     /// from accidentally finding keys registered to a *different*
@@ -1796,15 +1800,16 @@ impl FileAnalysis {
         self.plugin.namespaces.iter().any(|ns| ns.bridges.iter().any(|b| b.node() == class))
     }
 
-    /// Does this file bridge a Sub/Method named `name` onto `class`?
+    /// Does a namespace of this file, which is there once the file is loaded,
+    /// bridge a Sub/Method named `name` onto `class`? One that lives on a
+    /// rail itself (`housing_node`) needs no loading.
     pub fn bridges_callable(&self, class: &str, name: &str) -> bool {
-        self.for_each_entity_bridged_to(class, |s| {
-            if matches!(s.kind, SymKind::Sub | SymKind::Method) && s.name == name {
-                std::ops::ControlFlow::Break(())
-            } else {
-                std::ops::ControlFlow::Continue(())
-            }
-        })
-        .is_break()
+        self.plugin
+            .namespaces
+            .iter()
+            .filter(|ns| ns.bridges.iter().any(|b| b.node() == class))
+            .flat_map(|ns| &ns.entities)
+            .filter_map(|id| self.symbols.get(id.0 as usize))
+            .any(|s| matches!(s.kind, SymKind::Sub | SymKind::Method) && s.name == name)
     }
 }

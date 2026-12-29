@@ -272,32 +272,36 @@ fn a_blessed_guard_narrows_past_the_conjunction() {
 
 #[test]
 fn a_block_first_prototype_reads_the_block_as_a_sub() {
-    // Declared here, and declared by a plugin for the module the file uses.
+    // Declared here.
     assert_eq!(
         rewritten("sub try_me(&;@) { 1 }\ntry_me { $x = 1 } 'name';\n"),
         "sub try_me(&;@) { 1 }\ntry_me sub { $x = 1 }, 'name';\n",
     );
-    assert_eq!(rewritten("use Test2::V0;\nok lives { $x = 1 };\n"), "use Test2::V0;\nok lives sub { $x = 1 };\n");
-    assert_eq!(rewritten("use Test2::V0;\ntry_ok { $c = 2 } 'made';\n"), "use Test2::V0;\ntry_ok sub { $c = 2 }, 'made';\n");
+    // Declared by the module the file uses.
+    let v0 = [row("main", "lives", "&"), row("main", "try_ok", "&;$"), row("main", "warns", "&"), row("main", "fork_call", "&@")];
+    assert_eq!(rewritten_with("ok lives { $x = 1 };\n", &v0), "ok lives sub { $x = 1 };\n");
+    assert_eq!(rewritten_with("try_ok { $c = 2 } 'made';\n", &v0), "try_ok sub { $c = 2 }, 'made';\n");
     // Perl skips a `;` ahead of the first slot.
     assert_eq!(rewritten("sub cv(;&) { 1 }\ncv { $x = 1 };\n"), "sub cv(;&) { 1 }\ncv sub { $x = 1 };\n");
+    // Declared by a plugin.
     assert_eq!(rewritten("use AnyEvent;\nAE::cv { $x = 1 };\n"), "use AnyEvent;\nAE::cv sub { $x = 1 };\n");
     assert_eq!(
-        rewritten("use AnyEvent::Util;\nfork_call { $x = 1 } @a, sub { 2 };\n"),
-        "use AnyEvent::Util;\nfork_call sub { $x = 1 }, @a, sub { 2 };\n",
+        rewritten_with("fork_call { $x = 1 } @a, sub { 2 };\n", &v0),
+        "fork_call sub { $x = 1 }, @a, sub { 2 };\n",
     );
     // Braces the grammar reads as statements, not a hash.
-    assert_eq!(rewritten("use Test2::V0;\nwarns { return; $x = 1 };\n"), "use Test2::V0;\nwarns sub { return; $x = 1 };\n");
+    assert_eq!(rewritten_with("warns { return; $x = 1 };\n", &v0), "warns sub { return; $x = 1 };\n");
     // Its full name says which sub it is, whichever `use` loaded it.
-    assert_eq!(rewritten("Test2::V0::lives { $x = 1 };\n"), "Test2::V0::lives sub { $x = 1 };\n");
-    // Not in force without the module.
+    assert_eq!(rewritten("AE::cv { $x = 1 };\n"), "AE::cv sub { $x = 1 };\n");
+    // Not in force where nothing declares it.
     assert_eq!(rewritten("ok lives { $x = 1 };\n"), "ok lives { $x = 1 };\n");
 }
 
 #[test]
 fn a_modules_try_is_a_call_given_subs() {
+    let tiny = [row("main", "try", "&;@"), row("main", "catch", "&;@"), row("main", "finally", "&;@")];
     assert_eq!(
-        rewritten("use Try::Tiny;\ntry { a() } catch { b($_) } finally { c() };\n"),
+        rewritten_with("use Try::Tiny;\ntry { a() } catch { b($_) } finally { c() };\n", &tiny),
         "use Try::Tiny;\n::try sub { a() }, catch sub { b($_) }, finally sub { c() };\n",
     );
     // The grammar's statement ends at the first typed `catch`; the clauses
@@ -308,17 +312,17 @@ fn a_modules_try_is_a_call_given_subs() {
     );
     // One `try` inside another, and a statement that is no clause.
     assert_eq!(
-        rewritten("use Try::Tiny;\ntry { try { a() } catch { b() }; } catch { c() };\nd { 1 };\n"),
+        rewritten_with("use Try::Tiny;\ntry { try { a() } catch { b() }; } catch { c() };\nd { 1 };\n", &tiny),
         "use Try::Tiny;\n::try sub { ::try sub { a() }, catch sub { b() }; }, catch sub { c() };\nd { 1 };\n",
     );
     // Where a value is wanted.
     assert_eq!(
-        rewritten("use Try::Tiny;\nmy $r = try { a() } catch { b() };\n"),
+        rewritten_with("use Try::Tiny;\nmy $r = try { a() } catch { b() };\n", &tiny),
         "use Try::Tiny;\nmy $r = try sub { a() }, catch sub { b() };\n",
     );
     // Perl's own `try`, with the module in the file and without it.
     let own = "use Try::Tiny;\ntry { a() } catch ($e) { b($e) }\n";
-    assert_eq!(rewritten(own), own);
+    assert_eq!(rewritten_with(own, &tiny), own);
     let bare = "try { a() } catch { b() };\n";
     assert_eq!(rewritten(bare), bare);
 }
@@ -344,7 +348,7 @@ fn a_write_in_a_block_first_argument_reaches_past_the_call() {
     assert_eq!(past.as_deref(), Some("Maybe<Foo>"));
 }
 
-/// Stands `use Clove::Test` for `use Test2::V0`, as a house kit does.
+/// Stands `use Clove::Test` for `use Clove::Tools`, as a house kit does.
 struct CloveKit;
 
 impl crate::build::plugin::FrameworkPlugin for CloveKit {
@@ -358,7 +362,7 @@ impl crate::build::plugin::FrameworkPlugin for CloveKit {
         if ctx.module_name != "Clove::Test" {
             return Vec::new();
         }
-        vec![crate::build::plugin::EmitAction::SyntheticUse { module: "Test2::V0".into(), args: vec![], span: ctx.span }]
+        vec![crate::build::plugin::EmitAction::SyntheticUse { module: "Clove::Tools".into(), args: vec![], span: ctx.span }]
     }
     fn on_signature_help(&self, _: &crate::build::plugin::SigHelpQueryContext) -> Option<crate::build::plugin::PluginSigHelpAnswer> {
         None
@@ -370,20 +374,22 @@ impl crate::build::plugin::FrameworkPlugin for CloveKit {
 
 #[test]
 fn a_kits_use_brings_its_modules_prototypes() {
-    // The kit's `use Test2::V0` arrives during the walk, after the reparse
+    // The kit's `use Clove::Tools` arrives during the walk, after the reparse
     // phase read the tree: the file is read again with it in force.
+    let tools = r#"
+        fn id() { "clove-tools" }
+        fn api() { 2 }
+        fn language() { "perl" }
+        fn triggers() { [] }
+        fn stubs() { ["package Clove::Tools; sub made(&;$);"] }
+    "#;
     let engine = std::sync::Arc::new(crate::build::plugin::rhai_host::make_engine());
     let mut reg = crate::build::plugin::PluginRegistry::new();
-    reg.register(crate::build::plugin::rhai_host::load_bundled_plugin("test2", engine).expect("test2 loads"));
+    reg.register(Box::new(crate::build::plugin::rhai_host::RhaiPlugin::from_source(tools, engine).expect("plugin compiles")));
     reg.register(Box::new(CloveKit));
-    let reg = std::sync::Arc::new(reg);
-    let read = |src: &str| {
-        let tree = create_parser().parse(src, None).unwrap();
-        let fa = crate::build::builder::build_with_plugins(&tree, src.as_bytes(), reg.clone());
-        fa.inferred_type_via_bag("$c", Point::new(3, 0)).as_ref().map(crate::model::file_analysis::format_type_shape)
-    };
-    let kit = read("use Clove::Test;\nmy $c;\ntry_ok { $c = Foo->new } 'made';\n$c->bar;\n");
-    let literal = read("use Test2::V0;\nmy $c;\ntry_ok { $c = Foo->new } 'made';\n$c->bar;\n");
-    assert_eq!(kit, literal);
-    assert_ne!(kit.as_deref(), Some("Undef"));
+    let src = "use Clove::Test;\nmy $c;\nmade { $c = Foo->new } 'made';\n$c->bar;\n";
+    let tree = create_parser().parse(src, None).unwrap();
+    let fa = crate::build::builder::build_with_plugins(&tree, src.as_bytes(), std::sync::Arc::new(reg));
+    let past = fa.inferred_type_via_bag("$c", Point::new(3, 0)).as_ref().map(crate::model::file_analysis::format_type_shape);
+    assert_eq!(past.as_deref(), Some("Maybe<Foo>"));
 }

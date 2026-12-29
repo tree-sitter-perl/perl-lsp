@@ -2,7 +2,7 @@
 //! (`docs/adr/lazy-right-sides.md`): a set that every write shares with the
 //! writes before it.
 
-use super::LazyRhs;
+use super::{LazyRhs, WitnessAttachment};
 use std::cmp::Ordering;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -56,12 +56,27 @@ fn digest(hi: u64, lo: u64) -> u128 {
 
 impl From<LazyRhs> for RightSides {
     fn from(term: LazyRhs) -> Self {
-        // The bag's name may differ from run to run, so it only refines the
-        // order the terms stand in.
-        let hi = half(|h| term.hash(h));
-        let at = digest(hi, half(|h| (hi, term.bag, 1u8).hash(h)));
+        let hash = digest(half(|h| (&term, term.bag).hash(h)), half(|h| (1u8, &term, term.bag).hash(h)));
+        let at = place(&term) | hash >> PLACE_BITS;
         RightSides::one(term, at)
     }
+}
+
+/// The bits of a term's digest its place takes.
+const PLACE_BITS: u32 = 40;
+
+/// Where in its file the term stands, as the leading bits of its digest, the
+/// last first: the terms of a set part by their places before anything else. A
+/// hash holds the file's path, so terms parted by it alone are read in another
+/// order, at another cost, in every directory the file is copied to. The last
+/// comes first because typing it types what it reads of the ones before it. A
+/// row or a column past its bits wraps, which only parts the terms less well.
+fn place(term: &LazyRhs) -> u128 {
+    let at = match &term.expr {
+        WitnessAttachment::Expr(span) => span.start,
+        _ => term.point.map(|p| p.at).unwrap_or_default(),
+    };
+    u128::from(!(at.row as u32) & 0xff_ffff) << 104 | u128::from(!(at.column as u16)) << 88
 }
 
 impl RightSides {

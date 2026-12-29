@@ -12,10 +12,6 @@ const SOURCE: &str = include_str!("mod.rs");
 const HOST: &str = include_str!("rhai_host.rs");
 const SNAPSHOT_PATH: &str = "src/build/plugin/api_surface.snap";
 
-/// Model types a plugin still passes whole and the snapshot does not open: the
-/// type language, which is the engine's own and moves with it.
-const ENGINE_TYPES: &[&str] = &["InferredType", "ReturnExpr", "WitnessAttachment"];
-
 /// The `pub struct` / `pub enum` items of `source` a script can hold, being
 /// under a serde derive or registered with the engine, by name: serde's own
 /// attributes and the body, comments and blank lines dropped, so only a shape
@@ -48,8 +44,15 @@ fn script_items(source: &str) -> Vec<(String, String)> {
     out
 }
 
-/// The API's own types in written order, then every model type they reach, by
-/// name. Two model files may each declare a type of one name: the holder means
+/// What the methods of `FrameworkPlugin` say they take and return, a line each.
+fn hook_signatures() -> String {
+    let hooks = SOURCE.split_once("pub trait FrameworkPlugin").expect("the trait").1;
+    let hooks = hooks.split_once("\n}\n").expect("its end").0;
+    hooks.lines().filter(|l| l.starts_with("    fn ")).map(|l| format!("{l}\n")).collect()
+}
+
+/// The API's own types in written order, then every model type they or the
+/// hooks' signatures reach, by name. Two model files may each declare a type of one name: the holder means
 /// its own file's.
 fn api_surface() -> String {
     let own = script_items(SOURCE);
@@ -58,7 +61,8 @@ fn api_surface() -> String {
         .flat_map(|(file, source)| script_items(&source).into_iter().map(move |(name, text)| (file.clone(), name, text)))
         .collect();
     let mut reached = std::collections::BTreeMap::new();
-    let mut open: Vec<(&str, &str)> = own.iter().map(|(_, text)| ("", text.as_str())).collect();
+    let hooks = hook_signatures();
+    let mut open: Vec<(&str, &str)> = own.iter().map(|(_, text)| ("", text.as_str())).chain([("", hooks.as_str())]).collect();
     while let Some((holder, text)) = open.pop() {
         // A line opens with the field or variant it declares; the types follow.
         let types = text.lines().flat_map(|l| {
@@ -67,7 +71,7 @@ fn api_surface() -> String {
             words
         });
         for word in types {
-            if ENGINE_TYPES.contains(&word) || own.iter().any(|(name, _)| name == word) {
+            if own.iter().any(|(name, _)| name == word) {
                 continue;
             }
             let named: Vec<_> = model.iter().filter(|(_, name, _)| name == word).collect();
@@ -101,7 +105,9 @@ fn model_sources() -> Vec<(String, String)> {
 }
 
 fn rendered() -> String {
-    format!("PLUGIN_API {PLUGIN_API}\n\n{}", api_surface())
+    let hooks = super::rhai_host::PERL_HOOKS.join("\n");
+    let pack = super::rhai_host::PACK_HOOK;
+    format!("PLUGIN_API {PLUGIN_API}\n\nhooks\n{hooks}\n{pack}\n\n{}", api_surface())
 }
 
 #[test]
@@ -116,7 +122,7 @@ fn plugin_api_surface_matches_its_snapshot() {
         snap == now,
         "the plugin API surface changed (types in src/build/plugin/mod.rs, or a model type they hold). Decide whether an old \
          plugin would now be quietly wrong; if so bump PLUGIN_API and note it in \
-         docs/PLUGIN_AUTHORING.md § API versions. Then rerun with PERL_LSP_UPDATE_API_SURFACE=1 \
+         docs/PLUGIN_AUTHORING.md § API versions. A hook that is gone goes in `GONE_HOOKS`. Then rerun with PERL_LSP_UPDATE_API_SURFACE=1 \
          to record the new snapshot."
     );
 }
@@ -272,6 +278,24 @@ fn a_refusal_names_the_entry_and_the_key() {
     );
 }
 
+/// A script's own helpers may have any name, so only a list can tell a
+/// function core used to call from one of them.
+#[test]
+fn a_function_the_api_dropped_refuses_the_plugin() {
+    let refusal = |function: &str| with_manifests(&format!("fn {function}() {{ [] }}")).err();
+    assert_eq!(
+        refusal("fluent_verbs").as_deref(),
+        Some("plugin `p` defines `fluent_verbs()`, which the plugin API no longer has: \
+              say it in `overrides()`: `returns: \"$_[0]\"` for each method"),
+    );
+    assert_eq!(
+        refusal("app_surface_consumers").as_deref(),
+        Some("plugin `p` defines `app_surface_consumers()`, which the plugin API no longer has: \
+              name the place and the classes that look there in `rails()`"),
+    );
+    assert_eq!(refusal("my_verbs"), None);
+}
+
 /// A stub says what core reads of one today, and nothing it would drop.
 #[test]
 fn a_stub_that_says_more_refuses_the_plugin() {
@@ -387,6 +411,22 @@ fn every_bundled_plugin_loads() {
     for (id, src) in super::rhai_host::bundled_sources() {
         if let Err(why) = super::rhai_host::RhaiPlugin::from_source(src, engine.clone()) {
             panic!("bundled plugin `{id}`: {why}");
+        }
+    }
+}
+
+/// The corpus's own plugins read whole too. A refused one shows up as
+/// thousands of false warnings in the next measurement.
+#[test]
+fn every_house_plugin_loads() {
+    let engine = std::sync::Arc::new(super::rhai_host::make_engine());
+    for src in [
+        include_str!("../../../corpus/house/Conch/db-helpers.rhai"),
+        include_str!("../../../corpus/house/FHEM/fhem-globals.rhai"),
+        include_str!("../../../corpus/house/openfoodfacts/productopener-config.rhai"),
+    ] {
+        if let Err(why) = super::rhai_host::RhaiPlugin::from_source(src, engine.clone()) {
+            panic!("{why}");
         }
     }
 }

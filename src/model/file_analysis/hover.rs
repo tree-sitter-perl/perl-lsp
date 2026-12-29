@@ -151,7 +151,7 @@ impl FileAnalysis {
             Some(MethodResolution::Local { sym_id, class: ref defining_class, .. }) => {
                 let sym = self.symbol(sym_id);
                 let line = source_line_at(source, sym.selection_span.start.row);
-                let returns = self.find_method_return_type(cn, mname, module_index, None).and_then(Shown::known);
+                let returns = self.find_method_return_type(cn, mname, module_index, None).and_then(|t| self.shown(t, module_index));
                 let doc = matches!(sym.detail, SymbolDetail::Sub { .. }).then(|| sym.doc()).flatten();
                 let relation = returns.as_ref().and_then(|_| self.return_relation(sym, module_index));
                 Some(format!(
@@ -183,7 +183,7 @@ impl FileAnalysis {
                 let returns = self
                     .find_method_return_type(cn, mname, module_index, None)
                     .or_else(|| sub_info.return_type(Some(idx)))
-                    .and_then(Shown::known);
+                    .and_then(|t| self.shown(t, module_index));
                 // The receiver check reads the defining file's refs as well
                 // as its bag, so it asks for the whole copy, and only when
                 // there is a return to qualify.
@@ -566,7 +566,7 @@ impl FileAnalysis {
                 Some(by) => Some(read.unwrap_or(InferredType::Unknown).used(by, &super::Unordered)),
                 None => read,
             };
-            if let Some(it) = read.and_then(Shown::known) {
+            if let Some(it) = read.and_then(|t| self.shown(t, module_index)) {
                 text.push_str(&format!("\n\n*type: {}*", markdown_prose(&self.render_type(&it))));
                 text.push_str(&self.formal_line(&it));
             }
@@ -582,7 +582,7 @@ impl FileAnalysis {
             let returns = is_sub
                 .then(|| self.symbol_return_type_via_bag_ctx(sym.id, None, module_index))
                 .flatten()
-                .and_then(Shown::known);
+                .and_then(|t| self.shown(t, module_index));
             let relation = returns.as_ref().and_then(|_| self.return_relation(sym, module_index));
             text.push_str(&self.callable_hover_tail(
                 sym.package.as_deref().map(|p| ("package", p)),

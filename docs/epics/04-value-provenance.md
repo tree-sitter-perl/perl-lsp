@@ -1,10 +1,13 @@
 # Epic 4 — Value provenance, tier 1 (residual Parts 1, 2, 5a)
 
-> **Status:** not started (audited 2026-11-19: no `roWrite`, no
-> `KeyedOnFirstArg`, no splice union; `mutated_keys_on_class` still has no
-> production caller). The largest of the type-intelligence
-> epics; run it after Epic 3 so the before/after substrate-diff habit
-> is already in muscle memory.
+> **Status:** Phase C landed except go-to-definition; A, B and D open
+> (audited 2026-12-27). `{ %$defaults, key => 1 }` holds the spread hash's
+> keys and their types, and `$full->{` completes them (`HashPart::Spread`,
+> `docs/adr/structural-shapes.md`). Nothing records `ro` writes or returns
+> keyed on a literal argument (`get_config('host')` types nothing), and
+> `mutated_keys_on_class` still has no production caller. Run it after
+> Epic 3 so the before/after substrate-diff habit is already in muscle
+> memory.
 > **Design owner-doc:** `docs/prompt-type-inference-residual.md`
 > (Parts 1, 2, 5a — read the whole doc; Parts 3, 4, 7 are NOT here).
 > **Strategic payoff:** this tier is the named gate for un-parking
@@ -126,6 +129,11 @@ move on to Phases C/D. Do not leave it dormant for a third time.
 
 ### Phase C — Part 2: hash-key unions
 
+**Landed: values and completion.** A spread is a part of the hash it is
+written in (`HashPart::Spread { of, past }`), so its keys are read through
+the source hash; steps 1–3 and 5 are that. Left: step 4, go-to-definition on
+a spread key landing on the source hash's key.
+
 **Goal:** `my $full = { %$defaults, key => 1 };` — `$full->{host}`
 resolves into `$defaults`'s key set.
 
@@ -237,7 +245,7 @@ Obligations:
    recognizer. Add the binder to `ReducerQuery` in the neutral way —
    beside `arity_hint`, not behind a Perl check.
 3. **`first_arg_lit` on `ReducerQuery` is a cross-language change.**
-   Every reducer sees it. Confirm `cargo test --features cpp` and the
+   Every reducer sees it. Confirm `cargo nextest run --features cpp,php,python` and the
    cpp gold rows: a new binder that silently changes which conclusion
    a bake can represent is the failure mode, and it is invisible to
    Perl tests.
@@ -304,7 +312,7 @@ it that way until an audit justifies promotion (the ladder in
 
 ## Verification gate
 
-`cargo test` (both feature sets) · gold 0 FAIL / 0 XPASS · `./e2e/run.sh` ·
+`cargo nextest run` (both feature sets) · gold 0 FAIL / 0 XPASS · `./e2e/run.sh` ·
 substrate audit at parity (completion changes do not show there — hence
 the gold rows) · cold-index blob-size delta on Koha · completion payload
 bytes, three runs, dated.

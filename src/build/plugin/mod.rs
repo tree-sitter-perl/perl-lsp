@@ -913,6 +913,10 @@ pub struct PatternSpec {
     /// with the handlers it registers owned by that class.
     #[serde(default)]
     pub receiver: Option<String>,
+    /// The packages this pattern is for, in place of the plugin's
+    /// `triggers()`.
+    #[serde(default)]
+    pub triggers: Option<Vec<Trigger>>,
     /// The matched call's arguments, handed over by place. A query finds
     /// the call and captures its `arguments:` whole; it never matches
     /// inside them, because how arguments are written (one or a list, `=>`
@@ -1105,6 +1109,9 @@ pub struct MatchContext {
     /// capture (`… ) @call`), this is that node's span.
     pub span: Span,
     pub package: Option<String>,
+    /// Where the file names that package, for what is declared of the class
+    /// itself; absent for code no `package` line is above.
+    pub package_span: Option<Span>,
     pub package_parents: Vec<String>,
     pub package_uses: Vec<String>,
     pub captures: std::collections::HashMap<String, CaptureValue>,
@@ -1295,12 +1302,9 @@ pub struct TypeCheck {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TypeOverride {
     pub target: OverrideTarget,
-    /// What a call returns; absent when the override states only how a
-    /// call ends.
-    #[serde(default)]
-    pub return_type: Option<OverrideReturn>,
     /// What a call returns, as the body of a sub in the plugin's own
     /// language: `$_[0]` is the object, `wantarray` the caller's demand.
+    /// Absent when the override states only how a call ends.
     #[serde(default)]
     pub returns: Option<Code>,
     /// Free-form prose surfacing in `TypeProvenance::PluginOverride.reason`.
@@ -1381,89 +1385,6 @@ impl OverrideTarget {
             OverrideTarget::Method { class, .. } => Some(class),
             OverrideTarget::Sub { .. } => None,
         }
-    }
-}
-
-/// What an override says a call returns: a `ReturnExpr` that the call site
-/// substitutes into (`#{ ReceiverOr: #{ ClassName: "X" } }` returns the
-/// receiver itself, marks and all), or one arm per caller demand.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub enum OverrideReturn {
-    /// One arm per caller demand: `#{ ByDemand: #{ list: …, scalar: … } }`.
-    ByDemand(DemandArms),
-    #[serde(untagged)]
-    Expr(crate::model::witnesses::ReturnExpr),
-}
-
-impl OverrideReturn {
-    /// The witness a call's value is stated by, for the returns a call
-    /// reads whatever its demand. Demand arms are read where the demand
-    /// is known (`PluginRegistry::demand_arms`), so they state none here.
-    pub fn payload(&self) -> Option<crate::model::witnesses::WitnessPayload> {
-        use crate::model::witnesses::WitnessPayload;
-        match self {
-            OverrideReturn::Expr(e) => Some(WitnessPayload::ReturnExpr(e.clone())),
-            OverrideReturn::ByDemand(_) => None,
-        }
-    }
-}
-
-/// What a method returns under each demand its caller puts on it. An absent
-/// arm is no claim: inference answers that demand. The demand set is closed;
-/// a manifest naming another is refused at load.
-///
-/// `list` states the values (`#{ Operator: #{ ListOf: T } }`, each one a
-/// `T`); `scalar` the one value. A call whose demand is not known reads
-/// neither as a default.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DemandArms {
-    #[serde(default)]
-    pub list: Option<crate::model::witnesses::ReturnExpr>,
-    #[serde(default)]
-    pub scalar: Option<crate::model::witnesses::ReturnExpr>,
-}
-
-/// The demand a caller puts on a call.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Demand {
-    /// The call's one value (`my $x = $rs->all`, a chain's receiver).
-    Scalar,
-    /// The list the call yields (`my ($a, $b) = $rs->all`).
-    List,
-}
-
-/// A demand arm as core reads it: the class-keyed member it answers for,
-/// and what that member yields under `demand`. Lowered from an override's
-/// `DemandArms` when the plugin registers, so core never reads the
-/// manifest spelling (`docs/adr/plugin-system.md` §Demand arms).
-#[derive(Debug, Clone, PartialEq)]
-pub struct DemandArm {
-    pub plugin: String,
-    pub class: String,
-    pub name: String,
-    pub demand: Demand,
-    pub expr: crate::model::witnesses::ReturnExpr,
-}
-
-impl DemandArm {
-    /// The arms an override declares, as core reads them. Only a method's
-    /// arms are read: a free sub's call has no class to key them by.
-    fn lowered(plugin: &str, ov: &TypeOverride) -> Vec<DemandArm> {
-        use crate::model::witnesses::ReturnExpr;
-        let (Some(OverrideReturn::ByDemand(arms)), OverrideTarget::Method { class, name }) = (&ov.return_type, &ov.target)
-        else {
-            return Vec::new();
-        };
-        let arm = |demand, expr: ReturnExpr| DemandArm {
-            plugin: plugin.to_string(),
-            class: class.clone(),
-            name: name.clone(),
-            demand,
-            expr,
-        };
-        let list = arms.list.iter().map(|e| arm(Demand::List, e.clone()));
-        arms.scalar.iter().map(|e| arm(Demand::Scalar, e.clone())).chain(list).collect()
     }
 }
 
@@ -1865,6 +1786,12 @@ pub trait FrameworkPlugin: Send + Sync {
         &[]
     }
 
+    /// The classes whose objects are containers, each with the slot that
+    /// holds what is in one. A class under one is one too. Default empty.
+    fn containers(&self) -> &[crate::model::file_analysis::Container] {
+        &[]
+    }
+
     /// The keys a framework method reads from the hash passed at a place,
     /// with their docs — installed in the file that declares the method.
     /// Default empty.
@@ -2160,8 +2087,6 @@ pub struct PluginRegistry {
     /// reason). Kept with the registry so the server can show them: a
     /// refused plugin otherwise only reaches the log.
     refused: Vec<String>,
-    /// The registered overrides' demand arms, as core reads them.
-    demand_arms: Vec<DemandArm>,
 }
 
 impl std::fmt::Debug for PluginRegistry {
@@ -2202,7 +2127,6 @@ impl PluginRegistry {
             log::error!("{why}");
             return self.refuse(why);
         }
-        self.demand_arms.extend(plugin.overrides().iter().flat_map(|o| DemandArm::lowered(plugin.id(), o)));
         self.plugins.push(plugin);
         self.type_checks = Default::default();
     }
@@ -2452,10 +2376,9 @@ impl PluginRegistry {
         out
     }
 
-    /// Every demand arm across the registry, lowered when its plugin
-    /// registered. Trigger-independent, like `overrides`.
-    pub fn demand_arms(&self) -> &[DemandArm] {
-        &self.demand_arms
+    /// The container classes across the registry, as a build bakes them.
+    pub fn containers(&self) -> Vec<crate::model::file_analysis::Container> {
+        self.plugins.iter().flat_map(|p| p.containers()).cloned().collect()
     }
 
     /// Fold a constraint constructor → its inner type, asking the plugin(s)

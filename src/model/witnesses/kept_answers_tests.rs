@@ -16,7 +16,7 @@ fn row(fa: &FileAnalysis, owner: &str, name: &str) -> super::super::solver::stor
     let att = WitnessAttachment::returns_of(owner.to_string(), name.to_string());
     let q = ReducerQuery::new(&att, None).with_receiver(Some(InferredType::ClassName(owner.into())));
     let ladder = ClassLadder::of(&att).expect("a member has a ladder");
-    ReducerRegistry::with_defaults().residual_row(fa, &q, &ladder)
+    ReducerRegistry::with_defaults().residual_row(&fa.witnesses, &fa.bag_context(None), &q, &ladder)
 }
 
 /// An edited file answers from its own equations, though the scope still holds
@@ -57,16 +57,17 @@ fn kept_answers_live_as_long_as_their_scope() {
     assert_eq!(kept(), 0);
 }
 
-/// An answer reads what a file declares, not only its witnesses: `E|C` is
-/// `C` where `E` is a kind of `C`, and both arms where it is not. The two
+/// An answer reads what a file declares, not only its witnesses: a `C` or
+/// a child of it beside an `E` is just that where `E` is a kind of `C`, and
+/// both arms where it is not. The two
 /// files hold the same witnesses, so only a stamp that covers the
 /// declarations tells their stored rows, and their memo entries, apart.
 #[test]
 fn a_changed_parent_leaves_no_answer_behind() {
     let src = |parent: &str| {
         format!(
-            "package P;\nsub f {{ return $_[0] ? bless({{}}, 'E') : bless({{}}, 'C') }}\n\
-             package C;\npackage D;\npackage E;\nuse parent -norequire, '{parent}';\n1;\n"
+            "package P;\nsub f {{ my ($x) = @_; if ($x->isa('C')) {{ return $x }} return bless({{}}, 'E') }}\n\
+             package C;\npackage D;\nclass E :isa({parent});\n1;\n"
         )
     };
     let (c, d) = (build(&src("C")), build(&src("D")));

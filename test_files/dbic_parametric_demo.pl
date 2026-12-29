@@ -1,28 +1,38 @@
 #!/usr/bin/env perl
-# DBIC parametric ResultSet demo. Exercises the typing chain that
-# residual Part 5c landed:
+# What a DBIC chain means:
 #
-#   $schema->resultset('Schema::Result::User')
-#       → Parametric(ResultSet { base: "DBIx::Class::ResultSet",
-#                                row:  "Schema::Result::User" })
-#   …->find(1)
-#       → RowOf<that ResultSet> → ClassName("Schema::Result::User")
-#   …->name
-#       → resolves through the row's add_columns synthesis
+#   My schema's connect        an object of the schema
+#   ->resultset('User')        a resultset of its users
+#   ->find(1)                  one user
+#   ->name                     the accessor add_columns gives it
 #
-# Plus the column-key narrowing on search:
+# and `$rs->search({ email => 'x' })`: `email` is the user's column.
 #
-#   $rs->search({ name => 'X' })
-#       → `name` is a HashKeyAccess on Schema::Result::User
-#
-# Used by test_e2e_dbic_parametric.lua.
+# Used by e2e/dbic_parametric.lua.
 
 use strict;
 use warnings;
 
-# ── Inline schema. Real codebases split this into one file per
-# package; the inline form keeps the demo self-contained and the
-# e2e fixture single-file.
+# DBIC itself, as far as this file calls it, so that the demo needs no
+# install. What its methods return is the dbic plugin's to say; it says it of
+# the files that declare these classes.
+package DBIx::Class;
+package DBIx::Class::Row;
+use base 'DBIx::Class';
+package DBIx::Class::Core;
+use base 'DBIx::Class::Row';
+package DBIx::Class::Schema;
+use base 'DBIx::Class';
+sub connect { }
+package DBIx::Class::ResultSet;
+use base 'DBIx::Class';
+sub search { }
+sub find { }
+
+package Schema;
+use base 'DBIx::Class::Schema';
+
+__PACKAGE__->load_namespaces;
 
 package Schema::Result::User;
 use base 'DBIx::Class::Core';
@@ -37,22 +47,14 @@ __PACKAGE__->set_primary_key('id');
 
 package main;
 
-# `$schema` is presumed; in real code it'd come from a connect() call.
-my $schema;
+my $schema = Schema->connect('dbi:SQLite:demo.db');
 
 # ── (a) chain: resultset -> find -> column accessor ──
-#
-# `$user` lands as ClassName("Schema::Result::User") via the
-# RowOf<ResultSet { row }> projection. Hover on `$user` mentions
-# User; completion on `$user->` narrows to its accessors.
-my $user = $schema->resultset('Schema::Result::User')->find(1);
+my $user = $schema->resultset('User')->find(1);
 my $who  = $user->name;
 
 # ── (b) column-key in search args ──
-#
-# Cursor on `name` in the hashref → HashKeyAccess on
-# Schema::Result::User → goto-def lands on the add_columns line.
-my $rs = $schema->resultset('Schema::Result::User');
+my $rs = $schema->resultset('User');
 my $rows = $rs->search({ email => 'x@y' });
 
 1;

@@ -27,8 +27,9 @@ fn returns(body: &str) -> Option<InferredType> {
     build_fa(&src).sub_return_type_at_arity("probe", None)
 }
 
+/// The getter's side answers: every one of them is some string.
 fn is_string(t: &Option<InferredType>) -> bool {
-    matches!(t, Some(InferredType::String))
+    t.as_ref().is_some_and(|t| t.is_string())
 }
 
 fn is_p(t: &Option<InferredType>) -> bool {
@@ -80,7 +81,7 @@ fn an_unknown_call_counts_as_the_one_argument_it_is_written_as() {
 
 #[test]
 fn a_spread_of_a_measured_list_counts_its_values() {
-    assert_eq!(returns("my $o = P->new; my @p = (1); return $o->fixed(@p);"), Some(InferredType::String));
+    assert_eq!(returns("my $o = P->new; my @p = (1); return $o->fixed(@p);"), Some(InferredType::text("one")));
     assert!(is_p(&returns("my $o = P->new; my @p = (1, 2); return $o->fixed(@p);")), "two values");
     assert!(is_p(&returns("my $o = P->new; my %h = (a => 1); return $o->fixed(%h);")), "a hash's pairs");
 }
@@ -111,7 +112,7 @@ fn a_call_of_unknown_count_may_take_the_no_argument_return() {
 
 #[test]
 fn a_call_of_unknown_count_may_take_every_band() {
-    assert_eq!(shown("my $v = three(@ARGV); return $v").as_deref(), Some("Numeric|String|Sequence<>"));
+    assert_eq!(shown("my $v = three(@ARGV); return $v").as_deref(), Some("Numeric|Sequence<>|'none'"));
 }
 
 #[test]
@@ -121,7 +122,7 @@ fn a_call_of_unknown_count_may_take_both_sides_of_a_bound() {
 
 #[test]
 fn a_method_call_of_unknown_count_may_take_the_getter() {
-    assert_eq!(shown("my $o = Q->new; my $v = $o->meth(@_); return $v").as_deref(), Some("String|Sequence<>"));
+    assert_eq!(shown("my $o = Q->new; my $v = $o->meth(@_); return $v").as_deref(), Some("Sequence<>|'got'"));
 }
 
 #[test]
@@ -175,7 +176,7 @@ sub pick { return D1->new unless @_; return D2->new }
 sub t { return pick(1)->two }
 1;
 ");
-    assert_eq!(fa.sub_return_type_at_arity("t", None), Some(InferredType::String), "the call's own value");
+    assert_eq!(fa.sub_return_type_at_arity("t", None), Some(InferredType::text("x")), "the call's own value");
     let r = fa.refs().iter().find(|r| r.target_name == "two" && matches!(r.kind, RefKind::MethodCall { .. })).expect("the call");
     let RefKind::MethodCall { invocant_span: Some(on), .. } = r.kind else { panic!("{r:?}") };
     let t = fa.expr_type_at_span(on, None);
@@ -185,7 +186,7 @@ sub t { return pick(1)->two }
 #[test]
 fn returns_in_one_band_join() {
     // Both getter returns run at the getter's arity: the answer is either.
-    let optional_string = |t: Option<InferredType>| matches!(&t, Some(InferredType::Optional(inner)) if **inner == InferredType::String);
+    let optional_string = |t: Option<InferredType>| matches!(&t, Some(InferredType::Optional(inner)) if inner.is_string());
     let t = returns("my $o = P->new; return $o->hdr('x');");
     assert!(optional_string(t.clone()), "two shifts: {t:?}");
     let t = returns("my $o = P->new; return $o->one_get;");
@@ -198,15 +199,17 @@ fn a_band_whose_return_may_be_skipped_falls_through() {
     // `if (@_) { … or return undef }`: a call with arguments may pass the
     // return and reach the one after the block.
     let t = returns("my $o = P->new; return $o->opened('x');");
-    assert!(matches!(&t, Some(InferredType::Optional(inner)) if **inner == InferredType::String), "{t:?}");
+    assert!(matches!(&t, Some(InferredType::Optional(inner)) if inner.is_string()), "{t:?}");
 }
 
 #[test]
 fn a_band_one_side_of_a_conjunction_guards_falls_through() {
     // `@_ > 0 && ref $_[0] ne 'HASH' and return`: one argument is needed for
-    // the return, not enough for it; a hash argument reaches the next one.
-    let t = returns("my $o = P->new; return $o->checked({});");
-    assert!(matches!(&t, Some(InferredType::Optional(inner)) if **inner == InferredType::String), "{t:?}");
+    // the return, not enough for it; a hash argument reaches the next one,
+    // and one nothing types may take either.
+    assert_eq!(returns("my $o = P->new; return $o->checked({});"), Some(InferredType::text("v")));
+    let t = returns("my $o = P->new; return $o->checked($main::x);");
+    assert!(matches!(&t, Some(InferredType::Optional(inner)) if inner.is_string()), "{t:?}");
 }
 
 /// A range or a repeated group before an argument leaves its place counted

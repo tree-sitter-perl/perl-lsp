@@ -26,7 +26,7 @@ fn read_at(on: &str, body: &str, expr: &str, line: usize) -> String {
 
 #[test]
 fn a_key_reads_the_write_of_it_past_writes_of_others() {
-    assert_eq!(read("$h{", "my %h;\n$h{x} = 'a';\n$h{y} = [];\nk($h{x});", "$h{x}"), "String");
+    assert_eq!(read("$h{", "my %h;\n$h{x} = 'a';\n$h{y} = [];\nk($h{x});", "$h{x}"), "'a'");
 }
 
 #[test]
@@ -38,24 +38,24 @@ fn a_key_no_path_writes_is_undef() {
 /// past the joins of the others.
 #[test]
 fn a_guarded_write_of_another_key_changes_nothing() {
-    assert_eq!(read("$h{", "my %h;\n$h{x} = 'a';\nif ($a) { $h{y} = [] }\nk($h{x});", "$h{x}"), "String");
+    assert_eq!(read("$h{", "my %h;\n$h{x} = 'a';\nif ($a) { $h{y} = [] }\nk($h{x});", "$h{x}"), "'a'");
 }
 
 #[test]
 fn a_guarded_write_of_the_key_may_not_have_run() {
-    assert_eq!(read("$h{", "my %h;\nif ($a) { $h{x} = 'a' }\nif ($b) { $h{y} = [] }\nk($h{x});", "$h{x}"), "Hopefully<String>");
+    assert_eq!(read("$h{", "my %h;\nif ($a) { $h{x} = 'a' }\nif ($b) { $h{y} = [] }\nk($h{x});", "$h{x}"), "Hopefully<'a'>");
 }
 
 /// The write is in the arm of an inner `&&`, whose ways out the outer names.
 #[test]
 fn a_write_in_the_middle_of_a_test_chain_may_not_have_run() {
-    assert_eq!(read("$h{", "my %h;\n$a && ($h{x} = 'a') && $c || k($h{x});", "$h{x}"), "Hopefully<String>");
+    assert_eq!(read("$h{", "my %h;\n$a && ($h{x} = 'a') && $c || k($h{x});", "$h{x}"), "Hopefully<'a'>");
 }
 
 #[test]
 fn a_loop_brings_a_later_write_round_to_an_earlier_read() {
     let body = "my %h;\nfor my $i (@$a) {\nk($h{x});\n$h{x} = 'a'; }\nfor my $i (@$b) { $h{x} = 'b' if $h{x}; }\nk($h{x});";
-    assert_eq!(read("$h{", body, "$h{x}"), "Hopefully<String>");
+    assert_eq!(read("$h{", body, "$h{x}"), "Hopefully<'a'|'b'>");
 }
 
 /// The write stands before the read in the text, in an arm the read is not
@@ -70,8 +70,8 @@ fn a_loop_brings_a_write_in_another_arm_to_the_read() {
 #[test]
 fn a_guarded_write_two_keys_down_leaves_the_inner_hash() {
     let body = "my $r = {};\n$r->{h}{m} = [];\nif ($a) { $r->{h}{l} = 'x' }\nmy $v = $r->{h}{l};\nmy $w = $r->{h}{l};";
-    assert_eq!(read("$r->{", body, "$r->{h}{l}"), "Hopefully<String>");
-    assert_eq!(read("$r->{", body, "$r->{h}"), "{ l: Hopefully<String>, m: Sequence<> }");
+    assert_eq!(read("$r->{", body, "$r->{h}{l}"), "Hopefully<'x'>");
+    assert_eq!(read("$r->{", body, "$r->{h}"), "{ l?: 'x', m: Sequence<> }");
 }
 
 #[test]
@@ -82,26 +82,26 @@ fn a_whole_write_ends_what_the_keys_held() {
 #[test]
 fn a_deleted_key_is_gone_and_a_deleted_key_beside_it_is_not() {
     assert_eq!(read("$h{", "my %h;\n$h{x} = 'a';\n$h{y} = 'b';\ndelete $h{x};\nk($h{x});", "$h{x}"), "Undef");
-    assert_eq!(read("$h{", "my %h;\n$h{x} = 'a';\n$h{y} = 'b';\ndelete $h{x};\nk($h{y});", "$h{y}"), "String");
+    assert_eq!(read("$h{", "my %h;\n$h{x} = 'a';\n$h{y} = 'b';\ndelete $h{x};\nk($h{y});", "$h{y}"), "'b'");
 }
 
 #[test]
 fn a_write_through_an_unknown_key_may_be_this_one() {
-    assert_eq!(read("$h{", "my %h;\n$h{x} = 'a';\n$h{$k} = [];\nk($h{x});", "$h{x}"), "ArrayRef|String");
+    assert_eq!(read("$h{", "my %h;\n$h{x} = 'a';\n$h{$k} = [];\nk($h{x});", "$h{x}"), "ArrayRef|'a'");
 }
 
 /// A sub that may run between the write and the read may have written it.
 #[test]
 fn a_closure_that_writes_the_key_may_have_run() {
     let body = "my %h;\n$h{x} = 'a';\nmy $w = sub { $h{x} = [] };\nmy $v = sub { $h{y} = {} };\nmy $z = $h{x};";
-    assert_eq!(read("$h{", body, "$h{x}"), "String|…");
+    assert_eq!(read("$h{", body, "$h{x}"), "'a'|…");
 }
 
 /// The arm that dies speaks for nothing past the `if`; the value it did not
 /// change comes out as it went in.
 #[test]
 fn an_arm_that_never_comes_back_brings_nothing_out() {
-    assert_eq!(read("$h{", "my %h;\n$h{x} = 'a';\nif ($a) { $h{x} = []; die }\nk($h{x});", "$h{x}"), "String");
+    assert_eq!(read("$h{", "my %h;\n$h{x} = 'a';\nif ($a) { $h{x} = []; die }\nk($h{x});", "$h{x}"), "'a'");
 }
 
 /// `$c and $over = …` leaves by a test that says nothing of `$over`: past the
@@ -117,7 +117,7 @@ fn a_value_no_file_types_comes_out_of_the_test_that_stored_it() {
 #[test]
 fn a_long_list_pushed_onto_keeps_every_slot() {
     let body = |value: &str| format!("my @l;\n{}push @l, {value};\nk($l[10]);", "push @l, 1; k($l[0]);\n".repeat(10));
-    assert_eq!(read("$h{", &body("'a'"), "$l[10]"), "String");
+    assert_eq!(read("$h{", &body("'a'"), "$l[10]"), "'a'");
     assert_eq!(read("$h{", &body("[]"), "$l[10]"), "ArrayRef");
     assert_eq!(read("$h{", &format!("{}\nk($l[9]);", body("'a'")), "$l[9]"), "Numeric");
 }
@@ -135,6 +135,6 @@ fn a_slot_many_computed_writes_reach_holds_their_kinds() {
 /// and none that took a copy before it was made.
 #[test]
 fn a_computed_write_shows_through_a_shared_name_only() {
-    assert_eq!(read("$h{", "my $p = {}; my $q = $p; my $r = { %$p };\n$p->{$k} = 'a';\nk($q->{x});", "$q->{x}"), "Hopefully<String>");
+    assert_eq!(read("$h{", "my $p = {}; my $q = $p; my $r = { %$p };\n$p->{$k} = 'a';\nk($q->{x});", "$q->{x}"), "Hopefully<'a'>");
     assert_eq!(read("$h{", "my $p = {}; my $q = $p; my $r = { %$p };\n$p->{$k} = 'a';\nk($r->{x});", "$r->{x}"), "Undef");
 }

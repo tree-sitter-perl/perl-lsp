@@ -24,7 +24,7 @@
 // integer → Int, …) and relationship target classes are a deliberate
 // follow-up — the accessor existing is the load-bearing 80%.
 //
-// PORTED to the query-declared capture seam (docs/prompt-plugin-queries.md):
+// PORTED to the query-declared capture seam (docs/adr/plugin-system.md):
 // the verb set lives in the pattern's #any-of?, and the name arg is the
 // @name capture with a `str` projection — no positional arg digging.
 

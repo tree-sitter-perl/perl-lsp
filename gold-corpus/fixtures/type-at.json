@@ -398,8 +398,202 @@
         ],
         "none": []
       },
-      "status": "xfail",
-      "note": "`my $metaclass = $args{metaclass} || 'Moose::Meta::Class'` types as String, so the scalar never becomes a dispatch receiver and `$metaclass->initialize` completes to nothing. Not Moose-specific and not about `||`: `my $x = 'Widget'; $x->new()` has the same gap, on 0.6.1 as well as here. dispatch_class_of already does the right thing GIVEN InferredType::ClassName \u2014 the missing half is the literal's witness carrying it when the value names a known package, which is a property of the value rather than a branch in the completion consumer. Found by bench/sweep; the only only-base row in that run that was not the `(anon)` fix."
+      "status": "gold",
+      "note": "`my $metaclass = $args{metaclass} || 'Moose::Meta::Class'`: a string holds the class it spells, so the scalar is a receiver and `$metaclass->initialize` completes."
+    },
+    {
+      "id": "ti-dom-grep-collection",
+      "difficulty": "tricky",
+      "semantic_area": "type-inference",
+      "file": "Mojo/DOM.pm",
+      "line": 190,
+      "col": 6,
+      "expect": {
+        "all": [
+          "Mojo::Collection"
+        ],
+        "none": []
+      },
+      "status": "gold",
+      "note": "A `find(...)->grep(...)` chain is a collection."
+    },
+    {
+      "id": "ti-ioloop-instance-list-assign",
+      "difficulty": "tricky",
+      "semantic_area": "type-inference",
+      "file": "Mojo/IOLoop.pm",
+      "line": 104,
+      "col": 7,
+      "expect": {
+        "all": [
+          "Mojo::IOLoop"
+        ],
+        "none": []
+      },
+      "status": "gold",
+      "note": "A call inside a list assignment gives its place in the list: `_instance(shift)` returns the loop, whether called on the class or an object."
+    },
+    {
+      "id": "ti-ua-proxy-connect-maybe",
+      "difficulty": "tricky",
+      "semantic_area": "type-inference",
+      "file": "Mojo/UserAgent.pm",
+      "line": 146,
+      "col": 26,
+      "expect": {
+        "all": [
+          "Maybe<Mojo::Transaction::HTTP>"
+        ],
+        "none": []
+      },
+      "status": "gold",
+      "note": "proxy_connect returns undef or a new transaction; `unless my $new` reads before the guard."
+    },
+    {
+      "id": "ti-daemon-callback-tx",
+      "difficulty": "tricky",
+      "semantic_area": "type-inference",
+      "file": "Mojo/Server/Daemon.pm",
+      "line": 90,
+      "col": 10,
+      "expect": {
+        "all": [
+          "Mojo::Transaction::HTTP"
+        ],
+        "none": [
+          "Mojo::Server::Daemon"
+        ]
+      },
+      "status": "gold",
+      "note": "The `request` handler gets the transaction, not the daemon."
+    },
+    {
+      "id": "ti-prefork-path",
+      "difficulty": "tricky",
+      "semantic_area": "type-inference",
+      "file": "Mojo/Server/Prefork.pm",
+      "line": 22,
+      "col": 30,
+      "expect": {
+        "all": [
+          "Mojo::File"
+        ],
+        "none": []
+      },
+      "status": "gold",
+      "note": "An imported constructor sub: `path(...)` is Mojo::File's."
+    },
+    {
+      "id": "ti-client-tls-chain",
+      "difficulty": "tricky",
+      "semantic_area": "type-inference",
+      "file": "Mojo/IOLoop/Client.pm",
+      "line": 159,
+      "col": 6,
+      "expect": {
+        "all": [
+          "Mojo::IOLoop::TLS"
+        ],
+        "none": []
+      },
+      "status": "gold",
+      "note": "A fluent accessor returns its receiver: `TLS->new(...)->reactor(...)` is still the TLS object."
+    },
+    {
+      "id": "ti-catalyst-dir-cleanup",
+      "difficulty": "tricky",
+      "semantic_area": "type-inference",
+      "file": "Catalyst/Utils.pm",
+      "line": 137,
+      "col": 8,
+      "expect": {
+        "all": [
+          "Path::Class::Dir"
+        ],
+        "none": []
+      },
+      "status": "gold",
+      "note": "`dir(...)->cleanup`, from Path::Class, is a Path::Class::Dir."
+    },
+    {
+      "id": "ti-dzil-path-reblessed",
+      "difficulty": "tricky",
+      "semantic_area": "type-inference",
+      "file": "Dist/Zilla/Tester.pm",
+      "line": 146,
+      "col": 8,
+      "expect": {
+        "all": [
+          "Dist::Zilla::Path"
+        ],
+        "none": []
+      },
+      "status": "gold",
+      "note": "`path(path($x)->absolute)`: Dist::Zilla::Path::path reblesses a Path::Tiny."
+    },
+    {
+      "id": "ti-dzil-path-child",
+      "difficulty": "tricky",
+      "semantic_area": "type-inference",
+      "file": "Dist/Zilla/Tester.pm",
+      "line": 148,
+      "col": 8,
+      "expect": {
+        "all": [
+          "Path::Tiny"
+        ],
+        "none": []
+      },
+      "status": "gold",
+      "note": "`child` is inherited and blesses into Path::Tiny itself, so the result is not the subclass."
+    },
+    {
+      "id": "ti-dbic-compose-namespace",
+      "difficulty": "tricky",
+      "semantic_area": "type-inference",
+      "file": "DBIx/Class/Schema.pm",
+      "line": 1535,
+      "col": 6,
+      "expect": {
+        "all": [
+          "DBIx::Class::Schema"
+        ],
+        "none": []
+      },
+      "status": "gold",
+      "note": "compose_namespace returns the schema."
+    },
+    {
+      "id": "ti-http-date-plain-sub",
+      "difficulty": "tricky",
+      "semantic_area": "type-inference",
+      "file": "HTTP/Date.pm",
+      "line": 33,
+      "col": 8,
+      "expect": {
+        "all": [],
+        "none": [
+          "HTTP::Date"
+        ]
+      },
+      "status": "gold",
+      "note": "`my $str = shift` in a plain function: the first argument is not an object of the package."
+    },
+    {
+      "id": "ti-client-two-class-names",
+      "difficulty": "tricky",
+      "semantic_area": "type-inference",
+      "file": "Mojo/IOLoop/Client.pm",
+      "line": 75,
+      "col": 8,
+      "expect": {
+        "all": [
+          "'IO::Socket::IP'|'IO::Socket::UNIX'"
+        ],
+        "none": []
+      },
+      "status": "gold",
+      "note": "A string keeps its text, so a ternary over two class names is both."
     }
   ]
 }

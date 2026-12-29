@@ -17,7 +17,7 @@ use std::sync::{Arc, OnceLock};
 use dashmap::DashMap;
 
 use crate::model::conventions::perl_module_rel_path;
-use crate::model::file_analysis::{CachedModule, CrossFileLookup, FileAnalysis, FileRole, Piece, SharedImport, StringPattern};
+use crate::model::file_analysis::{Anchor, CachedModule, CrossFileLookup, FileAnalysis, FileRole, LibFolder, PathShape, SharedImport, StringPattern};
 use crate::util::canonical_path::CanonicalPath;
 
 use super::joined_packages::Joins;
@@ -163,78 +163,22 @@ pub(crate) struct LoadRoots {
     pub(crate) search: Arc<Vec<PathBuf>>,
 }
 
-/// Where a load's path starts.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Anchor {
-    /// `/etc/app/config.pl`.
-    Root,
-    /// `./web-lib.pl`, `../web-lib.pl`: this many directories up.
-    Relative { up: usize },
-    /// `"$dir/web-lib.pl"`: a directory the source does not name.
-    Anywhere,
+/// A directory a load looks in.
+enum Base<'a> {
+    At(PathBuf),
+    /// A `use lib` folder spelled in part: each folder it may be. A relative
+    /// one starts from one of the directories beside it.
+    Spelled(PathShape, &'a [PathBuf]),
 }
 
-/// A load's path by component, each as far as the source fixes it. A gap
-/// stays inside its component, except at the front, where it stands for any
-/// directory.
-struct PathShape {
-    anchor: Anchor,
-    parts: Vec<StringPattern>,
-}
-
-impl PathShape {
-    fn of(path: &StringPattern) -> PathShape {
-        let mut shape = PathShape {
-            anchor: match path.pieces().first() {
-                Some(Piece::Gap) => Anchor::Anywhere,
-                Some(Piece::Text(t)) if t.starts_with('/') => Anchor::Root,
-                _ => Anchor::Relative { up: 0 },
-            },
-            parts: Vec::new(),
-        };
-        let mut part = StringPattern::default();
-        for piece in path.pieces() {
-            match piece {
-                Piece::Gap => part.push(Piece::Gap),
-                Piece::Text(text) => {
-                    for (i, word) in text.split('/').enumerate() {
-                        if i > 0 {
-                            shape.close(std::mem::take(&mut part));
-                        }
-                        part.push(Piece::Text(word.to_string()));
-                    }
-                }
-            }
+impl Base<'_> {
+    /// Whether a path that goes `up` directories from here starts in `dir`.
+    fn is_up_from(&self, dir: &Path, up: usize) -> bool {
+        match self {
+            Base::At(base) => base.ancestors().nth(up) == Some(dir),
+            // Which folder is above one that is spelled in part, nobody says.
+            Base::Spelled(shape, from) => up == 0 && shape.names_folder(dir, from),
         }
-        shape.close(part);
-        shape
-    }
-
-    fn close(&mut self, part: StringPattern) {
-        let leads = self.parts.is_empty() && self.anchor == Anchor::Anywhere;
-        match part.complete() {
-            Some("" | ".") => {}
-            Some("..") => {
-                if self.parts.pop().is_none() {
-                    if let Anchor::Relative { up } = &mut self.anchor {
-                        *up += 1;
-                    }
-                }
-            }
-            None if leads && !part.fixes_text() => {}
-            _ => self.parts.push(part),
-        }
-    }
-
-    /// The directory the parts start in, when they are how `path` ends.
-    fn start_in<'p>(&self, path: &'p Path) -> Option<&'p Path> {
-        let mut names = path.components().rev();
-        for part in self.parts.iter().rev() {
-            if !part.may_spell(names.next()?.as_os_str().to_str()?) {
-                return None;
-            }
-        }
-        path.ancestors().nth(self.parts.len())
     }
 }
 
@@ -377,16 +321,24 @@ impl LoadGraph {
         }
         let roots = &self.roots;
         let dir = path.parent().map(Path::to_path_buf);
-        let libs: Vec<PathBuf> =
-            analysis.lib_dirs(roots.workspace.as_deref(), dir.as_deref()).map(|d| lexical(&d)).collect();
-        let libs = libs.iter().chain(roots.search.iter()).chain(&roots.workspace);
+        let from: Vec<PathBuf> = roots.workspace.iter().chain(&dir).cloned().collect();
+        let libs: Vec<Base> = analysis
+            .lib_folders(roots.workspace.as_deref(), dir.as_deref())
+            .map(|folder| match folder {
+                LibFolder::At(d) => Base::At(lexical(&d)),
+                LibFolder::Spelled(path) => Base::Spelled(PathShape::of(path), &from),
+            })
+            .collect();
+        let known: Vec<Base> = roots.search.iter().chain(&roots.workspace).map(|d| Base::At(d.clone())).collect();
+        let own: Option<Base> = dir.clone().map(Base::At);
+        let libs = libs.iter().chain(&known);
         // `do './x.pl'` starts from the working directory, which for a script
         // tree is the script's own; a module starts from `@INC`.
-        let for_paths: Vec<&PathBuf> = dir.iter().chain(libs.clone()).collect();
-        let for_modules: Vec<&PathBuf> = libs.chain(&dir).collect();
+        let for_paths: Vec<&Base> = own.iter().chain(libs.clone()).collect();
+        let for_modules: Vec<&Base> = libs.chain(&own).collect();
 
         let mut out = Loads::default();
-        let mut load = |spelled: &StringPattern, bases: &[&PathBuf], package: Option<&str>| {
+        let mut load = |spelled: &StringPattern, bases: &[&Base], package: Option<&str>| {
             let hit = found.entry(spelled.clone()).or_insert_with(|| {
                 let shape = PathShape::of(spelled);
                 let files = self.ending_in(&shape);
@@ -421,7 +373,7 @@ impl LoadGraph {
     /// Every file whose path ends the way `shape` does.
     fn ending_in(&self, shape: &PathShape) -> Vec<u32> {
         let ends = |f: &u32| shape.start_in(&self.files[*f as usize]).is_some();
-        match shape.parts.last().map(StringPattern::complete) {
+        match shape.last().map(StringPattern::complete) {
             None => Vec::new(),
             Some(Some(name)) => self.by_name.get(name).into_iter().flatten().copied().filter(ends).collect(),
             Some(None) => (0..self.files.len() as u32).filter(ends).collect(),
@@ -432,17 +384,16 @@ impl LoadGraph {
     /// under the first base that has it. When no base has it, the program is
     /// started from a directory nothing here names, and any of them may be
     /// the one.
-    fn from_bases(&self, shape: &PathShape, files: &[u32], bases: &[&PathBuf]) -> Vec<u32> {
-        let under = |dir: &Path| -> Vec<u32> {
-            files.iter().copied().filter(|&f| shape.start_in(&self.files[f as usize]) == Some(dir)).collect()
+    fn from_bases(&self, shape: &PathShape, files: &[u32], bases: &[&Base]) -> Vec<u32> {
+        let starting = |from: &dyn Fn(&Path) -> bool| -> Vec<u32> {
+            files.iter().copied().filter(|&f| shape.start_in(&self.files[f as usize]).is_some_and(from)).collect()
         };
         match shape.anchor {
             Anchor::Anywhere => files.to_vec(),
-            Anchor::Root => under(Path::new("/")),
+            Anchor::Root => starting(&|dir| dir == Path::new("/")),
             Anchor::Relative { up } => bases
                 .iter()
-                .filter_map(|base| base.ancestors().nth(up))
-                .map(under)
+                .map(|base| starting(&|dir| base.is_up_from(dir, up)))
                 .find(|hits| !hits.is_empty())
                 .unwrap_or_else(|| files.to_vec()),
         }

@@ -2,7 +2,8 @@
 //! it gives where a list is read, and what a list of entries measures to
 //! (`docs/adr/sequence-types.md` §Reads).
 
-use super::join::{join, join_all, one_list, ListValues};
+use crate::solver::graph::Pairs;
+use super::join::{join, join_all, one_list, Lengths, ListValues, Texts};
 use super::*;
 use crate::solver::graph::Stride;
 use crate::solver::order::{Subsumption, TypeOrder, Unordered};
@@ -213,6 +214,39 @@ impl<K: Kinds> Value<K> {
         }
     }
 
+    /// Whether this may be a list of a length `lengths` lets through: only a
+    /// list whose values are counted says it is not.
+    pub fn may_have_length(&self, lengths: Lengths) -> bool {
+        match self {
+            Value::Never => false,
+            Value::Union(arms) => arms.iter().any(|a| a.may_have_length(lengths)),
+            Value::Sequence(s) if s.form == ListForm::Values => {
+                lengths.may_admit(s.prefix().len() as u32, !s.is_exact())
+            }
+            _ => true,
+        }
+    }
+
+    /// Whether this, read as a string, may be a text `texts` lets through:
+    /// only a value whose texts are all known says it is not.
+    pub fn may_be_text(&self, texts: &Texts) -> bool {
+        match self {
+            Value::Never => false,
+            Value::Undef => texts.admits(""),
+            Value::Text(said) => texts.admits(said),
+            // Its texts, or the classes the operand's objects are of, which
+            // leave out that it may be `undef`, where the string is `''`. An
+            // invocant's class is a guess until a call names it.
+            t @ Value::RefTagOf { names: Some(named), .. } => match t.spelled_class() {
+                Some(c) => c.receiver_is_open() || c.names_invocant() || texts.admits_a_class() || texts.admits(""),
+                None => named.may_be_text(texts),
+            },
+            Value::Optional(t) | Value::Hopefully(t) => texts.admits("") || t.may_be_text(texts),
+            Value::Union(arms) => arms.iter().any(|a| a.may_be_text(texts)),
+            _ => true,
+        }
+    }
+
     /// What `->[i]` reads off this value (`Seq::element_at`); through a list
     /// that may be absent, a value that may be. `None` for a value that is
     /// no list, or a slot nothing types.
@@ -324,8 +358,8 @@ impl<K: Kinds> Value<K> {
     /// The keys a spread of this value merges into a keyed shape, and the
     /// rest it adds: a keyed shape's own; a list's positions where a list
     /// is a map; elsewhere a list's pairs, keys at its even positions and
-    /// values at its odd ones, by name unknown. `None` for a value that
-    /// says nothing of its keys.
+    /// values at its odd ones, by name where a key says its text. `None`
+    /// for a value that says nothing of its keys.
     pub fn spread_keys(&self, order: &dyn TypeOrder) -> Option<(Vec<(String, Option<v::Held<K>>)>, Option<v::KeyRest<K>>)> {
         match self.without_hope() {
             Value::HashWithKeys { keys, rest, .. } => Some((keys.to_vec(), rest.clone())),
@@ -338,16 +372,17 @@ impl<K: Kinds> Value<K> {
             Value::Sequence(seq) if order.holds(Subsumption::ListIntoMap) => seq.as_keyed(order).spread_keys(order),
             Value::Sequence(seq) => {
                 let slots: Vec<Value<K>> = seq.slots().iter().map(present).collect();
-                let pairs = crate::solver::graph::in_pairs(slots.len(), seq.rest().len());
-                let (keys, values): (Vec<Value<K>>, Vec<Value<K>>) = match pairs {
-                    true => (slots.iter().step_by(2).cloned().collect(), slots.iter().skip(1).step_by(2).cloned().collect()),
-                    false => (slots.clone(), slots),
-                };
+                let said = |at: usize| seq.slots()[at].term().written_text().map(str::to_string);
+                let Pairs { named, keys, values } = Pairs::of(slots.len(), seq.rest().len(), said);
+                let named = named.into_iter().map(|(k, at)| (k, &slots[at]));
                 if keys.is_empty() {
-                    return Some((Vec::new(), None));
+                    return Some((named.map(|(k, t)| (k, Some(v::Held::new(t.clone())))).collect(), None));
                 }
-                let join = |ts: &[Value<K>]| v::Held::new(join_all(ts, order).unwrap_or(Value::Unknown));
-                Some((Vec::new(), Some(v::KeyRest { key: join(&keys), value: join(&values) })))
+                let every = |at: Vec<usize>| join_all(&at.into_iter().map(|i| slots[i].clone()).collect::<Vec<_>>(), order).unwrap_or(Value::Unknown);
+                // A key nothing names may be any of the named ones.
+                let (key, unnamed) = (every(keys), every(values));
+                let named = named.map(|(k, t)| (k, Some(v::Held::new(join(t, &unnamed, order))))).collect();
+                Some((named, Some(v::KeyRest { key: v::Held::new(key), value: v::Held::new(unnamed) })))
             }
             _ => None,
         }

@@ -90,6 +90,10 @@ impl<'p, 'v> Laid<'p, 'v> {
                 f.payload = WitnessPayload::KeyedArm { key: WitnessAttachment::Place(Box::new(key.clone())), arm };
             }
         }
+        for (f, path) in out.iter_mut().zip(arms) {
+            let payload = std::mem::replace(&mut f.payload, WitnessPayload::Reset);
+            f.payload = payload.under(self.plan.view().tested.on(path));
+        }
         out
     }
 

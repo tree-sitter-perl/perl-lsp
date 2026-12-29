@@ -63,12 +63,12 @@ fn a_splat_argument_is_asked_free_of_the_readers_binders() {
 fn an_append_onto_a_loop_head_is_its_closed_form() {
     let fa = build(HEADS);
     for (var, want) in [
-        ("@s", "Sequence<Numeric, Numeric, String…>"),
-        ("@n", "Sequence<Numeric, String…>"),
-        ("@e", "Sequence<Numeric, String…>"),
+        ("@s", "Sequence<Numeric, Numeric, 'a'…>"),
+        ("@n", "Sequence<Numeric, 'a'…>"),
+        ("@e", "Sequence<Numeric, 'a'|'b'…>"),
         // A list grown at its front holds one value at least, and either
         // one may stand first.
-        ("@p", "Sequence<Numeric|String, Numeric|String…>"),
+        ("@p", "Sequence<Numeric|'a', Numeric|'a'…>"),
     ] {
         assert_eq!(last_read(&fa, HEADS, var).as_deref(), Some(want), "{var}");
     }
@@ -91,6 +91,6 @@ fn a_part_a_closure_writes_opens_the_variable_past_it() {
     let fa = build(CALLBACK);
     // The class stands.
     assert_eq!(last_read(&fa, CALLBACK, "$self").as_deref(), Some("Foo"));
-    assert_eq!(last_read(&fa, CALLBACK, "$h").as_deref(), Some("{ n: Hopefully<Numeric|…>, … }"));
+    assert_eq!(last_read(&fa, CALLBACK, "$h").as_deref(), Some("{ n?: Numeric|…, … }"));
     assert_eq!(last_read(&fa, CALLBACK, "$hn").as_deref(), Some("Numeric|…"));
 }

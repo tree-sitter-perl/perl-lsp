@@ -1,5 +1,5 @@
 //! The order-free solver: the value lattice (L1-L8; absence and undef as two
-//! flags on a value, never a wrapper) and the synchronous rounds that compute
+//! flags on a value, never a wrapper) and the rounds that compute
 //! the least fixed point of a system of equations over it. Proved order
 //! independent in Lean (formalisms, `Full.lean`); the answer of a cyclic group
 //! is the same whatever order its cells are evaluated in.
@@ -24,6 +24,7 @@ pub mod graph;
 mod mix;
 #[cfg(test)]
 pub mod ir;
+pub mod object;
 pub mod order;
 pub mod keyed;
 pub mod shared;

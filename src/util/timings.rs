@@ -357,144 +357,49 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// Record the file this thread is currently analyzing, so failure messages
-/// emitted deep inside the build (fold bail, panics caught per-file) can name
-/// their input. Ungated: one PathBuf clone per file is noise next to a parse.
+/// Names the file this thread works on until drop, for failure messages from
+/// deep inside a build, the per-file counters and the slow-file report
+/// (`slow_files`). The file named before comes back on drop, so a scope inside
+/// another (a check that builds a module) hands attribution back.
 ///
-/// Also registers the unit with the stall watchdog, so a file that never
-/// finishes names itself WHILE it is stuck rather than after — a run that
-/// hangs never reaches an after-the-fact report, which is exactly the case
-/// worth reporting.
-/// RAII twin of [`set_current_file`]: names `path` for the enclosed region
-/// and restores the PREVIOUS unit on drop — so a nested analyze (a bulk
-/// indexer's wide per-file region calling a driver that scopes itself)
-/// hands attribution back instead of clearing it. The server's open-doc
-/// builds route through `LanguageDriver::analyze_with_path`, which opens
-/// one of these; before it, only the CLI sweep and the bulk indexers set
-/// the file, and the per-file ghost lane was blind to every server-side
-/// build.
-pub struct CurrentFileScope(Option<(std::path::PathBuf, std::sync::Arc<str>)>);
+/// Every production build takes one, so a file can't be built unnamed. It
+/// names the file for ONE thread, so it is not `Send`: an async handler can't
+/// hold it across an `.await`.
+#[must_use]
+pub struct CurrentFileScope {
+    path: Option<std::path::PathBuf>,
+    before: Option<(std::path::PathBuf, std::sync::Arc<str>)>,
+    pass: Option<super::slow_files::Pass>,
+    one_thread: std::marker::PhantomData<*const ()>,
+}
 
-pub fn current_file_scope(path: Option<&std::path::Path>) -> CurrentFileScope {
-    let prev = CURRENT_FILE.with(|c| c.borrow().clone());
-    set_current_file(path);
-    CurrentFileScope(prev)
+impl CurrentFileScope {
+    /// The file named, `None` for a pathless buffer.
+    pub fn path(&self) -> Option<&std::path::Path> {
+        self.path.as_deref()
+    }
+}
+
+/// `None` for a pathless buffer: nothing to name, and no file is current.
+/// Ungated: a path clone per file is noise next to a parse.
+pub fn current_file_scope(work: super::slow_files::Work, path: Option<&std::path::Path>) -> CurrentFileScope {
+    // What is staged belongs to the file being left.
+    super::ghost_stats::flush_file_stage();
+    let named = path.map(|p| (p.to_path_buf(), std::sync::Arc::from(p.display().to_string())));
+    CurrentFileScope {
+        path: path.map(std::path::Path::to_path_buf),
+        before: CURRENT_FILE.with(|c| std::mem::replace(&mut *c.borrow_mut(), named)),
+        pass: path.and_then(|p| super::slow_files::pass(work, p)),
+        one_thread: std::marker::PhantomData,
+    }
 }
 
 impl Drop for CurrentFileScope {
     fn drop(&mut self) {
-        // Same transition discipline as `set_current_file` — flush the ghost
-        // stage (what's staged belongs to the scope that is ending), then
-        // swap the saved pair back without re-deriving its Arc.
         super::ghost_stats::flush_file_stage();
-        match self.0.take() {
-            Some((p, a)) => {
-                stall_watch_begin(&p.display().to_string());
-                CURRENT_FILE.with(|c| *c.borrow_mut() = Some((p, a)));
-            }
-            None => {
-                stall_watch_end();
-                CURRENT_FILE.with(|c| *c.borrow_mut() = None);
-            }
-        }
+        CURRENT_FILE.with(|c| *c.borrow_mut() = self.before.take());
+        self.pass.take();
     }
-}
-
-pub fn set_current_file(path: Option<&std::path::Path>) {
-    // Flush the ghost lane's per-thread staging BEFORE the file changes —
-    // what is staged belongs to the outgoing file.
-    super::ghost_stats::flush_file_stage();
-    CURRENT_FILE.with(|c| {
-        *c.borrow_mut() = path
-            .map(|p| (p.to_path_buf(), std::sync::Arc::from(p.display().to_string().as_str())));
-    });
-    match path {
-        Some(p) => stall_watch_begin(&p.display().to_string()),
-        None => stall_watch_end(),
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Stall watchdog
-//
-// UNGATED BY DESIGN. Every other probe here hides behind an env var because it
-// costs something when on; this one reports a pathology nobody would choose not
-// to hear about, and its steady-state cost is two mutex touches per file
-// against a parse. A 30-minute file is worth a line on stderr whether or not
-// somebody remembered to set a variable beforehand.
-//
-// Re-warns back off exponentially (30s, 60s, 120s, …) so a genuinely stuck unit
-// produces a handful of lines over an hour rather than hundreds. Printing per
-// occurrence is how a previous probe emitted 3.2M lines and changed the run it
-// was measuring.
-
-struct InFlight {
-    label: String,
-    since: std::time::Instant,
-    next_warn: Duration,
-}
-
-fn in_flight() -> &'static Mutex<std::collections::HashMap<std::thread::ThreadId, InFlight>> {
-    static M: OnceLock<Mutex<std::collections::HashMap<std::thread::ThreadId, InFlight>>> =
-        OnceLock::new();
-    M.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
-}
-
-/// First warning after this long on one unit; doubles thereafter.
-fn stall_threshold() -> Duration {
-    static T: OnceLock<Duration> = OnceLock::new();
-    *T.get_or_init(|| {
-        Instrument::StallWarnSeconds
-            .number()
-            .map(Duration::from_secs)
-            .unwrap_or(Duration::from_secs(30))
-    })
-}
-
-fn stall_watch_begin(label: &str) {
-    ensure_watchdog();
-    if let Ok(mut m) = in_flight().lock() {
-        m.insert(
-            std::thread::current().id(),
-            InFlight {
-                label: label.to_string(),
-                since: std::time::Instant::now(),
-                next_warn: stall_threshold(),
-            },
-        );
-    }
-}
-
-fn stall_watch_end() {
-    if let Ok(mut m) = in_flight().lock() {
-        m.remove(&std::thread::current().id());
-    }
-}
-
-fn ensure_watchdog() {
-    static STARTED: OnceLock<()> = OnceLock::new();
-    STARTED.get_or_init(|| {
-        std::thread::Builder::new()
-            .name("stall-watch".into())
-            .spawn(|| loop {
-                std::thread::sleep(Duration::from_secs(5));
-                let now = std::time::Instant::now();
-                if let Ok(mut m) = in_flight().lock() {
-                    for u in m.values_mut() {
-                        let held = now.duration_since(u.since);
-                        if held >= u.next_warn {
-                            eprintln!(
-                                "[stall] {:.0}s on one unit and still going: {}",
-                                held.as_secs_f64(),
-                                u.label
-                            );
-                            u.next_warn = held * 2;
-                        }
-                    }
-                }
-            })
-            .ok();
-    });
 }
 
 /// The file this thread is analyzing, if the current work unit declared one.

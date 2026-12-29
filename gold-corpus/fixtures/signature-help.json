@@ -107,7 +107,7 @@
       "expect": {
         "all": [
           "create(%args: { ",
-          "parts: Hopefully<ArrayRef[Email::MIME",
+          "parts?: ArrayRef[Email::MIME",
           "active param: 0 (%args: "
         ],
         "none": []
@@ -139,12 +139,13 @@
       "col": 13,
       "expect": {
         "all": [
-          "_check_path($path, $pre)",
-          "active param: 0 ($path)"
+          "_check_path($path: ",
+          "$pre: ",
+          "active param: 0 ($path: "
         ],
         "none": []
       },
-      "status": "xfail"
+      "status": "gold"
     },
     {
       "id": "sig-typetiny-new-dynamic-args",
@@ -155,12 +156,13 @@
       "col": 27,
       "expect": {
         "all": [
-          "new()",
-          "active param: 0 ()"
+          "new(%params: { ",
+          "constraint?: ",
+          "active param: 0 (%params: "
         ],
         "none": []
       },
-      "status": "provisional"
+      "status": "gold"
     },
     {
       "id": "sig-typetiny-check-shift-style",

@@ -135,7 +135,11 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
     // declares. Its name token stays the member reference it is.
     let through = mine(Capture::Def { kind, part: DefPart::Receiver }).map(|r| r.text.to_string());
     if let (None, Some(n)) = (&through, name_ix) {
-        st.minted[n].declares = true;
+        let variable = kind.sym_kind() == crate::model::file_analysis::SymKind::Variable;
+        for i in ad.within(&ad.events()[n]) {
+            st.minted[i].declares = true;
+            st.minted[i].names_variable |= variable;
+        }
     }
     let qualifier = mine(Capture::Qualifier);
     let scope = st.def_scope(kind);

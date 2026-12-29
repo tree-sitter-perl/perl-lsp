@@ -42,7 +42,7 @@ impl<'a> Builder<'a> {
                     node_to_span(kw),
                     name.to_string(),
                     AccessKind::Read,
-                    Some(RefBinding::Function { package: "CORE".to_string() }),
+                    self.sub_in_place_of_unary(node).is_none().then(|| RefBinding::Function { package: crate::model::conventions::PERL_CORE.to_string() }),
                 );
             }
         }
@@ -342,40 +342,6 @@ impl<'a> Builder<'a> {
                     }
                 }
 
-                // `__PACKAGE__->source_name('X')` overrides this result
-                // class's DBIC source moniker (default = class basename).
-                // Class-level call only; the string arg is the moniker.
-                if name == "source_name" {
-                    let pkg_receiver =
-                        node.field(Field::Invocant).is_some_and(|inv| self.names_current_package(inv));
-                    if pkg_receiver {
-                        if let Some(args) = node.field(Field::Arguments) {
-                            if let Some(sn) = self.first_string_literal_arg(args) {
-                                self.dbic_source_name = Some(sn);
-                            }
-                        }
-                    }
-                }
-
-                // `recv->resultset('Foo')` is closed under syntax: push the
-                // `Parametric` type at the call's `Expression(refidx)`, and
-                // mark the ref so `emit_method_call_return_edges` skips its
-                // standard `Edge(Member)` — that edge would resolve to
-                // plain `resultset` and mask the row-class arg.
-                if let Some(payload) = self.extract_resultset_parametric(node) {
-                    self.parametric_emitted_refs.insert(idx);
-                    let r_span = self.refs[idx].span;
-                    self.push_witness(crate::model::witnesses::Witness {
-                        attachment: crate::model::witnesses::WitnessAttachment::Expression(
-                            crate::model::witnesses::RefIdx(idx as u32),
-                        ),
-                        source: crate::model::witnesses::WitnessSource::Builder(
-                            "parametric_resultset".into(),
-                        ),
-                        payload,
-                        span: r_span,
-                    });
-                }
             }
         }
 
@@ -776,138 +742,6 @@ impl<'a> Builder<'a> {
         None
     }
 
-    /// `recv->resultset('Foo')` → `Parametric(ResultSet { base,
-    /// row })`, the row a `RowSource::Class` when `Foo` is a package
-    /// name and a `RowSource::Moniker` otherwise. `base` is discovered via the
-    /// `<NS>::Result::<X>` ↔ `<NS>::ResultSet::<X>` convention if
-    /// that class exists in this file; otherwise falls back to
-    /// `DBIx::Class::ResultSet` (the universal DBIC default that
-    /// runtime DBIC creates dynamically when no custom resultset
-    /// class is defined). The fallback hardcode is core-resident
-    /// for now — the DBIC plugin (queued, see
-    /// `docs/prompt-dbic-as-plugin.md`) will own it once the port
-    /// lands.
-    ///
-    /// First arg must be a string literal — a non-literal
-    /// (variable, computed) means the row class is dynamic and
-    /// we don't claim.
-    pub(super) fn extract_resultset_parametric(&mut self, node: Node<'a>) -> Option<crate::model::witnesses::WitnessPayload> {
-        use crate::model::witnesses::{ReturnExpr, StatedType, WitnessPayload};
-        if !node.is(Kind::MethodCallExpression) {
-            return None;
-        }
-        let method = node.field(Field::Method)?;
-        let mtext = method.utf8_text(self.source).ok()?;
-        // `recv->resultset('Foo')` — row class from the string arg.
-        if mtext == "resultset" {
-            let args = node.field(Field::Arguments)?;
-            let row_name = self.first_string_or_constfold_arg(args)?;
-            let base = self
-                .discover_resultset_class(&row_name)
-                .unwrap_or_else(|| "DBIx::Class::ResultSet".to_string());
-            let names_class = crate::model::conventions::split_qualified(
-                &row_name,
-                &crate::model::conventions::PERL_SPELLINGS,
-            )
-            .0
-            .is_some()
-                || self.symbols.types_named(&row_name).next().is_some();
-            if names_class {
-                return Some(StatedType::result_set(base, row_name).into());
-            }
-            // A moniker is scoped to the schema the receiver is, which
-            // another file may type: read at query time.
-            let invocant = node.field(Field::Invocant)?;
-            self.emit_expr_witness(invocant);
-            return Some(WitnessPayload::ReturnExpr(ReturnExpr::Operator(crate::model::witnesses::ParametricOp::MonikerRows {
-                base,
-                moniker: row_name,
-                schema: Box::new(ReturnExpr::Of(crate::model::witnesses::WitnessAttachment::Expr(node_to_span(invocant)))),
-            })));
-        }
-        None
-    }
-
-    /// Like `first_string_literal_arg` but additionally const-folds
-    /// a scalar arg (`$sner` where `my $sner = 'Foo'` exists in
-    /// scope). Used by `extract_resultset_parametric` so
-    /// `$schema->resultset($sner)` types the same as
-    /// `$schema->resultset('Foo')` when `$sner` is a known
-    /// compile-time constant. Multi-value const-folding (a scalar
-    /// that resolves to multiple strings) bails — Parametric's
-    /// `row` is a single class, not a sum type yet.
-    pub(super) fn first_string_or_constfold_arg(&self, args: Node<'a>) -> Option<String> {
-        if let Some(s) = self.first_string_literal_arg(args) {
-            return Some(s);
-        }
-        // Try the first arg as a `scalar` node with const-foldable
-        // value. Same one-level unwrap rule as the literal helper.
-        let arg_node = match (crate::cst::literal_shape(args), args.kind_of()) {
-            (None, Kind::Scalar) => Some(args),
-            (Some(LiteralShape::List), _) => crate::cst::nth_element(args, 0),
-            _ => None,
-        }?;
-        if !arg_node.is(Kind::Scalar) {
-            return None;
-        }
-        let var_text = arg_node.utf8_text(self.source).ok()?;
-        let folded = self.resolve_constant_strings(var_text, arg_node)?;
-        // Single-value fold only — multi-value (loop variable that
-        // takes several strings) doesn't have a single row class to
-        // emit. Future sum-types work could lift this.
-        if folded.len() == 1 {
-            folded.into_iter().next().map(String::from)
-        } else {
-            None
-        }
-    }
-
-    /// Discover the resultset class for a given row class via the
-    /// `<NS>::Result::<X>` ↔ `<NS>::ResultSet::<X>` convention.
-    /// Returns `Some(class)` only when the discovered class is
-    /// declared in the file's symbols (`SymKind::Package` or
-    /// `SymKind::Class`). Cross-file discovery (looking up
-    /// `<NS>::ResultSet::<X>` in `module_index`) is queued with
-    /// the DBIC plugin port — most projects keep the row class
-    /// and resultset class in sibling files of the same dist,
-    /// so this in-file discovery covers the common case until
-    /// the plugin lands.
-    pub(super) fn discover_resultset_class(&self, row_class: &str) -> Option<String> {
-        if !row_class.contains("::Result::") {
-            return None;
-        }
-        let candidate = row_class.replacen("::Result::", "::ResultSet::", 1);
-        let exists = self.symbols.types_named(&candidate).next().is_some();
-        if exists { Some(candidate) } else { None }
-    }
-
-    /// First named child of a call-arg node that's a string literal,
-    /// returning its content. Returns None for non-literal first
-    /// args (variables, computed expressions). Shared between the
-    /// resultset emission and any future parametric-by-literal
-    /// emission rule.
-    pub(super) fn first_string_literal_arg(&self, args: Node<'a>) -> Option<String> {
-        // Single-arg method calls land here with `args` itself a
-        // `string_literal` node (no surrounding paren / list
-        // expression). Multi-arg calls wrap in
-        // `list_expression`/`parenthesized_expression`. Handle the
-        // bare-string case first, then recurse into wrappers.
-        match crate::cst::literal_shape(args) {
-            Some(LiteralShape::Str) => {
-                return crate::cst::string_content_text(args, self.source).map(String::from);
-            }
-            Some(LiteralShape::List) => {
-                let child = crate::cst::nth_element(args, 0)?;
-                return match crate::cst::literal_shape(child) {
-                    Some(LiteralShape::Str) => crate::cst::string_content_text(child, self.source).map(String::from),
-                    Some(LiteralShape::List) => self.first_string_literal_arg(child),
-                    _ => None,
-                };
-            }
-            _ => {}
-        }
-        None
-    }
 }
 
 /// An indirect-object site's reading, when it may be a method call.

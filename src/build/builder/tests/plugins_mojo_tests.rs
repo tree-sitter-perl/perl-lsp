@@ -537,7 +537,7 @@ $app->helper('thing.there' => sub { my ($c, $arg_b) = @_; });
     // Its return_type is the shared proxy class.
     match fa.symbol_return_type_stated(thing_syms[0].id, None) {
         Some(InferredType::ClassName(n)) => {
-            assert_eq!(n, "Mojolicious::Controller::_Helper::thing");
+            assert_eq!(n.class, "Mojolicious::Controller::_Helper::thing");
         }
         _ => panic!("thing's return type should be the shared proxy class"),
     }
@@ -617,12 +617,12 @@ $app->helper('admin.users.purge' => sub { my ($c, $force) = @_; });
     if let Some(InferredType::ClassName(n)) =
         fa.symbol_return_type_stated(admin.id, None)
     {
-        assert_eq!(n, "Mojolicious::Controller::_Helper::admin");
+        assert_eq!(n.class, "Mojolicious::Controller::_Helper::admin");
     }
     if let Some(InferredType::ClassName(n)) =
         fa.symbol_return_type_stated(users.id, None)
     {
-        assert_eq!(n, "Mojolicious::Controller::_Helper::admin::users");
+        assert_eq!(n.class, "Mojolicious::Controller::_Helper::admin::users");
     }
     // Leaf carries the helper's actual params.
     if let SymbolDetail::Sub { params, .. } = &purge.detail {
@@ -1243,7 +1243,7 @@ my $x = app;
         .inferred_type_via_bag("$x", tree_sitter::Point::new(4, 0))
         .expect("$x must carry a type sourced from `app`'s return type");
     assert!(
-        matches!(ty, InferredType::ClassName(ref c) if c == "Mojolicious"),
+        matches!(ty, InferredType::ClassName(ref c) if c.class == "Mojolicious"),
         "`$$x = app` must type as Mojolicious — bareword `app` resolves to the \
              plugin's typed Sub. got: {:?}",
         ty,
@@ -1579,7 +1579,7 @@ $app->helper(model => sub { my ($c) = @_; return MyApp::Model->new; });
         let rt = fa.find_method_return_type(class, "model", None, None);
         assert_eq!(
             rt,
-            Some(crate::model::file_analysis::InferredType::ClassName("MyApp::Model".into())),
+            Some(crate::model::file_analysis::InferredType::ClassName(ObjectOf::exactly("MyApp::Model"))),
             "`{class}->model` must return MyApp::Model via the app's rail; got {rt:?}",
         );
     }
@@ -2207,7 +2207,7 @@ $minion->add_task(send_email => sub {
         .inferred_type_via_bag("$job", tree_sitter::Point::new(7, 8))
         .expect("$job must carry a type inside add_task callback");
     assert!(
-        matches!(&ty, InferredType::ClassName(c) if c == "Minion::Job"),
+        matches!(&ty, InferredType::ClassName(c) if c.class == "Minion::Job"),
         "type should be plugin-declared ClassName(Minion::Job), got {:?}",
         ty,
     );
@@ -2348,7 +2348,7 @@ fn mojo_base_default_builder_by_reference_or_variable() {
     let src = "package Foo;\nuse Mojo::Base -base;\nsub build_n { 42 }\nmy $mk = sub { 'text' };\nhas n => \\&build_n;\nhas s => $mk;\n1;\n";
     let fa = build_fa(src);
     assert_eq!(fa.sub_return_type_at_arity("n", Some(0)), Some(InferredType::Open(Box::new(InferredType::Numeric))));
-    assert_eq!(fa.sub_return_type_at_arity("s", Some(0)), Some(InferredType::Open(Box::new(InferredType::String))));
+    assert_eq!(fa.sub_return_type_at_arity("s", Some(0)), Some(InferredType::Open(Box::new(InferredType::text("text")))));
 }
 
 // ---- callback contracts: a callable that reaches a slot, however it got there ----

@@ -28,7 +28,14 @@
   <div id="editor"></div>
   <aside>
     <div id="results" aria-live="polite"></div>
-    <div id="scenes"></div>
+    <section id="scene-panel">
+      <div id="scene-find">
+        <h2><label for="scene-search">Find a scene</label></h2>
+        <input id="scene-search" type="search" placeholder="undef" autocomplete="off" spellcheck="false">
+      </div>
+      <div id="scenes"></div>
+      <p id="no-scenes" role="status"></p>
+    </section>
   </aside>
 </main>
 <dialog id="report" aria-labelledby="report-title">

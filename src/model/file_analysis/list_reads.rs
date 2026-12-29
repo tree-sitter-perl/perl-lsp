@@ -183,8 +183,8 @@ impl InferredType {
             T::Sequence(seq) if seq.form == ListForm::Ref => meet(needs.rep == RefRep::Array),
             // A container by value is no scalar a use could hold.
             T::HashWithKeys { form: ListForm::Values, .. } | T::Sequence(_) => self.clone(),
-            T::ClassName(_) | T::FirstParam { .. } | T::Parametric(_) | T::TypeConstraintOf(_) => meet(needs.objects),
-            T::String | T::Numeric | T::Bool | T::RefTagOf { .. } => meet(needs.strings),
+            T::ClassName(_) | T::Object { .. } | T::FirstParam { .. } | T::Parametric(_) | T::TypeConstraintOf(_) => meet(needs.objects),
+            T::String | T::Numeric | T::Bool | T::RefTagOf { .. } | T::Text(_) => meet(needs.strings),
             // A compiled pattern is a blessed scalar: no container is in it.
             T::Regexp => T::Never,
             T::Never => T::Never,
@@ -227,9 +227,9 @@ impl InferredType {
             T::Sequence(seq) if seq.form == ListForm::Ref => drop_if(test.array),
             T::CodeRef { .. } => drop_if(test.code),
             // A class type is its objects and its name alike.
-            T::ClassName(_) | T::FirstParam { .. } | T::Parametric(_) | T::TypeConstraintOf(_) | T::Regexp => self.clone(),
+            T::ClassName(_) | T::Object { .. } | T::FirstParam { .. } | T::Parametric(_) | T::TypeConstraintOf(_) | T::Regexp => self.clone(),
             T::Pending { .. } => held(self),
-            T::Unknown | T::Undef | T::Never | T::String | T::Numeric | T::Bool | T::RefTagOf { .. } => self.clone(),
+            T::Unknown | T::Undef | T::Never | T::String | T::Numeric | T::Bool | T::RefTagOf { .. } | T::Text(_) => self.clone(),
             // A container by value is no reference; the rest say nothing
             // yet of their arms.
             T::HashWithKeys { form: ListForm::Values, .. } | T::Sequence(_) => self.clone(),
@@ -242,14 +242,14 @@ impl InferredType {
     fn referring_by(&self, order: &dyn TypeOrder, held: &mut dyn FnMut(&InferredType) -> InferredType) -> InferredType {
         use InferredType as T;
         match self {
-            T::Undef | T::String | T::Numeric | T::Bool | T::RefTagOf { .. } => T::Never,
+            T::Undef | T::String | T::Numeric | T::Bool | T::RefTagOf { .. } | T::Text(_) => T::Never,
             T::Open(known) => join(&known.referring_by(order, held), &T::Unknown, order),
             T::Hopefully(inner) | T::Optional(inner) => inner.referring_by(order, held),
             T::Union(arms) => arms.iter().fold(T::Never, |acc, a| join(&acc, &a.referring_by(order, held), order)),
             T::Pending { .. } => held(self),
             T::Unknown | T::Never => self.clone(),
             T::HashRef | T::ArrayRef | T::CodeRef { .. } | T::HashWithKeys { .. } | T::Sequence(_) => self.clone(),
-            T::ClassName(_) | T::FirstParam { .. } | T::Parametric(_) | T::TypeConstraintOf(_) | T::Regexp => self.clone(),
+            T::ClassName(_) | T::Object { .. } | T::FirstParam { .. } | T::Parametric(_) | T::TypeConstraintOf(_) | T::Regexp => self.clone(),
             T::Rec(_) | T::RecVar(_) | T::Lazy(_) | T::Branded { .. } => self.clone(),
         }
     }

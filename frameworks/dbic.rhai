@@ -61,7 +61,56 @@ fn patterns() {
                 #{ src: "$rs->search({ x => 1 });", matches: 0 },
             ],
         },
+        // A result class is a source of its schema, under its last name or
+        // the one `source_name` gives it.
+        #{
+            name: "source",
+            query: `
+(method_call_expression
+  invocant: (_) @recv
+  method: (_) @verb
+  (#any-of? @verb "table" "add_columns" "add_column" "source_name")
+  arguments: (_) @args
+) @call
+`,
+            projections: #{ recv: ["is_package_receiver"], args: ["list"] },
+            expect: [
+                #{ src: "__PACKAGE__->table('artist');", matches: 1 },
+                #{ src: "__PACKAGE__->source_name('Painter');", matches: 1 },
+                #{ src: "__PACKAGE__->has_many(cds => 'CD');", matches: 0 },
+            ],
+        },
+        // `load_namespaces` pairs `NS::ResultSet::Artist` with
+        // `NS::Result::Artist`.
+        #{
+            name: "resultset_class",
+            query: `(package_statement name: (_) @name (#match? @name "::ResultSet::"))`,
+            triggers: [ #{ ClassIsa: "DBIx::Class::ResultSet" } ],
+            expect: [
+                #{ src: "package My::Schema::ResultSet::Artist;", matches: 1 },
+                #{ src: "package My::Schema::Result::Artist;", matches: 0 },
+            ],
+        },
+        #{
+            name: "schema",
+            query: `
+(method_call_expression
+  invocant: (_) @recv
+  method: (_) @verb
+  (#any-of? @verb "load_namespaces" "load_classes")
+) @call
+`,
+            triggers: [ #{ ClassIsa: "DBIx::Class::Schema" } ],
+            projections: #{ recv: ["is_package_receiver"] },
+            expect: [ #{ src: "__PACKAGE__->load_namespaces;", matches: 1 } ],
+        },
     ]
+}
+
+// A resultset is there for its rows: one is shown as `ResultSet<Artist>`, and
+// the columns its verbs name are an artist's.
+fn containers() {
+    [ #{ class: "DBIx::Class::ResultSet", holds: "row" } ]
 }
 
 // Resultset/row verbs whose FIRST hashref arg is keyed by COLUMN names — the
@@ -98,132 +147,82 @@ fn meta_methods() {
      "might_have", "many_to_many", "load_components", "load_own_components"]
 }
 
-// What the resultset's verbs return, by the demand the caller puts on them.
-// Keyed by the class, so a call reaches them through its receiver's class and
-// its MRO (a custom resultset inherits them; one that redefines `search`
-// answers for itself). In list demand `search` / `all` / `populate` yield the
-// rows; in scalar demand `search` is a same-row resultset, `all` the row count
-// and `populate` an arrayref of the rows it created. The one-row verbs answer
-// a row of the receiver's class and `page` / `slice` a resultset like it.
-// A row's own writes (`insert`, `update`, `delete`, `copy`, ...) answer a row
-// of its class. `related_resultset` and `search_related` are not declared:
-// their answer depends on which relationship the argument names.
-// Declared, these answers are what a reader gets without the resultset's own
-// body being solved.
-fn overrides() {
-    let rs = "DBIx::Class::ResultSet";
-    let row_class = "DBIx::Class::Row";
-    let row = #{ Operator: #{ RowOf: "Receiver" } };
-    let rows = #{ Operator: #{ ListOf: row } };
+// The names `resultset` picks from. A schema looks among its own classes
+// first, a resultset class of a name ahead of the plain one, then among every
+// schema's: result classes live in another file than their schema, and only
+// their names say which one it is.
+fn rails() {
     [
-        #{ target: #{ Method: #{ class: rs, name: "search" } },
-           return_type: #{ ByDemand: #{ list: rows, scalar: "Receiver" } },
-           reason: "search yields its rows in list context, a same-row resultset in scalar" },
-        #{ target: #{ Method: #{ class: rs, name: "search_rs" } },
-           returns: "$_[0]",
-           reason: "search_rs is a same-row resultset in any context" },
-        #{ target: #{ Method: #{ class: rs, name: "all" } },
-           return_type: #{ ByDemand: #{ list: rows, scalar: #{ Concrete: "Numeric" } } },
-           reason: "all yields its rows in list context, their count in scalar" },
-        #{ target: #{ Method: #{ class: rs, name: "populate" } },
-           return_type: #{ ByDemand: #{ list: rows, scalar: #{ Concrete: "ArrayRef" } } },
-           reason: "populate yields the created rows in list context, an arrayref of them in scalar" },
-        #{ target: #{ Method: #{ class: rs, name: "find" } },
-           return_type: row,
-           reason: "find is one row of the resultset" },
-        #{ target: #{ Method: #{ class: rs, name: "first" } },
-           return_type: row,
-           reason: "first is the resultset's first row" },
-        #{ target: #{ Method: #{ class: rs, name: "single" } },
-           return_type: row,
-           reason: "single is the one row the condition matches" },
-        #{ target: #{ Method: #{ class: rs, name: "next" } },
-           return_type: row,
-           reason: "next is the resultset's next row" },
-        #{ target: #{ Method: #{ class: rs, name: "create" } },
-           return_type: row,
-           reason: "create is the row it inserted" },
-        #{ target: #{ Method: #{ class: rs, name: "count" } },
-           returns: "0",
-           reason: "count is a number" },
-        #{ target: #{ Method: #{ class: rs, name: "page" } },
-           returns: "$_[0]",
-           reason: "page is a same-row resultset" },
-        #{ target: #{ Method: #{ class: rs, name: "slice" } },
-           returns: "$_[0]",
-           reason: "slice is a same-row resultset" },
-        #{ target: #{ Method: #{ class: rs, name: "search_literal" } },
-           return_type: #{ ByDemand: #{ list: rows, scalar: "Receiver" } },
-           reason: "search_literal is search over a literal condition" },
-        #{ target: #{ Method: #{ class: rs, name: "search_like" } },
-           return_type: #{ ByDemand: #{ list: rows, scalar: "Receiver" } },
-           reason: "search_like is search over a like condition" },
-        #{ target: #{ Method: #{ class: rs, name: "as_subselect_rs" } },
-           returns: "$_[0]",
-           reason: "as_subselect_rs is a same-row resultset over this one as a subquery" },
-        #{ target: #{ Method: #{ class: rs, name: "reset" } },
-           returns: "$_[0]",
-           reason: "reset rewinds the resultset and returns it" },
-        #{ target: #{ Method: #{ class: rs, name: "new_result" } },
-           return_type: row,
-           reason: "new_result is a new row of the resultset" },
-        #{ target: #{ Method: #{ class: rs, name: "find_or_new" } },
-           return_type: row,
-           reason: "find_or_new is the row it found or a new one" },
-        #{ target: #{ Method: #{ class: rs, name: "find_or_create" } },
-           return_type: row,
-           reason: "find_or_create is the row it found or inserted" },
-        #{ target: #{ Method: #{ class: rs, name: "update_or_create" } },
-           return_type: row,
-           reason: "update_or_create is the row it updated or inserted" },
-        #{ target: #{ Method: #{ class: rs, name: "update_or_new" } },
-           return_type: row,
-           reason: "update_or_new is the row it updated or a new one" },
-        #{ target: #{ Method: #{ class: rs, name: "get_column" } },
-           returns: "DBIx::Class::ResultSetColumn->new",
-           reason: "get_column is a column of the resultset" },
-        #{ target: #{ Method: #{ class: rs, name: "count_rs" } },
-           returns: "DBIx::Class::ResultSetColumn->new",
-           reason: "count_rs is the count column of a counting resultset" },
-        #{ target: #{ Method: #{ class: rs, name: "pager" } },
-           returns: "DBIx::Class::ResultSet::Pager->new",
-           reason: "pager is the paged resultset's pager" },
-        #{ target: #{ Method: #{ class: rs, name: "update_all" } },
-           returns: "0",
-           reason: "update_all answers 1 once every row is done" },
-        #{ target: #{ Method: #{ class: rs, name: "delete_all" } },
-           returns: "0",
-           reason: "delete_all answers 1 once every row is done" },
-        #{ target: #{ Method: #{ class: row_class, name: "insert" } },
-           returns: "$_[0]",
-           reason: "insert is the row, now stored" },
-        #{ target: #{ Method: #{ class: row_class, name: "update" } },
-           returns: "$_[0]",
-           reason: "update is the row, now updated" },
-        #{ target: #{ Method: #{ class: row_class, name: "delete" } },
-           returns: "$_[0]",
-           reason: "delete is the row, now deleted" },
-        #{ target: #{ Method: #{ class: row_class, name: "set_columns" } },
-           returns: "$_[0]",
-           reason: "set_columns is the row it set" },
-        #{ target: #{ Method: #{ class: row_class, name: "insert_or_update" } },
-           returns: "$_[0]",
-           reason: "insert_or_update is the row after insert or update" },
-        #{ target: #{ Method: #{ class: row_class, name: "update_or_insert" } },
-           returns: "$_[0]",
-           reason: "update_or_insert is the row after update or insert" },
-        #{ target: #{ Method: #{ class: row_class, name: "copy" } },
-           returns: "$_[0]",
-           reason: "copy is a new row of the same class" },
+        #{ name: "dbic-resultsets", reached_from: ["DBIx::Class::Sources"] },
+        #{ name: "dbic-sources", reached_from: ["DBIx::Class::Sources"] },
     ]
 }
 
-fn is_resultset_rel(verb) {
-    verb == "has_many" || verb == "many_to_many"
+// What DBIC's methods return. A resultset holds one of its rows, `row`, and
+// that is what its verbs give back; `_of` is ours, and makes one. A `Method`
+// here is reached through the receiver's class and its MRO: a custom
+// resultset inherits them, and one that redefines `search` answers for
+// itself. Declared, these answers are what a reader gets without the
+// resultset's own body being solved.
+fn overrides() {
+    let schema = "DBIx::Class::Schema";
+    let rs = "DBIx::Class::ResultSet";
+    let column = "DBIx::Class::ResultSetColumn->new";
+    let row = "$_[0]->{row}";
+    let rows = "map { $_[0]->{row} } $_[0]->_ids";
+    let same = "$_[0]";
+    let out = [
+        returns(schema, "resultset", "my ($self, $name) = @_; return $self->_sources->$name",
+                "resultset is the resultset of the source it names"),
+        returns(schema, "_sources", "'DBIx::Class::Sources'",
+                "a schema nothing names picks from every schema's sources"),
+        returns(rs, "_of", "my ($class, $row) = @_; return bless { row => $row }, $class",
+                "a resultset of those rows"),
+        returns(rs, "all", "return wantarray ? " + rows + " : 0",
+                "all yields its rows in list context, their count in scalar"),
+        returns(rs, "populate", "return wantarray ? " + rows + " : [" + rows + "]",
+                "populate yields the created rows in list context, an arrayref of them in scalar"),
+        returns(rs, "get_column", column, "get_column is a column of the resultset"),
+        returns(rs, "count_rs", column, "count_rs is the count column of a counting resultset"),
+        returns(rs, "pager", "DBIx::Class::ResultSet::Pager->new", "pager is the paged resultset's pager"),
+        returns(rs, "search_related", "my ($self, $rel) = @_; return $self->{row}->$rel",
+                "search_related is the resultset of the relationship it names"),
+        returns("DBIx::Class::Row", "related_resultset", "my ($self, $rel) = @_; return $self->$rel",
+                "related_resultset is the resultset of the relationship it names"),
+    ];
+    for class in [rs, "DBIx::Class::Row"] {
+        out += returns(class, "result_source", "DBIx::Class::ResultSource::Table->new",
+                       "result_source is the source the rows come from");
+    }
+    for verb in ["connect", "connection", "clone"] {
+        out += returns(schema, verb, "bless {}, ref($_[0]) || $_[0]", verb + " is a schema of the class it is called on");
+    }
+    for verb in ["search", "search_literal", "search_like"] {
+        out += returns(rs, verb, "return wantarray ? " + rows + " : $_[0]",
+                       verb + " yields its rows in list context, a resultset of the same rows in scalar");
+    }
+    for verb in ["search_rs", "page", "slice", "as_subselect_rs", "reset"] {
+        out += returns(rs, verb, same, verb + " is a resultset of the same rows");
+    }
+    for verb in ["find", "first", "single", "next", "create", "new_result", "find_or_new",
+                 "find_or_create", "update_or_create", "update_or_new"] {
+        out += returns(rs, verb, row, verb + " is one row of the resultset");
+    }
+    for verb in ["count", "update_all", "delete_all"] {
+        out += returns(rs, verb, "0", verb + " is a number");
+    }
+    for verb in ["insert", "update", "delete", "set_columns", "insert_or_update", "update_or_insert", "copy"] {
+        out += returns("DBIx::Class::Row", verb, same, verb + " is a row of the same class");
+    }
+    out
 }
 
-fn is_row_rel(verb) {
-    verb == "belongs_to" || verb == "has_one" || verb == "might_have"
+fn returns(class, name, code, reason) {
+    #{ target: #{ Method: #{ class: class, name: name } }, returns: code, reason: reason }
+}
+
+fn is_relationship(verb) {
+    verb == "has_many" || verb == "many_to_many" || verb == "belongs_to" || verb == "has_one" || verb == "might_have"
 }
 
 // A column accessor: a get/set Method plus a `Bridged` HashKeyDef (resolves the
@@ -280,8 +279,122 @@ fn relationship_method(name, span, ret) {
     }
 }
 
+// Where the sources of the schema `ns` are looked up, in this order: its
+// resultset classes, its result classes, both again for the namespaces nested
+// in its own (`load_namespaces(result_namespace => 'Auth::Result')` has them),
+// then the rails.
+fn sources_of(ns) {
+    ["", "::Plain", "::Nested", "::Nested::Plain"].map(|place| "DBIx::Class::Sources::" + ns + place)
+}
+
+fn last_name(class) {
+    let parts = class.split("::");
+    parts[parts.len() - 1]
+}
+
+// The schema a class is of, by where its name puts it: `NS::Result::X` and
+// `NS::ResultSet::X` as `load_namespaces` has it, `NS::X` as `load_classes`.
+fn schema_of(class) {
+    for part in ["::Result::", "::ResultSet::"] {
+        let at = class.index_of(part);
+        if at >= 0 { return class.sub_string(0, at); }
+    }
+    around(class)
+}
+
+// `Big::Main` of `Big::Main::Auth`; nothing of `Big`.
+fn around(ns) {
+    let at = ns.len() - last_name(ns).len() - 2;
+    if at > 0 { ns.sub_string(0, at) } else { () }
+}
+
+// The name a schema files the result or resultset class `class` under: what
+// follows its namespace, `Foo::Bar` for `NS::Result::Foo::Bar`.
+fn source_name(class) {
+    let ns = schema_of(class);
+    if ns == () { return class; }
+    for part in ["::Result::", "::ResultSet::"] {
+        if class.index_of(part) == ns.len() { return class.sub_string(ns.len() + part.len()); }
+    }
+    class.sub_string(ns.len() + 2)
+}
+
+fn package_named(name, at) {
+    #{ Symbol: #{ name: name, kind: "Package", span: at, selection_span: at, detail: "None", hide_in_outline: true } }
+}
+
+fn method_on(owner, name, at, code) {
+    #{
+        Method: #{
+            name: name,
+            owner: owner,
+            span: at,
+            selection_span: at,
+            params: [],
+            is_method: true,
+            return_type: code,
+            hide_in_outline: true,
+        }
+    }
+}
+
+// The method a call by the name `name` runs when the name is qualified
+// (`$sources->$name` with `Foo::Bar`): perl runs the sub of that name.
+fn sub_named(name, at, code) {
+    let place = name.sub_string(0, name.len() - last_name(name).len() - 2);
+    method_on(#{ Class: place }, last_name(name), at, code)
+}
+
+// `code` is the resultset named `name`, on a rail and for its own schema.
+fn source(name, at, class, code, rail) {
+    if name.contains("::") { return [ sub_named(name, at, code) ]; }
+    let out = [ method_on(#{ Rail: rail }, name, at, code) ];
+    let ns = schema_of(class);
+    let place = if rail == "dbic-resultsets" { 0 } else { 1 };
+    while ns != () {
+        out += method_on(#{ Class: sources_of(ns)[place] }, name, at, code);
+        // Any namespace around it may be the schema's.
+        ns = around(ns);
+        if place < 2 { place += 2; }
+    }
+    out
+}
+
 fn on_match(pattern, m) {
     let out = [];
+    let class = m["package"];
+    let at = if m.package_span != () { m.package_span } else { m.span };
+
+    if pattern == "resultset_class" {
+        let row = class;
+        row.replace("::ResultSet::", "::Result::");
+        return source(source_name(class), at, class, class + "->_of(bless {}, '" + row + "')", "dbic-resultsets");
+    }
+    if pattern == "schema" {
+        if m.captures.recv.is_package_receiver != true { return out; }
+        let places = sources_of(class);
+        let out = [ method_on(#{ Class: class }, "_sources", at, "'" + places[0] + "'") ];
+        for i in 0..places.len() {
+            let next = if i + 1 < places.len() { places[i + 1] } else { "DBIx::Class::Sources" };
+            out += package_named(places[i], at);
+            out += #{ PackageParent: #{ "package": places[i], parent: next } };
+        }
+        return out;
+    }
+    if pattern == "source" {
+        if m.captures.recv.is_package_receiver != true { return out; }
+        let code = "DBIx::Class::ResultSet->_of(bless {}, '" + class + "')";
+        if m.captures.verb.text != "source_name" {
+            let out = source(source_name(class), at, class, code, "dbic-sources");
+            // `resultset` takes the result class's own name too.
+            if class.contains("::") { out += sub_named(class, at, code); }
+            return out;
+        }
+        let named = m.captures.args.list;
+        if named == () || named.len() < 1 { return out; }
+        return source(named[0][0], at, class, code, "dbic-sources");
+    }
+
     let verb = m.captures.verb.text;
 
     // Class-level declaration only: `__PACKAGE__->add_columns(...)`, never a
@@ -303,19 +416,25 @@ fn on_match(pattern, m) {
         return out;
     }
 
-    if is_resultset_rel(verb) || is_row_rel(verb) {
+    if is_relationship(verb) {
         // names[0] is the accessor, names[1] (if present) the related class.
         let acc = names[0];
         let ret = ();
-        if is_resultset_rel(verb) {
-            // The related rows' resultset, the type `resultset('X')` has.
+        if verb == "many_to_many" {
+            // `many_to_many(roles => 'user_roles', 'role')`: the rows the
+            // relationship `role` of the `user_roles` rows names.
+            if names.len() >= 3 {
+                ret = "DBIx::Class::ResultSet->_of($_[0]->" + names[1][0] + "->first->" + names[2][0] + ")";
+            }
+        } else if verb == "has_many" {
+            // The related rows' resultset.
             ret = if names.len() >= 2 {
-                "DBIx::Class::Schema->resultset('" + names[1][0] + "')"
+                "DBIx::Class::ResultSet->_of(bless {}, '" + names[1][0] + "')"
             } else {
                 "DBIx::Class::ResultSet->new"
             };
         } else if names.len() >= 2 {
-            ret = names[1][0] + "->new";
+            ret = "bless {}, '" + names[1][0] + "'";
         }
         out += relationship_method(acc[0], acc[1], ret);
         return out;

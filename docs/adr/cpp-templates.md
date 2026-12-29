@@ -20,8 +20,8 @@ refs / hover light up through the existing `Member` path with no
 projection logic. `FileAnalysis::dispatch_class_of` adds the one index-aware
 refinement: it returns the head of the full specialization ladder — exact-spelling
 spec, then partial-pattern spec, then primary (the same ladder
-`dispatch_ladder_of` exposes in full below); hover keeps the full spelling
-(`Symbol::display_type` prefers `exact_spelling()`).
+`dispatch_ladder_of` exposes in full below); hover shows
+the arguments too (`Box<Widget>`).
 
 The args are carried deliberately uninterpreted (`int` stays `ClassName("int")`,
 not `Numeric`) so the exact-spelling key reconstructs — they are the projection
@@ -44,7 +44,7 @@ first type parameter*." Two halves:
   under a template spelling (`vector<T>`) → `Operator(InstanceOf { base, args })`.
   Trailing returns (`auto f() -> T*`) extract via sibling skeleton patterns with
   rettype-preferring dedup.
-- **Reducer side.** `ParamOf` evaluates beside `RowOf` in `eval_return_expr` —
+- **Reducer side.** `ParamOf` evaluates in `eval_return_expr` —
   the receiver's i-th instance arg, lazily at query time; the receiver rides the
   existing `Member` chase (inheritance hops included, so
   `basic_memory_buffer<char>` reaching `buffer<T>::data()` substitutes `char`).

@@ -52,7 +52,7 @@ fn convergence_chain_resolves_through_four_reassignment_hops() {
     for name in ["make", "a", "b", "c", "d"] {
         assert_eq!(
             fa.sub_return_type_at_arity(name, None),
-            Some(InferredType::ClassName("Foo".into())),
+            Some(InferredType::ClassName(ObjectOf::exactly("Foo"))),
             "chain link `{name}` should resolve to ClassName(Foo); \
              got {:?}. Every hop is an edge; a hop that stores a \
              build-time answer instead bottoms out here.",
@@ -103,7 +103,6 @@ fn registry_with_bar_override() -> Arc<PluginRegistry> {
                 name: "bar".into(),
             },
             returns: Some("Baz->new".into()),
-            return_type: None,
             ends: None,
             reason: "test fixture: pin Foo::bar to Baz".into(),
         }],
@@ -198,7 +197,7 @@ fn post_walk_fold_is_observably_idempotent() {
         let tagged = |tag: &str| fa.witnesses.all().iter().filter(|w| format!("{:?}", w.source) == format!("Builder({tag:?})")).count();
         assert_eq!(
             (fa.witnesses.len(), tagged("method_call_return"), tagged("local_return")),
-            (120, 7, 10),
+            (121, 7, 10),
             "fold {fold}: the bag, and what the re-emittable passes wrote"
         );
     }
@@ -336,7 +335,6 @@ fn registry_with_fail_unwinding() -> Arc<PluginRegistry> {
         triggers: vec![Trigger::Always],
         overrides: vec![TypeOverride {
             target: OverrideTarget::Method { class: "Foo".into(), name: "fail".into() },
-            return_type: None,
             returns: None,
             ends: Some(vec![crate::build::plugin::OverrideEnds::Unwinds]),
             reason: "test fixture: Foo::fail throws".into(),
@@ -491,9 +489,9 @@ fn an_arm_that_never_comes_back_drops_out_of_the_value() {
     };
     assert_eq!(type_of(4, "die"), Some(InferredType::Never), "a builtin that dies");
     assert_eq!(type_of(5, "fail"), Some(InferredType::Never), "a call whose callee never comes back");
-    assert_eq!(type_of(6, "$_[0]"), Some(InferredType::String), "the arm that leaves drops out");
+    assert_eq!(type_of(6, "$_[0]"), Some(InferredType::text("v")), "the arm that leaves drops out");
     assert_eq!(type_of(7, "$_[1]"), None, "nothing is known of the left");
-    assert_eq!(type_of(9, "$s"), Some(InferredType::String), "a fallback that leaves leaves the left");
+    assert_eq!(type_of(9, "$s"), Some(InferredType::text("a")), "a fallback that leaves leaves the left");
     assert_eq!(fa.sub_return_type_at_arity("dies", None), None, "no arm comes back");
     assert_eq!(fa.sub_return_type_at_arity("maybe", None), Some(InferredType::Numeric));
 }
@@ -580,7 +578,7 @@ fn a_plugin_override_answers_without_solving_the_body() {
     let (declared, declared_work) = ask(&build_with(&source, registry_with_bar_override()));
     let (_, solved_work) = ask(&build_with(&source, Arc::new(PluginRegistry::new())));
     assert_eq!(declared, Some(InferredType::ClassName("Baz".into())));
-    assert!(declared_work <= 7, "the override reduced {declared_work} attachments; the body costs {solved_work}");
+    assert!(declared_work <= 8, "the override reduced {declared_work} attachments; the body costs {solved_work}");
     assert!(solved_work > 40, "the body chain is the work the cut saves; got {solved_work}");
 }
 

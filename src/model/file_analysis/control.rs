@@ -5,6 +5,7 @@
 //! stored on a `FileAnalysis`.
 
 use super::Span;
+use crate::model::witnesses::ValueTest;
 use std::collections::{HashMap, HashSet};
 use tree_sitter::Point;
 
@@ -158,7 +159,7 @@ pub enum LeaveTarget {
 
 /// One file's control structure: constructs in source order (an outer
 /// construct before the ones inside it) and its leaving statements.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct ControlView {
     pub constructs: Vec<Construct>,
     pub leaves: Vec<Leave>,
@@ -180,6 +181,48 @@ pub struct ControlView {
     /// follows inside the arm reaches no handler. Sorted by start; only
     /// those inside a try's arms are kept.
     pub raises: Vec<Span>,
+    /// What the tests of its branches say of the values they read.
+    pub tested: TestedPaths,
+}
+
+/// The paths of a file's branches that run only for some values of what
+/// their test reads (`docs/adr/return-expr.md` §Tests).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TestedPaths {
+    arms: HashMap<Span, Vec<ValueTest>>,
+    /// Past a branch none of whose arms runs, by the branch.
+    untaken: HashMap<Span, Vec<ValueTest>>,
+}
+
+impl TestedPaths {
+    /// The paths of `constructs` that `tests` guard: each a branch's test
+    /// going one way, and what it then says of the values it tests.
+    pub fn of(constructs: &[Construct], tests: impl IntoIterator<Item = (Span, bool, Vec<ValueTest>)>) -> Self {
+        let mut by_cond: HashMap<Span, Vec<&Construct>> = HashMap::new();
+        for c in constructs.iter().filter(|c| c.kind == ControlKind::Branch) {
+            if let Some(cond) = c.cond {
+                by_cond.entry(cond).or_default().push(c);
+            }
+        }
+        let mut out = TestedPaths::default();
+        for (cond, holds, tests) in tests {
+            for c in by_cond.get(&cond).into_iter().flatten() {
+                let taken: Vec<Span> = c.arms.iter().filter(|a| a.role == ArmRole::When(holds)).map(|a| a.span).collect();
+                if taken.is_empty() {
+                    out.untaken.insert(c.span, tests.clone());
+                }
+                out.arms.extend(taken.into_iter().map(|a| (a, tests.clone())));
+            }
+        }
+        out
+    }
+
+    /// The tests `path` runs under.
+    pub(super) fn on(&self, path: &JoinArm) -> Vec<ValueTest> {
+        let arm = path.arm.and_then(|a| self.arms.get(&a));
+        let untaken = path.untaken.and_then(|u| self.untaken.get(&u.of));
+        arm.into_iter().chain(untaken).flatten().cloned().collect()
+    }
 }
 
 /// A callable's body as the view holds it.
@@ -2103,8 +2146,7 @@ impl<'v> JoinPlan<'v> {
             // A loop's arm is entered from its own end as well.
             // TODO(finally-loop-paths): read here, the point joins the
             // unwinding entries too; exact is the loop's entry taken back the
-            // same way, joined with its body's writes. Owner: 0.11 CFG
-            // follow-up.
+            // same way, joined with its body's writes.
             _ => out.push(p),
         }
     }
@@ -2624,8 +2666,7 @@ pub enum UntracedAt {
 /// join of the body's writes there.
 ///
 /// TODO(closure-call-writes): the write reaches the variable only where the
-/// body is called; that needs to know which calls can run it. Owner: the
-/// whole-program analysis epic.
+/// body is called; that needs to know which calls can run it.
 pub fn body_joins(
     scopes: &super::Nested<super::Scope>,
     symbols: &super::SymbolTable,
@@ -3776,7 +3817,7 @@ impl super::FileAnalysis {
     ///
     /// TODO(readonly-construction-calls): a method the constructor calls
     /// runs before the constructor ends, but starts here as an end leaves
-    /// the member. Owner: the whole-program analysis epic.
+    /// the member.
     fn member_states(
         &self,
         stores: Vec<MemberStore>,
@@ -3816,8 +3857,7 @@ impl super::FileAnalysis {
             // if that body runs, so past where it is made the member may
             // hold anything.
             // TODO(readonly-closure-writes): the write reaches the member
-            // only where the body is called. Owner: the whole-program
-            // analysis epic (closure-call-writes).
+            // only where the body is called.
             if runs_in != home {
                 out.push(fact(&store.place, WitnessPayload::Reset, point(self.scopes[runs_in.0 as usize].span.end)));
                 continue;
@@ -4095,11 +4135,9 @@ impl super::FileAnalysis {
     /// loads the file can reach in, keeps what it writes past its calls
     /// (every `c()` and `print()` would open it otherwise).
     // TODO(pack-pure-calls): once a pack states which calls write nothing,
-    // the top level opens past the rest, as Perl's does. Owner: this rule's
-    // follow-up on the stack.
+    // the top level opens past the rest, as Perl's does.
     // TODO(closed-stored-reads): a stored variable stays closed past these
     // points once the whole program vouches for every file naming it.
-    // Owner: the whole-program epic.
     pub(crate) fn lay_untraced_writes(&mut self, bodies: &[CallableBody]) -> Vec<UntracedWrite> {
         use super::{Binding, Place};
         use crate::model::witnesses::{JoinRole, Witness, WitnessAttachment as WA, WitnessPayload as WP, WitnessSource};
@@ -4210,8 +4248,7 @@ impl super::FileAnalysis {
     /// declaration says whoever writes it, and a private one is written by
     /// its own class, in this file.
     // TODO(closed-stored-reads): a member reads closed once the whole
-    // program vouches for every file naming its class. Owner: the
-    // whole-program epic.
+    // program vouches for every file naming its class.
     pub(crate) fn lay_unseen_member_writes(&mut self) {
         use super::{Binding, SymbolFlags};
         use crate::model::witnesses::{MemberAspect, Witness, WitnessAttachment as WA, WitnessPayload as WP, WitnessSource};

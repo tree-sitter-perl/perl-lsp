@@ -53,8 +53,10 @@ file and content) is one for every copy, so the bake (which takes the bag
 out of a clone) and the projections (which read it in place) share answers.
 The memo holds one bag, one generation of the parent graph and, for a
 pass, of the index's resolution epoch; when any moves on, every entry is
-dead and the memo empties. An empty bag is never shared
-(a stored row is answered over one, named by its row).
+dead and the memo empties. An empty bag with no name is never shared. A
+stored row is answered over an empty one named by the row's file and content
+(`BagId::Row`): its answers read no bag and no parent graph, only the index,
+so they stand beside the held bag's until the epoch moves.
 
 The name matters beyond the memo, because a chase also carries it: in its
 visited keys, in the frame a held call's arguments answer from, in a delayed
@@ -102,7 +104,17 @@ frame closes, its entries are re-filed by `promote_solved`'s rule
 (`refile_cut_at`): one that names no pass was computed in the pass the frame
 kept, so it now depends on what the frame depended on (nothing, when it
 closed clean); one that names a pass, or sat beneath a pass that ended
-short, leaves the memo, and a later read walks it afresh. Reusing every such
+short, leaves the memo, and a later read walks it afresh. The exception is a
+frame set aside for a system above it (`unname_frame`), an inner loop of a
+loop still being solved: the name such an answer holds is an unknown of that
+system, so the answer is one of its equations, kept until the system closes
+and settles it. It leaves all the same where it rests on a guess about how a
+call ends. Without that, every read that goes on past an inner loop walks
+the outer loop's body again: ExtUtils::ParseXS's `process_file` asked 7,123
+questions 38,387 times (2026-12-27). A later question
+is served such an answer once it is settled only if something above the inner
+loop read it (`KeptInside`): the read makes it, and what it was made of, part
+of the outer system. The rest go with the query. Reusing every such
 answer as a root cut made one loop's answer, read once inside a callee's
 loop, keep every answer of the top-level read it sat under out of the memo,
 and each later read solved the whole chain again.
@@ -293,7 +305,10 @@ about what a class's member holds therefore leaves the call before it is asked
 (`ReducerQuery::leaving_call`): it carries the arguments only where the
 callable they were passed to writes that member itself
 (`WitnessBag::writes_member`), as a setter does. 64 methods in a ring:
-573,906 steps to 76,681 (2026-12-25).
+573,906 steps to 76,681 (2026-12-25). An answer stored for another file asks
+its members with its asker's arguments still on their way (`Frame::Passed`),
+and those are left too: `Math::BigRat` alone, 25.1 M steps to 10.9 M
+(2026-12-27).
 
 The demand is the exception: an answer is shared only under the demand it
 was asked under, read or not. Two members of one call cycle answer by
@@ -335,34 +350,32 @@ every loop pass.
 
 ## Key owners
 
-A key-owner question asked of another file — the keys of what a sub there
-returns, the values it writes under an owner's key — is the same question
-for every site that reads the key, and without the memo each site's chase walks it
-again (BMO's `Bugzilla->params->{maintainer}`: 62 sites re-walking
-`params` → `params_as_hash`, 74% of it re-typing the same return arms).
-It is filed as a `MemoAnswer::KeyOwners` entry keyed by the file's path and
-the question, and holds for one resolution epoch of the pinned lookup; a
-lookup the scope does not pin (an origin's `ScopedLookup`) is not shared.
+Whose keys a value carries is asked again by every site that reads the
+value (BMO's `Bugzilla->params->{maintainer}`: 62 sites re-walking `params`
+→ `params_as_hash`, 74% of it re-typing the same return arms), so a
+request answers each key-owner question once. A question is what is asked
+(a key, a value, a variable at a read, what a sub returns, what is stored
+under a key) and of which analysis: another file by its path, the analysis
+asking by its content, since two copies of one file (a clone being
+enriched, an overlay) share a path and answer differently. The content is
+`FileAnalysis::content_generation`, its bag's name and the generations of
+its refs and its symbols. `RefTable` and `SymbolTable` draw a fresh one on
+every `&mut` access, as the bag does on every push, so an enrichment that
+re-stamps refs and pushes no witness still moves the key
+(`layering_tests::lane_mutators_move_their_generation` pins the bump). A
+lane at 0 names nothing and is never shared.
 
-The same questions asked of the analysis walking them (a sub's return arms,
-a value's owners, the writes under a key) are filed by its content instead
-of a path, since two copies of one file (a clone being enriched, an overlay)
-share a path and answer differently: `FileAnalysis::content_generation`,
-its bag's name and the generations of its refs and its symbols. `RefTable`
-and `SymbolTable` draw a fresh one on every `&mut` access, as the bag does
-on every push, so an enrichment that re-stamps refs and pushes no witness
-still moves the key (`layering_tests::lane_mutators_move_their_generation`
-pins the bump). A lane at 0 names nothing and is never shared.
+An entry is a `MemoAnswer::KeyOwners`, filed under the question and the
+lookup it was asked under, since a name resolves by who asks, and holds for
+one resolution epoch.
 
-A key-owner walk is cut by its own guards (`KeyChase`: expressions, held
-keys, sub returns, the return-depth cap), not by the registry's frames, so
-an entry carries the guards its walk checked instead of an `Effect`. A walk
-that met a guard of the chase it was asked in was cut by its path and is
-not stored; an entry is served only to a chase whose guards it would meet
-none of, depths counted from where it is asked, and its guards are added
-to that chase's, so an enclosing walk is judged by them too. A served
-answer is therefore the one a fresh walk gives there. Walks that checked
-more than 512 guards are not stored.
+One solve settles every question it reaches (`structural-shapes.md` §Whose
+keys a held value carries), and files them all: none is cut by the path it
+was asked on, so there is no answer to hold back. They share one cost node,
+the whole solve's, which an asker served any of them pays once. A solve the
+budget stopped, or one the index moved under, files nothing. An entry keeps
+the round each owner landed in, and a later solve reads it round by round,
+so what a solve finds does not turn on what an earlier one left.
 
 ## Query budgets
 
@@ -467,7 +480,7 @@ asker's budget.
   So no question inside a recursion is filed while the recursion is open,
   and a recursive sub's cut answer is one answer whatever was asked before it.
   Tested by sweeps over every pair of subs (`budget_tests.rs`), not proved.
-  `TODO(cut-answer-order)`, owned by the ask-order work, is what is left: two
+  `TODO(cut-answer-order)` is what is left: two
   questions of one cycle each asked from outside it (two subs that call each
   other). The second reads the first one's cut where its own walk would have
   closed the cycle, so the open part of the later answer depends on which was
@@ -513,8 +526,11 @@ asker's budget.
   (`cut_under`) and served to the next fresh ask under the same budgets, so
   in that case where a query is cut does turn on which query filled the
   memo, and in the sweep tier on which worker filled it first. The bound it
-  meets: never less than the cold walk, and at most the stored walks of the
-  questions handed over. No real query measured comes near the 32M default
+  meets: at most the stored walks of the questions handed over, and never
+  less than the cold walk, except after a query that was cut: what a cut walk
+  of a cycle filed whole can be charged a few units less (3,522 for a query
+  of 3,531 alone), so a budget between the two finishes it, with the answer
+  an unbounded one gives. No real query measured comes near the 32M default
   even overcharged (ResultSet's largest query walks 95K cold and no query
   there is charged more than 13x its cold walk, so none passes about 1.3M),
   so at the defaults this moves no cut. Measured 2026-12-10, taking a

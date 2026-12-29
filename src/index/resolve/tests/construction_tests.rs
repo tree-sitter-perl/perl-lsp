@@ -280,3 +280,38 @@ Pen().speed(2)
         assert_eq!(shared, want, "{class}, as the heatmap asks");
     }
 }
+
+/// A declared name is the function, method or class, though a variable of
+/// its own body is written with the same word. The variable is the body's.
+#[test]
+fn a_declared_name_is_not_the_variable_its_body_names_alike() {
+    let ws = Ws::new("alike", &[(
+        "car.py",
+        "\
+class Car:
+    def speed(self):
+        speed = 3
+        return speed
+
+def total():
+    total = 1
+    return total
+
+class Mode:
+    Mode = 1
+
+Car().speed()
+total()
+Mode()
+",
+    )]);
+    let at = |needle: &str| {
+        let rows = ws.ask("car.py", needle, 0, OverrideScope::Hierarchy, |set| ws.sites(set.references()));
+        rows.into_iter().map(|(_, row)| row).collect::<Vec<_>>()
+    };
+    assert_eq!(at("speed(self)"), [1, 12], "the method and its call");
+    assert_eq!(at("speed = 3"), [2, 3], "the method's local");
+    assert_eq!(at("total():"), [5, 13], "the function and its call");
+    assert_eq!(at("total = 1"), [6, 7], "the function's local");
+    assert_eq!(at("Mode:"), [9, 14], "the class and its construction");
+}

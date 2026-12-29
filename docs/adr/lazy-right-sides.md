@@ -38,8 +38,10 @@ folds them.
 
 Typing a set of two or more is a question of its own
 (`WitnessAttachment::RightSides`), the join of its two halves, each a question
-too. Where the halves part follows the terms' digests, line numbers and all, so
-a half is a step of the join and is not widened (`join_step`): five classes in
+too. The halves part by where the right sides stand in the file, the last
+first, so a set is read alike whatever path the file has. Where they part
+changes with a line added above, so a half is a step of the join and is not
+widened (`join_step`): five classes in
 one half and the parent they share in the other are that parent. The whole is
 widened once, where the slot is read (`force_lazy`). So however many reads open
 the slot, each write is typed once, and the sets two reads share are answered

@@ -141,7 +141,7 @@ fn a_window_stands_on_the_latest_write_the_read_does_not_skip() {
     let mut bag = WitnessBag::new();
     for row in 0..20 {
         bag.push(witness(var(), WitnessPayload::Reset, at(row, 0), at(row, 0)));
-        bag.push(witness(var(), WitnessPayload::InferredType(BagType(InferredType::ClassName(format!("C{row}")))), at(row, 0), at(row, 0)));
+        bag.push(witness(var(), WitnessPayload::InferredType(BagType(InferredType::ClassName(format!("C{row}").into()))), at(row, 0), at(row, 0)));
     }
     let stands = |skips| {
         let point = ReadPoint { at: at(10, 5), skips };
@@ -175,6 +175,19 @@ fn a_window_holds_one_region_for_each_block_that_ended() {
     };
     assert_eq!(window(29), (29, vec![0, 29]));
     assert_eq!(window(32), (31, vec![0, 31]));
+}
+
+/// Read where the block ends, all its writes still hold: the first says that
+/// something was bound before, and that the block ends there, for all of them.
+#[test]
+fn a_window_read_where_a_block_ends_holds_its_first_write_and_its_last() {
+    let mut bag = WitnessBag::new();
+    for row in 1..30 {
+        bag.push(witness(var(), WitnessPayload::Reset, at(row, 0), at(30, 0)));
+    }
+    let floor = bag.live_floor(&var(), ReadPoint { at: at(30, 0), skips: None }).expect("a write before the read");
+    let seen: Vec<usize> = bag.floor_window(&var(), floor).iter().map(|w| w.span.start.row).collect();
+    assert_eq!(seen, [1, 29]);
 }
 
 /// Cost: each line of a loop reads the object where the line's own write is

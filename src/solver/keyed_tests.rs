@@ -1,4 +1,4 @@
-use super::keyed::{Keyed, KeyedList};
+use super::keyed::{KeptLists, Keyed, KeyedList, ListTable, Told};
 use super::shared::HoldsShared;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -126,4 +126,107 @@ fn a_walk_past_an_older_list_meets_only_what_the_write_made() {
     assert_eq!(met(&l, &mut seen).len(), 300);
     let again = met(&m, &mut seen);
     assert!(again.contains(&1000) && again.len() < 100, "{again:?}");
+}
+
+/// `a` and `b` met under one name, each two different items to the sum of
+/// them, and how many keys that asked about.
+fn met(a: &KeyedList<Item>, b: &KeyedList<Item>, runs: &mut KeptLists<Item>) -> (KeyedList<Item>, usize) {
+    let mut asked = 0;
+    let made = a.met(b, [0; 4], runs, &mut |x, y| {
+        asked += 1;
+        let one = x.or(y).expect("one of them has the key");
+        (Item(one.0.clone(), x.map_or(0, |t| t.1) + y.map_or(0, |t| t.1)), true)
+    });
+    (made, asked)
+}
+
+#[test]
+fn two_lists_meet_in_the_list_of_every_key_either_has() {
+    let (evens, odds): (Vec<u32>, Vec<u32>) = (0..300).partition(|i| i % 2 == 0);
+    let of = |is: Vec<u32>| KeyedList::new(is.into_iter().map(item).collect());
+    let (made, _) = met(&of(evens), &of(odds), &mut Default::default());
+    assert!(made == written(300));
+}
+
+/// Cost: lists a key apart ask about the short lists the write made, and
+/// asked again, about nothing.
+#[test]
+fn two_lists_a_key_apart_meet_over_what_the_write_made() {
+    let (a, mut runs) = (written(300), Default::default());
+    let mut b = a.clone();
+    b.put(item(300));
+    assert_eq!(met(&a, &a.clone(), &mut runs).1, 0, "one list");
+    let (made, asked) = met(&a, &b, &mut runs);
+    assert!(asked < 100, "{asked}");
+    assert_eq!(made.get("k300"), Some(&item(300)));
+    assert_eq!(met(&a, &b, &mut runs).1, 0, "remembered");
+    runs.forget_runs();
+    assert_eq!(met(&a, &b, &mut runs).1, asked, "asked afresh once forgotten");
+}
+
+/// Two lists that hold the same are one once kept, however each was made.
+#[test]
+fn equal_lists_are_one_once_kept() {
+    let (a, b) = (written(300), KeyedList::new((0..300).map(item).collect()));
+    assert_ne!(a.addr(), b.addr());
+    let mut kept = KeptLists::default();
+    assert_eq!(kept.one_of(&a).addr(), kept.one_of(&b).addr());
+}
+
+/// Cost: a table of lists each a key more than the one before stands one list
+/// more for each a write made, not every list of each.
+#[test]
+fn a_table_holds_a_shared_list_once() {
+    let (mut l, mut table) = (written(300), ListTable::default());
+    table.add(&l);
+    let first = table.len();
+    for i in 300..310 {
+        l.put(item(i));
+        table.add(&l);
+    }
+    let each = (table.len() - first) as f64 / 10.0;
+    assert!(first > 10 && each <= 4.0, "{first} lists, then {each} a key");
+    assert_eq!(table.at(&l), table.len() - 1, "after all it is made of");
+}
+
+/// What held of all of a kept list is not asked of it again.
+#[test]
+fn a_list_told_of_whole_is_passed_over() {
+    let mut kept = KeptLists::default();
+    let l = kept.one_of(&written(300));
+    let ask = |kept: &mut KeptLists<Item>, l: &KeyedList<Item>, below: u32| {
+        let (asked, mut untold) = (std::cell::Cell::new(0), Vec::new());
+        let so = |t: &Item| {
+            asked.set(asked.get() + 1);
+            t.1 < below
+        };
+        kept.each_untold(l, Told::Final, &so, &mut Default::default(), &mut |t| untold.push(t.1));
+        (asked.get(), untold)
+    };
+    assert_eq!(ask(&mut kept, &l, 299), (300, vec![299]), "each asked once");
+    let (asked, untold) = ask(&mut kept, &l, 299);
+    assert!(asked < 100, "only the list holding k299: {asked}");
+    assert_eq!(untold, [299]);
+    assert_eq!(ask(&mut kept, &l, 300).1, [] as [u32; 0]);
+    assert_eq!(ask(&mut kept, &l, 300).0, 0, "all of it told");
+}
+
+/// Equal lists are gone over once by what they hold, one list or two.
+#[test]
+fn a_walk_by_content_meets_equal_lists_once() {
+    let (a, b) = (written(300), KeyedList::new((0..300).map(item).collect()));
+    let mut seen = Default::default();
+    let mut met = |l: &KeyedList<Item>| {
+        let mut n = 0;
+        l.each_unlike(&mut seen, &mut |_, _| n += 1);
+        n
+    };
+    assert_eq!((met(&a), met(&b)), (300, 0));
+}
+
+/// Keys as a program writes them, in no order.
+#[test]
+fn collected_items_stand_in_key_order() {
+    let l: KeyedList<Item> = (0..300).rev().map(item).collect();
+    assert!(l == written(300));
 }

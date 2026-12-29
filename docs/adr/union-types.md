@@ -17,8 +17,7 @@ reads it, through `join_all` / `join_return_arms`. It is total:
   (`join(Never, T) = T`)
 - an `Undef` or `Optional` arm makes the result `Optional<the rest>`
 - otherwise each arm folds into an arm it joins precisely with
-  (`Core::precise`: a class into its ancestor, an object over a hash
-  shape, keyed hashes merged, hash/array shapes coarsened,
+  (`Core::precise`: an object over a hash shape, keyed hashes merged, hash/array shapes coarsened,
   `Bool` into `Numeric`), and the rest stand side by side as a union
 
 `None` is bottom (no evidence) and is never produced by a join of
@@ -46,15 +45,11 @@ still stands, and a declared bound still caps what is left
 (`docs/adr/declared-bounds.md`). A member's class-wide writes are arms of
 one value and join, as do any regions that tie on extent.
 
-`TypeOrder` is the only inheritance the join sees, and it answers about
-one class at a time: `ancestry` tells a class with everything above it, and
-`Ancestry::is_under` says whether one stands under another. It has no way to
-ask about a pair, because a join that could would ask about every pair of
-classes in a value. The join looks up instead: an object finds the arms its
-class stands under, and those it stands over, by name (`Arms`). In-file
-folds without a bag context use `Unordered` (a class inherits from nothing);
-a `BagContext` answers through the local + cross-file isa seam
-(`ancestry.rs::ancestry`).
+The join sees no inheritance: `Kid|Lib` keeps both classes
+(`docs/adr/exact-classes.md`). What covers what is asked where a value
+leaves the registry, through `TypeOrder::ancestry`, which answers about one
+class at a time: a class with everything above it. A `BagContext` answers
+through the local + cross-file isa seam (`ancestry.rs::ancestry`).
 
 ## Open unions
 
@@ -75,7 +70,7 @@ slot writes) answers the same shape:
   on the known part): `[-1]` on a stored `[Item->new, 3]` reads
   `Hopefully<Numeric|…>`, and the next join drops the mark again
 - past the width cap the known arms widen as a closed union's do, to
-  `Unknown` when no common class holds them
+  `Unknown`
 
 A known arm is a real possibility, so what reads ONE possibility reads it:
 completion, navigation, the per-arm unresolved-method hint ("which `$x` may
@@ -125,8 +120,9 @@ where it is decided.
   (`A|B|undef` is spelled `Optional(Union[A, B])`, so `optional-types.md`
   holds unchanged; a union of slots not proven present is
   `Hopefully(Union[A, B])`);
-- never hold a class beside one of its ancestors;
-- are at most `UNION_WIDTH_CAP` (4), once the join that made them returns.
+- hold every class met, one beside its ancestor too;
+- are at most `UNION_WIDTH_CAP` (4) kinds, all the classes together being
+  one, and `OBJECT_CAP` (16) classes, once the join that made them returns.
 
 ## The join is a lattice join
 
@@ -180,6 +176,16 @@ later member may be (`ref $x` with `Foo`, then a `Foo`). They count as one
 kind at the cap and merge to `String` past it, and they print as one
 `String`. A string that names a class is taken in by that class and by its
 ancestors.
+
+A string literal, a `qw` word or a quoted key is the text it spells
+(`Value::Text`), so `$c ? 'x' : 'y'` is `'x'|'y'` and a class name in a string
+is that class to a call or a `bless`. `String` takes in every text. Texts
+count one by one at the cap and merge to `String` past it, as `RefTagOf`
+does, and a text of more than 64 bytes (`LONGEST_TEXT`) is `String` from the
+start: a long text names nothing and would ride in every value. An object does
+not take in the text of its own class, since a string and an object answer
+`ref` differently. An operator on a text (`.`, `lc`, `x`) gives `String`.
+Whether a value is a string is `is_string`, never a match on `String`.
 
 A class takes in another only where the order goes one way
 (`Ancestry::is_under`): two classes that inherit from each other stay two

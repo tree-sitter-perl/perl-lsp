@@ -40,7 +40,7 @@ fn an_array_or_hash_read_as_one_value_is_its_count() {
 
 #[test]
 fn a_comma_list_read_as_one_value_is_its_last_slot() {
-    assert_eq!(one("my $x = (1, 'a');", "$x"), S);
+    assert_eq!(one("my $x = (1, 'a');", "$x"), Some(InferredType::text("a")));
     assert_eq!(one("my $x = ('a', @s);", "$x"), N);
 }
 
@@ -58,7 +58,7 @@ fn a_do_or_eval_block_read_as_one_value_reads_its_last_statement_as_one() {
     assert_eq!(one("my $n = do { 1; grep { $_ } @s };", "$n"), N);
     // A die leaves undef, as in any other `eval`.
     assert_eq!(one("my $r = eval { reverse @s };", "$r"), Some(InferredType::Optional(Box::new(InferredType::String))));
-    assert_eq!(one("my $x = do { 'x' };", "$x"), S);
+    assert_eq!(one("my $x = do { 'x' };", "$x"), Some(InferredType::text("x")));
     let list = one("my @l = do { grep { $_ } @s };", "@l");
     assert!(matches!(list, Some(InferredType::Sequence(_))), "{list:?}");
 }
@@ -97,7 +97,7 @@ fn an_element_write_stores_its_value_read_as_one() {
 #[test]
 fn a_list_slot_keeps_the_list() {
     let first = one("my ($first) = grep { $_ } @s;", "$first");
-    assert!(first.as_ref().is_some_and(|t| *t != InferredType::Numeric && format!("{t:?}").contains("String")), "{first:?}");
+    assert!(first.as_ref().is_some_and(|t| format_type_shape(t) == "Hopefully<'a'|'b'>"), "{first:?}");
     let all = one("my @x = grep { $_ } @s;", "@x");
     assert!(matches!(all, Some(InferredType::Sequence(_))), "{all:?}");
     // A hash literal's values are a list.
@@ -112,7 +112,7 @@ fn a_returned_list_operator_takes_its_callers_demand() {
     assert_eq!(type_after(src, "my $n", "$n"), N);
     assert_eq!(type_after(src, "my $r", "$r"), S);
     let f = type_after(src, "my ($f)", "$f");
-    assert!(f.as_ref().is_some_and(|t| format!("{t:?}").contains("String")), "{f:?}");
+    assert!(f.as_ref().is_some_and(|t| format_type_shape(t) == "Hopefully<'a'|'b'>"), "{f:?}");
     let l = type_after(src, "my @l", "@l");
     assert!(matches!(l, Some(InferredType::Sequence(_))), "{l:?}");
 }
@@ -121,7 +121,7 @@ fn a_returned_list_operator_takes_its_callers_demand() {
 fn a_call_ending_a_do_block_takes_the_blocks_demand() {
     let src = "package W;\nsub pick { return wantarray ? (1, 2) : 'one' }\npackage main;\n\
                my $s = do { W::pick() };\nmy @l = do { W::pick() };\n1;\n";
-    assert_eq!(type_after(src, "my $s", "$s"), S);
+    assert_eq!(type_after(src, "my $s", "$s"), Some(InferredType::text("one")));
     let l = type_after(src, "my @l", "@l");
     assert!(matches!(l, Some(InferredType::Sequence(_))), "{l:?}");
 }

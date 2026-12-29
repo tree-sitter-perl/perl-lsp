@@ -19,12 +19,6 @@ impl TypeOrder for Classes {
     fn holds(&self, rule: Subsumption) -> bool {
         rule != Subsumption::ListIntoMap
     }
-
-    fn withholds(&self) -> bool {
-        false
-    }
-
-    fn note_early_cut(&self) {}
 }
 
 struct Maps;
@@ -37,12 +31,6 @@ impl TypeOrder for Maps {
     fn holds(&self, rule: Subsumption) -> bool {
         rule == Subsumption::ListIntoMap
     }
-
-    fn withholds(&self) -> bool {
-        false
-    }
-
-    fn note_early_cut(&self) {}
 }
 
 struct Rng(u64);
@@ -196,8 +184,7 @@ fn equal(x: &InferredType, y: &InferredType, _: &dyn TypeOrder) -> bool {
 // the store's budget is joined on the values themselves, and what comes back
 // can name one recursion twice or stand opened one level, by the order met.
 // Until that path answers in the store's one spelling, an answer holding a
-// recursion is compared as a type, not as a spelling. Owner: the
-// term-algebra thread.
+// recursion is compared as a type, not as a spelling.
 fn equal_as_types(x: &InferredType, y: &InferredType, _: &dyn TypeOrder) -> bool {
     use crate::model::witnesses::solver::engine::{compare, Compared};
     x == y || compare(x, y) == Compared::Same
@@ -368,9 +355,8 @@ fn a_value_joined_with_itself_is_built_as_beside_another() {
 fn a_key_widened_to_anything_is_a_key_nothing_types() {
     use InferredType as T;
     let any = |k: &str| (k.to_string(), None);
-    let c = |n: &str| T::ClassName(n.into());
     let keyed = |keys: Vec<(String, Option<Held>)>| T::HashWithKeys { keys: SharedKeys::in_order(keys), rest: None, form: ListForm::Ref };
-    let d = join_all(&[T::ArrayRef, T::Regexp, c("B"), c("D"), T::Undef], &Unordered).unwrap();
+    let d = join_all(&[T::ArrayRef, T::Regexp, T::Numeric, T::ClassName("B".into()), T::Undef], &Unordered).unwrap();
     let values = [T::Unknown, keyed(vec![("d".into(), Some(Held::new(keyed(vec![any("d")]))))]), hash(vec![("d", d)]), T::Undef];
     let flat = join_all(&values, &Unordered).unwrap();
     let step = join_part(&values[..3], &Unordered).unwrap();
@@ -422,9 +408,9 @@ fn escapes_open_a_value_the_same_in_any_order_and_number() {
     let (a, b) = (vec![k("a"), K::Unknown], vec![k("b"), K::Unknown]);
     let (whole, in_a, last_of_b) = (vec![K::Unknown], vec![k("a"), k("in"), K::Unknown], vec![k("b"), K::Index(-1), K::Unknown]);
     let two = || hash(vec![("a", hash(vec![("in", c("A"))])), ("b", hash(vec![("in", c("B"))]))]);
-    let a_open = "{ a: { in: Hopefully<A|…>, … }, b: { in: B } }";
-    let both_open = "{ a: { in: Hopefully<A|…>, … }, b: { in: Hopefully<B|…>, … } }";
-    let b_there = "{ b: Hopefully<unknown>, … }";
+    let a_open = "{ a: { in?: A|…, … }, b: { in: B } }";
+    let both_open = "{ a: { in?: A|…, … }, b: { in?: B|…, … } }";
+    let b_there = "{ b?: unknown, … }";
     // The value, the ways it was handed out as they were met, and what it is
     // past them.
     let cases: Vec<(T, Vec<&Vec<K>>, &str)> = vec![
@@ -432,7 +418,7 @@ fn escapes_open_a_value_the_same_in_any_order_and_number() {
         (two(), vec![&a, &a, &a], a_open),
         (two(), vec![&a, &b, &a], both_open),
         (two(), vec![&b, &a], both_open),
-        (hash(vec![("a", hash(vec![("in", c("A"))]))]), vec![&in_a, &a, &in_a], "{ a: { in: Hopefully<A|…>, … } }"),
+        (hash(vec![("a", hash(vec![("in", c("A"))]))]), vec![&in_a, &a, &in_a], "{ a: { in?: A|…, … } }"),
         // The whole gives way to a key only the other one opens.
         (hash(Vec::<(&str, T)>::new()), vec![&last_of_b, &whole], b_there),
         (hash(Vec::<(&str, T)>::new()), vec![&last_of_b, &whole, &last_of_b], b_there),
@@ -684,7 +670,7 @@ fn a_key_past_the_cap_is_met_again_by_the_same_rest() {
     let every = |held: Held, rest: Option<KeyRest>| T::HashWithKeys { keys: SharedKeys::in_order(names.iter().map(|k| (k.clone(), Some(held.clone()))).collect()), rest, form: ListForm::Ref };
     let rest = || Some(KeyRest { key: Held::new(T::String), value: Held::new(class("E")) });
     let any = T::HashWithKeys { keys: SharedKeys::in_order(vec![]), rest: rest(), form: ListForm::Ref };
-    let four = every(Held::new(union(vec![class("A"), class("B"), class("C"), class("D")])), None);
+    let four = every(Held::new(union(vec![T::Numeric, T::String, T::ArrayRef, T::Regexp])), None);
 
     let once = join(&four, &any, &Unordered);
     assert_eq!(once, every(Held::new(T::Unknown).hoped(true), rest()), "{}", show(&once));
@@ -764,8 +750,7 @@ fn reads_are_monotone(rounds: usize, seed: u64) {
                 Some(st) => read_closed(t, st, order),
             };
             // TODO(list-of-top): an unknown value read as a list is one with
-            // no slot missing, so it is not above a list that may miss one
-            // (owner: the solver port thread).
+            // no slot missing, so it is not above a list that may miss one.
             if matches!(st, Some(P::Deref { .. } | P::Values { .. } | P::Tail(_) | P::List(_))) && matches!(ab.without_hope(), InferredType::Unknown) {
                 continue;
             }
@@ -1026,36 +1011,16 @@ fn a_name_filled_in_inside_a_recursion_joins_as_if_it_had_been_there() {
     let filled = |t: T, v: &T| t.rewrite(order, &mut |_| None, &mut |n| matches!(n, T::Pending { pass: 77 }).then(|| v.clone())).expect("the name is there");
     let beside = |t: &T| hash(vec![("next", join(&me, &T::Undef, order)), ("is", t.clone())]);
     let within = |t: &T| hash(vec![("next", join(&join(&me, t, order), &T::Undef, order))]);
-    for (arm, v, one) in [(class("B"), class("A"), "A"), (named("B"), class("B"), "B"), (list(vec![]), T::ArrayRef, "ArrayRef")] {
+    for (arm, v, one) in [(class("B"), class("A"), "A|B"), (named("B"), T::String, "String"), (list(vec![]), T::ArrayRef, "ArrayRef")] {
         let after = |hold: &dyn Fn(&T) -> T| format_type_shape(&filled(close(hold(&join(&arm, &hole, order))), &v));
         assert_eq!(after(&beside), format!("{{ is: {one}, next: μT1. Maybe<{{ is: {one}, next: T1 }}> }}"));
         assert_eq!(after(&within), format!("{{ next: μT1. Maybe<{one}|{{ next: T1 }}> }}"));
     }
 }
 
-/// `K<i>` under `Base` where `i` is a multiple of 10, and how often a class
-/// was asked after.
-struct Counted(std::cell::Cell<usize>);
-
-impl TypeOrder for Counted {
-    fn withholds(&self) -> bool {
-        false
-    }
-    fn note_early_cut(&self) {}
-    fn ancestry(&self, class: &str) -> Ancestry {
-        self.0.set(self.0.get() + 1);
-        Ancestry::of(class, class.strip_prefix('K').is_some_and(|i| i.ends_with('0')).then(|| "Base".to_string()))
-    }
-
-    fn holds(&self, rule: Subsumption) -> bool {
-        Classes.holds(rule)
-    }
-}
-
-/// A part is taken as its values are: a parent beside it takes in the
-/// children it holds before the cap counts them, a value in a part of the
-/// part is still a value, and a part past the cap is too many kinds only
-/// once nothing beside it brings them under.
+/// A part is taken as its values are: each class it holds is one of the
+/// join's, a value in a part of the part is still a value, and the cap
+/// counts what all of them are.
 #[test]
 fn a_join_over_a_part_joins_the_parts_values() {
     use super::types::{join_part, join_with_part};
@@ -1073,31 +1038,14 @@ fn a_join_over_a_part_joins_the_parts_values() {
     };
     let names = |ts: &[T]| ts.iter().map(|t| format!("{t:?}")).collect::<Vec<_>>();
 
-    // five kinds: two children of `A`, two classes under nothing, a number
     let five = join_part(&[class("B"), class("C"), class("D"), class("E"), T::Numeric], &Classes).expect("values");
-    assert_eq!(kinds(join_with_part(&[class("A"), five.clone()], &Classes)), names(&[class("A"), class("D"), class("E"), T::Numeric]));
-    assert_eq!(kinds(join_with_part(&[T::Regexp, five.clone()], &Classes)), names(&[T::Unknown]));
+    assert_eq!(kinds(join_with_part(&[class("A"), five.clone()], &Classes)), names(&[class("A"), class("B"), class("C"), class("D"), class("E"), T::Numeric]));
+    assert_eq!(kinds(join_with_part(&[T::Regexp, T::HashRef, T::String, five.clone()], &Classes)), names(&[T::Unknown]));
 
     let outer = join_part(&[class("D"), five], &Classes).expect("values");
-    assert_eq!(kinds(join_with_part(&[class("A"), outer], &Classes)), names(&[class("A"), class("D"), class("E"), T::Numeric]));
+    assert_eq!(kinds(join_with_part(&[class("A"), outer], &Classes)), names(&[class("A"), class("B"), class("C"), class("D"), class("E"), T::Numeric]));
 
     let part = join_part(&[hash(vec![key("a", T::Numeric, false)]), hash(vec![key("b", T::Regexp, false)])], &Classes).expect("values");
     let both = hash(vec![key("a", T::Numeric, true), key("b", T::Regexp, true)]);
     assert_eq!(kinds(join_with_part(&[T::Undef, part], &Classes)), names(&[T::Optional(Box::new(both))]));
-}
-
-/// However many values a part holds, a join over it asks where each class
-/// stands once to join them and once to widen the whole.
-#[test]
-fn a_join_over_a_part_asks_about_each_class_twice() {
-    use super::types::{join_part, join_with_part};
-    let class = |c: String| InferredType::ClassName(c);
-    let n = 200;
-    let order = Counted(Default::default());
-    let kinds: Vec<_> = (0..n).map(|i| class(format!("K{i}"))).collect();
-    let part = join_part(&kinds, &order).expect("values");
-    assert_eq!(order.0.get(), n, "a question for each class");
-    order.0.set(0);
-    join_with_part(&[class("Other".into()), part], &order);
-    assert_eq!(order.0.get(), 2 * (n + 1), "each class held, and `Other`");
 }

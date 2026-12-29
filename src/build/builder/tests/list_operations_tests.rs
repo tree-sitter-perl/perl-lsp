@@ -15,13 +15,13 @@ fn returns(subs: &str, f: &str) -> String {
 #[test]
 fn concatenation_measures_each_part() {
     let src = "sub f { my @a = (1, 'a'); my @b = (Q->new); my @c = (@a, @b); return @c }";
-    assert_eq!(returns(src, "f"), "Sequence<Numeric, String, Q>");
+    assert_eq!(returns(src, "f"), "Sequence<Numeric, 'a', Q>");
 }
 
 #[test]
 fn a_keyed_merge_takes_later_keys_over_earlier() {
     let src = "sub f { my %d = (a => 1, k => 2); my %h = (%d, k => 'x'); return %h }";
-    assert_eq!(returns(src, "f"), "{ a: Numeric, k: String }");
+    assert_eq!(returns(src, "f"), "{ a: Numeric, k: 'x' }");
 }
 
 #[test]
@@ -31,9 +31,9 @@ sub to_list { my %h = (a => 1); my @l = %h; return @l }
 sub to_hash { my @l = (a => 1, b => 'x'); my %h = @l; my $v = $h{zz}; return $v }
 sub one { my @l = 'x'; return @l }";
     assert_eq!(returns(src, "to_list"), "Sequence<String, Numeric…>");
-    // The pairs' keys and values, by name unknown.
-    assert_eq!(returns(src, "to_hash"), "Hopefully<Numeric|String>");
-    assert_eq!(returns(src, "one"), "Sequence<String>");
+    // The list names its keys, and `zz` is none of them.
+    assert_eq!(returns(src, "to_hash"), "Undef");
+    assert_eq!(returns(src, "one"), "Sequence<'x'>");
 }
 
 #[test]
@@ -45,10 +45,10 @@ sub expr { my @xs = (1, 2); my @m = map $_ * 2, @xs; return @m }
 sub seen { my @xs = ('a', 'b'); my %s = map { $_ => 1 } @xs; my $v = $s{q}; return $v }
 sub deref { my $r = [1, 2]; my @m = map { 'x' } @$r; return @m }";
     assert_eq!(returns(src, "ids"), "Sequence<Q, Q>");
-    assert_eq!(returns(src, "pairs"), "Sequence<String, Numeric>");
+    assert_eq!(returns(src, "pairs"), "Sequence<'a', Numeric>");
     assert_eq!(returns(src, "expr"), "Sequence<Numeric, Numeric>");
     assert_eq!(returns(src, "seen"), "Hopefully<Numeric>");
-    assert_eq!(returns(src, "deref"), "Sequence<String, String>");
+    assert_eq!(returns(src, "deref"), "Sequence<'x', 'x'>");
 }
 
 #[test]
@@ -58,8 +58,8 @@ sub greps { my @xs = (1, 2); my @r = grep { $_ } @xs; return @r }
 sub sorts { my @xs = (1, 'a'); my @r = sort @xs; return @r }
 sub revs { my @xs = (1, 'a', Q->new); my @r = reverse @xs; return @r }";
     assert_eq!(returns(src, "greps"), "ArrayRef[Numeric]");
-    assert_eq!(returns(src, "sorts"), "Sequence<Numeric|String, Numeric|String>");
-    assert_eq!(returns(src, "revs"), "Sequence<Q, String, Numeric>");
+    assert_eq!(returns(src, "sorts"), "Sequence<Numeric|'a', Numeric|'a'>");
+    assert_eq!(returns(src, "revs"), "Sequence<Q, 'a', Numeric>");
 }
 
 #[test]
@@ -88,7 +88,7 @@ sub ea { my %h = (a => 1); my ($k, $v) = each %h; return $v }
 sub kref { my $h = { a => 1 }; my @k = keys %$h; return @k }
 sub kl { my @l = (1, 2); my @k = keys @l; return @k }";
     assert_eq!(returns(src, "ks"), "Sequence<String, String>");
-    assert_eq!(returns(src, "vs"), "Sequence<Numeric|String, Numeric|String>");
+    assert_eq!(returns(src, "vs"), "Sequence<Numeric|'x', Numeric|'x'>");
     assert_eq!(returns(src, "ea"), "Numeric");
     assert_eq!(returns(src, "kref"), "Sequence<String>");
     assert_eq!(returns(src, "kl"), "Sequence<Numeric, Numeric>");
@@ -103,9 +103,9 @@ sub dl { my $r = [1, 'a']; my @l = @$r; return @l }
 sub dl2 { my $r = [1, 'a']; my @l = $r->@*; return @l }";
     // Taking the reference hands the hash on: anything may be added.
     assert_eq!(returns(src, "rh"), "{ a: Numeric }");
-    assert_eq!(returns(src, "rl"), "String|…");
-    assert_eq!(returns(src, "dl"), "Sequence<Numeric, String>");
-    assert_eq!(returns(src, "dl2"), "Sequence<Numeric, String>");
+    assert_eq!(returns(src, "rl"), "'x'|…");
+    assert_eq!(returns(src, "dl"), "Sequence<Numeric, 'a'>");
+    assert_eq!(returns(src, "dl2"), "Sequence<Numeric, 'a'>");
 }
 
 /// A computed list past 64 positions keeps those and a rest (pick 7), the
@@ -117,7 +117,7 @@ fn a_computed_list_past_its_room_folds_into_a_rest() {
     assert_eq!(returns(&joined, "g"), "Sequence<Numeric, Numeric, Numeric, Numeric, 61 more…>");
     let xs = (0..40).map(|_| "1").collect::<Vec<_>>().join(", ");
     let src = format!("sub f {{ my @xs = ({xs}); my @m = map {{ ($_, 'a') }} @xs; return @m }}");
-    assert_eq!(returns(&src, "f"), "Sequence<Numeric, String, Numeric, String, 62 more…>");
+    assert_eq!(returns(&src, "f"), "Sequence<Numeric, 'a', Numeric, 'a', 62 more…>");
 }
 
 /// A hash written in a branch stores the hash the list makes, so the join
@@ -125,14 +125,14 @@ fn a_computed_list_past_its_room_folds_into_a_rest() {
 #[test]
 fn a_hash_assigned_a_list_stores_the_hash() {
     let src = "sub f { my %h = (a => 1); if ($_[0]) { %h = (%h, b => 'x') } return \\%h }";
-    assert_eq!(returns(src, "f"), "{ a: Numeric, b: Hopefully<String> }");
+    assert_eq!(returns(src, "f"), "{ a: Numeric, b?: 'x' }");
 }
 
 /// `$a[N] = v` writes the slot of the named array.
 #[test]
 fn an_element_write_on_a_named_array_retypes_its_slot() {
     let src = "sub f { my @a = (1, 2); $a[0] = 'x'; return @a }";
-    assert_eq!(returns(src, "f"), "Sequence<String, Numeric>");
+    assert_eq!(returns(src, "f"), "Sequence<'x', Numeric>");
 }
 
 #[test]
@@ -141,8 +141,8 @@ fn unshift_and_splice_are_deltas() {
 sub u { my @a = (1); unshift @a, 'a', Q->new; return @a }
 sub s { my @a = (1, 2); splice @a, 1, 0, 'x'; return @a }
 sub t { my @a = (1, 2); splice @a, 1; return @a }";
-    assert_eq!(returns(src, "u"), "Sequence<String, Q, Numeric>");
-    assert_eq!(returns(src, "s"), "Sequence<Numeric, Numeric|String…>");
+    assert_eq!(returns(src, "u"), "Sequence<'a', Q, Numeric>");
+    assert_eq!(returns(src, "s"), "Sequence<Numeric, Numeric|'x'…>");
     assert_eq!(returns(src, "t"), "Sequence<Numeric, Numeric…>");
 }
 
@@ -153,7 +153,7 @@ fn a_reversed_tuple_edits_from_its_front() {
     let src = "\
 sub z { my @r = reverse('a', 1); shift @r; my $z = $r[0]; return $z }
 sub w { my @r = reverse('a', 1); shift @r; my $w = $r[1]; return $w }";
-    assert_eq!(returns(src, "z"), "String");
+    assert_eq!(returns(src, "z"), "'a'");
     assert_eq!(returns(src, "w"), "Undef");
 }
 
@@ -191,7 +191,7 @@ sub f { my @w = qw(a b) x 2; my $f = $w[3]; return $f }";
     assert_eq!(returns(src, "c"), "Hopefully<Item>");
     assert_eq!(returns(src, "d"), "Hopefully<Numeric>");
     assert_eq!(returns(src, "e"), "String");
-    assert_eq!(returns(src, "f"), "String");
+    assert_eq!(returns(src, "f"), "'b'");
 }
 
 /// `mid(7)` leaves `$more` unset: `count` still gets four values, the
@@ -203,7 +203,7 @@ fn an_argument_the_caller_left_out_is_passed_on_as_undef() {
                 sub top { return mid(7); }\n\
                 sub top2 { return mid(7, 'a'); }";
     assert_eq!(returns(subs, "top"), "Sequence<Undef, Numeric>");
-    assert_eq!(returns(subs, "top2"), "Sequence<String, Numeric>");
+    assert_eq!(returns(subs, "top2"), "Sequence<'a', Numeric>");
 }
 
 /// A list copied or added from something nothing types has no known length:
@@ -225,7 +225,7 @@ fn a_list_nothing_types_has_no_known_length() {
         ("my @l = (1); splice @l, 1, 0, @$q; return $l[1];", "unknown"),
         ("my @l = (1); splice @l, 1, 0, @$q; return $l[0];", "Numeric"),
         ("my @l = (1); splice @l, $main::i, 0, @$q; return $l[1];", "Numeric|…"),
-        ("my $l = ['a']; push @$l, @$q; return $l;", "Sequence<String, unknown…>"),
+        ("my $l = ['a']; push @$l, @$q; return $l;", "Sequence<'a', unknown…>"),
         ("my $h = {}; push @{$h->{l}}, @$q; return $h->{l}[1];", "unknown"),
         // One value is one slot, whatever it is.
         ("my @l = $q; return $l[1];", "Undef"),
@@ -281,7 +281,7 @@ sub open_list { my ($o) = @_; my @q = (1, @$o); unshift @q, Q->new; return @q }
 sub two { my ($o) = @_; my @q = (1, @$o); unshift @q, Q->new, 'a'; return @q }
 sub maybe { my ($o) = @_; my @q = (1, @$o); unshift @q, Q->new if rand > 1; return @q }";
     assert_eq!(returns(src, "open_list"), "Sequence<Q, Numeric, unknown…>");
-    assert_eq!(returns(src, "two"), "Sequence<Q, String, Numeric, unknown…>");
+    assert_eq!(returns(src, "two"), "Sequence<Q, 'a', Numeric, unknown…>");
     assert_eq!(returns(src, "maybe"), "Sequence<Numeric|Q, (Numeric|…)…>");
 }
 
@@ -304,9 +304,9 @@ sub by_reference {{ my @l; fill @l, Q->new; {run} (@l) {{ $r = $x }} return $r }
 sub replacement {{ my @l; my $t = '<a>'; $t =~ s/<(\\w+)>/push @l, Q->new; ''/ge; {run} (@l) {{ $r = $x }} return $r }}
 sub again {{ my @l; my $r = 'x'; my $n = 0; for my $i (1) {{ for my $x (@l) {{ $r = $x }} push @l, Q->new; redo if $n++ < 1; }} return $r }}");
     for sub in ["slice_ref", "slice_hash", "slice_array", "slice_postfix", "slice_pairs", "slice_deep", "by_reference", "replacement"] {
-        assert_eq!(returns(&src, sub), "String|\u{2026}", "{sub}");
+        assert_eq!(returns(&src, sub), "'x'|\u{2026}", "{sub}");
     }
-    assert_eq!(returns(&src, "again"), "String|Q");
+    assert_eq!(returns(&src, "again"), "Q|'x'");
 }
 
 /// A slice whose elements something else holds by name or by reference has
@@ -361,7 +361,7 @@ sub filled { my $s = { l => [Q->new] }; { local $s->{l} = []; } my $r = 'x'; for
     }
     assert_eq!(returns(src, "inside"), "Q");
     assert_eq!(returns(src, "whole_sub"), "Q");
-    assert_eq!(returns(src, "filled"), "String|Q");
+    assert_eq!(returns(src, "filled"), "Q|'x'");
 }
 
 /// `each` gives no values where no entry is left, so what a list assignment
@@ -409,11 +409,11 @@ sub get {{ my ($x) = @_; return }}
 sub f {{ my $k = shift; my $h = {{ a => 1, b => 'x' }}; {calls}; return $h->{{{read}}} }}");
         returns(&src, "f")
     };
-    let (any_a, any_b) = ("Numeric|\u{2026}", "String|\u{2026}");
+    let (any_a, any_b) = ("Numeric|\u{2026}", "'x'|\u{2026}");
     for (calls, a, b) in [
-        ("get($h->{a}, $h->{b}); get($h->{a}, $h->{b})", "Numeric", "String"),
-        ("put($h->{a}); get($h->{b}); get($h->{a})", any_a, "String"),
-        ("get($h->{a}); get($h->{b}); put($h->{a}); get($h->{b})", any_a, "String"),
+        ("get($h->{a}, $h->{b}); get($h->{a}, $h->{b})", "Numeric", "'x'"),
+        ("put($h->{a}); get($h->{b}); get($h->{a})", any_a, "'x'"),
+        ("get($h->{a}); get($h->{b}); put($h->{a}); get($h->{b})", any_a, "'x'"),
         ("put($h->{a}); put($h->{b}); put($h->{a})", any_a, any_b),
         ("get($h->{a}); put($h->{$k}); get($h->{a})", any_a, any_b),
         ("put($h->{$k}); get($h->{b}); get($h->{$k})", any_a, any_b),
@@ -455,9 +455,9 @@ sub untyped { my ($r) = @_; die if grep { !$_->isa('Q') } @$r; return $r }
 sub none_left { my @xs = grep { length $_ } ('x', 'y'); die if grep { !ref $_ } @xs; my @ys = (1, @xs); return @ys }";
     assert_eq!(returns(src, "isa"), "ArrayRef[Q]");
     assert_eq!(returns(src, "refs"), "Sequence<P, Q>");
-    assert_eq!(returns(src, "plain"), "Maybe<Sequence<String, String>>");
+    assert_eq!(returns(src, "plain"), "Maybe<Sequence<'y', 'x'>>");
     for name in ["set", "expr", "zero", "all", "both", "by_ref"] {
-        assert_eq!(returns(src, name), "Sequence<P, String>", "{name}");
+        assert_eq!(returns(src, name), "Sequence<P, 'x'>", "{name}");
     }
     assert_eq!(returns(src, "untyped"), "ArrayRef[Q]");
     assert_eq!(returns(src, "none_left"), "Sequence<Numeric>");
@@ -473,13 +473,13 @@ sub looped { my @xs = ('x'); die if grep { ref $_ } @xs; $_ = P->new for @xs; re
 sub block { my @xs = (undef); die if grep { my $was = defined $_; $_ = undef; !$was } @xs; return @xs }
 sub other { my @xs = (undef, 'x'); my $y = $_[0]; die if grep { !defined $y } @xs; return @xs }
 sub renamed { my $r = [$_[0] ? 'x' : 'y']; my $s = $r; die if grep { ref $_ } @$r; push @$s, P->new; return $r }";
-    assert_eq!(returns(src, "some"), "Sequence<P, Maybe<String>>");
-    assert_eq!(returns(src, "pushed"), "Sequence<String, P>");
+    assert_eq!(returns(src, "some"), "Sequence<P, Maybe<'x'>>");
+    assert_eq!(returns(src, "pushed"), "Sequence<'x', P>");
     assert_eq!(returns(src, "written"), "Sequence<Undef>");
-    assert_eq!(returns(src, "looped"), "Sequence<String|P, P…>");
+    assert_eq!(returns(src, "looped"), "Sequence<P|'x', P…>");
     assert_eq!(returns(src, "block"), "Sequence<Undef, Undef…>");
-    assert_eq!(returns(src, "other"), "Sequence<Undef, String>");
-    assert_eq!(returns(src, "renamed"), "Sequence<String>|Sequence<String, P>");
+    assert_eq!(returns(src, "other"), "Sequence<Undef, 'x'>");
+    assert_eq!(returns(src, "renamed"), "Sequence<'x'|'y'>|Sequence<'x'|'y', P>");
 }
 
 /// A test kept in a variable proves the same where the variable is read.
@@ -498,12 +498,12 @@ sub filled { my $h = $_[0] ? { a => 1 } : undef; my $ok = defined $h; $h->{b} = 
 sub modified { my $x = $_[0] ? P->new : undef; my $ok = defined $x; return $x if $ok; die }
 sub in_loop { my $x = $_[0] ? P->new : undef; my $ok = defined $x; for (1 .. 3) { return $x if $ok } die }";
     for name in ["list", "size", "counted", "all"] {
-        assert_eq!(returns(src, name), "Sequence<P, String>", "{name}");
+        assert_eq!(returns(src, name), "Sequence<P, 'x'>", "{name}");
     }
     for name in ["truth", "both", "inverted", "learnt", "modified", "in_loop"] {
         assert_eq!(returns(src, name), "P", "{name}");
     }
-    assert_eq!(returns(src, "filled"), "String|\u{2026}");
+    assert_eq!(returns(src, "filled"), "'x'|\u{2026}");
 }
 
 /// The variable no longer has the test's outcome, or the value is no longer
@@ -523,9 +523,9 @@ sub loop { my $x = $_[0] ? P->new : undef; my $ok = defined $x; for (1 .. 3) { r
 sub next_pass { my $x = $_[0] ? P->new : undef; my $ok = defined $x; for (1 .. 3) { return $x if $ok && $_ == 2; $x = undef } die }
 sub maybe_ran { my $x = $_[0] ? P->new : undef; our $ok; $ok = defined $x if $_[1]; die unless $ok; return $x }";
     assert_eq!(returns(src, "shifted"), "Sequence<Undef>");
-    assert_eq!(returns(src, "pushed"), "Sequence<String, Undef>");
-    assert_eq!(returns(src, "by_alias"), "Sequence<String>|Sequence<String, Undef>");
-    assert_eq!(returns(src, "first"), "Sequence<Undef, String>");
+    assert_eq!(returns(src, "pushed"), "Sequence<'x', Undef>");
+    assert_eq!(returns(src, "by_alias"), "Sequence<'x'>|Sequence<'x', Undef>");
+    assert_eq!(returns(src, "first"), "Sequence<Undef, 'x'>");
     assert_eq!(returns(src, "rebound"), "Undef");
     for name in ["branch", "overwritten", "flipped", "loop", "next_pass", "maybe_ran"] {
         assert_eq!(returns(src, name), "Maybe<P>", "{name}");

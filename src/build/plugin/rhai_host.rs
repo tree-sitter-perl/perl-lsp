@@ -396,18 +396,31 @@ fn language_is_served(id: &str, language: &str) -> Result<(), String> {
 
 /// The hooks core calls only while it reads Perl: the pattern and use hooks,
 /// the cursor hooks, and the manifests about Perl's subs, classes and types.
-const PERL_HOOKS: &[&str] = &[
+pub(super) const PERL_HOOKS: &[&str] = &[
     "patterns", "on_match", "on_use", "on_signature_help", "on_completion",
     "overrides", "dispatch_verbs", "load_verbs", "param_types",
     "type_constraint_names", "type_constraint_inner", "rails",
     "role_makers", "framework_mode_makers", "ref_tag_functions", "stubs",
     "type_check_functions", "type_check_methods", "constraint_libraries",
-    "column_keyed_verbs", "input_keys", "callback_contracts", "checks", "meta_methods",
+    "column_keyed_verbs", "containers", "input_keys", "callback_contracts", "checks", "meta_methods",
     "topic_route_dsl",
 ];
 
 /// The hook the pack analyze path reads for its own language.
-const PACK_HOOK: &str = "attribute_macros";
+pub(super) const PACK_HOOK: &str = "attribute_macros";
+
+/// Functions core once called in a plugin and no longer does, with what says
+/// the same thing now. Read as a helper of the plugin's own, one would load
+/// and do nothing.
+pub(super) const GONE_HOOKS: &[(&str, &str)] = &[
+    ("on_function_call", "match the call in `patterns()` and answer in `on_match`"),
+    ("on_method_call", "match the call in `patterns()` and answer in `on_match`"),
+    ("arg_name_verbs", "read the names with the `list` or `args` projection of a pattern"),
+    ("fluent_verbs", "say it in `overrides()`: `returns: \"$_[0]\"` for each method"),
+    ("list_fluent_verbs", "say it in `overrides()`: `returns: \"wantarray ? @x : $_[0]\"` for each method"),
+    ("app_surface_consumers", "name the place and the classes that look there in `rails()`"),
+    ("prototypes", "declare the subs in `stubs()`: `sub first(&@);`"),
+];
 
 /// Whether core ever calls `function` in a plugin for `language`. A function
 /// that is no hook is the plugin's own helper.
@@ -438,6 +451,7 @@ pub struct RhaiPlugin {
     type_check_methods: Vec<TypeCheckMethod>,
     constraint_libraries: Vec<String>,
     column_keyed_verbs: Vec<crate::build::plugin::Slot>,
+    containers: Vec<crate::model::file_analysis::Container>,
     input_keys: Vec<crate::build::plugin::InputKeys>,
     callback_contracts: Vec<crate::build::plugin::CallbackContract>,
     checks: Vec<crate::build::plugin::PluginCheck>,
@@ -481,6 +495,9 @@ impl RhaiPlugin {
             .iter_functions()
             .map(|f| f.name.to_string())
             .collect();
+        if let Some((hook, instead)) = GONE_HOOKS.iter().find(|(gone, _)| signatures.iter().any(|f| f == gone)) {
+            return Err(format!("plugin `{id}` defines `{hook}()`, which the plugin API no longer has: {instead}"));
+        }
         if let Some(hook) = signatures.iter().find(|f| !hook_runs_for(f, &language)) {
             return Err(format!("plugin `{id}` defines `{hook}`, which never runs for language `{language}`"));
         }
@@ -523,6 +540,8 @@ impl RhaiPlugin {
             read_manifest_list(&engine, &ast, &signatures, &id, "constraint_libraries")?;
         let column_keyed_verbs: Vec<crate::build::plugin::Slot> =
             read_manifest_list(&engine, &ast, &signatures, &id, "column_keyed_verbs")?;
+        let containers: Vec<crate::model::file_analysis::Container> =
+            read_manifest_list(&engine, &ast, &signatures, &id, "containers")?;
         // A verb is a method: its rule holds on a receiver of the slot's class.
         for (family, slots) in [
             ("dispatch_verbs", dispatch_verbs.iter().map(|v| &v.slot).collect::<Vec<_>>()),
@@ -597,6 +616,7 @@ impl RhaiPlugin {
             type_check_methods,
             constraint_libraries,
             column_keyed_verbs,
+            containers,
             input_keys,
             callback_contracts,
             checks,
@@ -751,6 +771,10 @@ impl FrameworkPlugin for RhaiPlugin {
 
     fn constraint_libraries(&self) -> &[String] {
         &self.constraint_libraries
+    }
+
+    fn containers(&self) -> &[crate::model::file_analysis::Container] {
+        &self.containers
     }
 
     fn column_keyed_verbs(&self) -> &[crate::build::plugin::Slot] {
@@ -1216,6 +1240,7 @@ mod tests {
             pattern: "greet_call".into(),
             span: sp(0, 0, 0, 10),
             package: Some("Demo::App".into()),
+            package_span: None,
             package_parents: vec![],
             package_uses: vec!["Demo".into()],
             captures,
@@ -1377,6 +1402,7 @@ mod tests {
             pattern: "event_call".into(),
             span: sp(3, 4, 3, 45),
             package: Some("My::Emitter".into()),
+            package_span: None,
             package_parents: vec!["Mojo::EventEmitter".into()],
             package_uses: vec![],
             captures,
@@ -1433,6 +1459,7 @@ mod tests {
                 pattern: "ddl_decl".into(),
                 span: sp(1, 0, 1, 20),
                 package: Some("My::Schema::Result::Thing".into()),
+                package_span: None,
                 package_parents: vec![],
                 package_uses: vec!["DBIx::Class::ResultDDL".into()],
                 captures,
@@ -1466,6 +1493,7 @@ mod tests {
             pattern: "ddl_decl".into(),
             span: sp(1, 0, 1, 20),
             package: Some("My::Schema::Result::Thing".into()),
+            package_span: None,
             package_parents: vec![],
             package_uses: vec!["DBIx::Class::ResultDDL".into()],
             captures,
@@ -1496,6 +1524,7 @@ mod tests {
             pattern: "event_call".into(),
             span: sp(0, 0, 0, 25),
             package: Some("Foo".into()),
+            package_span: None,
             package_parents: vec!["Mojo::EventEmitter".into()],
             package_uses: vec![],
             captures,
@@ -1528,6 +1557,7 @@ mod tests {
             pattern: "flag".into(),
             span: sp(0, 0, 0, 12),
             package: None,
+            package_span: None,
             package_parents: vec![],
             package_uses: vec![],
             captures,
@@ -1561,7 +1591,7 @@ mod tests {
         let plugin = RhaiPlugin::from_source(src, engine).expect("compiles");
         let ovs = plugin.overrides();
         assert_eq!(ovs.len(), 1);
-        assert_eq!(ovs[0].return_type, None);
+        assert_eq!(ovs[0].returns, None);
         assert_eq!(ovs[0].ends, Some(vec![crate::build::plugin::OverrideEnds::Unwinds]));
     }
 
@@ -1582,7 +1612,7 @@ mod tests {
                 [
                     #{
                         target: #{ Method: #{ class: "Foo", name: "bar" } },
-                        return_type: #{ Concrete: #{ ClassName: "Foo" } },
+                        returns: "Foo->new",
                         reason: "test",
                     }
                 ]
@@ -1599,10 +1629,7 @@ mod tests {
             }
             other => panic!("expected Method target, got {:?}", other),
         }
-        assert_eq!(
-            ovs[0].return_type,
-            Some(crate::build::plugin::OverrideReturn::Expr(crate::model::witnesses::ReturnExpr::from(StatedType::class("Foo"))))
-        );
+        assert_eq!(ovs[0].returns.as_ref().map(|c| c.text()), Some("Foo->new"));
         assert_eq!(ovs[0].reason, "test");
     }
 
@@ -1745,6 +1772,7 @@ mod tests {
             pattern: "context_call".into(),
             span: sp(0, 0, 0, 30),
             package: Some("MyApp::Controller::Root".into()),
+            package_span: None,
             package_parents: vec!["Catalyst::Controller".into()],
             package_uses: vec![],
             captures,
@@ -1816,6 +1844,7 @@ mod tests {
             pattern: "other_call".into(),
             span: sp(0, 0, 0, 3),
             package: None,
+            package_span: None,
             package_parents: vec![],
             package_uses: vec![],
             captures,

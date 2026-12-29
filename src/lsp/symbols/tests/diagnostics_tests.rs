@@ -2518,7 +2518,7 @@ fn roles_and_diamonds_bind_through_the_class_that_puts_them_together() {
                    package Both; our @ISA = ('Right', 'Left');\npackage Below; our @ISA = ('Both');\n";
     assert_eq!(
         override_diags(diamond),
-        ["Both: Left::go uses what kind returns as a hash (`$k`), but in Both it comes from Right, where it is String"],
+        ["Both: Left::go uses what kind returns as a hash (`$k`), but in Both it comes from Right, where it is 'right'"],
     );
 }
 

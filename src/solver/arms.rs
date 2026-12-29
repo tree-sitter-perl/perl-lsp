@@ -8,9 +8,9 @@
 
 use std::ops::Deref;
 
-use super::graph::{Arm, Name, Slot};
+use super::graph::{Arm, Keys, On, Slot};
+use super::keyed::KeyedList;
 use super::mix::Passing;
-use super::{HashMap, HashSet};
 
 /// Says a list's layout came from [`Arm::seq`]: only this module makes one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -45,13 +45,6 @@ impl Arms {
         }
     }
 
-    fn take_out(&mut self, gone: impl Iterator<Item = Arm>) {
-        for a in gone {
-            let i = self.at(&a).expect("an arm found by its name is here");
-            self.0.remove(i);
-        }
-    }
-
     /// The arms `keep` picks: some of a join's arms are a join's arms.
     pub(super) fn kept(&self, keep: impl FnMut(&&Arm) -> bool) -> Arms {
         Arms(self.0.iter().filter(keep).cloned().collect())
@@ -69,59 +62,37 @@ impl Arms {
         Arms(self.0.iter().map(name).collect())
     }
 
-    /// What the arms hold on the heap: the list, and each arm's own keys and
-    /// slots. A key's text is shared with the cells that name it.
-    pub(super) fn heap_bytes(&self) -> usize {
+    /// What the arms hold on the heap that no value counted yet: the list,
+    /// and each arm's own keys and slots. Keys two values share count for the
+    /// first. A key's text is shared with the cells that name it.
+    pub(super) fn newly_held(&self) -> usize {
+        self.held(KeyedList::newly_held)
+    }
+
+    /// What goes when the arms do.
+    pub(super) fn held_alone(&self) -> usize {
+        self.held(KeyedList::held_alone)
+    }
+
+    fn held(&self, of_keys: impl Fn(&Keys) -> usize) -> usize {
         let own = |a: &Arm| match a {
-            Arm::Hash { keys, .. } => keys.capacity() * std::mem::size_of::<(super::graph::Name, Slot)>(),
+            Arm::Hash { keys, .. } => of_keys(keys),
             Arm::Seq { slots, .. } => slots.capacity() * std::mem::size_of::<Slot>(),
-            Arm::Atom(_) | Arm::Class(_) | Arm::Loc { .. } => 0,
+            Arm::Atom(_) | Arm::Class(_) | Arm::Loc { .. } | Arm::Object { .. } => 0,
         };
         self.0.capacity() * std::mem::size_of::<Arm>() + self.0.iter().map(own).sum::<usize>()
     }
-}
-
-/// What an arm that stands for a class or a string joins, looked up by
-/// name: a union may hold hundreds of them.
-#[derive(Clone, PartialEq, Eq)]
-pub(super) enum Named {
-    /// An object of the class.
-    Object(Name),
-    /// A string that says what it names, with the class it spells where a
-    /// class's name is that class.
-    Tag(Option<Name>),
-    /// `String`.
-    String,
 }
 
 /// The arms of a join of many under way (`Core::joining`): arms join arms
 /// only here, and only while a [`Passing`] names the slots that meet.
 pub(super) struct Underway {
     arms: Arms,
-    /// The objects and the tags among `arms`, by class; `None` until one is
-    /// joined in.
-    named: Option<ByClass>,
-}
-
-#[derive(Default)]
-struct ByClass {
-    objects: HashMap<Name, Vec<Arm>>,
-    tags: HashMap<Option<Name>, Vec<Arm>>,
-}
-
-impl ByClass {
-    fn put(&mut self, by: Named, arm: Arm) {
-        match by {
-            Named::Object(c) => self.objects.entry(c).or_default().push(arm),
-            Named::Tag(c) => self.tags.entry(c).or_default().push(arm),
-            Named::String => {}
-        }
-    }
 }
 
 impl Underway {
     pub(super) fn over(arms: Arms, _: &Passing) -> Underway {
-        Underway { arms, named: None }
+        Underway { arms }
     }
 
     /// What the join made, in no more room than it takes: a cell keeps it as
@@ -141,15 +112,25 @@ impl Underway {
         self.arms.at(arm).is_ok_and(|i| self.arms.0[i] == *arm)
     }
 
+    /// What the object `on` that is in holds, where one that says is.
+    pub(super) fn held_on(&self, on: &On) -> Option<Slot> {
+        // the order asks an object for its class alone
+        let probe = Arm::Object { on: on.clone(), inside: Slot { n: 0 } };
+        match &self.arms[self.arms.at(&probe).ok()?] {
+            Arm::Object { inside, .. } => Some(*inside),
+            _ => None,
+        }
+    }
+
     /// The arms of a value whole, into a join that holds none.
     pub(super) fn take(&mut self, arms: Arms) {
         assert!(self.arms.is_empty(), "a value goes in whole only where nothing meets it");
-        *self = Underway { arms, named: None };
+        *self = Underway { arms };
     }
 
     /// Everything in goes: the top took it.
     pub(super) fn clear(&mut self) {
-        *self = Underway { arms: Arms::default(), named: None };
+        *self = Underway { arms: Arms::default() };
     }
 
     /// Joins a shape in. `join` answers the one shape two shapes make, or
@@ -164,58 +145,14 @@ impl Underway {
         self.arms.put(arm);
     }
 
-    /// Puts in an arm no other can join (`Core::stands_alone`).
+    /// Puts in an arm no shape joins (`Core::stands_alone`).
     pub(super) fn place(&mut self, arm: Arm) {
         self.arms.put(arm);
     }
 
-    /// Puts in an arm by its name, once `named` can say the names of those
-    /// here: it joins none of them.
-    pub(super) fn place_named(&mut self, by: Named, arm: Arm, named: impl Fn(&Arm) -> Option<Named>) {
-        self.by_class(named).put(by, arm.clone());
-        self.arms.put(arm);
-    }
-
-    fn by_class(&mut self, named: impl Fn(&Arm) -> Option<Named>) -> &mut ByClass {
-        self.named.get_or_insert_with(|| {
-            let mut by = ByClass::default();
-            for a in &self.arms {
-                if let Some(n) = named(a) {
-                    by.put(n, a.clone());
-                }
-            }
-            by
-        })
-    }
-
-    /// Whether an object of `class` is here.
-    pub(super) fn has_object(&mut self, class: &Name, named: impl Fn(&Arm) -> Option<Named>) -> bool {
-        self.by_class(named).objects.contains_key(class)
-    }
-
-    /// Which of `classes` an object or a string here names. The fewer of the
-    /// two are gone through, so a class with many below it costs what is here.
-    pub(super) fn named_here(&mut self, classes: &HashSet<Name>, named: impl Fn(&Arm) -> Option<Named>) -> Vec<Name> {
-        let by = self.by_class(named);
-        if classes.len() <= by.objects.len() + by.tags.len() {
-            return classes.iter().filter(|c| by.objects.contains_key(*c) || by.tags.contains_key(&Some((*c).clone()))).cloned().collect();
-        }
-        let here: HashSet<&Name> = by.objects.keys().chain(by.tags.keys().flatten()).collect();
-        here.into_iter().filter(|c| classes.contains(*c)).cloned().collect()
-    }
-
-    /// Takes out the objects of `class` and the strings that name it: what
-    /// joins in takes them in.
-    pub(super) fn absorb(&mut self, class: &Name) {
-        let Some(by) = &mut self.named else { return };
-        let gone = by.objects.remove(class).into_iter().chain(by.tags.remove(&Some(class.clone())));
-        self.arms.take_out(gone.flatten());
-    }
-
-    /// Takes out every string that says what it names.
-    pub(super) fn absorb_tags(&mut self, named: impl Fn(&Arm) -> Option<Named>) {
-        let gone = std::mem::take(&mut self.by_class(named).tags);
-        self.arms.take_out(gone.into_values().flatten());
+    /// Takes out the arms `gone` picks: what joins in takes them in.
+    pub(super) fn take_out(&mut self, gone: impl Fn(&Arm) -> bool) {
+        self.arms.0.retain(|a| !gone(a));
     }
 }
 
@@ -277,7 +214,7 @@ mod tests {
     fn what_a_join_makes_holds_no_room_it_does_not_use() {
         let mut one = Underway::over(Arms::default(), &Passing::begin(0, 1));
         one.place(atom("A"));
-        assert_eq!(one.done().heap_bytes(), std::mem::size_of::<Arm>());
+        assert_eq!(one.done().newly_held(), std::mem::size_of::<Arm>());
     }
 
     /// What a value's arms hold grows with every key and slot of every arm:
@@ -286,7 +223,7 @@ mod tests {
     fn a_wide_hash_or_list_counts_each_key_and_slot() {
         let hash = |n: u32| Arm::Hash { form: 0, keys: (0..n).map(|k| (k.to_string().as_str().into(), Slot { n: k })).collect(), rest: None };
         let list = |n: u32| Arm::seq(0, (0..n).map(|k| Slot { n: k }).collect(), 0);
-        let held = |a: Arm| Arms::one(a).heap_bytes();
+        let held = |a: Arm| Arms::one(a).newly_held();
         assert!(held(hash(200)) - held(hash(100)) >= 100 * std::mem::size_of::<(super::super::graph::Name, Slot)>());
         assert!(held(list(200)) - held(list(100)) >= 100 * std::mem::size_of::<Slot>());
     }

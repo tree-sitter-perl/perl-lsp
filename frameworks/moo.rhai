@@ -214,6 +214,8 @@ fn moose_has_options() {
 // body says so only on paths it can type: its `->BUILDALL` arm calls a
 // method Moo generates at runtime, so without this every Moo-built value is
 // open (`Shop::Item|…`), and an open value never warns that it may be undef.
+// Moose::Object's hands the work to `new_object`, one of whose two ways out
+// is a metaclass and the other untyped. Mouse's body types on its own.
 fn overrides() {
     [
         #{
@@ -221,18 +223,20 @@ fn overrides() {
             returns: "$_[0]",
             reason: "Moo's constructor returns the object it builds; its BUILDALL path calls a method generated at runtime",
         },
+        #{
+            target: #{ Method: #{ class: "Moose::Object", name: "new" } },
+            returns: "$_[0]",
+            reason: "Moose's constructor returns the object its class's metaclass builds",
+        },
     ]
 }
 
-// The blocks a type declaration is written with (`where { @$_ }`).
+// The blocks a type declaration is written with (`where { @$_ }`), for the
+// modules whose source names no export list that holds them: Mouse's is an
+// argument to `Mouse::Exporter`, and MooseX::Types' `import` calls
+// Moose::Util::TypeConstraints'.
 fn stubs() {
     [`
-        package Moose::Util::TypeConstraints;
-        sub where(&);
-        sub message(&);
-        sub via(&);
-        sub inline_as(&);
-
         package Mouse::Util::TypeConstraints;
         sub where(&);
         sub message(&);

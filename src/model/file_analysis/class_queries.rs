@@ -59,7 +59,8 @@ impl FileAnalysis {
         let ctx = self.bag_context(module_index);
         let q = ReducerQuery::new(&att, Some(&ctx))
             .with_arity(ArgCount::stated(arg_count))
-            .with_receiver(receiver);
+            .with_receiver(receiver)
+            .with_args(crate::model::witnesses::CallArgs::passed(Vec::new(), ArgCount::stated(arg_count)));
         match reg.query(&self.witnesses, &q) {
             ReducedValue::Type(t) => Some(t),
             ReducedValue::Effects(_) | ReducedValue::None => None,
@@ -86,16 +87,14 @@ impl FileAnalysis {
         // `ReturnExpr::Receiver` evaluates correctly for class-keyed
         // method-return queries that don't have a specific
         // call-site invocant — Mojo `has 'title'` writer's
-        // Receiver evaluates to ClassName(Bar), DBIC `find`'s
-        // RowOf(Receiver) wraps the Parametric (when one is
-        // supplied via the `arg_count` Some path elsewhere). Same
+        // Receiver evaluates to ClassName(Bar). Same
         // policy as `query_sub_return_type`'s class-fallback rule.
         self.method_return_type_on(&DispatchTarget::named(class_name), method_name, module_index, ArgCount::stated(arg_count))
     }
 
     /// `find_method_return_type` with the receiver's FULL value threaded
     /// into the `Member` query — the receiver-relative shapes
-    /// (`ReturnExpr::Receiver`, `Operator(RowOf/ParamOf)`) substitute the
+    /// (`ReturnExpr::Receiver`, `Operator(ParamOf)`) substitute the
     /// value itself rather than a bare class projection. Callers with a
     /// value in hand pass a rung of its ladder (via `member_value_type`);
     /// the wrapper above asks by the class's name alone.

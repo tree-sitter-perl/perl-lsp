@@ -1,3 +1,4 @@
+use crate::model::file_analysis::ObjectOf;
 use super::*;
 
 #[test]
@@ -64,7 +65,7 @@ fn test_detect_method_context_class_mid_word() {
     assert_eq!(
         ctx,
         CursorContext::Method {
-            invocant_type: Some(InferredType::ClassName("Foo".to_string())),
+            invocant_type: Some(InferredType::ClassName("Foo".into())),
             receiver: WrittenReceiver::name("Foo", Point::new(0, 0)),
         }
     );
@@ -144,7 +145,7 @@ fn test_detect_class_method_context() {
     assert_eq!(
         ctx,
         CursorContext::Method {
-            invocant_type: Some(InferredType::ClassName("Calculator".to_string())),
+            invocant_type: Some(InferredType::ClassName("Calculator".into())),
             receiver: WrittenReceiver::name("Calculator", Point::new(0, 0)),
         }
     );
@@ -346,7 +347,7 @@ fn test_tree_context_simple_var_method() {
     assert_eq!(
         ctx,
         Some(CursorContext::Method {
-            invocant_type: Some(InferredType::ClassName("Foo".to_string())),
+            invocant_type: Some(InferredType::ClassName(ObjectOf::exactly("Foo"))),
             receiver: WrittenReceiver::name("$obj", Point::new(1, 0)),
         })
     );
@@ -356,14 +357,18 @@ fn test_tree_context_simple_var_method() {
     assert_eq!(
         ctx,
         CursorContext::Method {
-            invocant_type: Some(InferredType::ClassName("Foo".to_string())),
+            invocant_type: Some(InferredType::ClassName(ObjectOf::exactly("Foo"))),
             receiver: WrittenReceiver::name("$obj", Point::new(1, 0)),
         }
     );
 }
 
 fn use_ctx(source: &str, point: Point) -> Option<CursorContext> {
-    use_context_at(&parse(source), source.as_bytes(), point)
+    let driver = crate::build::language_driver::LanguageRegistry::compiled().for_id("perl")?;
+    let positions = driver.cursor_positions().expect("perl's cursor positions compile");
+    let mut parser = driver.make_parser();
+    crate::build::cursor_positions::cursor_position(positions, &mut parser, source, &parse(source), point)
+        .map(|position| context_of_position(position, &crate::model::conventions::PERL_CONVENTIONS))
 }
 
 /// The statement is the tree's: a second statement after `use` on the same

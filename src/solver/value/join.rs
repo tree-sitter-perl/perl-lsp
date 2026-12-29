@@ -239,9 +239,7 @@ impl<K: Kinds> v::SharedKeys<K> {
             keys.sort_by(|x, y| key_order(&x.0, &y.0));
         }
         for (_, v) in &mut keys {
-            if v.as_ref().is_some_and(untyped) {
-                *v = None;
-            }
+            *v = v.take().and_then(typed_part);
         }
         debug_assert!(keys.windows(2).all(|w| w[0].0 != w[1].0), "a key named twice");
         v::SharedKeys::new(keys)
@@ -330,6 +328,10 @@ impl<K: Kinds> HoldsMark for Value<K> {
             }
             T::Optional(t) | T::Open(t) | T::Hopefully(t) | T::TypeConstraintOf(Some(t)) => t.name_passes(out),
             T::Branded { base, .. } => base.name_passes(out),
+            T::Object { on, inside } => {
+                on.name_passes(out);
+                inside.name_passes(out);
+            }
             T::Rec(r) => r.defs().name_passes(out),
             _ => {}
         })
@@ -384,83 +386,14 @@ impl<K: Kinds> v::UnionArms<K> {
 }
 
 
-impl RowSource {
-    /// The type a row of this source is: the class itself, or a `Row`
-    /// that resolves its moniker at dispatch.
-    pub fn row_type<K: Kinds>(&self) -> Value<K> {
-        match self {
-            RowSource::Class(c) => Value::ClassName(c.clone()),
-            RowSource::Moniker { moniker, schema } => Value::Parametric(v::ParametricType::Row {
-                moniker: moniker.clone(),
-                schema: schema.clone(),
-            }),
-        }
-    }
-
-    /// The row class when the source names one; a moniker names none
-    /// until the index resolves it.
-    pub fn class(&self) -> Option<&str> {
-        match self {
-            RowSource::Class(c) => Some(c.as_str()),
-            RowSource::Moniker { .. } => None,
-        }
-    }
-
-}
-
-/// The source as written: a label shows the moniker the code spelled.
-impl std::fmt::Display for RowSource {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            RowSource::Class(c) => f.write_str(c),
-            RowSource::Moniker { moniker, .. } => f.write_str(moniker),
-        }
-    }
-}
-
 impl<K: Kinds> v::ParametricType<K> {
     /// Class to consult for method dispatch on this value.
     /// `$rs->all` resolves against `class_name()`'s answer.
     pub fn class_name(&self) -> Option<&str> {
         match self {
-            v::ParametricType::ResultSet { base, .. } => Some(base.as_str()),
             v::ParametricType::Instance { base, .. } => Some(base.as_str()),
-            // A moniker is a class only once the index says which.
-            v::ParametricType::Row { .. } => None,
         }
     }
-
-    /// The row whose columns key this value's verb arguments
-    /// (`$rs->search({ col => … })`): a ResultSet's. Which verbs take
-    /// column keys is the plugin's (`column_keyed_verbs()`); which class
-    /// the row is, the index's (`FileAnalysis::key_class_of`).
-    pub fn column_row(&self) -> Option<&RowSource> {
-        match self {
-            v::ParametricType::ResultSet { row, .. } => Some(row),
-            v::ParametricType::Instance { .. } | v::ParametricType::Row { .. } => None,
-        }
-    }
-
-    /// What `method` returns on a value of this flavor, when the flavor
-    /// itself says: a ResultSet's row-taking verbs answer its row. Read at
-    /// the call with the receiver's full type, after the receiver's class
-    /// declared nothing, so a file needs no `resultset('X')` of its own for
-    /// `$rs->first` to type, and a subclass's own `find` still answers first.
-    pub fn method_returns(&self, method: &str) -> Option<Value<K>> {
-        match self {
-            v::ParametricType::ResultSet { row, .. } => matches!(
-                method,
-                "find" | "first" | "single" | "next" | "create" | "find_or_new" | "find_or_create"
-                    | "update_or_create" | "new_result"
-            )
-            .then(|| row.row_type()),
-            // Members come from the base class's own defs; return
-            // projection (arg substitution) is instantiation-aware
-            // typing's job, not a declaration table.
-            v::ParametricType::Instance { .. } | v::ParametricType::Row { .. } => None,
-        }
-    }
-
 
     /// Structurally peel a `Base<Args>` type spelling into
     /// `Instance { base, args }` — the ONE peel every consumer routes
@@ -524,7 +457,7 @@ impl<K: Kinds> v::ParametricType<K> {
             }
             args.push(match v::ParametricType::instance_from_spelling(&spelling) {
                 Some(p) => Value::Parametric(p),
-                None => Value::ClassName(spelling),
+                None => Value::ClassName(spelling.into()),
             });
         }
         Some(v::ParametricType::Instance { base, args })
@@ -585,15 +518,12 @@ pub fn substitute_type_params<K: Kinds>(
 ) -> Value<K> {
     match ty {
         Value::ClassName(n) => {
-            if let Some(a) = params.iter().position(|p| p == n).and_then(|i| args.get(i)) {
+            if let Some(a) = params.iter().position(|p| *p == n.class).and_then(|i| args.get(i)) {
                 return a.clone();
             }
             ty.clone()
         }
         Value::Parametric(p) => match p {
-            // A ResultSet's row/base are Perl package names — no C++
-            // template params can occur inside them.
-            v::ParametricType::ResultSet { .. } | v::ParametricType::Row { .. } => ty.clone(),
             v::ParametricType::Instance { base, args: inner } => {
                 Value::Parametric(v::ParametricType::Instance {
                     base: base.clone(),
@@ -631,10 +561,7 @@ pub fn match_template_pattern<K: Kinds>(
     let (
         v::ParametricType::Instance { base: pb, args: pa },
         v::ParametricType::Instance { base: cb, args: ca },
-    ) = (pattern, concrete)
-    else {
-        return None;
-    };
+    ) = (pattern, concrete);
     if pb != cb || pa.len() != ca.len() {
         return None;
     }
@@ -666,7 +593,7 @@ fn match_pattern_arg<K: Kinds>(
         }
     };
     match pattern {
-        Value::ClassName(p) => {
+        Value::ClassName(ObjectOf { class: p, .. }) => {
             // The leaf IS a param → binds the whole concrete arg.
             if let Some(i) = params.iter().position(|q| q == p) {
                 return bind(i, concrete.clone(), bound);
@@ -684,16 +611,16 @@ fn match_pattern_arg<K: Kinds>(
                     continue;
                 };
                 let (prefix, suffix) = (&p[..pos], &p[pos + q.len()..]);
-                let Value::ClassName(cs) = concrete else { return None };
+                let Value::ClassName(ObjectOf { class: cs, .. }) = concrete else { return None };
                 let mid = cs.strip_prefix(prefix)?.strip_suffix(suffix)?;
                 if mid.is_empty() {
                     return None;
                 }
                 *score += 1; // the literal structure around the hole
-                return bind(i, Value::ClassName(mid.to_string()), bound);
+                return bind(i, Value::ClassName(mid.into()), bound);
             }
             // Pure literal: spellings must agree.
-            let Value::ClassName(cs) = concrete else { return None };
+            let Value::ClassName(ObjectOf { class: cs, .. }) = concrete else { return None };
             (cs == p).then(|| *score += 1)
         }
         Value::Parametric(pp) => {
@@ -703,10 +630,7 @@ fn match_pattern_arg<K: Kinds>(
             let (
                 v::ParametricType::Instance { base: pb, args: pa },
                 v::ParametricType::Instance { base: cb, args: ca },
-            ) = (pp, cp)
-            else {
-                return None;
-            };
+            ) = (pp, cp);
             if pb != cb || pa.len() != ca.len() {
                 return None;
             }
@@ -731,6 +655,104 @@ pub enum ListValues {
     Any,
 }
 
+/// The lengths a test of a list's length lets through (`@_ == 1`,
+/// `unless (@rest > 2)`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+pub enum Lengths {
+    AtMost(u32),
+    AtLeast(u32),
+    Exactly(u32),
+    Except(u32),
+}
+
+impl Lengths {
+    /// The length it compares with.
+    pub fn bound(self) -> u32 {
+        match self {
+            Lengths::AtMost(n) | Lengths::AtLeast(n) | Lengths::Exactly(n) | Lengths::Except(n) => n,
+        }
+    }
+
+    /// Whether every list of `least` values or more passes.
+    pub fn admits_from(self, least: u32) -> bool {
+        match self {
+            Lengths::AtMost(_) | Lengths::Exactly(_) => false,
+            Lengths::AtLeast(n) => least >= n,
+            Lengths::Except(n) => least > n,
+        }
+    }
+
+    /// How many values known to stand there are all a test can tell from.
+    pub fn told_by(self) -> usize {
+        match self {
+            Lengths::AtLeast(n) => n as usize,
+            Lengths::AtMost(n) | Lengths::Exactly(n) | Lengths::Except(n) => n as usize + 1,
+        }
+    }
+
+    /// Whether a list of `fixed` values passes, or, where `open`, one of
+    /// that many or more.
+    pub fn may_admit(self, fixed: u32, open: bool) -> bool {
+        match self {
+            Lengths::AtMost(n) => fixed <= n,
+            Lengths::AtLeast(n) => open || fixed >= n,
+            Lengths::Exactly(n) => fixed == n || open && fixed < n,
+            Lengths::Except(n) => open || fixed != n,
+        }
+    }
+}
+
+/// The most texts one test names. Each operator of a chain (`$m eq 'a' ||
+/// $m eq 'b' || …`) names those of the chain before it, so without an end N
+/// operators would name N²/2; past it each states its own side alone.
+const MOST_TEXTS: usize = 16;
+
+/// The texts a test of a string lets through: those of `said`, or, `others`,
+/// every one but those.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+pub struct Texts {
+    said: Vec<String>,
+    others: bool,
+}
+
+impl Texts {
+    /// `text` alone where the test holds, else every other one.
+    pub fn compared(text: impl Into<String>, equal: bool) -> Texts {
+        Texts { said: vec![text.into()], others: !equal }
+    }
+
+    pub fn admits(&self, text: &str) -> bool {
+        self.said.iter().any(|s| s == text) != self.others
+    }
+
+    /// Whether some class's name may be let through.
+    pub fn admits_a_class(&self) -> bool {
+        self.others || self.said.iter().any(|s| !s.is_empty() && !RefTagFn::is_reftype(s))
+    }
+
+    /// Those either lets through; `None` where that is every text, which says
+    /// nothing, or more than `MOST_TEXTS` to name.
+    pub fn or(self, other: Texts) -> Option<Texts> {
+        let kept = |of: Vec<String>, keep: &dyn Fn(&str) -> bool| of.into_iter().filter(|s| keep(s)).collect::<Vec<_>>();
+        let either = match (self.others, other.others) {
+            (false, false) => {
+                let more = kept(other.said, &|s| !self.said.iter().any(|x| x == s));
+                Texts { said: self.said.into_iter().chain(more).collect(), others: false }
+            }
+            (true, _) => Texts { said: kept(self.said, &|s| !other.admits(s)), others: true },
+            (false, true) => Texts { said: kept(other.said, &|s| !self.admits(s)), others: true },
+        };
+        (either.said.len() <= MOST_TEXTS && !(either.others && either.said.is_empty())).then_some(either)
+    }
+
+    /// Those both let through; `None` where that is none, or more than
+    /// `MOST_TEXTS` to name.
+    pub fn and(self, other: Texts) -> Option<Texts> {
+        let not = |t: Texts| Texts { others: !t.others, ..t };
+        not(self).or(not(other)).map(not)
+    }
+}
+
 pub use crate::solver::graph::EntryGives;
 
 impl<K: Kinds> Value<K> {
@@ -742,20 +764,8 @@ impl<K: Kinds> Value<K> {
     pub fn map_class_names(self, f: &mut dyn FnMut(&str) -> String) -> Self {
         use crate::solver::value::Value::*;
         let mapped = self.rewrite(&Unordered, &mut |_| None, &mut |t| match t {
-            ClassName(c) => Some(ClassName(f(c))),
+            ClassName(c) => Some(ClassName(c.named(|c| f(c)))),
             FirstParam { package } => Some(FirstParam { package: f(package) }),
-            Parametric(v::ParametricType::ResultSet { base, row }) => Some(Parametric(v::ParametricType::ResultSet {
-                base: f(base),
-                row: match row {
-                    RowSource::Class(c) => RowSource::Class(f(c)),
-                    RowSource::Moniker { moniker, schema } => {
-                        RowSource::Moniker { moniker: moniker.clone(), schema: schema.as_deref().map(&mut *f) }
-                    }
-                },
-            })),
-            Parametric(v::ParametricType::Row { moniker, schema }) => {
-                Some(Parametric(v::ParametricType::Row { moniker: moniker.clone(), schema: schema.as_deref().map(&mut *f) }))
-            }
             Parametric(v::ParametricType::Instance { base, args }) => {
                 Some(Parametric(v::ParametricType::Instance { base: f(base), args: args.clone() }))
             }
@@ -770,23 +780,179 @@ impl<K: Kinds> Value<K> {
         use crate::solver::value::Value::*;
         self.any_node(&mut |t| {
             match t {
-                ClassName(c) => f(c),
+                ClassName(c) => f(&c.class),
                 FirstParam { package } => f(package),
-                Parametric(v::ParametricType::ResultSet { base, row }) => {
-                    f(base);
-                    match row {
-                        RowSource::Class(c) => f(c),
-                        RowSource::Moniker { schema, .. } => schema.iter().for_each(|s| f(s)),
-                    }
-                }
-                Parametric(v::ParametricType::Row { schema, .. }) => schema.iter().for_each(|s| f(s)),
                 Parametric(v::ParametricType::Instance { base, .. }) => f(base),
-                // the class a string names: one of its ancestors takes it in
                 RefTagOf { names: Some(c), .. } => c.class_name().into_iter().for_each(&mut *f),
                 _ => {}
             }
             false
         });
+    }
+
+    /// An object of `on` that holds `inside`, in its one spelling: an object
+    /// nothing is known of inside is its class alone, one blessed out of
+    /// another object holds what that one held, and one that may be of several
+    /// classes is one of each.
+    pub fn object_with(on: Value<K>, inside: v::Held<K>) -> Value<K> {
+        let inside = match inside.term() {
+            Value::Object { inside: held, .. } => held.clone(),
+            _ => inside.hoped(false),
+        };
+        if untyped(&inside) || inside.term().is_never() {
+            return on;
+        }
+        match on {
+            Value::Branded { base, marks } => Value::branded(Value::object_with(*base, inside), marks),
+            Value::Union(arms) => {
+                let each: Vec<Value<K>> = arms.0.into_iter().map(|on| Value::object_with(on, inside.clone())).collect();
+                join_all(&each, &Unordered).unwrap_or(Value::Unknown)
+            }
+            Value::Open(on) => Value::Open(Box::new(Value::object_with(*on, inside))),
+            Value::Optional(on) => Value::Optional(Box::new(Value::object_with(*on, inside))),
+            Value::Hopefully(on) => Value::Hopefully(Box::new(Value::object_with(*on, inside))),
+            Value::Object { on, .. } => Value::Object { on, inside },
+            on if on.class_name().is_some() => Value::Object { on: Box::new(on), inside },
+            on => on,
+        }
+    }
+
+    /// The object without what it holds: its class; the value itself for any
+    /// other.
+    pub fn bare(&self) -> &Value<K> {
+        match self {
+            Value::Object { on, .. } => on,
+            t => t,
+        }
+    }
+
+    /// `bare`, of a value given up.
+    pub fn into_bare(self) -> Value<K> {
+        match self {
+            Value::Object { on, .. } => *on,
+            Value::Branded { base, marks } if base.inside().is_some() => Value::Branded { base: Box::new(base.into_bare()), marks },
+            t => t,
+        }
+    }
+
+    /// What the object holds, where anything is known of it.
+    pub fn inside(&self) -> Option<&v::Held<K>> {
+        match self {
+            Value::Object { inside, .. } => Some(inside),
+            Value::Branded { base, .. } => base.inside(),
+            _ => None,
+        }
+    }
+
+    /// The value with each object it holds its class alone: for a reader that
+    /// asks what class a value is of, to which `Foo` holding one thing and
+    /// `Foo` holding another are one.
+    pub fn classes_alone(self, order: &dyn TypeOrder) -> Value<K> {
+        self.rewrite(order, &mut |_| None, &mut |t| matches!(t, Value::Object { .. }).then(|| t.bare().clone())).unwrap_or(self)
+    }
+
+    /// The class the value is an object of, with whether it is one of that
+    /// class exactly. An invocant and a parametric value may be of a child.
+    pub fn object_of(&self) -> Option<ObjectOf> {
+        match self {
+            Value::ClassName(of) => Some(of.clone()),
+            Value::Branded { base, .. } => base.object_of(),
+            Value::Object { on, .. } => on.object_of(),
+            Value::Hopefully(inner) => inner.object_of(),
+            t => t.class_name().map(ObjectOf::or_below),
+        }
+    }
+
+    /// Whether every method a call on the plain object `other` may run is one
+    /// a call on this may run too: an object of this one's class or any below
+    /// it, beside one of a class it stands above, or of its class exactly
+    /// (Lean: `drop_same`). A value that says more than its class answers by
+    /// that too, and stands for none.
+    pub fn stands_for(&self, other: &Value<K>, order: &dyn TypeOrder) -> bool {
+        let (Value::ClassName(ObjectOf { class: up, exact: false }) | Value::FirstParam { package: up }, Value::ClassName(of)) = (self, other) else {
+            return false;
+        };
+        match *up == of.class {
+            true => of.exact,
+            false => order.ancestry(&of.class).isa(up),
+        }
+    }
+
+    /// The value with each class it names that another it names stands for
+    /// left out, for whoever reads the answer: `exactly Kid` beside `Lib or a
+    /// child` says nothing more, and neither does the string `ref $x` beside
+    /// `$x`'s own class. Every call asks the same classes of it (Lean:
+    /// `drop_same`). A join keeps them all: what is left out depends on the
+    /// asker's class order, and a stored value must not.
+    pub fn uncovered(self, order: &dyn TypeOrder) -> Value<K> {
+        self.without_arms(&|arms| {
+            let wide: Vec<&str> = arms
+                .iter()
+                .filter_map(|a| match a {
+                    Value::ClassName(of) if !of.exact => Some(of.class.as_str()),
+                    Value::FirstParam { package } => Some(package.as_str()),
+                    _ => None,
+                })
+                .collect();
+            let named = |a: &Value<K>| match a {
+                Value::ClassName(of) => Some(of.clone()),
+                Value::RefTagOf { names: Some(c), .. } => c.object_of(),
+                _ => None,
+            };
+            let held = |of: &ObjectOf| arms.iter().any(|b| b.object_of().as_ref() == Some(of));
+            arms.iter()
+                .map(|a| {
+                    let Some(of) = named(a) else { return false };
+                    if a.is_string() && held(&of) {
+                        return true;
+                    }
+                    let own = |up: &&str| **up == *of.class;
+                    if wide.iter().any(own) && (of.exact || a.is_string()) {
+                        return true;
+                    }
+                    !wide.iter().all(own) && {
+                        let told = order.ancestry(&of.class);
+                        wide.iter().any(|up| told.isa(up) && !order.ancestry(up).isa(&of.class))
+                    }
+                })
+                .collect()
+        })
+    }
+
+    /// The answer for a reader outside the solve: each invocant an object of
+    /// its class, and each class once ([`Self::uncovered`]).
+    pub fn for_reader(self, order: &dyn TypeOrder) -> Value<K> {
+        self.name_invocants(order).uncovered(order)
+    }
+
+    /// [`Self::uncovered`], and of the classes left only those none of the
+    /// others stands above: what a person is shown (`Kid|Lib` reads `Lib`).
+    pub fn topmost(self, order: &dyn TypeOrder) -> Value<K> {
+        self.uncovered(order).without_arms(&|arms| {
+            let plain = |a: &Value<K>| match a {
+                Value::ClassName(of) => Some(order.ancestry(&of.class)),
+                _ => None,
+            };
+            let told: Vec<_> = arms.iter().map(plain).collect();
+            told.iter().map(|a| a.as_ref().is_some_and(|a| told.iter().flatten().any(|b| a.is_under(b)))).collect()
+        })
+    }
+
+    /// The value without the arms of its union `gone` marks, in their order.
+    fn without_arms(self, gone: &dyn Fn(&[Value<K>]) -> Vec<bool>) -> Value<K> {
+        match self {
+            Value::Union(arms) => {
+                let gone = gone(&arms);
+                match gone.contains(&true) {
+                    true => Value::union_of(arms.0.into_iter().zip(gone).filter(|(_, gone)| !gone).map(|(a, _)| a).collect()),
+                    false => Value::Union(arms),
+                }
+            }
+            Value::Open(t) => Value::Open(Box::new(t.without_arms(gone))),
+            Value::Optional(t) => Value::Optional(Box::new(t.without_arms(gone))),
+            Value::Hopefully(t) => Value::Hopefully(Box::new(t.without_arms(gone))),
+            t => t,
+        }
     }
 
     /// Extract the class name if this is an object type
@@ -795,10 +961,11 @@ impl<K: Kinds> Value<K> {
     /// class a value's keys belong to, see `FileAnalysis::key_class_of`.
     pub fn class_name(&self) -> Option<&str> {
         match self {
-            Value::ClassName(name) => Some(name.as_str()),
+            Value::ClassName(of) => Some(of.class.as_str()),
             Value::FirstParam { package } => Some(package.as_str()),
             Value::Parametric(p) => p.class_name(),
             Value::Branded { base, .. } => base.class_name(),
+            Value::Object { on, .. } => on.class_name(),
             Value::Hopefully(inner) => inner.class_name(),
             _ => None,
         }
@@ -843,8 +1010,8 @@ impl<K: Kinds> Value<K> {
     /// in, or that none runs at all.
     pub(crate) fn says_its_class(&self) -> bool {
         match self.without_hope() {
-            Value::RefTagOf { names, .. } => names.as_ref().is_some_and(|c| !c.receiver_is_open()),
-            Value::Undef | Value::Never | Value::Parametric(_) | Value::Pending { .. } | Value::Lazy(_) => true,
+            t @ Value::RefTagOf { .. } => t.spelled_class().is_some_and(|c| !c.receiver_is_open()),
+            Value::Text(_) | Value::Undef | Value::Never | Value::Parametric(_) | Value::Pending { .. } | Value::Lazy(_) => true,
             t => t.class_name().is_some(),
         }
     }
@@ -1010,6 +1177,21 @@ impl<K: Kinds> Value<K> {
         join_all(&answers, order)
     }
 
+    /// [`Self::join_over_arms`] for a call: open beside what the known arms
+    /// answer where one of the values may run anything
+    /// ([`Self::dispatches_open`]).
+    pub fn dispatch_over_arms(
+        &self,
+        order: &dyn TypeOrder,
+        f: impl FnMut(&Value<K>) -> Option<Value<K>>,
+    ) -> Option<Value<K>> {
+        let known = self.join_over_arms(order, f);
+        match self.dispatches_open() {
+            true => Some(join(&known.unwrap_or(Value::Unknown), &Value::Unknown, order)),
+            false => known,
+        }
+    }
+
     /// [`Self::join_over_arms`] where an arm `f` answers nothing for voids
     /// the whole answer: the join of proofs, where a value that proves
     /// nothing leaves nothing proven.
@@ -1144,8 +1326,10 @@ impl<K: Kinds> Value<K> {
     pub fn constructed(self) -> Option<Value<K>> {
         let class = self.class_marks();
         match self {
-            Value::Branded { base, .. } => Some(Value::branded(*base, class)),
-            Value::RefTagOf { names, .. } => names.and_then(|c| c.constructed()),
+            Value::Branded { base, .. } => base.constructed().map(|made| Value::branded(made, class)),
+            Value::Object { on, .. } => on.constructed(),
+            t @ Value::RefTagOf { .. } => t.spelled_class().cloned().and_then(Value::constructed),
+            Value::Text(class) => Some(Value::ClassName(ObjectOf::exactly(class))),
             Value::Union(arms) => {
                 let made: Option<Vec<Value<K>>> = arms.iter().cloned().map(Value::constructed).collect();
                 join_all(&made?, &Unordered)
@@ -1172,7 +1356,95 @@ impl<K: Kinds> Value<K> {
         if matches!(self, Value::Never) {
             return self.clone();
         }
-        Value::RefTagOf { subject, site, via, of: None, names: self.classes_named(order).map(Box::new) }
+        let names = match self.classes_named(order) {
+            None if !self.receiver_is_open() => {
+                let kinds = self.receiver_arms().iter().map(Value::unblessed_kind);
+                if let Some(tag) = Value::unblessed_tag(via, site.clone(), subject.clone(), kinds, self.may_be_undef() || self.may_be_absent()) {
+                    return tag;
+                }
+                None
+            }
+            names => names,
+        };
+        Value::RefTagOf { subject, site, via, of: None, names: names.map(Box::new) }
+    }
+
+    /// The string `via` gives of a value of the arms `kinds`, by the texts it
+    /// may be, where each arm is known to be no object
+    /// ([`Self::unblessed_kind`]); `undef`: the value may be that too.
+    pub fn unblessed_tag(
+        via: RefTagFn,
+        site: K::LocalSite,
+        subject: Option<String>,
+        kinds: impl Iterator<Item = Option<Option<&'static str>>>,
+        undef: bool,
+    ) -> Option<Value<K>> {
+        let texts: Option<Vec<Value<K>>> = kinds.chain(undef.then_some(Some(None))).map(|kind| Some(Value::Text(via.of_unblessed(kind?).into()))).collect();
+        Some(Value::RefTagOf { subject, site, via, of: None, names: Some(Box::new(join_all(&texts?, &Unordered)?)) })
+    }
+
+    /// Two strings `ref` made at one place, as the one it makes of a value
+    /// that may be either's operand ([`Self::ref_tag`]): the classes of both
+    /// or the texts of both; classes beside a text are open, as they are
+    /// beside an arm that says no class, save beside `''`, which is what
+    /// `undef` gives and no class's string leaves out.
+    pub fn tags_joined(&self, other: &Value<K>) -> Option<Value<K>> {
+        let (Value::RefTagOf { names, .. }, Value::RefTagOf { names: more, .. }) = (self, other) else { return None };
+        let names = match (names.as_deref(), more.as_deref(), self.spelled_class().is_some(), other.spelled_class().is_some()) {
+            // Past what a value may hold they are too many to be one.
+            (Some(a), Some(b), one, two) if one == two => Some(join_all(&[a.clone(), b.clone()], &Unordered).filter(Value::is_known)?),
+            (Some(class), text, true, _) | (text, Some(class), _, true) => match text {
+                Some(Value::Text(said)) if said.is_empty() => Some(class.clone()),
+                _ => Some(join(class, &Value::Unknown, &Unordered)),
+            },
+            _ => None,
+        };
+        let mut one = self.clone();
+        if let Value::RefTagOf { names: said, of, .. } = &mut one {
+            (*said, *of) = (names.map(Box::new), None);
+        }
+        Some(one)
+    }
+
+    /// The function and the call that made a `ref` string.
+    pub fn tag_made(&self) -> Option<(RefTagFn, &K::LocalSite)> {
+        let Value::RefTagOf { via, site, .. } = self else { return None };
+        Some((*via, site))
+    }
+
+    /// How much a `ref` string says it may be: texts, then any string, then
+    /// classes and any string, each more for what it names
+    /// (`TagFacts::rank`; [`Self::tags_joined`] only climbs).
+    pub fn tag_rank(&self) -> u64 {
+        const ANY: u64 = 16;
+        let Value::RefTagOf { names, .. } = self else { return 0 };
+        match (names, self.spelled_class()) {
+            (_, Some(c)) => (ANY + 1 + 2 * c.receiver_arms().len() as u64 + c.receiver_is_open() as u64).min(crate::solver::graph::TAG_RANKS - 1),
+            (Some(texts), None) => (texts.receiver_arms().len() as u64).min(ANY - 1),
+            (None, None) => ANY,
+        }
+    }
+
+    /// What this is a reference to, where it is known to be blessed into
+    /// nothing: `Some(None)` is a value that is no reference. A hash or a
+    /// list is known to be so while it holds only what was written into it:
+    /// code handed one may bless it, and may write to it, so there its rest
+    /// is open. A use (`$x->{k}`) says what the referent is, never whose.
+    pub fn unblessed_kind(&self) -> Option<Option<&'static str>> {
+        match self.without_hope() {
+            Value::HashWithKeys { rest: None, form: ListForm::Ref, .. } => Some(Some("HASH")),
+            Value::Sequence(s) if s.form == ListForm::Ref && s.rest().is_empty() => Some(Some("ARRAY")),
+            Value::Undef | Value::String | Value::Numeric | Value::Bool | Value::Text(_) | Value::RefTagOf { .. } => Some(None),
+            _ => None,
+        }
+    }
+
+    /// The class a `ref` string spells.
+    pub fn spelled_class(&self) -> Option<&Value<K>> {
+        match self {
+            Value::RefTagOf { names: Some(c), .. } if !c.receiver_arms().iter().any(|a| a.is_string()) => Some(c),
+            _ => None,
+        }
     }
 
     /// The classes the string `ref` gives of this value spells, as a class
@@ -1182,15 +1454,13 @@ impl<K: Kinds> Value<K> {
         let arms = value.receiver_arms();
         let spelled: Vec<Value<K>> = arms
             .iter()
-            .filter_map(|arm| match arm.without_hope() {
+            .filter_map(|arm| match arm.without_hope().bare() {
                 // The invocant's class is still the invocant's: `ref $self`
                 // names whatever class the call was made on.
                 Value::FirstParam { package } => Some(Value::FirstParam { package: package.clone() }),
-                one => one.class_name().map(|c| Value::branded(Value::ClassName(c.to_string()), one.class_marks())),
+                one => one.object_of().map(|of| Value::branded(Value::ClassName(of), one.class_marks())),
             })
             .collect();
-        // The arms come from one canonical value, so no class is beside an
-        // ancestor of its own: the join only dedups two arms of one class.
         let unnamed = spelled.len() < arms.len();
         join_all(&spelled, order).map(|named| match unnamed || value.receiver_is_open() {
             true => join(&named, &Value::Unknown, order),
@@ -1241,6 +1511,12 @@ impl<K: Kinds> Value<K> {
             // a value that may also be one nothing types carries the marks
             // of the instance it names (`Route<controller=x>|…`)
             Value::Open(known) => known.marks(),
+            // a value that may be several carries what every one of them does
+            // (exactly a `Route` or one of its children, on one controller)
+            Value::Union(arms) => match arms.split_first() {
+                Some((first, rest)) if rest.iter().all(|a| a.marks() == first.marks()) => first.marks(),
+                _ => &[],
+            },
             _ => &[],
         }
     }
@@ -1298,11 +1574,11 @@ impl<K: Kinds> Value<K> {
     }
 
     /// Direct accessor to the parametric flavor, when this type
-    /// is `Parametric(_)`. Lets consumers route to flavor-specific
-    /// methods (`column_row`, etc.) without re-matching.
+    /// is `Parametric(_)`.
     pub fn as_parametric(&self) -> Option<&v::ParametricType<K>> {
         match self {
             Value::Parametric(p) => Some(p),
+            Value::Object { on, .. } => on.as_parametric(),
             _ => None,
         }
     }
@@ -1337,7 +1613,7 @@ impl<K: Kinds> Value<K> {
     /// Whether the value is a method's own invocant, of its class or any
     /// below.
     pub fn is_invocant(&self) -> bool {
-        matches!(self.defined_part(), Some(Value::FirstParam { .. }))
+        matches!(self.defined_part().map(Value::bare), Some(Value::FirstParam { .. }))
     }
 
     /// Whether the value is, or holds, an invocant of `class`.
@@ -1375,7 +1651,7 @@ impl<K: Kinds> Value<K> {
 
     /// The value with each invocant it holds an object of its class.
     pub fn name_invocants(self, order: &dyn TypeOrder) -> Value<K> {
-        self.settle_invocant(order, &mut |package| Value::ClassName(package.to_string()))
+        self.settle_invocant(order, &mut |package| Value::ClassName(ObjectOf::or_below(package)))
     }
 
     /// An answer solved for the Self of `receiver`'s class, that Self the
@@ -1384,13 +1660,16 @@ impl<K: Kinds> Value<K> {
     /// class, which is no Self (`registry::self_receiver`), and every one of
     /// an answer to a call whose `args` name an invocant of the same class:
     /// it may be that object, which may be of a child.
-    pub fn settle_self(self, order: &dyn TypeOrder, receiver: &Value<K>, args: &[Value<K>]) -> Value<K> {
-        let Value::ClassName(own) = receiver else { return self };
+    ///
+    /// The Self comes back as `object`: the receiver, or a wider one it was
+    /// asked for.
+    pub fn settle_self(self, order: &dyn TypeOrder, receiver: &Value<K>, object: &Value<K>, args: &[Value<K>]) -> Value<K> {
+        let Value::ClassName(ObjectOf { class: own, .. }) = receiver.bare() else { return self };
         if !self.names_invocant() || args.iter().any(|a| a.names_invocant_of(own)) {
             return self;
         }
         self.settle_invocant(order, &mut |package| match package == own {
-            true => receiver.clone(),
+            true => object.clone(),
             false => Value::FirstParam { package: package.to_string() },
         })
     }
@@ -1402,9 +1681,10 @@ impl<K: Kinds> Value<K> {
     /// a class's name or the object). Every reader that splits a receiver
     /// into the classes it dispatches on reads it through this.
     pub fn into_invocant(self) -> Value<K> {
-        let names = |t: &Value<K>| matches!(t, Value::RefTagOf { names: Some(_), .. });
+        let names = |t: &Value<K>| matches!(t, Value::Text(_)) || t.spelled_class().is_some();
         match self {
-            Value::RefTagOf { names: Some(c), .. } => *c,
+            Value::Text(class) => Value::ClassName(ObjectOf::exactly(class)),
+            ref t if let Some(c) = t.spelled_class() => c.clone(),
             Value::Union(arms) if arms.iter().any(names) => {
                 let called_on: Vec<Value<K>> = arms.iter().cloned().map(Value::into_invocant).collect();
                 join_all(&called_on, &Unordered).unwrap_or(Value::Unknown)
@@ -1416,10 +1696,30 @@ impl<K: Kinds> Value<K> {
         }
     }
 
-    /// A string value: `String`, or a [`InferredType::RefTagOf`] — which is
-    /// one to everything but the guard that reads its subject.
+    /// A string value: `String`, or one that says which
+    /// ([`Self::is_text`]).
     pub fn is_string(&self) -> bool {
-        matches!(self, Value::String | Value::RefTagOf { .. })
+        matches!(self, Value::String) || self.is_text()
+    }
+
+    /// The string `said`, for a test to state an answer with.
+    #[cfg(test)]
+    pub fn text(said: &str) -> Self {
+        Value::Text(said.into())
+    }
+
+    /// The text of a string written out in full.
+    pub fn written_text(&self) -> Option<&str> {
+        match self.without_hope() {
+            Value::Text(said) => Some(said),
+            _ => None,
+        }
+    }
+
+    /// A string that says which it is, short of `String`: a written text, or
+    /// the class a `ref` string names.
+    pub fn is_text(&self) -> bool {
+        matches!(self, Value::Text(_) | Value::RefTagOf { .. })
     }
 
     /// Witness-bag attachment whose type IS this callable's return
@@ -1641,6 +1941,12 @@ pub(super) fn one_list<K: Kinds>(lists: Vec<v::Seq<K>>, order: &dyn TypeOrder) -
 
 /// A slot proven present that holds a value nothing names: what a key
 /// with no value says.
+/// What a key holds, spelled the one way: a proven key holding a value
+/// nothing names is a key nothing types.
+pub(super) fn typed_part<K: Kinds>(slot: v::Held<K>) -> Option<v::Held<K>> {
+    (!untyped(&slot)).then_some(slot)
+}
+
 fn untyped<K: Kinds>(slot: &v::Held<K>) -> bool {
     !slot.is_hoped() && *slot.term() == Value::Unknown
 }
@@ -1850,6 +2156,19 @@ impl<K: Kinds> Value<K> {
                 base: Box::new(base),
                 marks: marks.clone(),
             }),
+            T::Object { on, inside } => {
+                let (new_on, new_inside) = (on.rewrite_in(rw), inside.rewrite_in(rw));
+                (new_on.is_some() || new_inside.is_some()).then(|| {
+                    Value::object_with(new_on.unwrap_or_else(|| (**on).clone()), new_inside.unwrap_or_else(|| inside.clone()))
+                })
+            }
+            T::RefTagOf { subject, site, via, of, names: Some(c) } => c.rewrite_in(rw).map(|c| T::RefTagOf {
+                subject: subject.clone(),
+                site: *site,
+                via: *via,
+                of: of.clone(),
+                names: Some(Box::new(c)),
+            }),
             T::ClassName(_)
             | T::FirstParam { .. }
             | T::HashRef
@@ -1858,13 +2177,12 @@ impl<K: Kinds> Value<K> {
             | T::Regexp
             | T::Numeric
             | T::String
-            | T::Parametric(v::ParametricType::ResultSet { .. })
-            | T::Parametric(v::ParametricType::Row { .. })
             | T::TypeConstraintOf(None)
             | T::Undef
             | T::Bool
             | T::Unknown
-            | T::RefTagOf { .. }
+            | T::RefTagOf { names: None, .. }
+            | T::Text(_)
             | T::Never
             | T::Rec(_)
             | T::RecVar(_)
@@ -1925,6 +2243,8 @@ impl<K: Kinds> Value<K> {
             T::Union(arms) => arms.iter().any(|t| t.holds_mark(m)),
             T::Optional(t) | T::Open(t) | T::Hopefully(t) | T::TypeConstraintOf(Some(t)) => t.holds_mark(m),
             T::Branded { base, .. } => base.holds_mark(m),
+            T::Object { on, inside } => on.holds_mark(m) || inside.holds_mark(m),
+            T::RefTagOf { names: Some(c), .. } => c.holds_mark(m),
             // A reference back is the recursion's own; a hold in one is there
             // for whoever reads it (a slot's lazy right side answers later,
             // and may answer a name).
@@ -1954,7 +2274,7 @@ impl<K: Kinds> Value<K> {
 
     /// Nodes this value holds, a shared list counted once.
     pub fn held_nodes(&self) -> usize {
-        super::lower::held_size(self)
+        super::lower::held_size([self])
     }
 
     fn any_node_in(
@@ -1982,6 +2302,7 @@ impl<K: Kinds> Value<K> {
             | T::Hopefully(t)
             | T::TypeConstraintOf(Some(t)) => t.any_node_in(f, seen),
             T::Branded { base, .. } => base.any_node_in(f, seen),
+            T::Object { on, inside } => on.any_node_in(f, seen) || inside.any_node_in(f, seen),
             _ => false,
         })
     }

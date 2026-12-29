@@ -22,7 +22,7 @@ fn a_returned_value_is_one_of_the_evals() {
     check(&[
         ("my $v = eval { return Foo->new };", "Maybe<Foo>"),
         ("my $v = eval { return Foo->new if $n; undef };", "Maybe<Foo>"),
-        ("my $v = eval { return 's' if $n; 3 };", "Maybe<Numeric|String>"),
+        ("my $v = eval { return 's' if $n; 3 };", "Maybe<Numeric|'s'>"),
         ("my $v = eval { if ($n) { return Foo->new } return };", "Maybe<Foo>"),
         // A `do` in it is no eval: its `return` ends the eval too.
         ("my $v = eval { die 'x' if $n; do { return Foo->new } };", "Maybe<Foo>"),
@@ -43,12 +43,12 @@ fn a_returned_value_is_one_of_the_evals() {
 fn control_goes_on_past_the_eval() {
     check(&[
         ("my $v; my $ok = eval { $v = Foo->new; return 1 };", "Maybe<Foo>"),
-        ("my $v = 's'; eval { $v = Foo->new; return };", "String|Foo"),
-        ("my $v = 's'; eval { if ($n) { $v = Foo->new; return 1 } $v = 3; };", "Numeric|String|Foo"),
-        ("my $v = 's'; eval { if ($n) { return } $v = 3 };", "Numeric|String"),
+        ("my $v = 's'; eval { $v = Foo->new; return };", "Foo|'s'"),
+        ("my $v = 's'; eval { if ($n) { $v = Foo->new; return 1 } $v = 3; };", "Numeric|Foo|'s'"),
+        ("my $v = 's'; eval { if ($n) { return } $v = 3 };", "Numeric|'s'"),
         // The construction may die before the write, so `'s'` stays.
         // A loop control statement passes through to the loop around.
-        ("my $v = 's'; for my $i (1, 2) { eval { $v = 3; next if $n; $v = Foo->new; } }", "Numeric|String|Foo"),
+        ("my $v = 's'; for my $i (1, 2) { eval { $v = 3; next if $n; $v = Foo->new; } }", "Numeric|Foo|'s'"),
     ]);
 }
 
@@ -90,6 +90,6 @@ fn each_way_out_of_a_returned_eval_reads_by_what_is_asked() {
         assert_eq!(asked(&body, false), "Maybe<Numeric|Foo>", "{body}");
     }
     assert_eq!(asked("return eval { @l };", false), "Maybe<Numeric>", "a die leaves undef");
-    assert_eq!(asked("return $n ? 's' : $n ? 's' : @l;", false), "Numeric|String", "a chain's last arm");
+    assert_eq!(asked("return $n ? 's' : $n ? 's' : @l;", false), "Numeric|'s'", "a chain's last arm");
     assert_eq!(asked(&format!("return {mixed};"), true), "Sequence<(Numeric|Foo|…)…>");
 }

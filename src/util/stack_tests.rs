@@ -70,3 +70,33 @@ fn a_panic_on_a_segment_comes_back_to_its_caller() {
     })
     .expect("caught");
 }
+
+/// Room asked for by depth holds a recursion that never asks for headroom,
+/// and is given back.
+#[cfg(unix)]
+#[test]
+fn room_for_a_depth_holds_an_unguarded_recursion() {
+    std::thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(|| {
+            let before = segments::remaining();
+            // `unchecked` ends in a headroom check, which allows the stretch
+            assert_eq!(with_stack_for(2_000, || unchecked(2_000)), 2_000);
+            assert_eq!(segments::MAPPED.get(), 1);
+            assert_eq!(segments::remaining(), before);
+        })
+        .expect("spawn")
+        .join()
+        .expect("the room holds it");
+}
+
+/// A shallow file runs on the stack the thread has.
+#[cfg(unix)]
+#[test]
+fn room_the_stack_already_has_maps_nothing() {
+    on_a_large_stack(|| {
+        assert_eq!(with_stack_for(40, || 7), 7);
+        assert_eq!(segments::MAPPED.get(), 0);
+    })
+    .expect("no segment");
+}

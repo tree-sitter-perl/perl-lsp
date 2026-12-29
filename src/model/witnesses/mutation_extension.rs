@@ -47,7 +47,6 @@ pub(crate) fn emit_mutation_extension_witnesses(
         // it is handed on"): an escape holds from the end of its read. Moved
         // naively, a self-store (`$n->{tail} = $n`) closes its recursion
         // before the escape and reads narrower; land it with its own census.
-        // Owner: the array-types stack.
         let span = Span { start: w.span.start, end: w.span.start };
         if let (WriteKey::Hash(slot), false) = (&w.key, w.path.is_empty()) {
             let ext = KeyExtension { hops: w.path.clone(), value: value.clone(), replaces: w.replaces, weak, written_by: w.written_by.clone().map(Box::new) };
@@ -138,15 +137,14 @@ impl SpanIndex {
 // already typed (`Sequence<T…>`) keeps `T` closed, so `$self->{list}[3]`
 // can be read as proof (`unresolved-method` on `->typo`). Rule: such a rest
 // reads as `T|…` (open element, same layout); a μ value opens at its head
-// level only, never deep, so sharing is kept. Owner: the array-types stack.
+// level only, never deep, so sharing is kept.
 // TODO(closed-stored-reads): a stored place reads closed again once the
 // whole program vouches for all four: every file that can name the class
 // or a descendant is indexed and current; no writer uses a key it cannot
 // name (`$self->{$k}`, `%$self = …`, dynamic parents); every escape of the
 // stored value is followed (a write through a getter's result is a write on
 // the slot); objects are made only by constructors in sight. Package
-// variables: the same, over every file naming the variable. Owner: the
-// whole-program epic.
+// variables: the same, over every file naming the variable.
 pub(super) fn read_from_store(t: InferredType, order: &dyn crate::model::file_analysis::TypeOrder) -> InferredType {
     opened(t, order)
 }
@@ -293,12 +291,6 @@ pub(crate) fn escapes<V>(hops: &[WriteKey], vtype: Option<V>) -> bool {
     vtype.is_none() && hops.last() == Some(&WriteKey::Unknown)
 }
 
-/// Whether `t` names a pass, and every pass it names is an unknown the
-/// solver holds bare (`InferredType::holds_solver_name`, at any depth).
-pub(super) fn names_only_held(t: &InferredType) -> bool {
-    t.names_a_pass() && t.passes_named().into_iter().all(super::solver::engine::solves)
-}
-
 /// The keys a write goes under, where it names every one of them.
 pub(crate) fn named_keys(hops: &[WriteKey]) -> Option<Vec<&str>> {
     let keys = hops.iter().map(|h| if let WriteKey::Hash(k) = h { Some(k.as_str()) } else { None });
@@ -377,8 +369,8 @@ impl<'w> SlotWrites<'w> {
 /// it is an `ArrayRef`, which says nothing about elements. `open` opens
 /// every vivified hash: the write may land on a value that already stood.
 /// TODO(element-typed-array): a tuple is only right while nothing else
-/// writes the array; these writes move to an element-typed array when the
-/// lattice has one.
+/// writes the array. Rule: such a write says what one element is, a list of
+/// any length of it (`Sequence<T…>`).
 pub(crate) fn vivify(hops: &[WriteKey], vtype: Option<&InferredType>, open: bool) -> Option<InferredType> {
     use crate::model::file_analysis::SharedKeys;
     if escapes(hops, vtype) || WriteKey::removes(hops) {

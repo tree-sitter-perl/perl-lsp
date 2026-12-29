@@ -1168,7 +1168,7 @@ impl FileAnalysis {
                     // rename: the language owns the name, and a Function
                     // target here would fan a rewrite over every builtin
                     // call site.
-                    if r.resolved_package() == Some("CORE") {
+                    if r.runs_builtin() {
                         return None;
                     }
                     if let Some(class) = self.class_named_by_call(r, module_index) {

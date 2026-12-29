@@ -53,7 +53,7 @@ pub(super) fn import_candidates(
             } else {
                 let def = idx.candidate_defining_sub(&import.module_name, is.remote());
                 let whole = def.as_ref().map(|c| idx.bag_present(c));
-                completion_detail_for_import(is.remote(), whole.as_deref(), &import.module_name)
+                completion_detail_for_import(is.remote(), whole.as_deref(), &import.module_name, Some(idx))
             };
             out.push(CompletionCandidate {
                 label: local.clone(),
@@ -101,7 +101,7 @@ pub(super) fn import_candidates(
                     .whole_present(cached)
                     .sub_info_view(name)
                     .and_then(|s| s.return_type(None))
-                    .and_then(crate::model::file_analysis::Shown::known)
+                    .and_then(|t| origin.shown(t, Some(idx)))
                     .map(|rt| format!("→ {} ", origin.render_type(&rt)))
                     .unwrap_or_default();
 
@@ -207,10 +207,11 @@ pub(super) fn completion_detail_for_import(
     // bag, and the resident index copy may be evicted.
     whole: Option<&crate::model::file_analysis::FileAnalysis>,
     module_name: &str,
+    module_index: Option<&dyn crate::model::file_analysis::CrossFileLookup>,
 ) -> String {
     if let Some(whole) = whole {
         if let Some(sub_info) = whole.sub_info_view(name) {
-            if let Some(rt) = sub_info.return_type(None).and_then(crate::model::file_analysis::Shown::known) {
+            if let Some(rt) = sub_info.return_type(None).and_then(|t| whole.shown(t, module_index)) {
                 return format!("→ {} ({})", whole.render_type(&rt), module_name);
             }
         }

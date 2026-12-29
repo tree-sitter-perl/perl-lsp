@@ -41,7 +41,7 @@ fn array_literal_type_in_parens() {
     assert_eq!(
         fa.sub_return_type_at_arity("f", None),
         Some(InferredType::Sequence(crate::model::file_analysis::Seq::new(
-            vec![crate::model::file_analysis::Held::new(InferredType::Numeric), crate::model::file_analysis::Held::new(InferredType::String)],
+            vec![crate::model::file_analysis::Held::new(InferredType::Numeric), crate::model::file_analysis::Held::new(InferredType::text("x"))],
             Vec::new(),
             crate::model::file_analysis::ListForm::Ref,
         )))
@@ -176,7 +176,7 @@ fn a_paren_around_the_argument_array_binds_the_same_params() {
 fn a_list_assignments_paren_is_its_list() {
     // Returned, `\\@a` is moved to the caller: nothing else holds it.
     let one = crate::model::file_analysis::Seq::new(
-        vec![crate::model::file_analysis::Held::new(InferredType::String)],
+        vec![crate::model::file_analysis::Held::new(InferredType::text("x"))],
         Vec::new(),
         crate::model::file_analysis::ListForm::Ref,
     );

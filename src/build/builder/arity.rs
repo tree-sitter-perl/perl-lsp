@@ -2,137 +2,54 @@
 //! agreement folding across arms, and return-delegation chain helpers.
 
 use super::*;
+use crate::model::file_analysis::Lengths;
 
-/// Classify an arity condition node. `keyword` is "if" or "unless".
-pub(super) fn classify_arity_condition(
-    cond: tree_sitter::Node,
-    source: &[u8],
-    keyword: &str,
-) -> Option<ArityBranch> {
-    // Shape 1: bare `@_`.
-    if cond.is(Kind::Array) {
-        if crate::cst::names_arg_array(cond, source) {
-            return match keyword {
-                "unless" => Some(ArityBranch::Zero),
-                _ => Some(ArityBranch::AtLeast(1)),
+/// A comparison of an array's length with a number, on either side of it:
+/// the array, and the lengths `holds` leaves it.
+pub(super) fn compared_length<'t>(cond: Node<'t>, holds: bool, source: &[u8]) -> Option<(Node<'t>, Lengths)> {
+    let (left, right) = (cond.field(Field::Left)?, cond.field(Field::Right)?);
+    let op = raw_mid_op(cond, source);
+    let (array, op, n) = match (counted_array(left, source), extract_numeric(right, source)) {
+        (Some(a), Some(n)) => (a, op.as_str(), n),
+        _ => {
+            let mirrored = match op.as_str() {
+                "<" => ">",
+                ">" => "<",
+                "<=" => ">=",
+                ">=" => "<=",
+                op => op,
             };
+            (counted_array(right, source)?, mirrored, extract_numeric(left, source)?)
         }
-        return None;
-    }
-    // Shape 2: `!@_` → unary_expression with operand @_.
-    if cond.is(Kind::UnaryExpression) {
-        let op_text = raw_leading_op(cond, source);
-        if op_text == "!" {
-            if let Some(operand) = cond.field(Field::Operand) {
-                if operand.is(Kind::Array) {
-                    if crate::cst::names_arg_array(operand, source) {
-                        return match keyword {
-                            "if" => Some(ArityBranch::Zero),
-                            _ => Some(ArityBranch::AtLeast(1)),
-                        };
-                    }
-                }
-            }
-        }
-        return None;
-    }
-    // Shape 3: `@_ == N` / `scalar(@_) == N` → equality_expression.
-    if cond.is(Kind::EqualityExpression) {
-        let op = raw_mid_op(cond, source);
-        if op != "==" && op != "!=" {
-            return None;
-        }
-        let left = cond.field(Field::Left)?;
-        let right = cond.field(Field::Right)?;
-        let n = extract_numeric(right, source)?;
-        let counts_args = node_is_arity_magnitude(left, source);
-        if !counts_args {
-            return None;
-        }
-        return match (keyword, op.as_str()) {
-            ("if", "==") => Some(ArityBranch::Exact(n)),
-            ("unless", "!=") => Some(ArityBranch::Exact(n)),
-            _ => None, // != / >= / etc. — not a single Exact fact.
-        };
-    }
-    // Shape 4: `@_ > N` / `@_ < N` / `@_ >= N` / `@_ <= N` → relational.
-    if cond.is(Kind::RelationalExpression) {
-        return classify_relational_arity(cond, source, keyword);
-    }
-    // Shape 5: compound `A || B` / `A && B` — one side is an arity test, the
-    // other an unrelated predicate. Keep ONLY the sound constraint:
-    //   - `unless (A || B)` fires ⟺ `!A && !B` ⇒ `!A` (arity side classified
-    //     under `unless`) is necessary — `!B` only narrows further.
-    //   - `if (A && B)` fires ⟺ `A && B` ⇒ the arity conjunct under `if` is
-    //     necessary.
-    // The other two (`if (A||B)`, `unless (A&&B)`) can fire via the non-arity
-    // term at any arity, so no sound arity constraint — punt.
-    if cond.is(Kind::BinaryExpression) {
-        let op = raw_mid_op(cond, source);
-        let sound = matches!(
-            (keyword, op.as_str()),
-            ("unless", "||") | ("unless", "or") | ("if", "&&") | ("if", "and")
-        );
-        if !sound {
-            return None;
-        }
-        let left = cond.field(Field::Left)?;
-        let right = cond.field(Field::Right)?;
-        // Either operand may carry the arity test; the other is the
-        // unrelated predicate. First sound classification wins.
-        return classify_arity_condition(left, source, keyword)
-            .or_else(|| classify_arity_condition(right, source, keyword));
-    }
-    None
+    };
+    let (from, upto) = (Lengths::AtLeast, Lengths::AtMost);
+    Some((array, match (op, holds) {
+        ("==", true) | ("!=", false) => Lengths::Exactly(n),
+        ("==", false) | ("!=", true) => Lengths::Except(n),
+        (">", true) | ("<=", false) => from(n.checked_add(1)?),
+        (">=", true) | ("<", false) => from(n),
+        ("<", true) | (">=", false) => upto(n.checked_sub(1)?),
+        ("<=", true) | (">", false) => upto(n),
+        _ => return None,
+    }))
 }
 
-/// Classify `@_ CMP N` (relational). Arity magnitude must be the LEFT
-/// operand, a literal the right. `if @_ > 1` fires at arity ≥ 2
-/// (`AtLeast(2)`); `unless @_ > 1` fires at arity ≤ 1 (`AtMost(1)`), the
-/// Mojo `attr`-style getter guard.
-pub(super) fn classify_relational_arity(
-    cond: tree_sitter::Node,
-    source: &[u8],
-    keyword: &str,
-) -> Option<ArityBranch> {
-    let op = raw_mid_op(cond, source);
-    let left = cond.field(Field::Left)?;
-    let right = cond.field(Field::Right)?;
-    if !node_is_arity_magnitude(left, source) {
-        return None;
+/// The array whose length `node` is where a number or a truth is read:
+/// `@x`, `scalar(@x)`.
+pub(super) fn counted_array<'t>(node: Node<'t>, source: &[u8]) -> Option<Node<'t>> {
+    let is_array = |n: Node<'t>| matches!(n.kind_of(), Kind::Array | Kind::ArrayDerefExpression);
+    if is_array(node) {
+        return Some(node);
     }
-    let n = extract_numeric(right, source)?;
-    // `keyword`-fires semantics: `if COND` fires when COND holds; `unless
-    // COND` fires when it doesn't. Map each to the arity band it guarantees.
-    match (keyword, op.as_str()) {
-        // @_ > N: if → ≥ N+1; unless → ≤ N
-        ("if", ">") => n.checked_add(1).map(ArityBranch::AtLeast),
-        ("unless", ">") => Some(ArityBranch::AtMost(n)),
-        // @_ >= N: if → ≥ N; unless → ≤ N-1
-        ("if", ">=") => Some(ArityBranch::AtLeast(n)),
-        ("unless", ">=") => n.checked_sub(1).map(ArityBranch::AtMost),
-        // @_ < N: if → ≤ N-1; unless → ≥ N
-        ("if", "<") => n.checked_sub(1).map(ArityBranch::AtMost),
-        ("unless", "<") => Some(ArityBranch::AtLeast(n)),
-        // @_ <= N: if → ≤ N; unless → ≥ N+1
-        ("if", "<=") => Some(ArityBranch::AtMost(n)),
-        ("unless", "<=") => n.checked_add(1).map(ArityBranch::AtLeast),
+    crate::cst::callee_word(node, source).filter(|w| crate::model::builtins::gives_operand_as_one_value(w))?;
+    match crate::cst::call_args(node)[..] {
+        [a] if is_array(a) => Some(a),
         _ => None,
     }
 }
 
-/// True if `node` evaluates to the length of `@_` — either `@_`
-/// itself (scalar context in an equality) or `scalar(@_)`.
-pub(super) fn node_is_arity_magnitude(node: tree_sitter::Node, source: &[u8]) -> bool {
-    if node.is(Kind::Array) {
-        return crate::cst::names_arg_array(node, source);
-    }
-    crate::cst::callee_word(node, source).is_some_and(crate::model::builtins::gives_operand_as_one_value)
-        && matches!(crate::cst::call_args(node)[..], [a] if a.is(Kind::Array) && crate::cst::names_arg_array(a, source))
-}
-
 /// Extract a small unsigned numeric literal from a `number` node.
-pub(super) fn extract_numeric(node: tree_sitter::Node, source: &[u8]) -> Option<u32> {
+fn extract_numeric(node: tree_sitter::Node, source: &[u8]) -> Option<u32> {
     if !node.is(Kind::Number) {
         return None;
     }

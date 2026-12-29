@@ -176,35 +176,17 @@ Application semantics:
 - **A cut, not a winner.** An attachment that states a callable's contract
   (`Symbol`, a member's `Returns` or `Effects`) and carries an override reads
   the override alone when it answers: the body is never materialized, so a
-  declared method costs no solving however its body is written. A demand arm
-  the override leaves out answers nothing, and only then is the body read.
+  declared method costs no solving however its body is written.
 - **Provenance recorded.** `FileAnalysis.type_provenance` keyed by `SymbolId`
   carries `PluginOverride { plugin_id, reason }`. Surfaces via
   `--dump-package`. The free-form `reason` is how a future reader answers
   "why does the LSP think `_route` returns X?" without re-running the build.
 
-### Demand arms
-
-An override's return may state one arm per caller demand —
-`#{ ByDemand: #{ list: <ReturnExpr>, scalar: <ReturnExpr> } }` — for a method
-whose value depends on whether its caller wants a list (DBIC's `all`: the rows
-in list demand, their count in scalar). An absent arm is no claim; the demand
-set is closed and the manifest is refused at load on any other key. `list`
-states the values as `#{ Operator: #{ ListOf: T } }`, a values list and never
-an array ref.
-
-`ByDemand` is the plugin's spelling only. The registry lowers it when the
-plugin registers (`PluginRegistry::demand_arms`), and core reads the lowered
-arms, never the manifest: each is a return arm of the class-keyed member
-(`Returns`), installed where the class lives like any `Method` override's
-return and guarded by the demand it answers (`WitnessPayload::Demanded`). A
-call reads it under the demand the call carries (`docs/adr/return-expr.md`
-§Demand), so `my ($a, $b) = $rs->all` reads the list arm and destructures it
-like any list, and `my $n = $rs->all` reads the scalar one. Both come through
-the receiver's class and its MRO, so another class's `all` answers for itself
-and a resultset subclass that redefines `search` states its own. A call whose
-demand is unknown reads the join of the arms. A free sub's arms are not read:
-its call has no class to key them by.
+An override lives where its class does: it is installed in the file that
+declares the class, and read through the receiver's class and its MRO. Another
+class's `all` answers for itself, and a subclass that redefines `search` states
+its own. A class whose source is nowhere in reach (a dependency that is not
+installed) has no file to hold its overrides, and they answer nothing.
 
 ### Declarative manifests (the `overrides()` family)
 
@@ -300,7 +282,15 @@ Members today:
   it as it stands. Rail names are shared by every plugin and by the packs'
   own rails (`route`, `view`). The rails a file was built with are stored on
   `FileAnalysis.plugin.rails`. A rail is one for the workspace: two apps in
-  one workspace see each other's helpers.
+  one workspace see each other's helpers. A rail is also how a plugin says
+  that a string names something many files each declare one of: each file puts
+  a method of that name on the rail, and the call that takes the string is an
+  `overrides()` entry that calls the method it names (`returns: "my ($self,
+  $name) = @_; return Shelf->$name"`). A name no file put there answers
+  nothing.
+- **`containers()` → `[Container]`** — classes that are there for what they
+  hold: `#{ class: "DBIx::Class::ResultSet", holds: "row" }` names the slot
+  their constructor puts it in (§A container and what it holds).
 
 The recurring rule: **a manifest entry is the plugin naming a property; the core
 asks the value the question** (rule #10). Adding a member is a trait method
@@ -313,10 +303,11 @@ Plugins synthesize callables (`mojo-helpers` for `$app->helper(name => sub
 { ... })`, similar shapes elsewhere) whose return type lives inside the
 callback. The plugin names the callback VALUE by its span
 (`callable: cb.span`) and the builder pushes
-`Symbol(sid) → Invoke{ callee: Value(Expr(span)) }`: at query time the
+`Symbol(sid) → Invoke{ callee: Runs(Expr(span)) }`: at query time the
 registry reads what the value holds — an anonymous sub written in place, a
 variable bound to one, a `\&Foo::bar` reference — and the method returns
-what calling it returns. Nothing about the value is typed at build. The same
+what it returns for the call the method got, receiver and arguments as
+passed. Nothing about the value is typed at build. The same
 span says whose keys the method's named inputs are: where the value is an
 anonymous sub as written, its keys become the method's.
 
@@ -385,6 +376,48 @@ The mechanism composes cross-file with no special case. The synthesized
 Method's `Member` edge resolves through the cached producer's
 bag and edge-chases into the body's `Expr(span)`; the bag's existing
 cross-file primary lookup carries the chain through.
+
+### A container and what it holds
+
+A resultset is an ordinary object to the engine: `bless { row => $row },
+$class` holds the row it was made with (`docs/adr/object-insides.md`), and
+dbic.rhai's verbs read it back in Perl (`find` is `$_[0]->{row}`, `search` is
+`wantarray ? map { $_[0]->{row} } … : $_[0]`). Core has no resultset, no row
+and no list of verbs.
+
+What Perl cannot say is that such a class is *about* what it holds. A plugin
+says so with `containers()`, and three readers ask:
+
+- **What is shown.** `DBIx::Class::ResultSet<My::Schema::Result::Artist>`,
+  where any other object shows as its class.
+- **Whose keys an argument's are.** A `column_keyed_verbs()` slot on a
+  container's class names the columns of what the container holds
+  (`KeyOwners::each`: of each of them, where it may hold several); on any other
+  class, its own. This is goto-definition, rename and completion inside
+  `search({ … })`.
+- **What leaves the solver.** An answer handed to a reader keeps the class of
+  an object and drops its insides, except a container's one slot
+  (`registry::containers_told`).
+
+The slot is one because a container is shown with one argument. A class with
+two (a map) would name them in order.
+
+### A name many files declare
+
+`$schema->resultset('Artist')` picks a class by a name that some other file
+gives itself. dbic.rhai says it with a rail and an override: each result class
+puts a method of its source name on the rail `dbic-sources`, and `resultset` is
+`$self->_sources->$name`. A schema has a class of its own that looks among its
+own sources first, then among those of a namespace nested in its own
+(`Big::Main::Auth::Result::User` is a `User` of `Big::Main`), so two schemas may
+each have an `Artist`.
+
+`resultset` is a method of `DBIx::Class::Schema` and of nothing else. On an
+object whose class is unknown it answers nothing, and core never guesses a
+schema from the name of the call. Another plugin, or the project's own, says
+what the object is: `overrides()` on `#{ Method: #{ class: "MyApp", name: "db"
+} }` with `returns: "My::Schema->connect"` types every chain that starts at
+`$c->db`.
 
 ### Reserved-keyword footgun (Rhai)
 

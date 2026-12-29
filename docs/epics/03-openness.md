@@ -3,7 +3,10 @@
 > **Status:** Phases A and B landed: `docs/adr/openness.md` owns the verdict,
 > its causes and what they cover. Phase B's audit found the string set was the
 > smaller half of the unknown-function noise; the program and import work it
-> needed is in `docs/adr/program-boundaries.md`. Phases C, D and E are open.
+> needed is in `docs/adr/program-boundaries.md`. Phases C, D and E are open
+> (audited 2026-12-27: `Base->nope` is reported, `$self->SUPER::typo()` and
+> `$self->Base::nope()` are not; `optional-deref`, `redundant-guard` and
+> `unresolved-method-cross-file` are still opt-in).
 > **Design owner-docs:** `docs/prompt-graph-walking.md` §"Deferred:
 > Scope nodes", `docs/open-problems.md` §"Qualified-name resolution
 > suppression is coarse", `docs/adr/graph-walking.md` (the landed walker
@@ -48,7 +51,7 @@ gained to flip diagnostic flags default-on per the promotion path.
 | Suppression rule to subsume | Where | Find it |
 | --- | --- | --- |
 | `framework_imports` string set (unresolved-function) | `lsp/symbols/diagnostics.rs` | `grep -n 'framework_imports' src/lsp/symbols/diagnostics.rs` |
-| The `UNIVERSAL::` list + `meta_methods` | `lsp/symbols/diagnostics.rs` | `grep -n 'meta_methods' src/lsp/symbols/diagnostics.rs` — Epic 2 Phase A split it (landed): the true `UNIVERSAL::` names stay inline, the framework half is the plugins' `meta_methods` manifest. Both are genuine facts and become INPUTS to the one walk, not a parallel path |
+| The `UNIVERSAL::` list + `meta_methods` | `lsp/symbols/diagnostics.rs` | `grep -n 'meta_methods' src/lsp/symbols/diagnostics.rs` — split (landed): the true `UNIVERSAL::` names stay inline, the framework half is the plugins' `meta_methods` manifest. Both are genuine facts and become INPUTS to the one walk, not a parallel path |
 | AUTOLOAD-in-MRO skip | `lsp/symbols/diagnostics.rs` | `grep -n 'AUTOLOAD' src/lsp/symbols/diagnostics.rs` — this IS an openness fact; fold it in |
 | Unresolved-ancestor skip | `model/file_analysis/` | `grep -rn 'class_has_unresolved_ancestor' src/` |
 | `SUPER::`/qualified-name syntactic skip | `lsp/symbols/diagnostics.rs` | `grep -n 'SUPER::' src/lsp/symbols/` — replace with real resolution (Phase C) |
@@ -142,9 +145,7 @@ can never pass" is wrong.
    turns "still noisy" into a scheduled fix. Do NOT flip `unresolvedMethodCrossFile` here
    — its ladder promotes it last, and the named-helper first-param-self
    gap in `gold-corpus/KNOWN-GAPS.md` is still open.
-4. Write `docs/adr/openness.md`: the verdict enum, the single
-   `parents_of`-seam walk, what subsumed what, the `Node::Scope`
-   decision, and the promotion results.
+4. Add the promotion results to `docs/adr/openness.md`.
 
 ## Language-pack beat
 
@@ -160,16 +161,16 @@ exception is the C++ use-after-move channel, off by default
 
 What that means for the design:
 
-1. **`openness_of` must not be reachable from a language-agnostic path
-   that assumes Perl's causes.** `Autoload` and `Role` are Perl facts;
-   `PluginNamespace` and `Rail` are plugin facts; `DynamicParent`
-   is a runtime-`@ISA` fact. A C++ class is Open for entirely different
+1. **The verdict (`function_may_exist` / `method_may_exist`) must not be
+   reachable from a language-agnostic path that assumes Perl's causes.**
+   `Autoload` and `Computed` are Perl facts, and `UnseenParent` covers a
+   runtime `@ISA`. A C++ class is Open for entirely different
    reasons — virtual dispatch through a base pointer, a member injected
    by a macro the extractor blanked, a symbol declared only in a
    translation unit outside the include closure.
 2. So: put the verdict in the Model layer (it walks the graph), but let
    the **cause set be produced per language**. The cheapest honest
-   shape is that `openness_of` consults facts already on the
+   shape is that it consults facts already on the
    `FileAnalysis` — which is language-tagged — and a pack language
    simply produces none of the Perl causes and gets `Closed`. That is
    correct only because nothing consults the verdict for pack
@@ -197,7 +198,7 @@ What that means for the design:
 
 ## Scaling beat
 
-**`openness_of` runs per unresolved reference site, and it walks
+**The verdict runs per unresolved reference site, and it walks
 ancestry.** That is the most dangerous shape in this epic: the current
 suppression pile is mostly string-set membership (O(1)) and this
 replaces it with a graph walk.
@@ -239,7 +240,7 @@ Where that bites, measured:
 
 ## Verification gate
 
-`cargo test` (both feature sets) · gold 0 FAIL / 0 XPASS · `./e2e/run.sh` ·
+`cargo nextest run` (both feature sets) · gold 0 FAIL / 0 XPASS · `./e2e/run.sh` ·
 substrate audit before/after with per-code deltas and triage ·
 FHEM + Koha `--check` wall and peak RSS, three runs, dated.
 

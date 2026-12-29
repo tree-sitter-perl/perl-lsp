@@ -481,10 +481,8 @@ thread_local! {
 }
 
 /// Move this thread's staged file-lane rows into the global map. Called by
-/// `timings::set_current_file` on every transition (including ->None, which
-/// both per-file sites already do), and defensively on a mid-drop file
-/// mismatch — so a site that forgets to clear loses nothing, its rows flush
-/// on the NEXT file. A thread that dies mid-file loses that one file's
+/// `timings::current_file_scope` as it opens and closes, and defensively on a
+/// mid-drop file mismatch. A thread that dies mid-file loses that one file's
 /// partial rows, which is the right trade for a lock-free hot path.
 pub fn flush_file_stage() {
     FILE_STAGE.with(|st| {
@@ -1006,8 +1004,9 @@ pub fn write_json() -> bool {
 
 /// Emit every live cache's report now. Wired to LSP shutdown (explicitly,
 /// before the hard exit) and to CLI end-of-run (via `EmitOnDrop` in `main`).
-/// No-op when the gate is off.
+/// The slow files print whatever the gate; the rest is a no-op when it is off.
 pub fn emit_all(moment: &str) {
+    super::slow_files::report();
     // The machine-readable sinks hang off the ONE exit hook every caller
     // already uses, so a new exit point inherits them instead of forgetting
     // them. They sit BEFORE the gate deliberately: `PERL_LSP_GHOST_STATS`
@@ -1464,7 +1463,7 @@ mod excl_time_tests {
     #[test]
     fn exclusive_subtracts_children_and_never_exceeds_inclusive() {
         let file = format!("excl-test-{:?}", std::thread::current().id());
-        super::super::timings::set_current_file(Some(std::path::Path::new(&file)));
+        let named = super::super::timings::current_file_scope(super::super::slow_files::Work::Reading, Some(std::path::Path::new(&file)));
         {
             let _parent = ScopedNs::start_ungated("excl_test.parent");
             std::thread::sleep(std::time::Duration::from_millis(15));
@@ -1473,7 +1472,7 @@ mod excl_time_tests {
                 std::thread::sleep(std::time::Duration::from_millis(25));
             }
         }
-        super::super::timings::set_current_file(None);
+        drop(named);
 
         let m = file_ns().lock().unwrap_or_else(|e| e.into_inner());
         let (p_incl, p_excl, p_n) =

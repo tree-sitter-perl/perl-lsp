@@ -13,6 +13,7 @@
 
 use super::engine::{self, AskCall, Aux, AuxOp, Question};
 use crate::model::file_analysis::{InferredType, WriteKey};
+use crate::model::file_analysis::ObjectOf;
 use crate::model::witnesses::reducers::{Handed, PassedArgs, PassedAs};
 use crate::model::witnesses::{ArgCount, CallDemand, Callee, ConclusionKey, ProjectionStep, WitnessAttachment};
 use serde::{Deserialize, Serialize};
@@ -54,7 +55,9 @@ pub enum StoredOp {
     /// (the equation's `base`), solved once they are bound.
     Frame,
     /// `AuxOp::When`.
-    When { class: String, value: InferredType },
+    When { holds: crate::model::witnesses::Holds, value: InferredType },
+    /// `AuxOp::Blessed`. Its cases are the reader's to fill, as a call's are.
+    Blessed(super::engine::Made),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -73,6 +76,8 @@ pub struct StoredDemand {
 pub enum StoredQuestion {
     Call(Callee),
     Read(WitnessAttachment),
+    /// `Question::Value`.
+    Value { on: bool },
     /// The file's stated contract (`Question::Stated`). The row is valid
     /// as long as the bag stamp is, which covers the plugin witnesses that
     /// state it, and a change of plugin set clears every row.
@@ -81,6 +86,8 @@ pub enum StoredQuestion {
     HoldsIf(super::listed::Calls),
     /// `Question::HoldsIfAny`.
     HoldsIfAny(super::listed::Calls),
+    /// `Question::Spelled`.
+    Spelled { writer: Option<Box<str>> },
 }
 
 /// Why a system stays with its file.
@@ -107,9 +114,6 @@ pub enum Unstorable {
     /// (an attachment, the call it is entered under, an unknown of the
     /// file's): the reader cannot apply it alone.
     Stated,
-    /// A union was cut to unknown before the reader's index could say one of
-    /// its classes takes in another (`TypeOrder::note_early_cut`).
-    CutEarly,
 }
 
 /// What a reader passes for one key: the key, and the shape of its receiver
@@ -142,7 +146,7 @@ impl Spell<'_> {
         if self.nameless.is_empty() {
             return t;
         }
-        t.rewrite(&crate::model::file_analysis::Unordered, &mut |n: &InferredType| n.class_name().and_then(|c| self.name(c)).map(InferredType::ClassName), &mut |_| None).unwrap_or(t)
+        t.rewrite(&crate::model::file_analysis::Unordered, &mut |n: &InferredType| n.object_of().and_then(|of| Some(InferredType::ClassName(ObjectOf { class: self.name(&of.class)?, exact: of.exact }))), &mut |_| None).unwrap_or(t)
     }
 
     /// `s` with each such name in it respelled.
@@ -194,7 +198,6 @@ impl Unstorable {
             Unstorable::Spent => "stored.refused.spent",
             Unstorable::Send => "stored.refused.send",
             Unstorable::Stated => "stored.refused.stated",
-            Unstorable::CutEarly => "stored.refused.cut_early",
         }
     }
 }
@@ -282,7 +285,8 @@ pub(super) fn equation(k: u32, to_local: &dyn Fn(&InferredType) -> Result<Inferr
         AuxOp::Project(step) => StoredOp::Project(step),
         AuxOp::Member(read) => StoredOp::Project(read.step),
         AuxOp::Reference { hash } => StoredOp::Reference { hash },
-        AuxOp::When { class, value } => StoredOp::When { class, value: to_local(&value)? },
+        AuxOp::When { holds, value } => StoredOp::When { holds, value: to_local(&value)? },
+        AuxOp::Blessed(of) => StoredOp::Blessed(engine::Made { inside: to_local(&of.made.inside)?, ..of.made }),
         AuxOp::Send(call) => match call.home {
             engine::SendHome::Index => StoredOp::Send { callee: call.callee, args: args(&call.args)?, passes: call.passes, demand: demand_of(call.demand) },
             engine::SendHome::Bag(_) => return Err(Unstorable::Send),
@@ -296,10 +300,12 @@ pub(super) fn equation(k: u32, to_local: &dyn Fn(&InferredType) -> Result<Inferr
                 Question::Call(_) => return Err(Unstorable::LocalCallee),
                 Question::Read(att) if ConclusionKey::from_attachment(&att).is_some() => StoredQuestion::Read(att),
                 Question::Read(_) => return Err(Unstorable::LocalRead),
+                Question::Value { on } => StoredQuestion::Value { on },
                 Question::Stated(re) if re.stands_alone() => StoredQuestion::Stated(re),
                 Question::Stated(_) => return Err(Unstorable::Stated),
                 Question::HoldsIf(waits) => StoredQuestion::HoldsIf(waits),
                 Question::HoldsIfAny(waits) => StoredQuestion::HoldsIfAny(waits),
+                Question::Spelled { writer } => StoredQuestion::Spelled { writer },
             };
             StoredOp::Ask {
                 question,
@@ -369,7 +375,8 @@ pub fn load(s: &StoredSystem) -> Option<InferredType> {
             StoredOp::Opened { by } => AuxOp::Opened { by: by.clone() },
             StoredOp::Project(step) => AuxOp::read(step.clone()),
             StoredOp::Reference { hash } => AuxOp::Reference { hash: *hash },
-            StoredOp::When { class, value } => AuxOp::When { class: class.clone(), value: read(value) },
+            StoredOp::When { holds, value } => AuxOp::When { holds: holds.clone(), value: read(value) },
+            StoredOp::Blessed(made) => AuxOp::Blessed(Box::new(engine::BlessedAs { made: engine::Made { inside: read(&made.inside), ..made.clone() }, cases: Vec::new() })),
             // A loaded call was met at no site of the reader's.
             StoredOp::Send { callee, args: a, passes, demand } => AuxOp::Send(Box::new(engine::SendCall {
                 site: tree_sitter::Point::new(0, 0),
@@ -384,9 +391,11 @@ pub fn load(s: &StoredSystem) -> Option<InferredType> {
                 question: match question {
                     StoredQuestion::Call(c) => Question::Call(c.clone()),
                     StoredQuestion::Read(att) => Question::Read(att.clone()),
+                    StoredQuestion::Value { on } => Question::Value { on: *on },
                     StoredQuestion::Stated(re) => Question::Stated(re.clone()),
                     StoredQuestion::HoldsIf(waits) => Question::HoldsIf(waits.clone()),
                     StoredQuestion::HoldsIfAny(waits) => Question::HoldsIfAny(waits.clone()),
+                    StoredQuestion::Spelled { writer } => Question::Spelled { writer: writer.clone() },
                 },
                 args: args(a),
                 arity: *arity,

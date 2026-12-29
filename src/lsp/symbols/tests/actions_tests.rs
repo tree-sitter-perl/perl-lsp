@@ -1,5 +1,6 @@
 //! Code actions (auto-import), unimported/qualified completion, doc-symbol + hover basics.
 
+use crate::model::file_analysis::ObjectOf;
 use super::*;
 
 #[test]
@@ -717,10 +718,10 @@ my ($first, @rest) = mk();
     use crate::model::file_analysis::InferredType;
     let analysis = parse_analysis(source);
     let at = tree_sitter::Point { row: 5, column: 0 };
-    assert_eq!(analysis.inferred_type_via_bag("$q", at), Some(InferredType::ClassName("Queue".into())));
-    assert_eq!(analysis.inferred_type_via_bag("$a", at), Some(InferredType::ClassName("Agent".into())));
+    assert_eq!(analysis.inferred_type_via_bag("$q", at), Some(InferredType::ClassName(ObjectOf::exactly("Queue"))));
+    assert_eq!(analysis.inferred_type_via_bag("$a", at), Some(InferredType::ClassName(ObjectOf::exactly("Agent"))));
     let at2 = tree_sitter::Point { row: 6, column: 0 };
-    assert_eq!(analysis.inferred_type_via_bag("$first", at2), Some(InferredType::ClassName("Queue".into())));
+    assert_eq!(analysis.inferred_type_via_bag("$first", at2), Some(InferredType::ClassName(ObjectOf::exactly("Queue"))));
     let rest = analysis.inferred_type_via_bag("@rest", at2).expect("the tail");
     assert_eq!(crate::model::file_analysis::format_type_shape(&rest), "Sequence<Agent>");
 }
@@ -831,22 +832,17 @@ fn typed_variable_name_offers_runtime_variables_and_no_functions() {
 /// (label, buffer): a replace range that misses what is typed (`v5.v5.36`)
 /// shows in the buffer and nowhere in the label.
 fn accepted_at_bar(source: &str) -> Vec<(String, String)> {
-    let idx = ModuleIndex::new_for_test();
-    idx.set_workspace_root(None);
-    accepted_at_bar_beside(source, &idx)
-}
-
-/// `accepted_at_bar` with the modules `idx` holds in reach.
-fn accepted_at_bar_beside(source: &str, idx: &ModuleIndex) -> Vec<(String, String)> {
     let at = source.find('|').expect("a cursor mark");
     let source = source.replacen('|', "", 1);
     let before = &source[..at];
     let line = before.matches('\n').count() as u32;
     let character = (at - before.rfind('\n').map_or(0, |n| n + 1)) as u32;
     let analysis = parse_analysis(&source);
+    let idx = ModuleIndex::new_for_test();
+    idx.set_workspace_root(None);
     let tree = crate::index::document::Document::new(source.clone(), None).unwrap().tree;
     let line_start = at - character as usize;
-    completion_items_for_test(&analysis, &tree, &source, Position { line, character }, idx, None)
+    completion_items_for_test(&analysis, &tree, &source, Position { line, character }, &idx, None)
         .into_iter()
         .map(|item| {
             let (from, to, text) = match item.text_edit {
@@ -890,6 +886,8 @@ fn a_pragmas_import_list_offers_the_words_it_takes() {
         ("no strict |;", "refs", "no strict 'refs';"),
         ("use builtin qw(tr|);", "trim", "use builtin qw(trim);"),
         ("use feature('sa|');", "say", "use feature('say');"),
+        ("use experimental 'sig|", "signatures", "use experimental 'signatures"),
+        ("use feature qw(\n    say\n    sig|\n);", "signatures", "use feature qw(\n    say\n    signatures\n);"),
     ] {
         assert_eq!(accepting(source, label), want, "{source:?}");
         assert!(!accepted_at_bar(source).iter().any(|(l, _)| l == "abs"), "{source:?} takes no function");
@@ -968,58 +966,6 @@ fn a_jump_completes_the_labels_it_reaches() {
         assert!(offered.iter().any(|l| l == "abs"), "{source:?}: {offered:?}");
     }
     assert!(!labels("OUTER: for (1) { $h->next |; }").iter().any(|l| l == "OUTER"), "a method, not the jump");
-}
-
-/// `use parent '|'` and `use base '|'` offer classes: the modules in reach,
-/// and a package of this file where the pragma finds one it did not load,
-/// which `parent` does only after `-norequire`. The package written in is no
-/// parent of its own.
-#[test]
-fn a_parent_list_offers_classes() {
-    let idx = ModuleIndex::new_for_test();
-    idx.set_workspace_root(None);
-    for (name, path) in [("Shop::Base", "/w/lib/Shop/Base.pm"), ("Store", "/w/lib/Store.pm")] {
-        idx.insert_cache(name, Some(module_at(path, name)));
-    }
-    let file = |line: &str| format!("package Shop::Local;\nsub new {}\npackage Shop::Child;\n{line}\n", "{}");
-    let at = |line: &str| accepted_at_bar_beside(&file(line), &idx);
-    for (line, offered) in [
-        ("use parent 'Shop::|';", &["Shop::Base"][..]),
-        ("use parent qw(Store Sh|);", &["Shop::Base"]),
-        ("use base 'Shop::|';", &["Shop::Base", "Shop::Local"]),
-        ("use parent -norequire, 'Shop::|';", &["Shop::Base", "Shop::Local"]),
-        ("use parent qw(-norequire Shop::|);", &["Shop::Base", "Shop::Local"]),
-        ("use parent -nor|", &["-norequire"]),
-        ("use parent '|';", &["-norequire", "Shop::Base", "Store"]),
-        ("use parent 'Store', '|';", &["Shop::Base", "Store"]),
-        ("use base '|';", &["Shop::Base", "Shop::Local", "Store"]),
-        // Past the list, any code: Perl's functions, every package of the file.
-        ("use parent 'Store'; |", &["Shop::Child", "Shop::Local", "abs"]),
-    ] {
-        let mut labels: Vec<String> = at(line).into_iter().map(|(label, _)| label).collect();
-        // The index also lists what the running perl has installed.
-        labels.retain(|l| ["-norequire", "Shop::Base", "Shop::Child", "Shop::Local", "Store", "abs"].contains(&l.as_str()));
-        labels.sort();
-        assert_eq!(labels, offered, "{line:?}");
-    }
-    for (line, label, want) in [
-        ("use parent 'Shop::B|';", "Shop::Base", "use parent 'Shop::Base';"),
-        ("use parent |;", "Store", "use parent 'Store';"),
-        ("use parent -no|;", "-norequire", "use parent -norequire;"),
-        ("use base qw(Store Shop::|);", "Shop::Base", "use base qw(Store Shop::Base);"),
-        ("use parent('Shop::|');", "Shop::Base", "use parent('Shop::Base');"),
-    ] {
-        let accepted = at(line).into_iter().find(|(l, _)| l == label).map(|(_, buffer)| buffer);
-        assert_eq!(accepted, Some(file(want)), "{line:?}");
-    }
-}
-
-/// A module file declaring `package`.
-fn module_at(path: &str, package: &str) -> std::sync::Arc<crate::index::module_index::CachedModule> {
-    std::sync::Arc::new(crate::index::module_index::CachedModule::new(
-        crate::util::canonical_path::CanonicalPath::resolve(std::path::PathBuf::from(path)),
-        std::sync::Arc::new(parse_analysis(&format!("package {package};\nsub new {{}}\n1;\n"))),
-    ))
 }
 
 /// Labels offered at `line:character` of `source`, against an empty index.

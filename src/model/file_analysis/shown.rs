@@ -47,11 +47,27 @@ pub enum BareContainer {
     Array,
 }
 
-impl Shown {
-    /// The answer, where it says something: an unknown type is not shown.
-    pub fn known(answer: impl Into<Shown>) -> Option<Shown> {
-        Some(answer.into()).filter(|s| s.0.is_known())
+impl FileAnalysis {
+    /// The answer as this file writes it, where it says something: an
+    /// unknown type is not shown, nor a class beside one above it (`Kid|Lib`
+    /// reads `Lib`, though a call on it asks both).
+    pub fn shown(&self, answer: InferredType, module_index: Option<&dyn CrossFileLookup>) -> Option<Shown> {
+        answer.is_known().then(|| {
+            let order = self.type_order(module_index);
+            // An object is its class, a container's with what is in it.
+            let mut object = |t: &InferredType| {
+                matches!(t, InferredType::Object { .. }).then(|| match (self.contained_in(t, module_index), t.class_name()) {
+                    (Some(held), Some(class)) => InferredType::Parametric(ParametricType::Instance { base: class.to_string(), args: vec![held] }),
+                    _ => t.bare().clone(),
+                })
+            };
+            let shown = answer.rewrite(&order, &mut |_| None, &mut object).unwrap_or(answer);
+            Shown(shown.topmost(&order))
+        })
     }
+}
+
+impl Shown {
 
     /// Whether the type names one class.
     pub fn names_a_class(&self) -> bool {
@@ -61,7 +77,7 @@ impl Shown {
     /// Whether the type is `class` and no more: no template arguments, no
     /// marks, not a guess at an invocant.
     pub fn is_exactly(&self, class: &str) -> bool {
-        matches!(&self.0, InferredType::ClassName(c) if c == class)
+        matches!(&self.0, InferredType::ClassName(c) if c.class == class)
     }
 
     /// Whether the type is a number or a string, which the literal beside a
@@ -74,7 +90,16 @@ impl Shown {
     pub fn bare_container(&self) -> Option<BareContainer> {
         match &self.0 {
             // A hint writes no more of a known key set than its keys.
-            InferredType::HashRef | InferredType::HashWithKeys { .. } => Some(BareContainer::Hash),
+            InferredType::HashWithKeys { .. } => Some(BareContainer::Hash),
+            _ => self.container_alone(),
+        }
+    }
+
+    /// The container the type is, where a label writes nothing it holds.
+    pub fn container_alone(&self) -> Option<BareContainer> {
+        match &self.0 {
+            InferredType::HashRef => Some(BareContainer::Hash),
+            InferredType::HashWithKeys { keys, .. } if keys.is_empty() => Some(BareContainer::Hash),
             InferredType::ArrayRef => Some(BareContainer::Array),
             InferredType::Sequence(seq) if seq.slots().is_empty() => Some(BareContainer::Array),
             _ => None,
@@ -115,8 +140,8 @@ impl FileAnalysis {
         use crate::model::witnesses::{BagType, WitnessAttachment, WitnessPayload};
         let arms: Vec<InferredType> = self
             .witnesses
-            .for_attachment(&WitnessAttachment::SymbolReturnArm(sym))
-            .iter()
+            .return_arms(sym)
+            .into_iter()
             .filter_map(|w| match w.payload.written() {
                 WitnessPayload::InferredType(BagType(t)) => Some(t.clone()),
                 WitnessPayload::Edge(WitnessAttachment::Expr(span)) => self.expr_type_whole(*span, module_index),
@@ -135,17 +160,6 @@ impl FileAnalysis {
             .collect()
     }
 
-    /// The class a label's piece names, as this file sees it: the class
-    /// itself, or the one the index says a source's moniker is.
-    pub fn class_of_label(&self, target: &LabelTarget, module_index: Option<&dyn CrossFileLookup>) -> Option<String> {
-        match target {
-            LabelTarget::Site(_) => None,
-            LabelTarget::Class(class) => Some(class.clone()),
-            LabelTarget::Source { moniker, schema } => {
-                self.resolve_dbic_source_moniker(moniker.clone(), schema.as_deref(), module_index)
-            }
-        }
-    }
 }
 
 /// A language's words for a rendering, consulted per part at render time
@@ -232,9 +246,6 @@ pub enum LabelTarget {
     Site(super::DeclSite),
     /// A class, by its name.
     Class(String),
-    /// The result class of a DBIC source, by the moniker the code wrote; the
-    /// index says which class that is (`FileAnalysis::class_of_label`).
-    Source { moniker: String, schema: Option<String> },
 }
 
 impl TypeLabel {
@@ -471,7 +482,7 @@ impl<'v> TypeRender<'v> {
             InferredType::HashWithKeys { keys, .. } => {
                 if self.writes_values() && !self.elided() && (!self.whole() || self.first_reach((keys.addr(), LIST))) {
                     self.depth += 1;
-                    keys.iter().take(self.keys_shown()).filter_map(|(_, v)| v.as_ref()).for_each(|t| self.count(t.term()));
+                    keys.iter().zip(self.keys_written(keys)).filter(|(_, w)| *w).filter_map(|((_, v), _)| v.as_ref()).for_each(|t| self.count(t.term()));
                     self.depth -= 1;
                 }
             }
@@ -543,8 +554,23 @@ impl<'v> TypeRender<'v> {
         self.detail != TypeDetail::Brief
     }
 
-    fn keys_shown(&self) -> usize {
-        if self.whole() { usize::MAX } else { KEYS_SHOWN }
+    /// Which of its keys a shape is written with. A label short of room for
+    /// all of them writes the ones whose value has a type first: a name the
+    /// code only tests for (`exists $args{k}`) says less.
+    fn keys_written(&self, keys: &crate::solver::value::SharedKeys<super::types::EngineKinds>) -> Vec<bool> {
+        if self.whole() || keys.len() <= KEYS_SHOWN {
+            return vec![true; keys.len()];
+        }
+        let typed: Vec<bool> = keys.iter().map(|(_, v)| self.writes_values() && v.as_ref().is_some_and(|t| t.term().is_known())).collect();
+        let mut of_typed = typed.iter().filter(|t| **t).count().min(KEYS_SHOWN);
+        let mut of_others = KEYS_SHOWN - of_typed;
+        let mut room = |typed: bool| {
+            let left = if typed { &mut of_typed } else { &mut of_others };
+            let writes = *left > 0;
+            *left -= writes as usize;
+            writes
+        };
+        typed.into_iter().map(&mut room).collect()
     }
 
     /// A list's text: in place where the value holds it once, else its name.
@@ -627,8 +653,11 @@ impl<'v> TypeRender<'v> {
 
     fn fmt_node(&mut self, ty: &InferredType) -> TypeLabel {
         match ty {
-            InferredType::ClassName(name) => TypeLabel::class(name),
+            InferredType::ClassName(name) => TypeLabel::class(&name.class),
             InferredType::FirstParam { package } => TypeLabel::class(package),
+            // What an object holds is its class's affair: the class is what
+            // the reader of a label asks for.
+            InferredType::Object { on, .. } => self.fmt(on),
             InferredType::HashRef => self.tag_label("HashRef"),
             InferredType::HashWithKeys { rest: Some(rest), .. } if self.carrier_of(ty).is_some_and(|(k, _)| k == CarrierKind::Map) => {
                 let (_, sp) = self.carrier_of(ty).expect("guarded");
@@ -645,20 +674,24 @@ impl<'v> TypeRender<'v> {
             InferredType::HashWithKeys { keys, rest, .. } => {
                 let nests = self.whole() && keys.iter().any(|(_, v)| v.as_ref().is_some_and(|t| holds_list(t.term())));
                 self.shared(keys.addr(), nests, |r| {
-                    let shown = r.keys_shown();
+                    let shown: Vec<_> = keys.iter().zip(r.keys_written(keys)).filter(|(_, w)| *w).map(|(k, _)| k).collect();
                     r.depth += 1;
-                    let mut parts: Vec<TypeLabel> = keys
+                    let mut parts: Vec<TypeLabel> = shown
                         .iter()
-                        .take(shown)
-                        .map(|(k, v)| match v {
-                            Some(t) if r.writes_values() => {
-                                TypeLabel::text(format!("{k}: ")).then(r.fmt_held(t))
+                        .map(|(k, v)| {
+                            // The mark goes on the key: it is the key that
+                            // may be missing, whatever its value is.
+                            let mark = if v.as_ref().is_some_and(|t| t.is_hoped()) { "?" } else { "" };
+                            match v {
+                                Some(t) if r.writes_values() => {
+                                    TypeLabel::text(format!("{k}{mark}: ")).then(r.fmt(t.term()))
+                                }
+                                _ => TypeLabel::text(format!("{k}{mark}")),
                             }
-                            _ => TypeLabel::text(k.clone()),
                         })
                         .collect();
                     r.depth -= 1;
-                    if rest.is_some() || keys.len() > shown {
+                    if rest.is_some() || keys.len() > shown.len() {
                         parts.push(TypeLabel::text("…"));
                     }
                     match r.vocab.carrier(CarrierKind::Shape) {
@@ -671,6 +704,7 @@ impl<'v> TypeRender<'v> {
             InferredType::CodeRef { .. } => self.tag_label("CodeRef"),
             InferredType::Regexp => self.tag_label("Regexp"),
             InferredType::Numeric => self.tag_label("Numeric"),
+            InferredType::Text(text) => TypeLabel::text(format!("'{text}'")),
             InferredType::String | InferredType::RefTagOf { .. } => self.tag_label("String"),
             InferredType::Parametric(p) => parametric_label(p, self.vocab),
             InferredType::Sequence(seq) => {
@@ -785,28 +819,10 @@ fn holds_list(t: &InferredType) -> bool {
     t.any_node(&mut |t| matches!(t, InferredType::HashWithKeys { .. } | InferredType::Sequence(_)))
 }
 
-pub(super) fn format_parametric_type(p: &ParametricType) -> String {
-    parametric_label(p, &EngineWords).to_string()
-}
-
 /// Presentation keeps the args (`b: Box<Widget>`) even though dispatch
-/// projects the base; the args render through the same vocabulary. The
-/// dispatch KEY is `exact_spelling`, which never takes a vocabulary.
+/// projects the base; the args render through the same vocabulary.
 fn parametric_label(p: &ParametricType, vocab: TypeVocab) -> TypeLabel {
     match p {
-        ParametricType::ResultSet { base, row } => {
-            let target = match row {
-                RowSource::Class(class) => LabelTarget::Class(class.clone()),
-                RowSource::Moniker { moniker, schema } => LabelTarget::Source { moniker: moniker.clone(), schema: schema.clone() },
-            };
-            let row = TypeLabel::named(row.to_string(), target);
-            TypeLabel::class(base).then_str("<").then(row).then_str(">")
-        }
-        ParametricType::Row { moniker, schema } => {
-            let target = LabelTarget::Source { moniker: moniker.clone(), schema: schema.clone() };
-            let row = TypeLabel::named(moniker.clone(), target);
-            TypeLabel::text("Row<").then(row).then_str(">")
-        }
         ParametricType::Instance { base, args } => {
             let args = args.iter().map(|a| type_label_in(a, vocab, TypeDetail::Label));
             TypeLabel::class(base).then(TypeLabel::wrapped("<", args, ", ", ">"))

@@ -202,7 +202,8 @@ fn builtin_pod_functions_are_the_builtin_namespace() {
 /// `model::builtins`' pragma words against the vendored PODs that document
 /// them: `feature.pod`'s `=head2 The '...' feature` sections but those of a
 /// feature it calls unavailable, and its bundles; `warnings.pod`'s category
-/// hierarchy; `strict.pod`'s `=item C<strict ...>`.
+/// hierarchy; `strict.pod`'s `=item C<strict ...>`; `experimental.pod`'s
+/// `=item * C<...>` but those it says a perl removed.
 #[test]
 fn pragma_words_are_the_documented_ones() {
     use crate::model::builtins::pragma_words;
@@ -243,6 +244,18 @@ fn pragma_words_are_the_documented_ones() {
     const STRICT: &str = include_str!("../../vendored/strict.pod");
     let kinds: Vec<&str> = STRICT.lines().filter_map(|l| l.strip_prefix("=item C<strict ")?.strip_suffix('>')).collect();
     assert_eq!(sorted(pragma_words("strict")), sorted(kinds), "strict.pod's strictures");
+
+    const EXPERIMENTAL: &str = include_str!("../../vendored/experimental.pod");
+    let listed = EXPERIMENTAL.split("\n=item * C<").skip(1).filter_map(|item| {
+        let (name, body) = item.split_once('>')?;
+        let body = body.split("\n=").next()?;
+        (!body.contains("removed in perl")).then_some(name)
+    });
+    assert_eq!(
+        sorted(pragma_words("experimental")),
+        sorted(listed.collect::<Vec<_>>()),
+        "experimental.pod's features"
+    );
 }
 
 /// `model::builtins::PERL_VERSIONS` are the perls `feature.pod` names a

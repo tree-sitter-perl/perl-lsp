@@ -684,7 +684,8 @@ impl<'a> Builder<'a> {
                         package_uses: &uses,
                         package_parents: &parents,
                     };
-                    let fires = plugin::trigger_fires(p.triggers(), &tq);
+                    let triggers = spec.triggers.as_deref().unwrap_or(p.triggers());
+                    let fires = plugin::trigger_fires(triggers, &tq);
                     drop(g);
                     // Trigger didn't fire locally, but a class trigger may
                     // still hold CROSS-FILE (the package has ancestry the
@@ -695,7 +696,7 @@ impl<'a> Builder<'a> {
                     let gate_tests = if fires {
                         Vec::new()
                     } else {
-                        Self::cross_file_tests(p.triggers())
+                        Self::cross_file_tests(triggers)
                     };
                     let receiver = if fires || gate_tests.is_empty() {
                         None
@@ -1091,6 +1092,7 @@ impl<'a> Builder<'a> {
         MatchContext {
             pattern: spec.name.clone(),
             span,
+            package_span: self.symbols.types_named(&package).next().map(|s| s.selection_span),
             package: Some(package),
             package_parents,
             package_uses,

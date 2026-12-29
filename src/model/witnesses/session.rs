@@ -41,7 +41,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::model::file_analysis::{CachedModule, CrossFileLookup, ReceiverClasses, ReceiverSource};
+use crate::model::file_analysis::{CrossFileLookup, Declarers, ReceiverClasses, ReceiverSource};
 
 /// Which view of a candidate file the answer came from is NOT part of the
 /// key: `candidate_answer` memoizes the candidate's WHOLE contribution
@@ -140,9 +140,9 @@ struct Answers {
     epoch: u64,
     paths: HashMap<PathBuf, u32>,
     memo: HashMap<CandidateKey, CandidateAnswer>,
-    /// `visible_def_candidates` is a clone + sort of the whole candidate
+    /// `visible_declarers` is a clone + sort of the whole candidate
     /// vec per call; one walk asks for the same class millions of times.
-    candidates: HashMap<String, Arc<Vec<Arc<CachedModule>>>>,
+    candidates: HashMap<String, Arc<Declarers>>,
     /// Receiver answers by (analysis copy, ref index), switched on by
     /// `enter_with_receivers`: a publish stamps a file and then lints it,
     /// and both read the receiver of every member access. `None` keeps a
@@ -431,15 +431,15 @@ impl Answers {
     }
 }
 
-/// `visible_def_candidates` behind the session. The index spelling clones
+/// `visible_declarers` behind the session. The index spelling clones
 /// and re-sorts the candidate vec per call; one walk asks the same
 /// question millions of times, so the sorted vec is shared by `Arc`.
 /// A type read needs the class's content, so a miss lands it
 /// (`Acquire::Land`); the memo holds only such answers.
-pub(super) fn visible_def_candidates(
+pub(super) fn visible_declarers(
     idx: &dyn CrossFileLookup,
     class: &str,
-) -> Arc<Vec<Arc<CachedModule>>> {
+) -> Arc<Declarers> {
     if let Some(hit) = with_session(idx, |_, st| {
         st.candidates.get(class).map(Arc::clone).inspect(|_| {
             crate::util::ghost_stats::count("session.candidates_hit");
@@ -450,7 +450,7 @@ pub(super) fn visible_def_candidates(
         return hit;
     }
     let began = AsOf::now(idx);
-    let v = Arc::new(idx.visible_def_candidates(class, Acquire::Land));
+    let v = Arc::new(idx.visible_declarers(class, Acquire::Land));
     keep(idx, began, |st| {
         st.candidates.insert(class.to_string(), Arc::clone(&v));
     });

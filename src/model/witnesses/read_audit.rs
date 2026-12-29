@@ -94,6 +94,7 @@ pub(super) fn binder_names(b: Binders) -> String {
         (Binders::RECEIVER, "receiver"),
         (Binders::ARITY, "arity"),
         (Binders::ARGS, "args"),
+        (Binders::ARG_SHAPE, "arg_shape"),
         (Binders::DEMAND, "demand"),
         (Binders::POINT, "point"),
         (Binders::INVOCANT, "invocant"),
