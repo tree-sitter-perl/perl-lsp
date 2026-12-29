@@ -9,6 +9,7 @@ import {
   LanguageClientOptions,
   ServerOptions,
 } from "vscode-languageclient/node";
+import { offerCaravan } from "./highlighting";
 
 const REPO = "tree-sitter-perl/perl-tree-sitter-lsp";
 const VERSION = "0.10.0";
@@ -16,6 +17,9 @@ const VERSION = "0.10.0";
 let client: LanguageClient | undefined;
 
 export async function activate(context: vscode.ExtensionContext) {
+  // Not awaited: the server must not wait for an answer.
+  void offerCaravan(context);
+
   const serverPath = await ensureBinary(context);
   if (!serverPath) {
     return;

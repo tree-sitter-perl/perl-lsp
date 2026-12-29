@@ -37,6 +37,16 @@
   ],
   "main": "./out/extension.js",
   "contributes": {
+    "semanticTokenScopes": [
+      {
+        "language": "perl",
+        "scopes": {
+          "variable.scalar": ["variable.other.readwrite.global.perl"],
+          "variable.array": ["variable.other.readwrite.global.array.perl"],
+          "variable.hash": ["variable.other.readwrite.global.hash.perl"]
+        }
+      }
+    ],
     "configuration": {
       "title": "Perl LSP",
       "properties": {
