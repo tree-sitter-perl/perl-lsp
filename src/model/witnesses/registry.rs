@@ -5433,7 +5433,7 @@ impl ReducerRegistry {
         // internal recursion threads `Arc` to avoid deep clones per hop.
         let answered = match bag.part_named(q.attachment, &reads.part()) {
             part @ Part::Under(_) => self.query_rec(bag, &q.whole().for_part(part), &mut state),
-            Part::Whole | Part::Identity => self.query_rec(bag, q, &mut state),
+            Part::Whole | Part::Identity | Part::Written => self.query_rec(bag, q, &mut state),
         };
         // The right sides forced below are other questions, asked in what
         // this one left of the budget: one cut there is asked again on a
@@ -8860,7 +8860,7 @@ impl ReducerRegistry {
                     (!undef).then(|| (**arm).clone())
                 }
                 WitnessPayload::TagGuard(g) => {
-                    let tag_q = q.derive(&g.tag).with_arity(ArgCount::NoCall).with_demand(None);
+                    let tag_q = q.derive(&g.tag).with_arity(ArgCount::NoCall).with_demand(None).for_part(Part::Written);
                     let read = match &*self.query_rec(bag, &tag_q, state) {
                         ReducedValue::Type(t) => matches!(t, InferredType::RefTagOf { site, .. } if bag.here(*site) == Some(g.site)),
                         ReducedValue::Effects(_) | ReducedValue::None => false,
@@ -9089,11 +9089,13 @@ impl ReducerRegistry {
                     // on the decl scope, not the access scope).
                     // The base is drilled into: its parts are read.
                     let whole = q.whole();
+                    let as_written = *q.part() == Part::Written && matches!(step, ProjectionStep::Compared(_));
                     // The base is asked for the part drilled into alone where
                     // it is a place's value, whose writes to other parts are
                     // then no steps of this read.
                     let whole = match super::reducers::Part::key(step) {
                         Some(key) if drills_a_place(bag, base) => whole.for_part(q.part().below(key)),
+                        _ if as_written => whole.for_part(Part::Written),
                         _ => whole,
                     };
                     let base_t = match (base, q.context) {
@@ -9141,7 +9143,10 @@ impl ReducerRegistry {
                         },
                     };
                     let tested_known = base_t.as_ref().is_some_and(|t| t.is_known());
-                    let answered = base_t.and_then(|base_raw| self.read_step(bag, q, state, base_raw, step));
+                    let answered = base_t.and_then(|base_raw| match as_written {
+                        true => Some(base_raw),
+                        false => self.read_step(bag, q, state, base_raw, step),
+                    });
                     // An arm of a join is a way in, as an edge arm is: one
                     // nothing types makes the place untyped rather than
                     // leaving the other arms to speak for it.

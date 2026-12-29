@@ -1411,7 +1411,7 @@ impl WitnessBag {
                     // Those that touch the part. A key no write names is
                     // touched by none that goes down another.
                     reducers::Part::Under(keys) => order.parts.touching(keys, true),
-                    reducers::Part::Whole | reducers::Part::Identity => vec![&order.parts.escapes],
+                    reducers::Part::Whole | reducers::Part::Identity | reducers::Part::Written => vec![&order.parts.escapes],
                 };
                 let mut on: Vec<usize> = lists.into_iter().flat_map(|list| SpanOrder::made(ws, list, from, p)).collect();
                 on.sort_unstable();
