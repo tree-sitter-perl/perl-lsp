@@ -266,9 +266,9 @@ pub trait EngineRules: Sync {
     fn invocant_class(&self, v: &super::ty::OpaqueValue) -> Option<String>;
     /// Whether the value is a right side nobody has typed yet.
     fn is_lazy(&self, v: &super::ty::OpaqueValue) -> bool;
-    /// A right side nobody has typed yet, once an escape opened it: what it
-    /// is typed as is opened then.
-    fn lazy_escaped(&self, v: &super::ty::OpaqueValue) -> Option<super::ty::Opaque>;
+    /// A right side nobody has typed yet, past a use that looks into nothing:
+    /// what it is typed as is taken past the use then.
+    fn lazy_past(&self, v: &super::ty::OpaqueValue, by: LazyUse) -> Option<super::ty::Opaque>;
     /// A lab document's atom read from its spelling.
     fn read_spelled(&self, text: &str) -> Option<super::ty::OpaqueValue>;
     /// Every class the value is an object of, at once
@@ -800,6 +800,16 @@ pub struct EveryPassed {
     pub refers: bool,
     pub admits: Option<Needs>,
     pub refuses: Option<NeedTest>,
+}
+
+/// A use of a slot that a right side put off can wait out, noted on it and
+/// applied once it is typed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LazyUse {
+    /// Someone who may write to what the slot holds was handed it.
+    Escape,
+    /// It was used as a reference: the values the use dies on are gone.
+    Admits(Needs),
 }
 
 /// `UseNeeds`, as the lab spells it.
@@ -5791,10 +5801,9 @@ impl Core {
         }
     }
 
-    /// `v`, where an escape ends on it, with its lazy right sides noted as
-    /// opened: the escape looks into nothing, so typing them can wait for a
-    /// read.
-    fn lazy_escaped(&mut self, v: &Val) -> Option<Val> {
+    /// `v` with its lazy right sides noted as past the use `by`, which ends on
+    /// it: typing them can wait for a read. `None` where it holds none.
+    fn lazy_past(&mut self, v: &Val, by: LazyUse) -> Option<Val> {
         if !self.holds_lazy(v) {
             return None;
         }
@@ -5805,7 +5814,7 @@ impl Core {
                 continue;
             };
             let opened = match self.lazy.contains(&**x) {
-                true => Some(self.opaque.get(&**x)?.as_ref().and_then(|v| self.cfg.engine.lazy_escaped(v))?),
+                true => Some(self.opaque.get(&**x)?.as_ref().and_then(|v| self.cfg.engine.lazy_past(v, by))?),
                 false => None,
             };
             if let Some(o) = &opened {
@@ -5818,14 +5827,27 @@ impl Core {
 
     fn write_val(&mut self, vals: &[Val], v: &Val, hops: &[Hop], vt: Option<N>, replaces: bool, site: &Site) -> Val {
         if let ([Hop::Unknown], None) = (hops, vt) {
-            if let Some(v) = self.lazy_escaped(v) {
+            if let Some(v) = self.lazy_past(v, LazyUse::Escape) {
                 return self.write_one(vals, &v, hops, vt, replaces, site);
             }
         }
-        for a in &v.arms {
-            if let Arm::Atom(x) = a {
-                if self.lazy.contains(&**x) {
-                    self.lazy_written.entry(site.e).or_default().insert(x.clone());
+        // A closed value is typed here, as the use may die on all of it. An
+        // open one leaves something whatever its right sides type as, and is
+        // written through at every step of a big object, so they wait.
+        match (hops, v.open) {
+            ([Hop::Admits(n)], true) => {
+                if let Some(v) = self.lazy_past(v, LazyUse::Admits(*n)) {
+                    return self.admitted(&v, *n);
+                }
+            }
+            (_, true) => {}
+            (_, false) => {
+                for a in &v.arms {
+                    if let Arm::Atom(x) = a {
+                        if self.lazy.contains(&**x) {
+                            self.lazy_written.entry(site.e).or_default().insert(x.clone());
+                        }
+                    }
                 }
             }
         }

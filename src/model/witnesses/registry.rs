@@ -7968,6 +7968,7 @@ impl ReducerRegistry {
             receiver,
             args,
             opened: false,
+            admits: Default::default(),
         })))
     }
 
@@ -8153,6 +8154,9 @@ impl ReducerRegistry {
             crate::util::ghost_stats::count("lazy_rhs.forced_nothing");
         }
         let mut t = slot_value(t).stored();
+        for needs in &l.admits {
+            t = t.admitted(crate::model::file_analysis::use_needs(*needs), class_order(&fq));
+        }
         if l.opened {
             super::mutation_extension::extend_in_place(&mut t, &[crate::model::file_analysis::WriteKey::Unknown], None, false, class_order(&fq));
         }

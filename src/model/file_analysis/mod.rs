@@ -45,6 +45,7 @@ mod solver_lower;
 mod solver_rules;
 pub use solver_rules::SOLVER_RULES;
 pub use solver_lower::{projection_step, write_hop as solver_write_hop};
+pub(crate) use solver_lower::use_needs;
 pub use crate::solver::value::lower::{opaque_text, printed_size, Const as SolverConst, Unlowered};
 pub type KTerm = crate::solver::value::lower::KTerm<EngineKinds>;
 pub type Keyer<'a> = crate::solver::value::lower::Keyer<'a, EngineKinds>;
