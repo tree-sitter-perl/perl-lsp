@@ -901,3 +901,30 @@ fn an_answer_that_holds_itself_is_about_the_object_it_was_called_on() {
     let src = "package Tree;\nsub new { bless {}, shift }\nsub node { my $self = shift; return { tag => 1, next => Tree->new->node }; }\n1;\n";
     assert_eq!(returned(src, "node"), "{ next: node(), tag: Numeric }");
 }
+
+/// Each object an answer is settled on is put into what the answer holds, and
+/// an answer that holds itself meets its own members again: they are settled
+/// a bounded number of times, whatever was asked first. Math::BigInt's `new`,
+/// `round` and `bfround`, half typed; it ran on past any budget.
+#[test]
+fn an_object_goes_into_an_answer_that_holds_itself_once() {
+    let src = r#"package Math
+sub new
+    my$self=shift;my@r;$self->round}sub round{($self)=ref?():objectify(@_;if(~$/) {
+        $self = $self->bfround(int }
+    $self;
+}
+sub bfround {($x) =  ( @_)objectify(1,$x; $mant   = $x ;
+    $mant {value}
+      =( $mant unless wantarray;
+     =new}
+sub objectify { @a = @_;{$class = __PACKAGE__;
+    }
+    unshift @a, $class;for($count) {
+        $a[$i] = $a[0] -> new}
+    return @a"#;
+    let fa = analyze(src);
+    let before = crate::util::query_budget::cuts();
+    fa.registry_answers(true);
+    assert_eq!(crate::util::query_budget::cuts() - before, 0, "questions given up on");
+}

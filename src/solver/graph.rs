@@ -991,6 +991,9 @@ enum MemberStep {
     Read(Step),
     /// An escape (`Core::opening`).
     Opened,
+    /// The object in the place of each invocant of the class
+    /// (`Core::settled`).
+    Settled(Name, N),
 }
 
 /// Counters every run reports; `resist` lists what was not eliminated.
@@ -1202,6 +1205,10 @@ pub const UNION_WIDTH_CAP: usize = 4;
 /// The most members a join of the program holds itself: more are one
 /// `Op::Part` (`Core::seal`).
 const MOST_SPELLED: usize = 4;
+
+/// How many objects one member of a slot is settled on, one inside the other
+/// (`Core::stands_settled`).
+const MOST_SETTLED: usize = 4;
 
 /// How a solve runs. `Default` is the production solve; every other setting
 /// exists for tests and checks that compare a solve with a variant of itself
@@ -4960,9 +4967,65 @@ impl Core {
         false
     }
 
+    /// What a slot of a settled answer holds: each of its members settled, by
+    /// one cell for the member wherever it is held, as an escape opens them
+    /// (`escaped`).
+    ///
+    /// The cells stay finite: an answer that holds itself
+    /// (`sub node { { next => R->new->node } }`) meets the member it settled
+    /// again, which stays (`stands_settled`).
+    fn settled_slot(&mut self, vals: &[Val], slot: N, own: &Name, to: N) -> N {
+        let (slot, to) = (self.resolve(slot), self.resolve(to));
+        let members = self.join_base.get(&slot).cloned().unwrap_or_else(|| vec![slot]);
+        let step = MemberStep::Settled(own.clone(), to);
+        let settled: Vec<N> = members
+            .into_iter()
+            .map(|m| {
+                self.part_by_member(m, &step, &mut |s, m| match s.stands_settled(vals, m, own, to) {
+                    true => m,
+                    false => s.settle_invocants(m, own, to),
+                })
+            })
+            .collect();
+        self.join_of(&settled)
+    }
+
+    /// Whether `m` stays as it is when each invocant of `own` in it is to be
+    /// the object `to`: its value is final and holds none, or it was settled
+    /// before, on that object or on one that left none. A member settled on
+    /// `MOST_SETTLED` objects, one inside the other, stays too, and an
+    /// invocant left in it reads as any object of its class.
+    ///
+    /// It goes by equations and final values alone, never by a value still
+    /// growing: a slot settled only once an invocant was seen in it would
+    /// keep what it held before as well.
+    fn stands_settled(&mut self, vals: &[Val], m: N, own: &Name, to: N) -> bool {
+        let mut on: Vec<(Name, N)> = Vec::new();
+        let mut past: Vec<N> = Vec::new();
+        let mut of = self.resolve(m);
+        while !past.contains(&of) {
+            past.push(of);
+            of = match &self.ops[of as usize] {
+                Op::Settled(b, own, to) => {
+                    on.push((own.clone(), self.resolve(*to)));
+                    self.resolve(*b)
+                }
+                Op::Read(b, Step::P(PStep::Stored | PStep::Present)) => self.resolve(*b),
+                Op::Extend(b, path, v) if *v == self.novalue && matches!(path[..], [Step::W(Hop::Unknown)]) => self.resolve(*b),
+                _ => break,
+            };
+        }
+        if on.len() >= MOST_SETTLED || on.iter().any(|(o, t)| o == own && *t == to) {
+            return true;
+        }
+        let holds_none = |s: &mut Core, n: N| s.frozen[n as usize] && !s.holds_invocant(vals, n, own);
+        holds_none(self, m) || (on.iter().any(|(o, _)| o == own) && on.iter().all(|(_, t)| holds_none(self, *t)))
+    }
+
     /// `v`, the answer of a method that ran under its own invocant of `own`,
     /// with the object `to` in the place of each one it holds
-    /// (`Value::settle_self`). A slot that holds one is settled in its turn.
+    /// (`Value::settle_self`). Its slots are settled in their turn
+    /// (`settled_slot`).
     fn settled(&mut self, vals: &[Val], v: Val, own: &Name, to: N) -> Val {
         if v.top {
             return v;
@@ -4971,10 +5034,7 @@ impl Core {
         let mut arms = Vec::with_capacity(v.arms.len());
         let mut on: Vec<Val> = Vec::new();
         for a in &v.arms {
-            let a = a.map_slots(&mut |s| match self.holds_invocant(vals, s.n, own) {
-                true => Slot { n: self.settle_invocants(s.n, own, to) },
-                false => s,
-            });
+            let a = a.map_slots(&mut |s| Slot { n: self.settled_slot(vals, s.n, own, to) });
             if !self.is_invocant_of(&a, own) {
                 arms.push(a);
                 continue;
