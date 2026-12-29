@@ -908,20 +908,7 @@ impl<'a> Builder<'a> {
     /// with a paren), so a workspace search for `(anon)` won't
     /// surface them.
     pub(super) fn visit_anonymous_sub(&mut self, node: Node<'a>) {
-        let mut params = self.extract_params(node);
-        // If the caller set `modifier_invocant_pos` (from `around`/`before`/`after`
-        // in a Moo/Moose context), mark the designated param as the invocant so
-        // `detect_first_param_type` types it as the enclosing class. Consume the
-        // position immediately — it applies only to this next anon sub, not to any
-        // nested lambdas the body might contain.
-        let modifier_pos = self.modifier_invocant_pos.take();
-        if let Some(pos) = modifier_pos {
-            if let Some(p) = params.get_mut(pos) {
-                if p.name.starts_with('$') {
-                    p.invocant = Invocant::Stated;
-                }
-            }
-        }
+        let params = self.extract_params(node);
         let sub_id = self.ensure_anon_sub_symbol(node, &params);
         self.push_callable_scope(ScopeKind::Sub { name: crate::model::conventions::ANONYMOUS_SUB.into() }, node, sub_id);
         let input = HashKeyOwner::AnonInput { callable: sub_id, slot: crate::model::file_analysis::InputSlot::Named };
@@ -1544,11 +1531,6 @@ impl<'a> Builder<'a> {
 
     /// `package` is the class the sub belongs to.
     pub(super) fn detect_first_param_type(&mut self, params: &[ParamInfo], node: Node<'a>, package: Option<String>) {
-        // Find the first param with `is_invocant = true` — normally params[0] for
-        // regular methods, but params[1] for `around` modifiers (params[0] is $orig).
-        // The caller that sets up the param list (visit_sub for named subs,
-        // visit_anonymous_sub for modifier bodies) is responsible for marking the
-        // correct param as the invocant.
         let invocant = params
             .iter()
             .find(|p| p.is_invocant() && p.name.starts_with('$'));
@@ -1570,6 +1552,14 @@ impl<'a> Builder<'a> {
     /// a `guess`, the value holds only where the sub reads as a method
     /// (`Question::ReadsAsMethod`).
     pub(super) fn push_invocant_type(&mut self, invocant: &ParamInfo, pkg: String, scope: ScopeId, span: Span, guess: Option<InvocantSaid>) {
+        let head = self.type_invocant(invocant, pkg, scope, span, guess);
+        // `@_`'s argument window for this scope, headed by the same
+        // invocant, laid after the walk with the scopes that have none.
+        self.arg_window_seeds.push((scope, span, vec![head], guess));
+    }
+
+    /// The parameter's half of `push_invocant_type`.
+    fn type_invocant(&mut self, invocant: &ParamInfo, pkg: String, scope: ScopeId, span: Span, guess: Option<InvocantSaid>) -> StatedType {
         use crate::model::witnesses::{Evidence, Extent, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
         let head = StatedType::first_param(pkg);
         // Anchored at the invocant's binding token: the declaration's
@@ -1590,9 +1580,70 @@ impl<'a> Builder<'a> {
             ),
             span: Span { start: at.start, end: at.start },
         });
-        // `@_`'s argument window for this scope, headed by the same
-        // invocant, laid after the walk with the scopes that have none.
-        self.arg_window_seeds.push((scope, span, vec![head], guess));
+        head
+    }
+
+    /// Post-walk: the object a wrapping body is handed is its invocant, and
+    /// ahead of it, one that runs in the method's place is handed what the
+    /// method was. Another class running it (a role's, a child's) says what
+    /// it passes; until one does, both are read as the package's own.
+    pub(super) fn state_wrapping_bodies(&mut self) {
+        use crate::model::witnesses::{Evidence, Extent, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        let bodies = std::mem::take(&mut self.wrapping_bodies);
+        if bodies.is_empty() {
+            return;
+        }
+        let scopes: std::collections::HashMap<SymbolId, ScopeId> =
+            self.scopes.iter().filter_map(|s| Some((s.owner?, s.id))).collect();
+        let mut stated: std::collections::HashSet<SymbolId> = Default::default();
+        for WrappingBody { callable, package, around } in bodies {
+            let body = match self.callable_at(callable) {
+                Some(WitnessAttachment::Symbol(body)) => Some(body),
+                Some(WitnessAttachment::Member { owner, name, .. }) => self.symbols.qualified_callables(&name, &owner).next().map(|s| s.id),
+                _ => None,
+            };
+            let Some((body, &scope)) = body.and_then(|b| Some((b, scopes.get(&b)?))) else { continue };
+            // One body under several names is handed the object once.
+            if !stated.insert(body) {
+                continue;
+            }
+            let SymbolDetail::Sub { params, .. } = &self.symbols[body.0 as usize].detail else { continue };
+            let object = usize::from(around.is_some());
+            let scalar = |p: &&ParamInfo| p.name.starts_with('$');
+            let original = around.as_ref().and(params.first()).filter(scalar).cloned();
+            let invocant = params.get(object).filter(scalar).cloned();
+            let span = self.symbols[body.0 as usize].span;
+            // What `@_` holds, in order.
+            let mut handed = Vec::new();
+            if let Some((name, nth)) = around {
+                let above = self.wrappers.get(&(package.clone(), name.clone())).map_or(0, |all| all - nth);
+                let held = StatedType::callable(Some(WitnessAttachment::beneath(package.clone(), name, above + 1)));
+                if let Some(original) = original {
+                    let at = original.binding_site.unwrap_or(span.start);
+                    self.push_witness(Witness {
+                        attachment: WitnessAttachment::Variable { name: original.name, scope },
+                        source: WitnessSource::Builder("assumed_original".into()),
+                        payload: WitnessPayload::Bound { ty: held.clone().into(), evidence: Evidence::Assumed, extent: Extent::Entry },
+                        span: Span { start: at, end: at },
+                    });
+                }
+                handed.push(held);
+            }
+            handed.push(match &invocant {
+                Some(invocant) => {
+                    self.symbols.edit(body, |s| {
+                        if let SymbolDetail::Sub { params, .. } = s.detail {
+                            params[object].invocant = Invocant::Stated;
+                        }
+                    });
+                    self.type_invocant(invocant, package, scope, span, None)
+                }
+                None => StatedType::first_param(package),
+            });
+            self.arg_window_seeds.push((scope, span, handed, None));
+        }
+        // What a sub that wraps is handed is said, not guessed.
+        self.method_or_helper_subs.retain(|c| !stated.contains(&c.sub_id));
     }
 
     /// Whether `pkg`'s sub `name` is a plain function, which is what decides

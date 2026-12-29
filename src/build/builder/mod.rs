@@ -270,6 +270,15 @@ enum HeldBy {
     Elsewhere,
 }
 
+/// A callable, by where it is written, that wraps a method of `package`: the
+/// method's name and which of its wrappers this is, for one that runs in its
+/// place.
+struct WrappingBody {
+    callable: Span,
+    package: String,
+    around: Option<(String, u32)>,
+}
+
 /// The sub a glob assignment installs under another name.
 enum GlobSource<'a> {
     /// `*a = \&Pkg::b`, as `(package, name)`, and the assignment.
@@ -774,7 +783,8 @@ struct Builder<'a> {
     /// Package → the class whose `new` runs its constructor
     /// (`FrameworkModeMaker::base`).
     constructor_runners: std::collections::HashMap<String, String>,
-    /// The methods each package wraps with a modifier (`around BUILDARGS`).
+    /// The methods each package has something run around, before or after
+    /// (`EmitAction::WrapMethod`; `around BUILDARGS`).
     modified_methods: std::collections::HashSet<(String, String)>,
     /// The slots its classes' constructors fill (`state_constructors`).
     declared_fills: Vec<constructors::DeclaredFill>,
@@ -908,14 +918,12 @@ struct Builder<'a> {
     /// placeholders without any per-shape dispatch in the chase
     /// site.
     anon_sub_symbols: std::collections::HashMap<crate::cst::NodeId, SymbolId>,
-
-    /// Invocant parameter index for the next anonymous sub to be visited.
-    /// Set by `visit_function_call` when it detects a Moose/Moo method
-    /// modifier (`around`/`before`/`after`): 1 for `around` (first param
-    /// is `$orig`), 0 for `before`/`after`. Consumed and cleared by
-    /// `visit_anonymous_sub` so it applies only to the immediately
-    /// following anon sub, not to nested lambdas.
-    modifier_invocant_pos: Option<usize>,
+    /// How many callables run in the place of each method of a package so
+    /// far (`EmitAction::WrapMethod`).
+    wrappers: std::collections::HashMap<(String, String), u32>,
+    /// The bodies written here that wrap a method, whose parameters
+    /// `state_wrapping_bodies` states after the walk.
+    wrapping_bodies: Vec<WrappingBody>,
 
     /// Current nesting of expression-shape typing — see
     /// `MAX_EXPR_TYPE_DEPTH`. Post-order type construction cannot be
@@ -965,6 +973,16 @@ impl FrameworkMode {
             "Moo" => Some(Self::Moo),
             "Moose" => Some(Self::Moose),
             _ => None,
+        }
+    }
+
+    /// The mode as the finished analysis carries it.
+    fn fact(self) -> crate::model::witnesses::FrameworkFact {
+        use crate::model::witnesses::FrameworkFact;
+        match self {
+            Self::Moo => FrameworkFact::Moo,
+            Self::Moose => FrameworkFact::Moose,
+            Self::MojoBase => FrameworkFact::MojoBase,
         }
     }
 

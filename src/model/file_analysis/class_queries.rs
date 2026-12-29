@@ -109,8 +109,8 @@ impl FileAnalysis {
             ReducedValue, ReducerQuery, ReducerRegistry,
             WitnessAttachment,
         };
-        let att = WitnessAttachment::returns_of(on.class.clone(), method_name.to_string());
         let ctx = self.bag_context(module_index);
+        let att = crate::model::witnesses::called_as(&self.witnesses, Some(&ctx), WitnessAttachment::returns_of(on.class.clone(), method_name.to_string()));
         let q = ReducerQuery::new(&att, Some(&ctx))
             .with_arity(arg_count)
             .with_receiver(Some(on.receiver.clone()))
@@ -1044,11 +1044,12 @@ impl FileAnalysis {
     /// parent chain. Mirrors what the builder assembles at emit time so
     /// query hooks can be gated by the same `PluginRegistry::applicable`
     /// filter instead of running against every bundled plugin.
-    pub fn trigger_view_at(&self, point: Point) -> (Vec<String>, Vec<String>) {
+    pub fn trigger_view_at(&self, point: Point) -> (Vec<String>, Vec<String>, Option<crate::model::witnesses::FrameworkFact>) {
         let pkg = match self.package_at(point) {
             Some(p) => p.to_string(),
-            None => return (Vec::new(), Vec::new()),
+            None => return (Vec::new(), Vec::new(), None),
         };
+        let framework = self.package_framework(&pkg);
         let uses = self.package_uses(&pkg).to_vec();
         // Local-only transitive parents: no index (emit-time never had
         // cross-file resolution) and rails masked off — a class is not
@@ -1065,7 +1066,7 @@ impl FileAnalysis {
                 crate::model::graph::WalkControl::Continue
             },
         );
-        (uses, parents)
+        (uses, parents, framework)
     }
 
     /// The namespace a class identity carries, for a use-map language: the

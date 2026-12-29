@@ -659,7 +659,8 @@ fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) 
         guard_sites: Vec::new(),
         arrow_deref_sites: Vec::new(),
         anon_sub_symbols: std::collections::HashMap::new(),
-        modifier_invocant_pos: None,
+        wrappers: Default::default(),
+        wrapping_bodies: Vec::new(),
         expr_type_depth: 0,
         walk_stack: Vec::new(),
     };
@@ -752,6 +753,7 @@ fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) 
     // Before the invocants: an exported sub is called without one.
     b.fold_export_writes();
     b.bind_callback_contracts();
+    b.state_wrapping_bodies();
     b.guess_invocants();
     b.flag_receiver_symbols();
 
@@ -803,14 +805,7 @@ fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) 
     b.package_framework = b
         .framework_modes
         .iter()
-        .map(|(pkg, mode)| {
-            let ff = match mode {
-                FrameworkMode::Moo => crate::model::witnesses::FrameworkFact::Moo,
-                FrameworkMode::Moose => crate::model::witnesses::FrameworkFact::Moose,
-                FrameworkMode::MojoBase => crate::model::witnesses::FrameworkFact::MojoBase,
-            };
-            (pkg.clone(), ff)
-        })
+        .map(|(pkg, mode)| (pkg.clone(), mode.fact()))
         .collect();
 
     // Plugin `overrides()` manifests run first. They pin return

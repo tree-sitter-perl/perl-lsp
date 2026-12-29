@@ -580,6 +580,11 @@ impl ModuleEdgeIndexes {
         })
     }
 
+    /// Whether any file says `name`.
+    pub fn declared(&self, name: &str) -> bool {
+        self.names.contains_key(name)
+    }
+
     /// Whether some module's callable named `name` never comes back.
     pub fn callable_never_completes(&self, name: &str) -> bool {
         self.ends.get(name).is_some_and(|modules| {
