@@ -310,7 +310,7 @@ fn a_ref_string_tested_twice_still_names_what_it_was_read_off() {
         &[("$inside", "ArrayRef")],
     );
     holds(
-        "my $x = shift;\nmy $r = ref $x;\nexit if $r ne 'ARRAY' && $r ne 'HASH';\nmy $c = $r;\nexit if $c ne 'HASH';\nmy $named = $x;\n",
+        "my $x = shift;\nmy $r = ref $x;\nexit if $r ne 'ARRAY' && $r ne 'HASH';\nmy $c = $r;\nmy $named;\nif ($c eq 'HASH') { $named = $x } else { exit }\n",
         &[("$named", "HashRef")],
     );
 }
