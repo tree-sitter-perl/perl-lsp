@@ -11,21 +11,34 @@
 //! [`crate::index::module_index`]: at startup the resolver thread writes
 //! the parsed entries to SQLite (keyed by perl version, same
 //! invalidation pattern as the dependency map's generation / `plugin_fingerprint`) and
-//! hydrates an in-memory mirror. Re-parse only happens when the
-//! version tag changes.
+//! hydrates an in-memory mirror. The rows are
+//! rewritten when what they were written from changes ([`ParsedBuiltins::stamp`]).
 
 use std::collections::HashMap;
 
 /// Parsed entries: builtin name → markdown body (already rendered,
 /// with the per-perl-version footer appended).
 pub struct ParsedBuiltins {
-    /// `"5.42.0 (runtime)"` / `"5.42.0 (bundled)"` — used as the
+    /// `"5.42.0 (runtime)"` / `"5.42.0 (bundled)"`, part of the
     /// SQLite invalidation key. The source suffix distinguishes
     /// runtime-parsed entries from bundled-fallback ones so we
     /// re-parse if the user installs `perl-doc` on what was
     /// previously a stripped image.
     pub perl_version: String,
     pub entries: HashMap<String, String>,
+}
+
+impl ParsedBuiltins {
+    /// What the stored rows were written from: the perl, and the entries as
+    /// this build reads them, so rows an older reading wrote are replaced.
+    pub fn stamp(&self) -> String {
+        use std::hash::{Hash, Hasher};
+        let mut entries: Vec<_> = self.entries.iter().collect();
+        entries.sort_unstable();
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        entries.hash(&mut hasher);
+        format!("{} {:016x}", self.perl_version, hasher.finish())
+    }
 }
 
 /// Bundled snapshot from the build host's perl. Only consulted when

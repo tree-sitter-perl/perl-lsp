@@ -1,5 +1,16 @@
 use super::*;
 
+/// perlfunc writes each way to call a builtin as an item of its own and the
+/// text once, under the last of them: every name above it has that text.
+#[test]
+fn a_builtin_written_several_ways_keeps_its_text() {
+    let parsed = parse_bundled_perlfunc().expect("bundled POD parses");
+    let says = |name: &str, text: &str| assert!(parsed.entries[name].contains(text), "{name}: {}", parsed.entries[name]);
+    says("substr", "Extracts a substring out of EXPR");
+    says("open", "Associates an internal FILEHANDLE with the external file");
+    says("lc", "Returns a lowercased version of EXPR");
+}
+
 #[test]
 fn bundled_perlfunc_yields_common_builtins() {
     let parsed = parse_bundled_perlfunc().expect("bundled POD parses");
