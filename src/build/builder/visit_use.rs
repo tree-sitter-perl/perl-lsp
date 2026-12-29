@@ -4,7 +4,8 @@
 use super::*;
 use super::visit_calls::Assigned;
 use crate::cst::LiteralShape;
-use crate::model::file_analysis::{FileLoad, StringPattern};
+use crate::model::file_analysis::{EntryGives, FileLoad, StringPattern};
+use crate::model::witnesses::{ListEntry, ScalarReads, WitnessAttachment, WitnessPayload};
 
 impl<'a> Builder<'a> {
     pub(super) fn visit_use(&mut self, node: Node<'a>) {
@@ -654,6 +655,7 @@ impl<'a> Builder<'a> {
     pub(super) fn accumulate_constant_pair(&mut self, list: Node<'a>) {
         let mut name: Option<(KnownText, Node)> = None;
         let mut pair_values = Vec::new();
+        let mut entries = Vec::new();
         for c in crate::cst::list_elements(list) {
             match &name {
                 // The name is a bareword or a constant string:
@@ -668,12 +670,14 @@ impl<'a> Builder<'a> {
                     if !values.is_empty() {
                         pair_values.extend(values);
                     }
+                    entries.push(self.list_entry(c));
                 }
             }
         }
         if let Some((n, name_node)) = name {
             self.write_constant(&n, list, Some(pair_values));
-            self.register_constant_symbol(&n, node_to_span(name_node));
+            let sub = self.register_constant_symbol(&n, node_to_span(name_node));
+            self.return_constant_value(sub, entries, node_to_span(list));
         }
     }
 
@@ -689,7 +693,7 @@ impl<'a> Builder<'a> {
     /// own declaration span), and a flattening element (`@list`, `%$h`) is
     /// skipped as one unit, so the pairs after it stay aligned.
     pub(super) fn accumulate_constant_block(&mut self, hash: Node<'a>) {
-        let mut decls: Vec<(KnownText, Span, Vec<KnownText>)> = Vec::new();
+        let mut decls: Vec<(KnownText, Span, Vec<KnownText>, Option<ListEntry>)> = Vec::new();
         for item in crate::cst::pair_units(hash, self.source) {
             let (key, value) = match item {
                 crate::cst::PairItem::Pair(k, v) => (k, Some(v)),
@@ -700,17 +704,24 @@ impl<'a> Builder<'a> {
                 crate::cst::Element::Node(n) => self.extract_node_string(n).map(|t| (t, node_to_span(n))),
                 crate::cst::Element::Word { text, span, .. } => Some((text, span)),
             };
+            let returns = value.as_ref().map(|value| {
+                if let crate::cst::Element::Node(v) = value {
+                    self.emit_expr_witness(*v);
+                }
+                ListEntry { value: WitnessAttachment::Expr(self.element_value_span(value)), gives: EntryGives::One }
+            });
             let values = match value {
                 Some(crate::cst::Element::Node(v)) => self.known_names(v),
                 Some(crate::cst::Element::Word { text, .. }) => vec![text],
                 None => Vec::new(),
             };
             if let Some((name, span)) = name {
-                decls.push((name, span, values));
+                decls.push((name, span, values, returns));
             }
         }
-        for (name, span, values) in decls {
-            self.register_constant_symbol(&name, span);
+        for (name, span, values, returns) in decls {
+            let sub = self.register_constant_symbol(&name, span);
+            self.return_constant_value(sub, returns.into_iter().collect(), span);
             self.write_constant(&name, hash, Some(values));
         }
     }
@@ -771,7 +782,7 @@ impl<'a> Builder<'a> {
     }
 
     /// Register a single `use constant` name as a parameterless Sub symbol.
-    pub(super) fn register_constant_symbol(&mut self, name: &str, span: Span) {
+    pub(super) fn register_constant_symbol(&mut self, name: &str, span: Span) -> SymbolId {
         if let Some(pkg) = self.current_package.clone() {
             self.declared_constants.entry(pkg).or_default().insert(name.to_string());
         }
@@ -790,7 +801,23 @@ impl<'a> Builder<'a> {
                 returns_own_keys: false,
                 installs: None,
             },
-        );
+        )
+    }
+
+    /// A constant returns what it was declared with, on the same lane as a
+    /// written `return`. Several values come back as their count where one
+    /// is asked for; one that is itself a list (`=> @names`) may hold one
+    /// value or many, and then nothing says which it gives.
+    fn return_constant_value(&mut self, sub: SymbolId, entries: Vec<ListEntry>, span: Span) {
+        let (value, reads) = match entries.as_slice() {
+            [] => return,
+            [ListEntry { value, gives: EntryGives::One | EntryGives::Call | EntryGives::OneIfReached }] => {
+                (WitnessPayload::Edge(value.clone()), ScalarReads::Value)
+            }
+            [_] => (WitnessPayload::Tuple(entries), ScalarReads::Unknown),
+            _ => (WitnessPayload::Tuple(entries), ScalarReads::Count),
+        };
+        self.push_return_arm(sub, span, value, ArmRuns { reads, ..ArmRuns::always() });
     }
 
     /// `require Foo::Bar;` — the bareword module form. Emits the same

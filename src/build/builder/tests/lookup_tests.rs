@@ -21,3 +21,14 @@ fn a_key_known_by_its_text_reads_that_part_alone() {
         ("my $by = sub { my ($k) = @_; my %c = (r => 'R', w => 'W'); return $c{$k}->new }; return $by->('w')", "W"),
     ]);
 }
+
+#[test]
+fn a_constant_gives_the_value_it_was_declared_with() {
+    each_gives(&[
+        ("use constant RD => 'R'; return RD->new", "R"),
+        ("use constant { MAP => { r => 'R', w => 'W' }, ONE => 'W' }; return MAP->{r}->new", "R"),
+        ("use constant { MAP2 => { r => 'R', w => 'W' }, ONE2 => 'W' }; return ONE2->new", "W"),
+        ("use constant KINDS => 'R', 'W'; my @k = KINDS; return $k[1]->new", "W"),
+        ("use constant KINDS2 => 'R', 'W'; my $n = KINDS2; return $n", "Numeric"),
+    ]);
+}
