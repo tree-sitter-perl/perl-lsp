@@ -7979,6 +7979,7 @@ impl ReducerRegistry {
             receiver,
             args,
             opened: false,
+            admits: Default::default(),
         })))
     }
 
@@ -8176,6 +8177,11 @@ impl ReducerRegistry {
             crate::util::ghost_stats::count("lazy_rhs.forced_nothing");
         }
         let mut t = slot_value(t).stored();
+        for needs in &l.admits {
+            // As a step, which a value still being solved takes as a term.
+            let step = ProjectionStep::Admits(super::Use::Ref(crate::model::file_analysis::use_needs(*needs)));
+            t = self.read_step(bag, &fq, state, t, &step).unwrap_or(InferredType::Unknown);
+        }
         if l.opened {
             super::mutation_extension::extend_in_place(&mut t, &[crate::model::file_analysis::WriteKey::Unknown], None, false, class_order(&fq));
         }
