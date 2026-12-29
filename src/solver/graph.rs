@@ -351,7 +351,7 @@ impl Arm {
     pub fn key(&self) -> String {
         match self {
             Arm::Atom(a) => format!("0{a}"),
-            Arm::Class(c) => format!("1{}{}", c.class, if c.exact { "\0" } else { "" }),
+            Arm::Class(c) => format!("1{}{}{}", c.class, if c.exact { "\0" } else { "" }, if c.supposed { "\u{1}" } else { "" }),
             Arm::Hash { form, keys, rest } => {
                 let mut s = format!("2{form}{{");
                 for (k, _) in keys {

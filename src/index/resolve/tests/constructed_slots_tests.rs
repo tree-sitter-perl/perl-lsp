@@ -14,7 +14,7 @@ const ROWS: (&str, &str) = ("/p/lib/Row.pm", "package Row;\nsub new { my ($c) = 
 /// The type of `$x` in the first file, each file asked through its stored
 /// rows as a running program asks it.
 fn x_in(files: &[(&str, &str)]) -> Option<InferredType> {
-    super::bare_call_tests::x_by(&crate::index::module_index::ModuleIndex::keeping_rows_for_test(Default::default()), files)
+    super::bare_call_tests::x_by(&crate::index::module_index::ModuleIndex::new_for_test(), files)
 }
 
 fn row() -> Option<InferredType> {
