@@ -150,7 +150,9 @@ fn a_constructor_known_in_part_raises_no_guess() {
     let source = "package Kid1;\nsub new { my $class = shift; return Thing::Unseen::build($class) }\nsub title { return [1] }\n\
         package Kid2;\nsub new { my $class = shift; return Meta2->new->mk($class) }\nsub title { return [1] }\n\
         package Meta2;\nsub new { my $c = shift; return bless {}, $c }\nsub mk { my ($s, $k) = @_; return $s->{x} if $s->{y}; return Meta2->new }\nsub describe { return 'd' }\n\
-        package main;\nmy $one = Kid1->new;\n$one->describe;\nmy $two = Kid2->new;\n$two->title;\n$two->describe;\n$two->nowhere;\n";
+        package Lib;\nsub new { my $c = shift; return bless {}, $c }\npackage Holder;\nuse Moo;\nuse Types::Standard qw(InstanceOf);\nhas lib => (is => 'ro', isa => InstanceOf['Lib']);\n\
+        package Part;\nour @ISA = ('Lib');\nsub new { my ($class, $o) = @_; return Thing::Unseen::f() if $o; return Holder->new->lib }\nsub only { return [1] }\n\
+        package main;\nmy $one = Kid1->new;\n$one->describe;\nmy $two = Kid2->new;\n$two->title;\n$two->describe;\n$two->nowhere;\nmy $part = Part->new;\n$part->only;\n";
     let analysis = parse_analysis(source);
     let idx = crate::index::module_index::ModuleIndex::new_for_test();
     let lacking: Vec<String> = collect_diagnostics(&analysis, &idx, DiagnosticOptions::default())
