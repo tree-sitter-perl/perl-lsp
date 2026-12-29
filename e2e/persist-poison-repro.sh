@@ -57,7 +57,7 @@ PERL_LSP_BIN="$BIN" nvim --headless --clean -u e2e/init_cpp.lua -l "$HOLD_LUA" >
 stop_load
 
 # Confirm the poison session actually persisted (else the assert is vacuous).
-cppdb="$(find "$XDG_CACHE_HOME" -name 'modules-cpp.db' 2>/dev/null | head -1)"
+cppdb="$(find "$XDG_CACHE_HOME" -name 'modules-cpp-*.db' 2>/dev/null | head -1)"
 rows=0
 if [[ -n "$cppdb" ]] && command -v sqlite3 >/dev/null 2>&1; then
   rows="$(sqlite3 "$cppdb" 'SELECT count(*) FROM modules;' 2>/dev/null || echo 0)"

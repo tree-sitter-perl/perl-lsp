@@ -19,7 +19,7 @@ that cannot install DuckDB can still collect and ship the files.
 ## What is recorded
 
 Per corpus × rep × phase (cold/warm): `--check` wall, peak RSS, CPU
-utilization, `modules.db` size, and **every** file's parse and build time.
+utilization, `modules-*.db` size, and **every** file's parse and build time.
 Then one more cold+warm pass per corpus, `rep` 0, with the ghost gate on:
 **every** ghost counter, the per-file check lanes and the heap composition.
 Nothing is aggregated or rounded at collection.

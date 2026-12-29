@@ -80,7 +80,15 @@ driver (`refs_to`, `SharedWalks`) calls. Nobody else touches the tables.
 
 ## Schema
 
-Additive to the existing per-language DB (`modules.db` / `modules-{lang}.db`),
+The file is `modules-{lang}-{release}-{gates}.db` (`conn::db_path_for`): one
+per language, release and set of `cache-epochs/` gates. Rows are the only whole
+copy of what residency stripped, so a build that cleared another's store, as
+the gates below do on a mismatch, left the other server renaming with files
+missing and no word about it (Conch, 2026-12-29: 66 of 232 places). Within one
+file the gates still upgrade in place. Old files stay until `--clear-cache`
+(`TODO(old-stores)`): removing one needs proof that no server holds it.
+
+Additive to that per-language DB,
 created with `CREATE TABLE IF NOT EXISTS` — deliberately NOT a
 `SCHEMA_VERSION` bump, which would nuke valid blob caches (the `deps_stamp`
 ALTER precedent, `module_cache.rs`):

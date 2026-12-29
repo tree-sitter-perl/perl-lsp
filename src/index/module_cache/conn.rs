@@ -29,16 +29,18 @@ pub fn cache_dir_for_workspace(workspace_root: Option<&str>) -> Option<PathBuf> 
     }
 }
 
-/// Per-language DB filename — Perl keeps `modules.db` (back-compat), every
-/// pack language gets its own `modules-{lang}.db` so names never comingle on
-/// disk (a Perl `Box` and a C++ class `Box` live in different files). The
-/// ONE spelling both openers share.
+/// The store's file: one per language, so names never comingle on disk (a
+/// Perl `Box` and a C++ class `Box` live in different files), and one per
+/// release and set of cache gates. A build clears a store whose stamps are
+/// not its own, and a server still running on it holds copies stripped
+/// against those rows: its references and renames then miss files and say
+/// nothing. Named apart, two builds never open each other's file.
 pub fn db_path_for(dir: &std::path::Path, lang: &str) -> PathBuf {
-    if lang == "perl" {
-        dir.join("modules.db")
-    } else {
-        dir.join(format!("modules-{lang}.db"))
-    }
+    dir.join(db_file_name(lang, env!("CARGO_PKG_VERSION"), crate::util::cache_epochs::ALL))
+}
+
+pub(super) fn db_file_name(lang: &str, release: &str, gates: &str) -> String {
+    format!("modules-{lang}-{release}-{gates}.db")
 }
 
 #[cfg(not(test))]

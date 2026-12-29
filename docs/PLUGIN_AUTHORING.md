@@ -342,7 +342,7 @@ error, so a field that changes shape breaks nothing loudly on its own.
 ### Cache invalidation
 
 The LSP keeps a per-workspace SQLite cache of analyzed dependency
-modules at `$XDG_CACHE_HOME/perl-lsp/<hash>/modules.db` (defaults to
+modules at `$XDG_CACHE_HOME/perl-lsp/<hash>/modules-perl-*.db` (defaults to
 `~/.cache/perl-lsp/...`). Cached `FileAnalysis` blobs include
 plugin-emitted symbols, so the LSP fingerprints the plugin set on
 every startup and clears the cache when the fingerprint changes:

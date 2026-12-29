@@ -7,7 +7,7 @@ use super::*;
 /// `index`. GENERIC: driver-driven, so every pack language gets cross-file
 /// from this one walk; files register by CLASS name. Installs the index's
 /// rehydration LRU and row-store reader on the language's DB.
-/// PERSISTED to a separate `modules-{lang}.db`: warm valid analyses from disk
+/// PERSISTED to a store of its own: warm valid analyses from disk
 /// (mtime/size + EXTRACT_VERSION validated), re-analyze only new/changed/stale
 /// files, and write the fresh ones back — so a big monorepo doesn't
 /// re-analyze every header each launch. `cache_key` is the workspace root the

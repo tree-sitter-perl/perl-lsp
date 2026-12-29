@@ -51,7 +51,7 @@ impl ModuleIndex {
         *guard = Some(root.cloned());
         self.core.workspace_root.condvar.notify_one();
         drop(guard);
-        // Everything below reads `modules.db`. A pack process's store is
+        // Everything below reads the Perl store. A pack process's store is
         // installed by its indexer (`index_pack_language`) instead.
         if !serves_perl() {
             return;

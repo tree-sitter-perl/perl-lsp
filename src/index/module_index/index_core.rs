@@ -152,7 +152,7 @@ pub(crate) struct IndexCore {
     /// and locating one stats every search root.
     pub(crate) placeable: DashMap<String, (u64, bool)>,
     /// Slice-2 rehydration store, keyed to the served language's DB
-    /// (`modules.db` installed by `set_workspace_root`, `modules-{lang}.db`
+    /// (the Perl one installed by `set_workspace_root`, a pack's
     /// by the pack indexer). A type query reaching into an evicted file
     /// rehydrates the exact persisted bag through this LRU (`bag_present`).
     /// See `docs/adr/memory-slice-2-lru.md`.

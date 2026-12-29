@@ -113,7 +113,7 @@ pub fn index_workspace_with_index(
     let total = paths.len();
 
     // Perl workspace persistence (`docs/adr/relational-ref-index.md`,
-    // phase 3): blobs + ref rows land in `modules.db` under
+    // phase 3): blobs + ref rows land in the store under
     // `source='workspace'` (path-keyed, like the pack tier), warm starts
     // skip re-parsing unchanged files, and — once persisted — the resident
     // copies are refs/bag-stripped like every other index tier. The cache

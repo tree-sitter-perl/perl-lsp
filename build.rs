@@ -125,6 +125,9 @@ enum EpochType {
 fn epochs() {
     let root = Path::new("cache-epochs");
     let mut out = String::new();
+    // Every gate in one value: what the store's file is named by, so two
+    // builds that disagree on any gate never open the same file.
+    let mut all: u64 = 0xcbf2_9ce4_8422_2325;
     for (dir, name, ty) in EPOCH_GATES {
         let gate = root.join(dir);
         // A directory argument makes cargo rescan it, so adding or deleting
@@ -146,11 +149,13 @@ fn epochs() {
             fnv(&mut acc, b"\0");
             fnv(&mut acc, n.as_bytes());
         }
+        fnv(&mut all, &acc.to_le_bytes());
         match ty {
             EpochType::Int => out.push_str(&format!("pub const {name}: i64 = {};\n", acc as i64)),
             EpochType::Str => out.push_str(&format!("pub const {name}: &str = \"{acc:016x}\";\n")),
         }
     }
+    out.push_str(&format!("pub const ALL: &str = \"{all:016x}\";\n"));
     let dest = Path::new(&std::env::var("OUT_DIR").expect("OUT_DIR")).join("cache_epochs.rs");
     std::fs::write(&dest, out).expect("write cache_epochs.rs");
 }

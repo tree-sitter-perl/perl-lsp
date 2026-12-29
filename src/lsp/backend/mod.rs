@@ -141,7 +141,7 @@ pub struct Backend {
     opening: Arc<dashmap::DashMap<Url, Arc<ReadyGate>>>,
     /// URIs whose OPEN analysis is DEGRADED — built with the cached-only
     /// cross-file gather (a fresh server's gather cache is empty even when
-    /// modules.db is warm), pending the background full-gather heal
+    /// the store is warm), pending the background full-gather heal
     /// (`PackHealCtx::run_gather_once`). Cross-file act-on-able verbs
     /// (references/rename/implementations) bounded-wait on the entry's
     /// `ReadyGate` (`await_open_full`) instead of answering from the partial

@@ -358,8 +358,8 @@ pub struct ModuleIndex {
     key_shares: Arc<DashMap<String, Arc<KeyShare>>>,
     /// Read-connection opener for the relational ref index
     /// (`docs/adr/relational-ref-index.md`) — set once per index onto the
-    /// served language's DB (`modules.db` for Perl, `modules-{lang}.db`
-    /// for a pack language). Opened per retrieval (WAL readers are cheap
+    /// served language's DB (`db_path_for`).
+    /// Opened per retrieval (WAL readers are cheap
     /// and `rusqlite::Connection` isn't `Sync`); `None` (tests, no cache
     /// dir) contributes no candidates and the resident sweep still covers.
     ref_rows_opener:

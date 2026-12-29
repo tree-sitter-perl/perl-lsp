@@ -19,6 +19,10 @@ every reader compares the version for equality.
 | `macro-cache`     | persisted C/C++ macro tables                  | tables re-gathered                       |
 | `dependency-map`  | persisted dependency maps (`dependency_maps`) | the map is read afresh and rewritten     |
 
+The release and all the gates together name the store's file
+(`modules-<lang>-<release>-<gates>.db`), so a new gate value starts a new file
+and leaves the old one to whatever build is still running on it.
+
 Add a file when your change alters what a cache STORES (its shape or its
 meaning). A pure refactor, a query-time change, or a perf change that leaves
 the stored bytes identical adds nothing.

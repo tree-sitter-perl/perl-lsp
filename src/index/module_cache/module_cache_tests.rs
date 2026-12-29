@@ -2269,6 +2269,42 @@ fn a_corrupt_cache_file_is_recreated() {
     }
 }
 
+/// 0.11.0 keeps its rows in `modules.db` and may still be running on them, so
+/// opening the store must leave that file and its rows as they are.
+#[test]
+fn opening_the_store_leaves_another_releases_rows_alone() {
+    let dir = fresh_cache_dir("open_beside_another_release");
+    std::fs::create_dir_all(&dir).unwrap();
+    let theirs = Connection::open(dir.join("modules.db")).unwrap();
+    init_schema(&theirs).unwrap();
+    theirs
+        .execute_batch(
+            "INSERT INTO modules (module_name, path, mtime_secs, file_size, source) \
+             VALUES ('Keep::Me', '/ws/Keep/Me.pm', 0, 0, 'workspace');
+             UPDATE meta SET value = 'theirs' WHERE key = 'schema_version';",
+        )
+        .unwrap();
+
+    let ours = open_cache_db_at(&dir, "perl", WRITER_BUSY_TIMEOUT).expect("the store opens");
+
+    let rows = |c: &Connection| -> i64 { c.query_row("SELECT COUNT(*) FROM modules", [], |r| r.get(0)).unwrap() };
+    assert_eq!((rows(&theirs), rows(&ours)), (1, 0));
+    let stamp: String =
+        theirs.query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| r.get(0)).unwrap();
+    assert_eq!(stamp, "theirs");
+}
+
+/// A release and every cache gate are in the name: a build that differs in
+/// either opens a file of its own.
+#[test]
+fn a_store_is_named_for_its_language_release_and_gates() {
+    assert_eq!(super::conn::db_file_name("perl", "0.11.1", "00ab"), "modules-perl-0.11.1-00ab.db");
+    assert_eq!(super::conn::db_file_name("php", "0.11.1", "00ab"), "modules-php-0.11.1-00ab.db");
+    let name = db_path_for(std::path::Path::new("/c"), "perl");
+    let name = name.to_str().unwrap();
+    assert!(name.contains(env!("CARGO_PKG_VERSION")) && name.contains(crate::util::cache_epochs::ALL), "{name}");
+}
+
 /// A DB whose derived tables carry an older row format is upgraded in place
 /// by the row-version gate. The open must not fail on the old shape, and
 /// must never recreate the file over it: the blob rows survive.
