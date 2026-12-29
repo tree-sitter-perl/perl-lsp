@@ -840,7 +840,9 @@ pub(crate) fn peel_groups(mut node: Node) -> Node {
 pub(crate) enum RefgenOperand {
     /// `\&name`, `\&$v`, `\&{..}`.
     Code,
+    /// `\%h`, `\$r->%*`.
     Hash,
+    /// `\@l`, `\$r->@*`.
     Array,
     /// `\$x`, `\(...)`, `\"str"`: nothing the lattice models.
     Other,
@@ -926,9 +928,11 @@ pub(crate) fn refgen_operand(refgen: Node) -> Option<RefgenOperand> {
     };
     Some(match operand.kind_of() {
         Kind::Function => RefgenOperand::Code,
-        Kind::Hash => RefgenOperand::Hash,
-        Kind::Array => RefgenOperand::Array,
-        _ => RefgenOperand::Other,
+        _ => match whole_container(operand) {
+            Some(Sigil::Hash) => RefgenOperand::Hash,
+            Some(Sigil::Array) => RefgenOperand::Array,
+            _ => RefgenOperand::Other,
+        },
     })
 }
 
@@ -1566,6 +1570,38 @@ pub(crate) fn whole_container(node: Node) -> Option<Sigil> {
         Kind::Array | Kind::ArrayDerefExpression => Some(Sigil::Array),
         Kind::Hash | Kind::HashDerefExpression => Some(Sigil::Hash),
         _ => None,
+    }
+}
+
+/// What a call hands a prototype's by-reference slot (`\@`, `\$`, `\&`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SigiledArg {
+    /// `@l`, `%$r`, `my @l`.
+    Container,
+    /// `$x`, `$h{k}`, `$l[0]`, `$#l`, `my $x`.
+    Scalar,
+    /// `&f`, `&$f`, `$f->&*`, `*f`.
+    SubOrGlob,
+}
+
+/// The [`SigiledArg`] `arg` is; `None` for a value, which such a slot
+/// refuses.
+/// TODO(sliced-reference-argument): `f(@l[0, 1])` of `sub f(\$)` passes a
+/// reference to the slice's last element, where `\@l[0, 1]` is one to each:
+/// the slice is left as written, and so is an assignment (`f(my $x = 1)`),
+/// whose `\` needs parentheses.
+pub(crate) fn sigiled_arg(arg: Node<'_>, src: &[u8]) -> Option<SigiledArg> {
+    let named = match arg.kind_of() {
+        Kind::VariableDeclaration => arg.field(Field::Variable)?,
+        _ => localized_target(arg),
+    };
+    if whole_container(named).is_some() {
+        return Some(SigiledArg::Container);
+    }
+    match named.kind_of() {
+        Kind::Scalar | Kind::HashElementExpression | Kind::ArrayElementExpression | Kind::Arraylen => Some(SigiledArg::Scalar),
+        Kind::AmperDerefExpression | Kind::Glob => Some(SigiledArg::SubOrGlob),
+        _ => is_bare_sigil(named, src).then_some(SigiledArg::SubOrGlob),
     }
 }
 
