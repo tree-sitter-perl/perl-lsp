@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::cst::{Kind, NodeExt};
+use crate::model::file_analysis::{parameter_filled, Passed, SignatureInfo};
 
 // ---- Signature help ----
 
@@ -330,16 +331,10 @@ pub(super) fn dispatch_target_items_for(
     out
 }
 
-/// The parameter the argument at `index` lands in: its own place, or the
-/// rest parameter (`@rest`, `%opts`, `*args`, `...$args`) that collects
-/// every argument from its place on. Past the last parameter with no rest
-/// to collect it, the index stays past the end and no parameter lights up.
-fn parameter_for_argument<'a>(params: impl IntoIterator<Item = &'a ParamInfo>, index: usize) -> u32 {
-    params
-        .into_iter()
-        .enumerate()
-        .find(|(i, p)| *i == index || (p.pass.is_rest() && *i < index))
-        .map_or(index, |(i, _)| i) as u32
+/// The active parameter as LSP spells it: past the last one is "none lit",
+/// for an argument no parameter takes.
+fn lit(params: &[ParamInfo], passed: &Passed<'_>) -> u32 {
+    parameter_filled(params, passed).unwrap_or(params.len()) as u32
 }
 
 /// Convert a plugin's minimal `PluginSignatureHelp` to the full LSP
@@ -456,7 +451,8 @@ fn string_dispatch_signature_for(
     dispatcher: &str,
     handler_name: &str,
     qualifier: Option<&str>,
-    active_param: usize,
+    place: usize,
+    site: &cursor_context::ArgSite,
 ) -> Option<SignatureHelp> {
     let mut signatures: Vec<SignatureInformation> = Vec::new();
 
@@ -473,9 +469,10 @@ fn string_dispatch_signature_for(
             || dispatchers.iter().any(|d| d == dispatcher);
         if !dispatcher_ok || params.is_empty() { return; }
 
-        let display: Vec<&ParamInfo> = params
+        let display: Vec<ParamInfo> = params
             .iter()
             .filter(|p| !p.is_invocant())
+            .cloned()
             .collect();
         let labels: Vec<String> = display.iter()
             .map(|p| match &p.default {
@@ -503,7 +500,7 @@ fn string_dispatch_signature_for(
             label: format!("{}('{}', {})", dispatcher, handler_name, labels.join(", ")),
             documentation: Some(Documentation::String(doc)),
             parameters: Some(parameters),
-            active_parameter: Some(parameter_for_argument(display.iter().copied(), active_param.saturating_sub(1))),
+            active_parameter: Some(lit(&display, &site.passed(&display, place))),
         });
     };
 
@@ -536,10 +533,11 @@ fn string_dispatch_signature(
     receiver: Option<&crate::model::file_analysis::WrittenReceiver>,
     dispatcher: &str,
     handler_name: &str,
-    active_param: usize,
+    place: usize,
+    site: &cursor_context::ArgSite,
 ) -> Option<SignatureHelp> {
     analysis.written_receiver_classes(receiver, module_index).anywhere().find_map(|class| {
-        string_dispatch_signature_for(analysis, module_index, class, dispatcher, handler_name, None, active_param)
+        string_dispatch_signature_for(analysis, module_index, class, dispatcher, handler_name, None, place, site)
     })
 }
 
@@ -563,6 +561,16 @@ pub fn signature_help(
     module_index: &crate::model::file_analysis::ScopedLookup<'_>,
 ) -> Option<SignatureHelp> {
     let point = position_to_point(pos);
+
+    // `shop_total |`: a word whose arguments are still to come. One that
+    // takes none is a constant, or a word that calls nothing: the cursor
+    // stays with the call around it.
+    if let Some(sig) = cursor_context::find_bare_call(tree, text.as_bytes(), point)
+        .and_then(|bare| native_signature_help(analysis, &bare, point, module_index, Some(0)))
+        .filter(|sig| sig.signatures.iter().any(|s| s.parameters.as_ref().is_some_and(|p| !p.is_empty())))
+    {
+        return Some(sig);
+    }
 
     // On a callee's name the cursor is naming the call: show what it
     // takes, nothing lit. Innermost wins, so `f(g|(1))` shows `g`; a name
@@ -599,14 +607,11 @@ pub fn signature_help(
                 }) => {
                     // Core-side Handler lookup — same machinery the
                     // native DispatchCall path uses, just triggered by
-                    // plugin instead of ref. `active_param` is a
-                    // displayed index; `string_dispatch_signature_for`
-                    // applies the +1 offset to match its internal
-                    // convention (params[0] is invocant, stripped).
+                    // plugin instead of ref.
                     if let Some(sig) = string_dispatch_signature_for(
                         analysis, Some(module_index),
                         &owner.node(), &dispatcher, &handler_name, None,
-                        active_param + 1,
+                        active_param, &cursor_context::ArgSite::default(),
                     ) {
                         return Some(sig);
                     }
@@ -650,6 +655,8 @@ pub fn signature_help(
     // slot and returns the task sig. No core-side arrayref branching.
 
     if !skip_string_dispatch && call_ctx.is_method && call_ctx.active_param >= 1 {
+        // The handler's own arguments are the ones after its name.
+        let (place, site) = (call_ctx.active_param - 1, call_ctx.site.past(1));
         // Primary path: find the DispatchCall ref the plugin already
         // emitted for this call site. Its `target_name`, `owner`, and
         // `dispatcher` were all computed with the builder's full
@@ -666,7 +673,8 @@ pub fn signature_help(
                 &dispatcher,
                 &handler_name,
                 qualifier.as_deref(),
-                call_ctx.active_param,
+                place,
+                &site,
             ) {
                 return Some(sig);
             }
@@ -683,7 +691,8 @@ pub fn signature_help(
                 call_ctx.receiver.as_ref(),
                 &call_ctx.name,
                 name,
-                call_ctx.active_param,
+                place,
+                &site,
             ) {
                 return Some(sig);
             }
@@ -691,6 +700,16 @@ pub fn signature_help(
     }
 
     native_signature_help(analysis, &call_ctx, point, module_index, Some(call_ctx.active_param))
+}
+
+/// What to say of an argument passed by place that no parameter names. Only
+/// what the sub names is known: one that names none reads its arguments
+/// some other way, and one that names some may still read the rest.
+fn one_too_many(sig: &SignatureInfo, passed: &Passed<'_>) -> Option<String> {
+    let Passed::Place(n) = passed else { return None };
+    let names = sig.params.iter().filter(|p| p.pass.takes_position()).count();
+    (names > 0 && parameter_filled(&sig.params, passed).is_none())
+        .then(|| format!("This is argument {}, and `{}` names only {names}.", n + 1, sig.name))
 }
 
 /// The signatures of the sub(s) a call may dispatch to (local and
@@ -751,15 +770,13 @@ fn native_signature_help(
                 })
                 .collect();
 
+            // `None` lights none: past the last parameter.
+            let passed = argument.map(|i| call_ctx.site.passed(&sig_info.params, i));
             SignatureInformation {
                 label: format!("{}({})", sig_info.name, param_labels.join(", ")),
-                documentation: None,
+                documentation: passed.as_ref().and_then(|p| one_too_many(&sig_info, p)).map(Documentation::String),
                 parameters: Some(params),
-                // Past the last parameter is the LSP spelling of "none lit".
-                active_parameter: Some(match argument {
-                    Some(i) => parameter_for_argument(&sig_info.params, i),
-                    None => sig_info.params.len() as u32,
-                }),
+                active_parameter: Some(passed.map_or(sig_info.params.len() as u32, |p| lit(&sig_info.params, &p))),
             }
         })
         .collect();

@@ -2420,6 +2420,40 @@ pub fn names_start(params: &[ParamInfo], receiver: Option<ReceiverParam>) -> Opt
     Some(written.iter().position(|p| p.pass != ParamPass::Positional))
 }
 
+/// How a call passes one argument.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Passed<'a> {
+    /// By place, with this many passed by place before it.
+    Place(usize),
+    /// By name.
+    Name(&'a str),
+    /// By a name still to be written, beside the ones the call has used.
+    NewName { used: Vec<&'a str> },
+}
+
+/// Which of `params` an argument fills, a rest parameter taking what no
+/// other does; `None` for one argument too many, or a name nothing takes.
+/// `params` are the ones the call writes arguments for: a receiver the call
+/// supplies is not among them.
+pub fn parameter_filled(params: &[ParamInfo], passed: &Passed<'_>) -> Option<usize> {
+    let rest = |takes: fn(ParamPass) -> bool| params.iter().position(|p| p.pass.is_rest() && takes(p.pass));
+    match passed {
+        Passed::Place(n) => {
+            let placed = |p: &ParamInfo| p.pass.takes_position() && !p.pass.is_rest();
+            let own = params.iter().enumerate().filter(|(_, p)| placed(p)).nth(*n).map(|(i, _)| i);
+            own.or_else(|| rest(ParamPass::takes_position))
+        }
+        Passed::Name(name) => {
+            let own = params.iter().position(|p| p.label() == Some(*name));
+            own.or_else(|| rest(ParamPass::takes_name))
+        }
+        Passed::NewName { used } => {
+            let open = |p: &ParamInfo| p.pass == ParamPass::Named && p.label().is_none_or(|l| !used.contains(&l));
+            rest(ParamPass::takes_name).or_else(|| params.iter().position(open))
+        }
+    }
+}
+
 /// The parameters a call's written arguments fill, with their index in
 /// the whole list: every one but the receiver's. `receiver` is the
 /// language's rule when the call has a receiver (a member call), `None`

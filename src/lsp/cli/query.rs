@@ -675,6 +675,11 @@ fn run_one(
                                     .unwrap_or_default();
                                 out.push_str(&format!("    active param: {} ({})\n", p, plabel));
                             }
+                            if let Some(tower_lsp::lsp_types::Documentation::String(said)) = &sig.documentation {
+                                for line in said.lines().filter(|l| !l.is_empty()) {
+                                    out.push_str(&format!("    {line}\n"));
+                                }
+                            }
                         }
                     }
                     Ok(out.trim_end_matches('\n').to_string())

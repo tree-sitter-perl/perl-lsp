@@ -205,13 +205,13 @@
       "col": 62,
       "expect": {
         "all": [
-          "attr($attrs, $value, %kv)",
-          "active param: 0 ($attrs)"
+          "attr($self, $attrs, $value, %kv)",
+          "active param: 0 ($self)"
         ],
         "none": []
       },
       "status": "gold",
-      "note": "attr(...) same-file sig with invocant dropped."
+      "note": "`attr($caller, @_)` is a plain call: its first argument is `$self`."
     },
     {
       "id": "sig-mojo-controller-every-encrypted-cookie",

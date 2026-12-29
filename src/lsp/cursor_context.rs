@@ -8,7 +8,9 @@ use std::collections::HashSet;
 use tree_sitter::{Node, Point, Tree};
 
 use crate::cst::{node_to_span, Field, Kind, KnownText, NodeExt};
-use crate::model::file_analysis::{object_of, CrossFileLookup, FileAnalysis, InferredType, Span, WrittenReceiver};
+use crate::model::file_analysis::{
+    object_of, CrossFileLookup, FileAnalysis, InferredType, ParamInfo, ParamPass, Passed, Span, WrittenReceiver,
+};
 
 // ---- Types ----
 
@@ -95,6 +97,9 @@ pub struct ArgSite {
     pub hash: Option<(bool, HashSet<String>)>,
     /// Each written argument's key text, where it is one.
     pub keys: Vec<Option<String>>,
+    /// The argument the cursor is in, whose key is being typed and so not
+    /// already written.
+    typing: Option<usize>,
     /// Each written argument's span.
     pub spans: Vec<(Point, Point)>,
 }
@@ -105,23 +110,49 @@ impl ArgSite {
     /// cursor is not past it.
     pub fn after(&self, at: Point) -> Option<ArgSite> {
         let k = self.spans.iter().position(|&(s, e)| s <= at && at < e)?;
-        if self.place <= k {
-            return None;
-        }
-        Some(ArgSite {
-            place: self.place - (k + 1),
+        (self.place > k).then(|| self.past(k + 1))
+    }
+
+    /// The site among the arguments after the first `n`.
+    pub fn past(&self, n: usize) -> ArgSite {
+        ArgSite {
+            place: self.place.saturating_sub(n),
             hash: self.hash.clone(),
-            keys: self.keys[k + 1..].to_vec(),
-            spans: self.spans[k + 1..].to_vec(),
-        })
+            keys: self.keys.iter().skip(n).cloned().collect(),
+            typing: self.typing.and_then(|t| t.checked_sub(n)),
+            spans: self.spans.iter().skip(n).copied().collect(),
+        }
+    }
+
+    /// How the argument at `place` reaches a callee taking `params`. Perl
+    /// passes one flat list, so an argument past where the callee's names
+    /// begin is a name or the value after it.
+    pub fn passed(&self, params: &[ParamInfo], place: usize) -> Passed<'_> {
+        let names = match params.iter().enumerate().find(|(_, p)| p.pass != ParamPass::Positional) {
+            Some((n, p)) if p.pass.takes_name() && n <= place => n,
+            _ => return Passed::Place(place),
+        };
+        let pair = names + (place - names) / 2 * 2;
+        let name = self.keys.get(pair).and_then(Option::as_deref);
+        // A name half typed is none of theirs yet.
+        let settled = |n: &&str| self.typing != Some(pair) || params.iter().any(|p| p.label() == Some(*n));
+        match name.filter(settled) {
+            Some(name) => Passed::Name(name),
+            None => Passed::NewName { used: self.names_after(names).collect() },
+        }
     }
 
     /// Whether the cursor is at a key of the names a callee collects after
     /// `offset` places, and the names already written there.
     pub fn named_key_after(&self, offset: usize) -> (bool, HashSet<String>) {
         let at_key = self.place >= offset && (self.place - offset) % 2 == 0;
-        let used = self.keys.iter().skip(offset).step_by(2).flatten().cloned().collect();
-        (at_key, used)
+        (at_key, self.names_after(offset).map(str::to_string).collect())
+    }
+
+    /// The names already written among the pairs after `offset` places.
+    fn names_after(&self, offset: usize) -> impl Iterator<Item = &str> {
+        let pairs = self.keys.iter().enumerate().skip(offset).step_by(2);
+        pairs.filter(|(i, _)| Some(*i) != self.typing).filter_map(|(_, k)| k.as_deref())
     }
 }
 
@@ -139,12 +170,8 @@ fn arg_site(elements: &[Node], source: &[u8], point: Point) -> ArgSite {
     ArgSite {
         place,
         hash,
-        // The key the cursor is in is being typed, not already written.
-        keys: elements
-            .iter()
-            .enumerate()
-            .map(|(i, e)| if i == place && e.start_position() <= point { None } else { extract_key_text(*e, source) })
-            .collect(),
+        keys: elements.iter().map(|e| extract_key_text(*e, source)).collect(),
+        typing: elements.get(place).filter(|e| e.start_position() <= point).map(|_| place),
         spans: elements.iter().map(|e| (e.start_position(), e.end_position())).collect(),
     }
 }
@@ -387,6 +414,16 @@ fn strip_trailing_identifier(s: &str) -> &str {
     &s[..i]
 }
 
+/// `node` and every node around it, innermost first.
+fn outward(node: Node) -> impl Iterator<Item = Node> {
+    let mut next = Some(node);
+    std::iter::from_fn(move || {
+        let here = next?;
+        next = here.parent();
+        Some(here)
+    })
+}
+
 /// A module-name or import-list slot: the cursor inside a `use` or `require`
 /// statement whose keyword is on the cursor's line. The statement is the
 /// tree's, so `use strict; my $z = Shop::‸` is not one; a half-typed
@@ -394,8 +431,8 @@ fn strip_trailing_identifier(s: &str) -> &str {
 /// read only from the keyword's line, never across it.
 pub fn use_context_at(tree: &Tree, source: &[u8], point: Point) -> Option<CursorContext> {
     let check_point = if point.column > 0 { Point::new(point.row, point.column - 1) } else { point };
-    let mut node = tree.root_node().descendant_for_point_range(check_point, check_point)?;
-    let (stmt, is_require) = loop {
+    let node = tree.root_node().descendant_for_point_range(check_point, check_point)?;
+    let (stmt, is_require) = outward(node).find_map(|node| {
         let keyword = match node.kind_of() {
             Kind::UseStatement => Some(false),
             Kind::RequireExpression => Some(true),
@@ -408,11 +445,8 @@ pub fn use_context_at(tree: &Tree, source: &[u8], point: Point) -> Option<Cursor
             },
             _ => None,
         };
-        if let Some(is_require) = keyword {
-            break (node, is_require);
-        }
-        node = node.parent()?;
-    };
+        keyword.map(|is_require| (node, is_require))
+    })?;
     let start = stmt.start_position();
     if start.row != point.row || point.column < start.column {
         return None;
@@ -821,7 +855,79 @@ pub fn find_call_context(tree: &Tree, source: &[u8], point: Point) -> Option<Cal
 /// `$o->me|th`), innermost first. Its argument facts describe the call as
 /// written; the cursor is in none of its arguments.
 pub fn find_named_call(tree: &Tree, source: &[u8], point: Point) -> Option<CallContext> {
-    call_context(find_call_at_cursor_from(tree, source, point, point, CallPart::Name)?, source, point)
+    call_context(find_call_at_cursor_from(tree, source, point, &Cursor { at: point, written: None }, CallPart::Name)?, source, point)
+}
+
+/// The cursor, and the last token written before it: spaces and comments
+/// between the two belong to no node, and a call written without
+/// parentheses has no closer to say it goes on (`shop_total 1, |`).
+#[derive(Debug, Clone, Copy)]
+struct Cursor {
+    at: Point,
+    written: Option<Written>,
+}
+
+/// The last token before a cursor.
+#[derive(Debug, Clone, Copy)]
+struct Written {
+    /// Its last character.
+    last: Point,
+    end: Point,
+    /// Whether it separates arguments, so another is to come.
+    separator: bool,
+}
+
+impl Cursor {
+    fn new(tree: &Tree, source: &[u8], at: Point) -> Cursor {
+        Cursor { at, written: written_before(tree, source, at) }
+    }
+
+    /// Whether the cursor is still writing what ends at `end`, with nothing
+    /// but space between: on the same line, or on any after a separator.
+    fn goes_on_from(&self, end: Point) -> bool {
+        self.written.is_some_and(|w| w.end == end && end < self.at && (w.separator || end.row == self.at.row))
+    }
+}
+
+fn written_before(tree: &Tree, source: &[u8], at: Point) -> Option<Written> {
+    let mut byte = crate::build::cursor_sentinel::point_to_byte(std::str::from_utf8(source).ok()?, at);
+    loop {
+        byte -= source[..byte].iter().rev().take_while(|b| b.is_ascii_whitespace()).count();
+        let last = byte.checked_sub(1)?;
+        let token = tree.root_node().descendant_for_byte_range(last, byte)?;
+        if token.is(Kind::Comment) {
+            byte = token.start_byte();
+            continue;
+        }
+        let end = token.end_position();
+        // A token the cursor is inside ends past it.
+        let end = if token.end_byte() == byte { end } else { at };
+        return Some(Written {
+            last: Point::new(end.row, end.column.saturating_sub(1)),
+            end,
+            separator: !token.is_named() && matches!(&source[token.byte_range()], b"," | b"=>"),
+        });
+    }
+}
+
+/// The call a lone word before the cursor may be, its arguments still to
+/// come (`shop_total |`): the tree has no call yet, so whether the word
+/// names one is the caller's to ask.
+pub fn find_bare_call(tree: &Tree, source: &[u8], point: Point) -> Option<CallContext> {
+    let cursor = Cursor::new(tree, source, point);
+    let last = cursor.written?.last;
+    let word = tree.root_node().descendant_for_point_range(last, last)?;
+    let holder = outward(word).nth(1)?;
+    let lone = match word.kind_of() {
+        Kind::Bareword => holder.field(Field::Name) != Some(word),
+        Kind::Function => holder.field(Field::Function) != Some(word),
+        _ => false,
+    };
+    if !lone || !cursor.goes_on_from(word.end_position()) {
+        return None;
+    }
+    let name = word.utf8_text(source).ok()?.to_string();
+    call_context((name, false, None, None, Some(word.start_position())), source, point)
 }
 
 /// A call as found in the tree: its callee's name, whether it is a method
@@ -893,15 +999,11 @@ fn find_call_at_cursor<'a>(
     source: &'a [u8],
     point: Point,
 ) -> Option<CallParts<'a>> {
-    // Try at cursor, then one column back (cursor may be right after `(` or `,`)
-    let try_points = if point.column > 0 {
-        vec![point, Point::new(point.row, point.column - 1)]
-    } else {
-        vec![point]
-    };
-
-    for pt in try_points {
-        if let Some(result) = find_call_at_cursor_from(tree, source, pt, point, CallPart::Arguments) {
+    // From the last token written, which the argument being typed belongs
+    // with (`f(g 1, |)` is `g`'s), then from what follows the cursor.
+    let cursor = Cursor::new(tree, source, point);
+    for pt in cursor.written.map(|w| w.last).into_iter().chain([point]) {
+        if let Some(result) = find_call_at_cursor_from(tree, source, pt, &cursor, CallPart::Arguments) {
             return Some(result);
         }
     }
@@ -936,9 +1038,9 @@ pub enum CallPart {
 }
 
 impl CallPart {
-    fn holds(self, call: Node, callee: Node, cursor: Point) -> bool {
+    fn holds(self, call: Node, callee: Node, cursor: &Cursor) -> bool {
         match self {
-            CallPart::Name => callee.start_position() <= cursor && cursor <= callee.end_position(),
+            CallPart::Name => callee.start_position() <= cursor.at && cursor.at <= callee.end_position(),
             CallPart::Arguments => in_arguments(call, callee, cursor),
         }
     }
@@ -946,39 +1048,42 @@ impl CallPart {
 
 /// Is `cursor` among the arguments of `call`, whose callee is `callee`?
 /// They run from just past the callee's last character to the call's
-/// closing `)` — or, for a parenless call, to the call's end, since a
-/// cursor at the end of the last argument is still typing it. A cursor on
-/// the callee or on what comes before it (a method's invocant) is naming
+/// closing `)` — or, for a parenless call, to the call's end and the space
+/// after it (`Cursor::goes_on_from`), since a cursor there is still typing
+/// the last argument or the next. A cursor on the callee or on what comes before it (a method's invocant) is naming
 /// a callee, and one past the `)` has left the call: in both the walk goes
 /// on to an enclosing call (`f($o->|m(1))` and `f(m(1)|, 2)` are `f`'s
 /// argument). The callee is the last thing written before the arguments in
 /// every call shape, and the closer the last thing after them, which is
 /// why one pair of boundaries serves them all.
-fn in_arguments(call: Node, callee: Node, cursor: Point) -> bool {
-    // The closer is the call's last child when that is a token: every
-    // other call shape ends in a named node (its arguments or callee). A
-    // zero-width closer is one the parser recovered, not one written.
+fn in_arguments(call: Node, callee: Node, cursor: &Cursor) -> bool {
+    // The closer is the call's last child when that is a token past the
+    // callee: every other call shape ends in a named node (its arguments).
+    // A zero-width closer is one the parser recovered, not one written.
     let closer = call
         .child_count()
         .checked_sub(1)
         .and_then(|last| call.child(last))
-        .filter(|c| !c.is_named() && c.start_byte() < c.end_byte());
-    let end = closer.map_or(call.end_position(), |c| c.start_position());
-    cursor > callee.end_position() && cursor <= end
+        .filter(|c| !c.is_named() && *c != callee && c.start_byte() < c.end_byte());
+    if cursor.at <= callee.end_position() {
+        return false;
+    }
+    match closer {
+        Some(c) => cursor.at <= c.start_position(),
+        None => cursor.at <= call.end_position() || cursor.goes_on_from(call.end_position()),
+    }
 }
 
 fn find_call_at_cursor_from<'a>(
     tree: &'a Tree,
     source: &'a [u8],
     start_point: Point,
-    cursor: Point,
+    cursor: &Cursor,
     part: CallPart,
 ) -> Option<CallParts<'a>> {
-    let mut node = tree
-        .root_node()
-        .descendant_for_point_range(start_point, start_point)?;
+    let node = tree.root_node().descendant_for_point_range(start_point, start_point)?;
 
-    for _ in 0..30 {
+    for node in outward(node).take(30) {
         match node.kind_of() {
             Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression
                 if node.field(Field::Function).is_some_and(|f| part.holds(node, f, cursor)) =>
@@ -1028,16 +1133,15 @@ fn find_call_at_cursor_from<'a>(
             // Recovery reads only arguments: a half-typed call's name is
             // still a word, and naming needs a callee the tree states.
             Kind::Error if part == CallPart::Arguments => {
-                if let Some(result) = parse_call_from_error(node, source, cursor) {
+                if let Some(result) = parse_call_from_error(node, source, cursor.at) {
                     return Some(result);
                 }
-                if let Some(result) = find_call_from_error_sibling(node, source, cursor) {
+                if let Some(result) = find_call_from_error_sibling(node, source, cursor.at) {
                     return Some(result);
                 }
             }
             _ => {}
         }
-        node = node.parent()?;
     }
     None
 }

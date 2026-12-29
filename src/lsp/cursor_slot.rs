@@ -188,8 +188,10 @@ impl Slot {
         let types: Vec<_> = analysis
             .signatures_for_call(&c.name, c.is_method, c.receiver.as_ref(), point, module_index)
             .iter()
-            .filter(|sig| sig.params.get(*index).is_some_and(|p| !p.is_invocant()))
-            .filter_map(|sig| analysis.taken_type(sig, *index, module_index))
+            .filter_map(|sig| {
+                let i = crate::model::file_analysis::parameter_filled(&sig.params, &c.site.passed(&sig.params, *index))?;
+                (!sig.params[i].is_invocant()).then(|| analysis.taken_type(sig, i, module_index)).flatten()
+            })
             .collect();
         crate::model::file_analysis::join_all(&types, &analysis.type_order(module_index))
     }
