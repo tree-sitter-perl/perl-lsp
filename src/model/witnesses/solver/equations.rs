@@ -345,9 +345,10 @@ impl Says<'_> {
                 self.args(args);
                 self.opt(otherwise);
             }
-            StoredOp::Send { callee, args, passes, demand } => {
+            StoredOp::Send { callee, args, passes, demand, otherwise } => {
                 self.plain(&(callee, passes, demand));
                 self.args(args);
+                self.opt(otherwise);
             }
             StoredOp::Frame => {}
             StoredOp::When { holds, value } => {

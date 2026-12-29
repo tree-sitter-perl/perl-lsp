@@ -776,7 +776,7 @@ impl WitnessPayload {
             WitnessPayload::Invoke { callee, receiver, args, .. } => {
                 match callee {
                     Callee::Value(t) | Callee::Held { method: t, .. } | Callee::Runs(t) => f(t),
-                    Callee::Method { .. } | Callee::Function { .. } | Callee::Construct { .. } | Callee::Package { .. } | Callee::Bare { .. } | Callee::Code(_) => {}
+                    Callee::Method { .. } | Callee::Function { .. } | Callee::Construct { .. } | Callee::Package { .. } | Callee::Bare { .. } | Callee::Code(_) | Callee::Overload { .. } => {}
                 }
                 if let Some(t) = receiver {
                     f(t);
@@ -1477,7 +1477,7 @@ pub enum Composite {
     // bundle) these are always numeric and `|.=` & co. are the string ops.
     // The feature is known before the code it governs, so this can read a
     // per-scope feature set once the builder records one.
-    Bitwise { left: WitnessAttachment, right: WitnessAttachment },
+    Bitwise { op: Box<str>, left: WitnessAttachment, right: WitnessAttachment },
     /// `\@a` / `\%h`: a reference to the container `of` reads, the same
     /// list or keyed shape held by reference; a container nothing types is
     /// the bare `ArrayRef` / `HashRef`. Kept at the END for bincode
@@ -1501,6 +1501,11 @@ pub enum Composite {
     /// `key` (`ProjectionStep::Lookup`). Kept at the END for bincode
     /// variant-index stability (bump `EXTRACT_VERSION`).
     Lookup { of: WitnessAttachment, key: WitnessAttachment, by: crate::solver::graph::LookupBy },
+    /// An operator's value: what the class of an operand answers where it
+    /// overloads `op`, `plain` where neither does. `right` is `None` for an
+    /// operator of one operand. Kept at the END for bincode variant-index stability (bump
+    /// `EXTRACT_VERSION`).
+    Operator { op: Box<str>, left: Option<WitnessAttachment>, right: Option<WitnessAttachment>, plain: BagType },
 }
 
 /// One entry of a list written out: where its value is, and how many
@@ -1545,7 +1550,8 @@ impl Composite {
             Composite::Reference { of, .. } => vec![of],
             Composite::Each { key, value, .. } => key.iter().chain([value]).collect(),
             Composite::Transform { source, pass, .. } => [&source.value].into_iter().chain(pass.iter().map(|p| &p.value)).collect(),
-            Composite::Bitwise { left, right } => vec![left, right],
+            Composite::Bitwise { left, right, .. } => vec![left, right],
+            Composite::Operator { left, right, .. } => left.iter().chain(right).collect(),
             Composite::Lookup { of, key, .. } => vec![of, key],
         }
     }
@@ -1572,7 +1578,7 @@ impl Composite {
                     f(&mut pass.value);
                 }
             }
-            Composite::Bitwise { left, right } => {
+            Composite::Bitwise { left, right, .. } => {
                 f(left);
                 f(right);
             }
@@ -1580,6 +1586,7 @@ impl Composite {
                 f(of);
                 f(key);
             }
+            Composite::Operator { left, right, .. } => left.iter_mut().chain(right).for_each(f),
         }
     }
 }
@@ -1893,6 +1900,24 @@ pub enum Callee {
     /// in, where a name that starts `SUPER::` is looked up from. Kept at the
     /// END for bincode variant-index stability.
     Held { method: WitnessAttachment, writer: Option<Box<str>> },
+    /// The method an object's class overloads the operator `op` with
+    /// (`conventions::overload_steps`), run with the other operand and
+    /// whether the two are swapped. Kept at the END for bincode
+    /// variant-index stability.
+    Overload { op: Box<str>, asked: OverloadAsk },
+}
+
+/// Which operand's class an overload is asked of, so which names it tries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum OverloadAsk {
+    /// The left operand's: the operator's own overloads, then `nomethod`,
+    /// before which the right operand's own overload goes.
+    Left,
+    /// The right operand's, where the left has none.
+    Right,
+    /// The right operand's own overload alone, asked ahead of the left's
+    /// `nomethod`.
+    BeforeNomethod,
 }
 
 impl Callee {

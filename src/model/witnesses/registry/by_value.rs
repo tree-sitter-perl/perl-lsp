@@ -38,12 +38,17 @@ const MOST_REPLACED: usize = 8;
 /// A callee asked on a receiver for some values.
 pub(super) type Question = (Callee, eng::Receiver, Handed, ArgCount, PassedArgs);
 
+/// What each question answered, by what the call gives where no method of
+/// the receiver does (`SendCall::otherwise`), which two operators that ask
+/// one question need not share.
+type Answers = QueryMap<(Question, Option<InferredType>), Option<InferredType>>;
+
 /// The calls one fill holds back, each on one receiver.
 #[derive(Default)]
 pub(super) struct HeldBack {
     calls: Vec<Held>,
     met: QuerySet<(u32, eng::Receiver)>,
-    answers: QueryMap<Question, Option<InferredType>>,
+    answers: Answers,
     typed: eng::TypedLazies,
     /// Some right side can't be typed here, and stands for anything.
     untyped: bool,
@@ -73,12 +78,15 @@ impl HeldBack {
     /// Whether the call `op`, `send`, on `on` is held back for what it
     /// passes: where it was `met_by_name`, its own name would be one for each
     /// way to it.
+    /// An operator's overload always is: a file writes one operator in many
+    /// places and few types reach them, so by value they share a few
+    /// questions where by name each place walks the overload's body.
     pub(super) fn waits_for_value(&self, send: u32, op: &eng::AuxOp, on: &eng::Receiver, met_by_name: bool) -> bool {
         let eng::AuxOp::Send(call) = op else { return false };
         !self.unsolvable
             && call.passes_unsolved()
             && !self.by_name.contains(&(send, on.clone()))
-            && (met_by_name || self.met.contains(&(send, on.clone())))
+            && (met_by_name || call.otherwise.is_some() || self.met.contains(&(send, on.clone())))
     }
 
     pub(super) fn take(&mut self, send: u32, on: eng::Receiver, receiver: InferredType) {
@@ -239,26 +247,28 @@ impl QueryState {
 
     /// Ask `ask`, and give its call the answer as the case of its receiver.
     /// `false` where the body then waits for another system's name.
-    fn answer(&mut self, reg: &ReducerRegistry, bag: &WitnessBag, q: &ReducerQuery, body: &InferredType, filling: &mut Filling, answers: &mut QueryMap<Question, Option<InferredType>>, ask: Ask, waited_for: &dyn Fn(u32) -> bool) -> Result<bool, SendGap> {
+    fn answer(&mut self, reg: &ReducerRegistry, bag: &WitnessBag, q: &ReducerQuery, body: &InferredType, filling: &mut Filling, answers: &mut Answers, ask: Ask, waited_for: &dyn Fn(u32) -> bool) -> Result<bool, SendGap> {
         let Ask { held: Held { send, on, receiver }, call, question } = ask;
         // An answer before it may have left this one out.
         let Some(&i) = filling.at.get(&send) else { return Ok(true) };
         let asked = self.asked_for.entry((send, on.clone())).or_default();
         asked.push(question.clone());
         let replaces = asked.len() <= MOST_REPLACED;
-        let ret = match answers.get(&question) {
+        let rest = call.otherwise.clone().filter(|_| reg.may_not_overload(bag, q, &call.callee, &receiver));
+        let asked = (question, rest);
+        let ret = match answers.get(&asked) {
             Some(ret) => ret.clone(),
             None => {
                 crate::util::ghost_stats::count("by_value.asked");
                 let made = self.dispatches.enter(MetUnder::Call { call: send, on: on.clone(), by_name: false });
                 eng::frame_opens(send);
                 let asks = filling.fill.asks();
-                let ret = reg.dispatch_invoke(bag, q, self, call.site, &call.callee, Some(receiver), question.4.clone(), call.passes, call.demand);
+                let ret = reg.dispatch_send(bag, q, self, &call, receiver, asked.0.4.clone());
                 drop(asks);
                 eng::frame_closes(send);
                 self.dispatches.leave(made);
                 filling.moved = true;
-                answers.insert(question, ret.clone());
+                answers.insert(asked, ret.clone());
                 ret
             }
         };

@@ -2021,8 +2021,11 @@ impl<'a> Builder<'a> {
     }
 
     /// A `map` / `grep` block's `$_`, a `sort` block's `$a` and `$b`: each
-    /// an element of the list the call is given. (`map EXPR, LIST` opens no
-    /// scope to bind them in.)
+    /// an element of the list the call is given.
+    // TODO(expression-pass-topic): `map EXPR, LIST` and `EXPR for LIST` open
+    // no scope to bind `$_` in, so it reads untyped there. Rule: `$_` in the
+    // expression holds what it holds in the block spelling. Owner: the
+    // solver port's follow-ups.
     fn bind_callback_topics(&mut self, block: Node<'a>) {
         let Some(call) = self.syntax.parent(block) else { return };
         if call.field(Field::Callback) != Some(block) {

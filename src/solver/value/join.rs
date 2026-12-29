@@ -1016,6 +1016,12 @@ impl<K: Kinds> Value<K> {
         }
     }
 
+    /// Whether one arm is an object, or a value not read yet. A string that
+    /// names a class says its class and is no object.
+    pub(crate) fn is_an_object(&self) -> bool {
+        matches!(self.without_hope(), Value::Never | Value::Pending { .. } | Value::Lazy(_)) || self.class_name().is_some()
+    }
+
     /// Whether this is a reference to a hash or an array that may hold parts
     /// it does not name: a bare one, or a shape with a rest, which is what a
     /// bare one joined with a shape is. What a reader allows a bare one it

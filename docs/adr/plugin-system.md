@@ -311,6 +311,10 @@ passed. Nothing about the value is typed at build. The same
 span says whose keys the method's named inputs are: where the value is an
 anonymous sub as written, its keys become the method's.
 
+A method named by a string (`use overload '-' => 'minus'`) is a call in Perl,
+`return_type: "my $object = shift; $object->minus(@_)"`: looked up on the
+object the call got, so a child class's own runs.
+
 `returns_value: <span>` is the other question, the value itself rather than
 what calling it gives (type-tiny's `declare X, as PARENT`: calling `X` yields
 the parent constraint).

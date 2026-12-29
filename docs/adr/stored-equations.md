@@ -191,6 +191,10 @@ can't be solved, its calls all go by name.
   There are as many such calls as the source has, so they bring no new ways.
   Which calls these are is read off the call, never counted: with a count of
   calls over a run, a type would turn on what was asked before it.
+- **An operator's overload is always asked by value.** A file writes one
+  operator in many places, and few types reach them. By name each place walked
+  the overload's body for itself; by value they share a few questions
+  (Math/BigInt.pm: 147 s to 91 s, 2026-12-29, cloud box).
 - **Two steps, not one or three.** With one, Math/BigInt.pm took 39M steps for
   9M: each held call kept what reaches it open, so the file's methods became
   one system of 41,000 unknowns, where they close as systems of at most

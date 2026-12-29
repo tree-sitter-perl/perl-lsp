@@ -1319,12 +1319,12 @@ fn test_string_comparison_infers_string() {
 }
 
 /// An increment writes its scalar: past it the scalar holds the number the
-/// operator makes, whatever it held.
+/// operator makes, or what an object nothing here types answers for it.
 #[test]
 fn test_increment_infers_numeric() {
     let fa = build_fa("my $x = f();\n$x++;\nmy $z;");
     let ty = fa.inferred_type_via_bag("$x", Point::new(2, 0));
-    assert_eq!(ty, Some(InferredType::Numeric));
+    assert_eq!(ty, Some(InferredType::Open(Box::new(InferredType::Numeric))));
     let fa = build_fa("my $x;\n$x++;\nmy $z;");
     assert_eq!(fa.inferred_type_via_bag("$x", Point::new(2, 0)), Some(InferredType::Numeric));
 }
@@ -1340,7 +1340,7 @@ fn test_regex_match_infers_string() {
 fn test_preinc_infers_numeric() {
     let fa = build_fa("my $x = f();\n++$x;\nmy $z;");
     let ty = fa.inferred_type_via_bag("$x", Point::new(2, 0));
-    assert_eq!(ty, Some(InferredType::Numeric));
+    assert_eq!(ty, Some(InferredType::Open(Box::new(InferredType::Numeric))));
 }
 
 #[test]
@@ -1574,8 +1574,8 @@ fn test_return_type_propagation_method_call() {
     let fa = build_fa(src);
     assert_eq!(
         fa.sub_return_type_at_arity("add", None),
-        Some(InferredType::Numeric),
-        "add should return Numeric"
+        Some(InferredType::Open(Box::new(InferredType::Numeric))),
+        "a number, unless an operand no call gave is an object"
     );
     let ty = fa.inferred_type_via_bag("$sum", Point::new(10, 0));
     assert_eq!(

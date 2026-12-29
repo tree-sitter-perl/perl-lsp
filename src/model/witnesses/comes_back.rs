@@ -178,7 +178,7 @@ impl<'a> Facts<'a> {
                             let of = self.name(name);
                             self.facts[of].tells.push(fact);
                         }
-                        Callee::Construct { .. } | Callee::Value(_) | Callee::Held { .. } | Callee::Runs(_) | Callee::Code(_) => self.facts[fact].wants = 0,
+                        Callee::Construct { .. } | Callee::Value(_) | Callee::Held { .. } | Callee::Runs(_) | Callee::Code(_) | Callee::Overload { .. } => self.facts[fact].wants = 0,
                     }
                 }
                 WitnessPayload::Edge(t @ WitnessAttachment::Expression(_)) => {

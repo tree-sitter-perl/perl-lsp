@@ -300,6 +300,10 @@ pub struct SendCall {
     pub demand: crate::model::witnesses::reducers::Handed,
     pub home: SendHome,
     pub cases: Cases,
+    /// What the call gives where the base is no object, or one whose class
+    /// has no such method: an operator's own value (`Callee::Overload`).
+    /// `None` for a method call, where such a base may give anything.
+    pub otherwise: Option<InferredType>,
 }
 
 /// Which systems can fill a call's cases.
@@ -1629,7 +1633,7 @@ fn aux_terms(a: &Aux) -> Vec<&InferredType> {
     let mut ts = vec![&a.base];
     match &a.op {
         AuxOp::Extend { value: Some(v), .. } | AuxOp::When { value: v, .. } => ts.push(v),
-        AuxOp::Send(call) => ts.extend(call.args.iter().chain(call.cases.iter().filter_map(|(_, t)| t.as_ref()))),
+        AuxOp::Send(call) => ts.extend(call.args.iter().chain(call.cases.iter().filter_map(|(_, t)| t.as_ref())).chain(&call.otherwise)),
         AuxOp::Ask(ask) => ts.extend(ask.args.iter().chain(&ask.answer).chain(&ask.otherwise)),
         AuxOp::Member(read) => ts.extend(read.cases.iter().filter_map(|(_, t)| t.as_ref())),
         AuxOp::Blessed(of) => ts.extend(std::iter::once(&of.made.inside).chain(of.cases.iter().filter_map(|(_, t)| t.as_ref()))),
@@ -1645,9 +1649,10 @@ fn aux_terms_mut(a: &mut Aux) -> Vec<&mut InferredType> {
     match &mut a.op {
         AuxOp::Extend { value: Some(v), .. } | AuxOp::When { value: v, .. } => ts.push(v),
         AuxOp::Send(call) => {
-            let SendCall { args, cases, .. } = &mut **call;
+            let SendCall { args, cases, otherwise, .. } = &mut **call;
             ts.extend(args.iter_mut());
             ts.extend(cases.iter_mut().filter_map(|(_, t)| t.as_mut()));
+            ts.extend(otherwise.iter_mut());
         }
         AuxOp::Ask(ask) => {
             let AskCall { args, answer, otherwise, .. } = &mut **ask;
@@ -2048,6 +2053,7 @@ fn rewrite_aux(k: u32, order: &dyn TypeOrder, at: At) -> Option<Aux> {
         AuxOp::Send(call) => {
             call.args.iter_mut().for_each(&mut read);
             call.cases.iter_mut().filter_map(|(_, c)| c.as_mut()).for_each(&mut read);
+            call.otherwise.iter_mut().for_each(&mut read);
         }
         AuxOp::Ask(ask) => {
             ask.args.iter_mut().for_each(&mut read);
@@ -2444,7 +2450,7 @@ fn value_terms<'a>(a: &'a Aux, cases: Option<Vec<&'a InferredType>>, reach: Reac
         AuxOp::Opened { .. } => alike(vec![&a.base]),
         AuxOp::Project(step) if !step.reads_a_part() => alike(vec![&a.base]),
         AuxOp::Project(_) | AuxOp::Reference { .. } => vec![(&a.base, Reach::Parts)],
-        AuxOp::Send(call) => alike(filled(&call.cases)),
+        AuxOp::Send(call) => alike(filled(&call.cases).into_iter().chain(&call.otherwise).collect()),
         AuxOp::Member(read) => std::iter::once((&a.base, Reach::Parts)).chain(alike(filled(&read.cases))).collect(),
         AuxOp::Ask(ask) => alike(ask.answer.iter().collect()),
         AuxOp::When { value, .. } => alike(vec![value]),
@@ -2600,9 +2606,15 @@ impl Dispatched {
     /// and those not answered before.
     pub fn of(&mut self, send: u32, in_hand: &InHand) -> (usize, Receivers) {
         self.catch_up(in_hand);
-        let calls = with_aux(send, |a| matches!(a.op, AuxOp::Send(_))).unwrap_or(false);
+        // A string names a class a method is called on; an operator takes it
+        // as the string it is.
+        let (calls, by_name) = with_aux(send, |a| match &a.op {
+            AuxOp::Send(call) => (true, call.otherwise.is_none()),
+            _ => (false, false),
+        })
+        .unwrap_or_default();
         let mut new = Vec::new();
-        let i = self.read((send, None, calls), &mut new);
+        let i = self.read((send, None, by_name), &mut new);
         self.new_reads(new, in_hand, Vec::new());
         let r = &mut self.reads[i];
         if r.told.holds(&r.all) {
@@ -3454,15 +3466,27 @@ impl SysKey {
                         }
                         AuxOp::Reference { hash } => KTerm::Read(Box::new(base), vec![Step::P(PStep::Reference(*hash))]),
                         AuxOp::Send(call) => {
-                            let base = KTerm::Read(Box::new(base), vec![Step::P(PStep::Invocant)]);
+                            // A string names a class a method is called on;
+                            // an operator takes it as the string it is.
+                            let base = match &call.otherwise {
+                                None => KTerm::Read(Box::new(base), vec![Step::P(PStep::Invocant)]),
+                                Some(_) => base,
+                            };
+                            let otherwise = call.otherwise.as_ref().unwrap_or(&InferredType::Unknown);
                             let mut arms = Vec::new();
                             for (on, ret) in &call.cases {
                                 // A call the engine answers nothing for may
                                 // answer anything: the top, never the bottom.
-                                let then = k.term(ret.as_ref().unwrap_or(&InferredType::Unknown))?;
+                                let then = k.term(ret.as_ref().unwrap_or(otherwise))?;
                                 arms.push(KTerm::When(Box::new(base.clone()), on.guard(), Box::new(then)));
                             }
-                            arms.push(KTerm::When(Box::new(base), Guard::Uncased, Box::new(KTerm::Value(InferredType::Unknown))));
+                            match &call.otherwise {
+                                None => arms.push(KTerm::When(Box::new(base), Guard::Uncased, Box::new(KTerm::Value(InferredType::Unknown)))),
+                                Some(plain) => {
+                                    arms.push(KTerm::When(Box::new(base.clone()), Guard::NoObject, Box::new(k.term(plain)?)));
+                                    arms.push(KTerm::When(Box::new(base), Guard::Open, Box::new(KTerm::Value(InferredType::Unknown))));
+                                }
+                            }
                             KTerm::Join(arms)
                         }
                         // A question nobody answered yet may answer anything.
@@ -4030,6 +4054,7 @@ mod tests {
             demand: crate::model::witnesses::reducers::Handed { demand: None, forwarded: false },
             home: SendHome::Index,
             cases,
+            otherwise: None,
         }))
     }
 

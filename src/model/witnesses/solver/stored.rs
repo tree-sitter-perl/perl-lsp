@@ -50,7 +50,7 @@ pub enum StoredOp {
     /// through the index, which can answer from another file, and a row is
     /// stamped by its own file alone (Residual.lean `closed_needed`). The
     /// reader fills them with its own index.
-    Send { callee: Callee, args: StoredArgs, passes: ArgCount, demand: StoredDemand },
+    Send { callee: Callee, args: StoredArgs, passes: ArgCount, demand: StoredDemand, otherwise: Option<InferredType> },
     /// A frame whose system reads the receiver or an argument: its body
     /// (the equation's `base`), solved once they are bound.
     Frame,
@@ -288,7 +288,13 @@ pub(super) fn equation(k: u32, to_local: &dyn Fn(&InferredType) -> Result<Inferr
         AuxOp::When { holds, value } => StoredOp::When { holds, value: to_local(&value)? },
         AuxOp::Blessed(of) => StoredOp::Blessed(engine::Made { inside: to_local(&of.made.inside)?, ..of.made }),
         AuxOp::Send(call) => match call.home {
-            engine::SendHome::Index => StoredOp::Send { callee: call.callee, args: args(&call.args)?, passes: call.passes, demand: demand_of(call.demand) },
+            engine::SendHome::Index => StoredOp::Send {
+                callee: call.callee,
+                args: args(&call.args)?,
+                passes: call.passes,
+                demand: demand_of(call.demand),
+                otherwise: call.otherwise.as_ref().map(to_local).transpose()?,
+            },
             engine::SendHome::Bag(_) => return Err(Unstorable::Send),
         },
         AuxOp::Ask(ask) => {
@@ -378,7 +384,7 @@ pub fn load(s: &StoredSystem) -> Option<InferredType> {
             StoredOp::When { holds, value } => AuxOp::When { holds: holds.clone(), value: read(value) },
             StoredOp::Blessed(made) => AuxOp::Blessed(Box::new(engine::BlessedAs { made: engine::Made { inside: read(&made.inside), ..made.clone() }, cases: Vec::new() })),
             // A loaded call was met at no site of the reader's.
-            StoredOp::Send { callee, args: a, passes, demand } => AuxOp::Send(Box::new(engine::SendCall {
+            StoredOp::Send { callee, args: a, passes, demand, otherwise } => AuxOp::Send(Box::new(engine::SendCall {
                 site: tree_sitter::Point::new(0, 0),
                 callee: callee.clone(),
                 args: args(a),
@@ -386,6 +392,7 @@ pub fn load(s: &StoredSystem) -> Option<InferredType> {
                 demand: handed(*demand),
                 home: engine::SendHome::Index,
                 cases: Vec::new(),
+                otherwise: otherwise.as_ref().map(read),
             })),
             StoredOp::Ask { question, args: a, arity, demand, on_receiver, otherwise } => AuxOp::Ask(Box::new(AskCall {
                 question: match question {

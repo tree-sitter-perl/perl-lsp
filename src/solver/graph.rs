@@ -276,6 +276,9 @@ pub trait EngineRules: Sync {
     /// Whether a call on the value runs in a class it says, or in none
     /// (`InferredType::dispatches_open`).
     fn says_its_class(&self, v: &super::ty::OpaqueValue) -> bool;
+    /// Whether `v` is an object, not a value that only names a class
+    /// (`Value::is_an_object`).
+    fn is_an_object(&self, v: &super::ty::OpaqueValue) -> bool;
     /// Whether the value stands for one still to come (a pass's value, a
     /// right side nobody has typed): it counts toward no width.
     fn is_placeholder(&self, v: &super::ty::OpaqueValue) -> bool;
@@ -896,6 +899,10 @@ pub enum Guard {
     /// The value, read as a string, may be a text these let through, one rule
     /// with the engine (`Value::may_be_text`).
     Text(super::value::join::Texts),
+    /// The value may be one that is no object: absent, undef, or a string
+    /// that only names a class. An operator on it gives the operator's own
+    /// value.
+    NoObject,
 }
 
 /// Which arm of a value a position is in. A value holds at most one arm of
@@ -3976,6 +3983,15 @@ impl Core {
                 v.arms.iter().any(|a| *a.bare() == on || self.name_under(&on, a))
             }
             Guard::Open => v.open,
+            Guard::NoObject => {
+                v.open
+                    || v.abs != Abs::Proven
+                    || v.arms.iter().any(|a| match &*a.bare() {
+                        Arm::Class(_) => false,
+                        Arm::Atom(x) => !self.opaque.get(&**x).and_then(Option::as_ref).is_some_and(|v| self.cfg.engine.is_an_object(v)),
+                        _ => true,
+                    })
+            }
             Guard::Length(lengths) => {
                 v.open
                     || v.arms.iter().any(|a| match a {

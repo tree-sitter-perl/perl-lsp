@@ -37,6 +37,117 @@ pub const PERL_CORE: &str = "CORE";
 /// The sub `use Module LIST` calls, found up `Module`'s MRO.
 pub const IMPORT_SUB: &str = "import";
 
+/// The key of the overload that runs for any operator a class has none for.
+pub const NOMETHOD: &str = "nomethod";
+
+/// The key of unary minus, which `-` between two operands is not.
+pub const NEGATION: &str = "neg";
+
+/// The key `use overload` files the named operator `name` under, `None` for
+/// a builtin no class can overload.
+pub fn overloaded_builtin(name: &str) -> Option<&'static str> {
+    const KEYS: &[&str] = &["abs", "atan2", "cos", "exp", "int", "log", "sin", "sqrt"];
+    KEYS.iter().copied().find(|k| *k == name)
+}
+
+/// What an operator gives where a class has one of its overloads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OverloadGives {
+    /// What the overload returns.
+    Returned,
+    /// The object, which the overload changed: its return is thrown away.
+    Object,
+    /// The object or what the overload returns, by how the object compares
+    /// with zero.
+    Either,
+    /// The operator's own value, over what the overload makes of the object.
+    Plain,
+}
+
+/// One overload an operator looks for: the method `use overload` declares,
+/// what the operator gives by it, and the methods one of which the class
+/// must have as well (none asked where empty).
+#[derive(Debug, Clone, Copy)]
+pub struct OverloadStep<'a> {
+    key: &'a str,
+    pub gives: OverloadGives,
+    beside: &'static [&'static str],
+}
+
+impl OverloadStep<'_> {
+    pub fn method(&self) -> String {
+        overload_method(self.key)
+    }
+
+    pub fn beside(&self) -> impl Iterator<Item = String> + '_ {
+        self.beside.iter().map(|key| overload_method(key))
+    }
+
+    /// Whether it runs with a number Perl puts beside the one operand of
+    /// `op` (`-$n` as `0 - $n`, `$n++` as `$n + 1`).
+    pub fn passes_number(&self, op: &str) -> bool {
+        matches!(self.key, "+" | "-") && matches!(op, "++" | "--" | "abs" | NEGATION)
+    }
+
+    pub fn is_nomethod(&self) -> bool {
+        self.key == NOMETHOD
+    }
+}
+
+/// The overloads the operator `op` looks for on the operand `asked` of, in
+/// the order Perl tries them (`perldoc overload`, "Magic Autogeneration"):
+/// `-=` runs the left operand's `-=`, else its `-`, and the right operand's
+/// `-` alone.
+pub fn overload_steps(op: &str, asked: crate::model::witnesses::OverloadAsk) -> Vec<OverloadStep<'_>> {
+    use crate::model::witnesses::OverloadAsk;
+    use OverloadGives::{Either, Object, Plain, Returned};
+    const CONVERSIONS: &[&str] = &["bool", "\"\"", "0+"];
+    let step = |key, gives| OverloadStep { key, gives, beside: &[] };
+    let plainly = |keys: &'static [&'static str]| keys.iter().map(move |key| step(*key, Plain));
+    let mut steps = Vec::new();
+    let mut otherwise = Returned;
+    match op {
+        "++" | "--" => {
+            let (assign, plain) = if op == "++" { ("+=", "+") } else { ("-=", "-") };
+            steps.extend([step(op, Object), step(assign, Object), step(plain, Returned)]);
+            otherwise = Object;
+        }
+        NEGATION => steps.extend([step(op, Returned), step("-", Returned)]),
+        "abs" => {
+            steps.push(step(op, Returned));
+            steps.extend([NEGATION, "-"].map(|key| OverloadStep { key, gives: Either, beside: &["<", "<=>"] }));
+        }
+        "!" => {
+            steps.push(step(op, Returned));
+            steps.extend(plainly(CONVERSIONS));
+        }
+        "<" | "<=" | ">" | ">=" | "==" | "!=" => steps.extend([step(op, Returned), step("<=>", Plain)]),
+        "lt" | "le" | "gt" | "ge" | "eq" | "ne" => steps.extend([step(op, Returned), step("cmp", Plain)]),
+        "<=>" => steps.push(step(op, Returned)),
+        _ => {
+            let assigned = op.strip_suffix('=');
+            if assigned.is_none() || asked == OverloadAsk::Left {
+                steps.push(step(op, Returned));
+            }
+            steps.extend(assigned.map(|op| step(op, Returned)));
+            if matches!(op, "." | ".=" | "int") {
+                steps.extend(plainly(CONVERSIONS));
+            }
+        }
+    }
+    if asked != OverloadAsk::BeforeNomethod && op != "int" {
+        steps.push(step(NOMETHOD, otherwise));
+    }
+    steps
+}
+
+/// The method `use overload` declares for the key `op`: Perl keeps an
+/// overload as a method named `(` and the operator, a name no program can
+/// spell in a call.
+fn overload_method(op: &str) -> String {
+    format!("({op}")
+}
+
 /// How a call writes a named argument after its key: Perl's fat comma.
 pub const NAMED_ARG_WRITTEN: &str = " => ";
 
