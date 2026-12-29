@@ -231,16 +231,38 @@ $x;
     assert_eq!(after("around risky => sub { my $orig = shift; eval { $orig->(@_) }; return 1 };").as_deref(), Some("Maybe<A>"));
 }
 
-/// A constructor fills a slot by calling the builder, wrapped.
+/// A slot nobody passes is filled by calling its builder, wrapped.
 #[test]
 fn a_wrapped_builder_fills_the_slot_with_what_its_wrapper_returns() {
     let src = format!(
-        "{STEPS}package Builds; use Moo; has made => (is => 'ro', builder => '_build_made');
+        "{STEPS}package Builds; use Moo; has made => (is => 'lazy');
 sub _build_made {{ return A->new }}
+sub inside {{ my ($self) = @_; return $self->made }}
+around _build_made => sub {{ my ($orig, $self) = @_; return $self->$orig->next_one }};
+package Kid; use Moo; extends 'Builds';
 around _build_made => sub {{ my ($orig, $self) = @_; return $self->$orig->next_one }};
 package main;
 sub calls_made {{ return Builds->new->made }}
+sub calls_kids {{ return Kid->new->made }}
+sub calls_inside {{ return Builds->new->inside }}
 "
     );
-    assert_eq!(returned(&src, ["calls_made"]), ["B"]);
+    assert_eq!(returned(&src, ["calls_made", "calls_kids", "calls_inside"]), ["B", "C", "B"]);
+}
+
+/// So it reads on an object nothing says the making of.
+#[test]
+fn a_wrapped_builder_answers_inside_its_class_too() {
+    let fa = build(
+        "package A; sub new { bless {}, shift } sub next_one { B->new }
+package B; sub new { bless {}, shift }
+package Builds; use Moo; has made => (is => 'lazy');
+sub _build_made { return A->new }
+around _build_made => sub { my ($orig, $self) = @_; return $self->$orig->next_one };
+sub inside { my ($self) = @_; my $made = $self->made;
+$made }
+",
+    );
+    let shown = fa.inferred_type_via_bag("$made", tree_sitter::Point::new(6, 0)).map(|t| fa.render_type(&t));
+    assert_eq!(shown.as_deref(), Some("B|…"));
 }

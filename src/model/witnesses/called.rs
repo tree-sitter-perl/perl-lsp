@@ -21,10 +21,25 @@ impl Called {
         }
     }
 
+    /// `looked_up`, of a call a fact states and a reader in another file may
+    /// ask: with the index withheld, what wraps it is left to that reader.
+    pub(super) fn stated(bag: &WitnessBag, ctx: Option<&BagContext>, named: WitnessAttachment) -> Called {
+        match &named {
+            WitnessAttachment::Member { owner, name, aspect: MemberAspect::Returns, .. } if ctx.is_some_and(|c| c.index.holds_exits()) => {
+                Called(WitnessAttachment::beneath(owner.clone(), name.clone(), 0))
+            }
+            _ => Called::looked_up(bag, ctx, named),
+        }
+    }
+
     /// `declared` itself, whatever wraps it: for a reader of what that one
     /// body gives, never for a call the source makes.
     pub(crate) fn unwrapped(declared: WitnessAttachment) -> Called {
         Called(declared)
+    }
+
+    pub(super) fn into_attachment(self) -> WitnessAttachment {
+        self.0
     }
 
     pub(crate) fn attachment(&self) -> &WitnessAttachment {

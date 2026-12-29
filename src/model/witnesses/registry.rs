@@ -8448,7 +8448,7 @@ impl ReducerRegistry {
                 // accessor returns the child, not where `has` was declared.
                 let redispatched = matches!(
                     target,
-                    WitnessAttachment::Member { aspect: crate::model::witnesses::MemberAspect::Returns, .. }
+                    WitnessAttachment::Member { aspect: MemberAspect::Returns | MemberAspect::Beneath(_), .. }
                 ) && !matches!(
                     q.attachment,
                     WitnessAttachment::Member { aspect: crate::model::witnesses::MemberAspect::Returns, .. }
@@ -8476,7 +8476,7 @@ impl ReducerRegistry {
                     })
                 };
                 let dispatched = match target {
-                    WitnessAttachment::Member { owner: package, aspect: crate::model::witnesses::MemberAspect::Returns, .. }
+                    WitnessAttachment::Member { owner: package, aspect: MemberAspect::Returns | MemberAspect::Beneath(_), .. }
                         if redispatched || unrelated(package) =>
                     {
                         Some(match unrelated(package) {
@@ -8760,7 +8760,7 @@ impl ReducerRegistry {
                     | WitnessPayload::ScalarOf { .. }
                     | WitnessPayload::KeyedArm { .. }
                     | WitnessPayload::ArgWritten { .. }
-                    | WitnessPayload::Starts(_)
+                    | WitnessPayload::Starts { .. }
             )
         });
         let mut opened: Vec<Option<Witness>> = Vec::with_capacity(if gated { raw.len() } else { 0 });
@@ -8836,7 +8836,8 @@ impl ReducerRegistry {
                     }
                 }
                 WitnessPayload::Demanded(d) => open_demanded(d, q.demand()),
-                WitnessPayload::Starts(value) => Some(WitnessPayload::Edge(value.clone())),
+                WitnessPayload::Starts { from, called: false } => Some(WitnessPayload::Edge(from.clone())),
+                WitnessPayload::Starts { from, called: true } => Some(WitnessPayload::Edge(Called::stated(bag, q.context, from.clone()).into_attachment())),
                 WitnessPayload::ScalarOf { of, reads } => read_as_one_value(&WitnessPayload::Edge(of.clone()), *reads),
                 // An arm on which the key is surely undef never reaches the
                 // region its guard decides.

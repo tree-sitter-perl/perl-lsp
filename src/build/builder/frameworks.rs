@@ -231,17 +231,20 @@ impl<'a> Builder<'a> {
 
     /// A `has` getter's return: what its slot holds, read as a stored
     /// place (`ReturnExpr::StoredDefault`), with `default` (its value and
-    /// the default's span) what the slot starts as, beside every write to it.
+    /// the default's span) what the slot starts as, else what the method
+    /// `built` returns, beside every write to it.
     /// `kept`: no accessor stores in the slot.
     fn slot_getter_return(
         &mut self,
         name: &str,
         declared: Span,
         default: Option<(crate::model::witnesses::WitnessAttachment, Span)>,
+        built: Option<String>,
         kept: bool,
     ) -> Option<(crate::model::witnesses::ArgGuard, crate::model::witnesses::ReturnExpr)> {
         use crate::model::witnesses::{ReturnExpr, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
         let class = self.current_package.clone()?;
+        let owner = class.clone();
         let holds = WitnessAttachment::holds_of(class.clone(), crate::model::conventions::PERL_CONVENTIONS.member_spaces.values, name.to_string());
         // The accessor's one-argument calls (`$o->name($x)`) store in its
         // slot: their writes, filed under the callable, are an arm of it.
@@ -253,11 +256,12 @@ impl<'a> Builder<'a> {
                 span: declared,
             });
         }
-        if let Some((value, span)) = default {
+        let starts = default.map(|(from, span)| (from, false, span)).or_else(|| Some((WitnessAttachment::returns_of(owner, built?), true, declared)));
+        if let Some((from, called, span)) = starts {
             self.push_witness(Witness {
                 attachment: holds.clone(),
                 source: WitnessSource::Builder("slot_default".into()),
-                payload: WitnessPayload::Starts(value),
+                payload: WitnessPayload::Starts { from, called },
                 span,
             });
         }
@@ -516,16 +520,13 @@ impl<'a> Builder<'a> {
                         _ => named.clone(),
                     });
                     let class = self.current_package.clone();
-                    let default = default_value.clone().or_else(|| {
-                        Some((crate::model::witnesses::WitnessAttachment::returns_of(class.clone()?, built.clone()?), *sel_span))
-                    });
                     if let (Some(class), true) = (class, fill_options.is_some()) {
                         use crate::model::witnesses::{Fill, FillFrom, FillsOver, Otherwise};
                         let own = || match &ctor_key {
                             None => Some(name.to_string()),
                             Some(spelled) => spelled.as_ref().map(|(key, _)| key.clone()),
                         };
-                        let from = default_value.as_ref().map(|(value, _)| FillFrom::Value(value.clone())).or(built.map(FillFrom::Method));
+                        let from = default_value.as_ref().map(|(value, _)| FillFrom::Value(value.clone())).or(built.clone().map(FillFrom::Method));
                         self.declared_fills.push(super::constructors::DeclaredFill {
                             class,
                             fill: Fill {
@@ -538,7 +539,7 @@ impl<'a> Builder<'a> {
                     }
                     let getter_arm = match return_type.clone() {
                         Some(t) => Some((crate::model::witnesses::ArgGuard::READER, t)),
-                        None => self.slot_getter_return(name, *sel_span, default, kept),
+                        None => self.slot_getter_return(name, *sel_span, default_value.clone(), built, kept),
                     };
                     self.record_framework_accessor_witness(
                         getter_id,
@@ -681,7 +682,7 @@ impl<'a> Builder<'a> {
                         },
                     );
                     accessor_ids.push((name.to_string(), getter_id));
-                    let getter_arm = self.slot_getter_return(name, *sel_span, default_value.clone(), false);
+                    let getter_arm = self.slot_getter_return(name, *sel_span, default_value.clone(), None, false);
                     self.record_framework_accessor_witness(
                         getter_id,
                         name,
