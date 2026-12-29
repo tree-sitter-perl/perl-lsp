@@ -9936,12 +9936,12 @@ impl ReducerRegistry {
         match (callee, recv) {
             // No value reaches the call, so none comes back: the join of its
             // cases over a receiver with no arms (the solver's `Send`).
-            (Callee::Method { lookup: Lookup::Receiver, .. }, Some(InferredType::Never)) => Some(InferredType::Never),
+            (Callee::Method { lookup: Lookup::Receiver, .. } | Callee::Construct { lookup: Lookup::Receiver }, Some(InferredType::Never)) => Some(InferredType::Never),
             // A receiver that may be a value nothing types may run any
             // method of the name: the call answers open beside what its known
             // arms answer, as an untyped arm joins (and the same as a call on
             // a receiver nothing types at all).
-            (Callee::Method { lookup: Lookup::Receiver, .. }, Some(t)) => {
+            (Callee::Method { lookup: Lookup::Receiver, .. } | Callee::Construct { lookup: Lookup::Receiver }, Some(t)) => {
                 t.dispatch_over_arms(class_order(q), |arm| {
                     self.dispatch_invoke(bag, q, state, site, callee, Some(arm.clone()), arg_types.clone(), count, demand)
                 })
