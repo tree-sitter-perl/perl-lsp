@@ -5819,10 +5819,12 @@ impl Core {
                 return self.write_one(vals, &v, hops, vt, replaces, site);
             }
         }
-        for a in &v.arms {
-            if let Arm::Atom(x) = a {
-                if self.lazy.contains(&**x) {
-                    self.lazy_written.entry(site.e).or_default().insert(x.clone());
+        if !v.open {
+            for a in &v.arms {
+                if let Arm::Atom(x) = a {
+                    if self.lazy.contains(&**x) {
+                        self.lazy_written.entry(site.e).or_default().insert(x.clone());
+                    }
                 }
             }
         }
