@@ -131,7 +131,7 @@ fn a_word_before_an_arrow_is_a_sub_its_package_has_or_a_class() {
         assert_eq!(got, class.map(|_| InferredType::Numeric), "{word}->go");
         let point = tree_sitter::Point { row: 2, column: 10 };
         let written = crate::model::file_analysis::WrittenReceiver::name(word, point);
-        let classes: Vec<String> = analysis.written_receiver_classes(Some(&written), Some(&idx)).into_iter().collect();
+        let classes: Vec<String> = analysis.written_receiver_classes(Some(&written), Some(&idx)).anywhere().map(str::to_string).collect();
         assert_eq!(classes, [class.unwrap_or(word)], "{word}->");
     }
 }

@@ -43,8 +43,8 @@ impl EngineRules for NoRules {
     fn read_spelled(&self, _: &str) -> Option<crate::solver::ty::OpaqueValue> {
         None
     }
-    fn object_of(&self, _: &crate::solver::ty::OpaqueValue) -> Option<crate::solver::object::ObjectOf> {
-        None
+    fn objects_of(&self, _: &crate::solver::ty::OpaqueValue) -> Vec<crate::solver::object::ObjectOf> {
+        Vec::new()
     }
     fn says_its_class(&self, _: &crate::solver::ty::OpaqueValue) -> bool {
         false

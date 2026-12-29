@@ -297,7 +297,7 @@ impl<'a> CandidateSet<'a> {
             // An overload set is one class's; a union receiver falls through
             // to the member lane, which offers every arm's definition.
             RefKind::MethodCall { .. } => {
-                Some(analysis.receiver_classes(r, Some(idx), ReceiverPolicy::Navigate).hoped()?.to_string())
+                Some(analysis.class_answering(r, Some(idx), ReceiverPolicy::Navigate)?)
             }
             RefKind::FunctionCall | RefKind::ImportedName => r.resolved_package().map(str::to_string).or_else(|| {
                 analysis.find_definition(self.point, Some(idx)).and_then(|sp| {
@@ -906,10 +906,10 @@ impl<'a> CandidateSet<'a> {
                 // A union receiver dispatches on every arm: each arm's
                 // definition is offered.
                 let mut found: Vec<RefLocation> = Vec::new();
-                for cn in analysis.receiver_classes(r, Some(idx), ReceiverPolicy::Navigate) {
+                for cn in analysis.receiver_classes(r, Some(idx), ReceiverPolicy::Navigate).anywhere() {
                     // FQ `$o->Foo::Bar::m` dispatches the bare `m` on the named
                     // class; a construction calls its class's constructor.
-                    let Some(called) = analysis.called_member(r, &cn, Some(idx)) else { continue };
+                    let Some(called) = analysis.called_member(r, cn, Some(idx)) else { continue };
                     let method: &str = &called;
                     let on_class = |cn: String| -> Vec<RefLocation> {
                         // The invocant resolved (e.g. a plugin-bridged route token
@@ -942,7 +942,7 @@ impl<'a> CandidateSet<'a> {
                         }
                         Vec::new()
                     };
-                    for loc in on_class(cn) {
+                    for loc in on_class(cn.to_string()) {
                         if !found.iter().any(|l| file_key_eq(&l.key, &loc.key) && l.span == loc.span) {
                             found.push(loc);
                         }

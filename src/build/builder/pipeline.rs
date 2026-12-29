@@ -606,6 +606,11 @@ fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) 
         framework_mode_modules: std::collections::HashMap::new(),
         framework_bases: std::collections::HashMap::new(),
         ctor_key_options: std::collections::HashMap::new(),
+        fill_options: std::collections::HashMap::new(),
+        constructor_runners: std::collections::HashMap::new(),
+        modified_methods: std::collections::HashSet::new(),
+        declared_fills: Vec::new(),
+        param_fields: std::collections::HashMap::new(),
         extended_packages: std::collections::HashSet::new(),
         role_packages: std::collections::HashSet::new(),
         topic_group_spans: Vec::new(),
@@ -676,7 +681,7 @@ fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) 
         .filter_map(|m| match FrameworkMode::from_flavor(&m.flavor) {
             Some(mode) => Some((
                 m.module.clone(),
-                FrameworkModeGrant { mode, imports: m.imports.clone(), base: m.base.clone(), inputs: m.inputs.clone(), ctor_key_option: m.ctor_key_option.clone() },
+                FrameworkModeGrant { mode, imports: m.imports.clone(), base: m.base.clone(), inputs: m.inputs.clone(), ctor_key_option: m.ctor_key_option.clone(), fills: m.fills.clone() },
             )),
             None => {
                 log::error!(
@@ -779,6 +784,7 @@ fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) 
     // joins, minted once from the control document and the bound writes.
     b.record_argument_aliases();
     bphase!("assemble_joins", b.assemble_joins());
+    b.state_constructors(&reassigned_vars);
 
     // Export-list member refs: a `@EXPORT` / `@EXPORT_OK` / `%EXPORT_TAGS`
     // member naming a local sub gets a FunctionCall ref back to it. Runs

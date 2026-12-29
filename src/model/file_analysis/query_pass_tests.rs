@@ -32,7 +32,7 @@ fn add_receivers(fa: &FileAnalysis, idx: &ModuleIndex) -> Vec<Vec<String>> {
     fa.refs()
         .iter()
         .filter(|r| matches!(r.kind, RefKind::MethodCall { .. }) && r.target_name == "add")
-        .map(|r| fa.receiver_classes(r, Some(idx), ReceiverPolicy::Navigate).into_iter().collect())
+        .map(|r| fa.receiver_classes(r, Some(idx), ReceiverPolicy::Navigate).anywhere().map(str::to_string).collect())
         .collect()
 }
 
@@ -171,7 +171,7 @@ fn a_cpp_reassignment_chain_types_every_call_at_linear_cost() {
         fa.refs()
             .iter()
             .filter(|r| matches!(r.kind, RefKind::MethodCall { .. }) && r.target_name == "add")
-            .map(|r| fa.receiver_classes(r, None, ReceiverPolicy::Navigate).into_iter().collect())
+            .map(|r| fa.receiver_classes(r, None, ReceiverPolicy::Navigate).anywhere().map(str::to_string).collect())
             .collect()
     };
     let chain = |links| {
@@ -224,7 +224,7 @@ fn a_cpp_chain_past_the_depth_cap_types_every_call_at_linear_cost() {
         fa.refs()
             .iter()
             .filter(|r| matches!(r.kind, RefKind::MethodCall { .. }) && r.target_name == "add")
-            .map(|r| fa.receiver_classes(r, None, ReceiverPolicy::Navigate).into_iter().collect())
+            .map(|r| fa.receiver_classes(r, None, ReceiverPolicy::Navigate).anywhere().map(str::to_string).collect())
             .collect()
     };
     assert_eq!(receivers.len(), links);

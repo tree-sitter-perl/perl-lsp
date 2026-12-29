@@ -505,11 +505,16 @@ impl<'a> Builder<'a> {
                 // calls aren't affected because `framework_modes` won't contain the package.
                 let is_modifier = matches!(name, "around" | "before" | "after");
                 if is_modifier {
-                    if let Some(pkg) = self.current_package.as_ref() {
+                    if let Some(pkg) = self.current_package.clone() {
                         if matches!(
-                            self.framework_modes.get(pkg),
+                            self.framework_modes.get(&pkg),
                             Some(FrameworkMode::Moo | FrameworkMode::Moose)
                         ) {
+                            let args = node.field(Field::Arguments);
+                            if let Some(first) = args.and_then(|args| if crate::cst::is_list_literal(args) { crate::cst::nth_element(args, 0) } else { Some(args) }) {
+                                let named = self.named_first(first);
+                                self.modified_methods.extend(named.into_iter().map(|(name, _)| (pkg.clone(), name.into())));
+                            }
                             self.modifier_invocant_pos = Some(if name == "around" { 1 } else { 0 });
                         }
                     }

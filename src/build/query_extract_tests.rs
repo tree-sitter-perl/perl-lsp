@@ -2738,7 +2738,7 @@ fn every_call_on_a_reassignment_chain_has_its_receiver() {
         .refs()
         .iter()
         .filter(|r| matches!(r.kind, RefKind::MethodCall { .. }) && r.target_name == "add")
-        .map(|r| fa.receiver_classes(r, None, ReceiverPolicy::Navigate).into_iter().collect())
+        .map(|r| fa.receiver_classes(r, None, ReceiverPolicy::Navigate).anywhere().map(str::to_string).collect())
         .collect();
     assert_eq!(receivers.len(), links);
     let lost: Vec<usize> =
@@ -2754,7 +2754,7 @@ fn cpp_receiver_of(fa: &crate::model::file_analysis::FileAnalysis, method: &str)
         .iter()
         .find(|r| matches!(r.kind, RefKind::MethodCall { .. }) && r.target_name == method)
         .unwrap_or_else(|| panic!("no call to {method}"));
-    fa.receiver_classes(r, None, ReceiverPolicy::Navigate).into_iter().collect()
+    fa.receiver_classes(r, None, ReceiverPolicy::Navigate).anywhere().map(str::to_string).collect()
 }
 
 /// A write lands after its value: the right side reads what x held, and the

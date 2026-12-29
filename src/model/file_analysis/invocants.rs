@@ -71,7 +71,7 @@ impl FileAnalysis {
                     // Inheritance-aware resolution first, on each class the
                     // receiver may be; the first arm with a local anchor
                     // answers (the CandidateSet groups the arms cross-file).
-                    for cn in classes.iter() {
+                    for cn in classes.anywhere() {
                         if let Some(MethodResolution::Local { sym_id, .. }) =
                             self.resolve_method_in_ancestors(cn, method, module_index)
                         {
@@ -103,7 +103,7 @@ impl FileAnalysis {
                     // The value walk only, and no name-match fallback: an
                     // unpinned receiver is an honest miss for a field.
                     let field = r.unqualified_target_name(self.names());
-                    return self.receiver_classes(r, module_index, ReceiverPolicy::Navigate).iter().find_map(|cn| {
+                    return self.receiver_classes(r, module_index, ReceiverPolicy::Navigate).anywhere().find_map(|cn| {
                         match self.resolve_field_in_ancestors(cn, field, module_index) {
                             Some(MethodResolution::Local { sym_id, .. }) => Some((sym_id, true)),
                             _ => None,
@@ -167,7 +167,7 @@ impl FileAnalysis {
     pub fn column_classes_of(&self, t: &InferredType, module_index: Option<&dyn CrossFileLookup>) -> Vec<String> {
         let table = self.classes_in_reach(module_index);
         let mut classes: Vec<String> = Vec::new();
-        for arm in t.receiver_arms() {
+        for arm in t.each_object() {
             let class = self.contained_in(arm, module_index).as_ref().unwrap_or(arm).dispatch_class(&table);
             classes.extend(class.filter(|c| !classes.contains(c)));
         }
@@ -192,7 +192,7 @@ impl FileAnalysis {
             let slot = [WriteKey::Hash(container.holds.clone())];
             let reads = crate::model::witnesses::Reads::Under(&slot);
             let Some(t) = self.invocant_type_sourced(r, module_index, &mut ReceiverSource::Stated, reads) else { continue };
-            for arm in t.receiver_arms() {
+            for arm in t.each_object() {
                 let keyed = arm.class_name().is_some_and(|class| on.iter().any(|c| self.class_isa(class, c, module_index)));
                 let class = keyed.then(|| self.contained_in(arm, module_index)).flatten().and_then(|held| held.dispatch_class(&table));
                 classes.extend(class.filter(|c| !classes.contains(c)));
@@ -308,6 +308,39 @@ impl FileAnalysis {
         match (policy, source) {
             (ReceiverPolicy::Stated, ReceiverSource::EnclosingClass) => ReceiverClasses::default(),
             _ => classes,
+        }
+    }
+
+    /// The classes of its receiver a member access may run in: of each value
+    /// the receiver may be, those that have the member, and all of its
+    /// classes where none does. An object that is several classes at once
+    /// runs a method of the one that has it, which says nothing of the rest.
+    pub fn classes_answering<'c>(&self, r: &Ref, classes: &'c ReceiverClasses, module_index: Option<&dyn CrossFileLookup>) -> Vec<&'c str> {
+        let want = MemberKind::of_ref(&r.kind).unwrap_or(MemberKind::CALLABLE);
+        let has = |class: &&String| self.resolve_member_key_in_ancestors(class, r.member_key(self.names()), module_index, want).is_some();
+        let mut out: Vec<&str> = Vec::new();
+        for value in classes.each_value() {
+            let having: Vec<&String> = match value {
+                [_] => Vec::new(),
+                several => several.iter().filter(has).collect(),
+            };
+            let of = if having.is_empty() { value.iter().collect() } else { having };
+            for class in of {
+                if !out.contains(&class.as_str()) {
+                    out.push(class);
+                }
+            }
+        }
+        out
+    }
+
+    /// The one class a member access may run in ([`Self::classes_answering`]),
+    /// where it is one.
+    pub fn class_answering(&self, r: &Ref, module_index: Option<&dyn CrossFileLookup>, policy: ReceiverPolicy) -> Option<String> {
+        let classes = self.receiver_classes(r, module_index, policy);
+        match self.classes_answering(r, &classes, module_index).as_slice() {
+            [class] => Some(class.to_string()),
+            _ => None,
         }
     }
 

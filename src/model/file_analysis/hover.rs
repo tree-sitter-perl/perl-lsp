@@ -226,7 +226,7 @@ impl FileAnalysis {
                             // construction asks each for its constructor.
                             let sections: Vec<String> = self
                                 .receiver_classes(mr, module_index, ReceiverPolicy::Edge)
-                                .iter()
+                                .anywhere()
                                 .filter_map(|cn| {
                                     let mname = self.called_member(mr, cn, module_index)?;
                                     self.method_hover_on(cn, &mname, Some(&r.target_name), source, module_index)
@@ -266,7 +266,7 @@ impl FileAnalysis {
                     // construction asks each for its constructor.
                     let sections: Vec<String> = self
                         .receiver_classes(r, module_index, ReceiverPolicy::Edge)
-                        .iter()
+                        .anywhere()
                         .filter_map(|cn| {
                             let method = self.called_member(r, cn, module_index)?;
                             self.method_hover_on(cn, &method, None, source, module_index)
@@ -289,7 +289,7 @@ impl FileAnalysis {
                         }
                     };
                     let sections: Vec<String> =
-                        self.receiver_classes(r, module_index, ReceiverPolicy::Edge).iter().filter_map(on).collect();
+                        self.receiver_classes(r, module_index, ReceiverPolicy::Edge).anywhere().filter_map(on).collect();
                     return (!sections.is_empty()).then(|| sections.join("\n\n---\n\n"));
                 }
                 // A package name has no hover of its own here: the presenter

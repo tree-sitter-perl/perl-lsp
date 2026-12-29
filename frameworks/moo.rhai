@@ -112,15 +112,22 @@ fn constructor_inputs() {
     ]
 }
 
+// What `new` leaves in an attribute's slot when a call does not give it, and
+// the options under which the slot may not hold what the call gave.
+fn has_fills() {
+    #{ "default": "default", builder: "builder", builder_prefix: "_build_", built: "lazy",
+       unkept: ["coerce", "writer", "accessor", "clearer", "lazy_build"] }
+}
+
 fn framework_mode_makers() {
     [
-        #{ "module": "Moo", flavor: "Moo", imports: moo_keywords(), base: "Moo::Object", inputs: constructor_inputs(), ctor_key_option: "init_arg" },
+        #{ "module": "Moo", flavor: "Moo", imports: moo_keywords(), base: "Moo::Object", inputs: constructor_inputs(), ctor_key_option: "init_arg", fills: has_fills() },
         // `requires` is role-only sugar; a plain class never calls it.
-        #{ "module": "Moo::Role", flavor: "Moo", imports: moo_keywords() + ["requires"], ctor_key_option: "init_arg" },
+        #{ "module": "Moo::Role", flavor: "Moo", imports: moo_keywords() + ["requires"], ctor_key_option: "init_arg", fills: has_fills() },
         // Dancer2::Plugin re-exports Moo's `has`/`with`/... into the consuming
         // plugin package, so `has my_setting => (...)` there wants the same
         // accessor synthesis.
-        #{ "module": "Dancer2::Plugin", flavor: "Moo", imports: moo_keywords(), ctor_key_option: "init_arg" },
+        #{ "module": "Dancer2::Plugin", flavor: "Moo", imports: moo_keywords(), ctor_key_option: "init_arg", fills: has_fills() },
         // Role::Tiny / Role::Tiny::With behave like Moo::Role for our
         // purposes: they export `with` (and `requires`, via the role sugar)
         // into the consuming package.
@@ -129,12 +136,12 @@ fn framework_mode_makers() {
         // MooX::Options' `option` is a `has` with extra option-parsing keys;
         // it routes through the shared `has` path at the call site, gated on
         // the `option` keyword being in this import surface.
-        #{ "module": "MooX::Options", flavor: "Moo", imports: moo_keywords() + ["option"], ctor_key_option: "init_arg" },
-        #{ "module": "Moose", flavor: "Moose", imports: moose_keywords(), base: "Moose::Object", inputs: constructor_inputs(), ctor_key_option: "init_arg" },
-        #{ "module": "Moose::Role", flavor: "Moose", imports: moose_keywords() + ["requires"], ctor_key_option: "init_arg" },
+        #{ "module": "MooX::Options", flavor: "Moo", imports: moo_keywords() + ["option"], ctor_key_option: "init_arg", fills: has_fills() },
+        #{ "module": "Moose", flavor: "Moose", imports: moose_keywords(), base: "Moose::Object", inputs: constructor_inputs(), ctor_key_option: "init_arg", fills: has_fills() },
+        #{ "module": "Moose::Role", flavor: "Moose", imports: moose_keywords() + ["requires"], ctor_key_option: "init_arg", fills: has_fills() },
         // Mouse mimics Moose's keyword and `has` surface.
-        #{ "module": "Mouse", flavor: "Moose", imports: moose_keywords(), base: "Mouse::Object", inputs: constructor_inputs(), ctor_key_option: "init_arg" },
-        #{ "module": "Mouse::Role", flavor: "Moose", imports: moose_keywords() + ["requires"], ctor_key_option: "init_arg" },
+        #{ "module": "Mouse", flavor: "Moose", imports: moose_keywords(), base: "Mouse::Object", inputs: constructor_inputs(), ctor_key_option: "init_arg", fills: has_fills() },
+        #{ "module": "Mouse::Role", flavor: "Moose", imports: moose_keywords() + ["requires"], ctor_key_option: "init_arg", fills: has_fills() },
     ]
 }
 
