@@ -854,3 +854,21 @@ fn a_dereference_types_the_right_sides_an_open_slot_holds() {
 "#;
     reads_from_either_end(src, "$self->{line}", Some(InferredType::Open(Box::new(InferredType::ArrayRef))));
 }
+
+/// A recursion that passes its own calls a different number of arguments
+/// answers them all, the last one asked too. From Math::BigFloat's `bpow`.
+#[test]
+fn a_recursion_that_counts_its_arguments_in_two_ways_answers_every_call() {
+    let src = r#"package P;
+sub bpow {
+    if (0) {
+        $x = P->new;
+        if (0) {
+            $x = $x->bpow(1)->bpow($r)->bpow;
+        }
+    }
+    $x
+}
+"#;
+    reads_from_either_end(src, "$x->bpow(1)->bpow($r)->bpow", Some(InferredType::Open(Box::new(an("P")))));
+}
