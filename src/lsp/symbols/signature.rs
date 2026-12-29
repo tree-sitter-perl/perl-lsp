@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::cst::{Kind, NodeExt};
+use crate::index::builtins_pod::BuiltinForm;
 use crate::model::file_analysis::{parameter_filled, Passed, SignatureInfo};
 
 // ---- Signature help ----
@@ -702,6 +703,60 @@ pub fn signature_help(
     native_signature_help(analysis, &call_ctx, point, module_index, Some(call_ctx.active_param))
 }
 
+/// The ways to call the builtin a call names, as perlfunc writes them, the
+/// one it is written as active.
+fn builtin_signature_help(call: &cursor_context::CallContext, argument: Option<usize>) -> Option<SignatureHelp> {
+    if call.is_method {
+        return None;
+    }
+    let name = crate::model::conventions::core_function(&call.name);
+    let usage = crate::index::builtins_pod::builtin_usage(name)?;
+    // Where the argument falls in `form`: one with no comma after its first
+    // is counted from there only by a call written that way.
+    let place = |form: &BuiltinForm, argument: usize| match (form.leads, call.lead.is_some()) {
+        (true, false) if argument > 0 => argument + 1,
+        (false, true) => argument.saturating_sub(1),
+        _ => argument,
+    };
+    let filled = |form: &BuiltinForm| argument.map(|a| parameter_filled(&form.params, &Passed::Place(place(form, a))));
+    let block = |form: &BuiltinForm| form.leads && form.params[0].name == "BLOCK";
+    // As written, then with room for the argument.
+    let fit = |form: &BuiltinForm| {
+        let written = form.leads == call.lead.is_some();
+        let blocks = block(form) == (call.lead == Some(cursor_context::LeadKind::Block));
+        (written, blocks, filled(form).is_none_or(|p| p.is_some()))
+    };
+    let best = usage.forms.iter().map(fit).max()?;
+    let active = usage.forms.iter().position(|f| fit(f) == best)?;
+
+    let signatures: Vec<SignatureInformation> = usage
+        .forms
+        .iter()
+        .map(|form| {
+            let names: Vec<&str> = form.params.iter().map(|p| p.name.as_str()).collect();
+            let label = match names.split_first() {
+                Some((lead, rest)) if form.leads => format!("{name}({lead} {})", rest.join(", ")),
+                _ => format!("{name}({})", names.join(", ")),
+            };
+            let over = argument.filter(|_| filled(form) == Some(None) && !names.is_empty());
+            let too_many = over.map(|a| format!("This is argument {}, and `{name}` takes only {}.\n\n", place(form, a) + 1, names.len()));
+            SignatureInformation {
+                label,
+                documentation: Some(Documentation::String(too_many.unwrap_or_default() + usage.summary)),
+                parameters: Some(
+                    names
+                        .iter()
+                        .map(|n| ParameterInformation { label: ParameterLabel::Simple(n.to_string()), documentation: None })
+                        .collect(),
+                ),
+                active_parameter: Some(filled(form).flatten().unwrap_or(names.len()) as u32),
+            }
+        })
+        .collect();
+    let active_parameter = signatures[active].active_parameter;
+    Some(SignatureHelp { signatures, active_signature: Some(active as u32), active_parameter })
+}
+
 /// What to say of an argument passed by place that no parameter names. Only
 /// what the sub names is known: one that names none reads its arguments
 /// some other way, and one that names some may still read the rest.
@@ -713,9 +768,9 @@ fn one_too_many(sig: &SignatureInfo, passed: &Passed<'_>) -> Option<String> {
 }
 
 /// The signatures of the sub(s) a call may dispatch to (local and
-/// cross-file), with `argument` — the index of the argument the cursor is
-/// in — lighting its parameter. `None` lights none: the cursor is naming
-/// the call, not filling it.
+/// cross-file), or else of the builtin it names, with `argument` — the
+/// index of the argument the cursor is in — lighting its parameter. `None`
+/// lights none: the cursor is naming the call, not filling it.
 fn native_signature_help(
     analysis: &FileAnalysis,
     call_ctx: &cursor_context::CallContext,
@@ -789,5 +844,5 @@ fn native_signature_help(
         });
     }
 
-    None
+    builtin_signature_help(call_ctx, argument)
 }

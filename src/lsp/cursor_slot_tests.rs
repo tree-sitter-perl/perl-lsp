@@ -31,6 +31,7 @@ Foo->bar(1);
         active_param: 0,
         at_key_position: false,
         used_keys: Default::default(),
+        lead: None,
         first_arg_string: None,
         name_start: None,
         site: Default::default(),

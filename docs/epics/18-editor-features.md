@@ -25,7 +25,7 @@ serve every language once the language states its own spellings.
 | Fix: import this class | no | no | yes | yes | A |
 | Import on completing a function | yes | no | yes | yes | A |
 | Signature help for methods, constructors, functions | yes | no | yes | yes | B |
-| … for built-ins | no | no | yes | yes | B |
+| … for built-ins | yes | no | yes | yes | B |
 | … for calls without parentheses | yes | n/a | n/a | Perl only | B |
 | Say when there are too many arguments | yes | no | – | yes | B |
 | Complete a method to override | no | no | yes | yes | C |
@@ -106,7 +106,7 @@ in the same file gets no edit.
 ### Phase B — signature help everywhere
 
 ```perl
-substr($text, |)          # nothing today
+substr($text, |)          # answers
 shop_total 1, |           # answers
 shop_total(1, 2, 3|)      # says shop_total takes one
 ```

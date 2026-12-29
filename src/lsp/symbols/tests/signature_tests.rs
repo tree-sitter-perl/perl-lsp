@@ -25,7 +25,7 @@ fn shown(line: &str) -> Option<(String, Option<String>)> {
     };
     let doc = crate::index::document::Document::new(text.clone(), None).unwrap();
     let help = signature_help_for_test(&doc.analysis, &doc.tree, &text, pos, &ModuleIndex::new_for_test())?;
-    let sig = &help.signatures[0];
+    let sig = &help.signatures[help.active_signature.unwrap() as usize];
     let params = sig.parameters.as_ref().unwrap();
     let named = params.iter().enumerate().map(|(i, p)| {
         let ParameterLabel::Simple(label) = &p.label else { panic!("a plain label") };
@@ -36,7 +36,14 @@ fn shown(line: &str) -> Option<(String, Option<String>)> {
         Documentation::String(s) => s.clone(),
         Documentation::MarkupContent(m) => m.value.clone(),
     });
-    Some((format!("{}({})", sig.label.split('(').next().unwrap(), named.collect::<Vec<_>>().join(", ")), said))
+    let mut named: Vec<String> = named.collect();
+    // `print(FILEHANDLE LIST)`: no comma after the first.
+    let led = sig.label.split_once('(').unwrap().1.split_once(' ').is_some_and(|(first, _)| first.chars().all(char::is_alphabetic));
+    if led {
+        let first = named.remove(0);
+        named[0] = format!("{first} {}", named[0]);
+    }
+    Some((format!("{}({})", sig.label.split('(').next().unwrap(), named.join(", ")), said))
 }
 
 fn lit(line: &str) -> String {
@@ -72,6 +79,7 @@ fn a_word_that_takes_nothing_leaves_the_cursor_to_the_call_around_it() {
     assert_eq!(lit("greet(limit ^);"), "greet([$name])");
     assert_eq!(lit("greet(Cart ^);"), "greet([$name])");
     assert_eq!(lit("limit ^;"), "nothing");
+    assert_eq!(lit("greet(time ^);"), "greet([$name])");
 }
 
 /// A method called as a function is passed its receiver like any other
@@ -104,4 +112,58 @@ fn one_argument_too_many_is_said() {
     );
     assert_eq!(said("shop_total(1, 2^);"), ("shop_total($price, [$count])".into(), None));
     assert_eq!(said("ready(1, 2^);"), ("ready()".into(), None));
+}
+
+/// A builtin shows the form of it the call is written in.
+#[test]
+fn a_builtin_shows_what_it_takes() {
+    assert_eq!(lit("substr $x, ^;"), "substr(EXPR, [OFFSET], LENGTH, REPLACEMENT)");
+    assert_eq!(lit("substr($x, 1, ^)"), "substr(EXPR, OFFSET, [LENGTH], REPLACEMENT)");
+    assert_eq!(lit("splice(^"), "splice([ARRAY], OFFSET, LENGTH, LIST)");
+    assert_eq!(lit("push ^;"), "push([ARRAY], LIST)");
+    assert_eq!(lit("push @a, 1, 2, ^;"), "push(ARRAY, [LIST])");
+    assert_eq!(lit("lc ^;"), "lc([EXPR])");
+    assert_eq!(lit("lc($x^);"), "lc([EXPR])");
+    assert_eq!(lit("greet(lc($x^));"), "lc([EXPR])");
+    assert_eq!(lit("greet(lc($x)^);"), "greet([$name])");
+    assert_eq!(lit("pus^h @a, 1;"), "push(ARRAY, LIST)");
+    assert_eq!(lit("CORE::push(@a, ^);"), "push(ARRAY, [LIST])");
+}
+
+/// A handle or a block is the first argument with no comma after it, and
+/// picks the form that starts with one.
+#[test]
+fn a_builtin_led_by_a_handle_or_a_block_shows_that_form() {
+    assert_eq!(lit("print ^;"), "print([LIST])");
+    assert_eq!(lit("print STDERR ^;"), "print(FILEHANDLE [LIST])");
+    assert_eq!(lit("print {$x} 'a', ^;"), "print(FILEHANDLE [LIST])");
+    assert_eq!(lit("printf STDERR '%d', ^;"), "printf(FILEHANDLE FORMAT, [LIST])");
+    assert_eq!(lit("printf '%d', ^;"), "printf(FORMAT, [LIST])");
+    assert_eq!(lit("close STDERR ^;"), "close([FILEHANDLE])");
+    assert_eq!(lit("map { $_ } 1, ^;"), "map(BLOCK [LIST])");
+    assert_eq!(lit("map $_, 1, ^;"), "map(EXPR, [LIST])");
+    assert_eq!(lit("sort { $a <=> $b } 1, ^;"), "sort(BLOCK [LIST])");
+    assert_eq!(lit("sort by_name 1, ^;"), "sort(SUBNAME [LIST])");
+    assert_eq!(lit("greet(map { ^ } 1);"), "greet([$name])");
+}
+
+/// The form with room for the argument is the one shown; where none has,
+/// that is said.
+#[test]
+fn a_builtin_shows_the_form_with_room_for_the_argument() {
+    assert_eq!(lit("select(^);"), "select([FILEHANDLE])");
+    assert_eq!(lit("select($x, ^);"), "select(RBITS, [WBITS], EBITS, TIMEOUT)");
+    assert_eq!(
+        shown("atan2(1, 2, 3^);").unwrap(),
+        (
+            "atan2(Y, X)".into(),
+            Some("This is argument 3, and `atan2` takes only 2.\n\narctangent of Y/X in the range -PI to PI".into()),
+        ),
+    );
+}
+
+/// A block handed to a sub is its first argument (`&` is `$_[0]`).
+#[test]
+fn a_block_is_the_first_argument_of_the_sub_it_is_handed_to() {
+    assert_eq!(lit("shop_total { 1 } ^ 2;"), "shop_total($price, [$count])");
 }

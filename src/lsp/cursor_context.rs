@@ -67,7 +67,9 @@ pub struct CallContext {
     pub is_method: bool,
     /// What a method call is made on.
     pub receiver: Option<WrittenReceiver>,
-    /// Zero-based index of the active parameter (comma count before cursor).
+    /// Zero-based index of the active parameter: the arguments before the
+    /// cursor, by the commas and a first one written without
+    /// ([`CallContext::lead`]).
     pub active_param: usize,
     /// Whether the cursor is at a key position in key => value pairs
     /// (even separator count = key, odd = value).
@@ -82,6 +84,8 @@ pub struct CallContext {
     /// Where the callee's name token starts, when the tree states one:
     /// what names the call's ref (`FileAnalysis::callee_at`).
     pub name_start: Option<Point>,
+    /// How the first argument is written, when no comma comes after it.
+    pub lead: Option<LeadKind>,
     /// Where the cursor sits among the call's written arguments.
     pub site: ArgSite,
 }
@@ -848,14 +852,16 @@ fn detect_from_error_node(
 /// Find the enclosing function/method call at the cursor, if any.
 /// Returns a CallContext with everything pre-computed from the tree.
 pub fn find_call_context(tree: &Tree, source: &[u8], point: Point) -> Option<CallContext> {
-    call_context(find_call_at_cursor(tree, source, point)?, source, point)
+    Some(call_context(find_call_at_cursor(tree, source, point)?, source, point))
 }
 
 /// The call whose callee's name the cursor is on (`fo|o(1)`, `foo|(1)`,
 /// `$o->me|th`), innermost first. Its argument facts describe the call as
 /// written; the cursor is in none of its arguments.
 pub fn find_named_call(tree: &Tree, source: &[u8], point: Point) -> Option<CallContext> {
-    call_context(find_call_at_cursor_from(tree, source, point, &Cursor { at: point, written: None }, CallPart::Name)?, source, point)
+    let cursor = Cursor { at: point, written: None };
+    let call = find_call_at_cursor_from(tree, source, point, &cursor, CallPart::Name)?;
+    Some(call_context(call, source, point))
 }
 
 /// The cursor, and the last token written before it: spaces and comments
@@ -905,9 +911,14 @@ fn written_before(tree: &Tree, source: &[u8], at: Point) -> Option<Written> {
         return Some(Written {
             last: Point::new(end.row, end.column.saturating_sub(1)),
             end,
-            separator: !token.is_named() && matches!(&source[token.byte_range()], b"," | b"=>"),
+            separator: is_separator(token, source),
         });
     }
+}
+
+/// `,` or `=>`, which is one.
+fn is_separator(token: Node, source: &[u8]) -> bool {
+    !token.is_named() && matches!(&source[token.byte_range()], b"," | b"=>")
 }
 
 /// The call a lone word before the cursor may be, its arguments still to
@@ -916,7 +927,7 @@ fn written_before(tree: &Tree, source: &[u8], at: Point) -> Option<Written> {
 pub fn find_bare_call(tree: &Tree, source: &[u8], point: Point) -> Option<CallContext> {
     let cursor = Cursor::new(tree, source, point);
     let last = cursor.written?.last;
-    let word = tree.root_node().descendant_for_point_range(last, last)?;
+    let word = tree.root_node().named_descendant_for_point_range(last, last)?;
     let holder = outward(word).nth(1)?;
     let lone = match word.kind_of() {
         Kind::Bareword => holder.field(Field::Name) != Some(word),
@@ -926,23 +937,90 @@ pub fn find_bare_call(tree: &Tree, source: &[u8], point: Point) -> Option<CallCo
     if !lone || !cursor.goes_on_from(word.end_position()) {
         return None;
     }
-    let name = word.utf8_text(source).ok()?.to_string();
-    call_context((name, false, None, None, Some(word.start_position())), source, point)
+    let name = word.utf8_text(source).ok()?;
+    Some(call_context(CallParts::function(name, None, Some(word.start_position())), source, point))
 }
 
-/// A call as found in the tree: its callee's name, whether it is a method
-/// call, what it is made on, its arguments, and where the name starts.
-type CallParts<'a> = (String, bool, Option<WrittenReceiver>, Option<Node<'a>>, Option<Point>);
+/// A call as found in the tree.
+struct CallParts<'a> {
+    /// The callee's name.
+    name: String,
+    /// Whether it is a method call.
+    is_method: bool,
+    /// What a method call is made on.
+    receiver: Option<WrittenReceiver>,
+    /// The argument that stands ahead of the list.
+    lead: Option<Lead<'a>>,
+    /// The argument list.
+    args: Option<Node<'a>>,
+    /// Where the callee's name token starts, when the tree states one.
+    name_start: Option<Point>,
+}
 
-fn call_context<'a>(
-    (name, is_method, receiver, args_node, name_start): CallParts<'a>,
-    source: &'a [u8],
-    point: Point,
-) -> Option<CallContext> {
+impl<'a> CallParts<'a> {
+    fn function(name: impl Into<String>, args: Option<Node<'a>>, name_start: Option<Point>) -> Self {
+        CallParts { name: name.into(), is_method: false, receiver: None, lead: None, args, name_start }
+    }
 
-    let active_param = match args_node {
-        Some(args) => active_slot_in_node(args, point),
-        None => 0,
+    fn method(name: &str, receiver: Option<WrittenReceiver>, args: Option<Node<'a>>, name_start: Option<Point>) -> Self {
+        CallParts { is_method: true, receiver, ..CallParts::function(name, args, name_start) }
+    }
+}
+
+/// A call's first argument, where the tree holds it apart from the list:
+/// the block or handle written with no comma after it (`first { … } @a`,
+/// `print {$fh} "x"`, `sort by_name @a`), or `map EXPR, LIST`'s expression.
+#[derive(Debug, Clone, Copy)]
+struct Lead<'a> {
+    node: Node<'a>,
+    /// The comma after it, where one is written.
+    comma: Option<Node<'a>>,
+}
+
+impl<'a> Lead<'a> {
+    /// The one `call` is written with, `None` where its first argument is in
+    /// its list.
+    fn of(call: Node<'a>, source: &[u8]) -> Option<Lead<'a>> {
+        match call.kind_of() {
+            Kind::MapGrepExpression | Kind::SortExpression => {
+                let node = call.field(Field::Callback)?;
+                let after = (0..call.child_count()).filter_map(|i| call.child(i)).find(|c| c.start_byte() >= node.end_byte());
+                let comma = after.filter(|c| is_separator(*c, source));
+                Some(Lead { node, comma })
+            }
+            _ => {
+                let held = call.elements().find(|c| c.is(Kind::IndirectObject));
+                // `print STDERR |`: a handle with nothing after it yet.
+                let alone = || call.field(Field::Arguments).filter(|a| a.is(Kind::Filehandle));
+                held.or_else(alone).map(|node| Lead { node, comma: None })
+            }
+        }
+    }
+
+    fn written(&self) -> Option<LeadKind> {
+        let block = self.node.is(Kind::Block) || self.node.elements().next().is_some_and(|n| n.is(Kind::Block));
+        self.comma.is_none().then_some(if block { LeadKind::Block } else { LeadKind::Word })
+    }
+
+    /// Whether the cursor has gone past it, to the arguments after it.
+    fn passed(&self, cursor: Point) -> bool {
+        self.comma.unwrap_or(self.node).end_position() <= cursor
+    }
+}
+
+/// How a first argument with no comma after it is written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeadKind {
+    Block,
+    Word,
+}
+fn call_context(call: CallParts, source: &[u8], point: Point) -> CallContext {
+    let CallParts { name, is_method, receiver, lead, args: args_node, name_start } = call;
+    let in_list = args_node.map_or(0, |args| active_slot_in_node(args, point));
+    let active_param = match lead {
+        Some(lead) if lead.passed(point) => in_list + 1,
+        Some(_) => 0,
+        None => in_list,
     };
 
     let at_key_position = match args_node {
@@ -955,14 +1033,13 @@ fn call_context<'a>(
         None => HashSet::new(),
     };
 
-    let first_arg_string = args_node.and_then(|args| first_arg_as_string(args, source));
+    let first_arg_string = args_node.filter(|_| lead.is_none()).and_then(|args| first_arg_as_string(args, source));
 
-    let site = match args_node {
-        Some(args) => arg_site(&crate::cst::list_elements_or_self(args), source, point),
-        None => ArgSite::default(),
-    };
+    let listed = args_node.map(crate::cst::list_elements_or_self).unwrap_or_default();
+    let written: Vec<Node> = lead.map(|l| l.node).into_iter().chain(listed).collect();
+    let site = arg_site(&written, source, point);
 
-    Some(CallContext {
+    CallContext {
         name,
         is_method,
         receiver,
@@ -971,8 +1048,9 @@ fn call_context<'a>(
         used_keys,
         first_arg_string,
         name_start,
+        lead: lead.and_then(|l| l.written()),
         site,
-    })
+    }
 }
 
 /// If the first argument of a call is a string literal or bareword, return
@@ -1038,10 +1116,10 @@ pub enum CallPart {
 }
 
 impl CallPart {
-    fn holds(self, call: Node, callee: Node, cursor: &Cursor) -> bool {
+    fn holds(self, call: Node, callee: Node, cursor: &Cursor, source: &[u8]) -> bool {
         match self {
             CallPart::Name => callee.start_position() <= cursor.at && cursor.at <= callee.end_position(),
-            CallPart::Arguments => in_arguments(call, callee, cursor),
+            CallPart::Arguments => in_arguments(call, callee, cursor, source),
         }
     }
 }
@@ -1055,8 +1133,10 @@ impl CallPart {
 /// on to an enclosing call (`f($o->|m(1))` and `f(m(1)|, 2)` are `f`'s
 /// argument). The callee is the last thing written before the arguments in
 /// every call shape, and the closer the last thing after them, which is
-/// why one pair of boundaries serves them all.
-fn in_arguments(call: Node, callee: Node, cursor: &Cursor) -> bool {
+/// why one pair of boundaries serves them all. A block or handle ahead of
+/// the arguments is before them too: in a block the cursor writes statements.
+fn in_arguments(call: Node, callee: Node, cursor: &Cursor, source: &[u8]) -> bool {
+    let lead = Lead::of(call, source).filter(|l| l.comma.is_none());
     // The closer is the call's last child when that is a token past the
     // callee: every other call shape ends in a named node (its arguments).
     // A zero-width closer is one the parser recovered, not one written.
@@ -1065,7 +1145,7 @@ fn in_arguments(call: Node, callee: Node, cursor: &Cursor) -> bool {
         .checked_sub(1)
         .and_then(|last| call.child(last))
         .filter(|c| !c.is_named() && *c != callee && c.start_byte() < c.end_byte());
-    if cursor.at <= callee.end_position() {
+    if cursor.at <= lead.map_or(callee, |l| l.node).end_position() {
         return false;
     }
     match closer {
@@ -1086,24 +1166,34 @@ fn find_call_at_cursor_from<'a>(
     for node in outward(node).take(30) {
         match node.kind_of() {
             Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression
-                if node.field(Field::Function).is_some_and(|f| part.holds(node, f, cursor)) =>
+                if node.field(Field::Function).is_some_and(|f| part.holds(node, f, cursor, source)) =>
             {
                 let fname = node.field(Field::Function)?;
                 let name = fname.utf8_text(source).ok()?;
-                let args = node.field(Field::Arguments);
-                return Some((name.to_string(), false, None, args, Some(fname.start_position())));
+                let lead = Lead::of(node, source);
+                let args = node.field(Field::Arguments).filter(|a| lead.is_none_or(|l| l.node != *a));
+                return Some(CallParts { lead, ..CallParts::function(name, args, Some(fname.start_position())) });
+            }
+            // A builtin the grammar knows by its word (`lc $x`, `map { … } @a`).
+            Kind::Func1opCallExpression | Kind::MapGrepExpression | Kind::SortExpression
+                if node.child(0).is_some_and(|w| part.holds(node, w, cursor, source)) =>
+            {
+                let word = node.child(0)?;
+                let args = node.field(Field::List).or_else(|| crate::cst::argument_list(node));
+                let call = CallParts::function(word.utf8_text(source).ok()?, args, Some(word.start_position()));
+                return Some(CallParts { lead: Lead::of(node, source), ..call });
             }
             // `$f->(…)`: the operand holds the callable.
             Kind::CoderefCallExpression
-                if crate::cst::NodeExt::elements(&node).next().is_some_and(|o| part.holds(node, o, cursor)) =>
+                if crate::cst::NodeExt::elements(&node).next().is_some_and(|o| part.holds(node, o, cursor, source)) =>
             {
                 let operand = crate::cst::NodeExt::elements(&node).next()?;
                 let name = operand.utf8_text(source).ok()?;
                 let args = node.field(Field::Arguments);
-                return Some((name.to_string(), false, None, args, Some(operand.start_position())));
+                return Some(CallParts::function(name, args, Some(operand.start_position())));
             }
             Kind::MethodCallExpression
-                if node.field(Field::Method).is_some_and(|m| part.holds(node, m, cursor)) =>
+                if node.field(Field::Method).is_some_and(|m| part.holds(node, m, cursor, source)) =>
             {
                 let mname = node.field(Field::Method)?;
                 let name = mname.utf8_text(source).ok()?;
@@ -1111,7 +1201,7 @@ fn find_call_at_cursor_from<'a>(
                 let receiver = node.field(Field::Invocant).map(|n| written_receiver(n, source));
                 let args = node.field(Field::Arguments);
                 if args.is_some() {
-                    return Some((name.to_string(), true, receiver, args, name_start));
+                    return Some(CallParts::method(name, receiver, args, name_start));
                 }
                 // No arguments field — check if next sibling is an ERROR with `(`
                 let args_from_error = node
@@ -1128,7 +1218,7 @@ fn find_call_at_cursor_from<'a>(
                         }
                         None
                     });
-                return Some((name.to_string(), true, receiver, args_from_error, name_start));
+                return Some(CallParts::method(name, receiver, args_from_error, name_start));
             }
             // Recovery reads only arguments: a half-typed call's name is
             // still a word, and naming needs a callee the tree states.
@@ -1175,17 +1265,17 @@ fn find_call_from_error_sibling<'a>(
             let name = mname.utf8_text(source).ok()?;
             let receiver = call_node.field(Field::Invocant).map(|n| written_receiver(n, source));
             let args = call_node.field(Field::Arguments).or(args_node);
-            Some((name.to_string(), true, receiver, args, Some(mname.start_position())))
+            Some(CallParts::method(name, receiver, args, Some(mname.start_position())))
         }
         Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression => {
             let fname = call_node.field(Field::Function)?;
             let name = fname.utf8_text(source).ok()?;
             let args = call_node.field(Field::Arguments).or(args_node);
-            Some((name.to_string(), false, None, args, Some(fname.start_position())))
+            Some(CallParts::function(name, args, Some(fname.start_position())))
         }
         Kind::Bareword => {
             let name = call_node.utf8_text(source).ok()?;
-            Some((name.to_string(), false, None, args_node, Some(call_node.start_position())))
+            Some(CallParts::function(name, args_node, Some(call_node.start_position())))
         }
         _ => None,
     }
@@ -1230,9 +1320,9 @@ fn parse_call_from_error<'a>(
     }
 
     if let Some(name) = method_name.and_then(text) {
-        Some((name, true, receiver.map(|n| written_receiver(n, source)), args_node, None))
+        Some(CallParts::method(&name, receiver.map(|n| written_receiver(n, source)), args_node, None))
     } else if let Some(name) = func_name.and_then(text) {
-        Some((name, false, None, args_node, None))
+        Some(CallParts::function(name, args_node, None))
     } else {
         // Recover function name from source text before `(`
         let paren_byte = (0..error.child_count())
@@ -1248,7 +1338,7 @@ fn parse_call_from_error<'a>(
                         .bytes()
                         .all(|b| b.is_ascii_alphanumeric() || b == b'_')
                 {
-                    return Some((text.to_string(), false, None, args_node, None));
+                    return Some(CallParts::function(text, args_node, None));
                 }
             }
         }

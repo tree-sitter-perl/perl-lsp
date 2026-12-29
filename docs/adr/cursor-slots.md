@@ -55,7 +55,9 @@ enum Slot {
   without parentheses holds the cursor on that line, or on any after a comma
   (`cursor_context::Cursor`). Which parameter the argument fills is
   `parameter_filled`, for signature help, a handler's arguments and
-  `expected_type` alike.
+  `expected_type` alike. A block or handle written ahead of the arguments
+  with no comma (`first { … } @a`, `print {$fh} @a`) is the first argument.
+  Inside such a block the cursor writes statements, not arguments.
 - **A pack identity is a `ModulePath` on the `UseModule` arm** when the
   cursor sits in a capture that spells one (`Capture::identity_spelling`):
   an import (`use Vendor\Pa|`, `import os.pa|`), or a class reference
