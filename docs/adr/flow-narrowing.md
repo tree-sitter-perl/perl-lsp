@@ -70,6 +70,11 @@ guard's region runs up to the write. A declaration writes at its binding
 token instead, since its RHS cannot name the variable it declares. One
 speller, `Builder::assignment_write_point`, serves the walk, the flow lane
 and chain typing.
+The name on the left is another matter: it stands before the write in the
+source, but a person pointing at it asks what it is being given. So a write
+keeps the token it names its variable by (`FlowEdge::target_token`), and
+hover and `--type-at` read a written token where its write lands
+(`FileAnalysis::denoted_at`). Every other reader keeps the read point.
 A pack's document says which of its assignments are writes of this kind
 by anchoring the pattern on `@flow.assign` (php's `$x = …`, python's, R's
 and cpp's assignments): every target of the match is written at the
