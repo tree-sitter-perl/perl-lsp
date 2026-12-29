@@ -34,7 +34,7 @@ enum Slot {
     /// use Foo qw(|  /  #include "|  — wants: the named surface / headers
     Import { module: Option<String> },
     /// use |  /  Foo::| drill — wants: complete_modules() / sub-packages
-    ModulePath { prefix: String },
+    ModulePath { prefix: String, typed: String },
     /// FOO x; — a type is expected here
     TypePosition { prefix: String },
     /// f(a, |) and `x == |` — wants: sig-help AND (future) type-constrained
