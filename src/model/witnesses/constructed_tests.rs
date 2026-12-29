@@ -89,6 +89,19 @@ sub q_late {{ return Box->new(x => Cart->new, y => Hat->new)->late }}
     assert_eq!(returned(&src, ["q_x", "q_why", "q_copy", "q_late"]), ["Cart", "Hat", "Cart", "Cart|…"]);
 }
 
+/// A `:writer` may be called by whoever holds the object.
+#[test]
+fn a_field_with_a_writer_holds_what_was_passed_or_written() {
+    let src = format!(
+        r#"{CORE}class Box {{ field $x :param :reader :writer; field $y :param :reader :writer; }}
+package main;
+sub q_x {{ return Box->new(x => Cart->new, y => Cart->new)->x }}
+sub q_y {{ my $b = Box->new(x => Cart->new, y => Cart->new); $b->set_y(Hat->new); return $b->y }}
+"#
+    );
+    assert_eq!(returned(&src, ["q_x", "q_y"]), ["Cart|…", "Cart|Hat|…"]);
+}
+
 /// A child's object holds its parent's fields and its own, a name both have
 /// apart.
 #[test]
@@ -219,10 +232,9 @@ sub q_from {{ return Box->new(given => Cart->new)->from }}
 /// it was passed: one that is written (`rw`), changed on its way in
 /// (`coerce`, `BUILDARGS`), or replaced by a method.
 #[test]
-fn a_moo_attribute_that_may_change_forgets_what_it_was_passed() {
+fn a_moo_attribute_whose_value_is_not_the_one_passed_forgets_what_it_was_passed() {
     let src = format!(
         r#"{MOO}package Box; use Moo;
-has rw => (is => 'rw');
 has coerced => (is => 'ro', coerce => sub {{ Hat->new }});
 has replaced => (is => 'ro');
 sub wipe {{ my ($self) = @_; $self->{{replaced}} = Hat->new }}
@@ -230,13 +242,63 @@ package Args; use Moo;
 has thing => (is => 'ro');
 around BUILDARGS => sub {{ my ($orig, $class, @args) = @_; return $class->$orig(thing => Hat->new) }};
 package main;
-sub q_rw {{ return Box->new(rw => Cart->new)->rw }}
 sub q_coerced {{ return Box->new(coerced => Cart->new)->coerced }}
 sub q_replaced {{ return Box->new(replaced => Cart->new)->replaced }}
 sub q_args {{ return Args->new(thing => Cart->new)->thing }}
 "#
     );
-    assert_eq!(returned(&src, ["q_rw", "q_coerced", "q_replaced", "q_args"]), ["unknown", "unknown", "Hat|…", "unknown"]);
+    assert_eq!(returned(&src, ["q_coerced", "q_replaced", "q_args"]), ["unknown", "Hat|…", "unknown"]);
+}
+
+/// An attribute with a method that changes it holds what `new` was passed, or
+/// what its class says of it (a call of that method, the default), or
+/// anything: any holder of the object may call it.
+#[test]
+fn a_moo_attribute_with_a_setter_holds_what_it_was_passed_or_set_to() {
+    let src = format!(
+        r#"{MOO}package Box; use Moo;
+has rw => (is => 'rw', default => sub {{ Hat->new }});
+has set => (is => 'rw');
+has priv => (is => 'rwp');
+has written => (is => 'ro', writer => 'put');
+has cleared => (is => 'ro', clearer => 1);
+has none => (is => 'rw');
+sub wear {{ my ($self) = @_; $self->_set_priv(Hat->new) }}
+package main;
+sub q_in {{ return Box->new(rw => Cart->new)->rw }}
+sub q_out {{ return Box->new->rw }}
+sub q_slot {{ return Box->new(rw => Cart->new)->{{rw}} }}
+sub q_set {{ my $b = Box->new(set => Cart->new); $b->set(Hat->new); return $b->set }}
+sub q_priv {{ return Box->new(priv => Cart->new)->priv }}
+sub q_written {{ my $b = Box->new(written => Cart->new); $b->put(Hat->new); return $b->written }}
+sub q_cleared {{ return Box->new(cleared => Cart->new)->cleared }}
+sub q_none {{ return Box->new(none => undef)->none }}
+"#
+    );
+    assert_eq!(returned(&src, ["q_in", "q_out", "q_slot"]), ["Cart|Hat|…", "Hat|…", "Cart|Hat|…"]);
+    assert_eq!(returned(&src, ["q_set", "q_priv", "q_written"]), ["Cart|Hat|…"; 3]);
+    assert_eq!(returned(&src, ["q_cleared", "q_none"]), ["Cart|…", "unknown"]);
+}
+
+/// A Mojo::Base attribute, which every object may set, its child's too.
+#[test]
+fn a_mojo_attribute_holds_what_new_was_passed_or_a_setter_stored() {
+    let src = format!(
+        r#"{MOO}package App; use Mojo::Base -base;
+has 'item'; has made => sub {{ Hat->new }}; has parent => undef;
+package Kid; use Mojo::Base 'App'; has 'own';
+package main;
+sub q_in {{ return App->new(made => Cart->new)->made }}
+sub q_out {{ return App->new->made }}
+sub q_hash {{ return App->new({{ made => Cart->new }})->made }}
+sub q_kid {{ return Kid->new(made => Cart->new)->made }}
+sub q_own {{ return Kid->new(own => Cart->new)->own }}
+sub q_set {{ my $a = App->new(item => Cart->new); $a->item(Hat->new); return $a->item }}
+sub q_undef {{ return App->new(parent => undef)->parent }}
+"#
+    );
+    assert_eq!(returned(&src, ["q_in", "q_out", "q_hash", "q_kid", "q_own"]), ["Cart|Hat|…", "Hat|…", "Cart|Hat|…", "Cart|Hat|…", "Cart|…"]);
+    assert_eq!(returned(&src, ["q_set", "q_undef"]), ["Cart|Hat|…", "unknown"]);
 }
 
 /// A child's attribute, its parent's, and one a role gives; Moose the same.
