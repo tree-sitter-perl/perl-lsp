@@ -132,6 +132,18 @@ stored answer of one that states a part is the question itself
 (`Question::Constructed`), put together where it is read. It is not the call of
 `new`: a file whose answer to that call is the call again knows nothing of it.
 
+What the constructor blesses may wait for the caller too (`bless { @_ },
+$class`: which slots it brings is the reader's to know). The object then waits
+for that value as for its class (`engine::Taken`), with what the constructor's
+file says of each slot it could bring: written beside it, replaced, or settable.
+Once the value is known the slots go in, by the same code that runs where it
+was known at once (`registry::brought_by`).
+
+A value is read to compute with through `registry::operand::Operand`: known,
+or still waited for. A match on it answers for both, so no reader of an operand
+takes "not yet" for "not a hash". What is only passed on says so
+(`Operand::handed_on`).
+
 A method called on such an object is one of the stored answer's cases
 (`engine::send_receivers`), and the case is asked of the object whole, with
 what it holds: `Art->new->one` is `$_[0]->cds->first`, and `first` needs the
@@ -154,6 +166,10 @@ join as one object holding either (`Core::with_its_twin`).
 - A slot a method of the file sets (`sub row { … $self->{row} = $_[1] }`), and
   one a helper fills (`$self->_init(@_)`): the class answers.
 - Arrays and code references that were blessed.
+- A constructor that hands itself the object it is making
+  (`TODO(blessed-in-its-own-system)`): the object and what it is made of are
+  one system, and the object says nothing of what it was brought. The answer
+  stays open (`Cart|…`).
 - An attribute a child changes (`has '+x'`): the class answers.
 - A name Mojo::Base's `new` is passed that no `has` declares.
 - `$class->SUPER::new(%args)`: a hash passed on as a list loses the names of

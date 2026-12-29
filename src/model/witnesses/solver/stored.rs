@@ -288,7 +288,12 @@ pub(super) fn equation(k: u32, to_local: &dyn Fn(&InferredType) -> Result<Inferr
         AuxOp::Member(read) => StoredOp::Project(read.step),
         AuxOp::Reference { hash } => StoredOp::Reference { hash },
         AuxOp::When { holds, value } => StoredOp::When { holds, value: to_local(&value)? },
-        AuxOp::Blessed(of) => StoredOp::Blessed(engine::Made { inside: to_local(&of.made.inside)?, ..of.made }),
+        AuxOp::Blessed(mut of) => {
+            for t in of.made.terms_mut() {
+                *t = to_local(t)?;
+            }
+            StoredOp::Blessed(of.made)
+        }
         AuxOp::Send(call) => match call.home {
             engine::SendHome::Index => StoredOp::Send { callee: call.callee, args: args(&call.args)?, passes: call.passes, demand: demand_of(call.demand) },
             engine::SendHome::Bag(_) => return Err(Unstorable::Send),
@@ -379,7 +384,11 @@ pub fn load(s: &StoredSystem) -> Option<InferredType> {
             StoredOp::Project(step) => AuxOp::read(step.clone()),
             StoredOp::Reference { hash } => AuxOp::Reference { hash: *hash },
             StoredOp::When { holds, value } => AuxOp::When { holds: holds.clone(), value: read(value) },
-            StoredOp::Blessed(made) => AuxOp::Blessed(Box::new(engine::BlessedAs { made: engine::Made { inside: read(&made.inside), ..made.clone() }, cases: Vec::new() })),
+            StoredOp::Blessed(made) => {
+                let mut made = made.clone();
+                made.terms_mut().for_each(|t| *t = read(t));
+                AuxOp::Blessed(Box::new(engine::BlessedAs { made, cases: Vec::new() }))
+            }
             // A loaded call was met at no site of the reader's.
             StoredOp::Send { callee, args: a, passes, demand } => AuxOp::Send(Box::new(engine::SendCall {
                 site: tree_sitter::Point::new(0, 0),

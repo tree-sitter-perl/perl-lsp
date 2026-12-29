@@ -291,6 +291,59 @@ pub struct Made {
     pub space: crate::model::file_analysis::NamespaceId,
     /// The hash it holds.
     pub inside: InferredType,
+    /// The value it was blessed from, where that is not known yet: what it
+    /// holds goes into `inside` once it is (`ReducerRegistry::object_made`).
+    pub taken: Option<Box<Taken>>,
+}
+
+/// A value an object is made of that still waits for the caller's arguments
+/// (`bless { @_ }, $class`), with what the constructor's file says of the
+/// slots it may bring.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct Taken {
+    pub held: InferredType,
+    /// By slot, each once: one not here holds what it was brought.
+    pub said: Vec<(String, SaidOfSlot)>,
+}
+
+/// What a constructor's own file says of a slot its object was brought.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum SaidOfSlot {
+    /// It does not stand: the constructor writes the slot itself, or code
+    /// replaces it later.
+    Replaced,
+    /// It stands, beside what the constructor may write there; `settable`
+    /// where whoever holds the object may set it.
+    Stands { also: Option<InferredType>, settable: bool },
+}
+
+impl Made {
+    /// The value it is still to be made of, whose names are waited for like
+    /// its class's.
+    pub fn waits_for(&self) -> Option<&InferredType> {
+        self.taken.as_ref().map(|t| &t.held).filter(|t| may_be_unsolved(t))
+    }
+
+    pub fn terms(&self) -> impl Iterator<Item = &InferredType> {
+        std::iter::once(&self.inside).chain(self.taken.iter().flat_map(|t| {
+            let also = t.said.iter().filter_map(|(_, said)| match said {
+                SaidOfSlot::Stands { also, .. } => also.as_ref(),
+                SaidOfSlot::Replaced => None,
+            });
+            std::iter::once(&t.held).chain(also)
+        }))
+    }
+
+    /// `terms`, to write: the same ones in the same order.
+    pub fn terms_mut(&mut self) -> impl Iterator<Item = &mut InferredType> {
+        std::iter::once(&mut self.inside).chain(self.taken.iter_mut().flat_map(|t| {
+            let also = t.said.iter_mut().filter_map(|(_, said)| match said {
+                SaidOfSlot::Stands { also, .. } => also.as_mut(),
+                SaidOfSlot::Replaced => None,
+            });
+            std::iter::once(&mut t.held).chain(also)
+        }))
+    }
 }
 
 /// A call whose receiver the solver holds by name. Its cases are filled
@@ -1040,7 +1093,7 @@ impl AnothersOwn {
                 Some(By::All) | None => false,
             };
             match only_base {
-                true => stack.extend(with_aux(k, |a| a.base.passes_named()).into_iter().flatten()),
+                true => stack.extend(with_aux(k, |a| settles_by(a, true)).into_iter().flatten()),
                 false => with_names(k, |ns| stack.extend_from_slice(ns)),
             }
         }
@@ -1637,7 +1690,7 @@ fn aux_terms(a: &Aux) -> Vec<&InferredType> {
         AuxOp::Send(call) => ts.extend(call.args.iter().chain(call.cases.iter().filter_map(|(_, t)| t.as_ref()))),
         AuxOp::Ask(ask) => ts.extend(ask.args.iter().chain(&ask.answer).chain(&ask.otherwise)),
         AuxOp::Member(read) => ts.extend(read.cases.iter().filter_map(|(_, t)| t.as_ref())),
-        AuxOp::Blessed(of) => ts.extend(std::iter::once(&of.made.inside).chain(of.cases.iter().filter_map(|(_, t)| t.as_ref()))),
+        AuxOp::Blessed(of) => ts.extend(of.made.terms().chain(of.cases.iter().filter_map(|(_, t)| t.as_ref()))),
         AuxOp::Relay { writes } => ts.extend(writes.iter().filter_map(|(_, v)| v.as_ref())),
         AuxOp::Extend { value: None, .. } | AuxOp::Opened { .. } | AuxOp::Project(_) | AuxOp::Reference { .. } => {}
     }
@@ -1663,12 +1716,23 @@ fn aux_terms_mut(a: &mut Aux) -> Vec<&mut InferredType> {
         AuxOp::Member(read) => ts.extend(read.cases.iter_mut().filter_map(|(_, t)| t.as_mut())),
         AuxOp::Blessed(of) => {
             let BlessedAs { made, cases } = &mut **of;
-            ts.extend(std::iter::once(&mut made.inside).chain(cases.iter_mut().filter_map(|(_, t)| t.as_mut())));
+            ts.extend(made.terms_mut().chain(cases.iter_mut().filter_map(|(_, t)| t.as_mut())));
         }
         AuxOp::Relay { writes } => ts.extend(writes.iter_mut().filter_map(|(_, v)| v.as_mut())),
         AuxOp::Extend { value: None, .. } | AuxOp::Opened { .. } | AuxOp::Project(_) | AuxOp::Reference { .. } => {}
     }
     ts
+}
+
+/// The names `a` is stepped by once they are known: `by_base`, its base
+/// alone. What an object holds waits for its class, by which some of it may
+/// go, but the value it is made of is one with it.
+pub fn settles_by(a: &Aux, by_base: bool) -> Vec<u32> {
+    match &a.op {
+        AuxOp::Blessed(of) => std::iter::once(&a.base).chain(of.made.waits_for()).flat_map(InferredType::passes_named).collect(),
+        _ if by_base => a.base.passes_named(),
+        _ => aux_names(a),
+    }
 }
 
 pub fn aux_names(a: &Aux) -> Vec<u32> {
@@ -2061,7 +2125,7 @@ fn rewrite_aux(k: u32, order: &dyn TypeOrder, at: At) -> Option<Aux> {
         }
         AuxOp::Member(m) => m.cases.iter_mut().filter_map(|(_, c)| c.as_mut()).for_each(&mut read),
         AuxOp::Blessed(of) => {
-            read(&mut of.made.inside);
+            of.made.terms_mut().for_each(&mut read);
             of.cases.iter_mut().filter_map(|(_, c)| c.as_mut()).for_each(&mut read);
         }
         AuxOp::Relay { writes } => writes.iter_mut().filter_map(|(_, v)| v.as_mut()).for_each(&mut read),

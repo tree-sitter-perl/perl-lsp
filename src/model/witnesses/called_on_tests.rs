@@ -14,7 +14,7 @@ fn build(path: &str, src: &str) -> FileAnalysis {
 
 /// What `my $x = <call>` holds, `classes` written in the asking file or in
 /// one of their own.
-fn made(classes: &str, call: &str, apart: bool) -> String {
+pub(super) fn made(classes: &str, call: &str, apart: bool) -> String {
     let idx = ModuleIndex::new_for_test();
     let asks = format!("package main;\nmy $x = {call};\n1;\n");
     let asker = match apart {

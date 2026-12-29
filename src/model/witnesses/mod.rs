@@ -87,6 +87,10 @@ struct SlotOrigins {
     replaced: HashSet<String>,
     /// Each value blessed that its body was handed, or a call gave it.
     taken: HashSet<WitnessAttachment>,
+    /// By callable: the other slots it writes on an object it made.
+    written: HashMap<crate::model::file_analysis::SymbolId, Vec<HandedMember>>,
+    /// The slots whose class declares a setter.
+    settable: Vec<WitnessAttachment>,
 }
 
 /// Whether a slot's witness is what the calls of its setter pass: an edge to
@@ -1069,6 +1073,19 @@ impl WitnessBag {
         self.iter_attachment(slot).any(|w| stored_by_calls(&w.payload))
     }
 
+    /// Every slot of an object of `home` the file says something of beside
+    /// what `sid`, which makes it, was handed: those `slot_said` can answer
+    /// other than as brought.
+    pub(super) fn slots_spoken_of(&self, scopes: &crate::model::file_analysis::Nested<crate::model::file_analysis::Scope>, sid: crate::model::file_analysis::SymbolId, home: &str, space: NamespaceId) -> std::collections::BTreeSet<String> {
+        let of = self.slot_origins(scopes);
+        let by_body = [&of.handed, &of.written].into_iter().filter_map(|m| m.get(&sid)).flatten().filter(|(s, _)| *s == space).map(|(_, n)| n);
+        let settable = of.settable.iter().filter_map(|slot| match slot {
+            WitnessAttachment::Member { name, .. } if *slot == WitnessAttachment::holds_of(home.to_string(), space, name.clone()) => Some(name),
+            _ => None,
+        });
+        by_body.chain(&of.replaced).chain(settable).cloned().collect()
+    }
+
     /// Whether code here replaces the member `name` of an object made
     /// elsewhere, by whichever name holds it: what a constructor put there
     /// does not stand.
@@ -1103,7 +1120,10 @@ impl WitnessBag {
                     (WitnessAttachment::SlotWrites { space, name }, WitnessPayload::SlotWrite { receiver, value }) => (*space, name, Some(receiver), value),
                     (_, WitnessPayload::Starts(_)) => continue,
                     // nor is an accessor that may be called (`has_setter`)
-                    (_, payload) if stored_by_calls(payload) => continue,
+                    (slot, payload) if stored_by_calls(payload) => {
+                        of.settable.push(slot.clone());
+                        continue;
+                    }
                     (WitnessAttachment::Member { name, aspect: MemberAspect::Holds, .. }, _) => {
                         of.replaced.insert(name.clone());
                         continue;
@@ -1115,9 +1135,13 @@ impl WitnessBag {
                     if matches!(value, SlotValue::Holds(_)) {
                         of.replaced.insert(name.clone());
                     }
-                } else if matches!(value, SlotValue::Holds(v) if self.leads(v, &mut handed)) {
+                } else {
+                    let members = match value {
+                        SlotValue::Holds(v) if self.leads(v, &mut handed) => &mut of.handed,
+                        _ => &mut of.written,
+                    };
                     for body in scopes.around(w.span.start).filter_map(|s| s.owner) {
-                        let members = of.handed.entry(body).or_default();
+                        let members = members.entry(body).or_default();
                         if !members.iter().any(|(s, n)| (*s, n) == (space, name)) {
                             members.push((space, name.clone()));
                         }
