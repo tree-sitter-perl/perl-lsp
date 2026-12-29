@@ -569,7 +569,7 @@ impl Step {
     pub(super) fn reads_part(&self) -> bool {
         match self {
             Step::UnderKey(_) | Step::P(PStep::HashKey(_) | PStep::ArrayIndex(_) | PStep::Element | PStep::ListElement { .. } | PStep::Slot(_)) => true,
-            Step::W(_) | Step::Refs | Step::Single | Step::P(PStep::Deref(_) | PStep::Values | PStep::Tail(_) | PStep::Defined | PStep::Unblessed | PStep::Stored | PStep::Present | PStep::Admits(_) | PStep::Refuses(_) | PStep::Referring | PStep::Scalar(_) | PStep::Reference(_) | PStep::Constructed | PStep::Invocant | PStep::RefTag(_) | PStep::List(_) | PStep::Entries(..) | PStep::Every(_) | PStep::Named | PStep::Kept | PStep::Untold(_) | PStep::Unsure(_) | PStep::Other(_)) => false,
+            Step::W(_) | Step::Refs | Step::Single | Step::P(PStep::Deref(_) | PStep::Values | PStep::Tail(_) | PStep::Defined | PStep::Unblessed | PStep::Stored | PStep::Present | PStep::Admits(_) | PStep::Refuses(_) | PStep::Referring | PStep::Scalar(_) | PStep::Reference(_) | PStep::Constructed | PStep::Invocant | PStep::RefTag(_) | PStep::List(_) | PStep::Lookup(_) | PStep::Entries(..) | PStep::Every(_) | PStep::Named | PStep::Kept | PStep::Untold(_) | PStep::Unsure(_) | PStep::Other(_)) => false,
         }
     }
 
@@ -674,6 +674,29 @@ pub enum ListOp {
     IfAny,
 }
 
+/// What a subscript whose key is a value reads by: its syntax says whether
+/// the container is a map or a list, where the language tells them apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+pub enum LookupBy {
+    /// `$h{$k}`: a map's key.
+    Key,
+    /// `$a[$i]`: a list's position.
+    Index,
+    /// `xs[i]`: either, as the container is.
+    Either,
+}
+
+impl LookupBy {
+    /// The read of the part `text` names; `None` where it names no place of a
+    /// list. A text is a map's key where the syntax does not say.
+    pub fn at(self, text: &str) -> Option<PStep> {
+        match self {
+            LookupBy::Key | LookupBy::Either => Some(PStep::HashKey(text.to_string())),
+            LookupBy::Index => text.parse().ok().map(PStep::ArrayIndex),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum PStep {
     HashKey(String),
@@ -729,6 +752,9 @@ pub enum PStep {
     /// `ProjectionStep::List`: a list op over the base
     /// (`InferredType::list_op`); for `map` the base is `[list, pass]`.
     List(ListOp),
+    /// `ProjectionStep::Lookup`: what a container holds at a key that is a
+    /// value too; the base is the pair of them.
+    Lookup(LookupBy),
     /// `ProjectionStep::Entries`: the list, of this form, that the entries
     /// the base holds one per slot give, each as its syntax says
     /// (`InferredType::listed`).
@@ -761,7 +787,7 @@ impl PStep {
         match self {
             PStep::Defined | PStep::Unblessed | PStep::Stored | PStep::Present | PStep::Admits(_) | PStep::Refuses(_) | PStep::Referring | PStep::Scalar(_) | PStep::Named => true,
             PStep::HashKey(_) | PStep::ArrayIndex(_) | PStep::Element | PStep::ListElement { .. } | PStep::Values | PStep::Deref(_) | PStep::Slot(_) | PStep::Tail(_) => false,
-            PStep::Reference(_) | PStep::Constructed | PStep::Invocant | PStep::RefTag(_) | PStep::List(_) | PStep::Entries(..) | PStep::Every(_) | PStep::Kept | PStep::Untold(_) | PStep::Unsure(_) | PStep::Other(_) => false,
+            PStep::Reference(_) | PStep::Constructed | PStep::Invocant | PStep::RefTag(_) | PStep::List(_) | PStep::Lookup(_) | PStep::Entries(..) | PStep::Every(_) | PStep::Kept | PStep::Untold(_) | PStep::Unsure(_) | PStep::Other(_) => false,
         }
     }
 }
@@ -3455,6 +3481,68 @@ impl Core {
         crate::util::stack::with_stack_headroom(|| self.eval_cell(vals, c))
     }
 
+    /// What the read `st` of `v` knows inline, joined with the slots it names.
+    fn read_through(&mut self, vals: &[Val], v: &Val, st: &Step, base: N) -> Val {
+        let (acc, mut ids) = self.read_val(v, st, base);
+        ids.sort_unstable();
+        ids.dedup();
+        let held: Vec<Val> = ids.into_iter().map(|p| self.cur(vals, p)).collect();
+        self.join_all(acc, &held)
+    }
+
+    /// `PStep::Lookup` of the pair `v`: each text the key may be reads the
+    /// part it names, and a key that may be anything else reads any part, or
+    /// one that is not there. The second is above the first for every text,
+    /// so a key still growing never takes an answer back.
+    fn looked_up(&mut self, vals: &[Val], v: &Val, by: LookupBy) -> Val {
+        let unnamed = Val { open: true, abs: Abs::from_flags(true, false), ..Val::default() };
+        let [Arm::Seq { form: 0, slots, .. }] = &v.arms[..] else { return self.norm(unnamed) };
+        let [held, key] = slots[..] else { return self.norm(unnamed) };
+        let key = self.cur(vals, key.n);
+        let key = self.opened(vals, key);
+        if key.is_bottom() {
+            return Val::default();
+        }
+        let named = self.texts_of(&key).and_then(|texts| texts.iter().map(|t| by.at(t)).collect::<Option<Vec<PStep>>>());
+        if let Some(steps) = named {
+            let parts: Vec<Val> = steps
+                .into_iter()
+                .map(|s| {
+                    let part = self.read(held.n, &[Step::P(s)]);
+                    self.cur(vals, part)
+                })
+                .collect();
+            return self.join_all(Val::default(), &parts);
+        }
+        let of = self.cur(vals, held.n);
+        let mut of = self.opened(vals, of);
+        if of.is_bottom() {
+            return of;
+        }
+        // The other sort of container dies there.
+        let lists_are_maps = self.cfg.rules.list_into_map;
+        of.arms = of.arms.kept(|a| match a {
+            Arm::Seq { .. } => by != LookupBy::Key || lists_are_maps,
+            Arm::Hash { .. } => by != LookupBy::Index,
+            _ => true,
+        });
+        let any = self.read_through(vals, &of, &Step::P(PStep::Element), held.n);
+        let missing = Val { abs: Abs::from_flags(true, false), ..Val::default() };
+        self.join_all(any, &[missing])
+    }
+
+    /// Every text `v` may be, where it is known by them: `undef` is `''`.
+    fn texts_of(&self, v: &Val) -> Option<Vec<String>> {
+        if v.top || v.open || v.never {
+            return None;
+        }
+        let said = v.arms.iter().map(|a| match a {
+            Arm::Atom(x) => self.opaque.get(&**x)?.as_ref().and_then(|v| self.cfg.engine.text_of(v)),
+            _ => None,
+        });
+        said.chain((v.abs != Abs::Proven).then(|| Some(String::new()))).collect()
+    }
+
     fn eval_cell(&mut self, vals: &[Val], c: N) -> Val {
         self.stats.evals += 1;
         self.cell_evals[c as usize] += 1;
@@ -3494,6 +3582,9 @@ impl Core {
                     let l = self.list_op(vals, &v, *op, b);
                     return self.norm(l);
                 }
+                if let Step::P(PStep::Lookup(by)) = &st {
+                    return self.looked_up(vals, &v, *by);
+                }
                 if let Step::P(PStep::Every(passed)) = &st {
                     let v = self.lazy_opened(&v).into_owned();
                     let l = self.every_passed(vals, &v, *passed);
@@ -3503,12 +3594,7 @@ impl Core {
                     let l = self.entries(vals, &v, c, *form, gives);
                     return self.norm(l);
                 }
-                // what the read knows inline, joined with the slots it names
-                let (acc, mut ids) = self.read_val(&v, &st, b);
-                ids.sort_unstable();
-                ids.dedup();
-                let held: Vec<Val> = ids.into_iter().map(|p| self.cur(vals, p)).collect();
-                self.join_all(acc, &held)
+                self.read_through(vals, &v, &st, b)
             }
             Op::Extend(b, path, v) => {
                 // a write happens once its value exists; a value that names
