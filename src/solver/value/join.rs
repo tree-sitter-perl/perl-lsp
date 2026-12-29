@@ -726,6 +726,16 @@ impl Texts {
         self.said.iter().any(|s| s == text) != self.others
     }
 
+    /// Each text let through, where the test names them all.
+    pub fn named(&self) -> Option<&[String]> {
+        (!self.others).then_some(self.said.as_slice())
+    }
+
+    /// What the test lets through where it comes out the other way.
+    pub fn refused(self) -> Texts {
+        Texts { others: !self.others, ..self }
+    }
+
     /// Whether some class's name may be let through.
     pub fn admits_a_class(&self) -> bool {
         self.others || self.said.iter().any(|s| !s.is_empty() && !RefTagFn::is_reftype(s))
@@ -749,8 +759,7 @@ impl Texts {
     /// Those both let through; `None` where that is none, or more than
     /// `MOST_TEXTS` to name.
     pub fn and(self, other: Texts) -> Option<Texts> {
-        let not = |t: Texts| Texts { others: !t.others, ..t };
-        not(self).or(not(other)).map(not)
+        self.refused().or(other.refused()).map(Texts::refused)
     }
 }
 
@@ -1203,6 +1212,21 @@ impl<K: Kinds> Value<K> {
             true => Some(join(&known.unwrap_or(Value::Unknown), &Value::Unknown, order)),
             false => known,
         }
+    }
+
+    /// [`Self::join_over_arms`] for calling the value itself (`$cb->()`):
+    /// `f` answers what running an arm gives. Where some arm answers, one
+    /// that does not may give anything.
+    pub fn run_over_arms(
+        &self,
+        order: &dyn TypeOrder,
+        f: impl FnMut(&Value<K>) -> Option<Value<K>>,
+    ) -> Option<Value<K>> {
+        let mut answers: Vec<Option<Value<K>>> = self.receiver_arms().iter().map(f).collect();
+        if self.receiver_is_open() {
+            answers.push(None);
+        }
+        Value::joined_answers(answers, order)
     }
 
     /// [`Self::join_over_arms`] where an arm `f` answers nothing for voids

@@ -57,6 +57,9 @@ impl EngineRules for NoRules {
         None
     }
 
+    fn text(&self, _: &str) -> Option<crate::solver::ty::Opaque> {
+        None
+    }
     fn may_be_text(&self, _: &crate::solver::ty::OpaqueValue, _: &crate::solver::value::join::Texts) -> bool {
         true
     }

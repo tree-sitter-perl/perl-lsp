@@ -189,6 +189,21 @@ the value holds the sub as `HeldSub`: the id with a mark of the file's
 source. Only that file's bag hands the id out (`WitnessBag::here`);
 in any other file, calling the value has no known type.
 
+### A constant returns what it was declared with
+
+`use constant` mints a return arm on the constant's symbol, so `RD`,
+`MAP->{read}`, `Conf->KIND` and `RD->new` read like any sub's answer. One value is an
+edge to it. Several are the list, whose scalar read is its count, as perl's
+is; one value that is itself a list may be one value or many, and its scalar
+read says nothing.
+
+### Calling a value runs every callable it may be
+
+`$cb->()` where `$cb` is one of several subs is the join of what each
+returns (`Value::run_over_arms`). An arm nothing answers for leaves the join
+open, and a call of a value that may be missing dies there, so it adds
+nothing.
+
 ## One evaluator across every call shape
 
 A declared count is `ReturnExpr::UnionOnArgs`, evaluated by

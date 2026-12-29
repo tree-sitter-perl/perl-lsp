@@ -4647,14 +4647,14 @@ fn a_reversed_list_is_read_and_shifted_like_any_other() {
     assert_eq!(read_through_rows(&[], named, "$second", at).0, Some(InferredType::Numeric));
 }
 
-/// A string test names the untyped part of its operand `String`, which
-/// takes in a `ref $x` string beside it. The two standing side by side made
-/// a value that lost an arm as it grew: "rank did not rise".
+/// A test for a text leaves that text of the untyped part of its operand and
+/// of a `ref $x` string beside it. The two left as different strings made a
+/// value that lost an arm as it grew: "rank did not rise".
 #[test]
 fn a_string_test_takes_in_the_ref_string_it_reads() {
     let src = "$b1 = ref $c1;\n$b1->{n} = walk($d1);\nfor my $i2 (1..3) {\n if (defined $b1 && $b1 eq 'Foo') { $b1->(); }\n}\n$b1;\n";
     let (t, _) = read_through_rows(&[], src, "$b1", tree_sitter::Point::new(3, 37));
-    assert_eq!(t.map(format_type_shape).as_deref(), Some("String|{ n?: unknown, … }|CodeRef|…"));
+    assert_eq!(t.map(format_type_shape).as_deref(), Some("{ n?: unknown, … }|'Foo'"));
 }
 
 /// A class handed up through `ref($p) || $p` and `SUPER::new` is the caller's

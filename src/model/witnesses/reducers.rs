@@ -80,6 +80,10 @@ pub(crate) enum Part {
     /// write's object is), which a write to one of its parts never changes:
     /// a place reads without laying its part writes over it.
     Identity,
+    /// What was written there: what a test of its text says it is
+    /// (`ProjectionStep::Compared`) is left off. Which `ref` made a string
+    /// is asked so, since the text a test found equal to it names no value.
+    Written,
     /// What it holds down these keys and indexes, outermost first; `AnyKey`
     /// or `AnyIndex` last for one no write names, which every such one reads
     /// alike; `Remove` last for whether anything is there (`Reads::Under`).
@@ -109,7 +113,7 @@ impl Part {
     pub(super) fn below(&self, first: crate::model::file_analysis::WriteKey) -> Part {
         let rest: &[crate::model::file_analysis::WriteKey] = match self {
             Part::Under(keys) => keys,
-            Part::Whole | Part::Identity => &[],
+            Part::Whole | Part::Identity | Part::Written => &[],
         };
         Part::Under(std::iter::once(first).chain(rest.iter().cloned()).take(Part::DEEPEST).collect())
     }
@@ -122,7 +126,7 @@ impl Part {
         match (self, from, to) {
             (Part::Under(_), Place(_), Join { .. }) | (Part::Under(_), Join { .. } | Expr(_), Place(_)) | (Part::Under(_), Join { .. }, Join { .. }) => self.clone(),
             (Part::Under(_), ..) => Part::Whole,
-            (Part::Whole | Part::Identity, ..) => self.clone(),
+            (Part::Whole | Part::Identity | Part::Written, ..) => self.clone(),
         }
     }
 
@@ -130,7 +134,7 @@ impl Part {
     pub(super) fn keys(&self) -> &[crate::model::file_analysis::WriteKey] {
         match self {
             Part::Under(keys) => keys,
-            Part::Whole | Part::Identity => &[],
+            Part::Whole | Part::Identity | Part::Written => &[],
         }
     }
 
@@ -678,6 +682,23 @@ impl PassedArgs {
         if !self.passed_as.is_empty() {
             self.passed_as.insert(0, PassedAs::ONE);
         }
+    }
+
+    /// The first place holds the first value passed: a call there whose list
+    /// `measure` tells gives its values in its place, and no place where it
+    /// gives none. The count of the call, `passes`, then counts them.
+    pub(super) fn open_first(&mut self, passes: ArgCount, measure: &dyn Fn(&InferredType) -> Option<Vec<InferredType>>) -> ArgCount {
+        let mut passes = passes;
+        while self.passed_as.first() == Some(&PassedAs::Place(EntryGives::Call)) {
+            let Some(values) = measure(&self.values[0]) else { break };
+            passes = passes.with_first_giving(values.len());
+            self.passed_as.splice(..1, values.iter().map(|_| PassedAs::ONE));
+            self.values.splice(..1, values);
+        }
+        while self.passed_as.last() == Some(&PassedAs::ONE) {
+            self.passed_as.pop();
+        }
+        passes
     }
 
     /// The first place, taken off as a receiver (`$cb->($obj, …)`).
@@ -1315,7 +1336,7 @@ impl ClassIdentity {
 
 /// Which of a variable's witnesses are live at a query point: none past the
 /// point, none behind the latest write at or before it. The fold owns this
-/// rule; the registry's chase asks it (`edge_is_dead`) so it never chases an
+/// rule; the registry's chase asks it (`is_dead`) so it never chases an
 /// edge the fold would discard — a write chain (`$x = $x->next` × N) would
 /// otherwise re-chase every earlier write from every point.
 ///
@@ -1326,6 +1347,9 @@ impl ClassIdentity {
 pub(crate) struct LiveWindow {
     point: Option<ReadPoint>,
     reset_at: Option<Point>,
+    /// The guards' regions a later guard read its subject in
+    /// ([`Self::is_dead`]).
+    outdone: Vec<crate::model::file_analysis::Span>,
 }
 
 impl LiveWindow {
@@ -1340,7 +1364,15 @@ impl LiveWindow {
             .filter(|w| matches!(w.payload, WitnessPayload::Reset))
             .map(|w| w.span.start)
             .max();
-        LiveWindow { point, reset_at }
+        let holds = |w: &&&Witness| point.is_some_and(|p| p.reaches(w.span.start) && super::reaches(w, p.at));
+        let mut outdone: Vec<_> = ws.iter().filter(|w| matches!(w.payload, WitnessPayload::Proof(_))).filter(holds).map(|w| w.span).collect();
+        let restated = (outdone.len() > 1).then(|| {
+            let narrows: std::collections::HashSet<_> =
+                ws.iter().filter(|w| matches!(w.payload, WitnessPayload::Proof(Proves::Narrows))).filter(holds).map(|w| w.span).collect();
+            ws.iter().filter(|w| narrows.contains(&w.span)).filter_map(|w| w.restates_from()).max()
+        });
+        outdone.retain(|s| restated.flatten().is_some_and(|from| s.start <= from));
+        LiveWindow { point, reset_at, outdone }
     }
 
     fn in_window(&self, w: &Witness) -> bool {
@@ -1351,12 +1383,18 @@ impl LiveWindow {
         self.in_window(w) && self.reset_at.is_none_or(|r| w.span.start >= r)
     }
 
-    /// An `Edge` the fold will discard, so the chase may skip it. Only
-    /// edges: the fold's "bound before" still reads the other witnesses.
+    /// A witness the fold will discard, so the chase may skip it: what a
+    /// guard proves over a region another guard read the subject in, and
+    /// answers all it read (`Witness::restates_from`); or a dead
+    /// `Edge`. Only edges: the fold's "bound before" still reads the other
+    /// witnesses.
     /// A reset only retires edges when an earlier marker already answers
     /// "was anything bound before it" — a first write resets nothing, and
     /// deciding that would need the very edges being skipped.
-    pub(crate) fn edge_is_dead(&self, ws: &[&Witness], w: &Witness) -> bool {
+    pub(crate) fn is_dead(&self, ws: &[&Witness], w: &Witness) -> bool {
+        if self.outdone.contains(&w.span) {
+            return true;
+        }
         if !matches!(w.payload, WitnessPayload::Edge(_)) {
             return false;
         }
