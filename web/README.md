@@ -65,7 +65,8 @@ is one, the commit on main that made it work (for a feature in the same pull
 request, its commit there). `build-site.mjs` shows a commit as the first
 release that holds it, so nobody edits the labels when a release ships; the
 next deploy names it. The build needs the whole history and its tags, and
-fails on a scene without a `since`. The "Demo page" workflow
-deploys it to GitHub Pages when run by hand.
+fails on a scene without a `since`. Each release deploys the page to GitHub
+Pages from its tag. To deploy between releases, run the "Demo page" workflow by
+hand.
 
 Design and limits: `docs/adr/wasm-target.md`.
