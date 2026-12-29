@@ -59,6 +59,8 @@ mod element_reads_tests;
 mod slot_writes_tests;
 #[cfg(test)]
 mod object_insides_tests;
+#[cfg(test)]
+mod constructed_tests;
 pub use index_reads::{EdgeReads, IndexReads, Wait};
 pub(crate) mod read_audit;
 
@@ -462,7 +464,7 @@ impl SpanOrder {
             self.tested.members.push(idx);
         }
         self.parts.file(w, |list| list.push(idx));
-        if matches!(w.payload, WitnessPayload::Proof) {
+        if matches!(w.payload, WitnessPayload::Proof(_)) {
             self.proofs.members.push(idx);
         } else if w.payload.is_windowed() {
             self.windowed.push(idx);
@@ -588,7 +590,8 @@ impl SpanOrder {
         while let Some(site) = proof.map(|i| ws[i].span.start).filter(|&site| restated.is_none_or(|from| from < site)) {
             picked.extend(starting(ws, &self.proofs.members, site));
             for i in starting(ws, &self.guarded, site).filter(|&i| reaches(&ws[i], read.at)) {
-                restated = restated.max(ws[i].restates_from());
+                let narrows = starting(ws, &self.proofs.members, site).any(|p| ws[p].span == ws[i].span && matches!(ws[p].payload, WitnessPayload::Proof(types::Proves::Narrows)));
+                restated = restated.max(ws[i].restates_from().filter(|_| narrows));
                 picked.extend(floor.is_none_or(|f| f.latest <= site).then_some(i));
             }
             proof = self.proofs.latest_reaching_before(ws, site, read);
@@ -1134,6 +1137,7 @@ impl WitnessBag {
                     // a call is no write: whether its callee is a setter is another question
                     (WitnessAttachment::SlotWrites { space: NamespaceId::CALLABLES, .. }, _) => continue,
                     (WitnessAttachment::SlotWrites { space, name }, WitnessPayload::SlotWrite { receiver, value }) => (*space, name, Some(receiver), value),
+                    (_, WitnessPayload::Starts(_)) => continue,
                     (WitnessAttachment::Member { name, aspect: MemberAspect::Holds, .. }, _) => {
                         of.replaced.insert(name.clone());
                         continue;
@@ -1193,7 +1197,7 @@ impl WitnessBag {
             return true;
         }
         let from: Vec<&WitnessAttachment> = match payload {
-            WitnessPayload::Edge(a) | WitnessPayload::ScalarOf { of: a, .. } | WitnessPayload::MayBe(a) => vec![a],
+            WitnessPayload::Edge(a) | WitnessPayload::Starts(a) | WitnessPayload::ScalarOf { of: a, .. } | WitnessPayload::MayBe(a) => vec![a],
             WitnessPayload::Gated { arm: Some(arm), .. } | WitnessPayload::KeyedArm { arm, .. } => return self.payload_leads(arm, on, passed),
             WitnessPayload::Where { then, otherwise, .. } => {
                 return self.payload_leads(then, on, passed) || otherwise.as_ref().is_some_and(|o| self.payload_leads(o, on, passed));
@@ -1645,3 +1649,5 @@ mod budget_tests;
 mod force_top_tests;
 #[cfg(test)]
 mod lazy_tests;
+#[cfg(test)]
+mod wrapped_method_tests;

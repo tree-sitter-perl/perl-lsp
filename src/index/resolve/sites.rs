@@ -730,7 +730,7 @@ impl<'a> SiteReader<'a> {
                     let classes = analysis.receiver_classes(r, index, ReceiverPolicy::Edge);
                     let kind = MemberKind::of_ref(&r.kind);
                     let admits = matches!(lane, Lane::Member(want) if want.admits_ref(kind, analysis.member_spaces()));
-                    let on = classes.into_iter().map(|c| self.reached(&c, key)).collect();
+                    let on = analysis.classes_answering(r, &classes, index).into_iter().map(|c| self.reached(c, key)).collect();
                     Some(Fact::Member { on, admits, constructs: r.constructs() })
                 }
             }

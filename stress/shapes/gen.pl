@@ -286,6 +286,22 @@ for my $n (16, 128) {
     }
 }
 
+# One condition of N tests: of N variables, of one again and again, of one for
+# N classes, and of N fields of one object. A test holds over all of the condition past it, so
+# saying so once per later test holds N times N.
+for my $n (100, 800) {
+    my $tests = sub { my ($join, $test) = @_; join $join, map { $test->($_) } 1 .. $n };
+    my $vars = join ', ', map { "v$_" } 1 .. $n;
+    my %php = (vars => sub { "\$v$_[0] instanceof A" }, same => sub { '$x instanceof A' }, classes => sub { "\$x instanceof C$_[0]" }, fields => sub { "\$x->f$_[0] instanceof A" });
+    my %python = (vars => sub { "isinstance(v$_[0], A)" }, same => sub { 'isinstance(x, A)' }, classes => sub { "isinstance(x, C$_[0])" }, fields => sub { "isinstance(x.f$_[0], A)" });
+    for my $kind (sort keys %php) {
+        emit_as("LongAnd\u${kind}Php$n.php", "<?php\nclass A {}\nfunction all(\$x, " . ($vars =~ s/v/\$v/gr) . ") {\n    if ("
+            . $tests->(' && ', $php{$kind}) . ") { return 1; }\n    if (" . $tests->(' || ', sub { '!(' . $php{$kind}->(@_) . ')' }) . ") { return 2; }\n    return 3;\n}\n");
+        emit_as("LongAnd\u${kind}Py$n.py", "class A:\n    pass\ndef every(x, $vars):\n    if "
+            . $tests->(' and ', $python{$kind}) . ":\n        return 1\n    if " . $tests->(' or ', sub { 'not ' . $python{$kind}->(@_) }) . ":\n        return 2\n    return 3\n");
+    }
+}
+
 # One chain of N calls. The receiver of each call is the whole chain before
 # it, so a call that keeps its receiver's text holds N times N.
 for my $n (1000, 4000) {

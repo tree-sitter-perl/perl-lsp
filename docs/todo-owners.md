@@ -115,5 +115,4 @@ commitment.
 
 ### Would fit: Not in an epic (small)
 
-`catalyst-attribute-words`, `do-loop-node`, `method-token-modifiers`,
-`perl-write-token`
+`catalyst-attribute-words`, `do-loop-node`, `method-token-modifiers`

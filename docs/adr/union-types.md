@@ -43,7 +43,8 @@ with no left in sight stays closed: writing the fallback says the author
 expects it to run. An `Undef` stated on the attachment itself (a guard)
 still stands, and a declared bound still caps what is left
 (`docs/adr/declared-bounds.md`). A member's class-wide writes are arms of
-one value and join, as do any regions that tie on extent.
+one value and join. Regions guards prove hold together instead
+(`docs/adr/both-classes.md`).
 
 The join sees no inheritance: `Kid|Lib` keeps both classes
 (`docs/adr/exact-classes.md`). What covers what is asked where a value

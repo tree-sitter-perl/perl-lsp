@@ -80,7 +80,7 @@ the reducer loop. The reducers fold the value as if no bound were there
 |---|---|---|
 | `Advisory` | the value | the proof |
 | `Checked`, fits or undecided | the value | the proof |
-| `Checked`, decidedly does not fit | the bound | the join of both |
+| `Checked`, decidedly does not fit | the bound | both at once |
 | `Converted` | the bound | the proof if it fits or is undecided, else the bound |
 
 So `y: Base = Sub()` reads `Sub`, `z: int = 1; z = 'x'` reads `str`
@@ -118,9 +118,10 @@ written or proven alike: a checked binding rejected anything that did not
 fit, so a value there that the order cannot place did fit, and the gap is
 the order's. A guard that decidedly does not fit a checked bound proves a
 value that is both classes at once (`function f(Countable $c) { if ($c
-instanceof Logger) … }`). The lattice has unions and no intersections, so
-the read is their join, which for two unrelated classes is the union, and
-dispatch reads a union arm by arm: `count` and `info` both resolve.
+instanceof Logger) … }`), so the read is `Countable&Logger`
+(`docs/adr/both-classes.md`): `count` and `info` both resolve. Where no value
+is both, or one side names no class (`?string` and a proven `null`), it is
+their join.
 
 One driver step rather than a clamp in each reducer that would need one:
 the reducers stay ignorant of declarations, and a new attachment kind is

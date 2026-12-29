@@ -629,7 +629,7 @@ impl PassedArgs {
 
     /// The object they are passed to, with what is known of its inside.
     pub(super) fn object(&self) -> Option<&InferredType> {
-        matches!(self.passed_as.last(), Some(PassedAs::Object)).then(|| self.values.last()).flatten().filter(|t| t.class_name().is_some())
+        matches!(self.passed_as.last(), Some(PassedAs::Object)).then(|| self.values.last()).flatten().filter(|t| t.is_object())
     }
 
     /// These, passed to any object of the class.
@@ -849,7 +849,7 @@ impl CallArgs {
 
     /// The object these are passed to, with what is known of its inside.
     pub(super) fn object(&self) -> Option<&InferredType> {
-        matches!(self.passed_as().last(), Some(PassedAs::Object)).then(|| self.last()).flatten().filter(|t| t.class_name().is_some())
+        matches!(self.passed_as().last(), Some(PassedAs::Object)).then(|| self.last()).flatten().filter(|t| t.is_object())
     }
 
     /// The values passed by place, in order.
@@ -1344,10 +1344,11 @@ impl LiveWindow {
             .map(|w| w.span.start)
             .max();
         let holds = |w: &&&Witness| point.is_some_and(|p| p.reaches(w.span.start) && super::reaches(w, p.at));
-        let mut outdone: Vec<_> = ws.iter().filter(|w| matches!(w.payload, WitnessPayload::Proof)).filter(holds).map(|w| w.span).collect();
+        let mut outdone: Vec<_> = ws.iter().filter(|w| matches!(w.payload, WitnessPayload::Proof(_))).filter(holds).map(|w| w.span).collect();
         let restated = (outdone.len() > 1).then(|| {
-            let proven: std::collections::HashSet<_> = outdone.iter().copied().collect();
-            ws.iter().filter(|w| proven.contains(&w.span)).filter_map(|w| w.restates_from()).max()
+            let narrows: std::collections::HashSet<_> =
+                ws.iter().filter(|w| matches!(w.payload, WitnessPayload::Proof(Proves::Narrows))).filter(holds).map(|w| w.span).collect();
+            ws.iter().filter(|w| narrows.contains(&w.span)).filter_map(|w| w.restates_from()).max()
         });
         outdone.retain(|s| restated.flatten().is_some_and(|from| s.start <= from));
         LiveWindow { point, reset_at, outdone }
@@ -1388,6 +1389,30 @@ impl LiveWindow {
     }
 }
 
+/// What the witnesses of one region say of its value.
+struct Region<'a> {
+    over: Span,
+    says: Vec<&'a InferredType>,
+    /// Whether a guard stated a type over it, rather than a write or a test
+    /// that only narrowed the value it read.
+    stated: bool,
+}
+
+impl Region<'_> {
+    /// The region's value. Guards that hold over one region all hold
+    /// (`$x->isa('A') && $x->isa('B')`), so what they say is true together;
+    /// where they say nothing together, and for writes that tie (a member's
+    /// class-wide ones), the value is one or another.
+    fn value(&self, order: &dyn crate::model::file_analysis::TypeOrder) -> Option<InferredType> {
+        let (first, rest) = self.says.split_first()?;
+        let together = self
+            .stated
+            .then(|| rest.iter().try_fold((*first).clone(), |t, next| t.both(next, order)))
+            .flatten();
+        together.or_else(|| crate::model::file_analysis::join_all(&self.says.iter().map(|t| (*t).clone()).collect::<Vec<_>>(), order))
+    }
+}
+
 impl WitnessReducer for FrameworkAwareTypeFold {
     fn name(&self) -> &str {
         "framework_aware_type_fold"
@@ -1399,7 +1424,7 @@ impl WitnessReducer for FrameworkAwareTypeFold {
             WitnessAttachment::Variable { .. } | WitnessAttachment::Place(_) | WitnessAttachment::Expression(_)
         ) && matches!(
             w.payload,
-            WitnessPayload::InferredType(_) | WitnessPayload::Reset | WitnessPayload::Bound { .. }
+            WitnessPayload::InferredType(_) | WitnessPayload::Reset | WitnessPayload::Bound { .. } | WitnessPayload::Proof(_)
         )
     }
 
@@ -1427,48 +1452,43 @@ impl WitnessReducer for FrameworkAwareTypeFold {
                 .filter(|w| matches!(w.payload, WitnessPayload::InferredType(_)))
                 .map(|w| w.span.start)
                 .max();
-            // The narrowest region wins. Regions that tie are arms of one
-            // value (a member's class-wide writes), so they join.
-            let mut narrow: Option<(std::cmp::Reverse<Point>, Point)> = None;
-            let mut tied: Vec<&Witness> = Vec::new();
+            let mut regions: Vec<Region> = Vec::new();
             for w in ws {
-                if let WitnessPayload::InferredType(_) = w.payload {
-                    if span_contains(&w.span, point)
+                let live = || {
+                    span_contains(&w.span, point)
                         && !span_is_zero(&w.span)
                         && window.admits(w)
                         && latest_point_fact.is_none_or(|p| p <= w.span.start)
-                    {
-                        let area = crate::model::file_analysis::inner_first(&w.span);
-                        match narrow {
-                            Some(a) if area > a => {}
-                            Some(a) if a == area => tied.push(*w),
-                            _ => {
-                                narrow = Some(area);
-                                tied = vec![*w];
-                            }
-                        }
+                };
+                let (says, stated) = match &w.payload {
+                    WitnessPayload::InferredType(BagType(t)) => (Some(t), false),
+                    WitnessPayload::Proof(p) => (None, *p == Proves::States),
+                    _ => continue,
+                };
+                if !live() {
+                    continue;
+                }
+                let region = match regions.iter_mut().find(|r| r.over == w.span) {
+                    Some(region) => region,
+                    None => {
+                        regions.push(Region { over: w.span, says: Vec::new(), stated: false });
+                        regions.last_mut().expect("just pushed")
                     }
-                }
+                };
+                region.says.extend(says);
+                region.stated |= stated;
             }
-            let narrowed = match tied.as_slice() {
-                [] => None,
-                [w] => match &w.payload {
-                    WitnessPayload::InferredType(BagType(t)) => Some((t.clone(), *w)),
-                    _ => None,
-                },
-                arms => {
-                    let types: Vec<InferredType> = arms
-                        .iter()
-                        .filter_map(|w| match &w.payload {
-                            WitnessPayload::InferredType(BagType(t)) => Some(t.clone()),
-                            _ => None,
-                        })
-                        .collect();
-                    crate::model::file_analysis::join_all(&types, class_order(q)).map(|t| (t, arms[0]))
+            regions.retain(|r| !r.says.is_empty());
+            regions.sort_by_key(|r| crate::model::file_analysis::inner_first(&r.over));
+            // The narrowest region wins, and what the guards around it stated
+            // holds there too. One that narrowed the value it read already
+            // read it under them.
+            if let Some((inner, around)) = regions.split_first() {
+                let order = class_order(q);
+                if let Some(t) = inner.value(order) {
+                    let stated = around.iter().filter(|r| inner.stated && r.stated).filter_map(|r| r.value(order));
+                    return ReducedValue::Type(stated.fold(t, |t, outer| t.both(&outer, order).unwrap_or(t)));
                 }
-            };
-            if let Some((t, _)) = narrowed {
-                return ReducedValue::Type(t);
             }
         }
 

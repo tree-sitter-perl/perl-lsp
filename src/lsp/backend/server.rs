@@ -312,8 +312,7 @@ impl LanguageServer for Backend {
                 .collect();
         // The manifests the dependency map was read from: a moved one moves
         // the map (`note_map_input_changed`).
-        let mi = Arc::clone(&self.module_index);
-        let inputs = tokio::task::spawn_blocking(move || mi.dependency_map_inputs()).await.unwrap_or_default();
+        let inputs = self.module_index.read(|index| index.dependency_map_inputs()).await.unwrap_or_default();
         watchers.extend(inputs.into_iter().map(|p| FileSystemWatcher {
             glob_pattern: GlobPattern::String(p.to_string_lossy().into_owned()),
             kind: None,
@@ -421,29 +420,7 @@ impl LanguageServer for Backend {
                     .hub_enrichment
                 {
                     self.module_index.mark_doc_open(&path);
-                    // Record the buffer's surface NOW rather than waiting for
-                    // the debounced refresh. Until this lands the file
-                    // declares no dependencies, so a watcher-driven wave over
-                    // one of its providers finds no consumer edge and marks
-                    // nobody — a real window, 150 ms wide, that opens on every
-                    // didOpen. `Document::baseline_surface` is the value the
-                    // architecture already designates: build-time and
-                    // pre-enrichment, which keeps the record
-                    // enrichment-invariant exactly as the debounced write is.
-                    //
-                    // Through `DiagCtx::record_surface`, not a second
-                    // spelling: it owns the hub-language gate, the canonical
-                    // key and the record→verdict→dirty seam.
-                    //
-                    // The dirty set is acted on HERE, not left to the
-                    // scheduled refresh: this record consumes the transition,
-                    // so by the time the refresh runs the surface is already
-                    // recorded and its verdict is `Unchanged` with an empty
-                    // set. Dropping it strands the open-after-external-change
-                    // case it looks like it defers.
-                    if let Some(sd) = self.diag.record_surface(&uri) {
-                        self.diag.republish_dirty(sd.dirty);
-                    }
+                    self.diag.record_opened(uri.clone());
                 }
             }
         }
@@ -567,9 +544,12 @@ impl LanguageServer for Backend {
         // with unsaved contract changes, whoever enriched against it is
         // stale and gets republished here.
         if let Ok(path) = uri.to_file_path() {
-            if let Some(sd) = self.module_index.mark_doc_closed(&path) {
-                self.diag.republish_dirty(sd.dirty);
-            }
+            let (dirtied, diag) = (self.module_index.doc_closed(&path), self.diag.clone());
+            tokio::spawn(async move {
+                if let Some(sd) = dirtied.await {
+                    diag.republish_dirty(sd.dirty);
+                }
+            });
         }
     }
 
@@ -1257,13 +1237,20 @@ impl LanguageServer for Backend {
         let uri = &params.text_document_position_params.text_document.uri;
         let pos = params.text_document_position_params.position;
         self.await_open_ready(uri, WaitPolicy::Interactive).await;
-        self.answer_open("signatureHelp", uri, |doc| {
-            // The verb is declared per language.
-            crate::build::language_driver::LanguageRegistry::caps(doc.language)
-                .signature_help
-                .then(|| symbols::signature_help(&doc.analysis, &doc.tree, &doc.text, pos, &self.module_index))
-                .flatten()
+        // Snapshot + drop the store guard; see `Document::analysis`.
+        let (analysis, tree, text, language, path) = match self.open_docs.get_open(uri) {
+            Some(doc) => (Arc::clone(&doc.analysis), doc.tree.clone(), doc.text.clone(), doc.language, doc.canonical_path.clone()),
+            None => return self.not_ready_or_null(uri),
+        };
+        // The verb is declared per language.
+        if !crate::build::language_driver::LanguageRegistry::caps(language).signature_help {
+            return Ok(None);
+        }
+        self.run_query(Question::about("signatureHelp", uri), WaitPolicy::Interactive, move |cx| {
+            let scoped = crate::index::resolve::origin_scope(cx.lookup(), &analysis, Some(&path));
+            symbols::signature_help(&analysis, &tree, &text, pos, &scoped)
         })
+        .await
     }
 
     async fn document_highlight(

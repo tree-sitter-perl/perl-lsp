@@ -837,3 +837,38 @@ my $all = 0;
 "#;
     assert_eq!(shown(src, "$put", "my $all"), "Hopefully<Sequence<Numeric>>");
 }
+
+/// `$self->{$k} = {}` may land on `line`, so what `line` holds is open and
+/// the `{}` is one value of it. The dereference past it needs that `{}`
+/// typed, whichever question comes first: the second one reads what the
+/// first proved, a list. From ExtUtils::ParseXS.
+#[test]
+fn a_dereference_types_the_right_sides_an_open_slot_holds() {
+    let src = r#"while ($self->f) {
+  while (z()) {
+    { $self->{$k} = {}; }
+    my @x = grep(1, @{ $self->{line} });
+    my @y = grep(2, @{ $self->{line} });
+  }
+}
+"#;
+    reads_from_either_end(src, "$self->{line}", Some(InferredType::Open(Box::new(InferredType::ArrayRef))));
+}
+
+/// A recursion that passes its own calls a different number of arguments
+/// answers them all, the last one asked too. From Math::BigFloat's `bpow`.
+#[test]
+fn a_recursion_that_counts_its_arguments_in_two_ways_answers_every_call() {
+    let src = r#"package P;
+sub bpow {
+    if (0) {
+        $x = P->new;
+        if (0) {
+            $x = $x->bpow(1)->bpow($r)->bpow;
+        }
+    }
+    $x
+}
+"#;
+    reads_from_either_end(src, "$x->bpow(1)->bpow($r)->bpow", Some(InferredType::Open(Box::new(an("P")))));
+}

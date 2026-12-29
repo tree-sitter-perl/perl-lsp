@@ -321,6 +321,7 @@ impl<K: Kinds> HoldsMark for Value<K> {
             T::Sequence(seq) => seq.slots().name_passes(out),
             T::Parametric(v::ParametricType::Instance { args, .. }) => args.iter().for_each(|t| t.name_passes(out)),
             T::Union(arms) => arms.iter().for_each(|t| t.name_passes(out)),
+            T::AllOf(facts) => facts.iter().for_each(|t| t.name_passes(out)),
             T::Pending { pass } => {
                 if !out.contains(pass) {
                     out.push(*pass);
@@ -894,7 +895,7 @@ impl<K: Kinds> Value<K> {
     /// `drop_same`). A join keeps them all: what is left out depends on the
     /// asker's class order, and a stored value must not.
     pub fn uncovered(self, order: &dyn TypeOrder) -> Value<K> {
-        self.without_arms(&|arms| {
+        self.all_of_told(order).without_arms(&|arms| {
             let wide: Vec<&str> = arms
                 .iter()
                 .filter_map(|a| match a {
@@ -909,8 +910,20 @@ impl<K: Kinds> Value<K> {
                 _ => None,
             };
             let held = |of: &ObjectOf| arms.iter().any(|b| b.object_of().as_ref() == Some(of));
+            // An arm that is several classes at once is one of each: a wide
+            // class above any of them covers it, and it covers a class below
+            // all of them.
+            let under = |facts: &Value<K>, up: &Value<K>| {
+                let (facts, ups) = (facts.facts(), up.facts());
+                let told: Vec<_> = facts.iter().filter_map(Value::class_name).map(|c| order.ancestry(c)).collect();
+                ups.iter().all(|up| up.object_of().is_some_and(|of| !of.exact && told.iter().any(|t| t.isa(&of.class))))
+            };
+            let both = |a: &Value<K>| matches!(a, Value::AllOf(_));
             arms.iter()
                 .map(|a| {
+                    if arms.iter().any(|up| (both(a) || both(up)) && under(a, up) && !under(up, a)) {
+                        return true;
+                    }
                     let Some(of) = named(a) else { return false };
                     if a.is_string() && held(&of) {
                         return true;
@@ -1021,7 +1034,7 @@ impl<K: Kinds> Value<K> {
         match self.without_hope() {
             t @ Value::RefTagOf { .. } => t.spelled_class().is_some_and(|c| !c.receiver_is_open()),
             Value::Text(_) | Value::Undef | Value::Never | Value::Parametric(_) | Value::Pending { .. } | Value::Lazy(_) => true,
-            t => t.class_name().is_some(),
+            t => t.is_object(),
         }
     }
 
@@ -1344,7 +1357,7 @@ impl<K: Kinds> Value<K> {
                 join_all(&made?, &Unordered)
             }
             Value::Open(known) => known.constructed().map(|made| join(&made, &Value::Unknown, &Unordered)),
-            other if other.class_name().is_some() || other.as_parametric().is_some() => Some(other),
+            other if other.is_object() || other.as_parametric().is_some() => Some(other),
             _ => None,
         }
     }
@@ -1467,6 +1480,7 @@ impl<K: Kinds> Value<K> {
                 // The invocant's class is still the invocant's: `ref $self`
                 // names whatever class the call was made on.
                 Value::FirstParam { package } => Some(Value::FirstParam { package: package.clone() }),
+                one @ Value::AllOf(_) => Some(one.clone()),
                 one => one.object_of().map(|of| Value::branded(Value::ClassName(of), one.class_marks())),
             })
             .collect();
@@ -1574,12 +1588,6 @@ impl<K: Kinds> Value<K> {
     /// rather than matching the variant (rule #10).
     pub fn is_undef(&self) -> bool {
         matches!(self, Value::Undef)
-    }
-
-    /// True if this is any object-shaped variant (ClassName,
-    /// FirstParam, or a Parametric flavor that has a class_name).
-    pub fn is_object(&self) -> bool {
-        self.class_name().is_some()
     }
 
     /// Direct accessor to the parametric flavor, when this type
@@ -2199,6 +2207,7 @@ impl<K: Kinds> Value<K> {
                 true => gathered_arms(arms),
                 false => join_all(&arms, rw.order).unwrap_or(Value::Unknown),
             }),
+            T::AllOf(facts) => rewrite_all(facts, rw).and_then(|facts| Value::all_of_rewritten(facts, rw.order)),
             // A wrapper over what the rewrite made a wrapped value is one
             // wrapper, spelled as the join spells it (`Open(Open(T))` is
             // `Open(T)`), as a union's alike arms are one arm. It adds no
@@ -2307,6 +2316,7 @@ impl<K: Kinds> Value<K> {
             T::Sequence(seq) => seq.slots().holds_mark(m),
             T::Parametric(v::ParametricType::Instance { args, .. }) => args.iter().any(|t| t.holds_mark(m)),
             T::Union(arms) => arms.iter().any(|t| t.holds_mark(m)),
+            T::AllOf(facts) => facts.iter().any(|t| t.holds_mark(m)),
             T::Optional(t) | T::Open(t) | T::Hopefully(t) | T::TypeConstraintOf(Some(t)) => t.holds_mark(m),
             T::Branded { base, .. } => base.holds_mark(m),
             T::Object { on, inside } => on.holds_mark(m) || inside.holds_mark(m),
@@ -2363,6 +2373,7 @@ impl<K: Kinds> Value<K> {
             }
             T::Parametric(v::ParametricType::Instance { args, .. }) => args.iter().any(|t| t.any_node_in(f, seen)),
             T::Union(arms) => arms.iter().any(|t| t.any_node_in(f, seen)),
+            T::AllOf(facts) => facts.iter().any(|t| t.any_node_in(f, seen)),
             T::Optional(t)
             | T::Open(t)
             | T::Hopefully(t)

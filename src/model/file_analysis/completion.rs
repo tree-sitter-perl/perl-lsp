@@ -52,13 +52,11 @@ pub struct UnfulfilledRequire {
 pub enum MethodResolution {
     /// Found in a local class within this file.
     Local { class: String, sym_id: SymbolId },
-    /// Found in a cross-file module. `def_module` names the module the
-    /// definition actually lives in: `Some(m)` when the hit came through a
-    /// plugin BRIDGE (the synthesized symbol lives in bridging module `m`, not
-    /// in `class`'s own module); `None` for a real method in `class`'s module.
-    /// Every consumer resolves location/signature the same way —
-    /// `whole_present(get_cached(def_module.unwrap_or(class))).sub_info_view(method)` — so bridged
-    /// helpers and real inherited methods share one code path.
+    /// Found in another file, at the declaration `at`: `class`'s own, one a
+    /// file of another package installs in it, or a plugin's, bridged to it.
+    /// Every consumer reads that declaration and searches for none itself.
+    /// `None` where `class` has the member by an import no file shows the
+    /// source of.
     ///
     /// `widened` records that the walk found the member on a same-leaf
     /// class the origin never named — the honest over-approximation a
@@ -71,7 +69,7 @@ pub enum MethodResolution {
     /// a by-role ask (`MemberKey::Constructor`) carries its answer out of
     /// the walk that found it, and `flags` are the declaration's own (empty
     /// where the hit is a name-keyed lane with no declaration in hand).
-    CrossFile { class: String, member: String, def_module: Option<String>, widened: bool, flags: SymbolFlags },
+    CrossFile { class: String, member: String, at: Option<Declared>, widened: bool, flags: SymbolFlags },
 }
 
 impl MethodResolution {
@@ -516,9 +514,8 @@ impl FileAnalysis {
         // A sub declared in another file: the keys live on its real
         // HashKeyDefs there, never on a local stub.
         if let (HashKeyOwner::Sub { package: Some(package), name }, Some(idx)) = (owner, module_index) {
-            let there = idx.defining_module_cached(package, name).or_else(|| idx.candidate_defining_sub(package, name));
-            if let Some(module) = there {
-                let fa = idx.whole_present(&module);
+            if let Some(at) = declaration_of(idx, package, name) {
+                let fa = idx.whole_present(&at.module);
                 for key in fa.hash_key_defs_for_owner(owner).into_iter().map(|d| d.name.clone()) {
                     if seen.insert(key.clone()) {
                         candidates.push(CompletionCandidate {
@@ -1047,15 +1044,13 @@ impl FileAnalysis {
         // Inheritance-aware class-scoped lookup first: the sub each class the
         // receiver may be dispatches to, one per arm that defines it.
         let per_class: Vec<ResolvedSub<'s>> = classes
-            .iter()
+            .anywhere()
             .filter_map(|cn| match self.resolve_method_in_ancestors(cn, name, module_index)? {
                 MethodResolution::Local { sym_id, .. } => Some(ResolvedSub::Local(self.symbol(sym_id))),
-                MethodResolution::CrossFile { ref class, .. } => {
-                    // Symbol-disambiguated: the candidate defining `name`.
-                    let idx = module_index?;
-                    let cached = idx.candidate_defining_sub(class, name)?;
-                    let whole = idx.bag_present(&cached);
-                    whole.sub_info_view(name).map(|sub_info| cross_file_resolved(&sub_info, Some(idx)))
+                MethodResolution::CrossFile { at, .. } => {
+                    let (at, idx) = (at?, module_index?);
+                    let whole = idx.bag_present(&at.module);
+                    at.sub_info(&whole).map(|sub_info| cross_file_resolved(&sub_info, Some(idx)))
                 }
             })
             .collect();
@@ -1083,16 +1078,9 @@ impl FileAnalysis {
         if !is_method {
             if let Some(idx) = module_index {
                 if let Some((module, remote)) = self.imported_callable(name, point, idx) {
-                    // The name may be defined in the directly-`use`d module
-                    // or in a module it re-exports. `defining_module_cached`
-                    // chases the same re-export edges (seen-set bounded);
-                    // the candidate pick covers a split module's own subs.
-                    if let Some(cached) = idx
-                        .defining_module_cached(&module, &remote)
-                        .or_else(|| idx.candidate_defining_sub(&module, &remote))
-                    {
-                        let whole = idx.bag_present(&cached);
-                        if let Some(sub_info) = whole.sub_info_view(&remote) {
+                    if let Some(at) = declaration_of(idx, &module, &remote) {
+                        let whole = idx.bag_present(&at.module);
+                        if let Some(sub_info) = at.sub_info(&whole) {
                             return vec![cross_file_resolved(&sub_info, Some(idx))];
                         }
                     }

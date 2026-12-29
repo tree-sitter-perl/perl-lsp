@@ -149,7 +149,7 @@ impl EngineRules for SolverRules {
         match value_of(v) {
             Some(InferredType::CodeRef { .. }) => WholeKind::Code,
             Some(InferredType::RefTagOf { .. } | InferredType::Text(_)) => WholeKind::String,
-            Some(InferredType::FirstParam { .. } | InferredType::Parametric(_) | InferredType::TypeConstraintOf(_)) => WholeKind::Object,
+            Some(InferredType::FirstParam { .. } | InferredType::Parametric(_) | InferredType::TypeConstraintOf(_) | InferredType::AllOf(_)) => WholeKind::Object,
             _ => WholeKind::Other,
         }
     }
@@ -170,8 +170,8 @@ impl EngineRules for SolverRules {
         whole(InferredType::Lazy(l.opened()))
     }
 
-    fn object_of(&self, v: &OpaqueValue) -> Option<ObjectOf> {
-        value_of(v)?.object_of()
+    fn objects_of(&self, v: &OpaqueValue) -> Vec<ObjectOf> {
+        value_of(v).into_iter().flat_map(|t| t.facts()).filter_map(|f| f.object_of()).collect()
     }
 
     fn says_its_class(&self, v: &OpaqueValue) -> bool {

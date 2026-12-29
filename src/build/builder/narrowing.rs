@@ -1789,9 +1789,9 @@ impl<'a> Builder<'a> {
     /// part around it, then past its construct), since a value the use dies
     /// on goes no further. It holds, like an observation, to the end of the arm or
     /// block around the use and until the subject's next rebind. Outside
-    /// `no strict 'refs'` a string dies there too; an undef the use makes
-    /// a container, unless `no autovivification` leaves it be, and a call
-    /// dies on it.
+    /// `no strict 'refs'` a string dies there too, except where the use takes
+    /// the sub itself (`cst::SubTaker`); an undef the use makes a container,
+    /// unless `no autovivification` leaves it be, and a call dies on it.
     pub(super) fn use_as_reference(&mut self, operand: Node<'a>, context: Node<'a>, rep: crate::model::witnesses::RefRep) {
         use crate::model::file_analysis::{hint_in, LexicalHint};
         use crate::model::witnesses::{RefRep, UndefAtUse, UseNeeds};
@@ -1803,7 +1803,9 @@ impl<'a> Builder<'a> {
         let Some(extent) = super::control::extent_of(self.syntax, self.control_roles(), context) else { return };
         let at = context.start_position();
         let scope = self.current_scope();
+        let taken = crate::cst::sub_taken_by(self.syntax, context, self.source);
         let undef = match rep {
+            RefRep::Code if taken == Some(crate::cst::SubTaker::Names) => UndefAtUse::Stays,
             RefRep::Code => UndefAtUse::Fails,
             RefRep::Hash | RefRep::Array => {
                 if self.vivify_off_at(scope, at) { UndefAtUse::Stays } else { UndefAtUse::Vivifies }
@@ -1811,7 +1813,7 @@ impl<'a> Builder<'a> {
         };
         let needs = UseNeeds {
             rep,
-            strings: hint_in(&self.scopes, scope, at, LexicalHint::SymbolicRefs),
+            strings: taken.is_some() || hint_in(&self.scopes, scope, at, LexicalHint::SymbolicRefs),
             undef,
             objects: true,
         };
@@ -1928,16 +1930,21 @@ impl<'a> Builder<'a> {
                 let Some(proves) = ref_tag_proof(*via, &g.lit, *read).and_then(NarrowOp::payload) else { continue };
                 let cut = self.rebinds.earliest_in(&rebound, g.region);
                 let Some(region) = crate::model::file_analysis::cut_region(g.region, [cut]) else { continue };
-                emits.push(Witness {
-                    attachment: WitnessAttachment::Variable { name: subject.clone(), scope: g.scope },
-                    source: WitnessSource::Builder("tag_narrowing".into()),
-                    payload: WitnessPayload::TagGuard(Box::new(crate::model::witnesses::TagGuard {
-                        tag: WitnessAttachment::Expr(g.read),
-                        site: *site,
-                        proves,
-                    })),
-                    span: region,
-                });
+                // Where the tag is this site's, the region is a guard's proof
+                // as a class test's is.
+                let proof = proves.proof();
+                for proves in [proves, proof] {
+                    emits.push(Witness {
+                        attachment: WitnessAttachment::Variable { name: subject.clone(), scope: g.scope },
+                        source: WitnessSource::Builder("tag_narrowing".into()),
+                        payload: WitnessPayload::TagGuard(Box::new(crate::model::witnesses::TagGuard {
+                            tag: WitnessAttachment::Expr(g.read),
+                            site: *site,
+                            proves,
+                        })),
+                        span: region,
+                    });
+                }
             }
         }
         for w in emits {
@@ -2052,7 +2059,8 @@ impl<'a> Builder<'a> {
                         if let Some(refined) = op.clone().payload() {
                             // The proof marks the region as a guard's, which a
                             // bound on the subject reads (declared-bounds.md).
-                            for payload in [refined, WitnessPayload::Proof] {
+                            let proof = refined.proof();
+                            for payload in [refined, proof] {
                                 facts.push(Witness {
                                     attachment: crate::model::witnesses::WitnessAttachment::Place(Box::new(subject.clone())),
                                     source: WitnessSource::Builder("narrowing".into()),
@@ -2175,7 +2183,7 @@ impl<'a> Builder<'a> {
             self.add_rebind(&mut idx, site, fe.target_at, Place::variable(binding));
         }
         let named = self.name_writes.iter().map(|w| (w.site, &w.binding));
-        for (call, binding) in self.call_writes.iter().map(|(n, _, b)| (*n, b)).chain(named) {
+        for (call, binding) in self.call_writes.iter().map(|(n, _, b, _)| (*n, b)).chain(named) {
             self.add_rebind(&mut idx, call, call.end_position(), Place::variable(binding.clone()));
         }
         for (construct, start, names) in &self.topic_rebinds {
@@ -2324,7 +2332,7 @@ impl<'a> Builder<'a> {
             // type TBD). Both record the rebind for the narrowing cutoff.
             if let Some(bare) = caps.clear {
                 let at = bare.start_position();
-                for name in self.bare_bind_names(bare) {
+                for (name, token) in self.bare_binds(bare) {
                     // `my %h;` is an empty hash, a closed shape its element
                     // writes extend — the same value as `my %h = ()`.
                     if name.starts_with('%') && bare.is(Kind::VariableDeclaration) {
@@ -2342,6 +2350,7 @@ impl<'a> Builder<'a> {
                     // region+cutoff compose), not as a plain bag witness here.
                     self.push_flow_edge(
                         name,
+                        token,
                         bare,
                         at,
                         node_to_span(bare),
@@ -2356,6 +2365,7 @@ impl<'a> Builder<'a> {
                     let site = caps.pass.unwrap_or(loopvar);
                     self.push_flow_edge(
                         name.to_string(),
+                        loopvar,
                         site,
                         site.start_position(),
                         node_to_span(src),
@@ -2399,8 +2409,8 @@ impl<'a> Builder<'a> {
                         .filter(|p| p.is(Kind::AssignmentExpression))
                         .map_or(true, |a| crate::cst::assign_op(a) == Some(crate::cst::AssignOp::Plain));
                     for slot in slots {
-                        let (vt, extraction) = match slot {
-                            ListSlot::Var(vt, extraction) => (vt, extraction),
+                        let (vt, token, extraction) = match slot {
+                            ListSlot::Var(vt, token, extraction) => (vt, token, extraction),
                             ListSlot::Referent(target) => {
                                 let write = self.syntax.parent(src).unwrap_or(target);
                                 self.record_referent_write(write, target, super::visit_calls::Assigned::Unseen, self.scope_of(target));
@@ -2426,9 +2436,9 @@ impl<'a> Builder<'a> {
                             }
                             _ => (source_span, extraction),
                         };
-                        self.push_flow_edge(vt, lhs_node, at, source, extraction, reassigns);
+                        self.push_flow_edge(vt, token, lhs_node, at, source, extraction, reassigns);
                     }
-                } else if let Some(vt) = self.get_var_text_from_lhs(lhs_node) {
+                } else if let (Some(token), Some(vt)) = (self.lhs_variable(lhs_node), self.get_var_text_from_lhs(lhs_node)) {
                     let reassigns = !lhs_node.is(Kind::VariableDeclaration);
                     // An array or hash stores the list as its sigil reads it,
                     // which the assignment's own value states
@@ -2440,6 +2450,7 @@ impl<'a> Builder<'a> {
                     }
                     self.push_flow_edge(
                         vt,
+                        token,
                         lhs_node,
                         write_at.unwrap_or_else(|| lhs_node.start_position()),
                         source_span,
@@ -2462,21 +2473,21 @@ impl<'a> Builder<'a> {
             .collect()
     }
 
-    /// The variable name(s) a clear (`@flow.clear`) targets — a
+    /// The variables a clear (`@flow.clear`) targets, each with its token: a
     /// `variable_declaration` (single or paren list) or a `localization`
     /// name.
-    pub(super) fn bare_bind_names(&self, bare: Node<'a>) -> Vec<String> {
-        if bare.is(Kind::VariableDeclaration) {
-            if let Some(targets) = self.lhs_list_targets(bare) {
-                return targets.into_iter().map(|(n, _)| n).collect();
-            }
-            return self.get_var_text_from_lhs(bare).into_iter().collect();
+    fn bare_binds(&self, bare: Node<'a>) -> Vec<(String, Node<'a>)> {
+        if let Some(slots) = self.lhs_list_slots(bare).filter(|_| bare.is(Kind::VariableDeclaration)) {
+            return slots
+                .into_iter()
+                .filter_map(|slot| match slot {
+                    ListSlot::Var(name, token, _) => Some((name, token)),
+                    ListSlot::Element(..) | ListSlot::Referent(_) => None,
+                })
+                .collect();
         }
-        bare.utf8_text(self.source)
-            .ok()
-            .map(|s| s.to_string())
-            .into_iter()
-            .collect()
+        let token = if bare.is(Kind::VariableDeclaration) { self.lhs_variable(bare) } else { Some(bare) };
+        token.and_then(|t| Some((t.utf8_text(self.source).ok()?.to_string(), t))).into_iter().collect()
     }
 
     /// Mint a FlowEdge and lower it to the variable's value edge. Every
@@ -2487,6 +2498,7 @@ impl<'a> Builder<'a> {
     pub(super) fn push_flow_edge(
         &mut self,
         name: String,
+        token: Node<'a>,
         site: Node<'a>,
         at: Point,
         source: Span,
@@ -2501,7 +2513,7 @@ impl<'a> Builder<'a> {
             target_name: name,
             target_scope: scope,
             target_at: at,
-            target_token: None,
+            target_token: Some(node_to_span(token)),
             source,
             extraction,
             reassigns,

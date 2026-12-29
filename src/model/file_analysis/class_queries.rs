@@ -109,8 +109,8 @@ impl FileAnalysis {
             ReducedValue, ReducerQuery, ReducerRegistry,
             WitnessAttachment,
         };
-        let att = WitnessAttachment::returns_of(on.class.clone(), method_name.to_string());
         let ctx = self.bag_context(module_index);
+        let att = crate::model::witnesses::called_as(&self.witnesses, Some(&ctx), WitnessAttachment::returns_of(on.class.clone(), method_name.to_string()));
         let q = ReducerQuery::new(&att, Some(&ctx))
             .with_arity(arg_count)
             .with_receiver(Some(on.receiver.clone()))
@@ -215,14 +215,23 @@ impl FileAnalysis {
     }
 
     /// The members a receiver offers, `members_of` completing one class:
-    /// those every class it may be offers (the first class's candidate
-    /// kept), so an accepted name dispatches whichever the value is.
+    /// those every value it may be offers (the first one's candidate kept), so
+    /// an accepted name dispatches whichever the value is. A value of several
+    /// classes at once offers what any of them does.
     pub fn shared_members(
         &self,
         classes: &ReceiverClasses,
         members_of: impl Fn(&str) -> Vec<CompletionCandidate>,
     ) -> Vec<CompletionCandidate> {
-        shared_candidates(classes.iter().map(members_of))
+        shared_candidates(classes.each_value().map(|of| {
+            let mut seen: HashSet<String> = HashSet::new();
+            let mut members = Vec::new();
+            for class in of {
+                members.extend(members_of(class).into_iter().filter(|c| !seen.contains(&c.label)));
+                seen.extend(members.iter().map(|c: &CompletionCandidate| c.label.clone()));
+            }
+            members
+        }))
     }
 
     /// Complete methods for a known class name, walking the inheritance chain.
@@ -513,36 +522,21 @@ impl FileAnalysis {
         module_index: Option<&dyn CrossFileLookup>,
         want: MemberKind,
     ) -> Option<InferredType> {
-        match self.resolve_member_in_ancestors(class, field, module_index, want)? {
-            MethodResolution::Local { sym_id, .. } => {
-                let sym = self.symbol(sym_id);
-                // A stored member's value; a callable the ask reached has none.
-                if MemberKind::of_symbol(sym).mode != MemberMode::Value {
-                    return None;
-                }
-                self.place_type_whole(&self.declared_place(sym_id), crate::model::witnesses::ReadPoint::position(sym.span.end), module_index)
+        let theirs;
+        let (home, sym, index) = match self.resolve_member_in_ancestors(class, field, module_index, want)? {
+            MethodResolution::Local { sym_id, .. } => (self, self.symbol(sym_id), module_index),
+            // The field's type lives in the OWNING file's bag.
+            MethodResolution::CrossFile { at, .. } => {
+                let at = at?;
+                theirs = module_index?.whole_present(&at.module);
+                (&*theirs, at.symbol(&theirs)?, None)
             }
-            MethodResolution::CrossFile { class, .. } => {
-                let idx = module_index?;
-                // Whichever of `class`'s candidate files holds the field.
-                // The field's type lives in the OWNING file's bag; the symbol
-                // scan needs symbols too; take the whole view.
-                // Legal namespaces first, the illegal ones only as the
-                // fallback, as the resolution walks.
-                let candidates = idx.visible_def_candidates(&class, Acquire::Land);
-                std::iter::once(want.legal()).chain(want.illegal_only()).find_map(|ask| {
-                    candidates.iter().find_map(|cached| {
-                        let full = idx.whole_present(cached);
-                        let sym = full.symbols.named_in(field, Some(class.as_str())).find(|s| {
-                            matches!(s.kind, SymKind::Variable | SymKind::Field)
-                                && ask.admits_decl(s.kind, s.member_space, full.member_spaces())
-                                && full.symbol_is_class_content(s)
-                        })?;
-                        full.place_type_whole(&full.declared_place(sym.id), crate::model::witnesses::ReadPoint::position(sym.span.end), None)
-                    })
-                })
-            }
+        };
+        // A stored member's value; a callable the ask reached has none.
+        if MemberKind::of_symbol(sym).mode != MemberMode::Value {
+            return None;
         }
+        home.place_type_whole(&home.declared_place(sym.id), crate::model::witnesses::ReadPoint::position(sym.span.end), index)
     }
 
     /// Member writes made where the member may not be set. The rule, in
@@ -602,7 +596,7 @@ impl FileAnalysis {
             let member = r.unqualified_target_name(self.names());
             let mut classes: Vec<String> = Vec::new();
             let mut kind = MisplacedWriteKind::AlreadySet;
-            let reported = arms.iter().all(|cn| {
+            let mut misplaced = |cn: &str| {
                 let Some(res) = self.resolve_field_in_ancestors(cn, member, module_index) else {
                     return false;
                 };
@@ -644,7 +638,10 @@ impl FileAnalysis {
                     classes.push(declaring.to_string());
                 }
                 true
-            });
+            };
+            // Every value the receiver may be, on whichever of its classes has
+            // the member.
+            let reported = arms.each_value().all(|of| of.iter().any(|cn| misplaced(cn)));
             if reported {
                 out.push(MisplacedWrite { span: site.name_span, member: member.to_string(), classes, kind });
             }
@@ -665,23 +662,14 @@ impl FileAnalysis {
         class: &str,
         field: &str,
         module_index: Option<&dyn CrossFileLookup>,
+        want: MemberKind,
     ) -> Option<String> {
-        match self.resolve_method_in_ancestors(class, field, module_index)? {
-            MethodResolution::Local { sym_id, .. } => {
-                self.type_name_edge_of(sym_id)
-            }
-            MethodResolution::CrossFile { class, .. } => {
-                let idx = module_index?;
-                // `type_name_edge_of` reads the field's `Edge(TypeName(_))`
-                // witness — plus the symbol scan; take the whole view of
-                // whichever candidate file holds the field.
-                idx.visible_def_candidates(&class, Acquire::Land).iter().find_map(|cached| {
-                    let full = idx.whole_present(cached);
-                    let sym = full.symbols.named_in(field, Some(class.as_str())).find(|s| {
-                        matches!(s.kind, SymKind::Variable | SymKind::Field)
-                    })?;
-                    full.type_name_edge_of(sym.id)
-                })
+        match self.resolve_member_in_ancestors(class, field, module_index, want)? {
+            MethodResolution::Local { sym_id, .. } => self.type_name_edge_of(sym_id),
+            MethodResolution::CrossFile { at, .. } => {
+                let at = at.filter(|at| !at.is_callable())?;
+                let full = module_index?.whole_present(&at.module);
+                full.type_name_edge_of(at.symbol(&full)?.id)
             }
         }
     }
@@ -1056,11 +1044,12 @@ impl FileAnalysis {
     /// parent chain. Mirrors what the builder assembles at emit time so
     /// query hooks can be gated by the same `PluginRegistry::applicable`
     /// filter instead of running against every bundled plugin.
-    pub fn trigger_view_at(&self, point: Point) -> (Vec<String>, Vec<String>) {
+    pub fn trigger_view_at(&self, point: Point) -> (Vec<String>, Vec<String>, Option<crate::model::witnesses::FrameworkFact>) {
         let pkg = match self.package_at(point) {
             Some(p) => p.to_string(),
-            None => return (Vec::new(), Vec::new()),
+            None => return (Vec::new(), Vec::new(), None),
         };
+        let framework = self.package_framework(&pkg);
         let uses = self.package_uses(&pkg).to_vec();
         // Local-only transitive parents: no index (emit-time never had
         // cross-file resolution) and rails masked off — a class is not
@@ -1077,7 +1066,7 @@ impl FileAnalysis {
                 crate::model::graph::WalkControl::Continue
             },
         );
-        (uses, parents)
+        (uses, parents, framework)
     }
 
     /// The namespace a class identity carries, for a use-map language: the
