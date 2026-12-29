@@ -89,6 +89,12 @@ struct SlotOrigins {
     taken: HashSet<WitnessAttachment>,
 }
 
+/// Whether a slot's witness is what the calls of its setter pass: an edge to
+/// what is stored under a callable's name.
+fn stored_by_calls(payload: &WitnessPayload) -> bool {
+    matches!(payload, WitnessPayload::Edge(WitnessAttachment::Member { space: NamespaceId::CALLABLES, aspect: MemberAspect::Holds, .. }))
+}
+
 /// One question asked of many values (`WitnessBag::leads`), each walked
 /// once.
 struct Trail<'h> {
@@ -1058,6 +1064,11 @@ impl WitnessBag {
         self.slot_origins(scopes).handed.get(&sid).map_or(&[], Vec::as_slice)
     }
 
+    /// Whether a method declared with `slot` stores in it.
+    pub(super) fn has_setter(&self, slot: &WitnessAttachment) -> bool {
+        self.iter_attachment(slot).any(|w| stored_by_calls(&w.payload))
+    }
+
     /// Whether code here replaces the member `name` of an object made
     /// elsewhere, by whichever name holds it: what a constructor put there
     /// does not stand.
@@ -1091,6 +1102,8 @@ impl WitnessBag {
                     (WitnessAttachment::SlotWrites { space: NamespaceId::CALLABLES, .. }, _) => continue,
                     (WitnessAttachment::SlotWrites { space, name }, WitnessPayload::SlotWrite { receiver, value }) => (*space, name, Some(receiver), value),
                     (_, WitnessPayload::Starts(_)) => continue,
+                    // nor is an accessor that may be called (`has_setter`)
+                    (_, payload) if stored_by_calls(payload) => continue,
                     (WitnessAttachment::Member { name, aspect: MemberAspect::Holds, .. }, _) => {
                         of.replaced.insert(name.clone());
                         continue;

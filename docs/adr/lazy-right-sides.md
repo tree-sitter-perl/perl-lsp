@@ -72,10 +72,7 @@ writes whose value decides structure (push, merge, splice, escapes) and
 writes onto a pass, which are already terms of the system.
 
 A write or an escape that goes *through* a slot holding a term types the term
-first, and so does a dereference that proves what the slot holds. That holds
-for an open slot too, where the term is one of the values it may hold: left as
-a term it would come back past the proof as whatever it types as (`{}`, after
-`@{ $self->{line} }`), and only for the question asked first. An escape that *ends* on one (`$h{k} = f(); g($h{k})`) looks into
+first. An escape that *ends* on one (`$h{k} = f(); g($h{k})`) looks into
 nothing: the term stays, marked `opened`, and the value is opened when a read
 types it.
 
