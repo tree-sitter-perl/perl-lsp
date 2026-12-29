@@ -464,6 +464,7 @@ impl<'a, K: Kinds> Keyer<'a, K> {
             }
             I::Sequence(s) => s.slots().iter().try_for_each(|h| self.check_holds(h.term())),
             I::Union(arms) => arms.iter().try_for_each(|a| self.check_holds(a)),
+            I::AllOf(facts) => facts.iter().try_for_each(|a| self.check_holds(a)),
             I::Parametric(ParametricType::Instance { args, .. }) => args.iter().try_for_each(|a| self.check_holds(a)),
             I::Optional(x) | I::Open(x) | I::Hopefully(x) | I::TypeConstraintOf(Some(x)) => self.check_holds(x),
             I::Branded { base, .. } => self.check_holds(base),

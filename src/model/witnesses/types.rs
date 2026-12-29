@@ -666,6 +666,47 @@ pub enum WitnessSource {
     DerivedFrom(RefIdx),
 }
 
+/// What a guard's proof says of the value it tested.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Proves {
+    /// A type, whatever the value was (`isa`, `instanceof`): true together
+    /// with what other guards state of it.
+    States,
+    /// What the test left of the value it read (`defined`, `ref $x eq
+    /// 'HASH'`). The read already stood under every guard around it, and may
+    /// rest on a guess, so it adds nothing to another guard.
+    Narrows,
+}
+
+impl WitnessPayload {
+    /// The proof beside a guard's region that holds this payload.
+    pub fn proof(&self) -> WitnessPayload {
+        WitnessPayload::Proof(match self {
+            WitnessPayload::Projected { step: ProjectionStep::ConstrainedInner, .. } => Proves::States,
+            WitnessPayload::Projected { .. } => Proves::Narrows,
+            _ => Proves::States,
+        })
+    }
+
+    /// This, where the same test proves `other` too: the types both state
+    /// hold together, and one that states a type says more than one that
+    /// only narrows the value it read.
+    pub fn prove_too(&mut self, other: &WitnessPayload) {
+        match (&mut *self, other) {
+            (WitnessPayload::InferredType(BagType(t)), WitnessPayload::InferredType(BagType(u))) => {
+                if let Some(both) = t.both(u, &crate::solver::order::Unordered) {
+                    *t = both;
+                }
+            }
+            (held, other) => {
+                if held.proof() == WitnessPayload::Proof(Proves::Narrows) && other.proof() == WitnessPayload::Proof(Proves::States) {
+                    *held = other.clone();
+                }
+            }
+        }
+    }
+}
+
 impl WitnessPayload {
     /// Where the arm of a join this is leads, past the gates it stands behind.
     pub(super) fn arm_target(&self) -> Option<&WitnessAttachment> {
@@ -727,7 +768,7 @@ impl WitnessPayload {
             | WitnessPayload::EvaluatedBefore(_)
             | WitnessPayload::EvaluatedAfter(_)
             | WitnessPayload::Bound { .. }
-            | WitnessPayload::Proof
+            | WitnessPayload::Proof(_)
             | WitnessPayload::SlotWrite { .. }
             | WitnessPayload::TagGuard(_)
             | WitnessPayload::PassedIn(_)
@@ -843,7 +884,7 @@ impl WitnessPayload {
             | WitnessPayload::Effect(_)
             | WitnessPayload::EvaluatedBefore(_)
             | WitnessPayload::EvaluatedAfter(_)
-            | WitnessPayload::Proof => {}
+            | WitnessPayload::Proof(_) => {}
         }
     }
 }
@@ -927,7 +968,7 @@ impl WitnessPayload {
             | WitnessPayload::Extend(_)
             | WitnessPayload::FreeValue { .. }
             | WitnessPayload::Bound { .. }
-            | WitnessPayload::Proof
+            | WitnessPayload::Proof(_)
             | WitnessPayload::Effect(_)
             | WitnessPayload::SlotWrite { .. }
             | WitnessPayload::Composite(_)
@@ -1152,10 +1193,12 @@ pub enum WitnessPayload {
     /// The region witness beside it, at the same attachment and span, is a
     /// guard's PROOF of the value there (`isinstance`, `instanceof`, an
     /// engaged optional): a run-time test, not a write, so a bound reads
-    /// it by the guard rule (`ReducerRegistry::cap_by_bound`). A sibling of
-    /// the region's own payload, cut with it; no reducer claims it. Kept at
-    /// the END for bincode variant-index stability.
-    Proof,
+    /// it by the guard rule (`ReducerRegistry::cap_by_bound`), and one that
+    /// states a type holds with whatever a test inside the region proves
+    /// (`FrameworkAwareTypeFold`). Made from the region's payload
+    /// ([`WitnessPayload::proof`]). A sibling of the region's own payload, cut with it. Kept at the END
+    /// for bincode variant-index stability.
+    Proof(Proves),
     /// One write on a `SlotWrites` bucket: the value at `receiver` is the
     /// object written, `value` what the write does to the slot. No reducer
     /// claims it; the `Member` read that adopts it takes `value` as the
@@ -1343,7 +1386,7 @@ impl Holds {
     /// `guard`, of a value nothing is left to solve in.
     pub fn may_hold(&self, t: &crate::model::file_analysis::InferredType) -> bool {
         match self {
-            Holds::Object(class) => t.receiver_arms().iter().any(|arm| arm.class_name() == Some(class)),
+            Holds::Object(class) => t.class_names().any(|c| c == class),
             Holds::Length(lengths) => t.may_have_length(*lengths),
             Holds::Text(texts) => t.may_be_text(texts),
         }
@@ -2505,7 +2548,7 @@ impl ProjectionStep {
         // A part read off a value nothing says the parts of (a bare hash or
         // array, a class whose member answers nothing, the top) is the top
         // that may be missing, never no arm (the solver reads them so).
-        let bare = |t: &InferredType| matches!(t, InferredType::HashRef | InferredType::ArrayRef | InferredType::Unknown) || t.class_name().is_some();
+        let bare = |t: &InferredType| matches!(t, InferredType::HashRef | InferredType::ArrayRef | InferredType::Unknown) || t.is_object();
         match self {
             ProjectionStep::HashKey(k) => t.key_value(k) == Some(None) || (t.key_value(k).is_none() && bare(t.without_hope())),
             ProjectionStep::ArrayIndex(i) => match t.without_hope() {

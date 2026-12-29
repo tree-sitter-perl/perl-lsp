@@ -437,15 +437,15 @@ impl FileAnalysis {
         let (classes, source) = self.resolve_receiver_shared(r, module_index);
         let open = classes.is_open();
         let arms = classes
-            .into_iter()
+            .anywhere()
             .map(|cn| {
                 let want = MemberKind::of_ref(&r.kind).unwrap_or(MemberKind::CALLABLE);
                 let resolved =
-                    self.resolve_member_key_in_ancestors(&cn, r.member_key(self.names()), module_index, want);
+                    self.resolve_member_key_in_ancestors(cn, r.member_key(self.names()), module_index, want);
                 match resolved {
                     Some(MethodResolution::Local { sym_id, .. }) => MethodTarget::Local {
                         sym_id,
-                        invocant_class: cn,
+                        invocant_class: cn.to_string(),
                     },
                     // Method found cross-file, OR the invocant class is
                     // known but the method isn't found on it locally and
@@ -456,7 +456,7 @@ impl FileAnalysis {
                     // with no method and no parents still resolved its
                     // invocant — the edge records that fact; find_def's
                     // method-not-found arm returns None honestly.
-                    _ => MethodTarget::CrossFile { invocant_class: cn },
+                    _ => MethodTarget::CrossFile { invocant_class: cn.to_string() },
                 }
             })
             .collect();

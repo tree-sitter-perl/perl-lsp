@@ -1838,10 +1838,10 @@ impl<'v> JoinPlan<'v> {
     /// place.
     pub fn proved_at<'p>(&self, proofs: &Proofs<'p>) -> HashMap<&'p super::Place, Vec<Point>> {
         let mut out: HashMap<&'p super::Place, Vec<Point>> = HashMap::new();
-        for (of, places) in proofs {
+        for (of, places) in &proofs.0 {
             let on = self.at_span.get(of).into_iter().flatten().map(|&k| &self.view.constructs[k]);
             let at: Vec<Point> = on.flat_map(|c| c.cond.map(|s| s.start).into_iter().chain(c.arms.iter().take(1).map(|a| a.span.start))).chain([of.start]).collect();
-            for place in places.keys() {
+            for &place in places.keys() {
                 out.entry(place).or_default().extend(&at);
             }
         }
@@ -3032,7 +3032,25 @@ pub fn confined_writes(
 
 /// What each test proves of a place on its construct's untaken path, by
 /// construct.
-pub type Proofs<'p> = HashMap<Span, HashMap<&'p super::Place, &'p crate::model::witnesses::WitnessPayload>>;
+#[derive(Default)]
+pub struct Proofs<'p>(HashMap<Span, HashMap<&'p super::Place, crate::model::witnesses::WitnessPayload>>);
+
+impl<'p> Proofs<'p> {
+    /// The test of `of` proves `payload` of `place` too: all of them hold.
+    pub fn prove(&mut self, of: Span, place: &'p super::Place, payload: &crate::model::witnesses::WitnessPayload) {
+        use std::collections::hash_map::Entry;
+        match self.0.entry(of).or_default().entry(place) {
+            Entry::Vacant(e) => {
+                e.insert(payload.clone());
+            }
+            Entry::Occupied(mut e) => e.get_mut().prove_too(payload),
+        }
+    }
+
+    pub fn of(&self, construct: &Span, place: &super::Place) -> Option<&crate::model::witnesses::WitnessPayload> {
+        self.0.get(construct)?.get(place)
+    }
+}
 
 /// The arms of `join`: the place as it stands where each path comes out,
 /// or, on a path no arm runs, what the test there proves of it.
@@ -3054,8 +3072,7 @@ pub(super) fn join_arms(
     arms.iter()
         .map(|a| {
             let proved = a.untaken.and_then(|Untaken { of, tested }| {
-                let payload = proofs.get(&of)?.get(place)?;
-                Some(((*payload).clone(), tested))
+                Some((proofs.of(&of, place)?.clone(), tested))
             });
             let carried = a.carried.map(|first| WitnessAttachment::Join { place: Box::new(place.clone()), of: at_point(first), role: crate::model::witnesses::JoinRole::Shared });
             let w = match (proved, a.from.map(|k| shared(place, view, k)).or(carried)) {
@@ -3228,9 +3245,9 @@ impl super::FileAnalysis {
             return;
         }
         let mut minted = Minted::default();
-        let mut proofs: Proofs<'_> = HashMap::new();
+        let mut proofs = Proofs::default();
         for (of, place, payload) in &guards.untaken {
-            proofs.entry(*of).or_default().entry(place).or_insert(payload);
+            proofs.prove(*of, place, payload);
         }
         let bound: Vec<(Place, super::ScopeId)> = rows
             .iter()
@@ -3324,7 +3341,7 @@ impl super::FileAnalysis {
                     before,
                     reach.within,
                     bound_from,
-                    |of| proofs.get(&of).is_some_and(|ps| ps.contains_key(place)),
+                    |of| proofs.of(&of, place).is_some(),
                     |arm| guards.narrowed.holds(place, arm),
                 );
                 for after in found {
