@@ -182,6 +182,7 @@ did (see Performance).
   | Project | Perl files | First run, 0.10.0 | First run, 0.11.0 | Next run, 0.10.0 | Next run, 0.11.0 |
   |---|---|---|---|---|---|
   | WeBWorK | 226 | 2.8 s | 12.0 s | 0.6 s | 3.3 s |
+  | Conch | 228 | 2.6 s | 15.6 s | 0.5 s | 6.0 s |
   | Bugzilla (Mozilla's) | 785 | 5.5 s | 20.5 s | 1.0 s | 6.6 s |
   | Webmin | 1,399 | 4.9 s | 13.3 s | 1.1 s | 4.8 s |
   | Znuny | 3,096 | 11.4 s | 25.2 s | 2.7 s | 9.9 s |
