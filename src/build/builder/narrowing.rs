@@ -1907,16 +1907,21 @@ impl<'a> Builder<'a> {
                 let Some(proves) = ref_tag_proof(*via, &g.lit, *read).and_then(NarrowOp::payload) else { continue };
                 let cut = self.rebinds.earliest_in(&rebound, g.region);
                 let Some(region) = crate::model::file_analysis::cut_region(g.region, [cut]) else { continue };
-                emits.push(Witness {
-                    attachment: WitnessAttachment::Variable { name: subject.clone(), scope: g.scope },
-                    source: WitnessSource::Builder("tag_narrowing".into()),
-                    payload: WitnessPayload::TagGuard(Box::new(crate::model::witnesses::TagGuard {
-                        tag: WitnessAttachment::Place(Box::new(g.var.clone())),
-                        site: *site,
-                        proves,
-                    })),
-                    span: region,
-                });
+                // Where the tag is this site's, the region is a guard's proof
+                // as a class test's is.
+                let proof = proves.proof();
+                for proves in [proves, proof] {
+                    emits.push(Witness {
+                        attachment: WitnessAttachment::Variable { name: subject.clone(), scope: g.scope },
+                        source: WitnessSource::Builder("tag_narrowing".into()),
+                        payload: WitnessPayload::TagGuard(Box::new(crate::model::witnesses::TagGuard {
+                            tag: WitnessAttachment::Place(Box::new(g.var.clone())),
+                            site: *site,
+                            proves,
+                        })),
+                        span: region,
+                    });
+                }
             }
         }
         for w in emits {
@@ -2030,7 +2035,8 @@ impl<'a> Builder<'a> {
                         if let Some(refined) = op.clone().payload() {
                             // The proof marks the region as a guard's, which a
                             // bound on the subject reads (declared-bounds.md).
-                            for payload in [refined, WitnessPayload::Proof] {
+                            let proof = refined.proof();
+                            for payload in [refined, proof] {
                                 facts.push(Witness {
                                     attachment: crate::model::witnesses::WitnessAttachment::Place(Box::new(subject.clone())),
                                     source: WitnessSource::Builder("narrowing".into()),
@@ -2153,7 +2159,7 @@ impl<'a> Builder<'a> {
             self.add_rebind(&mut idx, site, fe.target_at, Place::variable(binding));
         }
         let named = self.name_writes.iter().map(|w| (w.site, &w.binding));
-        for (call, binding) in self.call_writes.iter().map(|(n, _, b)| (*n, b)).chain(named) {
+        for (call, binding) in self.call_writes.iter().map(|(n, _, b, _)| (*n, b)).chain(named) {
             self.add_rebind(&mut idx, call, call.end_position(), Place::variable(binding.clone()));
         }
         for (construct, start, names) in &self.topic_rebinds {

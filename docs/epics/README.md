@@ -54,10 +54,9 @@ Status as of the 2026-12-27 audit (see "Audit at every release" below).
 
 | # | Epic | Size | Depends on | Status |
 |---|---|---|---|---|
-| 1 | [Provider identity — retire the single-winner assumption](01-provider-identity.md) | M | — | A, B.2, E landed; B.1/B.3, C, D open (20 `get_cached` calls) |
 | 3 | [Openness — one answer to "is this name real?"](03-openness.md) | M | — | A and B landed; C, D, E open |
 | 4 | [Value provenance, tier 1](04-value-provenance.md) | L | — | C landed except go-to-definition on a spread key; A, B, D open |
-| 6 | [Rename provenance (residual)](06-rename-provenance.md) | S–M | 1 gates Phase B | C's mechanism landed (negative pin owed); A, B open |
+| 6 | [Rename provenance (residual)](06-rename-provenance.md) | S–M | — | C's mechanism landed (negative pin owed); A, B open |
 | 7 | [Diagnostic framework: codes, config, SARIF](07-diagnostic-framework.md) | L | after 3's promotions | C (ignore comments) and the check registry half of A landed; PL codes, config, SARIF open |
 | 8 | [Heatmap residuals: Handlers + plugin-owned reachability](08-heatmap-residuals.md) | M | interlocks with 7 | not started |
 | 9 | [Mojo polish: routes, stash, hooks, chains](09-mojo-polish.md) | L | — | A landed except Lite auto-names, hook parameters typed (half of C); B, D, E open |
@@ -72,10 +71,9 @@ Status as of the 2026-12-27 audit (see "Audit at every release" below).
 **Suggested order.** The release plan comes first, and most of it is not an
 epic: `docs/ROADMAP.md` §"Work with no epic file" lists it. 0.11 ships array
 types, named arguments, one solver for every type and plugin API 2; 0.12 leads
-with inferred bounds, then callables. Between releases: 1 first (it is a class
-of confidently-wrong answers); then 14 and 15, because they are the two places
-the product is currently *unusable* rather than merely incomplete; then 3 and
-4, which finish the standing type-intelligence commitments; then the rest
+with inferred bounds, then callables. Between releases: 14 and 15 first,
+because they are the two places the product is currently *unusable* rather than
+merely incomplete; then 3 and 4, which finish the standing type-intelligence commitments; then the rest
 pull-driven, Epic 7 ahead of the others.
 
 ## Coverage map — every open design doc and item
@@ -88,7 +86,7 @@ residuals, or (d) explicitly out of scope. Nothing is unaccounted for.
 
 | Doc / item | Disposition |
 |---|---|
-| `open-problems.md` §"Duplicate-package resolution" | **Epic 1** — the relation (`b32814a0`), the `@INC` tier (#122) and the `parents_cached` union landed; the remaining consumer conversion is the epic |
+| `open-problems.md` §"Duplicate-package resolution" | **Landed** (Epic 1, retired 2026-12-29): a name is answered from the file and the package that declare it, never from one file picked by the package's name (`adr/program-boundaries.md` §A symbol, not a file; `layering_tests::a_file_is_never_picked_by_its_package_name`). Open, in the design doc: which of two project copies comes first when no `use lib` says |
 | DBIC out of core | **Landed** (Epic 2, retired 2026-12-27): dbic.rhai says what DBIC's methods return in Perl, over objects that hold their row (`adr/plugin-system.md` §A container and what it holds). Left: `prefetch` / `join` keys name relationships and link to nothing |
 | `prompt-graph-walking.md` — Scope nodes / Openness | **Epic 3** |
 | `prompt-catch-all-surface.md` — what an `AUTOLOAD` / `__call` answers | **Queued**, unscheduled, once main carries the catch-all flag and forward-declaration stubs (the brief's prerequisite). It narrows the `Autoload` cause of the one verdict Epic 3 landed (`method_may_exist` takes the member's name for it) |
@@ -141,7 +139,7 @@ residuals, or (d) explicitly out of scope. Nothing is unaccounted for.
 | `prompt-multi-language.md` §"What pack languages still don't get" | **Epic 13** — diagnostics, framework tier (capture-event hooks), completion context, the calibration substrate |
 | `prompt-multi-language.md` §"Shipping shape" (the `lsp-engine` crate cut) | **Parked** by its own text: does not start before a second pack language's ceiling work forces the split to pay for itself — i.e. after Epic 13 |
 | "Calling a class constructs it" as a query-document predicate (`TODO(names-class-predicate)`, `NameSpellings::class_call`) | **Deferred past 0.11**, unscheduled: the behavior is on main (python's cross-file `User()` constructs), read from a per-language switch by `class_named_by_call`. The cleanup states it as `#names-class?` in the query document and deletes `ClassCall` |
-| PHP, the next serve-in-anger pack language | **On main at Alpha** (`build/packs/php.rs`); 0.10.0's headline. Its arc is driven outside the epics; it rides **Epic 1** (its identity model is the same single-winner residual) and its calibration substrate is **Epic 13** Phase A |
+| PHP, the next serve-in-anger pack language | **On main at Alpha** (`build/packs/php.rs`); 0.10.0's headline. Its arc is driven outside the epics; its calibration substrate is **Epic 13** Phase A |
 | `cpp-status.md` §"The scaling limit: measured" | **Epic 14** — the per-file stall is the beta→GA gate |
 | `prompt-macro-salvage-scaling.md` | **Epic 14** (its ranked fixes are the epic's Phase B) |
 | `prompt-vendored-dirs.md` | **Epic 14** (Phase D — the role-remap lever; `scaling-limits.md` §2 is the Perl-side evidence) |
@@ -163,7 +161,7 @@ residuals, or (d) explicitly out of scope. Nothing is unaccounted for.
 | `prompt-scale-validation-hitlist.md` Tier 1 #5 residual + #6 | **Epic 15** Phase B — CLI one-shot is O(corpus); pack share gone (one language per process) but unconfirmed at 138k |
 | `prompt-scale-validation-hitlist.md` §Validation ("OWED" rows) | **Epic 15** Phase D — cold cpan5k with every fix in, the differential sweep, the `PackBagCache` re-soak |
 | `prompt-scale-validation-hitlist.md` Tier 2/3 open rows (`query_rec` 512-depth, index-family merge) | **Epic 15** Phase E, or explicitly declined there |
-| `scaling-limits.md` §1 (FHEM `package main` monoculture) | **Epic 1** owns the mechanism (the 534-member candidate set IS the package-identity relation) and **Epic 15** owns the sweep-level dedup |
+| `scaling-limits.md` §1 (FHEM `package main` monoculture) | The 534-member candidate set IS the package-identity relation (Epic 1, landed); **Epic 15** owns the sweep-level dedup |
 | `scaling-limits.md` §5 (`--heatmap` is a batch verb) | **Landed** (2026-09-06). The residuals it records — the 8-thread knee (allocation churn in the walk) and the pack-only per-visit costs — are Epic 15 Phase A and Epic 14, not Epic 8 |
 | `prompt-incremental-build.md` | **Parked** with a named bar in-doc; Epic 15 Phase D's measurements are its forcing function |
 | `prompt-storage-residuals.md` | Known unbounded residuals, deliberately listed; not an epic until one is measured to hurt |

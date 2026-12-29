@@ -340,9 +340,11 @@ pub fn completion_items(
     stable_packages: Option<&[(String, usize)]>,
     types: MethodTypes<'_>,
 ) -> (Vec<CompletionItem>, bool) {
+    // The asker's view: which copy of a module it loads is its own.
+    let scoped = crate::index::resolve::origin_scope(module_index, analysis, origin_key.canonical_path());
     let (mut items, is_incomplete) =
-        completion_items_untyped(files, origin_key, analysis, tree, source, pos, module_index, stable_packages);
-    finish_method_rows(&mut items, types, analysis, module_index);
+        completion_items_untyped(files, origin_key, analysis, tree, source, pos, module_index, &scoped, stable_packages);
+    finish_method_rows(&mut items, types, analysis, &scoped);
     (items, is_incomplete)
 }
 
@@ -354,7 +356,8 @@ fn completion_items_untyped(
     tree: &Tree,
     source: &str,
     pos: Position,
-    module_index: &ModuleIndex,
+    index: &ModuleIndex,
+    module_index: &crate::model::file_analysis::ScopedLookup<'_>,
     stable_packages: Option<&[(String, usize)]>,
 ) -> (Vec<CompletionItem>, bool) {
     let point = position_to_point(pos);
@@ -365,10 +368,11 @@ fn completion_items_untyped(
     // Minion instance-method firehose).
     if let Some(qctx) = cursor_context::build_plugin_query_context(analysis, tree, source.as_bytes(), point, Some(module_index)) {
         let registry = crate::build::plugin::plugin_registry(crate::model::conventions::PERL_LANGUAGE);
-        let (uses, parents) = analysis.trigger_view_at(point);
+        let (uses, parents, framework) = analysis.trigger_view_at(point);
         let query = crate::build::plugin::TriggerQuery {
             package_uses: &uses,
             package_parents: &parents,
+            framework,
         };
         let mut plugin_items: Vec<CompletionItem> = Vec::new();
         let mut exclusive = false;
@@ -393,14 +397,14 @@ fn completion_items_untyped(
             return (plugin_items, false);
         }
         if !plugin_items.is_empty() {
-            let (native, is_incomplete) = completion_items_native(files, origin_key, analysis, tree, source, pos, module_index, stable_packages);
+            let (native, is_incomplete) = completion_items_native(files, origin_key, analysis, tree, source, pos, index, module_index, stable_packages);
             let mut out = plugin_items;
             out.extend(native);
             return (out, is_incomplete);
         }
     }
 
-    completion_items_native(files, origin_key, analysis, tree, source, pos, module_index, stable_packages)
+    completion_items_native(files, origin_key, analysis, tree, source, pos, index, module_index, stable_packages)
 }
 
 /// Test-only convenience: completion against a bare analysis with an empty
@@ -430,7 +434,8 @@ fn completion_items_native(
     tree: &Tree,
     source: &str,
     pos: Position,
-    module_index: &ModuleIndex,
+    index: &ModuleIndex,
+    module_index: &crate::model::file_analysis::ScopedLookup<'_>,
     stable_packages: Option<&[(String, usize)]>,
 ) -> (Vec<CompletionItem>, bool) {
     let point = position_to_point(pos);
@@ -444,7 +449,7 @@ fn completion_items_native(
         analysis,
         origin_key.clone(),
         point,
-        Some(module_index),
+        Some(index),
         crate::index::resolve::OverrideScope::default(),
     );
 
@@ -493,7 +498,7 @@ fn completion_items_native(
     if let Some(call_ctx) = cursor_context::find_call_context(tree, source.as_bytes(), point) {
         if call_ctx.is_method {
             let dispatch_class = analysis.written_receiver_classes(call_ctx.receiver.as_ref(), Some(module_index));
-            let has_any_handlers = dispatch_class.iter().any(|c|
+            let has_any_handlers = dispatch_class.anywhere().any(|c|
                 class_has_dispatch_handlers(analysis, module_index, c, &call_ctx.name)
             );
             // Debug line for dispatch completion — one-shot diagnoses
@@ -638,7 +643,7 @@ fn completion_items_native(
                     cands
                         .iter()
                         .flat_map(|cached| {
-                            module_index.whole_present(cached).import_list_candidates()
+                            module_index.whole_present(cached).import_list_candidates(name, module_index)
                         })
                         .filter(|c| seen.insert(c.label.clone()))
                         .map(candidate_to_completion_item)
@@ -1033,7 +1038,7 @@ mod cap_tests {
 /// handler, the handler; else the call's own callee.
 fn call_arg_site(
     analysis: &FileAnalysis,
-    module_index: &ModuleIndex,
+    module_index: &dyn CrossFileLookup,
     tree: &tree_sitter::Tree,
     source: &[u8],
     point: tree_sitter::Point,
@@ -1060,7 +1065,7 @@ fn call_arg_site(
 /// cursor is at no key or the callee declares none.
 fn call_arg_labels(
     analysis: &FileAnalysis,
-    module_index: &ModuleIndex,
+    module_index: &dyn CrossFileLookup,
     tree: &tree_sitter::Tree,
     source: &[u8],
     point: tree_sitter::Point,

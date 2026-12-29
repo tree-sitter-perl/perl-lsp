@@ -196,6 +196,7 @@ impl<'a> Builder<'a> {
                     is_constant: false,
                     lexical: false,
                     returns_own_keys: false,
+                    installs: None,
                 },
             );
             self.record_framework_accessor_witness(
@@ -454,7 +455,11 @@ impl<'a> Builder<'a> {
                 if let Some(option) = grant.ctor_key_option {
                     self.ctor_key_options.insert(pkg.clone(), option);
                 }
+                if let Some(fills) = grant.fills {
+                    self.fill_options.insert(pkg.clone(), fills);
+                }
                 if let Some(base) = grant.base {
+                    self.constructor_runners.insert(pkg.clone(), base.clone());
                     self.framework_bases.insert(pkg, base);
                 }
             } else if module_name == "Mojo::Base" {
@@ -783,6 +788,7 @@ impl<'a> Builder<'a> {
                 is_constant: true,
                 lexical: false,
                 returns_own_keys: false,
+                installs: None,
             },
         );
     }
@@ -1416,6 +1422,9 @@ impl<'a> Builder<'a> {
     /// read is only valid after the RHS walk has allocated its refs and
     /// anon-sub symbols.
     fn assignment_after_rhs(&mut self, node: Node<'a>, left: Node<'a>, right: Node<'a>) {
+        if self.default_of_param_field(node, left, right) {
+            return;
+        }
         let op = crate::cst::assign_op(node);
         let at = crate::cst::assignment_write_point(self.syntax, node);
         // A literal assigned to a hash or a hashref variable writes its keys:

@@ -84,7 +84,7 @@ fn a_method_on_a_rail_is_no_files_to_load() {
     let fa = with_hub("package Shop;\nsub new { bless {}, shift }\n1;\n");
     let found = fa.resolve_method_in_ancestors("Shop", "artists", Some(&idx));
     assert!(
-        matches!(&found, Some(crate::model::file_analysis::MethodResolution::CrossFile { class, def_module: Some(m), .. }) if class == "hub rail" && m == "Rows::Artist"),
+        matches!(&found, Some(crate::model::file_analysis::MethodResolution::CrossFile { class, at: Some(at), .. }) if class == "hub rail" && at.module.path.ends_with("Rows/Artist.pm")),
         "{found:?}"
     );
     assert_eq!(fa.bridged_helper_provider("Shop", "artists", Some(&idx)), None);

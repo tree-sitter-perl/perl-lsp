@@ -2061,6 +2061,11 @@ pub enum SymbolDetail {
         /// different one (`FileAnalysis::sub_returned_keys_owner`).
         #[serde(default)]
         returns_own_keys: bool,
+        /// The sub a typeglob assignment hands this name (`*Pkg::f = \&g`,
+        /// `*f = sub {…}`), where this file declares it: the one whose body a
+        /// call to the name runs. Read it through `FileAnalysis::body_of`.
+        #[serde(default)]
+        installs: Option<SymbolId>,
     },
     Class {
         parent: Option<String>,

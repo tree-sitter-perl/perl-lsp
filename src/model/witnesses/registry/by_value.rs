@@ -263,7 +263,7 @@ impl QueryState {
                 let made = self.dispatches.enter(MetUnder::Call { call: send, on: on.clone(), by_name: false });
                 eng::frame_opens(send);
                 let asks = filling.fill.asks();
-                let ret = reg.dispatch_send(bag, q, self, &call, receiver, asked.0.4.clone());
+                let ret = reg.dispatch_send(bag, q, self, &call, receiver, asked.0.4.clone(), call.passes);
                 drop(asks);
                 eng::frame_closes(send);
                 self.dispatches.leave(made);

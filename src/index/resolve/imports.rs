@@ -1,7 +1,7 @@
 //! The import and export candidate gatherers of the completion projection,
 //! and the module file goto-def jumps to for an imported name. What a `use`
 //! binds is `FileAnalysis::import_of`'s answer, not decided here.
-use crate::model::file_analysis::Acquire;
+use crate::model::file_analysis::{declaration_of, Acquire};
 use super::*;
 
 /// Candidates for names a `use` statement makes (or could make) available:
@@ -46,14 +46,12 @@ pub(super) fn import_candidates(
             if !mask.contains(RoleMask::OPEN) {
                 continue;
             }
-            // Detail from whichever candidate defines the remote sub; a
-            // keyword (`has` under `use Moose`) has none behind it.
+            // Detail from where the remote sub is declared; a keyword (`has`
+            // under `use Moose`) has none behind it.
             let detail = if is.keyword {
                 format!("keyword from {}", import.module_name)
             } else {
-                let def = idx.candidate_defining_sub(&import.module_name, is.remote());
-                let whole = def.as_ref().map(|c| idx.bag_present(c));
-                completion_detail_for_import(is.remote(), whole.as_deref(), &import.module_name, Some(idx))
+                completion_detail_for_import(is.remote(), &import.module_name, idx)
             };
             out.push(CompletionCandidate {
                 label: local.clone(),
@@ -97,10 +95,8 @@ pub(super) fn import_candidates(
                     continue;
                 }
 
-                let rt_prefix = idx
-                    .whole_present(cached)
-                    .sub_info_view(name)
-                    .and_then(|s| s.return_type(None))
+                let rt_prefix = declaration_of(idx, &import.module_name, name)
+                    .and_then(|at| at.sub_info(&idx.whole_present(&at.module))?.return_type(None))
                     .and_then(|t| origin.shown(t, Some(idx)))
                     .map(|rt| format!("→ {} ", origin.render_type(&rt)))
                     .unwrap_or_default();
@@ -203,17 +199,13 @@ pub(super) fn unimported_export_candidates(
 
 pub(super) fn completion_detail_for_import(
     name: &str,
-    // The bag-present analysis (`idx.bag_present`) — return types read the
-    // bag, and the resident index copy may be evicted.
-    whole: Option<&crate::model::file_analysis::FileAnalysis>,
     module_name: &str,
-    module_index: Option<&dyn crate::model::file_analysis::CrossFileLookup>,
+    idx: &dyn crate::model::file_analysis::CrossFileLookup,
 ) -> String {
-    if let Some(whole) = whole {
-        if let Some(sub_info) = whole.sub_info_view(name) {
-            if let Some(rt) = sub_info.return_type(None).and_then(|t| whole.shown(t, module_index)) {
-                return format!("→ {} ({})", whole.render_type(&rt), module_name);
-            }
+    if let Some(at) = declaration_of(idx, module_name, name) {
+        let whole = idx.bag_present(&at.module);
+        if let Some(rt) = at.sub_info(&whole).and_then(|s| s.return_type(None)).and_then(|t| whole.shown(t, Some(idx))) {
+            return format!("→ {} ({})", whole.render_type(&rt), module_name);
         }
     }
     format!("imported from {}", module_name)
@@ -238,8 +230,8 @@ pub(super) fn dispatch_handler_locations(
 /// path to jump to. Returns the matched Import, the module's path, and the
 /// REMOTE name (the sub's actual name in the source module — differs from the
 /// caller's `func_name` only for renaming imports like `del` → `delete`).
-/// Callers use the remote name for whole-view `sub_info_view(...)` lookups so
-/// hover/gd/sig-help reach the real sub.
+/// Callers ask `declaration_of` for the remote name, so hover, goto-def and
+/// signature help reach the real sub.
 pub(crate) fn resolve_imported_function<'b>(
     analysis: &'b FileAnalysis,
     func_name: &str,

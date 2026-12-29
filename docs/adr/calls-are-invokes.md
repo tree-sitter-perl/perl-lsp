@@ -222,3 +222,38 @@ extra, whatever the pattern.
   which carries more than the argument's type.
 - `Ref::arg_count` stays the navigation lanes' arity source and counts every
   argument, spreads included.
+
+## A method something else runs in the place of
+
+`around make => sub { my ($orig, $self) = @_; … }` makes a call of `make` run
+the sub, which is handed `make` as it was. A class may wrap a method it
+declares, one it inherits, or one a role it composes wraps, and a role's
+wrapper runs for every class composing it. So what a call runs is a fact about
+a class and a name, asked at the read:
+
+- **What the file says.** The plugin that knows the keyword emits
+  `WrapMethod`. Each wrapper is a callable of the package it is written in,
+  under a name no code can call (`conventions::wrapper_name`), so the symbol
+  tables, the index, the stored rows and the Surface carry it as they carry
+  any sub. Nothing parses that name: a reader builds it and looks it up.
+- **What a class runs.** `registry::wrappers_of(class, name)` lists the
+  callables from the outermost in: the class's own, last written first, then
+  its roles', then its parents', down to the class that declares the method.
+- **What a call answers.** `Member { Returns }` stays the method as declared.
+  `Member { Beneath(n) }` is what calling it yields with `n` wrappers off, and
+  a call of a wrapped method asks `Beneath(0)` (`called_as`, where every call
+  shape picks its attachment). `$orig` is a code reference to `Beneath(n + 1)`
+  of the class asked, so its answer differs per class with no copy of the
+  role, and holds in any file.
+
+A name nobody wraps costs one lookup in the file's symbols and one in the
+index.
+
+Left open:
+
+- `TODO(wrapper-order)`: a class that writes its own `around` above its `with`
+  is read as if the `with` came first.
+- `TODO(wrapped-ends)`: how a call of a wrapped method ends is unsaid, so a
+  wrapper that always dies raises no `never-runs`.
+- The wrappers one package gives one name in several files: the first file's
+  are read.

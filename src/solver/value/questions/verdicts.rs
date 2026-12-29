@@ -65,10 +65,9 @@ impl<K: Kinds> Value<K> {
         // An invocant and an object of its class are two arms to a join, and
         // one object to whoever passes it.
         let is_one = |arm: &Value<K>| {
-            arm.class_name().is_some_and(|c| {
-                let c = order.ancestry(c);
-                expected.receiver_arms().iter().filter_map(Value::class_name).any(|e| c.isa(e))
-            })
+            let told: Vec<_> = arm.facts().iter().filter_map(Value::class_name).map(|c| order.ancestry(c)).collect();
+            let is = |e: &Value<K>| e.is_object() && e.facts().iter().filter_map(Value::class_name).all(|e| told.iter().any(|c| c.isa(e)));
+            expected.receiver_arms().iter().any(is)
         };
         let arms = self.receiver_arms();
         expected.is_known()
@@ -103,11 +102,22 @@ impl<K: Kinds> Value<K> {
             return IsA::Unsaid;
         }
         let above = std::cell::LazyCell::new(|| order.ancestry(class));
-        let arm = |arm: &Value<K>| match arm.class_name() {
+        let of_class = |fact: &Value<K>| match fact.class_name() {
             None => IsA::Unsaid,
             Some(c) if order.ancestry(c).isa(class) => IsA::Always,
             Some(c) if above.isa(c) || !order.ancestry_closed(c) || !order.ancestry_closed(class) => IsA::Unsaid,
             Some(_) => IsA::Never,
+        };
+        // An object of several classes at once is one of `class` where any of
+        // them is.
+        let arm = |arm: &Value<K>| {
+            let mut of = arm.facts().iter().map(of_class);
+            let first = of.next().unwrap_or(IsA::Unsaid);
+            of.fold(first, |a, b| match (a, b) {
+                (IsA::Always, _) | (_, IsA::Always) => IsA::Always,
+                (IsA::Never, IsA::Never) => IsA::Never,
+                _ => IsA::Unsaid,
+            })
         };
         let mut verdicts = self.receiver_arms().into_iter().map(arm);
         match verdicts.next() {
@@ -129,7 +139,7 @@ impl<K: Kinds> Value<K> {
             && order.ancestry_closed(class)
             && {
                 let above = order.ancestry(class);
-                arms.iter().all(|a| a.class_name().is_some_and(|c| !above.isa(c)))
+                arms.iter().all(|a| a.facts().iter().any(|f| f.class_name().is_some_and(|c| !above.isa(c))))
             }
     }
 }

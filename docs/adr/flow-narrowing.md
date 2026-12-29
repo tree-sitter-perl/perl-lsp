@@ -16,7 +16,8 @@ attachment with a point, `ReducerRegistry` returns the **narrowest-span
 span doesn't contain it. That exclusion *is* the un-narrowing — a
 witness scoped to the guarded region stops containing points past the
 region, so the wide (zero-extent) witness wins again. Monotone bag, no
-retraction. So narrowing only had to **emit** span-extent witnesses;
+retraction. What the guards around the narrowest region stated holds with it
+(`docs/adr/both-classes.md`). So narrowing only had to **emit** span-extent witnesses;
 "widen at block exit" is span arithmetic, not a deletion.
 
 The one trap: narrowing does **not** route through `push_type_constraint`
@@ -568,8 +569,8 @@ there is and answers the base itself, and a test that ran after another of its
 subject answers a base something types. In `if (!defined $n) {…} elsif (!$n)
 {…} else { $n }` the second test reads an `$n` the first proved set, and
 would otherwise leave the `else` with the `$n` from before the chain. Two
-tests that each state a type (`$x->isa('A') && $x->isa('B')`) both stand and
-join: neither read the other.
+tests that each state a type (`$x->isa('A') && $x->isa('B')`) both stand:
+neither read the other, and the value is both (`docs/adr/both-classes.md`).
 
 ## Evaluation order: a modifier runs before its statement
 

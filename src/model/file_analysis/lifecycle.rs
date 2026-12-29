@@ -437,15 +437,15 @@ impl FileAnalysis {
         let (classes, source) = self.resolve_receiver_shared(r, module_index);
         let open = classes.is_open();
         let arms = classes
-            .into_iter()
+            .anywhere()
             .map(|cn| {
                 let want = MemberKind::of_ref(&r.kind).unwrap_or(MemberKind::CALLABLE);
                 let resolved =
-                    self.resolve_member_key_in_ancestors(&cn, r.member_key(self.names()), module_index, want);
+                    self.resolve_member_key_in_ancestors(cn, r.member_key(self.names()), module_index, want);
                 match resolved {
                     Some(MethodResolution::Local { sym_id, .. }) => MethodTarget::Local {
                         sym_id,
-                        invocant_class: cn,
+                        invocant_class: cn.to_string(),
                     },
                     // Method found cross-file, OR the invocant class is
                     // known but the method isn't found on it locally and
@@ -456,7 +456,7 @@ impl FileAnalysis {
                     // with no method and no parents still resolved its
                     // invocant — the edge records that fact; find_def's
                     // method-not-found arm returns None honestly.
-                    _ => MethodTarget::CrossFile { invocant_class: cn },
+                    _ => MethodTarget::CrossFile { invocant_class: cn.to_string() },
                 }
             })
             .collect();
@@ -667,7 +667,7 @@ impl FileAnalysis {
     /// exporting nothing answers with what the `import` it inherits exports
     /// (`inherited_import_lists`), and every re-exported module's surface
     /// (default ∪ optional ∪ tags) is merged in, walked cross-file via
-    /// `ModuleIndex::for_each_reexport_module` (seen-set for cycles, fan-out
+    /// `walk_reexports` (seen-set for cycles, fan-out
     /// cap). With neither, the result is `export_surface` (own-only, zero
     /// extra storage). `module` is the name the consumer `use`d — the
     /// package whose MRO `use` finds `import` on. The stored analysis is
@@ -714,10 +714,8 @@ impl FileAnalysis {
         // Merge every re-exported module's surface, walking the edges through the
         // one shared traversal (cycle-bounded + fan-out-capped). Own surface is
         // already seeded above, so we seed the queue with `reexport_modules`.
-        module_index.for_each_reexport_module(
-            self.reexport_modules.to_vec(),
-            &mut |cached| {
-                let a = &cached.analysis;
+        walk_reexports(module_index, self.reexport_modules.iter().cloned(), &mut |_, files| {
+            for a in files.iter().map(|f| &f.analysis) {
                 unread.add(a.unread_exports);
                 for n in &a.export {
                     if !default_set.contains(n) {
@@ -737,12 +735,12 @@ impl FileAnalysis {
                         }
                     }
                 }
-                std::ops::ControlFlow::Continue(())
-            },
-        );
+            }
+            std::ops::ControlFlow::Continue(())
+        });
 
         // What it takes from a module nobody has can't be told.
-        unread.default |= self.reexport_modules.iter().any(|m| module_index.get_cached(m, Acquire::Held).is_none());
+        unread.default |= self.reexport_modules.iter().any(|m| !module_index.holds_class(m, Acquire::Held));
 
         let mut all_names: HashSet<String> = HashSet::new();
         all_names.extend(default_set.iter().cloned());

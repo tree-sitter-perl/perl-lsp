@@ -70,7 +70,9 @@ argument, a place that names several is refused at load.
 
 ### Triggers are filters, not logic
 
-Four shapes: `UsesModule(M)`, `ClassIsa(C)`, `ClassUnder(N)`, `Always`.
+Five shapes: `UsesModule(M)`, `ClassIsa(C)`, `ClassUnder(N)`, `Flavor(F)`,
+`Always`. `Flavor` asks what the modules a package uses make of it, so a rule
+about Moo's words holds for a house module another plugin declares Moo-like.
 `ClassIsa` is inheritance and nothing else; `ClassUnder` asks a class the
 package inherits for its name, so a framework that ships a family of bases
 (`DBIx::Class::Core`, `Catalyst::View::TT`) is recognised where its own files

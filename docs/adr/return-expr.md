@@ -342,11 +342,16 @@ states, exactly as before.
     path and finds the call it is in by the names set aside under it. One
     that passes an unknown is asked for what it comes to instead
     (`stored-equations.md` §Calls asked by value).
-  - Two calls read the top whole: one that counts its places otherwise than
-    the round call does (`f(@_, 1)` has no last count), and one inside a
-    round call whose arguments a question of the body has already closed. The
-    second can turn on the order questions come in; no file of the
-    core corpus shows it.
+  - A recursion that counts its places in more than one way (`f()`, `f(1)`)
+    asks one round call for a call that passes anything, and every call the
+    others don't take in reads that one: `f(@_, 1)` has no last count, so there
+    is no round call for each. Such calls read the top before, but only those
+    asked after a call of another count, so the answer went by what was asked
+    first (Math::BigFloat's `bpow`; and 663 of Math::BigInt's 673 answers that
+    differed, 2026-12-29).
+  - One call reads the top whole: one inside a round call whose arguments a
+    question of the body has already closed. It can turn on the order
+    questions come in; no file of the core corpus shows it.
   - Proved in Lean (formalisms, `Solver/OtherArgs.lean`): one solution for
     the join of all the arguments is an answer for each of them
     (`joined_sound`), reading the outer call is sound where its arguments

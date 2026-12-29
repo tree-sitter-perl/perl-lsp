@@ -12,7 +12,7 @@ use crate::cst::{Kind, NodeExt};
 /// when we actually know this is a dispatcher call site.
 pub(super) fn class_has_dispatch_handlers(
     analysis: &FileAnalysis,
-    module_index: &ModuleIndex,
+    module_index: &dyn CrossFileLookup,
     class: &str,
     dispatcher: &str,
 ) -> bool {
@@ -142,7 +142,7 @@ fn cursor_in_string_or_autoquote(tree: &Tree, point: Point) -> bool {
 /// you know what args the handler will get.
 pub(super) fn dispatch_target_completions(
     analysis: &FileAnalysis,
-    module_index: &ModuleIndex,
+    module_index: &dyn CrossFileLookup,
     classes: &crate::model::file_analysis::ReceiverClasses,
     method_name: &str,
     point: Point,
@@ -252,7 +252,7 @@ fn span_contains_point(span: &crate::model::file_analysis::Span, p: Point) -> bo
 /// the semantics stay plugin-controlled.
 pub(super) fn mid_string_methodref_completions(
     analysis: &FileAnalysis,
-    module_index: &ModuleIndex,
+    module_index: &dyn CrossFileLookup,
     invocant_class: &str,
     source: &str,
     point: Point,
@@ -301,7 +301,7 @@ pub(super) fn mid_string_methodref_completions(
 /// etc.).
 pub(super) fn dispatch_target_items_for(
     analysis: &FileAnalysis,
-    module_index: &ModuleIndex,
+    module_index: &dyn CrossFileLookup,
     owner_class: &str,
     dispatcher_names: &[String],
 ) -> Vec<CompletionItem> {
@@ -538,9 +538,21 @@ fn string_dispatch_signature(
     handler_name: &str,
     active_param: usize,
 ) -> Option<SignatureHelp> {
-    analysis.written_receiver_classes(receiver, module_index).iter().find_map(|class| {
+    analysis.written_receiver_classes(receiver, module_index).anywhere().find_map(|class| {
         string_dispatch_signature_for(analysis, module_index, class, dispatcher, handler_name, None, active_param)
     })
+}
+
+/// `signature_help` of a file no path names, as the index alone sees it.
+#[cfg(test)]
+pub fn signature_help_for_test(
+    analysis: &FileAnalysis,
+    tree: &Tree,
+    text: &str,
+    pos: Position,
+    index: &ModuleIndex,
+) -> Option<SignatureHelp> {
+    signature_help(analysis, tree, text, pos, &crate::index::resolve::origin_scope(index, analysis, None))
 }
 
 pub fn signature_help(
@@ -548,7 +560,7 @@ pub fn signature_help(
     tree: &Tree,
     text: &str,
     pos: Position,
-    module_index: &ModuleIndex,
+    module_index: &crate::model::file_analysis::ScopedLookup<'_>,
 ) -> Option<SignatureHelp> {
     let point = position_to_point(pos);
 
@@ -568,10 +580,11 @@ pub fn signature_help(
     let mut skip_string_dispatch = false;
     if let Some(qctx) = cursor_context::build_plugin_query_context(analysis, tree, text.as_bytes(), point, Some(module_index)) {
         let registry = crate::build::plugin::plugin_registry(crate::model::conventions::PERL_LANGUAGE);
-        let (uses, parents) = analysis.trigger_view_at(point);
+        let (uses, parents, framework) = analysis.trigger_view_at(point);
         let query = crate::build::plugin::TriggerQuery {
             package_uses: &uses,
             package_parents: &parents,
+            framework,
         };
         for p in registry.applicable(&query) {
             match p.on_signature_help(&qctx) {
@@ -688,7 +701,7 @@ fn native_signature_help(
     analysis: &FileAnalysis,
     call_ctx: &cursor_context::CallContext,
     point: tree_sitter::Point,
-    module_index: &ModuleIndex,
+    module_index: &dyn CrossFileLookup,
     argument: Option<usize>,
 ) -> Option<SignatureHelp> {
     // Step 2: file_analysis resolves the sub signatures (local + cross-file),

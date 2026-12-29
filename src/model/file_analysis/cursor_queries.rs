@@ -549,8 +549,8 @@ impl FileAnalysis {
         if let Some(r) = self.ref_at(point) {
             if r.member_site().is_some() {
                 let bare = r.unqualified_target_name(self.names());
-                for class in self.receiver_classes(r, None, ReceiverPolicy::Edge) {
-                    if let Some(g) = self.field_group_named(bare, &class) {
+                for class in self.receiver_classes(r, None, ReceiverPolicy::Edge).anywhere() {
+                    if let Some(g) = self.field_group_named(bare, class) {
                         if g.has_reader {
                             return Some(g);
                         }
@@ -558,7 +558,7 @@ impl FileAnalysis {
                     // Moo accessor call → its attr pair (only when the
                     // pair really has an accessor — a key-only pair must
                     // not claim a method-call cursor).
-                    if let Some(g) = self.attr_pair_group(bare, &class) {
+                    if let Some(g) = self.attr_pair_group(bare, class) {
                         if g.has_reader {
                             return Some(g);
                         }
@@ -1204,7 +1204,7 @@ impl FileAnalysis {
                         // One class names one kind; a union member's arms are
                         // grouped by the CandidateSet, which asks per arm.
                         if let Some(class) =
-                            self.receiver_classes(r, module_index, ReceiverPolicy::Navigate).hoped().map(str::to_string)
+                            self.class_answering(r, module_index, ReceiverPolicy::Navigate)
                         {
                             // FQ `$o->Foo::Bar::m` renames the bare `m` tail; the
                             // qualifier scopes the class (same as Function above).

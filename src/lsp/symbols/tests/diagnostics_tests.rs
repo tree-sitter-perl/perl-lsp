@@ -1773,6 +1773,23 @@ fn a_method_no_arm_answers_names_every_arm() {
     assert_eq!(union_pet_diags("bark"), ["'bark' is not defined in Bird or Cat, which $pet may be"]);
 }
 
+/// The warnings on `$pet->{call}` where `$pet` passed a test for each class.
+fn both_pets_diags(call: &str) -> Vec<String> {
+    let src = format!("{UNION_PETS}sub g {{ my ($pet) = @_; if ($pet->isa('Cat') && $pet->isa('Bird')) {{ $pet->{call}; }} }}\n1;\n");
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    unresolved_method_diags(&src, &idx, DiagnosticOptions::default())
+}
+
+#[test]
+fn an_object_of_two_classes_has_a_method_either_has() {
+    assert!(both_pets_diags("purr").is_empty());
+}
+
+#[test]
+fn a_method_neither_class_of_an_object_has_names_both() {
+    assert_eq!(both_pets_diags("bark"), ["'bark' is not defined in Bird or Cat"]);
+}
+
 /// `use strict;` and `use Moo;` are bare imports: until their producers are
 /// cached the valve keeps the file silent, so the lint's tests seed them the
 /// way @INC resolution does in the server.
@@ -2576,4 +2593,19 @@ fn a_sub_defined_again_warns_at_the_one_that_never_runs() {
         [(0, "this 'x' never runs: line 2 defines it again".to_string()), (1, "this 'x' never runs: line 4 defines it again".to_string())]
     );
     assert!(found(DiagnosticOptions { disable_sub_defined_again: true, ..Default::default() }).is_empty());
+}
+
+/// A builder a class names and does not write may be a child's, or that of a
+/// class a role goes into.
+#[test]
+fn a_builder_nobody_wrote_yet_is_no_missing_method() {
+    let src = "package Shape;\nuse Moo;\nhas area => (is => 'ro', builder => '_measure');\nsub ask { my ($self) = @_; return $self->gone }\n1;\n";
+    let index = ModuleIndex::new_for_test();
+    index.insert_cache("Moo::Object", Some(super::chain_tests::cached_under("Moo::Object", "package Moo::Object;\nsub new { my $class = shift; return bless {}, $class }\n1;\n")));
+    let found: Vec<u32> = collect_diagnostics(&parse_analysis(src), &index, DiagnosticOptions::default())
+        .into_iter()
+        .filter(|d| d.code == Some(NumberOrString::String("unresolved-method".into())))
+        .map(|d| d.range.start.line)
+        .collect();
+    assert_eq!(found, [3], "a method the code calls is still missing");
 }

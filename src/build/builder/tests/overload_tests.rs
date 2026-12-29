@@ -170,3 +170,12 @@ fn a_loop_from_a_string_that_names_a_class_runs_no_overload() {
     assert_eq!(read("my $n = 'Num'; while ($_[0]) { $n = $n - 1 } return $n").as_deref(), Some("Numeric|'Num'"));
     assert_eq!(read("my $n = Num->new; while ($_[0]) { $n = $n + 1; $n = 'Num' if $_[1] } return $n").as_deref(), Some("Numeric|Num|'Num'"));
 }
+
+/// An object two `isa` tests prove of both classes runs the overload of the
+/// one that has it (perl: a class with both as parents inherits it).
+#[test]
+fn an_object_of_two_classes_runs_the_overload_either_has() {
+    let both = |test: &str| gives(&format!("my ($x) = @_; if ({test}) {{ return $x - 1 }} die"));
+    assert_eq!(both("$x->isa('Plain') && $x->isa('Num')"), Some(object("Diff")));
+    assert_eq!(both("$x->isa('Plain') && $x->isa('Diff')"), Some(InferredType::Numeric));
+}

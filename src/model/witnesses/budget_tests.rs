@@ -7,12 +7,17 @@
 use super::registry::{fold_memo_entries, query_rec_bodies, FoldMemoScope};
 use super::*;
 use crate::model::file_analysis::{FileAnalysis, InferredType};
+use crate::build::plugin::PluginRegistry;
 use crate::util::query_budget::{self as budget, Budgets, Cost, UNBOUNDED};
+use std::sync::Arc;
 
+/// `src` built without plugins: no file here names a framework, and loading
+/// them (their scripts and the queries their patterns compile) cost most of
+/// these tests more than their own questions.
 fn analyze(src: &str) -> FileAnalysis {
     let mut parser = crate::build::builder::create_parser();
     let tree = parser.parse(src, None).expect("parse");
-    crate::build::builder::build(&tree, src.as_bytes())
+    crate::build::builder::build_with_plugins(&tree, src.as_bytes(), Arc::new(PluginRegistry::new()))
 }
 
 /// A list built round a loop and returned through a recursive call: a pass
@@ -412,7 +417,8 @@ const CYCLE_CHARGE_SLACK: u64 = 25;
 /// Every sub of `src` asked after every other, under a budget at every
 /// 47th unit of work up to the dearer one's whole cost. A budget may cut the
 /// question on one side alone only where it lies between what the two are
-/// charged, and those may be `slack` apart.
+/// charged, and those may be `slack` apart. One that finishes answers what it
+/// does with no budget.
 fn sweep_order(src: &str, package: &str, subs: &[&str], slack: u64) {
     let fa = analyze(src);
     let whole = |s: &str| ask_returns(&fa, package, s, Budgets::UNBOUNDED).2.work;
@@ -428,7 +434,16 @@ fn sweep_order(src: &str, package: &str, subs: &[&str], slack: u64) {
                     };
                     let _scope = FoldMemoScope::enter();
                     let _ = ask_returns(&fa, package, first, work(w));
-                    (w, alone, whole(target))
+                    // Under `w` a shared answer it cannot pay for is walked,
+                    // reading the shared answers beneath it, which charges
+                    // less than the answer does: the charge is the one it
+                    // finished on.
+                    let after = ask_returns(&fa, package, target, work(w));
+                    if after.1.cut {
+                        return (w, alone, whole(target));
+                    }
+                    assert_eq!(after.0, ask_returns(&fa, package, target, Budgets::UNBOUNDED).0, "{target} after {first}, finished on {w}");
+                    (w, alone, after.2.work)
                 })
                 .filter(|&(w, alone, after)| alone.abs_diff(after) > slack || !(alone.min(after)..alone.max(after)).contains(&w))
                 .collect();

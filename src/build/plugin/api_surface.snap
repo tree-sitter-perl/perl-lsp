@@ -148,6 +148,12 @@ attr: Option<String>,
 #[serde(default)]
 callable: Option<Span>,
 },
+WrapMethod {
+name: String,
+span: Span,
+callable: Span,
+around: bool,
+},
 HashKeyDef {
 name: String,
 owner: HashKeyOwner,
@@ -357,7 +363,13 @@ pub enum Trigger {
 UsesModule(String),
 ClassIsa(String),
 ClassUnder(String),
+Flavor(Flavor),
 Always,
+}
+
+pub enum Flavor {
+Moo,
+Moose,
 }
 
 pub struct FrameworkModeMaker {
@@ -371,6 +383,20 @@ pub base: Option<String>,
 pub inputs: Vec<InputAlias>,
 #[serde(default)]
 pub ctor_key_option: Option<String>,
+#[serde(default)]
+pub fills: Option<FillOptions>,
+}
+
+pub struct FillOptions {
+pub default: String,
+pub builder: String,
+pub builder_prefix: String,
+#[serde(default)]
+pub built: Option<String>,
+#[serde(default)]
+pub built_by: Vec<String>,
+#[serde(default)]
+pub unkept: Vec<String>,
 }
 
 pub struct InputAlias {
@@ -834,6 +860,8 @@ is_constant: bool,
 lexical: bool,
 #[serde(default)]
 returns_own_keys: bool,
+#[serde(default)]
+installs: Option<SymbolId>,
 },
 Class {
 parent: Option<String>,

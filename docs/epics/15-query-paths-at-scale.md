@@ -102,12 +102,10 @@ FHEM shape, with the arithmetic:
 1. The relation is **semantically correct** — 534 files genuinely
    providing `package main` is what FHEM is — so narrowing it would be
    wrong. The fix is at the sweep level, not the relation level.
-2. **This interlocks hard with Epic 1**, which converts the remaining
-   consumers (22 non-test `.get_cached(` sites on 2026-12-27) from the
-   single winner to the candidate set. If Epic 1 lands first,
-   this phase's arithmetic gets worse before it gets better and its
-   value goes up correspondingly. Coordinate: Epic 1's PR reports the
-   FHEM numbers this phase then has to fix.
+2. **A question about one name does not sweep the relation.** Which file
+   declares `main::f` is read off the (package, name) index
+   (`declaring_files`, `docs/adr/program-boundaries.md`), so what is left to
+   deduplicate is the readers that need every provider.
 3. **Bounded, byte-accounted, and shared.** CLAUDE.md's residency
    discipline is not negotiable: a per-sweep dedup cache is a derived
    copy store and must be byte-accounted like `PackBagCache` and the
@@ -271,6 +269,6 @@ any KPI that moved.
 
 Large, and the least predictable on the slate — it is profiling work,
 and profiling work sizes itself. Phase A is the headline and should go
-first; B interlocks with Epic 1; C is the most user-visible; D is owed
+first; C is the most user-visible; D is owed
 regardless of whether anything else here happens, and could be done by
 itself in a day of machine time.

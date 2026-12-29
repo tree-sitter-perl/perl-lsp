@@ -50,6 +50,49 @@ went from 37 s to over 200 s (27 Dec 2026), because a number object holds
 number objects and every arithmetic step made a new one. Fixed, and with only
 the handed slots, it takes the same 37 s.
 
+## A constructor nobody wrote
+
+```perl
+class Box { field $item :param; method item { return $item } }
+
+Box->new(item => Cart->new)->item;   # Cart
+Box->new(item => Hat->new)->item;    # Hat
+```
+
+A core `class` and a `has` framework (Moo, Moose, Mouse) make the constructor
+from the declarations, so no `bless` says what the object holds. The
+declarations do. Each class states its part once, on what its `new` returns
+(`WitnessPayload::Constructs`): the slots it fills, the name `new` takes each
+under, and what stands in where the call leaves one out (`=`, `//=` and `||=`
+for a field; `default` and `builder` for `has`). A class that writes its own
+`new` states none.
+
+No `new` symbol is declared. Whose `new` runs is a question for the object's
+class, not the one that declares a field, so the parts are put together where
+the call is read (`registry/constructed.rs`): every class of the receiver,
+parents first, in whichever file each is written, and a child's `builder`
+where it has one. Where a class above writes a `new` of its own, or one
+rewrites the arguments (`BUILDARGS`, or a modifier on it), nothing is said and
+the class answers.
+
+A field is read by name, so its variable is the read
+(`WitnessPayload::Kept`): what the object the method runs on was given, else
+what the field starts as, or anything. The slot is named for the class too
+(`Box::$item`), since a child's field of the same name is another one. A
+field its class writes after it is declared is not remembered; no other code
+can write one. A `has` attribute is remembered where no accessor sets it
+(`is => 'ro'` or `'lazy'`, with no `writer`, `clearer` or `coerce`), under
+the same check for code that replaces the slot as a written constructor's.
+
+What a slot starts as is an edge that is no write (`WitnessPayload::Starts`),
+so a default never counts as code replacing what the call passed. A default
+that reads the object is asked with the slots filled before it; one that does
+not is asked without them, or a class of N defaults would copy its slots N
+times at every `new`. The options
+that say all this are the plugin's (`FillOptions`). A `builder` names a method
+and declares none: the class, a child, or whoever takes the role writes it, so
+the name is a reference to it, and one nobody wrote is no finding.
+
 ## A constructor in another file
 
 A stored answer (`docs/adr/stored-equations.md`) is solved before its reader's
@@ -79,6 +122,8 @@ join as one object holding either (`Core::with_its_twin`).
 - A slot a method of the file sets (`sub row { … $self->{row} = $_[1] }`), and
   one a helper fills (`$self->_init(@_)`): the class answers.
 - Arrays and code references that were blessed.
+- An attribute with a setter (`is => 'rw'`, every Mojo::Base one), and one a
+  child changes (`has '+x'`): the class answers.
 - `$class->SUPER::new(%args)`: a hash passed on as a list loses the names of
   its keys, for every call and not only this one. `SUPER::new(@_)` into another
   file loses the arguments the same way.

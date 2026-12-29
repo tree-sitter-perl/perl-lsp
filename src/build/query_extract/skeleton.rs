@@ -1670,7 +1670,7 @@ impl SkeletonAnalysis {
                 let disturbed = |over| disturbances.earliest_in(&place, over);
                 let attachment = WA::Place(Box::new(place.clone()));
                 for held in crate::model::file_analysis::proved_region(n.region, &[n.since], &paths, disturbed) {
-                    for payload in [n.refined.clone(), crate::model::witnesses::WitnessPayload::Proof] {
+                    for payload in [n.refined.clone(), n.refined.proof()] {
                         bag.push(Witness {
                             attachment: attachment.clone(),
                             source: WitnessSource::Builder("skeleton-narrow".into()),
@@ -2580,6 +2580,7 @@ fn skel_symbol(i: usize, s: &SkelSymbol) -> crate::model::file_analysis::Symbol 
                 is_constant: false,
                 lexical: false,
                 returns_own_keys: false,
+                installs: None,
             },
             _ => SymbolDetail::None,
         },

@@ -43,7 +43,8 @@ with no left in sight stays closed: writing the fallback says the author
 expects it to run. An `Undef` stated on the attachment itself (a guard)
 still stands, and a declared bound still caps what is left
 (`docs/adr/declared-bounds.md`). A member's class-wide writes are arms of
-one value and join, as do any regions that tie on extent.
+one value and join. Regions guards prove hold together instead
+(`docs/adr/both-classes.md`).
 
 The join sees no inheritance: `Kid|Lib` keeps both classes
 (`docs/adr/exact-classes.md`). What covers what is asked where a value
@@ -122,7 +123,8 @@ where it is decided.
   `Hopefully(Union[A, B])`);
 - hold every class met, one beside its ancestor too;
 - are at most `UNION_WIDTH_CAP` (4) kinds, all the classes together being
-  one, and `OBJECT_CAP` (16) classes, once the join that made them returns.
+  one and all the strings one, and `OBJECT_CAP` (16) classes and as many
+  strings, once the join that made them returns.
 
 ## The join is a lattice join
 
@@ -173,15 +175,16 @@ Two strings `ref`/`blessed` gave (`RefTagOf`) name different subjects, so
 they stay two arms, as two lists of different lengths do; merging them to
 `String` as they meet would forget the class one of them names, which a
 later member may be (`ref $x` with `Foo`, then a `Foo`). They count as one
-kind at the cap and merge to `String` past it, and they print as one
-`String`. A string that names a class is taken in by that class and by its
+kind at the cap and merge to `String` past `OBJECT_CAP` of them, and they
+print as one `String`. A string that names a class is taken in by that class and by its
 ancestors.
 
 A string literal, a `qw` word or a quoted key is the text it spells
 (`Value::Text`), so `$c ? 'x' : 'y'` is `'x'|'y'` and a class name in a string
 is that class to a call or a `bless`. `String` takes in every text. Texts
-count one by one at the cap and merge to `String` past it, as `RefTagOf`
-does, and a text of more than 64 bytes (`LONGEST_TEXT`) is `String` from the
+merge to `String` past the same count as `RefTagOf`: sixteen, what classes
+have, so a table of class names gives a call the classes a table of their
+objects gives, and a text of more than 64 bytes (`LONGEST_TEXT`) is `String` from the
 start: a long text names nothing and would ride in every value. An object does
 not take in the text of its own class, since a string and an object answer
 `ref` differently. An operator on a text (`.`, `lc`, `x`) gives `String`.
