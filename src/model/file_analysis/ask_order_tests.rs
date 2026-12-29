@@ -928,3 +928,29 @@ sub objectify { @a = @_;{$class = __PACKAGE__;
     fa.registry_answers(true);
     assert_eq!(crate::util::query_budget::cuts() - before, 0, "questions given up on");
 }
+
+/// A read makes no key where the hash's other keys already may hold anything,
+/// whichever question the value those hold was solved by.
+#[test]
+fn a_read_of_a_key_that_may_hold_anything_lists_no_key() {
+    let src = r#"sub pi {
+    unless (blessed($_[0]) && $_[0]->isa(__PACKAGE__)) { }
+    my $self = shift;
+    my $class = $ref || $self;
+    if ($n) { $pi = bless {}; }
+    for my $key (qw/_es _e/) { $self->{$key} = $pi->{$key}; }
+    return $down if $self->is_int;
+    return $self;
+}
+sub atan {
+    my ($class, $x) = ref($_[0]) ? (ref($_[0]), @_) : objectify(1, @_);
+    my $pi = $class->pi;
+    $x->{_es} = $pi->{_es};
+}
+"#;
+    let answer = serde_json::json!({ "Open": { "Union": [
+        { "ClassName": "main" },
+        { "HashWithKeys": { "form": 0, "keys": { "Def": [] }, "rest": { "key": { "Open": "String" }, "value": "Unknown" } } },
+    ] } });
+    reads_from_either_end(src, "$pi", Some(serde_json::from_value(answer).expect("a type")));
+}

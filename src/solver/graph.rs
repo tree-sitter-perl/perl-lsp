@@ -6473,6 +6473,14 @@ impl Core {
         })
     }
 
+    /// Whether the cell `n` holds any value: the one cell of that, or another
+    /// that came to it. Which of them a system holds turns on what was solved
+    /// before it.
+    fn says_nothing(&mut self, vals: &[Val], n: N) -> bool {
+        let v = self.cur(vals, n);
+        n == self.unknown || v.open && !v.top && v.arms.is_empty() && !v.abs.absent()
+    }
+
     /// The write `rest` of `vt` under the key `k` of the map arm `a`, whose
     /// keys and rest are `on` as the writes before this one left them. In
     /// place: a write under each of N keys walks the map once (`Hop::Keys`).
@@ -6487,7 +6495,7 @@ impl Core {
             None if (escapes(rest, vt) || edits(rest)) && krest.is_none() => {}
             // and one whose rest already gives anything is told
             // nothing by it
-            None if escapes(rest, vt) && rest.len() == 1 && krest.is_some_and(|(_, v)| v.n == unk) => {}
+            None if escapes(rest, vt) && rest.len() == 1 && krest.is_some_and(|(_, v)| self.says_nothing(vals, v.n)) => {}
             None => {
                 let made = self.vivify(vals, site.e, rest, vt, false);
                 // an unlisted key the rest covers may be there
