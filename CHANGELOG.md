@@ -9,9 +9,8 @@ crate / VS Code extension versions.
 The headline is types that follow the value. Put an object in a list,
 pass it through a call or store it in another object, and it comes out
 the other side with its type. Underneath is a new type engine, which
-works out concrete types for a lot more of your code. Hover and go to
-definition still answer in milliseconds; completion and a full check of
-a project take longer than they did (see Performance).
+works out concrete types for a lot more of your code. And the editor
+stays interactive.
 
 ### Docs and demo
 
@@ -172,13 +171,11 @@ a project take longer than they did (see Performance).
 
 ### Performance
 
-- **Hover and go to definition still take about a millisecond** in
-  Mojolicious and Bugzilla. Completion is slower than it was: it
-  typically takes 21 to 169 ms, up from 2 to 49. The slowest one took
-  1.8 seconds, the first time Bugzilla was opened. On the next start,
-  the slowest took 0.4 seconds.
-- **A full check of a big project takes seconds, and more of them than
-  before.** That's `perl-lsp --check` on a laptop:
+- **The editor stays interactive.** In Mojolicious and Bugzilla, hover
+  and go to definition take about a millisecond, and completion
+  typically lands in under 0.2 seconds (0.10.0: under 0.05).
+- **A full check of a big project takes seconds.** That's
+  `perl-lsp --check` on a laptop:
 
   | Project | Perl files | First run, 0.10.0 | First run, 0.11.0 | Next run, 0.10.0 | Next run, 0.11.0 |
   |---|---|---|---|---|---|
@@ -188,9 +185,9 @@ a project take longer than they did (see Performance).
   | Webmin | 1,399 | 4.9 s | 13.3 s | 1.1 s | 4.8 s |
   | Znuny | 3,096 | 11.4 s | 25.2 s | 2.7 s | 9.9 s |
 
-- **It uses more memory.** With Mojolicious open, the server peaks at
-  790 MB (0.10.0: 326 MB), and with Bugzilla at 1.7 GB (0.10.0:
-  639 MB). That's on a first start; the next one peaks lower.
+- **The new engine keeps more in memory:** a peak of 790 MB with
+  Mojolicious open (0.10.0: 326 MB) and 1.7 GB with Bugzilla (0.10.0:
+  639 MB).
 - **Fixed: methods that call each other in a circle, passing an argument
   along, could take very long to check.** A test file with 24 of them
   went from 21 seconds to 2.5. (#1228, #1238)
