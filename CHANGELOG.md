@@ -6,30 +6,66 @@ crate / VS Code extension versions.
 
 ## v0.11.1 — 2026-12-29
 
-Objects keep their type through constructors you didn't write, and a
-class picked from a hash is a class.
+Objects keep their type through constructors you didn't write, a class
+picked from a hash is a class, and slices have types.
 
 ### Types
 
-- **What you pass to `new` keeps its type.** With core `class` or Moo,
-  after `my $box = Box->new(item => Cart->new)`, `$box->item` is a
-  `Cart`. It works for `:param` fields, `:reader`, defaults and
+- **What you pass to `new` keeps its type.** With core `class`, Moo or
+  Moose, after `my $box = Box->new(item => Cart->new)`, `$box->item` is
+  a `Cart`. It works for `:param` fields, `:reader`, defaults and
   read-only `has` attributes, where only a hand-written `bless` worked
-  before.
+  before. An attribute filled by a named builder has the builder's type.
+  (#1264, #1275)
 - **A class looked up in a hash has a type.** After
   `my %class_for = (read => 'Reader', write => 'Writer')`,
   `$class_for{$mode}->new` is a `Reader|Writer`. When perl-lsp knows
-  what `$mode` is, you get the one class. Any hash value read by a key in
-  a variable works the same way. (#1244)
+  what `$mode` is, you get the one class. It works for tables of up to
+  sixteen classes. (#1244, #1265)
+- **Slices have types.** `my ($cart, $dog) = @h{qw(cart dog)}` gives
+  each variable its own type, and so do `@list[0, 1]`, `%h{'cart'}` and
+  `(two())[1]`. `delete $h{cart}` gives you the `Cart` it took out.
+  (#1269)
+- **An object that passes two class tests is both classes.** After
+  `$x->isa('Reader') && $x->isa('Writer')`, `$x` is `Reader&Writer`, and
+  you can call the methods of either. PHP's `instanceof` works the same
+  way. (#1260)
+- **`around` changes what a method returns.** A call to a wrapped Moo or
+  Moose method gives what the wrapper returns, whether the wrapper is in
+  the class, a subclass or a role. (#1259)
+
+### Editor and demo
+
+- **Nothing waits for signature help.** On a big Math::BigFloat object,
+  other requests waited 11 seconds behind it. Now they wait 1 ms.
+  (#1250)
+- **Every demo scene has a link**, so you can send someone the exact
+  example you mean. (#1246)
+
+### Performance
+
+- **`--heatmap` is a third faster on Webmin**, 10 seconds instead of 15.
+  (#1254)
+- **Long `&&` conditions in PHP and Python are quick to check.** 800
+  tests in one condition take 0.8 seconds instead of 5.9. (#1261)
 
 ### Fixes
 
 - **Fixed: hovering a variable where it's assigned showed the old
   value.** In `$x = Cart->new`, hovering `$x` now says `Cart`, not what
-  it held on the line before.
+  it held on the line before. (#1247)
 - **Fixed: a string changed in place kept its old text.** After
   `my $s = 'abc'; $s =~ s/a/b/`, 0.11.0 still said `$s` was exactly
-  `'abc'`. `tr`, `chomp` and the other in-place edits had the same bug.
+  `'abc'`. `tr` had the same bug. It could also pick the wrong branch of
+  a test on that string. (#1272)
+- **Fixed: hover and go to definition could pick a sub of the same name
+  in another package.** On `Two::Inner->make` they showed `Two`'s
+  `make`, and `use lib 't/lib'` could find the file in `lib` instead.
+  (#1263)
+- **Fixed: `defined &$name` said the code after it never runs** when
+  `$name` held a string. (#1251)
+- **Fixed: an array passed through a `(\@)` prototype lost its type.**
+  (#1252)
 
 ## v0.11.0 — 2026-12-29
 
