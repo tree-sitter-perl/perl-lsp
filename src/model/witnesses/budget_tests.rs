@@ -7,12 +7,17 @@
 use super::registry::{fold_memo_entries, query_rec_bodies, FoldMemoScope};
 use super::*;
 use crate::model::file_analysis::{FileAnalysis, InferredType};
+use crate::build::plugin::PluginRegistry;
 use crate::util::query_budget::{self as budget, Budgets, Cost, UNBOUNDED};
+use std::sync::Arc;
 
+/// `src` built without plugins: no file here names a framework, and loading
+/// them (their scripts and the queries their patterns compile) cost most of
+/// these tests more than their own questions.
 fn analyze(src: &str) -> FileAnalysis {
     let mut parser = crate::build::builder::create_parser();
     let tree = parser.parse(src, None).expect("parse");
-    crate::build::builder::build(&tree, src.as_bytes())
+    crate::build::builder::build_with_plugins(&tree, src.as_bytes(), Arc::new(PluginRegistry::new()))
 }
 
 /// A list built round a loop and returned through a recursive call: a pass
