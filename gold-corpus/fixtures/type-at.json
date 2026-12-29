@@ -278,6 +278,63 @@
       "note": "my $abs=$self->clone: clone's $clone keeps the constructor's Mojo::URL past its hash-slice deref (a rep observation), so the chain types Mojo::URL."
     },
     {
+      "id": "ti-around-unwrapped",
+      "difficulty": "tricky",
+      "semantic_area": "method-modifiers",
+      "root": "gold-corpus/around-fixture",
+      "file": "main.pl",
+      "line": 6,
+      "col": 4,
+      "expect": {
+        "all": [
+          "Kid"
+        ],
+        "none": [
+          "Folk"
+        ]
+      },
+      "status": "gold",
+      "note": "Maker->new->make: nothing wraps the class's own method (perl: Kid)."
+    },
+    {
+      "id": "ti-around-role-in-another-file",
+      "difficulty": "tricky",
+      "semantic_area": "method-modifiers",
+      "root": "gold-corpus/around-fixture",
+      "file": "main.pl",
+      "line": 7,
+      "col": 4,
+      "expect": {
+        "all": [
+          "Folk"
+        ],
+        "none": [
+          "Kid"
+        ]
+      },
+      "status": "gold",
+      "note": "GrownMaker->new->make: `around make` in the role it composes returns the parent of what Maker's make returns (perl: Folk)."
+    },
+    {
+      "id": "ti-around-through-self",
+      "difficulty": "tricky",
+      "semantic_area": "method-modifiers",
+      "root": "gold-corpus/around-fixture",
+      "file": "main.pl",
+      "line": 8,
+      "col": 4,
+      "expect": {
+        "all": [
+          "Folk"
+        ],
+        "none": [
+          "Kid"
+        ]
+      },
+      "status": "gold",
+      "note": "GrownMaker->new->through_self: Maker's `$self->make` on a GrownMaker runs the role's wrapper (perl: Folk)."
+    },
+    {
       "id": "ti-bool-comparison",
       "difficulty": "simple",
       "semantic_area": "bool",

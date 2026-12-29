@@ -105,7 +105,11 @@ can run anywhere its variables are bound.
   the variable gets one `MayBe(Join{.., Writes})` past the body's making (at
   its binding, for a hoisted body), whose arms are the value each of the
   body's writes stores (the variable after the write, for one that stores
-  no whole value). A `MayBe` is not windowed: every read past its site, outside the
+  no whole value). An edit in place (`$x =~ s///`, `chomp $x`) or a call
+  handed the variable leaves what it held or what the site writes; made in a
+  closure, it gives the second alone (`Leaves::HeldOr`): what it held is
+  another arm already, and reading it back through the closure's entry would
+  make every callback that edits one variable wait on every other. A `MayBe` is not windowed: every read past its site, outside the
   body, joins the value standing there with it, so a later write never
   retires it, and an untyped write leaves the read open (`X|…`). That is the
   sound reading without knowing which calls run the body

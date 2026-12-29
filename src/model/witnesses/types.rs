@@ -387,6 +387,13 @@ pub enum MemberAspect {
     /// How calling it ends (`Ends`): the class-keyed twin of
     /// `SymbolEffects`. Kept at the END for bincode variant-index stability.
     Effects,
+    /// What calling it yields with this many of the callables that run in
+    /// its place (`around`) taken off, outermost first: at 0 what a call of
+    /// a wrapped method runs, past the last one the method as declared
+    /// (`Returns`). Which they are is the read's to say, for the class
+    /// asked: a role's differ by the class that composes it. Kept at the END
+    /// for bincode variant-index stability.
+    Beneath(u32),
 }
 
 bitflags::bitflags! {
@@ -456,6 +463,16 @@ impl WitnessAttachment {
             space: crate::model::file_analysis::NamespaceId::CALLABLES,
             name: name.into(),
             aspect: MemberAspect::Returns,
+        }
+    }
+
+    /// `MemberAspect::Beneath` of `name` on `owner`.
+    pub fn beneath(owner: impl Into<String>, name: impl Into<String>, off: u32) -> WitnessAttachment {
+        WitnessAttachment::Member {
+            owner: owner.into(),
+            space: crate::model::file_analysis::NamespaceId::CALLABLES,
+            name: name.into(),
+            aspect: MemberAspect::Beneath(off),
         }
     }
 
@@ -576,7 +593,7 @@ impl WitnessAttachment {
             WitnessAttachment::Symbol(_)
                 | WitnessAttachment::SymbolReturnArm(_)
                 | WitnessAttachment::ReturnArmsUnder { .. }
-                | WitnessAttachment::Member { aspect: MemberAspect::Returns, .. }
+                | WitnessAttachment::Member { aspect: MemberAspect::Returns | MemberAspect::Beneath(_), .. }
         )
     }
 
@@ -620,7 +637,7 @@ impl WitnessAttachment {
                     _ => None,
                 })
             }
-            WitnessAttachment::Member { name, aspect: MemberAspect::Returns, .. } => {
+            WitnessAttachment::Member { name, aspect: MemberAspect::Returns | MemberAspect::Beneath(_), .. } => {
                 Some(DefName::new(RecName::Returns(name.clone()), None))
             }
             _ => None,

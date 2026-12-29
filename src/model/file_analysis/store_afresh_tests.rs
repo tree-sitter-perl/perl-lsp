@@ -232,10 +232,10 @@ fn two_classes_that_inherit_from_each_other_stay_two() {
 }
 
 #[test]
-fn strings_past_the_width_cap_are_a_string() {
+fn a_seventeenth_string_makes_them_any_string() {
     let some = |n: usize| (0..n).map(|i| ref_string(i, None)).collect::<Vec<_>>();
-    assert_eq!(one_answer_in_every_order(&some(4)), union(some(4)));
-    assert_eq!(one_answer_in_every_order(&some(5)), T::String);
+    assert_eq!(after(&[], join(some(16))), Some(union(some(16))));
+    assert_eq!(after(&[], join(some(17))), Some(T::String));
     // they count as one kind beside the others
     let beside = |tail: Vec<T>| [vec![T::Numeric, T::Regexp], tail].concat();
     assert_eq!(one_answer_in_every_order(&beside(some(3))), union(beside(some(3))));

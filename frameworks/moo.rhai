@@ -4,13 +4,15 @@
 //
 //   predicate => 1   -> has_<attr>     (private attr `_x` -> `_has_x`)
 //   clearer   => 1   -> clear_<attr>   (private attr `_x` -> `_clear_x`)
-//   builder   => 1   -> _build_<attr>
 //   writer    => 'set_x'   -- explicit name, takes one value arg
 //   reader    => 'get_x'   -- explicit name
 //   handles => { local => 'remote', ... } / [qw/m.../]
 //                    -> one method per local name; when the attribute's isa is
 //                       a class, the delegated method's return edges to the
 //                       remote method on that class
+//
+// `builder` names a method the class writes, so it makes none: core reads it
+// by `has_fills`.
 //
 // Core peels the `has` arg list flat (rule #1 — only the builder touches
 // tree-sitter) and per-arg classifies its `value_shape`; this plugin pairs
@@ -84,6 +86,32 @@ fn patterns() {
                 #{ src: "$obj->has('x', 1);", matches: 0 },
             ],
         },
+        // `around NAMES => CALLABLE` and its siblings: names first, one or
+        // more or a list of them, and the callable last.
+        #{
+            name: "method_modifier",
+            triggers: modifier_triggers(),
+            query: `
+([
+  (ambiguous_function_call_expression
+    function: (_) @verb
+    arguments: (_) @args) @call
+  (function_call_expression
+    function: (_) @verb
+    arguments: (_) @args) @call
+]
+(#any-of? @verb "around" "before" "after"))
+`,
+            projections: #{ args: ["args"] },
+            expect: [
+                #{ src: "around save => sub { my ($orig, $self) = @_; $self->$orig };", matches: 1,
+                   captures: #{ verb: "around" } },
+                #{ src: "before(['load', 'save'] => sub { 1 });", matches: 1 },
+                #{ src: "after 'load', 'save', \\&log_it;", matches: 1 },
+                #{ src: "around;", matches: 0 },
+                #{ src: "$obj->around('x', sub { 1 });", matches: 0 },
+            ],
+        },
     ]
 }
 
@@ -115,7 +143,7 @@ fn constructor_inputs() {
 // What `new` leaves in an attribute's slot when a call does not give it, and
 // the options under which the slot may not hold what the call gave.
 fn has_fills() {
-    #{ "default": "default", builder: "builder", builder_prefix: "_build_", built: "lazy",
+    #{ "default": "default", builder: "builder", builder_prefix: "_build_", built: "lazy", built_by: ["lazy_build"],
        unkept: ["coerce", "writer", "accessor", "clearer", "lazy_build"] }
 }
 
@@ -269,7 +297,14 @@ fn triggers() {
     out
 }
 
-// Keywords whose value names a method to synthesize. Any OTHER option keyword
+// Every module a plugin says gives a package Moo's or Moose's words, and the
+// one that is nothing but the modifiers.
+fn modifier_triggers() {
+    [ #{ Flavor: "Moo" }, #{ Flavor: "Moose" }, #{ UsesModule: "Class::Method::Modifiers" } ]
+}
+
+// Keywords whose value names a method to synthesize. `builder` names one the
+// class writes (`has_fills`): declaring it here would hide that one. Any OTHER option keyword
 // (`is`/`isa`/`default`/`lazy`/`coerce`/`required`/`trigger`/…) carries data,
 // not a method name — its value (`'ro'`, `'Str'`, …) must NOT mint a symbol.
 // This gate is the whole fix for the phantom-`ro`/`rw`/`lazy` regression: core
@@ -277,7 +312,7 @@ fn triggers() {
 // vocabulary of "which keyword produces a name" lives here (rule #8/#10).
 fn names_a_method(kw) {
     kw == "reader" || kw == "writer" || kw == "accessor"
-        || kw == "predicate" || kw == "clearer" || kw == "builder" || kw == "handles"
+        || kw == "predicate" || kw == "clearer" || kw == "handles"
 }
 
 // Derive a `=> 1` shorthand name: `prefix + attr`, with the Moo/Moose private
@@ -292,7 +327,7 @@ fn derive_name(prefix, attr) {
 }
 
 // A plain method symbol with no return type — predicate (returns bool),
-// clearer (returns undef), builder (return is whatever the user's sub yields).
+// clearer (returns undef).
 // `attr` enrolls the method in the attribute's projection group: rename
 // of the attr re-derives this method's name (when it embeds the attr) and
 // references from any group spelling include its call sites. Pass () for
@@ -349,7 +384,34 @@ fn handles_pairs(val) {
     out
 }
 
+// What a call of each modifier wraps. `around` runs in the method's place;
+// the other two run beside it, and what they return is dropped.
+fn modifier_emissions(m) {
+    let out = [];
+    let args = m.captures.args.args;
+    if args == () || args.len() < 2 { return out; }
+    let callable = args[args.len() - 1];
+    for i in 0..(args.len() - 1) {
+        let arg = args[i];
+        let names = arg.value_shape.ArrayItems;
+        if names == () { names = arg.string_values; }
+        for name in names {
+            if !is_callable_sub_name(name) { continue; }
+            out += #{
+                WrapMethod: #{
+                    name: name,
+                    span: if arg.content_span != () { arg.content_span } else { arg.span },
+                    callable: callable.span,
+                    around: m.captures.verb.text == "around",
+                }
+            };
+        }
+    }
+    out
+}
+
 fn on_match(pattern, m) {
+    if pattern == "method_modifier" { return modifier_emissions(m); }
     let out = [];
     let attrs_cap = m.captures.attrs;
     let args_cap = m.captures.args;
@@ -374,10 +436,9 @@ fn on_match(pattern, m) {
             let kw = opt.key;
             let val = opt.value;
 
-            // `lazy_build => 1` (Moose) implies a builder/clearer/predicate
-            // trio at runtime; expand it to the three companion methods.
+            // `lazy_build => 1` (Moose) makes a clearer and a predicate, and
+            // calls a builder the class writes (`has_fills`).
             if kw == "lazy_build" && is_shorthand(val) {
-                out += plain_method("_build_" + attr, span, [], attr);
                 out += plain_method(derive_name("clear_", attr), span, [], attr);
                 out += plain_method(derive_name("has_", attr), span, [], attr);
                 continue;
@@ -427,7 +488,6 @@ fn on_match(pattern, m) {
             if is_shorthand(val) {
                 if kw == "predicate" { name = derive_name("has_", attr); }
                 else if kw == "clearer" { name = derive_name("clear_", attr); }
-                else if kw == "builder" { name = "_build_" + attr; }
                 // writer/reader have no `=> 1` shorthand in Moo.
             } else if val.Str != () {
                 name = val.Str;

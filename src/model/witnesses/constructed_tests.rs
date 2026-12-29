@@ -171,10 +171,19 @@ has thing => (is => 'ro');
 has made => (is => 'ro', default => sub {{ Cart->new }});
 has from => (is => 'ro', default => sub {{ my ($self) = @_; $self->thing }});
 has lazy => (is => 'lazy');
+has named => (is => 'ro', builder => '_mk');
+has short => (is => 'ro', builder => 1);
 sub _build_lazy {{ return Cart->new }}
+sub _mk {{ return Cart->new }}
+sub _build_short {{ return Hat->new }}
 package Kid; use Moo; extends 'Box';
 sub _build_lazy {{ return Hat->new }}
+sub _mk {{ return Hat->new }}
 package main;
+sub q_named {{ return Box->new->named }}
+sub q_named_by_kid {{ return Kid->new->named }}
+sub q_named_given {{ return Box->new(named => Hat->new)->named }}
+sub q_short {{ return Box->new->short }}
 sub q_made {{ return Box->new->made }}
 sub q_given {{ return Box->new(made => Hat->new)->made }}
 sub q_from {{ return Box->new(thing => Cart->new)->from }}
@@ -183,6 +192,7 @@ sub q_built_by_kid {{ return Kid->new->lazy }}
 "#
     );
     assert_eq!(returned(&src, ["q_made", "q_given", "q_from", "q_built", "q_built_by_kid"]), ["Cart", "Hat", "Cart", "Cart", "Hat"]);
+    assert_eq!(returned(&src, ["q_named", "q_named_by_kid", "q_named_given", "q_short"]), ["Cart", "Hat", "Hat", "Hat"]);
 }
 
 /// Only a default that looks at the object is handed what it holds so far:

@@ -410,13 +410,19 @@ impl<'a> Builder<'a> {
                                     default_node = Some(*n);
                                     None
                                 }
-                                // TODO(named-builders): the plugin declares a
-                                // method of the name an option spells, which
-                                // hides what the class's own returns. Rule:
-                                // `builder` names a method, and declares none.
                                 None if n.is(Kind::Number) => Some(String::new()),
-                                None => self.extract_node_string(*n).map(Into::into),
+                                None => {
+                                    // The option names a method and declares
+                                    // none: the class, a child or the class a
+                                    // role goes into writes it.
+                                    if let (Some((name, at)), Some(class)) = (crate::cst::string_value(*n, self.source), self.current_package.clone()) {
+                                        self.push_method_named(name.into(), Self::receiver_at_node(class), at, true);
+                                    }
+                                    self.extract_node_string(*n).map(Into::into)
+                                }
                             };
+                        } else if named.is_some_and(|k| options.built_by.iter().any(|o| o == k)) && builder.is_none() {
+                            builder = Some(String::new());
                         }
                     }
                 }
@@ -435,6 +441,27 @@ impl<'a> Builder<'a> {
                         }
                     }
                     _ => {}
+                }
+            }
+        }
+
+        if let (Some(options), None, None) = (&fill_options, &builder, default_node) {
+            if options.built.is_some() && options.built.as_deref() == is_value.as_deref() {
+                builder = Some(String::new());
+            }
+        }
+        let builder_of = |attr: &str| {
+            let named = builder.as_ref()?;
+            Some(match (named.is_empty(), &fill_options) {
+                (true, Some(options)) => format!("{}{}", options.builder_prefix, attr),
+                _ => named.clone(),
+            })
+        };
+        // A builder named after its attribute is renamed with it.
+        if let Some(class) = &self.current_package {
+            for (attr, _) in &attr_names {
+                if let Some(method) = builder_of(attr) {
+                    self.attr_projections.push(crate::model::file_analysis::AttrProjection::accessor(class.clone(), attr.to_string(), method));
                 }
             }
         }
@@ -472,11 +499,6 @@ impl<'a> Builder<'a> {
                 let is_rw = matches!(is, Some("rw"));
                 let is_rwp = matches!(is, Some("rwp"));
                 kept &= !is_rw && !is_rwp;
-                if let (Some(options), None, None) = (&fill_options, &builder, default_node) {
-                    if options.built.as_deref() == is {
-                        builder = Some(String::new());
-                    }
-                }
                 let default_value = default_node.filter(|_| kept).and_then(|n| self.default_value(n));
 
                 let framework = match mode {
@@ -511,10 +533,7 @@ impl<'a> Builder<'a> {
                     // we still record provenance via `None` so
                     // dump-package shows the synth origin.
                     // A getter with no `isa` returns what the slot holds.
-                    let built = builder.as_ref().filter(|_| kept).map(|named| match (named.is_empty(), &fill_options) {
-                        (true, Some(options)) => format!("{}{}", options.builder_prefix, name),
-                        _ => named.clone(),
-                    });
+                    let built = builder_of(name).filter(|_| kept);
                     let class = self.current_package.clone();
                     let default = default_value.clone().or_else(|| {
                         Some((crate::model::witnesses::WitnessAttachment::returns_of(class.clone()?, built.clone()?), *sel_span))

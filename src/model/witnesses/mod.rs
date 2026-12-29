@@ -1600,3 +1600,5 @@ mod budget_tests;
 mod force_top_tests;
 #[cfg(test)]
 mod lazy_tests;
+#[cfg(test)]
+mod wrapped_method_tests;

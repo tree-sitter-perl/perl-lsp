@@ -689,8 +689,8 @@ fn a_list_read_as_one_value_is_its_count() {
 }
 
 /// Entries nothing types: one whose syntax can give a list (a call, an
-/// array, a deref, a slice) leaves every position after it unknown; one
-/// whose syntax gives one value still counts as one.
+/// array, a deref, a slice by a list of keys) leaves every position after it
+/// unknown; one whose syntax gives one value still counts as one.
 const UNTYPED_ENTRIES: &str = "\
 package User; sub new { bless {}, shift } sub name { 'n' }
 package main;
@@ -699,7 +699,7 @@ my ($a, $b, $c) = (@$n, User->new);
 my @m = ($o->list, User->new); my $m2 = $m[2];
 my @k = ($cb->(), User->new); my $k2 = $k[2];
 my @e = (ext_fn(), User->new); my $e2 = $e[2];
-my @sl = (@$h{qw(a b)}, User->new); my $sl2 = $sl[2];
+my @sl = (@$h{@$n}, User->new); my $sl2 = $sl[2];
 my @pd = ($n->@*, User->new); my $pd2 = $pd[2];
 my @sp = (split(/,/, $s), User->new); my $sp2 = $sp[2];
 my @lt = (localtime(), User->new); my $lt2 = $lt[2];
