@@ -1843,6 +1843,7 @@ impl<'a> Builder<'a> {
                     text.zip(given).map(|(t, v)| (t.to_string(), node_to_span(v)))
                 };
                 let (param_name, reader_name) = (spelled(SymbolFlags::PARAM), spelled(SymbolFlags::READER));
+                let writer_name = has_writer.then(|| format!("set_{}", bare_name));
                 // `:param` → constructor key: `Point->new(x => …)` connects
                 // to the field, mirroring Moo `has` / Class::Tiny synthesis.
                 // Selection span = the field decl's bare name, so goto-def
@@ -1860,7 +1861,13 @@ impl<'a> Builder<'a> {
                                 otherwise: None,
                             },
                             class: pkg,
-                            field: Some((sym_id, name.clone(), self.current_scope(), var_span.start)),
+                            field: Some(super::constructors::DeclaredField {
+                                symbol: sym_id,
+                                variable: name.clone(),
+                                scope: self.current_scope(),
+                                at: var_span.start,
+                                set_by: writer_name.clone(),
+                            }),
                         });
                     }
                     // A respelled key is no projection of the field's name.
@@ -1898,8 +1905,7 @@ impl<'a> Builder<'a> {
                         span: *var_span,
                     });
                 }
-                if has_writer {
-                    let writer_name = format!("set_{}", bare_name);
+                if let Some(writer_name) = writer_name {
                     self.add_symbol(
                         writer_name,
                         SymKind::Method,
