@@ -43,7 +43,7 @@ yet written), so the over-approximation is WANTED — but it has to be loud.
    stands in for Y` (`widened_class_stand_ins`); references and rename
    stay exact, so a rename never rewrites a stranger.
 4. **The loud half**: the `resolved-by-widening` diagnostics lane
-   (`lsp::symbols::widening_diagnostics`, part of `pack_diagnostics`)
+   (`lsp::symbols::checks`, on for every language but Perl)
    fires on each class token whose identity nothing indexed declares and
    a same-leaf class answers for, and on each function or constant token
    the same way (`FileAnalysis::widened_references`):

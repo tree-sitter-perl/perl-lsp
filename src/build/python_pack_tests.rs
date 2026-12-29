@@ -401,7 +401,7 @@ fn member_on(
 #[cfg(feature = "python")]
 fn widening_codes(idx: &crate::index::module_index::ModuleIndex, path: &std::path::Path) -> Vec<(usize, usize, String)> {
     let fa = idx.workspace_file_for_test(path).unwrap();
-    crate::lsp::symbols::widening_diagnostics(&fa, idx)
+    crate::lsp::symbols::found_by(crate::model::checks::Check::ResolvedByWidening, &fa, idx)
         .into_iter()
         .map(|d| (d.range.start.line as usize, d.range.start.character as usize, d.message.clone()))
         .collect()
