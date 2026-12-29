@@ -4,6 +4,79 @@ All notable changes to perl-lsp are documented here. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions are the published
 crate / VS Code extension versions.
 
+## v0.11.1 — 2026-12-29
+
+Objects keep their type through constructors you didn't write, a class
+picked from a hash is a class, and slices have types.
+
+**Every scene in the [demo](https://tree-sitter-perl.github.io/perl-lsp/)
+has its own link**, so you can send someone the exact example you mean.
+Two new scenes follow a value into a `Box` and back out. (#1246, #1248)
+
+### Types
+
+- **What you pass to `new` keeps its type.** With core `class`, Moo or
+  Moose, after `my $box = Box->new(item => Cart->new)`, `$box->item` is
+  a `Cart`. It works for `:param` fields, `:reader`, defaults and `has`
+  attributes, where only a hand-written `bless` worked before. If
+  anyone can set the attribute later (`is => 'rw'`, Mojo::Base), it's
+  `Cart|…`. An attribute filled by a named builder has the builder's
+  type. (#1264, #1275, #1282)
+- **A class looked up in a hash has a type.** After
+  `my %class_for = (read => 'Reader', write => 'Writer')`,
+  `$class_for{$mode}->new` is a `Reader|Writer`. When perl-lsp knows
+  what `$mode` is, you get the one class. It works for tables of up to
+  sixteen classes. (#1244, #1265)
+- **Slices have types.** `my ($cart, $dog) = @h{qw(cart dog)}` gives
+  each variable its own type, and so do `@list[0, 1]`, `%h{'cart'}` and
+  `(two())[1]`. `delete $h{cart}` gives you the `Cart` it took out.
+  (#1269)
+- **An object that passes two class tests is both classes.** After
+  `$x->isa('Reader') && $x->isa('Writer')`, `$x` is `Reader&Writer`, and
+  you can call the methods of either. PHP's `instanceof` works the same
+  way. (#1260)
+- **`around` changes what a method returns.** A call to a wrapped Moo or
+  Moose method gives what the wrapper returns, whether the wrapper is in
+  the class, a subclass or a role. (#1259)
+
+### Editor
+
+- **Nothing waits for signature help.** On a big Math::BigFloat object,
+  other requests waited 11 seconds behind it. Now they wait 1 ms.
+  (#1250)
+
+### Performance
+
+- **A full check of a big project still takes seconds.** On a laptop,
+  Bugzilla (785 Perl files) takes 19.9 seconds the first time and 6.6
+  after that, and Znuny (3,096) takes 25.8 and 10.8. In 0.11.0 it was
+  19.0 and 6.2, and 23.9 and 9.3.
+- **`--heatmap` is a third faster on Webmin**, 10 seconds instead of 15.
+  (#1254)
+- **Long `&&` conditions in PHP and Python are quick to check.** 800
+  tests in one condition take 0.8 seconds instead of 5.9. (#1261)
+
+### Fixes
+
+- **Fixed: hovering a variable where it's assigned showed the old
+  value.** In `$x = Cart->new`, hovering `$x` now says `Cart`, not what
+  it held on the line before. (#1247)
+- **Fixed: a string changed in place kept its old text.** After
+  `my $s = 'abc'; $s =~ s/a/b/`, 0.11.0 still said `$s` was exactly
+  `'abc'`. `tr` had the same bug. It could also pick the wrong branch of
+  a test on that string. (#1272)
+- **Fixed: hover and go to definition could pick a sub of the same name
+  in another package.** On `Two::Inner->make` they showed `Two`'s
+  `make`, and `use lib 't/lib'` could find the file in `lib` instead.
+  (#1263)
+- **Fixed: `defined &$name` said the code after it never runs** when
+  `$name` held a string. (#1251)
+- **Fixed: an array passed through a `(\@)` prototype lost its type.**
+  (#1252)
+- **Fixed: values in `my (%args) = @_` were taken for the object the
+  method was called on**, so good calls on `$args{controller}` were
+  flagged as not defined. (#1285)
+
 ## v0.11.0 — 2026-12-29
 
 The headline is types that follow the value. Put an object in a list,

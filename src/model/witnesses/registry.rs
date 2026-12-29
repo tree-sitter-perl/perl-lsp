@@ -4943,18 +4943,29 @@ fn classes_run_on(ctx: &BagContext, class: &InferredType, home: &str) -> Vec<Str
     met
 }
 
-/// The names of `keys` that a file declaring `class` replaces on an object
-/// made elsewhere. A file whose rows never spell the name is not read.
-fn replaced_by(idx: &dyn crate::model::file_analysis::CrossFileLookup, class: &str, keys: &crate::model::file_analysis::SharedKeys) -> Vec<String> {
+/// Each file declaring `class`, with those of `keys` it spells. One whose
+/// rows never spell a name is not read.
+fn files_naming(idx: &dyn crate::model::file_analysis::CrossFileLookup, class: &str, keys: &crate::model::file_analysis::SharedKeys) -> Vec<(std::sync::Arc<crate::model::file_analysis::FileAnalysis>, Vec<String>)> {
     let mut out = Vec::new();
     for (_, cached) in super::session::visible_declarers(idx, class).each() {
-        let named: Vec<&String> = keys.iter().map(|(name, _)| name).filter(|name| idx.candidate_bag_may_answer(cached, name, class, false)).collect();
+        let named: Vec<String> = keys.iter().map(|(name, _)| name).filter(|name| idx.candidate_bag_may_answer(cached, name, class, false)).cloned().collect();
         if !named.is_empty() {
-            let file = idx.bag_present(cached);
-            out.extend(named.into_iter().filter(|name| file.witnesses.replaced_later(&file.scopes, name)).cloned());
+            out.push((idx.bag_present(cached), named));
         }
     }
     out
+}
+
+/// What an object says of `slot`, given `t` as it is made. Where the slot has
+/// a setter, whoever holds the object may have called it since: `t`, or what
+/// the class says of the slot, or anything else. An empty one is no claim that
+/// it stays empty. `None` where that says nothing.
+fn settable_as(bag: &WitnessBag, slot: &WitnessAttachment, t: InferredType, order: &dyn crate::model::file_analysis::TypeOrder) -> Option<InferredType> {
+    let t = match bag.has_setter(slot) {
+        false => t,
+        true => crate::model::file_analysis::join(&t.without_undef()?, &InferredType::Unknown, order),
+    };
+    t.is_known().then_some(t)
 }
 
 /// The class an object is of where it may as well be of a child, so a
@@ -8058,8 +8069,9 @@ impl ReducerRegistry {
             }
         };
         let mut keys: Vec<(String, Option<Held>)> = Vec::new();
+        let settable = |name: &str, t: InferredType| settable_as(bag, &WitnessAttachment::holds_of(home.clone(), space, name.to_string()), t, class_order(q));
         for (_, name) in handed.iter().filter(|(at, _)| *at == space) {
-            if let Some(t) = slot(state, name).filter(InferredType::is_known) {
+            if let Some(t) = slot(state, name).and_then(|t| settable(name, t)) {
                 keys.push((name.clone(), Some(Held::new(t))));
             }
         }
@@ -8076,7 +8088,7 @@ impl ReducerRegistry {
                         Some(also) => crate::model::file_analysis::join(&t, &also, class_order(q)),
                         None => t,
                     };
-                    if t.is_known() {
+                    if let Some(t) = settable(name, t) {
                         keys.push((name.clone(), Some(Held::new(t))));
                     }
                 }
@@ -8102,16 +8114,27 @@ impl ReducerRegistry {
     /// less each slot the code of another of its classes replaces (a child's
     /// method, or one the constructor's class inherits), which is the class's
     /// affair again (`WitnessBag::replaced_later`, for the constructor's own
-    /// file).
+    /// file), and opens each one an accessor of theirs sets (`settable_as`).
     fn object_made(&self, q: &ReducerQuery, class: InferredType, made: super::solver::engine::Made) -> InferredType {
         use crate::model::file_analysis::{Held, InferredType as T};
-        let super::solver::engine::Made { home, inside, .. } = made;
+        let super::solver::engine::Made { home, space, inside } = made;
         let (Some(ctx), T::HashWithKeys { keys, rest, form }) = (q.context, inside) else { return class };
-        let replaced: std::collections::BTreeSet<String> = match ctx.index.answering() {
-            Some(idx) => classes_run_on(ctx, &class, &home).iter().skip(1).flat_map(|c| replaced_by(idx, c, &keys)).collect(),
-            None => Default::default(),
-        };
-        let kept: Vec<_> = keys.iter().filter(|(name, _)| !replaced.contains(name)).cloned().collect();
+        let mut kept: Vec<_> = keys.iter().cloned().collect();
+        if let Some(idx) = ctx.index.answering() {
+            for c in classes_run_on(ctx, &class, &home).iter().skip(1) {
+                for (file, names) in files_naming(idx, c, &keys) {
+                    kept.retain_mut(|(name, held)| {
+                        if !names.contains(name) {
+                            return true;
+                        }
+                        let slot = WitnessAttachment::holds_of(c.clone(), space, name.clone());
+                        let value = held.as_ref().map(|t| t.open().into_owned());
+                        *held = value.and_then(|t| settable_as(&file.witnesses, &slot, t, class_order(q))).map(Held::new);
+                        held.is_some() && !file.witnesses.replaced_later(&file.scopes, name)
+                    });
+                }
+            }
+        }
         if kept.is_empty() {
             return class;
         }
@@ -10293,6 +10316,9 @@ impl ReducerRegistry {
         // has no `title`. The class it was called on belongs in place of the
         // untyped part (`Kid|Meta|…`), and a class only the body names must
         // not raise the hint where the call's own class answers the method.
+        // It is one mistake with a stored row that says part of its answer and
+        // is read as saying none (`asks_itself`): an answer known in part has
+        // to say who fills the rest, for both.
         let unseen_parent = matches!(callee, Callee::Method { lookup: Lookup::Super { .. } | Lookup::Next { .. }, .. });
         let says_nothing = found.as_ref().is_some_and(|t| !t.is_known());
         if !constructs || (found.is_some() && !says_nothing) {
@@ -12637,6 +12663,7 @@ impl ReducerRegistry {
                     self.dispatch_on_each(bag, q, state, Point::new(0, 0), &named, on.clone(), passed.clone(), ask.arity, ask.demand)
                 })
             }
+            eng::Question::Constructed => self.constructed(bag, &ask.asked(q.derive(q.attachment)).with_receiver(recv), state),
             // Held for a digest alone: no index is asked.
             eng::Question::HoldsIf(_) | eng::Question::HoldsIfAny(_) => None,
             eng::Question::Read(att) => {
