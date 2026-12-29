@@ -5,8 +5,8 @@ use super::*;
 
 impl ReducerRegistry {
     /// What a slot starts as, `from` the default its declaration writes.
-    pub(super) fn fill_value(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, from: &WitnessAttachment) -> Option<InferredType> {
-        let read = self.query_rec(bag, &q.derive(from).at(None).with_arity(ArgCount::NoCall).with_demand(None), state);
+    pub(super) fn fill_value(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, from: &Called) -> Option<InferredType> {
+        let read = self.query_rec(bag, &q.derive(from.attachment()).at(None).uncounted(), state);
         match &*read {
             // Every object starts with it, and code that holds the object may
             // add to it since.
@@ -95,16 +95,16 @@ impl ReducerRegistry {
         for part in parts.iter().rev() {
             for fill in &part.states.fills {
                 let otherwise = |state: &mut QueryState| {
-                    let att = match &fill.otherwise.as_ref()?.from {
-                        super::super::FillFrom::Value(value) => value.clone(),
-                        super::super::FillFrom::Method(name) => WitnessAttachment::returns_of(class.clone(), name.clone()),
+                    let from = match &fill.otherwise.as_ref()?.from {
+                        super::super::FillFrom::Value(value) => Called::unwrapped(value.clone()),
+                        super::super::FillFrom::Method(name) => Called::looked_up(bag, q.context, WitnessAttachment::returns_of(class.clone(), name.clone())),
                     };
                     let mut ask = |held: Option<InferredType>| {
-                        let args = CallArgs::passed_args(PassedArgs::default().on(&held, &Some(on.clone())), ArgCount::Exactly(0));
+                        let args = PassedArgs::default().on(&held, &Some(on.clone()));
                         let mut ask = |bag: &WitnessBag, q: ReducerQuery| {
-                            let q = q.with_receiver(Some(on.clone())).with_args(args.clone());
+                            let q = q.same_call(args.clone(), ArgCount::Exactly(0)).with_receiver(Some(on.clone()));
                             state.push_effect(Some(&q));
-                            let value = self.fill_value(bag, &q, state, &att);
+                            let value = self.fill_value(bag, &q, state, &from);
                             let effect = state.pop_effect(Some(&q));
                             (value, effect.reads.contains(super::super::Binders::ARGS) || !effect.cuts.is_empty())
                         };

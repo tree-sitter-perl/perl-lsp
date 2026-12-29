@@ -250,10 +250,57 @@ impl<'a> ReducerQuery<'a> {
         self
     }
 
-    pub fn with_arity(mut self, arity_hint: ArgCount) -> Self {
-        self.arity_hint = arity_hint;
+    /// A call of `called` that passes `args`, `arity` of them.
+    pub(crate) fn of_call(called: &'a super::Called, context: Option<&'a BagContext<'a>>, args: PassedArgs, arity: ArgCount) -> Self {
+        ReducerQuery::new(called.attachment(), context).counting(arity).passing(args, arity)
+    }
+
+    /// The call of `called` made on this question's behalf: it passes `args`,
+    /// `arity` of them.
+    pub(super) fn calling<'b>(&self, called: &'b super::Called, args: PassedArgs, arity: ArgCount) -> ReducerQuery<'b>
+    where
+        'a: 'b,
+    {
+        self.derive(called.attachment()).counting(arity).passing(args, arity)
+    }
+
+    /// This question, asked by the call it stands in, with that call's
+    /// arguments as `args`, `arity` of them: the callable is looked up
+    /// already.
+    pub(super) fn same_call(self, args: PassedArgs, arity: ArgCount) -> Self {
+        self.counting(arity).passing(args, arity)
+    }
+
+    /// This question with no arguments counted and nothing asked of a call's
+    /// answer: a value read, whatever call its asker stands in.
+    pub(super) fn uncounted(self) -> Self {
+        self.counting(ArgCount::NoCall).with_demand(None)
+    }
+
+    /// This question as the body of the sub holding it meets it in a call that
+    /// says nothing of its arguments.
+    pub(super) fn in_a_call(self) -> Self {
+        self.passing(PassedArgs::default(), ArgCount::AtLeast(0))
+    }
+
+    /// This question under the call one asked before stood in.
+    pub(super) fn as_asked(self, arity: ArgCount, demand: Option<super::CallDemand>, args: CallArgs) -> Self {
+        self.counting(arity).with_demand(demand).with_args(args)
+    }
+
+    fn counting(mut self, arity: ArgCount) -> Self {
+        self.arity_hint = arity;
         self.passed = self.passed.without(Binders::ARITY);
         self
+    }
+
+    fn passing(self, args: PassedArgs, arity: ArgCount) -> Self {
+        self.with_args(CallArgs::passed_args(args, arity))
+    }
+
+    #[cfg(test)]
+    pub fn with_arity(self, arity: ArgCount) -> Self {
+        self.counting(arity)
     }
 
     pub fn with_demand(mut self, demand: Option<super::CallDemand>) -> Self {
@@ -289,6 +336,8 @@ impl<'a> ReducerQuery<'a> {
         self
     }
 
+    /// This question under the arguments of a call already made: only a
+    /// question about a call mints them.
     pub fn with_args(mut self, args: CallArgs) -> Self {
         self.args = args;
         self.passed = self.passed.without(Binders::ARGS);
@@ -816,7 +865,7 @@ impl CallArgsKey {
 
 /// The argument types a call passes, and where the chase stands with them.
 ///
-/// Only a call mints them (`CallArgs::passed`): they are `Passed` to the
+/// Only a call mints them (`ReducerQuery::calling`): they are `Passed` to the
 /// callee and bound to the first callable the chase enters with them
 /// (`entering`), whose argument window then reads them. Entering any other
 /// callable after that — an alias, a default's closure, a bridge into a
@@ -837,18 +886,30 @@ enum Frame {
 }
 
 impl CallArgs {
-    /// The arguments a call passes to its callee, as far as they are
-    /// typed: `arity` is how many it passes, so a call whose arity is their
-    /// number passed exactly these, and one of more passes values nothing
-    /// types beside them.
+    #[cfg(test)]
     pub fn passed(types: Vec<InferredType>, arity: ArgCount) -> Self {
         CallArgs::passed_args(PassedArgs::new(types), arity)
     }
 
-    /// `passed`, each place as the call counted it (`PassedArgs`).
-    pub fn passed_args(args: PassedArgs, arity: ArgCount) -> Self {
+    /// The arguments a call passes to its callee, as far as they are
+    /// typed, each place as the call counted it (`PassedArgs`): `arity` is
+    /// how many it passes, so a call whose arity is their number passed
+    /// exactly these, and one of more passes values nothing types beside
+    /// them. Private, so that only a question about a callable already looked
+    /// up holds any (`ReducerQuery::calling`).
+    fn passed_args(args: PassedArgs, arity: ArgCount) -> Self {
         let untyped = Untyped::beside(&args, arity);
         CallArgs(Frame::Passed(ArgTypes(args.values.into(), untyped, args.passed_as.into(), args.round)))
+    }
+
+    /// The same call's, with `args` standing for the values it passes.
+    pub(super) fn standing_for(&self, args: PassedArgs, arity: ArgCount) -> Self {
+        CallArgs::passed_args(args, arity)
+    }
+
+    /// The key of the arguments a call would pass (`types_key`).
+    pub(super) fn key_of(args: &PassedArgs, arity: ArgCount, on_receiver: bool) -> Option<ArgTypes> {
+        CallArgs::passed_args(args.clone(), arity).types_key(on_receiver)
     }
 
     /// The values passed, each place as the call counted it.
