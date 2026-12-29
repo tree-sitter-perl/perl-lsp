@@ -56,6 +56,7 @@ pub fn projection_step(s: &crate::model::witnesses::ProjectionStep) -> PStep {
         P::Admits(Use::Reference) => PStep::Referring,
         P::Deref { hash } => PStep::Deref(*hash),
         P::List(op) => PStep::List(*op),
+        P::Lookup(by) => PStep::Lookup(*by),
         P::Entries { form, gives } => PStep::Entries(u8::from(*form), gives.as_slice().into()),
         // The step rides whole for the rules to read (`EngineRules::ref_tag`);
         // its spelling is only its identity in a system's key.

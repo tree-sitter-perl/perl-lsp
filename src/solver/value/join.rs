@@ -1716,6 +1716,63 @@ impl<K: Kinds> Value<K> {
         }
     }
 
+    /// Every text the value may be, where it is known by them: `undef`, and a
+    /// value that may be missing, is `''`.
+    pub fn texts(&self) -> Option<Vec<&str>> {
+        match self {
+            Value::Text(said) => Some(vec![said]),
+            Value::Undef => Some(vec![""]),
+            Value::Optional(t) | Value::Hopefully(t) => {
+                let mut texts = t.texts()?;
+                texts.push("");
+                Some(texts)
+            }
+            Value::Union(arms) => Some(arms.iter().map(|a| a.texts()).collect::<Option<Vec<_>>>()?.concat()),
+            _ => None,
+        }
+    }
+
+    /// What a read by a key that is a value is asked of: this container and
+    /// the key (`PStep::Lookup`). `key` is asked for only where the parts are
+    /// told apart by it.
+    pub fn at_key(self, key: impl FnOnce() -> Option<Value<K>>) -> Value<K> {
+        let key = match self.is_read_by_key() {
+            true => key().unwrap_or(Value::Unknown),
+            false => Value::Unknown,
+        };
+        Value::Sequence(v::Seq::tuple(v::SharedSeq::new(vec![v::Held::new(self), v::Held::new(key)]), ListForm::Ref))
+    }
+
+    /// The container of an [`Self::at_key`], with every text its key may be.
+    pub fn container_and_texts(&self) -> Option<(Value<K>, Option<Vec<String>>)> {
+        let Value::Sequence(pair) = self else { return None };
+        let [held, key] = &pair.slots()[..] else { return None };
+        let key = key.open();
+        let texts = key.texts().map(|texts| texts.into_iter().map(str::to_string).collect());
+        Some((held.open().into_owned(), texts))
+    }
+
+    /// The join of what several reads answer, one that says nothing open
+    /// among those that do; `None` where none does.
+    pub fn joined_answers(answers: Vec<Option<Value<K>>>, order: &dyn TypeOrder) -> Option<Value<K>> {
+        if answers.iter().all(Option::is_none) {
+            return None;
+        }
+        join_all(&answers.into_iter().map(|a| a.unwrap_or(Value::Unknown)).collect::<Vec<_>>(), order)
+    }
+
+    /// Whether a read of a part goes by which part it names: of a container
+    /// that says what it holds, an object, or a value still being solved. Of
+    /// a bare reference, a string or an untyped value every part reads alike.
+    pub fn is_read_by_key(&self) -> bool {
+        match self {
+            Value::HashRef | Value::ArrayRef | Value::Unknown | Value::Undef | Value::Never | Value::String | Value::Text(_) | Value::Numeric => false,
+            Value::Optional(t) | Value::Hopefully(t) | Value::Open(t) => t.is_read_by_key(),
+            Value::Union(arms) => arms.iter().any(|a| a.is_read_by_key()),
+            _ => true,
+        }
+    }
+
     /// A string that says which it is, short of `String`: a written text, or
     /// the class a `ref` string names.
     pub fn is_text(&self) -> bool {
