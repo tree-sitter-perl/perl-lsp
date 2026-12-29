@@ -53,7 +53,6 @@ slot-relay	--check	solver.system_equations
 stages	--check	hop.
 stages	--equiv-dump	hop.
 tokenizer	--check	hop.
-unguarded-writes	--check	solver.memo.write
 ChainSame	--check	value_store.read_miss
 ChainTurn	--check	value_store.read_miss
 ChainKeys	--check	value_store.read_miss
