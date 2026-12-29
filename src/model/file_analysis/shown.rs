@@ -494,6 +494,7 @@ impl<'v> TypeRender<'v> {
             }
             InferredType::Parametric(ParametricType::Instance { args, .. }) => args.iter().for_each(|t| self.count(t)),
             InferredType::Union(arms) => arms.iter().for_each(|t| self.count(t)),
+            InferredType::AllOf(facts) => facts.iter().for_each(|t| self.count(t)),
             InferredType::TypeConstraintOf(Some(t))
             | InferredType::Optional(t)
             | InferredType::Open(t)
@@ -588,6 +589,15 @@ impl<'v> TypeRender<'v> {
         self.defs.push((name.clone(), TypeLabel::default()));
         self.defs[at].1 = text(self);
         TypeLabel::text(name)
+    }
+
+    /// A value written beside `|`: an `A&B` in parentheses, as PHP and
+    /// TypeScript write one there.
+    fn fmt_arm(&mut self, t: &InferredType) -> TypeLabel {
+        match t.without_hope() {
+            InferredType::AllOf(_) => TypeLabel::text("(").then(self.fmt(t)).then_str(")"),
+            _ => self.fmt(t),
+        }
     }
 
     /// A shape of a recursion: written out where the text first reaches
@@ -790,14 +800,18 @@ impl<'v> TypeRender<'v> {
                 // two strings that name different subjects read alike
                 let mut labels: Vec<TypeLabel> = Vec::with_capacity(arms.len());
                 for a in arms.iter() {
-                    let l = self.fmt(a);
+                    let l = self.fmt_arm(a);
                     if !labels.contains(&l) {
                         labels.push(l);
                     }
                 }
                 TypeLabel::join(labels, "|")
             }
-            InferredType::Open(known) => self.fmt(known).then_str("|…"),
+            InferredType::AllOf(facts) => {
+                let labels: Vec<TypeLabel> = facts.iter().map(|f| self.fmt(f)).collect();
+                TypeLabel::join(labels, "&")
+            }
+            InferredType::Open(known) => self.fmt_arm(known).then_str("|…"),
             InferredType::Rec(r) => self.fmt_def(r.clone(), r.root()),
             InferredType::RecVar(i) => match self.inside.last().cloned() {
                 Some(r) => self.fmt_def(r, i.get()),

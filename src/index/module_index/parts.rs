@@ -191,13 +191,10 @@ pub struct ModuleEdgeIndexes {
     /// cross-file half; member resolution never reads it.
     pub(super) specs: DashMap<String, ModuleBucket>,
     /// package → modules with a sub/method ATTRIBUTED to it
-    /// (`FileAnalysis::provided_packages`). Distinct from `names`, which is
-    /// keyed by the member's own name: the class-keyed question ("who
-    /// declares a method for class C") has no answer in a name-keyed index,
-    /// which is why `module_declaring_method_in_package` used to fetch every
-    /// module declaring a sub of that name — for `new`, most of a corpus.
-    /// Cross-package typeglob installs are the reason the key can differ
-    /// from the module's registration name.
+    /// (`FileAnalysis::provided_packages`): what the enrichment key of a
+    /// file that reads the package is made of. A cross-package typeglob
+    /// install is why the key can differ from the module's registration
+    /// name. Who declares one name of a package is `declaring`'s.
     pub(super) providers: DashMap<String, ModuleBucket>,
     /// header path → paths of the files whose directives resolve to it
     /// (inverse `IncludeDirective::target`): "who includes this header"
@@ -581,6 +578,11 @@ impl ModuleEdgeIndexes {
                 own.iter().chain(rec.fills.get(package).into_iter().flatten()).for_each(|name| read(name));
             }
         })
+    }
+
+    /// Whether any file says `name`.
+    pub fn declared(&self, name: &str) -> bool {
+        self.names.contains_key(name)
     }
 
     /// Whether some module's callable named `name` never comes back.

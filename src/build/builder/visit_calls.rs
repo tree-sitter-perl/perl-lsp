@@ -495,26 +495,6 @@ impl<'a> Builder<'a> {
 
                 self.note_call_wrapped_write(node);
 
-                // Moose/Moo method modifiers: `around`/`before`/`after foo => sub {...}`.
-                // The anonymous sub body is a method body — its invocant parameter needs to
-                // be typed as the enclosing class. `around` takes `($orig, $self, @args)`,
-                // so the invocant is at position 1; `before`/`after` take `($self, @args)`,
-                // position 0. Set `modifier_invocant_pos` so `visit_anonymous_sub` (called
-                // when `visit_children` descends into the sub arg) marks the right param.
-                // Only applies in Moo/Moose contexts; other frameworks/plain-Perl `around`
-                // calls aren't affected because `framework_modes` won't contain the package.
-                let is_modifier = matches!(name, "around" | "before" | "after");
-                if is_modifier {
-                    if let Some(pkg) = self.current_package.as_ref() {
-                        if matches!(
-                            self.framework_modes.get(pkg),
-                            Some(FrameworkMode::Moo | FrameworkMode::Moose)
-                        ) {
-                            self.modifier_invocant_pos = Some(if name == "around" { 1 } else { 0 });
-                        }
-                    }
-                }
-
                 // Runtime-exporter setup in function-call form:
                 // `Sub::Exporter::setup_exporter({ exports => [...] })`.
                 // Match on the unqualified tail so the package prefix
@@ -571,10 +551,7 @@ impl<'a> Builder<'a> {
                 self.topic_verb_calls.push(node_to_span(node));
             }
         }
-        // If `modifier_invocant_pos` wasn't consumed by a nested `visit_anonymous_sub`
-        // (malformed or modifier-without-sub-body code), clear it so it doesn't leak
-        // to the next anonymous sub in the file.
-        self.queue_children_then(node, |b| b.modifier_invocant_pos = None);
+        self.queue_children(node);
     }
 
     /// True when `node` is the bareword-filehandle argument of a
@@ -1304,11 +1281,11 @@ impl<'a> Builder<'a> {
             return;
         }
         let names = self.glob_install_names(glob_node, assign_node);
-        // `\&name` installs `name`'s sub: pair each installed name with the
+        // `\&name` and `Pkg->can('name')` install `name`'s sub: pair each installed name with the
         // name it reads, one loop iteration at a time.
         let pairs: Vec<(String, String)> = self
             .per_iteration(assign_node, |b| {
-                match (b.glob_install_names(glob_node, assign_node).as_slice(), b.extract_names_from_refgen(right).as_slice()) {
+                match (b.glob_install_names(glob_node, assign_node).as_slice(), b.handed_sub_names(right).as_slice()) {
                     ([installed], [source]) => Some((installed.clone(), source.clone())),
                     _ => None,
                 }
@@ -1354,6 +1331,7 @@ impl<'a> Builder<'a> {
                     is_constant: false,
                     lexical: false,
                     returns_own_keys: false,
+                    installs: None,
                 },
                 Namespace::Language,
                 target_pkg,
@@ -1429,6 +1407,7 @@ impl<'a> Builder<'a> {
                             is_constant: false,
                             lexical: false,
                             returns_own_keys: false,
+                            installs: None,
                         },
                         Namespace::Language,
                         Some(dst_pkg),
@@ -1514,6 +1493,22 @@ impl<'a> Builder<'a> {
             Some(Kind::Package | Kind::Bareword | Kind::Func0opCallExpression) => true,
             _ => false,
         }
+    }
+
+    /// The subs a glob's right side names: `\&name`'s, or the one
+    /// `Pkg->can('name')` answers with, as `Pkg::name`.
+    fn handed_sub_names(&self, right: Node<'a>) -> Vec<String> {
+        if !right.is(Kind::MethodCallExpression) || !self.method_call_yields_coderef(right) {
+            return self.extract_names_from_refgen(right);
+        }
+        let class = right.field(Field::Invocant).filter(|n| !n.is(Kind::Func0opCallExpression));
+        let class = class.and_then(|n| n.utf8_text(self.source).ok());
+        let names = crate::cst::call_arg(right, 0).map(|name| self.enumerate_string_values(name)).unwrap_or_default();
+        names.into_iter().map(String::from).map(|name| match class {
+            Some(class) => crate::model::conventions::join_qualified(class, &name, crate::model::conventions::PERL_SEP),
+            // `__PACKAGE__->can`: the package the assignment is in.
+            None => name,
+        }).collect()
     }
 
     /// Resolve the statically-derivable name(s) the glob LHS installs into.

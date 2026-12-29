@@ -55,17 +55,17 @@ my $key = { name => 'kim' }->{name};
     );
 }
 
-/// Four texts are four; a fifth makes it any string, whatever else the
-/// value may be.
+/// Sixteen texts are sixteen, as sixteen classes are; one more makes it any
+/// string.
 #[test]
-fn past_the_width_cap_a_text_is_any_string() {
+fn a_seventeenth_text_is_any_string() {
     let pick = |n: usize| {
-        let arms: String = ["a", "b", "c", "d", "e"][..n].iter().map(|t| format!("$ENV{{{t}}} ? '{t}' : ")).collect();
+        let arms: String = ('a'..='q').take(n).map(|t| format!("$ENV{{{t}}} ? '{t}' : ")).collect();
         let src = format!("my $x = {arms}'a';\n");
         at_the_end(&analyze(&src), &src, "$x")
     };
-    assert_eq!(pick(4), "'a'|'b'|'c'|'d'");
-    assert_eq!(pick(5), "String");
+    assert_eq!(pick(16), "'a'|'b'|'c'|'d'|'e'|'f'|'g'|'h'|'i'|'j'|'k'|'l'|'m'|'n'|'o'|'p'");
+    assert_eq!(pick(17), "String");
 }
 
 #[test]
@@ -182,21 +182,21 @@ my ($dog, $cat) = (build('Dog'), build('Cat'));
     );
 }
 
-/// A call passing one of the four texts a sub writes answers those four, and
-/// one passing a fifth any string.
+/// A call passing one of the texts a sub writes answers those, and one
+/// passing another that one too.
 #[test]
-fn a_fifth_text_passed_in_makes_the_answer_any_string() {
+fn another_text_passed_in_is_one_more_answer() {
     holds(
         r#"sub g { my ($x) = @_; return 'a' if $A; return 'b' if $B; return 'c' if $C; return 'd' if $D; return $x }
 my $known = g('a');
 my $fifth = g('e');
 "#,
-        &[("$known", "'a'|'b'|'c'|'d'"), ("$fifth", "String")],
+        &[("$known", "'a'|'b'|'c'|'d'"), ("$fifth", "'a'|'b'|'c'|'d'|'e'")],
     );
 }
 
-/// A call passes on more texts than a union holds, one of them its own
-/// argument: it may be one of the others.
+/// A call passes on several texts, one of them its own argument: it may be
+/// one of the others.
 #[test]
 fn a_text_passed_among_four_others_may_be_one_of_them() {
     holds(
@@ -205,12 +205,11 @@ sub with { my ($x) = @_; return pick($x, 'b', 'c', 'd', 'e') }
 my $one = with('b');
 my $new = with('a');
 "#,
-        &[("$one", "'b'|'c'|'d'|'e'"), ("$new", "String")],
+        &[("$one", "'b'|'c'|'d'|'e'"), ("$new", "'a'|'b'|'c'|'d'|'e'")],
     );
 }
 
-/// A sub that calls itself with other texts comes back with any of them, up
-/// to the width cap.
+/// A sub that calls itself with other texts comes back with any of them.
 #[test]
 fn a_recursive_call_with_other_texts_may_answer_each() {
     holds(
@@ -221,7 +220,7 @@ my $two = f('A');
 my $many = g('A');
 my $held = h({ op => 'A' });
 "#,
-        &[("$two", "'A'|'B'"), ("$many", "String"), ("$held", "{ op: 'A'|'B'|'C'|'D' }")],
+        &[("$two", "'A'|'B'"), ("$many", "'A'|'B'|'C'|'D'|'E'"), ("$held", "{ op: 'A'|'B'|'C'|'D' }")],
     );
 }
 

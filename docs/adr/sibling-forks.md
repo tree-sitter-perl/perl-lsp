@@ -99,6 +99,10 @@ ordering_across_the_overlap`) — previously unpinned, and the thing any
 future attempt must not break. The rejected implementation is PR #151,
 commit `0f41907e`.
 
+Both walks are read off the exact (package, name) index now
+(`CrossFileLookup::declaring_files`), so the fallback decodes only a file that
+declares the name.
+
 **Bound-first is not enough on its own — ablate the bound.** The first
 fixture written for this narrowing, committed before the change per the
 bound-first discipline, PASSED under both wrong designs: an installer

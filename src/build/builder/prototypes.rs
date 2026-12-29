@@ -14,7 +14,7 @@ use tree_sitter::{InputEdit, Node, Parser, Point, Tree};
 
 use crate::build::plugin::{PluginRegistry, StubSub};
 use crate::cst::perl::{Field, Kind};
-use crate::cst::NodeExt;
+use crate::cst::{NodeExt, SigiledArg};
 use crate::model::builtins::{builtin_kind, runs_over_a_sub, BuiltinKind};
 use crate::model::conventions::{
     prototype_is_unary, prototype_slots, prototype_takes_block, split_qualified, takes_by_reference, PrototypeSlot, PERL_ROOT_PACKAGE, PERL_SEP,
@@ -233,11 +233,11 @@ impl<'t> PrototypeSurvey<'t> {
         }
         for call in &self.calls {
             let Some(name) = call.node.field_text(Field::Function, src) else { continue };
-            called(call.package, name, open_forms(call.node, src) | variable_forms(call.node));
+            called(call.package, name, open_forms(call.node, src) | sigiled_forms(call.node, src));
         }
         for call in &self.closed_calls {
             let Some(name) = call.node.field_text(Field::Function, src) else { continue };
-            called(call.package, name, variable_forms(call.node));
+            called(call.package, name, sigiled_forms(call.node, src));
         }
         let mut calls: Vec<PackageCalls> = Vec::new();
         for ((package, name), forms) in forms {
@@ -272,11 +272,12 @@ impl<'t> PrototypeSurvey<'t> {
             // A block written before the arguments fills the first slot.
             let filled = call.node.elements().any(|c| c.is(Kind::IndirectObject)) as usize;
             for (arg, slot) in crate::cst::call_args(call.node).into_iter().zip(prototype_slots(slots).into_iter().skip(filled)) {
+                let sigiled = crate::cst::sigiled_arg(arg, src);
                 let referenced = match slot {
                     PrototypeSlot::Rest => break,
                     PrototypeSlot::Value => false,
-                    PrototypeSlot::Reference => crate::cst::whole_container(arg).is_some() || arg.is(Kind::Scalar),
-                    PrototypeSlot::ContainerReference => crate::cst::whole_container(arg).is_some(),
+                    PrototypeSlot::Reference => sigiled.is_some(),
+                    PrototypeSlot::ContainerReference => sigiled == Some(SigiledArg::Container),
                 };
                 if referenced {
                     out.push((arg.start_byte(), "\\"));
@@ -371,15 +372,16 @@ fn open_forms(call: Node<'_>, src: &[u8]) -> CallForms {
     forms
 }
 
-/// The variables a call passes, which a by-reference slot takes `\` of.
-fn variable_forms(call: Node<'_>) -> CallForms {
+/// What a call passes that a by-reference slot takes `\` of.
+fn sigiled_forms(call: Node<'_>, src: &[u8]) -> CallForms {
     let mut forms = CallForms::default();
     for arg in crate::cst::call_args(call) {
-        if arg.is(Kind::Scalar) {
-            forms |= CallForms::SCALAR;
-        } else if crate::cst::whole_container(arg).is_some() {
-            forms |= CallForms::CONTAINER;
-        }
+        forms |= match crate::cst::sigiled_arg(arg, src) {
+            Some(SigiledArg::Container) => CallForms::CONTAINER,
+            Some(SigiledArg::Scalar) => CallForms::SCALAR,
+            Some(SigiledArg::SubOrGlob) => CallForms::SUB_OR_GLOB,
+            None => continue,
+        };
     }
     forms
 }

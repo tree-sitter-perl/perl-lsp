@@ -81,9 +81,10 @@ impl BuiltSurface {
         matches!(&*self.0.lock().unwrap(), Projection::Projected(..))
     }
 
-    /// The surface and its answers. The first ask solves what the file answers: take it off
-    /// the store's lock, on a thread that may block.
-    pub fn read(&self) -> (crate::model::surface::Surface, u64) {
+    /// The surface and its answers. The first ask solves what the file
+    /// answers, so only the index asks (`ModuleIndex::record_open_doc`), and
+    /// the message loop can't reach it.
+    pub(in crate::index) fn read(&self) -> (crate::model::surface::Surface, u64) {
         // A projection that panicked left the build in place.
         let mut held = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Projection::Built(built) = &*held {

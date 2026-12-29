@@ -1099,7 +1099,7 @@ fn fq_variable_read_unknown_package_is_honest_miss() {
 /// consumer arm, which shared the same lossy `get_cached(class).sub_info`
 /// bug (looking the bridged helper up in the class's own module). Hover
 /// needs the symbol's signature, not just a location, so this guards the
-/// unified `def_module` path end-to-end.
+/// unified declaration path end-to-end.
 #[test]
 fn cross_file_plugin_helper_hover_resolves() {
     let provider_src = "package My::Plugin;\n\

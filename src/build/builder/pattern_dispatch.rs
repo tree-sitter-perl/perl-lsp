@@ -683,6 +683,7 @@ impl<'a> Builder<'a> {
                     let tq = plugin::TriggerQuery {
                         package_uses: &uses,
                         package_parents: &parents,
+                        framework: self.framework_modes.get(&pkg).map(|m| m.fact()),
                     };
                     let triggers = spec.triggers.as_deref().unwrap_or(p.triggers());
                     let fires = plugin::trigger_fires(triggers, &tq);
@@ -879,6 +880,7 @@ impl<'a> Builder<'a> {
                             is_constant: false,
                             lexical: false,
                             returns_own_keys: false,
+                            installs: None,
                         },
                         presentation: crate::model::file_analysis::Presentation {
                             hide_in_outline,

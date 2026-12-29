@@ -531,3 +531,42 @@ sub maybe_ran { my $x = $_[0] ? P->new : undef; our $ok; $ok = defined $x if $_[
         assert_eq!(returns(src, name), "Maybe<P>", "{name}");
     }
 }
+
+/// A by-reference prototype slot is handed the reference `\` before the
+/// argument would make, and the sub reads through it what the argument
+/// holds, open as any element is once a reference to its container is handed
+/// out. The slots are the ones perl 5.38 takes each argument in.
+#[test]
+fn a_reference_prototype_hands_on_what_its_argument_holds() {
+    for (prototype, body, call, answer) in [
+        ("\\@", "$_[0][0]", "f(@l)", "Q|\u{2026}"),
+        ("\\@", "$_[0][0]", "f @l", "Q|\u{2026}"),
+        ("\\@", "$_[0][0]", "f(@$r)", "Q|\u{2026}"),
+        ("\\@", "$_[0][0]", "f($r->@*)", "Q|\u{2026}"),
+        ("\\@$", "$_[0][0]", "f(@l, 1)", "Q|\u{2026}"),
+        ("\\@\\@", "$_[1][0]", "f(@m, @l)", "Q|\u{2026}"),
+        ("\\%", "$_[0]{k}", "f(%h)", "Q|\u{2026}"),
+        ("+", "$_[0][0]", "f(@l)", "Q|\u{2026}"),
+        ("+", "$_[0]{k}", "f(%h)", "Q|\u{2026}"),
+        ("+", "$_[0]", "f($q)", "Q"),
+        ("\\[$@%]", "$_[0][0]", "f(@l)", "Q|\u{2026}"),
+        ("\\[$@%]", "$_[0]{k}", "f(%h)", "Q|\u{2026}"),
+        ("\\&", "$_[0]->()", "f(&make)", "Q"),
+    ] {
+        let src = format!(
+            "sub f({prototype}) {{ return {body} }}\nsub make {{ return Q->new }}\n\
+             sub t {{ my $q = Q->new; my @l = ($q); my @m = (1); my %h = (k => $q); my $r = [$q]; return {call} }}"
+        );
+        assert_eq!(returns(&src, "t"), answer, "sub f({prototype}) called {call}");
+    }
+}
+
+/// A scalar handed to a `\$` slot arrives as a reference to it, never as its
+/// own value: `$_[0]` is no `Q`.
+#[test]
+fn a_scalar_taken_by_reference_is_not_its_value() {
+    for call in ["f($q)", "f($h{k})", "f($l[0])"] {
+        let src = format!("sub f(\\$) {{ return $_[0] }}\nsub t {{ my $q = Q->new; my @l = ($q); my %h = (k => $q); return {call} }}");
+        assert_eq!(returns(&src, "t"), "unknown", "{call}");
+    }
+}

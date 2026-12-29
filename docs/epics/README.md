@@ -54,10 +54,9 @@ Status as of the 2026-12-27 audit (see "Audit at every release" below).
 
 | # | Epic | Size | Depends on | Status |
 |---|---|---|---|---|
-| 1 | [Provider identity — retire the single-winner assumption](01-provider-identity.md) | M | — | A, B.2, E landed; B.1/B.3, C, D open (20 `get_cached` calls) |
 | 3 | [Openness — one answer to "is this name real?"](03-openness.md) | M | — | A and B landed; C, D, E open |
 | 4 | [Value provenance, tier 1](04-value-provenance.md) | L | — | C landed except go-to-definition on a spread key; A, B, D open |
-| 6 | [Rename provenance (residual)](06-rename-provenance.md) | S–M | 1 gates Phase B | C's mechanism landed (negative pin owed); A, B open |
+| 6 | [Rename provenance (residual)](06-rename-provenance.md) | S–M | — | C's mechanism landed (negative pin owed); A, B open |
 | 7 | [Diagnostic framework: codes, config, SARIF](07-diagnostic-framework.md) | L | after 3's promotions | C (ignore comments) and the check registry half of A landed; PL codes, config, SARIF open |
 | 8 | [Heatmap residuals: Handlers + plugin-owned reachability](08-heatmap-residuals.md) | M | interlocks with 7 | not started |
 | 9 | [Mojo polish: routes, stash, hooks, chains](09-mojo-polish.md) | L | — | A landed except Lite auto-names, hook parameters typed (half of C); B, D, E open |
@@ -67,14 +66,14 @@ Status as of the 2026-12-27 audit (see "Audit at every release" below).
 | 15 | [Query paths at scale — Tier 1 residual](15-query-paths-at-scale.md) | L | 1 interlocks (candidate sets) | open; its 138k board dates from 2026-08-17 |
 | 16 | [The CFG tier — path sensitivity on the bag](16-cfg-tier.md) | L | **4 and 7 carry pointers to it** — see above | A–C landed (`adr/cfg-tier.md`); D open, with one slice of D9 there (`never-runs`) |
 | 17 | [Builder decomposition](17-builder-decomposition.md) | S–M | — | not started |
+| 18 | [Editor features](18-editor-features.md) | L | D shares its codes with 7; E's extract sub reads 16's flow facts | not started; A, B and D planned for 0.11.2, C for 0.12 |
 
 **Suggested order.** The release plan comes first, and most of it is not an
 epic: `docs/ROADMAP.md` §"Work with no epic file" lists it. 0.11 ships array
 types, named arguments, one solver for every type and plugin API 2; 0.12 leads
-with inferred bounds, then callables. Between releases: 1 first (it is a class
-of confidently-wrong answers); then 14 and 15, because they are the two places
-the product is currently *unusable* rather than merely incomplete; then 3 and
-4, which finish the standing type-intelligence commitments; then the rest
+with inferred bounds, then callables. Between releases: 14 and 15 first,
+because they are the two places the product is currently *unusable* rather than
+merely incomplete; then 3 and 4, which finish the standing type-intelligence commitments; then the rest
 pull-driven, Epic 7 ahead of the others.
 
 ## Coverage map — every open design doc and item
@@ -87,7 +86,7 @@ residuals, or (d) explicitly out of scope. Nothing is unaccounted for.
 
 | Doc / item | Disposition |
 |---|---|
-| `open-problems.md` §"Duplicate-package resolution" | **Epic 1** — the relation (`b32814a0`), the `@INC` tier (#122) and the `parents_cached` union landed; the remaining consumer conversion is the epic |
+| `open-problems.md` §"Duplicate-package resolution" | **Landed** (Epic 1, retired 2026-12-29): a name is answered from the file and the package that declare it, never from one file picked by the package's name (`adr/program-boundaries.md` §A symbol, not a file; `layering_tests::a_file_is_never_picked_by_its_package_name`). Open, in the design doc: which of two project copies comes first when no `use lib` says |
 | DBIC out of core | **Landed** (Epic 2, retired 2026-12-27): dbic.rhai says what DBIC's methods return in Perl, over objects that hold their row (`adr/plugin-system.md` §A container and what it holds). Left: `prefetch` / `join` keys name relationships and link to nothing |
 | `prompt-graph-walking.md` — Scope nodes / Openness | **Epic 3** |
 | `prompt-catch-all-surface.md` — what an `AUTOLOAD` / `__call` answers | **Queued**, unscheduled, once main carries the catch-all flag and forward-declaration stubs (the brief's prerequisite). It narrows the `Autoload` cause of the one verdict Epic 3 landed (`method_may_exist` takes the member's name for it) |
@@ -113,6 +112,7 @@ residuals, or (d) explicitly out of scope. Nothing is unaccounted for.
 | `prompt-method-resolution-residuals.md` | §§1–3 landed; probe-based plugin generation **parked** (needs a runtime-probe design); §4 rides Epic 4 |
 | `prompt-flow-narrowing.md` / `prompt-optional-types.md` | Landed; residuals parked in-doc |
 | `prompt-sequence-types.md` | **Parked — QA pulls** |
+| `prompt-value-flow-gaps.md` | Queued, in its own order: what the Jedi comparison (2026-12-28) typed and we did not. Each item names its owner in `docs/ROADMAP.md` §"Work with no epic file" |
 | `prompt-value-lane.md` (constant folds as values on the bag) | **Design, not ratified.** Rides Epic 16's `Place` and joins; replaces the builder's fold table. Overlaps Epic 4 (keyed returns, hash-key unions) without being it — reconcile the two before either starts |
 | `prompt-type-constraint-flow.md` (the import installs the sub) | **Unscheduled.** Its phase 3 (check-guards) landed with Epic 12; the other phases (retire the name gate, the isa projection on the bag, home minting, per-name import spans) wait for a motivating case |
 | Class identity | **Landed** — promoted to `adr/class-identity.md` (CLAUDE.md's class-identity paragraph); its in-doc residuals are unscheduled |
@@ -127,7 +127,7 @@ residuals, or (d) explicitly out of scope. Nothing is unaccounted for.
 | `prompt-cfg-tier.md` §5 — interprocedural effects (ladder step 4) | **How a call ends** (`Ends`, the effect lane) **landed with Epic 16** (`adr/cfg-tier.md` §Effects). **Argument effects are blocked on a design round, not on an epic.** §5.2 is a deliberately open hole: parameter identity for dependent effects, where positional vs invocant vs Perl `@_` flattening/aliasing vs kwargs vs unpacking projections disagree about what a parameter *is*. The brief enumerates the axes and the requirements any answer must satisfy. Its own arc once that round closes; note it is also the phase where summaries join the Surface |
 | `prompt-cfg-tier.md` §8 — path-symbolic refinement | **Forward-looking and additive.** P1 (the chase reports its arm trail) is carried in span form: each join arm records its condition as `(Span, bool)` (`adr/cfg-tier.md`). P2 (guards keep a decidable-fragment `SymExpr`) is not built (`SymExpr` has no hits). The checker ladder (atom-SAT → intervals → optional SMT) and its placement are all later |
 | `adr/use-after-move.md` residual classes | **Epic 16** Phase D: `adr/cfg-tier.md` lists must/may use-after-move among the diagnostics not in the tier yet. The ADR's decidable subset is the honest floor until then |
-| `prompt-lsp-surface-parity.md` | Type-hierarchy / call-hierarchy / typeDefinition and a re-scoped documentLink landed, each with gold rows; pull diagnostics and codeLens are the forward verbs, unscheduled. The brief's own non-goals stand; `linkedEditingRange` stays OFF |
+| `prompt-lsp-surface-parity.md` | Type-hierarchy / call-hierarchy / typeDefinition and a re-scoped documentLink landed, each with gold rows; pull diagnostics and codeLens are the forward verbs, **Epic 18** Phase F. The brief's own non-goals stand; `linkedEditingRange` stays OFF |
 | `adr/wasm-target.md` forward work | The VS Code web extension and the single-threaded build (hosts without cross-origin isolation); store persistence (`TODO(wasm-store-persistence)`). Unscheduled |
 | Indirect-object calls only another file can decide (`throw Error::Simple(..)` under `use Error`) | The type **landed**: the site holds both readings and the index picks (`IndirectReading::Held`, `build/builder/visit_method.rs`). Left, unscheduled: go-to-definition and references take the method reading only where the file names the class |
 | `parser-shortcomings.md` | Upstream tree-sitter-perl bugs, handed off to the parser team. Not schedulable here; `adr/error-recovery.md` is what we do about them meanwhile |
@@ -139,7 +139,7 @@ residuals, or (d) explicitly out of scope. Nothing is unaccounted for.
 | `prompt-multi-language.md` §"What pack languages still don't get" | **Epic 13** — diagnostics, framework tier (capture-event hooks), completion context, the calibration substrate |
 | `prompt-multi-language.md` §"Shipping shape" (the `lsp-engine` crate cut) | **Parked** by its own text: does not start before a second pack language's ceiling work forces the split to pay for itself — i.e. after Epic 13 |
 | "Calling a class constructs it" as a query-document predicate (`TODO(names-class-predicate)`, `NameSpellings::class_call`) | **Deferred past 0.11**, unscheduled: the behavior is on main (python's cross-file `User()` constructs), read from a per-language switch by `class_named_by_call`. The cleanup states it as `#names-class?` in the query document and deletes `ClassCall` |
-| PHP, the next serve-in-anger pack language | **On main at Alpha** (`build/packs/php.rs`); 0.10.0's headline. Its arc is driven outside the epics; it rides **Epic 1** (its identity model is the same single-winner residual) and its calibration substrate is **Epic 13** Phase A |
+| PHP, the next serve-in-anger pack language | **On main at Alpha** (`build/packs/php.rs`); 0.10.0's headline. Its arc is driven outside the epics; its calibration substrate is **Epic 13** Phase A |
 | `cpp-status.md` §"The scaling limit: measured" | **Epic 14** — the per-file stall is the beta→GA gate |
 | `prompt-macro-salvage-scaling.md` | **Epic 14** (its ranked fixes are the epic's Phase B) |
 | `prompt-vendored-dirs.md` | **Epic 14** (Phase D — the role-remap lever; `scaling-limits.md` §2 is the Perl-side evidence) |
@@ -161,10 +161,11 @@ residuals, or (d) explicitly out of scope. Nothing is unaccounted for.
 | `prompt-scale-validation-hitlist.md` Tier 1 #5 residual + #6 | **Epic 15** Phase B — CLI one-shot is O(corpus); pack share gone (one language per process) but unconfirmed at 138k |
 | `prompt-scale-validation-hitlist.md` §Validation ("OWED" rows) | **Epic 15** Phase D — cold cpan5k with every fix in, the differential sweep, the `PackBagCache` re-soak |
 | `prompt-scale-validation-hitlist.md` Tier 2/3 open rows (`query_rec` 512-depth, index-family merge) | **Epic 15** Phase E, or explicitly declined there |
-| `scaling-limits.md` §1 (FHEM `package main` monoculture) | **Epic 1** owns the mechanism (the 534-member candidate set IS the package-identity relation) and **Epic 15** owns the sweep-level dedup |
+| `scaling-limits.md` §1 (FHEM `package main` monoculture) | The 534-member candidate set IS the package-identity relation (Epic 1, landed); **Epic 15** owns the sweep-level dedup |
 | `scaling-limits.md` §5 (`--heatmap` is a batch verb) | **Landed** (2026-09-06). The residuals it records — the 8-thread knee (allocation churn in the walk) and the pack-only per-visit costs — are Epic 15 Phase A and Epic 14, not Epic 8 |
 | `prompt-incremental-build.md` | **Parked** with a named bar in-doc; Epic 15 Phase D's measurements are its forcing function |
 | `prompt-storage-residuals.md` | Known unbounded residuals, deliberately listed; not an epic until one is measured to hurt |
+| `scaling-limits.md` §9 (three slow shapes) | Queued under solver follow-ups; found by the Jedi comparison; real code not searched for them |
 | `prompt-enrichment-delta.md` (enrichment as a delta artifact) | **Design, not started.** Its three named pressures — level-indexed enrichment's rejection, the FHEM crest, the overlay retention story — are all Epic 15 territory; it is the candidate design if Phase B's dedup proves insufficient. Do not start it before Epic 15 Phase C measures the enrichment path fresh |
 | `build/builder/` grab-bag parts | **Epic 17** — behavior-frozen decomposition; the split rule is CLAUDE.md's own, applied per concern rather than per line count |
 | `bench/RESULTS.md` + `bench/baselines.jsonl` | The standing record. Every epic that moves a KPI updates it — see the house rules |
