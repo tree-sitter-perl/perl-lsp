@@ -226,6 +226,16 @@ keeps the place only when the name roots at the receiver. A receiver carries its
 where a narrowing gives that place a value; elsewhere the place would
 answer nothing, so the ref keeps its plain receiver.
 
+A pack's test is stated once over the operands still tried and once over
+each arm the whole condition decides, however long the chain: the grammars
+nest `a && b && c` as `(a && b) && c`, and `Conditions`
+(`query_extract/extract/narrowing.rs`) answers what a node decides from what
+its parent does, so a chain is climbed once for all its tests. Regions of
+one chain end together, so the later test's is the narrower and speaks. Where
+both state a type (`$x instanceof A && $x instanceof B`) the later region
+also carries an edge to the value its own test read, and the subject answers
+to both.
+
 Truncation is `Place::disturbed_by`: a **write** disturbs the place and
 everything under it — the place itself, a proper prefix, or an
 overlapping slice (a slice may write every slot it names, so it is a

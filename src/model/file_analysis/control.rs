@@ -2455,6 +2455,7 @@ impl GuardTest<'_, '_> {
     /// `arms` as the test's join takes them, none where no path comes out,
     /// or `None` where one that comes out proves nothing.
     fn proved_arms(&self, arms: &[JoinArm], bound_from: Option<Point>, asked: &mut Asked<'_>, proves: &dyn Fn(&JoinArm) -> bool) -> Option<Vec<ProvedArm>> {
+        crate::util::ghost_stats::count_by("joins.proved_paths", arms.len() as u64);
         let mut arms = arms.to_vec();
         self.plan.keep_bound(&mut arms, bound_from);
         // One path listed here that proves nothing decides it, whatever the
