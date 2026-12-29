@@ -26,12 +26,25 @@ fn a_key_known_by_its_text_reads_that_part_alone() {
 fn a_constant_gives_the_value_it_was_declared_with() {
     each_gives(&[
         ("use constant RD => 'R'; return RD->new", "R"),
-        ("use constant { MAP => { r => 'R', w => 'W' }, ONE => 'W' }; return MAP->{r}->new", "R"),
+        ("use constant { MAP => { r => 'R', w => 'W' }, ONE => 'W' }; return MAP->{r}->new", "R|…"),
         ("use constant { MAP2 => { r => 'R', w => 'W' }, ONE2 => 'W' }; return ONE2->new", "W"),
         ("use constant KINDS => 'R', 'W'; my @k = KINDS; return $k[1]->new", "W"),
         ("use constant KINDS2 => 'R', 'W'; my $n = KINDS2; return $n", "Numeric"),
         ("use constant NONE => (); my @k = (NONE, 'W'); return $k[0]->new", "W"),
         ("use constant FLAG; my @k = (FLAG, 'W'); return $k[0]->new", "W"),
+    ]);
+}
+
+/// Every caller of a constant is handed the one hash it holds, and any of
+/// them may write to it: it reads as `my $held = {}` does in a sub below it.
+#[test]
+fn a_constants_hash_may_hold_what_a_caller_wrote() {
+    each_gives(&[
+        ("use constant CACHE => {}; return CACHE->{x}", "unknown"),
+        ("use constant { SEEN => { r => 'R' } }; return SEEN->{r}", "'R'|…"),
+        ("use constant PAIR => ({}, 'W'); return (PAIR)[0]{x}", "unknown"),
+        ("use constant PAIR2 => ({}, 'W'); return (PAIR2)[1]->new", "W"),
+        ("use constant OBJ => R->new; return OBJ", "R"),
     ]);
 }
 

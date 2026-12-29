@@ -197,6 +197,12 @@ edge to it. Several are the list, whose scalar read is its count, as perl's
 is; one value that is itself a list may be one value or many, and its scalar
 read says nothing.
 
+The value was made once and every caller is handed it, so a hash or list it
+refers to may hold what any of them wrote (`use constant cache => {};
+cache->{x} ||= 1`, which is BMO's request cache). It reads as `my $t = {...}`
+does in a sub below it: each value is the one arm of a `WritesOpen` join, the
+keys written keep their types and any key may be there.
+
 ### Calling a value runs every callable it may be
 
 `$cb->()` where `$cb` is one of several subs is the join of what each
