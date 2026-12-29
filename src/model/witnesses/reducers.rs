@@ -680,6 +680,23 @@ impl PassedArgs {
         }
     }
 
+    /// The first place holds the first value passed: a call there whose list
+    /// `measure` tells gives its values in its place, and no place where it
+    /// gives none. The count of the call, `passes`, then counts them.
+    pub(super) fn open_first(&mut self, passes: ArgCount, measure: &dyn Fn(&InferredType) -> Option<Vec<InferredType>>) -> ArgCount {
+        let mut passes = passes;
+        while self.passed_as.first() == Some(&PassedAs::Place(EntryGives::Call)) {
+            let Some(values) = measure(&self.values[0]) else { break };
+            passes = passes.with_first_giving(values.len());
+            self.passed_as.splice(..1, values.iter().map(|_| PassedAs::ONE));
+            self.values.splice(..1, values);
+        }
+        while self.passed_as.last() == Some(&PassedAs::ONE) {
+            self.passed_as.pop();
+        }
+        passes
+    }
+
     /// The first place, taken off as a receiver (`$cb->($obj, …)`).
     pub fn take_first(&mut self) -> Option<InferredType> {
         if self.places() == 0 {

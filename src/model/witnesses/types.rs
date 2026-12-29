@@ -2858,6 +2858,16 @@ impl ArgCount {
         }
     }
 
+    /// The same call, its first value a list of `n`, counted as one before.
+    pub(crate) fn with_first_giving(self, n: usize) -> ArgCount {
+        let count = |c: u32| c.saturating_sub(1).saturating_add(n as u32);
+        match self {
+            ArgCount::NoCall => ArgCount::NoCall,
+            ArgCount::Exactly(c) => ArgCount::Exactly(count(c)),
+            ArgCount::AtLeast(c) => ArgCount::AtLeast(count(c)),
+        }
+    }
+
     /// How many values the callee finds in its arguments: a method's object is
     /// one of them, ahead of what the call passes.
     pub(crate) fn with_object(self, on_object: bool) -> ArgCount {

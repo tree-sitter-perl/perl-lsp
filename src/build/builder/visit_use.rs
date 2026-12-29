@@ -620,14 +620,14 @@ impl<'a> Builder<'a> {
     /// Accumulate `use constant NAME => value` into the constant table and
     /// register each declared constant as a local Sub symbol.
     ///
-    /// Two source shapes, both handled:
+    /// Three source shapes:
     ///   * scalar form `use constant NAME => VAL` → `list_expression`
     ///     child whose first named entry is the name, rest the value.
     ///   * block form `use constant { A => 1, B => 2 }` →
     ///     `anonymous_hash_expression` wrapping a flat name/value list.
+    ///   * a lone name `use constant NAME;` → the empty list.
     ///
-    /// `constant`-declared names are package-global subs (no params, no
-    /// return shape we track), so emitting a `Sub` symbol satisfies
+    /// `constant`-declared names are package-global subs (no params), so emitting a `Sub` symbol satisfies
     /// goto-def and silences the unresolved-function hint at every
     /// same-file callsite.
     pub(super) fn accumulate_use_constant(&mut self, node: Node<'a>) {
@@ -645,18 +645,24 @@ impl<'a> Builder<'a> {
                     self.accumulate_constant_block(child);
                     return;
                 }
+                // `use constant DEBUG;` — a name with no value.
+                _ if matches!(child.kind_of(), Kind::Bareword | Kind::StringLiteral | Kind::InterpolatedStringLiteral) => {
+                    self.accumulate_constant_pair(child);
+                    return;
+                }
                 _ => {}
             }
         }
     }
 
     /// Scalar `use constant`: first named entry is the name, the rest is
-    /// the value side (extracted into the constant table).
+    /// the value side (extracted into the constant table), nothing where the
+    /// name stands alone.
     pub(super) fn accumulate_constant_pair(&mut self, list: Node<'a>) {
         let mut name: Option<(KnownText, Node)> = None;
         let mut pair_values = Vec::new();
         let mut entries = Vec::new();
-        for c in crate::cst::list_elements(list) {
+        for c in crate::cst::list_elements_or_self(list) {
             match &name {
                 // The name is a bareword or a constant string:
                 // `use constant 'X' => 1` declares `X` like `use constant X => 1`.
@@ -665,6 +671,7 @@ impl<'a> Builder<'a> {
                         name = Some((text, c));
                     }
                 }
+                Some(_) if crate::cst::is_empty_list(c, self.source) => {}
                 Some(_) => {
                     let values = self.known_names(c);
                     if !values.is_empty() {
@@ -721,7 +728,9 @@ impl<'a> Builder<'a> {
         }
         for (name, span, values, returns) in decls {
             let sub = self.register_constant_symbol(&name, span);
-            self.return_constant_value(sub, returns.into_iter().collect(), span);
+            if let Some(value) = returns {
+                self.return_constant_value(sub, vec![value], span);
+            }
             self.write_constant(&name, hash, Some(values));
         }
     }
@@ -810,7 +819,7 @@ impl<'a> Builder<'a> {
     /// value or many, and then nothing says which it gives.
     fn return_constant_value(&mut self, sub: SymbolId, entries: Vec<ListEntry>, span: Span) {
         let (value, reads) = match entries.as_slice() {
-            [] => return,
+            [] => return self.push_return_undef_arm(sub, span, crate::model::witnesses::tags::UndefArm::EmptyList, ArmRuns::always()),
             [ListEntry { value, gives: EntryGives::One | EntryGives::Call | EntryGives::OneIfReached }] => {
                 (WitnessPayload::Edge(value.clone()), ScalarReads::Value)
             }

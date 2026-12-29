@@ -10293,6 +10293,7 @@ impl ReducerRegistry {
         // Invoking a method through a coderef passes its invocant as the
         // first argument (`$cb->($obj, …)` for `\&Class::m`).
         if recv.is_none() && named {
+            arity = args.open_first(arity, &|t| measured_spread(t, class_order(q)));
             if let Some(first) = args.take_first() {
                 recv = Some(first);
                 arity = arity.after_first();

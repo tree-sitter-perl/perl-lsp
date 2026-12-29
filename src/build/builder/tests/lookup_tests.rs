@@ -30,5 +30,19 @@ fn a_constant_gives_the_value_it_was_declared_with() {
         ("use constant { MAP2 => { r => 'R', w => 'W' }, ONE2 => 'W' }; return ONE2->new", "W"),
         ("use constant KINDS => 'R', 'W'; my @k = KINDS; return $k[1]->new", "W"),
         ("use constant KINDS2 => 'R', 'W'; my $n = KINDS2; return $n", "Numeric"),
+        ("use constant NONE => (); my @k = (NONE, 'W'); return $k[0]->new", "W"),
+        ("use constant FLAG; my @k = (FLAG, 'W'); return $k[0]->new", "W"),
+    ]);
+}
+
+/// A constant takes as many places in an argument list as it holds values.
+#[test]
+fn a_constant_among_arguments_takes_the_places_of_its_values() {
+    each_gives(&[
+        ("use constant A1 => 6; my $f = sub { my ($x, $y) = @_; $y->new }; return $f->(A1, 'W')", "W"),
+        ("use constant A2 => (1, 'R'); my $f = sub { my ($x, $y, $z) = @_; $z->new }; return $f->(A2, 'W')", "W"),
+        ("use constant A3 => (1, 'R'); my $f = sub { my ($x, $y, $z) = @_; $y->new }; return $f->(A3, 'W')", "R"),
+        ("use constant A0 => (); my $f = sub { my ($x, $y) = @_; $x->new }; return $f->(A0, 'W')", "W"),
+        ("use constant A9 => (); sub first_of { my ($x) = @_; return $x } my $f = \\&first_of; return $f->(A9, W->new)", "W"),
     ]);
 }
