@@ -1282,11 +1282,15 @@ pub struct FillOptions {
     /// The options that have it as well (Moose's `lazy_build`).
     #[serde(default)]
     pub built_by: Vec<String>,
-    /// Options under which the slot may not hold what was passed: one that
-    /// changes the value (`coerce`), or gives a method that sets it later
-    /// (`writer`).
+    /// Options under which the slot does not hold what was passed, but what
+    /// they make of it (`coerce`).
     #[serde(default)]
     pub unkept: Vec<String>,
+    /// Options that give a method changing the slot of an object already
+    /// made: it stores its argument (`writer`) or empties the slot
+    /// (`clearer`).
+    #[serde(default)]
+    pub set_by: Vec<String>,
 }
 
 /// In a package a framework makes, the input of callable `from` at `slot`
