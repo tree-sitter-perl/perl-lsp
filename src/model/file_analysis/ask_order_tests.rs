@@ -954,3 +954,66 @@ sub atan {
     ] } });
     reads_from_either_end(src, "$pi", Some(serde_json::from_value(answer).expect("a type")));
 }
+
+/// What a class itself writes to a key stands beside what its parent's
+/// methods leave there, where the parent's part is still being solved: it may
+/// come to nothing.
+#[test]
+fn what_a_class_writes_stands_beside_a_parent_still_being_solved() {
+    let src = r#"package Num;
+our @ISA = ('Int');
+sub pi {
+    my $self = shift;
+    my $class = $ref || $self;
+    if ($n) { $pi = bless { _es => '-' }, $class; }
+    for my $key (qw/_es _e/) { $self->{$key} = $pi->{$key}; }
+    return $down->new($self->bdstr) if $down;
+    return $self;
+}
+sub nok {
+    my ($class, $x) = ref($_[0]) ? (ref($_[0]), @_) : objectify(2, @_);
+    my $f = Flt->new($i);
+    $x->{_es} = $f->{_es};
+}
+sub atan {
+    my ($class, $x) = ref($_[0]) ? (ref($_[0]), @_) : objectify(1, @_);
+    my $pi = $class->pi;
+    $x->{_e} = $pi->{_e};
+    $x->{_es} = $pi->{_es};
+}
+"#;
+    reads_from_either_end(src, "$pi->{_es}", Some(InferredType::Open(Box::new(InferredType::Text("-".into())))));
+}
+
+/// A key's right side is typed where the key is read, an answer remembered
+/// from before the right side was put in it included.
+#[test]
+fn a_remembered_answer_types_the_right_side_it_is() {
+    let src = r#"package Rat;
+sub new {
+    my $proto = shift;
+    my $class = $ref || $proto;
+    unless (defined $d) {
+        if ($n->isa('Rat')) {
+            return $class->copy($n);
+        }
+    }
+}
+sub copy {
+    my $copy = bless {}, $class;
+    $copy->{_d} = $LIB->_copy($self->{_d});
+    return $copy if $done;
+    my ($class, $x) = ref($_[0]) ? (undef, $_[0]) : objectify(1, @_);
+    ($x->{_n}, $x->{_d}) = ($x->{_d}, $x->{_n}) if $y->is_negative;
+    my $rat = Rat->new($i);
+    $x->{_d} = $rat->{_d};
+    my $flt = Flt->new($LIB->_str($x->{_n}))->bdiv($xd);
+    $flt->{sign} = $x->{sign};
+}
+"#;
+    let answer = serde_json::json!({ "Union": [
+        { "ClassName": "Rat" },
+        { "HashWithKeys": { "form": 0, "keys": { "Def": [["_d", null], ["_n", { "Hopefully": "Unknown" }]] }, "rest": { "key": "Unknown", "value": "Unknown" } } },
+    ] });
+    reads_from_either_end(src, "$x", Some(serde_json::from_value(answer).expect("a type")));
+}

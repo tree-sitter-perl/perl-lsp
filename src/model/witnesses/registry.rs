@@ -276,12 +276,16 @@ impl<'a> ClassLadder<'a> {
 /// The answers a ladder's rungs give, settled in walk order: the first that
 /// settles (`ClassLadder::settles`) is the walk's, and an unsettled one is
 /// kept as the walk's answer should nothing settle after it.
-#[derive(Default)]
-struct RungAnswers {
+struct RungAnswers<'q> {
     unsettled: Option<ReducedValue>,
+    order: &'q dyn crate::model::file_analysis::TypeOrder,
 }
 
-impl RungAnswers {
+impl<'q> RungAnswers<'q> {
+    fn new(q: &'q ReducerQuery) -> Self {
+        RungAnswers { unsettled: None, order: class_order(q) }
+    }
+
     /// What the rung just asked answered; `Break` when the walk ends with
     /// it: the rung settled the question, or it was refused a consult
     /// (`QueryState::noting_refusal`), and what it left unsaid is not known
@@ -290,7 +294,7 @@ impl RungAnswers {
         use std::ops::ControlFlow;
         if v != ReducedValue::None {
             if ladder.settles(&v) {
-                return ControlFlow::Break(Some(v));
+                return ControlFlow::Break(Some(beside_open(self.unsettled.as_ref(), v, self.order)));
             }
             self.unsettled.get_or_insert(v);
         }
@@ -305,21 +309,36 @@ impl RungAnswers {
     }
 }
 
+/// `found`, the answer of a rung, beside what an earlier one left `X | …`.
+/// One the solver still holds by name may come to nothing, or to no more than
+/// the earlier one said, so it can't yet stand in its place.
+fn beside_open(earlier: Option<&ReducedValue>, found: ReducedValue, order: &dyn crate::model::file_analysis::TypeOrder) -> ReducedValue {
+    match (earlier.and_then(ReducedValue::as_type), found.as_type()) {
+        (Some(own @ InferredType::Open(_)), Some(t)) if super::solver::engine::may_be_unsolved(t) => {
+            ReducedValue::Type(crate::model::file_analysis::join(own, t, order))
+        }
+        _ => found,
+    }
+}
+
 /// The answers of a class's candidate files, in the order they are asked.
 /// Copies of the module are rungs: the first that settles answers. The files
 /// that only open the package (`Declarers::openers`) answer by group: which
 /// of them the asker runs is not known, so the group's answer is the join of
 /// what each says, and a group that says something hides the next.
-#[derive(Default)]
-struct CandidateAnswers {
-    rungs: RungAnswers,
+struct CandidateAnswers<'q> {
+    rungs: RungAnswers<'q>,
     group: Option<usize>,
     said: Vec<InferredType>,
     /// Whether a file of the group may give the member any value.
     untold: bool,
 }
 
-impl CandidateAnswers {
+impl<'q> CandidateAnswers<'q> {
+    fn new(q: &'q ReducerQuery) -> Self {
+        CandidateAnswers { rungs: RungAnswers::new(q), group: None, said: Vec::new(), untold: false }
+    }
+
     /// The walk is at a file of `group`: `Break` when the group before it
     /// answered.
     fn enter(&mut self, ladder: &ClassLadder, q: &ReducerQuery, state: &mut QueryState, group: Option<usize>) -> std::ops::ControlFlow<Option<ReducedValue>> {
@@ -688,19 +707,21 @@ pub(super) fn force_each_with(t: InferredType, order: &dyn crate::model::file_an
     }
 }
 
+/// Whether `t` is a lazy right side, through the wrappers a slot read adds.
+fn lazy_at_top(t: &InferredType) -> bool {
+    match t {
+        InferredType::Lazy(_) => true,
+        InferredType::Union(arms) => arms.iter().any(lazy_at_top),
+        InferredType::Open(t) | InferredType::Optional(t) | InferredType::Hopefully(t) => lazy_at_top(t),
+        _ => false,
+    }
+}
+
 /// `t` with the lazy right sides it IS typed by `force` (a read that
 /// opened a slot): those at its top, through the wrappers a slot read
 /// adds, and none held inside a container.
 pub(super) fn force_top_with(t: InferredType, order: &dyn crate::model::file_analysis::TypeOrder, force: &mut dyn FnMut(&super::RightSides) -> InferredType) -> InferredType {
-    fn at_top(t: &InferredType) -> bool {
-        match t {
-            InferredType::Lazy(_) => true,
-            InferredType::Union(arms) => arms.iter().any(at_top),
-            InferredType::Open(t) | InferredType::Optional(t) | InferredType::Hopefully(t) => at_top(t),
-            _ => false,
-        }
-    }
-    if !at_top(&t) {
+    if !lazy_at_top(&t) {
         return t;
     }
     let forced = t.rewrite_marked(
@@ -5519,7 +5540,7 @@ impl ReducerRegistry {
         if let WitnessAttachment::Symbol(sid) = q.attachment {
             if let Some(entered) = q.entering(bag, *sid) {
                 state.push_effect(Some(q));
-                let v = crate::util::stack::with_stack_headroom(|| self.query_rec_on_stack(bag, &entered, state));
+                let v = self.answered(bag, &entered, state);
                 state.pop_effect(Some(q));
                 state.answered_beneath(&v);
                 return v;
@@ -5528,14 +5549,25 @@ impl ReducerRegistry {
         // A place no call enters is the same whoever's call asks of it.
         if let Some(out) = q.leaving_call(Some(bag)) {
             state.push_effect(Some(q));
-            let v = crate::util::stack::with_stack_headroom(|| self.query_rec_on_stack(bag, &out, state));
+            let v = self.answered(bag, &out, state);
             state.pop_effect(Some(q));
             state.answered_beneath(&v);
             return v;
         }
-        let v = crate::util::stack::with_stack_headroom(|| self.query_rec_on_stack(bag, q, state));
+        let v = self.answered(bag, q, state);
         state.answered_beneath(&v);
         v
+    }
+
+    /// `q`'s answer with the right sides it IS typed. A frame types its own
+    /// (`force_top`); an answer remembered while a system it read was open
+    /// had that system's value put in since, and may be one now.
+    fn answered(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState) -> std::sync::Arc<ReducedValue> {
+        let v = crate::util::stack::with_stack_headroom(|| self.query_rec_on_stack(bag, q, state));
+        match v.as_type() {
+            Some(t) if lazy_at_top(t) => std::sync::Arc::new(ReducedValue::Type(self.force_top(bag, q.context, state, t.clone()))),
+            _ => v,
+        }
     }
 
     fn query_rec_on_stack(
@@ -6262,7 +6294,8 @@ impl ReducerRegistry {
             // body makes to the same member is held like any other.
             let rows_own = residual && pos == ROOT && q.context.is_some_and(|c| c.index.row_of() == Some(q.attachment));
             if let Some(found) = (!rows_own).then(|| self.class_fallback(bag, q, state, ladder, otherwise)).flatten() {
-                return found;
+                // An exit takes the file's own value with it (`otherwise`).
+                return beside_open((!residual).then_some(&v), found, class_order(q));
             }
             if let Some(answer) = presence(state, &v) {
                 return answer;
@@ -6551,7 +6584,7 @@ impl ReducerRegistry {
         if let Some((home, home_ctx)) = ctx.stands_in {
             return self.asked_of_the_file(bag, q, state, home, home_ctx);
         }
-        let mut rungs = RungAnswers::default();
+        let mut rungs = RungAnswers::new(q);
         match ctx.index.answering() {
             _ if !ladder.cross_file => {}
             Some(idx) => {
@@ -6650,7 +6683,7 @@ impl ReducerRegistry {
             ctx.index.lookup(),
             ctx.rails,
         );
-        let mut rungs = RungAnswers::default();
+        let mut rungs = RungAnswers::new(q);
         for p in parents {
             let parent_att = rekey(q.attachment, p);
             let sub_q = ladder.keep_arity(q.derive(&parent_att));
@@ -6727,7 +6760,7 @@ impl ReducerRegistry {
     ) -> Option<ReducedValue> {
         use std::ops::ControlFlow;
         let package = ladder.owner;
-        let mut answers = CandidateAnswers::default();
+        let mut answers = CandidateAnswers::new(q);
         // A bridged entity lives under the plugin's home package, so a
         // bridging file is found by the callable's name, and a file that both
         // declares the class and bridges to it may answer for a member its
