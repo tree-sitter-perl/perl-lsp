@@ -108,7 +108,35 @@ impl<'a> Builder<'a> {
         }
     }
 
-    fn receiver_at_node(node: String) -> PluginReceiver {
+    /// A declaration names method `name` of `receiver` at `span`, for the
+    /// framework to call. `by_string`: a class need not have it, since a child
+    /// or whoever takes a role may write it.
+    pub(super) fn push_method_named(&mut self, name: String, receiver: PluginReceiver, span: Span, by_string: bool) {
+        let ref_idx = self.refs.len();
+        self.refs.push(Ref {
+            kind: RefKind::MethodCall {
+                invocant: receiver.invocant,
+                invocant_span: receiver.span,
+                method_name_span: span,
+                member_op: None,
+                named_by_string: by_string,
+                constructs: false,
+            },
+            span,
+            scope: self.current_scope(),
+            target_name: name,
+            access: AccessKind::Read,
+            binding: None,
+            folded_from: None,
+            arg_count: None,
+            evaluated_before: self.evaluated_before_span(span),
+        });
+        if let Some(c) = receiver.class {
+            self.method_call_invocant.insert(ref_idx, c);
+        }
+    }
+
+    pub(super) fn receiver_at_node(node: String) -> PluginReceiver {
         PluginReceiver {
             invocant: crate::model::conventions::Invocant::assume_canonical(node.clone()),
             span: None,
@@ -521,28 +549,7 @@ impl<'a> Builder<'a> {
                     return;
                 }
                 let receiver = Self::plugin_receiver(&plugin_id, receiver);
-                let ref_idx = self.refs.len();
-                self.refs.push(Ref {
-                    kind: RefKind::MethodCall {
-                        invocant: receiver.invocant,
-                        invocant_span: receiver.span,
-                        method_name_span: span,
-                        member_op: None,
-                        named_by_string: false,
-                        constructs: false,
-                    },
-                    span,
-                    scope: self.current_scope(),
-                    target_name: method_name,
-                    access: AccessKind::Read,
-                    binding: None,
-                    folded_from: None,
-                    arg_count: None,
-                    evaluated_before: self.evaluated_before_span(span),
-                });
-                if let Some(c) = receiver.class {
-                    self.method_call_invocant.insert(ref_idx, c);
-                }
+                self.push_method_named(method_name, receiver, span, false);
             }
             // The arguments a dispatch call passes its handler are read
             // where the match's captures are in hand (`dispatch_pattern_plugins`).

@@ -499,7 +499,7 @@ fn collect_diagnostics_once(
         let invocant = match &r.kind {
             // A plugin-bridged token is plugin-resolved, not a receiver we
             // can flag as an unresolved method — skip it.
-            RefKind::MethodCall { invocant, .. } if !invocant.is_bridged() => invocant,
+            RefKind::MethodCall { invocant, named_by_string: false, .. } if !invocant.is_bridged() => invocant,
             _ => continue,
         };
         let method_name = &r.target_name;

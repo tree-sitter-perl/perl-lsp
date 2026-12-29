@@ -1199,6 +1199,9 @@ pub struct FillOptions {
     /// The `is` that has the builder of that name without the option.
     #[serde(default)]
     pub built: Option<String>,
+    /// The options that have it as well (Moose's `lazy_build`).
+    #[serde(default)]
+    pub built_by: Vec<String>,
     /// Options under which the slot may not hold what was passed: one that
     /// changes the value (`coerce`), or gives a method that sets it later
     /// (`writer`).
