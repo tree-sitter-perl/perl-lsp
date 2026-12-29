@@ -201,10 +201,6 @@ pub struct Surface {
     pub gated: Vec<GatedSurface>,
     /// The rails plugins declare.
     pub rails: Vec<crate::model::file_analysis::Rail>,
-    /// What each body that needs anything of its arguments needs, by the names
-    /// it is called by, in source order: a call in another file is checked
-    /// against it. Without its place, which no caller sees.
-    pub sub_needs: Vec<(Box<[Box<str>]>, Box<[crate::model::file_analysis::Need]>)>,
     /// The stamp of the file's equations (`FileAnalysis::equations_stamp`):
     /// while it stands, so does every answer the file gives. An edit that
     /// moves it may still have moved no answer, which `edge_digest` says.
@@ -704,7 +700,6 @@ impl Surface {
                 rails.sort_unstable();
                 rails
             },
-            sub_needs: feed.sub_needs.iter().map(|s| (s.names.clone(), s.needs.clone())).collect(),
             equations: equations_of(fa),
         }
     }
@@ -811,13 +806,13 @@ fn structure_fingerprint(s: &Surface) -> u64 {
     // Every field but `uses` and `equations`; a new one is named here or does not compile.
     let Surface {
         packages, free_values, free_methods, macros, includes, imports, brought, file_loads, computed_subs, unread_exports, uses: _, prototypes, exports, exports_ok, loader_shapes,
-        export_tags, reexports, plugin_bridges, gated, rails, sub_needs, equations: _,
+        export_tags, reexports, plugin_bridges, gated, rails, equations: _,
     } = s;
     let _ = bincode::serialize_into(
         &mut w,
         &(
             (packages, free_values, free_methods, macros, includes, imports, file_loads, exports, exports_ok, loader_shapes),
-            (prototypes, brought, computed_subs, unread_exports, export_tags, reexports, plugin_bridges, gated, rails, sub_needs),
+            (prototypes, brought, computed_subs, unread_exports, export_tags, reexports, plugin_bridges, gated, rails),
         ),
     );
     w.0.finish()

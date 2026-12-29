@@ -8,7 +8,7 @@ use super::control::ReturnsFrom;
 use super::*;
 use crate::cst::GrammarKind;
 use crate::model::conventions::{PERL_SEP, PERL_SPELLINGS};
-use crate::model::file_analysis::{split_qualified, ArgumentUse, Binding, EntryGives, HandedTo, Need, NeedKind, ParamPass, PathStep, Place, Slot, Slots, SubNeeds};
+use crate::model::file_analysis::{split_qualified, ArgumentUse, Binding, EntryGives, HandedTo, HandsOn, ParamPass, PathStep, Place, Slot, Slots, SubNeeds};
 use crate::model::witnesses::UseNeeds;
 
 /// An argument's use as a reference, as `use_as_reference` meets it.
@@ -23,29 +23,44 @@ struct UseSite<'a> {
     operand: Node<'a>,
     /// What runs the use: past it, the use has been made.
     by: Node<'a>,
-    kind: SiteKind,
+    makes: ArgumentUse,
 }
 
-enum SiteKind {
-    Used(ArgumentUse),
-    HandedOn { on: Callee, to: u16 },
+/// A call that passes on values a body may have been passed.
+struct Handing<'a> {
+    call: Node<'a>,
+    /// Each such value and its place among the callee's arguments.
+    passes: Vec<(Node<'a>, u16)>,
 }
 
 /// `HandedTo`, before the file's rows are numbered.
-#[derive(Clone)]
 enum Callee {
     Here(SymbolId),
     There(HandedTo),
 }
 
+struct Param {
+    var: Binding,
+    slot: u16,
+    /// From where it holds the argument.
+    since: Point,
+    /// It holds the object a method was found on.
+    receiver: bool,
+}
+
 struct Body<'a> {
     scope: ScopeId,
     decl: Node<'a>,
-    /// Each positional parameter's variable, its place in `@_`, and from
-    /// where it holds the argument.
-    params: Vec<(Binding, u16, Point)>,
+    params: Vec<Param>,
     start: Point,
     ways: WaysThrough,
+}
+
+/// What a body needs, before the file's rows are numbered.
+#[derive(Default)]
+struct Row {
+    uses: Vec<(u16, ArgumentUse)>,
+    hands: Vec<(Callee, Box<[(u16, u16)]>)>,
 }
 
 #[derive(Default)]
@@ -63,66 +78,74 @@ impl<'a> Builder<'a> {
         // Each sub by its declaration's node, its body read once a use in it
         // asks.
         let mut bodies: HashMap<usize, (SymbolId, Option<Body<'a>>)> = self.owner_scope.iter().map(|(sid, (_, decl))| (decl.id(), (*sid, None))).collect();
-        let mut order: Vec<(SymbolId, Need)> = Vec::new();
-        let mut handed: Vec<(SymbolId, u16, SymbolId, u16)> = Vec::new();
-        let mut seen: HashSet<(SymbolId, Need)> = HashSet::new();
+        let mut rows: HashMap<SymbolId, Row> = HashMap::new();
         for site in self.use_sites() {
-            let Some(ReturnsFrom::Callable(sub)) = self.returns_from(site.by) else { continue };
-            // TODO(method-params): a `method`'s receiver is no parameter it
-            // writes, and `ParamInfo` marks its first written one as if it
-            // were. Mint these once the places are right.
-            if sub.is(Kind::MethodDeclarationStatement) {
-                continue;
-            }
-            let Some((sid, body)) = bodies.get_mut(&sub.id()) else { continue };
-            let body = body.get_or_insert_with(|| self.needs_body(*sid, sub, left.remove(&sub.id()).unwrap_or_default()));
-            let Some(slot) = self.argument_used(body, &site) else { continue };
-            let kind = match site.kind {
-                SiteKind::Used(by) => NeedKind::Used(by),
-                SiteKind::HandedOn { on: Callee::There(on), to } => NeedKind::HandedOn { on, to },
-                SiteKind::HandedOn { on: Callee::Here(callee), to } => {
-                    handed.push((*sid, slot, callee, to));
-                    continue;
-                }
-            };
-            let need = Need { slot, kind };
-            if seen.insert((*sid, need.clone())) {
-                order.push((*sid, need));
+            let Some((sid, body)) = self.body_around(site.by, &mut bodies, &mut left) else { continue };
+            let Some((slot, false)) = self.argument_used(body, site.operand, site.by) else { continue };
+            let uses = &mut rows.entry(sid).or_default().uses;
+            let use_ = (slot, site.makes);
+            if !uses.contains(&use_) {
+                uses.push(use_);
             }
         }
-        self.sub_needs = self.number_needs(order, handed);
+        for Handing { call, passes } in self.handings() {
+            let Some((sid, body)) = self.body_around(call, &mut bodies, &mut left) else { continue };
+            // The receiver of a method is not asked for anything.
+            let used = |operand| self.argument_used(body, operand, call).and_then(|(slot, receiver)| (!receiver).then_some(slot));
+            let args: Box<[(u16, u16)]> = passes.iter().filter_map(|(operand, to)| Some((used(*operand)?, *to))).collect();
+            if args.is_empty() {
+                continue;
+            }
+            let Some(on) = self.handed_to(call, body) else { continue };
+            rows.entry(sid).or_default().hands.push((on, args));
+        }
+        self.sub_needs = self.number_needs(rows);
+    }
+
+    /// The sub whose body `site` is in.
+    fn body_around<'b>(
+        &self,
+        site: Node<'a>,
+        bodies: &'b mut HashMap<usize, (SymbolId, Option<Body<'a>>)>,
+        left: &mut HashMap<usize, WaysThrough>,
+    ) -> Option<(SymbolId, &'b Body<'a>)> {
+        let Some(ReturnsFrom::Callable(sub)) = self.returns_from(site) else { return None };
+        // TODO(method-params): a `method`'s receiver is no parameter it
+        // writes, and `ParamInfo` marks its first written one as if it
+        // were. Mint these once the places are right.
+        if sub.is(Kind::MethodDeclarationStatement) {
+            return None;
+        }
+        let (sid, body) = bodies.get_mut(&sub.id())?;
+        let body = body.get_or_insert_with(|| self.needs_body(*sid, sub, left.remove(&sub.id()).unwrap_or_default()));
+        Some((*sid, body))
     }
 
     /// The rows, in source order. A body that only hands arguments on to
     /// bodies of the file that need nothing needs nothing either.
-    fn number_needs(&self, needs: Vec<(SymbolId, Need)>, handed: Vec<(SymbolId, u16, SymbolId, u16)>) -> Vec<SubNeeds> {
-        let mut rows: HashMap<SymbolId, Vec<Need>> = HashMap::new();
-        for (sid, need) in needs {
-            rows.entry(sid).or_default().push(need);
-        }
+    fn number_needs(&self, mut rows: HashMap<SymbolId, Row>) -> Vec<SubNeeds> {
         let mut handing: HashMap<SymbolId, Vec<SymbolId>> = HashMap::new();
-        for (sid, _, callee, _) in &handed {
-            handing.entry(*callee).or_default().push(*sid);
-        }
-        let mut needy: Vec<SymbolId> = rows.keys().copied().collect();
-        while let Some(callee) = needy.pop() {
-            for sid in handing.remove(&callee).unwrap_or_default() {
-                rows.entry(sid).or_insert_with(|| {
-                    needy.push(sid);
-                    Vec::new()
-                });
+        let mut needy: Vec<SymbolId> = Vec::new();
+        for (sid, row) in &rows {
+            let mut elsewhere = false;
+            for (on, _) in &row.hands {
+                match on {
+                    Callee::Here(callee) => handing.entry(*callee).or_default().push(*sid),
+                    Callee::There(_) => elsewhere = true,
+                }
+            }
+            if elsewhere || !row.uses.is_empty() {
+                needy.push(*sid);
             }
         }
+        let mut needs: HashSet<SymbolId> = needy.iter().copied().collect();
+        while let Some(callee) = needy.pop() {
+            needy.extend(handing.remove(&callee).unwrap_or_default().into_iter().filter(|sid| needs.insert(*sid)));
+        }
+        rows.retain(|sid, _| needs.contains(sid));
         let mut order: Vec<SymbolId> = rows.keys().copied().collect();
         order.sort_by_key(|sid| (self.symbols[sid.0 as usize].span.start, *sid));
         let row_of: HashMap<SymbolId, u32> = order.iter().copied().zip(0..).collect();
-        let mut seen = HashSet::new();
-        for edge in handed {
-            let (sid, slot, callee, to) = edge;
-            if let (Some(&row), true) = (row_of.get(&callee), seen.insert(edge)) {
-                rows.entry(sid).or_default().push(Need { slot, kind: NeedKind::HandedOn { on: HandedTo::Here(row), to } });
-            }
-        }
         let mut names: HashMap<SymbolId, Vec<Box<str>>> = row_of.keys().map(|sid| (*sid, vec![self.symbols[sid.0 as usize].name.as_str().into()])).collect();
         let mut globs: Vec<SymbolId> = self.glob_installs.iter().copied().collect();
         globs.sort_unstable();
@@ -136,56 +159,78 @@ impl<'a> Builder<'a> {
         }
         order
             .into_iter()
-            .map(|sid| SubNeeds {
-                at: self.symbols[sid.0 as usize].span.start,
-                names: names.remove(&sid).unwrap_or_default().into(),
-                needs: rows.remove(&sid).unwrap_or_default().into(),
+            .map(|sid| {
+                let row = rows.remove(&sid).unwrap_or_default();
+                let mut seen = HashSet::new();
+                let hands = row.hands.into_iter().filter_map(|(on, args)| {
+                    let on = match on {
+                        Callee::Here(callee) => HandedTo::Here(*row_of.get(&callee)?),
+                        Callee::There(on) => on,
+                    };
+                    let hand = HandsOn { on, args };
+                    seen.insert(hand.clone()).then_some(hand)
+                });
+                SubNeeds {
+                    at: self.symbols[sid.0 as usize].span.start,
+                    names: names.remove(&sid).unwrap_or_default().into(),
+                    uses: row.uses.into(),
+                    hands: hands.collect(),
+                }
             })
             .collect()
     }
 
     /// Every use in the file of a variable or an element of `@_` that some
-    /// value does not live through, or that hands it on to a sub.
+    /// value does not live through.
     fn use_sites(&mut self) -> Vec<UseSite<'a>> {
         let mut sites: Vec<UseSite<'a>> = std::mem::take(&mut self.reference_uses)
             .into_iter()
-            .map(|u| UseSite { operand: u.operand, by: u.context, kind: SiteKind::Used(ArgumentUse::Reference(u.needs)) })
+            .map(|u| UseSite { operand: u.operand, by: u.context, makes: ArgumentUse::Reference(u.needs) })
             .collect();
-        let names_one = |n: Node<'a>| n.is(Kind::Scalar) || crate::cst::arg_slot_index(n, self.source).is_some();
-        for call in self.syntax.file_nodes_of_kind(&[Kind::FunctionCallExpression, Kind::AmbiguousFunctionCallExpression, Kind::MethodCallExpression]) {
+        for call in self.syntax.file_nodes_of_kind(&[Kind::MethodCallExpression]) {
             let call = call.ts();
-            let method = call.is(Kind::MethodCallExpression);
-            if method {
-                if let (Some(on), Some(name)) = (call.field(Field::Invocant), call.field(Field::Method)) {
-                    if names_one(on) && name.is(Kind::Method) {
-                        let name = name.utf8_text(self.source).unwrap_or_default().into();
-                        sites.push(UseSite { operand: on, by: call, kind: SiteKind::Used(ArgumentUse::Method(name)) });
-                    }
-                }
-            }
-            // `&f;` passes the array itself, not one of its values.
-            if crate::cst::hands_args_on(self.syntax, call, self.source) {
-                continue;
-            }
-            let Some(on) = self.handed_to(call) else { continue };
-            for (i, arg) in self.flat_call_args(self.extract_call_args(call)).into_iter().enumerate() {
-                // Past a list no place is known.
-                if crate::cst::is_flattening(arg) || self.entry_gives(arg) != EntryGives::One {
-                    break;
-                }
-                if names_one(arg) {
-                    let to = (i + usize::from(method)) as u16;
-                    sites.push(UseSite { operand: arg, by: call, kind: SiteKind::HandedOn { on: on.clone(), to } });
+            if let (Some(on), Some(name)) = (call.field(Field::Invocant), call.field(Field::Method)) {
+                if self.names_one(on) && name.is(Kind::Method) {
+                    sites.push(UseSite { operand: on, by: call, makes: ArgumentUse::Method(name.utf8_text(self.source).unwrap_or_default().into()) });
                 }
             }
         }
         sites
     }
 
+    fn names_one(&self, n: Node<'a>) -> bool {
+        n.is(Kind::Scalar) || crate::cst::arg_slot_index(n, self.source).is_some()
+    }
+
+    /// Every call in the file that passes a variable or an element of `@_`.
+    fn handings(&self) -> Vec<Handing<'a>> {
+        let mut out = Vec::new();
+        for call in self.syntax.file_nodes_of_kind(&[Kind::FunctionCallExpression, Kind::AmbiguousFunctionCallExpression, Kind::MethodCallExpression]) {
+            let call = call.ts();
+            // `&f;` passes the array itself, not one of its values.
+            if crate::cst::hands_args_on(self.syntax, call, self.source) {
+                continue;
+            }
+            let first = usize::from(call.is(Kind::MethodCallExpression));
+            let args = self.flat_call_args(self.extract_call_args(call)).into_iter();
+            // Past a list no place is known.
+            let placed = args.take_while(|arg| !crate::cst::is_flattening(*arg) && self.entry_gives(*arg) == EntryGives::One);
+            let passes: Vec<_> = placed.zip(first as u16..).filter(|(arg, _)| self.names_one(*arg)).collect();
+            if !passes.is_empty() {
+                out.push(Handing { call, passes });
+            }
+        }
+        out
+    }
+
     /// The sub `call` runs, as far as its site says it.
-    fn handed_to(&self, call: Node<'a>) -> Option<Callee> {
+    fn handed_to(&self, call: Node<'a>, body: &Body<'a>) -> Option<Callee> {
         if call.is(Kind::MethodCallExpression) {
             let on = call.field(Field::Invocant)?;
+            let name = call.field(Field::Method).filter(|m| m.is(Kind::Method))?.utf8_text(self.source).ok()?;
+            if split_qualified(name, &PERL_SPELLINGS).0.is_some() {
+                return None;
+            }
             let class = match on.kind_of() {
                 Kind::Bareword | Kind::Package => {
                     let written = on.utf8_text(self.source).ok()?;
@@ -195,11 +240,18 @@ impl<'a> Builder<'a> {
                     }
                     written.strip_suffix(PERL_SEP).unwrap_or(written).to_string()
                 }
-                _ => self.token_class(on)?,
+                _ => match self.token_class(on) {
+                    Some(class) => class,
+                    None => {
+                        let on = match self.argument_used(body, on, call) {
+                            Some((slot, _)) => HandedTo::OnArgument { slot, name: name.into() },
+                            None => HandedTo::OnValue { at: node_to_span(on), name: name.into() },
+                        };
+                        return Some(Callee::There(on));
+                    }
+                },
             };
-            let name = call.field(Field::Method).filter(|m| m.is(Kind::Method))?.utf8_text(self.source).ok()?;
-            let plain = split_qualified(name, &PERL_SPELLINGS).0.is_none();
-            return plain.then(|| Callee::There(HandedTo::Method { class: class.into(), name: name.into() }));
+            return Some(Callee::There(HandedTo::Method { class: class.into(), name: name.into() }));
         }
         let r = &self.refs[*self.call_refs.get(&call.id())?.last()?];
         if !matches!(r.kind, RefKind::FunctionCall) || r.runs_builtin() {
@@ -220,19 +272,20 @@ impl<'a> Builder<'a> {
         }))
     }
 
-    /// Which argument the use takes, where every run of the body that comes
-    /// back makes it on the value the call passed.
-    fn argument_used(&self, body: &Body<'a>, site: &UseSite<'a>) -> Option<u16> {
-        let (slot, place, since) = self.argument_at(body, site.operand)?;
-        let at = node_to_span(site.by);
+    /// Which argument `by` uses as `operand`, where every run of the body that
+    /// comes back does so on the value the call passed, and whether it is the
+    /// object a method was found on.
+    fn argument_used(&self, body: &Body<'a>, operand: Node<'a>, by: Node<'a>) -> Option<(u16, bool)> {
+        let (slot, receiver, place, since) = self.argument_at(body, operand)?;
+        let at = node_to_span(by);
         // A `try` comes back from a use that dies in it.
-        let caught = self.syntax.around(site.by, Kind::TryStatement.id()).next().is_some_and(|t| t.start_byte() > body.decl.start_byte());
-        if caught || !super::control::always_runs(self.syntax, self.control_roles(), site.by) {
+        let caught = self.syntax.around(by, Kind::TryStatement.id()).next().is_some_and(|t| t.start_byte() > body.decl.start_byte());
+        if caught || !super::control::always_runs(self.syntax, self.control_roles(), by) {
             return None;
         }
         // A run that has left already, unless what leaves makes this use.
         let holds = |outer: Span, inner: Span| outer.start <= inner.start && inner.end <= outer.end;
-        let makes_it = |l: Span| holds(l, at) || self.runs_before(site.by).is_some_and(|first| holds(first, l));
+        let makes_it = |l: Span| holds(l, at) || self.runs_before(by).is_some_and(|first| holds(first, l));
         if body.ways.leaves.iter().take_while(|l| l.start < at.start).any(|l| !makes_it(*l)) {
             return None;
         }
@@ -242,19 +295,19 @@ impl<'a> Builder<'a> {
         let before = Span { start: since, end: at.start };
         let written = |w: &crate::model::file_analysis::PlaceDisturbanceIndex| w.earliest_in(&place, before).is_some();
         let kept = since >= at.start || !written(&self.rebinds) && !self.place_disturbances.as_ref().is_some_and(written);
-        kept.then_some(slot)
+        kept.then_some((slot, receiver))
     }
 
     /// The argument `operand` holds as its body is entered, and since when.
-    fn argument_at(&self, body: &Body<'a>, operand: Node<'a>) -> Option<(u16, Place, Point)> {
+    fn argument_at(&self, body: &Body<'a>, operand: Node<'a>) -> Option<(u16, bool, Place, Point)> {
         let place = self.exact_place(crate::cst::peel_groups(operand))?;
         if place.is_variable() {
-            let (_, slot, since) = body.params.iter().find(|(var, ..)| *var == place.root)?;
-            return Some((*slot, place, *since));
+            let p = body.params.iter().find(|p| p.var == place.root)?;
+            return Some((p.slot, p.receiver, place, p.since));
         }
         match (&place.root, place.path.as_slice()) {
             (Binding::Arguments(scope), [PathStep::Array(Slots::One(Slot::Const(n)))]) if *scope == body.scope => {
-                Some((u16::try_from(*n).ok()?, place, body.start))
+                Some((u16::try_from(*n).ok()?, false, place, body.start))
             }
             _ => None,
         }
@@ -295,15 +348,21 @@ impl<'a> Builder<'a> {
                 if p.pass != ParamPass::Positional {
                     break;
                 }
-                // A default stands in for what the call leaves out, and the
-                // object a method was found on is one it has the method for.
                 let receiver = slot == 0 && crate::model::conventions::is_conventional_invocant_name(&p.name);
-                let (None, false, Some(at)) = (&p.default, receiver, p.binding_site) else { continue };
+                let Some(at) = p.binding_site.filter(|at| p.default.is_none() || self.keeps_what_is_passed(*at)) else { continue };
                 let (var, since) = self.holds_argument_from(&p.name, at, start, scope);
-                params.push((var, slot as u16, since));
+                params.push(Param { var, slot: slot as u16, since, receiver });
             }
         }
         Body { scope, decl, params, start, ways }
+    }
+
+    /// Whether the default of the parameter bound at `at` stands in only for
+    /// an argument the call leaves out (`$h = {}`), not for one it passes
+    /// (`$h //= {}`, `shift || {}`).
+    fn keeps_what_is_passed(&self, at: Point) -> bool {
+        let parameter = self.syntax.covering(at, at).and_then(|n| self.syntax.around(n.ts(), Kind::OptionalParameter.id()).next());
+        parameter.is_some_and(|p| (0..p.child_count()).filter_map(|i| p.child(i)).any(|token| !token.is_named() && token.utf8_text(self.source) == Ok("=")))
     }
 
     /// The variable the parameter `name`, bound at `at`, is, and from where it
