@@ -94,6 +94,7 @@ pub(crate) fn cli_check(args: &[String]) {
     } else {
         eprintln!("{} diagnostics in {} files", total, module_index.registered_file_count());
     }
+    symbols::report_check_timings();
 
     if total > 0 {
         // `exit` skips `EmitOnDrop`, and this verb is the one that walks and

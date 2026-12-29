@@ -177,6 +177,85 @@ pub fn report() {
     );
 }
 
+// ── The parts of checking a file ───────────────────────────────────────
+//
+// A check, or an input the checks read, is one part. Its time goes to three
+// readers: `--timings` (`check_parts`), the ghost counters and per-file lanes
+// (`ghost_stats`), and the slow-file report (`slow_files`), which is always on.
+
+/// What one part came to over the run.
+#[derive(Clone, Debug)]
+pub struct PartTime {
+    pub name: &'static str,
+    /// Without the parts worked out inside it, so the parts add up.
+    pub own: Duration,
+    pub times: u64,
+}
+
+fn parts() -> &'static Mutex<Vec<PartTime>> {
+    static P: Mutex<Vec<PartTime>> = Mutex::new(Vec::new());
+    &P
+}
+
+/// Every part that ran, in the order they first finished; none unless timings
+/// are on.
+pub fn check_parts() -> Vec<PartTime> {
+    parts().lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+thread_local! {
+    /// Time spent in parts inside each open part of this thread.
+    static INSIDE: std::cell::RefCell<Vec<Duration>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// One part of checking a file, from here to drop.
+#[must_use]
+pub struct CheckPart {
+    name: &'static str,
+    since: Option<std::time::Instant>,
+    _doing: super::slow_files::Doing,
+    _work: super::ghost_stats::WorkFor,
+    _ns: super::ghost_stats::ScopedNs,
+}
+
+pub fn check_part(name: &'static str) -> CheckPart {
+    let since = is_enabled().then(std::time::Instant::now);
+    if since.is_some() {
+        INSIDE.with(|i| i.borrow_mut().push(Duration::ZERO));
+    }
+    CheckPart {
+        name,
+        since,
+        _doing: super::slow_files::doing(name),
+        _work: super::ghost_stats::work_for(name),
+        _ns: super::ghost_stats::ScopedNs::start(name),
+    }
+}
+
+impl Drop for CheckPart {
+    fn drop(&mut self) {
+        let Some(since) = self.since else { return };
+        let took = since.elapsed();
+        let inside = INSIDE.with(|i| {
+            let mut open = i.borrow_mut();
+            let inside = open.pop().unwrap_or_default();
+            if let Some(outer) = open.last_mut() {
+                *outer += took;
+            }
+            inside
+        });
+        let own = took.saturating_sub(inside);
+        let mut parts = parts().lock().unwrap_or_else(|e| e.into_inner());
+        match parts.iter_mut().find(|p| p.name == self.name) {
+            Some(part) => {
+                part.own += own;
+                part.times += 1;
+            }
+            None => parts.push(PartTime { name: self.name, own, times: 1 }),
+        }
+    }
+}
+
 // ── Plugin pattern-match telemetry ─────────────────────────────────────
 //
 // `PERL_LSP_PLUGIN_STATS` turns on per-(plugin, pattern) match/dispatch

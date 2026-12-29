@@ -1,0 +1,51 @@
+use super::*;
+
+const DEREFS: &str = "sub f { my ($id) = @_; my $x; $x->go; my $y = $id ? 'A' : undef; $y->go; }\n";
+
+fn names(source: &str, options: DiagnosticOptions) -> Vec<&'static str> {
+    let analysis = crate::lsp::symbols::tests::diagnostics_tests::parse_analysis(source);
+    run(&analysis, &ModuleIndex::new_for_test(), &options).iter().map(|f| check_of(f).unwrap().name()).collect()
+}
+
+#[test]
+fn only_the_checks_that_are_on_run() {
+    assert_eq!(names(DEREFS, DiagnosticOptions::default()), ["undef-deref"]);
+    assert_eq!(names(DEREFS, DiagnosticOptions { optional_deref: true, ..Default::default() }), ["undef-deref", "optional-deref"]);
+}
+
+#[test]
+fn an_input_is_worked_out_once_however_many_checks_read_it() {
+    timings::enable();
+    names(DEREFS, DiagnosticOptions::every_check());
+    let ran: Vec<_> = timings::check_parts().into_iter().map(|p| (p.name, p.times)).collect();
+    assert_eq!(
+        ran,
+        [
+            ("input.derefs", 1),
+            ("undef-deref", 1),
+            ("optional-deref", 1),
+            ("unchecked-index", 1),
+            ("unchecked-key", 1),
+            ("deref-shape-mismatch", 1),
+            ("deref-may-die", 1),
+            ("never-runs", 1),
+        ]
+    );
+}
+
+#[test]
+fn a_check_has_one_row() {
+    let mut seen = std::collections::HashSet::new();
+    let twice: Vec<_> = ROWS.iter().map(|r| r.check.name()).filter(|name| !seen.insert(*name)).collect();
+    assert_eq!(twice, [""; 0]);
+}
+
+/// `stress/shapes/run.sh` holds the work under each row's counter to its
+/// source's growth, so an input without a row could grow unseen.
+#[test]
+fn every_input_has_a_growth_row() {
+    let growth = include_str!("../../../../stress/shapes/growth.tsv");
+    let counters: Vec<&str> = growth.lines().filter(|l| !l.starts_with('#')).filter_map(|l| l.split('\t').nth(2)).collect();
+    let without: Vec<_> = Inputs::NAMES.iter().filter(|n| !counters.contains(&format!("{n}.work").as_str())).collect();
+    assert_eq!(without, [&""; 0]);
+}

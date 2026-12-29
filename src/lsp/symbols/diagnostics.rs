@@ -555,91 +555,7 @@ fn collect_diagnostics_once(
         diagnostics.push(Finding::new(Check::UnresolvedMethod, r.span, DiagnosticSeverity::HINT, message));
     }
 
-    // 5g: undef-deref (D1) — a method or code call on a receiver the
-    // lattice proves is `Undef` at that point (the `else` of `if defined`,
-    // the fall-through after `return if defined`, an `unless defined` body);
-    // an element deref autovivifies instead.
-    // Runtime is a hard die. Maximal confidence — the type *is* undef, not
-    // *may be* — so this is always-on `WARNING`, the one narrowing diagnostic
-    // that doesn't wait behind an opt-in flag (rule #10: it reads the type
-    // at the use point, never the syntax). See docs/adr/narrowing-diagnostics.md.
-    // D2 (`optional-deref`) shares this same lattice read: a receiver typed
-    // `Optional<T>` at an UNGUARDED use point — narrowing already strips the
-    // `Optional` wherever a `defined`/`blessed` guard dominates, so a
-    // surviving `Optional` here is unguarded by construction. "May be undef",
-    // not "is" → opt-in, INFORMATION, with a guard-insertion quick-fix.
-    // Both, and a receiver read where nothing proved it present, are the
-    // model's verdict on the site (`deref_verdict`); this only words it.
-    for site in analysis.deref_receiver_sites(Some(module_index)) {
-        use crate::model::file_analysis::{HopedRead, UndefAtDeref, UseVerdict};
-        let verdict = analysis.deref_verdict(&site, Some(module_index));
-        let (receiver, access) = (&site.receiver, site.form.access_phrase());
-        // The guard quick-fix reads the receiver back to synthesize
-        // `return unless defined $r;`.
-        let guardable = || Some(serde_json::json!({ "receiver": receiver }));
-        let undef = match verdict.undef {
-            Some(UndefAtDeref::Is) => Some((
-                DiagnosticSeverity::WARNING,
-                Check::UndefDeref,
-                format!("'{receiver}' is undef here; {access} on it dies at runtime"),
-                None,
-            )),
-            Some(UndefAtDeref::MayBe) if options.optional_deref => Some((
-                DiagnosticSeverity::INFORMATION,
-                Check::OptionalDeref,
-                format!("'{receiver}' may be undef here; {access} on it could die — guard with `defined`"),
-                guardable(),
-            )),
-            Some(UndefAtDeref::Unproven(read)) => match read {
-                HopedRead::Index => options.unchecked_index.then_some((Check::UncheckedIndex, "an index the list may not reach")),
-                HopedRead::Key => options.unchecked_key.then_some((Check::UncheckedKey, "a key the hash may lack")),
-            }
-            .map(|(code, read)| {
-                (
-                    DiagnosticSeverity::INFORMATION,
-                    code,
-                    format!("'{receiver}' was read at {read}, so it may be undef; {access} on it could die — guard with `defined`"),
-                    guardable(),
-                )
-            }),
-            Some(UndefAtDeref::MayBe) | None => None,
-        };
-        if let Some((severity, code, message, data)) = undef {
-            diagnostics.push(Finding::new(code, site.span, severity, message).with_data(data));
-        }
-
-        // D6 — what the deref makes of its receiver, arm by arm: every arm
-        // dies on it (a runtime die), some do (a path that dies), or no
-        // value reaches it (the code never runs). A use no value reaches is
-        // dead code, said whatever the options: the guard around it already
-        // rules out every value it could have.
-        let found = match verdict.takes {
-            UseVerdict::Takes => None,
-            UseVerdict::Dies(_) | UseVerdict::MayDie(_) if !options.deref_shape => None,
-            UseVerdict::Dies(dropped) => Some((
-                DiagnosticSeverity::WARNING,
-                Check::DerefShapeMismatch,
-                format!("'{receiver}' is {} here; {access} dies at runtime", render_arms(analysis, &dropped)),
-                false,
-            )),
-            UseVerdict::MayDie(dropped) => Some((
-                DiagnosticSeverity::HINT,
-                Check::DerefMayDie,
-                format!("'{receiver}' may be {} here; {access} dies on that path", render_arms(analysis, &dropped)),
-                false,
-            )),
-            UseVerdict::NeverRuns => Some((
-                DiagnosticSeverity::WARNING,
-                Check::NeverRuns,
-                format!("this branch never runs: no value of '{receiver}' reaches here"),
-                true,
-            )),
-        };
-        if let Some((severity, code, message, dead)) = found {
-            let finding = Finding::new(code, site.span, severity, message);
-            diagnostics.push(if dead { finding.unnecessary() } else { finding });
-        }
-    }
+    diagnostics.extend(super::checks::run(analysis, module_index, &options));
 
     if options.override_breaks_parent {
         for b in analysis.child_contract_breaches(Some(module_index)) {
@@ -816,7 +732,7 @@ fn collect_diagnostics_once(
 }
 
 /// The arms of a receiver a message names.
-fn render_arms(analysis: &FileAnalysis, arms: &[InferredType]) -> String {
+pub(super) fn render_arms(analysis: &FileAnalysis, arms: &[InferredType]) -> String {
     arms.iter().map(|t| analysis.render_type(t)).collect::<Vec<_>>().join(" or ")
 }
 

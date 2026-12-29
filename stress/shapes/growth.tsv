@@ -16,6 +16,7 @@ call-chain	--check	hop.
 bound-calls	--check	work.steps
 call-web	--check	hop.
 callback-table	--check	lazy_rhs.forced
+Checks	--check	input.derefs.work
 clique	--check	hop.
 clique	--heatmap	hop.
 fold	--check	hop.

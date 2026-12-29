@@ -2,7 +2,7 @@ use crate::model::checks::Check;
 use super::*;
 use crate::build::builder;
 
-pub(super) fn parse_analysis(source: &str) -> FileAnalysis {
+pub(in crate::lsp::symbols) fn parse_analysis(source: &str) -> FileAnalysis {
     let mut parser = tree_sitter::Parser::new();
     parser
         .set_language(&ts_parser_perl::LANGUAGE.into())
