@@ -541,25 +541,27 @@ fn with_checks(id: &str, checks: &str) -> Result<super::rhai_host::RhaiPlugin, S
 }
 
 #[test]
-fn a_check_name_of_ours_refuses_the_plugin() {
-    let err = with_checks("p", "[ #{ name: \"todo-left\" }, #{ name: \"unresolved-method\" } ]").err().expect("refused");
-    assert!(err.contains("checks() entry 2") && err.contains("its own check called `unresolved-method`"), "{err}");
-}
-
-#[test]
 fn a_check_name_no_ignore_can_write_refuses_the_plugin() {
     let err = with_checks("p", "[ #{ name: \"todo, left\" } ]").err().expect("refused");
     assert!(err.contains("checks() entry 1") && err.contains("`todo, left`"), "{err}");
 }
 
 #[test]
-fn a_check_is_one_plugins() {
+fn a_check_listed_twice_refuses_the_plugin() {
+    let err = with_checks("p", "[ #{ name: \"todo-left\" }, #{ name: \"todo-left\" } ]").err().expect("refused");
+    assert_eq!(err, "plugin `p` checks() entry 2: `todo-left` is listed twice");
+}
+
+#[test]
+fn a_plugin_loads_with_a_check_name_already_taken() {
     let mut reg = super::PluginRegistry::new();
     reg.register(Box::new(with_checks("first", "[ #{ name: \"todo-left\" } ]").expect("loads")));
-    reg.register(Box::new(with_checks("second", "[ #{ name: \"a\" }, #{ name: \"todo-left\" } ]").expect("loads")));
-    assert_eq!(reg.check_names().collect::<Vec<_>>(), ["todo-left"]);
-    assert_eq!(
-        reg.refused(),
-        ["plugin `second` checks() entry 2: plugin `first` already has a check called `todo-left`"]
-    );
+    reg.register(Box::new(
+        with_checks("second", "[ #{ name: \"todo-left\" }, #{ name: \"unresolved-method\" }, #{ name: \"mine\" } ]").expect("loads"),
+    ));
+    assert_eq!(reg.check_names().collect::<Vec<_>>(), ["todo-left", "todo-left", "unresolved-method", "mine"]);
+    let second = reg.all().nth(1).unwrap();
+    assert_eq!(reg.check_shared_with(second, "todo-left").as_deref(), Some("plugin `first`"));
+    assert_eq!(reg.check_shared_with(second, "unresolved-method").as_deref(), Some("perl-lsp"));
+    assert_eq!(reg.check_shared_with(second, "mine"), None);
 }

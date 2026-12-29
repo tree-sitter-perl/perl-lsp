@@ -205,8 +205,8 @@ error, so a field that changes shape breaks nothing loudly on its own.
   severity you write.
 - New manifest `checks()` (`[ #{ name: "todo-left" } ]`): the names a plugin's
   diagnostics report. A `Diagnostic` whose `code` is not in it is dropped with
-  an error in the log, and a name that is perl-lsp's own or another plugin's
-  refuses the plugin.
+  an error in the log. A name perl-lsp or another plugin uses too is allowed:
+  an ignore of it covers both, and `--plugin-check` warns about it.
 - `fn language()` is required: a plugin names the language it is for
   (`"perl"`), is left out when perl-lsp serves another one, and is refused
   when it names none or one this build does not serve. A pattern's own

@@ -868,17 +868,15 @@ pub struct PluginCheck {
     pub name: String,
 }
 
-/// A name an `ignore(...)` can write and core has not taken. Refused here, in
-/// the decode, so the loader's message names the entry as it does for any
-/// other bad manifest value.
+/// A name an `ignore(...)` can write. Refused here, in the decode, so the
+/// loader's message names the entry as it does for any other bad manifest
+/// value. A name core or another plugin has too is fine: whoever took it
+/// second may be a later release of the other.
 fn check_name<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     use serde::de::Error;
     let name = String::deserialize(d)?;
     if name.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_') {
         return Err(D::Error::custom(format!("`{name}` is no check name: write letters, digits and dashes")));
-    }
-    if crate::model::checks::Check::named(&name).is_some() {
-        return Err(D::Error::custom(format!("perl-lsp has its own check called `{name}`")));
     }
     Ok(name)
 }
@@ -2172,12 +2170,7 @@ impl PluginRegistry {
         &self.refused
     }
 
-    /// Take in a plugin, or refuse one whose check another already reports.
     pub fn register(&mut self, plugin: Box<dyn FrameworkPlugin>) {
-        if let Err(why) = self.checks_are_its_own(plugin.as_ref()) {
-            log::error!("{why}");
-            return self.refuse(why);
-        }
         self.plugins.push(plugin);
         self.type_checks = Default::default();
     }
@@ -2307,20 +2300,14 @@ impl PluginRegistry {
         self.plugins.iter().flat_map(|p| p.checks().iter().map(|c| c.name.as_str()))
     }
 
-    /// Why `plugin` may not list the checks it does: one is another plugin's,
-    /// or is listed twice.
-    pub fn checks_are_its_own(&self, plugin: &dyn FrameworkPlugin) -> Result<(), String> {
-        let listed = plugin.checks();
-        for (i, check) in listed.iter().enumerate() {
-            let entry = format!("plugin `{}` checks() entry {}", plugin.id(), i + 1);
-            if listed[..i].contains(check) {
-                return Err(format!("{entry}: `{}` is listed twice", check.name));
-            }
-            if let Some(other) = self.plugins.iter().find(|p| p.id() != plugin.id() && p.checks().contains(check)) {
-                return Err(format!("{entry}: plugin `{}` already has a check called `{}`", other.id(), check.name));
-            }
+    /// Who else reports a check called `name`: core, or a plugin other than
+    /// `plugin`. An ignore of the name covers them all.
+    pub fn check_shared_with(&self, plugin: &dyn FrameworkPlugin, name: &str) -> Option<String> {
+        if crate::model::checks::Check::named(name).is_some() {
+            return Some("perl-lsp".into());
         }
-        Ok(())
+        let other = |p: &&Box<dyn FrameworkPlugin>| p.id() != plugin.id() && p.checks().iter().any(|c| c.name == name);
+        self.plugins.iter().find(other).map(|p| format!("plugin `{}`", p.id()))
     }
 
     pub fn meta_methods<'a>(&'a self) -> impl Iterator<Item = &'a str> + 'a {

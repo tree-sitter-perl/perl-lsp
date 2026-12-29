@@ -94,9 +94,11 @@ pub(super) fn finding_name(diagnostic: &Diagnostic) -> Option<&str> {
     }
 }
 
-/// The core check a diagnostic came from; `None` for a plugin's.
+/// The core check a diagnostic came from; `None` for a plugin's, whose name
+/// may be a core check's too.
 pub(super) fn check_of(diagnostic: &Diagnostic) -> Option<Check> {
-    finding_name(diagnostic).and_then(Check::named)
+    let core = diagnostic.source.as_deref() == Some(SOURCE);
+    finding_name(diagnostic).filter(|_| core).and_then(Check::named)
 }
 
 /// The findings a person is shown, for every language: the last step of

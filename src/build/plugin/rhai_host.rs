@@ -564,6 +564,9 @@ impl RhaiPlugin {
             read_manifest_list(&engine, &ast, &signatures, &id, "callback_contracts")?;
         let checks: Vec<crate::build::plugin::PluginCheck> =
             read_manifest_list(&engine, &ast, &signatures, &id, "checks")?;
+        if let Some(i) = (1..checks.len()).find(|&i| checks[..i].contains(&checks[i])) {
+            return Err(format!("plugin `{id}` checks() entry {}: `{}` is listed twice", i + 1, checks[i].name));
+        }
         let meta_methods: Vec<String> =
             read_manifest_list(&engine, &ast, &signatures, &id, "meta_methods")?;
         let patterns: Vec<crate::build::plugin::PatternSpec> =
