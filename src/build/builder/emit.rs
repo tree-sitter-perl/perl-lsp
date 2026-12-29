@@ -324,9 +324,11 @@ impl<'a> Builder<'a> {
             Kind::ArrayElementExpression if node.field(Field::Array).is_none() => {
                 let base = node.named_child(0)?;
                 let idx_node = node.field(Field::Index)?;
-                let Ok(idx) = idx_node.utf8_text(self.source).ok()?.parse::<i32>() else {
-                    return self.lookup_payload(node, None, idx_node, LookupBy::Index);
-                };
+                // TODO(lookup-by-index): an index in a variable (`$a[$i]`)
+                // reads nothing. Rule: a `LookupBy::Index` lookup, as a hash's
+                // key is; it waits on `Math::BigInt::objectify`, whose loop
+                // over `$a[$i]` then takes three times as long to answer.
+                let idx: i32 = idx_node.utf8_text(self.source).ok()?.parse().ok()?;
                 Some(WitnessPayload::Projected {
                     base: self.element_container(base),
                     step: crate::model::witnesses::ProjectionStep::ArrayIndex(idx),
@@ -576,9 +578,7 @@ impl<'a> Builder<'a> {
             Kind::ArrayElementExpression => {
                 let container = node.field(Field::Array)?;
                 let idx_node = node.field(Field::Index)?;
-                let Ok(idx) = idx_node.utf8_text(self.source).ok()?.parse::<i32>() else {
-                    return self.lookup_payload(node, Some(container), idx_node, LookupBy::Index);
-                };
+                let idx: i32 = idx_node.utf8_text(self.source).ok()?.parse().ok()?;
                 let name = crate::cst::canonical_container_name(self.syntax, container, self.source)?;
                 Some(WitnessPayload::Projected {
                     base: WitnessAttachment::Variable {

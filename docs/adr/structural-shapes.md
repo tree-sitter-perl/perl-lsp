@@ -113,8 +113,9 @@ hash variable's own attachment directly.
 
 ### Reads by a key's value
 
-`$h{$k}`, `$x->{$k}`, `$a[$i]` and a pack's `xs[i]` are a
-`Composite::Lookup` of the container and the key, each its own `Expr`. The
+`$h{$k}` and `$x->{$k}` are a `Composite::Lookup` of the container and the
+key, each its own `Expr`. An index in a variable is not yet one
+(`TODO(lookup-by-index)`). The
 read is the join of the parts the key names: one part per text the key may
 be, asked exactly as the written key is, and any part, or a missing one,
 where its text is not known. So `$class_for{$mode}->new` is `Reader|Writer`,
