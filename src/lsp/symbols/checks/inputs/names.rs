@@ -264,7 +264,7 @@ impl MethodCall<'_> {
             return Vec::new();
         }
         let mut missing: Vec<&str> = Vec::new();
-        for value in self.classes.each_value().filter(|value| value.iter().all(|c| self.calls.lacks(c, self.method, seen))) {
+        for value in self.classes.values_that_lack(|value| value.iter().all(|c| self.calls.lacks(c, self.method, seen))) {
             for class in value {
                 if !missing.contains(&class.as_str()) {
                     missing.push(class);
