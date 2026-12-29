@@ -299,3 +299,18 @@ fn a_test_of_a_ref_string_says_both_what_it_is_and_what_it_names() {
         &[("$text", "'HASH'"), ("$named", "HashRef")],
     );
 }
+
+/// A second test of the string asks which `ref` made it, not what the first
+/// one left of it: inside the first, past one that left, and in a copy.
+#[test]
+fn a_ref_string_tested_twice_still_names_what_it_was_read_off() {
+    holds(
+        "my $x = shift;\nmy $r = ref $x;\nmy $inside;\n\
+         if ($r eq 'ARRAY' || $r eq 'HASH') {\nif ($r eq 'ARRAY') { $inside = $x } else { exit }\n} else { exit }\n",
+        &[("$inside", "ArrayRef")],
+    );
+    holds(
+        "my $x = shift;\nmy $r = ref $x;\nexit if $r ne 'ARRAY' && $r ne 'HASH';\nmy $c = $r;\nmy $named;\nif ($c eq 'HASH') { $named = $x } else { exit }\n",
+        &[("$named", "HashRef")],
+    );
+}

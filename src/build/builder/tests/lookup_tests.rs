@@ -46,3 +46,13 @@ fn a_constant_among_arguments_takes_the_places_of_its_values() {
         ("use constant A9 => (); sub first_of { my ($x) = @_; return $x } my $f = \\&first_of; return $f->(A9, W->new)", "W"),
     ]);
 }
+
+/// A read by an unknown key takes nothing for anything before its hash is
+/// solved: `||= 1` leaves only a true number in each slot.
+#[test]
+fn a_slot_filled_by_its_own_read_in_a_loop_holds_what_was_written() {
+    each_gives(&[
+        ("my %o; for my $k (@_) { $o{$k} ||= 1 } return $o{$_[0]} || 2", "Numeric"),
+        ("my %o; for my $k (@_) { $o{$k} ||= R->new } my ($k) = @_; return $o{$k} || W->new", "R|W"),
+    ]);
+}

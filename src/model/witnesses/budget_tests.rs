@@ -510,23 +510,23 @@ fn fold(arms: usize) -> FileAnalysis {
     let mut src = String::from("package Tree;\nsub parse {\n  my ($self, $tokens) = @_;\n  my @left;\n  while (@$tokens) {\n    my $token = shift @$tokens;\n");
     for i in 0..arms {
         let word = if i == 0 { "if" } else { "elsif" };
-        src.push_str(&format!("    {word} ($token eq 'AND{i}') {{\n      my @right = $self->parse($tokens);\n      @left = [ $token => [ @left, @right ] ];\n    }}\n"));
+        src.push_str(&format!("    {word} ($token =~ /^AND{i}$/) {{\n      my @right = $self->parse($tokens);\n      @left = [ $token => [ @left, @right ] ];\n    }}\n"));
     }
     src.push_str("    else { push @left, [ -LITERAL => [ $token ] ] }\n  }\n  return @left;\n}\n1;\n");
     analyze(&src)
 }
 
-/// Cost: what one arm more adds to the question is no more for the arms before
-/// it.
+/// Cost: what one arm more adds to the question is the same whatever the arms
+/// before it.
 #[test]
-fn an_arm_of_a_fold_costs_no_more_past_any_number_of_arms() {
+fn an_arm_of_a_fold_costs_the_same_past_any_number_of_arms() {
     let cost = |arms: usize| {
         let (value, effect, cost) = ask(&fold(arms), Budgets::UNBOUNDED);
         assert!(!effect.cut && matches!(value, ReducedValue::Type(_)) && !is_open(&value), "{value:?}");
         cost.work
     };
     let (few, some, many) = (cost(16), cost(24), cost(32));
-    assert!(many - some <= some - few, "{few}, {some}, {many}");
+    assert_eq!((some - few, many - some), (3_248, 3_248));
 }
 
 /// A loop's head is one question, whichever line of the loop reads the place.

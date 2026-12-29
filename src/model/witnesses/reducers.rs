@@ -80,6 +80,10 @@ pub(crate) enum Part {
     /// write's object is), which a write to one of its parts never changes:
     /// a place reads without laying its part writes over it.
     Identity,
+    /// What was written there: what a test of its text says it is
+    /// (`ProjectionStep::Compared`) is left off. Which `ref` made a string
+    /// is asked so, since the text a test found equal to it names no value.
+    Written,
     /// What it holds down these keys and indexes, outermost first; `AnyKey`
     /// or `AnyIndex` last for one no write names, which every such one reads
     /// alike; `Remove` last for whether anything is there (`Reads::Under`).
@@ -109,7 +113,7 @@ impl Part {
     pub(super) fn below(&self, first: crate::model::file_analysis::WriteKey) -> Part {
         let rest: &[crate::model::file_analysis::WriteKey] = match self {
             Part::Under(keys) => keys,
-            Part::Whole | Part::Identity => &[],
+            Part::Whole | Part::Identity | Part::Written => &[],
         };
         Part::Under(std::iter::once(first).chain(rest.iter().cloned()).take(Part::DEEPEST).collect())
     }
@@ -122,7 +126,7 @@ impl Part {
         match (self, from, to) {
             (Part::Under(_), Place(_), Join { .. }) | (Part::Under(_), Join { .. } | Expr(_), Place(_)) | (Part::Under(_), Join { .. }, Join { .. }) => self.clone(),
             (Part::Under(_), ..) => Part::Whole,
-            (Part::Whole | Part::Identity, ..) => self.clone(),
+            (Part::Whole | Part::Identity | Part::Written, ..) => self.clone(),
         }
     }
 
@@ -130,7 +134,7 @@ impl Part {
     pub(super) fn keys(&self) -> &[crate::model::file_analysis::WriteKey] {
         match self {
             Part::Under(keys) => keys,
-            Part::Whole | Part::Identity => &[],
+            Part::Whole | Part::Identity | Part::Written => &[],
         }
     }
 
