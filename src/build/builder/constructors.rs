@@ -58,7 +58,7 @@ impl<'a> Builder<'a> {
                     self.push_witness(Witness { attachment: slot.clone(), source: WitnessSource::Builder("slot_setter".into()), payload: WitnessPayload::Edge(calls), span });
                 }
                 if let Some(Otherwise { from: FillFrom::Value(value), .. }) = &fill.otherwise {
-                    self.push_witness(Witness { attachment: slot.clone(), source: source(), payload: WitnessPayload::Starts(value.clone()), span });
+                    self.push_witness(Witness { attachment: slot.clone(), source: source(), payload: WitnessPayload::Starts { from: value.clone(), called: false }, span });
                 }
                 self.push_witness(Witness { attachment: WitnessAttachment::Variable { name, scope }, source: source(), payload: WitnessPayload::Kept(slot), span });
             }
