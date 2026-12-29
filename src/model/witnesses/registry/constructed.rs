@@ -43,7 +43,7 @@ impl ReducerRegistry {
         let ctx = q.context.filter(|_| !q.identity())?;
         // The files of the object's other classes are the reader's to find.
         if ctx.index.answering().is_none() && ctx.index.holds_exits() {
-            return Some(hold_asked(question_of(q.attachment, q), q, None));
+            return Some(hold_asked(super::super::solver::engine::Question::Constructed, q, None));
         }
         let on = q.receiver().clone()?;
         let class = on.class_name()?.to_string();
@@ -73,6 +73,7 @@ impl ReducerRegistry {
             let keys = SharedKeys::new(keys.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
             InferredType::object_with(on.clone(), Held::new(InferredType::HashWithKeys { keys, rest: Some(KeyRest::unknown()), form: ListForm::Ref }))
         };
+        let space = super::super::reducers::member_spaces(q).values;
         for part in parts.iter().rev() {
             for fill in &part.states.fills {
                 let otherwise = |state: &mut QueryState| {
@@ -124,7 +125,8 @@ impl ReducerRegistry {
                         Some(crate::model::file_analysis::join(&t, &other, class_order(q)))
                     }
                 };
-                match value.filter(InferredType::is_known) {
+                let slot = WitnessAttachment::holds_of(part.class.clone(), space, fill.slot.clone());
+                match value.and_then(|t| settable_as(part.file.as_ref().map_or(bag, |f| &f.witnesses), &slot, t, class_order(q))) {
                     Some(t) => _ = keys.insert(fill.slot.clone(), Some(Held::new(t))),
                     None => _ = keys.remove(&fill.slot),
                 }
@@ -141,7 +143,9 @@ impl ReducerRegistry {
         }
         if let Some(idx) = ctx.index.answering() {
             for class in classes_run_on(ctx, &on, &class) {
-                replaced_by(idx, &class, &named).iter().for_each(|name| _ = keys.remove(name));
+                for (file, names) in files_naming(idx, &class, &named) {
+                    keys.retain(|name, _| !(names.contains(name) && file.witnesses.replaced_later(&file.scopes, name)));
+                }
             }
         }
         if keys.is_empty() {
@@ -155,6 +159,7 @@ impl ReducerRegistry {
 /// One class's part of a constructor nobody wrote, and the file that states
 /// it, where that is not the asker's.
 struct ClassPart {
+    class: String,
     states: super::super::Constructs,
     file: Option<std::sync::Arc<crate::model::file_analysis::FileAnalysis>>,
 }
@@ -172,12 +177,12 @@ fn constructor_parts(bag: &WitnessBag, ctx: &BagContext, class: &str) -> Vec<Cla
     };
     let here = stated(bag);
     if let (false, _) | (_, None) = (here.is_empty(), ctx.index.answering()) {
-        return here.into_iter().map(|states| ClassPart { states, file: None }).collect();
+        return here.into_iter().map(|states| ClassPart { class: class.to_string(), states, file: None }).collect();
     }
     let mut out = Vec::new();
     for (_, cached) in super::session::visible_declarers(ctx.index.answering().expect("checked"), class).each() {
         let file = ctx.index.answering().expect("checked").bag_present(cached);
-        out.extend(stated(&file.witnesses).into_iter().map(|states| ClassPart { states, file: Some(file.clone()) }));
+        out.extend(stated(&file.witnesses).into_iter().map(|states| ClassPart { class: class.to_string(), states, file: Some(file.clone()) }));
     }
     out
 }
