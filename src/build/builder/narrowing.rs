@@ -1766,9 +1766,9 @@ impl<'a> Builder<'a> {
     /// part around it, then past its construct), since a value the use dies
     /// on goes no further. It holds, like an observation, to the end of the arm or
     /// block around the use and until the subject's next rebind. Outside
-    /// `no strict 'refs'` a string dies there too; an undef the use makes
-    /// a container, unless `no autovivification` leaves it be, and a call
-    /// dies on it.
+    /// `no strict 'refs'` a string dies there too, except where the use takes
+    /// the sub itself (`cst::SubTaker`); an undef the use makes a container,
+    /// unless `no autovivification` leaves it be, and a call dies on it.
     pub(super) fn use_as_reference(&mut self, operand: Node<'a>, context: Node<'a>, rep: crate::model::witnesses::RefRep) {
         use crate::model::file_analysis::{hint_in, LexicalHint};
         use crate::model::witnesses::{RefRep, UndefAtUse, UseNeeds};
@@ -1780,7 +1780,9 @@ impl<'a> Builder<'a> {
         let Some(extent) = super::control::extent_of(self.syntax, self.control_roles(), context) else { return };
         let at = context.start_position();
         let scope = self.current_scope();
+        let taken = crate::cst::sub_taken_by(self.syntax, context, self.source);
         let undef = match rep {
+            RefRep::Code if taken == Some(crate::cst::SubTaker::Names) => UndefAtUse::Stays,
             RefRep::Code => UndefAtUse::Fails,
             RefRep::Hash | RefRep::Array => {
                 if self.vivify_off_at(scope, at) { UndefAtUse::Stays } else { UndefAtUse::Vivifies }
@@ -1788,7 +1790,7 @@ impl<'a> Builder<'a> {
         };
         let needs = UseNeeds {
             rep,
-            strings: hint_in(&self.scopes, scope, at, LexicalHint::SymbolicRefs),
+            strings: taken.is_some() || hint_in(&self.scopes, scope, at, LexicalHint::SymbolicRefs),
             undef,
             objects: true,
         };

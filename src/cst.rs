@@ -652,8 +652,60 @@ pub(crate) fn sub_by_sigil<'a>(call: Node<'a>, src: &'a [u8]) -> Option<&'a str>
 }
 
 /// `&f;` / `&$f;`: a call by sigil with no parentheses, which runs its sub on
-/// the caller's own `@_`. `&f()` passes an empty list.
-pub(crate) fn hands_args_on(call: Node<'_>, src: &[u8]) -> bool {
+/// the caller's own `@_`. `&f()` passes an empty list, and `defined &f` runs
+/// nothing.
+pub(crate) fn hands_args_on<'t>(syn: &SyntaxForest<'t>, call: Node<'t>, src: &[u8]) -> bool {
+    is_bare_sigil(call, src) && sub_taken_by(syn, call, src) != Some(SubTaker::Names)
+}
+
+/// What takes a sub written by its sigil with no parentheses as the sub
+/// itself. Each looks a string up as the sub's name, whatever `strict refs`
+/// says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SubTaker {
+    /// `\&$f`, `defined &$f`, `exists &$f`, `undef &$f`: runs nothing, and
+    /// takes an undef as it takes a string.
+    Names,
+    /// `goto &$f`: runs the sub in this one's place.
+    Runs,
+}
+
+/// The [`SubTaker`] of the sub `node` writes: `&$f`, the `{ $f }` of
+/// `&{ $f }`, or the call the grammar reads `&f` as. `None` where it is
+/// called.
+pub(crate) fn sub_taken_by<'t>(syn: &SyntaxForest<'t>, node: Node<'t>, src: &[u8]) -> Option<SubTaker> {
+    let mut sub = node;
+    if sub.is(Kind::CodeDerefExpression) {
+        sub = syn.parent(sub)?;
+    }
+    if sub.is(Kind::Function) {
+        let holder = syn.parent(sub)?;
+        // `\&f` has the name as its operand, with no call around it.
+        if holder.is(Kind::RefgenExpression) {
+            return Some(SubTaker::Names);
+        }
+        sub = holder;
+    }
+    if !is_bare_sigil(sub, src) {
+        return None;
+    }
+    let taker = syn.parent(sub)?;
+    match taker.kind_of() {
+        Kind::RefgenExpression | Kind::UndefExpression => Some(SubTaker::Names),
+        Kind::GotoExpression => Some(SubTaker::Runs),
+        // `\(&f, &g)` takes a reference to each.
+        _ if is_list_literal(taker) => {
+            // The list, then the parens around it.
+            let around = syn.parent(taker)?;
+            let around = if is_list_literal(around) { syn.parent(around)? } else { around };
+            around.is(Kind::RefgenExpression).then_some(SubTaker::Names)
+        }
+        _ => crate::model::builtins::asks_of_operand(callee_word(taker, src)?).map(|_| SubTaker::Names),
+    }
+}
+
+/// `&f` / `&$f` written with no parentheses after it.
+fn is_bare_sigil(call: Node<'_>, src: &[u8]) -> bool {
     call.is(Kind::FunctionCallExpression)
         && call.field_text(Field::Function, src).is_some_and(|f| f.starts_with('&'))
         && call.field(Field::Arguments).is_none()
@@ -673,7 +725,7 @@ where
     crate::model::builtins::asks_of_operand(callee_word(call, src)?)?;
     let node = peel_groups(call.elements().next()?);
     // `defined &f()` calls it.
-    let name = sub_by_sigil(node, src).filter(|_| hands_args_on(node, src))?;
+    let name = sub_by_sigil(node, src).filter(|_| is_bare_sigil(node, src))?;
     Some(AskedSub { node, name })
 }
 
