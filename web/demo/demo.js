@@ -177,8 +177,13 @@ const diagnostics = new Map();
 // The pull verbs the server asks the page to re-ask once dependencies land
 // under the open files: their answers were made without them.
 const refreshed = { 'workspace/inlayHint/refresh': new monaco.Emitter(), 'workspace/semanticTokens/refresh': new monaco.Emitter() };
+// Fires when an answer already given may have changed.
+const answersMoved = new monaco.Emitter();
 function onNotification(method, params) {
-  refreshed[method]?.fire();
+  if (refreshed[method]) {
+    refreshed[method].fire();
+    answersMoved.fire();
+  }
   if (method !== 'textDocument/publishDiagnostics') return;
   const model = monaco.editor.getModel(monaco.Uri.parse(params.uri));
   if (!model) return;
@@ -190,6 +195,7 @@ function onNotification(method, params) {
     code: d.code === undefined ? undefined : String(d.code),
     source: d.source,
   })));
+  answersMoved.fire();
 }
 
 // Starts a server on the project as it stands and opens every project file
@@ -555,6 +561,7 @@ function runScene(scene) {
 
 const sceneList = document.getElementById('scenes');
 const sections = [];
+const linkable = new Map();
 // What people call an action where the scenes' own word for it differs.
 const ALSO_CALLED = {
   complete: 'completion',
@@ -575,7 +582,13 @@ for (const { group, scenes } of SCENES) {
     note.textContent = scene.note;
     b.dataset.scene = scene.id;
     b.append(title, note);
-    b.onclick = () => runScene(scene);
+    b.onclick = () => {
+      // Replaced, not pushed: going back leaves the demo in one step.
+      history.replaceState(null, '', '#' + scene.id);
+      markCurrent(b);
+      runScene(scene);
+    };
+    linkable.set(scene.id, { scene, button: b });
     const since = document.createElement('a');
     since.className = 'since';
     since.textContent = `since ${scene.since.name}`;
@@ -607,7 +620,66 @@ document.getElementById('scene-search').addEventListener('input', ({ target }) =
   if (scenePanel.getBoundingClientRect().top < scenePanel.parentElement.getBoundingClientRect().top) scenePanel.scrollIntoView();
 });
 
-show('app.pl');
+// The address names a scene (`#chain`), so a link opens the page on it.
+function markCurrent(button) {
+  sceneList.querySelector('[aria-current]')?.removeAttribute('aria-current');
+  button.setAttribute('aria-current', 'true');
+}
+// A scene opened by its link is played as soon as the server is up, and again
+// when its answer changes: the first ones lack what the files still loading
+// say. The visitor's first key or click ends that, and so does a jump.
+const QUESTION = {
+  hover: 'textDocument/hover',
+  complete: 'textDocument/completion',
+  signature: 'textDocument/signatureHelp',
+  definition: 'textDocument/definition',
+  implementation: 'textDocument/implementation',
+  references: 'textDocument/references',
+};
+let linkedScene, spot, shown, replay;
+function stopReplays() {
+  linkedScene = shown = undefined;
+  clearTimeout(replay);
+}
+for (const input of ['keydown', 'pointerdown', 'wheel']) addEventListener(input, stopReplays, { capture: true, passive: true });
+function playLinked(scene) {
+  runScene(scene);
+  spot = { model: editor.getModel(), position: editor.getPosition() };
+}
+function openLinked() {
+  const linked = linkable.get(location.hash.slice(1));
+  if (!linked) return false;
+  stopReplays();
+  markCurrent(linked.button);
+  linked.button.scrollIntoView({ block: 'center' });
+  playLinked(linked.scene);
+  if (linked.scene.file) linkedScene = linked.scene;
+  return true;
+}
+const atSpot = () => editor.getModel() === spot.model && spot.position.equals(editor.getPosition());
+async function playAgain() {
+  const scene = linkedScene, { model, position } = spot;
+  if (!scene || !atSpot()) return stopReplays();
+  const method = QUESTION[scene.action];
+  const answer = JSON.stringify([
+    method && await ask(method, { ...at(model, position), ...scene.action === 'references' && { context: { includeDeclaration: true } } }),
+    monaco.editor.getModelMarkers({ resource: model.uri }).filter(m => monaco.Range.containsPosition(m, position)),
+  ]);
+  if (scene !== linkedScene || !atSpot() || answer === shown) return;
+  shown = answer;
+  // Asking for what is already open keeps the old answer. Taking the file away
+  // closes whatever is open on it, and the scene brings it back.
+  editor.setModel(null);
+  playLinked(scene);
+}
+answersMoved.event(() => {
+  if (!linkedScene) return;
+  // Together, and after Monaco has drawn the new markers a hover reads.
+  clearTimeout(replay);
+  replay = setTimeout(playAgain, 200);
+});
+addEventListener('hashchange', openLinked);
+if (!openLinked()) show('app.pl');
 
 // A deployment that wants visits counted names its GoatCounter endpoint at
 // build time. The count waits until here so the load that only installs
