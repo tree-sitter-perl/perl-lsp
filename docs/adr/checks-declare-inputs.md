@@ -14,7 +14,7 @@ else: no analysis, no index, no type query. Reading an input the row does not
 list does not compile.
 
 `lsp/symbols/checks/mod.rs` holds the rows and the one place they run,
-`inputs.rs` the inputs. The names a finding may carry stay in
+`inputs/` the inputs. The names a finding may carry stay in
 `model/checks.rs`, which ignore comments and plugins read.
 
 ## An input

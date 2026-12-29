@@ -983,6 +983,7 @@ impl FileAnalysis {
         &self,
         module_index: Option<&dyn CrossFileLookup>,
     ) -> Vec<UntypedDispatch> {
+        crate::util::ghost_stats::count_by("rows.dispatches", self.provisional_dispatches.len() as u64);
         let mut out = Vec::new();
         for gated in &self.provisional_dispatches {
             if let GateResult::ReceiverUntyped =

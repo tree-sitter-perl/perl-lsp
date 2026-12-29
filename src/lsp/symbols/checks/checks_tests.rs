@@ -17,27 +17,31 @@ fn only_the_checks_that_are_on_run() {
 fn an_input_is_worked_out_once_however_many_checks_read_it() {
     timings::enable();
     names(DEREFS, DiagnosticOptions::every_check());
-    let ran: Vec<_> = timings::check_parts().into_iter().map(|p| (p.name, p.times)).collect();
-    assert_eq!(
-        ran,
-        [
-            ("input.derefs", 1),
-            ("undef-deref", 1),
-            ("optional-deref", 1),
-            ("unchecked-index", 1),
-            ("unchecked-key", 1),
-            ("deref-shape-mismatch", 1),
-            ("deref-may-die", 1),
-            ("never-runs", 1),
-        ]
-    );
+    let parts = timings::check_parts();
+    let times = |name: &str| parts.iter().find(|p| p.name == name).map(|p| p.times);
+    assert_eq!(ROWS.iter().filter(|r| r.reads.contains(&"input.derefs")).count(), 7);
+    assert_eq!(times("input.derefs"), Some(1));
+    assert_eq!(times("optional-deref"), Some(1));
 }
 
 #[test]
-fn a_check_has_one_row() {
-    let mut seen = std::collections::HashSet::new();
-    let twice: Vec<_> = ROWS.iter().map(|r| r.check.name()).filter(|name| !seen.insert(*name)).collect();
-    assert_eq!(twice, [""; 0]);
+fn an_input_only_an_off_check_reads_is_not_worked_out() {
+    timings::enable();
+    names(DEREFS, DiagnosticOptions::default());
+    let ran: Vec<_> = timings::check_parts().iter().map(|p| p.name).filter(|n| n.starts_with(PREFIX)).collect();
+    assert!(ran.contains(&"input.derefs"));
+    assert!(!ran.contains(&"input.guards"));
+}
+
+/// A check may have a row per reach, but one finding of it has one source.
+#[test]
+fn a_check_is_on_through_one_row_at_a_time() {
+    let twice = |options: &DiagnosticOptions| -> Vec<&str> {
+        let mut seen = std::collections::HashSet::new();
+        ROWS.iter().filter(|r| (r.on)(options)).map(|r| r.check.name()).filter(|name| !seen.insert(*name)).collect()
+    };
+    assert_eq!(twice(&DiagnosticOptions::default()), [""; 0]);
+    assert_eq!(twice(&DiagnosticOptions::every_check()), [""; 0]);
 }
 
 /// `stress/shapes/run.sh` holds the work under each row's counter to its

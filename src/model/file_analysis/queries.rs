@@ -120,6 +120,7 @@ impl FileAnalysis {
     /// the last one holds the name. A second definition that says it is
     /// meant (`LexicalHint::RedefinesSubs`) names nothing.
     pub fn subs_defined_again(&self) -> Vec<(&Symbol, &Symbol)> {
+        crate::util::ghost_stats::count_by("rows.scopes", self.scopes.len() as u64);
         let mut written: Vec<&Symbol> = self
             .scopes
             .iter()

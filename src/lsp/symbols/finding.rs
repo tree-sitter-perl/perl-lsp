@@ -52,6 +52,11 @@ impl Finding {
         self
     }
 
+    pub fn at_severity(mut self, severity: DiagnosticSeverity) -> Self {
+        self.0.severity = Some(severity);
+        self
+    }
+
     /// The text can go: editors fade it.
     pub fn unnecessary(mut self) -> Self {
         self.0.tags = Some(vec![DiagnosticTag::UNNECESSARY]);

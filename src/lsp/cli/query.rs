@@ -1080,8 +1080,8 @@ fn sweep_one_file(
     // from the inside is worth nothing if the caller is outside every region.
     // The guard lives in ITS OWN block: it must drop while `CURRENT_FILE` is
     // still set, or the per-file lane never sees diag.0 — the region that
-    // holds the volume. (Exclusive time makes this guard honest: diag.1-6
-    // subtract out as children, so diag.0's self-time IS enrichment, and a
+    // holds the volume. (Exclusive time makes this guard honest: the checks'
+    // parts subtract out as children, so diag.0's self-time IS enrichment, and a
     // large self-time here is the signal that something inside it is
     // uninstrumented.)
     let diags = if !hub {

@@ -6,13 +6,16 @@
 //! nothing it did not list. An input is worked out the first time a check that
 //! is on asks for it, once per file, and dropped with the file.
 
+mod classes;
 mod derefs;
 mod inputs;
+mod names;
+mod values;
 
 use super::*;
 use crate::model::checks::Check;
 use crate::util::timings;
-use inputs::{Derefs, Input, Inputs};
+use inputs::*;
 
 /// One check, as its row says it.
 struct Row {
@@ -38,17 +41,34 @@ macro_rules! rows {
 }
 
 rows! {
+    UnresolvedFunction      HINT        on(|_| true)                            reads(Calls) => names::unresolved_function;
+    MissingDeclaration      WARNING     on(|o| !o.disable_missing_declaration)  reads(Undeclared) => names::missing_declaration;
+    ModuleNotInstalled      HINT        on(|_| true)                            reads(Calls, Undeclared, MissingModules) => names::module_not_installed;
+    SubDefinedAgain         WARNING     on(|o| !o.disable_sub_defined_again)    reads(Redefined) => classes::sub_defined_again;
+    // One check at two reaches; the option picks the row.
+    UnresolvedMethod        HINT        on(|o| !o.unresolved_method_cross_file) reads(MethodCalls) => names::unresolved_method;
+    UnresolvedMethod        HINT        on(|o| o.unresolved_method_cross_file)  reads(MethodCalls) => names::unresolved_method_anywhere;
     // The type *is* undef there, not *may be*, and Perl dies on it, so this
     // one waits behind no option.
-    UndefDeref         WARNING     on(|_| true)              reads(Derefs) => derefs::undef;
-    OptionalDeref      INFORMATION on(|o| o.optional_deref)  reads(Derefs) => derefs::optional;
-    UncheckedIndex     INFORMATION on(|o| o.unchecked_index) reads(Derefs) => derefs::unchecked_index;
-    UncheckedKey       INFORMATION on(|o| o.unchecked_key)   reads(Derefs) => derefs::unchecked_key;
-    DerefShapeMismatch WARNING     on(|o| o.deref_shape)     reads(Derefs) => derefs::shape_mismatch;
-    DerefMayDie        HINT        on(|o| o.deref_shape)     reads(Derefs) => derefs::may_die;
+    UndefDeref              WARNING     on(|_| true)                            reads(Derefs) => derefs::undef;
+    OptionalDeref           INFORMATION on(|o| o.optional_deref)                reads(Derefs) => derefs::optional;
+    UncheckedIndex          INFORMATION on(|o| o.unchecked_index)               reads(Derefs) => derefs::unchecked_index;
+    UncheckedKey            INFORMATION on(|o| o.unchecked_key)                 reads(Derefs) => derefs::unchecked_key;
+    DerefShapeMismatch      WARNING     on(|o| o.deref_shape)                   reads(Derefs) => derefs::shape_mismatch;
+    DerefMayDie             HINT        on(|o| o.deref_shape)                   reads(Derefs) => derefs::may_die;
     // Dead code whatever the options: the guard around it already rules out
     // every value it could have.
-    NeverRuns          WARNING     on(|_| true)              reads(Derefs) => derefs::never_runs;
+    NeverRuns               WARNING     on(|_| true)                            reads(Derefs) => derefs::never_runs;
+    OverrideBreaksParent    WARNING     on(|o| o.override_breaks_parent)        reads(ParentUses) => classes::override_breaks_parent;
+    MisspelledClass         INFORMATION on(|o| o.misspelled_class)              reads(ClassTests) => values::misspelled_class;
+    RedundantGuard          INFORMATION on(|o| o.redundant_guard)               reads(Guards) => values::redundant_guard;
+    ContradictoryGuard      INFORMATION on(|o| o.redundant_guard)               reads(Guards) => values::contradictory_guard;
+    ImportHidesMethod       WARNING     on(|_| true)                            reads(HidingImports) => classes::import_hides_method;
+    RoleRequiresUnfulfilled WARNING     on(|_| true)                            reads(RoleNeeds) => classes::role_requires_unfulfilled;
+    HelperNotLoaded         HINT        on(|_| true)                            reads(MethodCalls) => names::helper_not_loaded;
+    UnresolvedDispatch      INFORMATION on(|o| o.unresolved_dispatch)           reads(Dispatches) => values::unresolved_dispatch;
+    UnknownHashKey          HINT        on(|_| true)                            reads(KeyReads) => values::unknown_hash_key;
+    ListInPairs             WARNING     on(|_| true)                            reads(PairLists) => values::list_in_pairs;
 }
 
 /// Where a check puts what it finds. It holds the row's check and severity,
@@ -70,11 +90,17 @@ impl Findings {
     }
 }
 
-/// Every check that is on, over one file. The caller holds the file's pass
-/// (`FileAnalysis::query_pass`), so the inputs share its answers.
+/// Every check that is on, over one file, after what its plugins found while
+/// it was built.
 pub(super) fn run(analysis: &FileAnalysis, module_index: &ModuleIndex, options: &DiagnosticOptions) -> Vec<Finding> {
-    let inputs = Inputs::of(analysis, module_index);
-    let mut found = Vec::new();
+    crate::util::ghost_stats::count("collect_diagnostics");
+    // One resolution of each receiver, and one pass of answers, serve every
+    // input. Both ride the caller's when it opened them.
+    let _session = crate::model::witnesses::ResolutionSession::enter_with_receivers(module_index);
+    let _pass = analysis.query_pass(Some(module_index));
+    let file = File::new(analysis, module_index);
+    let inputs = Inputs::of(&file);
+    let mut found: Vec<Finding> = analysis.plugin.diagnostics.iter().map(Finding::of_plugin).collect();
     for row in ROWS.iter().filter(|row| (row.on)(options)) {
         let mut out = Findings { check: row.check, severity: row.severity, found: Vec::new() };
         let _part = timings::check_part(row.check.name());
