@@ -394,6 +394,8 @@ pub builder_prefix: String,
 #[serde(default)]
 pub built: Option<String>,
 #[serde(default)]
+pub built_by: Vec<String>,
+#[serde(default)]
 pub unkept: Vec<String>,
 }
 
