@@ -42,6 +42,7 @@ fn language() { "perl" }
 //   - UsesModule(M) — current package has `use M`
 //   - ClassIsa(C)   — current package inherits class C
 //   - ClassUnder(N) — current package inherits N or a class named N::…
+//   - Flavor(F)     — a module it uses makes it a "Moo" or "Moose" package
 //   - Always        — every package; filter inside on_match
 fn triggers() {
     [ #{ UsesModule: "MyApp::Helpers" } ]
@@ -305,6 +306,12 @@ error, so a field that changes shape breaks nothing loudly on its own.
   (`#{ reach: "all" | "above", names: #{ AllBut: [...] } | #{ Only: [...] }, span }`):
   the `use` removes names the package imported, so no method call finds them
   (`namespace::autoclean`, `namespace::clean`).
+- New action `WrapMethod` (`#{ name, span, callable, around }`): a callable
+  that runs in a method's place, or beside it. Added in 0.11.1: 0.11.0 drops
+  the emission with a logged error and keeps the plugin's others.
+- New trigger `Flavor` (`#{ Flavor: "Moo" }`), for the packages a
+  `framework_mode_makers()` entry of any plugin makes. Added in 0.11.1: 0.11.0
+  refuses a plugin that uses it.
 - A string handed to a plugin is one core knows whole: escapes read, constants
   folded (`my $type = 'user'; … "copy_$type"` is `copy_user`). `strs` (a
   capture's, or `args[N].string_values`) has every string the value may be,
@@ -384,13 +391,14 @@ the compile step.
 ## Trigger model
 
 Triggers are filters: the LSP only invokes your hooks for packages
-that match. Four shapes:
+that match. Five shapes:
 
 | Trigger | Fires when… |
 |---|---|
 | `#{ UsesModule: "M" }` | the current package has `use M` |
 | `#{ ClassIsa: "C" }` | the current package inherits the class `C`, directly or through others |
 | `#{ ClassUnder: "N" }` | a class it inherits is `N` or is named `N::…`: a framework's shipped bases count even where the framework is not installed |
+| `#{ Flavor: "Moo" }` | a module it uses gives it that flavor (`"Moo"` or `"Moose"`), whichever plugin's `framework_mode_makers()` declared the module |
 | `#{ Always: () }` | every package; gate inside the hook |
 
 `on_use` is the exception — it runs for **every** package regardless of
@@ -483,6 +491,15 @@ The most common emissions:
   of the package, or `"above"` for the ones written above `span`. `names`
   is `#{ AllBut: ["import"] }` for every name but those, or
   `#{ Only: ["croak"] }` for just those.
+
+- **`WrapMethod`** — `#{ name, span, callable, around }`: the callable
+  written at `callable` wraps method `name` of the current package. With
+  `around: true` it runs in the method's place, handed the method as it was,
+  the object and the call's arguments, so a call answers what it returns; the
+  one emitted last runs outermost, and a role's run for each class that
+  composes it. With `around: false` it runs beside the method: it is handed
+  the object and the arguments, and what it returns is dropped.
+  `frameworks/moo.rhai` emits it for `around`, `before` and `after`.
 
 ### Saying what an object of your app is
 

@@ -664,6 +664,15 @@ pub enum ListOp {
     Repeat(Option<u32>),
     /// `Each` where a loop's test takes it: the body runs only on an entry.
     EachPair,
+    /// The elements at `from ..= to`, one per index, undef where the list has
+    /// none there (`@a[0 .. 2]`).
+    Run { from: i32, to: i32 },
+    /// Any number of the container's values, each undef where a key names
+    /// none (`@h{@keys}`).
+    Pick,
+    /// What the pass gives, once, where the list has a value, and no values
+    /// where it has none (`(LIST)[0, 1]`).
+    IfAny,
 }
 
 /// What a subscript whose key is a value reads by: its syntax says whether
@@ -1297,11 +1306,13 @@ impl LangRules {
     }
 }
 
-/// The most classes a value holds, those another of them covers too.
+/// The most classes a value holds, those another of them covers too, and the
+/// most strings known by what they say: a table of class names gives as many
+/// classes as a table of their objects.
 pub const OBJECT_CAP: usize = 16;
 
 impl SolveConfig {
-    /// The most objects a value holds: none for a join another takes as its
+    /// The most objects a value holds, and the most such strings: none for a join another takes as its
     /// own part, whose width is unbounded too.
     pub fn object_cap(&self) -> usize {
         match self.width_cap {
@@ -1327,7 +1338,7 @@ impl SolveConfig {
 
 /// Each list form counts once (its lists merge past the cap), and so do the
 /// strings that name a subject and the objects, whichever their classes
-/// (`SolveConfig::object_cap` bounds those); every other arm counts itself. Past
+/// (`SolveConfig::object_cap` bounds each of the two); every other arm counts itself. Past
 /// `width_cap` kinds a value is Top.
 fn kinds_of(arms: &[Arm], placeholder: &dyn Fn(&Name) -> bool, tag: &dyn Fn(&Arm) -> bool, object: &dyn Fn(&Arm) -> bool) -> usize {
     let forms = [0u8, 1].iter().filter(|f| arms.iter().any(|a| matches!(a, Arm::Seq { form, .. } if form == *f))).count();
@@ -3210,6 +3221,7 @@ impl Core {
             Step::UnderKey(k) | Step::W(Hop::Hash(k) | Hop::Default(k)) | Step::P(PStep::HashKey(k)) => self.note_key(k),
             Step::W(Hop::Index(i)) | Step::P(PStep::ArrayIndex(i)) => self.note_len(idx(*i)),
             Step::P(PStep::Slot(k) | PStep::Tail(k)) => self.note_len(*k as usize + 1),
+            Step::P(PStep::List(ListOp::Run { from, to })) => self.note_len(idx(i64::from(*from)).max(idx(i64::from(*to)))),
             _ => {}
         }
     }
@@ -4583,6 +4595,11 @@ impl Core {
         if let (true, Step::P(PStep::RefTag(step))) = (v.top, st) {
             return (self.ref_tag(v, step), vec![]);
         }
+        // what a test or a store says of a value being there, it says of one
+        // nothing names too
+        if let Step::P(ps @ (PStep::Stored | PStep::Present | PStep::Defined)) = st {
+            return self.project_val(v, ps, base);
+        }
         if v.top {
             out.top();
             // top stands above every arm, so its read stands above every
@@ -5056,11 +5073,15 @@ impl Core {
         if v.is_bottom() {
             return v.clone();
         }
+        if let L::Run { from, to } = op {
+            let slots = (from..=to).map(|i| Slot { n: self.read(base, &[Step::P(PStep::ArrayIndex(i64::from(i))), Step::P(PStep::Stored)]) }).collect();
+            return Val { open: false, abs: Abs::Proven, arms: Arms::one(Arm::seq(1, slots, 0)), never: false, top: false };
+        }
         // an operator reads its operand as a list assignment does; a view
         // reads the container itself
         let values;
         let v = match op {
-            L::Keys | L::Values | L::Each | L::EachPair | L::Map => v,
+            L::Keys | L::Values | L::Each | L::EachPair | L::Map | L::IfAny | L::Pick | L::Run { .. } => v,
             L::Grep | L::Sort | L::Reverse | L::Repeat(_) => {
                 let n = self.read(base, &[Step::P(PStep::Values)]);
                 values = self.cur(vals, n);
@@ -5083,7 +5104,9 @@ impl Core {
         let each = matches!(op, L::Each | L::EachPair);
         // something nothing here names is iterated
         let unnamed = v.open || v.top || (arms.is_empty() && !nothing);
-        if (nothing && op != L::EachPair) || (unnamed && op == L::Each) {
+        if nothing && op == L::Pick {
+            lists.push(any_list(self.undef));
+        } else if (nothing && op != L::EachPair) || (unnamed && op == L::Each) {
             // nothing to iterate
             lists.push(exact(vec![]));
         }
@@ -5098,7 +5121,7 @@ impl Core {
         }
         for a in &arms {
             let made = match op {
-                L::Keys | L::Values | L::Each | L::EachPair => {
+                L::Keys | L::Values | L::Each | L::EachPair | L::Pick => {
                     let (n, key, value) = match a {
                         Arm::Hash { keys, rest, .. } => {
                             let mut ks = vec![self.atom("String")];
@@ -5121,6 +5144,11 @@ impl Core {
                     if each && n == Some(0) {
                         continue;
                     }
+                    if op == L::Pick {
+                        let value = self.join(&[value, self.undef]);
+                        lists.push(any_list(value));
+                        continue;
+                    }
                     let (key, value) = (known(self, key), known(self, value));
                     match (op, n) {
                         (L::Each | L::EachPair, _) => exact(vec![Slot { n: key }, Slot { n: value }]),
@@ -5128,7 +5156,7 @@ impl Core {
                         _ => any_list(if op == L::Keys { key } else { value }),
                     }
                 }
-                L::Map => {
+                L::Map | L::IfAny => {
                     // the pass is the repeated part: a map over no values
                     // runs none, so a pass with no value yet leaves the list
                     let (list, pass) = match a {
@@ -5145,7 +5173,7 @@ impl Core {
                             continue;
                         }
                     };
-                    self.mapped(vals, list.n, pass.n, &mut lists);
+                    self.mapped(vals, list.n, pass.n, op == L::IfAny, &mut lists);
                     continue;
                 }
                 _ => {
@@ -5196,8 +5224,9 @@ impl Core {
     /// `map` of a pass giving `pass` over `list`: each element gives what one
     /// pass does, so a pass of k values over n elements makes k×n, and over a
     /// list of unknown length a repeated group of k. Passes that may differ in
-    /// length make a repeated group too (`passes_mixed`).
-    fn mapped(&mut self, vals: &[Val], list: N, pass: N, out: &mut Vec<Arm>) {
+    /// length make a repeated group too (`passes_mixed`). With `at_most_once`,
+    /// one pass stands for them all: a list with any value runs one.
+    fn mapped(&mut self, vals: &[Val], list: N, pass: N, at_most_once: bool, out: &mut Vec<Arm>) {
         let (lists, passes) = (self.read(list, &[Step::P(PStep::Values)]), self.read(pass, &[Step::P(PStep::Values)]));
         let (lists, passes) = (self.cur(vals, lists), self.cur(vals, passes));
         // (positions counted, more after them)
@@ -5208,6 +5237,11 @@ impl Core {
                 Arm::Seq { slots, rest, .. } => Some((slots.len() - *rest as usize, *rest > 0)),
                 _ => None,
             }))
+            .flat_map(|(n, more)| match (at_most_once, n) {
+                (false, _) => vec![(n, more)],
+                (true, 0) if more => vec![(0, false), (1, false)],
+                (true, _) => vec![(n.min(1), false)],
+            })
             .collect();
         let any = Arm::seq(1, vec![Slot { n: self.unknown }], 1);
         let gives: Vec<Arm> = (passes.open || passes.top).then_some(any).into_iter().chain(passes.arms.iter().cloned()).collect();
@@ -5240,7 +5274,7 @@ impl Core {
                         let slots = slots.iter().copied().cycle().take(kept).collect();
                         Arm::seq(1, slots, if exact { 0 } else { k as u32 })
                     }
-                    (false, _) if once => {
+                    (false, _) if once && !at_most_once => {
                         let ns: Vec<N> = slots.iter().map(|s| s.n).collect();
                         let e = self.join(&ns);
                         Arm::seq(1, vec![Slot { n: e }], 1)
@@ -5785,12 +5819,10 @@ impl Core {
                 return self.write_one(vals, &v, hops, vt, replaces, site);
             }
         }
-        if !v.open {
-            for a in &v.arms {
-                if let Arm::Atom(x) = a {
-                    if self.lazy.contains(&**x) {
-                        self.lazy_written.entry(site.e).or_default().insert(x.clone());
-                    }
+        for a in &v.arms {
+            if let Arm::Atom(x) = a {
+                if self.lazy.contains(&**x) {
+                    self.lazy_written.entry(site.e).or_default().insert(x.clone());
                 }
             }
         }
@@ -6729,9 +6761,9 @@ impl Core {
     /// form merge (least join) only once there are more than the cap of them,
     /// and only those: exact lists of different lengths sit under nothing
     /// but lists of their length or an open list, so a bigger value has at
-    /// least as many or is already merged. Strings that name a subject
-    /// (`is_tag`) become `String` by the same count. The value goes Top only
-    /// when its kinds (`kinds_of`) pass the cap.
+    /// least as many or is already merged. Strings known by what they say
+    /// (`is_tag`) become `String` past `SolveConfig::object_cap` of them. The
+    /// value goes Top only when its kinds (`kinds_of`) pass the cap.
     fn widened(&mut self, v: Val) -> Val {
         if v.arms.len() <= self.cfg.width_cap {
             return v;
@@ -6764,7 +6796,7 @@ impl Core {
         }
         let (tags, mut others): (Vec<Arm>, Vec<Arm>) = v.arms.iter().filter(|a| !matches!(a, Arm::Seq { .. })).cloned().partition(|a| self.is_tag(a));
         // strings go the lists' way: the one form above them
-        if tags.len() > self.cfg.width_cap {
+        if tags.len() > self.cfg.object_cap() {
             let string = Arm::Atom("String".into());
             if let Some(log) = &mut self.widen_log {
                 let step = Widened::Merged(tags, string.clone());

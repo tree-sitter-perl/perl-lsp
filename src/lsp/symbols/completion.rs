@@ -368,10 +368,11 @@ fn completion_items_untyped(
     // Minion instance-method firehose).
     if let Some(qctx) = cursor_context::build_plugin_query_context(analysis, tree, source.as_bytes(), point, Some(module_index)) {
         let registry = crate::build::plugin::plugin_registry(crate::model::conventions::PERL_LANGUAGE);
-        let (uses, parents) = analysis.trigger_view_at(point);
+        let (uses, parents, framework) = analysis.trigger_view_at(point);
         let query = crate::build::plugin::TriggerQuery {
             package_uses: &uses,
             package_parents: &parents,
+            framework,
         };
         let mut plugin_items: Vec<CompletionItem> = Vec::new();
         let mut exclusive = false;

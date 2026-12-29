@@ -2594,3 +2594,18 @@ fn a_sub_defined_again_warns_at_the_one_that_never_runs() {
     );
     assert!(found(DiagnosticOptions { disable_sub_defined_again: true, ..Default::default() }).is_empty());
 }
+
+/// A builder a class names and does not write may be a child's, or that of a
+/// class a role goes into.
+#[test]
+fn a_builder_nobody_wrote_yet_is_no_missing_method() {
+    let src = "package Shape;\nuse Moo;\nhas area => (is => 'ro', builder => '_measure');\nsub ask { my ($self) = @_; return $self->gone }\n1;\n";
+    let index = ModuleIndex::new_for_test();
+    index.insert_cache("Moo::Object", Some(super::chain_tests::cached_under("Moo::Object", "package Moo::Object;\nsub new { my $class = shift; return bless {}, $class }\n1;\n")));
+    let found: Vec<u32> = collect_diagnostics(&parse_analysis(src), &index, DiagnosticOptions::default())
+        .into_iter()
+        .filter(|d| d.code == Some(NumberOrString::String("unresolved-method".into())))
+        .map(|d| d.range.start.line)
+        .collect();
+    assert_eq!(found, [3], "a method the code calls is still missing");
+}

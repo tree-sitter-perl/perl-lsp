@@ -455,6 +455,10 @@ impl CrossFileLookup for ModuleIndex {
         self.core.edges.callable_never_completes(name)
     }
 
+    fn callable_declared(&self, name: &str) -> bool {
+        self.core.edges.declared(name)
+    }
+
     fn member_ends(&self, class: &str, name: &str) -> crate::model::file_analysis::MemberEnds {
         self.core.edges.member_ends(class, name)
     }

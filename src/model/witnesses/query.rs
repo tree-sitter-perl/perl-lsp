@@ -14,7 +14,7 @@ use super::*;
 /// sub.
 pub(crate) fn query_package_sub(bag: &WitnessBag, package: &str, name: &str, arity: ArgCount, ctx: &BagContext) -> Option<InferredType> {
     let (owner, remote) = registry::package_sub(bag, ctx, package, name)?;
-    let att = WitnessAttachment::returns_of(owner, remote);
+    let att = registry::called_as(bag, Some(ctx), WitnessAttachment::returns_of(owner, remote));
     let q = ReducerQuery::new(&att, Some(ctx)).with_arity(arity).with_args(CallArgs::passed(Vec::new(), arity));
     match ReducerRegistry::with_defaults().query(bag, &q) {
         ReducedValue::Type(t) => Some(t),

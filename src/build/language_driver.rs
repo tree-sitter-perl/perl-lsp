@@ -1429,7 +1429,7 @@ fn remap_spans(
         | WitnessAttachment::Symbol(_)
         | WitnessAttachment::HeldSub(_)
         | WitnessAttachment::HashKey { .. }
-        | WitnessAttachment::Member { aspect: crate::model::witnesses::MemberAspect::Returns, .. }
+        | WitnessAttachment::Member { aspect: crate::model::witnesses::MemberAspect::Returns | crate::model::witnesses::MemberAspect::Beneath(_), .. }
         | WitnessAttachment::SymbolReturnArm(_)
         | WitnessAttachment::TypeName(_)
         | WitnessAttachment::Member { aspect: crate::model::witnesses::MemberAspect::Holds, .. }

@@ -6,6 +6,7 @@ use super::*;
 
 mod diagnostics_tests;
 mod second_names_tests;
+mod string_edits_tests;
 use diagnostics_tests::{fake_cached, moo_installed_index, parse_analysis};
 mod actions_tests;
 mod dispatch_tests;
