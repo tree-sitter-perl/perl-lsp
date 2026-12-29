@@ -6,7 +6,7 @@
 
 use super::control::ReturnsFrom;
 use super::*;
-use crate::model::file_analysis::{body_joins, kept_joins, Asked, BoundWrite, Binding, BranchJoin, Construct, ControlKind, TestedPaths, JoinPlan, Laid, Mentions, Minted, Place, Proofs, Reach, Stored, Touches, WriteSite, WrittenAt, Writes, Written};
+use crate::model::file_analysis::{body_joins, kept_joins, Asked, BoundWrite, Leaves, Binding, BranchJoin, Construct, ControlKind, TestedPaths, JoinPlan, Laid, Mentions, Minted, Place, Proofs, Reach, Stored, Touches, WriteSite, WrittenAt, Writes, Written};
 use crate::model::witnesses::{JoinRole, Witness, WitnessAttachment};
 use std::collections::{HashMap, HashSet};
 
@@ -41,9 +41,9 @@ impl<'a> Builder<'a> {
             .into_iter()
             .map(|(n, var)| (n, var, None, false, None))
             .chain(parts.iter().map(|p| (p.node, p.var_text.clone(), None, false, None)))
-            .chain(call_writes.iter().map(|(n, var, binding)| (*n, var.clone(), Some(binding.clone()), false, None)))
-            .chain(self.alias_part_writes.iter().map(|(n, var, binding)| (*n, var.clone(), Some(binding.clone()), false, None)))
-            .chain(name_writes.iter().map(|w| (w.site, w.var_text.clone(), Some(w.binding.clone()), w.opens, None)))
+            .chain(call_writes.iter().map(|(n, var, binding, _)| (*n, var.clone(), Some(binding.clone()), false, None)))
+            .chain(self.alias_part_writes.iter().map(|(n, var, binding)| (*n, var.clone(), Some(binding.clone()), true, None)))
+            .chain(name_writes.iter().map(|w| (w.site, w.var_text.clone(), Some(w.binding.clone()), w.closing, None)))
             .chain(given_back.iter().map(|(n, var, lands)| (*n, var.clone(), None, false, Some(*lands))))
             .collect();
         let seeds = std::mem::take(&mut self.guard_seeds);
@@ -141,11 +141,11 @@ impl<'a> Builder<'a> {
             .filter(|(_, body)| !body.has_error())
             .flat_map(|(sid, body)| plan.effect_arms(sid, node_to_span(body)))
             .collect();
-        let writes: Vec<BoundWrite> = self
+        let writes: Vec<BoundWrite<'_>> = self
             .flow_edges
             .iter()
             .filter_map(|fe| match self.binding_of(&fe.target_name, fe.target_at, fe.target_scope).0 {
-                Binding::Lexical(sym) => Some(BoundWrite { sym, at: fe.target_at, scope: fe.target_scope, target: None, reassigns: fe.reassigns, value: fe.stored_value(), part: false }),
+                Binding::Lexical(sym) => Some(BoundWrite { sym, at: fe.target_at, scope: fe.target_scope, target: None, reassigns: fe.reassigns, leaves: Leaves::stored(fe.stored_value()), part: false }),
                 _ => None,
             })
             // A part write stores no whole value: past a later-running
@@ -153,7 +153,7 @@ impl<'a> Builder<'a> {
             .chain(parts.iter().map(|p| (p.node, &p.var_text, crate::cst::assignment_write_point(self.syntax, p.node))).chain(given_back.iter().map(|(n, var, lands)| (*n, var, *lands))).chain(handed_on.iter().map(|(n, var)| (*n, var, node_to_span(*n).end))).filter_map(|(node, var, at)| {
                 let scope = self.scope_of(node);
                 match self.binding_of(var, at, scope).0 {
-                    Binding::Lexical(sym) => Some(BoundWrite { sym, at, scope, target: None, reassigns: false, value: None, part: true }),
+                    Binding::Lexical(sym) => Some(BoundWrite { sym, at, scope, target: None, reassigns: false, leaves: Leaves::AsItStands, part: true }),
                     _ => None,
                 }
             }))
@@ -164,15 +164,18 @@ impl<'a> Builder<'a> {
         let unnamed: Vec<Node<'a>> = call_writes.iter().map(|(call, ..)| *call).filter(|c| !named.contains(&c.id())).collect();
         let mut seen_calls: HashSet<usize> = HashSet::new();
         self.gate_calls.extend(unnamed.into_iter().filter(|c| seen_calls.insert(c.id())));
-        // A call's write reaches past a later-running body as a part write
-        // does.
-        let writes: Vec<BoundWrite> = writes
+        // A call's write, or a second name's, leaves the variable what it
+        // held or what the site wrote; one to a part of it, what it held,
+        // grown.
+        let whole = call_writes.iter().map(|(n, _, b, written)| (*n, b, written)).chain(name_writes.iter().map(|w| (w.site, &w.binding, &w.written)));
+        let whole = whole.map(|(n, b, written)| (n, b, Leaves::HeldOr(written), false));
+        let writes: Vec<BoundWrite<'_>> = writes
             .into_iter()
-            .chain(call_writes.iter().chain(&self.alias_part_writes).map(|(n, _, b)| (*n, b)).chain(name_writes.iter().map(|w| (w.site, &w.binding))).filter_map(|(call, binding)| {
-                let at = node_to_span(call).end;
-                let scope = self.scope_of(call);
+            .chain(whole.chain(self.alias_part_writes.iter().map(|(n, _, b)| (*n, b, Leaves::AsItStands, true))).filter_map(|(site, binding, leaves, part)| {
+                let at = node_to_span(site).end;
+                let scope = self.scope_of(site);
                 match binding {
-                    Binding::Lexical(sym) => Some(BoundWrite { sym: *sym, at, scope, target: None, reassigns: false, value: None, part: true }),
+                    Binding::Lexical(sym) => Some(BoundWrite { sym: *sym, at, scope, target: None, reassigns: !part, leaves, part }),
                     _ => None,
                 }
             }))
@@ -181,10 +184,10 @@ impl<'a> Builder<'a> {
         // finds as this one left it. The variable itself is handed on by a
         // reference to it, whose writes are laid on it (`name_writes`).
         let handed = self.key_writes.iter().filter(|w| w.escapes()).filter_map(|w| match self.binding_of(&w.var_text, w.span.start, w.scope).0 {
-            Binding::Lexical(sym) => Some(BoundWrite { sym, at: w.span.start, scope: w.scope, target: None, reassigns: false, value: None, part: true }),
+            Binding::Lexical(sym) => Some(BoundWrite { sym, at: w.span.start, scope: w.scope, target: None, reassigns: false, leaves: Leaves::AsItStands, part: true }),
             _ => None,
         });
-        let kept: Vec<BoundWrite> = writes.iter().copied().chain(handed).collect();
+        let kept: Vec<BoundWrite<'_>> = writes.iter().copied().chain(handed).collect();
         let body_facts: Vec<Witness> =
             effect_arms.into_iter().chain(body_joins(&self.scopes, &self.symbols, &view.bodies, self.refs.every(), &writes)).chain(kept_joins(&self.scopes, &self.symbols, &view, &kept, &HashSet::new())).collect();
         if assignments.is_empty() && seeds.is_empty() {
@@ -211,7 +214,7 @@ impl<'a> Builder<'a> {
 
         let assignments: Vec<_> = assignments
             .into_iter()
-            .map(|(node, var, written, opens, lands)| {
+            .map(|(node, var, written, closing, lands)| {
                 let span = node_to_span(node);
                 let at = lands.unwrap_or_else(|| crate::cst::assignment_write_point(self.syntax, node));
                 let sid = self.scope_of(node);
@@ -222,7 +225,7 @@ impl<'a> Builder<'a> {
                     }
                     None => self.binding_of(&var, at, sid),
                 };
-                (node, span, at, sid, binding, home, opens)
+                (node, span, at, sid, binding, home, closing)
             })
             .collect();
         // Where each variable is written: the points a try's body may
@@ -231,8 +234,8 @@ impl<'a> Builder<'a> {
         // What each variable is given: an escape opens what it holds and
         // leaves what it is, so no test of it sees one.
         let mut defined: HashMap<Binding, Vec<Written>> = HashMap::new();
-        for (node, span, at, _, binding, _, opens) in &assignments {
-            let write = Written { at: *at, tokens: *span, opens: *opens, escapes: self.escape_writes.contains(&node.id()) };
+        for (node, span, at, _, binding, _, closing) in &assignments {
+            let write = Written { at: *at, tokens: *span, closing: *closing, escapes: self.escape_writes.contains(&node.id()) };
             written.entry(binding.clone()).or_default().push(write);
             if !write.escapes {
                 defined.entry(binding.clone()).or_default().push(write);

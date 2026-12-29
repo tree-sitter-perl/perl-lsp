@@ -771,6 +771,7 @@ fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) 
     b.lay_conditional_target_writes();
     b.lay_reference_writes();
     b.lay_call_argument_part_writes();
+    b.lay_string_edits();
     b.lay_untraced_writes();
     b.lay_element_alias_writes();
     bphase!("narrowing_cutoffs", b.apply_narrowing_cutoffs());

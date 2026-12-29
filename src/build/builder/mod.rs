@@ -706,7 +706,7 @@ struct Builder<'a> {
 
     /// Each call that may write a scalar it is handed, with the variable
     /// and what it binds to: `assemble_joins` joins it as it joins a rebind.
-    call_writes: Vec<(Node<'a>, String, crate::model::file_analysis::Binding)>,
+    call_writes: Vec<(Node<'a>, String, crate::model::file_analysis::Binding, crate::model::witnesses::WitnessPayload)>,
 
     /// Each write a second name makes of a scalar (a reference taken to it,
     /// a loop or `map`/`grep` alias of it written, a ternary target arm),

@@ -2552,7 +2552,7 @@ pub struct PartWrite {
 
 /// A write to a lexical variable, where it lands.
 #[derive(Debug, Clone, Copy)]
-pub struct BoundWrite {
+pub struct BoundWrite<'w> {
     pub sym: super::SymbolId,
     pub at: Point,
     /// The scope the write is made in.
@@ -2561,12 +2561,29 @@ pub struct BoundWrite {
     pub target: Option<Point>,
     /// A plain assignment to a variable already bound, not its declaration.
     pub reassigns: bool,
-    /// The expression whose whole value the write stores, where it stores
-    /// one.
-    pub value: Option<Span>,
+    pub leaves: Leaves<'w>,
     /// A write to a part of the variable (`$h{k} = v`, `push @q, v`): it
     /// leaves the variable holding the value it found, grown.
     pub part: bool,
+}
+
+/// What a write leaves its variable holding.
+#[derive(Debug, Clone, Copy)]
+pub enum Leaves<'w> {
+    /// The whole value of this expression.
+    Value(Span),
+    /// What the variable held, or this: an edit in place, a call handed the
+    /// variable. What it held is some other write's value or the one the
+    /// body found, so a join of all of them may take this alone.
+    HeldOr(&'w crate::model::witnesses::WitnessPayload),
+    /// The variable as it stands past the write.
+    AsItStands,
+}
+
+impl Leaves<'_> {
+    pub fn stored(value: Option<Span>) -> Self {
+        value.map_or(Leaves::AsItStands, Leaves::Value)
+    }
 }
 
 /// Each later-running body by the callable scope it is the body of: the
@@ -2672,7 +2689,7 @@ pub fn body_joins(
     symbols: &super::SymbolTable,
     bodies: &[CallableBody],
     refs: super::Rows<'_, super::Ref>,
-    writes: &[BoundWrite],
+    writes: &[BoundWrite<'_>],
 ) -> Vec<crate::model::witnesses::Witness> {
     use super::{Binding, Place, RefKind};
     use crate::model::witnesses::{JoinRole, Witness, WitnessAttachment, WitnessPayload, WitnessSource, JOIN_SOURCE};
@@ -2680,7 +2697,21 @@ pub fn body_joins(
         return Vec::new();
     }
     let body_of = bodies_by_scope(scopes, bodies);
-    let mut written: HashMap<super::SymbolId, Vec<&BoundWrite>> = HashMap::new();
+    // The variable as it stands past an edit or a call says all this file
+    // learned of it by then. It is read from the code around the bodies, and
+    // from the named subs, whose runs are one recursion solved once. Many
+    // closures writing one variable would each wait on every other, so what a
+    // closure wrote is taken alone.
+    let writes: Vec<BoundWrite<'_>> = writes
+        .iter()
+        .map(|w| match (w.leaves, bodies_around(scopes, &symbols[w.sym.0 as usize], w.scope, &body_of).into_iter().next()) {
+            (Leaves::HeldOr(_), None) => BoundWrite { leaves: Leaves::AsItStands, ..*w },
+            (Leaves::HeldOr(_), Some((_, body))) if body.hoisted => BoundWrite { leaves: Leaves::AsItStands, ..*w },
+            _ => *w,
+        })
+        .collect();
+    let writes = &writes;
+    let mut written: HashMap<super::SymbolId, Vec<&BoundWrite<'_>>> = HashMap::new();
     for w in writes {
         written.entry(w.sym).or_default().push(w);
     }
@@ -2689,10 +2720,14 @@ pub fn body_joins(
     // A path through a write is the value it stores, which a write made
     // inside a later-running body holds only inside it (`confined_writes`);
     // through anything else it is the variable as it stands there.
-    let arm = |join: &WitnessAttachment, sid, at: Point, value: Option<Span>| Witness {
+    let arm = |join: &WitnessAttachment, sid, at: Point, leaves: Leaves<'_>| Witness {
         attachment: join.clone(),
         source: source(),
-        payload: WitnessPayload::Edge(value.map_or_else(|| read_of(sid), WitnessAttachment::Expr)),
+        payload: match leaves {
+            Leaves::Value(value) => WitnessPayload::Edge(WitnessAttachment::Expr(value)),
+            Leaves::HeldOr(written) => written.clone(),
+            Leaves::AsItStands => WitnessPayload::Edge(read_of(sid)),
+        },
         span: Span { start: at, end: at },
     };
     let mut out = Vec::new();
@@ -2703,7 +2738,7 @@ pub fn body_joins(
     // would read the place inside that body, through its own entry, and
     // every body reading and writing one place would wait on every other)
     // but opens what the body reads, as an escape does.
-    let inner_part = |w: &BoundWrite| w.part && !bodies_around(scopes, &symbols[w.sym.0 as usize], w.scope, &body_of).is_empty();
+    let inner_part = |w: &BoundWrite<'_>| w.part && !bodies_around(scopes, &symbols[w.sym.0 as usize], w.scope, &body_of).is_empty();
     // A write whose body reads the variable ahead of it may store what the
     // body found there, grown (`$x = [$x]`): the value waits on the entry.
     let mut read_at: HashMap<super::SymbolId, Vec<Point>> = HashMap::new();
@@ -2720,10 +2755,14 @@ pub fn body_joins(
         at.retain(|p| targets.binary_search(p).is_err());
         at.sort_unstable();
     }
-    let grows = |w: &BoundWrite| {
+    let grows = |w: &BoundWrite<'_>| {
         let Some((_, body)) = bodies_around(scopes, &symbols[w.sym.0 as usize], w.scope, &body_of).into_iter().next() else { return false };
         let at = read_at.get(&w.sym).map_or(&[][..], Vec::as_slice);
-        w.value.is_none() || at.get(at.partition_point(|p| *p < body.span.start)).is_some_and(|p| *p < w.at)
+        match w.leaves {
+            Leaves::HeldOr(_) => false,
+            Leaves::AsItStands => true,
+            Leaves::Value(_) => at.get(at.partition_point(|p| *p < body.span.start)).is_some_and(|p| *p < w.at),
+        }
     };
     let mut seen: HashSet<(super::SymbolId, super::ScopeId)> = HashSet::new();
     let mut entries: HashMap<super::SymbolId, EntryWrites> = HashMap::new();
@@ -2753,14 +2792,14 @@ pub fn body_joins(
             for payload in [WitnessPayload::Reset, WitnessPayload::Edge(join.clone())] {
                 out.push(Witness { attachment: read_of(sid), source: source(), payload, span: Span { start: body.opens, end: made.end } });
             }
-            out.push(arm(&join, sid, from, None));
+            out.push(arm(&join, sid, from, Leaves::AsItStands));
             // The entry's own arms, and those of each run it is first to share.
             let mut joins = vec![(join, from, entry.arms_from(first))];
             while let Some((join, at, arms)) = joins.pop() {
                 for a in arms {
                     let run = match a {
                         EntryArm::Writes(ws) => {
-                            out.extend(ws.iter().map(|w| arm(&join, sid, w.at, w.value)));
+                            out.extend(ws.iter().map(|w| arm(&join, sid, w.at, w.leaves)));
                             continue;
                         }
                         EntryArm::Shared(run) => run,
@@ -2777,7 +2816,7 @@ pub fn body_joins(
     }
 
     // Writes: every body a write sits in, joined in past where it is made.
-    let mut by_body: HashMap<(super::SymbolId, super::ScopeId), Vec<&BoundWrite>> = HashMap::new();
+    let mut by_body: HashMap<(super::SymbolId, super::ScopeId), Vec<&BoundWrite<'_>>> = HashMap::new();
     let mut order: Vec<(super::SymbolId, super::ScopeId)> = Vec::new();
     for w in writes {
         let sym = &symbols[w.sym.0 as usize];
@@ -2804,7 +2843,7 @@ pub fn body_joins(
         // parts open, rather than each write read back through the body's
         // own entry, which every later read of the place would wait on.
         let opens = !body.hoisted;
-        let (opened, kept): (Vec<&BoundWrite>, Vec<&BoundWrite>) = by_body[&key].iter().partition(|w| opens && w.part);
+        let (opened, kept): (Vec<&BoundWrite<'_>>, Vec<&BoundWrite<'_>>) = by_body[&key].iter().partition(|w| opens && w.part);
         let role = if opened.is_empty() { JoinRole::Writes } else { JoinRole::WritesOpen };
         let shared = body.hoisted && opened.is_empty();
         // The shared join is named by where the variable is bound: an empty
@@ -2826,9 +2865,9 @@ pub fn body_joins(
             out.push(Witness { attachment: read_of(sid), source: source(), payload: WitnessPayload::MayBe(join.clone()), span: Span { start: from, end: from } });
         }
         if !opened.is_empty() {
-            out.push(arm(&join, sid, body.made_before.unwrap_or(scopes[s.0 as usize].span.start), None));
+            out.push(arm(&join, sid, body.made_before.unwrap_or(scopes[s.0 as usize].span.start), Leaves::AsItStands));
         }
-        out.extend(kept.iter().map(|w| arm(&join, sid, w.at, w.value)));
+        out.extend(kept.iter().map(|w| arm(&join, sid, w.at, w.leaves)));
     }
     out
 }
@@ -2846,7 +2885,7 @@ pub fn kept_joins(
     scopes: &super::Nested<super::Scope>,
     symbols: &super::SymbolTable,
     view: &ControlView,
-    writes: &[BoundWrite],
+    writes: &[BoundWrite<'_>],
     handed_on: &HashSet<super::SymbolId>,
 ) -> Vec<crate::model::witnesses::Witness> {
     use super::{Binding, Place};
@@ -2907,11 +2946,11 @@ struct EntryWrites<'w> {
     /// Some later-running body writes a part of the variable: every entry
     /// reads open, and such a write is no arm.
     opened: bool,
-    kept: Vec<&'w BoundWrite>,
+    kept: Vec<&'w BoundWrite<'w>>,
     /// The kept writes that store a value of their own, and those that may
     /// grow the one the body found.
-    fresh: Vec<&'w BoundWrite>,
-    grown: Vec<&'w BoundWrite>,
+    fresh: Vec<&'w BoundWrite<'w>>,
+    grown: Vec<&'w BoundWrite<'w>>,
     any_reassigns: bool,
 }
 
@@ -2933,13 +2972,13 @@ enum Run {
 /// Arms of an entry, or of a run.
 enum EntryArm<'e, 'w> {
     /// Each write an arm of its own.
-    Writes(&'e [&'w BoundWrite]),
+    Writes(&'e [&'w BoundWrite<'w>]),
     Shared(Run),
 }
 
 impl<'w> EntryWrites<'w> {
-    fn of(ws: &[&'w BoundWrite], inner_part: impl Fn(&BoundWrite) -> bool, grows: impl Fn(&BoundWrite) -> bool) -> Self {
-        let mut kept: Vec<&BoundWrite> = ws.iter().copied().filter(|w| !inner_part(w)).collect();
+    fn of(ws: &[&'w BoundWrite<'w>], inner_part: impl Fn(&BoundWrite<'_>) -> bool, grows: impl Fn(&BoundWrite<'_>) -> bool) -> Self {
+        let mut kept: Vec<&BoundWrite<'_>> = ws.iter().copied().filter(|w| !inner_part(w)).collect();
         kept.sort_by_key(|w| w.at);
         let (grown, fresh) = kept.iter().copied().partition(|w| grows(w));
         EntryWrites { opened: kept.len() < ws.len(), any_reassigns: kept.iter().any(|w| w.reassigns), kept, fresh, grown }
@@ -3014,7 +3053,7 @@ pub fn confined_writes(
     scopes: &super::Nested<super::Scope>,
     symbols: &super::SymbolTable,
     bodies: &[CallableBody],
-    writes: &[BoundWrite],
+    writes: &[BoundWrite<'_>],
 ) -> HashMap<(crate::model::witnesses::WitnessAttachment, Point), Option<Point>> {
     use super::{Binding, Place};
     let body_of = bodies_by_scope(scopes, bodies);
@@ -3187,15 +3226,15 @@ impl super::FileAnalysis {
             .chain(parts.iter().cloned())
             .collect();
         let whole = self.flow_edges.len();
-        let writes: Vec<BoundWrite> = rows
+        let writes: Vec<BoundWrite<'_>> = rows
             .iter()
             .enumerate()
             .filter_map(|(i, w)| match self.variable_binding_of(&w.name, w.at, w.scope).0 {
                 Binding::Lexical(sym) => Some(match self.flow_edges.get(i) {
-                    Some(fe) => BoundWrite { sym, at: w.at, scope: w.scope, target: fe.target_token.map(|t| t.start), reassigns: fe.reassigns, value: fe.stored_value(), part: false },
+                    Some(fe) => BoundWrite { sym, at: w.at, scope: w.scope, target: fe.target_token.map(|t| t.start), reassigns: fe.reassigns, leaves: Leaves::stored(fe.stored_value()), part: false },
                     // A part write stores no whole value: past a
                     // later-running body the variable may be what it left.
-                    None => BoundWrite { sym, at: w.at, scope: w.scope, target: None, reassigns: false, value: None, part: true },
+                    None => BoundWrite { sym, at: w.at, scope: w.scope, target: None, reassigns: false, leaves: Leaves::AsItStands, part: true },
                 }),
                 _ => None,
             })
@@ -3210,11 +3249,11 @@ impl super::FileAnalysis {
         self.witnesses.confine_writes(&confined_writes(&self.scopes, self.symbols(), &view.bodies, &writes));
         let left_open = untraced.iter().filter_map(|w| match self.variable_binding_of(w.name.as_deref()?, w.lands, w.scope).0 {
             Binding::Lexical(sym) if self.symbols[sym.0 as usize].keeps_its_value() => {
-                Some(BoundWrite { sym, at: w.lands, scope: w.scope, target: None, reassigns: false, value: None, part: true })
+                Some(BoundWrite { sym, at: w.lands, scope: w.scope, target: None, reassigns: false, leaves: Leaves::AsItStands, part: true })
             }
             _ => None,
         });
-        let kept: Vec<BoundWrite> = writes.iter().copied().chain(left_open).collect();
+        let kept: Vec<BoundWrite<'_>> = writes.iter().copied().chain(left_open).collect();
         let kept = kept_joins(&self.scopes, self.symbols(), &view, &kept, handed_on);
         for w in body_joins(&self.scopes, self.symbols(), &view.bodies, self.refs().every(), &writes).into_iter().chain(kept) {
             self.witnesses.push(w);
@@ -3242,10 +3281,10 @@ impl super::FileAnalysis {
         // from.
         let mut written: HashMap<&Place, Vec<Written>> = HashMap::new();
         for ((place, _), w) in bound.iter().zip(&rows) {
-            written.entry(place).or_default().push(Written { at: w.at, tokens: w.token, opens: false, escapes: false });
+            written.entry(place).or_default().push(Written { at: w.at, tokens: w.token, closing: false, escapes: false });
         }
         for (store, _) in &stores {
-            written.entry(&store.place).or_default().push(Written { at: store.at, tokens: store.token, opens: false, escapes: false });
+            written.entry(&store.place).or_default().push(Written { at: store.at, tokens: store.token, closing: false, escapes: false });
         }
         let mentions = super::Mentions::new(self.refs().every(), self.witnesses.all().iter(), []);
         let proved = plan.proved_at(&proofs);
@@ -3960,10 +3999,11 @@ impl super::FileAnalysis {
 pub struct Written {
     pub at: Point,
     pub tokens: Span,
-    /// `tokens` is all that makes the write, and past it the place may hold
-    /// anything. Where that is a construct (an `eval` setting `$@` as it
-    /// ends), the write stands past every path out of it, for its joins too.
-    pub opens: bool,
+    /// What stands at `tokens` makes the write itself, as it ends (an `eval`
+    /// setting `$@`, an `s///` its target), not something run inside it:
+    /// where that is a construct, the write stands past every path out of
+    /// it, for its joins too.
+    pub closing: bool,
     /// It opens what the place holds and gives it no kind ([`Writes::kindless`]).
     pub escapes: bool,
 }
@@ -4047,7 +4087,7 @@ impl Written {
     /// Whether `k` ends with what makes the write: it is `k` itself, or
     /// holds `k` as its last part (an `eval`'s block).
     fn ends(&self, k: &Construct) -> bool {
-        self.opens && self.at == k.span.end && contains(self.tokens, k.span)
+        self.closing && self.at == k.span.end && contains(self.tokens, k.span)
     }
 }
 

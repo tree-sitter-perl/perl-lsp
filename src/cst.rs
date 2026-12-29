@@ -124,6 +124,24 @@ pub(crate) fn eval_replacement<'a>(node: Node<'a>, src: &[u8]) -> Option<Node<'a
     node.elements().find(|c| c.is(Kind::Replacement))
 }
 
+/// Whether `node` is an `s///` or `tr///` that may change the string it is
+/// run on. With `/r` it makes a new one, and a `tr` that maps every
+/// character to itself (`tr/a-z//`) only counts.
+pub(crate) fn edits_its_target(node: Node, src: &[u8]) -> bool {
+    if !matches!(node.kind_of(), Kind::SubstitutionRegexp | Kind::TransliterationExpression) {
+        return false;
+    }
+    let modifiers = node.field(Field::Modifiers).and_then(|m| m.text(src)).unwrap_or_default();
+    if modifiers.contains('r') {
+        return false;
+    }
+    let mapped = || {
+        let to = node.elements().find(|c| c.is(Kind::Replacement)).and_then(|r| r.text(src)).unwrap_or_default();
+        !to.is_empty() && node.field(Field::Content).and_then(|c| c.text(src)) != Some(to)
+    };
+    node.is(Kind::SubstitutionRegexp) || modifiers.contains(['d', 's']) || mapped()
+}
+
 pub(crate) fn node_to_span(node: Node) -> Span {
     Span {
         start: node.start_position(),
@@ -919,13 +937,13 @@ pub(crate) fn is_assignment_target<'t>(syn: &SyntaxForest<'t>, node: Node<'t>) -
 
 /// Whether the place `node` reads is written where it stands: stored into,
 /// edited in place (`=~ s///`), or handed out by reference.
-pub(crate) fn is_written_through<'t>(syn: &SyntaxForest<'t>, node: Node<'t>) -> bool {
+pub(crate) fn is_written_through<'t>(syn: &SyntaxForest<'t>, node: Node<'t>, src: &[u8]) -> bool {
     is_assignment_target(syn, node)
         || syn.parent(node).is_some_and(|p| {
             p.is(Kind::RefgenExpression)
                 || p.is(Kind::BinaryExpression)
                     && p.field(Field::Left) == Some(node)
-                    && p.field(Field::Right).is_some_and(|r| r.is(Kind::SubstitutionRegexp) || r.is(Kind::TransliterationExpression))
+                    && p.field(Field::Right).is_some_and(|r| edits_its_target(r, src))
         })
 }
 

@@ -2151,7 +2151,7 @@ impl<'a> Builder<'a> {
             self.add_rebind(&mut idx, site, fe.target_at, Place::variable(binding));
         }
         let named = self.name_writes.iter().map(|w| (w.site, &w.binding));
-        for (call, binding) in self.call_writes.iter().map(|(n, _, b)| (*n, b)).chain(named) {
+        for (call, binding) in self.call_writes.iter().map(|(n, _, b, _)| (*n, b)).chain(named) {
             self.add_rebind(&mut idx, call, call.end_position(), Place::variable(binding.clone()));
         }
         for (construct, start, names) in &self.topic_rebinds {
