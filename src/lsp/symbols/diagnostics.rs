@@ -132,8 +132,8 @@ pub fn collect_diagnostics(
     options: DiagnosticOptions,
 ) -> Vec<Diagnostic> {
     let _file = crate::util::timings::current_file_scope(crate::util::slow_files::Work::Checking, analysis.origin());
-    reported(analysis, module_index, super::checks::run(analysis, module_index, &options), || {
-        super::checks::run(analysis, module_index, &DiagnosticOptions::every_check())
+    reported(analysis, module_index, super::checks::run(analysis, module_index, &options), |named| {
+        super::checks::run_named(analysis, module_index, named)
     })
 }
 

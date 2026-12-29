@@ -52,8 +52,8 @@ that no ignore can name does not compile. A plugin's names are the ones its
   hint, so a perl-lsp that got smarter never fails a build.
 
 A leftover is reported only if it would be one anywhere. Before saying so the
-file is checked once more with every check on, so an ignore for a check that is
-off here stays quiet. It stays quiet too where a module the file uses was not
+check it names runs once more, on or off, so an ignore for a check that is off
+here stays quiet. No other check runs for it. It stays quiet too where a module the file uses was not
 found, since the finding may be missing for want of it.
 
 ## The quick fixes

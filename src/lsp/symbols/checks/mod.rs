@@ -112,9 +112,20 @@ impl Findings {
 /// Every check that is on, over one file, after what its plugins found while
 /// it was built.
 pub(super) fn run(analysis: &FileAnalysis, module_index: &ModuleIndex, options: &DiagnosticOptions) -> Vec<Finding> {
-    let mut found: Vec<Finding> = analysis.plugin.diagnostics.iter().map(Finding::of_plugin).collect();
+    let mut found = of_plugins(analysis);
     found.extend(run_rows(analysis, module_index, rows_for(analysis).iter().filter(|row| (row.on)(options))));
     found
+}
+
+/// What the checks `named` find, on or off, at their widest reach. No other
+/// check runs.
+pub(super) fn run_named(analysis: &FileAnalysis, module_index: &ModuleIndex, named: &[Check]) -> Vec<Finding> {
+    let widest = DiagnosticOptions::every_check();
+    run_rows(analysis, module_index, rows_for(analysis).iter().filter(|row| named.contains(&row.check) && (row.on)(&widest)))
+}
+
+fn of_plugins(analysis: &FileAnalysis) -> Vec<Finding> {
+    analysis.plugin.diagnostics.iter().map(Finding::of_plugin).collect()
 }
 
 /// What one check finds, on or off, whatever language the test wrote.

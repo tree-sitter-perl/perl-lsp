@@ -55,3 +55,18 @@ fn every_input_has_a_growth_row() {
     let without: Vec<_> = Inputs::NAMES.iter().filter(|n| !counters.contains(&format!("{n}.work").as_str())).collect();
     assert_eq!(without, [&""; 0]);
 }
+
+/// An ignore of a check that is off runs that check, to know if it is a
+/// leftover, and no other one.
+#[test]
+fn a_leftover_ignore_runs_only_the_check_it_names() {
+    timings::enable();
+    let analysis = crate::lsp::symbols::tests::diagnostics_tests::parse_analysis("my $x = 1;\nprint $x; # perl-lsp: ignore(misspelled-class)\n");
+    let found = collect_diagnostics(&analysis, &ModuleIndex::new_for_test(), DiagnosticOptions::default());
+    let said: Vec<_> = found.iter().map(|d| d.message.as_str()).collect();
+    assert_eq!(said, ["nothing to ignore here: this statement has no `misspelled-class`"]);
+    let times = |name: &str| timings::check_parts().iter().find(|p| p.name == name).map(|p| p.times);
+    assert_eq!(times("misspelled-class"), Some(1));
+    assert_eq!(times("unresolved-function"), Some(1));
+    assert_eq!(times("override-breaks-parent"), None);
+}
