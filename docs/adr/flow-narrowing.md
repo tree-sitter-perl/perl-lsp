@@ -318,6 +318,12 @@ monotone; a value past its cap must stay the top. The rule there keeps a `ref
 $x` string as it is; here it becomes the text, as `String` does, so that a
 value growing from one to the other only gains.
 
+A body of N lines `return … if $m eq 'k'` states N regions, each inside the one
+before. Each guard read `$m` under those before it and answers all it read, so a
+read takes the last one's facts alone (`Witness::restates_from`,
+`LiveWindow::is_dead`): N lines cost N. A guard that states a type of its own, or
+may answer nothing, leaves its neighbours speaking.
+
 `TODO(slot-guard-value)`: what a test says of a slot (`$h->{mode} eq 'read'`,
 and `isa` and `ref` alike) is read by a method call on the slot alone. The rule:
 the slot's `Expr`, stored or passed on, reads the guards of its place too.

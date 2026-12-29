@@ -184,6 +184,9 @@ for my $n (40, 320) {
     # What `ref` gives is another value at each test.
     emit("SaidKinds$n", "sub kinds { my (\$m) = \@_;\n" . $each->('', sub { "    return { k$_[0] => 1 } if ref \$m eq 'K$_[0]';\n" }) . "    return 0 }\n"
         . join('', map { "sub kinds_$_ { my \$r = kinds('k$_'); return \$r->{x} }\n" } 0, 20));
+    # Each line returns for a reference, so holds over all the lines after it.
+    emit("SaidRefs$n", "sub refs { my (\$m) = \@_;\n" . $each->('', sub { "    return { k$_[0] => 1 } if ref \$m;\n" }) . "    return 0 }\n"
+        . "sub refs_of { my \$r = refs({}); return \$r->{x} }\n");
 }
 
 # One list or one chain N long, of each kind a language has: which of its

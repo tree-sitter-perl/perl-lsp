@@ -743,6 +743,24 @@ impl WitnessPayload {
     }
 }
 
+impl Witness {
+    /// Where the guard this is the fact of read its subject, when it answers
+    /// all that read knew: a fact holding there from before this one says
+    /// nothing this one does not. `None` for one that states a type of its own
+    /// or may answer nothing (`Unstripped`), whose neighbours still speak, and
+    /// for a guard written after what it guards (`… if ref and $_->isa('A')`),
+    /// whose facts all hold from one place and speak side by side.
+    pub fn restates_from(&self) -> Option<Point> {
+        use ProjectionStep as P;
+        let from = match &self.payload {
+            WitnessPayload::Projected { base: WitnessAttachment::Expr(read), step: P::Compared(_) | P::Admits(_) | P::Every(_) | P::Defined(Unstripped::Itself) } => Some(read.start),
+            WitnessPayload::Edge(WitnessAttachment::Join { of, role: JoinRole::After, .. }) => Some(of.start),
+            _ => None,
+        };
+        from.filter(|&from| from < self.span.start)
+    }
+}
+
 impl WitnessPayload {
     /// Every attachment this payload reaches, mutably — edge targets, call
     /// operands, and the attachments inside a carried type. Exhaustive so a

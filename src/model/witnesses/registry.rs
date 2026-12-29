@@ -8894,7 +8894,7 @@ impl ReducerRegistry {
         let mut stood = 0;
         for (i, &w) in raw.iter().enumerate() {
             hold_since(q, &mut out, &mut stood, i.checked_sub(1).and_then(|i| under.get(i)), i);
-            if window.edge_is_dead(&raw, w) {
+            if window.is_dead(&raw, w) {
                 continue;
             }
             let on = under.get(i).cloned().unwrap_or_default();

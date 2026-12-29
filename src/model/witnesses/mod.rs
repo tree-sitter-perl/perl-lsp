@@ -300,6 +300,12 @@ fn runs_after_its_test(w: &Witness) -> bool {
     matches!(&w.payload, WitnessPayload::Edge(WitnessAttachment::Join { role: types::JoinRole::Tested, .. })) && w.span.start != w.span.end
 }
 
+/// The members of `list`, one ordered by start, that start at `site`.
+fn starting<'a>(ws: &'a [Witness], list: &'a [usize], site: Point) -> impl Iterator<Item = usize> + 'a {
+    let from = list.partition_point(|&i| ws[i].span.start < site);
+    list[from..].iter().copied().take_while(move |&i| ws[i].span.start == site)
+}
+
 const SPAN_ORDER_MIN: usize = 16;
 
 /// One kind of use on a place: its regions by start, and the furthest any
@@ -369,6 +375,13 @@ struct SpanOrder {
     /// The arms spelled before the test that runs them, by the same order
     /// (`WitnessBag::part_writes`).
     tested: Reaching,
+    /// The guards' proofs, by the same order. A guard that answers all it read
+    /// of its subject speaks for those holding where it read, so a read takes
+    /// the latest and leaves the ones behind it (`LiveWindow::is_dead`).
+    proofs: Reaching,
+    /// The windowed witnesses that share their region with a proof, by the
+    /// same order: they are not in `windowed`.
+    guarded: Vec<usize>,
     /// The part writes of a part-write bucket, by what they touch.
     parts: part_window::PartOrder,
     /// The joins landing on a place, made when a read of one part asks.
@@ -449,7 +462,9 @@ impl SpanOrder {
             self.tested.members.push(idx);
         }
         self.parts.file(w, |list| list.push(idx));
-        if w.payload.is_windowed() {
+        if matches!(w.payload, WitnessPayload::Proof) {
+            self.proofs.members.push(idx);
+        } else if w.payload.is_windowed() {
             self.windowed.push(idx);
         } else {
             self.kept.push(idx);
@@ -480,12 +495,28 @@ impl SpanOrder {
             settle(v);
         }
         self.parts.file(&ws[idx], settle);
-        for held in [&mut self.resets, &mut self.tested] {
+        for held in [&mut self.resets, &mut self.tested, &mut self.proofs] {
             if held.members.last() == Some(&idx) {
                 settle(&mut held.members);
                 let k = held.members.iter().rposition(|&i| i == idx).expect("`note` filed it");
                 held.relink_from(ws, k);
             }
+        }
+        self.pair_with_proof(ws, ws[idx].span);
+    }
+
+    /// Hold the windowed witnesses over `region` as a guard's, where a proof
+    /// holds over it too.
+    fn pair_with_proof(&mut self, ws: &[Witness], region: Span) {
+        if !starting(ws, &self.proofs.members, region.start).any(|i| ws[i].span == region) {
+            return;
+        }
+        let from = self.windowed.partition_point(|&i| ws[i].span.start < region.start);
+        let to = self.windowed.partition_point(|&i| ws[i].span.start <= region.start);
+        let guarded = |i: &mut usize| ws[*i].span == region && !matches!(ws[*i].payload, WitnessPayload::Reset | WitnessPayload::Unbind);
+        for i in self.windowed.extract_if(from..to, guarded) {
+            let at = self.guarded.partition_point(|&g| (ws[g].span.start, g) < (region.start, i));
+            self.guarded.insert(at, i);
         }
     }
 
@@ -501,10 +532,13 @@ impl SpanOrder {
         for v in order.parts.lists_mut() {
             v.sort_by_key(|&i| (ws[i].span.start, i));
         }
-        for held in [&mut order.resets, &mut order.tested] {
+        for held in [&mut order.resets, &mut order.tested, &mut order.proofs] {
             held.members.sort_by_key(|&i| (ws[i].span.start, i));
             held.relink_from(ws, 0);
         }
+        let proven: HashSet<Span> = order.proofs.members.iter().map(|&i| ws[i].span).collect();
+        let marker = |i: usize| matches!(ws[i].payload, WitnessPayload::Reset | WitnessPayload::Unbind);
+        (order.guarded, order.windowed) = std::mem::take(&mut order.windowed).into_iter().partition(|&i| proven.contains(&ws[i].span) && !marker(i));
         order
     }
 
@@ -547,6 +581,18 @@ impl SpanOrder {
         let floor = self.floor(ws, read);
         let mut picked: Vec<usize> = Self::made(ws, &self.windowed, floor.map(|f| f.latest), read).collect();
         picked.extend(floor.map(|f| f.before));
+        // The guards holding at the read, the last first, back to the one
+        // another read its subject under.
+        let mut restated: Option<Point> = None;
+        let mut proof = self.proofs.latest_reaching(ws, read);
+        while let Some(site) = proof.map(|i| ws[i].span.start).filter(|&site| restated.is_none_or(|from| from < site)) {
+            picked.extend(starting(ws, &self.proofs.members, site));
+            for i in starting(ws, &self.guarded, site).filter(|&i| reaches(&ws[i], read.at)) {
+                restated = restated.max(ws[i].restates_from());
+                picked.extend(floor.is_none_or(|f| f.latest <= site).then_some(i));
+            }
+            proof = self.proofs.latest_reaching_before(ws, site, read);
+        }
         picked.extend(self.kept.iter().copied().filter(|&i| !read.skips_site(ws[i].span.start)));
         picked.retain(|&i| reaches(&ws[i], read.at));
         // The full read may hold a sole witness, which only the caller can
@@ -561,8 +607,8 @@ impl SpanOrder {
 
     fn heap_bytes(&self) -> usize {
         let made = self.landed.get().map_or(0, part_window::Landed::heap_bytes) + self.later_bodies.get().map_or(0, later_bodies::LaterBodies::heap_bytes);
-        let chained: usize = [&self.resets, &self.tested].iter().map(|r| r.members.capacity() + r.up.capacity()).sum();
-        (self.by_start.capacity() + self.markers.capacity() + self.ending.values().map(Vec::capacity).sum::<usize>() + self.windowed.capacity() + self.kept.capacity() + chained) * std::mem::size_of::<usize>() + self.parts.heap_bytes() + made
+        let chained: usize = [&self.resets, &self.tested, &self.proofs].iter().map(|r| r.members.capacity() + r.up.capacity()).sum();
+        (self.by_start.capacity() + self.markers.capacity() + self.ending.values().map(Vec::capacity).sum::<usize>() + self.windowed.capacity() + self.guarded.capacity() + self.kept.capacity() + chained) * std::mem::size_of::<usize>() + self.parts.heap_bytes() + made
     }
 }
 
@@ -1279,7 +1325,8 @@ impl WitnessBag {
     /// once an earlier write already answers "was anything bound before",
     /// and one after `point` is not there yet. Every other payload is kept
     /// wherever it sits. It answers only where the full read it stands for
-    /// can't hold a sole witness.
+    /// can't hold a sole witness. Of the guards whose regions hold there it
+    /// leaves those a later one speaks for (`LiveWindow::is_dead`).
     pub(crate) fn live_at(&self, att: &WitnessAttachment, read: ReadPoint) -> Option<Vec<&Witness>> {
         self.temporal_order(att)?.live_at(&self.witnesses, read)
     }
@@ -1306,7 +1353,8 @@ impl WitnessBag {
         };
         let start = |i: usize| ws[i].span.start;
         let mut kept: Vec<usize> = SpanOrder::made(ws, &order.windowed, Some(f.latest), f.read).collect();
-        kept.extend(order.kept.iter().copied());
+        kept.extend(SpanOrder::made(ws, &order.guarded, Some(f.latest), f.read));
+        kept.extend(order.kept.iter().chain(&order.proofs.members).copied());
         let closed = f.latest <= f.read.at;
         kept.extend(closed.then(|| order.ending.range(f.latest..=f.read.at)).into_iter().flatten().filter_map(|(_, ends)| {
             ends.iter().copied().take_while(|&i| start(i) < f.latest).find(|&i| !f.read.skips_site(start(i)))

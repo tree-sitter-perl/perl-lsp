@@ -1315,7 +1315,7 @@ impl ClassIdentity {
 
 /// Which of a variable's witnesses are live at a query point: none past the
 /// point, none behind the latest write at or before it. The fold owns this
-/// rule; the registry's chase asks it (`edge_is_dead`) so it never chases an
+/// rule; the registry's chase asks it (`is_dead`) so it never chases an
 /// edge the fold would discard — a write chain (`$x = $x->next` × N) would
 /// otherwise re-chase every earlier write from every point.
 ///
@@ -1326,6 +1326,9 @@ impl ClassIdentity {
 pub(crate) struct LiveWindow {
     point: Option<ReadPoint>,
     reset_at: Option<Point>,
+    /// The guards' regions a later guard read its subject in
+    /// ([`Self::is_dead`]).
+    outdone: Vec<crate::model::file_analysis::Span>,
 }
 
 impl LiveWindow {
@@ -1340,7 +1343,14 @@ impl LiveWindow {
             .filter(|w| matches!(w.payload, WitnessPayload::Reset))
             .map(|w| w.span.start)
             .max();
-        LiveWindow { point, reset_at }
+        let holds = |w: &&&Witness| point.is_some_and(|p| p.reaches(w.span.start) && super::reaches(w, p.at));
+        let mut outdone: Vec<_> = ws.iter().filter(|w| matches!(w.payload, WitnessPayload::Proof)).filter(holds).map(|w| w.span).collect();
+        let restated = (outdone.len() > 1).then(|| {
+            let proven: std::collections::HashSet<_> = outdone.iter().copied().collect();
+            ws.iter().filter(|w| proven.contains(&w.span)).filter_map(|w| w.restates_from()).max()
+        });
+        outdone.retain(|s| restated.flatten().is_some_and(|from| s.start <= from));
+        LiveWindow { point, reset_at, outdone }
     }
 
     fn in_window(&self, w: &Witness) -> bool {
@@ -1351,12 +1361,18 @@ impl LiveWindow {
         self.in_window(w) && self.reset_at.is_none_or(|r| w.span.start >= r)
     }
 
-    /// An `Edge` the fold will discard, so the chase may skip it. Only
-    /// edges: the fold's "bound before" still reads the other witnesses.
+    /// A witness the fold will discard, so the chase may skip it: what a
+    /// guard proves over a region another guard read the subject in, and
+    /// answers all it read (`Witness::restates_from`); or a dead
+    /// `Edge`. Only edges: the fold's "bound before" still reads the other
+    /// witnesses.
     /// A reset only retires edges when an earlier marker already answers
     /// "was anything bound before it" — a first write resets nothing, and
     /// deciding that would need the very edges being skipped.
-    pub(crate) fn edge_is_dead(&self, ws: &[&Witness], w: &Witness) -> bool {
+    pub(crate) fn is_dead(&self, ws: &[&Witness], w: &Witness) -> bool {
+        if self.outdone.contains(&w.span) {
+            return true;
+        }
         if !matches!(w.payload, WitnessPayload::Edge(_)) {
             return false;
         }

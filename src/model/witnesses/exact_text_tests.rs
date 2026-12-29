@@ -280,6 +280,16 @@ my $unlike = same(undef);
     );
 }
 
+/// Two tests written after what they guard hold over the same words: the class
+/// one names stands beside what the other left.
+#[test]
+fn tests_after_what_they_guard_both_hold_there() {
+    holds(
+        "sub f { my ($v) = @_; my $x = $v ? A->new : B->new; my $y = 0; $y = $x if ref $x and $x->isa('A'); return $y }\nmy $got = f($ENV{A});\n",
+        &[("$got", "Numeric|A")],
+    );
+}
+
 /// `$r eq 'HASH'` says what `$r` is, and still speaks for the `$x` whose
 /// `ref` it holds.
 #[test]
