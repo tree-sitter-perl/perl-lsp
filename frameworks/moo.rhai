@@ -288,10 +288,10 @@ fn triggers() {
     out
 }
 
-// The makers that import `around`, and the module that is nothing but the
-// modifiers.
+// Every module a plugin says gives a package Moo's or Moose's words, and the
+// one that is nothing but the modifiers.
 fn modifier_triggers() {
-    triggers() + [ #{ UsesModule: "Class::Method::Modifiers" } ]
+    [ #{ Flavor: "Moo" }, #{ Flavor: "Moose" }, #{ UsesModule: "Class::Method::Modifiers" } ]
 }
 
 // Keywords whose value names a method to synthesize. Any OTHER option keyword

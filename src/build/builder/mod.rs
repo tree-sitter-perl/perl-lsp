@@ -961,6 +961,16 @@ impl FrameworkMode {
         }
     }
 
+    /// The mode as the finished analysis carries it.
+    fn fact(self) -> crate::model::witnesses::FrameworkFact {
+        use crate::model::witnesses::FrameworkFact;
+        match self {
+            Self::Moo => FrameworkFact::Moo,
+            Self::Moose => FrameworkFact::Moose,
+            Self::MojoBase => FrameworkFact::MojoBase,
+        }
+    }
+
     /// Does an unrecognised `isa` STRING name a class in this flavor?
     ///
     /// Moose's type registry accepts a class name where a type is expected,

@@ -798,14 +798,7 @@ fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) 
     b.package_framework = b
         .framework_modes
         .iter()
-        .map(|(pkg, mode)| {
-            let ff = match mode {
-                FrameworkMode::Moo => crate::model::witnesses::FrameworkFact::Moo,
-                FrameworkMode::Moose => crate::model::witnesses::FrameworkFact::Moose,
-                FrameworkMode::MojoBase => crate::model::witnesses::FrameworkFact::MojoBase,
-            };
-            (pkg.clone(), ff)
-        })
+        .map(|(pkg, mode)| (pkg.clone(), mode.fact()))
         .collect();
 
     // Plugin `overrides()` manifests run first. They pin return

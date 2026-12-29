@@ -363,7 +363,13 @@ pub enum Trigger {
 UsesModule(String),
 ClassIsa(String),
 ClassUnder(String),
+Flavor(Flavor),
 Always,
+}
+
+pub enum Flavor {
+Moo,
+Moose,
 }
 
 pub struct FrameworkModeMaker {

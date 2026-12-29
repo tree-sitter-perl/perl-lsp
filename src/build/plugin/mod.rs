@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::cst::KnownText;
 use crate::model::conventions::PERL_LANGUAGE;
-use crate::model::witnesses::StatedType;
+use crate::model::witnesses::{FrameworkFact, StatedType};
 use crate::model::file_analysis::{
     AccessKind, ConfigSlot, HandlerDisplay, HandlerOwner, HashKeyOwner, Home, LintSeverity, ParamInfo, ParamPass, Rail,
     SlotPlace, Span, SymKind, SymbolDetail,
@@ -1144,8 +1144,18 @@ pub enum Trigger {
     /// namespace (`DBIx::Class::Core` under `DBIx::Class`): a framework's
     /// shipped bases count where the framework itself is not installed.
     ClassUnder(String),
+    /// Fire when a module the current package uses gives it this flavor
+    /// (`framework_mode_makers()`), whichever plugin declared the module.
+    Flavor(Flavor),
     /// Unconditional — useful for plugins that do their own checks in hooks.
     Always,
+}
+
+/// A flavor a `framework_mode_makers()` entry names.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Flavor {
+    Moo,
+    Moose,
 }
 
 impl Trigger {
@@ -1156,7 +1166,7 @@ impl Trigger {
         match self {
             Trigger::ClassIsa(class) => Some(AncestorTest::Is(class.clone())),
             Trigger::ClassUnder(namespace) => Some(AncestorTest::Under(namespace.clone())),
-            Trigger::UsesModule(_) | Trigger::Always => None,
+            Trigger::UsesModule(_) | Trigger::Flavor(_) | Trigger::Always => None,
         }
     }
 }
@@ -2411,10 +2421,12 @@ impl PluginRegistry {
     ) -> impl Iterator<Item = &'a dyn FrameworkPlugin> + 'a {
         let uses = query.package_uses.to_vec();
         let parents = query.package_parents.to_vec();
+        let framework = query.framework;
         self.plugins.iter().filter_map(move |p| {
             let q = TriggerQuery {
                 package_uses: &uses,
                 package_parents: &parents,
+                framework,
             };
             if trigger_fires(p.triggers(), &q) {
                 Some(p.as_ref())
@@ -2432,6 +2444,11 @@ pub fn trigger_fires(triggers: &[Trigger], q: &TriggerQuery<'_>) -> bool {
     triggers.iter().any(|t| match t {
         Trigger::Always => true,
         Trigger::UsesModule(m) => q.package_uses.iter().any(|u| u == m),
+        Trigger::Flavor(flavor) => match q.framework {
+            Some(FrameworkFact::Moo) => *flavor == Flavor::Moo,
+            Some(FrameworkFact::Moose) => *flavor == Flavor::Moose,
+            Some(_) | None => false,
+        },
         Trigger::ClassIsa(_) | Trigger::ClassUnder(_) => {
             t.ancestor_test().is_some_and(|test| q.package_parents.iter().any(|parent| test.holds(parent)))
         }
@@ -2442,6 +2459,8 @@ pub fn trigger_fires(triggers: &[Trigger], q: &TriggerQuery<'_>) -> bool {
 pub struct TriggerQuery<'a> {
     pub package_uses: &'a [String],
     pub package_parents: &'a [String],
+    /// What the modules the package uses make of it.
+    pub framework: Option<FrameworkFact>,
 }
 
 #[cfg(test)]
@@ -2532,13 +2551,13 @@ mod tests {
 
         let m = reg.applicable(&TriggerQuery {
             package_uses: &uses_mojo,
-            package_parents: &parents,
+            package_parents: &parents, framework: None,
         }).count();
         assert_eq!(m, 1);
 
         let m = reg.applicable(&TriggerQuery {
             package_uses: &uses_none,
-            package_parents: &parents,
+            package_parents: &parents, framework: None,
         }).count();
         assert_eq!(m, 0);
     }
@@ -2558,19 +2577,19 @@ mod tests {
 
         let m = reg.applicable(&TriggerQuery {
             package_uses: &uses,
-            package_parents: &parents,
+            package_parents: &parents, framework: None,
         }).count();
         assert_eq!(m, 1, "DBIx::Class::Core should match prefix DBIx::Class");
 
         assert!(!trigger_fires(
             &[Trigger::ClassIsa("DBIx::Class".into())],
-            &TriggerQuery { package_uses: &uses, package_parents: &parents },
+            &TriggerQuery { package_uses: &uses, package_parents: &parents, framework: None },
         ));
 
         let other = vec!["DBIx::Classy".to_string()];
         let m = reg.applicable(&TriggerQuery {
             package_uses: &uses,
-            package_parents: &other,
+            package_parents: &other, framework: None,
         }).count();
         assert_eq!(m, 0);
     }
@@ -2633,7 +2652,7 @@ mod tests {
         let uses: Vec<String> = vec![];
         let parents: Vec<String> = vec![];
         let ids: Vec<&str> = reg.applicable(&TriggerQuery {
-            package_uses: &uses, package_parents: &parents,
+            package_uses: &uses, package_parents: &parents, framework: None,
         }).map(|p| p.id()).collect();
         assert_eq!(ids, vec!["first", "second"],
             "applicable() preserves registration order — symbols.rs relies on \
@@ -2713,7 +2732,7 @@ mod tests {
         let qctx = empty_qctx();
         let mut answers = Vec::new();
         for p in reg.applicable(&TriggerQuery {
-            package_uses: &uses, package_parents: &parents,
+            package_uses: &uses, package_parents: &parents, framework: None,
         }) {
             if let Some(a) = p.on_signature_help(&qctx) {
                 answers.push((p.id().to_string(), a));
