@@ -30,6 +30,7 @@ pub struct SurfaceFeed<'a> {
     pub export_tags: &'a HashMap<String, Vec<String>>,
     pub reexport_modules: &'a [String],
     pub rails: &'a [Rail],
+    pub sub_needs: &'a [SubNeeds],
     pub macro_defs: &'a [MacroDef],
     pub include_directives: &'a [IncludeDirective],
     /// Derived-query handle — see the struct doc for its narrow license.
@@ -66,6 +67,7 @@ impl FileAnalysis {
             computed_subs,
             unread_exports,
             reexport_modules,
+            sub_needs,
 
             // The pack and plugin lanes, destructured exhaustively for the
             // same reason the outer struct is: a new pack/plugin fact is a
@@ -158,6 +160,7 @@ impl FileAnalysis {
             export_lookup: _export_lookup,
         } = self;
         SurfaceFeed {
+            sub_needs,
             symbols,
             packages,
             imports,

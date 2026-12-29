@@ -50,6 +50,7 @@ pub use crate::build::plugin::plugin_registry;
 /// A child module so its `impl Builder` methods keep private-field access
 /// while the code lives in its own file (rule #1: still driven by `build()`).
 mod narrowing;
+mod sub_needs;
 pub(crate) mod control;
 mod joins;
 mod aliases;
@@ -903,6 +904,11 @@ struct Builder<'a> {
     /// diagnostics (D3/D4). Recorded alongside narrowing emission; moved into
     /// `FileAnalysis.guard_sites`.
     guard_sites: Vec<crate::model::file_analysis::GuardSite>,
+
+    /// Every use of a value as a reference, for `mint_sub_needs` to keep the
+    /// ones that are of an argument.
+    reference_uses: Vec<sub_needs::ReferenceUse<'a>>,
+    sub_needs: Vec<crate::model::file_analysis::SubNeeds>,
 
     /// `$x->[i]` / `$x->()` arrow-deref receivers — the forms with no typed
     /// ref. Moved into `FileAnalysis.arrow_deref_sites` for the deref

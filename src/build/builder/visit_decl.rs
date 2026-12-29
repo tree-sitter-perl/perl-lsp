@@ -1232,7 +1232,7 @@ impl<'a> Builder<'a> {
     /// `$_[N]` by name, a bare `shift` / `pop` (which default to it), and
     /// `&f;` / `goto &f` (which pass it on). Perl has no other way to. A
     /// callable written in `node` has an argument array of its own.
-    fn touches_args(&self, node: Node<'a>) -> bool {
+    pub(super) fn touches_args(&self, node: Node<'a>) -> bool {
         let mut stack = vec![node];
         while let Some(n) = stack.pop() {
             let hit = match n.kind_of() {

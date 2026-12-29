@@ -86,6 +86,8 @@ mod laid;
 pub use laid::Laid;
 mod queries;
 pub use queries::{hint_in, vivify_dies_in};
+mod sub_needs;
+pub use sub_needs::*;
 mod child_contracts;
 pub use child_contracts::*;
 mod enrichment;
@@ -301,6 +303,11 @@ pub struct FileAnalysis {
     /// other field.
     #[serde(default)]
     pub guard_sites: Vec<GuardSite>,
+    /// What each sub's body needs of its arguments, in source order
+    /// (`docs/adr/argument-needs.md`). Never stripped: a call in another file
+    /// is checked against it.
+    #[serde(default)]
+    pub sub_needs: Vec<SubNeeds>,
 
     /// Arrow-deref receivers for `$x->[i]` / `$x->()` — the forms with no
     /// typed ref. `deref_receiver_sites` merges these with the method-call /
@@ -695,6 +702,7 @@ pub struct FileAnalysisParts {
     pub witnesses: crate::model::witnesses::WitnessBag,
     pub provisional_dispatches: Vec<ProvisionalDispatch>,
     pub guard_sites: Vec<GuardSite>,
+    pub sub_needs: Vec<SubNeeds>,
     pub arrow_deref_sites: Vec<ArrowDerefSite>,
     pub attr_projections: AttrProjections,
     pub reassigned_vars: HashSet<SymbolId>,
