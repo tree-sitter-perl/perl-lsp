@@ -1478,7 +1478,7 @@ fn close_reconciles_the_disk_record() {
     );
 
     // Close: reconcile against the registered disk copy.
-    let sd = idx.mark_doc_closed(&path).expect("indexed copy exists");
+    let sd = idx.mark_doc_closed(&path).reconcile(&idx).expect("indexed copy exists");
     assert_eq!(
         sd.verdict,
         SurfaceVerdict::Changed,
@@ -1503,12 +1503,32 @@ fn a_buffer_surface_that_lands_after_the_close_is_dropped() {
     let disk = || build_fa("package Late;\nsub base { 1 }\n1;\n");
     idx.mark_doc_open(&path);
     let _ = idx.register_workspace_resident(path.clone(), Arc::new(disk()));
-    idx.mark_doc_closed(&path);
+    idx.mark_doc_closed(&path).reconcile(&idx);
 
     let buffer = build_fa("package Late;\nsub base { 1 }\nsub unsaved { 2 }\n1;\n");
     let late = idx.record_and_dirty(&path, &buffer, SurfaceWrite::OpenDoc);
     assert_eq!((late.verdict, late.dirty.is_empty()), (SurfaceVerdict::Unchanged, true));
     assert_eq!(idx.record_and_dirty(&path, &disk(), SurfaceWrite::Background).verdict, SurfaceVerdict::Unchanged);
+}
+
+/// The disk copy is read after the close, off the message loop, so the file
+/// can be open again by then. The buffer keeps its record.
+#[test]
+fn a_reopened_file_keeps_its_record_through_the_close_before_it() {
+    use crate::index::module_index::SurfaceWrite;
+    use crate::model::surface::SurfaceVerdict;
+    let idx = ModuleIndex::new_for_test();
+    let path = PathBuf::from("/fake/prov/Again.pm");
+    let buffer = || build_fa("package Again;\nsub base { 1 }\nsub unsaved { 2 }\n1;\n");
+    idx.mark_doc_open(&path);
+    let _ = idx.register_workspace_resident(path.clone(), Arc::new(build_fa("package Again;\nsub base { 1 }\n1;\n")));
+
+    let closed = idx.mark_doc_closed(&path);
+    idx.mark_doc_open(&path);
+    let _ = idx.record_and_dirty(&path, &buffer(), SurfaceWrite::OpenDoc);
+    closed.reconcile(&idx);
+
+    assert_eq!(idx.record_and_dirty(&path, &buffer(), SurfaceWrite::OpenDoc).verdict, SurfaceVerdict::Unchanged);
 }
 
 /// D2 drift pin: a plugin-carrying module resolved VIA THE RESOLVER THREAD
@@ -3184,7 +3204,7 @@ fn a_landed_dependency_records_the_surface_its_row_describes() {
     cold.mark_doc_open(path.as_path());
     cold.record_and_dirty_value(path.as_path(), Surface::default(), || None, SurfaceWrite::OpenDoc);
     assert_ne!(recorded(&cold), Some(fp), "the open buffer owns the record");
-    assert!(cold.mark_doc_closed(path.as_path()).is_some(), "closing reconciles a dependency too");
+    assert!(cold.mark_doc_closed(path.as_path()).reconcile(&cold).is_some(), "closing reconciles a dependency too");
     assert_eq!(recorded(&cold), Some(fp), "and hands the record back to the disk state");
 
     cold.core.retire_dependency(&path);
