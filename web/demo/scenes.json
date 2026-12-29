@@ -2,6 +2,8 @@
   "initializationOptions": { "diagnostics": { "optionalDeref": true, "redundantGuard": true, "derefShape": true, "unresolvedMethodCrossFile": true } },
   "groups": [
     { "group": "Types, with no annotations", "scenes": [
+      {"id":"follow-the-value","since":"PARAM-FIX","title":"The type follows the value","note":"@things could be anything. The `die if grep` line proves every one is a Cart, and that holds through map, into a Box and back out of open().","file":"boxes.pl","on":"$thing = ","action":"hover","expect":{"text":"type: Cart"}},
+      {"id":"queue-of-boxes","since":"PARAM-FIX","title":"Two boxes, two types","note":"The first box off the queue held a Cart. The second held a User, and that is what open() gives back.","file":"boxes.pl","on":"$second = ","action":"hover","expect":{"text":"type: User"}},
       {"id":"infer","since":"v0.2.0","title":"A constructor call","note":"$cart is a Shop::Cart.","file":"app.pl","on":"$cart = ","action":"hover","expect":{"text":"type: Shop::Cart"}},
       {"id":"chain","since":"v0.3.0","title":"A chain keeps its type","note":"add() returns the cart, so apply() is still a Shop::Cart method.","file":"app.pl","on":"->apply(","offset":2,"action":"hover","expect":{"text":"returns: Shop::Cart"}},
       {"id":"maybe","since":"v0.8.0","title":"A value that may be undef","note":"parse() can return nothing: $parsed is Maybe<Shop::Item>, and calling a method on it is flagged.","file":"app.pl","on":"$parsed->name","action":"hover","expect":{"text":"may be undef"}},
