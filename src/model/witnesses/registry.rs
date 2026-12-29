@@ -1745,11 +1745,19 @@ fn asked_under(q: &ReducerQuery) -> Option<usize> {
 }
 
 /// Run `f` on the open memo, first emptying it if `stamp` names generations
-/// it does not hold: they never repeat, so every entry it has is dead.
+/// it does not hold: they never repeat, so every entry it has is dead. An
+/// epoch only grows, so a walk the index moved under holds a stamp older than
+/// the memo's: nothing there is its own (`None`), and what the memo holds is
+/// newer than the walk, not dead.
 fn with_current_memo<T>(stamp: &FoldMemoStamp, f: impl FnOnce(&mut FoldMemo) -> T) -> Option<T> {
     FOLD_MEMO.with(|m| {
         let mut m = m.borrow_mut();
         let memo = m.as_mut()?;
+        let same_bag = stamp.bag.is_none_or(|b| memo.bag == Some(b));
+        if same_bag && stamp.epoch.is_some_and(|e| e < memo.epoch) {
+            crate::util::ghost_stats::count("fold_memo.stale_asker");
+            return None;
+        }
         if !stamp.matches(memo) {
             memo.clear();
             if stamp.bag.is_some() {
@@ -5367,7 +5375,10 @@ impl ReducerRegistry {
     /// answer, cut or whole. `None` when the answer names something the
     /// lane's scope minted (a pass, an aux unknown, a lazy right side),
     /// which does not outlive it: the asker keeps its own walk.
-    fn answer_on_own_lane(&self, bag: &WitnessBag, q: &ReducerQuery, stamp: &FoldMemoStamp, key: u64) -> Option<(std::sync::Arc<ReducedValue>, std::sync::Arc<ChaseTrace>)> {
+    fn answer_on_own_lane(&self, bag: &WitnessBag, q: &ReducerQuery, key: u64) -> Option<(std::sync::Arc<ReducedValue>, std::sync::Arc<ChaseTrace>)> {
+        // As the index is now: it may have moved since the asker's walk began,
+        // and the lane's answer is one of the epoch it is asked in.
+        let stamp = fold_memo_stamp(bag, q)?;
         let walk = || {
             let mut own = QueryState::for_query(q);
             own.meter_root = true;
@@ -5378,7 +5389,7 @@ impl ReducerRegistry {
             ReducedValue::Type(t) => !t.names_a_pass() && !t.holds_lazy() && super::solver::engine::aux_reached(t).is_empty(),
             ReducedValue::Effects(_) | ReducedValue::None => true,
         };
-        let ((v, effect), _) = on_own_lane(stamp, key, walk, stands)?;
+        let ((v, effect), _) = on_own_lane(&stamp, key, walk, stands)?;
         Some((v, std::sync::Arc::new(effect)))
     }
 
@@ -5730,7 +5741,7 @@ impl ReducerRegistry {
         let cut_here = crate::util::query_budget::cuts() != cuts_before;
         let mut re_asked = false;
         let (result, effect) = match fold_key.as_ref() {
-            Some(pending) if cut_here && !lane_owner => match self.answer_on_own_lane(bag, q, &pending.stamp, cost_key(&("own_lane", &memo_key))) {
+            Some(_) if cut_here && !lane_owner => match self.answer_on_own_lane(bag, q, cost_key(&("own_lane", &memo_key))) {
                 Some((fresh, fresh_effect)) => {
                     state.replay(Some(q), &fresh_effect);
                     re_asked = true;

@@ -110,3 +110,17 @@ fn a_recording_run_fills_no_system_it_cannot_solve() {
     let six = work(6);
     assert!((1..2_000).contains(&six), "{six} for six methods");
 }
+
+/// A walk the index moved under still holds the epoch it began in. What the
+/// memo has learned since is of the newer epoch, and stays.
+#[test]
+fn a_walk_begun_before_the_index_moved_empties_no_memo() {
+    let bag = WitnessBag::default();
+    let _scope = FoldMemoScope::enter();
+    let stamp = |epoch| FoldMemoStamp { bag: Some(bag.id()), epoch: Some(epoch) };
+    with_current_memo(&stamp(2), |memo| memo.lanes_refused.insert(7));
+    assert_eq!(with_current_memo(&stamp(1), |_| ()), None);
+    assert_eq!(with_current_memo(&stamp(2), |memo| memo.lanes_refused.contains(&7)), Some(true));
+    // The index moving on does empty it.
+    assert_eq!(with_current_memo(&stamp(3), |memo| memo.lanes_refused.contains(&7)), Some(false));
+}
