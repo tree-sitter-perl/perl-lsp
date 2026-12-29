@@ -2801,10 +2801,10 @@ impl Receiver {
 impl Ord for Receiver {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         // A class name and a spelling never coincide (a spelling is a JSON
-        // object), so the text and a class's exactness are a total order.
+        // object), so the text and a class's marks are a total order.
         let kind = |r: &Receiver| match r {
-            Receiver::Class(c) => c.exact as u8,
-            Receiver::Whole(_) => 2,
+            Receiver::Class(c) => c.exact as u8 + 2 * c.supposed as u8,
+            Receiver::Whole(_) => 4,
         };
         self.text().cmp(other.text()).then_with(|| kind(self).cmp(&kind(other)))
     }

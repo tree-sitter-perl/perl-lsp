@@ -1388,6 +1388,8 @@ pub enum Holds {
     Length(crate::model::file_analysis::Lengths),
     /// Read as a string, it may be a text these let through.
     Text(crate::model::file_analysis::Texts),
+    /// Some of it nothing types: it may be anything beside what is known.
+    Untyped,
 }
 
 impl Holds {
@@ -1397,6 +1399,7 @@ impl Holds {
             Holds::Object(class) => Guard::Object(class.clone()),
             Holds::Length(lengths) => Guard::Length(*lengths),
             Holds::Text(texts) => Guard::Text(texts.clone()),
+            Holds::Untyped => Guard::Open,
         }
     }
 
@@ -1406,6 +1409,7 @@ impl Holds {
             Holds::Object(class) => t.class_names().any(|c| c == class),
             Holds::Length(lengths) => t.may_have_length(*lengths),
             Holds::Text(texts) => t.may_be_text(texts),
+            Holds::Untyped => t.is_open() || !t.is_known(),
         }
     }
 }

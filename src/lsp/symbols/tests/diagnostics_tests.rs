@@ -143,6 +143,24 @@ fn unresolved_dispatch_silent_on_does_not_apply() {
     );
 }
 
+/// A class put in for the unknown part of a constructor's answer is never
+/// warned about, and one that has the method speaks for the rest.
+#[test]
+fn a_constructor_known_in_part_raises_no_guess() {
+    let source = "package Kid1;\nsub new { my $class = shift; return Thing::Unseen::build($class) }\nsub title { return [1] }\n\
+        package Kid2;\nsub new { my $class = shift; return Meta2->new->mk($class) }\nsub title { return [1] }\n\
+        package Meta2;\nsub new { my $c = shift; return bless {}, $c }\nsub mk { my ($s, $k) = @_; return $s->{x} if $s->{y}; return Meta2->new }\nsub describe { return 'd' }\n\
+        package main;\nmy $one = Kid1->new;\n$one->describe;\nmy $two = Kid2->new;\n$two->title;\n$two->describe;\n$two->nowhere;\n";
+    let analysis = parse_analysis(source);
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    let lacking: Vec<String> = collect_diagnostics(&analysis, &idx, DiagnosticOptions::default())
+        .into_iter()
+        .filter(|d| d.code == Some(NumberOrString::String("unresolved-method".into())))
+        .map(|d| d.message)
+        .collect();
+    assert_eq!(lacking, ["'nowhere' is not defined in Meta2, which $two may be"]);
+}
+
 #[test]
 fn test_diagnostics_skips_local_sub() {
     let source = "sub helper { 1 }\nhelper();\n";

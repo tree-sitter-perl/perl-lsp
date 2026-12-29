@@ -188,7 +188,7 @@ impl Shapes {
             match &w.payload {
                 WitnessPayload::Tested(c) => lengths.extend(c.tests.iter().filter_map(|(_, holds)| match holds {
                     Holds::Length(lengths) => Some(lengths.bound()),
-                    Holds::Text(_) | Holds::Object(_) => None,
+                    Holds::Text(_) | Holds::Object(_) | Holds::Untyped => None,
                 })),
                 WitnessPayload::Projected { step, .. } => match step {
                     ProjectionStep::Tail(n) => {

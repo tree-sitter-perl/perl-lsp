@@ -5006,7 +5006,7 @@ fn self_receiver(recv: Option<InferredType>, ctx: Option<&BagContext>) -> Option
     match recv.map(InferredType::into_bare) {
         Some(InferredType::ClassName(of)) if of.exact && ctx.is_some_and(|c| c.index.holds_exits() || has_children(c, &of.class)) => {
             count("recv_class.exactly");
-            Some(InferredType::ClassName(of))
+            Some(InferredType::ClassName(ObjectOf { supposed: false, ..of }))
         }
         Some(InferredType::ClassName(class)) => {
             count("recv_class.self");
@@ -8837,7 +8837,7 @@ impl ReducerRegistry {
                     // An unknown call counts as the one value it is written as.
                     let value_q = match holds {
                         super::Holds::Length(_) => value_q.counted_as_written().unwrap_or(value_q),
-                        super::Holds::Text(_) | super::Holds::Object(_) => value_q,
+                        super::Holds::Text(_) | super::Holds::Object(_) | super::Holds::Untyped => value_q,
                     };
                     // A value nothing types may be any a test asks for.
                     let ReducedValue::Type(value) = &*self.query_rec(bag, &value_q, state) else { return runs };
@@ -10149,7 +10149,7 @@ impl ReducerRegistry {
                     Lookup::Receiver => recv.as_ref().map(InferredType::class_marks).unwrap_or_default(),
                     _ => Vec::new(),
                 };
-                return Some(InferredType::branded(InferredType::ClassName(ObjectOf { class, exact }), marks));
+                return Some(InferredType::branded(InferredType::ClassName(ObjectOf { class, exact, supposed: false }), marks));
             }
             Callee::Method { name, lookup, .. } => {
                 // A call with no typed receiver still blesses into the class
@@ -10268,25 +10268,7 @@ impl ReducerRegistry {
             _ => found,
         };
         let constructs = matches!(callee, Callee::Method { constructs: true, .. });
-        // A constructor no class here answers for still blesses into the
-        // class it dispatched on. One that runs and says nothing of what it
-        // returns (`return $class->_new(@_)`, where `_new` is XS or in a
-        // parent nothing here holds) returns the class, or anything. So does
-        // `SUPER::new` where nothing here declares the parent
-        // (`Selenium::Remote::Driver::new` in a class whose parent is loaded
-        // at run time).
-        // TODO(partly-known-constructor): one whose answer is known in part
-        // (`return Meta->new->mk($class)`, a `Meta` or something untyped) loses
-        // its class: `Kid->new` is `Meta|…`, and `$k->title` hints that `Meta`
-        // has no `title`. The class it was called on belongs in place of the
-        // untyped part (`Kid|Meta|…`), and a class only the body names must
-        // not raise the hint where the call's own class answers the method.
-        // It is one mistake with a stored row that says part of its answer and
-        // is read as saying none (`asks_itself`): an answer known in part has
-        // to say who fills the rest, for both.
-        let unseen_parent = matches!(callee, Callee::Method { lookup: Lookup::Super { .. } | Lookup::Next { .. }, .. });
-        let says_nothing = found.as_ref().is_some_and(|t| !t.is_known());
-        if !constructs || (found.is_some() && !says_nothing) {
+        if !constructs {
             return found;
         }
         let class = match object.or(recv.as_ref()) {
@@ -10294,10 +10276,11 @@ impl ReducerRegistry {
             one => one.and_then(InferredType::object_of).map(InferredType::ClassName),
         };
         let Some(class) = class else { return found };
-        Some(match unseen_parent || says_nothing {
-            true => crate::model::file_analysis::join(&class, &InferredType::Unknown, class_order(q)),
-            false => class,
-        })
+        // `SUPER::new` where nothing here declares the parent
+        // (`Selenium::Remote::Driver::new` in a class whose parent is loaded
+        // at run time) runs a constructor nobody can see.
+        let unseen = matches!(callee, Callee::Method { lookup: Lookup::Super { .. } | Lookup::Next { .. }, .. });
+        Some(self.constructed_on(bag, q, class, found, unseen))
     }
 
     /// What calling the value `called` answers, on `recv` where the call has
@@ -11144,7 +11127,7 @@ fn versions_below(bag: &WitnessBag, ctx: &BagContext, class: &str, name: &str) -
             || parents(c).iter().any(|p| !family.contains(p))
     };
     let versions: Vec<&String> = std::iter::once(&family[0]).chain(family[1..].iter().filter(|c| own(c))).collect();
-    let of = |class: &str, exact: bool| (exact || class != family[0]).then(|| ObjectOf { class: class.to_string(), exact });
+    let of = |class: &str, exact: bool| (exact || class != family[0]).then(|| ObjectOf { class: class.to_string(), exact, supposed: false });
     if (2..=ONE_BY_ONE).contains(&family.len()) {
         let asked = family.iter().map(|c| {
             let mut line = std::iter::successors(Some(c.clone()), |c| parents(c).into_iter().next());
@@ -11583,6 +11566,10 @@ mod consult_prefilter_tests;
 #[cfg(test)]
 #[path = "kept_answers_tests.rs"]
 mod kept_answers_tests;
+
+#[cfg(test)]
+#[path = "called_on_tests.rs"]
+mod called_on_tests;
 
 #[cfg(test)]
 #[path = "own_calls_tests.rs"]
@@ -12567,13 +12554,7 @@ impl ReducerRegistry {
         let askers = super::solver::engine::AnothersOwn::so_far(PASS_NAMES.get());
         let t = super::solver::stored::load(sys)?;
         let loaded = super::solver::engine::aux_reached(&t);
-        // A file that knows nothing of the key stores the key's own question
-        // for the index. The reader is asking it already: this file has no
-        // answer, and the reader's next file or parent is tried.
-        let r = match asks_itself(&t, reader) {
-            Some(own) => Ok(own),
-            None => self.answer_residual(bag, reader, state, &t, askers),
-        };
+        let r = self.answer_residual(bag, reader, state, &t, askers);
         // The row's own unknowns are gone with its answer, those it no
         // longer reaches too (a question answered nothing, a bound name).
         let held = match &r {
@@ -13785,19 +13766,6 @@ fn hold_exit(
 ) -> InferredType {
     let answer = q.context.and_then(|c| c.index.left_open()).map(|_| super::solver::engine::outside());
     mint_ask(question, receiver, args, arity, demand, answer, otherwise)
-}
-
-/// Whether all a stored system says is the question it was stored for, asked
-/// of the index on what the asker passes. `Some` holds what the file itself
-/// makes of the key (`AskCall::otherwise`).
-fn asks_itself(t: &InferredType, q: &ReducerQuery) -> Option<Option<InferredType>> {
-    use super::solver::engine as eng;
-    let asked = t.passes_named().into_iter().next().filter(|_| t.is_pending()).and_then(eng::aux_of)?;
-    let eng::AuxOp::Ask(ask) = &asked.op else { return None };
-    let as_passed = (!ask.on_receiver || asked.base == eng::free(0)) && ask.args.iter().zip(1..).all(|(a, k)| *a == eng::free(k));
-    let own = ask.question == question_of(q.attachment, q) && as_passed;
-    let closed = ask.otherwise.iter().all(|t| t.passes_named().is_empty());
-    (own && closed).then(|| ask.otherwise.clone())
 }
 
 fn mint_ask(

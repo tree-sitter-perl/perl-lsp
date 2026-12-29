@@ -26,6 +26,32 @@ plugin's Perl states, since a plugin writes `Foo->new` for "a Foo". A place
 nobody thought to mark is "or a child" too, so a forgotten mark asks more
 classes than it had to and never misses one.
 
+## The class a constructor was called on
+
+A constructor's body may leave part of its answer unknown:
+
+```perl
+package Kid; sub new { my $class = shift; return Meta->new->mk($class) }
+# mk returns a Meta, or something nothing types
+Kid->new;    # Kid|Meta|…
+```
+
+The unknown part may be an object of the class `new` was called on, so that
+class goes in beside what is known (`ReducerRegistry::constructed_on`), and
+the answer stays open. It goes in at every call, one the body makes of itself
+included, and where the body's answer is still being solved it goes in as an
+equation (`Holds::Untyped`), so no reading order loses it. A finished answer
+gets no class. `Kid` alone, with nothing open, is the answer only where no
+file writes a `new`: that is a fact of the index, never "the body came out
+empty" (formalisms `Solver/HalfKnown.lean`: `fill_mono`, `fill_late`,
+`none_yet_wrong`).
+
+The entry is marked `ObjectOf::supposed`, because no code states it. "Not
+defined" is raised only for a class the code states, and only where no class
+of such an answer has the method (`ReceiverClasses::values_that_lack`,
+`warn_no_more`). An entry the code does state covers a supposed one of the
+same class, and a supposed one covers none.
+
 ## The join keeps them all
 
 `Kid|Lib` is not folded into `Lib`. Folding asks the class order, and which

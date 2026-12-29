@@ -535,7 +535,7 @@ fn collect_diagnostics_once(
         // arm answers it — the call dies at runtime for exactly those values.
         // A value of several classes at once lacks what all of them lack.
         let mut missing: Vec<&str> = Vec::new();
-        for of in classes.each_value().filter(|of| of.iter().all(|cn| class_lacks_method(cn, method_name))) {
+        for of in classes.values_that_lack(|of| of.iter().all(|cn| class_lacks_method(cn, method_name))) {
             missing.extend(of.iter().map(String::as_str).filter(|cn| !missing.contains(cn)).collect::<Vec<_>>());
         }
         if missing.is_empty() {
