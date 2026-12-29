@@ -144,7 +144,7 @@ fn constructor_inputs() {
 // the options under which the slot may not hold what the call gave.
 fn has_fills() {
     #{ "default": "default", builder: "builder", builder_prefix: "_build_", built: "lazy", built_by: ["lazy_build"],
-       unkept: ["coerce", "writer", "accessor", "clearer", "lazy_build"] }
+       unkept: ["coerce"], set_by: ["writer", "accessor", "clearer", "lazy_build"] }
 }
 
 fn framework_mode_makers() {
