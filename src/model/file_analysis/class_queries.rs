@@ -51,16 +51,14 @@ impl FileAnalysis {
         receiver: Option<InferredType>,
     ) -> Option<InferredType> {
         use crate::model::witnesses::{
-            ReducedValue, ReducerQuery, ReducerRegistry,
+            Called, PassedArgs, ReducedValue, ReducerQuery, ReducerRegistry,
             WitnessAttachment,
         };
-        let att = WitnessAttachment::Symbol(sym_id);
+        // What this one body gives, whatever the class wraps it in.
+        let sub = Called::unwrapped(WitnessAttachment::Symbol(sym_id));
         let reg = ReducerRegistry::with_defaults();
         let ctx = self.bag_context(module_index);
-        let q = ReducerQuery::new(&att, Some(&ctx))
-            .with_arity(ArgCount::stated(arg_count))
-            .with_receiver(receiver)
-            .with_args(crate::model::witnesses::CallArgs::passed(Vec::new(), ArgCount::stated(arg_count)));
+        let q = ReducerQuery::of_call(&sub, Some(&ctx), PassedArgs::default(), ArgCount::stated(arg_count)).with_receiver(receiver);
         match reg.query(&self.witnesses, &q) {
             ReducedValue::Type(t) => Some(t),
             ReducedValue::Effects(_) | ReducedValue::None => None,
@@ -106,15 +104,12 @@ impl FileAnalysis {
         arg_count: ArgCount,
     ) -> Option<InferredType> {
         use crate::model::witnesses::{
-            ReducedValue, ReducerQuery, ReducerRegistry,
+            Called, PassedArgs, ReducedValue, ReducerQuery, ReducerRegistry,
             WitnessAttachment,
         };
         let ctx = self.bag_context(module_index);
-        let att = crate::model::witnesses::called_as(&self.witnesses, Some(&ctx), WitnessAttachment::returns_of(on.class.clone(), method_name.to_string()));
-        let q = ReducerQuery::new(&att, Some(&ctx))
-            .with_arity(arg_count)
-            .with_receiver(Some(on.receiver.clone()))
-            .with_args(crate::model::witnesses::CallArgs::passed(Vec::new(), arg_count));
+        let method = Called::looked_up(&self.witnesses, Some(&ctx), WitnessAttachment::returns_of(on.class.clone(), method_name.to_string()));
+        let q = ReducerQuery::of_call(&method, Some(&ctx), PassedArgs::default(), arg_count).with_receiver(Some(on.receiver.clone()));
         let reg = ReducerRegistry::with_defaults();
         match reg.query(&self.witnesses, &q) {
             ReducedValue::Type(t) => Some(t),
@@ -301,18 +296,6 @@ impl FileAnalysis {
                 matches!(s.kind, SymKind::Sub | SymKind::Method) && self.symbol_in_class(s.id, cls)
             })
             .map(|m| m.scope);
-        // A bodiless method DECLARATION (`void f(int arg1, int arg2);`) or a
-        // function-pointer typedef (`using F = void(*)(void* arg1)`) carries no
-        // `@scope.sub` body, so its parameters land directly on the class body
-        // scope with the sticky class package — indistinguishable from a data
-        // member by scope/kind alone (they're `Variable`, like inline-union
-        // members we DO want). A parameter's selection span sits inside a
-        // recorded parameter-list region; that's the value-borne discriminator
-        // (same idiom the use-after-move param check uses).
-        let contains = |outer: &Span, inner: &Span| {
-            (outer.start.row, outer.start.column) <= (inner.start.row, inner.start.column)
-                && (inner.end.row, inner.end.column) <= (outer.end.row, outer.end.column)
-        };
         // An instance's slots first, as member access reads them.
         for sym in self.symbols.every() {
             if self.slot_class_of(sym) == Some(cls) && self.lives_in(sym, space) && seen.insert(sym.name.clone()) {
@@ -330,6 +313,14 @@ impl FileAnalysis {
                 });
             }
         }
+        // A bodiless method DECLARATION (`void f(int arg1, int arg2);`) or a
+        // function-pointer typedef (`using F = void(*)(void* arg1)`) carries no
+        // `@scope.sub` body, so its parameters land directly on the class body
+        // scope with the sticky class package — indistinguishable from a data
+        // member by scope/kind alone (they're `Variable`, like inline-union
+        // members we DO want). A parameter's selection span sits inside a
+        // recorded parameter-list region; that's the value-borne discriminator
+        // (same idiom the use-after-move param check uses).
         for sym in self.symbols.every() {
             if matches!(sym.kind, SymKind::Variable | SymKind::Field)
                 && self.symbol_in_class(sym.id, cls)
@@ -339,11 +330,7 @@ impl FileAnalysis {
                 // one inside a parameter list, so the locals gates below
                 // apply to Variables only.
                 && (matches!(sym.kind, SymKind::Field)
-                    || (!self
-                        .pack
-                        .param_regions
-                        .iter()
-                        .any(|pr| contains(pr, &sym.selection_span))
+                    || (self.pack.param_regions.holding(sym.selection_span).next().is_none()
                         // the class body itself, or a nested container body
                         // inside it (an inline union's members complete flat
                         // on the struct) — but never a method body (its

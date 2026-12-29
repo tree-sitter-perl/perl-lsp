@@ -57,8 +57,11 @@ the reader learned what `two` gives from its file or from its row.
 ### Where rows live
 
 Table `stored_systems(path, key, source_fingerprint, row)` in the derived
-store, every tier (`index/module_cache/stored_store.rs`,
-`index/stored_rows.rs`). A miss reserves the key for its thread, records
+store of the served language, every tier (`index/module_cache/stored_store.rs`,
+`index/stored_rows.rs`). An index always has a row lane: before its store is
+known it keeps rows nowhere, and a test's keeps them in memory, so another
+file's answer takes one path in the program, in every language and in a test.
+A miss reserves the key for its thread, records
 the residual, writes the row at once and answers from it. A hit reads the
 row and no bag. An ask beneath a key's own solve is refused the key and
 reads the file's bag; an ask on another thread solves the key too. Sent to
