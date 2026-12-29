@@ -2342,28 +2342,28 @@ fn a_construction_reaches_an_inherited_constructor_across_files() {
 fn a_construction_is_never_an_unresolved_method() {
     let fa = php("<?php\nclass Plain { public function go() {} }\n$p = new Plain();\nPlain::gone();\n");
     let idx = crate::index::module_index::ModuleIndex::new_for_test();
-    let messages: Vec<String> = crate::lsp::symbols::collect_diagnostics(&fa, &idx, Default::default())
+    let messages: Vec<String> = crate::lsp::symbols::found_by(crate::model::checks::Check::UnresolvedMethod, &fa, &idx)
         .into_iter()
-        .map(|d| d.message)
+        .map(|d| d.message.clone())
         .collect();
-    // `gone` shows the lane runs on this class.
+    // `gone` shows the check runs on this class.
     assert_eq!(messages, ["'gone' is not defined in Plain"]);
 }
 
 /// Every language states its unreadable text the same way, so nothing is
-/// reported inside a pack file's error region either: `missing` sits in
-/// one, `gone` beside it does not.
+/// reported inside a pack file's error region either: the write to `y` sits
+/// in one, the write to `x` beside it does not.
 #[cfg(feature = "php")]
 #[test]
 fn nothing_is_reported_inside_a_pack_files_unreadable_text() {
-    let fa = php("<?php\nclass Plain { public function go() {} }\n} Plain::gone(); {\nPlain::missing();\n");
-    assert!(fa.refs().iter().any(|r| r.target_name == "missing" && fa.unreadable_at(r.span.start)));
+    let fa = php("<?php\nclass Point { public readonly int $x; public readonly int $y; }\n$p = new Point();\n} $p->x = 1; {\n$p->y = 2;\n");
+    assert!(fa.refs().iter().any(|r| r.target_name == "y" && fa.unreadable_at(r.span.start)));
     let idx = crate::index::module_index::ModuleIndex::new_for_test();
     let messages: Vec<String> = crate::lsp::symbols::collect_diagnostics(&fa, &idx, Default::default())
         .into_iter()
         .map(|d| d.message)
         .collect();
-    assert_eq!(messages, ["'gone' is not defined in Plain"]);
+    assert_eq!(messages, ["`x` of Point cannot be set from outside Point or a subclass"]);
 }
 
 /// An anonymous class is a class of its own, named by where it is written:
@@ -2555,7 +2555,7 @@ fn php_member(
 #[cfg(feature = "php")]
 fn php_widening(idx: &crate::index::module_index::ModuleIndex, path: &str) -> Vec<(u32, u32, String)> {
     let fa = idx.workspace_file_for_test(std::path::Path::new(path)).unwrap();
-    crate::lsp::symbols::widening_diagnostics(&fa, idx)
+    crate::lsp::symbols::found_by(crate::model::checks::Check::ResolvedByWidening, &fa, idx)
         .into_iter()
         .map(|d| (d.range.start.line, d.range.start.character, d.message.clone()))
         .collect()
@@ -3109,7 +3109,7 @@ fn an_ignore_comment_hides_a_php_warning() {
     );
     let idx = php_indexed(&[file]);
     let fa = idx.workspace_file_for_test(std::path::Path::new(file.0)).unwrap();
-    let diags: Vec<_> = crate::lsp::symbols::pack_diagnostics(&fa, &idx, DiagnosticOptions::default())
+    let diags: Vec<_> = crate::lsp::symbols::collect_diagnostics(&fa, &idx, DiagnosticOptions::default())
         .into_iter()
         .map(|d| (d.range.start.line, d.message))
         .collect();
@@ -3136,7 +3136,7 @@ fn a_readonly_write_across_files_is_reported() {
     );
     let idx = php_indexed(&[point, user]);
     let fa = idx.workspace_file_for_test(std::path::Path::new(user.0)).unwrap();
-    let diags: Vec<_> = crate::lsp::symbols::pack_diagnostics(&fa, &idx, DiagnosticOptions::default())
+    let diags: Vec<_> = crate::lsp::symbols::collect_diagnostics(&fa, &idx, DiagnosticOptions::default())
         .into_iter()
         .filter(|d| d.code == Some(tower_lsp::lsp_types::NumberOrString::String("readonly-write".into())))
         .map(|d| (d.range.start.line, d.severity, d.message))
@@ -3339,7 +3339,7 @@ fn a_set_scope_warning_names_its_scope() {
     let user = ("/fake/php/App/Use.php", "<?php\nnamespace App;\nfunction f(Point $p) { $p->x = 1; $p->y = 2; }\n");
     let idx = php_indexed(&[point, user]);
     let fa = idx.workspace_file_for_test(std::path::Path::new(user.0)).unwrap();
-    let messages: Vec<_> = crate::lsp::symbols::pack_diagnostics(&fa, &idx, DiagnosticOptions::default())
+    let messages: Vec<_> = crate::lsp::symbols::collect_diagnostics(&fa, &idx, DiagnosticOptions::default())
         .into_iter()
         .filter(|d| d.code == Some(tower_lsp::lsp_types::NumberOrString::String("readonly-write".into())))
         .map(|d| d.message)

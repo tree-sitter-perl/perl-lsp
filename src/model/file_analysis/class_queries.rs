@@ -301,18 +301,6 @@ impl FileAnalysis {
                 matches!(s.kind, SymKind::Sub | SymKind::Method) && self.symbol_in_class(s.id, cls)
             })
             .map(|m| m.scope);
-        // A bodiless method DECLARATION (`void f(int arg1, int arg2);`) or a
-        // function-pointer typedef (`using F = void(*)(void* arg1)`) carries no
-        // `@scope.sub` body, so its parameters land directly on the class body
-        // scope with the sticky class package — indistinguishable from a data
-        // member by scope/kind alone (they're `Variable`, like inline-union
-        // members we DO want). A parameter's selection span sits inside a
-        // recorded parameter-list region; that's the value-borne discriminator
-        // (same idiom the use-after-move param check uses).
-        let contains = |outer: &Span, inner: &Span| {
-            (outer.start.row, outer.start.column) <= (inner.start.row, inner.start.column)
-                && (inner.end.row, inner.end.column) <= (outer.end.row, outer.end.column)
-        };
         // An instance's slots first, as member access reads them.
         for sym in self.symbols.every() {
             if self.slot_class_of(sym) == Some(cls) && self.lives_in(sym, space) && seen.insert(sym.name.clone()) {
@@ -330,6 +318,14 @@ impl FileAnalysis {
                 });
             }
         }
+        // A bodiless method DECLARATION (`void f(int arg1, int arg2);`) or a
+        // function-pointer typedef (`using F = void(*)(void* arg1)`) carries no
+        // `@scope.sub` body, so its parameters land directly on the class body
+        // scope with the sticky class package — indistinguishable from a data
+        // member by scope/kind alone (they're `Variable`, like inline-union
+        // members we DO want). A parameter's selection span sits inside a
+        // recorded parameter-list region; that's the value-borne discriminator
+        // (same idiom the use-after-move param check uses).
         for sym in self.symbols.every() {
             if matches!(sym.kind, SymKind::Variable | SymKind::Field)
                 && self.symbol_in_class(sym.id, cls)
@@ -339,11 +335,7 @@ impl FileAnalysis {
                 // one inside a parameter list, so the locals gates below
                 // apply to Variables only.
                 && (matches!(sym.kind, SymKind::Field)
-                    || (!self
-                        .pack
-                        .param_regions
-                        .iter()
-                        .any(|pr| contains(pr, &sym.selection_span))
+                    || (self.pack.param_regions.holding(sym.selection_span).next().is_none()
                         // the class body itself, or a nested container body
                         // inside it (an inline union's members complete flat
                         // on the struct) — but never a method body (its
