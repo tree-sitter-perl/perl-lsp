@@ -308,11 +308,10 @@ impl<'a> Builder<'a> {
             // `$_[N]` reads `@_`'s argument window as the shifts before it
             // left it.
             Kind::ArrayElementExpression => {
-                // TODO(lookup-by-index): an index in a variable (`$a[$i]`)
-                // reads nothing. Rule: a `LookupBy::Index` lookup, as a hash's
-                // key is; it waits on `Math::BigInt::objectify`, whose loop
-                // over `$a[$i]` then takes three times as long to answer.
-                let index = crate::cst::constant_index(node.field(Field::Index)?, self.source)?;
+                let index_node = node.field(Field::Index)?;
+                let Some(index) = crate::cst::constant_index(index_node, self.source) else {
+                    return self.lookup_payload(node, node.field(Field::Array), index_node, LookupBy::Index);
+                };
                 Some(WitnessPayload::Projected { base: self.subscripted(node)?, step: crate::model::witnesses::ProjectionStep::ArrayIndex(index) })
             }
             // `@a[0, 1]`, `@h{qw(a b)}`, `%h{'a'}`, `(LIST)[1]`.
