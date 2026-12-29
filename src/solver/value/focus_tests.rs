@@ -100,10 +100,32 @@ fn lists_of_two_lengths_stay_two_lengths() {
 fn a_join_of_more_lengths_than_a_union_holds_is_asked_whole() {
     let values: Vec<InferredType> = (2..7).map(|n| list((0..n * 10).map(class))).collect();
     let mut sizes = vec![];
-    let told = joined(&values.iter().collect::<Vec<_>>(), &crate::solver::order::Unordered, false, &mut |vs| {
+    let told = joined(&values.iter().collect::<Vec<_>>(), &crate::solver::order::Unordered, false, UNION_WIDTH_CAP, &mut |vs| {
         sizes.push(vs.iter().map(|v| slots(v).len()).collect::<Vec<_>>());
         Some(InferredType::ArrayRef)
     });
     assert_eq!(sizes, [[1, 2, 3, 4, 5], [20, 30, 40, 50, 60]]);
     assert_eq!(told, Some(InferredType::ArrayRef));
+}
+
+/// A hash two of the values hold is named in one place of the question and
+/// spelled in another, where the two meet: they are one kind, and with a
+/// number, a string and an object four, which is no union to cut.
+#[test]
+fn a_part_left_out_is_no_kind_beside_itself() {
+    use crate::model::file_analysis::{join, join_all, Unordered};
+    let hash = |held: InferredType| InferredType::HashWithKeys {
+        keys: SharedKeys::in_order(["a", "b", "c", "d", "e", "f"].map(|k| (k.to_string(), Some(Held::new(held.clone())))).to_vec()),
+        rest: Some(KeyRest { key: Held::new(InferredType::Unknown), value: Held::new(InferredType::Unknown) }),
+        form: ListForm::Ref,
+    };
+    let of = |held: InferredType| join_all(&[InferredType::Numeric, InferredType::String, class(0), hash(held)], &Unordered).expect("some arm");
+    let values = |fixed: Vec<InferredType>, rest: Vec<InferredType>| {
+        InferredType::Sequence(Seq::new(fixed.into_iter().map(Held::new).collect(), rest.into_iter().map(Held::new).collect(), ListForm::Values))
+    };
+    let met = InferredType::CodeRef { return_edge: None };
+    let one = values(vec![met.clone(), class(0), of(met.clone())], vec![]);
+    let other = values(vec![of(InferredType::Undef), of(met.clone())], vec![of(met.clone())]);
+    let InferredType::Sequence(joined) = join(&one, &other, &Unordered) else { panic!("two lists are a list") };
+    assert_eq!(*joined.slots()[2].term(), of(met));
 }

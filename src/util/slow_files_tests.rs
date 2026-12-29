@@ -1,7 +1,7 @@
 use super::*;
 
 fn open(work: Work, path: &str, since: Instant) -> Open {
-    Open { work, path: path.into(), since, warn_at: Duration::from_secs(5), samples: Samples::default(), asking: None }
+    Open { work, path: path.into(), since, warn_at: Duration::from_secs(5), samples: Samples::default(), asking: None, doing: None }
 }
 
 #[test]
@@ -84,7 +84,7 @@ fn a_file_of_many_quick_symbols_is_listed_by_their_sum() {
     let mut slow = Slow::default();
     let mut count = |path: &str, millis, reads: &str| {
         let mut samples = Samples::default();
-        samples.note(Path::new(path), Path::new(reads));
+        samples.note(Path::new(path), Path::new(reads), None);
         slow.add(Work::Counting, path.into(), Duration::from_millis(millis), samples);
     };
     count("big.pm", 2_000, "big.pm");
@@ -108,4 +108,29 @@ fn a_slow_request_is_named() {
     let start = Instant::now();
     let mut w = Worker(vec![open(Work::Answering("hover".into()), "app.pl", start)]);
     assert_eq!(w.look(start + Duration::from_secs(5)), ["[slow] 5s and still answering hover in app.pl"]);
+}
+
+#[test]
+fn a_slow_check_names_the_part_it_was_on() {
+    let start = Instant::now();
+    let mut w = Worker(vec![open(Work::Checking, "big.pm", start)]);
+    w.0[0].doing = Some("input.derefs");
+    assert_eq!(w.look(start + Duration::from_secs(1)), Vec::<String>::new());
+    w.0[0].asking = Some("other.pm".into());
+    assert_eq!(
+        w.look(start + Duration::from_secs(5)),
+        ["[slow] 5s and still checking big.pm: 50% in other.pm; 100% on input.derefs"]
+    );
+}
+
+#[test]
+fn a_part_inside_another_hands_the_outer_part_back() {
+    let _pass = pass(Work::Checking, Path::new("parts.pl"));
+    let on = || WORKER.with(|w| lock(w).0[0].doing);
+    let _outer = doing("never-runs");
+    {
+        let _inner = doing("input.derefs");
+        assert_eq!(on(), Some("input.derefs"));
+    }
+    assert_eq!(on(), Some("never-runs"));
 }

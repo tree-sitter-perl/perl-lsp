@@ -100,7 +100,7 @@ false-positive one.
 Opt-in, off by default (`DiagnosticOptions.use_after_move`, from
 `initializationOptions.diagnostics.useAfterMove` or CLI `--use-after-move`) —
 it is a heuristic-adjacent lane, and the always-on pack channel stays the
-member-access operator check. `pack_diagnostics` extends its output with
-`pack_use_after_move_diagnostics` only when the toggle is set.
+member-access operator check. It is a row of the table of checks
+(`checks-declare-inputs.md`) that is on only when the toggle is set.
 `control_regions` / `param_regions` ride the FileAnalysis cache blob
 (`#[serde(default)]`); the `EXTRACT_VERSION` bump invalidates stale blobs.

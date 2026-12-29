@@ -13,7 +13,7 @@ fn build(path: &str, src: &str) -> FileAnalysis {
 
 /// An index of `files`, keeping its stored rows in memory.
 fn index(files: &[(&str, &str)]) -> ModuleIndex {
-    let idx = ModuleIndex::keeping_rows_for_test(Default::default());
+    let idx = ModuleIndex::new_for_test();
     for (path, src) in files {
         idx.insert_workspace_for_test((*path).into(), build(path, src));
     }
@@ -236,7 +236,7 @@ fn a_sub_asked_with_two_argument_counts_in_one_pass() {
 #[cfg(any(feature = "python", feature = "php"))]
 fn returned_in(lang: &str, path: &str, src: &str, name: &str) -> String {
     let build = || crate::build::language_driver::LanguageRegistry::compiled().for_id(lang).unwrap().analyze_with_path(src, Some(std::path::Path::new(path)));
-    let idx = ModuleIndex::keeping_rows_for_test(Default::default());
+    let idx = ModuleIndex::new_for_test();
     idx.insert_workspace_for_test(path.into(), build());
     returns(&build(), &idx, name)
 }

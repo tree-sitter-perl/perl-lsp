@@ -812,6 +812,9 @@ struct Builder<'a> {
     /// Plugin-emitted diagnostics (`EmitAction::Diagnostic`), flushed
     /// onto `FileAnalysis.plugin.diagnostics`.
     plugin_diagnostics: Vec<crate::model::file_analysis::PluginDiagnostic>,
+    /// Matches of the patterns plugins' checks are on, flushed onto
+    /// `FileAnalysis.plugin.check_sites`.
+    check_sites: Vec<crate::model::file_analysis::CheckSite>,
 
     /// Topic-route DSL manifests collected from the plugin registry —
     /// see `plugin::TopicRouteDsl`.
