@@ -7501,17 +7501,16 @@ impl Pairs {
                 }
             }
         }
-        let past = counted.len() * 2..slots;
-        // Past an odd one, and in a group of an odd length, any place may
-        // hold either.
-        match slots % 2 == 0 && rest % 2 == 0 {
-            true => {
-                out.keys.extend(past.clone().step_by(2));
-                out.values.extend(past.skip(1).step_by(2));
+        for place in counted.len() * 2..slots {
+            // A place that stands once is a key or a value by where it stands,
+            // and so is one of a group of an even length. In a group of an odd
+            // length it is each in turn. A key left last has no value.
+            let either = place >= slots - rest && rest % 2 == 1;
+            if either || place % 2 == 0 {
+                out.keys.push(place);
             }
-            false => {
-                out.keys.extend(past.clone());
-                out.values.extend(past);
+            if either || place % 2 == 1 {
+                out.values.push(place);
             }
         }
         out
