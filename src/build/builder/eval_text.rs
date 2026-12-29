@@ -77,7 +77,7 @@ fn only_read<'t>(syn: &SyntaxForest<'t>, n: tree_sitter::Node<'t>, src: &[u8], p
     while let Some(access) = crate::cst::subscript_of(syn, at) {
         at = access;
     }
-    if crate::cst::is_written_through(syn, at) {
+    if crate::cst::is_written_through(syn, at, src) {
         return false;
     }
     let Some(at) = syn.lift(at) else { return true };

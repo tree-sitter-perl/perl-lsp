@@ -777,7 +777,7 @@ impl<'a> Builder<'a> {
             return Some(StatedType::unknown());
         }
         let writes = pos == 0
-            && writes_the_string_it_parts(name, |at| crate::cst::call_arg(call, at).is_some(), crate::cst::is_written_through(self.syntax, call));
+            && writes_the_string_it_parts(name, |at| crate::cst::call_arg(call, at).is_some(), crate::cst::is_written_through(self.syntax, call, self.source));
         writes.then(StatedType::string)
     }
 
@@ -816,7 +816,7 @@ impl<'a> Builder<'a> {
         // the read made (at its start) stands. Read at the start, so a call
         // the argument ends (`chomp $x`) never reads its own write.
         self.lay_weak_write(binding.clone(), call, h.held(), span.end, &written);
-        self.call_writes.push((call, var_text.to_string(), binding));
+        self.call_writes.push((call, var_text.to_string(), binding, written));
         // TODO(kept-arguments): a sub that keeps a reference to what it
         // was handed (`push @kept, \$_[0]`) lets every later untraced write
         // reach the caller's scalar. Rule: such a body states it on its
@@ -878,7 +878,7 @@ impl<'a> Builder<'a> {
             if name.starts_with('$') {
                 self.whole_escapes.insert(binding.clone());
                 self.lay_weak_write(binding.clone(), eval, HeldBefore::Read(at), span.end, &written);
-                self.call_writes.push((eval, name, binding));
+                self.call_writes.push((eval, name, binding, written.clone()));
             } else if self.first_escape_of(binding, eval) {
                 self.record_escape_write(name, eval);
             }
@@ -1031,7 +1031,7 @@ impl<'a> Builder<'a> {
     /// Whether `$_[n]` is written as a scalar: assigned, edited in place
     /// (`=~ s///`, `++`), referenced or handed to a call by alias.
     fn writes_element(&self, n: Node<'a>) -> bool {
-        crate::cst::is_written_through(self.syntax, n) || self.argument_of(n).is_some()
+        crate::cst::is_written_through(self.syntax, n, self.source) || self.argument_of(n).is_some()
     }
 
     /// A reference to the array or hash `var_text` itself, taken at `node`:
