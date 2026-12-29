@@ -1737,6 +1737,23 @@ fn a_method_no_arm_answers_names_every_arm() {
     assert_eq!(union_pet_diags("bark"), ["'bark' is not defined in Bird or Cat, which $pet may be"]);
 }
 
+/// The warnings on `$pet->{call}` where `$pet` passed a test for each class.
+fn both_pets_diags(call: &str) -> Vec<String> {
+    let src = format!("{UNION_PETS}sub g {{ my ($pet) = @_; if ($pet->isa('Cat') && $pet->isa('Bird')) {{ $pet->{call}; }} }}\n1;\n");
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    unresolved_method_diags(&src, &idx, DiagnosticOptions::default())
+}
+
+#[test]
+fn an_object_of_two_classes_has_a_method_either_has() {
+    assert!(both_pets_diags("purr").is_empty());
+}
+
+#[test]
+fn a_method_neither_class_of_an_object_has_names_both() {
+    assert_eq!(both_pets_diags("bark"), ["'bark' is not defined in Bird or Cat"]);
+}
+
 /// `use strict;` and `use Moo;` are bare imports: until their producers are
 /// cached the valve keeps the file silent, so the lint's tests seed them the
 /// way @INC resolution does in the server.

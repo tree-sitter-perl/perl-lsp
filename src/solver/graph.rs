@@ -271,8 +271,9 @@ pub trait EngineRules: Sync {
     fn lazy_escaped(&self, v: &super::ty::OpaqueValue) -> Option<super::ty::Opaque>;
     /// A lab document's atom read from its spelling.
     fn read_spelled(&self, text: &str) -> Option<super::ty::OpaqueValue>;
-    /// The class the value is an object of (`InferredType::object_of`).
-    fn object_of(&self, v: &super::ty::OpaqueValue) -> Option<ObjectOf>;
+    /// Every class the value is an object of, at once
+    /// (`InferredType::facts`); none where it is no object.
+    fn objects_of(&self, v: &super::ty::OpaqueValue) -> Vec<ObjectOf>;
     /// Whether a call on the value runs in a class it says, or in none
     /// (`InferredType::dispatches_open`).
     fn says_its_class(&self, v: &super::ty::OpaqueValue) -> bool;
@@ -288,8 +289,8 @@ pub trait EngineRules: Sync {
 
 /// What the join asks of a value held whole.
 struct OpaqueFacts {
-    /// The class it is an object of (`EngineRules::object_of`).
-    object: Option<ObjectOf<Name>>,
+    /// The classes it is an object of (`EngineRules::objects_of`).
+    objects: Vec<ObjectOf<Name>>,
     /// Whether it is a string (`WholeKind::String`).
     string: bool,
     tag: Option<TagFacts>,
@@ -1314,7 +1315,7 @@ impl Core {
     /// `kinds_of`, an atom standing for a value still being solved counted
     /// as none.
     fn kinds_of(&self, arms: &[Arm]) -> usize {
-        kinds_of(arms, &|x| self.placeholders.contains(x), &|a| self.is_tag(a), &|a| self.object_of(a).is_some())
+        kinds_of(arms, &|x| self.placeholders.contains(x), &|a| self.is_tag(a), &|a| !self.objects_of(a).is_empty())
     }
 }
 
@@ -2937,10 +2938,10 @@ impl Core {
             self.placeholders.insert(name.clone());
         }
         let engine = self.cfg.engine;
-        let object = v.as_ref().and_then(|v| engine.object_of(v)).map(|o| o.named(|c| Name::from(c)));
+        let objects = v.as_ref().map(|v| engine.objects_of(v)).unwrap_or_default().iter().map(|o| o.named(|c| Name::from(c))).collect();
         let string = v.as_ref().is_some_and(|v| matches!(engine.kind(v), WholeKind::String));
         let tag = v.as_ref().and_then(|v| engine.tag(v));
-        self.opaque_facts.insert(name.clone(), OpaqueFacts { object, string, tag });
+        self.opaque_facts.insert(name.clone(), OpaqueFacts { objects, string, tag });
         self.opaque.insert(name, v);
     }
 
@@ -3618,7 +3619,7 @@ impl Core {
                 true => many,
                 false => match self.opaque_facts(a).and_then(|f| f.tag.as_ref()) {
                     Some(tag) => tag.rank,
-                    None => (self.is_tag(a) || self.object_of(a).is_some()) as u64,
+                    None => (self.is_tag(a) || !self.objects_of(a).is_empty()) as u64,
                 },
             })
             .sum()
@@ -3884,7 +3885,7 @@ impl Core {
                 let on = Arm::Class(c.named(|c| c.as_str().into()));
                 v.arms.iter().any(|a| *a.bare() == on)
             }
-            Guard::Object(class) => v.arms.iter().any(|a| self.object_of(a).is_some_and(|x| x.class == *class)),
+            Guard::Object(class) => v.arms.iter().any(|a| self.objects_of(a).iter().any(|x| x.class == *class)),
             Guard::Atom(c) => {
                 let on = Arm::Atom(c.as_str().into());
                 v.arms.iter().any(|a| *a.bare() == on || self.name_under(&on, a))
@@ -4117,7 +4118,7 @@ impl Core {
         let (on, inside) = match &t {
             Arm::Object { on, inside } => (on.clone(), *inside),
             Arm::Class(c) => (On::Class(c.clone()), any),
-            Arm::Atom(x) if self.object_of(&t).is_some() => (On::Whole(x.clone()), any),
+            Arm::Atom(x) if !self.objects_of(&t).is_empty() => (On::Whole(x.clone()), any),
             _ => return t,
         };
         let held = match (under.held_on(&on), &t) {
@@ -4167,13 +4168,15 @@ impl Core {
         matches!(a, Arm::Class(_) | Arm::Object { .. }) || matches!(a, Arm::Atom(x) if x == "String") || self.opaque_facts(a).is_some()
     }
 
-    /// The class `a` is an object of: its own, or an opaque atom's.
-    fn object_of<'a>(&'a self, a: &'a Arm) -> Option<&'a ObjectOf<Name>> {
-        match a {
-            Arm::Class(c) | Arm::Object { on: On::Class(c), .. } => Some(c),
-            Arm::Object { on: On::Whole(x), .. } => self.opaque_facts.get(x)?.object.as_ref(),
-            a => self.opaque_facts(a)?.object.as_ref(),
-        }
+    /// The classes `a` is an object of, all at once: its own, or an opaque
+    /// atom's; none where it is no object.
+    fn objects_of<'a>(&'a self, a: &'a Arm) -> &'a [ObjectOf<Name>] {
+        let facts = match a {
+            Arm::Class(c) | Arm::Object { on: On::Class(c), .. } => return std::slice::from_ref(c),
+            Arm::Object { on: On::Whole(x), .. } => self.opaque_facts.get(x),
+            a => self.opaque_facts(a),
+        };
+        facts.map_or(&[], |f| &f.objects)
     }
 
     /// A string: `String`, or an atom the engine holds as one (a tag).
@@ -4418,7 +4421,7 @@ impl Core {
     /// (`%{"Foo::"}`), whose contents are out of sight.
     fn any_container(&mut self, v: &Val, st: &Step) -> Option<(Arm, Val)> {
         let (hash, unnamed): (bool, fn(&mut Self, &Arm) -> bool) = match st {
-            Step::P(PStep::Deref(hash)) => (*hash, |core, a| core.object_of(a).is_some() || core.names_a_variable(a)),
+            Step::P(PStep::Deref(hash)) => (*hash, |core, a| !core.objects_of(a).is_empty() || core.names_a_variable(a)),
             Step::P(PStep::Values | PStep::Tail(_)) => (false, |_, _| false),
             _ => return None,
         };
@@ -4608,7 +4611,7 @@ impl Core {
             if v.top {
                 return (v.clone(), vec![]);
             }
-            let rest = Val { arms: v.arms.kept(|a| self.object_of(a).is_none()), ..v.clone() };
+            let rest = Val { arms: v.arms.kept(|a| self.objects_of(a).is_empty()), ..v.clone() };
             let held = v.arms.iter().filter_map(|a| if let Arm::Object { inside, .. } = a { Some(inside.n) } else { None }).collect::<Vec<_>>();
             let held = held.into_iter().map(|n| self.read(n, &[Step::P(PStep::Kept)])).collect();
             return (self.norm(rest), held);
@@ -4624,7 +4627,7 @@ impl Core {
             return (Val { arms: self.joined(arms), ..v.clone() }, vec![]);
         }
         if let PStep::Untold(part) = ps {
-            let arms = v.arms.kept(|a| self.object_of(a).is_some() && !matches!(a, Arm::Object { .. }));
+            let arms = v.arms.kept(|a| !self.objects_of(a).is_empty() && !matches!(a, Arm::Object { .. }));
             let held: Vec<(On, N)> = v.arms.iter().filter_map(|a| if let Arm::Object { on, inside } = a { Some((on.clone(), inside.n)) } else { None }).collect();
             let unsure = held.into_iter().map(|(on, n)| self.read(n, &[Step::P(PStep::Kept), Step::P((**part).clone()), Step::P(PStep::Unsure(on.named(Name::to_string)))])).collect();
             return (self.norm(Val { arms, open: v.open, top: v.top, ..Val::default() }), unsure);
@@ -6690,7 +6693,7 @@ impl Core {
         // every class met counts, one another covers too: what is covered is
         // the class order's to say, and leaving those out of the count makes
         // the answer hang on which join met them (Lean: `cap_drop_wrong`)
-        let objects = v.arms.iter().filter(|a| self.object_of(a).is_some()).count();
+        let objects = v.arms.iter().filter(|a| !self.objects_of(a).is_empty()).count();
         if kinds > self.cfg.width_cap || objects > self.cfg.object_cap() {
             self.stats.widened_top += 1;
             if let Some(log) = &mut self.widen_log {

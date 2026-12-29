@@ -48,7 +48,7 @@ pub fn pack_hover_markdown(
             };
             let sections: Vec<String> = analysis
                 .receiver_classes(r, Some(midx), ReceiverPolicy::Navigate)
-                .iter()
+                .anywhere()
                 .filter_map(|cn| {
                     // A construction names each class's constructor.
                     let field = analysis.called_member(r, cn, Some(midx))?;
@@ -67,7 +67,7 @@ pub fn pack_hover_markdown(
     let construction = analysis.construction_at(point).zip(module_index).and_then(|(r, midx)| {
         let sections: Vec<String> = analysis
             .receiver_classes(r, Some(midx), ReceiverPolicy::Navigate)
-            .iter()
+            .anywhere()
             .filter_map(|cn| {
                 let ctor = analysis.called_member(r, cn, Some(midx))?;
                 // No projection candidate names the constructor: a

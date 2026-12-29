@@ -194,13 +194,13 @@ impl<'a> Builder<'a> {
             return;
         }
         let untaken = std::mem::take(&mut self.untaken_proofs);
-        let mut proofs: Proofs<'_> = HashMap::new();
+        let mut proofs = Proofs::default();
         for p in &untaken {
             let disturbed = |over: Span| self.place_disturbed(self.place_disturbances.as_ref(), &p.place, &p.key_vars, p.scope, p.of.end, over);
             if !crate::model::file_analysis::still_proved(&p.since, disturbed) || p.held.as_ref().is_some_and(|h| !self.held_stands(h, &p.place)) {
                 continue;
             }
-            proofs.entry(p.of).or_default().entry(&p.place).or_insert(&p.payload);
+            proofs.prove(p.of, &p.place, &p.payload);
         }
         let mut minted = Minted::default();
         let mut laid = Laid::new(&plan, &proofs);
@@ -315,7 +315,7 @@ impl<'a> Builder<'a> {
                     before,
                     reach.within,
                     bound_from,
-                    |of| proofs.get(&of).is_some_and(|ps| ps.contains_key(place)),
+                    |of| proofs.of(&of, place).is_some(),
                     |arm| narrowed.holds(place, arm),
                 );
                 for after in joins {

@@ -288,7 +288,7 @@ fn a_region_reads_by_the_write_rule_unless_it_is_a_proof() {
     region(&mut written, WitnessPayload::InferredType(BagType(other.clone())));
     assert_eq!(read(&written, at(3, 0)), ReducedValue::Type(base.clone()), "a converted write reads the bound");
     let mut proven = written.clone();
-    region(&mut proven, WitnessPayload::Proof);
+    region(&mut proven, WitnessPayload::Proof(Proves::States));
     // No order in hand: nothing is decided, and an undecided proof stands.
     assert_eq!(read(&proven, at(3, 0)), ReducedValue::Type(other.clone()));
     assert_eq!(read(&proven, at(5, 0)), ReducedValue::Type(base.clone()), "past the region the proof is gone");
@@ -297,7 +297,7 @@ fn a_region_reads_by_the_write_rule_unless_it_is_a_proof() {
     let mut advisory = WitnessBag::new();
     advisory.push(bound(base.clone(), Enforcement::Advisory, Extent::Lifetime, at(1, 0)));
     region(&mut advisory, WitnessPayload::InferredType(BagType(other.clone())));
-    region(&mut advisory, WitnessPayload::Proof);
+    region(&mut advisory, WitnessPayload::Proof(Proves::States));
     assert_eq!(read(&advisory, at(3, 0)), ReducedValue::Type(other));
     assert_eq!(read_anywhere(&advisory), ReducedValue::Type(base));
 }

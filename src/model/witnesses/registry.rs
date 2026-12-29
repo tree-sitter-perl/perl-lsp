@@ -2049,7 +2049,7 @@ fn written_on(object: InferredType, class: &str, written: InferredType) -> Infer
 
 /// Whether a value of type `t` may be an object of `class`.
 fn may_be(t: &InferredType, class: &str) -> bool {
-    t.receiver_arms().iter().any(|arm| arm.class_name() == Some(class))
+    t.class_names().any(|c| c == class)
 }
 
 /// The key the bucket's index is kept under: a root question of the bucket
@@ -4664,12 +4664,16 @@ impl ReducerRegistry {
         // that may be several (`Route|…`, a union), they land on each arm
         // that is one, and the rest stays as it was.
         let is_instance = |t: &InferredType, on_class: &str| {
-            t.class_name().is_some_and(|c| c == on_class || q.context.is_some_and(|ctx| is_subclass_of(c, on_class, ctx)))
+            t.class_names().any(|c| c == on_class || q.context.is_some_and(|ctx| is_subclass_of(c, on_class, ctx)))
         };
         fn on_instances(t: InferredType, is: &dyn Fn(&InferredType) -> bool, mark: &mut dyn FnMut(InferredType) -> InferredType) -> InferredType {
             match t {
                 InferredType::Open(known) => InferredType::Open(Box::new(on_instances(*known, is, mark))),
                 InferredType::Union(arms) => arms.map(|a| on_instances(a.clone(), is, mark)),
+                InferredType::AllOf(ref facts) => {
+                    let marked = facts.iter().map(|f| on_instances(f.clone(), is, mark)).collect();
+                    InferredType::all_of(marked, &crate::model::file_analysis::Unordered).unwrap_or(t)
+                }
                 t if is(&t) => mark(t),
                 t => t,
             }
@@ -4907,7 +4911,7 @@ fn has_children(ctx: &BagContext, class: &str) -> bool {
 /// or above `home`, `home` first.
 fn classes_run_on(ctx: &BagContext, class: &InferredType, home: &str) -> Vec<String> {
     let mut met = vec![home.to_string()];
-    met.extend(class.receiver_arms().into_iter().filter_map(|arm| arm.class_name()).filter(|c| *c != home).map(str::to_string));
+    met.extend(class.class_names().filter(|c| *c != home).map(str::to_string));
     let mut at = 0;
     while at < met.len() {
         for p in crate::model::file_analysis::parents_of(&met[at], ctx.package_parents, ctx.index.lookup(), ctx.rails) {
@@ -5037,7 +5041,7 @@ fn fresh_dispatch_receiver(
         // The invocant is whatever the call passed (`$obj->Maker::build`
         // on an Invoker is an Invoker); only a receiver naming no class
         // falls back to the class the method was found in.
-        if t.receiver_arms().iter().any(|a| a.class_name().is_some()) {
+        if t.class_names().next().is_some() {
             return t.clone();
         }
     }
@@ -6249,7 +6253,7 @@ impl ReducerRegistry {
         // the region it marks is the binding's value.
         let pointed = q.point().is_some();
         let proofs: Vec<crate::model::file_analysis::Span> =
-            materialized.iter().filter(|w| matches!(w.payload, WitnessPayload::Proof)).map(|w| w.span).collect();
+            materialized.iter().filter(|w| matches!(w.payload, WitnessPayload::Proof(_))).map(|w| w.span).collect();
         let proven = pointed && !proofs.is_empty();
         let mut bound: Option<Option<InferredType>> = None;
         let mut resolve = |state: &mut QueryState| -> Option<InferredType> {
@@ -6307,7 +6311,7 @@ impl ReducerRegistry {
         match read {
             BoundRead::Value => ReducedValue::Type(t),
             BoundRead::Bound => ReducedValue::Type(b),
-            BoundRead::Both => ReducedValue::Type(crate::model::file_analysis::join(&t, &b, order)),
+            BoundRead::Both => ReducedValue::Type(t.both(&b, order).unwrap_or_else(|| crate::model::file_analysis::join(&t, &b, order))),
         }
     }
 
@@ -6324,6 +6328,9 @@ impl ReducerRegistry {
         t: &InferredType,
         part: IteratedPart,
     ) -> Option<InferredType> {
+        if let InferredType::AllOf(facts) = t {
+            return facts.iter().find_map(|f| self.iterated(bag, q, state, f, part));
+        }
         let protocol = q.context?.iteration;
         let class = t.class_name()?;
         if let Some(named) = protocol.class(class) {
@@ -7413,7 +7420,7 @@ impl ReducerRegistry {
                     _ => None,
                 })
                 .collect();
-            let mut classes: Vec<&str> = types.iter().flat_map(|t| t.receiver_arms()).filter_map(|arm| arm.class_name()).collect();
+            let mut classes: Vec<&str> = types.iter().flat_map(|t| t.class_names()).collect();
             classes.sort_unstable();
             classes.dedup();
             let on_own = types.iter().any(|t| t.names_invocant());
@@ -8660,7 +8667,7 @@ impl ReducerRegistry {
         if let Some((receiver, class)) = &passed.receiver {
             let Some(object) = self.operand_type(bag, q, state, at, receiver) else { return false };
             let order = class_order(q);
-            if !object.receiver_arms().iter().filter_map(|arm| arm.class_name()).any(|c| order.ancestry(c).isa(class)) {
+            if !object.class_names().any(|c| order.ancestry(c).isa(class)) {
                 return false;
             }
         }
@@ -9082,7 +9089,7 @@ impl ReducerRegistry {
                     // tests `$c` before `->{p}` uses it as a hash. One that took
                     // away all that was known of its value says so: past
                     // `ref $x`, an `$x` that is a hash or unknown is unknown.
-                    let proof = |p: &&Witness| p.span == w.span && matches!(p.payload, WitnessPayload::Proof);
+                    let proof = |p: &&Witness| p.span == w.span && matches!(p.payload, WitnessPayload::Proof(_));
                     let answered = answered.filter(|t| t.is_known() || tested_known || w.span.start == w.span.end || !raw.iter().any(|p| proof(&p)));
                     if let Some(t) = answered {
                         out.push(Witness {
@@ -9889,13 +9896,37 @@ impl ReducerRegistry {
         arity: ArgCount,
         demand: super::reducers::Handed,
     ) -> Option<InferredType> {
+        self.dispatch_as(bag, q, state, site, callee, recv, None, arg_types, arity, demand)
+    }
+
+    /// [`Self::dispatch_invoke`] on one class of the object `whole`, which a
+    /// method that returns its own object gives back.
+    #[allow(clippy::too_many_arguments)]
+    fn dispatch_as(
+        &self,
+        bag: &WitnessBag,
+        q: &ReducerQuery,
+        state: &mut QueryState,
+        site: Point,
+        callee: &Callee,
+        recv: Option<InferredType>,
+        whole: Option<&InferredType>,
+        arg_types: super::reducers::PassedArgs,
+        arity: ArgCount,
+        demand: super::reducers::Handed,
+    ) -> Option<InferredType> {
         let Some(recv) = recv else { return self.dispatch_version(bag, q, state, site, callee, None, None, arg_types, arity, demand) };
+        if let (Callee::Method { lookup: Lookup::Receiver, .. } | Callee::Construct { lookup: Lookup::Receiver }, Some(whole @ InferredType::AllOf(_))) =
+            (callee, recv.defined_part())
+        {
+            return self.dispatch_on_each_class(bag, q, state, site, callee, whole, arg_types, arity, demand);
+        }
         let versions = match (callee, q.context, or_below(&recv)) {
             (Callee::Method { name, lookup: Lookup::Receiver, .. }, Some(ctx), Some(class)) if !ctx.index.holds_exits() => versions_below(bag, ctx, class, name),
             _ => Versions::One,
         };
         match versions {
-            Versions::One => self.dispatch_version(bag, q, state, site, callee, Some(recv), None, arg_types, arity, demand),
+            Versions::One => self.dispatch_version(bag, q, state, site, callee, Some(recv), whole, arg_types, arity, demand),
             Versions::Each(asked) => {
                 crate::util::ghost_stats::count("dispatch.versions");
                 // The object is the same one whichever class it turns out to be
@@ -9909,15 +9940,49 @@ impl ReducerRegistry {
                     .into_iter()
                     .map(|Asked { on, object }| {
                         let (on, object) = (object_of(on), object_of(object));
-                        self.dispatch_version(bag, q, state, site, callee, Some(on), Some(&object), arg_types.clone(), arity, demand).unwrap_or(InferredType::Unknown)
+                        self.dispatch_version(bag, q, state, site, callee, Some(on), Some(whole.unwrap_or(&object)), arg_types.clone(), arity, demand).unwrap_or(InferredType::Unknown)
                     })
                     .collect();
                 crate::model::file_analysis::join_all(&answers, class_order(q))
             }
-            Versions::TooMany => Some(match self.dispatch_version(bag, q, state, site, callee, Some(recv), None, arg_types, arity, demand) {
+            Versions::TooMany => Some(match self.dispatch_version(bag, q, state, site, callee, Some(recv), whole, arg_types, arity, demand) {
                 Some(t) => crate::model::file_analysis::join(&t, &InferredType::Unknown, class_order(q)),
                 None => InferredType::Unknown,
             }),
+        }
+    }
+
+    /// A call on `whole`, an object of several classes at once: each class
+    /// that has the method may be the one whose version runs, so what those
+    /// answer joins, and a class without it says nothing. A construction
+    /// makes an object of all of them.
+    #[allow(clippy::too_many_arguments)]
+    fn dispatch_on_each_class(
+        &self,
+        bag: &WitnessBag,
+        q: &ReducerQuery,
+        state: &mut QueryState,
+        site: Point,
+        callee: &Callee,
+        whole: &InferredType,
+        arg_types: super::reducers::PassedArgs,
+        arity: ArgCount,
+        demand: super::reducers::Handed,
+    ) -> Option<InferredType> {
+        let constructs = matches!(callee, Callee::Construct { .. });
+        // Which classes have the method is the index's to say, so under one
+        // that holds its exits the whole call is asked of it.
+        if !constructs && q.context.is_some_and(|c| c.index.holds_exits()) {
+            let question = super::solver::engine::Question::Call(callee.clone());
+            return Some(hold_exit(q, question, Some(whole.clone()), arg_types, arity, demand, None));
+        }
+        let mut answers = Vec::new();
+        for class in whole.facts() {
+            answers.extend(self.dispatch_as(bag, q, state, site, callee, Some(class.clone()), Some(whole), arg_types.clone(), arity, demand));
+        }
+        match constructs {
+            true => InferredType::all_of(answers, class_order(q)),
+            false => crate::model::file_analysis::join_all(&answers, class_order(q)),
         }
     }
 
@@ -10117,7 +10182,11 @@ impl ReducerRegistry {
         if !constructs || (found.is_some() && !says_nothing) {
             return found;
         }
-        let Some(class) = object.or(recv.as_ref()).and_then(InferredType::object_of).map(InferredType::ClassName) else { return found };
+        let class = match object.or(recv.as_ref()) {
+            Some(whole @ InferredType::AllOf(_)) => Some(whole.clone()),
+            one => one.and_then(InferredType::object_of).map(InferredType::ClassName),
+        };
+        let Some(class) = class else { return found };
         Some(match unseen_parent || says_nothing {
             true => crate::model::file_analysis::join(&class, &InferredType::Unknown, class_order(q)),
             false => class,
@@ -12888,10 +12957,9 @@ impl ReducerRegistry {
                                 // the ancestry. The read drills
                                 // through the registry, never a
                                 // baked value.
-                                let owner = t.class_name()?.to_string();
-                                let att = WitnessAttachment::holds_of(owner, super::reducers::member_spaces(q).values, k.clone());
-                                let sub_q = q.derive(&att)
-                                    .with_arity(ArgCount::NoCall).with_demand(None);
+                                // The slot is each class's to say, of an
+                                // object that is of several at once.
+                                let owners: Vec<&str> = t.facts().iter().map(|f| f.class_name()).collect::<Option<_>>()?;
                                 // A slot is open until the whole
                                 // program vouches for every writer, so
                                 // the read is what the writes seen hold
@@ -12900,17 +12968,17 @@ impl ReducerRegistry {
                                 // whether a self-fed slot was still
                                 // pending (closed) or settled to
                                 // nothing (open): not monotone.
-                                let held = {
+                                let mut held = vec![InferredType::Unknown];
+                                for owner in owners {
+                                    let att = WitnessAttachment::holds_of(owner.to_string(), super::reducers::member_spaces(q).values, k.clone());
+                                    let sub_q = q.derive(&att)
+                                        .with_arity(ArgCount::NoCall).with_demand(None);
                                     match &*self.query_rec(bag, &sub_q, state) {
-                                        ReducedValue::Type(t) => Some(t.clone()),
-                                        ReducedValue::Effects(_)
-                                        | ReducedValue::None => None,
+                                        ReducedValue::Type(t) => held.push(t.clone()),
+                                        ReducedValue::Effects(_) | ReducedValue::None => {}
                                     }
-                                };
-                                Some(match held {
-                                    Some(t) => crate::model::file_analysis::join(&t, &InferredType::Unknown, class_order(q)),
-                                    None => InferredType::Unknown,
-                                })
+                                }
+                                crate::model::file_analysis::join_all(&held, class_order(q))
                             })
                         }
                         ProjectionStep::ArrayIndex(i) => t.element(*i, class_order(q)),
@@ -13016,7 +13084,7 @@ impl ReducerRegistry {
                     if let Some(read) = super::solver::engine::read_closed(&base_ty, step, class_order(q)) {
                         let members = match step.asks_the_class() {
                             // An object sure of the part answers for it.
-                            true => super::solver::engine::untold(&base_ty, step, class_order(q)).join_over_arms(class_order(q), |t| t.class_name().and_then(|_| project(t, state).or_else(|| step.class_untold()))),
+                            true => super::solver::engine::untold(&base_ty, step, class_order(q)).join_over_arms(class_order(q), |t| t.is_object().then(|| project(t, state).or_else(|| step.class_untold())).flatten()),
                             false => None,
                         };
                         return Some(match members {

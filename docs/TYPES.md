@@ -231,6 +231,7 @@ perl-lsp knows the default, but not what a caller might pass. The check settles 
 | `Maybe<T>` | `T` or `undef` |
 | `Hopefully<T>` | `T` if that key or element is there |
 | `A\|B` | one or the other |
+| `A&B` | both at once: an object that passed a check for each |
 | `T\|…` | `T`, or something perl-lsp couldn’t work out |
 | `→ $self` | returns the object it was called on |
 | `→ Self` | returns a new object of the class it was called on |

@@ -115,7 +115,7 @@ impl FileAnalysis {
     pub fn receiver_isa(&self, gate: &ReceiverIsa, module_index: Option<&dyn CrossFileLookup>) -> bool {
         let Some(t) = self.expr_top(gate.at, module_index) else { return false };
         t.classes(&self.classes_in_reach(module_index))
-            .iter()
+            .anywhere()
             .any(|c| !c.is_empty() && self.class_isa(c, &gate.class, module_index))
     }
 
@@ -513,8 +513,8 @@ impl FileAnalysis {
     ) -> GateResult<&'a DispatchCandidate> {
         // A union receiver applies the handler when any arm passes the gate.
         let mut out = GateResult::ReceiverUntyped;
-        for recv in self.dispatch_receiver_classes(gated, module_index) {
-            match gated.resolve_for(Some(&recv), &self.packages, module_index) {
+        for recv in self.dispatch_receiver_classes(gated, module_index).anywhere() {
+            match gated.resolve_for(Some(recv), &self.packages, module_index) {
                 applies @ GateResult::Applies(_) => return applies,
                 other => out = other,
             }
@@ -913,14 +913,14 @@ impl FileAnalysis {
     /// Whether some known class below one of `classes` inherits from `class`.
     fn one_below_isa(&self, classes: &super::ReceiverClasses, class: &str, module_index: Option<&dyn CrossFileLookup>) -> bool {
         classes
-            .iter()
+            .anywhere()
             .any(|c| self.owned_accessor_family(c, module_index).iter().any(|below| self.class_isa(below, class, module_index)))
     }
 
     /// Whether one of `classes` has its own `isa` or `DOES`, so its parents
     /// don't say what the method answers.
     fn answers_isa_itself(&self, classes: &super::ReceiverClasses, module_index: Option<&dyn CrossFileLookup>) -> bool {
-        classes.iter().any(|c| {
+        classes.anywhere().any(|c| {
             crate::model::conventions::INSTANCE_TESTS
                 .iter()
                 .any(|m| self.resolve_method_in_ancestors(c, m, module_index).is_some())
