@@ -54,14 +54,14 @@ fn a_hash_takes_what_a_list_assignment_leaves_it() {
     }
 }
 
-/// A key nothing names may be any of the named ones, and past an odd count or
-/// a list of any length either place may hold a key.
+/// A key nothing names may be any of the named ones, and past a list of any
+/// length either place may hold a key. A key left last is never a value.
 #[test]
 fn a_key_nothing_names_may_be_any_key() {
     for (body, gives) in [
         ("return kind($main::k => 1, kind => Dog->new)", "Numeric|Dog"),
         ("return kind(kind => Dog->new, $main::k => 1)", "Numeric|Dog"),
-        ("return kind(kind => Dog->new, 'n')", "Dog|'n'"),
+        ("return kind(kind => Dog->new, 'n')", "Dog"),
         ("return kind(kind => Dog->new, @main::rest)", "Dog|…"),
         ("my %h = (kind => Dog->new); return kind(%h, n => 1)", "Hopefully<Dog>"),
     ] {

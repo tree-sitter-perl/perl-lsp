@@ -266,3 +266,20 @@ $made }
     let shown = fa.inferred_type_via_bag("$made", tree_sitter::Point::new(6, 0)).map(|t| fa.render_type(&t));
     assert_eq!(shown.as_deref(), Some("B|…"));
 }
+
+/// An attribute that can be set holds what its wrapped builder gives, or what
+/// `new` was passed, or what is set.
+#[test]
+fn an_attribute_with_a_setter_keeps_its_wrapped_builder() {
+    let src = format!(
+        "{STEPS}package Builds; use Moo; has made => (is => 'rw', builder => '_mk'); has other => (is => 'rw', builder => '_mk');
+sub _mk {{ return A->new }}
+around _mk => sub {{ my ($orig, $self) = @_; return $self->$orig->next_one }};
+package main;
+sub built {{ return Builds->new->made }}
+sub passed {{ return Builds->new(made => C->new)->made }}
+sub set {{ my $b = Builds->new; $b->other(C->new); return $b->other }}
+"
+    );
+    assert_eq!(returned(&src, ["built", "passed", "set"]), ["B|…", "B|C|…", "B|C|…"]);
+}

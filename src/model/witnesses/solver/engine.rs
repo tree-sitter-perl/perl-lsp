@@ -251,6 +251,11 @@ pub enum Question {
     /// first argument is what `$m` holds, and the call is of each method
     /// that names once it is known.
     Spelled { writer: Option<Box<str>> },
+    /// The object a constructor nobody wrote makes of the class it is asked
+    /// on (`ReducerRegistry::constructed`). No class's files say it alone, so
+    /// one that states a part holds this, and not the call of `new`, which
+    /// would say that the file knows of none.
+    Constructed,
 }
 
 /// What an operation answers on each receiver it was dispatched on.

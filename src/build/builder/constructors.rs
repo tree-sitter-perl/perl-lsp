@@ -10,8 +10,17 @@ use crate::model::witnesses::{Constructs, Fill, FillFrom, FillsOver, Otherwise, 
 pub(super) struct DeclaredFill {
     pub class: String,
     pub fill: Fill,
-    /// The variable the slot is, where it is one, and where it is declared.
-    pub field: Option<(SymbolId, String, ScopeId, Point)>,
+    /// The variable the slot is, where it is one.
+    pub field: Option<DeclaredField>,
+}
+
+pub(super) struct DeclaredField {
+    pub symbol: SymbolId,
+    pub variable: String,
+    pub scope: ScopeId,
+    pub at: Point,
+    /// The method that sets it in an object already made (`:writer`).
+    pub set_by: Option<String>,
 }
 
 impl<'a> Builder<'a> {
@@ -39,11 +48,15 @@ impl<'a> Builder<'a> {
         let mut by_class: std::collections::BTreeMap<String, Vec<Fill>> = std::collections::BTreeMap::new();
         for DeclaredFill { class, fill, field } in std::mem::take(&mut self.declared_fills) {
             let mut kept = true;
-            if let Some((sid, name, scope, at)) = field {
-                kept = !reassigned.contains(&sid) && !self.symbols[sid.0 as usize].flags.contains(SymbolFlags::WRITER);
+            if let Some(DeclaredField { symbol, variable: name, scope, at, set_by }) = field {
+                kept = !reassigned.contains(&symbol);
                 let slot = WitnessAttachment::holds_of(class.clone(), crate::model::conventions::PERL_CONVENTIONS.member_spaces.values, fill.slot.clone());
                 let source = || WitnessSource::Builder("field".into());
                 let span = Span { start: at, end: at };
+                if let Some(setter) = set_by {
+                    let calls = WitnessAttachment::holds_of(class.clone(), crate::model::file_analysis::NamespaceId::CALLABLES, setter);
+                    self.push_witness(Witness { attachment: slot.clone(), source: WitnessSource::Builder("slot_setter".into()), payload: WitnessPayload::Edge(calls), span });
+                }
                 if let Some(Otherwise { from: FillFrom::Value(value), .. }) = &fill.otherwise {
                     self.push_witness(Witness { attachment: slot.clone(), source: source(), payload: WitnessPayload::Starts { from: value.clone(), called: false }, span });
                 }
