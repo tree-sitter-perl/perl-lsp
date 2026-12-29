@@ -727,6 +727,9 @@ fn reads_are_monotone(rounds: usize, seed: u64) {
         Some(P::List(ListOp::Reverse)),
         Some(P::List(ListOp::Grep)),
         Some(P::List(ListOp::Repeat(Some(2)))),
+        Some(P::List(ListOp::Run { from: 0, to: 2 })),
+        Some(P::List(ListOp::Run { from: -2, to: -1 })),
+        Some(P::List(ListOp::Pick)),
     ];
     let le = |x: &InferredType, y: &InferredType| matches!(compare(x, y), C::Same | C::Narrower | C::Unspelled);
     let (mut mono, mut add) = (Broken::default(), Broken::default());
@@ -797,6 +800,20 @@ fn a_reversed_list_of_pairs_is_pairs() {
     let either = |a: T, b: T| join(&a, &b, &Unordered);
     let turned = held([either(T::Regexp, T::Numeric), either(T::Bool, T::String)]);
     assert_eq!(back, list(vec![], turned));
+}
+
+/// A slot that may be missing and may hold more kinds than an answer names
+/// is copied out as a value nothing names, not as one still missing.
+#[test]
+fn a_slot_of_too_many_kinds_is_copied_out_as_unknown() {
+    use crate::model::file_analysis::ListOp;
+    use crate::model::witnesses::solver::engine::read_closed;
+    use crate::model::witnesses::ProjectionStep as P;
+    use InferredType as T;
+    let kinds = [T::ArrayRef, T::Regexp, T::CodeRef { return_edge: None }, T::Bool, T::Numeric];
+    let list = T::Sequence(Seq::new(kinds.into_iter().map(Held::new).collect(), vec![Held::new(T::String)], ListForm::Ref));
+    let last = read_closed(&list, &P::List(ListOp::Run { from: -4, to: -4 }), &Unordered).unwrap();
+    assert_eq!(last, T::Sequence(Seq::new(vec![Held::new(T::Unknown)], vec![], ListForm::Values)));
 }
 
 /// A loop over a hash binds what each key holds, however many there are.

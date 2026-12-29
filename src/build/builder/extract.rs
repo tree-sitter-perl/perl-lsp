@@ -534,10 +534,23 @@ impl<'a> Builder<'a> {
     /// The hop each key of a slice is, one a computed key or list among them
     /// leaves unnamed once.
     pub(super) fn slice_keys(&self, slice: Node<'a>) -> Vec<crate::model::file_analysis::WriteKey> {
+        use crate::cst::SliceKey;
         use crate::model::file_analysis::WriteKey;
         let mut hops: Vec<WriteKey> = match crate::cst::slice_slots(slice, self.source) {
-            crate::cst::SliceSlots::Hash(keys) => keys.into_iter().map(|k| k.map_or(WriteKey::AnyKey, WriteKey::Hash)).collect(),
-            crate::cst::SliceSlots::Array(at) => at.into_iter().map(|n| n.map_or(WriteKey::AnyIndex, WriteKey::Index)).collect(),
+            crate::cst::SliceSlots::Hash(keys) => keys
+                .into_iter()
+                .map(|k| match k {
+                    SliceKey::Named(key, _) => WriteKey::Hash(key),
+                    SliceKey::Computed(_) => WriteKey::AnyKey,
+                })
+                .collect(),
+            crate::cst::SliceSlots::Array(at) => at
+                .into_iter()
+                .map(|k| match k {
+                    SliceKey::Named(i, _) => WriteKey::Index(i),
+                    SliceKey::Computed(_) => WriteKey::AnyIndex,
+                })
+                .collect(),
         };
         let mut unnamed = false;
         hops.retain(|h| h.is_static() || !std::mem::replace(&mut unnamed, true));
@@ -1075,6 +1088,20 @@ impl<'a> Builder<'a> {
             Kind::SliceExpression | Kind::KeyvalExpression => crate::cst::assignment_targeting(self.syntax, top).is_some(),
             _ => self.element_write_kind(top).is_some(),
         }
+    }
+
+    /// Whether `elem` is read before what writes it: `delete $h{k}` and
+    /// `pop @{ $h{l} }` give what they take out, reading through every level
+    /// above it.
+    pub(super) fn read_as_it_is_taken(&self, elem: Node<'a>) -> bool {
+        let mut top = elem;
+        while let Some(p) = crate::cst::subscript_of(self.syntax, top).filter(|p| matches!(p.kind_of(), Kind::HashElementExpression | Kind::ArrayElementExpression)) {
+            top = p;
+        }
+        self.deleted(top)
+            || crate::cst::deref_container_of(self.syntax, top)
+                .and_then(|c| self.builtin_editing(c))
+                .is_some_and(crate::model::builtins::gives_what_it_takes_out)
     }
 
     /// How a write targets `elem`, if one does.

@@ -524,6 +524,7 @@ impl<'a> Builder<'a> {
     pub(super) fn scalar_reads(&self, expr: Node<'a>) -> ScalarReads {
         match expr.kind_of() {
             Kind::Array | Kind::Hash | Kind::ArrayDerefExpression | Kind::HashDerefExpression => ScalarReads::Count,
+            Kind::SliceExpression | Kind::AnonymousSliceExpression if crate::cst::picks_one(expr) => ScalarReads::Value,
             Kind::SliceExpression | Kind::KeyvalExpression | Kind::AnonymousSliceExpression => ScalarReads::Last,
             Kind::ListExpression | Kind::ParenthesizedExpression => match crate::cst::last_element(expr) {
                 Some(last) => match self.scalar_reads(last) {
@@ -538,6 +539,12 @@ impl<'a> Builder<'a> {
             // The operator moves inside: the block's last value is read as
             // one, and its own value is an edge to that.
             Kind::DoExpression => self.block_value(expr).map_or(ScalarReads::Value, |last| self.scalar_reads(last)),
+            // `delete` gives what its operand held, read as the operand is.
+            Kind::Func1opCallExpression | Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression
+                if self.taken_element(expr).is_some() =>
+            {
+                self.taken_element(expr).map_or(ScalarReads::Value, |operand| self.scalar_reads(operand))
+            }
             Kind::MapGrepExpression | Kind::SortExpression | Kind::Func1opCallExpression => self
                 .builtin_call_name(expr)
                 .and_then(|n| crate::model::builtins::builtin_scalar_reads(&n))

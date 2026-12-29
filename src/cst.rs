@@ -1354,51 +1354,89 @@ pub(crate) fn hash_slice_keys<'a>(node: Node<'a>, src: &[u8]) -> Option<(Node<'a
         return None;
     }
     let base = node.field(Field::Hash).or_else(|| node.field(Field::Hashref))?;
-    let keys = node.elements().find(|c| *c != base)?;
-    Some((base, listed_keys(keys, src).into_iter().flatten().collect()))
+    let SliceSlots::Hash(keys) = slice_slots(node, src) else { return None };
+    let named = keys.into_iter().filter_map(|k| match k {
+        SliceKey::Named(key, at) => Some((key, at)),
+        SliceKey::Computed(_) => None,
+    });
+    Some((base, named.collect()))
 }
 
-/// The keys a slice names, in order: `None` for one no constant spells,
-/// which may be any key or, in a list, any number of them.
-pub(crate) enum SliceSlots {
-    Hash(Vec<Option<String>>),
-    Array(Vec<Option<i32>>),
+/// One key or index a slice's subscript lists: a constant with where it is
+/// written, or an expression, which may give any key and, unless it gives one
+/// value, any number of them.
+pub(crate) enum SliceKey<'a, T> {
+    Named(T, Span),
+    Computed(Node<'a>),
 }
 
-/// The slots an array or hash slice reads or writes.
-pub(crate) fn slice_slots(slice: Node, src: &[u8]) -> SliceSlots {
-    let base = access_base(slice).map(|(b, _)| b);
-    let named = [Field::Hash, Field::Hashref, Field::Array, Field::Arrayref].into_iter().find_map(|f| slice.field(f));
-    let keys = slice.elements().find(|c| Some(*c) != named && Some(*c) != base);
+/// The keys a slice names, in order.
+pub(crate) enum SliceSlots<'a> {
+    Hash(Vec<SliceKey<'a, String>>),
+    Array(Vec<SliceKey<'a, i32>>),
+}
+
+/// The list a slice reads or writes slots by: the `(0, 1)` of `@a[0, 1]` and
+/// of `(LIST)[0, 1]`.
+pub(crate) fn slice_subscript<'a>(slice: Node<'a>) -> Option<Node<'a>> {
+    let sliced = [Field::Hash, Field::Hashref, Field::Array, Field::Arrayref, Field::List].into_iter().find_map(|f| slice.field(f));
+    slice.elements().find(|c| Some(*c) != sliced)
+}
+
+/// Whether an array, hash or list slice is by one key (`(stat $f)[7]`,
+/// `@h{a}`): it is written for the one value it picks, and is that element.
+pub(crate) fn picks_one(slice: Node) -> bool {
+    matches!(slice.kind_of(), Kind::SliceExpression | Kind::AnonymousSliceExpression)
+        && slice_subscript(slice).is_some_and(|key| entry_gives(key, &|_| None).is_one())
+}
+
+/// The slots a slice reads or writes. A list slice's are positions.
+pub(crate) fn slice_slots<'a>(slice: Node<'a>, src: &[u8]) -> SliceSlots<'a> {
     let hash = slice.field(Field::Hash).or_else(|| slice.field(Field::Hashref)).is_some();
-    match (hash, keys) {
-        (true, Some(keys)) => SliceSlots::Hash(listed_keys(keys, src).into_iter().map(|k| k.map(|(k, _)| k)).collect()),
-        (true, None) => SliceSlots::Hash(vec![None]),
-        (false, Some(keys)) => {
-            SliceSlots::Array(list_elements_or_self(keys).into_iter().map(|e| e.utf8_text(src).ok().and_then(|t| t.parse().ok())).collect())
-        }
-        (false, None) => SliceSlots::Array(vec![None]),
-    }
-}
-
-/// The constant keys of a subscript's list, each with its span; `None` for
-/// one that is computed.
-fn listed_keys(keys: Node, src: &[u8]) -> Vec<Option<(String, Span)>> {
-    if keys.is(Kind::QuotedWordList) {
-        let mut words = Vec::new();
-        qw_word_spans(keys, src, &mut words);
-        return words.into_iter().map(|(w, at)| Some((w.into(), at))).collect();
-    }
-    let mut out = Vec::new();
-    for e in list_elements_or_self(keys) {
-        let key = match e.kind_of() {
-            Kind::AutoquotedBareword | Kind::Bareword => e.utf8_text(src).ok().map(|t| (t.to_string(), e.span())),
+    let listed = slice_subscript(slice).map(list_elements_or_self).unwrap_or_default();
+    match hash {
+        true => SliceSlots::Hash(slice_keys(listed, src, |e| match e.kind_of() {
+            Kind::AutoquotedBareword => e.utf8_text(src).ok().map(|t| (t.to_string(), e.span())),
             Kind::StringLiteral | Kind::InterpolatedStringLiteral => string_value(e, src).map(|(t, at)| (t.into(), at)),
             _ => None,
-        };
-        out.push(key);
+        }, Some)),
+        false => SliceSlots::Array(slice_keys(listed, src, |e| constant_index(e, src).map(|i| (i, e.span())), |word| word.parse().ok())),
+    }
+}
+
+/// `listed` as slice keys: a `qw` list's words each one, and any other
+/// element what `constant` reads of it.
+fn slice_keys<'a, T>(
+    listed: Vec<Node<'a>>,
+    src: &[u8],
+    constant: impl Fn(Node<'a>) -> Option<(T, Span)>,
+    word: impl Fn(String) -> Option<T>,
+) -> Vec<SliceKey<'a, T>> {
+    let mut out = Vec::new();
+    for e in listed {
+        if e.is(Kind::QuotedWordList) {
+            let mut words = Vec::new();
+            qw_word_spans(e, src, &mut words);
+            out.extend(words.into_iter().map(|(w, at)| word(w.into()).map_or(SliceKey::Computed(e), |k| SliceKey::Named(k, at))));
+        } else {
+            out.push(constant(e).map_or(SliceKey::Computed(e), |(k, at)| SliceKey::Named(k, at)));
+        }
     }
     out
+}
+
+/// The index an array subscript spells as a whole number (`0`, `-1`).
+pub(crate) fn constant_index(index: Node, src: &[u8]) -> Option<i32> {
+    index.utf8_text(src).ok()?.parse().ok()
+}
+
+/// The first and last index of a range between two written whole numbers
+/// (`0..2`, `-3..-1`).
+pub(crate) fn constant_range(node: Node, src: &[u8]) -> Option<(i32, i32)> {
+    if !matches!(operator_token(node), Some(".." | "...")) {
+        return None;
+    }
+    Some((constant_index(node.field(Field::Left)?, src)?, constant_index(node.field(Field::Right)?, src)?))
 }
 
 /// `$_[N]`: the index of a read of one argument slot.
@@ -2540,7 +2578,7 @@ pub(crate) fn list_count(node: Node) -> ListCount {
 }
 
 /// An argument that flattens into any number of values in list context:
-/// an array or hash, a deref of one, or a slice.
+/// an array or hash, a deref of one, or a slice by more than one key.
 pub(crate) fn is_flattening(node: Node) -> bool {
     matches!(
         node.kind_of(),
@@ -2549,9 +2587,8 @@ pub(crate) fn is_flattening(node: Node) -> bool {
             | Kind::ArrayDerefExpression
             | Kind::HashDerefExpression
             | Kind::ContainerVariable
-            | Kind::SliceExpression
             | Kind::KeyvalExpression
-    )
+    ) || matches!(node.kind_of(), Kind::SliceExpression | Kind::AnonymousSliceExpression) && !picks_one(node)
 }
 
 /// How many values `node` gives as an entry of a list by its syntax alone:
@@ -2601,6 +2638,7 @@ pub(crate) fn entry_gives<'a>(
         | Kind::RelationalExpression
         | Kind::TransliterationExpression
         | Kind::UndefExpression => One,
+        Kind::SliceExpression | Kind::AnonymousSliceExpression if picks_one(node) => One,
         // `\(@a)` takes a reference to each value the group gives.
         Kind::RefgenExpression => match node.elements().next() {
             Some(operand) if is_list_literal(operand) => List,
