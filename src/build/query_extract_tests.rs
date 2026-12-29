@@ -123,7 +123,7 @@ y = x
 /// `module_paths` predicate and a parser factory; registration rides
 /// `insert_cache`, which feeds the production reverse indexes
 /// (`ModuleEdgeIndexes`), so `modules_with_symbol` /
-/// `module_declaring_method_in_package` / the MRO walk all work
+/// `declared_in_package` / the MRO walk all work
 /// unchanged on pack-built modules.
 fn resolve_imports_with_pack(
     imports: &[String],
@@ -278,9 +278,9 @@ fn python_cross_file_method_dispatch_through_mro_walk() {
         "no name-case guess: `g` is untyped until the callee resolves to a known type",
     );
     match fa_b.resolve_method_in_ancestors("Greeter", "greet", Some(&idx)) {
-        Some(crate::model::file_analysis::MethodResolution::CrossFile { class, def_module, .. }) => {
+        Some(crate::model::file_analysis::MethodResolution::CrossFile { class, at, .. }) => {
             assert_eq!(class, "Greeter");
-            assert_eq!(def_module.as_deref(), Some("a"));
+            assert_eq!(at.unwrap().module.path.file_stem().unwrap(), "a");
         }
         other => panic!("expected cross-file resolution of greet, got {other:?}"),
     }
@@ -2738,7 +2738,7 @@ fn every_call_on_a_reassignment_chain_has_its_receiver() {
         .refs()
         .iter()
         .filter(|r| matches!(r.kind, RefKind::MethodCall { .. }) && r.target_name == "add")
-        .map(|r| fa.receiver_classes(r, None, ReceiverPolicy::Navigate).into_iter().collect())
+        .map(|r| fa.receiver_classes(r, None, ReceiverPolicy::Navigate).anywhere().map(str::to_string).collect())
         .collect();
     assert_eq!(receivers.len(), links);
     let lost: Vec<usize> =
@@ -2754,7 +2754,7 @@ fn cpp_receiver_of(fa: &crate::model::file_analysis::FileAnalysis, method: &str)
         .iter()
         .find(|r| matches!(r.kind, RefKind::MethodCall { .. }) && r.target_name == method)
         .unwrap_or_else(|| panic!("no call to {method}"));
-    fa.receiver_classes(r, None, ReceiverPolicy::Navigate).into_iter().collect()
+    fa.receiver_classes(r, None, ReceiverPolicy::Navigate).anywhere().map(str::to_string).collect()
 }
 
 /// A write lands after its value: the right side reads what x held, and the

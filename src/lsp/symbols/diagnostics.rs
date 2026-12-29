@@ -464,7 +464,7 @@ fn collect_diagnostics_once(
         // the shared honest-silent guard for both.
         let is_local_class = analysis.symbols().types_named(class_name).next().is_some();
         let is_cached_class =
-            options.unresolved_method_cross_file && module_index.get_cached(class_name, Acquire::Land).is_some();
+            options.unresolved_method_cross_file && module_index.holds_class(class_name, Acquire::Land);
         if !is_local_class && !is_cached_class {
             return false;
         }
@@ -530,10 +530,14 @@ fn collect_diagnostics_once(
         }
         let classes = analysis.receiver_classes(r, Some(module_index), ReceiverPolicy::Stated);
 
-        // Each arm is checked on its own, so a union receiver warns for the
-        // arms that lack the method even when another arm answers it — the
-        // call dies at runtime for exactly those values.
-        let missing: Vec<&str> = classes.iter().filter(|cn| class_lacks_method(cn, method_name)).collect();
+        // Each value the receiver may be is checked on its own, so a union
+        // receiver warns for the arms that lack the method even when another
+        // arm answers it — the call dies at runtime for exactly those values.
+        // A value of several classes at once lacks what all of them lack.
+        let mut missing: Vec<&str> = Vec::new();
+        for of in classes.each_value().filter(|of| of.iter().all(|cn| class_lacks_method(cn, method_name))) {
+            missing.extend(of.iter().map(String::as_str).filter(|cn| !missing.contains(cn)).collect::<Vec<_>>());
+        }
         if missing.is_empty() {
             continue;
         }
@@ -542,7 +546,7 @@ fn collect_diagnostics_once(
             continue;
         }
         let in_classes = missing.join(" or ");
-        let message = if classes.single().is_none() {
+        let message = if !classes.is_one_value() {
             format!("'{}' is not defined in {}, which {} may be", method_name, in_classes, analysis.receiver_label(r))
         } else {
             format!("'{}' is not defined in {}", method_name, in_classes)
@@ -736,7 +740,7 @@ fn collect_diagnostics_once(
             // One hint per (class, helper) per file — the fix is one
             // `plugin` line, not one per call site.
             let fresh: Vec<&str> =
-                classes.iter().filter(|c| seen.insert((c.to_string(), method_name.clone()))).collect();
+                classes.anywhere().filter(|c| seen.insert((c.to_string(), method_name.clone()))).collect();
             let Some(provider) = fresh.iter().find_map(|class_name| {
                 analysis.bridged_helper_provider(class_name, method_name, Some(module_index))
             }) else {

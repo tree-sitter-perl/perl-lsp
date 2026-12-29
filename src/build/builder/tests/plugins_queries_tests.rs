@@ -826,7 +826,7 @@ fn enqueue_sighelp_line_118_of_demo() {
             line: line_idx,
             character: col,
         };
-        let sig = crate::lsp::symbols::signature_help(&fa, &tree, &src, pos, &idx)
+        let sig = crate::lsp::symbols::signature_help_for_test(&fa, &tree, &src, pos, &idx)
             .unwrap_or_else(|| panic!("[{slot_label}] sig help must fire"));
         assert!(
             sig.signatures[0].label.contains("send_email"),
@@ -846,7 +846,7 @@ fn enqueue_sighelp_line_118_of_demo() {
         line: line_idx,
         character: col,
     };
-    if let Some(s) = crate::lsp::symbols::signature_help(&fa, &tree, &src, pos, &idx) {
+    if let Some(s) = crate::lsp::symbols::signature_help_for_test(&fa, &tree, &src, pos, &idx) {
         let lbl = &s.signatures[0].label;
         assert!(
             !lbl.contains("send_email"),
@@ -867,7 +867,7 @@ fn a_minion_is_known_by_what_it_inherits() {
     let idx = crate::index::module_index::ModuleIndex::new_for_test();
     let label = |character| {
         let at = tower_lsp::lsp_types::Position { line: 6, character };
-        crate::lsp::symbols::signature_help(&fa, &tree, src, at, &idx).map(|s| s.signatures[0].label.clone())
+        crate::lsp::symbols::signature_help_for_test(&fa, &tree, src, at, &idx).map(|s| s.signatures[0].label.clone())
     };
     assert_eq!(label(24).as_deref(), Some("enqueue('mail', $to)"));
     assert_eq!(label(32), None);
@@ -937,7 +937,7 @@ fn enqueue_sighelp_separator_agnostic() {
             line: line_idx as u32,
             character: in_alice as u32,
         };
-        let sig = crate::lsp::symbols::signature_help(&fa, &tree, &src, pos, &idx)
+        let sig = crate::lsp::symbols::signature_help_for_test(&fa, &tree, &src, pos, &idx)
             .unwrap_or_else(|| panic!("[{label}] cursor in 'alice' must fire task sig"));
         assert!(
             sig.signatures[0].label.contains("send_email"),
@@ -960,7 +960,7 @@ fn enqueue_sighelp_separator_agnostic() {
             line: line_idx as u32,
             character: past_bracket as u32,
         };
-        let sig = crate::lsp::symbols::signature_help(&fa, &tree, &src, pos, &idx);
+        let sig = crate::lsp::symbols::signature_help_for_test(&fa, &tree, &src, pos, &idx);
         if let Some(s) = &sig {
             let lbl = &s.signatures[0].label;
             assert!(
@@ -982,7 +982,7 @@ fn enqueue_sighelp_separator_agnostic() {
                     line: line_idx as u32,
                     character: col as u32,
                 };
-                let sig = crate::lsp::symbols::signature_help(&fa, &tree, &src, pos, &idx);
+                let sig = crate::lsp::symbols::signature_help_for_test(&fa, &tree, &src, pos, &idx);
                 if let Some(s) = &sig {
                     let lbl = &s.signatures[0].label;
                     assert!(!lbl.contains("send_email"),
@@ -999,7 +999,7 @@ fn enqueue_sighelp_separator_agnostic() {
                     line: line_idx as u32,
                     character: col as u32,
                 };
-                let sig = crate::lsp::symbols::signature_help(&fa, &tree, &src, pos, &idx);
+                let sig = crate::lsp::symbols::signature_help_for_test(&fa, &tree, &src, pos, &idx);
                 let label_str = match &sig {
                     None => "<none>".to_string(),
                     Some(s) => format!(
@@ -1099,7 +1099,7 @@ $minion->enqueue(send_email => ['alice', 'hi', 'body']);
     };
 
     let idx = crate::index::module_index::ModuleIndex::new_for_test();
-    let sig = crate::lsp::symbols::signature_help(&fa, &tree, src, pos, &idx)
+    let sig = crate::lsp::symbols::signature_help_for_test(&fa, &tree, src, pos, &idx)
         .expect("sig help must fire inside a string-literal arrayref arg");
 
     let info = &sig.signatures[0];
@@ -1159,7 +1159,7 @@ $minion->enqueue(send_email => ['alice', 'hi', 'body']);
     };
 
     let idx = crate::index::module_index::ModuleIndex::new_for_test();
-    let sig = crate::lsp::symbols::signature_help(&fa, &tree, src, pos, &idx)
+    let sig = crate::lsp::symbols::signature_help_for_test(&fa, &tree, src, pos, &idx)
         .expect("sig help fires inside the last string too");
 
     assert_eq!(
@@ -1658,7 +1658,7 @@ $minion->enqueue(send_email => ['a', 'b'], {  });
     };
 
     let idx = crate::index::module_index::ModuleIndex::new_for_test();
-    let sig = crate::lsp::symbols::signature_help(&fa, &tree, src, pos, &idx);
+    let sig = crate::lsp::symbols::signature_help_for_test(&fa, &tree, src, pos, &idx);
 
     // Tight contract: `PluginSigHelpAnswer::Silent` returns None
     // from `signature_help` — full stop. The plugin explicitly
@@ -1812,7 +1812,7 @@ sub act {
     };
 
     let idx = crate::index::module_index::ModuleIndex::new_for_test();
-    let sig = crate::lsp::symbols::signature_help(&fa, &tree, src, pos, &idx)
+    let sig = crate::lsp::symbols::signature_help_for_test(&fa, &tree, src, pos, &idx)
         .expect("sig help fires on helper call");
 
     let info = &sig.signatures[0];
@@ -1878,7 +1878,7 @@ $minion->enqueue(send_email => [ ]);
     };
 
     let idx = crate::index::module_index::ModuleIndex::new_for_test();
-    let sig = crate::lsp::symbols::signature_help(&fa, &tree, src, pos, &idx)
+    let sig = crate::lsp::symbols::signature_help_for_test(&fa, &tree, src, pos, &idx)
         .expect("sig help must fire inside enqueue's arrayref");
 
     // At least one signature, matching the `send_email` handler

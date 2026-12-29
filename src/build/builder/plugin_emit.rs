@@ -342,6 +342,7 @@ impl<'a> Builder<'a> {
                     is_constant: false,
                     lexical: false,
                     returns_own_keys: false,
+                    installs: None,
                 };
                 let target_pkg = home.clone().or_else(|| self.current_package.clone());
                 // Projection-group enrollment: the plugin declared which

@@ -126,20 +126,18 @@ fn connective(e: &Event) -> Option<Connective> {
     }
 }
 
-/// The value an operand under `path` (nearest the operand first) has
-/// where the condition at its top is `holds`, if the condition fixes it:
-/// `A && B` holding fixes both sides, `A || B` failing fixes both, and the
-/// other two outcomes fix neither side alone.
-fn through(path: &[Connective], mut holds: bool) -> Option<bool> {
-    for c in path.iter().rev() {
-        match c {
-            Connective::Not => holds = !holds,
-            Connective::And if !holds => return None,
-            Connective::Or if holds => return None,
-            Connective::And | Connective::Or | Connective::Group => {}
+impl Connective {
+    /// What the connective's own value must be for it to fix this operand
+    /// at `holds`: `A && B` holding fixes both sides, `A || B` failing fixes
+    /// both, and the other two outcomes fix neither side alone.
+    fn fixing(self, holds: bool) -> Option<bool> {
+        match self {
+            Connective::Not => Some(!holds),
+            Connective::And => holds.then_some(true),
+            Connective::Or => (!holds).then_some(false),
+            Connective::Group => Some(holds),
         }
     }
-    Some(holds)
 }
 
 /// The chains whose clauses the grammar puts side by side (`if … elif …
@@ -217,38 +215,133 @@ impl Chains {
     }
 }
 
-/// One condition above an atom that the climb reaches through
-/// connectives alone: its match, the construct it decides, and the path
-/// from the atom up to it. An atom under any other node (an argument of a
-/// call) is no part of the condition around that node.
-struct Decision {
-    mid: usize,
+/// Code that runs only where a node of a condition has one value.
+#[derive(Clone, Copy)]
+struct Decided {
+    /// The construct that decides it.
     of: Span,
-    path: Vec<Connective>,
+    /// Where its test ends.
+    tested: Point,
+    /// The code, or none where the construct runs no arm there.
+    arm: Option<Span>,
 }
 
-fn decisions(ad: &Adorned<'_, '_>, chains: &Chains, atom: &Event) -> Vec<Decision> {
-    let mut out = Vec::new();
-    let mut path = Vec::new();
-    let node = ad.tree.node(atom.site);
-    for site in std::iter::once(node).chain(node.enclosing_sites()) {
-        let tags = || ad.tags.on(site.id()).map(|ix| &ad.events()[ix]);
-        if site != node {
-            let Some(c) = tags().find_map(connective) else { break };
-            path.push(c);
+/// Everything that runs only where a node of a condition has one value. The
+/// operands a chain of tests still tries are one region, however many are
+/// left (`$a && $b && $c && …`: past `$a`, all of the rest), so a test
+/// states what it proves of them once.
+#[derive(Clone, Default)]
+struct Known {
+    /// From the next operand tried to where the chain ends.
+    rest: Option<Decided>,
+    /// What the whole condition decides, and the ways past a connective that
+    /// run none of its operands.
+    past: std::rc::Rc<[Decided]>,
+}
+
+/// What each node of the file's conditions decides, by the value it has.
+/// Every test asks here, and a node's answer is made once, from its
+/// parent's: a chain of tests is climbed once for all of them.
+struct Conditions<'x, 'a, 't> {
+    ad: &'x Adorned<'a, 't>,
+    chains: &'x Chains,
+    constructs: HashMap<Span, &'x crate::model::file_analysis::Construct>,
+    known: HashMap<(crate::cst::NodeId, bool), Known>,
+}
+
+impl<'x, 'a, 't> Conditions<'x, 'a, 't> {
+    fn of(ad: &'x Adorned<'a, 't>, chains: &'x Chains, view: &'x crate::model::file_analysis::ControlView) -> Self {
+        use crate::model::file_analysis::ControlKind;
+        let mut constructs = HashMap::new();
+        // A loop that tests before its first pass is left where a test
+        // fails; one that runs once first is left past a pass, which its
+        // test decides nothing about on entry.
+        for c in view.constructs.iter().filter(|c| matches!(c.kind, ControlKind::Branch | ControlKind::Loop { once: false, .. })) {
+            constructs.entry(c.span).or_insert(c);
         }
-        for cond in tags().filter(|t| t.cap == Capture::Ctl(CtlCap::Cond)) {
-            // A loop that tests before its first pass is left where a test
-            // fails; one that runs once first is left past a pass, which
-            // its test decides nothing about on entry.
-            let decided = Chains::branch(ad, cond.match_id).or_else(|| ad.in_match(cond.match_id, Capture::Ctl(CtlCap::Loop)));
-            let Some(of) = decided.map(|e| chains.span(e)) else {
+        Conditions { ad, chains, constructs, known: HashMap::new() }
+    }
+
+    fn connective(&self, site: crate::cst::NodeId) -> Option<Connective> {
+        self.ad.tags.on(site).find_map(|ix| connective(&self.ad.events()[ix]))
+    }
+
+    /// What runs only where `atom` evaluates to `holds`. A test under any
+    /// other node than a connective (an argument of a call) is no part of
+    /// the condition around that node.
+    fn known(&mut self, atom: &Event, holds: bool) -> Known {
+        let mut below = Vec::new();
+        let (mut site, mut holds) = (atom.site, holds);
+        let mut known = loop {
+            if let Some(known) = self.known.get(&(site, holds)) {
+                break known.clone();
+            }
+            below.push((site, holds));
+            let up = self.ad.tree.node(site).enclosing_sites().next().map(|up| up.id());
+            match up.and_then(|up| Some((up, self.connective(up)?.fixing(holds)?))) {
+                Some(above) => (site, holds) = above,
+                None => break Known::default(),
+            }
+        };
+        for at in below.into_iter().rev() {
+            known = self.with_own(at.0, at.1, known);
+            self.known.insert(at, known.clone());
+        }
+        known
+    }
+
+    /// `above`, with what the node at `site` decides by itself, as the test
+    /// of a construct, laid in front.
+    fn with_own(&self, site: crate::cst::NodeId, holds: bool, above: Known) -> Known {
+        use crate::model::file_analysis::ArmRole;
+        let ad = self.ad;
+        let Known { mut rest, past } = above;
+        let mut own = Vec::new();
+        for cond in ad.tags.on(site).map(|ix| &ad.events()[ix]).filter(|t| t.cap == Capture::Ctl(CtlCap::Cond)) {
+            let Some(e) = Chains::branch(ad, cond.match_id).or_else(|| ad.in_match(cond.match_id, Capture::Ctl(CtlCap::Loop))) else {
                 continue;
             };
-            out.push(Decision { mid: cond.match_id, of, path: path.clone() });
+            let (of, tested) = (self.chains.span(e), cond.span().end);
+            let arms = self.chains.positions(ad, cond.match_id).into_iter().filter(|(_, h)| *h == holds);
+            let arms = arms.map(|(arm, _)| Decided { of, tested, arm: Some(arm) });
+            if matches!(self.connective(e.site), Some(Connective::And | Connective::Or)) {
+                for next in arms {
+                    let end = rest.and_then(|r| r.arm).or(next.arm).map(|arm| arm.end);
+                    rest = Some(Decided { arm: next.arm.zip(end).map(|(arm, end)| Span { start: arm.start, end }), ..next });
+                }
+            } else {
+                own.extend(arms);
+            }
+            // A construct with no arm where its condition goes one way runs
+            // none there: that path carries what the test proves. A loop's
+            // body runs where its test holds.
+            let runs = |r: ArmRole| r == ArmRole::When(holds) || (holds && r == ArmRole::Body);
+            if !self.constructs.get(&of).is_some_and(|c| c.arms.iter().any(|a| runs(a.role))) {
+                own.push(Decided { of, tested, arm: None });
+            }
         }
+        let past = match own.is_empty() {
+            true => past,
+            false => own.into_iter().chain(past.iter().copied()).collect(),
+        };
+        Known { rest, past }
     }
-    out
+}
+
+/// A test that states its subject's type over the rest of a chain.
+struct TypedRest {
+    /// The subject as written, and where: two spelled alike are one.
+    of: (ScopeId, String),
+    test: Span,
+    ty: StatedType,
+    /// The read the test makes of its subject.
+    value: Span,
+    over: Span,
+    /// Where the test's operand ends.
+    tested: Point,
+    subject: ExprId,
+    /// The name the subject reads, unless it is surely a member.
+    variable: Option<String>,
 }
 
 /// Per branch, the end of the node its statement runs in: past the
@@ -397,10 +490,10 @@ fn last_statement<'a, 't>(node: crate::cst::SyntaxNode<'a, 't>) -> Option<crate:
 
 pub(super) fn finish(st: &mut ExtractState) {
     let chains = Chains::of(st.adorned);
-    st.out.control = control_view(st.adorned, &chains);
+    let control = control_view(st.adorned, &chains);
     // The use-after-move check reads the constructs' spans to decide
     // whether a move is straight-line in its scope.
-    st.out.control_regions = st.out.control.constructs.iter().map(|c| c.span).collect();
+    st.out.control_regions = control.constructs.iter().map(|c| c.span).collect();
     let n = &mut st.narrowing;
     let out = &mut st.out;
     // An `is` atom's `@narrow.type` names a class, which the language's
@@ -414,16 +507,11 @@ pub(super) fn finish(st: &mut ExtractState) {
     out.control_bounds = control_bounds(ad, &chains);
     let mut subjects = std::mem::take(&mut n.narrow_subjects);
     subjects.sort_by_key(|s| s.mid);
-    let mut tested_constructs: HashMap<Span, usize> = HashMap::new();
-    for (i, c) in out.control.constructs.iter().enumerate() {
-        use crate::model::file_analysis::ControlKind;
-        if matches!(c.kind, ControlKind::Branch | ControlKind::Loop { once: false, .. }) {
-            tested_constructs.entry(c.span).or_insert(i);
-        }
-    }
+    let mut conditions = Conditions::of(ad, &chains, &control);
     let mut pending = Vec::new();
     let mut guards = Vec::new();
     let mut narrowings = Vec::new();
+    let mut typed: Vec<TypedRest> = Vec::new();
     for Subject { mid, name: subject, scope, annot, relative } in subjects {
         let Some((kind, at_atom)) = [NarrowCap::Is, NarrowCap::Set, NarrowCap::Unset, NarrowCap::Truthy]
             .into_iter()
@@ -456,12 +544,12 @@ pub(super) fn finish(st: &mut ExtractState) {
         let Some(v) = node else { continue };
         let subject_expr = expr_on(ad, &mut st.minted, out, v);
         let value = ad.in_match(mid, Capture::Narrow(NarrowCap::Value)).map_or_else(|| subject_value(ad, v), Event::span);
-        // What the atom proves of its subject where the condition is `holds`,
+        // What the atom proves of its subject where it evaluates to `holds`,
         // read where the test leaves control (`at`).
         use crate::model::witnesses::Unstripped;
-        let proof = |holds: bool, at: Point, path: &[Connective], unstripped: Unstripped| {
+        let proof = |holds: bool, at: Point, unstripped: Unstripped| {
             use crate::model::witnesses::{ProjectionStep, WitnessAttachment, WitnessPayload};
-            Some(match atom.proves(through(path, holds)?)? {
+            Some(match atom.proves(holds)? {
                 Proof::Is(t) => WitnessPayload::from(match relative {
                     Some(_) => t,
                     None => written_type_at(out, &st.pack.names, t, at),
@@ -484,44 +572,76 @@ pub(super) fn finish(st: &mut ExtractState) {
             since,
             fact,
         };
-        for Decision { mid: cond, of, path } in decisions(ad, &chains, at_atom) {
-            let mut decided = false;
-            let tested = ad.in_match(cond, Capture::Ctl(CtlCap::Cond)).map_or(of.end, |c| c.span().end);
-            let since = Span { start: at_atom.span().end, end: tested };
-            for (region, holds) in chains.positions(ad, cond) {
-                let Some(refined) = proof(holds, region.start, &path, Unstripped::Silent) else { continue };
-                decided = true;
-                guards.push(record(of, since, GuardFact::Narrowed(region)));
-                narrowings.push(crate::build::query_extract::PlaceNarrowing {
+        for holds in [true, false] {
+            if atom.proves(holds).is_none() {
+                continue;
+            }
+            let Known { rest, past } = conditions.known(at_atom, holds);
+            if let (Atom::Is(ty), true, Some(Decided { tested, arm: Some(over), .. })) = (&atom, holds, rest) {
+                typed.push(TypedRest {
+                    of: (scope, v.text.to_string()),
+                    test: at_atom.span(),
+                    ty: ty.clone(),
+                    value,
+                    over,
+                    tested,
                     subject: subject_expr,
-                    refined: refined.clone(),
-                    region,
-                    since,
+                    variable: (!member).then(|| subject.clone()),
                 });
-                if !member {
-                    pending.push((subject.clone(), refined, region, since, scope));
-                }
             }
-            // A construct with no arm where its condition goes one way runs
-            // none there: that path carries what the test proves.
-            // A loop's body runs where its test holds.
-            use crate::model::file_analysis::ArmRole;
-            let construct = tested_constructs.get(&of).map(|&c| &out.control.constructs[c]);
-            for holds in [true, false] {
-                let runs = |r: ArmRole| r == ArmRole::When(holds) || (holds && r == ArmRole::Body);
-                if construct.is_some_and(|c| c.arms.iter().any(|a| runs(a.role))) {
-                    continue;
+            // Only what the whole condition decides, or a way past a
+            // connective, can hold past its construct: a test before the
+            // last of a chain says nothing on the ways that leave after it.
+            for (Decided { of, tested, arm }, joins) in rest.into_iter().map(|d| (d, false)).chain(past.iter().map(|&d| (d, true))) {
+                let since = Span { start: at_atom.span().end, end: tested };
+                let fact = match arm {
+                    Some(region) => {
+                        let Some(refined) = proof(holds, region.start, Unstripped::Silent) else { continue };
+                        narrowings.push(crate::build::query_extract::PlaceNarrowing {
+                            subject: subject_expr,
+                            refined: refined.clone(),
+                            region,
+                            since,
+                        });
+                        if !member {
+                            pending.push((subject.clone(), refined, region, since, scope));
+                        }
+                        GuardFact::Narrowed(region)
+                    }
+                    None => {
+                        let Some(payload) = proof(holds, tested, Unstripped::Itself) else { continue };
+                        GuardFact::Untaken(payload)
+                    }
+                };
+                guards.push(record(of, since, fact));
+                if joins {
+                    guards.push(record(of, Span { start: of.end, end: of.end }, GuardFact::Seed));
                 }
-                if let Some(payload) = proof(holds, tested, &path, Unstripped::Itself) {
-                    decided = true;
-                    guards.push(record(of, since, GuardFact::Untaken(payload)));
-                }
-            }
-            if decided {
-                guards.push(record(of, Span { start: of.end, end: of.end }, GuardFact::Seed));
             }
         }
     }
+    // Two tests that each state a type (`$x instanceof A && $x instanceof B`)
+    // both stand: past the later one, the subject is also what it held there.
+    typed.sort_by(|a, b| a.of.cmp(&b.of).then(a.test.start.cmp(&b.test.start)));
+    // The tests around the one at hand, each with whether what stands past it
+    // is its own type alone.
+    let mut around: Vec<(&TypedRest, bool)> = Vec::new();
+    for t in &typed {
+        while around.last().is_some_and(|(a, _)| a.of != t.of || t.test.end > a.over.end || t.test.start < a.over.start) {
+            around.pop();
+        }
+        let alone = around.last().is_none_or(|(a, alone)| *alone && a.ty == t.ty);
+        if let Some((before, _)) = around.last().filter(|_| !alone) {
+            let refined = crate::model::witnesses::WitnessPayload::Edge(crate::model::witnesses::WitnessAttachment::Expr(t.value));
+            let since = Span { start: before.test.end, end: t.tested };
+            narrowings.push(crate::build::query_extract::PlaceNarrowing { subject: t.subject, refined: refined.clone(), region: t.over, since });
+            if let Some(name) = &t.variable {
+                pending.push((name.clone(), refined, t.over, since, t.of.0));
+            }
+        }
+        around.push((t, alone));
+    }
+    out.control = control;
     out.guards.extend(guards);
     out.place_narrowings.extend(narrowings);
     // Each region ends at the first rebind of its subject's binding, which
@@ -529,7 +649,8 @@ pub(super) fn finish(st: &mut ExtractState) {
     // is a guard's proof, and says so beside it, cut with it.
     for (name, refined, region, since, scope) in pending {
         let attachment = crate::model::witnesses::WitnessAttachment::Variable { name, scope };
-        for payload in [refined, crate::model::witnesses::WitnessPayload::Proof] {
+        let proof = refined.proof();
+        for payload in [refined, proof] {
             let fact = crate::model::witnesses::Witness {
                 attachment: attachment.clone(),
                 source: crate::model::witnesses::WitnessSource::Builder("skeleton-narrow".into()),

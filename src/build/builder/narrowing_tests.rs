@@ -565,7 +565,7 @@ fn a_test_written_after_its_arm_never_reads_the_arm() {
     for (body, want) in [
         ("return $i->{m} if $i && $i->{m};", ["HashRef", "unknown", "unknown"]),
         ("$h->{g} = $i->{m} if $i && exists $i->{m};", ["HashRef", "unknown", "unknown"]),
-        ("return '' unless $h ? $i->{w} : ($i->{w} //= 1); $i->go;", ["nothing", "unknown", "{ w?: Numeric|…, … }|…"]),
+        ("return '' unless $h ? $i->{w} : ($i->{w} //= 1); $i->go;", ["unknown", "unknown", "{ w?: Numeric|…, … }"]),
     ] {
         let fa = build_fa(&format!("package P;\nour %INFO;\nsub f {{\n    my ($h) = @_;\n    my $i = $INFO{{$h}};\n{body}\n}}"));
         let reads: Vec<String> = body
@@ -2250,4 +2250,86 @@ sub list { my @l = f(); if (!@l) { return \\@l } return 5 }
         let got = fa.sub_return_type_at_arity(sub, None).as_ref().map(crate::model::file_analysis::format_inferred_type);
         assert_eq!(got.as_deref(), Some(want), "{sub}");
     }
+}
+
+/// Two unrelated classes, each with a method of its own and one they share.
+const READER_AND_WRITER: &str = "package Reader;
+sub fetch { 1 }
+sub both { 1 }
+sub me { $_[0] }
+package Writer;
+sub put { [] }
+sub both { 'w' }
+package main;
+";
+
+/// The types of `$r` in `body`, run where `$x` is a parameter.
+fn after_tests(body: &str) -> Option<String> {
+    let src = format!("{READER_AND_WRITER}sub f {{\n    my ($x) = @_;\n    {body}\n    1;\n}}\n");
+    let (row, line) = src.lines().enumerate().find(|(_, l)| l.contains("$r;")).expect("a read of $r");
+    let fa = build_fa(&src);
+    fa.inferred_type_via_bag("$r", Point::new(row, line.find("$r;").unwrap())).as_ref().map(crate::model::file_analysis::format_inferred_type)
+}
+
+fn assert_after_tests(body: &str, answer: &str) {
+    assert_eq!(after_tests(body).as_deref(), Some(answer), "{body}");
+}
+
+#[test]
+fn two_class_tests_in_one_condition_prove_both() {
+    assert_after_tests("if ($x->isa('Reader') && $x->isa('Writer')) { my $r = $x; $r; }", "Reader&Writer");
+}
+
+#[test]
+fn nested_class_tests_prove_both() {
+    assert_after_tests("if ($x->isa('Reader')) { if ($x->DOES('Writer')) { my $r = $x; $r; } }", "Reader&Writer");
+}
+
+#[test]
+fn successive_exits_prove_both() {
+    assert_after_tests("return unless $x->isa('Reader'); die unless $x->isa('Writer'); my $r = $x; $r;", "Reader&Writer");
+}
+
+#[test]
+fn a_tag_test_around_a_class_test_keeps_the_tags_class() {
+    assert_after_tests("my $t = ref $x; if ($t eq 'Reader') { if ($x->isa('Reader')) { my $r = $x; $r; } }", "Reader");
+}
+
+#[test]
+fn a_test_past_the_inner_block_proves_its_own_class_alone() {
+    assert_after_tests("if ($x->isa('Reader')) { if ($x->isa('Writer')) { 1; } my $r = $x; $r; }", "Reader");
+}
+
+#[test]
+fn an_assignment_between_the_tests_forgets_the_first() {
+    assert_after_tests("if ($x->isa('Reader')) { $x = shift; if ($x->isa('Writer')) { my $r = $x; $r; } }", "Writer");
+}
+
+#[test]
+fn a_call_on_both_runs_the_class_that_has_the_method() {
+    let on_both = |call: &str| format!("if ($x->isa('Reader') && $x->isa('Writer')) {{ my $r = $x->{call}; $r; }}");
+    assert_after_tests(&on_both("fetch"), "Numeric");
+    assert_after_tests(&on_both("put"), "ArrayRef");
+    assert_after_tests(&on_both("both"), "Numeric|'w'");
+    assert_after_tests(&on_both("me"), "Reader&Writer");
+}
+
+#[test]
+fn a_guard_that_narrows_its_value_between_two_class_tests_is_no_class() {
+    assert_after_tests("if ($x->isa('Reader')) { if (defined $x) { if ($x->isa('Writer')) { my $r = $x; $r; } } }", "Reader&Writer");
+}
+
+#[test]
+fn a_tag_test_in_the_else_of_another_leaves_a_plain_array() {
+    // `$f` is guessed to be a `Reader`, which `ref $f ne 'HASH'` leaves standing.
+    let src = "package Reader;\nsub new { bless {}, shift }\nsub f { my ($f) = @_; if (ref $f eq 'HASH') { 1 } elsif (ref $f eq 'ARRAY') { my $r = $f; $r; } }\n";
+    let fa = build_fa(src);
+    let at = Point::new(2, src.lines().nth(2).unwrap().find("$r;").unwrap());
+    assert_eq!(fa.inferred_type_via_bag("$r", at).as_ref().map(crate::model::file_analysis::format_inferred_type).as_deref(), Some("ArrayRef"));
+}
+
+#[test]
+fn an_exit_unless_both_class_tests_pass_proves_both() {
+    assert_after_tests("die unless $x->isa('Reader') && $x->isa('Writer'); my $r = $x; $r;", "Reader&Writer");
+    assert_after_tests("return if !$x->isa('Reader') || !$x->isa('Writer'); my $r = $x; $r;", "Reader&Writer");
 }

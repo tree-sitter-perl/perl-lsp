@@ -67,7 +67,8 @@ the relation that answers it, and the soundness constraint.
    asks the `syms` rows first and skips the rehydrate on proven absence.
    Constraints honored: fail-open everywhere the store cannot speak (below).
 
-2. **`module_declaring_method_in_package`** — LANDED. Same probe, same
+2. **The declaring file of a package's method** — LANDED, and since then read
+   from the (package, name) index (`declaring_files`). Same probe, same
    guardrails, different loop; it runs on exactly the misses. Cold
    substrate: 24,506 of 25,523 candidate scans skipped (96%), found-rate
    unchanged; slice 1's equivalence evidence covers it a fortiori

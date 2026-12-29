@@ -606,6 +606,11 @@ fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) 
         framework_mode_modules: std::collections::HashMap::new(),
         framework_bases: std::collections::HashMap::new(),
         ctor_key_options: std::collections::HashMap::new(),
+        fill_options: std::collections::HashMap::new(),
+        constructor_runners: std::collections::HashMap::new(),
+        modified_methods: std::collections::HashSet::new(),
+        declared_fills: Vec::new(),
+        param_fields: std::collections::HashMap::new(),
         extended_packages: std::collections::HashSet::new(),
         role_packages: std::collections::HashSet::new(),
         topic_group_spans: Vec::new(),
@@ -676,7 +681,7 @@ fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) 
         .filter_map(|m| match FrameworkMode::from_flavor(&m.flavor) {
             Some(mode) => Some((
                 m.module.clone(),
-                FrameworkModeGrant { mode, imports: m.imports.clone(), base: m.base.clone(), inputs: m.inputs.clone(), ctor_key_option: m.ctor_key_option.clone() },
+                FrameworkModeGrant { mode, imports: m.imports.clone(), base: m.base.clone(), inputs: m.inputs.clone(), ctor_key_option: m.ctor_key_option.clone(), fills: m.fills.clone() },
             )),
             None => {
                 log::error!(
@@ -779,6 +784,7 @@ fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) 
     // joins, minted once from the control document and the bound writes.
     b.record_argument_aliases();
     bphase!("assemble_joins", b.assemble_joins());
+    b.state_constructors(&reassigned_vars);
 
     // Export-list member refs: a `@EXPORT` / `@EXPORT_OK` / `%EXPORT_TAGS`
     // member naming a local sub gets a FunctionCall ref back to it. Runs
@@ -1148,6 +1154,16 @@ impl<'a> Builder<'a> {
                 },
             };
             let Some(source) = source else { continue };
+            // A source that is an install itself hands on what it was handed.
+            let body = match self.symbols[source.0 as usize].detail {
+                SymbolDetail::Sub { installs: Some(body), .. } => body,
+                _ => source,
+            };
+            self.symbols.edit(*alias, |s| {
+                if let SymbolDetail::Sub { installs, .. } = s.detail {
+                    *installs = (body != *alias).then_some(body);
+                }
+            });
             let span = self.symbols[alias.0 as usize].span;
             self.push_return_arm(*alias, span, WitnessPayload::Edge(WitnessAttachment::Symbol(source)), every);
             self.push_witness(Witness {
@@ -1480,6 +1496,7 @@ impl<'a> Builder<'a> {
                     is_constant: false,
                     lexical: false,
                     returns_own_keys: false,
+                    installs: None,
                 },
             );
             self.symbols.edit(id, |s| *s.flags |= crate::model::file_analysis::SymbolFlags::FALLBACK);
