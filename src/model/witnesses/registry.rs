@@ -7,6 +7,8 @@ use crate::solver::shared::NodeMark;
 use super::solver::listed::{Calls, Listed};
 use super::*;
 
+mod constructed;
+
 // ---- Reducer registry ----
 
 /// Cycle guard + result memo key for recursive bag queries, keyed by
@@ -4802,6 +4804,12 @@ fn may_run_on(q: &ReducerQuery, at: Point, owner: &str) -> bool {
 /// types of, then a spread nothing measured,
 /// then the ones only counted.
 fn passed_list(q: &ReducerQuery, stated: &[crate::model::file_analysis::Held]) -> InferredType {
+    let first = q.args().object().or(q.receiver().as_ref()).cloned();
+    passed_after(q, first, stated)
+}
+
+/// `passed_list`, `first` in the receiver's place.
+fn passed_after(q: &ReducerQuery, first: Option<InferredType>, stated: &[crate::model::file_analysis::Held]) -> InferredType {
     use crate::model::file_analysis::{EntryGives, ListForm};
     let gives = q
         .args()
@@ -4812,8 +4820,7 @@ fn passed_list(q: &ReducerQuery, stated: &[crate::model::file_analysis::Held]) -
             super::reducers::PassedAs::Name(_) | super::reducers::PassedAs::Object => None,
         })
         .chain(std::iter::repeat(EntryGives::One));
-    let first = q.args().object().or(q.receiver().as_ref());
-    let mut entries: Vec<_> = first.into_iter().map(|r| (r.clone(), EntryGives::One)).chain(q.args().by_place().iter().cloned().zip(gives)).collect();
+    let mut entries: Vec<_> = first.into_iter().map(|r| (r, EntryGives::One)).chain(q.args().by_place().iter().cloned().zip(gives)).collect();
     let untyped = q.args().untyped();
     let ends = |entries: &[_]| !matches!(InferredType::listed(entries.to_vec(), ListForm::Values, class_order(q)), InferredType::Sequence(s) if !s.is_exact());
     if untyped.open && (untyped.counted > 0 || ends(&entries)) {
@@ -4890,7 +4897,7 @@ fn window_length(bag: &WitnessBag, q: &ReducerQuery, site: Point, read: &Witness
 
 /// A value `w`'s place holds from its site on, whatever it held before.
 fn stands_as_value(w: &Witness) -> bool {
-    matches!(w.payload, WitnessPayload::InferredType(_) | WitnessPayload::OverInvocant(_) | WitnessPayload::Reset | WitnessPayload::Edge(_) | WitnessPayload::Blessed { .. })
+    matches!(w.payload, WitnessPayload::InferredType(_) | WitnessPayload::OverInvocant(_) | WitnessPayload::Reset | WitnessPayload::Edge(_) | WitnessPayload::Blessed { .. } | WitnessPayload::Kept(_))
 }
 
 fn receiver_key(r: &Option<InferredType>) -> Option<String> {
@@ -8713,6 +8720,7 @@ impl ReducerRegistry {
                     | WitnessPayload::ScalarOf { .. }
                     | WitnessPayload::KeyedArm { .. }
                     | WitnessPayload::ArgWritten { .. }
+                    | WitnessPayload::Starts(_)
             )
         });
         let mut opened: Vec<Option<Witness>> = Vec::with_capacity(if gated { raw.len() } else { 0 });
@@ -8788,6 +8796,7 @@ impl ReducerRegistry {
                     }
                 }
                 WitnessPayload::Demanded(d) => open_demanded(d, q.demand()),
+                WitnessPayload::Starts(value) => Some(WitnessPayload::Edge(value.clone())),
                 WitnessPayload::ScalarOf { of, reads } => read_as_one_value(&WitnessPayload::Edge(of.clone()), *reads),
                 // An arm on which the key is surely undef never reaches the
                 // region its guard decides.
@@ -9010,6 +9019,16 @@ impl ReducerRegistry {
                     if let Some(t) = self.blessed(bag, q, state, w, held, class) {
                         out.push(Witness { payload: WitnessPayload::InferredType(BagType(t)), ..w.clone() });
                     }
+                }
+                WitnessPayload::Kept(slot) => {
+                    let held = self.held_by_the_object(bag, q, state, slot).or_else(|| match &*self.query_rec(bag, &q.derive(slot).at(None).with_arity(ArgCount::NoCall).with_demand(None), state) {
+                        ReducedValue::Type(t) => Some(t.clone()),
+                        ReducedValue::Effects(_) | ReducedValue::None => None,
+                    });
+                    out.extend(held.map(|t| Witness { payload: WitnessPayload::InferredType(BagType(t)), ..w.clone() }));
+                }
+                WitnessPayload::Constructs(_) => {
+                    out.extend(self.constructed(bag, q, state).map(|t| Witness { payload: WitnessPayload::InferredType(BagType(t)), ..w.clone() }));
                 }
                 WitnessPayload::Projected { base, step } => {
                     // Materialize the base, then narrow through the step,
@@ -9314,12 +9333,12 @@ impl ReducerRegistry {
                     };
                     // Opaque: each leaf is read under this query's receiver and
                     // args, and the answer is the expression around it.
-                    let resolved = re.map_of(&mut |att| {
-                        let sub_q = q.derive(att);
-                        match &*self.query_rec(bag, &sub_q, state) {
+                    let resolved = re.map_of(&mut |att, read| match read {
+                        LeafRead::OfTheObject => self.held_by_the_object(bag, q, state, att),
+                        LeafRead::Whole => match &*self.query_rec(bag, &q.derive(att), state) {
                             ReducedValue::Type(t) => Some(t.clone()),
                             ReducedValue::Effects(_) | ReducedValue::None => None,
-                        }
+                        },
                     });
                     out.push(Witness {
                         attachment: w.attachment.clone(),
@@ -11010,11 +11029,12 @@ fn class_family(ctx: &BagContext, class: &str) -> Option<Vec<String>> {
 
 /// Does this bag define callable `name` on `owner` itself? Any fact on the
 /// member's `Returns` attachment says so, except an edge to the same member
-/// one class up, which is how an inherited one is reached.
+/// one class up, which is how an inherited one is reached, and the class's
+/// part of a constructor that is not its own (`WitnessPayload::Constructs`).
 fn defines_member_here(bag: &WitnessBag, owner: &str, space: crate::model::file_analysis::NamespaceId, name: &str) -> bool {
     let returns = WitnessAttachment::Member { owner: owner.to_string(), space, name: name.to_string(), aspect: MemberAspect::Returns };
     bag.iter_attachment(&returns).any(|w| {
-        !matches!(&w.payload, WitnessPayload::Edge(WitnessAttachment::Member { name: n, .. }) if n == name)
+        !matches!(&w.payload, WitnessPayload::Edge(WitnessAttachment::Member { name: n, .. }) if n == name) && !matches!(w.payload, WitnessPayload::Constructs(_))
     })
 }
 

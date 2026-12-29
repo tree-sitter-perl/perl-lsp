@@ -685,7 +685,7 @@ impl WitnessPayload {
         match self {
             // A declared binding holds a value from its declaration on,
             // though the bound is not that value.
-            WitnessPayload::InferredType(_) | WitnessPayload::OverInvocant(_) | WitnessPayload::Bound { .. } | WitnessPayload::Composite(_) | WitnessPayload::Blessed { .. } => true,
+            WitnessPayload::InferredType(_) | WitnessPayload::OverInvocant(_) | WitnessPayload::Bound { .. } | WitnessPayload::Composite(_) | WitnessPayload::Blessed { .. } | WitnessPayload::Kept(_) => true,
             _ => false,
         }
     }
@@ -708,6 +708,8 @@ impl WitnessPayload {
             | WitnessPayload::OverInvocant(_)
             | WitnessPayload::Composite(_)
             | WitnessPayload::Blessed { .. }
+            | WitnessPayload::Starts(_)
+            | WitnessPayload::Kept(_)
             | WitnessPayload::Projected { .. } => true,
             WitnessPayload::ReturnExpr(_)
             | WitnessPayload::Used { .. }
@@ -732,6 +734,7 @@ impl WitnessPayload {
             | WitnessPayload::Receives { .. }
             | WitnessPayload::Code(_)
             | WitnessPayload::Parameter(_)
+            | WitnessPayload::Constructs(_)
             | WitnessPayload::MayBe(_) => false,
             WitnessPayload::Gated { arm, .. } => arm.as_ref().is_some_and(|a| a.is_windowed()),
             WitnessPayload::Where { then, otherwise, .. } => then.is_windowed() || otherwise.as_ref().is_some_and(|a| a.is_windowed()),
@@ -754,7 +757,14 @@ impl WitnessPayload {
             | WitnessPayload::Projected { base: t, .. }
             | WitnessPayload::Bound { ty: BoundType::Edge(t), .. }
             | WitnessPayload::ScalarOf { of: t, .. }
+            | WitnessPayload::Starts(t)
+            | WitnessPayload::Kept(t)
             | WitnessPayload::MayBe(t) => f(t),
+            WitnessPayload::Constructs(c) => c.fills.iter_mut().for_each(|fill| {
+                if let Some(Otherwise { from: FillFrom::Value(t), .. }) = &mut fill.otherwise {
+                    f(t);
+                }
+            }),
             WitnessPayload::Bound { ty: BoundType::Type(BagType(t)), .. } => t.for_each_attachment_mut(f),
             WitnessPayload::Used { .. } => {}
             WitnessPayload::Tuple(ts) => ts.iter_mut().for_each(|t| f(&mut t.value)),
@@ -922,6 +932,9 @@ impl WitnessPayload {
             | WitnessPayload::SlotWrite { .. }
             | WitnessPayload::Composite(_)
             | WitnessPayload::MayBe(_)
+            | WitnessPayload::Starts(_)
+            | WitnessPayload::Kept(_)
+            | WitnessPayload::Constructs(_)
             | WitnessPayload::Unbind => {}
         }
     }
@@ -1279,6 +1292,20 @@ pub enum WitnessPayload {
     /// (`AuxOp::When`). Kept at the END for bincode
     /// variant-index stability.
     Tested(Box<TestedArm>),
+    /// What a slot holds until something is put in it (a `has` attribute's
+    /// default): read as the edge it is, but no write, so a constructor's
+    /// value in the slot still stands (`docs/adr/object-insides.md`). Kept
+    /// at the END for bincode variant-index stability.
+    Starts(WitnessAttachment),
+    /// What the object a method runs on holds in this slot; where the call
+    /// says nothing of it, what any object of the class may. A field's
+    /// variable is this: it is read by name, with no `$self->` to read it
+    /// through. Kept at the END for bincode variant-index stability.
+    Kept(WitnessAttachment),
+    /// The class's part of a constructor nobody wrote (a core `class`'s, a
+    /// `has` framework's), on what the class's `new` returns. Kept at the
+    /// END for bincode variant-index stability.
+    Constructs(Box<Constructs>),
 }
 
 /// A value a condition tests, and what one outcome of the test leaves it.
@@ -1987,6 +2014,72 @@ pub enum Unpacked {
     Either,
 }
 
+/// A `WitnessPayload::Constructs`: what a class's declarations make of the
+/// arguments `new` is called with. The constructor of an object runs the part
+/// of each of its classes, parents first, wherever each is written.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Constructs {
+    /// In the order declared: a default may read a slot filled before it.
+    pub fills: Vec<Fill>,
+    /// The class whose own `new` runs these parts (`Moo::Object`); none where
+    /// the language does.
+    pub runner: Option<String>,
+    /// The class rewrites the arguments before they are read (`BUILDARGS`),
+    /// so what a call passes under a name says nothing of the slot.
+    pub rewrites: bool,
+}
+
+impl Constructs {
+    /// What a file that makes the object reads of this, wherever it is
+    /// written: a value stands in as what its slot starts as, which the slot
+    /// answers for (`WitnessPayload::Starts`).
+    pub(crate) fn shown(&self) -> impl Serialize + '_ {
+        let Constructs { fills, runner, rewrites } = self;
+        let fills = fills.iter().map(|Fill { slot, key, otherwise }| {
+            let otherwise = otherwise.as_ref().map(|Otherwise { from, over }| match from {
+                FillFrom::Value(_) => (None, over),
+                FillFrom::Method(name) => (Some(name), over),
+            });
+            (slot, key, otherwise)
+        });
+        (fills.collect::<Vec<_>>(), runner, rewrites)
+    }
+}
+
+/// One slot a constructor fills.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Fill {
+    pub slot: String,
+    /// The name `new` takes its value under, where it takes one.
+    pub key: Option<String>,
+    pub otherwise: Option<Otherwise>,
+}
+
+/// What a slot is filled with where its argument does not do.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Otherwise {
+    pub from: FillFrom,
+    pub over: FillsOver,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum FillFrom {
+    Value(WitnessAttachment),
+    /// What this method of the object returns, a child's where it has one.
+    Method(String),
+}
+
+/// Which arguments a default stands in for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FillsOver {
+    /// One left out (`=`).
+    Absent,
+    /// One left out or `undef` (`//=`).
+    Undef,
+    /// One left out or false (`||=`).
+    False,
+}
+
 /// A `WitnessPayload::Parameter`: which of the arguments its callable is
 /// called with a parameter holds.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2537,12 +2630,31 @@ pub enum ReturnExpr {
     Constrained(Box<ReturnExpr>),
 }
 
+/// How a `ReturnExpr` leaf is asked for (`ReturnExpr::map_of`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeafRead {
+    /// A stored slot, of the object the call is made on alone: no answer
+    /// where nothing says what that one holds.
+    OfTheObject,
+    /// All the attachment answers.
+    Whole,
+}
+
 impl ReturnExpr {
     /// Rewrite every `Of` leaf through `f`; `None` from `f` leaves the leaf
     /// unresolved (the reducer then reads it as no answer).
-    pub fn map_of(&self, f: &mut impl FnMut(&WitnessAttachment) -> Option<InferredType>) -> ReturnExpr {
+    pub fn map_of(&self, f: &mut impl FnMut(&WitnessAttachment, LeafRead) -> Option<InferredType>) -> ReturnExpr {
+        // What the object itself holds is its value, however many others
+        // write the place.
+        if let ReturnExpr::StoredDefault(inner) = self {
+            if let ReturnExpr::Of(slot) = &**inner {
+                if let Some(t) = f(slot, LeafRead::OfTheObject) {
+                    return ReturnExpr::Concrete(BagType(t));
+                }
+            }
+        }
         match self {
-            ReturnExpr::Of(att) => match f(att) {
+            ReturnExpr::Of(att) => match f(att, LeafRead::Whole) {
                 Some(t) => ReturnExpr::Concrete(BagType(t)),
                 None => self.clone(),
             },

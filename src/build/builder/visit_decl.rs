@@ -843,7 +843,18 @@ impl<'a> Builder<'a> {
                 // The receiver `method` supplies: no binding site names it,
                 // so `flag_receiver_symbols` cannot reach it.
                 self.symbols.edit(self_id, |s| *s.flags |= SymbolFlags::RECEIVER);
-                self.push_type_constraint(TypeConstraint::stated("$self".to_string(), self.current_scope(), span, StatedType::class(pkg)));
+                let object = crate::model::witnesses::WitnessPayload::over_invocant(StatedType::first_param(pkg));
+                self.push_value_witness("$self".to_string(), self.current_scope(), span.start, object);
+                // The object the call names, with what it holds.
+                self.push_witness(crate::model::witnesses::Witness {
+                    attachment: crate::model::witnesses::WitnessAttachment::Variable { name: "$self".to_string(), scope: self.current_scope() },
+                    source: crate::model::witnesses::WitnessSource::Builder("invocant".into()),
+                    payload: crate::model::witnesses::WitnessPayload::Projected {
+                        base: crate::model::witnesses::WitnessAttachment::Variable { name: crate::model::conventions::ARGUMENT_ARRAY.into(), scope: self.current_scope() },
+                        step: crate::model::witnesses::ProjectionStep::ArrayIndex(0),
+                    },
+                    span: Span { start: span.start, end: span.start },
+                });
             }
         }
 
@@ -1689,7 +1700,7 @@ impl<'a> Builder<'a> {
             let sigil = name.chars().next().unwrap_or('$');
             let sym_kind = if decl_kind == DeclKind::Field { SymKind::Field } else { SymKind::Variable };
             let detail = if decl_kind == DeclKind::Field {
-                let attributes = self.collect_attributes(node);
+                let attributes = self.collect_attributes(node).into_iter().map(|(name, _)| name).collect();
                 SymbolDetail::Field { sigil, attributes }
             } else {
                 SymbolDetail::Variable { sigil, decl_kind, initializer: crate::model::file_analysis::Initializer::Opaque, keys_of: None }
@@ -1710,7 +1721,7 @@ impl<'a> Builder<'a> {
             // #12): the attribute spellings become flags here, once, and
             // stay on the symbol as display text.
             if decl_kind == DeclKind::Field {
-                let attributes = self.collect_attributes(node);
+                let attributes: Vec<String> = self.collect_attributes(node).into_iter().map(|(name, _)| name).collect();
                 let flags = attributes
                     .iter()
                     .filter_map(|a| crate::model::conventions::field_attribute_flag(a))
@@ -1770,13 +1781,37 @@ impl<'a> Builder<'a> {
                     },
                     end: var_span.end,
                 };
+                // `:param(key)`, `:reader(name)`: the name written stands in
+                // for the field's own.
+                let attributes = self.collect_attributes(node);
+                let spelled = |flag: SymbolFlags| {
+                    let given = attributes.iter().find(|(a, _)| crate::model::conventions::field_attribute_flag(a) == Some(flag)).and_then(|(_, value)| *value);
+                    let text = given.and_then(|v| v.utf8_text(self.source).ok()).map(str::trim).filter(|t| !t.is_empty());
+                    text.zip(given).map(|(t, v)| (t.to_string(), node_to_span(v)))
+                };
+                let (param_name, reader_name) = (spelled(SymbolFlags::PARAM), spelled(SymbolFlags::READER));
                 // `:param` → constructor key: `Point->new(x => …)` connects
                 // to the field, mirroring Moo `has` / Class::Tiny synthesis.
                 // Selection span = the field decl's bare name, so goto-def
                 // from a constructor arg key lands on `field $x :param`
                 // (rule #9).
                 if has_param {
-                    if let Some(ref pkg) = self.current_package {
+                    let respelled = param_name.is_some();
+                    let (key, key_span) = param_name.unwrap_or_else(|| (bare_name.to_string(), bare_span));
+                    if let Some(pkg) = self.current_package.clone() {
+                        self.param_fields.insert(node.id(), self.declared_fills.len());
+                        self.declared_fills.push(super::constructors::DeclaredFill {
+                            fill: crate::model::witnesses::Fill {
+                                slot: crate::model::conventions::field_slot(&pkg, name),
+                                key: Some(key.clone()),
+                                otherwise: None,
+                            },
+                            class: pkg,
+                            field: Some((sym_id, name.clone(), self.current_scope(), var_span.start)),
+                        });
+                    }
+                    // A respelled key is no projection of the field's name.
+                    if let Some(pkg) = self.current_package.as_ref().filter(|_| !respelled) {
                         self.attr_projections.push(crate::model::file_analysis::AttrProjection {
                             class: pkg.clone(),
                             attr: bare_name.to_string(),
@@ -1784,10 +1819,10 @@ impl<'a> Builder<'a> {
                         });
                     }
                     self.add_symbol(
-                        bare_name.to_string(),
+                        key,
                         SymKind::HashKeyDef,
                         node_to_span(node),
-                        bare_span,
+                        key_span,
                         SymbolDetail::HashKeyDef {
                             owner: HashKeyOwner::named_input(self.current_package.clone(), "new"),
                             is_dynamic: false,
@@ -1795,13 +1830,20 @@ impl<'a> Builder<'a> {
                     );
                 }
                 if has_reader {
-                    self.add_symbol(
-                        bare_name.to_string(),
+                    let (reader, reader_span) = reader_name.unwrap_or_else(|| (bare_name.to_string(), bare_span));
+                    let reader = self.add_symbol(
+                        reader,
                         SymKind::Method,
                         node_to_span(node),
-                        bare_span,
+                        reader_span,
                         SymbolDetail::Sub { params: vec![], is_method: true, doc: None, opaque_return: false, is_constant: false, lexical: false, returns_own_keys: false },
                     );
+                    self.push_witness(crate::model::witnesses::Witness {
+                        attachment: crate::model::witnesses::WitnessAttachment::Symbol(reader),
+                        source: crate::model::witnesses::WitnessSource::Builder("field".into()),
+                        payload: crate::model::witnesses::WitnessPayload::Edge(crate::model::witnesses::WitnessAttachment::Variable { name: name.clone(), scope: self.current_scope() }),
+                        span: *var_span,
+                    });
                 }
                 if has_writer {
                     let writer_name = format!("set_{}", bare_name);
@@ -1835,8 +1877,9 @@ impl<'a> Builder<'a> {
         // The parent assignment_expression handles that.
     }
 
-    /// Collect attribute names from a node's `attributes` field (e.g. `:param :reader`).
-    pub(super) fn collect_attributes(&self, node: Node<'a>) -> Vec<String> {
+    /// The attributes of a node's `attributes` field, each by its name with
+    /// what is written in its parens (`:param(key) :reader`).
+    pub(super) fn collect_attributes(&self, node: Node<'a>) -> Vec<(String, Option<Node<'a>>)> {
         let mut attrs = Vec::new();
         if let Some(attrlist) = node.field(Field::Attributes) {
             for i in 0..attrlist.named_child_count() {
@@ -1844,7 +1887,7 @@ impl<'a> Builder<'a> {
                     if attr.is(Kind::Attribute) {
                         if let Some(name_node) = attr.field(Field::Name) {
                             if let Ok(name) = name_node.utf8_text(self.source) {
-                                attrs.push(name.to_string());
+                                attrs.push((name.to_string(), attr.field(Field::Value)));
                             }
                         }
                     }
