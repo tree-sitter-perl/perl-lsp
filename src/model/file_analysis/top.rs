@@ -1,6 +1,6 @@
 //! The top of a value: what a reader that never goes into its slots reads.
 
-use super::{HeldCallable, InferredType, ReceiverClasses};
+use super::{ArgumentUse, HeldCallable, InferredType, ReceiverClasses};
 use crate::solver::value::questions::receivers::ClassTable;
 use crate::solver::value::questions::verdicts::{IsA, Undefness};
 use crate::solver::order::TypeOrder;
@@ -80,6 +80,23 @@ impl Top {
 
     pub fn isa(&self, class: &str, order: &dyn TypeOrder) -> IsA {
         self.0.isa(class, order)
+    }
+
+    /// (`Value::exact_class`)
+    pub fn exact_class(&self) -> Option<&str> {
+        self.0.exact_class()
+    }
+
+    /// Whether every value it may be dies where it is used so. Nothing is
+    /// claimed of an open value, nor of one no run reaches.
+    pub fn dies_used(&self, by: &ArgumentUse, order: &dyn TypeOrder) -> bool {
+        !self.0.is_never()
+            && self.0.is_known()
+            && !self.0.receiver_is_open()
+            && match by {
+                ArgumentUse::Reference(needs) => self.0.admitted(*needs, order).is_never(),
+                ArgumentUse::Method(_) => self.0.takes_no_method(),
+            }
     }
 
     pub fn is_never_exactly(&self, class: &str, order: &dyn TypeOrder) -> bool {

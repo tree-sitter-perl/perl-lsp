@@ -238,21 +238,32 @@ impl FileAnalysis {
         if let Some(sym) = self.bare_callables(name, call.span.start).next().filter(|_| !call.runs_builtin()) {
             return Some(self.callee_here(sym));
         }
-        if let Some((module, remote)) = index.and_then(|idx| self.imported_callable(name, call.span.start, idx)) {
+        Some(
+            self.elsewhere_callee(name, self.import_scope_at(call.span.start), call.resolved_package(), index)
+                .unwrap_or_else(|| Callee { input: HashKeyOwner::named_input(None, name), at: None, receiver: None }),
+        )
+    }
+
+    /// What a bare call of `name` in `scope` runs where this file declares no
+    /// sub of the name: what an import brings, else the package `pinned` by
+    /// the build, else the package's own in another file. Reads only what a
+    /// stripped copy keeps.
+    pub(crate) fn elsewhere_callee(&self, name: &str, scope: ImportScope<'_>, pinned: Option<&str>, index: Option<&dyn CrossFileLookup>) -> Option<Callee> {
+        if let Some((module, remote)) = index.and_then(|idx| self.imported_callable(name, scope, idx)) {
             return Some(self.packaged_callee(&module, &remote, index));
         }
         // A keyword a `use` installed runs the module's: `has` is Moo's.
-        if let Some((module, keyword)) = self.imports.keyword(self.import_scope_at(call.span.start), name) {
-            let at = Some(CalleeAt::Installed { names_at: keyword.names_at });
-            return Some(Callee { input: HashKeyOwner::named_input(Some(module.to_string()), name), at, receiver: None });
+        if let Some((module, keyword)) = self.imports.keyword(scope, name) {
+            let place = Some(CalleeAt::Installed { names_at: keyword.names_at });
+            return Some(Callee { input: HashKeyOwner::named_input(Some(module.to_string()), name), at: place, receiver: None });
         }
-        if let Some(package) = call.resolved_package() {
+        if let Some(package) = pinned {
             return Some(self.packaged_callee(package, name, index));
         }
-        if let Some((package, declared)) = self.package_callable(name, call.span.start, index) {
+        if let Some((package, declared)) = self.package_callable(name, scope, index) {
             return Some(self.packaged_callee(&package, &declared, index));
         }
-        Some(Callee { input: HashKeyOwner::named_input(None, name), at: None, receiver: None })
+        None
     }
 
     /// The handler registered on `owner` as `name`: this file's first
@@ -407,7 +418,7 @@ impl FileAnalysis {
     }
 
     /// `package`'s `name`: declared here, else where the index says it is.
-    fn packaged_callee(&self, package: &str, name: &str, index: Option<&dyn CrossFileLookup>) -> Callee {
+    pub(super) fn packaged_callee(&self, package: &str, name: &str, index: Option<&dyn CrossFileLookup>) -> Callee {
         if let Some(sym) = self.symbols.callables_in(name, Some(package)).next() {
             return self.callee_here(sym);
         }
@@ -437,7 +448,7 @@ impl FileAnalysis {
         Some(Callee { input: HashKeyOwner::named_input(Some(class.to_string()), member), at, receiver: None })
     }
 
-    fn member_at(&self, class: &str, member: &str, index: Option<&dyn CrossFileLookup>) -> Option<CalleeAt> {
+    pub(super) fn member_at(&self, class: &str, member: &str, index: Option<&dyn CrossFileLookup>) -> Option<CalleeAt> {
         match self.resolve_method_in_ancestors(class, member, index)? {
             MethodResolution::Local { sym_id, .. } => Some(CalleeAt::Here(sym_id)),
             MethodResolution::CrossFile { at, .. } => at.filter(|at| index.is_some_and(|idx| states_params(idx, at))).map(CalleeAt::There),
@@ -450,8 +461,8 @@ impl FileAnalysis {
     /// `use M` its exports, a `-as` rename its local name to the remote
     /// one). A split exporter's surface lives across its candidates. A
     /// keyword the `use` installed is declared nowhere, so it answers none.
-    pub(crate) fn imported_callable(&self, name: &str, at: Point, index: &dyn CrossFileLookup) -> Option<(String, String)> {
-        self.imports.in_scope(self.import_scope_at(at)).rev().find_map(|import| {
+    pub(crate) fn imported_callable(&self, name: &str, scope: ImportScope<'_>, index: &dyn CrossFileLookup) -> Option<(String, String)> {
+        self.imports.in_scope(scope).rev().find_map(|import| {
             if import.explicit(name).is_some_and(|s| s.keyword) {
                 return None;
             }
@@ -462,10 +473,10 @@ impl FileAnalysis {
     /// What the package a bare call at `at` is written in gives `name`,
     /// whichever files fill it: its own declaration, else what another file
     /// of it imports. The package that declares it, and the name there.
-    pub(crate) fn package_callable(&self, name: &str, at: Point, index: Option<&dyn CrossFileLookup>) -> Option<(String, String)> {
+    pub(crate) fn package_callable(&self, name: &str, scope: ImportScope<'_>, index: Option<&dyn CrossFileLookup>) -> Option<(String, String)> {
         // The namespace a free name binds in, never an enclosing class: a
         // bare call in a method body names no method.
-        let package = self.import_scope_at(at).package();
+        let package = scope.package();
         if package.is_empty() {
             return None;
         }
@@ -531,7 +542,7 @@ impl FileAnalysis {
         if self.imports.binding(scope, name).is_some() || self.imports.keyword(scope, name).is_some() {
             return true;
         }
-        if index.is_some_and(|idx| self.imported_callable(name, at, idx).is_some()) {
+        if index.is_some_and(|idx| self.imported_callable(name, scope, idx).is_some()) {
             return true;
         }
         let package = scope.package();

@@ -57,6 +57,44 @@ checks the file's readers again though none of them may call it. Storing each
 visible sub's needs with the calls inside the file already followed would avoid
 that, for more work in every build.
 
+## Checking a call
+
+`argument-breaks-sub` (opt-in: `--argument-breaks-sub`, `argumentBreaksSub`)
+warns on an argument every value of which dies on some use the sub makes of it
+(`index/sub_needs.rs`). It says nothing of:
+
+- an open value, one with an arm the use takes, or one no type is known of;
+- a method on anything but an object of exactly one class (`Foo->new`, `Foo`),
+  as a class below may answer with its own;
+- a sub that a wrapper (`around`) runs in the place of, which may pass on
+  something else;
+- an argument written after a list, whose place is not known;
+- a method called on a string, which may name a class, or on a hash known only
+  by its reads, which may be an object.
+
+What a sub needs, with every sub it hands the argument on to followed, is the
+least answer of the bodies it reaches, so subs that call each other settle. Each
+body is visited once and each use travels each edge once. A use reached two
+ways is told of the first call that leads to it, so the message does not turn
+on which sub was asked about first.
+
+Most calls are of names no needy sub has, and are never resolved: the names
+are gathered once from the rows.
+
+## What is kept, and what frees it
+
+`ModuleIndex::needs_memo` holds the solved rows of the index's files and those
+names, under one `enrichment_epoch`. When the epoch moves, the whole memo goes
+and what is asked is solved again, in milliseconds: nothing has to be told
+which rows a change reaches. The rows of the file being checked are never
+kept, as its buffer may be ahead of the index.
+
+Types are asked under the lookup the diagnostics pass keeps answers for. The
+file's own view (`ScopedLookup`) only finds which sub a plain call runs, since
+it alone knows whose `main` that is; asked for types, it keeps no answers
+and doubles the pass. The two have types of their own, so one can't be passed
+for the other.
+
 ## Not covered
 
 - A `method` of a native class: `TODO(method-params)`.

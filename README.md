@@ -235,6 +235,7 @@ perl-lsp --check [<root>] [--severity error|warning] [--format json|human]
 #     --misspelled-class             class test naming no class, beside a near name (misspelledClass)
 #     --deref-shape                  hash deref on a guarded array/code ref (derefShape)
 #     --override-breaks-parent       a child returns what its parent's own code dies on (overrideBreaksParent)
+#     --argument-breaks-sub          a call passes what the sub it runs dies on (argumentBreaksSub)
 #     --unchecked-index              unguarded deref of a value an index may not reach (uncheckedIndex)
 #     --unchecked-key                unguarded deref of a value a key may lack (uncheckedKey)
 #     --unresolved-method-cross-file extend unresolved-method cross-file (unresolvedMethodCrossFile)
@@ -302,6 +303,7 @@ Editor-agnostic settings, passed to the server via LSP `initializationOptions`
 | `diagnostics.misspelledClass` | `false` | `misspelled-class` — a class test (`$x->isa('PPI::Token::Subscript')`, `ref $x eq '...'`, `$x isa ...`) naming a class nothing declares while one with nearly its name exists (`PPI::Structure::Subscript`): the test can only fail. The object's type is not needed. |
 | `diagnostics.derefShape` | `false` | `deref-shape-mismatch` (D6) — a deref whose form demands one container rep while a `ref … eq` guard proved another (`$x->{k}` on an array/code ref, etc.) — a guaranteed runtime die. Guard-narrowed reps only. |
 | `diagnostics.overrideBreaksParent` | `false` | `override-breaks-parent` — (Perl) a method returns something its parent class's own code dies on (`$self->render->{html}` in the parent, `return []` in the child). Shown on the child's `return` |
+| `diagnostics.argumentBreaksSub` | `false` | `argument-breaks-sub` — (Perl) a call passes a sub something its body dies on every time (`show('ann')` where `show` does `$h->{name}`), also when the sub hands it on to another one. Shown on the argument |
 | `diagnostics.uncheckedIndex` | `false` | `unchecked-index` — a deref of a value read at an index the list may not reach (`Hopefully<T>`: past a list's known prefix), with no `defined` guard. The guard-insertion quick-fix applies. Hover prints `Hopefully<T>` whether or not this is on. |
 | `diagnostics.uncheckedKey` | `false` | `unchecked-key` — a deref of a value read at a key the hash may lack (through a map's rest, or a key only some paths write), with no `defined` guard. Same quick-fix. |
 | `diagnostics.unresolvedMethodCrossFile` | `false` | Extends `unresolved-method` (D8) past locally-defined classes to any cross-file-resolvable class with a complete ancestor chain. Cross-file classes carry codegen/XS methods the static walker can't see, so it's opt-in. |

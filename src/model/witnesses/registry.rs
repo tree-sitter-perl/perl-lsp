@@ -11143,7 +11143,12 @@ fn runs_wrapped(bag: &WitnessBag, ctx: Option<&BagContext>, att: &WitnessAttachm
         }
         _ => return None,
     };
-    (!wrappers_of(bag, ctx, class, name).is_empty()).then(|| (class.to_string(), name.to_string()))
+    is_wrapped(bag, ctx, class, name).then(|| (class.to_string(), name.to_string()))
+}
+
+/// Whether a call of `name` on an object of `class` runs a wrapper first.
+pub(crate) fn is_wrapped(bag: &WitnessBag, ctx: &BagContext, class: &str, name: &str) -> bool {
+    !wrappers_of(bag, ctx, class, name).is_empty()
 }
 
 /// Whether `package` itself has an `nth` callable that runs in the place of

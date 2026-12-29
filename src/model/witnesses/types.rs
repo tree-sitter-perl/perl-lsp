@@ -2395,7 +2395,7 @@ impl ScalarUse {
 }
 
 /// What a use needs of a value it treats as a reference ([`Use::Ref`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct UseNeeds {
     pub rep: RefRep,
     /// A string names a package variable here (outside `strict refs`).
@@ -2415,7 +2415,7 @@ impl UseNeeds {
 }
 
 /// The kind of reference a use takes its value as.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum RefRep {
     Hash,
     Array,
@@ -2454,7 +2454,7 @@ impl RefTest {
 }
 
 /// What an undef (or absent) value becomes at a use.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum UndefAtUse {
     /// The use makes it an empty container (`$x->{k}` on undef `$x`).
     Vivifies,

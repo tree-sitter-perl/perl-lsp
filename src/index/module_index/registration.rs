@@ -1039,6 +1039,25 @@ impl ModuleIndex {
             + self.core.freshness.write_count()
     }
 
+    /// The needs solved so far under the epoch in force. A solve files its
+    /// answers in the memo it was handed, so one the index moved under files
+    /// them where nobody looks again.
+    pub(crate) fn needs_memo(&self) -> Arc<crate::index::sub_needs::NeedsMemo> {
+        let epoch = self.enrichment_epoch();
+        {
+            let held = self.needs_memo.read().unwrap_or_else(|e| e.into_inner());
+            if held.0 == epoch {
+                return held.1.clone();
+            }
+        }
+        let mut held = self.needs_memo.write().unwrap_or_else(|e| e.into_inner());
+        if held.0 != epoch {
+            crate::util::ghost_stats::count("needs.memo_dropped");
+            *held = (epoch, Default::default());
+        }
+        held.1.clone()
+    }
+
     /// What `module` exports, behind the same epoch memo and the same
     /// read-before, check-after order as `enrichment_key_memoized`.
     pub(super) fn exports_memoized(&self, module: &str) -> Option<Arc<crate::model::file_analysis::ModuleExports>> {

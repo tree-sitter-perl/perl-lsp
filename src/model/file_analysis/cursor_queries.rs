@@ -1027,10 +1027,10 @@ impl FileAnalysis {
         if let Some((import, symbol)) = self.imports.binding(scope, name) {
             return Some(if symbol.remote_name.is_some() { Cow::Borrowed(package) } else { Cow::Owned(import.module_name.clone()) });
         }
-        if let Some((module, _)) = module_index.and_then(|idx| self.imported_callable(name, call.span.start, idx)) {
+        if let Some((module, _)) = module_index.and_then(|idx| self.imported_callable(name, scope, idx)) {
             return Some(Cow::Owned(module));
         }
-        self.package_callable(name, call.span.start, module_index).map(|(package, _)| Cow::Owned(package))
+        self.package_callable(name, scope, module_index).map(|(package, _)| Cow::Owned(package))
     }
 
     /// The cross-file-facing view of the field group at `point`: the

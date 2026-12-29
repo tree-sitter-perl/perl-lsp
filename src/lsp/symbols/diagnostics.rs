@@ -210,6 +210,9 @@ pub struct DiagnosticOptions {
     /// parent's own code cannot use (`docs/adr/child-contracts.md`). Off by
     /// default.
     pub override_breaks_parent: bool,
+    /// Fire `argument-breaks-sub`: a call passes what the body of the sub it
+    /// runs dies on (`docs/adr/argument-needs.md`). Off by default.
+    pub argument_breaks_sub: bool,
 }
 
 impl DiagnosticOptions {
@@ -228,6 +231,7 @@ impl DiagnosticOptions {
             unchecked_index: true,
             unchecked_key: true,
             override_breaks_parent: true,
+            argument_breaks_sub: true,
         }
     }
 
@@ -250,6 +254,7 @@ impl DiagnosticOptions {
             unchecked_index: has("--unchecked-index"),
             unchecked_key: has("--unchecked-key"),
             override_breaks_parent: has("--override-breaks-parent"),
+            argument_breaks_sub: has("--argument-breaks-sub"),
         }
     }
 }
@@ -647,6 +652,12 @@ fn collect_diagnostics_once(
         }
     }
 
+    if options.argument_breaks_sub {
+        for b in crate::index::sub_needs::broken_needs(analysis, module_index, &scoped) {
+            diagnostics.push(render_broken_need(analysis, b));
+        }
+    }
+
     if options.misspelled_class {
         for m in analysis.misspelled_class_tests(Some(module_index)) {
             diagnostics.push(Finding::new(Check::MisspelledClass, m.span, DiagnosticSeverity::INFORMATION, format!("no class is named '{}'; did you mean '{}'?", m.name, m.near.join("' or '"))));
@@ -813,6 +824,25 @@ fn collect_diagnostics_once(
 
     diagnostics.extend(list_in_pairs_diagnostics(analysis, module_index));
     diagnostics
+}
+
+fn render_broken_need(analysis: &FileAnalysis, b: crate::index::sub_needs::BrokenNeed) -> Finding {
+    use crate::model::file_analysis::ArgumentUse;
+    use crate::model::witnesses::RefRep;
+    let uses = match &b.by {
+        ArgumentUse::Reference(needs) => match needs.rep {
+            RefRep::Hash => "uses it as a hash reference".to_string(),
+            RefRep::Array => "uses it as an array reference".to_string(),
+            RefRep::Code => "calls it".to_string(),
+        },
+        ArgumentUse::Method(name) => format!("calls '{name}' on it"),
+    };
+    let is = b.is.map_or_else(|| "nothing it can use".to_string(), |t| analysis.render_type(t));
+    let does = match b.handed_on {
+        Some(to) => format!("hands it on to '{to}', which {uses}"),
+        None => uses,
+    };
+    Finding::new(Check::ArgumentBreaksSub, b.at, DiagnosticSeverity::WARNING, format!("argument {} is {is}, but '{}' {does}; this dies at runtime", b.nth, b.called))
 }
 
 /// The arms of a receiver a message names.
