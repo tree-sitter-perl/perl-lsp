@@ -197,6 +197,13 @@ edge to it. Several are the list, whose scalar read is its count, as perl's
 is; one value that is itself a list may be one value or many, and its scalar
 read says nothing.
 
+### Calling a value runs every callable it may be
+
+`$cb->()` where `$cb` is one of several subs is the join of what each
+returns (`Value::run_over_arms`). An arm nothing answers for leaves the join
+open, and a call of a value that may be missing dies there, so it adds
+nothing.
+
 ## One evaluator across every call shape
 
 A declared count is `ReturnExpr::UnionOnArgs`, evaluated by

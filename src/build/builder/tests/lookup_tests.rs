@@ -56,3 +56,16 @@ fn a_slot_filled_by_its_own_read_in_a_loop_holds_what_was_written() {
         ("my %o; for my $k (@_) { $o{$k} ||= R->new } my ($k) = @_; return $o{$k} || W->new", "R|W"),
     ]);
 }
+
+/// A called value may be one of several subs: the call gives what each gives.
+#[test]
+fn calling_one_of_several_subs_gives_what_each_returns() {
+    each_gives(&[
+        ("my ($k) = @_; my %c = (r => sub { R->new }, w => sub { W->new }); return $c{$k}->()", "R|W"),
+        ("my ($k) = @_; my $c = $k ? sub { R->new } : sub { W->new }; return $c->()", "R|W"),
+        ("my ($k) = @_; my $c = $k ? sub { R->new } : nowhere(); return $c->()", "R|…"),
+        ("my ($k) = @_; my %c = (r => sub { $_[0] }, w => sub { $_[1] }); return $c{$k}->(R->new, W->new)", "R|W"),
+        ("my ($k) = @_; my %c = (r => sub { R->new }, w => sub { die }); return $c{$k}->()", "R"),
+        ("my ($l) = @_; my $c = sub { R->new }; $l->later($c); return $c->()", "R|…"),
+    ]);
+}

@@ -1214,6 +1214,21 @@ impl<K: Kinds> Value<K> {
         }
     }
 
+    /// [`Self::join_over_arms`] for calling the value itself (`$cb->()`):
+    /// `f` answers what running an arm gives. Where some arm answers, one
+    /// that does not may give anything.
+    pub fn run_over_arms(
+        &self,
+        order: &dyn TypeOrder,
+        f: impl FnMut(&Value<K>) -> Option<Value<K>>,
+    ) -> Option<Value<K>> {
+        let mut answers: Vec<Option<Value<K>>> = self.receiver_arms().iter().map(f).collect();
+        if self.receiver_is_open() {
+            answers.push(None);
+        }
+        Value::joined_answers(answers, order)
+    }
+
     /// [`Self::join_over_arms`] where an arm `f` answers nothing for voids
     /// the whole answer: the join of proofs, where a value that proves
     /// nothing leaves nothing proven.

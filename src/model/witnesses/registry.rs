@@ -9725,14 +9725,16 @@ impl ReducerRegistry {
             return Some(InferredType::Never);
         }
         if let Callee::Runs(att) = callee {
-            let runs = bag.called(self.operand_type(bag, q, state, site, att)?.callable_return_edge()?)?;
-            // The call is still on its way: it entered a name for the
-            // callable, and the callable is what reads the arguments.
-            let sub_q = q.derive(&runs).with_args(CallArgs::passed_args(q.args().passed_values(), q.arity_hint()));
-            return match &*self.query_rec(bag, &sub_q, state) {
-                ReducedValue::Type(t) => Some(t.clone()),
-                ReducedValue::Effects(_) | ReducedValue::None => None,
-            };
+            return self.operand_type(bag, q, state, site, att)?.run_over_arms(class_order(q), |callable| {
+                let runs = bag.called(callable.callable_return_edge()?)?;
+                // The call is still on its way: it entered a name for the
+                // callable, and the callable is what reads the arguments.
+                let sub_q = q.derive(&runs).with_args(CallArgs::passed_args(q.args().passed_values(), q.arity_hint()));
+                match &*self.query_rec(bag, &sub_q, state) {
+                    ReducedValue::Type(t) => Some(t.clone()),
+                    ReducedValue::Effects(_) | ReducedValue::None => None,
+                }
+            });
         }
         let recv = receiver.and_then(|r| self.operand_type(bag, q, state, site, r));
         // The class of an invocant nobody supplied picks the method here:
@@ -10272,9 +10274,9 @@ impl ReducerRegistry {
         q: &ReducerQuery,
         state: &mut QueryState,
         called: &InferredType,
-        mut recv: Option<InferredType>,
-        mut args: super::reducers::PassedArgs,
-        mut arity: ArgCount,
+        recv: Option<InferredType>,
+        args: super::reducers::PassedArgs,
+        arity: ArgCount,
         demand: super::reducers::Handed,
     ) -> Option<InferredType> {
         if called.is_pending() && q.context.is_some_and(|c| c.index.holds_exits()) {
@@ -10285,7 +10287,13 @@ impl ReducerRegistry {
             };
             return Some(hold_exit(q, question, Some(called.clone()), args, arity, demand, None));
         }
-        let target = called_as(bag, q.context, bag.called(called.callable_return_edge()?)?);
+        called.run_over_arms(class_order(q), |callable| self.run_callable(bag, q, state, callable, recv.clone(), args.clone(), arity, demand))
+    }
+
+    /// What running the one sub `callable` answers.
+    #[allow(clippy::too_many_arguments)]
+    fn run_callable(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, callable: &InferredType, mut recv: Option<InferredType>, mut args: super::reducers::PassedArgs, mut arity: ArgCount, demand: super::reducers::Handed) -> Option<InferredType> {
+        let target = called_as(bag, q.context, bag.called(callable.callable_return_edge()?)?);
         let named = match &target {
             WitnessAttachment::Symbol(sub) => q.context.is_some_and(|ctx| {
                 use crate::model::file_analysis::{SymKind, SymbolFlags};
