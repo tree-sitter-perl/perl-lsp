@@ -264,6 +264,9 @@ pub trait EngineRules: Sync {
     /// The class a method invocant (`FirstParam`) settles to when no
     /// receiver is asking (`Value::name_invocants`).
     fn invocant_class(&self, v: &super::ty::OpaqueValue) -> Option<String>;
+    /// Whether the value is an invocant of `class` or holds one, as the
+    /// string `ref` makes of one does.
+    fn names_invocant_of(&self, v: &super::ty::OpaqueValue, class: &str) -> bool;
     /// Whether the value is a right side nobody has typed yet.
     fn is_lazy(&self, v: &super::ty::OpaqueValue) -> bool;
     /// A right side nobody has typed yet, once an escape opened it: what it
@@ -1129,6 +1132,9 @@ pub struct Core {
     ext_memo: HashMap<(N, Vec<Step>, N), N>,
     when_memo: HashMap<(N, Guard, N), N>,
     settled_memo: HashMap<(N, Name, N), N>,
+    /// By the class, which cells may hold an invocant of it, as far as the
+    /// cells were made when it was last asked (`may_hold_invocant`).
+    invocant_in: HashMap<Name, Vec<bool>>,
     atom_memo: HashMap<String, N>,
     /// Each opaque atom's value, by its spelling (`ty::Opaque`).
     opaque: HashMap<Name, Option<super::ty::OpaqueValue>>,
@@ -2376,6 +2382,7 @@ impl Core {
             ext_memo: HashMap::default(),
             when_memo: HashMap::default(),
             settled_memo: HashMap::default(),
+            invocant_in: HashMap::default(),
             atom_memo: HashMap::default(),
             opaque: HashMap::default(),
             lazy: HashSet::default(),
@@ -2567,6 +2574,7 @@ impl Core {
         let first_fresh = n - self.fresh.len();
         // a slot met is named otherwise from here on
         self.keys_met.forget_runs();
+        self.invocant_in.values_mut().for_each(|told| told.truncate(start as usize));
         let mut walked = (n - start as usize) as u64;
         let joins: Vec<N> = (start..n as N).filter(|&c| !self.frozen[c as usize] && matches!(self.ops[c as usize], Op::Join(_))).collect();
         let place: HashMap<N, usize> = joins.iter().enumerate().map(|(i, &c)| (c, i)).collect();
@@ -5073,6 +5081,25 @@ impl Core {
         class.is_some_and(|c| c.as_str() == &**own)
     }
 
+    /// Whether an invocant of `own` can come of the atom: it is one, or what
+    /// it stands for holds one.
+    fn names_invocant_of(&self, a: &Arm, own: &Name) -> bool {
+        let Arm::Atom(x) = &*a.bare() else { return false };
+        self.opaque.get(&**x).and_then(Option::as_ref).is_some_and(|v| self.cfg.engine.names_invocant_of(v, own))
+    }
+
+    /// Whether an invocant of `own` can come of the step itself, whatever it
+    /// reads.
+    fn step_names_invocant_of(&self, st: &PStep, own: &Name) -> bool {
+        match st {
+            PStep::Unsure(on) => self.names_invocant_of(&on.named(|n| Name::from(n.as_str())).bare(), own),
+            PStep::RefTag(tag) => self.names_invocant_of(&Arm::Atom(tag.text.as_str().into()), own),
+            PStep::Untold(part) => self.step_names_invocant_of(part, own),
+            PStep::HashKey(_) | PStep::ArrayIndex(_) | PStep::Element | PStep::ListElement { .. } | PStep::Values | PStep::Deref(_) | PStep::Defined | PStep::Unblessed | PStep::Stored | PStep::Present | PStep::Slot(_) | PStep::Tail(_) => false,
+            PStep::Admits(_) | PStep::Refuses(_) | PStep::Referring | PStep::Scalar(_) | PStep::Reference(_) | PStep::Constructed | PStep::Invocant | PStep::List(_) | PStep::Lookup(_) | PStep::Entries(..) | PStep::Every(_) | PStep::Named | PStep::Kept | PStep::Other(_) => false,
+        }
+    }
+
     /// Whether the value of `n` is an invocant of `own` or holds one.
     fn holds_invocant(&mut self, vals: &[Val], n: N, own: &Name) -> bool {
         let mut seen: HashSet<N> = HashSet::default();
@@ -5115,11 +5142,59 @@ impl Core {
         self.join_of(&settled)
     }
 
+    /// Whether the value of `n` may ever hold an invocant of `own`, by the
+    /// equations: a leaf of some equation under it names one, or the object
+    /// an invocant of `own` was replaced by does. What a method answers holds
+    /// invocants of its own class alone, as each call in it put its own
+    /// object in the place of the callee's, so this keeps an answer that goes
+    /// round a circle of methods from being settled for each way round.
+    ///
+    /// A cell is made after the ones it reads, so what was told of the cells
+    /// before it stays.
+    fn may_hold_invocant(&mut self, vals: &[Val], n: N, own: &Name) -> bool {
+        let mut told = self.invocant_in.remove(own).unwrap_or_default();
+        let from = told.len();
+        if from < self.ops.len() {
+            told.resize(self.ops.len(), false);
+            let mut readers: HashMap<N, Vec<N>> = HashMap::default();
+            let mut found: Vec<N> = Vec::new();
+            for c in from as N..self.ops.len() as N {
+                let (leaf, reads) = match &self.ops[c as usize] {
+                    Op::Settled(_, of, to) if of == own => (false, vec![*to]),
+                    // what it is asked of is none of what it gives
+                    Op::When(_, _, v) => (false, vec![*v]),
+                    Op::Read(b, Step::P(st)) => (self.step_names_invocant_of(st, own), vec![*b]),
+                    Op::Ctor(a) => (self.names_invocant_of(a, own), a.slots().iter().map(|s| s.n).collect()),
+                    Op::Const => {
+                        let v = self.cur_unlogged(vals, c);
+                        (v.arms.iter().any(|a| self.names_invocant_of(a, own)), v.arms.iter().flat_map(|a| a.slots().iter().map(|s| s.n).collect::<Vec<_>>()).collect())
+                    }
+                    op => (false, op.operands(&self.sites)),
+                };
+                if leaf || reads.iter().any(|&m| (m as usize) < from && told[m as usize]) {
+                    found.push(c);
+                }
+                for m in reads.into_iter().filter(|&m| m as usize >= from) {
+                    readers.entry(m).or_default().push(c);
+                }
+            }
+            self.charge((self.ops.len() - from) as u64, 0);
+            while let Some(c) = found.pop() {
+                if !std::mem::replace(&mut told[c as usize], true) {
+                    found.extend(readers.remove(&c).unwrap_or_default());
+                }
+            }
+        }
+        let may = told[n as usize];
+        self.invocant_in.insert(own.clone(), told);
+        may
+    }
+
     /// Whether `m` stays as it is when each invocant of `own` in it is to be
-    /// the object `to`: its value is final and holds none, or it was settled
-    /// before, on that object or on one that left none. A member settled on
-    /// `MOST_SETTLED` objects, one inside the other, stays too, and an
-    /// invocant left in it reads as any object of its class.
+    /// the object `to`: it can hold none (`may_hold_invocant`), its value is
+    /// final and holds none, or it was settled on that object before. A
+    /// member settled on `MOST_SETTLED` objects, one inside the other, stays
+    /// too, and an invocant left in it reads as any object of its class.
     ///
     /// It goes by equations and final values alone, never by a value still
     /// growing: a slot settled only once an invocant was seen in it would
@@ -5143,8 +5218,7 @@ impl Core {
         if on.len() >= MOST_SETTLED || on.iter().any(|(o, t)| o == own && *t == to) {
             return true;
         }
-        let holds_none = |s: &mut Core, n: N| s.frozen[n as usize] && !s.holds_invocant(vals, n, own);
-        holds_none(self, m) || (on.iter().any(|(o, _)| o == own) && on.iter().all(|(_, t)| holds_none(self, *t)))
+        !self.may_hold_invocant(vals, m, own) || (self.frozen[m as usize] && !self.holds_invocant(vals, m, own))
     }
 
     /// `v`, the answer of a method that ran under its own invocant of `own`,
