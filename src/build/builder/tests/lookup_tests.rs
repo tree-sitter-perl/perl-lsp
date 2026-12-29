@@ -8,6 +8,7 @@ fn a_hash_read_by_a_variable_gives_what_its_keys_hold() {
     each_gives(&[
         ("my ($k) = @_; my %c = (r => 'R', w => 'W'); return $c{$k}->new", "R|W"),
         ("my ($k) = @_; my $c = { r => 'R', w => 'W' }; return $c->{$k}->new", "R|W"),
+        ("my ($k) = @_; my %c = (a => 'A', b => 'B', c => 'C', r => 'R', w => 'W'); return $c{$k}->new", "A|B|C|R|W"),
         ("my ($k) = @_; my %c = (io => { r => 'R', w => 'W' }); return $c{io}{$k}->new", "R|W"),
     ]);
 }

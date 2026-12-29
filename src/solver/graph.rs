@@ -1296,11 +1296,13 @@ impl LangRules {
     }
 }
 
-/// The most classes a value holds, those another of them covers too.
+/// The most classes a value holds, those another of them covers too, and the
+/// most strings known by what they say: a table of class names gives as many
+/// classes as a table of their objects.
 pub const OBJECT_CAP: usize = 16;
 
 impl SolveConfig {
-    /// The most objects a value holds: none for a join another takes as its
+    /// The most objects a value holds, and the most such strings: none for a join another takes as its
     /// own part, whose width is unbounded too.
     pub fn object_cap(&self) -> usize {
         match self.width_cap {
@@ -1326,7 +1328,7 @@ impl SolveConfig {
 
 /// Each list form counts once (its lists merge past the cap), and so do the
 /// strings that name a subject and the objects, whichever their classes
-/// (`SolveConfig::object_cap` bounds those); every other arm counts itself. Past
+/// (`SolveConfig::object_cap` bounds each of the two); every other arm counts itself. Past
 /// `width_cap` kinds a value is Top.
 fn kinds_of(arms: &[Arm], placeholder: &dyn Fn(&Name) -> bool, tag: &dyn Fn(&Arm) -> bool, object: &dyn Fn(&Arm) -> bool) -> usize {
     let forms = [0u8, 1].iter().filter(|f| arms.iter().any(|a| matches!(a, Arm::Seq { form, .. } if form == *f))).count();
@@ -6726,9 +6728,9 @@ impl Core {
     /// form merge (least join) only once there are more than the cap of them,
     /// and only those: exact lists of different lengths sit under nothing
     /// but lists of their length or an open list, so a bigger value has at
-    /// least as many or is already merged. Strings that name a subject
-    /// (`is_tag`) become `String` by the same count. The value goes Top only
-    /// when its kinds (`kinds_of`) pass the cap.
+    /// least as many or is already merged. Strings known by what they say
+    /// (`is_tag`) become `String` past `SolveConfig::object_cap` of them. The
+    /// value goes Top only when its kinds (`kinds_of`) pass the cap.
     fn widened(&mut self, v: Val) -> Val {
         if v.arms.len() <= self.cfg.width_cap {
             return v;
@@ -6761,7 +6763,7 @@ impl Core {
         }
         let (tags, mut others): (Vec<Arm>, Vec<Arm>) = v.arms.iter().filter(|a| !matches!(a, Arm::Seq { .. })).cloned().partition(|a| self.is_tag(a));
         // strings go the lists' way: the one form above them
-        if tags.len() > self.cfg.width_cap {
+        if tags.len() > self.cfg.object_cap() {
             let string = Arm::Atom("String".into());
             if let Some(log) = &mut self.widen_log {
                 let step = Widened::Merged(tags, string.clone());
