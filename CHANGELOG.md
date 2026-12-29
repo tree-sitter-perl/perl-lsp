@@ -9,14 +9,19 @@ crate / VS Code extension versions.
 Objects keep their type through constructors you didn't write, a class
 picked from a hash is a class, and slices have types.
 
+**Every scene in the [demo](https://tree-sitter-perl.github.io/perl-lsp/)
+has its own link**, so you can send someone the exact example you mean.
+Two new scenes follow a value into a `Box` and back out. (#1246, #1248)
+
 ### Types
 
 - **What you pass to `new` keeps its type.** With core `class`, Moo or
   Moose, after `my $box = Box->new(item => Cart->new)`, `$box->item` is
-  a `Cart`. It works for `:param` fields, `:reader`, defaults and
-  read-only `has` attributes, where only a hand-written `bless` worked
-  before. An attribute filled by a named builder has the builder's type.
-  (#1264, #1275)
+  a `Cart`. It works for `:param` fields, `:reader`, defaults and `has`
+  attributes, where only a hand-written `bless` worked before. If
+  anyone can set the attribute later (`is => 'rw'`, Mojo::Base), it's
+  `Cart|…`. An attribute filled by a named builder has the builder's
+  type. (#1264, #1275, #1282)
 - **A class looked up in a hash has a type.** After
   `my %class_for = (read => 'Reader', write => 'Writer')`,
   `$class_for{$mode}->new` is a `Reader|Writer`. When perl-lsp knows
@@ -34,16 +39,18 @@ picked from a hash is a class, and slices have types.
   Moose method gives what the wrapper returns, whether the wrapper is in
   the class, a subclass or a role. (#1259)
 
-### Editor and demo
+### Editor
 
 - **Nothing waits for signature help.** On a big Math::BigFloat object,
   other requests waited 11 seconds behind it. Now they wait 1 ms.
   (#1250)
-- **Every demo scene has a link**, so you can send someone the exact
-  example you mean. (#1246)
 
 ### Performance
 
+- **A full check of a big project still takes seconds.** On a laptop,
+  Bugzilla (785 Perl files) takes 19.9 seconds the first time and 6.6
+  after that, and Znuny (3,096) takes 25.8 and 10.8. In 0.11.0 it was
+  19.0 and 6.2, and 23.9 and 9.3.
 - **`--heatmap` is a third faster on Webmin**, 10 seconds instead of 15.
   (#1254)
 - **Long `&&` conditions in PHP and Python are quick to check.** 800
@@ -66,6 +73,9 @@ picked from a hash is a class, and slices have types.
   `$name` held a string. (#1251)
 - **Fixed: an array passed through a `(\@)` prototype lost its type.**
   (#1252)
+- **Fixed: values in `my (%args) = @_` were taken for the object the
+  method was called on**, so good calls on `$args{controller}` were
+  flagged as not defined. (#1285)
 
 ## v0.11.0 — 2026-12-29
 
