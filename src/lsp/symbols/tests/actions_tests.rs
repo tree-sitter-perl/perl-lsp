@@ -886,6 +886,8 @@ fn a_pragmas_import_list_offers_the_words_it_takes() {
         ("no strict |;", "refs", "no strict 'refs';"),
         ("use builtin qw(tr|);", "trim", "use builtin qw(trim);"),
         ("use feature('sa|');", "say", "use feature('say');"),
+        ("use experimental 'sig|", "signatures", "use experimental 'signatures"),
+        ("use feature qw(\n    say\n    sig|\n);", "signatures", "use feature qw(\n    say\n    signatures\n);"),
     ] {
         assert_eq!(accepting(source, label), want, "{source:?}");
         assert!(!accepted_at_bar(source).iter().any(|(l, _)| l == "abs"), "{source:?} takes no function");

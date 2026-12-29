@@ -2708,6 +2708,7 @@ fn tree_steps_go_through_the_syntax_tree() {
         ("build/cpp_reparse/gather.rs", 2, "std::path::Path, not a tree"),
         ("build/cpp_reparse/synthetic.rs", 1, "the C++ reparse's own trees, outside any build forest"),
         ("build/cpp_reparse/validate.rs", 3, "the C++ reparse's own trees, outside any build forest"),
+        ("build/cursor_positions.rs", 3, "cursor time: one climb per request over the finished buffer's tree"),
         ("build/cursor_sentinel.rs", 2, "cursor time: one climb per request over the sentinel reparse"),
         ("build/syntax_docs.rs", 1, "cursor time: one climb per hover request, to the token's grandparent the query runs under"),
         ("build/dependency_map.rs", 1, "std::path::Path, not a tree"),
@@ -2717,7 +2718,7 @@ fn tree_steps_go_through_the_syntax_tree() {
         ("lsp/backend/server.rs", 1, "std::path::Path, not a tree"),
         ("lsp/cli/mod.rs", 1, "std::path::Path, not a tree"),
         ("lsp/cli/query.rs", 1, "std::path::Path, not a tree"),
-        ("lsp/cursor_context.rs", 13, "the Perl cursor detector (rule #6): one climb per request"),
+        ("lsp/cursor_context.rs", 12, "the Perl cursor detector (rule #6): one climb per request"),
         ("lsp/symbols/signature.rs", 3, "cursor time: one climb per signature-help request"),
     ];
     let drift = allowlist_drift("tree steps (cst::SyntaxForest)", &seen, allow);
@@ -2766,7 +2767,7 @@ fn raw_scope_climbs_are_containment_only() {
     });
     let allow: &[(&str, usize, &str)] = &[
         ("cst/syntax.rs", 4, "the syntax tree's own node parents, not scopes"),
-        ("lsp/cursor_context.rs", 1, "`upward`: the live tree's own node parents, not scopes"),
+        ("build/cursor_positions.rs", 1, "`labels`: the finished tree's own node parents, not scopes"),
         ("build/builder/visit_use.rs", 2, "find_sub_symbol_for[_scope]: the Sub/Method body a scope sits in"),
         ("model/file_analysis/core_types.rs", 2, "scope_depth: nesting depth, the innermost-scope tie-break and the variable-completion rank; owning_callable: the first body up the tree that names its callable"),
         ("model/file_analysis/class_queries.rs", 3, "a member's declaring scope inside its class body; package_at's innermost scope that names a package; whether a member write sits inside a constructor body, its closures included"),

@@ -75,7 +75,20 @@ enum Slot {
   replaces, since the words hold `:`, `.` and `=`, where a client's own idea
   of a word stops. A caret name (`${^MA|}`) carries one for the same reason.
 - **`Jump` carries its labels**, as `Label` does: which labels `next` or
-  `goto` reaches is a question about the live tree around the cursor.
+  `goto` reaches is a question about the tree around the cursor.
+- **Where those positions are is a query document's answer**
+  (`queries/perl/cursor-positions.scm`, read by `build::cursor_positions`):
+  a capture names each one, and the node gives the span an accepted word
+  replaces. It runs over the buffer finished at the cursor, never over the
+  line as text: a placeholder goes in, and where a quote or brace is still
+  open, its closing one and a `;`. So a list whose statement starts on
+  another line is one, and `next` in a comment is not. The names of the
+  modules `use`, `no` and `require` load are found the same way. Two parses
+  at most, and one more inside a version, which only a digit goes on with.
+  One token holds several words with no node of their own, the text of a
+  `qw`; the word is cut out at its blanks. One position is not found: the
+  `=end` of a `=begin` region nothing closes yet, which the POD grammar
+  reads as an error with no command in it.
 - **`Slot::expected_type()`** — the type-constrained completion hook:
   `ArgPosition` (what the parameter at the index takes, whichever file
   declares the sub: `FileAnalysis::taken_type`) and comparison-shaped slots

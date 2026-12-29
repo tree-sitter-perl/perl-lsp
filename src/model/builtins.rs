@@ -683,6 +683,15 @@ const WARNING_CATEGORIES: &[&str] = &[
     "uninitialized", "unpack", "untie", "utf8", "non_unicode", "nonchar", "surrogate", "void",
 ];
 
+/// The features `experimental.pm` turns on without their warning, but those
+/// perl has since removed.
+const EXPERIMENTS: &[&str] = &[
+    "args_array_with_signatures", "bitwise", "builtin", "class", "const_attr", "declared_refs", "defer",
+    "extra_paired_delimiters", "for_list", "isa", "keyword_all", "keyword_any", "lexical_subs", "postderef",
+    "postderef_qq", "re_strict", "refaliasing", "regex_sets", "signatures", "smartmatch", "switch", "try",
+    "win32_perlio",
+];
+
 /// What `strict.pm` restricts.
 const STRICTURES: &[&str] = &["refs", "vars", "subs"];
 
@@ -707,6 +716,7 @@ pub fn pragma_words(module: &str) -> &'static [&'static str] {
         "feature" => FEATURES,
         "warnings" => WARNING_CATEGORIES,
         "strict" => STRICTURES,
+        "experimental" => EXPERIMENTS,
         "builtin" => BUILTIN_NAMESPACE_FUNCTIONS,
         _ => &[],
     }

@@ -24,6 +24,13 @@ pub fn pod_to_markdown(pod_text: &str) -> String {
     truncate_on_char_boundary(out.trim_end(), POD_MARKDOWN_CAP).to_string()
 }
 
+/// The command (`=head1`) in `pod_text` that byte `at` stands in.
+pub fn command_at(pod_text: &str, at: usize) -> Option<std::ops::Range<usize>> {
+    let tree = parse_pod(pod_text)?;
+    let token = tree.root_node().descendant_for_byte_range(at, at + 1)?;
+    token.is(Kind::Command).then(|| token.byte_range())
+}
+
 /// Extract a =head2 section for a given sub name from a POD block.
 pub fn extract_head2_section(sub_name: &str, pod_text: &str) -> Option<String> {
     let tree = parse_pod(pod_text)?;

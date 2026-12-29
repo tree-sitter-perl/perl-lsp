@@ -286,7 +286,7 @@ pub fn sentinel_parse<'w>(
 /// Reparse `src` with `insert` spliced at `cursor`, reusing `old`: the
 /// splice is a pure insertion on one row, so the edit is exact and only the
 /// damaged region reparses. Every byte before `cursor` keeps its offset.
-fn reparse_with(parser: &mut Parser, src: &str, old: &Tree, cursor: usize, insert: &str) -> Option<(String, Tree)> {
+pub(crate) fn reparse_with(parser: &mut Parser, src: &str, old: &Tree, cursor: usize, insert: &str) -> Option<(String, Tree)> {
     let mut patched = String::with_capacity(src.len() + insert.len());
     patched.push_str(&src[..cursor]);
     patched.push_str(insert);
@@ -850,7 +850,7 @@ fn resolve_node_type<'t>(
     analysis.expr_type_whole(span, module_index)
 }
 
-fn byte_to_point(src: &str, byte: usize) -> Point {
+pub(crate) fn byte_to_point(src: &str, byte: usize) -> Point {
     let mut row = 0;
     let mut col = 0;
     for (i, ch) in src.char_indices() {

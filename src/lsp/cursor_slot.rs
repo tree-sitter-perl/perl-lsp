@@ -246,7 +246,7 @@ pub fn detect_slot(
         return bare_identifier();
     };
     if driver.caps().cursor_context {
-        return detect_slot_tree_native(analysis, tree, source, point, module_index);
+        return detect_slot_tree_native(analysis, driver, tree, source, point, module_index);
     }
     let Some(lang_pack) = driver.lang_pack() else {
         return bare_identifier();
@@ -328,16 +328,20 @@ pub fn detect_slot(
 /// name.
 fn detect_slot_tree_native(
     analysis: &FileAnalysis,
+    driver: &dyn crate::build::language_driver::LanguageDriver,
     tree: &Tree,
     source: &str,
     point: Point,
     module_index: Option<&dyn CrossFileLookup>,
 ) -> DetectedSlot {
     let bytes = source.as_bytes();
-    let ctx = cursor_context::doc_command_at(source, point)
-        .or_else(|| cursor_context::jump_at(tree, bytes, point))
+    let position = driver.cursor_positions().and_then(|doc| {
+        crate::build::cursor_positions::cursor_position(doc, &mut driver.make_parser(), source, tree, point)
+    });
+    let conventions = crate::model::conventions::conventions_of(&analysis.language);
+    let ctx = position
+        .map(|position| cursor_context::context_of_position(position, conventions))
         .or_else(|| cursor_context::detect_cursor_context_tree_with_index(tree, bytes, point, analysis, module_index))
-        .or_else(|| cursor_context::use_context_at(tree, bytes, point))
         .unwrap_or_else(|| cursor_context::detect_cursor_context(source, point, Some(analysis), module_index));
     let typed = identifier_prefix(source, crate::build::cursor_sentinel::point_to_byte(source, point));
     slot_from_cursor_context(ctx, typed)

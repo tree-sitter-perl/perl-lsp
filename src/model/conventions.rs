@@ -762,24 +762,6 @@ pub fn declares_new_lexical(keyword: &str) -> bool {
     matches!(keyword, "my" | "state" | "field")
 }
 
-/// Which labels a jump can name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum JumpReach {
-    /// A loop or bare block it is written in: `next`, `last`, `redo`.
-    Around,
-    /// Any statement of a block it is written in: `goto`.
-    Beside,
-}
-
-/// The labels the jump `keyword` can name; `None` for any other word.
-pub fn jump_reach(keyword: &str) -> Option<JumpReach> {
-    match keyword {
-        "next" | "last" | "redo" => Some(JumpReach::Around),
-        "goto" => Some(JumpReach::Beside),
-        _ => None,
-    }
-}
-
 /// Whether `use VERSION` turns `strict` on: every version from 5.11 does.
 /// Reads both spellings, the v-string (`v5.36`, `5.36.0`) and the decimal
 /// (`5.012`, `5.010_001`, whose minor is the first three fraction digits).
