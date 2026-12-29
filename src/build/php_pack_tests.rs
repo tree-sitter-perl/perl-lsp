@@ -3456,6 +3456,37 @@ function f($x, $y) {
     assert_eq!(fa.inferred_type_via_bag("y", at(src, "return", 0)), None, "not the exit's own arm");
 }
 
+/// A null test beside an `instanceof` of a child leaves the child: the null
+/// test keeps the declared `A`, and an `A` that is a `B` is a `B`.
+#[cfg(feature = "php")]
+#[test]
+fn a_null_test_beside_an_instanceof_keeps_the_child() {
+    let read = |body: &str| {
+        let src = format!("<?php\nclass A {{}}\nclass B extends A {{}}\nfunction f(?A $x) {{\n    {body}\n}}\n");
+        php(&src).inferred_type_via_bag("x", at(&src, "run(", 0)).as_ref().map(crate::model::file_analysis::format_inferred_type)
+    };
+    assert_eq!(read("if ($x !== null && $x instanceof B) { run($x); }").as_deref(), Some("B"));
+    assert_eq!(read("if ($x === null || !($x instanceof B)) { return; } run($x);").as_deref(), Some("B"));
+}
+
+/// Two `instanceof` tests prove an object of both, and so does one on a
+/// parameter declared as the other: a call runs in whichever has the method.
+#[cfg(feature = "php")]
+#[test]
+fn two_instanceof_tests_prove_both_classes() {
+    let read = |signature: &str, test: &str| {
+        let src = format!(
+            "<?php\ninterface R {{ public function readIt(): int; }}\ninterface W {{ public function writeIt(): string; }}\nfunction f({signature}) {{\n    if ({test}) {{\n        $a = $x->readIt();\n        $b = $x->writeIt();\n        run($x, $a, $b);\n    }}\n}}\n"
+        );
+        let fa = php(&src);
+        ["x", "a", "b"].map(|v| {
+            fa.inferred_type_via_bag(v, at(&src, "run(", 0)).as_ref().map(crate::model::file_analysis::format_inferred_type).unwrap_or_default()
+        })
+    };
+    assert_eq!(read("$x", "$x instanceof R && $x instanceof W"), ["R&W", "Numeric", "String"]);
+    assert_eq!(read("R $x", "$x instanceof W"), ["R&W", "Numeric", "String"]);
+}
+
 /// A test of an assignment tests what it wrote, and each later clause of an
 /// `if` starts from the last test that ran, with what that test wrote.
 #[cfg(feature = "php")]
@@ -3503,7 +3534,7 @@ fn a_write_after_a_test_ends_what_it_proved() {
 }
 
 /// A test in a chain holds over every operand still tried where it went its
-/// way, up to a write; two tests of one variable that each state a type both
+/// way, up to a write; two tests of one variable that each state a class both
 /// stand. Where one operand of several may have gone the other way, none is known.
 #[cfg(feature = "php")]
 #[test]
@@ -3519,8 +3550,8 @@ fn a_test_holds_over_the_rest_of_its_condition() {
     assert_eq!(read("!(!($x instanceof Foo) || r()) && r() && $x->run()"), class("Foo"), "one chain through the `!`");
     assert_eq!(read("$x instanceof Foo && !(r() || $x->run())"), class("Foo"));
     assert_eq!(read("$x instanceof Foo && $x instanceof Foo && $x->run()"), class("Foo"));
-    assert_eq!(shown("$x instanceof Foo && $x instanceof Bar && r() && $x->run()"), "Bar|Foo");
-    assert_eq!(shown("$x instanceof Foo && $x instanceof Bar && r() && $x instanceof Baz && $x->run()"), "Bar|Baz|Foo");
+    assert_eq!(shown("$x instanceof Foo && $x instanceof Bar && r() && $x->run()"), "Bar&Foo");
+    assert_eq!(shown("$x instanceof Foo && $x instanceof Bar && r() && $x instanceof Baz && $x->run()"), "Bar&Baz&Foo");
     assert_eq!(read("$x instanceof Foo && ($x = r()) && $x instanceof Bar && $x->run()"), class("Bar"));
     assert_eq!(read("$x instanceof Foo && ($x = new Bar()) && r() && $x->run()"), Some(InferredType::ClassName(ObjectOf::exactly("Bar"))));
     assert_eq!(read("($x instanceof Foo && r()) || r() || $x->run()"), None, "either operand may have failed");
@@ -3539,7 +3570,7 @@ fn a_test_of_a_chain_is_stated_once_for_the_rest_of_it() {
         .witnesses
         .all()
         .iter()
-        .filter(|w| matches!(w.attachment, WitnessAttachment::Place(_)) && matches!(w.payload, WitnessPayload::Proof))
+        .filter(|w| matches!(w.attachment, WitnessAttachment::Place(_)) && matches!(w.payload, WitnessPayload::Proof(_)))
         .map(|w| &line[w.span.start.column..w.span.end.column])
         .collect();
     let body = "{ g(); }";
@@ -5931,8 +5962,7 @@ function f(Sized $c) {
 ";
     let fa = php(src);
     let t = fa.inferred_type_via_bag("c", at(src, "$c->count", 0)).expect("a type inside the guard");
-    let classes: Vec<&str> = t.receiver_arms().iter().filter_map(|a| a.class_name()).collect();
-    assert!(classes.contains(&"Sized") && classes.contains(&"Logger"), "{t:?}");
+    assert_eq!(crate::model::file_analysis::format_inferred_type(&t), "Logger&Sized");
 }
 
 /// A guard naming a class nothing here declares is undecided, whether the

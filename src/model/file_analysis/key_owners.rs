@@ -197,14 +197,21 @@ impl FileAnalysis {
         }
     }
 
+    /// Whose keys an instance carries: its class's alone, or every class's of
+    /// one that is several at once. `None` for a value that is no instance.
+    fn instance_keys(&self, t: &super::Top, asking: &Asking) -> Option<Equation> {
+        let classes = t.dispatch_classes(&self.classes_in_reach(asking.index))?;
+        Some(Equation { terms: Vec::new(), group: classes.into_iter().map(HashKeyOwner::Class).collect() })
+    }
+
     /// Whose keys the value of the expression at `of` carries: its class's
     /// alone when it is an instance; else, for a value a key holds, what is
     /// stored under that key, under each owner the key has; else what the
     /// expression yields.
     fn element_equation(&self, of: Span, held_by: Option<crate::model::witnesses::RefIdx>, asking: &mut Asking) -> Equation {
         let Some(holder) = held_by else { return Equation::terms(vec![asking.here(Ask::Value { value: of, holder: Vec::new() })]) };
-        if let Some(class) = self.expr_top(of, asking.index).and_then(|t| t.dispatch_class(&self.classes_in_reach(asking.index))) {
-            return Equation::stated(HashKeyOwner::Class(class));
+        if let Some(keys) = self.expr_top(of, asking.index).and_then(|t| self.instance_keys(&t, asking)) {
+            return keys;
         }
         let Some(key) = self.refs.get(holder.0 as usize) else { return Equation::default() };
         Equation::terms(vec![Term::Under { of: Ask::Key(holder), key: key.target_name.clone() }])
@@ -243,20 +250,20 @@ impl FileAnalysis {
         // being a column of the class (so `order_by` etc. fall through).
         if let Some((enclosing, on)) = &column_call {
             let verb = enclosing.unqualified_target_name(self.names());
-            for class in self.receiver_classes(enclosing, module_index, ReceiverPolicy::Edge) {
+            for class in self.receiver_classes(enclosing, module_index, ReceiverPolicy::Edge).anywhere() {
                 // The class's files as a SET, this one first: a shadow in
                 // ANY overrides DBIC's verb; the column may be minted by any.
                 let mut files: Vec<std::sync::Arc<FileAnalysis>> = Vec::new();
                 if let Some(idx) = module_index {
-                    files.extend(idx.visible_def_candidates(&class, Acquire::Land).iter().map(|c| idx.whole_present(c)));
+                    files.extend(idx.visible_def_candidates(class, Acquire::Land).iter().map(|c| idx.whole_present(c)));
                 }
                 let here = std::iter::once(self).chain(files.iter().map(|f| &**f));
                 let shadows = here.clone().any(|fa| {
-                    fa.symbols.callables_in(verb, Some(class.as_str())).next().is_some()
+                    fa.symbols.callables_in(verb, Some(class)).next().is_some()
                 });
                 let is_column = !shadows
                     && here.clone().any(|fa| {
-                        fa.field_projections_named(&key_ref.target_name, &class)
+                        fa.field_projections_named(&key_ref.target_name, class)
                             // ONLY a real `Class`-owned column (DBIC /
                             // Class::Accessor). A Moo/Corinna attr is also a
                             // field projection but its ctor key is
@@ -264,8 +271,8 @@ impl FileAnalysis {
                             // return-deref case below, which mints that.
                             .is_some_and(|p| p.has_class_key)
                     });
-                if is_column && on.iter().any(|c| self.class_isa(&class, c, module_index)) {
-                    return Equation::stated(HashKeyOwner::Bridged { class });
+                if is_column && on.iter().any(|c| self.class_isa(class, c, module_index)) {
+                    return Equation::stated(HashKeyOwner::Bridged { class: class.to_string() });
                 }
             }
         }
@@ -323,8 +330,8 @@ impl FileAnalysis {
         asking: &mut Asking,
     ) -> Equation {
         if let Some(place) = &place {
-            if let Some(class) = self.place_top(place, read, asking.index).and_then(|t| t.dispatch_class(&self.classes_in_reach(asking.index))) {
-                return Equation::stated(HashKeyOwner::Class(class));
+            if let Some(keys) = self.place_top(place, read, asking.index).and_then(|t| self.instance_keys(&t, asking)) {
+                return keys;
             }
         }
         let group = group.map(|g| self.group_owners(g)).unwrap_or_default();
@@ -348,8 +355,8 @@ impl FileAnalysis {
         if stated.iter().any(|p| matches!(p, WitnessPayload::Composite(c) if matches!(**c, Composite::Hash { .. }))) {
             return Equation { terms: Vec::new(), group: holder.to_vec() };
         }
-        if let Some(class) = self.expr_top(value, asking.index).and_then(|t| t.dispatch_class(&self.classes_in_reach(asking.index))) {
-            return Equation::stated(HashKeyOwner::Class(class));
+        if let Some(keys) = self.expr_top(value, asking.index).and_then(|t| self.instance_keys(&t, asking)) {
+            return keys;
         }
         let read = || self.read_at(value).unwrap_or(crate::model::witnesses::ReadPoint::position(value.start));
         let held = |inner: Span| Ask::Value { value: inner, holder: holder.to_vec() };
@@ -425,13 +432,13 @@ impl FileAnalysis {
             // No source states what an installed keyword returns.
             CalleeAt::Installed { .. } => None,
             CalleeAt::Here(sid) => Some(asking.here(Ask::Returned(sid))),
-            CalleeAt::There { module, span } => {
-                let fa = asking.index?.refs_present(&module);
-                let sub = fa.symbols().declared_at(span.start).find(|s| s.selection_span == span && matches!(s.detail, SymbolDetail::Sub { .. }))?;
+            CalleeAt::There(at) => {
+                let fa = asking.index?.refs_present(&at.module);
+                let sub = at.symbol(&fa).filter(|s| matches!(s.detail, SymbolDetail::Sub { .. }))?;
                 // What the symbol states answers without the bag.
                 match fa.own_returned_keys(sub) {
                     Some(own) => own.map(Term::Owner),
-                    None => Some(asking.of_file(&module, Ask::Returned(sub.id))),
+                    None => Some(asking.of_file(&at.module, Ask::Returned(sub.id))),
                 }
             }
         }
@@ -492,7 +499,7 @@ impl FileAnalysis {
         if let Some(idx) = asking.index {
             let homes = match owner.root() {
                 HashKeyOwner::Sub { package: Some(package), name } => {
-                    idx.defining_module_cached(package, name).or_else(|| idx.candidate_defining_sub(package, name)).into_iter().collect()
+                    declaration_of(idx, package, name).into_iter().map(|at| at.module).collect()
                 }
                 HashKeyOwner::Class(class) => idx.visible_def_candidates(class, Acquire::Land),
                 _ => Vec::new(),

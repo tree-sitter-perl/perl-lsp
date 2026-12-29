@@ -649,7 +649,8 @@ pub(super) fn finish(st: &mut ExtractState) {
     // is a guard's proof, and says so beside it, cut with it.
     for (name, refined, region, since, scope) in pending {
         let attachment = crate::model::witnesses::WitnessAttachment::Variable { name, scope };
-        for payload in [refined, crate::model::witnesses::WitnessPayload::Proof] {
+        let proof = refined.proof();
+        for payload in [refined, proof] {
             let fact = crate::model::witnesses::Witness {
                 attachment: attachment.clone(),
                 source: crate::model::witnesses::WitnessSource::Builder("skeleton-narrow".into()),

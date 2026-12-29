@@ -512,6 +512,7 @@ impl<'a> Builder<'a> {
                     is_constant: false,
                     lexical: false,
                     returns_own_keys: false,
+                    installs: None,
                 },
             );
         }

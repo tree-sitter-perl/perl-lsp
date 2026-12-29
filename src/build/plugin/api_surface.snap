@@ -371,6 +371,18 @@ pub base: Option<String>,
 pub inputs: Vec<InputAlias>,
 #[serde(default)]
 pub ctor_key_option: Option<String>,
+#[serde(default)]
+pub fills: Option<FillOptions>,
+}
+
+pub struct FillOptions {
+pub default: String,
+pub builder: String,
+pub builder_prefix: String,
+#[serde(default)]
+pub built: Option<String>,
+#[serde(default)]
+pub unkept: Vec<String>,
 }
 
 pub struct InputAlias {
@@ -834,6 +846,8 @@ is_constant: bool,
 lexical: bool,
 #[serde(default)]
 returns_own_keys: bool,
+#[serde(default)]
+installs: Option<SymbolId>,
 },
 Class {
 parent: Option<String>,
