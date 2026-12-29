@@ -40,6 +40,23 @@ that needs a new fact adds an input or a field on one.
   `input.<name>.work`, and `stress/shapes/growth.tsv` holds that to the growth
   of the source. An input with no row there fails a test.
 
+## A plugin's check
+
+A plugin declares the same two things: the pattern its check is on, and what
+it asks about each capture. The build records the match and the captured
+expressions, and answers nothing (rule #16). When warnings are shown,
+`FileAnalysis::answers` reads each question with the index, and the plugin's
+`on_check` is handed the answers as words. It never holds a type, so what a
+type looks like inside can change without a plugin API.
+
+`isa` takes the classes it is asked about instead of listing an object's, since
+only a question about one class has a "no": a list of known ancestors can't say
+that a parent was not found.
+
+The time of a plugin's check, answers included, is reported as
+`<plugin>/<check>`. Deciding which of the patterns' conditions hold is one part
+of its own, `plugin-conditions`.
+
 ## Limits
 
 A check can still loop badly over its own inputs. Its own time shows it;

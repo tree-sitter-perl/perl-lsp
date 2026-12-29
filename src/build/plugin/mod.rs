@@ -15,6 +15,7 @@ use crate::cst::KnownText;
 use crate::model::conventions::PERL_LANGUAGE;
 use crate::model::witnesses::{FrameworkFact, StatedType};
 use crate::model::file_analysis::{
+    Answers, Ask, PluginDiagnostic,
     AccessKind, ConfigSlot, HandlerDisplay, HandlerOwner, HashKeyOwner, Home, LintSeverity, ParamInfo, ParamPass, Rail,
     SlotPlace, Span, SymKind, SymbolDetail,
 };
@@ -866,6 +867,59 @@ impl EmitAction {
 pub struct PluginCheck {
     #[serde(deserialize_with = "check_name")]
     pub name: String,
+    /// The pattern whose matches the check decides in `on_check`, when
+    /// warnings are shown. Without one, the name is for the `Diagnostic`s
+    /// `on_match` returns.
+    #[serde(default)]
+    pub on: Option<String>,
+    /// What to answer about each of the pattern's captures; an empty list
+    /// hands over its span alone.
+    #[serde(default)]
+    pub asks: std::collections::BTreeMap<String, Vec<Ask>>,
+}
+
+impl PluginCheck {
+    /// What the check speaks of is there: its pattern, and every capture it
+    /// asks about.
+    pub(crate) fn check(&self, patterns: &[PatternSpec]) -> Result<(), String> {
+        let Some(on) = &self.on else {
+            return match self.asks.is_empty() {
+                true => Ok(()),
+                false => Err("`asks` needs `on`, the pattern whose captures it names".into()),
+            };
+        };
+        let Some(spec) = patterns.iter().find(|p| p.name == *on) else {
+            return Err(format!("on: patterns() has no `{on}`"));
+        };
+        if self.asks.is_empty() {
+            return Err("`on` needs `asks`: say what `on_check` is to be told".into());
+        }
+        match self.asks.keys().find(|name| !spec.captures(name)) {
+            Some(name) => Err(format!("asks: pattern `{on}` has no capture `@{name}`, nor one in bind_args")),
+            None => Ok(()),
+        }
+    }
+}
+
+/// What `on_check` is handed: the answers about each capture the check asks
+/// about, by name.
+pub type CheckAnswers = std::collections::BTreeMap<String, AnsweredCapture>;
+
+/// A capture's answers: a list where the capture repeats in its pattern.
+#[derive(Debug, Clone, Serialize)]
+#[serde(untagged)]
+pub enum AnsweredCapture {
+    Many(Vec<Answers>),
+    One(Box<Answers>),
+}
+
+/// A warning `on_check` returns. It reports under the check's own name.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PluginWarning {
+    pub message: String,
+    pub span: Span,
+    #[serde(default = "default_diag_severity")]
+    pub severity: LintSeverity,
 }
 
 /// A name an `ignore(...)` can write. Refused here, in the decode, so the
@@ -953,11 +1007,16 @@ impl PatternSpec {
         if let Some(name) = self.receiver.as_deref().filter(|r| !known(r)) {
             return Err(format!("receiver: the query has no capture `@{name}`"));
         }
-        let bound = |name: &str| self.bind_args.as_ref().is_some_and(|b| b.names.contains_key(name));
-        match self.projections.keys().find(|name| !known(name) && !bound(name)) {
+        match self.projections.keys().find(|name| !self.captures(name)) {
             Some(name) => Err(format!("projections: no capture `@{name}` in the query or in bind_args")),
             None => Ok(()),
         }
+    }
+
+    /// Whether a match may hold a capture called `name`: one the query makes,
+    /// or `bind_args` does.
+    fn captures(&self, name: &str) -> bool {
+        query_captures(&self.query).contains(&name) || self.bind_args.as_ref().is_some_and(|b| b.names.contains_key(name))
     }
 }
 
@@ -1764,6 +1823,12 @@ pub trait FrameworkPlugin: Send + Sync {
     /// so an ignore comment that names it hides one thing. Default empty.
     fn checks(&self) -> &[PluginCheck] {
         &[]
+    }
+
+    /// Decide one match of the pattern `check` is on, each time warnings are
+    /// shown, from the answers it asked for. Default: nothing found.
+    fn on_check(&self, _check: &str, _site: &CheckAnswers) -> Vec<PluginDiagnostic> {
+        Vec::new()
     }
 
     /// Methods a framework grants every class of its family — DBIC's

@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::model::witnesses::{BagType, Reads, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+use crate::solver::value::questions::verdicts::IsA;
 
 /// How many copies (`my $y = $x`) `hoped_read` follows back to the read.
 const MAX_HOPED_COPIES: usize = 8;
@@ -102,18 +103,6 @@ impl FileAnalysis {
                 if fires { GateVerdict::Fires } else { GateVerdict::Held }
             })
             .collect()
-    }
-
-    /// What this file's plugins found: at the build, and in each pattern
-    /// whose gate holds under `module_index`.
-    pub fn plugin_findings(&self, module_index: Option<&dyn CrossFileLookup>) -> Vec<&PluginDiagnostic> {
-        let mut found: Vec<&PluginDiagnostic> = self.plugin.diagnostics.iter().collect();
-        let gated = &self.plugin.gated_emissions;
-        if gated.iter().any(|em| !em.diagnostics.is_empty()) {
-            let holds = self.gate_verdicts(module_index);
-            found.extend(gated.iter().zip(holds).filter(|(_, v)| v.fires()).flat_map(|(em, _)| &em.diagnostics));
-        }
-        found
     }
 
     /// The class each receiver owner's expression (`receiver_owners`) has
@@ -842,7 +831,7 @@ impl FileAnalysis {
         &self,
         module_index: Option<&dyn CrossFileLookup>,
     ) -> Vec<GuardRedundancy> {
-        use crate::solver::value::questions::verdicts::{IsA, Undefness};
+        use crate::solver::value::questions::verdicts::Undefness;
         let mut out = Vec::new();
         let ctx = self.bag_context(module_index);
         for g in &self.guard_sites {
@@ -880,14 +869,8 @@ impl FileAnalysis {
                 // Rep `ref…eq` guards (HASH/ARRAY/CODE) name no class — residual.
                 GuardPredicate::IsType(BagType(tested), ClassTest::InstanceOf) => {
                     let Some(target) = tested.class_name() else { continue };
-                    let classes = prior.classes(&self.classes_in_reach(module_index));
-                    if self.answers_isa_itself(&classes, module_index) {
-                        continue;
-                    }
-                    match prior.isa(target, &ctx) {
+                    match self.answer_to_isa(&prior, target, &ctx, module_index) {
                         IsA::Always => (true, false),
-                        // Its own class may be one below, under both.
-                        IsA::Never if self.one_below_isa(&classes, target, module_index) => continue,
                         IsA::Never => (false, true),
                         IsA::Unsaid => continue,
                     }
@@ -920,6 +903,27 @@ impl FileAnalysis {
             });
         }
         out
+    }
+
+    /// What `value->isa($class)` answers, as far as the project tells. No is
+    /// said only where nothing below its classes could make it yes.
+    pub(super) fn answer_to_isa(
+        &self,
+        value: &Top,
+        class: &str,
+        order: &dyn super::TypeOrder,
+        module_index: Option<&dyn CrossFileLookup>,
+    ) -> IsA {
+        let classes = value.classes(&self.classes_in_reach(module_index));
+        if self.answers_isa_itself(&classes, module_index) {
+            return IsA::Unsaid;
+        }
+        match value.isa(class, order) {
+            // Its own class may be one below, under both; a method's own
+            // invocant may be of one nobody here wrote.
+            IsA::Never if value.is_invocant() || self.one_below_isa(&classes, class, module_index) => IsA::Unsaid,
+            said => said,
+        }
     }
 
     /// Whether some known class below one of `classes` inherits from `class`.

@@ -136,6 +136,10 @@ checked where each fact is in hand: a name no comment can write, or one listed
 twice, when the plugin loads; a code that is not listed, where the emission is
 decoded.
 
+A finding that turns on a value can't be decided by `on_match`, which runs at
+the build. Such a check names its pattern and its questions in `checks()` and
+decides in `on_check` (`checks-declare-inputs.md`).
+
 A name is shared, not owned. Core or a bundled plugin may take one in a later
 release that a project's plugin has used for a year, and refusing that plugin
 would take its types with it. So both load, both report, and an ignore of the

@@ -21,8 +21,8 @@ pub(super) const PREFIX: &str = "input.";
 
 /// The file being checked, and the project around it.
 pub(super) struct File<'a> {
-    analysis: &'a FileAnalysis,
-    module_index: &'a ModuleIndex,
+    pub(super) analysis: &'a FileAnalysis,
+    pub(super) module_index: &'a ModuleIndex,
     /// The file's own view of the index: which other files share its `main`
     /// is a question only its own scope answers.
     scoped: ScopedLookup<'a>,

@@ -218,6 +218,19 @@ pub struct CheckPart {
     _ns: super::ghost_stats::ScopedNs,
 }
 
+/// A part's name that is not written in the source: a plugin's check. Kept for
+/// the life of the process, once per name.
+pub fn part_name(name: &str) -> &'static str {
+    static NAMES: std::sync::Mutex<std::collections::BTreeSet<&'static str>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+    let mut names = NAMES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(kept) = names.get(name) {
+        return kept;
+    }
+    let kept: &'static str = Box::leak(name.into());
+    names.insert(kept);
+    kept
+}
+
 pub fn check_part(name: &'static str) -> CheckPart {
     let since = is_enabled().then(std::time::Instant::now);
     if since.is_some() {

@@ -1260,6 +1260,9 @@ pub struct GatedEmission {
     /// Warnings the pattern gave; shown while the gate holds
     /// (`FileAnalysis::plugin_findings`).
     pub diagnostics: Vec<PluginDiagnostic>,
+    /// The match, for the plugin's checks that are on this pattern; asked
+    /// about while the gate holds.
+    pub check_sites: Vec<CheckSite>,
 }
 
 /// A plugin's class triggers, asked cross-file.

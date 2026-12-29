@@ -11,10 +11,12 @@ mod derefs;
 mod inputs;
 mod names;
 mod packs;
+mod plugins;
 mod values;
 
 use super::*;
 use crate::build::language_driver::LanguageRegistry;
+use crate::build::plugin::{plugin_registry, PluginRegistry};
 use crate::model::checks::Check;
 use crate::util::timings;
 use inputs::*;
@@ -111,30 +113,36 @@ impl Findings {
 
 /// Every check that is on, over one file, after what its plugins found.
 pub(super) fn run(analysis: &FileAnalysis, module_index: &ModuleIndex, options: &DiagnosticOptions) -> Vec<Finding> {
-    let mut found = of_plugins(analysis, module_index);
-    found.extend(run_rows(analysis, module_index, rows_for(analysis).iter().filter(|row| (row.on)(options))));
-    found
+    let plugins = plugin_registry(LanguageRegistry::served().id());
+    run_with(analysis, module_index, Some(&plugins), rows_for(analysis).iter().filter(|row| (row.on)(options)))
 }
 
 /// What the checks `named` find, on or off, at their widest reach. No other
 /// check runs.
 pub(super) fn run_named(analysis: &FileAnalysis, module_index: &ModuleIndex, named: &[Check]) -> Vec<Finding> {
     let widest = DiagnosticOptions::every_check();
-    run_rows(analysis, module_index, rows_for(analysis).iter().filter(|row| named.contains(&row.check) && (row.on)(&widest)))
-}
-
-fn of_plugins(analysis: &FileAnalysis, module_index: &ModuleIndex) -> Vec<Finding> {
-    analysis.plugin_findings(Some(module_index)).into_iter().map(Finding::of_plugin).collect()
+    run_with(analysis, module_index, None, rows_for(analysis).iter().filter(|row| named.contains(&row.check) && (row.on)(&widest)))
 }
 
 /// What one check finds, on or off, whatever language the test wrote.
 #[cfg(test)]
 pub fn found_by(check: Check, analysis: &FileAnalysis, module_index: &ModuleIndex) -> Vec<Finding> {
     let widest = DiagnosticOptions::every_check();
-    run_rows(analysis, module_index, PERL.iter().chain(PACKS).filter(|row| row.check == check && (row.on)(&widest)))
+    run_with(analysis, module_index, None, PERL.iter().chain(PACKS).filter(|row| row.check == check && (row.on)(&widest)))
 }
 
-fn run_rows<'r>(analysis: &FileAnalysis, module_index: &ModuleIndex, rows: impl Iterator<Item = &'r Row>) -> Vec<Finding> {
+/// What the plugins of `registry` find.
+#[cfg(test)]
+pub fn found_by_plugins(registry: &PluginRegistry, analysis: &FileAnalysis, module_index: &ModuleIndex) -> Vec<Finding> {
+    run_with(analysis, module_index, Some(registry), std::iter::empty())
+}
+
+fn run_with<'r>(
+    analysis: &FileAnalysis,
+    module_index: &ModuleIndex,
+    plugins: Option<&PluginRegistry>,
+    rows: impl Iterator<Item = &'r Row>,
+) -> Vec<Finding> {
     crate::util::ghost_stats::count("collect_diagnostics");
     // One resolution of each receiver, and one pass of answers, serve every
     // input. Both ride the caller's when it opened them.
@@ -142,7 +150,7 @@ fn run_rows<'r>(analysis: &FileAnalysis, module_index: &ModuleIndex, rows: impl 
     let _pass = analysis.query_pass(Some(module_index));
     let file = File::new(analysis, module_index);
     let inputs = Inputs::of(&file);
-    let mut found = Vec::new();
+    let mut found = plugins.map_or_else(Vec::new, |registry| plugins::run(&file, registry));
     for row in rows {
         let mut out = Findings { check: row.check, severity: row.severity, found: Vec::new() };
         let _part = timings::check_part(row.check.name());

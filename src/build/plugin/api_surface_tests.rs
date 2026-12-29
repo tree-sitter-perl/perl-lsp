@@ -565,3 +565,24 @@ fn a_plugin_loads_with_a_check_name_already_taken() {
     assert_eq!(reg.check_shared_with(second, "unresolved-method").as_deref(), Some("perl-lsp"));
     assert_eq!(reg.check_shared_with(second, "mine"), None);
 }
+
+/// A check that could never be asked refuses the plugin, and says why.
+#[test]
+fn a_check_that_asks_about_nothing_there_refuses_the_plugin() {
+    let refusal = |check: &str, hook: &str| {
+        let pattern = "#{ name: \"send\", query: \"(method_call_expression) @sent\" }";
+        with_manifests(&format!("fn patterns() {{ [ {pattern} ] }}\nfn checks() {{ [ #{{ name: \"n\", {check} }} ] }}\n{hook}")).err()
+    };
+    let hook = "fn on_check(name, site) { [] }";
+    assert_eq!(refusal("on: \"send\", asks: #{ sent: [\"undef\"] }", hook), None);
+    assert!(refusal("on: \"send\", asks: #{ sent: [\"undefined\"] }", hook).expect("refused").contains("undefined"));
+    for (check, hook, says) in [
+        ("on: \"sned\", asks: #{ sent: [\"undef\"] }", hook, "on: patterns() has no `sned`"),
+        ("on: \"send\", asks: #{ to: [\"undef\"] }", hook, "asks: pattern `send` has no capture `@to`, nor one in bind_args"),
+        ("on: \"send\"", hook, "`on` needs `asks`: say what `on_check` is to be told"),
+        ("asks: #{ sent: [\"undef\"] }", hook, "`asks` needs `on`, the pattern whose captures it names"),
+        ("on: \"send\", asks: #{ sent: [\"undef\"] }", "", "has `on`, so it needs `fn on_check(name, site)`"),
+    ] {
+        assert_eq!(refusal(check, hook), Some(format!("plugin `p` check `n` {says}")));
+    }
+}

@@ -523,6 +523,7 @@ fn check_plugin_file(path: &Path) -> CheckReport {
             // doesn't expose them publicly. Scan for `fn on_*`.
             for hook in &[
                 "on_match",
+                "on_check",
                 "on_use",
                 "on_signature_help",
                 "on_completion",
@@ -613,7 +614,7 @@ fn lint_source(source: &str, report: &mut CheckReport) {
         report.warnings.push("no `fn triggers()` defined".to_string());
     }
     // No emit or query hook present at all → plugin does nothing.
-    let has_any_hook = ["on_match", "on_use", "on_signature_help", "on_completion"]
+    let has_any_hook = ["on_match", "on_check", "on_use", "on_signature_help", "on_completion"]
         .iter()
         .any(|h| source.contains(&format!("fn {}", h)));
     if !has_any_hook {

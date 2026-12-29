@@ -17,12 +17,12 @@ use rhai::{
 };
 
 use crate::model::conventions::PERL_LANGUAGE;
-use crate::model::file_analysis::{HashKeyOwner, ListForm, Span};
+use crate::model::file_analysis::{HashKeyOwner, ListForm, PluginDiagnostic, Span};
 use crate::model::witnesses::StatedType;
 use tree_sitter::Point;
 
 use super::{
-    AttributeMacro, CompletionQueryContext, ConstraintParam, DispatchVerb, EmitAction,
+    AttributeMacro, CheckAnswers, CompletionQueryContext, PluginWarning, ConstraintParam, DispatchVerb, EmitAction,
     FrameworkModeMaker, FrameworkPlugin, RefTagFunction, TypeCheckFunction, TypeCheckMethod, ParamType, PluginCompletionAnswer, PluginSigHelpAnswer,
     SigHelpQueryContext, Trigger, TypeOverride, UseContext,
 };
@@ -397,7 +397,7 @@ fn language_is_served(id: &str, language: &str) -> Result<(), String> {
 /// The hooks core calls only while it reads Perl: the pattern and use hooks,
 /// the cursor hooks, and the manifests about Perl's subs, classes and types.
 pub(super) const PERL_HOOKS: &[&str] = &[
-    "patterns", "on_match", "on_use", "on_signature_help", "on_completion",
+    "patterns", "on_match", "on_check", "on_use", "on_signature_help", "on_completion",
     "overrides", "dispatch_verbs", "load_verbs", "param_types",
     "type_constraint_names", "type_constraint_inner", "rails",
     "role_makers", "framework_mode_makers", "ref_tag_functions", "stubs",
@@ -564,7 +564,7 @@ impl RhaiPlugin {
             read_manifest_list(&engine, &ast, &signatures, &id, "callback_contracts")?;
         let checks: Vec<crate::build::plugin::PluginCheck> =
             read_manifest_list(&engine, &ast, &signatures, &id, "checks")?;
-        if let Some(i) = (1..checks.len()).find(|&i| checks[..i].contains(&checks[i])) {
+        if let Some(i) = (1..checks.len()).find(|&i| checks[..i].iter().any(|c| c.name == checks[i].name)) {
             return Err(format!("plugin `{id}` checks() entry {}: `{}` is listed twice", i + 1, checks[i].name));
         }
         let meta_methods: Vec<String> =
@@ -573,6 +573,12 @@ impl RhaiPlugin {
             read_manifest_list(&engine, &ast, &signatures, &id, "patterns")?;
         for spec in &patterns {
             spec.check().map_err(|e| format!("plugin `{id}` pattern `{}` {e}", spec.name))?;
+        }
+        for check in &checks {
+            check.check(&patterns).map_err(|e| format!("plugin `{id}` check `{}` {e}", check.name))?;
+            if check.on.is_some() && !signatures.iter().any(|n| n == "on_check") {
+                return Err(format!("plugin `{id}` check `{}` has `on`, so it needs `fn on_check(name, site)`", check.name));
+            }
         }
         for (family, slot) in dispatch_verbs
             .iter()
@@ -667,6 +673,17 @@ impl RhaiPlugin {
     /// The N-ary sibling of `dispatch` — `on_match` takes
     /// `(pattern_name, ctx)`. Same fail-safe emission decoding.
     fn dispatch_args(&self, fn_name: &str, args: impl rhai::FuncArgs) -> Vec<EmitAction> {
+        self.call_list(fn_name, args, |a| self.reports_its_own_check(a))
+    }
+
+    /// Call a hook that returns a list, reading each entry and leaving out,
+    /// with an error in the log, one that can't be read or `accept` refuses.
+    fn call_list<T: serde::de::DeserializeOwned>(
+        &self,
+        fn_name: &str,
+        args: impl rhai::FuncArgs,
+        accept: impl Fn(T) -> Result<T, String>,
+    ) -> Vec<T> {
         let out: Result<Array, _> =
             self.engine.call_fn(&mut rhai::Scope::new(), &self.ast, fn_name, args);
         let arr = match out {
@@ -679,9 +696,9 @@ impl RhaiPlugin {
         arr.iter()
             .enumerate()
             .filter_map(|(i, d)| {
-                decode::<EmitAction>(d)
-                    .and_then(|a| self.reports_its_own_check(a))
-                    .map_err(|e| log::error!("plugin `{}` {fn_name}() emission {}: {e}", self.id, i + 1))
+                decode::<T>(d)
+                    .and_then(&accept)
+                    .map_err(|e| log::error!("plugin `{}` {fn_name}() entry {}: {e}", self.id, i + 1))
                     .ok()
             })
             .collect()
@@ -795,6 +812,25 @@ impl FrameworkPlugin for RhaiPlugin {
 
     fn checks(&self) -> &[crate::build::plugin::PluginCheck] {
         &self.checks
+    }
+
+    fn on_check(&self, check: &str, site: &CheckAnswers) -> Vec<PluginDiagnostic> {
+        let site = match to_dynamic(site) {
+            Ok(site) => site,
+            Err(e) => {
+                log::error!("plugin `{}`: on_check answers: {e}", self.id);
+                return Vec::new();
+            }
+        };
+        let warnings: Vec<PluginWarning> = self.call_list("on_check", (check.to_string(), site), Ok);
+        let named = |w: PluginWarning| PluginDiagnostic {
+            message: w.message,
+            span: w.span,
+            severity: w.severity,
+            code: check.to_string(),
+            plugin_id: self.id.clone(),
+        };
+        warnings.into_iter().map(named).collect()
     }
 
     fn meta_methods(&self) -> &[String] {

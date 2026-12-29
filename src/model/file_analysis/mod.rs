@@ -56,6 +56,8 @@ pub use crate::solver::order::{Ancestry, Subsumption, TypeOrder, Unordered};
 pub use crate::solver::value::questions::receivers::{object_of, ClassTable, ReceiverClasses};
 mod dispatch;
 pub use dispatch::*;
+mod check_sites;
+pub use check_sites::*;
 mod imports;
 pub use imports::*;
 mod loads;
