@@ -8155,7 +8155,9 @@ impl ReducerRegistry {
         }
         let mut t = slot_value(t).stored();
         for needs in &l.admits {
-            t = t.admitted(crate::model::file_analysis::use_needs(*needs), class_order(&fq));
+            // As a step, which a value still being solved takes as a term.
+            let step = ProjectionStep::Admits(super::Use::Ref(crate::model::file_analysis::use_needs(*needs)));
+            t = self.read_step(bag, &fq, state, t, &step).unwrap_or(InferredType::Unknown);
         }
         if l.opened {
             super::mutation_extension::extend_in_place(&mut t, &[crate::model::file_analysis::WriteKey::Unknown], None, false, class_order(&fq));
