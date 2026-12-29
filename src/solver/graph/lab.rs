@@ -34,6 +34,9 @@ impl EngineRules for NoRules {
     fn invocant_class(&self, _: &crate::solver::ty::OpaqueValue) -> Option<String> {
         None
     }
+    fn names_invocant_of(&self, _: &crate::solver::ty::OpaqueValue, _: &str) -> bool {
+        false
+    }
     fn is_lazy(&self, _: &crate::solver::ty::OpaqueValue) -> bool {
         false
     }

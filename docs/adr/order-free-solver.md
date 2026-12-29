@@ -74,7 +74,12 @@ on unsettled. Settling an answer the solver still holds by name is a
 term too (`AuxOp::Settled`, `Core::settled`): done at once it would do
 nothing, since the name holds no invocant to see, and the invocant the answer
 turns out to be would then be read as "or a child" of its class, by the
-question that met the call unsolved only. The solver's bottom (a frame that never ends) comes back as no
+question that met the call unsolved only. The term reaches a part of the answer
+only where the equations let an invocant of the class into it
+(`Core::may_hold_invocant`): a recursive method dispatched to its class and
+those below settles its own answer for each, and settling what holds no
+invocant would copy it once for every order of those classes (stress family
+`settled-circle`). The solver's bottom (a frame that never ends) comes back as no
 answer, the wider reading; the engine's "no answer" never enters as bottom.
 
 Nor does what the solver itself can't open. A part read off an object

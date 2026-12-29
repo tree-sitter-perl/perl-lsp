@@ -161,6 +161,10 @@ impl EngineRules for SolverRules {
         }
     }
 
+    fn names_invocant_of(&self, v: &OpaqueValue, class: &str) -> bool {
+        value_of(v).is_some_and(|t| t.names_invocant_of(class))
+    }
+
     fn is_lazy(&self, v: &OpaqueValue) -> bool {
         matches!(value_of(v), Some(InferredType::Lazy(_)))
     }
