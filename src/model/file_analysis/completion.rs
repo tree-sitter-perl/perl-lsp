@@ -409,7 +409,6 @@ impl FileAnalysis {
             .collect()
     }
 
-    /// Complete methods for an invocant (variable or class name) at a point.
     /// The methods a receiver that may be any of `classes` has: the ones
     /// every class has, inherited from other files too. `None` is a receiver
     /// of no known type.
