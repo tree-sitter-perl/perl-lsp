@@ -2357,6 +2357,10 @@ pub(super) struct QueryState {
     /// `visited` and `memo`.
     /// Each with the round call it is asked for, as `VisitedKey` holds it.
     fan_outs: super::QueryMap<(FanOutKey, Option<u32>), u32>,
+    /// The arguments the fan-out at each path position was asked with, and
+    /// whether it was met again under others: its name is then not the
+    /// question it answers (`own_answer`).
+    fan_out_args: super::QueryMap<u32, (Option<super::reducers::ArgTypes>, bool)>,
     fan_out_memo: super::QueryMap<(FanOutKey, Option<super::reducers::ArgTypes>), (std::sync::Arc<ReducedValue>, std::sync::Arc<ChaseTrace>, u32)>,
     /// The buckets sorted by owner while an object of theirs was still being
     /// solved (`slot_owners`), by bag and bucket: what each says holds as
@@ -2863,7 +2867,9 @@ impl QueryState {
             return (*v != ReducedValue::None).then(|| (*v).clone());
         }
         let framed = self.frame(q, |s| &mut s.fan_outs, &on_path, |s, pos| {
+            s.fan_out_args.insert(pos, (memo_key.1.clone(), false));
             let v = walk(s, pos);
+            s.fan_out_args.remove(&pos);
             let named = s.frame_names.get(&pos).copied();
             match (named, &returns) {
                 (Some(name), Some(closing)) => {
@@ -2885,12 +2891,10 @@ impl QueryState {
                         (Some(ReducedValue::Type(t)), None) => Some(ReducedValue::Type(s.bail_group(name, &t, closing))),
                         (v, _) => v,
                     };
-                    // A fan-out is a search, not a value: files that only
-                    // led back to it found nothing.
-                    let body = match FrameBody::of(v.as_ref().unwrap_or(&ReducedValue::None), name) {
-                        FrameBody::Least => FrameBody::Untold,
-                        body => body,
-                    };
+                    // Only a file holding the callable answers the
+                    // fan-out's own name (`own_answer`): a body that calls
+                    // itself and nothing else, whose value is the least.
+                    let body = FrameBody::of(v.as_ref().unwrap_or(&ReducedValue::None), name);
                     s.unname_frame(pos);
                     s.close_named(name, closing, |s| s.close_pass_over(name, body, closing, fan_out_name(&key)).map(ReducedValue::Type))
                 }
@@ -2906,6 +2910,9 @@ impl QueryState {
             Ok(framed) => framed,
             Err(at) => {
                 returns?;
+                if let Some((asked, otherwise)) = self.fan_out_args.get_mut(&at) {
+                    *otherwise |= *asked != memo_key.1;
+                }
                 let name = self.frame_name(at);
                 return Some(ReducedValue::Type(InferredType::pending(name)));
             }
@@ -2923,11 +2930,19 @@ impl QueryState {
     }
 
     /// What one of the files of the fan-out at `pos` answered, without the
-    /// fan-out's own name among the values it may be: a file that reached
-    /// the fan-out again in place of answering said nothing.
-    fn own_answer(&self, pos: u32, v: ReducedValue) -> ReducedValue {
+    /// fan-out's own name among the values it may be. One that answered only
+    /// that name said nothing where it does not hold the callable: it asked
+    /// the other files in place of answering. Where it does (`defines`), its
+    /// body comes back only through itself, and the name says so, unless a
+    /// call on the way passed other arguments: what that one answers was
+    /// never asked.
+    fn own_answer(&self, pos: u32, v: ReducedValue, defines: impl FnOnce() -> bool) -> ReducedValue {
         match (self.frame_names.get(&pos), v) {
-            (Some(&name), ReducedValue::Type(t)) => t.without_pass(name).map_or(ReducedValue::None, ReducedValue::Type),
+            (Some(&name), ReducedValue::Type(t)) => match t.without_pass(name) {
+                Some(rest) => ReducedValue::Type(rest),
+                None if self.fan_out_args.get(&pos).is_some_and(|(_, otherwise)| !otherwise) && defines() => ReducedValue::Type(t),
+                None => ReducedValue::None,
+            },
             (_, v) => v,
         }
     }
@@ -4338,6 +4353,7 @@ impl QueryState {
             whole_query: false,
             visited: Default::default(),
             fan_outs: Default::default(),
+            fan_out_args: Default::default(),
             fan_out_memo: Default::default(),
             slot_indices: Default::default(),
             asked_bag: None,
@@ -4990,7 +5006,7 @@ fn self_receiver(recv: Option<InferredType>, ctx: Option<&BagContext>) -> Option
     match recv.map(InferredType::into_bare) {
         Some(InferredType::ClassName(of)) if of.exact && ctx.is_some_and(|c| c.index.holds_exits() || has_children(c, &of.class)) => {
             count("recv_class.exactly");
-            Some(InferredType::ClassName(of))
+            Some(InferredType::ClassName(ObjectOf { supposed: false, ..of }))
         }
         Some(InferredType::ClassName(class)) => {
             count("recv_class.self");
@@ -6919,6 +6935,10 @@ impl ReducerRegistry {
                 Some((sk, stamp)) => idx.stored_row(&cached.path, *stamp, sk),
                 None => None,
             };
+            let own = |state: &QueryState, v| match fan_out {
+                Some(pos) => state.own_answer(pos, v, || defines(cached)),
+                None => v,
+            };
             if let Some(row) = row {
                 let answered = stored_key.as_ref().and_then(|(_, stamp)| {
                     let bag = WitnessBag::of_rows(&cached.path, *stamp);
@@ -6926,6 +6946,7 @@ impl ReducerRegistry {
                 });
                 if let Some(v) = answered {
                     crate::util::ghost_stats::count("consult.stored_answer");
+                    let v = own(state, v);
                     let read = state.open_reads_since_aside(q, keyed);
                     state.remember_candidate(idx, &cached.path, &memo_q, &verdict_key, cand_frame.take().and_then(|f| f.close(cost_key(&(&*cached.path, &verdict_key)), crate::util::query_budget::Walk::Whole)), &v, read, None);
                     match answers.offer(ladder, state, v, || defines(cached)) {
@@ -6977,10 +6998,7 @@ impl ReducerRegistry {
                 }
             };
             let walk_effect = Some(state.pop_candidate_effect(q));
-            let v = match fan_out {
-                Some(pos) => state.own_answer(pos, v),
-                None => v,
-            };
+            let v = own(state, v);
             let read = state.open_reads_since_aside(q, keyed);
             state.remember_candidate(idx, &cached.path, &memo_q, &verdict_key, cand_frame.take().and_then(|f| f.close(cost_key(&(&*cached.path, &verdict_key)), crate::util::query_budget::Walk::Whole)), &v, read, walk_effect);
             if let ControlFlow::Break(v) = answers.offer(ladder, state, v, || defines(cached)) {
@@ -8825,7 +8843,7 @@ impl ReducerRegistry {
                     // An unknown call counts as the one value it is written as.
                     let value_q = match holds {
                         super::Holds::Length(_) => value_q.counted_as_written().unwrap_or(value_q),
-                        super::Holds::Text(_) | super::Holds::Object(_) => value_q,
+                        super::Holds::Text(_) | super::Holds::Object(_) | super::Holds::Untyped => value_q,
                     };
                     // A value nothing types may be any a test asks for.
                     let ReducedValue::Type(value) = &*self.query_rec(bag, &value_q, state) else { return runs };
@@ -9767,7 +9785,7 @@ impl ReducerRegistry {
         }
         // A receiver the solver holds by name: the call is a term of its
         // system, a case per class the receiver may be.
-        let held_receiver = matches!(callee, Callee::Method { lookup: Lookup::Receiver, .. }) && recv.as_ref().is_some_and(holds_solver_name);
+        let held_receiver = matches!(callee, Callee::Method { lookup: Lookup::Receiver, .. } | Callee::Construct { lookup: Lookup::Receiver }) && recv.as_ref().is_some_and(holds_solver_name);
         let held = match held_receiver {
             true => recv.clone(),
             false => None,
@@ -10137,7 +10155,7 @@ impl ReducerRegistry {
                     Lookup::Receiver => recv.as_ref().map(InferredType::class_marks).unwrap_or_default(),
                     _ => Vec::new(),
                 };
-                return Some(InferredType::branded(InferredType::ClassName(ObjectOf { class, exact }), marks));
+                return Some(InferredType::branded(InferredType::ClassName(ObjectOf { class, exact, supposed: false }), marks));
             }
             Callee::Method { name, lookup, .. } => {
                 // A call with no typed receiver still blesses into the class
@@ -10256,25 +10274,7 @@ impl ReducerRegistry {
             _ => found,
         };
         let constructs = matches!(callee, Callee::Method { constructs: true, .. });
-        // A constructor no class here answers for still blesses into the
-        // class it dispatched on. One that runs and says nothing of what it
-        // returns (`return $class->_new(@_)`, where `_new` is XS or in a
-        // parent nothing here holds) returns the class, or anything. So does
-        // `SUPER::new` where nothing here declares the parent
-        // (`Selenium::Remote::Driver::new` in a class whose parent is loaded
-        // at run time).
-        // TODO(partly-known-constructor): one whose answer is known in part
-        // (`return Meta->new->mk($class)`, a `Meta` or something untyped) loses
-        // its class: `Kid->new` is `Meta|…`, and `$k->title` hints that `Meta`
-        // has no `title`. The class it was called on belongs in place of the
-        // untyped part (`Kid|Meta|…`), and a class only the body names must
-        // not raise the hint where the call's own class answers the method.
-        // It is one mistake with a stored row that says part of its answer and
-        // is read as saying none (`asks_itself`): an answer known in part has
-        // to say who fills the rest, for both.
-        let unseen_parent = matches!(callee, Callee::Method { lookup: Lookup::Super { .. } | Lookup::Next { .. }, .. });
-        let says_nothing = found.as_ref().is_some_and(|t| !t.is_known());
-        if !constructs || (found.is_some() && !says_nothing) {
+        if !constructs {
             return found;
         }
         let class = match object.or(recv.as_ref()) {
@@ -10282,10 +10282,11 @@ impl ReducerRegistry {
             one => one.and_then(InferredType::object_of).map(InferredType::ClassName),
         };
         let Some(class) = class else { return found };
-        Some(match unseen_parent || says_nothing {
-            true => crate::model::file_analysis::join(&class, &InferredType::Unknown, class_order(q)),
-            false => class,
-        })
+        // `SUPER::new` where nothing here declares the parent
+        // (`Selenium::Remote::Driver::new` in a class whose parent is loaded
+        // at run time) runs a constructor nobody can see.
+        let unseen = matches!(callee, Callee::Method { lookup: Lookup::Super { .. } | Lookup::Next { .. }, .. });
+        Some(self.constructed_on(bag, q, class, found, unseen))
     }
 
     /// What calling the value `called` answers, on `recv` where the call has
@@ -11132,7 +11133,7 @@ fn versions_below(bag: &WitnessBag, ctx: &BagContext, class: &str, name: &str) -
             || parents(c).iter().any(|p| !family.contains(p))
     };
     let versions: Vec<&String> = std::iter::once(&family[0]).chain(family[1..].iter().filter(|c| own(c))).collect();
-    let of = |class: &str, exact: bool| (exact || class != family[0]).then(|| ObjectOf { class: class.to_string(), exact });
+    let of = |class: &str, exact: bool| (exact || class != family[0]).then(|| ObjectOf { class: class.to_string(), exact, supposed: false });
     if (2..=ONE_BY_ONE).contains(&family.len()) {
         let asked = family.iter().map(|c| {
             let mut line = std::iter::successors(Some(c.clone()), |c| parents(c).into_iter().next());
@@ -11571,6 +11572,10 @@ mod consult_prefilter_tests;
 #[cfg(test)]
 #[path = "kept_answers_tests.rs"]
 mod kept_answers_tests;
+
+#[cfg(test)]
+#[path = "called_on_tests.rs"]
+mod called_on_tests;
 
 #[cfg(test)]
 #[path = "own_calls_tests.rs"]
@@ -12555,13 +12560,7 @@ impl ReducerRegistry {
         let askers = super::solver::engine::AnothersOwn::so_far(PASS_NAMES.get());
         let t = super::solver::stored::load(sys)?;
         let loaded = super::solver::engine::aux_reached(&t);
-        // A file that knows nothing of the key stores the key's own question
-        // for the index. The reader is asking it already: this file has no
-        // answer, and the reader's next file or parent is tried.
-        let r = match asks_itself(&t, reader) {
-            Some(own) => Ok(own),
-            None => self.answer_residual(bag, reader, state, &t, askers),
-        };
+        let r = self.answer_residual(bag, reader, state, &t, askers);
         // The row's own unknowns are gone with its answer, those it no
         // longer reaches too (a question answered nothing, a bound name).
         let held = match &r {
@@ -13773,19 +13772,6 @@ fn hold_exit(
 ) -> InferredType {
     let answer = q.context.and_then(|c| c.index.left_open()).map(|_| super::solver::engine::outside());
     mint_ask(question, receiver, args, arity, demand, answer, otherwise)
-}
-
-/// Whether all a stored system says is the question it was stored for, asked
-/// of the index on what the asker passes. `Some` holds what the file itself
-/// makes of the key (`AskCall::otherwise`).
-fn asks_itself(t: &InferredType, q: &ReducerQuery) -> Option<Option<InferredType>> {
-    use super::solver::engine as eng;
-    let asked = t.passes_named().into_iter().next().filter(|_| t.is_pending()).and_then(eng::aux_of)?;
-    let eng::AuxOp::Ask(ask) = &asked.op else { return None };
-    let as_passed = (!ask.on_receiver || asked.base == eng::free(0)) && ask.args.iter().zip(1..).all(|(a, k)| *a == eng::free(k));
-    let own = ask.question == question_of(q.attachment, q) && as_passed;
-    let closed = ask.otherwise.iter().all(|t| t.passes_named().is_empty());
-    (own && closed).then(|| ask.otherwise.clone())
 }
 
 fn mint_ask(

@@ -12,7 +12,7 @@ fn build(src: &str) -> FileAnalysis {
 }
 
 fn returned(src: &str, name: &str) -> String {
-    let idx = ModuleIndex::keeping_rows_for_test(Default::default());
+    let idx = ModuleIndex::new_for_test();
     idx.insert_workspace_for_test("/w/T.pm".into(), build(src));
     match build(src).sub_return_type_at_arity_ctx(name, ArgCount::Exactly(0), Some(&idx)) {
         Some(t) => format_type_shape(&t),

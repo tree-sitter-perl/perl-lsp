@@ -1489,6 +1489,9 @@ impl WitnessReducer for FrameworkAwareTypeFold {
         let mut known: Option<InferredType> = None;
         let mut plain_type: Option<InferredType> = None;
         let mut plain_type_at: Option<Point> = None;
+        // How strongly what the class axis holds, and what the plain one
+        // does, was said.
+        let (mut class_said, mut plain_said) = (0, 0);
 
         // A write (`WitnessPayload::Reset`, zero-width at the write's site —
         // a declaration or a plain assignment) is a temporal RESET: at the
@@ -1529,7 +1532,8 @@ impl WitnessReducer for FrameworkAwareTypeFold {
                         class_assertion.assert(name, prio);
                     }
                     InferredType::FirstParam { package } => {
-                        first_param_class = Some(package.clone())
+                        first_param_class = Some(package.clone());
+                        class_said = class_said.max(prio);
                     }
                     b @ InferredType::Branded { base, .. } if base.class_name().is_some() => {
                         branded = Some(b.clone())
@@ -1548,6 +1552,7 @@ impl WitnessReducer for FrameworkAwareTypeFold {
                     other => {
                         plain_type = Some(other.clone());
                         plain_type_at = Some(w.span.start);
+                        plain_said = prio;
                     }
                 },
                 // A reset's `Unknown` has supremacy over its PAST only: it
@@ -1562,6 +1567,14 @@ impl WitnessReducer for FrameworkAwareTypeFold {
                     }
                 }
                 _ => {}
+            }
+        }
+        // What a plugin says is passed stands over the class the walk reads a
+        // `my $c = shift` as, whatever it is: a class, one of several, or a
+        // class in part.
+        if plain_said > class_said.max(class_assertion.priority) {
+            if let Some(t) = plain_type.as_ref().filter(|t| t.is_known()) {
+                return ReducedValue::Type(t.clone());
             }
         }
         if let Some(b) = branded {
