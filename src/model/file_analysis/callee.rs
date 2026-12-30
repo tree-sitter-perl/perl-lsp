@@ -66,6 +66,28 @@ impl Callee {
         }
     }
 
+    /// What the callee takes, under the `name` the call writes: the
+    /// parameters its written arguments fill, each with its type as the
+    /// callee's own file reads it. `None` when no source declares it.
+    pub fn signature(&self, name: &str, origin: &FileAnalysis, index: Option<&dyn CrossFileLookup>) -> Option<SignatureInfo> {
+        let params = self.params(origin, index)?;
+        let taken: Vec<&ParamInfo> = written_params(&params, self.receiver).map(|(_, p)| p).collect();
+        let (types, body_end) = match self.at.as_ref()? {
+            CalleeAt::Here(id) => {
+                let sym = origin.symbol(*id);
+                (taken.iter().map(|p| origin.param_type_by(p, sym.span.end, index)).collect(), sym.span.end)
+            }
+            CalleeAt::There(at) => {
+                let theirs = index?.bag_present(&at.module);
+                let sym = at.symbol(&theirs)?;
+                (taken.iter().map(|p| theirs.param_type_by(p, sym.span.end, index)).collect(), sym.span.end)
+            }
+            CalleeAt::Installed { .. } => return None,
+        };
+        let params = taken.into_iter().cloned().collect();
+        Some(SignatureInfo { name: name.to_string(), params, body_end, param_types: Some(types) })
+    }
+
     /// The owners the call's keys may be declared under: the declared
     /// callable's own input first — an inherited method's keys are its
     /// declaring class's — then the input the call names, under which a
@@ -427,12 +449,32 @@ impl FileAnalysis {
     /// The callee of the call whose callee token starts at `at` — a
     /// cursor-time site that names its call by position.
     pub fn callee_at(&self, at: Point, index: Option<&dyn CrossFileLookup>) -> Option<Callee> {
-        let call = self.refs().every().find(|r| match &r.kind {
+        self.callee_of(self.call_named_at(at)?, index)
+    }
+
+    /// What each callable the call at `at` may run takes, under the `name`
+    /// the call writes: one, or one per class its receiver may be.
+    pub fn signatures_at(&self, at: Point, name: &str, index: Option<&dyn CrossFileLookup>) -> Vec<SignatureInfo> {
+        let Some(call) = self.call_named_at(at) else { return Vec::new() };
+        let callees = match self.callee_of(call, index) {
+            Some(callee) => vec![callee],
+            None if matches!(call.kind, RefKind::MethodCall { .. }) => {
+                let classes = self.receiver_classes(call, index, ReceiverPolicy::Edge);
+                let receiver = Some(self.names().receiver);
+                let on = |class: &str| self.member_callee(call, class, index).map(|c| Callee { receiver, ..c });
+                self.classes_answering(call, &classes, index).into_iter().filter_map(on).collect()
+            }
+            None => Vec::new(),
+        };
+        callees.iter().filter_map(|c| c.signature(name, self, index)).collect()
+    }
+
+    fn call_named_at(&self, at: Point) -> Option<&Ref> {
+        self.refs().every().find(|r| match &r.kind {
             RefKind::FunctionCall | RefKind::Variable => r.span.start == at,
             RefKind::MethodCall { method_name_span, .. } => method_name_span.start == at || r.span.start == at,
             _ => false,
-        })?;
-        self.callee_of(call, index)
+        })
     }
 
     fn callee_here(&self, sym: &Symbol) -> Callee {

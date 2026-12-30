@@ -129,7 +129,11 @@ impl ReducerRegistry {
                 };
                 let value = match (fill.key.as_ref().map(|k| given.under(k)), fill.otherwise.as_ref().map(|o| o.over)) {
                     (None | Some(Argued::Nothing), _) => otherwise(state),
-                    (Some(Argued::Value(t)), over) => match over.is_some_and(|over| stands_in_for(over, &t)) {
+                    (Some(Argued::Value(t)), over) => match over.is_some_and(|over| match super::Operand::of(t.clone()) {
+                        super::Operand::Known(t) => stands_in_for(over, &t),
+                        // It may turn out to be one the default is for.
+                        super::Operand::Waits(_) => over != super::super::FillsOver::Absent,
+                    }) {
                         false => Some(t),
                         true => {
                             let other = otherwise(state).unwrap_or(InferredType::Unknown);
@@ -144,7 +148,7 @@ impl ReducerRegistry {
                     }
                 };
                 let slot = WitnessAttachment::holds_of(part.class.clone(), space, fill.slot.clone());
-                match value.and_then(|t| settable_as(part.file.as_ref().map_or(bag, |f| &f.witnesses), &slot, t, class_order(q))) {
+                match value.and_then(|t| settable_as(part.file.as_ref().map_or(bag, |f| &f.witnesses).has_setter(&slot), t, class_order(q))) {
                     Some(t) => _ = keys.insert(fill.slot.clone(), Some(Held::new(t))),
                     None => _ = keys.remove(&fill.slot),
                 }

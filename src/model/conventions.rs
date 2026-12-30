@@ -1042,6 +1042,16 @@ pub fn sigil_states(sigil: char, container: crate::model::file_analysis::BareCon
         .char()
 }
 
+/// How a variable of this name holds a container: an array or a hash is its
+/// values, a scalar holds a reference to one.
+pub fn variable_form(name: &str) -> crate::model::file_analysis::ListForm {
+    use crate::model::file_analysis::{BareContainer, ListForm};
+    match [BareContainer::Array, BareContainer::Hash].iter().any(|c| name_states(name, *c)) {
+        true => ListForm::Values,
+        false => ListForm::Ref,
+    }
+}
+
 /// How an `@_` unpack's variable takes its arguments: an array collects the
 /// rest by place, a hash the rest as pairs, a scalar its one place.
 pub fn unpacked_param_pass(name: &str) -> crate::model::file_analysis::ParamPass {
