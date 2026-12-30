@@ -857,6 +857,45 @@
    arguments: (arguments . (argument [(variable_name (name) @narrow.var) (member_access_expression) @narrow.var]) .)) @narrow.unset
  (#eq? @_fn "is_null")
  (#not-eq? @narrow.var "this"))
+; The same test of the class an object is of, by its name.
+((function_call_expression
+   function: [(name) @_fn (qualified_name . (name) @_fn)]
+   arguments: (arguments . (argument [(variable_name (name) @narrow.var) (member_access_expression) @narrow.var]) . (argument (class_constant_access_expression . [(name) (qualified_name)] @narrow.type . (name) @_class)) .)) @narrow.is
+ (#eq? @_fn "is_a")
+ (#eq? @_class "class")
+ (#not-eq? @narrow.var "this"))
+((binary_expression
+   left: (class_constant_access_expression . [(variable_name (name) @narrow.var) (member_access_expression) @narrow.var] . (name) @_of)
+   operator: ["===" "=="]
+   right: (class_constant_access_expression . [(name) (qualified_name)] @narrow.type . (name) @_class)) @narrow.is
+ (#eq? @_of "class")
+ (#eq? @_class "class")
+ (#not-eq? @narrow.var "this"))
+((binary_expression
+   left: (class_constant_access_expression . [(name) (qualified_name)] @narrow.type . (name) @_class)
+   operator: ["===" "=="]
+   right: (class_constant_access_expression . [(variable_name (name) @narrow.var) (member_access_expression) @narrow.var] . (name) @_of)) @narrow.is
+ (#eq? @_of "class")
+ (#eq? @_class "class")
+ (#not-eq? @narrow.var "this"))
+((binary_expression
+   left: (function_call_expression
+     function: [(name) @_fn (qualified_name . (name) @_fn)]
+     arguments: (arguments . (argument [(variable_name (name) @narrow.var) (member_access_expression) @narrow.var]) .))
+   operator: ["===" "=="]
+   right: (class_constant_access_expression . [(name) (qualified_name)] @narrow.type . (name) @_class)) @narrow.is
+ (#eq? @_fn "get_class")
+ (#eq? @_class "class")
+ (#not-eq? @narrow.var "this"))
+((binary_expression
+   left: (class_constant_access_expression . [(name) (qualified_name)] @narrow.type . (name) @_class)
+   operator: ["===" "=="]
+   right: (function_call_expression
+     function: [(name) @_fn (qualified_name . (name) @_fn)]
+     arguments: (arguments . (argument [(variable_name (name) @narrow.var) (member_access_expression) @narrow.var]) .))) @narrow.is
+ (#eq? @_fn "get_class")
+ (#eq? @_class "class")
+ (#not-eq? @narrow.var "this"))
 ; A subject tested for its own truth holds a value where it is true: null
 ; is false. A false one may be any value (`0`, `''`, `[]`), so the test
 ; proves nothing where it fails.
@@ -934,6 +973,7 @@
 (unary_op_expression "!") @narrow.not
 (binary_expression operator: ["&&" "and"]) @narrow.and
 (binary_expression operator: ["||" "or"]) @narrow.or
+(match_condition_list . (_) . (_)) @narrow.or
 (parenthesized_expression) @narrow.group
 ; Where a condition decides what runs: an `if` or `elseif` body and a
 ; loop body run where it holds, the rest of its chain where it fails (each
@@ -952,7 +992,27 @@
 ; The right of `??` and of `??=` runs where the left is null or unset.
 (binary_expression left: (_) @ctl.cond operator: "??" right: (_) @ctl.else.unset) @ctl.branch
 (augmented_assignment_expression left: (_) @ctl.cond operator: "??=" right: (_) @ctl.else.unset) @ctl.branch
-; TODO(php-match-branches): `match` is no branch yet, so what an arm writes
+; `assert(G)` throws where G fails.
+((expression_statement (function_call_expression
+   function: [(name) @_assert (qualified_name . (name) @_assert)]
+   arguments: (arguments . (argument (_) @ctl.cond))))
+ @ctl.branch @ctl.else.throws
+ (#eq? @_assert "assert"))
+; `match (true)` runs the first arm a condition of holds, as an `if` chain
+; does; of the conditions an arm lists, any.
+((match_expression
+   condition: (parenthesized_expression (boolean) @_true)
+   body: (match_block . (match_conditional_expression conditional_expressions: (_) @ctl.cond return_expression: (_) @ctl.then)) @ctl.branch)
+ (#any-of? @_true "true" "TRUE" "True"))
+((match_expression
+   condition: (parenthesized_expression (boolean) @_true)
+   body: (match_block (_) . (match_conditional_expression conditional_expressions: (_) @ctl.cond return_expression: (_) @ctl.then) @ctl.branch.later))
+ (#any-of? @_true "true" "TRUE" "True"))
+((match_expression
+   condition: (parenthesized_expression (boolean) @_true)
+   body: (match_block (match_default_expression return_expression: (_) @ctl.else) @ctl.branch.later))
+ (#any-of? @_true "true" "TRUE" "True"))
+; TODO(php-match-branches): `match ($x)` is no branch yet, so what an arm writes
 ; reads as if it always ran. Rule: a `match` runs one arm, or throws where
 ; none matches and there is no `default`.
 ; A loop runs its body while its test holds (a `foreach` while items

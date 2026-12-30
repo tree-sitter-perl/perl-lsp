@@ -468,6 +468,9 @@ spelled! {
         /// What runs where the condition fails.
         Else = "else",
         ElseUnset = "else.unset",
+        /// On a branch no code of which runs where the condition fails: it
+        /// throws there (`assert`).
+        ElseThrows = "else.throws",
         /// A position match's construct that tests its condition again
         /// after each run of its arm (a loop): a `@ctl.leave.break` or
         /// `@ctl.leave.continue` in the arm goes to the loop, so the arm leaves only where none is in it.

@@ -106,6 +106,12 @@ pub(crate) fn control_view<'s>(matches: impl IntoIterator<Item = Vec<(CtlCap, us
         }
         for &(cap, _, span, text, tail) in &m {
             let role = match cap {
+                CtlCap::ElseThrows => {
+                    let arm = Span { start: span.end, end: span.end };
+                    view.leaves.push(Leave { span: arm, kind: LeaveKind::Throw, target: LeaveTarget::default() });
+                    view.constructs[ix].arms.push(Arm { span: arm, role: ArmRole::When(false), tail: arm.end });
+                    continue;
+                }
                 CtlCap::Cond => {
                     let c = &mut view.constructs[ix];
                     if c.cond.is_none() {

@@ -8162,3 +8162,61 @@ $it = Box::call('strlen');
     ];
     assert_eq!(Workspace::new(&[("/w/Lib.php", LIB), ("/w/App.php", APP)]).held("App.php"), says);
 }
+
+/// Past an `assert`, what it tests holds, by the same rules as past an `if`
+/// that leaves where it fails.
+#[cfg(feature = "php")]
+#[test]
+fn an_assert_proves_what_it_tests() {
+    let read = |body: &str| {
+        let src = format!("<?php\nnamespace N;\nclass Foo {{}}\nclass Bar {{}}\nfunction f($x, ?Foo $y) {{\n    {body}\n}}\n");
+        let fa = php(&src);
+        ["x", "y"].map(|var| fa.inferred_type_via_bag(var, at(&src, "run();", 0)).map_or_else(|| "unknown".to_string(), |t| fa.render_type(&t)))
+    };
+    assert_eq!(read("assert($x instanceof Foo); $x->run();"), ["N\\Foo", "N\\Foo|null"]);
+    assert_eq!(read("\\assert($x instanceof Foo && $y !== null, 'why'); $x->run();"), ["N\\Foo", "N\\Foo"]);
+    assert_eq!(read("assert(!$x instanceof Foo); $x->run();"), ["unknown", "N\\Foo|null"]);
+    assert_eq!(read("if ($x) { assert($x instanceof Foo); } $x->run();")[0], "unknown");
+    assert_eq!(read("assert($x instanceof Foo); $x = new Bar(); $x->run();")[0], "N\\Bar");
+}
+
+/// Tests of one subject that each prove a type prove, where any one of them
+/// holds, that it is one of those types; a side that says nothing of it
+/// leaves it as it was.
+#[cfg(feature = "php")]
+#[test]
+fn one_of_several_tests_proves_one_of_their_types() {
+    let read = |body: &str| {
+        let src = format!("<?php\nnamespace N;\nclass A {{}}\nclass B {{}}\nclass C {{}}\nfunction f($x, $y) {{\n    {body}\n}}\n");
+        let fa = php(&src);
+        fa.inferred_type_via_bag("x", at(&src, "$x->run", 0)).map_or_else(|| "unknown".to_string(), |t| fa.render_type(&t))
+    };
+    assert_eq!(read("if ($x instanceof A || $x instanceof B) { $x->run(); }"), "N\\A|N\\B");
+    assert_eq!(read("if ($x instanceof A || ($x instanceof B || $x instanceof C) && $y) { $x->run(); }"), "N\\A|N\\B|N\\C");
+    assert_eq!(read("if (!$x instanceof A && !$x instanceof B) { return; } $x->run();"), "N\\A|N\\B");
+    assert_eq!(read("if ($x === null || $x instanceof A) { $x->run(); }"), "N\\A|null");
+    assert_eq!(read("if ($x instanceof A || $y) { $x->run(); }"), "unknown");
+    assert_eq!(read("if ($x instanceof A || $y instanceof B) { $x->run(); }"), "unknown");
+    assert_eq!(read("if ($x instanceof A || $x instanceof B) { } $x->run();"), "unknown");
+    assert_eq!(read("if ($x instanceof A || $x instanceof B) { $x = new C; $x->run(); }"), "N\\C");
+}
+
+/// The other ways PHP asks an object's class prove what `instanceof` does,
+/// and `match (true)` runs an arm where its condition holds.
+#[cfg(feature = "php")]
+#[test]
+fn a_class_test_is_read_however_it_is_written() {
+    let read = |body: &str| {
+        let src = format!("<?php\nnamespace N;\nclass A {{}}\nclass B {{}}\nclass C {{}}\nfunction f($x, $y) {{\n    {body}\n}}\n");
+        let fa = php(&src);
+        fa.inferred_type_via_bag("x", at(&src, "$x->run", 0)).map_or_else(|| "unknown".to_string(), |t| fa.render_type(&t))
+    };
+    for test in ["is_a($x, A::class)", "$x::class === A::class", "A::class == $x::class", "get_class($x) === A::class", "A::class === \\get_class($x)"] {
+        assert_eq!(read(&format!("if ({test}) {{ $x->run(); }}")), "N\\A", "{test}");
+    }
+    assert_eq!(read("if ($x::class === $y::class) { $x->run(); }"), "unknown");
+    assert_eq!(read("return match (true) { $x instanceof A => $x->run(), default => 1 };"), "N\\A");
+    assert_eq!(read("return match (true) { $y => 1, $x instanceof A, $x instanceof B => $x->run(), default => 1 };"), "N\\A|N\\B");
+    assert_eq!(read("return match (true) { !$x instanceof A => 1, default => $x->run() };"), "N\\A");
+    assert_eq!(read("return match ($y) { $x instanceof A => $x->run(), default => 1 };"), "unknown");
+}

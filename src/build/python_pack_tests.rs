@@ -3424,3 +3424,18 @@ fn a_python_element_written_with_a_choice_is_replaced() {
     let fa = py_in("class B: pass\nclass C: pass\ndef t(n):\n    x = {'a': 1}\n    x['a'] = B() if n else C()\n    return x['a']\n", None);
     assert_eq!(fa.sub_return_type_at_arity("t", None).map(|t| fa.render_type(&t)).as_deref(), Some("B|C"));
 }
+
+#[test]
+fn an_assert_proves_what_it_tests() {
+    let src = "\
+class Foo:
+    def run(self):
+        pass
+class A:
+    def go(self):
+        self.pet.run()
+        assert isinstance(self.pet, Foo), 'why'
+        self.pet.run()
+";
+    assert_eq!(run_receivers(src), vec![(5, None), (7, Some("Foo".to_string()))]);
+}

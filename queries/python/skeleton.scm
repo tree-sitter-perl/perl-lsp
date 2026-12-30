@@ -640,8 +640,8 @@
 ; follows in the body reaches no handler.
 (block (_) @ctl.raise)
 (call) @ctl.raise
-; TODO(python-assert-narrowing): `assert G` leaves where G fails, but no node
-; of it leaves; it needs a position whose failing arm is implicit.
+; `assert G` raises where G fails.
+(assert_statement . (_) @ctl.cond) @ctl.branch @ctl.else.throws
 
 ; A statement that leaves its block: nothing after it there runs, and
 ; whether a chain of arms falls through follows from its arms' statements

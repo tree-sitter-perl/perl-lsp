@@ -500,7 +500,15 @@ itself). The test and the regions it decides are disjoint, so the base
 never reads its own narrowing. Where the subject token is a name inside
 its read (php's `w` in `$w`), the base is the read the token names.
 
-PHP's document declares its atoms (`instanceof`; a single-argument
+An operand that decides a connective without being the only one that could
+(`A || B` holding) proves alone nothing. Where every operand proves a type of
+one subject, the connective proves it is one of them, as an atom standing
+where the connective does (`Conditions::either`): `$x instanceof A || $x
+instanceof B` is an `A|B`, whatever is nested or negated around it. A write
+past the first of the tests ends it.
+
+PHP's document declares its atoms (`instanceof`, `is_a`, `$x::class ===`,
+`get_class($x) ===`; a single-argument
 `isset`, `!== null`; `=== null`, `is_null`), its connectives and its
 positions; a property of `$this` is a place of the method's object
 (`Binding::Receiver`), so a guard on it narrows the property's receiver,

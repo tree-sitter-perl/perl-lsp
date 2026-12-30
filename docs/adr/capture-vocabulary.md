@@ -288,6 +288,8 @@ whenever it does, and its other `@ctl.*` captures are those parts:
 `@ctl.cond` the condition, `@ctl.then` / `@ctl.else` what runs where it
 holds / fails, `@ctl.else.unset` what runs where its value is unset (`A // B`:
 an `A` set and false skips `B` and still fails the test around),
+`@ctl.else.throws` that nothing written does, as the construct throws there
+(`assert`),
 `@ctl.loop.body` what a loop repeats, `@ctl.loop.step` what
 runs after each pass (a `continue` block, a C-style `for`'s iterator).
 `@ctl.loop.once` replaces `@ctl.loop` when the body runs before the first
