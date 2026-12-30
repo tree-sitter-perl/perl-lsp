@@ -1976,7 +1976,7 @@ fn language_spellings_have_one_home() {
     let allow: &[(&str, usize, &str)] = &[
         ("build/cpp_reparse/defs.rs", 5, "the C++ keyword table: grammar vocabulary in the pack's own tier"),
         ("build/packs/php/spelling.rs", 1, "`static` as a type keyword (`static|null`): the pack parsing its own type spelling, not the attribute"),
-        ("build/packs/php/doc.rs", 1, "`param`, a role `queries/php/docblock` gives a tag: a word of that document, not the attribute"),
+        ("build/packs/php/doc.rs", 2, "`param`, a role `queries/php/docblock` gives a tag, and `static`, the modifier before a `@method`'s type: words of the docblock, not the attribute"),
         ("build/language_driver.rs", 1, "the driver mints the pack attribute `include_guard`: the minting side"),
         ("build/plugin/rhai_host.rs", 3, "a manifest signal name in an inline test fixture"),
         ("build/query_extract/extract/defs.rs", 2, "the extractor mints `anonymous` and `inline`: the minting side"),

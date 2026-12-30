@@ -1326,10 +1326,12 @@ impl FileAnalysis {
         // namespace's content the same way a field is its class's — the Sub-
         // scope walk below still excludes a sub-body local that merely carries
         // the enclosing namespace as sticky package.
+        // It holds a declaration by its place or by its scope: a member a
+        // docblock states is written above the class, in the class's scope.
         let Some(class_span) = self
             .symbols
             .types_named(pkg)
-            .filter(|c| contains(&c.span, &sym.span))
+            .filter(|c| contains(&c.span, &sym.span) || contains(&c.span, &sc.span))
             .map(|c| c.span)
             .next()
         else {

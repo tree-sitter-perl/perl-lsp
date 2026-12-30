@@ -320,8 +320,6 @@ its parameters with the same binding site
   then the declaration wins by being the only fact, and narrowing a
   declared return to its arms would be unsound for an overridable method
   anyway.
-- **Docblocks** (`@var`, `@param`) have no producer. When one lands it is
-  a bound of its own enforcement (`Advisory`), not a priority.
 - **Other evidence.** A plugin's type override still short-circuits
   through `PluginOverrideReducer` and the source-priority axis; its target
   form is a bound with its own evidence. A bound the whole-program engine

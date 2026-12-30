@@ -4903,6 +4903,50 @@ class Small extends Farm {}
     assert_eq!(read("$this->first;").as_deref(), Some("App\\Dog"));
 }
 
+/// A member a class's docblock declares is one: it is found, typed, listed
+/// and renamed as one the class writes, which it gives way to.
+#[test]
+fn a_docblock_declares_members() {
+    const LIB: &str = r#"<?php
+namespace Lib;
+/**
+ * @method static \Lib\Store store(string|null $name = null, int ...$more) The store.
+ * @method $this keep()
+ * @method static static make(array $of = ['a', 'b'], $by = null)
+ * @method written()
+ * @property-read Store|null $current what is open
+ */
+class Cache { public function written(): Store {} }
+class Store { public function get() {} }
+class Fast extends Cache {}
+"#;
+    const APP: &str = r#"<?php
+namespace App;
+use Lib\Cache;
+use Lib\Fast;
+Cache::store('a')->get();
+$c = Fast::make();
+$c->keep()->current->get();
+$c->written()->get();
+"#;
+    let w = Workspace::new(&[("/w/Lib.php", LIB), ("/w/App.php", APP)]);
+    let lib = |row, col| ("Lib.php".to_string(), row, col);
+    assert_eq!(w.defs("/w/App.php", "store('a')", 1), [lib(3, 29)]);
+    assert_eq!(w.defs("/w/App.php", "get();", 1), [lib(10, 30)], "what a documented method returns");
+    assert_eq!(w.defs("/w/App.php", "keep()", 1), [lib(4, 17)]);
+    assert_eq!(w.defs("/w/App.php", "current", 1), [lib(7, 30)]);
+    assert_eq!(w.defs("/w/App.php", "written()", 1), [lib(9, 30)], "the one the class writes runs");
+    let fa = php(LIB);
+    let store = fa.symbols().named("store").next().unwrap();
+    let crate::model::file_analysis::SymbolDetail::Sub { params, .. } = &store.detail else { panic!("a method") };
+    let listed: Vec<_> = params.iter().map(|p| (p.name.as_str(), p.default.as_deref())).collect();
+    assert_eq!(listed, [("$name", Some("null")), ("$more", None)]);
+    assert_eq!(fa.symbols().named("make").next().unwrap().arity.map(|a| (a.required, a.total)), Some((0, 2)));
+    let returned = |class: &str, m: &str| fa.find_method_return_type(class, m, None, None).map(|t| fa.render_type(&t));
+    assert_eq!(returned("Lib\\Fast", "make").as_deref(), Some("Lib\\Fast"));
+    assert_eq!(returned("Lib\\Cache", "written").as_deref(), Some("Lib\\Store"));
+}
+
 /// A class or a parameter a docblock names is found and renamed with the
 /// ones in the code, whatever tag it stands under; a template parameter is
 /// no class.

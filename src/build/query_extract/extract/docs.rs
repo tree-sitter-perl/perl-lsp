@@ -50,15 +50,110 @@ fn claims(st: &mut ExtractState, comment: &Event, doc: &Doc) {
     }
 }
 
+/// A member a comment declares, in the class body it is one of.
+pub(super) struct Documented {
+    member: DocMember,
+    scope: ScopeId,
+    class: String,
+    name: Span,
+    at: Span,
+}
+
+/// The members the documentation of the class at event `def`, whose body is
+/// `body`, declares on it.
+pub(super) fn declare_members(st: &mut ExtractState, def: usize, body: ScopeId) {
+    let Some((comment, doc)) = documentation(st, def) else { return };
+    let Some(class) = st.minted[def].def_name.and_then(|n| st.minted[n].class.as_deref()).map(str::to_string) else { return };
+    let mut members: Vec<&DocMember> = doc.members.iter().collect();
+    members.sort_by_key(|m| m.at.start);
+    let mut places = Places::of(comment);
+    for m in members {
+        let start = places.point(m.at.start);
+        let name = Span { start: places.point(m.name.start), end: places.point(m.name.end) };
+        let at = Span { start, end: places.point(m.at.end) };
+        st.documented.push(Documented { member: m.clone(), scope: body, class: class.clone(), name, at });
+    }
+}
+
+/// Declare what comments declare, once every written member is in: one the
+/// class writes itself is the one that runs.
+pub(super) fn finish(st: &mut ExtractState) {
+    use crate::model::file_analysis::{ParamArity, ParamPass, SymKind, SymbolFlags};
+    let documented = std::mem::take(&mut st.documented);
+    if documented.is_empty() {
+        return;
+    }
+    let mut written: std::collections::HashSet<(ScopeId, SymKind, String)> =
+        st.out.symbols.iter().map(|s| (s.scope, s.kind.sym_kind(), s.name.clone())).collect();
+    for Documented { member, scope, class, name: token, at } in documented {
+        let (name, kind) = match member.params {
+            Some(_) => (member.written.clone(), DefCap::Method),
+            None => ((st.pack.shape_name)(&member.written), DefCap::Field),
+        };
+        if !written.insert((scope, kind.sym_kind(), name.clone())) {
+            continue;
+        }
+        let ty = member.ty.map(|ty| Written::of(ty, || Some(class.clone())));
+        let mut flags = SymbolFlags::default();
+        flags.set(SymbolFlags::STATIC, member.is_static);
+        flags.set(SymbolFlags::DECLARED_RETURN, ty.is_some() && kind == DefCap::Method);
+        let arity = member.params.as_ref().map(|params| {
+            let counted = || params.iter().filter(|p| !matches!(p.pass, ParamPass::Rest));
+            ParamArity {
+                total: counted().count(),
+                required: counted().filter(|p| p.default.is_none()).count(),
+                variadic: counted().count() < params.len(),
+            }
+        });
+        let row = st.out.symbols.len();
+        match (kind, ty) {
+            (DefCap::Method, Some(says)) => st.returns.push((row, Declared { under: None, says: Some(says) }, token.start)),
+            (_, Some(says)) => super::flow::declare_member(st, &name, scope, token, says),
+            _ => {}
+        }
+        st.out.symbols.push(SkelSymbol {
+            kind,
+            spelled: (kind == DefCap::Field).then(|| member.spelled_as.clone()),
+            name,
+            start: at.start,
+            end: at.end,
+            name_start: token.start,
+            name_end: token.end,
+            package: Some(class),
+            scope,
+            doc: member.text,
+            pair: None,
+            return_type: None,
+            deref_stack: Vec::new(),
+            attributes: Vec::new(),
+            arity,
+            params: member.params.map(|ps| {
+                ps.into_iter().map(|info| SkelParam { binds: (st.pack.shape_name)(&info.name), info, default: None }).collect()
+            }),
+            owner_stated: true,
+            flags,
+            member_space: None,
+            gives_name_to: None,
+            never_returns: false,
+            body: None,
+            inner: None,
+            enum_of: None,
+        });
+    }
+}
+
+/// The comment that documents the def at event `def`, and what it says.
+fn documentation<'p, 't>(st: &ExtractState<'p, 't>, def: usize) -> Option<(&'p Event<'t>, Rc<Doc>)> {
+    let ad = st.adorned;
+    let name = st.minted[def].def_name?;
+    let of = ad.on(&ad.events()[name]).find(|t| t.cap == Capture::DocOf)?;
+    Some((ad.in_match(of.match_id, Capture::Doc)?, st.minted[name].doc.clone()?))
+}
+
 /// The parameters the documentation of the callable at event `def` names,
 /// each a reference to the one its scope `body` declares.
 pub(super) fn name_parameters(st: &mut ExtractState, def: usize, body: ScopeId) {
-    let ad = st.adorned;
-    let Some(name) = st.minted[def].def_name else { return };
-    let Some(comment) = ad.on(&ad.events()[name]).find(|t| t.cap == Capture::DocOf).and_then(|of| ad.in_match(of.match_id, Capture::Doc)) else {
-        return;
-    };
-    let Some(doc) = st.minted[name].doc.clone() else { return };
+    let Some((comment, doc)) = documentation(st, def) else { return };
     let mut places = Places::of(comment);
     for name in &doc.mentioned {
         let token = Span { start: places.point(name.start), end: places.point(name.end) };

@@ -126,7 +126,10 @@ its callable's documentation may type it (`@doc.param.places` for a
 variadic, whose places it types), and `@doc.var` that a member's own may;
 `@doc.written`, in a match with the comment, is the name token the statement
 under it writes; a
-callable's return is typed by its own. Every documentation comment carries
+callable's return is typed by its own. A class's comment declares members of
+it (php's `@method` and `@property`): real symbols in the class's scope whose
+name tokens stand in the comment, which is why membership reads the scope and
+not the place; one the class also writes in code is the code's. Every documentation comment carries
 `@doc`, whether or not it documents a declaration, and is read where it
 stands: each class it names is a reference there, and each parameter one in
 its callable's scope, so a jump, a search and a rename take the comment with

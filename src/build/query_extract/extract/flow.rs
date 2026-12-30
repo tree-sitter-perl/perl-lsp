@@ -225,6 +225,20 @@ fn claimed_write(st: &mut ExtractState, target: &Event, of: Span) -> Option<Span
     Some(at)
 }
 
+/// The member `name`, declared at `token` of the class body `scope` by a
+/// comment that says it holds a `says`.
+pub(super) fn declare_member(st: &mut ExtractState, name: &str, scope: ScopeId, token: Span, says: Written) {
+    use crate::model::witnesses::{BoundType, Enforcement, Evidence, Extent};
+    let Some(ty) = BoundType::declared(says.value(&st.out, st.pack, token.start)) else { return };
+    let w = Witness {
+        attachment: WitnessAttachment::Variable { name: name.to_string(), scope },
+        source: WitnessSource::Builder("declared_type".into()),
+        payload: WitnessPayload::Bound { ty, evidence: Evidence::Declared(Enforcement::Advisory), extent: Extent::Slot },
+        span: st.out.scopes[scope.0 as usize].span,
+    };
+    st.out.decl_facts.push((scope, token.start, name.to_string(), w));
+}
+
 fn reset(witnesses: &mut Vec<Witness>, name: String, scope: ScopeId, at: Point) {
     witnesses.push(Witness {
         attachment: WitnessAttachment::Variable { name, scope },

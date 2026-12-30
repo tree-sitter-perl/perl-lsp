@@ -9,6 +9,10 @@ tag param param
 tag return return
 tag var var
 tag global global
+tag method method
+tag property property
+tag property-read property
+tag property-write property
 tag template template
 tag template-covariant template
 tag template-contravariant template

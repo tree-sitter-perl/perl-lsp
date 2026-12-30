@@ -8,12 +8,12 @@ use super::WrittenType;
 /// Names that mean something other than a class where a comment's types are
 /// read, each with the type it stands for where one is said: a template
 /// parameter is its bound, an alias what it spells.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default)]
 pub struct DocNames(pub HashMap<String, Option<WrittenType>>);
 
 /// A documentation comment, read once by its language's `LangPack::doc`. A
 /// type nothing reads is not in it.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default)]
 pub struct Doc {
     /// The description.
     pub text: Option<String>,
@@ -25,6 +25,8 @@ pub struct Doc {
     pub vars: Vec<Claim>,
     /// What each global the callable reads holds.
     pub globals: Vec<Claim>,
+    /// The members it declares on the class it documents.
+    pub members: Vec<DocMember>,
     /// Every class its types and tags name, each where the comment spells it
     /// (a byte range of the comment), in order.
     pub classes: Vec<Range<usize>>,
@@ -47,8 +49,26 @@ impl Doc {
     }
 }
 
+/// A member a class's documentation declares, which answers with no
+/// declaration in the code (php's `@method`, `@property`).
+#[derive(Debug, Clone)]
+pub struct DocMember {
+    pub name: Range<usize>,
+    /// The name, and as a declaration spells it (`$x`).
+    pub written: String,
+    pub spelled_as: String,
+    /// The whole of what declares it.
+    pub at: Range<usize>,
+    /// What it returns or holds.
+    pub ty: Option<WrittenType>,
+    pub text: Option<String>,
+    /// The parameters of a method; none of a property.
+    pub params: Option<Vec<crate::model::file_analysis::ParamInfo>>,
+    pub is_static: bool,
+}
+
 /// `T $x` in a comment: the variable holds a `T`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct Claim {
     /// The variable, and where the comment names it, where it does.
     pub name: Option<(String, Range<usize>)>,

@@ -6,7 +6,8 @@ use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use super::spelling::documented;
-use crate::build::query_extract::{Claim, Doc, DocNames};
+use crate::build::query_extract::{Claim, Doc, DocMember, DocNames};
+use crate::model::file_analysis::{Invocant, ParamInfo, ParamPass};
 
 /// What a tag says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,6 +20,10 @@ pub(crate) enum TagRole {
     Var,
     /// `T $x`: what a global the callable reads holds.
     Global,
+    /// `static T name(T $x = 1) text`: a method of the class.
+    Method,
+    /// `T $x text`: a property of the class.
+    Property,
     /// `T of Bound`: a name for a type the caller picks.
     Template,
     /// `Name = T`: a name for a type.
@@ -49,6 +54,8 @@ impl Vocabulary {
                         "return" => TagRole::Return,
                         "var" => TagRole::Var,
                         "global" => TagRole::Global,
+                        "method" => TagRole::Method,
+                        "property" => TagRole::Property,
                         "template" => TagRole::Template,
                         "alias" => TagRole::Alias,
                         "import" => TagRole::Import,
@@ -157,6 +164,7 @@ pub(super) fn docblock(comment: &str, around: &DocNames) -> Doc {
         documented(from, &doc.names, &mut classes);
     }
 
+    let from = |s: &str| s.as_ptr() as usize - comment.as_ptr() as usize;
     for (role, _, text) in tags {
         match role {
             TagRole::Param => {
@@ -174,10 +182,25 @@ pub(super) fn docblock(comment: &str, around: &DocNames) -> Doc {
             TagRole::Names => {
                 documented(text, &doc.names, &mut classes);
             }
+            TagRole::Method => doc.members.extend(method(text, &doc.names, &mut classes, &from)),
+            TagRole::Property => {
+                let (ty, rest) = documented(text, &doc.names, &mut classes);
+                let Some(name) = variable(rest) else { continue };
+                let at = from(name)..from(name) + name.len();
+                doc.members.push(DocMember {
+                    written: name.to_string(),
+                    spelled_as: format!("${name}"),
+                    at: from(text.trim_start())..at.end,
+                    name: at,
+                    ty,
+                    text: said_after(rest, name),
+                    params: None,
+                    is_static: false,
+                });
+            }
             TagRole::Var | TagRole::Global => {
                 let (read, rest) = documented(text, &doc.names, &mut classes);
                 let name = variable(rest);
-                let from = |s: &str| s.as_ptr() as usize - comment.as_ptr() as usize;
                 let at = from(text.trim_start())..name.map_or(from(rest), |n| from(n) + n.len());
                 let claim = read.map(|ty| Claim { name: name.map(|n| (n.to_string(), from(n)..from(n) + n.len())), ty, at });
                 match role {
@@ -200,6 +223,106 @@ pub(super) fn docblock(comment: &str, around: &DocNames) -> Doc {
     doc.classes = places(classes);
     doc.mentioned = places(mentioned);
     doc
+}
+
+/// The method a `@method` tag declares: `[static] [T] name(params) [text]`.
+/// `static` before a type is the modifier, and right before the name the
+/// type.
+fn method<'s>(text: &'s str, names: &DocNames, classes: &mut Vec<&'s str>, from: &dyn Fn(&str) -> usize) -> Option<DocMember> {
+    let text = skipped(text);
+    let modified = text.strip_prefix("static").filter(|t| t.starts_with(char::is_whitespace)).map(skipped);
+    let modified = modified.filter(|t| headed(t).is_none());
+    let typed = modified.unwrap_or(text);
+    let (ty, rest) = match headed(typed) {
+        Some(_) => (None, typed),
+        None => documented(typed, names, classes),
+    };
+    let rest = skipped(rest);
+    let name = headed(rest)?;
+    let mut left = &rest[name.len()..];
+    left = &left[left.find('(')? + 1..];
+    let mut params = Vec::new();
+    loop {
+        left = skipped(left);
+        if left.is_empty() || left.starts_with(')') {
+            break;
+        }
+        if !left.starts_with(['$', '&', '.']) {
+            left = skipped(documented(left, names, classes).1);
+        }
+        let end = item_end(left);
+        let (item, after) = left.split_at(end);
+        if let Some(name) = variable(item) {
+            let pass = match item.trim_start_matches('&').starts_with("...") {
+                true => ParamPass::Rest,
+                false => ParamPass::Either,
+            };
+            params.push(ParamInfo {
+                name: format!("${name}"),
+                default: item.split_once('=').map(|(_, d)| d.trim().to_string()),
+                pass,
+                key: (pass == ParamPass::Either).then(|| name.to_string()),
+                invocant: Invocant::No,
+                binding_site: None,
+            });
+        }
+        left = after.strip_prefix(',').unwrap_or(after);
+        if after.is_empty() {
+            break;
+        }
+    }
+    let left = left.strip_prefix(')').unwrap_or(left);
+    let at = from(name)..from(name) + name.len();
+    Some(DocMember {
+        name: at,
+        written: name.to_string(),
+        spelled_as: name.to_string(),
+        at: from(text)..from(left),
+        ty,
+        text: Some(left.lines().next()?.trim()).filter(|t| !t.is_empty()).map(str::to_string),
+        params: Some(params),
+        is_static: modified.is_some(),
+    })
+}
+
+/// `text` past its blanks and the frame of the lines it runs over.
+fn skipped(text: &str) -> &str {
+    text.trim_start_matches(|c: char| c.is_whitespace() || c == '*')
+}
+
+/// The name `text` opens with, where its parameters follow it. `callable(`
+/// opens a type.
+fn headed(text: &str) -> Option<&str> {
+    let end = text.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(text.len());
+    let (name, after) = text.split_at(end);
+    let params = after.strip_prefix('(')?;
+    let types = name.is_empty() || ["callable", "Closure"].contains(&name) && params.contains(") ");
+    (!types).then_some(name)
+}
+
+/// Where the parameter `text` opens with ends: at the comma or the closing
+/// paren that is in no bracket or string of its default.
+fn item_end(text: &str) -> usize {
+    let (mut depth, mut quote) = (0u32, None);
+    for (i, c) in text.char_indices() {
+        match (quote, c) {
+            (Some(q), _) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '\'' | '"') => quote = Some(c),
+            (None, '(' | '[') => depth += 1,
+            (None, ',' | ')') if depth == 0 => return i,
+            (None, ')' | ']') => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    text.len()
+}
+
+/// What `rest` says after the `name` in it, on its line.
+fn said_after(rest: &str, name: &str) -> Option<String> {
+    let past = name.as_ptr() as usize + name.len() - rest.as_ptr() as usize;
+    let said = rest[past..].lines().next()?.trim();
+    (!said.is_empty()).then(|| said.to_string())
 }
 
 /// `text` past its first `n` words.

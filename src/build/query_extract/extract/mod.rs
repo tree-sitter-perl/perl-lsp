@@ -390,6 +390,8 @@ struct ExtractState<'p, 't> {
     /// What the documentation of a callable or a class says, by the scope it
     /// opens.
     docs: HashMap<ScopeId, Rc<Doc>>,
+    /// The members comments declare, until every written one is in.
+    documented: Vec<docs::Documented>,
     commands: commands::State,
     /// The module the file IS, when its language names it by path and the
     /// driver had one: its dotted name is the section every declaration
@@ -777,6 +779,7 @@ pub fn extract_in(
         narrowing: Default::default(),
         returns: Vec::new(),
         docs: HashMap::new(),
+        documented: Vec::new(),
         commands: Default::default(),
         file_module,
     };
@@ -823,6 +826,7 @@ pub fn extract_in(
     // A parent may be written above the import that names it, so it
     // resolves once every row is in.
     scopes::resolve_parents(&mut st);
+    docs::finish(&mut st);
     // A return type likewise.
     defs::resolve_returns(&mut st);
     defs::dedup(&mut st);
