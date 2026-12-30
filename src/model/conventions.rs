@@ -1474,6 +1474,16 @@ pub fn wrapper_name(method: &str, nth: u32) -> String {
     format!("(around {nth} {method})")
 }
 
+/// The name of the callable that says what `callable` passes to parameter
+/// `nth` (from 0) of the callback it takes as `argument`: a place (from 0),
+/// or the name a call may pass it by. A declaration that says so has one,
+/// returning that type, so whoever makes the call reads it as it reads what
+/// `callable` itself returns. No call spells it. A constructor's is under
+/// `None`, for a construction never names it.
+pub fn handed_name(callable: Option<&str>, argument: &str, nth: usize) -> String {
+    format!("(argument {nth} of {argument} to {})", callable.unwrap_or("(construction)"))
+}
+
 /// Whether a method token re-dispatches to the next class (`next::method`,
 /// `maybe::next::method`): a call of the method the enclosing sub is, which
 /// the token never names.

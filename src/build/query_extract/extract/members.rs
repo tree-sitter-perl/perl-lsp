@@ -9,7 +9,7 @@ use crate::model::file_analysis::{MemberOp, ParamArity};
 /// `@arity.args` list), each with what it unpacks into (the `@arity.spread`s on
 /// the argument's node) and the name it is passed by (an `@arity.label`
 /// inside it); `None` when the match wrote no argument list.
-pub(super) fn call_args(ad: &Adorned, match_id: usize) -> Option<Vec<crate::build::query_extract::WrittenArg>> {
+pub(super) fn call_args(ad: &Adorned, minted: &mut [Minted], out: &mut SkeletonAnalysis, match_id: usize) -> Option<Vec<crate::build::query_extract::WrittenArg>> {
     let list = ad.in_match(match_id, Capture::Arity(ArityCap::Args))?;
     let spreads = |a: &Event| {
         use crate::model::witnesses::Unpacked;
@@ -21,10 +21,15 @@ pub(super) fn call_args(ad: &Adorned, match_id: usize) -> Option<Vec<crate::buil
             (false, false) => None,
         }
     };
+    let mut callback = |a: &Event| {
+        let inner = ad.on(a).filter(|w| w.cap == Capture::Expr(ExprCap::Wrapper));
+        let value = inner.filter_map(|w| ad.in_match(w.match_id, Capture::Expr(ExprCap::WrapperInner))).next().unwrap_or(a);
+        ad.on(value).any(|d| matches!(d.cap, Capture::Def { kind: DefCap::Anon, .. })).then(|| expr_on(ad, minted, out, value))
+    };
     let mut args: Vec<crate::build::query_extract::WrittenArg> = Vec::new();
     for t in ad.list_items(list) {
         match t.cap {
-            Capture::Arity(ArityCap::Arg) => args.push(crate::build::query_extract::WrittenArg { span: t.span(), spread: spreads(t), label: None }),
+            Capture::Arity(ArityCap::Arg) => args.push(crate::build::query_extract::WrittenArg { span: t.span(), callback: callback(t), spread: spreads(t), label: None }),
             // An argument's own name comes right after it: one inside its
             // value is an item of another call's list.
             Capture::Arity(ArityCap::Label) => {
@@ -36,6 +41,14 @@ pub(super) fn call_args(ad: &Adorned, match_id: usize) -> Option<Vec<crate::buil
         }
     }
     Some(args)
+}
+
+/// How many places the call of a match fills; `None` when it wrote no
+/// argument list.
+pub(super) fn places_filled(ad: &Adorned, match_id: usize) -> Option<usize> {
+    let list = ad.in_match(match_id, Capture::Arity(ArityCap::Args))?;
+    let count = |cap| ad.list_items(list).filter(|t| t.cap == Capture::Arity(cap)).count();
+    Some(count(ArityCap::Arg) - count(ArityCap::Label))
 }
 
 /// How many places a call's arguments fill: a named one fills none.

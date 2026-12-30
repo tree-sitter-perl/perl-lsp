@@ -50,6 +50,16 @@ impl WrittenType {
         }
     }
 
+    /// What a callable of this type is called with, in order; nothing where
+    /// it does not say.
+    #[cfg(any(test, feature = "php"))]
+    pub fn hands(&self) -> Vec<WrittenType> {
+        match self {
+            WrittenType::Says(_) => Vec::new(),
+            WrittenType::Composed(of) => of.hands(),
+        }
+    }
+
     /// The type, where the spelling alone says it.
     pub fn stated(self) -> Option<StatedType> {
         match self {

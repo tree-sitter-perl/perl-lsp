@@ -8805,6 +8805,147 @@ $it = $p->second($p->same(new Cat), it: new Dog);
     assert_eq!(Workspace::new(&[("/w/Use.php", SRC)]).held("Use.php"), ["Dog", "Dog"]);
 }
 
+/// A callback written as an argument is given what the documentation of the
+/// callable it is passed to says: a class, the object itself, or a type
+/// parameter the object or the other arguments decide. What the callback
+/// returns then types with it.
+#[cfg(feature = "php")]
+#[test]
+fn a_callbacks_parameters_are_what_its_caller_says_it_passes() {
+    const LIB: &str = r#"<?php
+namespace App;
+class Dog { function bark(): Sound { return new Sound; } }
+class Pup extends Dog {}
+class Sound {}
+/**
+ * @template TKey
+ * @template TValue
+ */
+class Items {
+  /**
+   * @param callable(TValue, TKey): bool $keep
+   */
+  function __construct(array $of = [], ?callable $keep = null) {}
+  /** @param (callable(TValue, TKey): bool)|string|null $keep */
+  function filter($keep = null) { return $this; }
+  /**
+   * @template TMade
+   * @param callable(TValue): TMade $make
+   * @return Items<TKey, TMade>
+   */
+  function map(callable $make) { return new static; }
+  /**
+   * @template TStart
+   * @template TNext
+   * @param callable(TStart|TNext, TValue): TNext $step
+   * @param TStart $start
+   * @return TStart|TNext
+   */
+  function reduce(callable $step, $start = null) { return $start; }
+  /** @param callable(static, int): mixed $run */
+  static function each(callable $run) {}
+}
+/** @extends Items<TKey, TValue>
+ * @template TKey
+ * @template TValue */
+class Sorted extends Items {
+  function filter($by = null) { return parent::filter($by); }
+}
+class Kennel {
+  /** @param \Closure(Dog, string): void $setup */
+  function __construct(\Closure $setup) {}
+  /** @return Sorted<int, Pup> */
+  function pups() { return load(); }
+}
+"#;
+    const USE: &str = r#"<?php
+namespace App;
+$k = new Kennel(function ($dog, $name) {
+$it = $dog;
+$it = $name;
+});
+$k->pups()->filter(function ($pup, $key, $more) {
+$it = $pup;
+$it = $key;
+$it = $more;
+});
+$k->pups()->filter(keep: function (Dog $pup) {
+$it = $pup;
+});
+$it = $k->pups()->map(fn ($pup) => $pup->bark());
+$it = $k->pups()->map(fn ($pup) => $pup->bark())->map(fn ($s) => [$s]);
+$k->pups()->reduce(function ($all, $pup) {
+$it = $all;
+$it = $pup;
+return $pup->bark();
+}, new Dog);
+Sorted::each(function ($items, $n) {
+$it = $items;
+$it = $n;
+});
+$k->pups()->unknown(function ($what) {
+$it = $what;
+});
+$f = function ($what) {
+$it = $what;
+};
+"#;
+    let ws = Workspace::new(&[("/w/Lib.php", LIB), ("/w/Use.php", USE)]);
+    let (dog, pup, sound) = ("App\\Dog", "App\\Pup", "App\\Sound");
+    assert_eq!(
+        ws.held("Use.php"),
+        [
+            dog,
+            "string",
+            pup,
+            "int|float",
+            "unknown",
+            pup,
+            "App\\Items<int|float, App\\Sound>",
+            "App\\Items<int|float, array{App\\Sound}>",
+            &format!("{dog}|{sound}"),
+            pup,
+            "App\\Sorted",
+            "int|float",
+            "unknown",
+            "unknown",
+        ]
+    );
+}
+
+/// A function says it as a method does, under its namespace, to a callback
+/// passed by place or by name; and what says it is listed nowhere.
+#[cfg(feature = "php")]
+#[test]
+fn a_function_says_what_it_passes_to_a_callback() {
+    const SRC: &str = r#"<?php
+namespace App;
+class Dog {}
+/**
+ * @template T
+ * @param callable(T): mixed $f
+ * @param array<T> $of
+ */
+function walk(callable $f, array $of) {}
+/** @var Dog[] $dogs */
+$dogs = load();
+walk(function ($d) {
+$it = $d;
+}, $dogs);
+\App\walk(function ($d) {
+$it = $d;
+}, of: $dogs);
+walk(of: $dogs, f: function ($d) {
+$it = $d;
+});
+"#;
+    let ws = Workspace::new(&[("/w/Use.php", SRC)]);
+    assert_eq!(ws.held("Use.php"), ["App\\Dog"; 3]);
+    let fa = ws.idx.workspace_file_for_test(std::path::Path::new("/w/Use.php")).unwrap();
+    let listed: Vec<_> = fa.symbols().every().filter(|s| matches!(s.kind, SymKind::Sub) && !s.hidden_in_outline()).map(|s| s.name.clone()).collect();
+    assert_eq!(listed, ["walk", "{closure}", "{closure}", "{closure}"]);
+}
+
 /// A string names the function or the static method it is called as, a list
 /// of an object or a class and a name that object's method, and `$o->$m()`
 /// the method `$m` holds the name of.

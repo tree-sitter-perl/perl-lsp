@@ -52,7 +52,7 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
     // resolves by name); a wrapper/chain doesn't.
     let simple = matches!(&receiver, Some(r) if matches!(r.invocant, crate::model::conventions::Invocant::Name(_)));
     let member_op = simple.then(|| super::members::op_of(ad, e.match_id)).flatten();
-    let arg_count = super::members::call_args(ad, e.match_id).map(|a| super::members::places(&a));
+    let arg_count = super::members::places_filled(ad, e.match_id);
     let qualifier = match e.payload.as_deref() {
         Some(Payload::Qualifier(q)) => Some(q.clone()),
         _ => None,

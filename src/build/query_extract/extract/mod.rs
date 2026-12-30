@@ -401,6 +401,10 @@ struct ExtractState<'p, 't> {
     /// Each documented constructor, by its `symbols` row.
     #[cfg(any(test, feature = "php"))]
     constructors: Vec<(usize, Rc<Doc>)>,
+    /// Each callable whose documentation, written there, says what it passes
+    /// to a callback, by its `symbols` row.
+    #[cfg(any(test, feature = "php"))]
+    hands_on: Vec<(usize, Rc<Doc>, Span)>,
     commands: commands::State,
     /// The module the file IS, when its language names it by path and the
     /// driver had one: its dotted name is the section every declaration
@@ -884,6 +888,8 @@ pub fn extract_in(
         generic: HashMap::new(),
         #[cfg(any(test, feature = "php"))]
         constructors: Vec::new(),
+        #[cfg(any(test, feature = "php"))]
+        hands_on: Vec::new(),
         commands: Default::default(),
         file_module,
     };
@@ -936,6 +942,8 @@ pub fn extract_in(
     defs::resolve_returns(&mut st);
     #[cfg(any(test, feature = "php"))]
     docs::construct(&mut st);
+    #[cfg(any(test, feature = "php"))]
+    docs::hand_on(&mut st);
     defs::dedup(&mut st);
     // Reads the deduped defs; the flow lane reads the writes it finds.
     defs::unify_assigned(&mut st);

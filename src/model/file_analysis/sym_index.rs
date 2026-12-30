@@ -91,9 +91,10 @@ impl FileAnalysis {
     /// and include-closure completion gathering, so "resolvable" and
     /// "offered" never drift apart. A def the pack named for it
     /// (`ANONYMOUS`: an anonymous class, union or sub) has no spelling
-    /// another file could write, so it is never part of the surface.
+    /// another file could write, so it is never part of the surface, unless
+    /// the engine asks for it by the name it has (`UNSPELLED`).
     pub fn is_linkage_visible(&self, sym: &Symbol) -> bool {
-        if sym.flags.contains(SymbolFlags::ANONYMOUS) {
+        if sym.flags.contains(SymbolFlags::ANONYMOUS) && !sym.flags.contains(SymbolFlags::UNSPELLED) {
             return false;
         }
         // A free constant binds in its namespace's table wherever its

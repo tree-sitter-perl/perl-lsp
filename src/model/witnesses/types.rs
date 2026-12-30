@@ -930,6 +930,9 @@ impl WitnessPayload {
                 if let Some(default) = &mut p.default {
                     f(default);
                 }
+                if let Some(handed) = &mut p.handed {
+                    handed.for_each_attachment_mut(f);
+                }
             }
             WitnessPayload::Receives { .. }
             | WitnessPayload::Code(_)
@@ -1007,10 +1010,14 @@ impl WitnessPayload {
             WitnessPayload::Tested(c) => c.arm.for_each_span_mut(f),
             WitnessPayload::ScalarOf { reads: ScalarReads::Of(s), .. } => f(s),
             WitnessPayload::ScalarOf { .. } => {}
+            WitnessPayload::Parameter(p) => {
+                if let Some(handed) = &mut p.handed {
+                    handed.for_each_span_mut(f)
+                }
+            }
             WitnessPayload::PassedIn(p) => p.place.as_one.iter_mut().for_each(|c| f(&mut c.span)),
             WitnessPayload::Receives { .. }
             | WitnessPayload::Code(_)
-            | WitnessPayload::Parameter(_)
             | WitnessPayload::InferredType(_)
             | WitnessPayload::OverInvocant(_)
             | WitnessPayload::Edge(_)
@@ -2164,6 +2171,35 @@ impl Callee {
         Some(Callee::Method { constructs: crate::model::conventions::is_constructor_name(&name), name, lookup })
     }
 
+    /// The same call, of the callable that stands beside this one under
+    /// another name: `named` of its own name, or of a constructor's
+    /// `made`. `None`: a value is called, which has no name to go by.
+    pub fn asking(&self, names: &crate::model::file_analysis::NameSpellings, named: &dyn Fn(&str) -> String, made: &str, symbols: &crate::model::file_analysis::SymbolTable) -> Option<Callee> {
+        use crate::model::conventions::{join_qualified, split_qualified};
+        let beside = |name: &str| match split_qualified(name, names) {
+            (Some(within), leaf) => join_qualified(within, &named(leaf), names.sep().unwrap_or_default()),
+            (None, leaf) => named(leaf),
+        };
+        Some(match self {
+            Callee::Method { name, lookup, .. } => Callee::Method { name: named(name), lookup: lookup.clone(), constructs: false },
+            Callee::Construct { lookup } => Callee::Method { name: made.to_string(), lookup: lookup.clone(), constructs: false },
+            Callee::Function { name, local, member_of, fallback, .. } => {
+                let of = local.and_then(|sid| symbols.get(sid.0 as usize));
+                let asked = of.map(|of| named(&of.name));
+                Callee::Function {
+                    name: beside(name),
+                    local: of.zip(asked).and_then(|(of, asked)| symbols.callables_in(&asked, of.package.as_deref()).next()).map(|s| s.id),
+                    member_of: member_of.clone(),
+                    constructs: None,
+                    fallback: fallback.as_ref().map(|f| beside(f).into()),
+                }
+            }
+            Callee::Package { package, name } => Callee::Package { package: package.clone(), name: named(name) },
+            Callee::Bare { package, name } => Callee::Bare { package: package.clone(), name: named(name) },
+            Callee::Value(_) | Callee::Held { .. } | Callee::Runs(_) | Callee::Code(_) => return None,
+        })
+    }
+
     /// Does the call name its callee the same in every file (by name, by
     /// class), so a reader without the calling file's bag can dispatch it?
     pub fn is_portable(&self) -> bool {
@@ -2315,6 +2351,11 @@ pub struct Parameter {
     /// What it holds where a call that passes everything it writes leaves
     /// it out.
     pub default: Option<WitnessAttachment>,
+    /// What the call its callable is an argument of says it passes here
+    /// (`$users->map(fn ($u) => …)`): an `Invoke` of the name that call's
+    /// callee has for it (`conventions::handed_name`). It holds that where
+    /// no call of the callable says what it is given.
+    pub handed: Option<Box<WitnessPayload>>,
 }
 
 /// The arguments a parameter takes. Places are counted past the receiver.

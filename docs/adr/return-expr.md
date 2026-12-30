@@ -317,6 +317,20 @@ about: the question would stay open in every stored answer that reads it. A
 module of one word is asked about, because it may export a sub of its own
 name (`use boolean; boolean->isTrue`).
 
+### What a callback is given is its caller's callee's to say
+
+In `$users->map(function ($u) { … })` the documentation of `map` says what `$u`
+is: `callable(TValue, TKey): TMade`. That type is read as a return type is, by
+the object and the arguments of the call, so it is one: beside `map` stands a
+callable no source can name (`conventions::handed_name`, one per value a
+callback is given) that returns it. A callback written as an argument carries
+the same call under that name on each of its parameters (`Parameter::handed`),
+so inheritance, other files and stored rows need no rule of their own.
+
+A parameter reads it where no call of the callback says what it was given, and
+under its own declared type like any value. A callback held in a variable is
+given nothing: the same variable may be passed anywhere.
+
 ## Parameters
 
 A read of a callee's parameter answers the argument the call passed, when

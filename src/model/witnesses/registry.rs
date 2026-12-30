@@ -9213,12 +9213,12 @@ impl ReducerRegistry {
                         q.arity_hint();
                     }
                     match given {
-                        Given::Value(InferredType::Unknown) | Given::Untold => None,
+                        Given::Value(InferredType::Unknown) | Given::Untold => p.handed.as_deref().cloned(),
                         Given::Value(t) => Some(WitnessPayload::InferredType(BagType::of(t))),
                         Given::Nothing => p.default.clone().map(WitnessPayload::Edge),
                     }
                 }
-                WitnessPayload::Parameter(_) => None,
+                WitnessPayload::Parameter(p) => p.handed.as_deref().cloned(),
                 // The contract's plugin states the type, so the opened
                 // witness carries its source, not the parameter's.
                 WitnessPayload::Receives { callable, index } => {

@@ -553,6 +553,7 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
             if let Some(callable) = in_match(Capture::Expr(ExprCap::Callee)) {
                 let receiver = in_match(Capture::Member(MemberCap::Recv));
                 let receiver_expr = receiver.map(|r| expr_on(ad, &mut st.minted, out, r));
+                let args = super::members::call_args(ad, &mut st.minted, out, e.match_id);
                 out.call_sites.push(crate::build::query_extract::CallSite {
                     span: e.span(),
                     expr,
@@ -562,7 +563,7 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
                     receiver: receiver.map(Event::span),
                     receiver_expr,
                     scope: cur_scope,
-                    args: super::members::call_args(ad, e.match_id),
+                    args,
                     calls: Calls::Held(callable.span()),
                 });
             } else if let Some((token, recv)) = callee {
@@ -573,7 +574,7 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
                 let written = in_match(Capture::RefSpelled).map_or(&token.text, |s| &s.text);
                 let (callee, callee_at) = ((pack.shape_name)(written), token.start);
                 let span = e.span();
-                let args = super::members::call_args(ad, e.match_id);
+                let args = super::members::call_args(ad, &mut st.minted, out, e.match_id);
                 out.call_sites.push(crate::build::query_extract::CallSite {
                     span,
                     expr,
@@ -600,7 +601,7 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
             // where the class is in hand; the token names only the class.
             if let Some(recv) = ad.in_match(e.match_id, Capture::Member(MemberCap::Recv)) {
                 let span = e.span();
-                let args = super::members::call_args(ad, e.match_id);
+                let args = super::members::call_args(ad, &mut st.minted, out, e.match_id);
                 let arg_count = args.as_ref().map(|a| super::members::places(a));
                 let recv_expr = expr_on(ad, &mut st.minted, out, recv);
                 let expr = expr_on(ad, &mut st.minted, out, e);

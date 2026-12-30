@@ -173,11 +173,11 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
         st.out.specializations.push((shaped.clone(), (pack.shape_name)(&primary.text)));
     }
     // The def's documentation, off its name token.
-    let doc = name_ix.and_then(|n| {
+    let comment = name_ix.and_then(|n| {
         let of = ad.on(&ad.events()[n]).find(|t| t.cap == Capture::DocOf)?;
-        let comment = ad.in_match(of.match_id, Capture::Doc)?;
-        ad.on_ixs(comment).find_map(|i| st.minted[i].doc.clone())
+        ad.in_match(of.match_id, Capture::Doc)
     });
+    let doc = comment.and_then(|c| ad.on_ixs(c).find_map(|i| st.minted[i].doc.clone()));
     // A declared return resolves like a parameter's type once the walk is
     // done (`resolve_returns`).
     let home = || super::scopes::enclosing_class(st).map(str::to_string);
@@ -269,6 +269,12 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
             #[cfg(any(test, feature = "php"))]
             if let Some(doc) = doc.as_ref().filter(|_| symbol.flags.contains(crate::model::file_analysis::SymbolFlags::CONSTRUCTOR)) {
                 st.constructors.push((st.out.symbols.len(), doc.clone()));
+            }
+            #[cfg(any(test, feature = "php"))]
+            if let (Some(doc), Some(comment), DefCap::Sub | DefCap::Method) = (&doc, comment, kind) {
+                if doc.params.iter().any(|(_, ty)| !ty.hands().is_empty()) {
+                    st.hands_on.push((st.out.symbols.len(), doc.clone(), comment.span()));
+                }
             }
             if let Some(n) = name_ix {
                 st.minted[n].doc = doc;

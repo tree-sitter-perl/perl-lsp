@@ -119,6 +119,52 @@ pub(super) fn construct(st: &mut ExtractState) {
     }
 }
 
+/// A callable whose documentation says what it passes to a callback it takes
+/// says so to whoever calls it, as a callable beside it returning that
+/// (`conventions::handed_name`).
+#[cfg(any(test, feature = "php"))]
+pub(super) fn hand_on(st: &mut ExtractState) {
+    use crate::model::file_analysis::SymbolFlags;
+    use crate::model::witnesses::Takes;
+    for (row, doc, at) in std::mem::take(&mut st.hands_on) {
+        let of = &st.out.symbols[row];
+        let class = of.package.clone();
+        let callable = (!of.flags.contains(SymbolFlags::CONSTRUCTOR)).then(|| of.name.clone());
+        let mut handed = Vec::new();
+        for (param, takes) in super::skeleton::taken(of.params.as_deref().unwrap_or_default()) {
+            let Takes::One { place, name } = takes else { continue };
+            let Some(ty) = doc.param(&param.binds) else { continue };
+            for (nth, ty) in ty.hands().into_iter().enumerate() {
+                let says = Written::of(ty, || class.clone());
+                let declared = Declared { says: Some(says), doc: Some(doc.clone()), ..Declared::default() };
+                let Some(gives) = declared.returned(&st.out, st.pack, row, of.name_start) else { continue };
+                for argument in place.map(|p| p.to_string()).into_iter().chain(name.clone()) {
+                    let name = crate::model::conventions::handed_name(callable.as_deref(), &argument, nth);
+                    handed.push(SkelSymbol {
+                        name,
+                        start: at.start,
+                        end: at.end,
+                        name_start: at.start,
+                        name_end: at.end,
+                        return_type: Some(gives.clone()),
+                        attributes: Vec::new(),
+                        arity: None,
+                        params: None,
+                        flags: SymbolFlags::UNSPELLED | SymbolFlags::ANONYMOUS | SymbolFlags::DECLARED_RETURN | (of.flags & SymbolFlags::STATIC),
+                        doc: None,
+                        pair: None,
+                        never_returns: false,
+                        gives_name_to: None,
+                        body: None,
+                        ..of.clone()
+                    });
+                }
+            }
+        }
+        st.out.symbols.extend(handed);
+    }
+}
+
 /// What a comment over a statement says variables hold. One the statement
 /// writes is typed as the write stores it (`flow::claimed`); any other is
 /// written, where the comment ends, what it held, read as the comment says.

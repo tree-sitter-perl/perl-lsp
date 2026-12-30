@@ -158,6 +158,8 @@ pub struct SkelRef {
 #[derive(Debug, Clone)]
 pub struct WrittenArg {
     pub span: Span,
+    /// The node of a callable written there.
+    pub callback: Option<ExprId>,
     pub spread: Option<crate::model::witnesses::Unpacked>,
     pub label: Option<String>,
 }
@@ -1269,6 +1271,10 @@ impl SkeletonAnalysis {
             for w in receiver_witnesses.drain(..) {
                 bag.push(w);
             }
+            // Each parameter by the scope of its callable's body, and the ones
+            // of each callable written as a value, by the callable.
+            let mut entered: Vec<(crate::model::file_analysis::ScopeId, EnteredBy)> = Vec::new();
+            let mut entered_of: std::collections::HashMap<SymbolId, std::ops::Range<usize>> = Default::default();
             for (sym, skel) in symbols.every().zip(&self.symbols) {
                 // A callable written as a value (a closure, a lambda) is the
                 // value: a call through whatever holds it reaches the callable.
@@ -1287,13 +1293,10 @@ impl SkeletonAnalysis {
                 if self.scopes[scope.0 as usize].owner != Some(sym.id) {
                     continue;
                 }
-                for (binds, at, parameter) in parameters(sym.id, params) {
-                    bag.push(Witness {
-                        attachment: WA::Variable { name: binds, scope },
-                        source: WitnessSource::Builder("parameter".into()),
-                        payload: WP::Parameter(Box::new(parameter)),
-                        span: Span { start: at, end: at },
-                    });
+                let of = entered.len();
+                entered.extend(parameters(sym.id, params).into_iter().map(|p| (scope, p)));
+                if skel.kind == DefCap::Anon {
+                    entered_of.insert(sym.id, of..entered.len());
                 }
             }
             // A class VIEWED AS A CALLABLE (a functional cast / constructor,
@@ -1527,6 +1530,7 @@ impl SkeletonAnalysis {
                             callable: closure,
                             takes: crate::model::witnesses::Takes::Places { from: 0, beside: Some(Vec::new()) },
                             default: None,
+                            handed: None,
                         };
                         for a in site.args.iter().flatten() {
                             bag.push(mk(WA::Expr(a.span), WP::Parameter(Box::new(given.clone())), a.span));
@@ -1622,7 +1626,29 @@ impl SkeletonAnalysis {
                         ),
                     },
                 };
+                // A callback written as an argument is given what the callee
+                // says it passes one there.
+                for (place, arg) in site.args.iter().flatten().enumerate() {
+                    let Some(of) = arg.callback.and_then(|node| entered_of.get(&closure_at[node.index()]?)) else { continue };
+                    let argument = arg.label.clone().unwrap_or_else(|| place.to_string());
+                    for (nth, (_, (_, _, parameter))) in entered[of.clone()].iter_mut().enumerate() {
+                        if !matches!(parameter.takes, crate::model::witnesses::Takes::One { .. }) {
+                            continue;
+                        }
+                        let hands = |name: &str| crate::model::conventions::handed_name(Some(name), &argument, nth);
+                        let Some(callee) = callee.asking(&names, &hands, &crate::model::conventions::handed_name(None, &argument, nth), &symbols) else { continue };
+                        parameter.handed = Some(Box::new(WP::Invoke { callee, receiver: receiver.clone(), args: args.clone(), demand: None }));
+                    }
+                }
                 bag.push(mk(value, WP::Invoke { callee, receiver, args, demand: None }, *span));
+            }
+            for (scope, (binds, at, parameter)) in entered {
+                bag.push(Witness {
+                    attachment: WA::Variable { name: binds, scope },
+                    source: WitnessSource::Builder("parameter".into()),
+                    payload: WP::Parameter(Box::new(parameter)),
+                    span: Span { start: at, end: at },
+                });
             }
         }
         // ---- Local/param vars: a variable READ resolves to the nearest
@@ -2736,7 +2762,7 @@ const MEMBER_WRITE: &str = "member_write";
 
 /// Each parameter with which of a call's arguments it takes. The receiver's
 /// is no argument.
-fn taken(params: &[SkelParam]) -> impl Iterator<Item = (&SkelParam, crate::model::witnesses::Takes)> {
+pub(super) fn taken(params: &[SkelParam]) -> impl Iterator<Item = (&SkelParam, crate::model::witnesses::Takes)> {
     use crate::model::file_analysis::ParamPass;
     use crate::model::witnesses::Takes;
     let names = move || params.iter().filter_map(|p| p.info.label().map(str::to_string)).collect::<Vec<_>>();
@@ -2754,12 +2780,14 @@ fn taken(params: &[SkelParam]) -> impl Iterator<Item = (&SkelParam, crate::model
     })
 }
 
-/// What each parameter of `callable` holds, with the variable it binds and
-/// where.
-fn parameters(callable: crate::model::file_analysis::SymbolId, params: &[SkelParam]) -> Vec<(String, Point, crate::model::witnesses::Parameter)> {
+/// A parameter: the variable it binds, where, and what it holds.
+type EnteredBy = (String, Point, crate::model::witnesses::Parameter);
+
+/// Each parameter of `callable`.
+fn parameters(callable: crate::model::file_analysis::SymbolId, params: &[SkelParam]) -> Vec<EnteredBy> {
     use crate::model::witnesses::{Parameter, WitnessAttachment};
     let parameter = |(p, takes): (&SkelParam, _)| {
-        Some((p.binds.clone(), p.info.binding_site?, Parameter { callable, takes, default: p.default.map(WitnessAttachment::Expr) }))
+        Some((p.binds.clone(), p.info.binding_site?, Parameter { callable, takes, default: p.default.map(WitnessAttachment::Expr), handed: None }))
     };
     taken(params).filter_map(parameter).collect()
 }
@@ -2812,10 +2840,11 @@ fn skel_symbol(i: usize, s: &SkelSymbol) -> crate::model::file_analysis::Symbol 
         presentation: crate::model::file_analysis::Presentation {
             // An include-guard `#define` is compilation plumbing,
             // not a program entity — folded from listing views but
-            // still resolvable (rule #7). The listing verdict is
-            // stamped here so warm stub rebuilds mint it identically.
-            hide_in_outline: symbol_flags_of(s.kind, &s.attributes)
-                .contains(SymbolFlags::INCLUDE_GUARD),
+            // still resolvable (rule #7), as is a callable only the engine
+            // asks for. The listing verdict is stamped here so warm stub
+            // rebuilds mint it identically.
+            hide_in_outline: (symbol_flags_of(s.kind, &s.attributes) | s.flags)
+                .intersects(SymbolFlags::INCLUDE_GUARD | SymbolFlags::UNSPELLED),
             deprecation: None,
             doc: s.doc.clone(),
             display: None,

@@ -236,6 +236,26 @@ impl Composed {
         }
     }
 
+    /// [`WrittenType::hands`].
+    pub(super) fn hands(&self) -> Vec<WrittenType> {
+        match self {
+            Composed::Callable { parts, .. } => parts.split_last().map_or(Vec::new(), |(_, takes)| takes.to_vec()),
+            // One of several callables is handed what any of them takes.
+            Composed::AnyOf(arms) => {
+                let mut handed: Vec<Vec<WrittenType>> = Vec::new();
+                for takes in arms.iter().map(WrittenType::hands) {
+                    handed.resize(handed.len().max(takes.len()), Vec::new());
+                    takes.into_iter().zip(&mut handed).for_each(|(t, at)| at.push(t));
+                }
+                handed.into_iter().filter_map(|at| WrittenType::any_of(at.into_iter().map(Some).collect())).collect()
+            }
+            Composed::AllOf(parts) => parts.iter().map(WrittenType::hands).find(|h| !h.is_empty()).unwrap_or_default(),
+            Composed::Parameter(_, bound) => bound.as_ref().map_or(Vec::new(), |b| b.hands()),
+            Composed::Relative(_) | Composed::List(_) | Composed::Map(_) | Composed::Tuple(_) | Composed::Shape { .. } => Vec::new(),
+            Composed::Generic(..) | Composed::ClassName(_) | Composed::Choice(_) => Vec::new(),
+        }
+    }
+
     /// [`WrittenType::at`].
     pub(super) fn at(self, home: Option<&str>, site: &dyn WrittenAt, order: &dyn TypeOrder) -> Option<StatedReturn> {
         let read = |t: WrittenType| t.at(home, site, order).unwrap_or_else(|| StatedReturn::Type(StatedType::unknown()));

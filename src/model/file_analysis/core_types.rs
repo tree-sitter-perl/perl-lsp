@@ -853,6 +853,11 @@ bitflags::bitflags! {
         /// spells something else, so it cannot be renamed. Minted from the
         /// pattern that names it, never spelled as an attribute.
         const NAMED_BY_LANGUAGE = 1 << 37;
+        /// It has a name only the engine asks for, which no code can write
+        /// (`conventions::handed_name`): other files find it by that name
+        /// (`is_linkage_visible`) and nothing lists it. Set beside
+        /// `ANONYMOUS`, never spelled as an attribute.
+        const UNSPELLED = 1 << 38;
     }
 }
 
