@@ -76,6 +76,9 @@ pub struct LanguageConventions {
     /// The functions the runtime defines under a namespace no file declares,
     /// by the namespace's name: what a qualified path into it completes to.
     runtime_functions: fn(&str) -> Vec<&'static str>,
+    /// The words that fill a position only the runtime's own closed
+    /// vocabulary does.
+    runtime_words: fn(&RuntimeVocabulary) -> &'static [&'static str],
     /// Whether a bare call of this name runs the runtime's own function even
     /// where its package declares one of that name.
     runs_over_a_sub: fn(&str) -> bool,
@@ -102,6 +105,18 @@ pub struct LanguageConventions {
     pub file_identity: FileIdentity,
     /// What one pass of a loop over a class value binds.
     pub iteration: IterationProtocol,
+}
+
+/// A closed set of words the runtime reads somewhere a name cannot stand, so
+/// that no declaration spells them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RuntimeVocabulary {
+    /// What the pragma named takes in its import list (`use feature 'say'`).
+    PragmaWords(String),
+    /// The versions of the language a file can ask for (`use v5.36`).
+    Versions,
+    /// What starts a paragraph of the language's documentation (`=head1`).
+    DocCommands,
 }
 
 /// What one pass of a loop over a class value binds, read from the
@@ -269,6 +284,7 @@ impl LanguageConventions {
             special_variable: no_special_variable,
             runtime_variables: &[],
             runtime_functions: no_runtime_functions,
+            runtime_words: no_runtime_words,
             runs_over_a_sub: |_| false,
             type_display,
             carrier_display,
@@ -297,6 +313,12 @@ impl LanguageConventions {
     /// `builtin::true`); empty for a namespace the runtime does not own.
     pub fn runtime_functions(&self, namespace: &str) -> Vec<&'static str> {
         (self.runtime_functions)(namespace)
+    }
+
+    /// The words of the runtime's vocabulary `of`; empty for one the runtime
+    /// does not close.
+    pub fn runtime_words(&self, of: &RuntimeVocabulary) -> &'static [&'static str] {
+        (self.runtime_words)(of)
     }
 
     /// Whether a bare call of `name` runs the runtime's own function even
@@ -342,6 +364,10 @@ fn no_special_variable(_: &str) -> bool {
 
 fn no_runtime_functions(_: &str) -> Vec<&'static str> {
     Vec::new()
+}
+
+fn no_runtime_words(_: &RuntimeVocabulary) -> &'static [&'static str] {
+    &[]
 }
 
 /// The engine's tags are Perl's own words.
@@ -406,6 +432,7 @@ pub static PERL_CONVENTIONS: LanguageConventions = LanguageConventions {
     special_variable: is_special_variable,
     runtime_variables: crate::model::builtins::PERL_VARIABLES,
     runtime_functions: perl_runtime_functions,
+    runtime_words: perl_runtime_words,
     runs_over_a_sub: crate::model::builtins::runs_over_a_sub,
     type_display: engine_type_words,
     carrier_display: perl_carriers,
@@ -457,6 +484,7 @@ static UNREGISTERED: LanguageConventions =
         special_variable: no_special_variable,
         runtime_variables: &[],
         runtime_functions: no_runtime_functions,
+        runtime_words: no_runtime_words,
         runs_over_a_sub: |_| false,
         type_display: engine_type_words,
         carrier_display: engine_carriers,
@@ -1111,6 +1139,14 @@ fn perl_runtime_functions(namespace: &str) -> Vec<&'static str> {
         crate::model::builtins::BUILTIN_NAMESPACE_FUNCTIONS.to_vec()
     } else {
         Vec::new()
+    }
+}
+
+fn perl_runtime_words(of: &RuntimeVocabulary) -> &'static [&'static str] {
+    match of {
+        RuntimeVocabulary::PragmaWords(module) => crate::model::builtins::pragma_words(module),
+        RuntimeVocabulary::Versions => crate::model::builtins::PERL_VERSIONS,
+        RuntimeVocabulary::DocCommands => crate::model::builtins::POD_COMMANDS,
     }
 }
 
