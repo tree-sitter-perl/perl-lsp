@@ -691,6 +691,9 @@ pub const ARGUMENT_ARRAY: &str = "@_";
 /// A parameter no name binds, as a signature spells it (`sub f ($, $x)`).
 pub const UNNAMED_PARAM: &str = "$";
 
+/// The rest of the arguments, taken but kept in no variable (`sub f ($x, @)`).
+pub const UNNAMED_REST_PARAM: &str = "@";
+
 /// The topic: what a loop without a variable, and a `map` / `grep` block,
 /// binds to each element.
 pub const TOPIC_VARIABLE: &str = "$_";

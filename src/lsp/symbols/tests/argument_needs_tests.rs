@@ -365,7 +365,8 @@ sub fill { my ($k) = @_; my $o; $o->{$k} = 1; return list($o) }
 }
 
 /// An argument stored in a part of a value leaves the variable that holds the
-/// value as it was. perl dies in `keeps` and `locals`, on the second argument.
+/// value as it was. perl dies on 'ann' and 'bob', and
+/// on nothing else.
 #[test]
 fn an_argument_stored_in_a_part_of_a_value_is_not_the_value() {
     let src = r#"our ($n, $h);
@@ -375,6 +376,10 @@ sub single { my $l = []; ($l->[0]) = @_; return $l->[0] }
 single('test');
 sub sliced { my $o = {}; (@$o{qw(a b)}, my $z) = @_; return $o->{a} }
 sliced('test', 1);
+sub past { my $o = {}; (@$o{qw(a b)}, my $z) = @_; return $z->{k} }
+past('test', 'x', {});
+sub counted { my $n = @_; my ($h) = @_; return $n + $h->{k} }
+counted({}, 'x'); counted('bob');
 sub localized { my $o = {}; local ($o->{a}) = @_; return $o->{a} }
 localized('test');
 sub keeps { my $o = {}; ($o->{a}, my $x) = @_; return $x->{k} }
@@ -385,8 +390,9 @@ locals('test', 'ann');
     assert_eq!(
         broken(src),
         [
-            "10: 'ann': argument 2 is 'ann', and 'keeps' dies on it, using it as a hash reference",
-            "12: 'ann': argument 2 is 'ann', and 'locals' dies on it, using it as a hash reference",
+            "10: 'bob': argument 1 is 'bob', and 'counted' dies on it, using it as a hash reference",
+            "14: 'ann': argument 2 is 'ann', and 'keeps' dies on it, using it as a hash reference",
+            "16: 'ann': argument 2 is 'ann', and 'locals' dies on it, using it as a hash reference",
         ]
     );
 }
