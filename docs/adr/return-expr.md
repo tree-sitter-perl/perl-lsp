@@ -29,7 +29,7 @@ pub enum ReturnExpr {
     Read(ValueRead, Box<ReturnExpr>),       // a value's element, key, itself without null, or the class it names
     Picked { picks, otherwise },            // a callable's own type parameter
     When { of, is, then, otherwise },       // `($x is T ? A : B)`
-    Run(Box<ReturnExpr>),                   // what calling the callable a value is gives
+    Run { of: Box<ReturnExpr>, with: Vec<ReturnExpr> }, // what calling the callable a value is gives, passed `with`
 }
 
 pub enum ArgGuard { Empty, Exact(u32), AtLeast(N), AtMost(N), Any }
@@ -58,7 +58,7 @@ would silently surface as a type the analyzer can't name.
 `@template T`, `@param class-string<T> $id`, `@return T` is no type of its
 own: each place a `@param` names `T` is a path from an argument to it
 (`Read(Object, Given)` for `class-string<T>`, `Read(Element, Given)` for
-`T[]`, `Run(Given)` for `callable(): T`), and `Picked` joins what the paths give. A result that says nothing, or
+`T[]`, `Run` of the `Given` for `callable(TIn): T`, passed what the call says of `TIn`), and `Picked` joins what the paths give. A result that says nothing, or
 that steps outside the parameter's bound, leaves the bound, and with no bound
 any value: never what the body gives, which the comment is there to replace.
 
@@ -329,7 +329,12 @@ so inheritance, other files and stored rows need no rule of their own.
 
 A parameter reads it where no call of the callback says what it was given, and
 under its own declared type like any value. A callback held in a variable is
-given nothing: the same variable may be passed anywhere.
+given nothing: the same variable may be passed anywhere. What it returns to
+the call that runs it is still read under what that call passes
+(`ReturnExpr::Run`), so `$users->map($f)` types as if `$f` stood there. A type
+parameter such a callback both takes and returns (`TNext` in a fold) is read
+off its return once, and stands open in what it takes (`Picking`): one turn of
+a loop is not all of them.
 
 ## Parameters
 

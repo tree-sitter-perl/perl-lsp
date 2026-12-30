@@ -97,7 +97,8 @@ pub(super) fn construct(st: &mut ExtractState) {
             doc: &doc,
             picks: &params,
             params: constructor.params.as_deref().unwrap_or_default(),
-            shape_name: st.pack.shape_name,
+            pack: st.pack,
+            picking: &[],
         };
         let site = TypeSite { out: &st.out, names: &st.pack.names, at: constructor.name_start, on: None, of: Some(&of) };
         if params.iter().all(|p| site.picks(p).is_empty()) {

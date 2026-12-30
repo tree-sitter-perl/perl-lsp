@@ -6,6 +6,15 @@ use crate::model::file_analysis::{ListForm, TypeOrder};
 use crate::model::file_analysis::CallableForm;
 use crate::model::witnesses::{ArgTest, ParametricOp, ReturnExpr, StatedReturn, StatedType, ValueRead};
 
+/// Where a type parameter is being picked.
+pub trait PickedAt {
+    /// The class `spelled` names there.
+    fn class(&self, spelled: &str) -> Option<String>;
+    /// What the callable declaring it passes a callback that takes `takes`;
+    /// nothing where the parameter being picked is already being read off one.
+    fn handed(&self, takes: &[WrittenType]) -> Option<Vec<ReturnExpr>>;
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Composed {
     /// The class the site gives the word.
@@ -161,21 +170,36 @@ impl WrittenType {
         }
     }
 
+    /// Whether the type parameter `name` is written in it.
+    fn names_parameter(&self, name: &str) -> bool {
+        let WrittenType::Composed(of) = self else { return false };
+        match of {
+            Composed::Parameter(n, _) => n == name,
+            Composed::AnyOf(of) | Composed::AllOf(of) | Composed::Tuple(of) | Composed::Generic(_, of) | Composed::Callable { parts: of, .. } => {
+                of.iter().any(|t| t.names_parameter(name))
+            }
+            Composed::List(of) => of.names_parameter(name),
+            Composed::Map(of) => of.0.names_parameter(name) || of.1.names_parameter(name),
+            Composed::Shape { keys, .. } => keys.iter().any(|(_, _, t)| t.names_parameter(name)),
+            Composed::ClassName(of) => of.as_ref().is_some_and(|of| of.names_parameter(name)),
+            Composed::Relative(_) | Composed::Choice(_) => false,
+        }
+    }
+
     /// What a value `from`, passed where this type is declared, says of the
-    /// type parameter `name`, once for each place that names it. `resolve`
-    /// reads a class's name where the type is written.
-    pub fn picks(&self, name: &str, from: ReturnExpr, resolve: &dyn Fn(&str) -> Option<String>, out: &mut Vec<ReturnExpr>) {
+    /// type parameter `name`, once for each place that names it.
+    pub(in super::super) fn picks(&self, name: &str, from: ReturnExpr, site: &dyn PickedAt, out: &mut Vec<ReturnExpr>) {
         let WrittenType::Composed(of) = self else { return };
         let read = |what| ReturnExpr::Read(what, Box::new(from.clone()));
         match of {
             Composed::Parameter(n, _) if n == name => out.push(from),
-            Composed::ClassName(Some(of)) => of.picks(name, read(ValueRead::Object), resolve, out),
-            Composed::List(of) => of.picks(name, read(ValueRead::Element), resolve, out),
+            Composed::ClassName(Some(of)) => of.picks(name, read(ValueRead::Object), site, out),
+            Composed::List(of) => of.picks(name, read(ValueRead::Element), site, out),
             Composed::Map(of) => {
-                of.0.picks(name, read(ValueRead::Key), resolve, out);
-                of.1.picks(name, read(ValueRead::Element), resolve, out);
+                of.0.picks(name, read(ValueRead::Key), site, out);
+                of.1.picks(name, read(ValueRead::Element), site, out);
             }
-            Composed::AllOf(parts) => parts.iter().for_each(|p| p.picks(name, from.clone(), resolve, out)),
+            Composed::AllOf(parts) => parts.iter().for_each(|p| p.picks(name, from.clone(), site, out)),
             Composed::AnyOf(arms) => {
                 let null = WrittenType::Says(StatedType::null());
                 let class_name = |a: &WrittenType| matches!(a, WrittenType::Composed(Composed::ClassName(Some(of))) if of.parameter_name() == Some(name));
@@ -183,19 +207,20 @@ impl WrittenType {
                 // is an object either way, as its class name reads.
                 let bare = arms.iter().all(|a| *a == null || a.parameter_name() == Some(name));
                 for arm in arms.iter().filter(|a| bare || class_name(a) || a.parameter_name() != Some(name)) {
-                    arm.picks(name, read(ValueRead::Set), resolve, out);
+                    arm.picks(name, read(ValueRead::Set), site, out);
                 }
             }
             Composed::Generic(class, args) => {
-                let Some(class) = resolve(class) else { return };
+                let Some(class) = site.class(class) else { return };
                 for (index, arg) in args.iter().enumerate() {
                     let of = Box::new(ReturnExpr::As { class: class.clone(), of: Box::new(from.clone()) });
-                    arg.picks(name, ReturnExpr::Operator(ParametricOp::ParamOf { index: index as u32, of }), resolve, out);
+                    arg.picks(name, ReturnExpr::Operator(ParametricOp::ParamOf { index: index as u32, of }), site, out);
                 }
             }
             Composed::Callable { parts, .. } => {
-                if let Some(returns) = parts.last() {
-                    returns.picks(name, ReturnExpr::Run(Box::new(from)), resolve, out);
+                let Some((returns, takes)) = parts.split_last() else { return };
+                if let Some(with) = returns.names_parameter(name).then(|| site.handed(takes)).flatten() {
+                    returns.picks(name, ReturnExpr::Run { of: Box::new(from), with }, site, out);
                 }
             }
             Composed::Parameter(..) | Composed::ClassName(None) => {}
@@ -261,9 +286,9 @@ impl Composed {
         let read = |t: WrittenType| t.at(home, site, order).unwrap_or_else(|| StatedReturn::Type(StatedType::unknown()));
         let value = |t: StatedReturn| t.at_the_site(order).unwrap_or_else(StatedType::unknown);
         let part = |t: WrittenType| value(read(t));
-        let picked = |name: &str, bound: Option<StatedReturn>| {
+        let picked = |picks: Vec<ReturnExpr>, bound: Option<StatedReturn>| {
             let bound = bound.unwrap_or_else(|| StatedReturn::Type(StatedType::unknown()));
-            ReturnExpr::Picked { picks: site.picks(name), otherwise: Box::new(bound.of_the_call()) }
+            ReturnExpr::Picked { picks, otherwise: Box::new(bound.of_the_call()) }
         };
         // What the call decides a part of, the call decides.
         let over = |parts: Vec<StatedReturn>, now: &dyn Fn(Vec<StatedType>) -> StatedType, late: &dyn Fn(Vec<ReturnExpr>) -> ReturnExpr| {
@@ -334,11 +359,12 @@ impl Composed {
             }
             Composed::Parameter(name, bound) => {
                 let bound = bound.and_then(|b| b.at(home, site, order));
-                if site.picks(&name).is_empty() {
+                let picks = site.picks(&name);
+                if picks.is_empty() {
                     return bound;
                 }
                 let at_site = bound.clone().and_then(|b| b.at_the_site(order));
-                StatedReturn::OfCall { gives: Box::new(picked(&name, bound)), at_site }
+                StatedReturn::OfCall { gives: Box::new(picked(picks, bound)), at_site }
             }
             // TODO(class-string-returns): the class it names is not in it.
             Composed::ClassName(_) => StatedReturn::Type(StatedType::string()),
@@ -346,7 +372,7 @@ impl Composed {
                 let Choice { of, is, whole, then, otherwise } = *of;
                 let of = match &of {
                     Subject::Given(name) => site.given(name),
-                    Subject::Picked(name) => Some(picked(name, None)).filter(|_| !site.picks(name).is_empty()),
+                    Subject::Picked(name) => Some(site.picks(name)).filter(|p| !p.is_empty()).map(|p| picked(p, None)),
                 };
                 let is = match is {
                     Some(WrittenType::Composed(Composed::ClassName(_))) => ArgTest::NamesClass,

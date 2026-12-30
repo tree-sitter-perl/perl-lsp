@@ -8823,6 +8823,68 @@ $it = $p->second($p->same(new Cat), it: new Dog);
     assert_eq!(Workspace::new(&[("/w/Use.php", SRC)]).held("Use.php"), ["Dog", "Dog"]);
 }
 
+/// A callback whose return decides a type parameter runs on what its caller
+/// is documented to pass it, however the callback is written: held in a
+/// variable, named, or run by a function of its own over what that is given.
+#[cfg(feature = "php")]
+#[test]
+fn a_callback_runs_on_what_its_caller_passes_it() {
+    const SRC: &str = r#"<?php
+namespace App;
+class Dog { function bark(): Sound { return new Sound; } }
+class Sound { function echo(): Echoed { return new Echoed; } }
+class Echoed {}
+function same($x) { return $x; }
+function first($a, $b) { return $a; }
+/**
+ * @template TIn
+ * @template TOut
+ * @param callable(TIn): TOut $make
+ * @param TIn $on
+ * @return TOut
+ */
+function run(callable $make, $on) { return $make($on); }
+/**
+ * @template A
+ * @template B
+ * @template C
+ * @param A $a
+ * @param callable(A): B $ab
+ * @param callable(B): C $bc
+ * @return C
+ */
+function pipe($a, callable $ab, callable $bc) { return $bc($ab($a)); }
+/**
+ * @template TStart
+ * @template TNext
+ * @param callable(TStart|TNext, int): TNext $step
+ * @param TStart $start
+ * @return TStart|TNext
+ */
+function fold(callable $step, $start) { return $start; }
+/**
+ * @template T
+ * @param callable(class-string): T $make
+ * @return T
+ */
+function made(callable $make) { return $make(Dog::class); }
+function ran($f) { return run($f, new Dog); }
+
+$bark = fn ($d) => $d->bark();
+$it = run($bark, new Dog);
+$it = run('App\\same', new Dog);
+$it = run(same(...), new Dog);
+$it = run(fn ($d) => [$d, $d->bark()], new Dog);
+$it = pipe(new Dog, $bark, fn ($s) => $s->echo());
+$it = fold(fn ($all, $n) => $n, new Dog);
+$it = fold('App\\first', new Dog);
+$it = made(fn ($class) => $class);
+$it = ran($bark);
+"#;
+    let ws = Workspace::new(&[("/w/Dog.php", SRC)]);
+    assert_eq!(ws.held("/w/Dog.php"), ["App\\Sound", "App\\Dog", "App\\Dog", "array{App\\Dog, App\\Sound}", "App\\Echoed", "int|float|App\\Dog", "App\\Dog|…", "string", "App\\Sound"]);
+}
+
 /// A callback written as an argument is given what the documentation of the
 /// callable it is passed to says: a class, the object itself, or a type
 /// parameter the object or the other arguments decide. What the callback

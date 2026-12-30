@@ -534,7 +534,10 @@ struct Callable<'a> {
     /// The type parameters a call of it decides.
     picks: &'a [String],
     params: &'a [SkelParam],
-    shape_name: fn(&str) -> String,
+    pack: &'a LangPack,
+    /// The type parameters being picked: one is read off a callback's return
+    /// once, and what that callback is passed is read without it.
+    picking: &'a [String],
 }
 
 impl WrittenAt for TypeSite<'_> {
@@ -558,9 +561,10 @@ impl WrittenAt for TypeSite<'_> {
             out.extend(self.of_the_object(name));
             return out;
         };
+        let picking = Picking { site: self, of, name };
         for (param, ty) in &of.doc.params {
             if let Some(given) = self.given(param) {
-                ty.picks(name, given, &|c| Some(self.resolve(StatedType::class(c)).bare_class()?.to_string()), &mut out);
+                ty.picks(name, given, &picking, &mut out);
             }
         }
         out
@@ -569,7 +573,35 @@ impl WrittenAt for TypeSite<'_> {
     #[cfg(any(test, feature = "php"))]
     fn given(&self, name: &str) -> Option<crate::model::witnesses::ReturnExpr> {
         let of = self.of?;
-        super::skeleton::given(of.params, &(of.shape_name)(name))
+        super::skeleton::given(of.params, &(of.pack.shape_name)(name))
+    }
+}
+
+/// A callable's type parameter `name`, being picked at `site`.
+#[cfg(any(test, feature = "php"))]
+struct Picking<'a> {
+    site: &'a TypeSite<'a>,
+    of: &'a Callable<'a>,
+    name: &'a str,
+}
+
+#[cfg(any(test, feature = "php"))]
+impl super::written::PickedAt for Picking<'_> {
+    fn class(&self, spelled: &str) -> Option<String> {
+        Some(self.site.resolve(StatedType::class(spelled)).bare_class()?.to_string())
+    }
+
+    fn handed(&self, takes: &[WrittenType]) -> Option<Vec<crate::model::witnesses::ReturnExpr>> {
+        let Callable { doc, picks, params, pack, picking } = *self.of;
+        if picking.iter().any(|p| p == self.name) {
+            return None;
+        }
+        let picking: Vec<String> = picking.iter().cloned().chain([self.name.to_string()]).collect();
+        let of = Callable { doc, picks, params, pack, picking: &picking };
+        let site = TypeSite { of: Some(&of), ..*self.site };
+        let home = self.site.on;
+        let read = |t: &WrittenType| Written::of(t.clone(), || home.map(str::to_string)).returned(&site, pack);
+        Some(takes.iter().map(|t| read(t).unwrap_or_else(|| StatedReturn::Type(StatedType::unknown())).of_the_call()).collect())
     }
 }
 
@@ -612,7 +644,8 @@ impl Declared {
             doc,
             picks: &doc.templates,
             params: out.symbols[row].params.as_deref().unwrap_or_default(),
-            shape_name: pack.shape_name,
+            pack,
+            picking: &[],
         });
         #[cfg(not(any(test, feature = "php")))]
         let _ = row;

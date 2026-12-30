@@ -6650,9 +6650,10 @@ impl ReducerRegistry {
                 let says = super::reducers::eval_return_expr(says, q)?;
                 Some(self.filled(bag, q, state, says, body))
             }
-            super::Seen::Run { of } => {
+            super::Seen::Run { of, with } => {
                 let called = super::reducers::eval_return_expr(of, q).filter(|t| !t.is_pending())?;
-                self.call_value(bag, q, state, &called, None, Default::default(), ArgCount::AtLeast(0), super::reducers::Handed::NONE)
+                let args = with.iter().map(|w| super::reducers::eval_return_expr(w, q).unwrap_or(InferredType::Unknown)).collect();
+                self.call_value(bag, q, state, &called, None, super::reducers::PassedArgs::new(args), ArgCount::AtLeast(with.len() as u32), super::reducers::Handed::NONE)
             }
         }))
     }

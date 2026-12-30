@@ -1060,7 +1060,8 @@ impl ReturnExpr {
                 ParametricOp::MapOf(of) => vec![&of.0, &of.1],
             },
             ReturnExpr::UnionOnArgs { branches } => branches.iter().map(|(_, r)| r).collect(),
-            ReturnExpr::New(of) | ReturnExpr::Called(of) | ReturnExpr::StoredDefault(of) | ReturnExpr::Constrained(of) | ReturnExpr::Read(_, of) | ReturnExpr::As { of, .. } | ReturnExpr::Run(of) => vec![of],
+            ReturnExpr::New(of) | ReturnExpr::Called(of) | ReturnExpr::StoredDefault(of) | ReturnExpr::Constrained(of) | ReturnExpr::Read(_, of) | ReturnExpr::As { of, .. } => vec![of],
+            ReturnExpr::Run { of, with } => std::iter::once(&**of).chain(with).collect(),
             ReturnExpr::AnyOf(arms) | ReturnExpr::AllOf(arms) => arms.iter().collect(),
             ReturnExpr::Refined { says, under } | ReturnExpr::Filled { says, body: under } | ReturnExpr::Under { of: says, bound: under, .. } => vec![says, under],
             ReturnExpr::Given { default, .. } => default.as_deref().into_iter().collect(),
@@ -1095,8 +1096,12 @@ impl ReturnExpr {
                 branches.iter_mut().for_each(|(_, r)| r.for_each_attachment_mut(f))
             }
             ReturnExpr::Of(a) => f(a),
-            ReturnExpr::New(of) | ReturnExpr::Called(of) | ReturnExpr::StoredDefault(of) | ReturnExpr::Constrained(of) | ReturnExpr::Read(_, of) | ReturnExpr::As { of, .. } | ReturnExpr::Run(of) => {
+            ReturnExpr::New(of) | ReturnExpr::Called(of) | ReturnExpr::StoredDefault(of) | ReturnExpr::Constrained(of) | ReturnExpr::Read(_, of) | ReturnExpr::As { of, .. } => {
                 of.for_each_attachment_mut(f)
+            }
+            ReturnExpr::Run { of, with } => {
+                of.for_each_attachment_mut(f);
+                with.iter_mut().for_each(|w| w.for_each_attachment_mut(f));
             }
             ReturnExpr::AnyOf(arms) | ReturnExpr::AllOf(arms) => arms.iter_mut().for_each(|a| a.for_each_attachment_mut(f)),
             ReturnExpr::Passed { known, .. } => known.iter_mut().for_each(|t| t.handed_on_mut().for_each_attachment_mut(f)),
@@ -2940,9 +2945,9 @@ pub enum ReturnExpr {
     /// body is read only where something is left out. The registry resolves
     /// it before a reducer sees it.
     Filled { says: Box<ReturnExpr>, body: Box<ReturnExpr> },
-    /// What calling the callable the value is gives, whatever it is passed.
-    /// The registry resolves it before a reducer sees it.
-    Run(Box<ReturnExpr>),
+    /// What calling the callable the value is gives, passed `with` and
+    /// perhaps more. The registry resolves it before a reducer sees it.
+    Run { of: Box<ReturnExpr>, with: Vec<ReturnExpr> },
     /// What a place declared `bound` reads as, once `of`, what was put there,
     /// is known (`Evidence::held_under`): the bound where it stays unknown.
     Under { of: Box<ReturnExpr>, bound: Box<ReturnExpr>, evidence: Evidence },
@@ -2983,7 +2988,7 @@ pub enum Seen<'r> {
     /// [`ReturnExpr::Filled`].
     Filled { says: &'r ReturnExpr, body: &'r ReturnExpr },
     /// [`ReturnExpr::Run`].
-    Run { of: &'r ReturnExpr },
+    Run { of: &'r ReturnExpr, with: &'r [ReturnExpr] },
 }
 
 /// How a `ReturnExpr` leaf is asked for (`ReturnExpr::map_of`).
@@ -3035,7 +3040,7 @@ impl ReturnExpr {
         match &read {
             ReturnExpr::As { class, of } => f(Seen::As { class, of }),
             ReturnExpr::Filled { says, body } => f(Seen::Filled { says, body }),
-            ReturnExpr::Run(of) => f(Seen::Run { of }),
+            ReturnExpr::Run { of, with } => f(Seen::Run { of, with }),
             _ => None,
         }
         .map_or(read.clone(), |t| ReturnExpr::Concrete(BagType::of(t)))
@@ -3043,7 +3048,7 @@ impl ReturnExpr {
 
     /// Whether [`ReturnExpr::map_seen`] has anything to resolve.
     pub fn sees_as(&self) -> bool {
-        matches!(self, ReturnExpr::As { .. } | ReturnExpr::Filled { .. } | ReturnExpr::Run(_)) || self.parts().into_iter().any(ReturnExpr::sees_as)
+        matches!(self, ReturnExpr::As { .. } | ReturnExpr::Filled { .. } | ReturnExpr::Run { .. }) || self.parts().into_iter().any(ReturnExpr::sees_as)
     }
 
     /// The expression with each of its [`parts`](ReturnExpr::parts) as `f`
@@ -3097,7 +3102,7 @@ impl ReturnExpr {
             | ReturnExpr::Passed { .. } => self.clone(),
             ReturnExpr::Called(of) => ReturnExpr::Called(Box::new(f(of))),
             ReturnExpr::As { class, of } => ReturnExpr::As { class: class.clone(), of: Box::new(f(of)) },
-            ReturnExpr::Run(of) => ReturnExpr::Run(Box::new(f(of))),
+            ReturnExpr::Run { of, with } => ReturnExpr::Run { of: Box::new(f(of)), with: with.iter().map(|w| f(w)).collect() },
             ReturnExpr::Under { of, bound, evidence } => ReturnExpr::Under { of: Box::new(f(of)), bound: Box::new(f(bound)), evidence: *evidence },
         }
     }
@@ -3118,7 +3123,7 @@ impl ReturnExpr {
     /// True when the expression reads another attachment the registry must
     /// resolve first.
     pub fn reads_attachments(&self) -> bool {
-        matches!(self, ReturnExpr::Of(_) | ReturnExpr::Called(_) | ReturnExpr::As { .. } | ReturnExpr::Filled { .. } | ReturnExpr::Run(_)) || self.parts().into_iter().any(ReturnExpr::reads_attachments)
+        matches!(self, ReturnExpr::Of(_) | ReturnExpr::Called(_) | ReturnExpr::As { .. } | ReturnExpr::Filled { .. } | ReturnExpr::Run { .. }) || self.parts().into_iter().any(ReturnExpr::reads_attachments)
     }
 }
 
