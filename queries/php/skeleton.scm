@@ -1447,8 +1447,9 @@
 ; `new class(…) {…}` declares a class with no name, one per place it is
 ; written, and constructs it there: its `class` keyword anchors both. Its
 ; parents and its body are a class's, its body's names in force only for
-; code written directly in it, as a named class's are.
-(anonymous_class "class" @def.class.anchor @context.class) @def.class @scope.direct
+; code written directly in it, as a named class's are. The arguments are code
+; of what is around it: `new class($this) {…}` passes the object at hand.
+(anonymous_class "class" @def.class.anchor @context.class body: (_) @scope.direct) @def.class
 (anonymous_class
   "class" @def.class.anchor
   (base_clause

@@ -7259,6 +7259,31 @@ fn a_declared_array_is_a_map() {
     assert_eq!(shown("c"), "array|Traversable");
 }
 
+/// The arguments of `new class(…) {…}` are code of the method around it: its
+/// `$this` and `self`, not the new class's.
+#[cfg(feature = "php")]
+#[test]
+fn an_anonymous_classs_arguments_are_the_outer_methods_code() {
+    let ws = Workspace::new(&[("/w/A.php", r#"<?php
+class A {
+    const K = 'k';
+    function m() {
+        return new class(
+$it = $this,
+$it = self::K
+        ) {
+            const K = 1;
+            function n() {
+$it = $this;
+$it = self::K;
+            }
+        };
+    }
+}
+"#)]);
+    assert_eq!(ws.held("A.php"), ["A", "'k'", "class@anonymous:5:20", "int|float"]);
+}
+
 /// What a comment says an `iterable` holds is what a loop over it binds,
 /// whichever of the two it is.
 #[cfg(feature = "php")]
