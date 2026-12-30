@@ -47,6 +47,12 @@ step on it. The fill loop runs solve → fill until nothing new
 band, demand)`: the shape of what the reader passes, never its values, so
 one row answers every caller with that shape.
 
+A reader that holds a place in the file asks for the value written there
+(`ConclusionKey::Written`, `ReducerRegistry::written_in`): the receiver of a
+call that hands an argument on (`argument-needs.md`). Nobody calls it, so the
+rest of its key is empty, and the row goes with the file's stamp as the place
+does. No digest of what a file answers lists these keys.
+
 `gives` says what each argument place's syntax gives where its value does
 not say (`InferredType::gives`): one value, a list, or a call's. A row holds
 one free binder for each place, and `@_` is a term over them: the list the

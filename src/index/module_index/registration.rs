@@ -657,7 +657,7 @@ impl ModuleIndex {
             SurfaceVerdict::Changed => self.stale_after(&canon),
             SurfaceVerdict::FirstSeen | SurfaceVerdict::Unchanged => Default::default(),
         };
-        SurfaceDirty { verdict, dirty }
+        SurfaceDirty { verdict, dirty: Stale { saved: write == SurfaceWrite::Background, ..dirty } }
     }
 
     /// `record_and_dirty` for the open document at `path`: what its build
@@ -755,7 +755,7 @@ impl ModuleIndex {
         // Background write still lands. A re-open legitimately resets this —
         // `did_close` re-recorded the disk state on the way out.
         let registered = self.core.freshness.mark_of(&canon);
-        self.core.open_doc_paths.insert(canon, super::index_core::OpenDocRecord { recorded: false, registered });
+        self.core.open_doc_paths.insert(canon, super::index_core::OpenDocRecord { recorded: false, registered, needs_read: None });
     }
 
     /// didClose: release the record to background writers. What is left to do
@@ -764,6 +764,26 @@ impl ModuleIndex {
         let canon = crate::util::canonical_path::CanonicalPath::resolve(path);
         self.core.open_doc_paths.remove(canon.as_path());
         ClosedDoc(canon)
+    }
+
+    /// The check of `fa`'s calls held them to `read`; kept where `fa` is an
+    /// open document, whose warnings are on screen.
+    pub fn note_needs_read(&self, fa: &FileAnalysis, read: u64) {
+        let Some(path) = fa.origin().map(crate::util::canonical_path::CanonicalPath::resolve) else { return };
+        if let Some(mut open) = self.core.open_doc_paths.get_mut(path.as_path()) {
+            open.needs_read = Some(read);
+        }
+    }
+
+    /// Whether the open document at `path`, whose build is `fa`, was checked
+    /// against needs its calls are no longer held to. One not checked yet
+    /// may be reading what is there no more.
+    pub fn needs_moved(&self, path: &crate::util::canonical_path::CanonicalPath, fa: &FileAnalysis) -> bool {
+        let Some(before) = self.core.open_doc_paths.get(path.as_path()).map(|open| open.needs_read) else { return false };
+        crate::util::ghost_stats::count("needs.open_docs_asked");
+        let _pass = fa.query_pass(Some(self));
+        let scope = crate::index::resolve::origin_scope(self, fa, Some(path));
+        before != Some(crate::index::sub_needs::needs_read(fa, self, &scope))
     }
 
     /// Every registration bumps this — the enrichment key's freshness
@@ -1039,6 +1059,25 @@ impl ModuleIndex {
             + self.core.freshness.write_count()
     }
 
+    /// The needs solved so far under the epoch in force. A solve files its
+    /// answers in the memo it was handed, so one the index moved under files
+    /// them where nobody looks again.
+    pub(crate) fn needs_memo(&self) -> Arc<crate::index::sub_needs::NeedsMemo> {
+        let epoch = self.enrichment_epoch();
+        {
+            let held = self.needs_memo.read().unwrap_or_else(|e| e.into_inner());
+            if held.0 == epoch {
+                return held.1.clone();
+            }
+        }
+        let mut held = self.needs_memo.write().unwrap_or_else(|e| e.into_inner());
+        if held.0 != epoch {
+            crate::util::ghost_stats::count("needs.memo_dropped");
+            *held = (epoch, Default::default());
+        }
+        held.1.clone()
+    }
+
     /// What `module` exports, behind the same epoch memo and the same
     /// read-before, check-after order as `enrichment_key_memoized`.
     pub(super) fn exports_memoized(&self, module: &str) -> Option<Arc<crate::model::file_analysis::ModuleExports>> {
@@ -1282,7 +1321,7 @@ impl ModuleIndex {
         let packages = consumers.iter().map(|p| p.as_path()).chain([canon.as_path()]).flat_map(|p| freshness.filled_by(p));
         // Whose `main` a file shares is the load graph's to say.
         let packages = packages.filter(|p| p != crate::model::conventions::PERL_ROOT_PACKAGE).collect();
-        Stale { dependents: consumers.into_iter().map(CanonicalPath::from_stored).collect(), changed: [canon].into(), packages }
+        Stale { dependents: consumers.into_iter().map(CanonicalPath::from_stored).collect(), changed: [canon].into(), packages, saved: true }
     }
 
     fn runs_with_any(&self, file: &crate::util::canonical_path::CanonicalPath, others: &std::collections::HashSet<crate::util::canonical_path::CanonicalPath>) -> bool {

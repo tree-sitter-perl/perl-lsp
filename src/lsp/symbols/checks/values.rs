@@ -1,8 +1,9 @@
 //! The checks on what a value is where it is tested, read by key or passed.
 
-use super::inputs::{ClassTests, Dispatches, Guards, KeyReads, PairLists};
+use super::inputs::{BrokenArguments, ClassTests, Dispatches, Guards, KeyReads, PairLists};
 use super::Findings;
-use crate::model::file_analysis::{GuardVerdict, ListValues};
+use crate::model::file_analysis::{ArgumentUse, GuardVerdict, ListValues};
+use crate::model::witnesses::RefRep;
 
 /// Off by default: a class made at run time is not seen as declared.
 pub(super) fn misspelled_class(tests: &ClassTests, out: &mut Findings) {
@@ -60,5 +61,23 @@ pub(super) fn list_in_pairs(lists: &PairLists, out: &mut Findings) {
             ListValues::Any => "a list".to_string(),
         };
         out.at(m.span, format!("misleading: this call gives {gives} here, not one, so `{}` and the pairs after it are misread", m.key));
+    }
+}
+
+pub(super) fn argument_breaks_sub(arguments: &BrokenArguments, out: &mut Findings) {
+    for b in &arguments.broken {
+        let (uses, using) = match &b.by {
+            ArgumentUse::Reference(needs) => match needs.rep {
+                RefRep::Hash => ("uses it as a hash reference".to_string(), "using it as a hash reference".to_string()),
+                RefRep::Array => ("uses it as an array reference".to_string(), "using it as an array reference".to_string()),
+                RefRep::Code => ("calls it".to_string(), "calling it".to_string()),
+            },
+            ArgumentUse::Method(name) => (format!("calls '{name}' on it"), format!("calling '{name}' on it")),
+        };
+        let how = match &b.handed_on {
+            Some(to) => format!("handing it on to '{to}', which {uses}"),
+            None => using,
+        };
+        out.at(b.at, format!("argument {} is {}, and '{}' dies on it, {how}", b.nth, arguments.is(b), b.called));
     }
 }
