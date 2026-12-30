@@ -1050,7 +1050,7 @@ impl SymbolTable {
     pub fn fact_of_declaration(&self, name: &str, scope: ScopeId, at: Point) -> ScopeHolds {
         let ids = self.variables_in(name, scope, None);
         let sym = |id: SymbolId| &self[id.0 as usize];
-        let declares = |s: &Symbol| !super::NameTable::Constant.holds(s) && !is_package_variable(s);
+        let declares = |s: &Symbol| !s.is_free_constant() && !is_package_variable(s);
         let mut read = 0;
         let mut shadowed = false;
         let fields_end = ids.partition_point(|&id| in_force(sym(id)) <= InForce::Field);

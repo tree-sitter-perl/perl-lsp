@@ -666,6 +666,14 @@ impl NameSpellings {
         }
     }
 
+    /// Whether a variable and a function are named the same way, so a bare
+    /// name can mean either: C calls a function pointer by its name, Python
+    /// a variable holding a function. A sigil tells them apart: PHP's
+    /// `$response` is never what `response()` calls.
+    pub fn values_share_function_names(&self) -> bool {
+        self.sigils.is_empty()
+    }
+
     pub fn is_sigil(&self, c: char) -> bool {
         self.sigils.contains(&c)
     }
@@ -1487,6 +1495,12 @@ pub fn declared_together<'s>(symbols: &'s SymbolTable, sym: &'s Symbol) -> impl 
 }
 
 impl Symbol {
+    /// Whether it is a constant declared outside a class, which its
+    /// language keeps in a table of its own (`NameTable::Constant`).
+    pub fn is_free_constant(&self) -> bool {
+        self.flags.contains(SymbolFlags::CONSTANT)
+    }
+
     /// What the symbol declares for a variable use of its name to bind
     /// (`variable_use`): a variable, or a field declared as one (Corinna's
     /// `field $x`, in lexical view of its methods). A global minted from
@@ -1496,7 +1510,7 @@ impl Symbol {
         let declared = match (self.kind, &self.detail) {
             (_, SymbolDetail::Variable { decl_kind: DeclKind::Implicit | DeclKind::Mention, .. }) => false,
             // a free constant is named through its table, never read as a variable
-            _ if self.flags.contains(SymbolFlags::CONSTANT) => false,
+            _ if self.is_free_constant() => false,
             (SymKind::Variable, _) | (SymKind::Field, SymbolDetail::Field { .. }) => true,
             _ => false,
         };

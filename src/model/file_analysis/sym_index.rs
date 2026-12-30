@@ -99,7 +99,7 @@ impl FileAnalysis {
         // A free constant binds in its namespace's table wherever its
         // declaration is written: a braced namespace's body, the function
         // that calls `define`.
-        if super::NameTable::Constant.holds(sym) {
+        if sym.is_free_constant() {
             return true;
         }
         match sym.kind {
@@ -124,7 +124,7 @@ impl FileAnalysis {
     /// already is its identity; every other symbol is its name.
     pub fn linkage_identity<'s>(&self, sym: &'s Symbol) -> std::borrow::Cow<'s, str> {
         use crate::model::conventions::FreeNameLookup;
-        let free = sym.kind == SymKind::Sub || super::NameTable::Constant.holds(sym);
+        let free = sym.kind == SymKind::Sub || sym.is_free_constant();
         match (&sym.package, self.pack.names.use_map_sep()) {
             (Some(ns), Some(sep))
                 if free

@@ -1140,7 +1140,7 @@ impl FileAnalysis {
     /// free-name half of `find_type_decl` (`NameTable::holds`,
     /// `linkage_identity`).
     pub fn declared_free_name(&self, table: NameTable, identity: &str) -> Option<&Symbol> {
-        self.filed_as(identity).find(|s| table.holds(s))
+        self.filed_as(identity).find(|s| table.holds(s, self.names()))
     }
 
     /// This file's own declaration the free-name reference `r` names: the

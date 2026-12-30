@@ -2665,6 +2665,26 @@ fn a_function_is_its_identity_across_files() {
     assert_eq!(ws.renames("lib.php", "helper", 0), [site("a.php", 5, 9), site("lib.php", 2, 9)]);
 }
 
+/// `$response` and `response()` are two names. In a workspace that spells
+/// both, a call reaches the function, a variable read never does, and a
+/// rename of either leaves the other alone.
+#[cfg(feature = "php")]
+#[test]
+fn a_variable_is_never_the_function_of_its_name() {
+    let index = "<?php\n$response = 3;\necho $response;\n";
+    let helpers = "<?php\nfunction response() { return 'ok'; }\n";
+    let page = "<?php\nnamespace App;\nresponse();\n";
+    let both = Workspace::new(&[("a_index.php", index), ("helpers.php", helpers), ("page.php", page)]);
+    assert_eq!(both.defs("page.php", "response();", 1), [site("helpers.php", 1, 9)]);
+    assert_eq!(both.renames("helpers.php", "response()", 1), [site("helpers.php", 1, 9), site("page.php", 2, 0)]);
+    assert_eq!(both.renames("a_index.php", "$response =", 1), [site("a_index.php", 1, 1), site("a_index.php", 2, 6)]);
+
+    let only_variable = Workspace::new(&[("a_index.php", index), ("page.php", page)]);
+    assert_eq!(only_variable.defs("page.php", "response();", 1), []);
+    let only_function = Workspace::new(&[("helpers.php", helpers), ("view.php", "<?php\nfunction show() { return $response; }\n")]);
+    assert_eq!(only_function.defs("view.php", "$response;", 1), []);
+}
+
 /// An imported function's alias is its own spelling: a rename of the
 /// function rewrites the row's leaf and leaves the alias and the calls
 /// spelled with it alone, and a call through the alias still lands.

@@ -1001,7 +1001,8 @@ impl<'a> CandidateSet<'a> {
                 for cached in idx.visible_def_candidates(name, Acquire::Land) {
                     let whole = idx.whole_present(&cached);
                     if let Some(sym) = whole.symbols().named(name).find(|s| {
-                        matches!(s.kind, SymKind::Sub | SymKind::Variable | SymKind::Enumerator)
+                        matches!(s.kind, SymKind::Variable | SymKind::Enumerator)
+                            || s.kind == SymKind::Sub && analysis.names().values_share_function_names()
                     }) {
                         if Url::from_file_path(&cached.path).is_ok() {
                             // A call resolving to a header PROTOTYPE offers

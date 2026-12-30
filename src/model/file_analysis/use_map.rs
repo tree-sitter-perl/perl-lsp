@@ -17,7 +17,7 @@
 //! Rows and answers are (namespace, leaf) parts: the only strings split
 //! here are written spellings, never an identity this code joined.
 
-use super::{contains_point, lookup_chain, Nested, NameSpellings, NamespaceRange, Scope, ScopeId, Span, SymKind, Symbol, SymbolFlags};
+use super::{contains_point, lookup_chain, Nested, NameSpellings, NamespaceRange, Scope, ScopeId, Span, SymKind, Symbol};
 use crate::model::conventions::join_qualified as join;
 use serde::{Deserialize, Serialize};
 use tree_sitter::Point;
@@ -87,15 +87,21 @@ pub enum NameTable {
 }
 
 impl NameTable {
-    /// Does `sym` bind in this table? A class in the class table; in the
-    /// function table, a function or a value a call can name (a function
-    /// pointer, an enumerator); in the constant table, a free constant.
-    pub fn holds(self, sym: &Symbol) -> bool {
-        let constant = sym.flags.contains(SymbolFlags::CONSTANT);
+    /// Does `sym`, of a language that spells names as `names` says, bind in
+    /// this table? A class in the class table; in the function table, a
+    /// function, and where values share its names
+    /// (`NameSpellings::values_share_function_names`) one a call can name (a
+    /// function pointer, an enumerator); in the constant table, a free
+    /// constant.
+    pub fn holds(self, sym: &Symbol, names: &super::NameSpellings) -> bool {
         match self {
             NameTable::Class => sym.kind == SymKind::Class,
-            NameTable::Function => !constant && matches!(sym.kind, SymKind::Sub | SymKind::Variable | SymKind::Enumerator),
-            NameTable::Constant => constant,
+            NameTable::Function if sym.is_free_constant() => false,
+            NameTable::Function => {
+                sym.kind == SymKind::Sub
+                    || names.values_share_function_names() && matches!(sym.kind, SymKind::Variable | SymKind::Enumerator)
+            }
+            NameTable::Constant => sym.is_free_constant(),
         }
     }
 
@@ -106,7 +112,8 @@ impl NameTable {
     pub fn widens_to(self, sym: &Symbol) -> bool {
         match self {
             NameTable::Function => sym.kind == SymKind::Sub,
-            table => table.holds(sym),
+            NameTable::Class => sym.kind == SymKind::Class,
+            NameTable::Constant => sym.is_free_constant(),
         }
     }
 }

@@ -10,7 +10,7 @@
 //! target meets only the sites that could be its own.
 use super::*;
 use crate::model::file_analysis::{
-    name_match_key, split_qualified, CachedModule, HashKeyOwner, KeyOwners, MemberKey, NameSpellings, NameTable, Ref, Symbol,
+    name_match_key, split_qualified, CachedModule, HashKeyOwner, KeyOwners, MemberKey, NameSpellings, Ref, Symbol,
     SymbolDetail,
 };
 use std::collections::{HashMap, HashSet};
@@ -673,7 +673,7 @@ impl<'a> SiteReader<'a> {
                 Lane::Member(kind) => kind.admits_decl(sym.kind, sym.member_space, analysis.member_spaces()),
                 _ => true,
             },
-            constant: NameTable::Constant.holds(sym),
+            constant: sym.is_free_constant(),
             // Every `#define` of the name is a declaration (config variants
             // in different headers all surface), as is a file-scope global's
             // def. A Sub/Method symbol elsewhere is an unexpanded
@@ -734,7 +734,10 @@ impl<'a> SiteReader<'a> {
                     Some(Fact::Member { on, admits, constructs: r.constructs() })
                 }
             }
-            RefKind::FunctionCall | RefKind::ImportedName if matches!(lane, Lane::Member(_) | Lane::Class | Lane::FileValue) => {
+            RefKind::FunctionCall | RefKind::ImportedName
+                if matches!(lane, Lane::Member(_) | Lane::Class)
+                    || lane == Lane::FileValue && analysis.names().values_share_function_names() =>
+            {
                 self.call(r)
             }
             RefKind::PackageRef if !matches!(lane, Lane::Constant | Lane::Key) => {

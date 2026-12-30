@@ -112,7 +112,7 @@ impl FreeAsk {
         // filed under the name a reference spells it by (`linkage_identity`)
         let named = fa.filed_as(name).filter(|s| match self {
             FreeAsk::Returns { .. } => matches!(s.kind, SymKind::Sub | SymKind::Method),
-            FreeAsk::Holds(table) => table.holds(s),
+            FreeAsk::Holds(table) => table.holds(s, fa.names()),
         });
         let constructed = self
             .constructs()

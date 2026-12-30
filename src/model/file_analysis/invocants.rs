@@ -1442,7 +1442,7 @@ impl FileAnalysis {
         // A free constant is keyed by its identity in its own table
         // (`TargetKind::Constant`), never by its bare name.
         matches!(sym.kind, SymKind::Variable | SymKind::Enumerator)
-            && !NameTable::Constant.holds(sym)
+            && !sym.is_free_constant()
             && sym.package.is_none()
             && !sym.name.starts_with(['$', '@', '%'])
             && matches!(self.scope(sym.scope).kind, ScopeKind::File)

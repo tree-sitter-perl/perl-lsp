@@ -1031,7 +1031,7 @@ impl SkeletonAnalysis {
             for s in symbols.every() {
                 let table = match s.kind {
                     SymKind::Sub => NameTable::Function,
-                    _ if NameTable::Constant.holds(s) => NameTable::Constant,
+                    _ if s.is_free_constant() => NameTable::Constant,
                     _ => continue,
                 };
                 free_names.entry((table, s.package.as_deref().unwrap_or(""), s.name.as_str())).or_insert(s.id);
@@ -1154,7 +1154,7 @@ impl SkeletonAnalysis {
                 .every()
                 .filter(|s| {
                     matches!(s.kind, SymKind::Field | SymKind::Enumerator)
-                        || crate::model::file_analysis::NameTable::Constant.holds(s)
+                        || s.is_free_constant()
                 })
                 .map(|s| ((s.scope, s.selection_span.start, s.name.as_str()), s))
                 .collect();

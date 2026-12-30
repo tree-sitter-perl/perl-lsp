@@ -1251,7 +1251,7 @@ impl FileAnalysis {
             }
         }
         if let Some(sym) = self.symbol_at(point) {
-            if NameTable::Constant.holds(sym) {
+            if sym.is_free_constant() {
                 return Some(RenameKind::Constant { name: sym.name.clone(), package: sym.package.clone() });
             }
             return match sym.kind {
