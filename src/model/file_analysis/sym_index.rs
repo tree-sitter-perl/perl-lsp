@@ -45,7 +45,7 @@ impl FileAnalysis {
 
     /// The sub of this file the free call `r` runs.
     pub(super) fn called_here(&self, r: &Ref, index: Option<&dyn CrossFileLookup>) -> Option<SymbolId> {
-        r.held_sub().or_else(|| self.package_scoped_callable(r.unqualified_target_name(self.names()), self.call_package(r, index).as_deref()))
+        r.held_sub().or_else(|| self.callable_run_here(r.unqualified_target_name(self.names()), self.call_package(r, index).as_deref(), index))
     }
 
     /// The callable this file defines with a body for `sym`, a bodiless
@@ -59,6 +59,31 @@ impl FileAnalysis {
         // A name's callables come with the one that answers for it first, and a
         // declaration never does where a definition exists.
         self.symbols.callables_in(&sym.name, sym.package.as_deref()).next().filter(|s| !s.flags.contains(SymbolFlags::BODILESS))
+    }
+
+    /// The definition another file holds of `sym`, a callable this file only
+    /// declares: what a `use` here brings its package under that name, else
+    /// what the package has by any other file. `None` when `sym` has a body
+    /// or nothing found defines it.
+    pub fn defined_elsewhere(&self, sym: &Symbol, index: Option<&dyn CrossFileLookup>) -> Option<Declared> {
+        let index = index.filter(|_| sym.flags.contains(SymbolFlags::BODILESS))?;
+        let package = sym.package.as_deref().or(self.names().root_package.as_deref()).unwrap_or_default();
+        let imported = self.imported_callable(&sym.name, ImportScope::in_package(package), index);
+        let defined = |package: &str, name: &str| declaration_of(index, package, name).filter(|at| !at.is_bodiless());
+        imported.and_then(|(module, remote)| defined(&module, &remote)).or_else(|| defined(package, &sym.name))
+    }
+
+    /// The first of `found`, callables of this file by one name, unless this
+    /// file only declares it and another defines it: a call runs that one.
+    pub(super) fn run_here<'s>(&'s self, mut found: impl Iterator<Item = &'s Symbol>, index: Option<&dyn CrossFileLookup>) -> Option<&'s Symbol> {
+        found.next().filter(|s| self.defined_elsewhere(s, index).is_none())
+    }
+
+    /// The local callable a call of `package`'s `name` runs
+    /// (`package_scoped_callable`, `run_here`).
+    pub(super) fn callable_run_here(&self, name: &str, package: Option<&str>, index: Option<&dyn CrossFileLookup>) -> Option<SymbolId> {
+        let held = self.package_scoped_callable(name, package).map(|id| self.symbol(id));
+        self.run_here(held.into_iter(), index).map(|s| s.id)
     }
 
     /// The symbols a listing (outline, completion, workspace/symbol) shows:

@@ -87,8 +87,8 @@ impl<'a> CandidateSet<'a> {
     /// Decl→def preference (Perl routing): a location on a bodiless
     /// `sub NAME;` offers the definition first, declaration kept. The
     /// definition is the one a call lands on — the file's own
-    /// (`definition_of_declaration`), else the index's (`declaration_of`,
-    /// where a definition in any file answers before a declaration) — so
+    /// (`definition_of_declaration`), else another file's
+    /// (`defined_elsewhere`) — so
     /// goto-def from the declaration and from a call agree by construction.
     fn bodiless_definitions(&self, decl: RefLocation, decl_fa: &FileAnalysis) -> Vec<RefLocation> {
         let Some(sym) = decl_fa.symbols().declared_at(decl.span.start).find(|s| s.flags.contains(SymbolFlags::BODILESS)) else {
@@ -98,8 +98,7 @@ impl<'a> CandidateSet<'a> {
             let def = RefLocation::at(decl.key.clone(), def.selection_span, AccessKind::Declaration);
             return vec![def, decl];
         }
-        let package = sym.package.as_deref().unwrap_or(crate::model::conventions::PERL_ROOT_PACKAGE);
-        match self.idx().and_then(|idx| declaration_of(idx, package, &sym.name)).filter(|at| !at.is_bodiless()) {
+        match decl_fa.defined_elsewhere(sym, self.idx()) {
             Some(at) => vec![RefLocation::at(FileKey::Path(at.module.path.clone()), at.span, AccessKind::Declaration), decl],
             None => vec![decl],
         }

@@ -993,7 +993,7 @@ impl FileAnalysis {
         let named = self.package_named_by(call, module_index)?;
         let name = call.unqualified_target_name(self.names());
         // This file's own declaration needs no asking.
-        if self.package_scoped_callable(name, Some(&named)).is_some() {
+        if self.callable_run_here(name, Some(&named), module_index).is_some() {
             return Some(named);
         }
         let Some(idx) = module_index else { return Some(named) };
@@ -1021,7 +1021,7 @@ impl FileAnalysis {
         let name = call.unqualified_target_name(self.names());
         let scope = self.import_scope_at(call.span.start);
         let package = scope.package();
-        if !package.is_empty() && self.package_scoped_callable(name, Some(package)).is_some() {
+        if !package.is_empty() && self.callable_run_here(name, Some(package), module_index).is_some() {
             return Some(Cow::Borrowed(package));
         }
         if let Some((import, symbol)) = self.imports.binding(scope, name) {
