@@ -332,6 +332,7 @@ fn family(cap: Capture) -> Family {
         | C::DocOf
         | C::DocParam(_)
         | C::DocVar
+        | C::DocWritten
         | C::Alias(_)
         | C::MacroAlias(_)
         | C::Tmpl(_)

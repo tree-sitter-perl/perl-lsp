@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use super::spelling::documented;
-use crate::build::query_extract::{Doc, DocNames};
+use crate::build::query_extract::{Claim, Doc, DocNames};
 
 /// What a tag says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -17,6 +17,8 @@ pub(crate) enum TagRole {
     Return,
     /// `T` or `T $x`: what a variable holds.
     Var,
+    /// `T $x`: what a global the callable reads holds.
+    Global,
     /// `T of Bound`: a name for a type the caller picks.
     Template,
     /// `Name = T`: a name for a type.
@@ -46,6 +48,7 @@ impl Vocabulary {
                         "param" => TagRole::Param,
                         "return" => TagRole::Return,
                         "var" => TagRole::Var,
+                        "global" => TagRole::Global,
                         "template" => TagRole::Template,
                         "alias" => TagRole::Alias,
                         "import" => TagRole::Import,
@@ -171,9 +174,19 @@ pub(super) fn docblock(comment: &str, around: &DocNames) -> Doc {
             TagRole::Names => {
                 documented(text, &doc.names, &mut classes);
             }
-            TagRole::Var => {
+            TagRole::Var | TagRole::Global => {
                 let (read, rest) = documented(text, &doc.names, &mut classes);
-                doc.vars.extend(read.map(|t| (variable(rest).map(str::to_string), t)));
+                let name = variable(rest);
+                let from = |s: &str| s.as_ptr() as usize - comment.as_ptr() as usize;
+                let at = from(text.trim_start())..name.map_or(from(rest), |n| from(n) + n.len());
+                let claim = read.map(|ty| Claim { name: name.map(|n| (n.to_string(), from(n)..from(n) + n.len())), ty, at });
+                match role {
+                    TagRole::Global => {
+                        mentioned.extend(name);
+                        doc.globals.extend(claim);
+                    }
+                    _ => doc.vars.extend(claim),
+                }
             }
             TagRole::Template | TagRole::Alias | TagRole::Import => {}
         }

@@ -215,6 +215,11 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
             // The statement may sit in a block of the body; the body takes it.
             let body = crate::model::file_analysis::callable_reach(&st.out.scopes, st.cur_scope).last().unwrap_or(st.cur_scope);
             let name = (pack.shape_name)(&e.text);
+            let global = st.docs.get(&body).filter(|_| from == crate::model::file_analysis::CaptureFrom::Module).cloned();
+            let said = global.as_ref().and_then(|d| d.globals.iter().find(|c| c.name.as_ref().is_some_and(|(n, _)| (pack.shape_name)(n) == name)));
+            if let Some(said) = said {
+                super::flow::claim(st, name.clone(), said, super::flow::handed(e), e.span(), e.end);
+            }
             st.out.scopes.edit(body.0 as usize, |s| {
                 if !s.captures.iter().any(|c| c.name == name) {
                     s.captures.push(crate::model::file_analysis::Capture { name, from, by });

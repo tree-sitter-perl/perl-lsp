@@ -21,7 +21,33 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
         let spelled = (start != token).then_some(Span { start, end });
         refer(st, written, Span { start: token, end }, spelled);
     }
+    claims(st, e, &doc);
     st.minted[ix].doc = Some(Rc::new(doc));
+}
+
+/// What a comment over a statement says variables hold. One the statement
+/// writes is typed as the write stores it (`flow::claimed`); any other is
+/// written, where the comment ends, what it held, read as the comment says.
+fn claims(st: &mut ExtractState, comment: &Event, doc: &Doc) {
+    let ad = st.adorned;
+    let in_matches = |cap: Capture| ad.on(comment).filter_map(move |c| ad.in_match(c.match_id, cap));
+    if in_matches(Capture::DocOf).next().is_some() {
+        return;
+    }
+    let mut places = Places::of(comment);
+    for claim in &doc.vars {
+        let Some((name, token)) = &claim.name else { continue };
+        let start = places.point(claim.at.start);
+        let token = Span { start: places.point(token.start), end: places.point(token.end) };
+        let name = (st.pack.shape_name)(name);
+        st.out.unordered_refs.push((name.clone(), st.cur_scope, token));
+        let written = in_matches(Capture::DocWritten).find(|w| (st.pack.shape_name)(&w.text) == name);
+        if written.is_some_and(|w| super::flow::writes_a_value(ad, w)) {
+            continue;
+        }
+        let lands = written.map_or(comment.end, |w| w.end);
+        super::flow::claim(st, name, claim, Span { start, end: token.end }, token, lands);
+    }
 }
 
 /// The parameters the documentation of the callable at event `def` names,

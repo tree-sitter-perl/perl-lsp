@@ -9494,6 +9494,14 @@ impl ReducerRegistry {
                     let mut part = |att: &WitnessAttachment| part_past(att, 0);
                     let given = |t: Option<Operand>| t.map(Operand::handed_on);
                     let value = match &**c {
+                        super::Composite::Claimed { says, of } => {
+                            let held = given(part(of)).filter(|t| t.is_known());
+                            let says = self.bound_type(bag, q, state, says).filter(|t| t.is_known());
+                            match (says, held) {
+                                (Some(says), Some(held)) => Some(crate::model::file_analysis::sharper(&says, &held, class_order(q)).clone()),
+                                (says, held) => says.or(held),
+                            }
+                        }
                         super::Composite::Hash { parts, form } => {
                             use crate::model::file_analysis::{Held, SharedKeys, WriteKey};
                             let order = class_order(q);
@@ -9636,7 +9644,7 @@ impl ReducerRegistry {
                     let strict = matches!(
                         &**c,
                         super::Composite::Hash { .. } | super::Composite::Array(_) | super::Composite::Concat(_)
-                            | super::Composite::Bitwise { .. } | super::Composite::Reference { .. } | super::Composite::Lookup { .. }
+                            | super::Composite::Bitwise { .. } | super::Composite::Reference { .. } | super::Composite::Lookup { .. } | super::Composite::Claimed { .. }
                     );
                     let value = match strict && unbuilt.get() {
                         true => Some(InferredType::Never),

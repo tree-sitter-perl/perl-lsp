@@ -4948,6 +4948,81 @@ class Farm {
 
 /// A loop reads what a docblock says its collection holds, an array's
 /// values and a class's type arguments alike.
+/// `@var` over a statement types what the statement writes, or else what its
+/// variable holds from there to the next write, never as less than the code
+/// says; `@global` types what `global` brings in.
+#[test]
+fn a_comment_over_a_statement_types_its_variables() {
+    let src = r#"<?php
+class Animal {}
+class Dog extends Animal { public string $name; }
+class Rock {}
+function find(): ?Animal {}
+/** @global Dog $theGlobal */
+function f($m, $rows, Dog $known) {
+    /** @var Dog $named */
+    $named = $m->get();
+    /** @var Dog */
+    $unnamed = $m->get();
+    /** @var Dog $sharper */
+    $sharper = find();
+    /** @var Animal $broader */
+    $broader = new Dog();
+    /** @var Rock $wrong */
+    $wrong = new Dog();
+    /** @var Dog $before */
+    $before = $m->get();
+    $before = new Rock();
+    /** @var Dog $m */
+    if ($m) { }
+    /** @var Animal $known */
+    /**
+     * @var Dog  $first
+     * @var Rock $second
+     */
+    [$first, $second] = $rows;
+    /**
+     * @var string $key
+     * @var Dog    $row
+     */
+    foreach ($rows as $key => $row) { $body = [$key, $row]; }
+    global $theGlobal;
+    if ($rows) {
+        /** @var Dog $merged */
+        $merged = $rows->get();
+    } else {
+        $merged = new Rock();
+    }
+    $after = [$named, $unnamed, $sharper, $broader, $wrong, $before, $m, $known, $first, $second, $theGlobal, $merged];
+}
+"#;
+    let fa = php(src);
+    let read = |of: &str| {
+        let on = |l: &str| l.contains("= [").then(|| [",", "]"].iter().find_map(|end| l.find(&format!("{of}{end}")))).flatten();
+        let (row, column) = src.lines().enumerate().find_map(|(row, l)| Some((row, on(l)?))).unwrap();
+        let span = Span { start: Point::new(row, column), end: Point::new(row, column + of.len()) };
+        fa.expr_type_whole(span, None).map(|t| fa.render_type(&t))
+    };
+    for (variable, holds) in [
+        ("$named", "Dog"),
+        ("$unnamed", "Dog"),
+        ("$sharper", "Dog"),
+        ("$broader", "Dog"),
+        ("$wrong", "Dog"),
+        ("$before", "Rock"),
+        ("$m", "Dog"),
+        ("$known", "Dog"),
+        ("$first", "Dog"),
+        ("$second", "Rock"),
+        ("$key", "string"),
+        ("$row", "Dog"),
+        ("$theGlobal", "Dog|…"),
+        ("$merged", "Dog|Rock"),
+    ] {
+        assert_eq!(read(variable).as_deref(), Some(holds), "{variable}");
+    }
+}
+
 #[test]
 fn a_loop_reads_what_a_docblock_says_is_in_it() {
     let src = r#"<?php

@@ -1622,6 +1622,11 @@ pub enum Composite {
     /// `key` (`ProjectionStep::Lookup`). Kept at the END for bincode
     /// variant-index stability (bump `EXTRACT_VERSION`).
     Lookup { of: WitnessAttachment, key: WitnessAttachment, by: crate::solver::graph::LookupBy },
+    /// `/** @var T $x */`: the value `of`, which a comment says is a `says`,
+    /// read as the sharper of the two
+    /// ([`sharper`](crate::model::file_analysis::sharper)). Kept at the END
+    /// for bincode variant-index stability (bump `EXTRACT_VERSION`).
+    Claimed { says: BoundType, of: WitnessAttachment },
 }
 
 /// One entry of a list written out: where its value is, and how many
@@ -1668,6 +1673,7 @@ impl Composite {
             Composite::Transform { source, pass, .. } => [&source.value].into_iter().chain(pass.iter().map(|p| &p.value)).collect(),
             Composite::Bitwise { left, right } => vec![left, right],
             Composite::Lookup { of, key, .. } => vec![of, key],
+            Composite::Claimed { of, .. } => vec![of],
         }
     }
 
@@ -1700,6 +1706,10 @@ impl Composite {
             Composite::Lookup { of, key, .. } => {
                 f(of);
                 f(key);
+            }
+            Composite::Claimed { says, of } => {
+                says.for_each_attachment_mut(f);
+                f(of);
             }
         }
     }

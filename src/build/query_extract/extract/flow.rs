@@ -31,6 +31,8 @@ struct Target {
     /// The token declares a free constant (`@mark.constant`): its value is
     /// the constant's own, never a variable's of its name.
     constant: bool,
+    /// The value it stores, where a comment types it.
+    claimed: Option<Span>,
 }
 
 #[derive(Default)]
@@ -47,6 +49,10 @@ pub(super) struct State {
     /// finished flow edges (`narrowing::finish`): the observed name, its
     /// scope, the observation, and its region before the cutoff.
     pub(super) observations: Vec<(String, ScopeId, crate::model::witnesses::ScalarUse, Span)>,
+    /// The values comments type, their types unread until every row is in.
+    claimed: Vec<Claimed>,
+    /// The writes comments make.
+    claims: Vec<crate::model::file_analysis::FlowEdge>,
     /// The choices whose value already reads their arms.
     choices: std::collections::HashSet<crate::cst::NodeId>,
     /// The targets that take a value apart, as far as the walk has read each.
@@ -82,7 +88,7 @@ fn written_at(ad: &Adorned, unpacks: &HashMap<crate::cst::NodeId, Unpacking>, e:
 /// Where the slot a target takes of a value taken apart is an expression of
 /// its own: at the target's start, before anything of the target itself is
 /// read. A write of the target reads it as it reads any right side.
-fn handed(target: &Event) -> Span {
+pub(super) fn handed(target: &Event) -> Span {
     Span { start: target.start, end: target.start }
 }
 
@@ -163,6 +169,60 @@ fn inflow(
         .into_iter()
         .find_map(|(cap, step)| Some(WitnessPayload::Projected { base: of(part(cap)?), step }))
         .or_else(|| Some(WitnessPayload::Edge(of(part(FlowCap::Source)?))))
+}
+
+/// Whether the match of `target` states a value its write stores.
+pub(super) fn writes_a_value(ad: &Adorned, target: &Event) -> bool {
+    ad.on(target).any(|on| {
+        [FlowCap::Source, FlowCap::Slots, FlowCap::Element, FlowCap::Key, FlowCap::ElementOrKey]
+            .into_iter()
+            .any(|cap| ad.in_match(on.match_id, Capture::Flow(cap)).is_some())
+    })
+}
+
+/// The value a comment types: the comment's `says` over the value `of`,
+/// itself the expression at `at`.
+struct Claimed {
+    says: Written,
+    of: Span,
+    at: Span,
+}
+
+/// Write the variable `name`, where `lands`, the value it holds at `token`,
+/// read as the comment's `said` types it.
+pub(super) fn claim(st: &mut ExtractState, name: String, said: &Claim, at: Span, token: Span, lands: Point) {
+    let says = Written::of(said.ty.clone(), || super::scopes::enclosing_class(st).map(str::to_string));
+    let variable = WitnessAttachment::Variable { name: name.clone(), scope: st.cur_scope };
+    st.out.witnesses.push(skeleton_witness(WitnessAttachment::Expr(token), "skeleton", WitnessPayload::Edge(variable), token));
+    reset(&mut st.out.witnesses, name.clone(), st.cur_scope, lands);
+    st.flow.claimed.push(Claimed { says, of: token, at });
+    st.flow.claims.push(crate::model::file_analysis::FlowEdge {
+        target_name: name,
+        target_scope: st.cur_scope,
+        target_at: lands,
+        target_token: Some(token),
+        source: at,
+        extraction: crate::model::file_analysis::Extraction::Whole,
+        reassigns: true,
+    });
+}
+
+/// The value written to `target`, `of`, as the comment over the statement
+/// types it, where one does.
+fn claimed_write(st: &mut ExtractState, target: &Event, of: Span) -> Option<Span> {
+    let ad = st.adorned;
+    let written = ad.on(target).find(|on| on.cap == Capture::DocWritten)?;
+    let comment = ad.in_match(written.match_id, Capture::Doc)?;
+    let doc = ad.on_ixs(comment).find_map(|i| st.minted[i].doc.clone())?;
+    // A comment that names no variable types the one value the statement
+    // stores or iterates.
+    let one = [FlowCap::Key, FlowCap::Slots].into_iter().all(|cap| ad.in_match(target.match_id, Capture::Flow(cap)).is_none());
+    let name = (st.pack.shape_name)(&target.text);
+    let said = doc.vars.iter().find(|c| c.name.as_ref().map_or(one, |(n, _)| (st.pack.shape_name)(n) == name))?;
+    let says = Written::of(said.ty.clone(), || super::scopes::enclosing_class(st).map(str::to_string));
+    let at = target.span();
+    st.flow.claimed.push(Claimed { says, of, at });
+    Some(at)
 }
 
 fn reset(witnesses: &mut Vec<Witness>, name: String, scope: ScopeId, at: Point) {
@@ -295,8 +355,9 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
                 _ => None,
             });
             let constant = ad.on(e).any(|t| t.cap == Capture::Mark(MarkCap::Constant));
-            let target = Target { name, scopes: target_scopes, at, resets, token: e.span(), ix, declared, documented, space, constant };
-            f.flow_targets.insert(e.match_id, target);
+            let claimed = source_value_span(ad, e.match_id).and_then(|of| claimed_write(st, e, of));
+            let target = Target { name, scopes: target_scopes, at, resets, token: e.span(), ix, declared, documented, space, constant, claimed };
+            st.flow.flow_targets.insert(e.match_id, target);
         }
         Capture::Flow(FlowCap::Unbind) => {
             let name = (pack.shape_name)(&e.text);
@@ -323,14 +384,25 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
                     true => at,
                     false => out.scopes[cur_scope.0 as usize].span.start,
                 };
-                out.witnesses.push(Witness {
+                let of = handed(e);
+                let payload = match claimed_write(st, e, of) {
+                    Some(said) => {
+                        // A slot is an expression of its own already.
+                        if payload != WitnessPayload::Edge(WitnessAttachment::Expr(of)) {
+                            st.out.witnesses.push(skeleton_witness(WitnessAttachment::Expr(of), "inflow", payload, of));
+                        }
+                        WitnessPayload::Edge(WitnessAttachment::Expr(said))
+                    }
+                    None => payload,
+                };
+                st.out.witnesses.push(Witness {
                     attachment: WitnessAttachment::Variable { name: (pack.shape_name)(&e.text), scope: cur_scope },
                     source: WitnessSource::Builder("inflow".into()),
                     payload,
                     span: Span { start: at, end: at },
                 });
             }
-            f.flow_rebinds.push(((pack.shape_name)(&e.text), cur_scope, at, ix));
+            st.flow.flow_rebinds.push(((pack.shape_name)(&e.text), cur_scope, at, ix));
         }
         Capture::Flow(FlowCap::Unpack) => {
             // The target's own value is what flows into it, and each target
@@ -858,7 +930,7 @@ pub(super) fn finish(st: &mut ExtractState) {
     // them to the place of the symbol that token declares. Their fallback
     // attachment is the member, owned by the class its scope names — the one
     // the declaring symbol is filed under (`defs::handle`).
-    for (mid, Target { name, at, resets, token, ix, declared, documented, space, constant, .. }, scope) in targets {
+    for (mid, Target { name, at, resets, token, ix, declared, documented, space, constant, claimed, .. }, scope) in targets {
         let owner = classes.class_of(*scope).filter(|_| field_scope_span.contains_key(&(name.clone(), *scope)));
         let decl = (owner.is_some() || *constant).then(|| (*scope, token.start, name.clone()));
         let declares = decl.is_some();
@@ -961,7 +1033,7 @@ pub(super) fn finish(st: &mut ExtractState) {
                 }
             }
         }
-        if let Some(target_span) = source_value_span(ad, mid) {
+        if let Some(target_span) = claimed.or_else(|| source_value_span(ad, mid)) {
             // Mint a value-flow edge (cpp init is `Whole`); the witness is its
             // lowering, so type inference sees the same `Variable → Edge(Expr)`
             // it always did — now with the source span kept for provenance.
@@ -1143,6 +1215,16 @@ pub(super) fn finish(st: &mut ExtractState) {
             extraction: crate::model::file_analysis::Extraction::Rebind,
         };
         edges.push((edge, None));
+    }
+    edges.extend(std::mem::take(&mut f.claims).into_iter().map(|edge| (edge, None)));
+    for Claimed { says, of, at } in std::mem::take(&mut f.claimed) {
+        let of = WitnessAttachment::Expr(of);
+        let says = says.value(out, st.pack, at.start);
+        let payload = match crate::model::witnesses::BoundType::declared(says) {
+            Some(says) => WitnessPayload::Composite(Box::new(crate::model::witnesses::Composite::Claimed { says, of })),
+            None => WitnessPayload::Edge(of),
+        };
+        out.witnesses.push(skeleton_witness(WitnessAttachment::Expr(at), "claimed", payload, at));
     }
     // Lower the value-flow edges to type-tier witnesses (the bag is canonical
     // for types; the edges are the provenance tier above it).

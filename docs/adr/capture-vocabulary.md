@@ -123,7 +123,9 @@ types it states, once, under the names (template parameters, aliases) the
 comments around it declare. What a tag or a comment-only type name means is
 data (`queries/php/docblock`). `@doc.param` on a parameter's name token says
 its callable's documentation may type it (`@doc.param.places` for a
-variadic, whose places it types), and `@doc.var` that a member's own may; a
+variadic, whose places it types), and `@doc.var` that a member's own may;
+`@doc.written`, in a match with the comment, is the name token the statement
+under it writes; a
 callable's return is typed by its own. Every documentation comment carries
 `@doc`, whether or not it documents a declaration, and is read where it
 stands: each class it names is a reference there, and each parameter one in

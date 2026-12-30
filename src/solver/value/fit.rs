@@ -73,10 +73,21 @@ pub fn fit<K: Kinds>(value: &Value<K>, bound: &Value<K>, order: &dyn TypeOrder) 
 /// allows is decidedly none of `under`'s. Undef the code allows stays where
 /// the comment leaves it out.
 pub fn refined<K: Kinds>(says: &Value<K>, under: &Value<K>, order: &dyn TypeOrder) -> Value<K> {
-    match fit(says, under, order) {
-        Fit::No => under.clone(),
-        Fit::Yes | Fit::Undecided if under.may_be_undef() => says.clone().or_undef(),
-        Fit::Yes | Fit::Undecided => says.clone(),
+    let read = sharper(says, under, order).clone();
+    match under.may_be_undef() {
+        true => read.or_undef(),
+        false => read,
+    }
+}
+
+/// What a comment `says` a value is, where the code reads it as `held`: the
+/// comment's, unless that says no more than the code does (what the code
+/// reads fits it) or contradicts it.
+pub fn sharper<'v, K: Kinds>(says: &'v Value<K>, held: &'v Value<K>, order: &dyn TypeOrder) -> &'v Value<K> {
+    let no_more = fit(held, says, order) == Fit::Yes;
+    match no_more || fit(says, held, order) == Fit::No {
+        true => held,
+        false => says,
     }
 }
 

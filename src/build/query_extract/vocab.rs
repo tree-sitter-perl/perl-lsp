@@ -1120,6 +1120,9 @@ pub enum Capture {
     /// its own may (`@doc.var`).
     DocParam(Collects),
     DocVar,
+    /// The name token a statement writes, in a match with the comment over
+    /// it (`@doc.written`): the comment types what it is written.
+    DocWritten,
     /// A member namespace the declaration or member site at this token
     /// lives in or may land in, by the pack's own namespace names
     /// (`@space.<name>`, `@space.<name>.<mark>`). Resolved against the
@@ -1288,6 +1291,7 @@ impl Capture {
             ["doc", "param"] => C::DocParam(Collects::One),
             ["doc", "param", "places"] => C::DocParam(Collects::Places),
             ["doc", "var"] => C::DocVar,
+            ["doc", "written"] => C::DocWritten,
             ["anonagg", "member"] => C::AnonAggMember,
             ["link", "from", w] => C::LinkFrom(LinkWalk::parse(w)?),
             ["deref", "leaf", k] => C::DerefLeaf(DefCap::parse(k)?),
@@ -1386,6 +1390,7 @@ impl fmt::Display for Capture {
             C::DocParam(Collects::Places) => f.write_str("doc.param.places"),
             C::DocParam(Collects::Names) => f.write_str("doc.param.names"),
             C::DocVar => f.write_str("doc.var"),
+            C::DocWritten => f.write_str("doc.written"),
             C::Space { id, mark } => write!(f, "space#{}{}", id.0, mark.map(|m| format!(".{m}")).unwrap_or_default()),
             C::AnonAggMember => f.write_str("anonagg.member"),
             C::LinkFrom(w) => write!(f, "link.from.{w}"),

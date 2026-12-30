@@ -21,8 +21,10 @@ pub struct Doc {
     pub returns: Option<WrittenType>,
     /// Each parameter it types, by name.
     pub params: Vec<(String, WrittenType)>,
-    /// What the variable holds, by its name where the comment gives one.
-    pub vars: Vec<(Option<String>, WrittenType)>,
+    /// What each variable it types holds.
+    pub vars: Vec<Claim>,
+    /// What each global the callable reads holds.
+    pub globals: Vec<Claim>,
     /// Every class its types and tags name, each where the comment spells it
     /// (a byte range of the comment), in order.
     pub classes: Vec<Range<usize>>,
@@ -41,6 +43,16 @@ impl Doc {
 
     /// What it says the variable `name`, which it documents, holds.
     pub fn var(&self, name: &str) -> Option<&WrittenType> {
-        self.vars.iter().find(|(n, _)| n.as_deref().is_none_or(|n| n == name)).map(|(_, t)| t)
+        self.vars.iter().find(|c| c.name.as_ref().is_none_or(|(n, _)| n == name)).map(|c| &c.ty)
     }
+}
+
+/// `T $x` in a comment: the variable holds a `T`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Claim {
+    /// The variable, and where the comment names it, where it does.
+    pub name: Option<(String, Range<usize>)>,
+    pub ty: WrittenType,
+    /// The whole of it, in the comment.
+    pub at: Range<usize>,
 }

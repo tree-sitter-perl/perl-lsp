@@ -8,6 +8,7 @@
 tag param param
 tag return return
 tag var var
+tag global global
 tag template template
 tag template-covariant template
 tag template-contravariant template

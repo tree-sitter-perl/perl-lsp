@@ -25,6 +25,14 @@ bounds (a variable's `Variable` / `Place`, a member's declared `Place`).
   `No`); undef the code allows stays where the comment leaves it out. A
   bound documentation has a part in is `Advisory`. A callable's return
   declared twice is `ReturnExpr::Refined`, by the same rule.
+  A comment over a statement (`/** @var Dog $d */`, and `@global` for a
+  `global`) is no bound: it says what the variable holds there, until the
+  next write. So it is a write of `Composite::Claimed { says, of }`, the
+  value `of` read as the comment says: the statement's own write where it
+  stores one, else a write of what the variable held. It reads by the same
+  rule without the undef (`sharper`): a comment that says no more than the
+  code does, or contradicts it, changes nothing, and one over a `?Dog`
+  that says `Dog` is what takes the null away.
 - `evidence: Evidence` is why the bound holds. Today it has one variant,
   `Declared(Enforcement)`, and `Enforcement` is `Advisory` (Python: nothing
   at run time), `Checked` (PHP's declared types, a C++ pointer or
