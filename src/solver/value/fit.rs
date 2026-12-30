@@ -213,9 +213,9 @@ impl<K: Kinds> Fitting<'_, K> {
             // fold never disagree about what is above what: the bound takes
             // the value in when joining it in tells a reader nothing more.
             _ if join(a, b, self.order).for_reader(self.order) == join(b, b, self.order).for_reader(self.order) => Fit::Yes,
-            // TODO(callable-classes): no class sits under `CodeRef`, so
-            // `Closure` (or any class with `__invoke`) decidedly misfits a
-            // `callable` bound.
+            // An object may be called and a callable is an object, of what
+            // class no order says (`TODO(callable-classes)`).
+            _ if matches!(a, Value::CodeRef { .. }) && b.is_object() || a.is_object() && matches!(b, Value::CodeRef { .. }) => Fit::Undecided,
             _ if a.is_object() && b.is_object() && a.facts().iter().filter_map(Value::class_name).any(|c| !self.order.ancestry_closed(c)) => {
                 Fit::Undecided
             }

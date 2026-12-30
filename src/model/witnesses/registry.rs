@@ -6275,7 +6275,7 @@ impl ReducerRegistry {
             return (*self.query_rec(bag, &sub_q, state).filed()).clone();
         };
         let runs = Called::unwrapped(WitnessAttachment::returns_of(package.clone(), crate::model::conventions::wrapper_name(name, *nth)));
-        let original = InferredType::CodeRef { return_edge: Some(WitnessAttachment::beneath(class, name, off + 1)) };
+        let original = InferredType::CodeRef { return_edge: Some(crate::model::file_analysis::Returns::At(WitnessAttachment::beneath(class, name, off + 1))) };
         let passed = q.args().passed_values();
         let object = passed.object().cloned().or_else(|| q.receiver().clone()).unwrap_or(InferredType::Unknown);
         let args = passed.on_any().after(object).after(original);
@@ -6625,6 +6625,10 @@ impl ReducerRegistry {
             super::Seen::Filled { says, body } => {
                 let says = super::reducers::eval_return_expr(says, q)?;
                 Some(self.filled(bag, q, state, says, body))
+            }
+            super::Seen::Run { of } => {
+                let called = super::reducers::eval_return_expr(of, q).filter(|t| !t.is_pending())?;
+                self.call_value(bag, q, state, &called, None, Default::default(), ArgCount::AtLeast(0), super::reducers::Handed::NONE)
             }
         }))
     }
@@ -9760,7 +9764,7 @@ impl ReducerRegistry {
                 },
                 WitnessPayload::FreeValue { table, name, fallback } => {
                     let ask = FreeAsk::Holds(*table);
-                    if let Some(t) = self.free_name(bag, q, state, FreeName { name, fallback: fallback.as_deref(), written_in: None }, &ask, ArgCount::NoCall, super::reducers::Handed { demand: None, forwarded: false }, None, &super::reducers::PassedArgs::default()) {
+                    if let Some(t) = self.free_name(bag, q, state, FreeName { name, fallback: fallback.as_deref(), written_in: None }, &ask, ArgCount::NoCall, super::reducers::Handed::NONE, None, &super::reducers::PassedArgs::default()) {
                         out.push(Witness {
                             attachment: w.attachment.clone(),
                             source: w.source.clone(),
@@ -10045,7 +10049,7 @@ impl ReducerRegistry {
         let demand = match demand {
             Some(super::SiteDemand::Is(d)) => super::reducers::Handed { demand: Some(d), forwarded: false },
             Some(super::SiteDemand::Caller) => super::reducers::Handed { demand: q.keyed().demand, forwarded: true },
-            None => super::reducers::Handed { demand: None, forwarded: false },
+            None => super::reducers::Handed::NONE,
         };
         // A call that cannot come back has no value to look up.
         if self.invoke_ends(bag, q, state, site, callee, receiver, EndsAsk::Ends).is_some_and(|e| !e.completes()) {
@@ -10606,6 +10610,10 @@ impl ReducerRegistry {
     /// What running the one sub `callable` answers.
     #[allow(clippy::too_many_arguments)]
     fn run_callable(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, callable: &InferredType, mut recv: Option<InferredType>, mut args: super::reducers::PassedArgs, mut arity: ArgCount, demand: super::reducers::Handed) -> Option<InferredType> {
+        // Whatever body it has, its type is all anything here can read.
+        if let Some(signature) = callable.signature() {
+            return Some(signature.returns().clone()).filter(|t| t.is_known());
+        }
         let Some(runs) = callable.callable_return_edge() else {
             return self.run_named(bag, q, state, callable, args, arity, demand);
         };
@@ -14039,7 +14047,7 @@ fn held_if(on: Calls, back: super::reducers::PassedArgs, value: Option<InferredT
 
 /// `value` where the calls `under` names are as it says, else `back`.
 fn held_under(under: super::solver::engine::Question, back: super::reducers::PassedArgs, value: Option<InferredType>) -> InferredType {
-    let no_call = super::reducers::Handed { demand: None, forwarded: false };
+    let no_call = super::reducers::Handed::NONE;
     mint_ask(under, None, back, ArgCount::NoCall, no_call, Some(super::solver::engine::outside()), value)
 }
 

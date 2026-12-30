@@ -4,6 +4,7 @@
 use super::doc::vocabulary;
 use crate::build::query_extract::{Choice, DocNames, RelativeClass, Subject, WrittenType};
 use crate::model::witnesses::StatedType;
+use crate::model::file_analysis::CallableForm;
 
 /// A declared type (`int`, `?Foo`, `(A&B)|null`, `static|false`), read whole
 /// or not at all: one it can't read types nothing.
@@ -261,7 +262,11 @@ impl<'s> Spelling<'s, '_> {
         };
         let is_closure = matches!(head, Head::Class(c) if c.trim_start_matches('\\').eq_ignore_ascii_case("closure"));
         if docblock && (is_closure || matches!(head, Head::Callable)) && self.next("(") {
-            self.signature()?;
+            let on = match head {
+                Head::Class(c) => Some(c.to_string()),
+                _ => None,
+            };
+            return self.signature(on);
         }
         match head {
             Head::Is(t) => t,
@@ -349,23 +354,28 @@ impl<'s> Spelling<'s, '_> {
         Some((key.to_string(), optional))
     }
 
-    /// `int $x, string): User`, past it: a callable's calls are not typed by
-    /// its spelling yet (`TODO(callable-values)`).
-    fn signature(&mut self) -> Option<()> {
-        let mut open = 1;
-        let end = self.rest.char_indices().find_map(|(i, c)| {
-            match c {
-                '(' => open += 1,
-                ')' => open -= 1,
-                _ => {}
+    /// `int $x, string=, Dog ...$rest): User`: what a callable takes and
+    /// returns. A part nothing reads is any value.
+    /// It is an object of the class `on`, if the type names one.
+    fn signature(&mut self, on: Option<String>) -> Option<WrittenType> {
+        let mut takes = Vec::new();
+        let mut form = CallableForm { on, open: false };
+        while !self.eat(")") {
+            let takes_one = self.union().unwrap_or_else(unknown);
+            let _ = self.eat("&") | self.eat("=");
+            match self.eat("...") {
+                true => form.open = true,
+                false => takes.push(takes_one),
             }
-            (open == 0).then_some(i + 1)
-        })?;
-        self.rest = &self.rest[end..];
-        if self.next(":") {
-            self.postfixed();
+            if self.eat("$") {
+                self.word();
+            }
+            if !self.eat(",") && !self.rest.trim_start().starts_with(')') {
+                return None;
+            }
         }
-        Some(())
+        let returns = self.eat(":").then(|| self.postfixed()).flatten();
+        Some(WrittenType::callable(takes, form, returns.unwrap_or_else(unknown)))
     }
 }
 

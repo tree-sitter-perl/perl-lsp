@@ -29,6 +29,7 @@ pub enum ReturnExpr {
     Read(ValueRead, Box<ReturnExpr>),       // a value's element, key, itself without null, or the class it names
     Picked { picks, otherwise },            // a callable's own type parameter
     When { of, is, then, otherwise },       // `($x is T ? A : B)`
+    Run(Box<ReturnExpr>),                   // what calling the callable a value is gives
 }
 
 pub enum ArgGuard { Empty, Exact(u32), AtLeast(N), AtMost(N), Any }
@@ -57,7 +58,7 @@ would silently surface as a type the analyzer can't name.
 `@template T`, `@param class-string<T> $id`, `@return T` is no type of its
 own: each place a `@param` names `T` is a path from an argument to it
 (`Read(Object, Given)` for `class-string<T>`, `Read(Element, Given)` for
-`T[]`), and `Picked` joins what the paths give. A result that says nothing, or
+`T[]`, `Run(Given)` for `callable(): T`), and `Picked` joins what the paths give. A result that says nothing, or
 that steps outside the parameter's bound, leaves the bound, and with no bound
 any value: never what the body gives, which the comment is there to replace.
 

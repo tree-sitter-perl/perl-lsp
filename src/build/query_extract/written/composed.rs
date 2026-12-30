@@ -3,6 +3,7 @@
 use super::super::vocab::{class_by_site, RelativeClass};
 use super::{WrittenAt, WrittenType};
 use crate::model::file_analysis::{ListForm, TypeOrder};
+use crate::model::file_analysis::CallableForm;
 use crate::model::witnesses::{ArgTest, ParametricOp, ReturnExpr, StatedReturn, StatedType, ValueRead};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -29,6 +30,9 @@ pub enum Composed {
     /// (`class-string<T>`).
     ClassName(Option<Box<WrittenType>>),
     Choice(Box<Choice>),
+    /// A callable that takes all but the last of these and returns that
+    /// (`Closure(int): T`). A part nothing reads is any value.
+    Callable { parts: Vec<WrittenType>, form: CallableForm },
 }
 
 /// The keys a comment lists of an array it says no more of.
@@ -103,6 +107,11 @@ impl WrittenType {
 
     pub fn class_name(of: Option<WrittenType>) -> WrittenType {
         WrittenType::Composed(Composed::ClassName(of.map(Box::new)))
+    }
+
+    pub fn callable(mut takes: Vec<WrittenType>, form: CallableForm, returns: WrittenType) -> WrittenType {
+        takes.push(returns);
+        WrittenType::Composed(Composed::Callable { parts: takes, form })
     }
 
     pub fn choice(choice: Choice) -> WrittenType {
@@ -184,6 +193,11 @@ impl WrittenType {
                     arg.picks(name, ReturnExpr::Operator(ParametricOp::ParamOf { index: index as u32, of }), resolve, out);
                 }
             }
+            Composed::Callable { parts, .. } => {
+                if let Some(returns) = parts.last() {
+                    returns.picks(name, ReturnExpr::Run(Box::new(from)), resolve, out);
+                }
+            }
             Composed::Parameter(..) | Composed::ClassName(None) => {}
             Composed::Relative(_) | Composed::Tuple(_) | Composed::Shape { .. } | Composed::Choice(_) => {}
         }
@@ -211,7 +225,7 @@ impl Composed {
     pub(super) fn is_relative(&self) -> bool {
         match self {
             Composed::Relative(_) => true,
-            Composed::AnyOf(parts) | Composed::AllOf(parts) | Composed::Tuple(parts) | Composed::Generic(_, parts) => {
+            Composed::AnyOf(parts) | Composed::AllOf(parts) | Composed::Tuple(parts) | Composed::Generic(_, parts) | Composed::Callable { parts, .. } => {
                 parts.iter().any(WrittenType::is_relative)
             }
             Composed::List(of) => of.is_relative(),
@@ -266,6 +280,18 @@ impl Composed {
                 &|mut v| StatedType::map_of(v.remove(0), v.remove(0), ListForm::Ref),
                 &|mut v| ReturnExpr::Operator(ParametricOp::MapOf(Box::new((v.remove(0), v.remove(0))))),
             ),
+            Composed::Callable { parts, form } => {
+                let on = form.on.and_then(|c| site.resolve(StatedType::class(&c)).bare_class().map(str::to_string));
+                let form = CallableForm { on, ..form };
+                over(
+                    parts.into_iter().map(read).collect(),
+                    &|mut takes| {
+                        let returns = takes.pop().unwrap_or_else(StatedType::unknown);
+                        StatedType::callable_type(takes, form.clone(), returns)
+                    },
+                    &|parts| ReturnExpr::Operator(ParametricOp::CallableOf { parts, form: form.clone() }),
+                )
+            }
             Composed::Tuple(of) => StatedReturn::Type(StatedType::tuple_of(of.into_iter().map(part).collect(), ListForm::Ref)),
             Composed::Shape { keys, open } => {
                 let keys = keys

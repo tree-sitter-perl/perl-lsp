@@ -252,6 +252,25 @@ left out.
 - `Ref::arg_count` stays the navigation lanes' arity source and counts every
   argument, spreads included.
 
+## A callable known by its type alone
+
+`@param Closure(int): Dog $make` names a callable with no body to read.
+`CodeRef::return_edge` says where a callable's return is read: `Returns::At` its
+body, or `Returns::Stated` a `Signature`, which lists what the type says it
+takes and returns. A call of the second gives the stated return.
+
+A type that names a class (`Closure(int): Dog`) is an object of it
+(`CallableForm::on`), so a member access looks there; `callable(int): Dog` may be
+a function's name in a string and is of no class. Beside a native `Closure` or
+`callable` the comment is the more exact of the two and stands
+(`docs/adr/declared-bounds.md`).
+
+Left open:
+
+- A closure written as a value (`fn() => 1`) is of no class, so `->bindTo()` on
+  one finds nothing (`TODO(callable-classes)`).
+- C++'s `std::function<Dog(int)>` is read as a class with type arguments.
+
 ## A method something else runs in the place of
 
 `around make => sub { my ($orig, $self) = @_; … }` makes a call of `make` run

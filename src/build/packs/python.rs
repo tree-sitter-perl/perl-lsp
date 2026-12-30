@@ -7,6 +7,7 @@ use crate::model::file_analysis::{
 };
 use crate::build::walk_markers::MarkedDirs;
 use crate::model::witnesses::StatedType;
+use crate::model::file_analysis::CallableForm;
 use std::path::Path;
 
 /// Python's subsumption rules: `bool <: int`.
@@ -110,6 +111,7 @@ fn annotation_type(text: &str) -> Option<StatedType> {
         // `None` is the null value's type: an arm of a union, no type alone.
         "None" => None,
         "list" => Some(StatedType::any_list()),
+        "Callable" | "typing.Callable" => Some(StatedType::callable(None)),
         "dict" => Some(StatedType::any_map()),
         // A subscript or string annotation is no class spelling.
         t if t.chars().next().is_some_and(|c| c.is_uppercase())
@@ -144,6 +146,16 @@ fn container_annotation(t: &str) -> Option<StatedType> {
             [one, "..."] => StatedType::list_of(elem(one), form),
             slots => StatedType::tuple_of(slots.iter().map(|a| elem(a)).collect(), form),
         });
+    }
+    // `Callable[[int], str]`; one of any parameters writes `...` for them.
+    if let Some(inner) = subscript(t, "Callable") {
+        let parts = split_top_level(inner, ',');
+        let [takes, returns] = parts[..] else { return Some(StatedType::callable(None)) };
+        let listed = takes.strip_prefix('[').and_then(|t| t.strip_suffix(']'));
+        let each = listed.map(|t| split_top_level(t, ',')).unwrap_or_default();
+        let takes = each.into_iter().filter(|a| !a.is_empty()).map(elem).collect();
+        let returns = if returns == "None" { StatedType::null() } else { elem(returns) };
+        return Some(StatedType::callable_type(takes, CallableForm { on: None, open: listed.is_none() }, returns));
     }
     // A qualifier on a binding's type is the type (`Final[int]`,
     // `Annotated[int, ...]`); a type that names a value or a class object

@@ -1044,11 +1044,11 @@ impl ReturnExpr {
             ReturnExpr::Of(_) | ReturnExpr::Passed { .. } => Vec::new(),
             ReturnExpr::Operator(op) => match op {
                 ParametricOp::ParamOf { of, .. } | ParametricOp::ListOf(of) => vec![of],
-                ParametricOp::InstanceOf { args, .. } => args.iter().collect(),
+                ParametricOp::InstanceOf { args, .. } | ParametricOp::CallableOf { parts: args, .. } => args.iter().collect(),
                 ParametricOp::MapOf(of) => vec![&of.0, &of.1],
             },
             ReturnExpr::UnionOnArgs { branches } => branches.iter().map(|(_, r)| r).collect(),
-            ReturnExpr::New(of) | ReturnExpr::Called(of) | ReturnExpr::StoredDefault(of) | ReturnExpr::Constrained(of) | ReturnExpr::Read(_, of) | ReturnExpr::As { of, .. } => vec![of],
+            ReturnExpr::New(of) | ReturnExpr::Called(of) | ReturnExpr::StoredDefault(of) | ReturnExpr::Constrained(of) | ReturnExpr::Read(_, of) | ReturnExpr::As { of, .. } | ReturnExpr::Run(of) => vec![of],
             ReturnExpr::AnyOf(arms) | ReturnExpr::AllOf(arms) => arms.iter().collect(),
             ReturnExpr::Refined { says, under } | ReturnExpr::Filled { says, body: under } => vec![says, under],
             ReturnExpr::Given { default, .. } => default.as_deref().into_iter().collect(),
@@ -1073,7 +1073,7 @@ impl ReturnExpr {
             ReturnExpr::Concrete(t) | ReturnExpr::ReceiverOr(t) => t.handed_on_mut().for_each_attachment_mut(f),
             ReturnExpr::Operator(op) => match op {
                 ParametricOp::ParamOf { of, .. } | ParametricOp::ListOf(of) => of.for_each_attachment_mut(f),
-                ParametricOp::InstanceOf { args, .. } => args.iter_mut().for_each(|r| r.for_each_attachment_mut(f)),
+                ParametricOp::InstanceOf { args, .. } | ParametricOp::CallableOf { parts: args, .. } => args.iter_mut().for_each(|r| r.for_each_attachment_mut(f)),
                 ParametricOp::MapOf(of) => {
                     of.0.for_each_attachment_mut(f);
                     of.1.for_each_attachment_mut(f);
@@ -1083,7 +1083,7 @@ impl ReturnExpr {
                 branches.iter_mut().for_each(|(_, r)| r.for_each_attachment_mut(f))
             }
             ReturnExpr::Of(a) => f(a),
-            ReturnExpr::New(of) | ReturnExpr::Called(of) | ReturnExpr::StoredDefault(of) | ReturnExpr::Constrained(of) | ReturnExpr::Read(_, of) | ReturnExpr::As { of, .. } => {
+            ReturnExpr::New(of) | ReturnExpr::Called(of) | ReturnExpr::StoredDefault(of) | ReturnExpr::Constrained(of) | ReturnExpr::Read(_, of) | ReturnExpr::As { of, .. } | ReturnExpr::Run(of) => {
                 of.for_each_attachment_mut(f)
             }
             ReturnExpr::AnyOf(arms) | ReturnExpr::AllOf(arms) => arms.iter_mut().for_each(|a| a.for_each_attachment_mut(f)),
@@ -2891,6 +2891,9 @@ pub enum ReturnExpr {
     /// body is read only where something is left out. The registry resolves
     /// it before a reducer sees it.
     Filled { says: Box<ReturnExpr>, body: Box<ReturnExpr> },
+    /// What calling the callable the value is gives, whatever it is passed.
+    /// The registry resolves it before a reducer sees it.
+    Run(Box<ReturnExpr>),
 }
 
 /// What [`ReturnExpr::Read`] reads off a value.
@@ -2927,6 +2930,8 @@ pub enum Seen<'r> {
     As { class: &'r str, of: &'r ReturnExpr },
     /// [`ReturnExpr::Filled`].
     Filled { says: &'r ReturnExpr, body: &'r ReturnExpr },
+    /// [`ReturnExpr::Run`].
+    Run { of: &'r ReturnExpr },
 }
 
 /// How a `ReturnExpr` leaf is asked for (`ReturnExpr::map_of`).
@@ -2978,6 +2983,7 @@ impl ReturnExpr {
         match &read {
             ReturnExpr::As { class, of } => f(Seen::As { class, of }),
             ReturnExpr::Filled { says, body } => f(Seen::Filled { says, body }),
+            ReturnExpr::Run(of) => f(Seen::Run { of }),
             _ => None,
         }
         .map_or(read.clone(), |t| ReturnExpr::Concrete(BagType::of(t)))
@@ -2985,7 +2991,7 @@ impl ReturnExpr {
 
     /// Whether [`ReturnExpr::map_seen`] has anything to resolve.
     pub fn sees_as(&self) -> bool {
-        matches!(self, ReturnExpr::As { .. } | ReturnExpr::Filled { .. }) || self.parts().into_iter().any(ReturnExpr::sees_as)
+        matches!(self, ReturnExpr::As { .. } | ReturnExpr::Filled { .. } | ReturnExpr::Run(_)) || self.parts().into_iter().any(ReturnExpr::sees_as)
     }
 
     /// The expression with each of its [`parts`](ReturnExpr::parts) as `f`
@@ -3013,6 +3019,9 @@ impl ReturnExpr {
                 },
                 ParametricOp::ListOf(of) => ParametricOp::ListOf(Box::new(f(of))),
                 ParametricOp::MapOf(of) => ParametricOp::MapOf(Box::new((f(&of.0), f(&of.1)))),
+                ParametricOp::CallableOf { parts, form } => {
+                    ParametricOp::CallableOf { parts: parts.iter().map(|p| f(p)).collect(), form: form.clone() }
+                }
             }),
             ReturnExpr::Given { takes, default } => {
                 ReturnExpr::Given { takes: takes.clone(), default: default.as_ref().map(|d| Box::new(f(d))) }
@@ -3036,6 +3045,7 @@ impl ReturnExpr {
             | ReturnExpr::Passed { .. } => self.clone(),
             ReturnExpr::Called(of) => ReturnExpr::Called(Box::new(f(of))),
             ReturnExpr::As { class, of } => ReturnExpr::As { class: class.clone(), of: Box::new(f(of)) },
+            ReturnExpr::Run(of) => ReturnExpr::Run(Box::new(f(of))),
         }
     }
 
@@ -3055,7 +3065,7 @@ impl ReturnExpr {
     /// True when the expression reads another attachment the registry must
     /// resolve first.
     pub fn reads_attachments(&self) -> bool {
-        matches!(self, ReturnExpr::Of(_) | ReturnExpr::Called(_) | ReturnExpr::As { .. } | ReturnExpr::Filled { .. }) || self.parts().into_iter().any(ReturnExpr::reads_attachments)
+        matches!(self, ReturnExpr::Of(_) | ReturnExpr::Called(_) | ReturnExpr::As { .. } | ReturnExpr::Filled { .. } | ReturnExpr::Run(_)) || self.parts().into_iter().any(ReturnExpr::reads_attachments)
     }
 }
 
@@ -3080,6 +3090,8 @@ pub enum ParametricOp {
     ListOf(Box<ReturnExpr>),
     /// A map of these keys to these values.
     MapOf(Box<(ReturnExpr, ReturnExpr)>),
+    /// A callable that takes all but the last of these and returns that.
+    CallableOf { parts: Vec<ReturnExpr>, form: crate::model::file_analysis::CallableForm },
 }
 
 /// How many values the call behind a question passes. A call that passes a

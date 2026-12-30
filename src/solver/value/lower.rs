@@ -3,7 +3,7 @@
 //! equation term over the system's unknowns. The inverse of `readback`,
 //! with no text in between.
 
-use super::{Held, Kinds, ParametricType, Value};
+use super::{Held, Kinds, ParametricType, Returns, Value};
 use crate::solver::graph::{Guard, Keys, Name, On, PStep, Slot, Step, Store, N};
 use crate::solver::keyed::Node;
 use crate::solver::shared::{NodeMark, Shared};
@@ -467,6 +467,7 @@ impl<'a, K: Kinds> Keyer<'a, K> {
             I::Union(arms) => arms.iter().try_for_each(|a| self.check_holds(a)),
             I::AllOf(facts) => facts.iter().try_for_each(|a| self.check_holds(a)),
             I::Parametric(ParametricType::Instance { args, .. }) => args.iter().try_for_each(|a| self.check_holds(a)),
+            I::CodeRef { return_edge: Some(Returns::Stated(sig)) } => sig.parts.iter().try_for_each(|a| self.check_holds(a)),
             I::Optional(x) | I::Open(x) | I::Hopefully(x) | I::TypeConstraintOf(Some(x)) => self.check_holds(x),
             I::Branded { base, .. } => self.check_holds(base),
             I::Object { inside, .. } => self.check_holds(inside.term()),

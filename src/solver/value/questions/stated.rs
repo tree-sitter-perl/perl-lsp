@@ -1,7 +1,7 @@
 //! The type a source site states: a declared spelling, a literal, a class
 //! named by where it is written.
 
-use super::super::{join::join_all, Kinds, ListForm, ObjectOf, ParametricType, RefTagFn, Value};
+use super::super::{join::join_all, CallableForm, Kinds, ListForm, ObjectOf, ParametricType, RefTagFn, Returns, Value};
 use crate::solver::order::{Subsumption, TypeOrder};
 
 /// A value as a source site states it, the one thing a pack or an extractor
@@ -58,7 +58,12 @@ impl<K: Kinds> Stated<K> {
     /// A callable, its body where one is written (`returns`: where what it
     /// returns is read).
     pub fn callable(returns: Option<K::Attachment>) -> Self {
-        Stated(Value::CodeRef { return_edge: returns })
+        Stated(Value::CodeRef { return_edge: returns.map(Returns::At) })
+    }
+
+    /// A callable of the type that takes these and returns this.
+    pub fn callable_type(takes: Vec<Self>, form: CallableForm, returns: Self) -> Self {
+        Stated(Value::callable_type(takes.into_iter().chain([returns]).map(|t| t.0).collect(), form))
     }
 
     pub fn regexp() -> Self {

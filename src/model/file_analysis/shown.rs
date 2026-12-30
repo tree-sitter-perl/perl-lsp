@@ -493,6 +493,9 @@ impl<'v> TypeRender<'v> {
                 }
             }
             InferredType::Parametric(ParametricType::Instance { args, .. }) => args.iter().for_each(|t| self.count(t)),
+            InferredType::CodeRef { return_edge: Some(Returns::Stated(sig)) } => {
+                sig.takes().iter().chain([sig.returns()]).for_each(|t| self.count(t))
+            }
             InferredType::Union(arms) => arms.iter().for_each(|t| self.count(t)),
             InferredType::AllOf(facts) => facts.iter().for_each(|t| self.count(t)),
             InferredType::TypeConstraintOf(Some(t))
@@ -711,7 +714,17 @@ impl<'v> TypeRender<'v> {
                 })
             }
             InferredType::ArrayRef => self.tag_label("ArrayRef"),
-            InferredType::CodeRef { .. } => self.tag_label("CodeRef"),
+            InferredType::CodeRef { return_edge: Some(Returns::Stated(sig)) } => {
+                let more = sig.form().open.then(|| TypeLabel::text("…"));
+                let takes: Vec<TypeLabel> = sig.takes().iter().map(|t| self.fmt(t)).chain(more).collect();
+                let named = sig.form().on.as_deref().map_or_else(|| self.tag_label("CodeRef"), TypeLabel::class);
+                let of = named.then(TypeLabel::wrapped("(", takes, ", ", ")"));
+                match sig.returns().is_known() {
+                    true => of.then_str(": ").then(self.fmt(sig.returns())),
+                    false => of,
+                }
+            }
+            InferredType::CodeRef { return_edge: None | Some(Returns::At(_)) } => self.tag_label("CodeRef"),
             InferredType::Regexp => self.tag_label("Regexp"),
             InferredType::Numeric => self.tag_label("Numeric"),
             InferredType::Text(text) => TypeLabel::text(format!("'{text}'")),

@@ -3472,6 +3472,18 @@ fn a_body_fills_in_what_its_declared_return_leaves_out() {
     assert_eq!(returned("def f() -> Dog:\n    return Puppy()\n"), "Dog");
 }
 
+#[test]
+fn a_callable_annotation_says_what_its_call_gives() {
+    let returned = |annotation: &str| {
+        let fa = py_in(&format!("class Cat: pass\ndef f(g: {annotation}):\n    return g(1)\n"), None);
+        fa.sub_return_type_at_arity("f", Some(1)).map(|t| fa.render_type(&t)).unwrap_or_default()
+    };
+    assert_eq!(returned("Callable[[int, str], Cat]"), "Cat");
+    assert_eq!(returned("Callable[..., Cat]"), "Cat");
+    assert_eq!(returned("typing.Callable[[], Cat | None]"), "Cat|None");
+    assert_eq!(returned("Callable"), "");
+}
+
 /// Calling an object runs its class's `__call__`; calling a class makes one.
 #[cfg(feature = "python")]
 #[test]

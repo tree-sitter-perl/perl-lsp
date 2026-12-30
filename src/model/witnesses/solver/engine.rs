@@ -4057,7 +4057,7 @@ mod tests {
     fn a_frame_too_large_for_its_reader_is_solved_where_it_closes() {
         use crate::model::file_analysis::{ListForm, Seq};
         let ask = |n: u32| {
-            let handed = crate::model::witnesses::reducers::Handed { demand: None, forwarded: false };
+            let handed = crate::model::witnesses::reducers::Handed::NONE;
             let ask = AskCall { question: Question::HoldsIf(vec![n].into()), args: Default::default(), arity: crate::model::witnesses::ArgCount::NoCall, demand: handed, on_receiver: false, answer: None, otherwise: None };
             mint_aux(InferredType::String, AuxOp::Ask(Box::new(ask)))
         };
@@ -4161,7 +4161,7 @@ mod tests {
             callee: crate::model::witnesses::Callee::Method { name: "m".into(), lookup: crate::model::witnesses::Lookup::Receiver, constructs: false },
             passes: crate::model::witnesses::ArgCount::Exactly(args.len() as u32),
             args: crate::model::witnesses::reducers::PassedArgs::new(args),
-            demand: crate::model::witnesses::reducers::Handed { demand: None, forwarded: false },
+            demand: crate::model::witnesses::reducers::Handed::NONE,
             home: SendHome::Index,
             cases,
         }))

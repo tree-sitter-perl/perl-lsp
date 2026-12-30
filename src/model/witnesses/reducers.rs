@@ -569,6 +569,10 @@ pub struct Handed {
     pub forwarded: bool,
 }
 
+impl Handed {
+    pub const NONE: Handed = Handed { demand: None, forwarded: false };
+}
+
 /// A call's argument types, shared: a memo key holding them costs a
 /// refcount, and they key by value (`Hash`/`Eq` on `InferredType`), never by
 /// a rendering. The places that may give a list are few and rare, so they
@@ -2495,7 +2499,7 @@ fn projects_free_value(re: &ReturnExpr, q: &ReducerQuery) -> bool {
         matches!(eval_return_expr(inner, q), Some(InferredType::Pending { pass }) if super::solver::engine::is_free(pass))
     };
     let projects = match re {
-        ReturnExpr::Operator(ParametricOp::ParamOf { of, .. }) | ReturnExpr::New(of) | ReturnExpr::Read(_, of) | ReturnExpr::As { of, .. } | ReturnExpr::When { of, .. } => free(of),
+        ReturnExpr::Operator(ParametricOp::ParamOf { of, .. }) | ReturnExpr::New(of) | ReturnExpr::Read(_, of) | ReturnExpr::As { of, .. } | ReturnExpr::Run(of) | ReturnExpr::When { of, .. } => free(of),
         ReturnExpr::AnyOf(_) | ReturnExpr::AllOf(_) | ReturnExpr::Refined { .. } | ReturnExpr::Filled { .. } | ReturnExpr::Picked { .. } => re.parts().into_iter().any(free),
         _ => false,
     };
@@ -2530,6 +2534,8 @@ pub(super) fn eval_return_expr(re: &ReturnExpr, q: &ReducerQuery) -> Option<Infe
         ReturnExpr::Filled { says, .. } => eval_return_expr(says, q),
         // Resolved by the registry; one left here is of no such class.
         ReturnExpr::As { .. } => None,
+        // Resolved by the registry; one left here runs nothing it can read.
+        ReturnExpr::Run(_) => None,
         ReturnExpr::ReceiverOr(fallback) => Some(q.receiver().clone().unwrap_or_else(|| fallback.handed_on().clone())),
         // A class's name stands for the class: `bless {}, ref $x` is `$x`'s
         // class. A string that spells no class known here names no value.
@@ -2628,6 +2634,9 @@ pub(super) fn eval_return_expr(re: &ReturnExpr, q: &ReducerQuery) -> Option<Infe
             ParametricOp::ListOf(of) => Some(InferredType::list_of(eval_return_expr(of, q)?, ListForm::Ref)),
             ParametricOp::MapOf(of) => {
                 Some(InferredType::map_of(eval_return_expr(&of.0, q)?, eval_return_expr(&of.1, q)?, ListForm::Ref))
+            }
+            ParametricOp::CallableOf { parts, form } => {
+                Some(InferredType::callable_type(parts.iter().map(|p| or_any(p, q)).collect(), form.clone()))
             }
         },
         ReturnExpr::UnionOnArgs { branches } => {

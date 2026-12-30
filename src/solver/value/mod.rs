@@ -332,7 +332,7 @@ pub enum Value<K: Kinds> {
     /// `None` for opaque sources (params typed `CodeRef`, deref-
     /// shape narrowing, `Rep::Code` observations) where no body or
     /// named target is reachable from the syntax alone.
-    CodeRef { return_edge: Option<K::Attachment> },
+    CodeRef { return_edge: Option<Returns<K>> },
     /// `$x = qr/.../` — compiled regular expression.
     Regexp,
     /// Used in numeric context (`+`, `-`, `==`, etc.).
@@ -629,6 +629,47 @@ impl<K: Kinds> std::ops::Deref for UnionArms<K> {
     type Target = [Value<K>];
     fn deref(&self) -> &Self::Target {
         &self.0
+    }
+}
+
+/// Where what a callable returns is read.
+#[derive(Debug, Clone, PartialEq, Hash, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Returns<K: Kinds> {
+    /// Its body.
+    At(K::Attachment),
+    /// The type that names it (`Closure(int): Foo`), with no body behind it.
+    Stated(Signature<K>),
+}
+
+/// What the type of a callable says beside its parts.
+#[derive(Debug, Clone, Default, PartialEq, Hash, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct CallableForm {
+    /// The class it is an object of, where the type names one (php's
+    /// `Closure(int): Foo`, not `callable(int): Foo`).
+    pub on: Option<String>,
+    /// Whether it may take more than the type lists.
+    pub open: bool,
+}
+
+/// What a callable takes, in order, and then what it returns, a part nothing
+/// says `Unknown`.
+#[derive(Debug, Clone, PartialEq, Hash, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Signature<K: Kinds> {
+    pub(super) parts: Vec<Value<K>>,
+    pub(super) form: CallableForm,
+}
+
+impl<K: Kinds> Signature<K> {
+    pub fn takes(&self) -> &[Value<K>] {
+        self.parts.split_last().map_or(&[], |(_, takes)| takes)
+    }
+
+    pub fn form(&self) -> &CallableForm {
+        &self.form
+    }
+
+    pub fn returns(&self) -> &Value<K> {
+        self.parts.last().unwrap_or(&Value::Unknown)
     }
 }
 

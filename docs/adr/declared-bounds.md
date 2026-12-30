@@ -364,6 +364,7 @@ its parameters with the same binding site
   around it, each read by the rule above, exactly as an undeclared local
   joins.
 - **A class under `callable`.** The lattice places no class under
-  `CodeRef`, so in `function f(callable $c) { if ($c instanceof Closure) … }`
-  the guard decidedly misfits and reads as `Closure | callable`; `Closure`'s
-  members still dispatch. `TODO(callable-classes)` at `fit`.
+  `CodeRef`, so whether an object fits a `callable` is undecided: in
+  `function f(callable $c) { if ($c instanceof Closure) … }` the guard reads
+  as `Closure`, and passing an object no code can call is not reported.
+  `TODO(callable-classes)` at `fit`.

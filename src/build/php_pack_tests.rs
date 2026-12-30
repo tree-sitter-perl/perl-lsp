@@ -5151,7 +5151,7 @@ class Query {
     assert_eq!(returned("kind"), None);
     assert_eq!(returned("broken"), None);
     assert_eq!(returned("name").as_deref(), Some("string"));
-    assert_eq!(returned("make").as_deref(), Some("Closure"));
+    assert_eq!(returned("make").as_deref(), Some("Closure(int|float, string): Model"));
 }
 
 /// `self` stands in an intersection as in a union, spaces and case are
@@ -8715,6 +8715,54 @@ $it = ['type' => 'post'];
         "'Dog'", "Dog", "Cat", "'Dog'", "string", "string", "'a $c'", "'App\\Dog'", "'it's $5'", "string", "string", "array{type: 'post'}",
     ];
     assert_eq!(Workspace::new(&[("/w/Text.php", SRC)]).held("Text.php"), want);
+}
+
+/// A type that names a callable says what calling it gives, and what a type
+/// parameter in it is: read off the callable the call passes.
+#[test]
+fn a_written_callable_type_says_what_its_call_gives() {
+    const LIB: &str = r#"<?php
+namespace App;
+class Cat {}
+class Dog { function bark(): Cat { return new Cat; } }
+class Cache {
+  /**
+   * @template TValue
+   * @param string $key
+   * @param \Closure(): TValue|callable(): TValue $make
+   * @return TValue
+   */
+  function remember($key, $make) { return cached($key); }
+  /** @return callable(int, mixed...): ?Dog */
+  function maker() { return load(); }
+}
+"#;
+    const USE: &str = r#"<?php
+namespace App;
+class Reads {
+  /** @param \Closure(int $n, string=): Dog $make */
+  function dog(\Closure $make) { return $make(1); }
+  /** @param callable(Dog): static $next */
+  function next(callable $next) { return $next(new Dog); }
+  /** @param callable $any */
+  function any($any) { return $any(); }
+}
+$r = new Reads;
+$c = new Cache;
+$it = $r->dog(load());
+$it = $r->next(load());
+$it = $r->any(load());
+$it = $c->maker();
+$it = $c->maker()(1);
+$it = $c->remember('k', [new Dog, 'bark']);
+$it = $c->remember('k', load());
+"#;
+    let ws = Workspace::new(&[("/w/Lib.php", LIB), ("/w/Use.php", USE)]);
+    let (dog, cat) = ("App\\Dog", "App\\Cat");
+    assert_eq!(
+        ws.held("Use.php"),
+        [dog, "App\\Reads", "unknown", "callable(int|float, …): App\\Dog|null", "App\\Dog|null", cat, "unknown"]
+    );
 }
 
 /// A string names the function or the static method it is called as, a list
