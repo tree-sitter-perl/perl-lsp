@@ -268,6 +268,11 @@ impl<T> Local<T> {
         Local { file, name }
     }
 
+    /// The source of the file that wrote it.
+    pub fn file(&self) -> SourceMark {
+        self.file
+    }
+
     pub(super) fn within(self, file: SourceMark) -> Option<T> {
         (self.file == file).then_some(self.name)
     }

@@ -497,6 +497,16 @@ impl Declarers {
     }
 }
 
+/// The file that wrote a value (`CrossFileLookup::file_of_source`).
+pub enum Wrote<'a> {
+    /// One the question is being read through: the asker, or a file the
+    /// chase went through. An open document is only ever this, since the
+    /// index holds its saved text.
+    OnTheWay(&'a FileAnalysis),
+    /// One the index holds, its bag maybe not in memory.
+    Held(std::sync::Arc<CachedModule>),
+}
+
 /// What the index answers a cross-file read. No method has a default: an
 /// implementor spells each one or names it in `lookup_defaults!`, and a
 /// "default" in the docs below is that macro's answer.
@@ -811,6 +821,9 @@ pub trait CrossFileLookup {
         &self,
         _path: &crate::util::canonical_path::CanonicalPath,
     ) -> Option<std::sync::Arc<CachedModule>>;
+    /// The file whose text is `source`: whoever wrote a value that names a
+    /// part of its file (`witnesses::Local`).
+    fn file_of_source(&self, source: crate::model::witnesses::SourceMark) -> Option<Wrote<'_>>;
     /// Parent classes of `module_name` — the UNION over every file
     /// declaring the package (any file may push `@ISA` / `use parent`; the
     /// name-slot winner alone hides a losing file's edges). Winner-file
@@ -1225,6 +1238,11 @@ macro_rules! lookup_defaults {
             &self,
             _path: &$crate::util::canonical_path::CanonicalPath,
         ) -> Option<std::sync::Arc<$crate::model::file_analysis::CachedModule>> {
+            None
+        }
+    };
+    (@one file_of_source) => {
+        fn file_of_source(&self, _source: $crate::model::witnesses::SourceMark) -> Option<$crate::model::file_analysis::Wrote<'_>> {
             None
         }
     };
@@ -2221,6 +2239,9 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
         path: &crate::util::canonical_path::CanonicalPath,
     ) -> Option<std::sync::Arc<CachedModule>> {
         self.inner.cached_by_path(path)
+    }
+    fn file_of_source(&self, source: crate::model::witnesses::SourceMark) -> Option<Wrote<'_>> {
+        self.inner.file_of_source(source)
     }
     // `above_cached` deliberately NOT delegated: the provided default
     // unions over THIS decorator's `visible_def_candidates`, so the scope

@@ -3484,6 +3484,19 @@ fn a_callable_annotation_says_what_its_call_gives() {
     assert_eq!(returned("Callable"), "");
 }
 
+/// A lambda passed to another file's function is run in the file it is in.
+#[cfg(feature = "python")]
+#[test]
+fn a_lambda_passed_to_another_file_is_run() {
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    idx.insert_workspace_for_test("/w/lib.py".into(), py_in("class Lib:\n    def apply(self, f, v):\n        return f(v)\n", Some(&module(&["lib"], false))));
+    let src = "from lib import Lib\nclass Cat: pass\ndef made():\n    return Lib().apply(lambda v: Cat(), 1)\ndef passed():\n    return Lib().apply(lambda v: v, Cat())\n";
+    let fa = py_in(src, Some(&module(&["use"], false)));
+    let scope = crate::index::resolve::origin_scope(&idx, &fa, None);
+    let returned = |name: &str| fa.sub_return_type_at_arity_ctx(name, crate::model::witnesses::ArgCount::Exactly(0), Some(&scope)).map(|t| fa.render_type(&t));
+    assert_eq!(["made", "passed"].map(returned), [Some("use.Cat".to_string()), Some("use.Cat".to_string())]);
+}
+
 /// Calling an object runs its class's `__call__`; calling a class makes one.
 #[cfg(feature = "python")]
 #[test]

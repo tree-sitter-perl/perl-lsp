@@ -660,6 +660,10 @@ impl CrossFileLookup for ModuleIndex {
         self.core.all_files.get(path).map(|cm| cm.value().clone())
     }
 
+    fn file_of_source(&self, source: crate::model::witnesses::SourceMark) -> Option<crate::model::file_analysis::Wrote<'_>> {
+        self.core.all_files.of_source(source).map(crate::model::file_analysis::Wrote::Held)
+    }
+
     fn enriched_present(&self, cached: &Arc<CachedModule>) -> Arc<FileAnalysis> {
         if !self.core.long_lived.load(std::sync::atomic::Ordering::Relaxed) {
             return self.bag_present(cached);

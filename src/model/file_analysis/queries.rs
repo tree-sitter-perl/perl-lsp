@@ -458,7 +458,7 @@ impl FileAnalysis {
             symbols: self.symbols(),
             pack: &self.pack,
             imports: &self.imports,
-            index,
+            index: index.within(self),
             package_parents: &self.packages,
             rails: &self.plugin.rails,
             containers: &self.containers,

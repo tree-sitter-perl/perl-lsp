@@ -176,7 +176,7 @@ impl FileAnalysis {
     /// dominated by `bag_present` (measured: ~400 witnesses moved per return-type
     /// query answered).
     pub(super) fn evict_witness_bag(&mut self) {
-        self.witnesses = crate::model::witnesses::WitnessBag::default();
+        self.witnesses.take_facts();
         self.bag_evicted = true;
         self.settle_bag(false);
     }

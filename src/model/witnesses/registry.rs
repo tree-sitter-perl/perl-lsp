@@ -10058,11 +10058,17 @@ impl ReducerRegistry {
         if let Callee::Runs(att) = callee {
             let held = self.operand(bag, q, state, site, att)?;
             let run = |callable: &InferredType| {
-                let runs = Called::looked_up(bag, q.context, bag.called(callable.callable_return_edge()?)?);
                 // The call is still on its way: it entered a name for the
                 // callable, and the callable is what reads the arguments.
-                let sub_q = q.calling(&runs, q.args().passed_values(), q.arity_hint());
-                self.query_rec(bag, &sub_q, state).handed_on()
+                let args = q.args().passed_values();
+                match bag.called(callable.callable_return_edge()?) {
+                    super::CalledAt::Here(runs) => {
+                        let runs = Called::looked_up(bag, q.context, runs);
+                        let sub_q = q.calling(&runs, args, q.arity_hint());
+                        self.query_rec(bag, &sub_q, state).handed_on()
+                    }
+                    super::CalledAt::In(file) => self.run_in_its_file(bag, q, state, file, callable, None, args, q.arity_hint(), super::reducers::Handed::NONE),
+                }
             };
             return match held {
                 Operand::Known(t) => t.run_over_arms(class_order(q), run),
@@ -10617,7 +10623,10 @@ impl ReducerRegistry {
         let Some(runs) = callable.callable_return_edge() else {
             return self.run_named(bag, q, state, callable, args, arity, demand);
         };
-        let target = Called::looked_up(bag, q.context, bag.called(runs)?);
+        let target = match bag.called(runs) {
+            super::CalledAt::Here(runs) => Called::looked_up(bag, q.context, runs),
+            super::CalledAt::In(file) => return self.run_in_its_file(bag, q, state, file, callable, recv, args, arity, demand),
+        };
         let named = match target.attachment() {
             WitnessAttachment::Symbol(sub) => q.context.is_some_and(|ctx| {
                 use crate::model::file_analysis::{SymKind, SymbolFlags};
@@ -10640,6 +10649,42 @@ impl ReducerRegistry {
         let sub_q = q.calling(&target, args.clone().on(&recv, &this), arity).handed(demand).with_receiver(this);
         let found = self.query_rec(bag, &sub_q, state).handed_on();
         found.map(|t| settle_self(state, t, sub_q.keyed().receiver.as_ref(), recv.as_ref(), None, &args, class_order(q)))
+    }
+
+    /// `callable` run in the file of source `file`, which wrote its body, on
+    /// what the call passes. `None` where no index says which file that is.
+    #[allow(clippy::too_many_arguments)]
+    fn run_in_its_file(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, file: super::SourceMark, callable: &InferredType, recv: Option<InferredType>, args: super::reducers::PassedArgs, arity: ArgCount, demand: super::reducers::Handed) -> Option<InferredType> {
+        use crate::model::file_analysis::Wrote;
+        let idx = q.context?.index.answering()?;
+        let held;
+        let there = match idx.file_of_source(file)? {
+            Wrote::OnTheWay(fa) => fa,
+            Wrote::Held(cached) => {
+                if !super::session::spend_consult(idx) {
+                    state.refuse_consult();
+                    return None;
+                }
+                held = idx.bag_present(&cached);
+                &*held
+            }
+        };
+        // A copy read afresh from a text that has moved since is another file.
+        if there.witnesses.source() != Some(file) {
+            return None;
+        }
+        crate::util::ghost_stats::count("callable.run_in_its_file");
+        if demand.forwarded {
+            q.demand();
+        }
+        // What is handed to another file leaves no term behind, nor does
+        // what it hands back.
+        let recv = recv.map(|t| self.force_crossing(bag, q.context, state, t));
+        let args = super::reducers::PassedArgs::passed_like(args.iter().map(|t| self.arg_leaving(bag, q.context, state, t.clone())).collect(), args.passed_as());
+        let ctx = there.bag_context_reading(super::IndexReads::new(Some(idx)));
+        let sub_q = ReducerQuery::new(q.attachment, Some(&ctx));
+        let t = self.run_callable(&there.witnesses, &sub_q, state, callable, recv, args, arity, demand)?;
+        Some(self.force_all(&there.witnesses, sub_q.context, state, t))
     }
 
     /// A free name this file does not declare — `name`, then `fallback`

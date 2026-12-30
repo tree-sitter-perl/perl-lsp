@@ -945,7 +945,7 @@ fn enriched_present_default_is_the_raw_bag() {
             refs_present,
             ref_candidate_paths,
             ref_indexed_paths,
-            cached_by_path,
+            cached_by_path, file_of_source,
             module_has_symbol,
             search_roots,
             file_role,
@@ -5021,20 +5021,22 @@ fn class_across_files(body: &str, call: &str) -> [Option<String>; 2] {
 
 /// A sub another file returns is not the reader's sub of the same number.
 #[test]
-fn a_returned_sub_is_not_one_of_the_readers() {
+fn a_returned_sub_runs_where_it_was_written() {
+    let folk = || Some("Folk".to_string());
     for (body, call) in [
         ("return sub { return Folk->new }", "f()->()"),
         ("return { mk => sub { return Folk->new } }", "f()->{mk}->()"),
     ] {
-        assert_eq!(class_across_files(body, call), [None, None], "{call}");
+        assert_eq!(class_across_files(body, call), [folk(), folk()], "{call}");
     }
 }
 
-/// Nor is a sub handed to another file one of that file's.
+/// So does a sub handed to another file.
 #[test]
-fn a_passed_sub_is_not_one_of_the_callees() {
+fn a_passed_sub_runs_where_it_was_written() {
+    let folk = || Some("Folk".to_string());
     for body in ["my ($cb) = @_; return $cb->()", "return &{$_[0]}()"] {
-        assert_eq!(class_across_files(body, "f(sub { return Folk->new })"), [None, None], "{body}");
+        assert_eq!(class_across_files(body, "f(sub { return Folk->new })"), [folk(), folk()], "{body}");
     }
 }
 

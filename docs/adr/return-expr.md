@@ -243,7 +243,16 @@ edge exactly like named subs.
 A value travels to other files and a `SymbolId` counts within one, so
 the value holds the sub as `HeldSub`: the id with a mark of the file's
 source. Only that file's bag hands the id out (`WitnessBag::here`);
-in any other file, calling the value has no known type.
+a call in any other file runs the sub there
+(`ReducerRegistry::run_in_its_file`), on what the call passes.
+
+`CrossFileLookup::file_of_source` finds the file by its mark. The files the
+question is being read through come first: each chase hands the next file its
+own handle as the index (`IndexReads::within`), so an open document with
+unsaved text, which the index does not hold, answers for the closures it
+passes. Then the index's files, by a table kept beside them (`HeldFiles`): one
+entry per file, dropped with it. A file whose text moved on has another mark,
+so an old value finds nothing instead of another sub.
 
 ### A constant returns what it was declared with
 

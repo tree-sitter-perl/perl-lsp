@@ -18,6 +18,7 @@ use dashmap::DashMap;
 
 use crate::model::conventions::{perl_module_rel_path, FileIdentity};
 use crate::model::file_analysis::{Anchor, CachedModule, CrossFileLookup, FileAnalysis, FileRole, LibFolder, PathShape, SharedImport, StringPattern};
+use crate::model::witnesses::SourceMark;
 use crate::util::canonical_path::CanonicalPath;
 
 use super::joined_packages::Joins;
@@ -27,6 +28,9 @@ use super::joined_packages::Joins;
 /// writer of one can forget the other.
 pub(crate) struct HeldFiles {
     files: DashMap<CanonicalPath, Arc<CachedModule>>,
+    /// The same files by the text they were read from, which is how a value
+    /// names the file that wrote it. Files of one text share an entry.
+    sources: DashMap<SourceMark, Vec<Arc<CachedModule>>>,
     graph: std::sync::RwLock<Option<Arc<LoadGraph>>>,
     /// The graph the last change dropped: who ran with the changed file
     /// before it, which is who a dropped load leaves behind.
@@ -38,7 +42,7 @@ pub(crate) struct HeldFiles {
 
 impl HeldFiles {
     pub(crate) fn new(queue: Arc<super::ResolveQueue>) -> Self {
-        HeldFiles { files: DashMap::new(), graph: Default::default(), before: Default::default(), queue }
+        HeldFiles { files: DashMap::new(), sources: DashMap::new(), graph: Default::default(), before: Default::default(), queue }
     }
 
     pub(crate) fn insert(&self, file: Arc<CachedModule>, role: FileRole) {
@@ -57,6 +61,12 @@ impl HeldFiles {
     fn put(&self, file: Arc<CachedModule>, role: FileRole) {
         let now = Arc::clone(&file);
         let before = self.files.insert(file.path.clone(), file);
+        if let Some(gone) = &before {
+            self.forget_source(gone);
+        }
+        if let Some(source) = now.analysis.witnesses.source() {
+            self.sources.entry(source).or_default().push(Arc::clone(&now));
+        }
         if role == FileRole::Workspace && !before.is_some_and(|b| same_loads(&b.analysis, &now.analysis)) {
             self.forget_graph();
         }
@@ -64,7 +74,8 @@ impl HeldFiles {
 
     pub(crate) fn remove(&self, path: &CanonicalPath) -> Option<(CanonicalPath, Arc<CachedModule>)> {
         let gone = self.files.remove(path);
-        if gone.is_some() {
+        if let Some((_, gone)) = &gone {
+            self.forget_source(gone);
             self.forget_graph();
             self.queue.file_moved(path, true);
         }
@@ -73,6 +84,21 @@ impl HeldFiles {
 
     pub(crate) fn get(&self, path: &CanonicalPath) -> Option<dashmap::mapref::one::Ref<'_, CanonicalPath, Arc<CachedModule>>> {
         self.files.get(path)
+    }
+
+    /// A file whose text is `source`; the first by path, where several are.
+    pub(crate) fn of_source(&self, source: SourceMark) -> Option<Arc<CachedModule>> {
+        self.sources.get(&source)?.iter().min_by(|a, b| a.path.cmp(&b.path)).map(Arc::clone)
+    }
+
+    fn forget_source(&self, gone: &Arc<CachedModule>) {
+        let Some(source) = gone.analysis.witnesses.source() else { return };
+        if let dashmap::mapref::entry::Entry::Occupied(mut held) = self.sources.entry(source) {
+            held.get_mut().retain(|f| !Arc::ptr_eq(f, gone));
+            if held.get().is_empty() {
+                held.remove();
+            }
+        }
     }
 
     pub(crate) fn iter(&self) -> dashmap::iter::Iter<'_, CanonicalPath, Arc<CachedModule>> {

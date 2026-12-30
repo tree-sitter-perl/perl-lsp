@@ -81,9 +81,9 @@ commitment.
 ### Would fit: Solver follow-ups
 
 `brand-join`, `cut-consults-on-own-lane`, `def-use`, `element-typed-array`,
-`evaluation-order-later-writes`, `falsy-part`, `held-sub-elsewhere`,
-`kept-key-after-death`, `nested-modifier-skips`, `prototypes`,
-`ref-of-an-exact-class`, `solver-cycle-none`
+`evaluation-order-later-writes`, `falsy-part`, `kept-key-after-death`,
+`nested-modifier-skips`, `prototypes`, `ref-of-an-exact-class`,
+`solver-cycle-none`
 
 ### Would fit: Whole program
 

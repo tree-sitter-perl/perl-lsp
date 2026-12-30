@@ -37,6 +37,15 @@ pub enum CalleeAt {
     Installed { names_at: Option<u32> },
 }
 
+/// The sub `held` names, in the file that wrote it.
+fn written_elsewhere(held: crate::model::witnesses::HeldSub, idx: &dyn CrossFileLookup) -> Option<Callee> {
+    let Wrote::Held(cached) = idx.file_of_source(held.file())? else { return None };
+    let there = idx.symbols_present(&cached);
+    let sym = there.symbol(there.witnesses.here(held)?);
+    let input = HashKeyOwner::input_of(sym, &there.namespace_ranges);
+    Some(Callee { input, at: Some(CalleeAt::There(Declared::new(&cached, &there, sym))), receiver: None })
+}
+
 impl CalleeAt {
     /// Whether both are the one body.
     pub(super) fn is_where(&self, other: &CalleeAt) -> bool {
@@ -349,7 +358,10 @@ impl FileAnalysis {
     fn held_callee(&self, call: &Ref, index: Option<&dyn CrossFileLookup>) -> Option<Callee> {
         let held = self.variable_top(&call.target_name, crate::model::witnesses::ReadPoint::position(call.span.start), index)?;
         match held.held_callable()? {
-            HeldCallable::Written(held) => Some(self.callee_here(self.symbol(self.witnesses.here(held)?))),
+            HeldCallable::Written(held) => match self.witnesses.here(held) {
+                Some(sub) => Some(self.callee_here(self.symbol(sub))),
+                None => written_elsewhere(held, index?),
+            },
             HeldCallable::Named { package, name } => Some(self.packaged_callee(package, name, index)),
         }
     }

@@ -8822,3 +8822,46 @@ $it = apply([$d, 'bark', 1]);
     let want = [dog, cat, dog, cat, dog, dog, dog, cat, cat, cat, cat, "App\\Cat|App\\Dog", dog, cat, cat, dog];
     assert_eq!(ws.held("Use.php"), [&want[..], &["unknown"; 3]].concat());
 }
+
+/// A closure is run in the file that wrote it, wherever the call of it is.
+#[cfg(feature = "php")]
+#[test]
+fn a_closure_passed_to_another_file_is_run() {
+    const LIB: &str = r#"<?php
+namespace App;
+class Cat {}
+class Dog { function bark(): Cat { return new Cat; } }
+/** @template T */
+class Lazy {
+  /** @param \Closure(): T $make */
+  function __construct(private \Closure $make) {}
+  /** @return T */
+  function get() { return ($this->make)(); }
+}
+class Cache {
+  /**
+   * @template TValue
+   * @param \Closure(): TValue $make
+   * @return TValue
+   */
+  function remember($key, $make) { return cached($key); }
+  function on($pet, $does) { return $does($pet); }
+  function same() { return fn($x) => $x; }
+}
+"#;
+    const USE: &str = r#"<?php
+namespace App;
+function mk(): Dog { return new Dog; }
+$c = new Cache;
+$it = $c->remember('k', fn() => new Dog);
+$it = $c->remember('k', function () { return new Dog; })->bark();
+$it = $c->remember('k', mk(...));
+$it = $c->on(new Dog, fn($pet) => $pet->bark());
+$it = $c->same()(new Dog);
+$l = new Lazy(fn() => new Dog);
+$it = $l->get();
+"#;
+    let ws = Workspace::new(&[("/w/Lib.php", LIB), ("/w/Use.php", USE)]);
+    let (dog, cat) = ("App\\Dog", "App\\Cat");
+    assert_eq!(ws.held("Use.php"), [dog, cat, dog, cat, dog, dog]);
+}
