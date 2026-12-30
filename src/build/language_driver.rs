@@ -1009,7 +1009,7 @@ fn macro_return_hints(
 fn inject_member_blocks(
     skel: &mut crate::build::query_extract::SkeletonAnalysis,
     plan: &crate::build::cpp_reparse::MemberBlockPlan,
-    annot_type: fn(&str) -> Option<crate::model::witnesses::StatedType>,
+    annot_type: fn(&str) -> Option<crate::build::query_extract::WrittenType>,
     annot_enforcement: crate::model::witnesses::Enforcement,
 ) {
     use crate::model::file_analysis::{Scope, ScopeId, ScopeKind};
@@ -1088,7 +1088,7 @@ fn inject_member_blocks(
             // does: the `TypeName` edge is canonical (the hover leaf and the
             // type chase resolve `op_type` → `unsigned short`), and a slot's
             // bound holds class-wide wherever it is stated.
-            let declared = if m.type_is_pasted { None } else { annot_type(&m.type_text) };
+            let declared = if m.type_is_pasted { None } else { annot_type(&m.type_text).and_then(crate::build::query_extract::WrittenType::stated) };
             if let Some(ty) = BoundType::declared(declared) {
                 let enforcement = annot_enforcement.of_binding(!m.deref_stack.is_empty());
                 skel.witnesses.push(Witness {
@@ -1141,7 +1141,7 @@ fn stamp_access_regions(fa: &mut FileAnalysis, regions: &[crate::build::cpp_repa
 fn emit_external_type_aliases(
     witnesses: &mut Vec<crate::model::witnesses::Witness>,
     external: &crate::build::cpp_reparse::PreExpandedExternal,
-    annot_type: fn(&str) -> Option<crate::model::witnesses::StatedType>,
+    annot_type: fn(&str) -> Option<crate::build::query_extract::WrittenType>,
 ) {
     use crate::model::file_analysis::Span;
     use tree_sitter::Point;

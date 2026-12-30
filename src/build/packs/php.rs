@@ -153,49 +153,88 @@ fn docblock_description(comment: &str) -> Option<String> {
     (!text.is_empty()).then(|| text.to_string())
 }
 
-/// A declared type as written (`int`, `?Foo`, `\App\User`, `int|string`).
-/// A union is the join of its arms and `?T` is `T|null`; a spelling with
-/// an arm this can't read (`object`, `static&T`) types nothing, rather
-/// than claiming the arms it can. A `self`, `static` or `parent`, alone or
-/// an arm of a union, is marked `@type.enclosing` / `@type.called` /
-/// `@type.super` and never reaches here. A class
-/// spelling resolves through the use-map at its site.
-fn declared_type(text: &str) -> Option<StatedType> {
-    let t = text.trim();
-    let alternatives: Vec<&str> = match t.strip_prefix('?') {
-        Some(inner) => vec![inner.trim(), "null"],
-        None => t.split('|').map(str::trim).collect(),
-    };
-    StatedType::any_of(alternatives.into_iter().map(arm_type), &PHP_LATTICE)
+/// A type as PHP writes it (`int`, `?Foo`, `(A&B)|null`, `static|false`),
+/// read whole or not at all: one it can't read types nothing.
+fn declared_type(text: &str) -> Option<WrittenType> {
+    let mut spelling = Spelling { rest: text.trim_start() };
+    let read = spelling.union();
+    spelling.rest.is_empty().then_some(read).flatten()
 }
 
-/// One arm of a declared type: a name, or several joined by `&`
-/// (`A&B`, in parentheses inside a union), which an object is all of.
-fn arm_type(arm: &str) -> Option<StatedType> {
-    let group = arm.strip_prefix('(').and_then(|a| a.strip_suffix(')')).unwrap_or(arm);
-    if group.contains('&') {
-        return StatedType::all_of(group.split('&').map(|a| named_type(a.trim())), &PHP_LATTICE);
+/// What is left of a type's spelling, read from its start. A reader
+/// moves past what it reads even where the part means nothing to us, so what
+/// follows is still read as what it is.
+struct Spelling<'s> {
+    rest: &'s str,
+}
+
+impl<'s> Spelling<'s> {
+    fn eat(&mut self, token: char) -> bool {
+        let Some(rest) = self.rest.strip_prefix(token) else { return false };
+        self.rest = rest.trim_start();
+        true
     }
-    named_type(arm)
+
+    fn word(&mut self) -> &'s str {
+        let end = self.rest.find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '\\')).unwrap_or(self.rest.len());
+        let (word, rest) = self.rest.split_at(end);
+        self.rest = rest.trim_start();
+        word
+    }
+
+    /// `A|B`.
+    fn union(&mut self) -> Option<WrittenType> {
+        let mut arms = vec![self.intersection()];
+        while self.eat('|') {
+            arms.push(self.intersection());
+        }
+        WrittenType::any_of(arms, &PHP_LATTICE)
+    }
+
+    /// `A&B`, which an object is all of.
+    fn intersection(&mut self) -> Option<WrittenType> {
+        let mut parts = vec![self.single()];
+        while self.eat('&') {
+            parts.push(self.single());
+        }
+        match parts.len() {
+            1 => parts.remove(0),
+            _ => WrittenType::all_of(parts, &PHP_LATTICE),
+        }
+    }
+
+    /// `?T`, `(T)` or a name.
+    fn single(&mut self) -> Option<WrittenType> {
+        if self.eat('?') {
+            let null = WrittenType::Says(StatedType::null());
+            return WrittenType::any_of(vec![self.single(), Some(null)], &PHP_LATTICE);
+        }
+        if self.eat('(') {
+            let inner = self.union();
+            return self.eat(')').then_some(inner).flatten();
+        }
+        named_type(self.word())
+    }
 }
 
-/// The type one name spells.
-fn named_type(arm: &str) -> Option<StatedType> {
-    match arm.to_ascii_lowercase().as_str() {
-        "int" | "float" => Some(StatedType::number()),
-        "string" => Some(StatedType::string()),
-        "bool" | "true" | "false" => Some(StatedType::boolean()),
-        "null" => Some(StatedType::null()),
+/// The type one name spells. A class spelling resolves through the use-map
+/// at its site.
+fn named_type(name: &str) -> Option<WrittenType> {
+    let says = match name.to_ascii_lowercase().as_str() {
+        "self" => return Some(WrittenType::Relative(RelativeClass::Enclosing)),
+        "static" => return Some(WrittenType::Relative(RelativeClass::Called)),
+        "parent" => return Some(WrittenType::Relative(RelativeClass::Super)),
+        "int" | "float" => StatedType::number(),
+        "string" => StatedType::string(),
+        "bool" | "true" | "false" => StatedType::boolean(),
+        "null" => StatedType::null(),
         // A callable's body is not in its type.
-        "callable" => Some(StatedType::callable(None)),
+        "callable" => StatedType::callable(None),
         // An array is a map (a list is one under `ListIntoMap`), and so is
         // what an `iterable` is read as.
-        "array" | "iterable" => Some(StatedType::any_map()),
-        "object" | "mixed" | "void" | "never" | "self" | "static" | "parent" => None,
-        // A class spelling is a name, possibly qualified.
-        _ if !arm.is_empty() && arm.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '\\') => {
-            Some(StatedType::class(arm))
-        }
-        _ => None,
-    }
+        "array" | "iterable" => StatedType::any_map(),
+        "" | "object" | "mixed" | "void" | "never" => return None,
+        _ => StatedType::class(name),
+    };
+    Some(WrittenType::Says(says))
 }

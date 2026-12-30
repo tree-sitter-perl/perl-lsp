@@ -56,7 +56,7 @@ pub fn cpp_pack() -> LangPack {
         // `char *s` is bounded by `Numeric` and a string written to it reads
         // as a number (docs/adr/declared-bounds.md).
         annot_type: |text| {
-            match text.trim() {
+            let says = match text.trim() {
                 "int" | "long" | "short" | "unsigned" | "size_t" | "int32_t" | "int64_t"
                 | "uint32_t" | "uint64_t" | "double" | "float" | "char" => Some(StatedType::number()),
                 "bool" => Some(StatedType::boolean()),
@@ -77,18 +77,17 @@ pub fn cpp_pack() -> LangPack {
                     // peels into the Instance flavor: dispatch keys the
                     // BASE so members resolve through the plain-class
                     // machinery; the args ride along for substitution.
-                    if let Some(instance) = StatedType::template_spelling(tag) {
-                        return Some(instance);
-                    }
                     let typeish = !tag.is_empty()
                         && !tag.contains(' ')
                         && tag.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_');
                     // Strip the namespace qualifier — classes/members are
                     // keyed by the unqualified name (@context.class), so
                     // `geo::Circle` must type as `Circle` to resolve.
-                    typeish.then(|| StatedType::class(tag.rsplit(CPP_SEP).next().unwrap_or(tag)))
+                    StatedType::template_spelling(tag)
+                        .or_else(|| typeish.then(|| StatedType::class(tag.rsplit(CPP_SEP).next().unwrap_or(tag))))
                 }
-            }
+            };
+            says.map(WrittenType::Says)
         },
         annot_enforcement: crate::model::witnesses::Enforcement::Converted,
         doc_text: |_| None,

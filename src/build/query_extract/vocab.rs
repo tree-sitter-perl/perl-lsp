@@ -777,18 +777,17 @@ impl ReceiverCap {
     }
 }
 
-spelled! {
-    /// A class a written type names by where it is written, not by its
-    /// spelling. Resolved the way the same `@receiver.*` mark is.
-    pub enum RelativeClass {
-        /// The class it is written in (php's `self`).
-        Enclosing = "enclosing",
-        /// The class the call is made on, the class it is written in where
-        /// no call supplies one (php's `static`).
-        Called = "called",
-        /// The class that class's `@parent.super` edge names (php's `parent`).
-        Super = "super",
-    }
+/// A class a written type names by where it is written, not by its
+/// spelling. Resolved the way the same `@receiver.*` mark is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RelativeClass {
+    /// The class it is written in (php's `self`).
+    Enclosing,
+    /// The class the call is made on, the class it is written in where no
+    /// call supplies one (php's `static`).
+    Called,
+    /// The class that class's `@parent.super` edge names (php's `parent`).
+    Super,
 }
 
 impl RelativeClass {
@@ -1046,8 +1045,8 @@ pub enum Capture {
     /// A base class, paired with the match's `@def.class.name`.
     Parent,
     /// The base class the language's own parent keyword names (php's
-    /// `extends`): a `Parent` edge the class's `@receiver.super` and
-    /// `@type.super` resolve through.
+    /// `extends`): a `Parent` edge the class's `@receiver.super` and a
+    /// type naming it (`RelativeClass::Super`) resolve through.
     ParentSuper,
     ParentMixin,
     /// The declaration has a parent no code writes: the class the pattern
@@ -1098,16 +1097,9 @@ pub enum Capture {
     /// comes back (php `: never`, python `-> NoReturn`, c++
     /// `[[noreturn]]`), but not how it leaves.
     EndsNever,
-    /// A written type (a declared return, a parameter's or property's
-    /// declared type) that names a class by where it is written.
-    TypeRelative(RelativeClass),
-    /// A written type null is a value of (php's `?T`, `T|null`, and the type
-    /// of a parameter whose default is null).
+    /// A written type null is a value of beside what it spells: the type of
+    /// a parameter whose default is null.
     TypeNullable,
-    /// A written union, and one of its arms: read arm by arm where one
-    /// names a class by where it is written (php's `static|false`).
-    TypeArms,
-    TypeArm,
     /// A declared type, bounding its target's value for as long as the
     /// extent says: `@type.annot` for the binding's life, `@type.annot.entry`
     /// on entry only (a parameter a write may retype).
@@ -1283,9 +1275,6 @@ impl Capture {
             ["type", "annot", "places"] => C::TypeAnnot(crate::model::witnesses::Extent::Entry, Collects::Places),
             ["type", "annot", "names"] => C::TypeAnnot(crate::model::witnesses::Extent::Entry, Collects::Names),
             ["type", "nullable"] => C::TypeNullable,
-            ["type", "arms"] => C::TypeArms,
-            ["type", "arm"] => C::TypeArm,
-            ["type", k] => C::TypeRelative(RelativeClass::parse(k)?),
             ["sym", "attr"] => C::SymAttr,
             ["spec", "primary"] => C::SpecPrimary,
             ["ns", "inline"] => C::NsInline,
@@ -1374,9 +1363,6 @@ impl fmt::Display for Capture {
             C::RetType => f.write_str("rettype"),
             C::EndsNever => f.write_str("ends.never"),
             C::TypeNullable => f.write_str("type.nullable"),
-            C::TypeArms => f.write_str("type.arms"),
-            C::TypeArm => f.write_str("type.arm"),
-            C::TypeRelative(k) => write!(f, "type.{k}"),
             C::TypeAnnot(_, Collects::Places) => f.write_str("type.annot.places"),
             C::TypeAnnot(_, Collects::Names) => f.write_str("type.annot.names"),
             C::TypeAnnot(crate::model::witnesses::Extent::Lifetime | crate::model::witnesses::Extent::Slot, Collects::One) => {

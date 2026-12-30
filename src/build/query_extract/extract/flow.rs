@@ -20,10 +20,8 @@ struct Target {
     /// The target token, and its event.
     token: Span,
     ix: usize,
-    /// The class body an annotation is written in, where the annotation or an
-    /// arm of it is marked `@type.<relative>`; outside every class body the
-    /// mark names none.
-    relative: Option<Option<String>>,
+    /// The type an annotation writes for it, where one is there to read.
+    written: Option<Written>,
     /// The namespace the token's `@space.*` names: a data member's
     /// declaration is its member identity's, so two members of one name in
     /// one class (php's `const X` and `$X`) never share a fact.
@@ -273,19 +271,19 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
             // Record the declared-type text keyed by (var, DECLARING scope)
             // for the token-less optional-engagement narrowing. cur_scope is
             // only known here (scopes mint during this walk).
-            let mut relative = None;
+            let mut written = None;
             if let Some((annot, ..)) = ad.annot_in_match(e.match_id) {
                 for &scope in &target_scopes {
                     st.narrowing.annot_text_by_var.insert(((pack.shape_name)(&e.text), scope), annot.text.to_string());
                 }
-                relative = super::defs::is_relative(ad, annot).then_some(enclosing);
+                written = Written::read(pack, &annot.text, || enclosing);
             }
             let space = ad.on(e).find_map(|t| match t.cap {
                 Capture::Space { id, .. } => Some(id),
                 _ => None,
             });
             let constant = ad.on(e).any(|t| t.cap == Capture::Mark(MarkCap::Constant));
-            let target = Target { name, scopes: target_scopes, at, resets, token: e.span(), ix, relative, space, constant };
+            let target = Target { name, scopes: target_scopes, at, resets, token: e.span(), ix, written, space, constant };
             f.flow_targets.insert(e.match_id, target);
         }
         Capture::Flow(FlowCap::Unbind) => {
@@ -848,7 +846,7 @@ pub(super) fn finish(st: &mut ExtractState) {
     // them to the place of the symbol that token declares. Their fallback
     // attachment is the member, owned by the class its scope names — the one
     // the declaring symbol is filed under (`defs::handle`).
-    for (mid, Target { name, at, resets, token, ix, relative, space, constant, .. }, scope) in targets {
+    for (mid, Target { name, at, resets, token, ix, written, space, constant, .. }, scope) in targets {
         let owner = classes.class_of(*scope).filter(|_| field_scope_span.contains_key(&(name.clone(), *scope)));
         let decl = (owner.is_some() || *constant).then(|| (*scope, token.start, name.clone()));
         let declares = decl.is_some();
@@ -872,17 +870,9 @@ pub(super) fn finish(st: &mut ExtractState) {
             .copied()
             .unwrap_or(Span { start: *at, end: *at });
         if let Some((annot, extent, collects)) = ad.annot_in_match(mid) {
-            // A type naming a class by where it is written is that class,
-            // already an identity; any other spelling resolves at its site.
             // `auto`/`void` name nothing and state no bound
             // (`BoundType::declared`).
-            let annot_type = match relative {
-                Some(home) => home
-                    .as_ref()
-                    .and_then(|c| super::defs::relative_type(out, st.pack, ad, annot, c))
-                    .and_then(|t| t.at_the_site(&st.pack.lattice)),
-                None => (st.pack.annot_type)(&annot.text).map(|t| written_type_at(out, &st.pack.names, t, annot_span.start)),
-            };
+            let annot_type = written.clone().and_then(|w| w.value(out, st.pack, annot_span.start));
             let annot_type = match super::defs::takes_null(ad, annot) {
                 true => annot_type.map(StatedType::maybe_undef),
                 false => annot_type,

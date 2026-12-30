@@ -172,18 +172,14 @@ declaration only, so its body still runs on an object
 (`TODO(cpp-out-of-line-static)`).
 
 `@rettype` is a callable's declared return, captured in the def's match.
-`@type.enclosing` sits on any written type (a return, a parameter's or
-property's `@type.annot`) the document says names the class it is written
-in rather than a class by its spelling (php's `self`); `@type.called` one
-naming the class the call is made on (php's `static`), so a callable
-declaring it returns `ReceiverOr` of the class it is written in;
-`@type.super` one naming the class that class's `@parent.super` edge names
-(php's `parent`). `@type.nullable` marks one null is a value of: php's `?T`
-and `T|null`, and the type of a parameter whose default is null, which php
-reads as `?T`. `@type.arms` marks a union and
-`@type.arm` each arm of it but null, so one that names a class by where it is written
-(`static|false`) is read arm by arm. Each is a pattern of its own, joined to
-the writing site's capture by span. `@parent.super` is a `@parent` edge the document
+What the text says is the pack's `annot_type` to read, once for every
+written type (a return, a parameter's or property's `@type.annot`, a tested
+type): a `WrittenType`, whose arms may name a class by where it is written
+(php's `self`, `static`, `parent`) and wait for the site to answer.
+`@type.nullable` marks a type null is a value of beside what it spells, the
+type of a parameter whose default is null, which php reads as `?T`: a
+pattern of its own, joined to the writing site's capture by span.
+`@parent.super` is a `@parent` edge the document
 marks as the one its parent keyword names (php's `extends`, not an
 `implements` or a trait `use`). `@parent.mixin` is one whose members stand in
 place of what the class inherits (php's trait `use`): it is looked in before

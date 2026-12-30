@@ -173,17 +173,9 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
         st.out.specializations.push((shaped.clone(), (pack.shape_name)(&primary.text)));
     }
     // A written return resolves like a parameter's type once the walk is
-    // done (`resolve_returns`): a spelling at its site, a relative mark
-    // through the class body the def is written in, which only the walk
-    // knows; outside every class body the mark names none.
-    let return_type = match mine(Capture::RetType) {
-        Some(t) if is_relative(ad, t) => {
-            st.minted[ix].return_home = super::scopes::enclosing_class(st).map(str::to_string);
-            None
-        }
-        Some(t) => (pack.annot_type)(&t.text).map(StatedReturn::Type),
-        None => None,
-    };
+    // done (`resolve_returns`).
+    let written_return = mine(Capture::RetType)
+        .and_then(|t| Some((Written::read(pack, &t.text, || super::scopes::enclosing_class(st).map(str::to_string))?, t.start)));
     // Flags another pattern states about the def's name token
     // (`@mark.<flag>`, `@ns.inline`).
     let on_name: Vec<&Event> = name_tok.map(|n| ad.on(n).collect()).unwrap_or_default();
@@ -217,7 +209,7 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
             .find_map(|t| ad.in_match(t.match_id, Capture::Doc))
             .and_then(|d| (pack.doc_text)(&d.text)),
         pair: mine(Capture::DefPair).map(|_| name_tok.map_or(e.site, |n| n.site).index()),
-        return_type,
+        return_type: None,
         deref_stack: ad
             .of_match(e.match_id)
             .find_map(|t| match t.payload.as_deref() {
@@ -262,6 +254,9 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
     match through {
         Some(receiver) => st.out.slot_writes.push(SlotWrite { symbol, receiver }),
         None => {
+            if let Some((written, at)) = written_return {
+                st.returns.push((st.out.symbols.len(), written, at));
+            }
             st.minted[ix].def_row = Some(st.out.symbols.len());
             st.minted[ix].def_name = name_ix;
             st.out.symbols.push(symbol);
@@ -272,70 +267,15 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
 /// Resolve each written return to the identities it names at its site, the
 /// way a parameter's declared type is.
 pub(super) fn resolve_returns(st: &mut ExtractState) {
-    let ad = st.adorned;
-    for (ix, e) in ad.events().iter().enumerate() {
-        let Some(i) = st.minted[ix].def_row else { continue };
-        let Some(written) = ad.in_match(e.match_id, Capture::RetType) else { continue };
-        let t = match is_relative(ad, written) {
-            true => {
-                let class = st.minted[ix].return_home.take();
-                class.and_then(|c| relative_type(&st.out, st.pack, ad, written, &c))
-            }
-            false => {
-                let stated = st.out.symbols[i].return_type.take();
-                stated.map(|r| r.map_stated(|t| written_type_at(&st.out, &st.pack.names, t, written.start)))
-            }
-        };
-        st.out.symbols[i].return_type = match takes_null(ad, written) {
-            true => t.map(StatedReturn::or_null),
-            false => t,
-        };
+    for (row, written, at) in std::mem::take(&mut st.returns) {
+        st.out.symbols[row].return_type = written.returned(&st.out, st.pack, at);
     }
 }
 
-/// Whether null is a value of the written type `t`: a `@type.nullable`
-/// another pattern states on its node.
+/// Whether null is a value of the written type `t` beside what it spells: a
+/// `@type.nullable` another pattern states on its node.
 pub(super) fn takes_null(ad: &Adorned, t: &Event) -> bool {
     ad.on(t).any(|x| x.cap == Capture::TypeNullable)
-}
-
-/// The class the written type `t` names by where it is written: a
-/// `@type.<relative>` another pattern states on its node.
-pub(super) fn names_relative(ad: &Adorned, t: &Event) -> Option<RelativeClass> {
-    ad.on(t).find_map(|x| match x.cap {
-        Capture::TypeRelative(rel) => Some(rel),
-        _ => None,
-    })
-}
-
-/// The arms of the written union `t`, where one of them names a class by
-/// where it is written: such a type is read arm by arm, any other whole.
-fn relative_arms<'a>(ad: &'a Adorned, t: &Event) -> Vec<&'a Event<'a>> {
-    let unions = ad.on(t).filter(|x| x.cap == Capture::TypeArms);
-    let arms: Vec<&Event> = unions.filter_map(|x| ad.in_match(x.match_id, Capture::TypeArm)).collect();
-    match arms.iter().any(|a| names_relative(ad, a).is_some()) {
-        true => arms,
-        false => Vec::new(),
-    }
-}
-
-/// Whether the written type `t` names a class by where it is written, whole
-/// or in an arm.
-pub(super) fn is_relative(ad: &Adorned, t: &Event) -> bool {
-    names_relative(ad, t).is_some() || !relative_arms(ad, t).is_empty()
-}
-
-/// What such a type says, written in the body of `home`.
-pub(super) fn relative_type(out: &SkeletonAnalysis, pack: &LangPack, ad: &Adorned, t: &Event, home: &str) -> Option<StatedReturn> {
-    let named = |rel: RelativeClass| out.relative_class(rel, home).map(|c| rel.returns(c));
-    if let Some(rel) = names_relative(ad, t) {
-        return named(rel);
-    }
-    let arm = |a: &&Event| match names_relative(ad, a) {
-        Some(rel) => named(rel),
-        None => (pack.annot_type)(&a.text).map(|t| StatedReturn::Type(written_type_at(out, &pack.names, t, a.start))),
-    };
-    StatedReturn::any_of(relative_arms(ad, t).iter().map(arm).collect(), &pack.lattice)
 }
 
 /// Variables declared by being written (`@def.assigned`). In source order,

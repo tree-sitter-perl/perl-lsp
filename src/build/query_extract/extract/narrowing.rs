@@ -17,10 +17,9 @@ struct Subject {
     scope: ScopeId,
     /// The subject's declared type text.
     annot: Option<String>,
-    /// A `@type.<relative>` mark on the guard's type and the class the
-    /// guard is written in, which the mark names a class through; outside
-    /// every class it names none.
-    relative: Option<(RelativeClass, Option<String>)>,
+    /// The type the guard tests for: a spelling no type is read from names
+    /// a class.
+    tested: Option<Written>,
 }
 
 #[derive(Default)]
@@ -46,11 +45,10 @@ pub(super) fn handle(st: &mut ExtractState, e: &Event) {
         Capture::ParamRegion => st.out.param_regions.push(e.span()),
         Capture::Narrow(NarrowCap::Var) => {
             let subject = (st.pack.shape_name)(&e.text);
-            let relative = st
-                .adorned
-                .in_match(e.match_id, Capture::Narrow(NarrowCap::Type))
-                .and_then(|t| super::defs::names_relative(st.adorned, t))
-                .map(|rel| (rel, super::scopes::enclosing_class(st).map(str::to_string)));
+            let tested = st.adorned.in_match(e.match_id, Capture::Narrow(NarrowCap::Type)).map(|t| {
+                Written::read(st.pack, &t.text, || super::scopes::enclosing_class(st).map(str::to_string))
+                    .unwrap_or_else(|| Written { ty: WrittenType::Says(StatedType::class(t.text.as_ref() as &str)), home: None })
+            });
             let n = &mut st.narrowing;
             // Innermost declaration first, so a same-named var in a sibling
             // function never supplies the declared type.
@@ -59,7 +57,7 @@ pub(super) fn handle(st: &mut ExtractState, e: &Event) {
                 .iter()
                 .rev()
                 .find_map(|&(_, sid)| n.annot_text_by_var.get(&(subject.clone(), sid)).cloned());
-            n.narrow_subjects.push(Subject { mid: e.match_id, name: subject, scope: st.cur_scope, annot, relative });
+            n.narrow_subjects.push(Subject { mid: e.match_id, name: subject, scope: st.cur_scope, annot, tested });
         }
         Capture::Move(MoveCap::Call) => {
             // Drop moves inside an unevaluated operand
@@ -512,7 +510,7 @@ pub(super) fn finish(st: &mut ExtractState) {
     let mut guards = Vec::new();
     let mut narrowings = Vec::new();
     let mut typed: Vec<TypedRest> = Vec::new();
-    for Subject { mid, name: subject, scope, annot, relative } in subjects {
+    for Subject { mid, name: subject, scope, annot, tested } in subjects {
         let Some((kind, at_atom)) = [NarrowCap::Is, NarrowCap::Set, NarrowCap::Unset, NarrowCap::Truthy]
             .into_iter()
             .find_map(|k| ad.in_match(mid, Capture::Narrow(k)).map(|e| (k, e)))
@@ -520,14 +518,9 @@ pub(super) fn finish(st: &mut ExtractState) {
             continue;
         };
         let atom = match kind {
-            NarrowCap::Is => match (ad.in_match(mid, Capture::Narrow(NarrowCap::Type)), &relative) {
-                (Some(_), Some((rel, class))) => {
-                    class.as_ref().and_then(|c| out.relative_class(*rel, c)).map(StatedType::class)
-                }
-                (Some(t), None) => {
-                    Some((st.pack.annot_type)(&t.text).unwrap_or_else(|| StatedType::class(t.text.as_ref() as &str)))
-                }
-                (None, _) => annot.as_deref().and_then(st.pack.narrow_guard),
+            NarrowCap::Is => match tested {
+                Some(written) => written.value(out, st.pack, at_atom.start),
+                None => annot.as_deref().and_then(st.pack.narrow_guard),
             }
             .map(Atom::Is),
             NarrowCap::Unset => Some(Atom::Unset),
@@ -544,16 +537,12 @@ pub(super) fn finish(st: &mut ExtractState) {
         let Some(v) = node else { continue };
         let subject_expr = expr_on(ad, &mut st.minted, out, v);
         let value = ad.in_match(mid, Capture::Narrow(NarrowCap::Value)).map_or_else(|| subject_value(ad, v), Event::span);
-        // What the atom proves of its subject where it evaluates to `holds`,
-        // read where the test leaves control (`at`).
+        // What the atom proves of its subject where it evaluates to `holds`.
         use crate::model::witnesses::Unstripped;
-        let proof = |holds: bool, at: Point, unstripped: Unstripped| {
+        let proof = |holds: bool, unstripped: Unstripped| {
             use crate::model::witnesses::{ProjectionStep, WitnessAttachment, WitnessPayload};
             Some(match atom.proves(holds)? {
-                Proof::Is(t) => WitnessPayload::from(match relative {
-                    Some(_) => t,
-                    None => written_type_at(out, &st.pack.names, t, at),
-                }),
+                Proof::Is(t) => WitnessPayload::from(t),
                 // The subject as the test reads it: the condition and the
                 // regions it decides are disjoint, so the projection never
                 // reads its own narrowing.
@@ -596,7 +585,7 @@ pub(super) fn finish(st: &mut ExtractState) {
                 let since = Span { start: at_atom.span().end, end: tested };
                 let fact = match arm {
                     Some(region) => {
-                        let Some(refined) = proof(holds, region.start, Unstripped::Silent) else { continue };
+                        let Some(refined) = proof(holds, Unstripped::Silent) else { continue };
                         narrowings.push(crate::build::query_extract::PlaceNarrowing {
                             subject: subject_expr,
                             refined: refined.clone(),
@@ -609,7 +598,7 @@ pub(super) fn finish(st: &mut ExtractState) {
                         GuardFact::Narrowed(region)
                     }
                     None => {
-                        let Some(payload) = proof(holds, tested, Unstripped::Itself) else { continue };
+                        let Some(payload) = proof(holds, Unstripped::Itself) else { continue };
                         GuardFact::Untaken(payload)
                     }
                 };

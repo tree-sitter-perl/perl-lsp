@@ -63,7 +63,7 @@ pub fn python_pack() -> LangPack {
             DefCap::Anon => Some("<lambda>".to_string()),
             _ => None,
         },
-        annot_type: annotation_type,
+        annot_type: |text| annotation_type(text).map(WrittenType::Says),
         annot_enforcement: crate::model::witnesses::Enforcement::Advisory,
         doc_text: |_| None,
         module_paths: |m| {

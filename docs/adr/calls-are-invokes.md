@@ -190,15 +190,13 @@ left out.
 - A pack callable's declared return (`@rettype`) is its `Symbol`'s value,
   so every `Invoke` that resolves to it carries that type and a chain types
   hop by hop. The spelling is read like a parameter's declared type (the
-  pack's `annot_type`, then the use-map at the return's site), and
-  `@type.enclosing` marks a written type naming the class it is written in
-  (php's `self`), in a return, a parameter or a property
-  alike: that class. `@type.called` marks one naming the class the call is
-  made on (php's `static`): a callable declaring it returns
-  `ReceiverOr(that class)`, an arm of `AnyOf` where the type says more
-  (`?static`, `static|false`). `@type.super` marks one naming the class its
-  `@parent.super` edge names (php's `parent`), resolved with the receiver
-  mark of the same name. A callable that declares no return returns what
+  pack's `annot_type`, then the use-map at the return's site). A
+  `WrittenType` may name a class by where it is written, alone or as an arm
+  (`?static`, `static|false`, `self&Countable`), and `RelativeClass` says
+  which: the class it is written in (php's `self`), the class the call is
+  made on (`static`: a callable declaring it returns
+  `ReceiverOr(that class)`), or the class the `@parent.super` edge names
+  (`parent`). A callable that declares no return returns what
   its body returns (`@expr.return.value`), each site an arm of the nearest
   callable around it, so a closure's `return` is the closure's. A site
   marked `@expr.return.class` (a `yield`) makes that same nearest callable

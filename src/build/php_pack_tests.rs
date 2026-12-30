@@ -635,7 +635,7 @@ fn a_type_with_an_unreadable_arm_types_nothing() {
     let fa = php("<?php
 class Box {
     public static&Countable $both;
-    public (A&static)|null $group;
+    public (A&object)|null $group;
     public object|string $mixed;
     public array|string $listed;
     public ?string $maybe;
@@ -4823,6 +4823,29 @@ fn a_static_return_is_the_class_the_call_is_made_on() {
     assert_eq!(fa.find_method_return_type("Users", "where", None, None), Some(T::ClassName("Users".into())));
     assert_eq!(fa.find_method_return_type("Query", "where", None, None), Some(T::ClassName("Query".into())));
     assert_eq!(fa.find_method_return_type("Users", "again", None, None), Some(T::ClassName("Query".into())));
+}
+
+/// `self` stands in an intersection as in a union, spaces and case are
+/// PHP's to ignore, and a type cut short or with an unknown part in it is
+/// read as nothing.
+#[test]
+fn a_written_type_reads_whole_or_not_at_all() {
+    let fa = php(
+        "<?php
+interface Tagged { function tag(); }
+class Item {
+    function both(): self & Tagged {}
+    function dnf(): (SELF&Tagged) | NULL {}
+    function wide(): (self&Tagged)|int|null {}
+    function odd(): object|Item {}
+}
+",
+    );
+    let ty = |m: &str| fa.find_method_return_type("Item", m, None, None).map(|t| fa.render_type(&t));
+    assert_eq!(ty("both").as_deref(), Some("Item&Tagged"));
+    assert_eq!(ty("dnf").as_deref(), Some("Item&Tagged|null"));
+    assert_eq!(ty("wide").as_deref(), Some("int|float|(Item&Tagged)|null"));
+    assert_eq!(ty("odd"), None);
 }
 
 /// A union with a relative class in it is read arm by arm: `static` is the

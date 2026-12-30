@@ -269,9 +269,6 @@ struct Minted {
     /// The name token of a `@def.assigned` that writes a variable an
     /// earlier def declares: a value flowing in replaces the one it held.
     reassigns: bool,
-    /// On a def node whose written return names a class by where it is
-    /// written (`@type.<relative>`): the class body the def is written in.
-    return_home: Option<String>,
 }
 
 /// The id of `e`'s node, minted the first time a row names it.
@@ -321,10 +318,7 @@ fn family(cap: Capture) -> Family {
         | C::NestedTarget
         | C::RetType
         | C::EndsNever
-        | C::TypeRelative(_)
         | C::TypeNullable
-        | C::TypeArms
-        | C::TypeArm
         | C::SymAttr
         | C::SpecPrimary
         | C::NsInline
@@ -381,6 +375,9 @@ struct ExtractState<'p, 't> {
     scopes: scopes::State,
     flow: flow::State,
     narrowing: narrowing::State,
+    /// Each written return, with the `symbols` row it is of and where it is
+    /// written.
+    returns: Vec<(usize, Written, Point)>,
     commands: commands::State,
     /// The module the file IS, when its language names it by path and the
     /// driver had one: its dotted name is the section every declaration
@@ -482,14 +479,56 @@ impl ExtractState<'_, '_> {
     }
 }
 
-/// A written type as the identities it names at `site`: under a use-map
-/// every class spelling it carries resolves through the rows that reach
-/// the site and the namespace in force there. Runs once every row,
-/// section and class is in.
-fn written_type_at(out: &SkeletonAnalysis, names: &crate::model::file_analysis::NameSpellings, t: StatedType, site: Point) -> StatedType {
-    match crate::model::file_analysis::UseMap::at(&out.use_rows, &out.namespace_ranges, &out.scopes, names, site, &out.symbols) {
-        Some(map) => t.map_class_names(&mut |c| map.resolve(c).identity(map.sep)),
-        None => t,
+/// A written type's site: every class spelling resolves through the rows
+/// that reach it and the namespace in force there, and a relative word
+/// through the class body around it. Read once every row, section and class
+/// is in.
+struct TypeSite<'a> {
+    out: &'a SkeletonAnalysis,
+    names: &'a crate::model::file_analysis::NameSpellings,
+    at: Point,
+    /// The class body the type is written in.
+    home: Option<&'a str>,
+}
+
+impl WrittenAt for TypeSite<'_> {
+    fn resolve(&self, t: StatedType) -> StatedType {
+        let out = self.out;
+        match crate::model::file_analysis::UseMap::at(&out.use_rows, &out.namespace_ranges, &out.scopes, self.names, self.at, &out.symbols) {
+            Some(map) => t.map_class_names(&mut |c| map.resolve(c).identity(map.sep)),
+            None => t,
+        }
+    }
+
+    fn relative(&self, rel: RelativeClass) -> Option<String> {
+        self.out.relative_class(rel, self.home?)
+    }
+}
+
+/// A written type and, where a word in it needs one, the class body it is
+/// written in, which only the walk knows.
+#[derive(Clone)]
+struct Written {
+    ty: WrittenType,
+    home: Option<String>,
+}
+
+impl Written {
+    fn read(pack: &LangPack, text: &str, home: impl FnOnce() -> Option<String>) -> Option<Written> {
+        let ty = (pack.annot_type)(text)?;
+        let home = ty.is_relative().then(home).flatten();
+        Some(Written { ty, home })
+    }
+
+    /// What a callable declaring it at `at` returns.
+    fn returned(self, out: &SkeletonAnalysis, pack: &LangPack, at: Point) -> Option<StatedReturn> {
+        let site = TypeSite { out, names: &pack.names, at, home: self.home.as_deref() };
+        self.ty.at(&site, &pack.lattice)
+    }
+
+    /// The value of a name declared with it at `at`.
+    fn value(self, out: &SkeletonAnalysis, pack: &LangPack, at: Point) -> Option<StatedType> {
+        self.returned(out, pack, at)?.at_the_site(&pack.lattice)
     }
 }
 
@@ -698,6 +737,7 @@ pub fn extract_in(
         scopes: Default::default(),
         flow: Default::default(),
         narrowing: Default::default(),
+        returns: Vec::new(),
         commands: Default::default(),
         file_module,
     };
@@ -789,10 +829,10 @@ pub use crate::model::file_analysis::canonical_template_spelling;
 /// gathered-external `#define` alias emission.
 pub(crate) fn type_alias_payload(
     underlying: &str,
-    annot_type: fn(&str) -> Option<StatedType>,
+    annot_type: fn(&str) -> Option<WrittenType>,
 ) -> crate::model::witnesses::WitnessPayload {
     use crate::model::witnesses::WitnessPayload;
-    match annot_type(underlying) {
+    match annot_type(underlying).and_then(WrittenType::stated) {
         Some(t) => WitnessPayload::declared(t),
         None => StatedType::class(underlying).into(),
     }

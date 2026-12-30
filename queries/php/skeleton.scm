@@ -40,41 +40,9 @@
   name: (name) @def.class.name @context.class) @def.class @scope.direct
 
 ; ---- written types ----
-; `self` names the class it is written in, and `parent` the class it
-; extends, wherever a type is written: a return, a parameter, a property,
-; the class an `instanceof` tests for. `static` is late-bound: the class
-; the call is made on, the class it is written in where no call says.
-; Whether null is one of the type's values is a mark of its own. A union
-; is read arm by arm where an arm is one of these.
-((union_type (_) @type.arm) @type.arms
- (#not-eq? @type.arm "null"))
-(([
-  (named_type (name) @_class)
-  (optional_type (named_type (name) @_class))
- ] @type.enclosing)
- (#eq? @_class "self"))
-(([
-  (named_type (name) @_class)
-  (optional_type (named_type (name) @_class))
- ] @type.called)
- (#eq? @_class "static"))
-(([
-  (named_type (name) @_class)
-  (optional_type (named_type (name) @_class))
- ] @type.super)
- (#eq? @_class "parent"))
-; `?T`, `T|null`, and the type of a parameter whose default is null, which
-; PHP reads as `?T`: `string $m = null` takes null.
-(optional_type) @type.nullable
-((union_type (primitive_type) @_null) @type.nullable
- (#eq? @_null "null"))
+; The type of a parameter whose default is null takes null beside what it
+; spells: PHP reads `string $m = null` as `?string`.
 (simple_parameter type: (type) @type.nullable default_value: (null))
-((binary_expression operator: "instanceof" right: (name) @type.enclosing)
- (#eq? @type.enclosing "self"))
-((binary_expression operator: "instanceof" right: (name) @type.called)
- (#eq? @type.called "static"))
-((binary_expression operator: "instanceof" right: (name) @type.super)
- (#eq? @type.super "parent"))
 
 ; ---- callables ----
 ; A declared return is the callable's value at every call; without one,

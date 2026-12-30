@@ -250,11 +250,13 @@ mod packs;
 mod places;
 mod skeleton;
 mod vocab;
+mod written;
 pub use cursor::*;
 pub use extract::*;
 pub use packs::*;
 pub use skeleton::*;
 pub use vocab::*;
+pub use written::*;
 
 #[cfg(test)]
 #[path = "../query_extract_tests.rs"]

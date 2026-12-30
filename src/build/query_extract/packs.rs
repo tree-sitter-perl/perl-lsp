@@ -68,7 +68,7 @@ pub struct LangPack {
     pub default_name: fn(kind: DefCap, at: Point) -> Option<String>,
     /// Map a `@type.annot` token's text to a type — the pack predicate
     /// for languages whose ring 3 is partly in the tree (`x: int`).
-    pub annot_type: fn(text: &str) -> Option<StatedType>,
+    pub annot_type: fn(text: &str) -> Option<WrittenType>,
     /// What enforces the language's own `@type.annot` declarations, minted
     /// onto each bound they state (`docs/adr/declared-bounds.md`). The
     /// declaration's default, not its last word: a C++ binding through a
