@@ -271,8 +271,9 @@ key so far; elsewhere it opens the shape.
 A subscript read is `@expr.drill` with its `@drill.base` and a literal
 `@drill.key`, zero-based `@drill.index` (negative from the end) or one-based
 `@drill.ordinal` (R's `x[[1]]`): a `Projected` edge to the collection, as
-Perl's `$x->{k}` and `$x->[0]` are. A key or index that is not a literal
-drills nothing. PHP writes every subscript as a key (`$a[-1]` is the key
+Perl's `$x->{k}` and `$x->[0]` are. A `@drill.computed` key or index
+reads by its value ([structural shapes](structural-shapes.md) §Reads by a
+key's value). PHP writes every subscript as a key (`$a[-1]` is the key
 `-1`, not the last entry), and a key read of a list reads its positions as
 keys where the lattice makes a list a map.
 
