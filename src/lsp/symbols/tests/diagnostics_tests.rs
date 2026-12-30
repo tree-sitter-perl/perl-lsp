@@ -2661,3 +2661,24 @@ fn a_builder_nobody_wrote_yet_is_no_missing_method() {
         .collect();
     assert_eq!(found, [3], "a method the code calls is still missing");
 }
+
+/// A sub with no name is its file's own. `lib.pl` and `mock.pl` run together
+/// and each has one in `main`: what `lib.pl`'s gives, nothing, is not what
+/// `mock.pl`'s does, and its items have the keys its list was given.
+#[test]
+fn an_unnamed_sub_is_not_another_scripts() {
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    let read = |name: &str, src: &str| {
+        let path = crate::util::canonical_path::CanonicalPath::fixture(std::path::PathBuf::from(format!("/p/{name}")));
+        let mut analysis = parse_analysis(src);
+        analysis.set_origin(Some(path.as_path()));
+        idx.register_workspace_resident(path.to_path_buf(), std::sync::Arc::new(analysis));
+        idx.cached_by_path(&path).unwrap()
+    };
+    read("lib.pl", "my $f = sub { return undef };\n1;\n");
+    read("mock.pl", "require './lib.pl';\nmy @jobs = ({ command => 1 });\n*cron::jobs = sub { map { { %$_ } } @jobs };\n1;\n");
+    let user = read("use.pl", "foreach my $j (cron::jobs()) {\n    print $j->{user} eq 1 && $j->{command};\n}\n");
+    let diags = collect_diagnostics(&user.analysis, &idx, DiagnosticOptions::default());
+    let on_command: Vec<&Diagnostic> = diags.iter().filter(|d| d.message.contains("'command'")).collect();
+    assert!(on_command.is_empty(), "{on_command:?}");
+}
