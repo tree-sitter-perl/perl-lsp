@@ -224,7 +224,7 @@ impl<'a> Builder<'a> {
     }
 
     /// The part of `of`, what `access` subscripts, at the value of a key the
-    /// source does not write out (`$h{$k}`, `@h{$k, 'a'}`).
+    /// source does not write out (`$h{$k}`, `@h{$k, 'a'}`, `$a[$i]`).
     #[inline(never)]
     fn lookup_payload(
         &mut self,
@@ -313,7 +313,8 @@ impl<'a> Builder<'a> {
             Kind::ArrayElementExpression => {
                 let index_node = node.field(Field::Index)?;
                 let Some(index) = crate::cst::constant_index(index_node, self.source) else {
-                    return self.lookup_payload(node, node.field(Field::Array), index_node, LookupBy::Index);
+                    let of = self.subscripted(node)?;
+                    return self.lookup_payload(node, of, index_node, LookupBy::Index);
                 };
                 Some(WitnessPayload::Projected { base: self.subscripted(node)?, step: crate::model::witnesses::ProjectionStep::ArrayIndex(index) })
             }
