@@ -6,13 +6,10 @@ use super::*;
 impl ReducerRegistry {
     /// What a slot starts as, `from` the default its declaration writes.
     pub(super) fn fill_value(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, from: &Called) -> Option<InferredType> {
-        let read = self.query_rec(bag, &q.derive(from.attachment()).at(None).uncounted(), state);
-        match &*read {
-            // Every object starts with it, and code that holds the object may
-            // add to it since.
-            ReducedValue::Type(t) => Some(super::super::read_from_store(t.clone(), class_order(q))),
-            ReducedValue::Effects(_) | ReducedValue::None => None,
-        }
+        let read = self.query_rec(bag, &q.derive(from.attachment()).at(None).uncounted(), state).handed_on()?;
+        // Every object starts with it, and code that holds the object may
+        // add to it since.
+        Some(super::super::read_from_store(read, class_order(q)))
     }
 
     /// What the object a method runs on holds in `slot`, where the call says

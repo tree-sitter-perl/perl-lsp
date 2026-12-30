@@ -18,10 +18,48 @@ pub struct Opener(pub(in crate::model) ());
 /// A type as the bag holds it, in a payload, a bound, a guard or a deferred
 /// return. The model reads and makes one; to anything else it is opaque, so
 /// a pack or a builder that turns what it states into a payload cannot match
-/// on the value there.
+/// on the value there. A chase puts what it answered in a payload too, so the
+/// value may be one the solver still holds: a rule that looks at its shape
+/// asks [`Self::read`] and says what it does with each.
 #[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
-pub struct BagType(pub(in crate::model) InferredType);
+pub struct BagType(InferredType);
+
+/// A value the bag holds, as a rule may look at it.
+pub(in crate::model) enum Said<'a> {
+    /// What the value itself is, is settled.
+    Known(&'a InferredType),
+    /// It is, or may be, one the solver still holds by name.
+    Waits(&'a InferredType),
+}
+
+impl BagType {
+    pub(in crate::model) fn of(t: InferredType) -> BagType {
+        BagType(t)
+    }
+
+    /// The value, to look at.
+    pub(in crate::model) fn read(&self) -> Said<'_> {
+        match super::solver::engine::may_be_unsolved(&self.0) {
+            true => Said::Waits(&self.0),
+            false => Said::Known(&self.0),
+        }
+    }
+
+    /// The value to pass on, join, or read the names of: nothing is read off
+    /// its shape.
+    pub(in crate::model) fn handed_on(&self) -> &InferredType {
+        &self.0
+    }
+
+    pub(in crate::model) fn into_handed_on(self) -> InferredType {
+        self.0
+    }
+
+    pub(in crate::model) fn handed_on_mut(&mut self) -> &mut InferredType {
+        &mut self.0
+    }
+}
 
 impl std::fmt::Debug for BagType {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

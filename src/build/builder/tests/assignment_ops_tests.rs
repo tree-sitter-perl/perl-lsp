@@ -61,15 +61,21 @@ fn an_assignment_is_worth_the_value_it_stores() {
         ("/=", InferredType::Numeric),
         ("%=", InferredType::Numeric),
         ("**=", InferredType::Numeric),
-        ("|=", InferredType::Numeric),
-        ("&=", InferredType::Numeric),
-        ("^=", InferredType::Numeric),
         ("<<=", InferredType::Numeric),
         (">>=", InferredType::Numeric),
     ] {
         let body = format!("return cache->{{k}} {op} Bar->new;");
         assert_eq!(returns(&body), Some(want), "{body}");
     }
+    // Neither side is a number: Perl works on the characters.
+    for op in ["|=", "&=", "^="] {
+        let body = format!("return cache->{{k}} {op} Bar->new;");
+        assert_eq!(returns(&body), Some(number_or_text()), "{body}");
+    }
+}
+
+fn number_or_text() -> InferredType {
+    InferredType::Union(crate::model::file_analysis::UnionArms::unjoined(vec![InferredType::Numeric, InferredType::String]))
 }
 
 #[test]
@@ -85,10 +91,10 @@ fn a_compound_operator_types_its_target_by_its_result() {
     ] {
         assert_eq!(returns(body), Some(want), "{body}");
     }
-    // Two strings are a per-character string op, which nothing types.
+    // Two strings give a string, or a number under `use feature 'bitwise'`.
     for op in ["|=", "&=", "^="] {
         let body = format!(r#"my $s = "a"; $s {op} "b"; return $s"#);
-        assert_eq!(returns(&body), Some(InferredType::Unknown), "{body}");
+        assert_eq!(returns(&body), Some(number_or_text()), "{body}");
     }
     assert_eq!(class(returns("my $s; $s ||= Baz->new; return $s")).as_deref(), Some("Baz"));
     assert_eq!(class(returns("my $s = Bar->new; $s &&= Baz->new; return $s")).as_deref(), Some("Baz"));

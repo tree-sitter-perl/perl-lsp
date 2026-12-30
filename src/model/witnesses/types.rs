@@ -710,9 +710,9 @@ impl WitnessPayload {
     /// only narrows the value it read.
     pub fn prove_too(&mut self, other: &WitnessPayload) {
         match (&mut *self, other) {
-            (WitnessPayload::InferredType(BagType(t)), WitnessPayload::InferredType(BagType(u))) => {
-                if let Some(both) = t.both(u, &crate::solver::order::Unordered) {
-                    *t = both;
+            (WitnessPayload::InferredType(t), WitnessPayload::InferredType(u)) => {
+                if let Some(both) = t.handed_on().both(u.handed_on(), &crate::solver::order::Unordered) {
+                    *t = BagType::of(both);
                 }
             }
             (held, other) => {
@@ -842,7 +842,7 @@ impl WitnessPayload {
                     f(t);
                 }
             }),
-            WitnessPayload::Bound { ty: BoundType::Type(BagType(t)), .. } => t.for_each_attachment_mut(f),
+            WitnessPayload::Bound { ty: BoundType::Type(t), .. } => t.handed_on_mut().for_each_attachment_mut(f),
             WitnessPayload::Used { .. } => {}
             WitnessPayload::Tuple(ts) => ts.iter_mut().for_each(|t| f(&mut t.value)),
             WitnessPayload::SlotWrite { receiver, value } => {
@@ -872,7 +872,7 @@ impl WitnessPayload {
                     f(arg.value_mut());
                 }
             }
-            WitnessPayload::InferredType(BagType(t)) | WitnessPayload::OverInvocant(BagType(t)) => t.for_each_attachment_mut(f),
+            WitnessPayload::InferredType(t) | WitnessPayload::OverInvocant(t) => t.handed_on_mut().for_each_attachment_mut(f),
             WitnessPayload::ReturnExpr(r) => r.for_each_attachment_mut(f),
             WitnessPayload::Gated { gates, arm } => {
                 gates.iter_mut().for_each(|g| f(g));
@@ -931,7 +931,7 @@ impl WitnessPayload {
     /// routes to does.
     pub fn for_each_class_name(&self, f: &mut dyn FnMut(&str)) {
         match self {
-            WitnessPayload::InferredType(BagType(t)) | WitnessPayload::OverInvocant(BagType(t)) => t.for_each_class_name(f),
+            WitnessPayload::InferredType(t) | WitnessPayload::OverInvocant(t) => t.handed_on().for_each_class_name(f),
             WitnessPayload::ReturnExpr(re) => re.for_each_class_name(f),
             _ => {}
         }
@@ -1022,7 +1022,7 @@ impl ReturnExpr {
     #[cfg(feature = "pack-langs")]
     pub fn for_each_attachment_mut(&mut self, f: &mut dyn FnMut(&mut WitnessAttachment)) {
         match self {
-            ReturnExpr::Concrete(BagType(t)) | ReturnExpr::ReceiverOr(BagType(t)) => t.for_each_attachment_mut(f),
+            ReturnExpr::Concrete(t) | ReturnExpr::ReceiverOr(t) => t.handed_on_mut().for_each_attachment_mut(f),
             ReturnExpr::Operator(ParametricOp::ParamOf { of: r, .. }) => r.for_each_attachment_mut(f),
             ReturnExpr::Operator(ParametricOp::InstanceOf { args, .. }) => {
                 args.iter_mut().for_each(|r| r.for_each_attachment_mut(f))
@@ -1032,7 +1032,7 @@ impl ReturnExpr {
             }
             ReturnExpr::Of(a) => f(a),
             ReturnExpr::New(inner) | ReturnExpr::StoredDefault(inner) | ReturnExpr::Constrained(inner) => inner.for_each_attachment_mut(f),
-            ReturnExpr::Passed { known, .. } => known.iter_mut().for_each(|BagType(t)| t.for_each_attachment_mut(f)),
+            ReturnExpr::Passed { known, .. } => known.iter_mut().for_each(|t| t.handed_on_mut().for_each_attachment_mut(f)),
             ReturnExpr::Called(inner) => inner.for_each_attachment_mut(f),
             ReturnExpr::Receiver | ReturnExpr::Arg(_) => {}
         }
@@ -1044,7 +1044,7 @@ impl ReturnExpr {
     /// classes its operators build.
     pub fn for_each_class_name(&self, f: &mut dyn FnMut(&str)) {
         match self {
-            ReturnExpr::Concrete(BagType(t)) | ReturnExpr::ReceiverOr(BagType(t)) => t.for_each_class_name(f),
+            ReturnExpr::Concrete(t) | ReturnExpr::ReceiverOr(t) => t.handed_on().for_each_class_name(f),
             ReturnExpr::Operator(ParametricOp::ParamOf { of: r, .. }) => r.for_each_class_name(f),
             ReturnExpr::Operator(ParametricOp::InstanceOf { base, args }) => {
                 f(base);
@@ -1054,7 +1054,7 @@ impl ReturnExpr {
             ReturnExpr::New(inner) | ReturnExpr::StoredDefault(inner) | ReturnExpr::Constrained(inner) | ReturnExpr::Called(inner) => {
                 inner.for_each_class_name(f)
             }
-            ReturnExpr::Passed { known, .. } => known.iter().for_each(|BagType(t)| t.for_each_class_name(f)),
+            ReturnExpr::Passed { known, .. } => known.iter().for_each(|t| t.handed_on().for_each_class_name(f)),
             ReturnExpr::Receiver | ReturnExpr::Arg(_) | ReturnExpr::Of(_) => {}
         }
     }
@@ -2757,13 +2757,13 @@ impl ReturnExpr {
         if let ReturnExpr::StoredDefault(inner) = self {
             if let ReturnExpr::Of(slot) = &**inner {
                 if let Some(t) = f(slot, LeafRead::OfTheObject) {
-                    return ReturnExpr::Concrete(BagType(t));
+                    return ReturnExpr::Concrete(BagType::of(t));
                 }
             }
         }
         match self {
             ReturnExpr::Of(att) => match f(att, LeafRead::Whole) {
-                Some(t) => ReturnExpr::Concrete(BagType(t)),
+                Some(t) => ReturnExpr::Concrete(BagType::of(t)),
                 None => self.clone(),
             },
             ReturnExpr::UnionOnArgs { branches } => ReturnExpr::UnionOnArgs {
@@ -2799,7 +2799,7 @@ impl ReturnExpr {
     pub fn stands_alone(&self) -> bool {
         match self {
             ReturnExpr::Of(_) | ReturnExpr::Called(_) | ReturnExpr::Passed { .. } => false,
-            ReturnExpr::Concrete(BagType(t)) | ReturnExpr::ReceiverOr(BagType(t)) => t.passes_named().is_empty(),
+            ReturnExpr::Concrete(t) | ReturnExpr::ReceiverOr(t) => t.handed_on().passes_named().is_empty(),
             ReturnExpr::Receiver | ReturnExpr::Arg(_) => true,
             ReturnExpr::UnionOnArgs { branches } => branches.iter().all(|(_, e)| e.stands_alone()),
             ReturnExpr::New(inner) | ReturnExpr::StoredDefault(inner) | ReturnExpr::Constrained(inner) => inner.stands_alone(),

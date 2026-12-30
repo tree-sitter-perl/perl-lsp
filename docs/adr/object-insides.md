@@ -170,9 +170,18 @@ Once the value is known the slots go in, by the same code that runs where it
 was known at once (`registry::brought_by`).
 
 A value is read to compute with through `registry::operand::Operand`: known,
-or still waited for. A match on it answers for both, so no reader of an operand
-takes "not yet" for "not a hash". What is only passed on says so
-(`Operand::handed_on`).
+or still waited for. A match on it answers for both, so no reader takes "not
+yet" for "not a hash". The two ways a rule comes by a value both hand it over
+sealed, and the compiler refuses a look at its shape past the seal:
+
+- what a chase answers is a `registry::operand::Read`;
+- what the bag holds, and what a chase put there for the reducers, is a
+  `BagType`, read as `Said`.
+
+What is only passed on, joined, or asked for its names says so (`handed_on`).
+From there it is a plain `InferredType` and nothing stops a look at it: the
+solver's own rules look for the names a value holds on purpose, and `Pending`
+stays a case of the type because the solver's terms are made of it.
 
 A method called on such an object is one of the stored answer's cases
 (`engine::send_receivers`), and the case is asked of the object whole, with

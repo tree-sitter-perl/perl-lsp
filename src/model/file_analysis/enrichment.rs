@@ -54,7 +54,7 @@ impl FileAnalysis {
             // the rule states.
             let agreed: Option<WitnessPayload> = crate::model::file_analysis::join_all(&shapes, &self.type_order(module_index))
                 .filter(InferredType::is_settled)
-                .map(|t| WitnessPayload::InferredType(BagType(t)))
+                .map(|t| WitnessPayload::InferredType(BagType::of(t)))
                 .or_else(|| m.fallback.clone().map(Into::into));
             let Some(agreed) = agreed else { continue };
             // Anchored at the parameter's binding token (a write marker at
@@ -867,16 +867,16 @@ impl FileAnalysis {
                     Undefness::MayBeUndef | Undefness::MayBeMissing | Undefness::Unsaid => continue,
                 },
                 // Rep `ref…eq` guards (HASH/ARRAY/CODE) name no class — residual.
-                GuardPredicate::IsType(BagType(tested), ClassTest::InstanceOf) => {
-                    let Some(target) = tested.class_name() else { continue };
+                GuardPredicate::IsType(tested, ClassTest::InstanceOf) => {
+                    let Some(target) = tested.handed_on().class_name() else { continue };
                     match self.answer_to_isa(&prior, target, &ctx, module_index) {
                         IsA::Always => (true, false),
                         IsA::Never => (false, true),
                         IsA::Unsaid => continue,
                     }
                 }
-                GuardPredicate::IsType(BagType(tested), ClassTest::Exactly) => {
-                    let Some(target) = tested.class_name() else { continue };
+                GuardPredicate::IsType(tested, ClassTest::Exactly) => {
+                    let Some(target) = tested.handed_on().class_name() else { continue };
                     if !prior.is_never_exactly(target, &ctx) {
                         continue;
                     }
