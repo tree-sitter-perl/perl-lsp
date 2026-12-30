@@ -24,6 +24,10 @@ pub enum ConclusionKey {
     },
     SubByName(String),
     TypeName(String),
+    /// The value the file writes there, asked by a reader that holds the place
+    /// from the file itself (`HandedTo::OnValue`). A row lives as long as the
+    /// file's equations, and so does the place.
+    Written(crate::model::file_analysis::Span),
 }
 
 impl ConclusionKey {
@@ -65,6 +69,7 @@ impl ConclusionKey {
                 aspect: *aspect,
             }),
             Self::TypeName(n) => Some(WitnessAttachment::TypeName(n.clone())),
+            Self::Written(at) => Some(WitnessAttachment::Expr(*at)),
             Self::SubByName(_) => None,
         }
     }

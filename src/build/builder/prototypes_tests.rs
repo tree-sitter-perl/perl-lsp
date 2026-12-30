@@ -80,6 +80,28 @@ fn a_call_that_swallowed_nothing_is_left_alone() {
 }
 
 #[test]
+fn a_call_on_a_class_written_after_the_method_ends_at_the_comma() {
+    assert_eq!(rewritten("use Foo;\nf(new Foo, $x);\n"), "use Foo;\nf(new( Foo), $x);\n");
+    assert_eq!(rewritten("require Foo;\nf new Foo(1), $x;\n"), "require Foo;\nf new( Foo(1)), $x;\n");
+    assert_eq!(rewritten("package Foo;\nsub one($) {}\none new Foo, 2;\n"), "package Foo;\nsub one($) {}\none( new( Foo)), 2;\n");
+    // With no parentheses its arguments are the whole list.
+    assert_eq!(rewritten("use Foo;\nmy $x = new Foo 1, 2;\n"), "use Foo;\nmy $x = new Foo 1, 2;\n");
+    // A key, a name the file has a sub of, and one no package above has.
+    assert_eq!(rewritten("use Foo;\nf(new Foo => 1);\n"), "use Foo;\nf(new Foo => 1);\n");
+    assert_eq!(rewritten("use Foo;\nsub Foo { 1 }\nf(new Foo, 1);\n"), "use Foo;\nsub Foo { 1 }\nf(new Foo, 1);\n");
+    assert_eq!(rewritten("f(new Foo, 1);\nuse Foo;\n"), "f(new Foo, 1);\nuse Foo;\n");
+}
+
+#[test]
+fn an_object_made_before_a_comma_is_of_its_class() {
+    // The file has a `new` of its own, which `new Foo, $x` does not call.
+    let src = "package Mine;\nuse Foo;\nsub new { bless [], shift }\nsub go {\n    my ($made) = (new Foo, 5);\n    return;\n}\n";
+    let fa = build(&create_parser().parse(src, None).unwrap(), src.as_bytes());
+    let at = |v: &str| fa.inferred_type_via_bag(v, Point::new(5, 0)).and_then(|t| t.class_name().map(str::to_string));
+    assert_eq!(at("$made").as_deref(), Some("Foo"));
+}
+
+#[test]
 fn a_sub_with_no_unary_prototype_keeps_its_list() {
     assert_eq!(planned("sub all { @_ }\nmy @a = (all $x, 2);\n").1, Vec::new());
     assert_eq!(planned("sub two($$) { 1 }\nmy @a = (two $x, 2);\n").1, Vec::new());

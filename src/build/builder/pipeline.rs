@@ -658,6 +658,8 @@ fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) 
         value_writes: Default::default(),
         filled_undefs: Default::default(),
         guard_sites: Vec::new(),
+        reference_uses: Vec::new(),
+        sub_needs: Vec::new(),
         arrow_deref_sites: Vec::new(),
         anon_sub_symbols: std::collections::HashMap::new(),
         wrappers: Default::default(),
@@ -822,6 +824,9 @@ fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) 
     // (branch arms, arity gating) are already in `b.bag` — pushed
     // live during the walk.
     bphase!("populate_witness_bag", b.populate_witness_bag());
+    // Past the write surveys, since an argument written over is no longer the
+    // one the call passed, and past the typeglobs, which say what a name runs.
+    bphase!("sub_needs", b.mint_sub_needs());
     // From here the scopes and frameworks are settled, so the fold's queries
     // can share answers until the build returns.
     let _fold_memo = crate::model::witnesses::FoldMemoScope::enter();
@@ -951,6 +956,7 @@ fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) 
         witnesses: b.bag.with_code(b.plugin_code.analysed()),
         provisional_dispatches: b.provisional_dispatches,
         guard_sites: b.guard_sites,
+        sub_needs: b.sub_needs,
         arrow_deref_sites: b.arrow_deref_sites,
         attr_projections: b.attr_projections,
         reassigned_vars,

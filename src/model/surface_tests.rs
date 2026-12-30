@@ -100,6 +100,10 @@ fn surface_changing_edits_are_unequal() {
 
     // How a call ends: a sub that dies turned into one that comes back.
     let dies = "package Acme::W;\nsub fatal { die 'x' }\n1;\n";
+    let uses = "package A;\nuse strict;\nsub f { my ($h) = @_; return $h->{x} }\n1;\n";
+    assert_ne!(surface(uses), surface(&uses.replace("$h->{x}", "$h->[0]")), "what a sub needs of an argument must change the surface");
+    assert_eq!(surface(uses), surface(&uses.replace("use strict;", "use strict;\n\n# a comment\n")), "where it uses the argument must not");
+
     assert_ne!(surface(dies), surface(&dies.replace("die 'x'", "warn 'x'")), "an effect change must change the surface");
     // One that still dies, differently, keeps it.
     assert_eq!(surface(dies), surface(&dies.replace("die 'x'", "my $m = 'y'; die $m")), "same ends, same surface");
