@@ -398,6 +398,9 @@ struct ExtractState<'p, 't> {
     /// The classes whose documentation declares type parameters, by body.
     #[cfg(any(test, feature = "php"))]
     generic: HashMap<ScopeId, String>,
+    /// Each documented constructor, by its `symbols` row.
+    #[cfg(any(test, feature = "php"))]
+    constructors: Vec<(usize, Rc<Doc>)>,
     commands: commands::State,
     /// The module the file IS, when its language names it by path and the
     /// driver had one: its dotted name is the section every declaration
@@ -524,6 +527,8 @@ struct TypeSite<'a> {
 #[cfg(any(test, feature = "php"))]
 struct Callable<'a> {
     doc: &'a Doc,
+    /// The type parameters a call of it decides.
+    picks: &'a [String],
     params: &'a [SkelParam],
     shape_name: fn(&str) -> String,
 }
@@ -545,7 +550,7 @@ impl WrittenAt for TypeSite<'_> {
     #[cfg(any(test, feature = "php"))]
     fn picks(&self, name: &str) -> Vec<crate::model::witnesses::ReturnExpr> {
         let mut out = Vec::new();
-        let Some(of) = self.of.filter(|of| of.doc.templates.iter().any(|t| t == name)) else {
+        let Some(of) = self.of.filter(|of| of.picks.iter().any(|t| t == name)) else {
             out.extend(self.of_the_object(name));
             return out;
         };
@@ -601,6 +606,7 @@ impl Declared {
         #[cfg(any(test, feature = "php"))]
         let of = self.doc.as_deref().map(|doc| Callable {
             doc,
+            picks: &doc.templates,
             params: out.symbols[row].params.as_deref().unwrap_or_default(),
             shape_name: pack.shape_name,
         });
@@ -876,6 +882,8 @@ pub fn extract_in(
         above: Vec::new(),
         #[cfg(any(test, feature = "php"))]
         generic: HashMap::new(),
+        #[cfg(any(test, feature = "php"))]
+        constructors: Vec::new(),
         commands: Default::default(),
         file_module,
     };
@@ -926,6 +934,8 @@ pub fn extract_in(
     members::finish(&mut st);
     // A return type likewise, over the callable's parameters.
     defs::resolve_returns(&mut st);
+    #[cfg(any(test, feature = "php"))]
+    docs::construct(&mut st);
     defs::dedup(&mut st);
     // Reads the deduped defs; the flow lane reads the writes it finds.
     defs::unify_assigned(&mut st);

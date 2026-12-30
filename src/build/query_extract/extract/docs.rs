@@ -84,6 +84,41 @@ fn see_above(st: &mut ExtractState) {
     st.out.parents.extend(forwarded);
 }
 
+/// A class whose documentation gives it type parameters is made with the ones
+/// its constructor's arguments decide.
+#[cfg(any(test, feature = "php"))]
+pub(super) fn construct(st: &mut ExtractState) {
+    use crate::model::witnesses::{ParametricOp, ReturnExpr, StatedReturn, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+    for (row, doc) in std::mem::take(&mut st.constructors) {
+        let constructor = &st.out.symbols[row];
+        let Some(class) = constructor.package.clone() else { continue };
+        let Some(params) = st.out.type_params.get(&class) else { continue };
+        let of = Callable {
+            doc: &doc,
+            picks: params,
+            params: constructor.params.as_deref().unwrap_or_default(),
+            shape_name: st.pack.shape_name,
+        };
+        let site = TypeSite { out: &st.out, names: &st.pack.names, at: constructor.name_start, on: None, of: Some(&of) };
+        if params.iter().all(|p| site.picks(p).is_empty()) {
+            continue;
+        }
+        let args = params.iter().map(|p| {
+            let written = doc.names.0.get(p).cloned().flatten();
+            let read = written.and_then(|t| Written::of(t, || Some(class.clone())).returned(&site, st.pack));
+            read.map_or_else(|| ReturnExpr::stated(StatedType::unknown()), StatedReturn::of_the_call)
+        });
+        let made = ReturnExpr::Operator(ParametricOp::InstanceOf { base: class.clone(), args: args.collect() });
+        let span = Span { start: constructor.name_start, end: constructor.name_end };
+        st.out.witnesses.push(Witness {
+            attachment: WitnessAttachment::made_of(&class),
+            source: WitnessSource::Builder("made_of".into()),
+            payload: WitnessPayload::ReturnExpr(made),
+            span,
+        });
+    }
+}
+
 /// What a comment over a statement says variables hold. One the statement
 /// writes is typed as the write stores it (`flow::claimed`); any other is
 /// written, where the comment ends, what it held, read as the comment says.

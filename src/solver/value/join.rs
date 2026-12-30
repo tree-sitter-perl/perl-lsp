@@ -1898,6 +1898,14 @@ impl<K: Kinds> Value<K> {
         !matches!(self.without_hope(), Value::Unknown)
     }
 
+    /// The type arguments the object is given (`Box<Dog>`).
+    pub fn type_arguments(&self) -> &[Self] {
+        match self {
+            Value::Parametric(v::ParametricType::Instance { args, .. }) => args,
+            _ => &[],
+        }
+    }
+
     /// Whether this is a hash that holds no key but the ones it names.
     pub fn is_closed_hash(&self) -> bool {
         matches!(self, Value::HashWithKeys { rest: None, .. })

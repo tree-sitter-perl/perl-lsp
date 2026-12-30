@@ -8499,3 +8499,62 @@ function plain() {}
     assert_eq!(returned("rows").as_deref(), Some("array<int|float|string, array{post: Post, …}>"));
     assert_eq!(returned("plain").as_deref(), Some("bool|array"));
 }
+
+/// `new Box($dog)` is a `Box<Dog>` where the constructor's documentation says
+/// which argument is the class's type parameter; one the arguments do not
+/// decide, or a child's, is the class alone.
+#[cfg(feature = "php")]
+#[test]
+fn a_construction_gives_its_class_the_type_arguments_it_passes() {
+    let ws = Workspace::new(&[
+        (
+            "/w/Lib.php",
+            "<?php
+namespace Lib;
+class Dog {}
+class Cat {}
+/** @template T */
+class Box {
+    /** @param T $of */
+    public function __construct($of) {}
+    /** @return T */
+    public function open() {}
+    /** @param T $of */
+    public static function make($of) { return new static($of); }
+}
+class Kennel extends Box {}
+/** @template K
+ * @template V */
+class Map {
+    /** @param array<K, V> $of */
+    public function __construct(array $of = []) {}
+    /** @return V */
+    public function first() {}
+}
+/** @template T of Dog */
+class Bare { public function __construct($of) {} }
+",
+        ),
+        (
+            "/w/App.php",
+            "<?php
+namespace App;
+use Lib\\{Bare, Box, Cat, Dog, Kennel, Map};
+/** @param Dog[] $dogs */
+function f(array $dogs, $any) {
+$it = new Box(new Dog);
+$it = (new Box(new Cat))->open();
+$it = (new Map($dogs))->first();
+$it = new Map;
+$it = new Box($any);
+$it = new Kennel(new Dog);
+$it = new Bare(new Dog);
+}
+",
+        ),
+    ]);
+    assert_eq!(
+        ws.held("/w/App.php"),
+        ["Lib\\Box<Lib\\Dog>", "Lib\\Cat", "Lib\\Dog", "Lib\\Map", "Lib\\Box", "Lib\\Kennel", "Lib\\Bare"]
+    );
+}

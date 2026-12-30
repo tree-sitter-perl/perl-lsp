@@ -29,7 +29,7 @@ diff <(git grep -hoE 'TODO\([a-z][a-z0-9-]+\)' -- src queries frameworks docs/ad
 
 ### PHP's next round
 
-`class-string-returns`, `closure-bind-scope`, `doc-class-templates`, `get-visibility-diagnostic`, `pack-receiver-symbol`,
+`class-string-returns`, `closure-bind-scope`, `get-visibility-diagnostic`, `pack-receiver-symbol`,
 `php-array-plus`, `php-match-branches`, `trait-insteadof`, `unseen-member-writes`
 
 ### Solver follow-ups

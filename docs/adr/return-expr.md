@@ -89,6 +89,13 @@ class's own parameters (`@template V`, `@extends C<V>`), which are read on the
 same object, so a chain of generic classes needs no rule of its own. Nothing
 stated leaves the bound.
 
+`new C($dog)` gives a `C<Dog>` where the constructor's documentation says which
+argument is `T`. The constructor states it on another member no source can name
+(`WitnessAttachment::made_of`), and a construction asks for it. The member's
+name holds the class, so a child that declares no constructor inherits no
+answer. Where the arguments decide nothing the value is the class alone, which
+keeps that it is exactly that class.
+
 The registry resolves `As` before a reducer sees it, since it asks the index.
 A parameter written `C<T>` picks `T` the same way (`As(C, Given)`), and a loop
 over an object asks it for the classes its language iterates by their arguments

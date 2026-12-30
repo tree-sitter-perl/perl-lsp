@@ -2551,6 +2551,8 @@ pub(super) fn eval_return_expr(re: &ReturnExpr, q: &ReducerQuery) -> Option<Infe
             let t = eval_return_expr(of, q)?;
             match what {
                 ValueRead::Element => t.any_element(class_order(q)),
+                // An empty one says nothing of the keys it will have.
+                ValueRead::Key if t.holds_no_entry() => None,
                 ValueRead::Key => t.any_key(class_order(q)),
                 ValueRead::Set => t.without_undef(),
                 ValueRead::Object => t.named_object(class_order(q)),

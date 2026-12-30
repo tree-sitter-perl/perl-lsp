@@ -266,6 +266,10 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
             if declared.under.is_some() || declared.says.is_some() {
                 st.returns.push((st.out.symbols.len(), declared, declared_at));
             }
+            #[cfg(any(test, feature = "php"))]
+            if let Some(doc) = doc.as_ref().filter(|_| symbol.flags.contains(crate::model::file_analysis::SymbolFlags::CONSTRUCTOR)) {
+                st.constructors.push((st.out.symbols.len(), doc.clone()));
+            }
             if let Some(n) = name_ix {
                 st.minted[n].doc = doc;
             }

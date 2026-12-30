@@ -504,6 +504,13 @@ impl WitnessAttachment {
         WitnessAttachment::holds_of(owner, spaces.values, Self::seen_as_member(class))
     }
 
+    /// What constructing `class` itself gives, under the type arguments its
+    /// constructor's decide. A member no source can name, and named for the
+    /// class, so a child that says nothing of its own inherits no answer.
+    pub fn made_of(class: &str) -> Self {
+        WitnessAttachment::returns_of(class, format!("@new {class}"))
+    }
+
     /// The name of the [`seen_as`](WitnessAttachment::seen_as) member.
     pub fn seen_as_member(class: &str) -> String {
         format!("@{class}")

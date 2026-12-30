@@ -10430,11 +10430,6 @@ impl ReducerRegistry {
             // (`resolve_constructor_in_ancestors`), never the value's.
             // A construction on the receiver's class (`new static`, `cls()`)
             // keeps that class's marks and none of the receiver value's.
-            // TODO(doc-class-templates): `new Box($dog)` is a bare `Box`.
-            // Rule: a templated class's constructor states what its
-            // arguments pick, as a member of the class, and a construction
-            // reads it. It asks every constructed class one more question,
-            // so it goes in with its cost measured.
             Callee::Construct { lookup } => {
                 let (class, on) = lookup_classes(lookup, &recv).into_iter().next()?;
                 // Exactly the class where the receiver is (`new Lib`), and
@@ -10445,7 +10440,17 @@ impl ReducerRegistry {
                     Lookup::Receiver => recv.as_ref().map(InferredType::class_marks).unwrap_or_default(),
                     _ => Vec::new(),
                 };
-                return Some(InferredType::branded(InferredType::ClassName(ObjectOf { class, exact, supposed: false }), marks));
+                let made = WitnessAttachment::made_of(&class);
+                // A class this file declares says here what it is made with.
+                let said_here = bag.iter_attachment(&made).next().is_some();
+                let elsewhere = !q.context.is_some_and(|c| c.symbols.types_named(&class).next().is_some());
+                let object = (said_here || elsewhere).then(|| looked_up(made)).and_then(|made| {
+                    self.query_rec(bag, &q.calling(&made, arg_types.clone(), arity).handed(demand), state).handed_on()
+                });
+                // One whose arguments decide nothing is the class alone, which
+                // keeps that it is exactly that class.
+                let object = object.filter(|t| t.type_arguments().iter().any(|t| t.is_known()));
+                return Some(InferredType::branded(object.unwrap_or(InferredType::ClassName(ObjectOf { class, exact, supposed: false })), marks));
             }
             Callee::Method { name, lookup, .. } => {
                 // A call with no typed receiver still blesses into the class
