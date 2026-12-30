@@ -24,8 +24,8 @@ reads it, through `join_all` / `join_return_arms`. It is total:
 two types; `join_all` answers `None` only for no arms. `Never` is not
 `None`: it says the expression leaves, and only an evaluation answers it
 (`WitnessAttachment::is_evaluation`). A slot that would hold only `Never`
-holds nothing, and `join_return_arms` answers `None` when the only arms
-that come back are undef (`docs/adr/cfg-tier.md` §Effects).
+holds nothing, and arms that all leave beside an undef arm are `Undef`
+(`docs/adr/cfg-tier.md` §Effects).
 
 Every language's null literal (PHP and C++ `null`/`nullptr`, Python
 `None`, R `NULL`, Perl `undef`) types as `Undef`, and each pack spells it
