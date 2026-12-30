@@ -27,7 +27,7 @@ pub(super) fn documented<'s>(text: &'s str, names: &DocNames, classes: &mut Vec<
 }
 
 /// How deep a type may nest and still be read.
-const DEEPEST: u8 = 64;
+pub(super) const DEEPEST: u8 = 64;
 
 /// How the type a spelling is read as stands to the values it means.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

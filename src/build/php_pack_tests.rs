@@ -8439,3 +8439,63 @@ $it = $kids->where();
     assert_eq!(ws.defs("/w/App.php", "$kids->kept", 8), [site("Lib.php", 15, 20)]);
     assert_eq!(ws.defs("/w/App.php", "$kids->row", 8), [site("Lib.php", 16, 16)]);
 }
+
+/// The keys WordPress's comments list in braces are the array's: a
+/// parameter's may be missing, a return's are there, and `...$0` is what
+/// every entry holds.
+#[cfg(feature = "php")]
+#[test]
+fn a_comment_lists_an_arrays_keys() {
+    let fa = php(
+        r#"<?php
+class Post {}
+/**
+ * Asks.
+ *
+ * @param string|array $query {
+ *     Optional. What to ask.
+ *
+ *     @type int    $id     The id.
+ *                          Over two lines.
+ *     @type Post[] $posts  Some posts.
+ *     @type array  $date {
+ *         @type string $after From when.
+ *     }
+ *     @type bool   $exact  Whether.
+ * }
+ * @param int $n How many.
+ * @return array {
+ *     What came.
+ *
+ *     @type Post $first The first.
+ * }
+ */
+function ask($query, $n) {}
+/**
+ * @return array[] {
+ *     @type array ...$0 {
+ *         @type Post $post It.
+ *     }
+ * }
+ */
+function each_one() {}
+/** @return array[] {
+ *     @type Post $post It.
+ * } */
+function rows() {}
+/** @return array|false { No keys. } */
+function plain() {}
+"#,
+    );
+    let param = |p: &str| fa.inferred_type_via_bag(p, tree_sitter::Point::new(23, 27)).map(|t| fa.render_type(&t));
+    let returned = |f: &str| fa.sub_return_type_at_arity(f, None).map(|t| fa.render_type(&t));
+    assert_eq!(
+        param("query").as_deref(),
+        Some("string|array{date?: array{after?: string, …}, exact?: bool, id?: int|float, posts?: array<int|float|string, Post>, …}")
+    );
+    assert_eq!(param("n").as_deref(), Some("int|float"));
+    assert_eq!(returned("ask").as_deref(), Some("array{first: Post, …}"));
+    assert_eq!(returned("each_one").as_deref(), Some("array<int|float|string, array{post: Post, …}>"));
+    assert_eq!(returned("rows").as_deref(), Some("array<int|float|string, array{post: Post, …}>"));
+    assert_eq!(returned("plain").as_deref(), Some("bool|array"));
+}

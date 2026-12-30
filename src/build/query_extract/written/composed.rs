@@ -31,6 +31,15 @@ pub enum Composed {
     Choice(Box<Choice>),
 }
 
+/// The keys a comment lists of an array it says no more of.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ArrayKeys {
+    /// These, each with whether it may be missing, and perhaps others.
+    These(Vec<(String, bool, WrittenType)>),
+    /// Any, each holding this.
+    Every(WrittenType),
+}
+
 /// `($x is T ? A : B)`: what an argument decides. A branch nothing reads is
 /// any value.
 #[derive(Debug, Clone, PartialEq)]
@@ -98,6 +107,25 @@ impl WrittenType {
 
     pub fn choice(choice: Choice) -> WrittenType {
         WrittenType::Composed(Composed::Choice(Box::new(choice)))
+    }
+
+    /// The type, where it says no more of an array than that it is one, with
+    /// `keys`. Of a list of such arrays each has them, but where they are of
+    /// every entry: the entries are the list's own.
+    pub fn with_keys(self, keys: &ArrayKeys) -> WrittenType {
+        let bare = |t: &WrittenType| matches!(t, WrittenType::Says(t) if *t == StatedType::any_map() || *t == StatedType::any_list());
+        match (self, keys) {
+            (t, ArrayKeys::These(keys)) if bare(&t) => WrittenType::shape(keys.clone(), true),
+            (t, ArrayKeys::Every(each)) if bare(&t) => WrittenType::map(WrittenType::Says(StatedType::unknown()), each.clone()),
+            (WrittenType::Composed(Composed::Map(of)), ArrayKeys::Every(each)) if bare(&of.1) => WrittenType::map(of.0, each.clone()),
+            (WrittenType::Composed(Composed::Map(of)), _) => WrittenType::map(of.0, of.1.with_keys(keys)),
+            (WrittenType::Composed(Composed::List(of)), ArrayKeys::Every(each)) if bare(&of) => WrittenType::list(each.clone()),
+            (WrittenType::Composed(Composed::List(of)), _) => WrittenType::list(of.with_keys(keys)),
+            (WrittenType::Composed(Composed::AnyOf(arms)), _) => {
+                WrittenType::Composed(Composed::AnyOf(arms.into_iter().map(|a| a.with_keys(keys)).collect()))
+            }
+            (t, _) => t,
+        }
     }
 
     /// The class it names, with type arguments or without.

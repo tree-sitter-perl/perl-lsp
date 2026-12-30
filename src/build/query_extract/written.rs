@@ -11,7 +11,7 @@ mod composed;
 #[cfg(any(test, feature = "php"))]
 use composed::Composed;
 #[cfg(any(test, feature = "php"))]
-pub use composed::{Choice, Subject};
+pub use composed::{ArrayKeys, Choice, Subject};
 
 /// What a written type says. Class names stand as spelled, and a class named
 /// by where it is written (php's `self`) stands open: [`WrittenType::at`]

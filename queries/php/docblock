@@ -1,7 +1,8 @@
 # What a docblock's words mean (`build::packs::php::doc`).
 # `tag SPELLING ROLE`: what a tag says; `names` is a type whose classes it
 # names and no more, `above` a class above the documented one with its
-# type arguments, `mixin` a class its members are looked for in last.
+# type arguments, `key` a key of the array the tag before it says, in the
+# braces that tag opens, `mixin` a class its members are looked for in last.
 # `prefix P`: `@P-return` is `@return`,
 # in a tool's own, more exact syntax, so it is read before the plain one, and
 # the tools in the order they stand here.
@@ -24,6 +25,7 @@ tag phpstan-type alias
 tag psalm-type alias
 tag phan-type alias
 tag import-type import
+tag type key
 tag throws names
 tag extends above
 tag template-extends above

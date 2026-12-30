@@ -5,9 +5,10 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-use super::spelling::documented;
-use crate::build::query_extract::{Claim, Doc, DocMember, DocNames, NamedAbove, WrittenType};
+use super::spelling::{documented, DEEPEST};
+use crate::build::query_extract::{ArrayKeys, Claim, Doc, DocMember, DocNames, NamedAbove, WrittenType};
 use crate::model::file_analysis::{Invocant, ParamInfo, ParamPass};
+use crate::model::witnesses::StatedType;
 
 /// What a tag says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,6 +31,8 @@ pub(crate) enum TagRole {
     Alias,
     /// `Name from Class as Other`: another class's alias.
     Import,
+    /// `T $key text`: a key of an array a tag above it says.
+    Key,
     /// `C<T>`: a class above the documented one, and its type arguments.
     Above,
     /// `C<T>`: a class whose members answer where the documented one has none.
@@ -72,6 +75,7 @@ impl Vocabulary {
                         "template" => TagRole::Template,
                         "alias" => TagRole::Alias,
                         "import" => TagRole::Import,
+                        "key" => TagRole::Key,
                         "above" => TagRole::Above,
                         "mixin" => TagRole::Mixin,
                         "names" => TagRole::Names,
@@ -87,6 +91,13 @@ impl Vocabulary {
             }
         }
         Ok(out)
+    }
+
+    /// What the tag `text` opens with says, its rank, and the text after it.
+    fn opening<'s>(&self, text: &'s str) -> Option<(TagRole, usize, &'s str)> {
+        let end = text.find(|c: char| !(c.is_alphanumeric() || c == '-')).unwrap_or(text.len());
+        let (role, rank) = self.tag(&text[..end])?;
+        Some((role, rank, &text[end..]))
     }
 
     /// What the tag `spelling` says, and its rank among the tags that say
@@ -119,12 +130,14 @@ pub(super) fn docblock(comment: &str, around: &DocNames) -> Doc {
     let mut doc = Doc { names: around.clone(), ..Doc::default() };
     let Some(body) = comment.strip_prefix("/**") else { return doc };
     let body = body.strip_suffix("*/").unwrap_or(body);
+    let words = vocabulary();
     let mut described = Vec::new();
     // Each tag runs to the next line that opens with one.
     let mut opens = Vec::new();
     for line in body.split_inclusive('\n') {
         let text = unframed(line);
         match text.trim_start().strip_prefix('@') {
+            Some(tag) if words.opening(tag).is_some_and(|(role, ..)| role == TagRole::Key) => {}
             Some(tag) => opens.push(tag.as_ptr() as usize - body.as_ptr() as usize),
             None if opens.is_empty() => described.push(text),
             None => {}
@@ -133,16 +146,13 @@ pub(super) fn docblock(comment: &str, around: &DocNames) -> Doc {
     let text = described.join("\n");
     doc.text = Some(text.trim()).filter(|t| !t.is_empty()).map(str::to_string);
 
-    let words = vocabulary();
     let mut tags: Vec<(TagRole, usize, &str)> = opens
         .iter()
         .enumerate()
         .filter_map(|(i, &at)| {
             // The next tag's `@` is one byte before what it opens with.
             let tag = &body[at..opens.get(i + 1).map_or(body.len(), |next| next - 1)];
-            let end = tag.find(|c: char| !(c.is_alphanumeric() || c == '-')).unwrap_or(tag.len());
-            let (role, rank) = words.tag(&tag[..end])?;
-            Some((role, rank, &tag[end..]))
+            words.opening(tag)
         })
         .collect();
     // The first tag to say a thing is the one read.
@@ -193,12 +203,14 @@ pub(super) fn docblock(comment: &str, around: &DocNames) -> Doc {
                 let (read, rest) = documented(text, &doc.names, &mut classes);
                 let taken = variable(rest);
                 mentioned.extend(taken);
+                let read = read.map(|t| keyed(t, taken.map_or(rest, |n| past(rest, n)), true, &doc.names, &mut classes));
                 if let (Some(name), Some(read)) = (taken.filter(|n| doc.param(n).is_none()), read) {
                     doc.params.push((name.to_string(), read));
                 }
             }
             TagRole::Return => {
-                let (read, _) = documented(text, &doc.names, &mut classes);
+                let (read, rest) = documented(text, &doc.names, &mut classes);
+                let read = read.map(|t| keyed(t, rest, false, &doc.names, &mut classes));
                 doc.returns = doc.returns.or(read);
             }
             TagRole::Above | TagRole::Mixin => {
@@ -228,6 +240,7 @@ pub(super) fn docblock(comment: &str, around: &DocNames) -> Doc {
             TagRole::Var | TagRole::Global => {
                 let (read, rest) = documented(text, &doc.names, &mut classes);
                 let name = variable(rest);
+                let read = read.map(|t| keyed(t, name.map_or(rest, |n| past(rest, n)), false, &doc.names, &mut classes));
                 let at = from(text.trim_start())..name.map_or(from(rest), |n| from(n) + n.len());
                 let claim = read.map(|ty| Claim { name: name.map(|n| (n.to_string(), from(n)..from(n) + n.len())), ty, at });
                 match role {
@@ -238,7 +251,7 @@ pub(super) fn docblock(comment: &str, around: &DocNames) -> Doc {
                     _ => doc.vars.extend(claim),
                 }
             }
-            TagRole::Template | TagRole::Alias | TagRole::Import => {}
+            TagRole::Template | TagRole::Alias | TagRole::Import | TagRole::Key => {}
         }
     }
     let places = |names: Vec<&str>| {
@@ -250,6 +263,57 @@ pub(super) fn docblock(comment: &str, around: &DocNames) -> Doc {
     doc.classes = places(classes);
     doc.mentioned = places(mentioned);
     doc
+}
+
+/// What of `text`, which holds `name`, follows it.
+fn past<'s>(text: &'s str, name: &str) -> &'s str {
+    &text[name.as_ptr() as usize + name.len() - text.as_ptr() as usize..]
+}
+
+/// `ty`, its arrays with the keys the braces `rest` opens with list
+/// (WordPress's `array $args { @type int $id }`); `sometimes`, each may be
+/// missing.
+fn keyed<'s>(ty: WrittenType, rest: &'s str, sometimes: bool, names: &DocNames, classes: &mut Vec<&'s str>) -> WrittenType {
+    let Some(listed) = rest.trim_start().strip_prefix('{') else { return ty };
+    match key_list(listed, sometimes, names, classes, 0).0 {
+        Some(keys) => ty.with_keys(&keys),
+        None => ty,
+    }
+}
+
+/// The keys the lines of `text` list, up to the `}` that closes them, and
+/// what follows it. `None` where none is listed.
+fn key_list<'s>(text: &'s str, sometimes: bool, names: &DocNames, classes: &mut Vec<&'s str>, depth: u8) -> (Option<ArrayKeys>, &'s str) {
+    let (mut keys, mut each) = (Vec::new(), None);
+    let mut left = text;
+    while !left.is_empty() {
+        let (line, next) = left.split_once('\n').unwrap_or((left, ""));
+        left = next;
+        let line = unframed(line).trim_start();
+        if line.starts_with('}') {
+            break;
+        }
+        let tag = line.strip_prefix('@').and_then(|tag| vocabulary().opening(tag));
+        let Some((TagRole::Key, _, said)) = tag else { continue };
+        let (ty, rest) = documented(said, names, classes);
+        let mut ty = ty.unwrap_or_else(|| WrittenType::Says(StatedType::unknown()));
+        let Some(name) = variable(rest) else { continue };
+        if depth < DEEPEST && past(rest, name).trim_start().starts_with('{') {
+            let (inner, after) = key_list(left, sometimes, names, classes, depth + 1);
+            left = after;
+            ty = inner.map_or(ty.clone(), |keys| ty.with_keys(&keys));
+        }
+        // `...$0` is every entry, whatever its key.
+        match rest.trim_start().starts_with("...") {
+            true => each = Some(ty),
+            false => keys.push((name.to_string(), sometimes, ty)),
+        }
+    }
+    let keys = match each {
+        Some(each) => Some(ArrayKeys::Every(each)),
+        None => Some(ArrayKeys::These(keys)).filter(|k| !matches!(k, ArrayKeys::These(k) if k.is_empty())),
+    };
+    (keys, left)
 }
 
 /// The method a `@method` tag declares: `[static] [T] name(params) [text]`.
