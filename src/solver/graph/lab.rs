@@ -34,17 +34,20 @@ impl EngineRules for NoRules {
     fn invocant_class(&self, _: &crate::solver::ty::OpaqueValue) -> Option<String> {
         None
     }
+    fn names_invocant_of(&self, _: &crate::solver::ty::OpaqueValue, _: &str) -> bool {
+        false
+    }
     fn is_lazy(&self, _: &crate::solver::ty::OpaqueValue) -> bool {
         false
     }
-    fn lazy_escaped(&self, _: &crate::solver::ty::OpaqueValue) -> Option<crate::solver::ty::Opaque> {
+    fn lazy_past(&self, _: &crate::solver::ty::OpaqueValue, _: crate::solver::graph::LazyUse) -> Option<crate::solver::ty::Opaque> {
         None
     }
     fn read_spelled(&self, _: &str) -> Option<crate::solver::ty::OpaqueValue> {
         None
     }
-    fn object_of(&self, _: &crate::solver::ty::OpaqueValue) -> Option<crate::solver::object::ObjectOf> {
-        None
+    fn objects_of(&self, _: &crate::solver::ty::OpaqueValue) -> Vec<crate::solver::object::ObjectOf> {
+        Vec::new()
     }
     fn says_its_class(&self, _: &crate::solver::ty::OpaqueValue) -> bool {
         false
@@ -57,6 +60,9 @@ impl EngineRules for NoRules {
         None
     }
 
+    fn text(&self, _: &str) -> Option<crate::solver::ty::Opaque> {
+        None
+    }
     fn may_be_text(&self, _: &crate::solver::ty::OpaqueValue, _: &crate::solver::value::join::Texts) -> bool {
         true
     }

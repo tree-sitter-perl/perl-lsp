@@ -138,3 +138,25 @@ fn a_computed_write_shows_through_a_shared_name_only() {
     assert_eq!(read("$h{", "my $p = {}; my $q = $p; my $r = { %$p };\n$p->{$k} = 'a';\nk($q->{x});", "$q->{x}"), "Hopefully<'a'>");
     assert_eq!(read("$h{", "my $p = {}; my $q = $p; my $r = { %$p };\n$p->{$k} = 'a';\nk($r->{x});", "$r->{x}"), "Undef");
 }
+
+/// A read of a value's class alone goes by the same order, and every `$_` of a
+/// file is one place, so any file of some length reads it so. The test on the
+/// element says which of the list's classes the call is made on.
+#[test]
+fn a_test_of_the_topic_says_its_class_in_a_file_that_uses_it_often() {
+    let classes = |statement: &str| {
+        let pad: String = (0..SPAN_ORDER_MIN).map(|i| format!("sub f{i} {{ $_->seen for @{{$_[0]}} }}\n")).collect();
+        let src = format!(
+            "package Node; sub new {{ bless {{}}, shift }}\npackage Plan; sub new {{ bless {{ parts => [Plan->new, Node->new] }}, shift }}\n{pad}sub f {{ my $self = shift;\nfor (@{{$self->{{parts}}}}) {{ {statement} }}\n}}\n1;\n"
+        );
+        let tree = crate::build::builder::create_parser().parse(&src, None).expect("parse");
+        let fa = crate::build::builder::build(&tree, src.as_bytes());
+        let call = fa.refs().every().find(|r| r.target_name == "level").expect("the call");
+        let classes = fa.receiver_classes(call, None, crate::model::file_analysis::ReceiverPolicy::Stated);
+        classes.anywhere().collect::<Vec<_>>().join("|")
+    };
+    assert_eq!(classes("$_->level;"), "Node|Plan");
+    assert_eq!(classes("$_->level if $_->isa('Plan');"), "Plan");
+    assert_eq!(classes("next unless $_->isa('Plan'); $_->level;"), "Plan");
+    assert_eq!(classes("if (ref $_ eq 'Plan') { $_->level }"), "Plan");
+}

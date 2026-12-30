@@ -1,5 +1,16 @@
 use super::*;
 
+/// perlfunc writes each way to call a builtin as an item of its own and the
+/// text once, under the last of them: every name above it has that text.
+#[test]
+fn a_builtin_written_several_ways_keeps_its_text() {
+    let parsed = parse_bundled_perlfunc().expect("bundled POD parses");
+    let says = |name: &str, text: &str| assert!(parsed.entries[name].contains(text), "{name}: {}", parsed.entries[name]);
+    says("substr", "Extracts a substring out of EXPR");
+    says("open", "Associates an internal FILEHANDLE with the external file");
+    says("lc", "Returns a lowercased version of EXPR");
+}
+
 #[test]
 fn bundled_perlfunc_yields_common_builtins() {
     let parsed = parse_bundled_perlfunc().expect("bundled POD parses");
@@ -281,4 +292,42 @@ fn versions_and_pod_commands_are_the_documented_ones() {
     commands.sort_unstable();
     ours.sort_unstable();
     assert_eq!(ours, commands, "perlpod.pod's commands");
+}
+
+/// Each way to call `name`, as `LEAD | FIRST, SECOND, REST...`.
+fn forms(name: &str) -> Vec<String> {
+    let usage = builtin_usage(name).expect("a builtin perlfunc has");
+    let form = |f: &BuiltinForm| {
+        let shown: Vec<String> =
+            f.params.iter().map(|p| format!("{}{}", p.name, if p.pass.is_rest() { "..." } else { "" })).collect();
+        match shown.split_first() {
+            Some((lead, rest)) if f.leads => format!("{lead} | {}", rest.join(", ")),
+            _ => shown.join(", "),
+        }
+    };
+    usage.forms.iter().map(form).collect()
+}
+
+/// A form is one of perlfunc's own lines; one that only leaves the last
+/// arguments of another off says nothing more.
+#[test]
+fn a_builtins_forms_are_perlfuncs_lines() {
+    assert_eq!(forms("substr"), ["EXPR, OFFSET, LENGTH, REPLACEMENT"]);
+    assert_eq!(forms("push"), ["ARRAY, LIST..."]);
+    assert_eq!(forms("chomp"), ["VARIABLE", "LIST..."]);
+    assert_eq!(forms("printf"), ["FILEHANDLE | FORMAT, LIST...", "FORMAT, LIST..."]);
+    assert_eq!(forms("map"), ["BLOCK | LIST...", "EXPR, LIST..."]);
+    assert_eq!(forms("select"), ["FILEHANDLE", "RBITS, WBITS, EBITS, TIMEOUT"]);
+    assert_eq!(forms("time"), [""]);
+    assert_eq!(builtin_usage("substr").unwrap().summary, "get or alter a portion of a string");
+}
+
+/// Every function the language owns can be called some way, and says what
+/// it does.
+#[test]
+fn every_builtin_function_has_a_usage() {
+    let missing: Vec<&str> = crate::model::builtins::builtin_functions()
+        .filter(|n| builtin_usage(n).is_none_or(|u| u.forms.is_empty() || u.summary.is_empty()))
+        .collect();
+    assert_eq!(missing, [""; 0]);
 }

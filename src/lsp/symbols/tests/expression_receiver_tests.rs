@@ -56,7 +56,7 @@ fn offered(line: &str, among: &[&str]) -> Vec<String> {
 
 fn signature(line: &str) -> Option<String> {
     let (tree, text, analysis, pos, idx) = served(line);
-    signature_help(&analysis, &tree, &text, pos, &idx).map(|s| s.signatures[0].label.clone())
+    signature_help_for_test(&analysis, &tree, &text, pos, &idx).map(|s| s.signatures[0].label.clone())
 }
 
 #[test]
@@ -94,7 +94,8 @@ fn a_call_on_an_expression_offers_the_keys_its_method_reads() {
 
 /// A word before an arrow is the sub its package has under that name, its
 /// own or one a `use` brings with no list, and else the class it spells. A
-/// module nobody loads exports `stray`, which is no answer.
+/// module nobody loads exports `stray`, which is no answer; a sub that
+/// returns such a call was found, and may return anything.
 #[test]
 fn a_word_before_an_arrow_is_a_sub_its_package_has_or_a_class() {
     let idx = ModuleIndex::new_for_test();
@@ -128,10 +129,14 @@ fn a_word_before_an_arrow_is_a_sub_its_package_has_or_a_class() {
         let source = format!("use Lib;\nuse Word;\nmy $got = {word}->go;\n$got;\n");
         let analysis = build(&source);
         let got = analysis.variable_type_whole("$got", crate::model::witnesses::ReadPoint::position(tree_sitter::Point { row: 3, column: 0 }), Some(&idx));
-        assert_eq!(got, class.map(|_| InferredType::Numeric), "{word}->go");
+        let returned = match word {
+            "Via::none" => Some(InferredType::Unknown),
+            _ => class.map(|_| InferredType::Numeric),
+        };
+        assert_eq!(got, returned, "{word}->go");
         let point = tree_sitter::Point { row: 2, column: 10 };
         let written = crate::model::file_analysis::WrittenReceiver::name(word, point);
-        let classes: Vec<String> = analysis.written_receiver_classes(Some(&written), Some(&idx)).into_iter().collect();
+        let classes: Vec<String> = analysis.written_receiver_classes(Some(&written), Some(&idx)).anywhere().map(str::to_string).collect();
         assert_eq!(classes, [class.unwrap_or(word)], "{word}->");
     }
 }

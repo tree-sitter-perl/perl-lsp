@@ -191,13 +191,10 @@ pub struct ModuleEdgeIndexes {
     /// cross-file half; member resolution never reads it.
     pub(super) specs: DashMap<String, ModuleBucket>,
     /// package → modules with a sub/method ATTRIBUTED to it
-    /// (`FileAnalysis::provided_packages`). Distinct from `names`, which is
-    /// keyed by the member's own name: the class-keyed question ("who
-    /// declares a method for class C") has no answer in a name-keyed index,
-    /// which is why `module_declaring_method_in_package` used to fetch every
-    /// module declaring a sub of that name — for `new`, most of a corpus.
-    /// Cross-package typeglob installs are the reason the key can differ
-    /// from the module's registration name.
+    /// (`FileAnalysis::provided_packages`): what the enrichment key of a
+    /// file that reads the package is made of. A cross-package typeglob
+    /// install is why the key can differ from the module's registration
+    /// name. Who declares one name of a package is `declaring`'s.
     pub(super) providers: DashMap<String, ModuleBucket>,
     /// header path → paths of the files whose directives resolve to it
     /// (inverse `IncludeDirective::target`): "who includes this header"
@@ -583,6 +580,11 @@ impl ModuleEdgeIndexes {
         })
     }
 
+    /// Whether any file says `name`.
+    pub fn declared(&self, name: &str) -> bool {
+        self.names.contains_key(name)
+    }
+
     /// Whether some module's callable named `name` never comes back.
     pub fn callable_never_completes(&self, name: &str) -> bool {
         self.ends.get(name).is_some_and(|modules| {
@@ -896,6 +898,10 @@ pub struct Stale {
     /// The packages all of these fill: another file of one sees their names
     /// without naming anything.
     pub(super) packages: std::collections::HashSet<String>,
+    /// A copy other files read was replaced, whether or not what it shows
+    /// moved: what its subs need of their arguments may have
+    /// (`ModuleIndex::needs_moved`).
+    pub(super) saved: bool,
 }
 
 impl Stale {
@@ -903,9 +909,15 @@ impl Stale {
         self.changed.is_empty()
     }
 
+    /// Whether what subs need of their arguments may have moved.
+    pub fn may_move_needs(&self) -> bool {
+        self.saved
+    }
+
     pub fn extend(&mut self, more: Stale) {
         self.changed.extend(more.changed);
         self.dependents.extend(more.dependents);
         self.packages.extend(more.packages);
+        self.saved |= more.saved;
     }
 }

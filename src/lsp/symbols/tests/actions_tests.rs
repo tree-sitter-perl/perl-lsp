@@ -397,6 +397,105 @@ my $x = Math::
     }
 }
 
+/// What accepting `label` at the `|` in `source` writes besides the name: the
+/// row and text of each edit, or `None` when the list has no such row.
+/// Installed: `Data::Printer` and `DBI`. In the project: `lib/Shop.pm`, which
+/// also declares `Shop::Line`, and the script `bin/run.pl`, which declares
+/// `Shop::Script`.
+fn edits_on_accepting(source: &str, label: &str) -> Option<Vec<(u32, String)>> {
+    let at = source.find('|').expect("a cursor");
+    let source = source.replacen('|', "", 1);
+    let (before, _) = source.split_at(at);
+    let pos = Position {
+        line: before.matches('\n').count() as u32,
+        character: (at - before.rfind('\n').map_or(0, |i| i + 1)) as u32,
+    };
+    let idx = ModuleIndex::new_for_test();
+    idx.set_workspace_root(None);
+    idx.insert_cache("Data::Printer", Some(fake_cached("/usr/lib/perl5/Data/Printer.pm", &["p"], &[])));
+    idx.insert_cache("DBI", Some(fake_cached("/usr/lib/perl5/DBI.pm", &[], &[])));
+    for (path, text) in [
+        ("/work/lib/Shop.pm", "package Shop;\nsub new { bless {}, shift }\npackage Shop::Line;\nsub new { bless {}, shift }\n1;\n"),
+        ("/work/bin/run.pl", "package Shop::Script;\nsub go { 1 }\n"),
+    ] {
+        idx.insert_workspace_for_test(path.into(), parse_analysis(text));
+    }
+    let tree = crate::index::document::Document::new(source.clone(), None).unwrap().tree;
+    let items = completion_items_for_test(&parse_analysis(&source), &tree, &source, pos, &idx, None);
+    let item = items.into_iter().find(|i| i.label == label)?;
+    Some(item.additional_text_edits.into_iter().flatten().map(|e| (e.range.start.line, e.new_text)).collect())
+}
+
+/// Accepting a class the file has not loaded writes its `use` under the last
+/// one, whether it is typed from its first letter or after a `::`.
+#[test]
+fn accepting_a_class_writes_its_use_line() {
+    let use_line = |line, module: &str| Some(vec![(line, format!("use {module};\n"))]);
+    assert_eq!(edits_on_accepting("use strict;\n\nmy $p = Data::Pri|\n", "Printer"), use_line(1, "Data::Printer"));
+    assert_eq!(edits_on_accepting("use strict;\n\nmy $d = DB|\n", "DBI"), use_line(1, "DBI"));
+    assert_eq!(edits_on_accepting("use strict;\n\nmy $s = Sh|\n", "Shop"), use_line(1, "Shop"));
+    assert_eq!(edits_on_accepting("use strict;\n\nsub f { return Data::Pri| }\n", "Printer"), use_line(1, "Data::Printer"));
+    assert_eq!(edits_on_accepting("use strict;\n\nprint \"@{[ Data::Pri| ]}\";\n", "Printer"), use_line(1, "Data::Printer"));
+}
+
+/// `Shop::Line` lives in `Shop.pm`, so `use Shop;` is what loads it. No `use`
+/// loads what a script declares: the drill names it, and writes nothing.
+#[test]
+fn a_class_is_loaded_by_the_module_whose_file_declares_it() {
+    assert_eq!(edits_on_accepting("use strict;\nmy $l = Shop::Li|\n", "Line"), Some(vec![(1, "use Shop;\n".into())]));
+    assert_eq!(edits_on_accepting("use Shop;\nmy $l = Shop::Li|\n", "Line"), Some(vec![]));
+    assert_eq!(edits_on_accepting("use strict;\nmy $s = Shop::Scr|\n", "Script"), Some(vec![]));
+    assert_eq!(edits_on_accepting("use strict;\nmy $s = Shop|\n", "Shop::Script"), None);
+}
+
+/// A namespace of more names than one list holds narrows by the word typed
+/// after the `::`: the 200 names before `Zed` don't crowd it out.
+#[test]
+fn a_drill_into_a_large_namespace_narrows_as_it_is_typed() {
+    let packages: String = (100..300).map(|i| format!("package Big::M{i};\n")).collect();
+    let on_accepting_zed = |typed: &str| edits_on_accepting(&format!("{packages}package Big::Zed;\npackage main;\nBig::{typed}|\n"), "Zed");
+    assert_eq!(on_accepting_zed(""), None);
+    assert_eq!(on_accepting_zed("Z"), Some(vec![]));
+}
+
+/// A class the file already has is offered with nothing to add.
+#[test]
+fn accepting_a_loaded_class_writes_nothing() {
+    for source in [
+        "use Data::Printer;\nmy $p = Data::Pri|\n",
+        "sub f { require Data::Printer; }\nmy $p = Data::Pri|\n",
+        "package Kid;\nuse parent 'Data::Printer';\nmy $p = Data::Pri|\n",
+        "package Data::Printer;\npackage main;\nmy $p = Data::Pri|\n",
+    ] {
+        assert_eq!(edits_on_accepting(source, "Printer"), Some(vec![]), "{source}");
+    }
+    assert_eq!(edits_on_accepting("use DBI;\nmy $d = DB|\n", "DBI"), Some(vec![]));
+}
+
+/// Where the name is text, or is being declared, there is nothing to load.
+#[test]
+fn a_class_name_outside_code_writes_nothing() {
+    for source in [
+        "use strict;\nmy $p = 'Data::Pri|';\n",
+        "use strict;\n# see Data::Pri|\n",
+        "use strict;\npackage Data::Pri|;\n",
+    ] {
+        assert_eq!(edits_on_accepting(source, "Printer"), Some(vec![]), "{source}");
+    }
+    assert_eq!(edits_on_accepting("use strict;\npackage DB|;\n", "DBI"), None);
+}
+
+/// The line goes above the cursor even on a file's first line, and never
+/// into the body of a sub that has a `require` of its own.
+#[test]
+fn a_use_line_lands_above_the_cursor_at_file_level() {
+    let at = |source: &str| edits_on_accepting(source, "Printer").unwrap().first().map(|(line, _)| *line);
+    assert_eq!(at("my $p = Data::Pri|"), Some(0));
+    assert_eq!(at("#!/usr/bin/perl\nmy $p = Data::Pri|\n"), Some(1));
+    assert_eq!(at("package A;\nuse strict;\nsub f {\n    require Carp;\n    return Data::Pri|\n}\n"), Some(2));
+    assert_eq!(at("package A;\nuse strict;\npackage B;\n\nmy $p = Data::Pri|\n"), Some(3));
+}
+
 /// Sibling case: the *package name itself* arrives via const-fold.
 /// `my $pkg = 'Math::Util';` should let `$pkg->squ<cursor>` narrow
 /// to `Math::Util`'s methods — but reaching that end-state needs the

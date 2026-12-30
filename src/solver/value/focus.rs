@@ -70,6 +70,13 @@ fn stand_in<K: Kinds>(n: usize) -> Value<K> {
     by_name(format!("{PART}{n}"))
 }
 
+/// Whether `v` stands in for a part. It may be one with an arm beside it, so
+/// no width counts it: a union cut for one would say nothing of it, and what
+/// it stands for is counted where the answer is told ([`Parts::told`]).
+pub(super) fn stands_in<K: Kinds>(v: &Value<K>) -> bool {
+    name_of(v).is_some()
+}
+
 /// The part `v` stands in for.
 fn stands_for<K: Kinds>(v: &Value<K>) -> Option<usize> {
     name_of(v)?.strip_prefix(PART)?.parse().ok()
@@ -219,6 +226,8 @@ struct Parts<'o, K: Kinds> {
     /// The question is a join under this order: what it does to a key left
     /// out, a join does to that key alone.
     joins: Option<&'o dyn TypeOrder>,
+    /// Kinds past which the question cuts a union.
+    cap: usize,
 }
 
 /// Lists as a walk rebuilt them, by the address of each: a value holds one
@@ -245,6 +254,11 @@ fn containers<'v, K: Kinds>(v: &'v Value<K>, out: &mut Vec<&'v Value<K>>) {
         Value::Union(arms) => arms.iter().for_each(|a| containers(a, out)),
         _ => {}
     }
+}
+
+/// Whether nothing of a write's path is left but how it lands.
+fn ends(below: &[Step]) -> bool {
+    below.iter().all(|s| matches!(s, Step::W(Hop::Replaces | Hop::ByValue)))
 }
 
 /// Whether all `v` may be is a list. A write by index makes a list, or where
@@ -299,8 +313,8 @@ fn address<K: Kinds>(v: &Value<K>) -> Option<usize> {
 }
 
 impl<'o, K: Kinds> Parts<'o, K> {
-    fn new(maps: bool, joins: Option<&'o dyn TypeOrder>) -> Self {
-        Parts { shown: HashMap::default(), groups: Vec::new(), runs: Vec::new(), stretches: Vec::new(), steps: HashMap::default(), path: 0, named: Vec::new(), by_value: HashMap::default(), met: HashSet::default(), cuts: Rebuilt::default(), maps, whole: false, joins }
+    fn new(maps: bool, joins: Option<&'o dyn TypeOrder>, cap: usize) -> Self {
+        Parts { shown: HashMap::default(), groups: Vec::new(), runs: Vec::new(), stretches: Vec::new(), steps: HashMap::default(), path: 0, named: Vec::new(), by_value: HashMap::default(), met: HashSet::default(), cuts: Rebuilt::default(), maps, whole: false, joins, cap }
     }
 
     /// `v` spelled slot by slot; not one already asked for some keys only.
@@ -644,8 +658,8 @@ impl<'o, K: Kinds> Parts<'o, K> {
                 self.ask_kinds(&found);
                 self.along(vs, below, written)
             }
-            Step::W(Hop::Replaces) if below.is_empty() => self.along(vs, below, written),
-            Step::W(Hop::Remove) if below.is_empty() => {}
+            Step::W(Hop::Replaces | Hop::ByValue) if ends(below) => self.along(vs, below, written),
+            Step::W(Hop::Remove) if ends(below) => {}
             Step::W(Hop::Hash(k) | Hop::Default(k)) | Step::P(PStep::HashKey(k)) => {
                 if let Step::P(_) = step {
                     let part = |v: &&Value<K>| if let Value::HashWithKeys { keys, rest: Some(_), .. } = v { Some(keys.held(k)?.as_ref()?.term().clone()) } else { None };
@@ -695,7 +709,7 @@ impl<'o, K: Kinds> Parts<'o, K> {
             }
             // Those that touch an end of a list, and leave each other slot as
             // it is.
-            Step::W(Hop::Append | Hop::Prepend | Hop::Extend | Hop::Shift | Hop::Pop) if matches!(below, [] | [Step::W(Hop::Replaces)]) && (!self.maps || of_lists(&found)) && found.iter().all(|v| !matches!(v, Value::Sequence(_)) || self.free(v)) => {
+            Step::W(Hop::Append | Hop::Prepend | Hop::Extend | Hop::Shift | Hop::Pop) if ends(below) && (!self.maps || of_lists(&found)) && found.iter().all(|v| !matches!(v, Value::Sequence(_)) || self.free(v)) => {
                 found.iter().for_each(|v| if let Value::HashWithKeys { keys, .. } = v {
                     self.ask_key(keys, None);
                 });
@@ -758,10 +772,10 @@ impl<'o, K: Kinds> Parts<'o, K> {
                 held.iter().for_each(|v| self.along(&[v], below, written));
                 self.meet(&held);
             }
-            Step::W(Hop::Clear) if below.is_empty() => self.ask_kinds(&found),
+            Step::W(Hop::Clear) if ends(below) => self.ask_kinds(&found),
             // These build an answer out of all a container holds, or go on
             // past a step that ends a write.
-            Step::W(Hop::Index(_) | Hop::AnyIndex | Hop::Append | Hop::Prepend | Hop::Shift | Hop::Pop | Hop::Insert(_) | Hop::Extend | Hop::Merge | Hop::Clear | Hop::Reorder | Hop::Other(_) | Hop::Remove | Hop::Replaces)
+            Step::W(Hop::Index(_) | Hop::AnyIndex | Hop::Append | Hop::Prepend | Hop::Shift | Hop::Pop | Hop::Insert(_) | Hop::Extend | Hop::Merge | Hop::Clear | Hop::Reorder | Hop::Other(_) | Hop::Remove | Hop::Replaces | Hop::ByValue)
             | Step::P(
                 PStep::ArrayIndex(_)
                 | PStep::Element
@@ -774,9 +788,11 @@ impl<'o, K: Kinds> Parts<'o, K> {
                 | PStep::Invocant
                 | PStep::RefTag(_)
                 | PStep::List(_)
+                | PStep::Lookup(_)
                 | PStep::Entries(..)
                 | PStep::Every(_)
                 | PStep::Named
+                | PStep::Compared(_)
                 | PStep::Other(_),
             )
             | Step::UnderKey(_)
@@ -982,6 +998,10 @@ impl<'o, K: Kinds> Parts<'o, K> {
                     }
                     kinds.push(kind);
                 }
+                // Counted with what the names stand for, it is one to cut.
+                if named && arms.len() > self.cap && crate::solver::graph::kinds(arms.iter().map(Value::counts_as)) > self.cap {
+                    return None;
+                }
                 Value::union_of(arms)
             }
             // A stand-in anywhere else is an answer about a part left out.
@@ -1150,7 +1170,8 @@ enum Joins<'o> {
 
 /// `ask` of `values` through `paths`, given only the parts `plan` says the
 /// question goes into.
-fn asked<K: Kinds>(values: &[&Value<K>], paths: &[Vec<Step>], maps: bool, joins: Joins, plan: impl FnOnce(&mut Parts<K>), ask: &mut dyn FnMut(&[&Value<K>], &[Vec<Step>]) -> Option<Value<K>>) -> Option<Value<K>> {
+#[allow(clippy::too_many_arguments)]
+fn asked<K: Kinds>(values: &[&Value<K>], paths: &[Vec<Step>], maps: bool, cap: usize, joins: Joins, plan: impl FnOnce(&mut Parts<K>), ask: &mut dyn FnMut(&[&Value<K>], &[Vec<Step>]) -> Option<Value<K>>) -> Option<Value<K>> {
     // What a question costs is what its values are spelled with.
     let ask = &mut |vs: &[&Value<K>], ps: &[Vec<Step>]| {
         if crate::util::ghost_stats::enabled() {
@@ -1166,7 +1187,7 @@ fn asked<K: Kinds>(values: &[&Value<K>], paths: &[Vec<Step>], maps: bool, joins:
         Joins::Along => (true, None),
         Joins::Only(order) => (true, Some(order)),
     };
-    let mut parts = Parts::new(maps, order);
+    let mut parts = Parts::new(maps, order, cap);
     plan(&mut parts);
     if !parts.whole {
         // Those the question answers of though it names none of them: a hash
@@ -1202,12 +1223,12 @@ fn asked<K: Kinds>(values: &[&Value<K>], paths: &[Vec<Step>], maps: bool, joins:
     ask(values, paths)
 }
 
-/// A write of `value` through `path` on `base`: `ask` of the two and the
+/// A write of `value` through `path` on `base`, which cuts nothing: `ask` of the two and the
 /// path to write through.
 pub fn written<K: Kinds>(base: &Value<K>, path: Vec<Step>, value: Option<&Value<K>>, maps: bool, ask: &mut dyn FnMut(&Value<K>, &[Step], Option<&Value<K>>) -> Option<Value<K>>) -> Option<Value<K>> {
     let values: Vec<&Value<K>> = std::iter::once(base).chain(value).collect();
     let paths = [path];
-    asked(&values, &paths, maps, Joins::No, |p| p.along(&[base], &paths[0], &values[1..]), &mut |vs, ps| ask(vs[0], &ps[0], vs.get(1).copied()))
+    asked(&values, &paths, maps, usize::MAX, Joins::No, |p| p.along(&[base], &paths[0], &values[1..]), &mut |vs, ps| ask(vs[0], &ps[0], vs.get(1).copied()))
 }
 
 /// `base` joined with what the writes through `paths` leave on it.
@@ -1218,18 +1239,18 @@ pub fn opened<K: Kinds>(base: &Value<K>, paths: &[Vec<Step>], maps: bool, ask: &
             p.along(&[base], path, &[]);
         }
     };
-    asked(&[base], paths, maps, Joins::Along, plan, &mut |vs, ps| ask(vs[0], ps))
+    asked(&[base], paths, maps, UNION_WIDTH_CAP, Joins::Along, plan, &mut |vs, ps| ask(vs[0], ps))
 }
 
-/// The join of `values`.
-pub fn joined<K: Kinds>(values: &[&Value<K>], order: &dyn TypeOrder, maps: bool, ask: &mut dyn FnMut(&[&Value<K>]) -> Option<Value<K>>) -> Option<Value<K>> {
-    asked(values, &[], maps, Joins::Only(order), |p| p.meet(values), &mut |vs, _| ask(vs))
+/// The join of `values`, cut past `cap` kinds.
+pub fn joined<K: Kinds>(values: &[&Value<K>], order: &dyn TypeOrder, maps: bool, cap: usize, ask: &mut dyn FnMut(&[&Value<K>]) -> Option<Value<K>>) -> Option<Value<K>> {
+    asked(values, &[], maps, cap, Joins::Only(order), |p| p.meet(values), &mut |vs, _| ask(vs))
 }
 
 /// What `path` reads off `base`.
 pub fn read<K: Kinds>(base: &Value<K>, path: &[Step], maps: bool, ask: &mut dyn FnMut(&Value<K>, &[Step]) -> Option<Value<K>>) -> Option<Value<K>> {
     let paths = [path.to_vec()];
-    asked(&[base], &paths, maps, Joins::No, |p| p.along(&[base], path, &[]), &mut |vs, ps| ask(vs[0], &ps[0]))
+    asked(&[base], &paths, maps, UNION_WIDTH_CAP, Joins::No, |p| p.along(&[base], path, &[]), &mut |vs, ps| ask(vs[0], &ps[0]))
 }
 
 /// Whether `v` is, or may be, a value that holds itself.

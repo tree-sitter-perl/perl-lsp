@@ -27,6 +27,7 @@ fn escaped_empty_hash_shape() -> InferredType {
 mod key_names_tests;
 mod core_tests;
 mod invoke_tests;
+mod sub_needs_tests;
 mod refs_types_tests;
 mod queries_recovery_tests;
 mod inheritance_tests;
@@ -38,6 +39,7 @@ mod synthetic_isa_tests;
 mod exports_runtime_tests;
 mod file_loads_tests;
 mod globs_accessors_tests;
+mod slices_tests;
 mod slots_hashkeys_tests;
 mod assignment_ops_tests;
 mod paren_spelling_tests;
@@ -61,6 +63,7 @@ mod args_front_tests;
 mod comes_round_tests;
 mod arity_guards_tests;
 mod length_tests;
+mod lookup_tests;
 mod text_tests;
 
 #[path = "../narrowing_tests.rs"]

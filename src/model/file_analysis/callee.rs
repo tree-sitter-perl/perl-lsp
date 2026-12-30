@@ -29,12 +29,23 @@ pub struct Callee {
 pub enum CalleeAt {
     /// In the asking file.
     Here(SymbolId),
-    /// In another file, at the declaring symbol's selection span.
-    There { module: Arc<CachedModule>, span: Span },
+    /// In another file.
+    There(Declared),
     /// A keyword the module the input names installs from its `import`,
     /// with no sub any source declares (Moo's `has`): where its names
     /// begin among a call's values, when a plugin states it.
     Installed { names_at: Option<u32> },
+}
+
+impl CalleeAt {
+    /// Whether both are the one body.
+    pub(super) fn is_where(&self, other: &CalleeAt) -> bool {
+        match (self, other) {
+            (CalleeAt::Here(a), CalleeAt::Here(b)) => a == b,
+            (CalleeAt::There(a), CalleeAt::There(b)) => a.module.path == b.module.path && a.decl_span == b.decl_span,
+            _ => false,
+        }
+    }
 }
 
 impl Callee {
@@ -47,13 +58,34 @@ impl Callee {
         match self.at.as_ref()? {
             CalleeAt::Here(id) => Some(origin.symbol(*id)).filter(|s| declared(s)).map(|s| origin.params_of(s).into_owned()),
             CalleeAt::Installed { .. } => None,
-            CalleeAt::There { module, span } => {
-                let idx = index?;
-                let theirs = idx.symbols_present(module);
-                let callee = theirs.symbols().declared_at(span.start).find(|s| s.selection_span == *span && declared(s))?;
+            CalleeAt::There(at) => {
+                let theirs = index?.symbols_present(&at.module);
+                let callee = at.symbol(&theirs).filter(|s| declared(s))?;
                 Some(theirs.params_of(callee).into_owned())
             }
         }
+    }
+
+    /// What the callee takes, under the `name` the call writes: the
+    /// parameters its written arguments fill, each with its type as the
+    /// callee's own file reads it. `None` when no source declares it.
+    pub fn signature(&self, name: &str, origin: &FileAnalysis, index: Option<&dyn CrossFileLookup>) -> Option<SignatureInfo> {
+        let params = self.params(origin, index)?;
+        let taken: Vec<&ParamInfo> = written_params(&params, self.receiver).map(|(_, p)| p).collect();
+        let (types, body_end) = match self.at.as_ref()? {
+            CalleeAt::Here(id) => {
+                let sym = origin.symbol(*id);
+                (taken.iter().map(|p| origin.param_type_by(p, sym.span.end, index)).collect(), sym.span.end)
+            }
+            CalleeAt::There(at) => {
+                let theirs = index?.bag_present(&at.module);
+                let sym = at.symbol(&theirs)?;
+                (taken.iter().map(|p| theirs.param_type_by(p, sym.span.end, index)).collect(), sym.span.end)
+            }
+            CalleeAt::Installed { .. } => return None,
+        };
+        let params = taken.into_iter().cloned().collect();
+        Some(SignatureInfo { name: name.to_string(), params, body_end, param_types: Some(types) })
     }
 
     /// The owners the call's keys may be declared under: the declared
@@ -64,10 +96,9 @@ impl Callee {
         let slot = self.slot_at(origin, index, place);
         let declared = match self.at.as_ref() {
             Some(CalleeAt::Here(id)) => Some(HashKeyOwner::input_of(origin.symbol(*id), &origin.namespace_ranges)),
-            Some(CalleeAt::There { module, span }) => index.and_then(|idx| {
-                let fa = idx.symbols_present(module);
-                let sym = fa.symbols().declared_at(span.start).find(|s| s.selection_span == *span)?;
-                Some(HashKeyOwner::input_of(sym, &fa.namespace_ranges))
+            Some(CalleeAt::There(at)) => index.and_then(|idx| {
+                let fa = idx.symbols_present(&at.module);
+                Some(HashKeyOwner::input_of(at.symbol(&fa)?, &fa.namespace_ranges))
             }),
             Some(CalleeAt::Installed { .. }) | None => None,
         };
@@ -124,7 +155,7 @@ impl Callee {
     /// names reaches its files too.
     pub fn key_homes(&self, index: Option<&dyn CrossFileLookup>) -> Vec<Option<Arc<CachedModule>>> {
         let mut homes = match &self.at {
-            Some(CalleeAt::There { module, .. }) => vec![Some(module.clone()), None],
+            Some(CalleeAt::There(at)) => vec![Some(at.module.clone()), None],
             _ => vec![None],
         };
         if let (Some(idx), HashKeyOwner::Input { package: Some(p), .. }) = (index, &self.input) {
@@ -190,6 +221,17 @@ impl FileAnalysis {
     /// call has no single callee (a union receiver reaches one per arm);
     /// an open receiver's one class (`Foo|…`) is hoped to be the one.
     pub fn callee_of(&self, call: &Ref, index: Option<&dyn CrossFileLookup>) -> Option<Callee> {
+        self.callee_by(call, index, |name, scope, pinned| self.elsewhere_callee(name, scope, pinned, index))
+    }
+
+    /// `callee_of`, with `elsewhere` for the one step that asks other files
+    /// what a bare name runs (`elsewhere_callee`).
+    pub(super) fn callee_by(
+        &self,
+        call: &Ref,
+        index: Option<&dyn CrossFileLookup>,
+        elsewhere: impl FnOnce(&str, ImportScope<'_>, Option<&str>) -> Option<Callee>,
+    ) -> Option<Callee> {
         // A value call reaches the callable its operand holds; so does a
         // call by a name that holds one (python's `g = lambda …; g(…)`).
         if matches!(call.kind, RefKind::Variable) {
@@ -205,7 +247,7 @@ impl FileAnalysis {
             return None;
         }
         if !matches!(kind, RefKind::FunctionCall) {
-            let class = self.receiver_classes(call, index, ReceiverPolicy::Edge).hoped()?.to_string();
+            let class = self.class_answering(call, index, ReceiverPolicy::Edge)?;
             let receiver = Some(self.names().receiver);
             return self.member_callee(call, &class, index).map(|c| Callee { receiver, ..c });
         }
@@ -225,7 +267,7 @@ impl FileAnalysis {
             if let (Some(idx), Some(table)) = (index, call.free_name_table()) {
                 let (decls, _) = callee_declarations(idx, table, &self.free_name_identities(call), &self.pack.names);
                 if let Some(d) = decls.into_iter().next() {
-                    return Some(callee_there(idx, d.module, d.span));
+                    return Some(callee_there(idx, d.at));
                 }
             }
         }
@@ -240,21 +282,32 @@ impl FileAnalysis {
         if let Some(sym) = self.bare_callables(name, call.span.start).next().filter(|_| !call.runs_builtin()) {
             return Some(self.callee_here(sym));
         }
-        if let Some((module, remote)) = index.and_then(|idx| self.imported_callable(name, call.span.start, idx)) {
+        Some(
+            elsewhere(name, self.import_scope_at(call.span.start), call.resolved_package())
+                .unwrap_or_else(|| Callee { input: HashKeyOwner::named_input(None, name), at: None, receiver: None }),
+        )
+    }
+
+    /// What a bare call of `name` in `scope` runs where this file declares no
+    /// sub of the name: what an import brings, else the package `pinned` by
+    /// the build, else the package's own in another file. Reads only what a
+    /// stripped copy keeps.
+    pub(crate) fn elsewhere_callee(&self, name: &str, scope: ImportScope<'_>, pinned: Option<&str>, index: Option<&dyn CrossFileLookup>) -> Option<Callee> {
+        if let Some((module, remote)) = index.and_then(|idx| self.imported_callable(name, scope, idx)) {
             return Some(self.packaged_callee(&module, &remote, index));
         }
         // A keyword a `use` installed runs the module's: `has` is Moo's.
-        if let Some((module, keyword)) = self.imports.keyword(self.import_scope_at(call.span.start), name) {
-            let at = Some(CalleeAt::Installed { names_at: keyword.names_at });
-            return Some(Callee { input: HashKeyOwner::named_input(Some(module.to_string()), name), at, receiver: None });
+        if let Some((module, keyword)) = self.imports.keyword(scope, name) {
+            let place = Some(CalleeAt::Installed { names_at: keyword.names_at });
+            return Some(Callee { input: HashKeyOwner::named_input(Some(module.to_string()), name), at: place, receiver: None });
         }
-        if let Some(package) = call.resolved_package() {
+        if let Some(package) = pinned {
             return Some(self.packaged_callee(package, name, index));
         }
-        if let Some((package, declared)) = self.package_callable(name, call.span.start, index) {
+        if let Some((package, declared)) = self.package_callable(name, scope, index) {
             return Some(self.packaged_callee(&package, &declared, index));
         }
-        Some(Callee { input: HashKeyOwner::named_input(None, name), at: None, receiver: None })
+        None
     }
 
     /// The handler registered on `owner` as `name`: this file's first
@@ -280,14 +333,14 @@ impl FileAnalysis {
             idx.modules_with_symbol(name).into_iter().find_map(|module| {
                 idx.visible_def_candidates(&module, Acquire::Land).into_iter().find_map(|cached| {
                     let there = idx.symbols_present(&cached);
-                    let found = there.symbols().named(key.name).find(|s| handler_answers_in(idx, &cached, &there, s, key)).map(|s| (s.selection_span, runs(s)))?;
-                    Some((cached, found))
+                    let found = there.symbols().named(key.name).find(|s| handler_answers_in(idx, &cached, &there, s, key)).map(|s| (Declared::new(&cached, &there, s), runs(s)));
+                    found
                 })
             })
         });
         match there {
-            Some((_, (_, Some((package, callable))))) => self.packaged_callee(&package, &callable, index),
-            Some((module, (span, None))) => Callee { input, at: Some(CalleeAt::There { module, span }), receiver: None },
+            Some((_, Some((package, callable)))) => self.packaged_callee(&package, &callable, index),
+            Some((at, None)) => Callee { input, at: Some(CalleeAt::There(at)), receiver: None },
             None => Callee { input, at: None, receiver: None },
         }
     }
@@ -396,39 +449,51 @@ impl FileAnalysis {
     /// The callee of the call whose callee token starts at `at` — a
     /// cursor-time site that names its call by position.
     pub fn callee_at(&self, at: Point, index: Option<&dyn CrossFileLookup>) -> Option<Callee> {
-        let call = self.refs().every().find(|r| match &r.kind {
+        self.callee_of(self.call_named_at(at)?, index)
+    }
+
+    /// What each callable the call at `at` may run takes, under the `name`
+    /// the call writes: one, or one per class its receiver may be.
+    pub fn signatures_at(&self, at: Point, name: &str, index: Option<&dyn CrossFileLookup>) -> Vec<SignatureInfo> {
+        let Some(call) = self.call_named_at(at) else { return Vec::new() };
+        let callees = match self.callee_of(call, index) {
+            Some(callee) => vec![callee],
+            None if matches!(call.kind, RefKind::MethodCall { .. }) => {
+                let classes = self.receiver_classes(call, index, ReceiverPolicy::Edge);
+                let receiver = Some(self.names().receiver);
+                let on = |class: &str| self.member_callee(call, class, index).map(|c| Callee { receiver, ..c });
+                self.classes_answering(call, &classes, index).into_iter().filter_map(on).collect()
+            }
+            None => Vec::new(),
+        };
+        callees.iter().filter_map(|c| c.signature(name, self, index)).collect()
+    }
+
+    fn call_named_at(&self, at: Point) -> Option<&Ref> {
+        self.refs().every().find(|r| match &r.kind {
             RefKind::FunctionCall | RefKind::Variable => r.span.start == at,
             RefKind::MethodCall { method_name_span, .. } => method_name_span.start == at || r.span.start == at,
             _ => false,
-        })?;
-        self.callee_of(call, index)
+        })
     }
 
     fn callee_here(&self, sym: &Symbol) -> Callee {
         Callee { input: HashKeyOwner::input_of(sym, &self.namespace_ranges), at: Some(CalleeAt::Here(sym.id)), receiver: None }
     }
 
-    /// `package`'s `name`: declared here, else in the candidate file the
-    /// index says defines it.
-    fn packaged_callee(&self, package: &str, name: &str, index: Option<&dyn CrossFileLookup>) -> Callee {
+    /// `package`'s `name`: declared here, else where the index says it is.
+    pub(super) fn packaged_callee(&self, package: &str, name: &str, index: Option<&dyn CrossFileLookup>) -> Callee {
         if let Some(sym) = self.symbols.callables_in(name, Some(package)).next() {
             return self.callee_here(sym);
         }
         let there = index.and_then(|idx| {
-            let module = idx.defining_module_cached(package, name).or_else(|| idx.candidate_defining_sub(package, name))?;
-            let fa = idx.symbols_present(&module);
-            let is_sub = |s: &&Symbol| matches!(s.detail, SymbolDetail::Sub { .. });
-            let sym = fa
-                .symbols()
-                .callables_in(name, Some(package))
-                .find(is_sub)
-                .or_else(|| fa.symbols().callables_named(name).find(is_sub))?;
-            Some((sym.package.clone(), CalleeAt::There { module: module.clone(), span: sym.selection_span }))
+            let at = declaration_of(idx, package, name)?;
+            states_params(idx, &at).then_some(at)
         });
         match there {
             // The callable's own package owns its keys: a re-exported
             // sub's is the module that declares it.
-            Some((declared, at)) => Callee { input: HashKeyOwner::named_input(declared, name), at: Some(at), receiver: None },
+            Some(at) => Callee { input: HashKeyOwner::named_input(at.package.clone(), name), at: Some(CalleeAt::There(at)), receiver: None },
             None => Callee { input: HashKeyOwner::named_input(Some(package.to_string()), name), at: None, receiver: None },
         }
     }
@@ -447,22 +512,10 @@ impl FileAnalysis {
         Some(Callee { input: HashKeyOwner::named_input(Some(class.to_string()), member), at, receiver: None })
     }
 
-    fn member_at(&self, class: &str, member: &str, index: Option<&dyn CrossFileLookup>) -> Option<CalleeAt> {
+    pub(super) fn member_at(&self, class: &str, member: &str, index: Option<&dyn CrossFileLookup>) -> Option<CalleeAt> {
         match self.resolve_method_in_ancestors(class, member, index)? {
             MethodResolution::Local { sym_id, .. } => Some(CalleeAt::Here(sym_id)),
-            MethodResolution::CrossFile { class, member, def_module, .. } => {
-                let idx = index?;
-                let module = idx.candidate_defining_sub_in_package(def_module.as_deref().unwrap_or(&class), &class, &member)?;
-                let span = idx
-                    .symbols_present(&module)
-                    .symbols()
-                    .named_in(&member, Some(class.as_str()))
-                    .find(|s| {
-                        matches!(s.detail, SymbolDetail::Sub { .. })
-                    })?
-                    .selection_span;
-                Some(CalleeAt::There { module, span })
-            }
+            MethodResolution::CrossFile { at, .. } => at.filter(|at| index.is_some_and(|idx| states_params(idx, at))).map(CalleeAt::There),
         }
     }
 
@@ -472,8 +525,8 @@ impl FileAnalysis {
     /// `use M` its exports, a `-as` rename its local name to the remote
     /// one). A split exporter's surface lives across its candidates. A
     /// keyword the `use` installed is declared nowhere, so it answers none.
-    pub(crate) fn imported_callable(&self, name: &str, at: Point, index: &dyn CrossFileLookup) -> Option<(String, String)> {
-        self.imports.in_scope(self.import_scope_at(at)).rev().find_map(|import| {
+    pub(crate) fn imported_callable(&self, name: &str, scope: ImportScope<'_>, index: &dyn CrossFileLookup) -> Option<(String, String)> {
+        self.imports.in_scope(scope).rev().find_map(|import| {
             if import.explicit(name).is_some_and(|s| s.keyword) {
                 return None;
             }
@@ -484,10 +537,10 @@ impl FileAnalysis {
     /// What the package a bare call at `at` is written in gives `name`,
     /// whichever files fill it: its own declaration, else what another file
     /// of it imports. The package that declares it, and the name there.
-    pub(crate) fn package_callable(&self, name: &str, at: Point, index: Option<&dyn CrossFileLookup>) -> Option<(String, String)> {
+    pub(crate) fn package_callable(&self, name: &str, scope: ImportScope<'_>, index: Option<&dyn CrossFileLookup>) -> Option<(String, String)> {
         // The namespace a free name binds in, never an enclosing class: a
         // bare call in a method body names no method.
-        let package = self.import_scope_at(at).package();
+        let package = scope.package();
         if package.is_empty() {
             return None;
         }
@@ -553,7 +606,7 @@ impl FileAnalysis {
         if self.imports.binding(scope, name).is_some() || self.imports.keyword(scope, name).is_some() {
             return true;
         }
-        if index.is_some_and(|idx| self.imported_callable(name, at, idx).is_some()) {
+        if index.is_some_and(|idx| self.imported_callable(name, scope, idx).is_some()) {
             return true;
         }
         let package = scope.package();
@@ -581,11 +634,15 @@ impl FileAnalysis {
     }
 }
 
-fn callee_there(index: &dyn CrossFileLookup, module: Arc<CachedModule>, span: Span) -> Callee {
-    let fa = index.symbols_present(&module);
-    let sym = fa.symbols().declared_at(span.start).find(|s| s.selection_span == span);
-    let input = sym.map_or_else(|| HashKeyOwner::named_input(None, ""), |s| HashKeyOwner::input_of(s, &fa.namespace_ranges));
-    Callee { input, at: Some(CalleeAt::There { module, span }), receiver: None }
+fn callee_there(index: &dyn CrossFileLookup, at: Declared) -> Callee {
+    let fa = index.symbols_present(&at.module);
+    let input = at.symbol(&fa).map_or_else(|| HashKeyOwner::named_input(None, ""), |s| HashKeyOwner::input_of(s, &fa.namespace_ranges));
+    Callee { input, at: Some(CalleeAt::There(at)), receiver: None }
+}
+
+/// Whether the declaration says how it is called.
+fn states_params(index: &dyn CrossFileLookup, at: &Declared) -> bool {
+    at.symbol(&index.symbols_present(&at.module)).is_some_and(|s| matches!(s.detail, SymbolDetail::Sub { .. }))
 }
 
 /// An argument call whose values move the pairs after it

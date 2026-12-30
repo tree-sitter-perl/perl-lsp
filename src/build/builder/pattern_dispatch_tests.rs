@@ -356,7 +356,13 @@ impl FrameworkPlugin for QueuePlugin {
         let Some(name) = task.string_value.clone() else {
             return vec![];
         };
-        vec![EmitAction::DispatchCall {
+        let warning = EmitAction::Diagnostic {
+            message: format!("queued `{name}`"),
+            span: task.span,
+            severity: crate::model::file_analysis::LintSeverity::Hint,
+            code: "queued".into(),
+        };
+        vec![warning, EmitAction::DispatchCall {
             name: name.into(),
             dispatcher: "enqueue_thing".into(),
             owner: crate::model::file_analysis::HandlerOwner::Class("Widget::Queue".into()),
@@ -400,6 +406,18 @@ fn receiver_isa_gate_defers_dispatch_to_query_time() {
     // applies it (local walk, no module index needed).
     let view = fa.with_view_verdicts(&fa.view_verdicts(None));
     assert_eq!(dispatch_refs(&view), vec!["resize".to_string()]);
+}
+
+/// A warning under the gate shows where the receiver is of the class.
+#[test]
+fn a_warning_under_a_receiver_gate_shows_where_the_gate_holds() {
+    let warnings = |receiver: &str| -> Vec<String> {
+        let fa = build_queue_fa(&format!("package P;\nmy $q = {receiver};\n$q->enqueue_thing('resize');\n"));
+        fa.plugin_findings(None).settled.into_iter().map(|d| format!("{} {}", d.code, d.message)).collect()
+    };
+    assert_eq!(warnings("Widget::Queue->new"), ["queued queued `resize`"]);
+    assert_eq!(warnings("My::Other->new"), [""; 0]);
+    assert_eq!(warnings("shift"), [""; 0]);
 }
 
 #[test]
@@ -471,6 +489,7 @@ impl FrameworkPlugin for ThrowerPlugin {
                 is_constant: false,
                 lexical: false,
                 returns_own_keys: false,
+                installs: None,
             },
             return_type: None,
             display: None,
@@ -702,4 +721,86 @@ fn a_diagnostic_names_a_listed_check() {
     let fa = build_with_plugins(&tree, src.as_bytes(), Arc::new(reg));
     let said: Vec<&str> = fa.plugin.diagnostics.iter().map(|d| d.message.as_str()).collect();
     assert_eq!(said, ["listed"]);
+}
+
+/// What the plugin below says of `src`: each answer it was given, as
+/// `capture: answer`, one warning for each.
+fn told_on_check(pattern: &str, asks: &str, src: &str) -> Vec<String> {
+    let plugin = format!(
+        r#"
+        fn id() {{ "mail" }}
+        fn api() {{ 2 }}
+        fn language() {{ "perl" }}
+        fn triggers() {{ ["Always"] }}
+        fn checks() {{ [ #{{ name: "bad-mail", on: "send", asks: {asks} }} ] }}
+        fn patterns() {{ [ #{{ name: "send", query: `{pattern}`, bind_args: #{{ of: "args", names: #{{ to: #{{ from_start: 0 }} }} }} }} ] }}
+        fn on_check(name, site) {{
+            let out = [];
+            for capture in site.keys() {{
+                for ask in site[capture].keys() {{
+                    if ask == "span" {{ continue; }}
+                    out += #{{ span: site[capture].span, severity: "warning", message: `${{capture}}.${{ask}}: ${{site[capture][ask]}}` }};
+                }}
+            }}
+            out
+        }}
+    "#
+    );
+    let engine = std::sync::Arc::new(crate::build::plugin::rhai_host::make_engine());
+    let mut reg = PluginRegistry::new();
+    reg.register(Box::new(crate::build::plugin::rhai_host::RhaiPlugin::from_source(&plugin, engine).expect("loads")));
+    let reg = Arc::new(reg);
+    let tree = create_parser().parse(src, None).unwrap();
+    let fa = build_with_plugins(&tree, src.as_bytes(), reg.clone());
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    let found = crate::lsp::symbols::found_by_plugins(&reg, &fa, &idx);
+    assert!(found.iter().all(|d| d.source.as_deref() == Some("perl-lsp/mail")));
+    found.iter().map(|d| d.message.clone()).collect()
+}
+
+const SEND: &str = r#"(method_call_expression
+    invocant: (_) @mailer
+    method: (_) @m (#eq? @m "send")
+    arguments: (_) @args) @call"#;
+
+/// The answer comes from what the variable holds, not from how the call is
+/// written.
+#[test]
+fn a_plugin_check_is_told_whether_a_value_is_undef() {
+    let told = |to: &str| told_on_check(SEND, "#{ to: [\"undef\"] }", &format!("sub find {{ return undef if $_[0]; return 'a@b' }}\n{to}\n$m->send($to);\n"));
+    assert_eq!(told("my $to = find($id);"), ["to.undef: maybe"]);
+    assert_eq!(told("my $to = undef;"), ["to.undef: yes"]);
+    assert_eq!(told("my $to = 'a@b';"), ["to.undef: no"]);
+    assert_eq!(told("my ($to) = @_;"), ["to.undef: unknown"]);
+}
+
+#[test]
+fn a_plugin_check_is_told_the_strings_and_whether_the_code_runs() {
+    let asks = "#{ to: [\"strs\", \"runs\"] }";
+    assert_eq!(told_on_check(SEND, asks, "my $to = $x ? 'a' : 'b';\n$m->send($to);\n"), [r#"to.runs: true"#, r#"to.strs: ["a", "b"]"#]);
+    assert_eq!(told_on_check(SEND, asks, "my $to = 'a';\nif (ref $to) { $m->send($to); }\n")[0], "to.runs: false");
+}
+
+/// `isa` answers for the classes the plugin names, a subclass included.
+#[test]
+fn a_plugin_check_is_told_what_an_object_is() {
+    let told = |to: &str| {
+        let classes = "package Address; sub new { bless {}, shift }\npackage Address::Work; our @ISA = 'Address';\npackage Phone; sub new { bless {}, shift }\npackage main;\n";
+        told_on_check(SEND, "#{ to: [#{ isa: [\"Address\"] }] }", &format!("{classes}$m->send({to});\n"))
+    };
+    assert_eq!(told("Address::Work->new"), [r#"to.isa: #{"Address": "yes"}"#]);
+    assert_eq!(told("Phone->new"), [r#"to.isa: #{"Address": "no"}"#]);
+    assert_eq!(told("$_[0]"), [r#"to.isa: #{"Address": "unknown"}"#]);
+}
+
+/// A match under `#receiver-isa?` is asked about only where the gate holds.
+#[test]
+fn a_plugin_check_waits_for_its_patterns_gate() {
+    let gated = SEND.replace("arguments:", "(#receiver-isa? @mailer \"Mailer\")\n    arguments:");
+    let told = |mailer: &str| {
+        let classes = "package Mailer; sub new { bless {}, shift }\npackage Radio; sub new { bless {}, shift }\npackage main;\n";
+        told_on_check(&gated, "#{ to: [\"undef\"] }", &format!("{classes}my $m = {mailer}->new;\n$m->send(undef);\n"))
+    };
+    assert_eq!(told("Mailer"), ["to.undef: yes"]);
+    assert_eq!(told("Radio"), [""; 0]);
 }

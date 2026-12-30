@@ -55,17 +55,17 @@ my $key = { name => 'kim' }->{name};
     );
 }
 
-/// Four texts are four; a fifth makes it any string, whatever else the
-/// value may be.
+/// Sixteen texts are sixteen, as sixteen classes are; one more makes it any
+/// string.
 #[test]
-fn past_the_width_cap_a_text_is_any_string() {
+fn a_seventeenth_text_is_any_string() {
     let pick = |n: usize| {
-        let arms: String = ["a", "b", "c", "d", "e"][..n].iter().map(|t| format!("$ENV{{{t}}} ? '{t}' : ")).collect();
+        let arms: String = ('a'..='q').take(n).map(|t| format!("$ENV{{{t}}} ? '{t}' : ")).collect();
         let src = format!("my $x = {arms}'a';\n");
         at_the_end(&analyze(&src), &src, "$x")
     };
-    assert_eq!(pick(4), "'a'|'b'|'c'|'d'");
-    assert_eq!(pick(5), "String");
+    assert_eq!(pick(16), "'a'|'b'|'c'|'d'|'e'|'f'|'g'|'h'|'i'|'j'|'k'|'l'|'m'|'n'|'o'|'p'");
+    assert_eq!(pick(17), "String");
 }
 
 #[test]
@@ -182,21 +182,21 @@ my ($dog, $cat) = (build('Dog'), build('Cat'));
     );
 }
 
-/// A call passing one of the four texts a sub writes answers those four, and
-/// one passing a fifth any string.
+/// A call passing one of the texts a sub writes answers those, and one
+/// passing another that one too.
 #[test]
-fn a_fifth_text_passed_in_makes_the_answer_any_string() {
+fn another_text_passed_in_is_one_more_answer() {
     holds(
         r#"sub g { my ($x) = @_; return 'a' if $A; return 'b' if $B; return 'c' if $C; return 'd' if $D; return $x }
 my $known = g('a');
 my $fifth = g('e');
 "#,
-        &[("$known", "'a'|'b'|'c'|'d'"), ("$fifth", "String")],
+        &[("$known", "'a'|'b'|'c'|'d'"), ("$fifth", "'a'|'b'|'c'|'d'|'e'")],
     );
 }
 
-/// A call passes on more texts than a union holds, one of them its own
-/// argument: it may be one of the others.
+/// A call passes on several texts, one of them its own argument: it may be
+/// one of the others.
 #[test]
 fn a_text_passed_among_four_others_may_be_one_of_them() {
     holds(
@@ -205,12 +205,11 @@ sub with { my ($x) = @_; return pick($x, 'b', 'c', 'd', 'e') }
 my $one = with('b');
 my $new = with('a');
 "#,
-        &[("$one", "'b'|'c'|'d'|'e'"), ("$new", "String")],
+        &[("$one", "'b'|'c'|'d'|'e'"), ("$new", "'a'|'b'|'c'|'d'|'e'")],
     );
 }
 
-/// A sub that calls itself with other texts comes back with any of them, up
-/// to the width cap.
+/// A sub that calls itself with other texts comes back with any of them.
 #[test]
 fn a_recursive_call_with_other_texts_may_answer_each() {
     holds(
@@ -221,7 +220,7 @@ my $two = f('A');
 my $many = g('A');
 my $held = h({ op => 'A' });
 "#,
-        &[("$two", "'A'|'B'"), ("$many", "String"), ("$held", "{ op: 'A'|'B'|'C'|'D' }")],
+        &[("$two", "'A'|'B'"), ("$many", "'A'|'B'|'C'|'D'|'E'"), ("$held", "{ op: 'A'|'B'|'C'|'D' }")],
     );
 }
 
@@ -234,5 +233,84 @@ fn a_recursive_sub_passed_a_text_in_a_hash_keeps_its_keys() {
 my $r = walk({ op => 'list' });
 "#,
         &[("$r", "{ op: 'list', sub?: { op?: 'list'|…, sub?: μT1. { op?: 'list'|…, sub?: T1, … }|…, … } }")],
+    );
+}
+
+/// Where a value equal to `'read'` is known to be, it is `'read'`: what was
+/// any string, or nothing typed, is that text, a chain of tests leaves the
+/// texts it names, and where the test fails the text is no longer one of them.
+#[test]
+fn a_test_of_a_text_leaves_that_text() {
+    holds(
+        r#"my %class_for = (read => 'Reader', write => 'Writer');
+my $known = $ENV{A} ? 'read' : 'write';
+my ($untyped, $string) = (shift, "a$ENV{B}");
+my ($one, $made, $either, $other, $not);
+if ($untyped eq 'read') { $one = $untyped; $made = $class_for{$untyped}->new } else { exit }
+if ($string eq 'read' || 'write' eq $string) { $either = $string } else { exit }
+if ($known ne 'read') { $other = $known } else { exit }
+for my $k (qw(a b c)) { next if $k eq 'b'; $not = $k }
+"#,
+        &[("$one", "'read'"), ("$made", "Reader"), ("$either", "'read'|'write'"), ("$other", "'write'"), ("$not", "Maybe<'a'|'c'>")],
+    );
+}
+
+/// What a test of a text can't rule out stands: an object may overload `eq`,
+/// a number is no text, and `undef` compares as `''`.
+#[test]
+fn a_test_of_a_text_keeps_what_may_equal_it() {
+    holds(
+        r#"sub same { my ($u) = @_; return $u if $u eq 'http'; return 0 }
+sub blank { my ($u) = @_; return $u if $u eq ''; return 0 }
+my $object = same(Uri->new);
+my $number = same(3);
+my $string = same("a$ENV{A}");
+my $wrong = same('ftp');
+my $undef = blank(undef);
+my $unlike = same(undef);
+"#,
+        &[
+            ("$object", "Numeric|Uri"),
+            ("$number", "Numeric"),
+            ("$string", "Numeric|'http'"),
+            ("$wrong", "Numeric"),
+            ("$undef", "Undef"),
+            ("$unlike", "Numeric"),
+        ],
+    );
+}
+
+/// A test written after what it guards holds there, inside another's region
+/// too, though it reads the value past where its own begins.
+#[test]
+fn a_test_after_what_it_guards_holds_there() {
+    holds(
+        "my $k = $ENV{A} ? 'a' : $ENV{B} ? 'b' : 'c';\nmy $got = 0;\nif ($k ne 'c') { $got = $k if $k eq 'a' }\n",
+        &[("$got", "Numeric|'a'")],
+    );
+}
+
+/// `$r eq 'HASH'` says what `$r` is, and still speaks for the `$x` whose
+/// `ref` it holds.
+#[test]
+fn a_test_of_a_ref_string_says_both_what_it_is_and_what_it_names() {
+    holds(
+        "my $x = shift;\nmy $r = ref $x;\nmy ($text, $named);\nif ($r eq 'HASH') { $text = $r; $named = $x } else { exit }\n",
+        &[("$text", "'HASH'"), ("$named", "HashRef")],
+    );
+}
+
+/// A second test of the string asks which `ref` made it, not what the first
+/// one left of it: inside the first, past one that left, and in a copy.
+#[test]
+fn a_ref_string_tested_twice_still_names_what_it_was_read_off() {
+    holds(
+        "my $x = shift;\nmy $r = ref $x;\nmy $inside;\n\
+         if ($r eq 'ARRAY' || $r eq 'HASH') {\nif ($r eq 'ARRAY') { $inside = $x } else { exit }\n} else { exit }\n",
+        &[("$inside", "ArrayRef")],
+    );
+    holds(
+        "my $x = shift;\nmy $r = ref $x;\nexit if $r ne 'ARRAY' && $r ne 'HASH';\nmy $c = $r;\nmy $named;\nif ($c eq 'HASH') { $named = $x } else { exit }\n",
+        &[("$named", "HashRef")],
     );
 }

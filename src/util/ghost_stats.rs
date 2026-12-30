@@ -332,6 +332,31 @@ pub fn count_by(tag: &str, n: u64) {
     with_shard(|s| bump(&mut s.counters, tag, n));
     maybe_reemit_attribution();
     note_limit(tag, n);
+    if tag == "work.steps" || tag.starts_with("rows.") {
+        if let Some(part) = WORK_FOR.with(|w| w.get()) {
+            count_by(&format!("{part}.work"), n);
+        }
+    }
+}
+
+thread_local! {
+    static WORK_FOR: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+}
+
+/// Until drop, the steps and rows this thread is charged are counted under
+/// `<part>.work` too, so a part's growth can be held to its source's
+/// (`stress/shapes/growth.tsv`). A part inside another counts for itself.
+#[must_use]
+pub struct WorkFor(Option<&'static str>);
+
+pub fn work_for(part: &'static str) -> WorkFor {
+    WorkFor(WORK_FOR.with(|w| w.replace(Some(part))))
+}
+
+impl Drop for WorkFor {
+    fn drop(&mut self) {
+        WORK_FOR.with(|w| w.set(self.0));
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1317,6 +1342,22 @@ mod tests {
         }
     }
 
+    #[test]
+    fn work_is_counted_for_the_innermost_part() {
+        let work = || {
+            let _outer = work_for("outer");
+            count_by("rows.refs", 3);
+            {
+                let _inner = work_for("inner");
+                count_by("work.steps", 40);
+            }
+            count_by("work.steps", 5);
+            count_by("work.bytes", 1000);
+        };
+        let ((_, inner), outer) = counted("outer.work", || counted("inner.work", work));
+        assert_eq!((outer, inner), (8, 40));
+    }
+
     /// End-to-end through the env gate: MUST run in isolation
     /// (`cargo test ghost_emit_writes_file`) — any earlier sink() call in the
     /// same process wins the OnceLock and this test's set_var is ignored.
@@ -1421,34 +1462,6 @@ pub fn in_ancestor_walk<R>(f: impl FnOnce() -> R) -> R {
 
 pub fn inside_ancestor_walk() -> bool {
     ANCESTOR_WALK.get()
-}
-
-thread_local! {
-    /// Paths the ancestor walk's candidate loop fetched for the CURRENT
-    /// (class, method) resolution. Lives here for the same layering reason as
-    /// `ANCESTOR_WALK`: the loop is Model, the second enumeration is Index.
-    ///
-    /// It exists to test one claim empirically — that the typeglob fallback
-    /// re-fetches the very files the loop just rejected. Two totals being
-    /// exactly equal is suggestive; per-path overlap is decisive.
-    static MROC_PATHS: std::cell::RefCell<Vec<std::path::PathBuf>> =
-        const { std::cell::RefCell::new(Vec::new()) };
-}
-
-pub fn mroc_begin() {
-    if enabled() {
-        MROC_PATHS.with(|c| c.borrow_mut().clear());
-    }
-}
-
-pub fn mroc_note(path: &std::path::Path) {
-    if enabled() {
-        MROC_PATHS.with(|c| c.borrow_mut().push(path.to_path_buf()));
-    }
-}
-
-pub fn mroc_saw(path: &std::path::Path) -> bool {
-    enabled() && MROC_PATHS.with(|c| c.borrow().iter().any(|p| p == path))
 }
 
 #[cfg(test)]

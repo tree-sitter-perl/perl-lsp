@@ -13,8 +13,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::cst::KnownText;
 use crate::model::conventions::PERL_LANGUAGE;
-use crate::model::witnesses::StatedType;
+use crate::model::witnesses::{FrameworkFact, StatedType};
 use crate::model::file_analysis::{
+    Answers, Ask, PluginDiagnostic,
     AccessKind, ConfigSlot, HandlerDisplay, HandlerOwner, HashKeyOwner, Home, LintSeverity, ParamInfo, ParamPass, Rail,
     SlotPlace, Span, SymKind, SymbolDetail,
 };
@@ -476,6 +477,18 @@ pub enum EmitAction {
         #[serde(default)]
         callable: Option<Span>,
     },
+    /// `callable` runs whenever method `name` of the current package does
+    /// (Moo's `around`, `before`, `after`). An `around` one runs in the
+    /// method's place: it is handed what the method was before, then the
+    /// object and the call's arguments, and what it returns is what the call
+    /// returns. Any other is handed the object and the arguments, and what it
+    /// returns goes nowhere. `span` is the name as written.
+    WrapMethod {
+        name: String,
+        span: Span,
+        callable: Span,
+        around: bool,
+    },
     /// Synthesize a `HashKeyDef` for a constructor/stash/etc. key.
     HashKeyDef {
         name: String,
@@ -819,6 +832,7 @@ impl EmitAction {
             EmitAction::Method { returns_value, callable, .. } => {
                 returns_value.iter().chain(callable).copied().map(Value).collect()
             }
+            EmitAction::WrapMethod { callable, .. } => vec![Value(*callable)],
             EmitAction::Handler { owner, callable, qualifier, .. } => {
                 owned(Some(owner)).into_iter().chain(callable.map(Value)).chain(qualifier.as_ref().map(|q| Value(q.at))).collect()
             }
@@ -853,19 +867,70 @@ impl EmitAction {
 pub struct PluginCheck {
     #[serde(deserialize_with = "check_name")]
     pub name: String,
+    /// The pattern whose matches the check decides in `on_check`, when
+    /// warnings are shown. Without one, the name is for the `Diagnostic`s
+    /// `on_match` returns.
+    #[serde(default)]
+    pub on: Option<String>,
+    /// What to answer about each of the pattern's captures; an empty list
+    /// hands over its span alone.
+    #[serde(default)]
+    pub asks: std::collections::BTreeMap<String, Vec<Ask>>,
 }
 
-/// A name an `ignore(...)` can write and core has not taken. Refused here, in
-/// the decode, so the loader's message names the entry as it does for any
-/// other bad manifest value.
+impl PluginCheck {
+    /// What the check speaks of is there: its pattern, and every capture it
+    /// asks about.
+    pub(crate) fn check(&self, patterns: &[PatternSpec]) -> Result<(), String> {
+        let Some(on) = &self.on else {
+            return match self.asks.is_empty() {
+                true => Ok(()),
+                false => Err("`asks` needs `on`, the pattern whose captures it names".into()),
+            };
+        };
+        let Some(spec) = patterns.iter().find(|p| p.name == *on) else {
+            return Err(format!("on: patterns() has no `{on}`"));
+        };
+        if self.asks.is_empty() {
+            return Err("`on` needs `asks`: say what `on_check` is to be told".into());
+        }
+        match self.asks.keys().find(|name| !spec.captures(name)) {
+            Some(name) => Err(format!("asks: pattern `{on}` has no capture `@{name}`, nor one in bind_args")),
+            None => Ok(()),
+        }
+    }
+}
+
+/// What `on_check` is handed: the answers about each capture the check asks
+/// about, by name.
+pub type CheckAnswers = std::collections::BTreeMap<String, AnsweredCapture>;
+
+/// A capture's answers: a list where the capture repeats in its pattern.
+#[derive(Debug, Clone, Serialize)]
+#[serde(untagged)]
+pub enum AnsweredCapture {
+    Many(Vec<Answers>),
+    One(Box<Answers>),
+}
+
+/// A warning `on_check` returns. It reports under the check's own name.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PluginWarning {
+    pub message: String,
+    pub span: Span,
+    #[serde(default = "default_diag_severity")]
+    pub severity: LintSeverity,
+}
+
+/// A name an `ignore(...)` can write. Refused here, in the decode, so the
+/// loader's message names the entry as it does for any other bad manifest
+/// value. A name core or another plugin has too is fine: whoever took it
+/// second may be a later release of the other.
 fn check_name<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     use serde::de::Error;
     let name = String::deserialize(d)?;
     if name.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_') {
         return Err(D::Error::custom(format!("`{name}` is no check name: write letters, digits and dashes")));
-    }
-    if crate::model::checks::Check::named(&name).is_some() {
-        return Err(D::Error::custom(format!("perl-lsp has its own check called `{name}`")));
     }
     Ok(name)
 }
@@ -942,11 +1007,16 @@ impl PatternSpec {
         if let Some(name) = self.receiver.as_deref().filter(|r| !known(r)) {
             return Err(format!("receiver: the query has no capture `@{name}`"));
         }
-        let bound = |name: &str| self.bind_args.as_ref().is_some_and(|b| b.names.contains_key(name));
-        match self.projections.keys().find(|name| !known(name) && !bound(name)) {
+        match self.projections.keys().find(|name| !self.captures(name)) {
             Some(name) => Err(format!("projections: no capture `@{name}` in the query or in bind_args")),
             None => Ok(()),
         }
+    }
+
+    /// Whether a match may hold a capture called `name`: one the query makes,
+    /// or `bind_args` does.
+    fn captures(&self, name: &str) -> bool {
+        query_captures(&self.query).contains(&name) || self.bind_args.as_ref().is_some_and(|b| b.names.contains_key(name))
     }
 }
 
@@ -1131,8 +1201,18 @@ pub enum Trigger {
     /// namespace (`DBIx::Class::Core` under `DBIx::Class`): a framework's
     /// shipped bases count where the framework itself is not installed.
     ClassUnder(String),
+    /// Fire when a module the current package uses gives it this flavor
+    /// (`framework_mode_makers()`), whichever plugin declared the module.
+    Flavor(Flavor),
     /// Unconditional — useful for plugins that do their own checks in hooks.
     Always,
+}
+
+/// A flavor a `framework_mode_makers()` entry names.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Flavor {
+    Moo,
+    Moose,
 }
 
 impl Trigger {
@@ -1143,7 +1223,7 @@ impl Trigger {
         match self {
             Trigger::ClassIsa(class) => Some(AncestorTest::Is(class.clone())),
             Trigger::ClassUnder(namespace) => Some(AncestorTest::Under(namespace.clone())),
-            Trigger::UsesModule(_) | Trigger::Always => None,
+            Trigger::UsesModule(_) | Trigger::Flavor(_) | Trigger::Always => None,
         }
     }
 }
@@ -1179,6 +1259,38 @@ pub struct FrameworkModeMaker {
     /// of its name (Moo's `init_arg`); `undef` there means no key.
     #[serde(default)]
     pub ctor_key_option: Option<String>,
+    /// What fills an attribute's slot. Without it the module's `new` is not
+    /// said to put anything in one.
+    #[serde(default)]
+    pub fills: Option<FillOptions>,
+}
+
+/// The `has` options that say what an attribute's slot holds once `new` has
+/// returned.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct FillOptions {
+    /// The option that gives the value of one the call leaves out (Moo's
+    /// `default`): a value, or a callable that returns it.
+    pub default: String,
+    /// The option that names a method returning it (Moo's `builder`); `1`
+    /// there names `builder_prefix` and the attribute.
+    pub builder: String,
+    pub builder_prefix: String,
+    /// The `is` that has the builder of that name without the option.
+    #[serde(default)]
+    pub built: Option<String>,
+    /// The options that have it as well (Moose's `lazy_build`).
+    #[serde(default)]
+    pub built_by: Vec<String>,
+    /// Options under which the slot does not hold what was passed, but what
+    /// they make of it (`coerce`).
+    #[serde(default)]
+    pub unkept: Vec<String>,
+    /// Options that give a method changing the slot of an object already
+    /// made: it stores its argument (`writer`) or empties the slot
+    /// (`clearer`).
+    #[serde(default)]
+    pub set_by: Vec<String>,
 }
 
 /// In a package a framework makes, the input of callable `from` at `slot`
@@ -1717,6 +1829,12 @@ pub trait FrameworkPlugin: Send + Sync {
         &[]
     }
 
+    /// Decide one match of the pattern `check` is on, each time warnings are
+    /// shown, from the answers it asked for. Default: nothing found.
+    fn on_check(&self, _check: &str, _site: &CheckAnswers) -> Vec<PluginDiagnostic> {
+        Vec::new()
+    }
+
     /// Methods a framework grants every class of its family — DBIC's
     /// `DBIx::Class::Core` surface, Moose's `meta`/`does`. They resolve
     /// through runtime machinery no static walk sees, so the
@@ -2121,12 +2239,7 @@ impl PluginRegistry {
         &self.refused
     }
 
-    /// Take in a plugin, or refuse one whose check another already reports.
     pub fn register(&mut self, plugin: Box<dyn FrameworkPlugin>) {
-        if let Err(why) = self.checks_are_its_own(plugin.as_ref()) {
-            log::error!("{why}");
-            return self.refuse(why);
-        }
         self.plugins.push(plugin);
         self.type_checks = Default::default();
     }
@@ -2256,20 +2369,14 @@ impl PluginRegistry {
         self.plugins.iter().flat_map(|p| p.checks().iter().map(|c| c.name.as_str()))
     }
 
-    /// Why `plugin` may not list the checks it does: one is another plugin's,
-    /// or is listed twice.
-    pub fn checks_are_its_own(&self, plugin: &dyn FrameworkPlugin) -> Result<(), String> {
-        let listed = plugin.checks();
-        for (i, check) in listed.iter().enumerate() {
-            let entry = format!("plugin `{}` checks() entry {}", plugin.id(), i + 1);
-            if listed[..i].contains(check) {
-                return Err(format!("{entry}: `{}` is listed twice", check.name));
-            }
-            if let Some(other) = self.plugins.iter().find(|p| p.id() != plugin.id() && p.checks().contains(check)) {
-                return Err(format!("{entry}: plugin `{}` already has a check called `{}`", other.id(), check.name));
-            }
+    /// Who else reports a check called `name`: core, or a plugin other than
+    /// `plugin`. An ignore of the name covers them all.
+    pub fn check_shared_with(&self, plugin: &dyn FrameworkPlugin, name: &str) -> Option<String> {
+        if crate::model::checks::Check::named(name).is_some() {
+            return Some("perl-lsp".into());
         }
-        Ok(())
+        let other = |p: &&Box<dyn FrameworkPlugin>| p.id() != plugin.id() && p.checks().iter().any(|c| c.name == name);
+        self.plugins.iter().find(other).map(|p| format!("plugin `{}`", p.id()))
     }
 
     pub fn meta_methods<'a>(&'a self) -> impl Iterator<Item = &'a str> + 'a {
@@ -2398,10 +2505,12 @@ impl PluginRegistry {
     ) -> impl Iterator<Item = &'a dyn FrameworkPlugin> + 'a {
         let uses = query.package_uses.to_vec();
         let parents = query.package_parents.to_vec();
+        let framework = query.framework;
         self.plugins.iter().filter_map(move |p| {
             let q = TriggerQuery {
                 package_uses: &uses,
                 package_parents: &parents,
+                framework,
             };
             if trigger_fires(p.triggers(), &q) {
                 Some(p.as_ref())
@@ -2419,6 +2528,11 @@ pub fn trigger_fires(triggers: &[Trigger], q: &TriggerQuery<'_>) -> bool {
     triggers.iter().any(|t| match t {
         Trigger::Always => true,
         Trigger::UsesModule(m) => q.package_uses.iter().any(|u| u == m),
+        Trigger::Flavor(flavor) => match q.framework {
+            Some(FrameworkFact::Moo) => *flavor == Flavor::Moo,
+            Some(FrameworkFact::Moose) => *flavor == Flavor::Moose,
+            Some(_) | None => false,
+        },
         Trigger::ClassIsa(_) | Trigger::ClassUnder(_) => {
             t.ancestor_test().is_some_and(|test| q.package_parents.iter().any(|parent| test.holds(parent)))
         }
@@ -2429,6 +2543,8 @@ pub fn trigger_fires(triggers: &[Trigger], q: &TriggerQuery<'_>) -> bool {
 pub struct TriggerQuery<'a> {
     pub package_uses: &'a [String],
     pub package_parents: &'a [String],
+    /// What the modules the package uses make of it.
+    pub framework: Option<FrameworkFact>,
 }
 
 #[cfg(test)]
@@ -2519,13 +2635,13 @@ mod tests {
 
         let m = reg.applicable(&TriggerQuery {
             package_uses: &uses_mojo,
-            package_parents: &parents,
+            package_parents: &parents, framework: None,
         }).count();
         assert_eq!(m, 1);
 
         let m = reg.applicable(&TriggerQuery {
             package_uses: &uses_none,
-            package_parents: &parents,
+            package_parents: &parents, framework: None,
         }).count();
         assert_eq!(m, 0);
     }
@@ -2545,19 +2661,19 @@ mod tests {
 
         let m = reg.applicable(&TriggerQuery {
             package_uses: &uses,
-            package_parents: &parents,
+            package_parents: &parents, framework: None,
         }).count();
         assert_eq!(m, 1, "DBIx::Class::Core should match prefix DBIx::Class");
 
         assert!(!trigger_fires(
             &[Trigger::ClassIsa("DBIx::Class".into())],
-            &TriggerQuery { package_uses: &uses, package_parents: &parents },
+            &TriggerQuery { package_uses: &uses, package_parents: &parents, framework: None },
         ));
 
         let other = vec!["DBIx::Classy".to_string()];
         let m = reg.applicable(&TriggerQuery {
             package_uses: &uses,
-            package_parents: &other,
+            package_parents: &other, framework: None,
         }).count();
         assert_eq!(m, 0);
     }
@@ -2620,7 +2736,7 @@ mod tests {
         let uses: Vec<String> = vec![];
         let parents: Vec<String> = vec![];
         let ids: Vec<&str> = reg.applicable(&TriggerQuery {
-            package_uses: &uses, package_parents: &parents,
+            package_uses: &uses, package_parents: &parents, framework: None,
         }).map(|p| p.id()).collect();
         assert_eq!(ids, vec!["first", "second"],
             "applicable() preserves registration order — symbols.rs relies on \
@@ -2700,7 +2816,7 @@ mod tests {
         let qctx = empty_qctx();
         let mut answers = Vec::new();
         for p in reg.applicable(&TriggerQuery {
-            package_uses: &uses, package_parents: &parents,
+            package_uses: &uses, package_parents: &parents, framework: None,
         }) {
             if let Some(a) = p.on_signature_help(&qctx) {
                 answers.push((p.id().to_string(), a));

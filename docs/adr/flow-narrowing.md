@@ -16,7 +16,8 @@ attachment with a point, `ReducerRegistry` returns the **narrowest-span
 span doesn't contain it. That exclusion *is* the un-narrowing — a
 witness scoped to the guarded region stops containing points past the
 region, so the wide (zero-extent) witness wins again. Monotone bag, no
-retraction. So narrowing only had to **emit** span-extent witnesses;
+retraction. What the guards around the narrowest region stated holds with it
+(`docs/adr/both-classes.md`). So narrowing only had to **emit** span-extent witnesses;
 "widen at block exit" is span arithmetic, not a deletion.
 
 The one trap: narrowing does **not** route through `push_type_constraint`
@@ -70,6 +71,11 @@ guard's region runs up to the write. A declaration writes at its binding
 token instead, since its RHS cannot name the variable it declares. One
 speller, `Builder::assignment_write_point`, serves the walk, the flow lane
 and chain typing.
+The name on the left is another matter: it stands before the write in the
+source, but a person pointing at it asks what it is being given. So a write
+keeps the token it names its variable by (`FlowEdge::target_token`), and
+hover and `--type-at` read a written token where its write lands
+(`FileAnalysis::denoted_at`). Every other reader keeps the read point.
 A pack's document says which of its assignments are writes of this kind
 by anchoring the pattern on `@flow.assign` (php's `$x = …`, python's, R's
 and cpp's assignments): every target of the match is written at the
@@ -226,6 +232,16 @@ keeps the place only when the name roots at the receiver. A receiver carries its
 where a narrowing gives that place a value; elsewhere the place would
 answer nothing, so the ref keeps its plain receiver.
 
+A pack's test is stated once over the operands still tried and once over
+each arm the whole condition decides, however long the chain: the grammars
+nest `a && b && c` as `(a && b) && c`, and `Conditions`
+(`query_extract/extract/narrowing.rs`) answers what a node decides from what
+its parent does, so a chain is climbed once for all its tests. Regions of
+one chain end together, so the later test's is the narrower and speaks. Where
+both state a type (`$x instanceof A && $x instanceof B`) the later region
+also carries an edge to the value its own test read, and the subject answers
+to both.
+
 Truncation is `Place::disturbed_by`: a **write** disturbs the place and
 everything under it — the place itself, a proper prefix, or an
 overlapping slice (a slice may write every slot it names, so it is a
@@ -303,6 +319,30 @@ lookup target → emit nothing, stay wide); `Defined.negated()` is
 overload says, so a true subject is defined (the same strip as `defined`),
 but a false one may be `0` or `''`, so a failed truth test says nothing of
 definedness, and D3/D4 never judge one.
+
+A test of a string's text (`$m eq 'read'`, `$m eq 'r' || $m eq 'w'`) states
+`Compared { read, texts }` on both sides: the value as the test read it, less
+what can't be one of the texts let through (`ProjectionStep::Compared`,
+`Core::compared`). Each arm is judged alone. A string is the texts of the test
+it may be, and so is what nothing types, which is taken to be a string: an
+untyped `$m` is exactly `'read'` where the test held. That is a choice, not a
+proof, since an untyped value may be an object that overloads `eq`. A typed
+object may too, so it stands, as does a number; `undef` stands only where `''`
+is let through. Where the test fails, only a string known to be one of the
+texts goes. Proved in Lean (`Solver/TextTest.lean`): sound for typed arms and
+monotone; a value past its cap must stay the top. The rule there keeps a `ref
+$x` string as it is; here it becomes the text, as `String` does, so that a
+value growing from one to the other only gains.
+
+A body of N lines `return … if $m eq 'k'` states N regions, each inside the one
+before. Each guard read `$m` under those before it and answers all it read, so a
+read takes the last one's facts alone (`Witness::restates_from`,
+`LiveWindow::is_dead`): N lines cost N. A guard that states a type of its own, or
+may answer nothing, leaves its neighbours speaking.
+
+`TODO(slot-guard-value)`: what a test says of a slot (`$h->{mode} eq 'read'`,
+and `isa` and `ref` alike) is read by a method call on the slot alone. The rule:
+the slot's `Expr`, stored or passed on, reads the guards of its place too.
 
 A `grep` used as a count speaks for every value of the list it counted
 (`every_value_facts`): where it counted none, each value failed its test, and
@@ -515,8 +555,8 @@ an inline call is its own tag; a variable is whatever tag its value is.
 The variable form is decided at the read, since which tag `$ref` holds
 is a query: `emit_tag_narrowing_witnesses` pairs the guard with every
 tag the sub computes before it and files a `TagGuard` on each tag's
-subject, and the registry keeps the one whose site `$ref`, read at the
-region's start, holds. A tag guards its subject only while it is still
+subject, and the registry keeps the one whose site `$ref` holds as the guard
+read it (past the guard `$ref` is the text it was found equal to). A tag guards its subject only while it is still
 true:
 
 - **Same sub.** A tag returned from another sub names that sub's
@@ -553,8 +593,8 @@ there is and answers the base itself, and a test that ran after another of its
 subject answers a base something types. In `if (!defined $n) {…} elsif (!$n)
 {…} else { $n }` the second test reads an `$n` the first proved set, and
 would otherwise leave the `else` with the `$n` from before the chain. Two
-tests that each state a type (`$x->isa('A') && $x->isa('B')`) both stand and
-join: neither read the other.
+tests that each state a type (`$x->isa('A') && $x->isa('B')`) both stand:
+neither read the other, and the value is both (`docs/adr/both-classes.md`).
 
 ## Evaluation order: a modifier runs before its statement
 

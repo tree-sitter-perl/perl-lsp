@@ -31,7 +31,7 @@ nav [aria-current="true"] { background: var(--panel); color: var(--accent); }
 #scenes h2 { margin-top: 14px; }
 #scenes h2:first-child { margin-top: 0; }
 #no-scenes { margin: 0; color: var(--muted); font-size: 13px; }
-#files button[aria-current="true"] { background: var(--panel); color: var(--accent); }
+#files button[aria-current="true"], #scenes button[aria-current="true"] { background: var(--panel); color: var(--accent); }
 #files button:hover, #deps button:hover, #deps button:focus-visible, #scenes button:hover, #results button:hover, #files button:focus-visible, #scenes button:focus-visible, #results button:focus-visible { background: var(--panel); }
 #scenes li { margin-bottom: 4px; }
 #scenes strong { display: block; }

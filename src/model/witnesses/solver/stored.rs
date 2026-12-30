@@ -11,6 +11,7 @@
 //! read. Each refusal says which (`Unstorable`), so the reader decodes that
 //! key and the count says what a richer form would buy.
 
+use crate::model::witnesses::Lands;
 use super::engine::{self, AskCall, Aux, AuxOp, Question};
 use crate::model::file_analysis::{InferredType, WriteKey};
 use crate::model::file_analysis::ObjectOf;
@@ -37,7 +38,7 @@ pub struct StoredEq {
 /// its callee, places and demand, never the bag or site it was met at.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum StoredOp {
-    Extend { hops: Vec<WriteKey>, value: Option<InferredType>, replaces: bool },
+    Extend { hops: Vec<WriteKey>, value: Option<InferredType>, how: Lands },
     /// A slot's writes laid over its base until they add nothing.
     Relay { writes: Vec<(Vec<WriteKey>, Option<InferredType>)> },
     /// `AuxOp::Opened`.
@@ -56,6 +57,8 @@ pub enum StoredOp {
     Frame,
     /// `AuxOp::When`.
     When { holds: crate::model::witnesses::Holds, value: InferredType },
+    /// `AuxOp::Settled`.
+    Settled(super::engine::SettledOn),
     /// `AuxOp::Blessed`. Its cases are the reader's to fill, as a call's are.
     Blessed(super::engine::Made),
 }
@@ -88,6 +91,8 @@ pub enum StoredQuestion {
     HoldsIfAny(super::listed::Calls),
     /// `Question::Spelled`.
     Spelled { writer: Option<Box<str>> },
+    /// `Question::Constructed`.
+    Constructed,
 }
 
 /// Why a system stays with its file.
@@ -146,7 +151,7 @@ impl Spell<'_> {
         if self.nameless.is_empty() {
             return t;
         }
-        t.rewrite(&crate::model::file_analysis::Unordered, &mut |n: &InferredType| n.object_of().and_then(|of| Some(InferredType::ClassName(ObjectOf { class: self.name(&of.class)?, exact: of.exact }))), &mut |_| None).unwrap_or(t)
+        t.rewrite(&crate::model::file_analysis::Unordered, &mut |n: &InferredType| n.object_of().and_then(|of| Some(InferredType::ClassName(ObjectOf { class: self.name(&of.class)?, ..of }))), &mut |_| None).unwrap_or(t)
     }
 
     /// `s` with each such name in it respelled.
@@ -272,8 +277,8 @@ pub(super) fn equation(k: u32, to_local: &dyn Fn(&InferredType) -> Result<Inferr
         Ok(StoredArgs { values, ..args_of(a) })
     };
     let op = match op {
-        AuxOp::Extend { hops, value, replaces } => {
-            StoredOp::Extend { hops, value: value.as_ref().map(to_local).transpose()?, replaces }
+        AuxOp::Extend { hops, value, how } => {
+            StoredOp::Extend { hops, value: value.as_ref().map(to_local).transpose()?, how }
         }
         AuxOp::Relay { writes } => StoredOp::Relay {
             writes: writes
@@ -286,7 +291,17 @@ pub(super) fn equation(k: u32, to_local: &dyn Fn(&InferredType) -> Result<Inferr
         AuxOp::Member(read) => StoredOp::Project(read.step),
         AuxOp::Reference { hash } => StoredOp::Reference { hash },
         AuxOp::When { holds, value } => StoredOp::When { holds, value: to_local(&value)? },
-        AuxOp::Blessed(of) => StoredOp::Blessed(engine::Made { inside: to_local(&of.made.inside)?, ..of.made }),
+        AuxOp::Settled(on) => StoredOp::Settled(engine::SettledOn {
+            object: to_local(&on.object)?,
+            args: on.args.iter().map(to_local).collect::<Result<_, _>>()?,
+            own: on.own,
+        }),
+        AuxOp::Blessed(mut of) => {
+            for t in of.made.terms_mut() {
+                *t = to_local(t)?;
+            }
+            StoredOp::Blessed(of.made)
+        }
         AuxOp::Send(call) => match call.home {
             engine::SendHome::Index => StoredOp::Send { callee: call.callee, args: args(&call.args)?, passes: call.passes, demand: demand_of(call.demand) },
             engine::SendHome::Bag(_) => return Err(Unstorable::Send),
@@ -306,6 +321,7 @@ pub(super) fn equation(k: u32, to_local: &dyn Fn(&InferredType) -> Result<Inferr
                 Question::HoldsIf(waits) => StoredQuestion::HoldsIf(waits),
                 Question::HoldsIfAny(waits) => StoredQuestion::HoldsIfAny(waits),
                 Question::Spelled { writer } => StoredQuestion::Spelled { writer },
+                Question::Constructed => StoredQuestion::Constructed,
             };
             StoredOp::Ask {
                 question,
@@ -368,15 +384,20 @@ pub fn load(s: &StoredSystem) -> Option<InferredType> {
                 engine::defer_frame(*name, read(&eq.base));
                 continue;
             }
-            StoredOp::Extend { hops, value, replaces } => {
-                AuxOp::Extend { hops: hops.clone(), value: value.as_ref().map(read), replaces: *replaces }
+            StoredOp::Extend { hops, value, how } => {
+                AuxOp::Extend { hops: hops.clone(), value: value.as_ref().map(read), how: *how }
             }
             StoredOp::Relay { writes } => AuxOp::Relay { writes: writes.iter().map(|(hops, v)| (hops.clone(), v.as_ref().map(read))).collect() },
             StoredOp::Opened { by } => AuxOp::Opened { by: by.clone() },
             StoredOp::Project(step) => AuxOp::read(step.clone()),
             StoredOp::Reference { hash } => AuxOp::Reference { hash: *hash },
             StoredOp::When { holds, value } => AuxOp::When { holds: holds.clone(), value: read(value) },
-            StoredOp::Blessed(made) => AuxOp::Blessed(Box::new(engine::BlessedAs { made: engine::Made { inside: read(&made.inside), ..made.clone() }, cases: Vec::new() })),
+            StoredOp::Settled(on) => AuxOp::Settled(Box::new(engine::SettledOn { own: on.own.clone(), object: read(&on.object), args: on.args.iter().map(read).collect() })),
+            StoredOp::Blessed(made) => {
+                let mut made = made.clone();
+                made.terms_mut().for_each(|t| *t = read(t));
+                AuxOp::Blessed(Box::new(engine::BlessedAs { made, cases: Vec::new() }))
+            }
             // A loaded call was met at no site of the reader's.
             StoredOp::Send { callee, args: a, passes, demand } => AuxOp::Send(Box::new(engine::SendCall {
                 site: tree_sitter::Point::new(0, 0),
@@ -396,6 +417,7 @@ pub fn load(s: &StoredSystem) -> Option<InferredType> {
                     StoredQuestion::HoldsIf(waits) => Question::HoldsIf(waits.clone()),
                     StoredQuestion::HoldsIfAny(waits) => Question::HoldsIfAny(waits.clone()),
                     StoredQuestion::Spelled { writer } => Question::Spelled { writer: writer.clone() },
+                    StoredQuestion::Constructed => Question::Constructed,
                 },
                 args: args(a),
                 arity: *arity,

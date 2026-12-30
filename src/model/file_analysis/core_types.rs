@@ -1334,10 +1334,8 @@ pub struct FlowEdge {
     /// ordering).
     #[serde(with = "PointDef")]
     pub target_at: Point,
-    /// The token the write names its target by, where its producer states
-    /// it (the pack extractor; the Perl builder states none,
-    /// `TODO(perl-write-token)`): what the token denotes is the value the
-    /// write leaves at `target_at` (`FileAnalysis::write_lands_at`).
+    /// The token the write names its target by: what it denotes is the value
+    /// the write leaves at `target_at` (`FileAnalysis::write_lands_at`).
     #[serde(default)]
     pub target_token: Option<Span>,
     /// The source expression's span — resolved to a type at query time via
@@ -2063,6 +2061,11 @@ pub enum SymbolDetail {
         /// different one (`FileAnalysis::sub_returned_keys_owner`).
         #[serde(default)]
         returns_own_keys: bool,
+        /// The sub a typeglob assignment hands this name (`*Pkg::f = \&g`,
+        /// `*f = sub {…}`), where this file declares it: the one whose body a
+        /// call to the name runs. Read it through `FileAnalysis::body_of`.
+        #[serde(default)]
+        installs: Option<SymbolId>,
     },
     Class {
         parent: Option<String>,
@@ -2417,12 +2420,46 @@ pub fn names_start(params: &[ParamInfo], receiver: Option<ReceiverParam>) -> Opt
     Some(written.iter().position(|p| p.pass != ParamPass::Positional))
 }
 
+/// How a call passes one argument.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Passed<'a> {
+    /// By place, with this many passed by place before it.
+    Place(usize),
+    /// By name.
+    Name(&'a str),
+    /// By a name still to be written, beside the ones the call has used.
+    NewName { used: Vec<&'a str> },
+}
+
+/// Which of `params` an argument fills, a rest parameter taking what no
+/// other does; `None` for one argument too many, or a name nothing takes.
+/// `params` are the ones the call writes arguments for: a receiver the call
+/// supplies is not among them.
+pub fn parameter_filled(params: &[ParamInfo], passed: &Passed<'_>) -> Option<usize> {
+    let rest = |takes: fn(ParamPass) -> bool| params.iter().position(|p| p.pass.is_rest() && takes(p.pass));
+    match passed {
+        Passed::Place(n) => {
+            let placed = |p: &ParamInfo| p.pass.takes_position() && !p.pass.is_rest();
+            let own = params.iter().enumerate().filter(|(_, p)| placed(p)).nth(*n).map(|(i, _)| i);
+            own.or_else(|| rest(ParamPass::takes_position))
+        }
+        Passed::Name(name) => {
+            let own = params.iter().position(|p| p.label() == Some(*name));
+            own.or_else(|| rest(ParamPass::takes_name))
+        }
+        Passed::NewName { used } => {
+            let open = |p: &ParamInfo| p.pass == ParamPass::Named && p.label().is_none_or(|l| !used.contains(&l));
+            rest(ParamPass::takes_name).or_else(|| params.iter().position(open))
+        }
+    }
+}
+
 /// The parameters a call's written arguments fill, with their index in
 /// the whole list: every one but the receiver's. `receiver` is the
 /// language's rule when the call has a receiver (a member call), `None`
 /// when it has none — a declared receiver is set aside either way, since
 /// whoever calls it supplies it.
-fn written_params(params: &[ParamInfo], receiver: Option<ReceiverParam>) -> impl Iterator<Item = (usize, &ParamInfo)> {
+pub(super) fn written_params(params: &[ParamInfo], receiver: Option<ReceiverParam>) -> impl Iterator<Item = (usize, &ParamInfo)> {
     let first_is_receiver =
         receiver == Some(ReceiverParam::First) && !params.iter().any(ParamInfo::is_invocant);
     params.iter().enumerate().filter(move |(j, p)| !p.is_invocant() && !(first_is_receiver && *j == 0))

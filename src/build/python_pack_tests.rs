@@ -401,7 +401,7 @@ fn member_on(
 #[cfg(feature = "python")]
 fn widening_codes(idx: &crate::index::module_index::ModuleIndex, path: &std::path::Path) -> Vec<(usize, usize, String)> {
     let fa = idx.workspace_file_for_test(path).unwrap();
-    crate::lsp::symbols::widening_diagnostics(&fa, idx)
+    crate::lsp::symbols::found_by(crate::model::checks::Check::ResolvedByWidening, &fa, idx)
         .into_iter()
         .map(|d| (d.range.start.line as usize, d.range.start.character as usize, d.message.clone()))
         .collect()
@@ -1885,6 +1885,28 @@ class A:
 }
 
 #[test]
+fn two_isinstance_tests_prove_both_classes() {
+    let src = "\
+class R:
+    def read_it(self):
+        return 1
+class W:
+    def write_it(self):
+        return 'a'
+def f(x):
+    if isinstance(x, R) and isinstance(x, W):
+        a = x.read_it()
+        b = x.write_it()
+        print(x, a, b)
+";
+    let fa = py_in(src, None);
+    let read = |v: &str| fa.inferred_type_via_bag(v, Point::new(10, 8)).as_ref().map(crate::model::file_analysis::format_inferred_type);
+    assert_eq!(read("x").as_deref(), Some("R&W"));
+    assert_eq!(read("a").as_deref(), Some("Numeric"));
+    assert_eq!(read("b").as_deref(), Some("String"));
+}
+
+#[test]
 fn an_augmented_assignment_or_del_ends_a_variable_narrowing() {
     // A variable and a member end the same way. The rebind ends only what a
     // guard proved: a declared value (`y = Foo()`) still stands, and an
@@ -2936,7 +2958,7 @@ def f(b: list[int]):
     // `[*b, 'q']` is an open list: the 'q' joins its repeated slot.
     assert_eq!(shown("u"), "Hopefully<Numeric|String>");
     assert_eq!(shown("n"), "Numeric");
-    assert_eq!(shown("w"), "");
+    assert_eq!(shown("w"), "Hopefully<Numeric|String>", "a computed index is any entry's");
     assert_eq!(shown("t"), "tuple[Numeric, String]");
 }
 

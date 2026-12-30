@@ -349,8 +349,7 @@ pub enum ExprCap {
     /// kind makes.
     Shape(ShapeKind),
     /// A subscript read (`xs[0]`, `$a['k']`): its `@drill.*` captures
-    /// share the match. A key or index that is not a literal drills
-    /// nothing.
+    /// share the match.
     Drill,
     /// A member value read (`recv.field`): its `@member.recv` and
     /// `@ref.member.value` share the match.
@@ -819,7 +818,8 @@ spelled! {
     /// A `@expr.drill`'s parts: the collection (`base`), and a literal
     /// `key`, a zero-based `index` (negative from the end) or a one-based
     /// `ordinal` (R's `x[[1]]`). A `computed` key or index (`xs[i]`)
-    /// drills nothing on a read; written, it may land on any entry. An
+    /// reads what its value names (`Composite::Lookup`); written, it may
+    /// land on any entry. An
     /// `append` subscript names no entry (php's `$a[] = v`).
     pub enum DrillCap { Base = "base", Key = "key", Index = "index", Ordinal = "ordinal", Computed = "computed", Append = "append" }
 }

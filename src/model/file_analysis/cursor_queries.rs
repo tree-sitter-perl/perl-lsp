@@ -2,6 +2,7 @@
 //! rename and field-group projection machinery.
 
 use super::*;
+use crate::model::witnesses::ReadPoint;
 use std::borrow::Cow;
 
 impl FileAnalysis {
@@ -19,13 +20,24 @@ impl FileAnalysis {
     }
 
     /// Where the write whose target token holds `point` lands — the point
-    /// from which the token's variable holds the value that write gives.
+    /// from which the token's variable holds the value that write gives. The
+    /// last to land, where one token is written twice (`local $x = 1` clears
+    /// `$x`, then stores).
     /// `None` off a written token.
     pub fn write_lands_at(&self, point: Point) -> Option<Point> {
         self.flow_edges
             .iter()
-            .find(|fe| fe.target_token.is_some_and(|t| contains_point(&t, point)))
+            .filter(|fe| fe.target_token.is_some_and(|t| contains_point(&t, point)))
             .map(|fe| fe.target_at)
+            .max()
+    }
+
+    /// Where the value the token read at `read` denotes is asked for: a
+    /// written token denotes what its write leaves, any other what holds at
+    /// the token. A declaration's write lands ahead of its token (`my $x`
+    /// binds where it starts), so the token already reads it.
+    pub fn denoted_at(&self, read: ReadPoint) -> ReadPoint {
+        self.write_lands_at(read.at).filter(|lands| *lands > read.at).map_or(read, ReadPoint::position)
     }
 
     /// The construction a class token at `point` makes (`new Foo(…)`): the
@@ -537,8 +549,8 @@ impl FileAnalysis {
         if let Some(r) = self.ref_at(point) {
             if r.member_site().is_some() {
                 let bare = r.unqualified_target_name(self.names());
-                for class in self.receiver_classes(r, None, ReceiverPolicy::Edge) {
-                    if let Some(g) = self.field_group_named(bare, &class) {
+                for class in self.receiver_classes(r, None, ReceiverPolicy::Edge).anywhere() {
+                    if let Some(g) = self.field_group_named(bare, class) {
                         if g.has_reader {
                             return Some(g);
                         }
@@ -546,7 +558,7 @@ impl FileAnalysis {
                     // Moo accessor call → its attr pair (only when the
                     // pair really has an accessor — a key-only pair must
                     // not claim a method-call cursor).
-                    if let Some(g) = self.attr_pair_group(bare, &class) {
+                    if let Some(g) = self.attr_pair_group(bare, class) {
                         if g.has_reader {
                             return Some(g);
                         }
@@ -1015,10 +1027,10 @@ impl FileAnalysis {
         if let Some((import, symbol)) = self.imports.binding(scope, name) {
             return Some(if symbol.remote_name.is_some() { Cow::Borrowed(package) } else { Cow::Owned(import.module_name.clone()) });
         }
-        if let Some((module, _)) = module_index.and_then(|idx| self.imported_callable(name, call.span.start, idx)) {
+        if let Some((module, _)) = module_index.and_then(|idx| self.imported_callable(name, scope, idx)) {
             return Some(Cow::Owned(module));
         }
-        self.package_callable(name, call.span.start, module_index).map(|(package, _)| Cow::Owned(package))
+        self.package_callable(name, scope, module_index).map(|(package, _)| Cow::Owned(package))
     }
 
     /// The cross-file-facing view of the field group at `point`: the
@@ -1192,7 +1204,7 @@ impl FileAnalysis {
                         // One class names one kind; a union member's arms are
                         // grouped by the CandidateSet, which asks per arm.
                         if let Some(class) =
-                            self.receiver_classes(r, module_index, ReceiverPolicy::Navigate).hoped().map(str::to_string)
+                            self.class_answering(r, module_index, ReceiverPolicy::Navigate)
                         {
                             // FQ `$o->Foo::Bar::m` renames the bare `m` tail; the
                             // qualifier scopes the class (same as Function above).

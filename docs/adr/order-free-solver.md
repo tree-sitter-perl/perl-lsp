@@ -70,7 +70,16 @@ waited on held by name (`InferredType::Pending`, no copy) is its equation, a
 hold of a part is a read of the unknown. Inside the solve a method invocant
 (`FirstParam`) is a constant atom; which class it is, is the asker's to
 settle (`settle_self`), so a frame keyed by its receiver's class hands it
-on unsettled. The solver's bottom (a frame that never ends) comes back as no
+on unsettled. Settling an answer the solver still holds by name is a
+term too (`AuxOp::Settled`, `Core::settled`): done at once it would do
+nothing, since the name holds no invocant to see, and the invocant the answer
+turns out to be would then be read as "or a child" of its class, by the
+question that met the call unsolved only. The term reaches a part of the answer
+only where the equations let an invocant of the class into it
+(`Core::may_hold_invocant`): a recursive method dispatched to its class and
+those below settles its own answer for each, and settling what holds no
+invocant would copy it once for every order of those classes (stress family
+`settled-circle`). The solver's bottom (a frame that never ends) comes back as no
 answer, the wider reading; the engine's "no answer" never enters as bottom.
 
 Nor does what the solver itself can't open. A part read off an object
@@ -103,7 +112,11 @@ A cyclic group is answered by the solver alone; there are no rounds.
   method call on a held receiver a case term over every class the system can
   reach, closed under what the calls answer (`send`; past 64 classes the
   group bails). A list with an entry holding a held name is a term too
-  (`entries`): it splices or counts one as the entry's solution says.
+  (`entries`): it splices or counts one as the entry's solution says. A
+  part read under a key known by its texts (`$o->{$k}`, `$k` one of `a` and
+  `b`) is one read per text, so each asks the container's classes; only a
+  key that is held itself leaves the lookup to the solver, which reads what
+  containers hold and lets an object's part be anything.
 - **Groups.** A frame whose body names a frame still open above it defers
   its equation into that frame's system, so nested loop heads and mutually
   recursive subs are one system, solved when the outermost frame closes. An

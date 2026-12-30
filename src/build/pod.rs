@@ -155,9 +155,10 @@ pub fn extract_item_section(sub_name: &str, pod_text: &str) -> Option<String> {
 /// `interior_sequence` (C<>/B<>/L<>/etc.) and verbatim paragraphs
 /// land as proper markdown.
 ///
-/// First entry wins: `perlfunc.pod` sometimes lists the same builtin
-/// twice (`=item pos EXPR` then `=item pos`); the canonical body
-/// lives under the first one.
+/// Items written one right after the other are ways to call one builtin
+/// (`=item substr EXPR,OFFSET,LENGTH` above `=item substr EXPR,OFFSET`),
+/// and the body under the last is every one's. A name met again further
+/// down keeps its first body.
 pub fn extract_perlfunc_items(pod_text: &str) -> std::collections::HashMap<String, String> {
     let mut out: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     let tree = match parse_pod(pod_text) {
@@ -171,12 +172,14 @@ pub fn extract_perlfunc_items(pod_text: &str) -> std::collections::HashMap<Strin
     // the next `=item`/`=back`/`=head*`/`=cut` and flush. Plain /
     // verbatim / formatted children get rendered into `body` via the
     // existing render_node machinery.
-    let mut current: Option<(String, String)> = None;
+    let mut names: Vec<String> = Vec::new();
+    let mut body = String::new();
 
-    let flush = |out: &mut std::collections::HashMap<String, String>, sec: Option<(String, String)>| {
-        if let Some((name, body)) = sec {
+    let flush = |out: &mut std::collections::HashMap<String, String>, names: &mut Vec<String>, body: &mut String| {
+        for name in names.drain(..) {
             out.entry(name).or_insert_with(|| body.trim().to_string());
         }
+        body.clear();
     };
 
     for i in 0..root.named_child_count() {
@@ -187,23 +190,23 @@ pub fn extract_perlfunc_items(pod_text: &str) -> std::collections::HashMap<Strin
         if child.is(Kind::CommandParagraph) {
             let cmd = get_command_name(&child, bytes);
             if cmd == "=item" {
-                flush(&mut out, current.take());
-                let content = get_content_text(&child, bytes);
-                if let Some(name) = perlfunc_item_name(&content) {
-                    current = Some((name, String::new()));
+                if !body.trim().is_empty() {
+                    flush(&mut out, &mut names, &mut body);
                 }
+                let content = get_content_text(&child, bytes);
+                names.extend(perlfunc_item_name(&content).filter(|n| !names.contains(n)));
                 continue;
             }
             if cmd == "=back" || cmd == "=head1" || cmd == "=head2" || cmd == "=head3" || cmd == "=cut" {
-                flush(&mut out, current.take());
+                flush(&mut out, &mut names, &mut body);
                 continue;
             }
         }
-        if let Some((_, body)) = current.as_mut() {
-            render_node(child, bytes, body);
+        if !names.is_empty() {
+            render_node(child, bytes, &mut body);
         }
     }
-    flush(&mut out, current.take());
+    flush(&mut out, &mut names, &mut body);
     out
 }
 

@@ -109,7 +109,10 @@ pub enum Slot {
     /// prefix-shaped slot folds together are told apart by the slot's
     /// `DetectorArm` (`UseModule` vs `QualifiedPath`), not a local field —
     /// the arm is the generic "which detector fired" fact every slot carries.
-    ModulePath { prefix: String },
+    /// `typed` is the word after a drill's qualifier (`Foo::Ba|` → `Ba`),
+    /// which its labels start with; empty for a loadable name, whose whole
+    /// spelling is `prefix`.
+    ModulePath { prefix: String, typed: String },
     /// A type is expected here. No current detector populates this —
     /// reserved for pack languages' declaration positions.
     #[expect(dead_code, reason = "no detector finds one yet")]
@@ -197,8 +200,10 @@ impl Slot {
         let types: Vec<_> = analysis
             .signatures_for_call(&c.name, c.is_method, c.receiver.as_ref(), point, module_index)
             .iter()
-            .filter(|sig| sig.params.get(*index).is_some_and(|p| !p.is_invocant()))
-            .filter_map(|sig| analysis.taken_type(sig, *index, module_index))
+            .filter_map(|sig| {
+                let i = crate::model::file_analysis::parameter_filled(&sig.params, &c.site.passed(&sig.params, *index))?;
+                (!sig.params[i].is_invocant()).then(|| analysis.taken_type(sig, i, module_index)).flatten()
+            })
             .collect();
         crate::model::file_analysis::join_all(&types, &analysis.type_order(module_index))
     }
@@ -216,6 +221,16 @@ pub fn syntax_doc_at(
 ) -> Option<crate::build::syntax_docs::SyntaxDocAt> {
     let docs = crate::build::language_driver::LanguageRegistry::compiled().for_id(language)?.syntax_docs()?;
     crate::build::syntax_docs::syntax_doc_at(docs, tree, source.as_bytes(), point)
+}
+
+/// The driver's own analysis of a buffer finished at the cursor. A keystroke
+/// never waits for a cold include gather; the document's own rebuild makes
+/// the same bargain (`spawn_debounced_rebuild`).
+pub(crate) fn finished_buffer<'a>(
+    driver: &'a dyn crate::build::language_driver::LanguageDriver,
+    path: Option<&'a std::path::Path>,
+) -> impl Fn(&str) -> FileAnalysis + 'a {
+    move |patched| crate::build::cpp_reparse::gathering_cached_only(|| driver.analyze_with_path(patched, path))
 }
 
 /// The one identity-question entry (`docs/adr/cursor-slots.md`). Which
@@ -252,10 +267,7 @@ pub fn detect_slot(
         return bare_identifier();
     };
     let mut parser = driver.make_parser();
-    // A keystroke never waits for a cold include gather; the document's own
-    // rebuild makes the same bargain (`spawn_debounced_rebuild`).
-    let completed =
-        |patched: &str| crate::build::cpp_reparse::gathering_cached_only(|| driver.analyze_with_path(patched, path));
+    let completed = finished_buffer(driver, path);
     // One sentinel reparse serves every arm that reads the finished buffer.
     let sp = crate::build::cursor_sentinel::sentinel_parse(&mut parser, &lang_pack, source, tree, cursor);
     if let Some(ctx) = sp.as_ref().and_then(|sp| {
@@ -285,7 +297,7 @@ pub fn detect_slot(
     // global pool.
     if let Some(owner) = crate::index::resolve::qualifier_at_point(source, point) {
         return DetectedSlot {
-            slot: Slot::ModulePath { prefix: owner.to_string() },
+            slot: Slot::ModulePath { prefix: owner.to_string(), typed: identifier_prefix(source, cursor).to_string() },
             arm: DetectorArm::QualifiedPath,
         };
     }
@@ -293,7 +305,7 @@ pub fn detect_slot(
     // whole (an import, or a reference written absolute) names a module the
     // dependency map may place unparsed, so it completes from the listing.
     if let Some(prefix) = sp.as_ref().and_then(|sp| crate::build::cursor_sentinel::identity_prefix(sp, &lang_pack)) {
-        return DetectedSlot { slot: Slot::ModulePath { prefix }, arm: DetectorArm::UseModule };
+        return DetectedSlot { slot: Slot::ModulePath { prefix, typed: String::new() }, arm: DetectorArm::UseModule };
     }
     // `f(ti|` — a bare word in a call's arguments may be a label; the
     // identifier universe still answers, the callee's named inputs join it.
@@ -375,13 +387,13 @@ fn slot_from_cursor_context(ctx: CursorContext, typed: &str) -> DetectedSlot {
             if in_import_list {
                 (Slot::Import { module: module_name }, DetectorArm::ImportList)
             } else {
-                (Slot::ModulePath { prefix: module_prefix }, DetectorArm::UseModule)
+                (Slot::ModulePath { prefix: module_prefix, typed: String::new() }, DetectorArm::UseModule)
             }
         }
         CursorContext::RuntimeWord(at) => (Slot::RuntimeWord(at), DetectorArm::RuntimeWord),
         CursorContext::Jump { labels } => (Slot::Jump { labels }, DetectorArm::Jump),
         CursorContext::QualifiedPath { package } => {
-            (Slot::ModulePath { prefix: package }, DetectorArm::QualifiedPath)
+            (Slot::ModulePath { prefix: package, typed: typed.to_string() }, DetectorArm::QualifiedPath)
         }
         CursorContext::General => (Slot::Identifier { prefix: typed.to_string() }, DetectorArm::General),
     };

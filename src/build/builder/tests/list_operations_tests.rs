@@ -36,6 +36,20 @@ sub one { my @l = 'x'; return @l }";
     assert_eq!(returns(src, "one"), "Sequence<'x'>");
 }
 
+/// A sub of a class may be called on one of its objects, so the first
+/// argument is guessed to be one. In `my (%args) = @_` it stands where a key
+/// does, and says nothing of what a key holds.
+#[test]
+fn the_front_argument_of_a_hash_of_arguments_is_a_key() {
+    let src = "\
+sub f { my (%args) = @_; my $v = $args{c}; return $v }
+sub front { my (@args) = @_; my $v = $args[0]; return $v }";
+    let fa = build_fa(&format!("package Q;\nsub new {{ bless {{}}, shift }}\n{src}\n1;\n"));
+    let of = |f| fa.sub_return_type_at_arity(f, None).map(|t| fa.render_type(&t));
+    assert_eq!(of("front").as_deref(), Some("Q"));
+    assert_eq!(of("f").as_deref(), Some("unknown"));
+}
+
 #[test]
 fn map_gives_each_pass_per_element() {
     let src = "\
@@ -529,5 +543,44 @@ sub maybe_ran { my $x = $_[0] ? P->new : undef; our $ok; $ok = defined $x if $_[
     assert_eq!(returns(src, "rebound"), "Undef");
     for name in ["branch", "overwritten", "flipped", "loop", "next_pass", "maybe_ran"] {
         assert_eq!(returns(src, name), "Maybe<P>", "{name}");
+    }
+}
+
+/// A by-reference prototype slot is handed the reference `\` before the
+/// argument would make, and the sub reads through it what the argument
+/// holds, open as any element is once a reference to its container is handed
+/// out. The slots are the ones perl 5.38 takes each argument in.
+#[test]
+fn a_reference_prototype_hands_on_what_its_argument_holds() {
+    for (prototype, body, call, answer) in [
+        ("\\@", "$_[0][0]", "f(@l)", "Q|\u{2026}"),
+        ("\\@", "$_[0][0]", "f @l", "Q|\u{2026}"),
+        ("\\@", "$_[0][0]", "f(@$r)", "Q|\u{2026}"),
+        ("\\@", "$_[0][0]", "f($r->@*)", "Q|\u{2026}"),
+        ("\\@$", "$_[0][0]", "f(@l, 1)", "Q|\u{2026}"),
+        ("\\@\\@", "$_[1][0]", "f(@m, @l)", "Q|\u{2026}"),
+        ("\\%", "$_[0]{k}", "f(%h)", "Q|\u{2026}"),
+        ("+", "$_[0][0]", "f(@l)", "Q|\u{2026}"),
+        ("+", "$_[0]{k}", "f(%h)", "Q|\u{2026}"),
+        ("+", "$_[0]", "f($q)", "Q"),
+        ("\\[$@%]", "$_[0][0]", "f(@l)", "Q|\u{2026}"),
+        ("\\[$@%]", "$_[0]{k}", "f(%h)", "Q|\u{2026}"),
+        ("\\&", "$_[0]->()", "f(&make)", "Q"),
+    ] {
+        let src = format!(
+            "sub f({prototype}) {{ return {body} }}\nsub make {{ return Q->new }}\n\
+             sub t {{ my $q = Q->new; my @l = ($q); my @m = (1); my %h = (k => $q); my $r = [$q]; return {call} }}"
+        );
+        assert_eq!(returns(&src, "t"), answer, "sub f({prototype}) called {call}");
+    }
+}
+
+/// A scalar handed to a `\$` slot arrives as a reference to it, never as its
+/// own value: `$_[0]` is no `Q`.
+#[test]
+fn a_scalar_taken_by_reference_is_not_its_value() {
+    for call in ["f($q)", "f($h{k})", "f($l[0])"] {
+        let src = format!("sub f(\\$) {{ return $_[0] }}\nsub t {{ my $q = Q->new; my @l = ($q); my %h = (k => $q); return {call} }}");
+        assert_eq!(returns(&src, "t"), "unknown", "{call}");
     }
 }

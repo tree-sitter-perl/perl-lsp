@@ -56,6 +56,7 @@ pub fn projection_step(s: &crate::model::witnesses::ProjectionStep) -> PStep {
         P::Admits(Use::Reference) => PStep::Referring,
         P::Deref { hash } => PStep::Deref(*hash),
         P::List(op) => PStep::List(*op),
+        P::Lookup(by) => PStep::Lookup(*by),
         P::Entries { form, gives } => PStep::Entries(u8::from(*form), gives.as_slice().into()),
         // The step rides whole for the rules to read (`EngineRules::ref_tag`);
         // its spelling is only its identity in a system's key.
@@ -67,6 +68,7 @@ pub fn projection_step(s: &crate::model::witnesses::ProjectionStep) -> PStep {
         P::Constructed => PStep::Constructed,
         P::Invocant => PStep::Invocant,
         P::Named => PStep::Named,
+        P::Compared(texts) => PStep::Compared(texts.clone()),
         P::ValueHop { .. } | P::Key | P::ParamOf { .. } | P::ConstrainedInner | P::ElementOrKey | P::Splice => PStep::Other(format!("{s:?}")),
     }
 }
@@ -82,6 +84,25 @@ fn need_rep(rep: crate::model::witnesses::RefRep) -> NeedRep {
         RefRep::Hash => NeedRep::Hash,
         RefRep::Array => NeedRep::Array,
         RefRep::Code => NeedRep::Code,
+    }
+}
+
+/// The way back from [`needs`].
+pub(crate) fn use_needs(n: Needs) -> crate::model::witnesses::UseNeeds {
+    use crate::model::witnesses::{RefRep, UndefAtUse, UseNeeds};
+    UseNeeds {
+        rep: match n.rep {
+            NeedRep::Hash => RefRep::Hash,
+            NeedRep::Array => RefRep::Array,
+            NeedRep::Code => RefRep::Code,
+        },
+        strings: n.strings,
+        undef: match n.undef {
+            NeedUndef::Vivifies => UndefAtUse::Vivifies,
+            NeedUndef::Stays => UndefAtUse::Stays,
+            NeedUndef::Fails => UndefAtUse::Fails,
+        },
+        objects: n.objects,
     }
 }
 

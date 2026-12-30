@@ -43,7 +43,7 @@ fn constraint(var: &str, row: usize, inferred_type: InferredType) -> TypeConstra
             start: Point::new(row, 0),
             end: Point::new(row, 20),
         },
-        inferred_type: crate::model::witnesses::BagType(inferred_type),
+        inferred_type: crate::model::witnesses::BagType::of(inferred_type),
     }
 }
 
@@ -171,6 +171,7 @@ fn test_resolve_sub_return_type() {
                 is_constant: false,
                 lexical: false,
                 returns_own_keys: false,
+                installs: None,
             },
             namespace: Namespace::Language,
             presentation: Default::default(),
@@ -192,7 +193,7 @@ fn test_resolve_sub_return_type() {
     fa.witnesses.push(Witness {
         attachment: WitnessAttachment::Symbol(SymbolId(0)),
         source: WitnessSource::Builder("local_return".into()),
-        payload: WitnessPayload::InferredType(crate::model::witnesses::BagType(InferredType::HashRef)),
+        payload: WitnessPayload::InferredType(crate::model::witnesses::BagType::of(InferredType::HashRef)),
         span: zero_span,
     });
     assert_eq!(
@@ -3575,13 +3576,13 @@ fn a_union_receiver_read_under_the_index_lives_in_the_session_memo() {
     let _session = ResolutionSession::enter_with_receivers(&idx);
     assert_eq!(
         fa.receiver_classes(&fa.refs[i], Some(&idx), ReceiverPolicy::Navigate)
-            .iter()
+            .anywhere()
             .collect::<Vec<_>>(),
         ["A", "B"]
     );
     let (classes, _) = ResolutionSession::receiver_answer(&idx, fa.instance.id(), i)
         .expect("the read left its answer in the memo");
-    assert_eq!(classes.iter().collect::<Vec<_>>(), ["A", "B"]);
+    assert_eq!(classes.anywhere().collect::<Vec<_>>(), ["A", "B"]);
     assert!(fa.refs[i].frozen_receiver().is_none(), "nothing is frozen on the ref");
 
     let copy = fa.clone();
@@ -3814,7 +3815,7 @@ pet->x; maybe->x; count->x;
         "#,
     );
     let point = Point { row: 10, column: 5 };
-    let classes = |word| fa.written_receiver_classes(Some(&WrittenReceiver::name(word, point)), None).into_iter().collect::<Vec<_>>();
+    let classes = |word| fa.written_receiver_classes(Some(&WrittenReceiver::name(word, point)), None).anywhere().map(str::to_string).collect::<Vec<_>>();
     assert_eq!(classes("pet"), ["Cat", "Dog"]);
     assert_eq!(classes("maybe"), ["Cat"]);
     assert_eq!(classes("count"), ["count"]);
@@ -3962,7 +3963,7 @@ fn a_plain_call_reaches_what_its_sub_takes_not_what_it_returns() {
 #[test]
 fn a_callable_takes_one_key_set_and_returns_another() {
     let fa = build_fa_from_source("sub cfg { my %o = @_; my $v = $o{verbose}; return { host => 1 } }\n");
-    let info = fa.sub_info_view("cfg").unwrap();
+    let info = fa.sub_info(fa.symbols().callables_named("cfg").next().unwrap());
     assert_eq!(info.input_keys(), ["verbose".to_string()]);
     let returned = HashKeyOwner::Sub { package: Some("main".into()), name: "cfg".into() };
     assert_eq!(fa.hash_key_defs_for_owner(&returned).iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["host"]);
@@ -4286,10 +4287,9 @@ fn a_scope_asks_its_index_for_facts_the_same_whoever_asks() {
         exports_of,
         program_of,
         imported_elsewhere,
-            identity, ancestry_identity, resolution_epoch, callable_ends, callable_never_completes, member_ends, get_cached_scoped,
+            identity, ancestry_identity, resolution_epoch, callable_ends, callable_never_completes, callable_declared, member_ends, get_cached_scoped,
             def_candidates, def_candidates_split, leaf_def_candidates, module_member_target, visible_def_candidates, visible_declarers, by_program,
-            visible_def_candidates_widening, candidate_defining_sub,
-            candidate_defining_sub_in_package, bag_present, enriched_present, serves_enriched,
+            visible_def_candidates_widening, bag_present, enriched_present, serves_enriched,
             whole_present, symbols_present, sweep_consult_answer, remember_sweep_consult,
             candidate_may_declare, candidate_bag_may_answer, refs_present, ref_candidate_paths,
             ref_indexed_paths, cached_by_path, parents_cached, module_has_symbol,
@@ -4329,19 +4329,7 @@ fn a_scope_asks_its_index_for_facts_the_same_whoever_asks() {
         fn find_exporters(&self, _n: &str) -> Vec<String> {
             Vec::new()
         }
-        fn defining_module_cached(&self, _e: &str, _n: &str) -> Option<Arc<CachedModule>> {
-            None
-        }
-        fn module_declaring_method_in_package(&self, _n: &str, _c: &str) -> Option<String> {
-            None
-        }
         fn for_each_cached(&self, _f: &mut dyn FnMut(&str, &Arc<CachedModule>)) {}
-        fn for_each_reexport_module(
-            &self,
-            _s: Vec<String>,
-            _v: &mut dyn FnMut(&Arc<CachedModule>) -> std::ops::ControlFlow<()>,
-        ) {
-        }
         fn for_each_entity_bridged_to(
             &self,
             _c: &str,
@@ -4626,7 +4614,7 @@ fn a_constructed_value_is_each_arms_new_object() {
     fa.witnesses.push(Witness {
         attachment: WitnessAttachment::Expr(class_of),
         source: WitnessSource::Builder("test".into()),
-        payload: WitnessPayload::InferredType(crate::model::witnesses::BagType(arms)),
+        payload: WitnessPayload::InferredType(crate::model::witnesses::BagType::of(arms)),
         span: class_of,
     });
     fa.witnesses.push(Witness {

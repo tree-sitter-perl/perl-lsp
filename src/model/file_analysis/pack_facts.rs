@@ -134,14 +134,14 @@ pub struct PackFacts {
     /// gate (gate C): a move nested in one of these, relative to its enclosing
     /// scope, is not straight-line and is not flagged.
     #[serde(default)]
-    pub control_regions: Vec<Span>,
+    pub control_regions: Nested<Span>,
 
     /// Parameter-list spans. `use_after_move_reads` gate E: a move of a variable
     /// declared inside one of these (a parameter) is not flagged — a moved
     /// parameter is a forwarding / subobject-move idiom this tier can't tell
     /// from a bug.
     #[serde(default)]
-    pub param_regions: Vec<Span>,
+    pub param_regions: Nested<Span>,
     /// Existence-probe argument spans (`@probe.region`: php `isset(…)` /
     /// `empty(…)`). A member read inside one IS the question of whether
     /// the member exists; the undefined-member lanes stay silent there.
@@ -247,8 +247,8 @@ impl PackFacts {
             + vcap(&self.qualified_spellings)
             + vcap(&self.domain_sites)
             + vcap(&self.moved_from)
-            + vcap(&self.control_regions)
-            + vcap(&self.param_regions)
+            + self.control_regions.heap_bytes()
+            + self.param_regions.heap_bytes()
             + vcap(&self.probe_regions);
 
         h.misc += map_str_vec(&self.template_params)

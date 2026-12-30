@@ -14,8 +14,8 @@ use super::*;
 /// sub.
 pub(crate) fn query_package_sub(bag: &WitnessBag, package: &str, name: &str, arity: ArgCount, ctx: &BagContext) -> Option<InferredType> {
     let (owner, remote) = registry::package_sub(bag, ctx, package, name)?;
-    let att = WitnessAttachment::returns_of(owner, remote);
-    let q = ReducerQuery::new(&att, Some(ctx)).with_arity(arity).with_args(CallArgs::passed(Vec::new(), arity));
+    let sub = Called::looked_up(bag, Some(ctx), WitnessAttachment::returns_of(owner, remote));
+    let q = ReducerQuery::of_call(&sub, Some(ctx), PassedArgs::default(), arity);
     match ReducerRegistry::with_defaults().query(bag, &q) {
         ReducedValue::Type(t) => Some(t),
         ReducedValue::Effects(_) | ReducedValue::None => None,
@@ -41,11 +41,8 @@ pub fn query_sub_return_type(
     // `ReturnExprReducer` picks up any arity-discriminated `UnionOnArgs` on
     // the matching sym.
     if let Some(sym) = local_sym {
-        let att = WitnessAttachment::Symbol(sym.id);
-        let q = ReducerQuery::new(&att, context)
-            .with_arity(arity_hint)
-            .with_receiver(receiver.clone())
-            .with_args(crate::model::witnesses::CallArgs::passed(Vec::new(), arity_hint));
+        let sub = Called::looked_up(bag, context, WitnessAttachment::Symbol(sym.id));
+        let q = ReducerQuery::of_call(&sub, context, PassedArgs::default(), arity_hint).with_receiver(receiver.clone());
         match reg.query(bag, &q) {
             ReducedValue::Type(t) => return Some(t),
             ReducedValue::Effects(_) | ReducedValue::None => {}
@@ -60,23 +57,19 @@ pub fn query_sub_return_type(
             // writer's `Receiver` then evaluates to the fluent return,
             // matching what `$obj->writer()` would produce. A supplied
             // receiver passes through.
-            let att = WitnessAttachment::returns_of(class.clone(), sub_name.to_string());
-            //
+            let method = Called::looked_up(bag, context, WitnessAttachment::returns_of(class.clone(), sub_name.to_string()));
             // The default stands in for a receiver; no call passed it, so it
             // binds no argument window (`$obj` of a plain `sub` is no
             // `ClassName(class)` for being asked about by name), and what it
             // stands for is the first value the call counted.
-            let (args, arity_hint) = match receiver {
-                Some(_) => (crate::model::witnesses::CallArgs::passed(Vec::new(), arity_hint), arity_hint),
-                None => (crate::model::witnesses::CallArgs::default(), arity_hint.after_first()),
+            let q = match receiver {
+                Some(_) => ReducerQuery::of_call(&method, context, PassedArgs::default(), arity_hint),
+                None => ReducerQuery::of_call(&method, context, PassedArgs::default(), arity_hint.after_first()).with_args(CallArgs::default()),
             };
             let effective_receiver = receiver
                 .clone()
                 .or_else(|| Some(InferredType::ClassName(class.as_str().into())));
-            let q = ReducerQuery::new(&att, context)
-                .with_arity(arity_hint)
-                .with_receiver(effective_receiver)
-                .with_args(args);
+            let q = q.with_receiver(effective_receiver);
             match reg.query(bag, &q) {
                 ReducedValue::Type(t) => return Some(t),
                 ReducedValue::Effects(_) | ReducedValue::None => {}
@@ -129,7 +122,7 @@ pub fn query_declared_bound(bag: &WitnessBag, ctx: &BagContext, att: &WitnessAtt
         _ => None,
     })?;
     let edge = match ty {
-        BoundType::Type(BagType(t)) => return Some(t.clone()),
+        BoundType::Type(t) => return Some(t.handed_on().clone()),
         BoundType::Edge(edge) => edge,
     };
     let q = ReducerQuery::new(edge, Some(ctx));
@@ -172,7 +165,7 @@ pub fn query_front_argument(
     let q = ReducerQuery::new(&att, Some(ctx))
         .at(Some(point))
         .with_receiver(Some(object))
-        .with_args(super::reducers::CallArgs::passed(Vec::new(), ArgCount::AtLeast(0)));
+        .in_a_call();
     let q = q.entering(bag, owner)?;
     match ReducerRegistry::with_defaults().query(bag, &q) {
         ReducedValue::Type(t) => t.element(0, ctx),

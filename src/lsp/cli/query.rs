@@ -94,6 +94,7 @@ pub(crate) fn cli_check(args: &[String]) {
     } else {
         eprintln!("{} diagnostics in {} files", total, module_index.registered_file_count());
     }
+    symbols::report_check_timings();
 
     if total > 0 {
         // `exit` skips `EmitOnDrop`, and this verb is the one that walks and
@@ -605,12 +606,12 @@ fn run_one(
             resolve_imports_blocking(idx, &source, &tree, &mut analysis);
             let scope = crate::index::resolve::origin_scope(idx, &analysis, Some(&CanonicalPath::resolve(file)));
             if let Some(r) = analysis.ref_at(point) {
-                if let Some(ty) = analysis.variable_type_whole(&r.target_name, r.read_point(), Some(&scope)) {
+                if let Some(ty) = analysis.variable_type_whole(&r.target_name, analysis.denoted_at(r.read_point()), Some(&scope)) {
                     return Ok(file_analysis::format_inferred_type(&ty));
                 }
             }
             if let Some(sym) = analysis.symbol_at(point) {
-                if let Some(ty) = analysis.variable_type_whole(&sym.name, crate::model::witnesses::ReadPoint::position(point), Some(&scope)) {
+                if let Some(ty) = analysis.variable_type_whole(&sym.name, analysis.denoted_at(crate::model::witnesses::ReadPoint::position(point)), Some(&scope)) {
                     return Ok(file_analysis::format_inferred_type(&ty));
                 }
             }
@@ -654,7 +655,8 @@ fn run_one(
         }
         "signature-help" => {
             let doc = cli_open_document(file, idx)?;
-            match symbols::signature_help(&doc.analysis, &doc.tree, &doc.text, pos, idx) {
+            let scope = crate::index::resolve::origin_scope(idx, &doc.analysis, Some(&doc.canonical_path));
+            match symbols::signature_help(&doc.analysis, &doc.tree, &doc.text, pos, &scope, Some(&doc.canonical_path), Some(&doc.cursor)) {
                 Some(sh) => {
                     let active = sh.active_signature.unwrap_or(0) as usize;
                     let mut out = String::new();
@@ -672,6 +674,11 @@ fn run_one(
                                     })
                                     .unwrap_or_default();
                                 out.push_str(&format!("    active param: {} ({})\n", p, plabel));
+                            }
+                            if let Some(tower_lsp::lsp_types::Documentation::String(said)) = &sig.documentation {
+                                for line in said.lines().filter(|l| !l.is_empty()) {
+                                    out.push_str(&format!("    {line}\n"));
+                                }
                             }
                         }
                     }
@@ -1078,15 +1085,15 @@ fn sweep_one_file(
     // from the inside is worth nothing if the caller is outside every region.
     // The guard lives in ITS OWN block: it must drop while `CURRENT_FILE` is
     // still set, or the per-file lane never sees diag.0 — the region that
-    // holds the volume. (Exclusive time makes this guard honest: diag.1-6
-    // subtract out as children, so diag.0's self-time IS enrichment, and a
+    // holds the volume. (Exclusive time makes this guard honest: the checks'
+    // parts subtract out as children, so diag.0's self-time IS enrichment, and a
     // large self-time here is the signal that something inside it is
     // uninstrumented.)
     let diags = if !hub {
         // A pack language's file is not cross-file-enriched: its
         // diagnostics read the whole copy, as the server publishes them.
         let whole = file_analysis::CrossFileLookup::whole_present(idx, &cached);
-        symbols::pack_diagnostics(&whole, idx, options)
+        symbols::collect_diagnostics(&whole, idx, options)
     } else {
         // The overlay's stamp and the lints share receiver resolutions.
         let _session = crate::model::witnesses::ResolutionSession::enter_with_receivers(idx);

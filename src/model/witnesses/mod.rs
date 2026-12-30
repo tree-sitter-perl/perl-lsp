@@ -27,6 +27,8 @@ mod later_bodies;
 mod part_window;
 mod reducers;
 pub use reducers::*;
+mod called;
+pub(crate) use called::Called;
 pub(crate) mod registry;
 pub use registry::*;
 mod mutation_extension;
@@ -59,6 +61,8 @@ mod element_reads_tests;
 mod slot_writes_tests;
 #[cfg(test)]
 mod object_insides_tests;
+#[cfg(test)]
+mod constructed_tests;
 pub use index_reads::{EdgeReads, IndexReads, Wait};
 pub(crate) mod read_audit;
 
@@ -85,6 +89,46 @@ struct SlotOrigins {
     replaced: HashSet<String>,
     /// Each value blessed that its body was handed, or a call gave it.
     taken: HashSet<WitnessAttachment>,
+    /// By callable: the other slots it writes on an object it made.
+    written: HashMap<crate::model::file_analysis::SymbolId, Vec<HandedMember>>,
+    /// The slots whose class declares a setter.
+    settable: Vec<WitnessAttachment>,
+    /// The writes to an object that `handed`, `replaced` and `written` do not
+    /// tell of: what they store, or whether they leave anything, is not said.
+    touched: Vec<Touched>,
+}
+
+/// A write to an object that may leave a slot other than it was made: taken
+/// out (`delete $s->{k}`), emptied (`%$s = ()`), stored under a key nobody
+/// names (`$s->{$k} = …`), or through another name of the slot.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Touched {
+    /// The slot it writes; `None` where it may be any.
+    pub(crate) slot: Option<String>,
+    /// The call handed the slot, where the write is only made if what it
+    /// runs writes its arguments (`KeyExtension::written_by`).
+    pub(crate) by: Option<WitnessAttachment>,
+}
+
+impl Touched {
+    /// The slot a write on an object goes to, `None` for one that goes below
+    /// a slot, or that hands the object on (`docs/adr/object-insides.md`
+    /// §Not covered).
+    fn of(x: &KeyExtension) -> Option<Touched> {
+        use crate::model::file_analysis::WriteKey as K;
+        let slot = match &x.hops[..] {
+            [K::Hash(name)] | [K::Hash(name), K::Remove] | [K::Default(name)] => Some(name.clone()),
+            [K::AnyKey | K::AnyEntry | K::Clear | K::Merge] | [K::AnyKey | K::AnyEntry, K::Remove] => None,
+            _ => return None,
+        };
+        Some(Touched { slot, by: x.written_by.as_deref().cloned() })
+    }
+}
+
+/// Whether a slot's witness is what the calls of its setter pass: an edge to
+/// what is stored under a callable's name.
+fn stored_by_calls(payload: &WitnessPayload) -> bool {
+    matches!(payload, WitnessPayload::Edge(WitnessAttachment::Member { space: NamespaceId::CALLABLES, aspect: MemberAspect::Holds, .. }))
 }
 
 /// One question asked of many values (`WitnessBag::leads`), each walked
@@ -300,6 +344,12 @@ fn runs_after_its_test(w: &Witness) -> bool {
     matches!(&w.payload, WitnessPayload::Edge(WitnessAttachment::Join { role: types::JoinRole::Tested, .. })) && w.span.start != w.span.end
 }
 
+/// The members of `list`, one ordered by start, that start at `site`.
+fn starting<'a>(ws: &'a [Witness], list: &'a [usize], site: Point) -> impl Iterator<Item = usize> + 'a {
+    let from = list.partition_point(|&i| ws[i].span.start < site);
+    list[from..].iter().copied().take_while(move |&i| ws[i].span.start == site)
+}
+
 const SPAN_ORDER_MIN: usize = 16;
 
 /// One kind of use on a place: its regions by start, and the furthest any
@@ -369,6 +419,14 @@ struct SpanOrder {
     /// The arms spelled before the test that runs them, by the same order
     /// (`WitnessBag::part_writes`).
     tested: Reaching,
+    /// The guards' proofs, by the same order. A guard that answers all it read
+    /// of its subject speaks for those holding where it read, so a read takes
+    /// the latest and leaves the ones behind it (`LiveWindow::is_dead`).
+    proofs: Reaching,
+    /// The windowed witnesses that share their region with a proof, by the
+    /// same order: they are not in `windowed`, and a read at a point takes
+    /// them from `guards_at`.
+    guarded: Vec<usize>,
     /// The part writes of a part-write bucket, by what they touch.
     parts: part_window::PartOrder,
     /// The joins landing on a place, made when a read of one part asks.
@@ -449,7 +507,9 @@ impl SpanOrder {
             self.tested.members.push(idx);
         }
         self.parts.file(w, |list| list.push(idx));
-        if w.payload.is_windowed() {
+        if matches!(w.payload, WitnessPayload::Proof(_)) {
+            self.proofs.members.push(idx);
+        } else if w.payload.is_windowed() {
             self.windowed.push(idx);
         } else {
             self.kept.push(idx);
@@ -480,12 +540,28 @@ impl SpanOrder {
             settle(v);
         }
         self.parts.file(&ws[idx], settle);
-        for held in [&mut self.resets, &mut self.tested] {
+        for held in [&mut self.resets, &mut self.tested, &mut self.proofs] {
             if held.members.last() == Some(&idx) {
                 settle(&mut held.members);
                 let k = held.members.iter().rposition(|&i| i == idx).expect("`note` filed it");
                 held.relink_from(ws, k);
             }
+        }
+        self.pair_with_proof(ws, ws[idx].span);
+    }
+
+    /// Hold the windowed witnesses over `region` as a guard's, where a proof
+    /// holds over it too.
+    fn pair_with_proof(&mut self, ws: &[Witness], region: Span) {
+        if !starting(ws, &self.proofs.members, region.start).any(|i| ws[i].span == region) {
+            return;
+        }
+        let from = self.windowed.partition_point(|&i| ws[i].span.start < region.start);
+        let to = self.windowed.partition_point(|&i| ws[i].span.start <= region.start);
+        let guarded = |i: &mut usize| ws[*i].span == region && !matches!(ws[*i].payload, WitnessPayload::Reset | WitnessPayload::Unbind);
+        for i in self.windowed.extract_if(from..to, guarded) {
+            let at = self.guarded.partition_point(|&g| (ws[g].span.start, g) < (region.start, i));
+            self.guarded.insert(at, i);
         }
     }
 
@@ -501,10 +577,13 @@ impl SpanOrder {
         for v in order.parts.lists_mut() {
             v.sort_by_key(|&i| (ws[i].span.start, i));
         }
-        for held in [&mut order.resets, &mut order.tested] {
+        for held in [&mut order.resets, &mut order.tested, &mut order.proofs] {
             held.members.sort_by_key(|&i| (ws[i].span.start, i));
             held.relink_from(ws, 0);
         }
+        let proven: HashSet<Span> = order.proofs.members.iter().map(|&i| ws[i].span).collect();
+        let marker = |i: usize| matches!(ws[i].payload, WitnessPayload::Reset | WitnessPayload::Unbind);
+        (order.guarded, order.windowed) = std::mem::take(&mut order.windowed).into_iter().partition(|&i| proven.contains(&ws[i].span) && !marker(i));
         order
     }
 
@@ -540,20 +619,40 @@ impl SpanOrder {
         list[from..skipped].iter().chain(&list[resumed..to]).copied().collect::<Vec<_>>().into_iter()
     }
 
+    /// The guards holding at `read`, the last first, back to the one another
+    /// read its subject under: each one's proof, and what it proved where no
+    /// write since (`from` on) took that away. What a guard proved is in no
+    /// other list, so every read of an order's windowed facts asks here too.
+    fn guards_at(&self, ws: &[Witness], from: Option<Point>, read: ReadPoint) -> Vec<usize> {
+        let mut picked = Vec::new();
+        let mut restated: Option<Point> = None;
+        let mut proof = self.proofs.latest_reaching(ws, read);
+        while let Some(site) = proof.map(|i| ws[i].span.start).filter(|&site| restated.is_none_or(|from| from < site)) {
+            picked.extend(starting(ws, &self.proofs.members, site).filter(|&i| reaches(&ws[i], read.at)));
+            for i in starting(ws, &self.guarded, site).filter(|&i| reaches(&ws[i], read.at)) {
+                let narrows = starting(ws, &self.proofs.members, site).any(|p| ws[p].span == ws[i].span && matches!(ws[p].payload, WitnessPayload::Proof(types::Proves::Narrows)));
+                restated = restated.max(ws[i].restates_from().filter(|_| narrows));
+                picked.extend(from.is_none_or(|from| from <= site).then_some(i));
+            }
+            proof = self.proofs.latest_reaching_before(ws, site, read);
+        }
+        picked
+    }
+
     fn live_at<'b>(&self, ws: &'b [Witness], read: ReadPoint) -> Option<Vec<&'b Witness>> {
-        // With fewer than two point facts the full read can hold a sole
-        // witness, and only the caller can count it.
-        if self.opaque || self.zero_width < 2 {
+        if self.opaque {
             return None;
         }
         let floor = self.floor(ws, read);
         let mut picked: Vec<usize> = Self::made(ws, &self.windowed, floor.map(|f| f.latest), read).collect();
         picked.extend(floor.map(|f| f.before));
+        picked.extend(self.guards_at(ws, floor.map(|f| f.latest), read));
         picked.extend(self.kept.iter().copied().filter(|&i| !read.skips_site(ws[i].span.start)));
         picked.retain(|&i| reaches(&ws[i], read.at));
-        // A skipped point fact is one of those `zero_width` counts, so what
-        // is left may be a sole witness after all.
-        if read.skips.is_some() && picked.len() < 2 {
+        // The full read may hold a sole witness, which only the caller can
+        // count, unless two point facts reach every read: a skipped one, and
+        // a region that ended before the read, reach none.
+        if picked.len() < 2 && (self.zero_width < 2 || read.skips.is_some()) {
             return None;
         }
         picked.sort_unstable();
@@ -562,8 +661,8 @@ impl SpanOrder {
 
     fn heap_bytes(&self) -> usize {
         let made = self.landed.get().map_or(0, part_window::Landed::heap_bytes) + self.later_bodies.get().map_or(0, later_bodies::LaterBodies::heap_bytes);
-        let chained: usize = [&self.resets, &self.tested].iter().map(|r| r.members.capacity() + r.up.capacity()).sum();
-        (self.by_start.capacity() + self.markers.capacity() + self.ending.values().map(Vec::capacity).sum::<usize>() + self.windowed.capacity() + self.kept.capacity() + chained) * std::mem::size_of::<usize>() + self.parts.heap_bytes() + made
+        let chained: usize = [&self.resets, &self.tested, &self.proofs].iter().map(|r| r.members.capacity() + r.up.capacity()).sum();
+        (self.by_start.capacity() + self.markers.capacity() + self.ending.values().map(Vec::capacity).sum::<usize>() + self.windowed.capacity() + self.guarded.capacity() + self.kept.capacity() + chained) * std::mem::size_of::<usize>() + self.parts.heap_bytes() + made
     }
 }
 
@@ -882,7 +981,7 @@ impl WitnessBag {
 
     pub fn push(&mut self, w: Witness) -> usize {
         debug_assert!(
-            !matches!(&w.payload, WitnessPayload::InferredType(BagType(t)) if t.is_never()),
+            !matches!(&w.payload, WitnessPayload::InferredType(t) if t.handed_on().is_never()),
             "`Never` is a projection of the effect lane and is never stored: {w:?}"
         );
         self.id = BagId::written();
@@ -1057,6 +1156,25 @@ impl WitnessBag {
         self.slot_origins(scopes).handed.get(&sid).map_or(&[], Vec::as_slice)
     }
 
+    /// Whether a method declared with `slot` stores in it.
+    pub(super) fn has_setter(&self, slot: &WitnessAttachment) -> bool {
+        self.iter_attachment(slot).any(|w| stored_by_calls(&w.payload))
+    }
+
+    /// Every slot of an object of `home` the file says something of beside
+    /// what `sid`, which makes it, was handed: those `slot_said` can answer
+    /// other than as brought.
+    pub(super) fn slots_spoken_of(&self, scopes: &crate::model::file_analysis::Nested<crate::model::file_analysis::Scope>, sid: crate::model::file_analysis::SymbolId, home: &str, space: NamespaceId) -> std::collections::BTreeSet<String> {
+        let of = self.slot_origins(scopes);
+        let by_body = [&of.handed, &of.written].into_iter().filter_map(|m| m.get(&sid)).flatten().filter(|(s, _)| *s == space).map(|(_, n)| n);
+        let settable = of.settable.iter().filter_map(|slot| match slot {
+            WitnessAttachment::Member { name, .. } if *slot == WitnessAttachment::holds_of(home.to_string(), space, name.clone()) => Some(name),
+            _ => None,
+        });
+        let touched = of.touched.iter().filter_map(|t| t.slot.as_ref());
+        by_body.chain(&of.replaced).chain(settable).chain(touched).cloned().collect()
+    }
+
     /// Whether code here replaces the member `name` of an object made
     /// elsewhere, by whichever name holds it: what a constructor put there
     /// does not stand.
@@ -1089,6 +1207,12 @@ impl WitnessBag {
                     // a call is no write: whether its callee is a setter is another question
                     (WitnessAttachment::SlotWrites { space: NamespaceId::CALLABLES, .. }, _) => continue,
                     (WitnessAttachment::SlotWrites { space, name }, WitnessPayload::SlotWrite { receiver, value }) => (*space, name, Some(receiver), value),
+                    (_, WitnessPayload::Starts { .. }) => continue,
+                    // nor is an accessor that may be called (`has_setter`)
+                    (slot, payload) if stored_by_calls(payload) => {
+                        of.settable.push(slot.clone());
+                        continue;
+                    }
                     (WitnessAttachment::Member { name, aspect: MemberAspect::Holds, .. }, _) => {
                         of.replaced.insert(name.clone());
                         continue;
@@ -1100,20 +1224,82 @@ impl WitnessBag {
                     if matches!(value, SlotValue::Holds(_)) {
                         of.replaced.insert(name.clone());
                     }
-                } else if matches!(value, SlotValue::Holds(v) if self.leads(v, &mut handed)) {
+                } else {
+                    let members = match value {
+                        SlotValue::Holds(v) if self.leads(v, &mut handed) => &mut of.handed,
+                        _ => &mut of.written,
+                    };
                     for body in scopes.around(w.span.start).filter_map(|s| s.owner) {
-                        let members = of.handed.entry(body).or_default();
+                        let members = members.entry(body).or_default();
                         if !members.iter().any(|(s, n)| (*s, n) == (space, name)) {
                             members.push((space, name.clone()));
                         }
                     }
                 }
             }
+            of.touched = self.touched_slots(&blessed.no);
             for members in of.handed.values_mut() {
                 members.retain(|(_, name)| !of.replaced.contains(name));
             }
             of
         })
+    }
+
+    /// Every write in the file to what may be an object, told by the place it
+    /// goes through: one of `blessed`, or a reference that came from outside
+    /// the body. A hash filled from a list (`my %h = @_`) is none, nor is one
+    /// the file makes and never blesses.
+    fn touched_slots(&self, blessed: &HashSet<WitnessAttachment>) -> Vec<Touched> {
+        use crate::model::file_analysis::{Binding, WriteKey};
+        let told: HashSet<(&str, &WitnessAttachment)> = self
+            .witnesses
+            .iter()
+            .filter_map(|w| match (&w.attachment, &w.payload) {
+                (WitnessAttachment::SlotWrites { name, .. }, WitnessPayload::SlotWrite { value: SlotValue::Holds(v), .. }) => Some((name.as_str(), v)),
+                _ => None,
+            })
+            .collect();
+        let writes = || {
+            self.witnesses.iter().filter_map(|w| match (&w.attachment, &w.payload) {
+                (WitnessAttachment::PlaceWrites(p), WitnessPayload::Extend(x)) => Some((p, x)),
+                _ => None,
+            })
+        };
+        let mut brought = Trail::new(Trace::Same, &|p| match p {
+            WitnessPayload::Blessed { .. } | WitnessPayload::Invoke { .. } | WitnessPayload::Parameter(_) | WitnessPayload::OverInvocant(_) => true,
+            WitnessPayload::Projected { step, .. } => {
+                use ProjectionStep as S;
+                !matches!(step, S::Tail(_) | S::Entries { .. } | S::List(_) | S::Splice | S::Values { .. })
+            }
+            _ => false,
+        });
+        let mut touched = Vec::new();
+        for (place, x) in writes() {
+            // `$_[0]{k} = …`
+            let first_passed = matches!(place.root, Binding::Arguments(_)) && matches!(x.hops[..], [WriteKey::Index(0), _, ..]);
+            let t = match first_passed {
+                true => Touched::of(&KeyExtension { hops: x.hops[1..].to_vec(), ..x.clone() }),
+                false => Touched::of(x),
+            };
+            let Some(t) = t else { continue };
+            if let (Some(name), Some(WrittenValue::Of(v))) = (&t.slot, &x.value) {
+                if told.contains(&(name.as_str(), v)) {
+                    continue;
+                }
+            }
+            let at = WitnessAttachment::Place(place.clone());
+            if (first_passed || blessed.contains(&at) || self.leads(&at, &mut brought)) && !touched.contains(&t) {
+                touched.push(t);
+            }
+        }
+        touched
+    }
+
+    /// The writes that may leave the slot `name` of an object of this file's
+    /// making other than it was made (`Touched`); `None` for those that may
+    /// be to any slot.
+    pub(crate) fn touches<'b>(&'b self, scopes: &crate::model::file_analysis::Nested<crate::model::file_analysis::Scope>, name: Option<&'b str>) -> impl Iterator<Item = &'b Touched> + 'b {
+        self.slot_origins(scopes).touched.iter().filter(move |t| t.slot.as_deref() == name)
     }
 
     /// Whether the value at `att` comes from a witness `on` asks for, through
@@ -1148,7 +1334,7 @@ impl WitnessBag {
             return true;
         }
         let from: Vec<&WitnessAttachment> = match payload {
-            WitnessPayload::Edge(a) | WitnessPayload::ScalarOf { of: a, .. } | WitnessPayload::MayBe(a) => vec![a],
+            WitnessPayload::Edge(a) | WitnessPayload::Starts { from: a, .. } | WitnessPayload::ScalarOf { of: a, .. } | WitnessPayload::MayBe(a) => vec![a],
             WitnessPayload::Gated { arm: Some(arm), .. } | WitnessPayload::KeyedArm { arm, .. } => return self.payload_leads(arm, on, passed),
             WitnessPayload::Where { then, otherwise, .. } => {
                 return self.payload_leads(then, on, passed) || otherwise.as_ref().is_some_and(|o| self.payload_leads(o, on, passed));
@@ -1279,8 +1465,9 @@ impl WitnessBag {
     /// payload (`WitnessPayload::is_windowed`) before that write is retired
     /// once an earlier write already answers "was anything bound before",
     /// and one after `point` is not there yet. Every other payload is kept
-    /// wherever it sits. It answers only for an attachment with two point
-    /// facts, so the full read it stands for never holds a sole witness.
+    /// wherever it sits. It answers only where the full read it stands for
+    /// can't hold a sole witness. Of the guards whose regions hold there it
+    /// leaves those a later one speaks for (`LiveWindow::is_dead`).
     pub(crate) fn live_at(&self, att: &WitnessAttachment, read: ReadPoint) -> Option<Vec<&Witness>> {
         self.temporal_order(att)?.live_at(&self.witnesses, read)
     }
@@ -1307,7 +1494,8 @@ impl WitnessBag {
         };
         let start = |i: usize| ws[i].span.start;
         let mut kept: Vec<usize> = SpanOrder::made(ws, &order.windowed, Some(f.latest), f.read).collect();
-        kept.extend(order.kept.iter().copied());
+        kept.extend(SpanOrder::made(ws, &order.guarded, Some(f.latest), f.read));
+        kept.extend(order.kept.iter().chain(&order.proofs.members).copied());
         let closed = f.latest <= f.read.at;
         kept.extend(closed.then(|| order.ending.range(f.latest..=f.read.at)).into_iter().flatten().filter_map(|(_, ends)| {
             ends.iter().copied().take_while(|&i| start(i) < f.latest).find(|&i| !f.read.skips_site(start(i)))
@@ -1360,7 +1548,7 @@ impl WitnessBag {
                     // Those that touch the part. A key no write names is
                     // touched by none that goes down another.
                     reducers::Part::Under(keys) => order.parts.touching(keys, true),
-                    reducers::Part::Whole | reducers::Part::Identity => vec![&order.parts.escapes],
+                    reducers::Part::Whole | reducers::Part::Identity | reducers::Part::Written => vec![&order.parts.escapes],
                 };
                 let mut on: Vec<usize> = lists.into_iter().flat_map(|list| SpanOrder::made(ws, list, from, p)).collect();
                 on.sort_unstable();
@@ -1598,3 +1786,5 @@ mod budget_tests;
 mod force_top_tests;
 #[cfg(test)]
 mod lazy_tests;
+#[cfg(test)]
+mod wrapped_method_tests;
