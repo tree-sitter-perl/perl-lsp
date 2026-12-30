@@ -86,7 +86,9 @@ Nor does what the solver itself can't open. A part read off an object
 (`Core::is_object`: a class, the invocant or a parametric type held
 whole) is anything, however the object is spelled, and a call on a
 receiver no case names (`Guard::Uncased`: open, a string that may name a
-class, a bare reference that may be blessed) may answer anything. Bottom is a
+class, a bare reference that may be blessed) may answer anything. `bless`
+makes an object of the class a string names, so a string still being solved
+is a case of a `bless`, as it is of a call (`Met::of`). Bottom is a
 proof that no value arrives, and it spreads: a write of it, the object
 written into and every caller's result are bottom with it, so one unopened
 read makes a constructor in another file never come back.
