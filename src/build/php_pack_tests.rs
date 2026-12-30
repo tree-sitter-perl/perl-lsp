@@ -4838,6 +4838,7 @@ fn a_static_return_is_the_class_the_call_is_made_on() {
 /// states: a comment is the more exact of two declarations. It never
 /// contradicts the code, a null the code allows stays, and a tool's own tag
 /// is read before the plain one.
+#[cfg(feature = "php")]
 #[test]
 fn a_docblock_types_what_it_documents() {
     let src = r#"<?php
@@ -4914,6 +4915,7 @@ class Small extends Farm {}
 
 /// A member a class's docblock declares is one: it is found, typed, listed
 /// and renamed as one the class writes, which it gives way to.
+#[cfg(feature = "php")]
 #[test]
 fn a_docblock_declares_members() {
     const LIB: &str = r#"<?php
@@ -4959,6 +4961,7 @@ $c->written()->get();
 /// A class or a parameter a docblock names is found and renamed with the
 /// ones in the code, whatever tag it stands under; a template parameter is
 /// no class.
+#[cfg(feature = "php")]
 #[test]
 fn a_name_in_a_docblock_is_a_reference() {
     const LIB: &str = "<?php
@@ -5004,6 +5007,7 @@ class Farm {
 /// `@var` over a statement types what the statement writes, or else what its
 /// variable holds from there to the next write, never as less than the code
 /// says; `@global` types what `global` brings in.
+#[cfg(feature = "php")]
 #[test]
 fn a_comment_over_a_statement_types_its_variables() {
     let src = r#"<?php
@@ -5085,6 +5089,7 @@ function f($m, $rows, Dog $known) {
     }
 }
 
+#[cfg(feature = "php")]
 #[test]
 fn a_loop_reads_what_a_docblock_says_is_in_it() {
     let src = r#"<?php
@@ -5112,6 +5117,7 @@ function f(array $map, $walk) {
 /// A name a docblock declares is no class: a template parameter is its
 /// bound, an alias what it spells, in the class's own docblock and in its
 /// members'. A type nothing reads types nothing.
+#[cfg(feature = "php")]
 #[test]
 fn a_name_a_docblock_declares_is_no_class() {
     let fa = php(
@@ -5157,6 +5163,7 @@ class Query {
 /// `self` stands in an intersection as in a union, spaces and case are
 /// PHP's to ignore, and a type cut short or with an unknown part in it is
 /// read as nothing.
+#[cfg(feature = "php")]
 #[test]
 fn a_written_type_reads_whole_or_not_at_all() {
     let fa = php(
@@ -5180,6 +5187,7 @@ class Item {
 /// A union with a relative class in it is read arm by arm: `static` is the
 /// class the call is made on, `self` and `parent` the ones the site names.
 /// An arm nothing reads still leaves the whole unread.
+#[cfg(feature = "php")]
 #[test]
 fn a_union_says_static_self_and_parent_beside_its_other_arms() {
     let fa = php(
@@ -8044,6 +8052,7 @@ trait U { function u() { return new C; } }
 /// What a docblock's type parameter is, a call's arguments say: a class
 /// name's class, a list's element, one of several, the default of one left
 /// out. One that says nothing, or steps outside the bound, leaves the bound.
+#[cfg(feature = "php")]
 #[test]
 fn a_call_picks_a_docblocks_type_parameter() {
     const LIB: &str = r#"<?php
@@ -8118,6 +8127,7 @@ $it = Of::pet(new Mock);
 /// `($x is T ? A : B)` gives the branch the call's argument takes, and
 /// either where that does not show: a test may ask more than the type we
 /// read it as.
+#[cfg(feature = "php")]
 #[test]
 fn a_call_picks_a_docblocks_branch() {
     const LIB: &str = r#"<?php
@@ -8719,6 +8729,7 @@ $it = ['type' => 'post'];
 
 /// A type that names a callable says what calling it gives, and what a type
 /// parameter in it is: read off the callable the call passes.
+#[cfg(feature = "php")]
 #[test]
 fn a_written_callable_type_says_what_its_call_gives() {
     const LIB: &str = r#"<?php
@@ -8763,6 +8774,35 @@ $it = $c->remember('k', load());
         ws.held("Use.php"),
         [dog, "App\\Reads", "unknown", "callable(int|float, …): App\\Dog|null", "App\\Dog|null", cat, "unknown"]
     );
+}
+
+/// The name an argument is passed by is that call's own: one written inside
+/// the argument's value names an argument of the call there.
+#[cfg(feature = "php")]
+#[test]
+fn a_named_argument_names_one_of_the_call_it_is_written_in() {
+    const SRC: &str = r#"<?php
+class Cat {}
+class Dog {}
+class Pick {
+  /**
+   * @template T
+   * @param T $it
+   * @return T
+   */
+  function same($it) { return $it; }
+  /**
+   * @template T
+   * @param T $it
+   * @return T
+   */
+  function second($of, $it) { return $it; }
+}
+$p = new Pick;
+$it = $p->second($p->same(it: new Cat), new Dog);
+$it = $p->second($p->same(new Cat), it: new Dog);
+"#;
+    assert_eq!(Workspace::new(&[("/w/Use.php", SRC)]).held("Use.php"), ["Dog", "Dog"]);
 }
 
 /// A string names the function or the static method it is called as, a list

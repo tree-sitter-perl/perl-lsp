@@ -21,15 +21,21 @@ pub(super) fn call_args(ad: &Adorned, match_id: usize) -> Option<Vec<crate::buil
             (false, false) => None,
         }
     };
-    let label = |a: &Event| {
-        ad.within(a).map(|i| &ad.events()[i]).find(|t| t.cap == Capture::Arity(ArityCap::Label)).map(|t| t.text.to_string())
-    };
-    Some(
-        ad.list_items(list)
-            .filter(|a| a.cap == Capture::Arity(ArityCap::Arg))
-            .map(|a| crate::build::query_extract::WrittenArg { span: a.span(), spread: spreads(a), label: label(a) })
-            .collect(),
-    )
+    let mut args: Vec<crate::build::query_extract::WrittenArg> = Vec::new();
+    for t in ad.list_items(list) {
+        match t.cap {
+            Capture::Arity(ArityCap::Arg) => args.push(crate::build::query_extract::WrittenArg { span: t.span(), spread: spreads(t), label: None }),
+            // An argument's own name comes right after it: one inside its
+            // value is an item of another call's list.
+            Capture::Arity(ArityCap::Label) => {
+                if let Some(arg) = args.last_mut() {
+                    arg.label = Some(t.text.to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    Some(args)
 }
 
 /// How many places a call's arguments fill: a named one fills none.

@@ -3302,6 +3302,7 @@ by_name_only = only(k=B())
 handed = hand(1, B())
 handed_named = hand(1, b=B())
 starred = second(*(1, B()))
+name_within = second(same(x=A()), B())
 recursive = again(B(), 3)
 end = 0
 ";
@@ -3310,6 +3311,7 @@ end = 0
     for (var, holds) in [
         ("place", "A"),
         ("method", "A"),
+        ("name_within", "B"),
         ("default", "A"),
         ("passed", "B"),
         ("named", "B"),
