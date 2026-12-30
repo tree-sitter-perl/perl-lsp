@@ -712,6 +712,11 @@ pub const TOPIC_VARIABLE: &str = "$_";
 /// What a `sort` block binds to the two elements it compares.
 pub const SORT_OPERANDS: [&str; 2] = ["$a", "$b"];
 
+/// Whether `name` is a numbered capture (`$1`, `$12`; not `$0`).
+pub fn names_a_capture(name: &str) -> bool {
+    name.strip_prefix('$').is_some_and(|d| !d.is_empty() && !d.starts_with('0') && d.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// Whether the pattern `text` writes a group that captures: a `(` that is
 /// not escaped, not in a character class or a comment, and opens neither an
 /// extended group (`(?:`, `(?=`) nor a verb (`(*SKIP)`), or a named one
@@ -1533,6 +1538,17 @@ pub fn is_next_method_token(token: &str) -> bool {
 mod tests {
     use super::{is_bareword_class_name, InvocantText, MethodToken, PERL_SPELLINGS};
     use crate::model::file_analysis::{ClassSpelling, NameSpellings};
+
+    #[test]
+    fn a_pattern_captures_where_perl_opens_a_group() {
+        use super::pattern_captures;
+        for text in ["(a)", "a|(b)", "(?<n>a)", "(?'n'a)", "(?P<n>a)", "(?:a(b))", "[(](a)", "[]](a)", "[[:alpha:](](a)", "(?#x)(a)", "\\\\(a)"] {
+            assert!(pattern_captures(text), "{text}");
+        }
+        for text in ["a", "\\(a\\)", "(?:a)", "(?=a)", "(?<=a)", "(?<!a)", "(?i)a", "[(a)]", "[](a)]", "[^](a)]", "(*SKIP)", "(?#(a)"] {
+            assert!(!pattern_captures(text), "{text}");
+        }
+    }
 
     #[test]
     fn a_name_through_core_is_the_builtins() {

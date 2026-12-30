@@ -174,7 +174,7 @@ fn perlvar_variables_are_the_builtin_tables() {
     let misplaced: Vec<&str> = PERL_VARIABLES
         .iter()
         .filter(|(n, home, _)| is_forced_into_main(n) != (*home == VariableHome::Main))
-        .map(|(n, _)| *n)
+        .map(|(n, ..)| *n)
         .collect();
     assert!(misplaced.is_empty(), "rows whose home disagrees with is_forced_into_main: {misplaced:?}");
 

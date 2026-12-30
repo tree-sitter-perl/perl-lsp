@@ -174,6 +174,15 @@ because both are facts about the declaration (rule #15):
   (`Payload::Deref`, the same stack hover renders the `*` from) is
   `of_binding(true)`, so `Base b` converts and `Base* p` does not.
 
+- The runtime declares its own variables. What it keeps in `%ENV`, `@ARGV`
+  or `$1` is a row of `builtins::PERL_VARIABLES`, read through
+  `LanguageConventions::variable_holds`, and `runtime_bound` answers with
+  it wherever the file states no bound: `Lifetime`, from the first line. No
+  file carries a witness for it, since it is the same in every file. A
+  variable that makes a string or a number of whatever is stored in it is
+  `Converted` (`%ENV`, `$0`); one that keeps what a program stores is
+  `Advisory`, so `local @ARGV = (3)` reads as itself.
+
 **Why a pack constant minted onto the payload, not a convention read by
 language id (rule #14).** The rule says a per-language constant belongs on
 the language's conventions, not in every blob. The enforcement is not a

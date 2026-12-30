@@ -508,8 +508,7 @@ const XV: Option<Holds> = None;
 pub fn variable_holds(name: &str) -> Option<Holds> {
     static ROWS: std::sync::LazyLock<std::collections::HashMap<&str, Holds>> =
         std::sync::LazyLock::new(|| PERL_VARIABLES.iter().filter_map(|(n, _, h)| Some((*n, (*h)?))).collect());
-    let digits = name.strip_prefix('$').filter(|d| !d.starts_with('0') && !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()));
-    ROWS.get(name).copied().or(if digits.is_some() { MT } else { None })
+    ROWS.get(name).copied().or(if super::conventions::names_a_capture(name) { MT } else { None })
 }
 
 /// The rows of a language's own variables: name, home, what it holds.

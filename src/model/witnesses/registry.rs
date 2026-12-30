@@ -421,10 +421,15 @@ impl<'q> CandidateAnswers<'q> {
 
 /// A demand-guarded arm as a caller under `demand` reads it: dropped where
 /// it does not run, and read by its `ScalarReads` where one value is asked.
-/// A question no call states a demand for reads every arm as written.
-fn open_demanded(d: &super::DemandedArm, demand: Option<super::CallDemand>) -> Option<WitnessPayload> {
-    use super::CallDemand;
-    let Some(demand) = demand else { return Some(d.arm.clone()) };
+/// A question no call states a demand for reads every arm as written; asked
+/// of the callable alone, a yes or no is one (`return $x =~ /re/`), and not
+/// the list it is spelled by where a list is asked.
+fn open_demanded(d: &super::DemandedArm, q: &ReducerQuery) -> Option<WitnessPayload> {
+    use super::{ArgCount, CallDemand, OneValueKind, ScalarReads};
+    let Some(demand) = q.demand() else {
+        let answers = d.reads == ScalarReads::Gives(OneValueKind::Bool) && q.arity_hint() == ArgCount::NoCall;
+        return if answers { read_as_one_value(&d.arm, d.reads) } else { Some(d.arm.clone()) };
+    };
     if !d.runs.admits(demand) {
         return None;
     }
@@ -9266,7 +9271,7 @@ impl ReducerRegistry {
                         Verdict::No => otherwise.as_deref().cloned(),
                     }
                 }
-                WitnessPayload::Demanded(d) => open_demanded(d, q.demand()),
+                WitnessPayload::Demanded(d) => open_demanded(d, q),
                 WitnessPayload::Starts { from, called: false } => Some(WitnessPayload::Edge(from.clone())),
                 WitnessPayload::Starts { from, called: true } => Some(WitnessPayload::Edge(Called::stated(bag, q.context, from.clone()).into_attachment())),
                 WitnessPayload::ScalarOf { of, reads } => read_as_one_value(&WitnessPayload::Edge(of.clone()), *reads),

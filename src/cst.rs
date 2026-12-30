@@ -195,6 +195,11 @@ pub(crate) fn builtin_written_as_operator(node: Node) -> Option<&'static str> {
 /// The loops that test a condition before each pass.
 pub(crate) const TESTED_LOOPS: &[Kind] = &[Kind::LoopStatement, Kind::CstyleForStatement, Kind::PostfixLoopExpression];
 
+/// Whether a loop runs its body while its test fails (`until`).
+pub(crate) fn runs_until(node: Node) -> bool {
+    node.children(&mut node.walk()).any(|c| !c.is_named() && c.kind() == "until")
+}
+
 /// The test of `node` that assigns `$_` for each pass, where it is a
 /// `while` or a C-style `for` whose whole test reads one value more
 /// (`while (<$fh>)`).
@@ -202,7 +207,7 @@ pub(crate) fn test_into_the_topic<'a>(node: Node<'a>, src: &'a [u8]) -> Option<N
     if !TESTED_LOOPS.contains(&node.kind_of()) {
         return None;
     }
-    if node.children(&mut node.walk()).any(|c| !c.is_named() && c.kind() == "until") {
+    if runs_until(node) {
         return None;
     }
     let test = node.field(Field::Condition)?;

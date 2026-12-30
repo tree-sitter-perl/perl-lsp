@@ -1661,7 +1661,7 @@ impl<'a> Builder<'a> {
             },
             _ => condition,
         };
-        let enter = stmt.child(0).is_none_or(|k| k.kind() != "until");
+        let enter = !crate::cst::runs_until(stmt);
         // A test that assigns the topic asks whether what it read is defined.
         let topic = self.topic_test(stmt).map(|(test, read)| GuardFact {
             subject: NarrowSubject::Place {
