@@ -2647,6 +2647,15 @@ pub(crate) fn list_count(node: Node) -> ListCount {
     }
 }
 
+/// Whether `element` is written as a key's value, after a `=>`. Perl reads
+/// `,` the same, so this says what the writer meant and decides nothing about
+/// what a list holds.
+pub(crate) fn follows_arrow<'t>(syn: &SyntaxForest<'t>, element: Node<'t>) -> bool {
+    let outer = syn.parent_raw(element).filter(|p| p.is(Kind::ParenthesizedExpression)).unwrap_or(element);
+    let before = std::iter::successors(syn.prev_sibling(outer), |n| syn.prev_sibling(*n)).find(|n| !n.is_extra());
+    before.is_some_and(|n| !n.is_named() && n.kind() == "=>")
+}
+
 /// An argument that flattens into any number of values in list context:
 /// an array or hash, a deref of one, or a slice by more than one key.
 pub(crate) fn is_flattening(node: Node) -> bool {
