@@ -710,6 +710,18 @@ fn the_outline_lists_properties_under_their_class() {
     assert!(ctor.children.is_empty(), "the constructor lists none of its promoted properties");
 }
 
+/// A hover quotes the line that names the declaration, not the attribute
+/// above it.
+#[cfg(feature = "php")]
+#[test]
+fn a_function_with_an_attribute_hovers_by_its_own_line() {
+    const SRC: &str = "<?php\n#[Pure]\nfunction one(int $a): int {}\nclass K {\n    #[Pure]\n    public function two(int $a): int {}\n}\none(1);\n(new K)->two(1);\n";
+    let ws = Workspace::new(&[("/w/a.php", SRC)]);
+    let hover = |needle: &str| ws.ask("a.php", needle, 0, |cs| crate::lsp::symbols::pack_hover_markdown(cs, "php")).unwrap();
+    assert!(hover("one(1)").starts_with("```php\nfunction one(int $a): int {}\n```"), "{}", hover("one(1)"));
+    assert!(hover("two(1)").starts_with("```php\npublic function two(int $a): int {}\n```"), "{}", hover("two(1)"));
+}
+
 /// A property's hover names it as it is listed, `$` and all.
 #[cfg(feature = "php")]
 #[test]
@@ -1105,7 +1117,7 @@ impl Workspace {
         let (path, src) = self.files.iter().find(|(p, _)| p.ends_with(file)).expect("a workspace file");
         let fa = self.idx.workspace_file_for_test(path).unwrap();
         let point = at(src, needle, offset);
-        f(&resolve(&self.store, &fa, FileKey::Path(crate::util::canonical_path::CanonicalPath::fixture(path.clone())), point, Some(&self.idx), OverrideScope::default()))
+        f(&resolve(&self.store, &fa, FileKey::Path(crate::util::canonical_path::CanonicalPath::fixture(path.clone())), point, Some(&self.idx), OverrideScope::default()).with_source(src))
     }
 
     fn sites(locs: impl IntoIterator<Item = crate::index::resolve::RefLocation>) -> Sites {

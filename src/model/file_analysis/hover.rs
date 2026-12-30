@@ -533,7 +533,7 @@ impl FileAnalysis {
         demanded: Option<crate::model::witnesses::Use>,
         module_index: Option<&dyn CrossFileLookup>,
     ) -> String {
-        let line = source_line_at(source, sym.span.start.row);
+        let line = source_line_at(source, sym.selection_span.start.row);
         let mut text = format!("```perl\n{}\n```", line.trim());
 
         // Append inferred type for variables/fields (bag-routed so

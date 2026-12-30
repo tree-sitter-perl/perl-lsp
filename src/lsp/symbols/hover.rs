@@ -104,7 +104,7 @@ fn pack_token_hover(cs: &crate::index::resolve::CandidateSet, language: &str) ->
     // symbol under the cursor directly (its own type point + scope).
     if let Some(sym) = analysis.symbol_at(point) {
         return Some(render_symbol_hover(
-            sym, source, &sym.span.start, language, analysis, value_point(analysis, point), module_index, None,
+            sym, source, language, analysis, value_point(analysis, point), module_index, None,
         ));
     }
     None
@@ -137,7 +137,7 @@ fn cross_file_member_hover(
     let sym = defining.symbol(&whole)?;
     let text = crate::util::text::read_source(&defining.module.path).ok()?;
     let fname = defining.module.path.file_name().and_then(|f| f.to_str()).unwrap_or("");
-    let mut out = render_symbol_hover(sym, &text, &sym.span.start, language, &whole, sym.span.start, Some(midx), Some(via));
+    let mut out = render_symbol_hover(sym, &text, language, &whole, sym.span.start, Some(midx), Some(via));
     out.push_str(&format!("\n\n— `{}`", fname));
     Some(out)
 }
@@ -187,7 +187,7 @@ fn render_candidate_hover(
             let label = analysis.ref_at(cs.cursor()).is_some_and(|r| matches!(r.kind, RefKind::HashKeyAccess { .. }));
             let read = if label { sym.selection_span.start } else { cs.cursor() };
             return Some(render_symbol_hover(
-                sym, source, &sym.span.start, language, analysis, value_point(analysis, read), module_index,
+                sym, source, language, analysis, value_point(analysis, read), module_index,
                 call(sym)?,
             ));
         }
@@ -210,7 +210,7 @@ fn render_candidate_hover(
         if let Some(i) = sym_at(&whole) {
             let sym = &whole.symbols()[i];
             let mut out = render_symbol_hover(
-                sym, &text, &sym.span.start, language, &whole, sym.span.start,
+                sym, &text, language, &whole, sym.span.start,
                 module_index, call(sym)?,
             );
             out.push_str(&format!("\n\n— `{}`", fname));
@@ -257,11 +257,9 @@ fn hover_kind_label(sym: &crate::model::file_analysis::Symbol) -> &'static str {
 
 /// `via` is the call the hover is made at, when it is made at one: its
 /// class and its return stand for the declaration's own.
-#[allow(clippy::too_many_arguments)]
 fn render_symbol_hover(
     sym: &crate::model::file_analysis::Symbol,
     source: &str,
-    line_at: &Point,
     language: &str,
     analysis: &FileAnalysis,
     type_point: Point,
@@ -314,7 +312,8 @@ fn render_symbol_hover(
             return out;
         }
     }
-    let line = source.lines().nth(line_at.row).unwrap_or("").trim();
+    // The line that names it: an attribute or a template head may be above.
+    let line = source.lines().nth(sym.selection_span.start.row).unwrap_or("").trim();
     let sig = line.trim_end_matches([' ', '{', ';']).trim();
     let mut out = format!("```{}\n{}\n```\n\n*{}*", language, sig, hover_kind_label(sym));
     if matches!(sym.kind, FaSymKind::Class) {
@@ -522,7 +521,7 @@ fn member_hover_on(
         if matches!(sym.kind, FaSymKind::Method | FaSymKind::Sub) {
             let via = CallView { class: cn, returns: call_returns() };
             return Some(render_symbol_hover(
-                sym, source, &sym.span.start, language, analysis, sym.span.start, Some(midx), Some(&via),
+                sym, source, language, analysis, sym.span.start, Some(midx), Some(&via),
             ));
         }
     }
