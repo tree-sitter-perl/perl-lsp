@@ -2650,6 +2650,7 @@ impl Core {
     /// timed, so a query is cut at the same place on every box.
     pub fn charge(&mut self, work: u64, bytes: u64) {
         self.held = self.held.saturating_add(bytes);
+        crate::util::where_now::tell_if_asked(|| self.on_itself());
         if self.spent || (work == 0 && bytes == 0) || !self.cfg.metered {
             return;
         }
@@ -2658,6 +2659,36 @@ impl Core {
             self.spent = true;
             self.stats.spent = true;
         }
+    }
+
+    /// The step the cells take over and over on their own answer, in words,
+    /// where one does.
+    fn on_itself(&self) -> Option<String> {
+        let what = |c: N| match &self.ops[c as usize] {
+            Op::Read(_, step) => Some((false, std::slice::from_ref(step))),
+            Op::Extend(_, path, _) => Some((true, &path[..])),
+            _ => None,
+        };
+        let found = crate::util::where_now::most_on_itself(0..self.ops.len() as N, what, |c| self.ops[c as usize].operands(&self.sites))?;
+        found.said(|c| {
+            let (writes, path) = what(c)?;
+            let at: String = path
+                .iter()
+                .filter_map(|step| match step {
+                    Step::W(Hop::Hash(k) | Hop::Default(k)) | Step::P(PStep::HashKey(k)) | Step::UnderKey(k) => Some(format!("{{{k}}}")),
+                    Step::W(Hop::Index(i)) | Step::P(PStep::ArrayIndex(i)) => Some(format!("[{i}]")),
+                    Step::W(Hop::AnyKey | Hop::AnyEntry) => Some("{...}".into()),
+                    Step::W(Hop::AnyIndex) => Some("[...]".into()),
+                    _ => None,
+                })
+                .collect();
+            // A step the source has no spelling for goes by the engine's name.
+            Some(match (at.is_empty(), writes) {
+                (false, true) => format!("a write to {at}"),
+                (false, false) => format!("a read of {at}"),
+                (true, _) => format!("{path:?}"),
+            })
+        })
     }
 
     fn push(&mut self, op: Op, v: Val, frozen: bool) -> N {

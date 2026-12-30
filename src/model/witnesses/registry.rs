@@ -9,6 +9,7 @@ use super::*;
 
 mod constructed;
 mod operand;
+mod trail;
 use operand::{Operand, Read};
 
 // ---- Reducer registry ----
@@ -2467,6 +2468,8 @@ pub(super) struct QueryState {
     memo_by_reads: super::QueryMap<AuditBase, Vec<(super::Binders, super::QueryMap<BoundTo, PathMemoKey>)>>,
     /// The calls dispatched to fill their cases, whichever fill did it.
     dispatches: Dispatches,
+    /// The questions and calls open now, for whoever asks why a file is slow.
+    trail: trail::Trail,
     /// What earlier runs over the same bag answered (`EdgeMemo`), each entry
     /// clean and good in this run as it stands.
     earlier: super::QueryMap<PathMemoKey, MemoEntry>,
@@ -4547,6 +4550,7 @@ impl QueryState {
             gave_up: false,
             budget,
             dispatches: Default::default(),
+            trail: Default::default(),
             meter_root: crate::util::query_budget::outermost(),
             whole_query: false,
             visited: Default::default(),
@@ -5966,6 +5970,7 @@ impl ReducerRegistry {
             // dispatches come back round to it as its body's do.
             let entered = state.enter_callable(bag, q, &key, pos);
             let walked = state.walks_callable(q);
+            let _asked = state.trail.asks(&key, q);
             let body = match q.attachment.asks_effects() {
                 true => self.ends_rounds(bag, q, &key, pos, state),
                 false => named_past_few(self.query_rec_body(bag, q, pos, state)),
@@ -10369,6 +10374,7 @@ impl ReducerRegistry {
         arity: ArgCount,
         demand: super::reducers::Handed,
     ) -> Option<InferredType> {
+        let _call = state.trail.calls(bag.id(), site);
         self.dispatch_as(bag, q, state, site, callee, recv, None, arg_types, arity, demand)
     }
 

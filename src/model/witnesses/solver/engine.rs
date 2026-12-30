@@ -2377,6 +2377,78 @@ pub fn aux_of(name: u32) -> Option<Aux> {
     AUX.with(|a| a.borrow().get(&name).cloned())
 }
 
+/// The operation the unknowns of the innermost query take over and over on
+/// their own answer, in words, where one does. `Err` while the
+/// table is being written.
+pub fn on_itself() -> Result<Option<String>, std::cell::BorrowError> {
+    AUX.with(|a| {
+        let a = a.try_borrow()?;
+        let mut made: Vec<u32> = a.map.keys().copied().collect();
+        made.sort_unstable();
+        let what = |k: u32| a.map.get(&k).map(|x| step_of(&x.op));
+        let found = crate::util::where_now::most_on_itself(made.into_iter(), what, |k| a.names.get(&k).cloned().unwrap_or_default());
+        Ok(found.and_then(|f| f.said(|k| a.map.get(&k).map(|x| said(&x.op)))))
+    })
+}
+
+/// What makes two unknowns the same operation of the source: everything but
+/// the values it is done on.
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum StepOf<'a> {
+    Write(&'a [crate::model::file_analysis::WriteKey]),
+    Read(&'a crate::model::witnesses::ProjectionStep),
+    Call(&'a crate::model::witnesses::Callee, tree_sitter::Point),
+    /// Any other, by its variant.
+    Other(std::mem::Discriminant<AuxOp>),
+}
+
+fn step_of(op: &AuxOp) -> StepOf<'_> {
+    match op {
+        AuxOp::Extend { hops, .. } => StepOf::Write(hops),
+        AuxOp::Project(step) => StepOf::Read(step),
+        AuxOp::Member(m) => StepOf::Read(&m.step),
+        AuxOp::Send(c) => StepOf::Call(&c.callee, c.site),
+        other => StepOf::Other(std::mem::discriminant(other)),
+    }
+}
+
+/// `op` in words: what the source spells of it, or the engine's name.
+fn said(op: &AuxOp) -> String {
+    use crate::model::file_analysis::WriteKey;
+    use crate::model::witnesses::ProjectionStep;
+    let read = |step: &ProjectionStep| match step {
+        ProjectionStep::HashKey(k) => format!("a read of {{{k}}}"),
+        ProjectionStep::ArrayIndex(i) => format!("a read of [{i}]"),
+        ProjectionStep::ValueHop { member, .. } => format!("a read of the member {member}"),
+        other => format!("{other:?}"),
+    };
+    match op {
+        AuxOp::Extend { hops, .. } => {
+            let at: String = hops
+                .iter()
+                .filter_map(|h| match h {
+                    WriteKey::Hash(k) | WriteKey::Default(k) => Some(format!("{{{k}}}")),
+                    WriteKey::Index(i) => Some(format!("[{i}]")),
+                    WriteKey::AnyKey | WriteKey::AnyEntry => Some("{...}".into()),
+                    WriteKey::AnyIndex => Some("[...]".into()),
+                    _ => None,
+                })
+                .collect();
+            if at.is_empty() { format!("{hops:?}") } else { format!("a write to {at}") }
+        }
+        AuxOp::Project(step) => read(step),
+        AuxOp::Member(m) => read(&m.step),
+        AuxOp::Send(c) => format!("the call of {} on line {}", c.callee.name().unwrap_or("a value"), c.site.row + 1),
+        AuxOp::Reference { .. } => "Reference".into(),
+        AuxOp::Ask(_) => "Ask".into(),
+        AuxOp::Relay { .. } => "Relay".into(),
+        AuxOp::Opened { .. } => "Opened".into(),
+        AuxOp::When { .. } => "When".into(),
+        AuxOp::Settled(_) => "Settled".into(),
+        AuxOp::Blessed(_) => "Blessed".into(),
+    }
+}
+
 /// `f` of the aux equation of `name`, read in place.
 pub fn with_aux<R>(name: u32, f: impl FnOnce(&Aux) -> R) -> Option<R> {
     AUX.with(|a| a.borrow().get(&name).map(f))
