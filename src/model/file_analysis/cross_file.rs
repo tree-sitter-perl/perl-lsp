@@ -240,19 +240,9 @@ impl<'a> SubInfo<'a> {
         &self.input_keys
     }
 
-    /// The type a param takes, by name: its declared type when a
-    /// declaration states one, else what the body makes of it, through the
-    /// canonical bag-aware query so framework rules (Mojo `$self` etc.)
-    /// apply consistently across every consumer.
-    pub fn param_inferred_type(&self, param_name: &str, idx: Option<&dyn CrossFileLookup>) -> Option<InferredType> {
-        let declared = match &self.primary.detail {
-            SymbolDetail::Sub { params, .. } => params
-                .iter()
-                .find(|p| p.name == param_name)
-                .and_then(|p| self.analysis.param_declared_type(p, idx)),
-            _ => None,
-        };
-        declared.or_else(|| self.analysis.variable_type_whole(param_name, crate::model::witnesses::ReadPoint::position(self.primary.span.end), idx))
+    /// The type one of this sub's parameters takes.
+    pub fn param_type(&self, param: &ParamInfo, idx: Option<&dyn CrossFileLookup>) -> Option<InferredType> {
+        self.analysis.param_type_by(param, self.primary.span.end, idx)
     }
 }
 

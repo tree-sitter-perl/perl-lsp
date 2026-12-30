@@ -213,14 +213,10 @@ impl<'t> CursorDocument<'t, '_> {
         Some(if absolute { &typed[sep.len()..] } else { typed }.to_string())
     }
 
-    /// The call whose argument list holds byte `at`, where the argument
-    /// being written there is a bare word that may yet be a label: the
-    /// innermost `@arity.args` a callee token (`@ref.call`,
-    /// `@ref.member.call`, a construction's `@ref.type`) joins, the argument at `at` (an `@arity.arg`
-    /// whose whole text is the word `word_start..`), and the labels its
-    /// other arguments already pass (`@arity.label`). An argument already
-    /// past its word (`f(a: |`, `f(x + |`) is a value, never a label.
-    pub fn label_site_at(&self, at: usize, word_start: usize) -> Option<LabelSite> {
+    /// The call whose argument list holds byte `at`: the innermost
+    /// `@arity.args` a callee token (`@ref.call`, `@ref.member.call`, a
+    /// construction's `@ref.type`) joins, once `at` is past that token.
+    pub fn call_around(&self, at: usize) -> Option<WrittenCall<'t>> {
         let mut best: Option<(Node<'t>, Node<'t>)> = None;
         self.each_match(self.root, Some(at..at + 1), |_, caps| {
             let Some(args) = caps
@@ -236,9 +232,10 @@ impl<'t> CursorDocument<'t, '_> {
             let constructs = caps.iter().any(|(_, c)| *c == Capture::Expr(ExprCap::Construct));
             let Some(callee) = caps
                 .iter()
-                .find(|(_, c)| {
-                    matches!(c, Capture::Ref(RefCap::Call | RefCap::MemberCall) | Capture::Expr(ExprCap::ReadVarName))
-                        || (constructs && *c == Capture::Ref(RefCap::Type))
+                .find(|(n, c)| {
+                    n.end_byte() < at
+                        && (matches!(c, Capture::Ref(RefCap::Call | RefCap::MemberCall) | Capture::Expr(ExprCap::ReadVarName))
+                            || (constructs && *c == Capture::Ref(RefCap::Type)))
                 })
                 .map(|(n, _)| *n)
             else {
@@ -252,7 +249,7 @@ impl<'t> CursorDocument<'t, '_> {
         // The arguments of this list (in any match that states it), the
         // lists nested in it, whose arguments and labels are their own
         // calls', and every label written inside it.
-        let mut own_args: Vec<Node<'t>> = Vec::new();
+        let mut own: Vec<Node<'t>> = Vec::new();
         let mut nested: Vec<Node<'t>> = Vec::new();
         let mut labels: Vec<Node<'t>> = Vec::new();
         self.each_match(self.root, Some(args.start_byte()..args.end_byte()), |_, caps| {
@@ -261,25 +258,94 @@ impl<'t> CursorDocument<'t, '_> {
                 let within = args.start_byte() <= n.start_byte() && n.end_byte() <= args.end_byte();
                 match c {
                     Capture::Arity(ArityCap::Args) if *n != args && within => nested.push(*n),
-                    Capture::Arity(ArityCap::Arg) if states_args => own_args.push(*n),
+                    Capture::Arity(ArityCap::Arg) if states_args && !n.is_extra() => own.push(*n),
                     Capture::Arity(ArityCap::Label) if within => labels.push(*n),
                     _ => {}
                 }
             }
         });
         let inside = |n: &Node<'t>| nested.iter().any(|o| o.start_byte() <= n.start_byte() && n.end_byte() <= o.end_byte());
-        let arg = own_args.iter().find(|a| !inside(a) && a.start_byte() <= at && at <= a.end_byte())?;
+        own.retain(|n| !inside(n));
+        own.sort_by_key(|n| n.start_byte());
+        own.dedup();
+        labels.retain(|n| !inside(n));
+        Some(WrittenCall { args, callee, own, labels })
+    }
+
+    /// The text of `node`, less the sentinel where it is spliced in.
+    fn typed(&self, node: Node<'t>) -> Option<String> {
+        let text = std::str::from_utf8(self.source.get(node.start_byte()..node.end_byte())?).ok()?;
+        Some(text.replace(crate::build::cursor_sentinel::SENTINEL, ""))
+    }
+
+    /// The argument of `site` the cursor at `at` writes.
+    pub fn argument_at(&self, site: &WrittenCall<'t>, at: usize) -> ArgumentAt {
+        let label = |arg: &Node<'t>| {
+            site.labels.iter().find(|l| arg.start_byte() <= l.start_byte() && l.end_byte() <= arg.end_byte()).copied()
+        };
+        // Past every argument with no other begun, the last is still being
+        // written (`f(a |)`): the sentinel would be the next one.
+        let here = site.own.iter().rposition(|a| a.start_byte() <= at);
+        let before = &site.own[..here.unwrap_or(0)];
+        ArgumentAt {
+            place: before.iter().filter(|a| label(a).is_none()).count(),
+            label: here.and_then(|i| label(&site.own[i])).and_then(|l| self.typed(l)),
+        }
+    }
+
+    /// The call argument at `at` where it is a bare word that may yet be a
+    /// label (an `@arity.arg` whose whole text is the word `word_start..`),
+    /// and the labels the call's other arguments already pass. An argument
+    /// already past its word (`f(a: |`, `f(x + |`) is a value, never a label.
+    pub fn label_site_at(&self, at: usize, word_start: usize) -> Option<LabelSite> {
+        let site = self.call_around(at)?;
+        let arg = site.own.iter().find(|a| a.start_byte() <= at && at <= a.end_byte())?;
         let word_end = at + crate::build::cursor_sentinel::SENTINEL.len();
         if arg.start_byte() != word_start || arg.end_byte() != word_end {
             return None;
         }
-        let text = |n: &Node<'t>| std::str::from_utf8(self.source.get(n.start_byte()..n.end_byte())?).ok().map(str::to_string);
         Some(LabelSite {
             written: self.compiled.label_written.clone()?,
-            callee: Span { start: callee.start_position(), end: callee.end_position() },
-            used: labels.iter().filter(|l| !inside(l) && !(l.start_byte() <= at && at <= l.end_byte())).filter_map(text).collect(),
+            callee: site.callee_span(),
+            used: site.labels.iter().filter(|l| !(l.start_byte() <= at && at <= l.end_byte())).filter_map(|l| self.typed(*l)).collect(),
         })
     }
+}
+
+/// A call around the cursor, as the document states it.
+pub struct WrittenCall<'t> {
+    args: Node<'t>,
+    callee: Node<'t>,
+    /// Its arguments, in written order.
+    own: Vec<Node<'t>>,
+    /// The name tokens of the ones it passes by name.
+    labels: Vec<Node<'t>>,
+}
+
+impl WrittenCall<'_> {
+    /// The callee token, at its place in the buffer as written (it lies
+    /// before the cursor, so the sentinel moved nothing).
+    pub fn callee_span(&self) -> Span {
+        Span { start: self.callee.start_position(), end: self.callee.end_position() }
+    }
+
+    pub fn callee_bytes(&self) -> std::ops::Range<usize> {
+        self.callee.byte_range()
+    }
+
+    /// Whether the argument list parsed.
+    pub fn parsed(&self) -> bool {
+        !self.args.has_error()
+    }
+}
+
+/// The argument a cursor is in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArgumentAt {
+    /// How many arguments the call passes by place before it.
+    pub place: usize,
+    /// The name it is passed by, where it is.
+    pub label: Option<String>,
 }
 
 /// A call argument being written as a bare word: where label completion

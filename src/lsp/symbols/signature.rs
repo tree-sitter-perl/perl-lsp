@@ -551,15 +551,60 @@ pub fn signature_help_for_test(
     pos: Position,
     index: &ModuleIndex,
 ) -> Option<SignatureHelp> {
-    signature_help(analysis, tree, text, pos, &crate::index::resolve::origin_scope(index, analysis, None))
+    signature_help(analysis, tree, text, pos, &crate::index::resolve::origin_scope(index, analysis, None), None, None)
 }
 
+/// The call the cursor writes an argument of, for every language: what it
+/// takes, and which parameter that argument fills. Which detector reads the
+/// call is the driver's answer, as in `cursor_slot::detect_slot`.
 pub fn signature_help(
     analysis: &FileAnalysis,
     tree: &Tree,
     text: &str,
     pos: Position,
-    module_index: &crate::model::file_analysis::ScopedLookup<'_>,
+    module_index: &dyn CrossFileLookup,
+    path: Option<&std::path::Path>,
+    doc: Option<&crate::build::cursor_sentinel::DocCursor>,
+) -> Option<SignatureHelp> {
+    let driver = crate::build::language_driver::LanguageRegistry::compiled().for_id(&analysis.language)?;
+    if driver.caps().cursor_context {
+        return tree_native_signature_help(analysis, tree, text, pos, module_index);
+    }
+    let point = position_to_point(pos);
+    let cursor = crate::build::cursor_sentinel::point_to_byte(text, point);
+    let completed = crate::lsp::cursor_slot::finished_buffer(driver, path);
+    let (mut parser, pack) = (driver.make_parser(), driver.lang_pack()?);
+    let call = crate::build::cursor_sentinel::call_at(
+        &mut parser, &pack, text, tree, cursor, analysis, Some(module_index), &completed, doc,
+    )?;
+    if in_a_body_past(analysis, point, call.callee.start) {
+        return None;
+    }
+    let passed = match &call.argument.label {
+        Some(label) => Passed::Name(label),
+        None => Passed::Place(call.argument.place),
+    };
+    shown_signatures(call.signatures.iter().map(|sig| signature_shown(analysis, sig, Some(passed.clone()), module_index)).collect())
+}
+
+/// Whether `point` is in the body of a callable written after `callee`,
+/// the call's own token: one of its arguments, whose statements are not
+/// arguments (`usort($xs, function ($a, $b) { |`).
+fn in_a_body_past(analysis: &FileAnalysis, point: tree_sitter::Point, callee: tree_sitter::Point) -> bool {
+    analysis.enclosing_callable_at(point).is_some_and(|body| body.span.start > callee)
+}
+
+fn shown_signatures(signatures: Vec<SignatureInformation>) -> Option<SignatureHelp> {
+    let active_parameter = signatures.first()?.active_parameter;
+    Some(SignatureHelp { signatures, active_signature: Some(0), active_parameter })
+}
+
+fn tree_native_signature_help(
+    analysis: &FileAnalysis,
+    tree: &Tree,
+    text: &str,
+    pos: Position,
+    module_index: &dyn CrossFileLookup,
 ) -> Option<SignatureHelp> {
     let point = position_to_point(pos);
 
@@ -642,6 +687,9 @@ pub fn signature_help(
     else {
         return None;
     };
+    if call_ctx.name_start.is_some_and(|callee| in_a_body_past(analysis, point, callee)) {
+        return None;
+    }
 
     // Step 1a: string-dispatch specialization. `$x->emit('ready', CURSOR)`
     // is a method call whose string arg routes to a registered handler;
@@ -789,60 +837,62 @@ fn native_signature_help(
             Some(module_index),
         )
         .into_iter()
-        .map(|sig_info| {
-            // Build param labels with inferred types
-            let param_labels: Vec<String> = sig_info
-                .params
-                .iter()
-                .enumerate()
-                .map(|(i, p)| {
-                    let base = if let Some(ref default) = p.default {
-                        format!("{} = {}", p.name, default)
-                    } else {
-                        p.name.clone()
-                    };
-                    // Skip the invocant — its type is obvious (covers
-                    // plugin-marked invocants like a helper's `$c`).
-                    if p.is_invocant() {
-                        return base;
-                    }
-                    // A type that says nothing past the name is not shown.
-                    let ty = analysis.taken_type(&sig_info, i, Some(module_index));
-                    let says_more = |ty: &crate::model::file_analysis::Shown| !ty.container_alone().is_some_and(|c| p.name_states(c));
-                    if let Some(ty) = ty.and_then(|t| analysis.shown(t, Some(module_index))).filter(says_more) {
-                        format!("{}: {}", base, analysis.render_type(&ty))
-                    } else {
-                        base
-                    }
-                })
-                .collect();
+        .map(|sig| {
+            let passed = argument.map(|i| call_ctx.site.passed(&sig.params, i));
+            signature_shown(analysis, &sig, passed, module_index)
+        })
+        .collect();
+    shown_signatures(signatures).or_else(|| builtin_signature_help(call_ctx, argument))
+}
 
-            let params: Vec<ParameterInformation> = param_labels
-                .iter()
-                .map(|label| ParameterInformation {
-                    label: ParameterLabel::Simple(label.clone()),
-                    documentation: None,
-                })
-                .collect();
-
-            // `None` lights none: past the last parameter.
-            let passed = argument.map(|i| call_ctx.site.passed(&sig_info.params, i));
-            SignatureInformation {
-                label: format!("{}({})", sig_info.name, param_labels.join(", ")),
-                documentation: passed.as_ref().and_then(|p| one_too_many(&sig_info, p)).map(Documentation::String),
-                parameters: Some(params),
-                active_parameter: Some(passed.map_or(sig_info.params.len() as u32, |p| lit(&sig_info.params, &p))),
+/// `sig_info` as the popup shows it, with the parameter `passed` fills lit;
+/// `None` lights none.
+fn signature_shown(
+    analysis: &FileAnalysis,
+    sig_info: &SignatureInfo,
+    passed: Option<Passed<'_>>,
+    module_index: &dyn CrossFileLookup,
+) -> SignatureInformation {
+    // Build param labels with inferred types
+    let param_labels: Vec<String> = sig_info
+        .params
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let base = if let Some(ref default) = p.default {
+                format!("{} = {}", p.name, default)
+            } else {
+                p.name.clone()
+            };
+            // Skip the invocant — its type is obvious (covers
+            // plugin-marked invocants like a helper's `$c`).
+            if p.is_invocant() {
+                return base;
+            }
+            // A type that says nothing past the name is not shown.
+            let ty = analysis.taken_type(sig_info, i, Some(module_index));
+            let says_more = |ty: &crate::model::file_analysis::Shown| !ty.container_alone().is_some_and(|c| p.name_states(c));
+            if let Some(ty) = ty.and_then(|t| analysis.shown(t, Some(module_index))).filter(says_more) {
+                format!("{}: {}", base, analysis.render_type(&ty))
+            } else {
+                base
             }
         })
         .collect();
-    if !signatures.is_empty() {
-        let active_parameter = signatures[0].active_parameter;
-        return Some(SignatureHelp {
-            signatures,
-            active_signature: Some(0),
-            active_parameter,
-        });
-    }
 
-    builtin_signature_help(call_ctx, argument)
+    let params: Vec<ParameterInformation> = param_labels
+        .iter()
+        .map(|label| ParameterInformation {
+            label: ParameterLabel::Simple(label.clone()),
+            documentation: None,
+        })
+        .collect();
+
+    SignatureInformation {
+        label: format!("{}({})", sig_info.name, param_labels.join(", ")),
+        documentation: passed.as_ref().and_then(|p| one_too_many(sig_info, p)).map(Documentation::String),
+        parameters: Some(params),
+        // Past the last parameter is the LSP spelling of "none lit".
+        active_parameter: Some(passed.map_or(sig_info.params.len() as u32, |p| lit(&sig_info.params, &p))),
+    }
 }

@@ -947,13 +947,15 @@ impl FileAnalysis {
     pub fn taken_type(&self, sig: &SignatureInfo, i: usize, module_index: Option<&dyn CrossFileLookup>) -> Option<InferredType> {
         match &sig.param_types {
             Some(types) => types.get(i).cloned().flatten(),
-            None => {
-                let param = sig.params.get(i)?;
-                self.param_declared_type(param, module_index).or_else(|| {
-                    self.variable_type_whole(&param.name, crate::model::witnesses::ReadPoint::position(sig.body_end), module_index)
-                })
-            }
+            None => self.param_type_by(sig.params.get(i)?, sig.body_end, module_index),
         }
+    }
+
+    /// The type a parameter this file declares takes: what its declaration
+    /// states, else what its body makes of it by `end`.
+    pub fn param_type_by(&self, param: &ParamInfo, end: Point, module_index: Option<&dyn CrossFileLookup>) -> Option<InferredType> {
+        self.param_declared_type(param, module_index)
+            .or_else(|| self.variable_type_whole(&param.name, crate::model::witnesses::ReadPoint::position(end), module_index))
     }
 
     /// What `resolved` takes, less the receiver where the call supplies one
@@ -1368,7 +1370,7 @@ fn cross_file_resolved(sub_info: &SubInfo<'_>, idx: Option<&dyn CrossFileLookup>
     let params: Vec<ParamInfo> = sub_info.params().to_vec();
     let param_types: Vec<Option<InferredType>> = params
         .iter()
-        .map(|p| sub_info.param_inferred_type(&p.name, idx))
+        .map(|p| sub_info.param_type(p, idx))
         .collect();
     ResolvedSub::CrossFile {
         params,

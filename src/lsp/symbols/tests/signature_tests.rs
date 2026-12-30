@@ -15,7 +15,11 @@ my ($x, $c);
 /// The signature shown at `^` with the lit parameter in brackets, then what
 /// is said beside it.
 fn shown(line: &str) -> Option<(String, Option<String>)> {
-    let text = format!("{SUBS}{line}\nmy $after = 2;\n");
+    shown_in(&format!("{SUBS}{line}\nmy $after = 2;\n"), "perl")
+}
+
+/// [`shown`] for the `^` in a whole file of `language`.
+fn shown_in(text: &str, language: &str) -> Option<(String, Option<String>)> {
     let at = text.find('^').expect("a cursor");
     let text = text.replacen('^', "", 1);
     let before = &text[..at];
@@ -23,13 +27,18 @@ fn shown(line: &str) -> Option<(String, Option<String>)> {
         line: before.matches('\n').count() as u32,
         character: (at - before.rfind('\n').map_or(0, |i| i + 1)) as u32,
     };
-    let doc = crate::index::document::Document::new(text.clone(), None).unwrap();
+    let driver = crate::build::language_driver::LanguageRegistry::compiled().for_id(language).unwrap();
+    let doc = match language {
+        "perl" => crate::index::document::Document::new(text.clone(), None),
+        _ => crate::index::document::Document::new_routed(text.clone(), driver, None),
+    }
+    .unwrap();
     let help = signature_help_for_test(&doc.analysis, &doc.tree, &text, pos, &ModuleIndex::new_for_test())?;
     let sig = &help.signatures[help.active_signature.unwrap() as usize];
     let params = sig.parameters.as_ref().unwrap();
     let named = params.iter().enumerate().map(|(i, p)| {
         let ParameterLabel::Simple(label) = &p.label else { panic!("a plain label") };
-        let name = label.split(':').find(|s| !s.is_empty()).unwrap();
+        let name = label.split([':', ' ']).find(|s| !s.is_empty()).unwrap();
         if Some(i as u32) == sig.active_parameter { format!("[{name}]") } else { name.to_string() }
     });
     let said = sig.documentation.as_ref().map(|d| match d {
@@ -166,4 +175,153 @@ fn a_builtin_shows_the_form_with_room_for_the_argument() {
 #[test]
 fn a_block_is_the_first_argument_of_the_sub_it_is_handed_to() {
     assert_eq!(lit("shop_total { 1 } ^ 2;"), "shop_total($price, [$count])");
+}
+
+/// A callable written as an argument has a body of its own: what is
+/// written there is no argument of the call around it.
+#[test]
+fn a_callables_body_is_not_the_calls_arguments() {
+    assert_eq!(lit("shop_total(sub { my @a = ($x, ^); }, 2);"), "nothing");
+    assert_eq!(lit("shop_total(sub { greet(^) }, 2);"), "greet([$name])");
+}
+
+#[cfg(feature = "php")]
+mod php {
+    const CART: &str = "<?php
+class Cart {
+    public function __construct(int $price, string $name = '') {}
+    public function add(int $count, bool $gift = false): void {}
+    public static function open(string $code): Cart { return new Cart(1); }
+}
+function total(int $price, int $count, ...$rest) { return 1; }
+function run(callable $each, int $times) {}
+$cart = new Cart(1);
+";
+
+    fn lit(line: &str) -> String {
+        super::shown_in(&format!("{CART}{line}\n$after = 2;\n"), "php").map_or("nothing".to_string(), |(sig, _)| sig)
+    }
+
+    #[test]
+    fn the_parameter_an_argument_fills_by_place() {
+        assert_eq!(lit("total(^);"), "total([$price], $count, $rest)");
+        assert_eq!(lit("total(1, ^);"), "total($price, [$count], $rest)");
+        assert_eq!(lit("total(1^);"), "total([$price], $count, $rest)");
+        assert_eq!(lit("total(1 ^);"), "total([$price], $count, $rest)");
+        assert_eq!(lit("total('a^b', 2);"), "total([$price], $count, $rest)");
+        assert_eq!(lit("total(1, 2, 3, ^);"), "total($price, $count, [$rest])");
+        assert_eq!(lit("total(1, /* two */ ^);"), "total($price, [$count], $rest)");
+        assert_eq!(lit("$cart->add(1, ^);"), "add($count, [$gift])");
+        assert_eq!(lit("Cart::open(^);"), "open([$code])");
+        assert_eq!(lit("new Cart(1, ^);"), "Cart($price, [$name])");
+        assert_eq!(lit("total($cart->add(^), 2);"), "add([$count], $gift)");
+    }
+
+    #[test]
+    fn a_named_argument_lights_the_parameter_it_names() {
+        assert_eq!(lit("total(count: ^);"), "total($price, [$count], $rest)");
+        assert_eq!(lit("total(count: 2, price: 1^);"), "total([$price], $count, $rest)");
+        assert_eq!(lit("$cart->add(gi^ft: true);"), "add($count, [$gift])");
+    }
+
+    #[test]
+    fn an_unclosed_call_still_answers() {
+        assert_eq!(lit("total(1, ^"), "total($price, [$count], $rest)");
+        assert_eq!(lit("$cart->add(^"), "add([$count], $gift)");
+        assert_eq!(lit("$x = new Cart(1, ^"), "Cart($price, [$name])");
+    }
+
+    #[test]
+    fn outside_the_arguments_nothing_is_shown() {
+        assert_eq!(lit("total(1, 2)^;"), "nothing");
+        assert_eq!(lit("run(function () { $a = [1, ^]; }, 2);"), "nothing");
+    }
+
+    #[test]
+    fn one_argument_too_many_is_said() {
+        assert_eq!(
+            super::shown_in(&format!("{CART}Cart::open('a', ^);\n"), "php").unwrap(),
+            ("open($code)".into(), Some("This is argument 2, and `open` names only 1.".into())),
+        );
+    }
+
+    /// One signature for each class the receiver may be, each its own.
+    #[test]
+    fn a_receiver_of_two_classes_shows_both() {
+        let text = "<?php
+class A { function go(int $one) {} }
+class B { function go(int $one, int $two) {} }
+function f(A|B $x) { $x->go(1, ^); }
+";
+        let at = text.find('^').unwrap();
+        let text = text.replacen('^', "", 1);
+        let driver = crate::build::language_driver::LanguageRegistry::compiled().for_id("php").unwrap();
+        let doc = crate::index::document::Document::new_routed(text.clone(), driver, None).unwrap();
+        let column = (at - text[..at].rfind('\n').unwrap() - 1) as u32;
+        let pos = super::Position { line: 3, character: column };
+        let index = super::ModuleIndex::new_for_test();
+        let help = super::signature_help_for_test(&doc.analysis, &doc.tree, &text, pos, &index).unwrap();
+        let labels: Vec<&str> = help.signatures.iter().map(|s| s.label.as_str()).collect();
+        assert_eq!(labels.len(), 2, "{labels:?}");
+        assert!(labels[0].starts_with("go($one") && !labels[0].contains("$two"), "{labels:?}");
+        assert!(labels[1].contains("$two"), "{labels:?}");
+    }
+}
+
+#[cfg(feature = "python")]
+mod python {
+    const CART: &str = "class Cart:
+    def __init__(self, price, name=''):
+        self.price = price
+
+    def add(self, count, *, gift=False):
+        return count
+
+    @classmethod
+    def open(cls, code):
+        return cls(1)
+
+def total(price, count=1, *rest, **extra):
+    return price
+
+cart = Cart(1)
+";
+
+    fn lit(line: &str) -> String {
+        super::shown_in(&format!("{CART}{line}\nafter = 2\n"), "python").map_or("nothing".to_string(), |(sig, _)| sig)
+    }
+
+    #[test]
+    fn the_parameter_an_argument_fills_by_place() {
+        assert_eq!(lit("total(^)"), "total([price], count, rest, extra)");
+        assert_eq!(lit("total(1, ^)"), "total(price, [count], rest, extra)");
+        assert_eq!(lit("total(1, 2, 3, ^)"), "total(price, count, [rest], extra)");
+        assert_eq!(lit("total(1^)"), "total([price], count, rest, extra)");
+        assert_eq!(lit("total('a^b')"), "total([price], count, rest, extra)");
+        assert_eq!(lit("cart.add(^)"), "add([count], gift)");
+        assert_eq!(lit("Cart(1, ^)"), "Cart(price, [name])");
+        assert_eq!(lit("Cart.open(^)"), "open([code])");
+    }
+
+    #[test]
+    fn a_named_argument_lights_the_parameter_it_names() {
+        assert_eq!(lit("total(1, count=^)"), "total(price, [count], rest, extra)");
+        assert_eq!(lit("total(1, colour=^)"), "total(price, count, rest, [extra])");
+        assert_eq!(lit("cart.add(1, gift=Tr^ue)"), "add(count, [gift])");
+    }
+
+    #[test]
+    fn an_unclosed_call_still_answers() {
+        assert_eq!(lit("total(1, ^"), "total(price, [count], rest, extra)");
+        assert_eq!(lit("cart.add(^"), "add([count], gift)");
+    }
+
+    /// `gift` is named only, so a second place is one too many.
+    #[test]
+    fn one_argument_too_many_is_said() {
+        assert_eq!(
+            super::shown_in(&format!("{CART}cart.add(1, ^)\n"), "python").unwrap(),
+            ("add(count, gift)".into(), Some("This is argument 2, and `add` names only 1.".into())),
+        );
+    }
 }

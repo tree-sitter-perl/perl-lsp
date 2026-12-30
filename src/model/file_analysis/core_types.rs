@@ -2459,7 +2459,7 @@ pub fn parameter_filled(params: &[ParamInfo], passed: &Passed<'_>) -> Option<usi
 /// language's rule when the call has a receiver (a member call), `None`
 /// when it has none — a declared receiver is set aside either way, since
 /// whoever calls it supplies it.
-fn written_params(params: &[ParamInfo], receiver: Option<ReceiverParam>) -> impl Iterator<Item = (usize, &ParamInfo)> {
+pub(super) fn written_params(params: &[ParamInfo], receiver: Option<ReceiverParam>) -> impl Iterator<Item = (usize, &ParamInfo)> {
     let first_is_receiver =
         receiver == Some(ReceiverParam::First) && !params.iter().any(ParamInfo::is_invocant);
     params.iter().enumerate().filter(move |(j, p)| !p.is_invocant() && !(first_is_receiver && *j == 0))

@@ -211,6 +211,16 @@ pub fn syntax_doc_at(
     crate::build::syntax_docs::syntax_doc_at(docs, tree, source.as_bytes(), point)
 }
 
+/// The driver's own analysis of a buffer finished at the cursor. A keystroke
+/// never waits for a cold include gather; the document's own rebuild makes
+/// the same bargain (`spawn_debounced_rebuild`).
+pub(crate) fn finished_buffer<'a>(
+    driver: &'a dyn crate::build::language_driver::LanguageDriver,
+    path: Option<&'a std::path::Path>,
+) -> impl Fn(&str) -> FileAnalysis + 'a {
+    move |patched| crate::build::cpp_reparse::gathering_cached_only(|| driver.analyze_with_path(patched, path))
+}
+
 /// The one identity-question entry (`docs/adr/cursor-slots.md`). Which
 /// detector serves a language is the DRIVER's answer, not this function's:
 /// `DriverCaps::cursor_context` means "my slots come from the live document
@@ -245,10 +255,7 @@ pub fn detect_slot(
         return bare_identifier();
     };
     let mut parser = driver.make_parser();
-    // A keystroke never waits for a cold include gather; the document's own
-    // rebuild makes the same bargain (`spawn_debounced_rebuild`).
-    let completed =
-        |patched: &str| crate::build::cpp_reparse::gathering_cached_only(|| driver.analyze_with_path(patched, path));
+    let completed = finished_buffer(driver, path);
     // One sentinel reparse serves every arm that reads the finished buffer.
     let sp = crate::build::cursor_sentinel::sentinel_parse(&mut parser, &lang_pack, source, tree, cursor);
     if let Some(ctx) = sp.as_ref().and_then(|sp| {
