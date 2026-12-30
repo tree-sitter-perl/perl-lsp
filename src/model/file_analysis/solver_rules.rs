@@ -194,7 +194,7 @@ impl EngineRules for SolverRules {
     }
 
     fn text(&self, said: &str) -> Option<Opaque> {
-        whole(crate::model::witnesses::BagType::from(crate::model::witnesses::StatedType::text(said)).0)
+        whole(crate::model::witnesses::BagType::from(crate::model::witnesses::StatedType::text(said)).into_handed_on())
     }
 
     fn may_be_text(&self, v: &OpaqueValue, texts: &crate::solver::value::join::Texts) -> bool {
