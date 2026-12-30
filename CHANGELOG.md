@@ -15,8 +15,9 @@ call.
 - **The Linux download is several times faster.** It's the build that
   runs on any distro, and the one the VS Code extension installs on
   Linux. It now comes with jemalloc, so Bugzilla (785 Perl files) takes
-  55 seconds the first time and 17 after that. In 0.11.1 it took 196 and
-  97.
+  50 seconds the first time and 16 after that on four cloud cores. The
+  0.11.1 download took over three minutes, then over a minute and a half.
+  Building it yourself on Alpine now needs `make`. (#1399)
 - **No more endless checks.** Two shapes of ordinary code kept a check
   running forever, and both now finish in seconds: RT's whole `lib`, and
   xCAT's `esx.pm`. One of them was a method that starts with
