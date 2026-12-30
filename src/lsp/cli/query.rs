@@ -779,79 +779,19 @@ fn run_one(
             Ok(outline_json(&analysis, idx))
         }
         "workspace-symbol" => {
-            let q = req.query.clone().unwrap_or_default().to_lowercase();
-            let mut results = Vec::new();
-            // Same identity-tuple dedup as the LSP handler's
-            // `dedup_workspace_symbols`: twin accessor synthesis (getter +
-            // fluent-writer) mints two symbols at one span, and a path can be
-            // seen by both the resident sweep and the rows pass.
-            let mut seen: std::collections::HashSet<(String, String, String, usize, usize)> =
-                std::collections::HashSet::new();
-            // Each hit carries its callable identity `(package, name)` and
-            // whether it is bodiless, for `prefer_definitions`.
-            let mut push = |name: &str,
-                            kind: &file_analysis::SymKind,
-                            file: String,
-                            span: file_analysis::Span,
-                            package: Option<&str>,
-                            bodiless: bool| {
-                if name.to_lowercase().contains(&q) {
-                    let key = (
-                        name.to_string(), format!("{:?}", kind), file.clone(),
-                        span.start.row, span.start.column,
-                    );
-                    if !seen.insert(key) {
-                        return;
-                    }
-                    let callable = matches!(kind, file_analysis::SymKind::Sub | file_analysis::SymKind::Method)
-                        .then(|| (package.map(str::to_string), name.to_string()));
-                    let hit = serde_json::json!({
-                        "name": name, "kind": format!("{:?}", kind),
-                        "file": file,
-                        "line": span.start.row, "col": span.start.column,
-                    });
-                    results.push(((hit, callable), bodiless));
-                }
-            };
-            // Same resident + rows composition as the LSP handler: a
-            // symbols-present copy answers residently; evicted copies are
-            // rows-guaranteed and answer from the store.
-            let mut covered: std::collections::HashSet<std::path::PathBuf> =
-                std::collections::HashSet::new();
-            idx.for_each_registered_file(&mut |cached| {
-                let (path, analysis) = (cached.path.as_path(), &cached.analysis);
-                let file = path.display().to_string();
-                if !analysis.symbols_are_evicted() {
-                    covered.insert(path.to_path_buf());
-                }
-                for sym in analysis.listed_symbols().chain(&idx.shown_gated_symbols(cached, &q)) {
-                    if sym.hidden_in_outline() {
-                        continue;
-                    }
-                    let bodiless = sym.flags.contains(file_analysis::SymbolFlags::BODILESS);
-                    push(&sym.name, &sym.kind, file.clone(), sym.selection_span, sym.package.as_deref(), bodiless);
-                }
-            });
-            for hit in idx.sym_search(&q) {
-                let path = std::path::PathBuf::from(&hit.path);
-                if covered.contains(&path) {
-                    continue;
-                }
-                if hit.flags & file_analysis::SymRowSeed::FLAG_HIDDEN_IN_OUTLINE != 0 {
-                    continue;
-                }
-                let Some(kind) = file_analysis::sym_kind_from_code(hit.kind) else { continue };
-                let span = file_analysis::Span {
-                    start: tree_sitter::Point::new(hit.start_row, hit.start_col),
-                    end: tree_sitter::Point::new(hit.end_row, hit.end_col),
-                };
-                let bodiless = hit.flags & file_analysis::SymRowSeed::FLAG_BODILESS != 0;
-                push(&hit.name, &kind, hit.path.clone(), span, hit.container.as_deref(), bodiless);
-            }
-            file_analysis::prefer_definitions(&mut results, |(_, callable): &(serde_json::Value, Option<(Option<String>, String)>)| {
-                callable.as_ref().map(|(p, n)| (p.as_deref(), n.as_str()))
-            });
-            let results: Vec<serde_json::Value> = results.into_iter().map(|((hit, _), _)| hit).collect();
+            let query = req.query.as_deref().unwrap_or_default();
+            let found = crate::index::symbol_search::search(query, ws, idx, |_| true);
+            let results: Vec<serde_json::Value> = found
+                .symbols
+                .iter()
+                .map(|hit| {
+                    serde_json::json!({
+                        "name": hit.name, "kind": format!("{:?}", hit.kind),
+                        "file": key_display(&hit.file),
+                        "line": hit.span.start.row, "col": hit.span.start.column,
+                    })
+                })
+                .collect();
             Ok(serde_json::to_string_pretty(&results).unwrap())
         }
         "rename" => {

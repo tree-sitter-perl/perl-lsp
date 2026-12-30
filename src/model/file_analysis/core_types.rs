@@ -2971,9 +2971,9 @@ pub struct SymRowSeed {
     pub container: Option<String>,
     /// bit 0: linkage-visible (the `is_linkage_visible` scope-kind gate,
     /// baked at shred time so the registration feed never needs scopes).
-    /// bit 1: hidden-in-outline; bit 2: lexical sub — the two
-    /// `symbol_to_workspace_info` suppressions, baked so the rows-backed
-    /// workspace/symbol filters identically to the resident sweep.
+    /// bit 1: hidden-in-outline; bit 2: lexical sub — what
+    /// a symbol search leaves out, baked so its rows filter as a resident
+    /// copy does.
     /// bit 3: exported — the name is in this file's `@EXPORT` / `@EXPORT_OK`
     /// surface (`exports_name`), baked so the unused-exports query selects the
     /// export set straight from the rows, no blob rehydrate.

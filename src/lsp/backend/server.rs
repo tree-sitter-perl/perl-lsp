@@ -1433,90 +1433,12 @@ impl LanguageServer for Backend {
         &self,
         params: WorkspaceSymbolParams,
     ) -> Result<Option<Vec<SymbolInformation>>> {
-        let query = params.query.to_lowercase();
+        let query = params.query;
         self.await_index_ready(WaitPolicy::Partial).await?;
-        // The resident sweeps read whole stores and the rows pass reads
-        // SQLite — the whole verb runs behind the blocking hop.
+        // The search reads whole stores and SQLite, so it runs behind the
+        // blocking hop.
         self.run_query(Question::of_the_workspace("workspace/symbol"), WaitPolicy::Partial, move |cx| {
-            let mut results = Vec::new();
-            // Paths a symbols-present resident copy already answered — the
-            // rows pass skips these (open docs and un-evicted copies are
-            // fresher than their persisted rows; evicted copies are
-            // rows-guaranteed).
-            let mut covered: std::collections::HashSet<std::path::PathBuf> =
-                std::collections::HashSet::new();
-
-            // Open docs first — the fresher text — then every index copy
-            // they don't shadow.
-            let mut open_paths: std::collections::HashSet<std::path::PathBuf> =
-                std::collections::HashSet::new();
-            let mut visit = |uri: Url,
-                             canon: &crate::util::canonical_path::CanonicalPath,
-                             analysis: &crate::model::file_analysis::FileAnalysis,
-                             gated: &[crate::model::file_analysis::Symbol]| {
-                if !analysis.symbols_are_evicted() {
-                    if let Ok(p) = uri.to_file_path() {
-                        // Claim the canonical spelling too: rows are keyed
-                        // canonical, and an open doc reached through a
-                        // symlinked root must shadow its own persisted rows.
-                        covered.insert(canon.to_path_buf());
-                        covered.insert(p);
-                    }
-                }
-                for sym in analysis.listed_symbols().chain(gated) {
-                    if sym.name.to_lowercase().contains(&query) {
-                        if let Some(info) = symbols::symbol_to_workspace_info(sym, uri.clone()) {
-                            let bodiless = sym.flags.contains(crate::model::file_analysis::SymbolFlags::BODILESS);
-                            results.push((info, bodiless));
-                        }
-                    }
-                }
-                // Plugin namespaces — match on both id and kind so users
-                // can find "the minion tasks in this workspace" via either
-                // "minion" or "tasks".
-                for ns in &analysis.plugin.namespaces {
-                    let hay = format!("{} {}", ns.id.to_lowercase(), ns.kind.to_lowercase());
-                    if hay.contains(&query) {
-                        results.push((symbols::plugin_namespace_to_workspace_info(ns, uri.clone()), false));
-                    }
-                }
-            };
-            cx.open_docs().for_each_open(|url, doc| {
-                if url.to_file_path().is_ok() {
-                    open_paths.insert(doc.canonical_path.to_path_buf());
-                }
-                visit(url.clone(), &doc.canonical_path, &doc.analysis, &[]);
-            });
-            cx.index().for_each_registered_file(&mut |cached| {
-                if open_paths.contains(cached.path.as_path()) {
-                    return;
-                }
-                let uri = Url::from_file_path(&cached.path).unwrap_or_else(|_| {
-                    Url::parse(&format!("file://{}", cached.path.display())).unwrap()
-                });
-                // The stored copy holds no gated content, and neither do
-                // its rows; the gates that fire now add theirs.
-                visit(uri, &cached.path, &cached.analysis, &cx.index().shown_gated_symbols(cached, &query));
-            });
-
-            // Rows pass: symbol-evicted copies (the served language's
-            // workspace, plus @INC for Perl) answer from the relational store — the resident sweep
-            // above saw empty vecs for them. Same containment test, same
-            // kind/visibility filters as `symbol_to_workspace_info`.
-            for hit in cx.sym_rows(&query) {
-                let path = std::path::PathBuf::from(&hit.path);
-                if covered.contains(&path) {
-                    continue;
-                }
-                if let Some(info) = symbols::sym_row_to_workspace_info(&hit) {
-                    let bodiless = hit.flags & crate::model::file_analysis::SymRowSeed::FLAG_BODILESS != 0;
-                    results.push((info, bodiless));
-                }
-            }
-
-            crate::model::file_analysis::prefer_definitions(&mut results, symbols::workspace_callable);
-            let mut results: Vec<SymbolInformation> = results.into_iter().map(|(info, _)| info).collect();
-            symbols::dedup_workspace_symbols(&mut results);
+            let results = symbols::workspace_symbols(cx.search_symbols(&query, symbols::workspace_search_visible));
             (!results.is_empty()).then_some(results)
         })
         .await

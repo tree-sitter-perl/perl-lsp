@@ -14,4 +14,5 @@ pub mod stored_rows;
 pub mod pack_invalidator;
 pub mod resolve;
 pub mod sweep;
+pub mod symbol_search;
 pub mod sub_needs;

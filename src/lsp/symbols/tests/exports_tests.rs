@@ -1441,23 +1441,24 @@ sub run {
     );
 }
 
+/// The names the editor's symbol search offers for a project of one file.
+fn workspace_symbol_names(src: &str) -> Vec<String> {
+    let idx = ModuleIndex::new_for_test();
+    idx.register_workspace_module("/w/t.pm".into(), std::sync::Arc::new(parse_analysis(src)));
+    let found = crate::index::symbol_search::search("", &crate::index::open_docs::OpenDocs::new(), &idx, workspace_search_visible);
+    workspace_symbols(found).into_iter().map(|i| i.name).collect()
+}
+
 /// Anonymous subs are resolvable, not browsable: the synthesized
-/// `(anon)` symbol carries hide_in_outline, and the workspace-symbol
-/// converter honors it (an empty/broad query must not surface them).
+/// `(anon)` symbol carries hide_in_outline, and the workspace
+/// symbol search honors it (an empty/broad query must not surface them).
 #[test]
 fn test_anon_subs_hidden_from_workspace_symbols() {
     let src = "\
 my $cb = sub { return 42 };
 sub real_sub { 1 }
 ";
-    let analysis = parse_analysis(src);
-    let uri = tower_lsp::lsp_types::Url::parse("file:///t.pl").unwrap();
-    let names: Vec<String> = analysis
-        .symbols()
-        .iter()
-        .filter_map(|s| symbol_to_workspace_info(s, uri.clone()))
-        .map(|i| i.name)
-        .collect();
+    let names = workspace_symbol_names(src);
     assert!(
         names.iter().any(|n| n == "real_sub"),
         "real subs surface: {:?}",
@@ -1497,38 +1498,6 @@ sub real_method { 1 }
     );
 }
 
-#[test]
-fn test_dedup_workspace_symbols_collapses_twins() {
-    use tower_lsp::lsp_types::{Location, Position, Range, SymbolInformation, SymbolKind, Url};
-    #[allow(deprecated)]
-    let make = |name: &str, line: u32, col: u32| SymbolInformation {
-        name: name.to_string(),
-        kind: SymbolKind::METHOD,
-        tags: None,
-        deprecated: None,
-        location: Location {
-            uri: Url::parse("file:///t.pm").unwrap(),
-            range: Range {
-                start: Position { line, character: col },
-                end: Position { line, character: col + 4 },
-            },
-        },
-        container_name: None,
-    };
-    // Two byte-identical twins (accessor getter + fluent-writer at one span)
-    // plus a same-named symbol at a different line (a real distinct decl).
-    let mut results = vec![
-        make("connect_timeout", 10, 4),
-        make("connect_timeout", 10, 4),
-        make("connect_timeout", 42, 4),
-    ];
-    dedup_workspace_symbols(&mut results);
-    assert_eq!(results.len(), 2, "twins collapse, distinct span survives: {:?}",
-        results.iter().map(|s| (s.name.clone(), s.location.range.start.line)).collect::<Vec<_>>());
-    assert!(results.iter().any(|s| s.location.range.start.line == 10));
-    assert!(results.iter().any(|s| s.location.range.start.line == 42));
-}
-
 /// `my sub helper { … }` — document symbols keep it (real in-file
 /// structure); workspace-symbol search drops it (not addressable
 /// outside its block). Plain subs surface in both.
@@ -1539,13 +1508,7 @@ my sub helper_fn { 42 }
 sub public_fn { helper_fn() }
 ";
     let analysis = parse_analysis(src);
-    let uri = tower_lsp::lsp_types::Url::parse("file:///t.pl").unwrap();
-    let ws: Vec<String> = analysis
-        .symbols()
-        .iter()
-        .filter_map(|s| symbol_to_workspace_info(s, uri.clone()))
-        .map(|i| i.name)
-        .collect();
+    let ws = workspace_symbol_names(src);
     assert!(ws.iter().any(|n| n == "public_fn"), "{:?}", ws);
     assert!(!ws.iter().any(|n| n == "helper_fn"), "lexical stays out of workspace: {:?}", ws);
     let outline = analysis.document_symbols();
