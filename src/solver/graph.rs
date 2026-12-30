@@ -285,6 +285,9 @@ pub trait EngineRules: Sync {
     fn is_placeholder(&self, v: &super::ty::OpaqueValue) -> bool;
     /// What the value says, where it is a text (`Value::Text`).
     fn text_of(&self, v: &super::ty::OpaqueValue) -> Option<String>;
+    /// The string that says `said`, held whole; `None` where it is held as
+    /// any string (`StatedType::text`).
+    fn text(&self, said: &str) -> Option<super::ty::Opaque>;
     /// Whether the value may be a text `texts` lets through
     /// (`Value::may_be_text`).
     fn may_be_text(&self, v: &super::ty::OpaqueValue, texts: &super::value::join::Texts) -> bool;
@@ -573,7 +576,7 @@ impl Step {
     pub(super) fn reads_part(&self) -> bool {
         match self {
             Step::UnderKey(_) | Step::P(PStep::HashKey(_) | PStep::ArrayIndex(_) | PStep::Element | PStep::ListElement { .. } | PStep::Slot(_)) => true,
-            Step::W(_) | Step::Refs | Step::Single | Step::P(PStep::Deref(_) | PStep::Values | PStep::Tail(_) | PStep::Defined | PStep::Unblessed | PStep::Stored | PStep::Present | PStep::Admits(_) | PStep::Refuses(_) | PStep::Referring | PStep::Scalar(_) | PStep::Reference(_) | PStep::Constructed | PStep::Invocant | PStep::RefTag(_) | PStep::List(_) | PStep::Lookup(_) | PStep::Entries(..) | PStep::Every(_) | PStep::Named | PStep::Kept | PStep::Untold(_) | PStep::Unsure(_) | PStep::Other(_)) => false,
+            Step::W(_) | Step::Refs | Step::Single | Step::P(PStep::Deref(_) | PStep::Values | PStep::Tail(_) | PStep::Defined | PStep::Unblessed | PStep::Stored | PStep::Present | PStep::Admits(_) | PStep::Refuses(_) | PStep::Referring | PStep::Scalar(_) | PStep::Reference(_) | PStep::Constructed | PStep::Invocant | PStep::RefTag(_) | PStep::List(_) | PStep::Lookup(_) | PStep::Entries(..) | PStep::Every(_) | PStep::Named | PStep::Compared(_) | PStep::Kept | PStep::Untold(_) | PStep::Unsure(_) | PStep::Other(_)) => false,
         }
     }
 
@@ -768,6 +771,9 @@ pub enum PStep {
     /// `ProjectionStep::Named`: the base, or where it is a string the
     /// container it names, which nothing types.
     Named,
+    /// `ProjectionStep::Compared`: the base where a test of its text let
+    /// these through ([`Core::compared`]).
+    Compared(super::value::join::Texts),
     /// What an object holds, as a read of a part of it meets it: any method
     /// of the class may have added to it, so a hash has keys it does not name
     /// and a list may go on.
@@ -789,7 +795,7 @@ impl PStep {
     /// (`keeps_container`).
     pub(super) fn keeps_its_base(&self) -> bool {
         match self {
-            PStep::Defined | PStep::Unblessed | PStep::Stored | PStep::Present | PStep::Admits(_) | PStep::Refuses(_) | PStep::Referring | PStep::Scalar(_) | PStep::Named => true,
+            PStep::Defined | PStep::Unblessed | PStep::Stored | PStep::Present | PStep::Admits(_) | PStep::Refuses(_) | PStep::Referring | PStep::Scalar(_) | PStep::Compared(_) | PStep::Named => true,
             PStep::HashKey(_) | PStep::ArrayIndex(_) | PStep::Element | PStep::ListElement { .. } | PStep::Values | PStep::Deref(_) | PStep::Slot(_) | PStep::Tail(_) => false,
             PStep::Reference(_) | PStep::Constructed | PStep::Invocant | PStep::RefTag(_) | PStep::List(_) | PStep::Lookup(_) | PStep::Entries(..) | PStep::Every(_) | PStep::Kept | PStep::Untold(_) | PStep::Unsure(_) | PStep::Other(_) => false,
         }
@@ -891,6 +897,10 @@ pub enum Hop {
     Remove,
     /// `replaces: true` (an assignment, undef): last on the path
     Replaces,
+    /// The place is an array or hash itself (`@a`, `%h`), so what a write
+    /// makes where nothing stands is its values, not a reference to them:
+    /// last on the path.
+    ByValue,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -3812,9 +3822,13 @@ impl Core {
             return bv;
         }
         let d = site.pi.len();
-        let (hops, replaces) = hops_of(path);
+        let WritePath { hops, mut how } = hops_of(path);
+        // Below the place, what a write makes is held by reference.
+        if d > 0 {
+            how.form = 0;
+        }
         let vt = (v != self.novalue).then_some(v);
-        self.write_val(vals, &bv, &hops[d..], vt, replaces, site)
+        self.write_val(vals, &bv, &hops[d..], vt, how, site)
     }
 
     /// The old content at `pi` below `b`, read structurally (no absent or
@@ -4852,6 +4866,10 @@ impl Core {
             u.arms = self.joined(u.arms.into_iter().chain([Arm::Atom(made.as_ref().into())]));
             return (self.norm(u), vec![]);
         }
+        if let PStep::Compared(texts) = ps {
+            let c = self.compared(v, texts);
+            return (self.norm(c), vec![]);
+        }
         if let PStep::Constructed = ps {
             let c = self.constructed(v);
             return (self.norm(c), vec![]);
@@ -5109,7 +5127,7 @@ impl Core {
             PStep::RefTag(tag) => self.names_invocant_of(&Arm::Atom(tag.text.as_str().into()), own),
             PStep::Untold(part) => self.step_names_invocant_of(part, own),
             PStep::HashKey(_) | PStep::ArrayIndex(_) | PStep::Element | PStep::ListElement { .. } | PStep::Values | PStep::Deref(_) | PStep::Defined | PStep::Unblessed | PStep::Stored | PStep::Present | PStep::Slot(_) | PStep::Tail(_) => false,
-            PStep::Admits(_) | PStep::Refuses(_) | PStep::Referring | PStep::Scalar(_) | PStep::Reference(_) | PStep::Constructed | PStep::Invocant | PStep::List(_) | PStep::Lookup(_) | PStep::Entries(..) | PStep::Every(_) | PStep::Named | PStep::Kept | PStep::Other(_) => false,
+            PStep::Admits(_) | PStep::Refuses(_) | PStep::Referring | PStep::Scalar(_) | PStep::Reference(_) | PStep::Constructed | PStep::Invocant | PStep::List(_) | PStep::Lookup(_) | PStep::Entries(..) | PStep::Every(_) | PStep::Named | PStep::Compared(_) | PStep::Kept | PStep::Other(_) => false,
         }
     }
 
@@ -5295,6 +5313,39 @@ impl Core {
             out = self.widened(out);
         }
         out
+    }
+
+    /// `ProjectionStep::Compared`: each arm that may be a text `texts` lets
+    /// through, by itself, so an arm still to come adds what it alone would
+    /// (Lean: `yes_join`, `no_join`). Where the test names its texts, a string
+    /// is those of them it may be, and so is the part nothing types. An object
+    /// may overload `eq`, so it stands, as does a number. A value past its cap
+    /// stays the top: a smaller one kept its objects (Lean: `top_must_stay`).
+    fn compared(&mut self, v: &Val, texts: &super::value::join::Texts) -> Val {
+        use super::value::join::Texts;
+        if v.top {
+            return v.clone();
+        }
+        let may_be = |a: &Arm, texts: &Texts| match a {
+            Arm::Atom(x) => self.opaque.get(&**x).and_then(Option::as_ref).is_none_or(|v| self.cfg.engine.may_be_text(v, texts)),
+            _ => true,
+        };
+        let string = |a: &Arm| texts.named().is_some() && self.is_string_arm(a);
+        let mut arms: Vec<Arm> = v.arms.iter().filter(|a| !string(a) && may_be(a, texts)).cloned().collect();
+        let equal = |said: &&String| v.open || v.arms.iter().any(|a| string(a) && may_be(a, &Texts::compared(said.as_str(), true)));
+        let said: Vec<&String> = texts.named().unwrap_or_default().iter().filter(equal).collect();
+        for said in said {
+            let text = self.cfg.engine.text(said);
+            if let Some(text) = &text {
+                self.keep_opaque(text);
+            }
+            arms.push(Arm::Atom(text.map_or("String".into(), |t| t.text.as_str().into())));
+        }
+        // `undef` compares as `''`.
+        let named = texts.named().is_some();
+        let undef = v.abs.undef() || v.open && named;
+        let empty = texts.admits("");
+        Val { arms: self.joined(arms), abs: Abs::from_flags(v.abs.absent() && empty, undef && empty), open: v.open && !named, ..v.clone() }
     }
 
     /// `ProjectionStep::RefTag`: the string `ref` makes of the value, one
@@ -6002,7 +6053,7 @@ impl Core {
         let unk = Slot { n: self.unknown };
         if let (Hop::Merge, Some(x)) = (first, vt) {
             let empty = Val { arms: Arms::one(Self::hash_arm(0, vec![], None)), ..Val::default() };
-            return Some(self.write_merged(vals, &empty, x));
+            return Some(self.write_merged(vals, &empty, x, 0));
         }
         match first {
             Hop::Hash(k) => {
@@ -6081,10 +6132,10 @@ impl Core {
         Some(Val { arms: self.joined(arms), ..v.clone() })
     }
 
-    fn write_val(&mut self, vals: &[Val], v: &Val, hops: &[Hop], vt: Option<N>, replaces: bool, site: &Site) -> Val {
+    fn write_val(&mut self, vals: &[Val], v: &Val, hops: &[Hop], vt: Option<N>, how: How, site: &Site) -> Val {
         if let ([Hop::Unknown], None) = (hops, vt) {
             if let Some(v) = self.lazy_past(v, LazyUse::Escape) {
-                return self.write_one(vals, &v, hops, vt, replaces, site);
+                return self.write_one(vals, &v, hops, vt, how, site);
             }
         }
         // A closed value is typed here, as the use may die on all of it. An
@@ -6114,15 +6165,15 @@ impl Core {
             return self.admitted(v, *n);
         }
         if let (Some(x), [h @ (Hop::Append | Hop::Prepend | Hop::Insert(_))]) = (vt, hops) {
-            return self.write_spliced(vals, v, h, x, replaces, site);
+            return self.write_spliced(vals, v, h, x, how, site);
         }
         if let [Hop::Merge] = hops {
-            return self.write_merged(vals, v, vt.unwrap_or(self.unknown));
+            return self.write_merged(vals, v, vt.unwrap_or(self.unknown), how.form);
         }
         if let [Hop::Extend] = hops {
             return self.write_extended(vals, v, vt.unwrap_or(self.unknown));
         }
-        self.write_one(vals, v, hops, vt, replaces, site)
+        self.write_one(vals, v, hops, vt, how, site)
     }
 
     /// The text of the string `n` is, where it is one string that says it.
@@ -6142,7 +6193,7 @@ impl Core {
     /// its positions where a list is a map, nothing for undef), any keys for
     /// one that says nothing of them. A value that is nothing merges
     /// nothing: the write is nothing.
-    fn write_merged(&mut self, vals: &[Val], v: &Val, x: N) -> Val {
+    fn write_merged(&mut self, vals: &[Val], v: &Val, x: N, form: u8) -> Val {
         type Keyed = (Keys, Option<(Slot, Slot)>);
         let xv = self.cur(vals, x);
         if xv.is_bottom() {
@@ -6203,7 +6254,7 @@ impl Core {
         }
         // what may not be a map yet becomes one
         if v.open || v.abs != Abs::Proven {
-            bases.push((0, Keys::default(), v.open.then_some((any, any))));
+            bases.push((form, Keys::default(), v.open.then_some((any, any))));
             out.abs = Abs::Proven;
         }
         for (form, keys, rest) in &bases {
@@ -6259,7 +6310,7 @@ impl Core {
     /// the value's arms: the one-value arms are one slot (`Step::Single`, a
     /// site), each list is its slots. A value that is nothing adds nothing: the write is
     /// nothing (strict, as a read of nothing).
-    fn write_spliced(&mut self, vals: &[Val], v: &Val, h: &Hop, x: N, replaces: bool, site: &Site) -> Val {
+    fn write_spliced(&mut self, vals: &[Val], v: &Val, h: &Hop, x: N, how: How, site: &Site) -> Val {
         let xv = self.cur(vals, x);
         // A list of values given itself (`(1, f())` in `f`) is that list
         // over and over, needing no base case like every value that holds
@@ -6297,7 +6348,7 @@ impl Core {
                 true => x,
                 false => self.read(x, &[Step::Single]),
             };
-            return self.write_one(vals, v, &[h.clone()], Some(one), replaces, site);
+            return self.write_one(vals, v, &[h.clone()], Some(one), how, site);
         }
         let bare = Val { open: v.open, abs: v.abs, arms: Arms::default(), never: v.never, top: false };
         // an open value counts as one value beside its lists, as an entry
@@ -6312,14 +6363,14 @@ impl Core {
         }
         if ones {
             let one = self.read(x, &[Step::Single]);
-            ways.push(self.write_one(vals, v, &[h.clone()], Some(one), replaces, site));
+            ways.push(self.write_one(vals, v, &[h.clone()], Some(one), how, site));
         }
         for list in lists {
             let (mut arms, mut abs) = (self.spliced(v, h, &list), v.abs);
             // what may not be a list yet becomes the list of these values
             if v.open || v.abs != Abs::Proven {
                 let (ls, lr) = &list;
-                let empty = Arm::seq(0, vec![], 0);
+                let empty = Arm::seq(how.form, vec![], 0);
                 arms.extend(self.splice_arm(&empty, h, ls, *lr));
                 abs = Abs::Proven;
             }
@@ -6437,25 +6488,41 @@ impl Core {
         }
     }
 
-    fn write_one(&mut self, vals: &[Val], v: &Val, hops: &[Hop], vt: Option<N>, replaces: bool, site: &Site) -> Val {
+    fn write_one(&mut self, vals: &[Val], v: &Val, hops: &[Hop], vt: Option<N>, how: How, site: &Site) -> Val {
         let mut out = Val { open: v.open, abs: v.abs, arms: Arms::default(), never: v.never, top: false };
         let mut arms = Vec::new();
         // a write meets the arms a read does
         for a in &self.read_arms(v) {
-            arms.extend(self.write_arm(vals, a, hops, vt, replaces, site));
+            arms.extend(self.write_arm(vals, a, hops, vt, how.replaces, site));
         }
         // what may not be a container yet (anything, undef, absent) becomes
         // one: a write autovivifies, so the written shape is there too and
         // the value is no longer undef
         if v.open || v.abs != Abs::Proven {
             if let Some(nv) = self.vivify_val(vals, site.e, hops, vt, v.open) {
-                arms.extend(nv.arms);
+                match how.form {
+                    0 => arms.extend(nv.arms),
+                    form => arms.extend(nv.arms.iter().map(|a| self.held_as(form, a))),
+                }
                 out.open |= nv.open;
                 out.abs = Abs::Proven;
             }
         }
         out.arms = self.joined(arms);
         out
+    }
+
+    /// The container `a` a write made, held as `form` says.
+    fn held_as(&self, form: u8, a: &Arm) -> Arm {
+        let any = Slot { n: self.unknown };
+        match a {
+            Arm::Hash { keys, rest, .. } => Arm::Hash { form, keys: keys.clone(), rest: *rest },
+            Arm::Seq { slots, rest, .. } => Arm::seq(form, slots.clone(), *rest),
+            // a container nothing is known of, by reference
+            a if is_map(a) => Self::hash_arm(form, vec![], Some((any, any))),
+            a if is_list(a) => Arm::seq(form, vec![any], 1),
+            a => a.clone(),
+        }
     }
 
     /// A list as the map it is where a list is a map
@@ -6762,7 +6829,7 @@ impl Core {
                     // anything else (a clear with hops below, a hop the lab does
                     // not lay) may change every key
                     // `write_val` lays an `Admits` before it reaches an arm
-                    Hop::Clear | Hop::Replaces | Hop::Merge | Hop::Other(_) | Hop::Admits(_) | Hop::AnyEntry => {
+                    Hop::Clear | Hop::Replaces | Hop::ByValue | Hop::Merge | Hop::Other(_) | Hop::Admits(_) | Hop::AnyEntry => {
                         let h = self.hope;
                         keys = slots_of(&keys, &mut |_, s| Slot { n: self.join(&[s.n, unk, h]) });
                         krest = self.open_rest(krest);
@@ -6835,7 +6902,7 @@ impl Core {
                         // arm goes on as it was, as a hash arm under a list write
                         Hop::Hash(_) | Hop::AnyKey | Hop::Remove | Hop::Merge | Hop::Default(_) => return vec![a.clone()],
                         // anything else with hops below may change any position
-                        Hop::Unknown | Hop::Other(_) | Hop::Admits(_) | Hop::Shift | Hop::Pop | Hop::Insert(_) | Hop::Clear | Hop::Replaces | Hop::Extend | Hop::Reorder | Hop::AnyEntry => {
+                        Hop::Unknown | Hop::Other(_) | Hop::Admits(_) | Hop::Shift | Hop::Pop | Hop::Insert(_) | Hop::Clear | Hop::Replaces | Hop::ByValue | Hop::Extend | Hop::Reorder | Hop::AnyEntry => {
                             return vec![self.join_unknown_positions(slots, r, unk, true, form)];
                         }
                     };
@@ -7009,7 +7076,7 @@ impl Core {
                     Hop::AnyIndex => vec![self.join_unknown_positions(slots, r, v, true, form)],
                     // a write nothing names may change any position, or
                     // land past the end (as on a hash: every key may change)
-                    Hop::Unknown | Hop::Other(_) | Hop::Admits(_) | Hop::Replaces | Hop::Extend | Hop::AnyEntry => vec![self.join_unknown_positions(slots, r, unk, true, form)],
+                    Hop::Unknown | Hop::Other(_) | Hop::Admits(_) | Hop::Replaces | Hop::ByValue | Hop::Extend | Hop::AnyEntry => vec![self.join_unknown_positions(slots, r, unk, true, form)],
                     // a key write on a list dies: the arm goes on as it was
                     Hop::Hash(_) | Hop::AnyKey | Hop::Remove | Hop::Merge | Hop::Default(_) => vec![a.clone()],
                 }
@@ -7942,21 +8009,37 @@ fn one_at(paths: Vec<Vec<Step>>, at: usize) -> Vec<Vec<Step>> {
 
 /// How many hops `hops_of` gives for the path.
 fn hop_count(path: &[Step]) -> usize {
-    path.iter().filter(|s| !matches!(s, Step::W(Hop::Replaces))).count()
+    path.iter().filter(|s| !matches!(s, Step::W(Hop::Replaces | Hop::ByValue))).count()
 }
 
-/// The hops of a write path and its `replaces` flag.
-pub fn hops_of(path: &[Step]) -> (Vec<Hop>, bool) {
+/// How a write lands, whatever hops it goes through.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct How {
+    /// It leaves the place holding the value it stores (`Hop::Replaces`).
+    pub replaces: bool,
+    /// The form of a container it makes where nothing stands: 0 a reference,
+    /// 1 the values themselves (`Hop::ByValue`).
+    pub form: u8,
+}
+
+/// A write path taken apart: its hops, and how the write lands.
+pub struct WritePath {
+    pub hops: Vec<Hop>,
+    pub how: How,
+}
+
+pub fn hops_of(path: &[Step]) -> WritePath {
     let mut hops = vec![];
-    let mut replaces = false;
+    let mut how = How::default();
     for s in path {
         match s {
-            Step::W(Hop::Replaces) => replaces = true,
+            Step::W(Hop::Replaces) => how.replaces = true,
+            Step::W(Hop::ByValue) => how.form = 1,
             Step::W(h) => hops.push(h.clone()),
             _ => hops.push(Hop::Other(format!("{s:?}"))),
         }
     }
-    (hops, replaces)
+    WritePath { hops, how }
 }
 
 // ---------- meaning order (check tool) ----------
@@ -8061,7 +8144,7 @@ mod sites_tests {
     fn the_counts_follow_what_hops_of_gives() {
         for (p, hops) in [(path(0, false), 0), (path(1, true), 1), (path(4, false), 4)] {
             assert_eq!(hop_count(&p), hops);
-            assert_eq!(hops_of(&p).0.len(), hops);
+            assert_eq!(hops_of(&p).hops.len(), hops);
         }
     }
 }

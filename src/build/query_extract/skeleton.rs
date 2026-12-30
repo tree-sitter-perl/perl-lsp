@@ -2240,6 +2240,7 @@ impl SkeletonAnalysis {
             &fa.scopes,
             &key_writes,
             &bindings,
+            |_| crate::model::file_analysis::ListForm::Ref,
             false,
         );
         let parts: Vec<crate::model::file_analysis::PartWrite> = key_writes

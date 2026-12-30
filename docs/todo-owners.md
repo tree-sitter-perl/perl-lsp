@@ -34,14 +34,14 @@ diff <(git grep -hoE 'TODO\([a-z][a-z0-9-]+\)' -- src queries frameworks docs/ad
 
 ### Solver follow-ups
 
-`begin-order`, `cap-forgets-classes`, `chain-depth-cap`, `cut-answer-order`,
+`begin-order`, `blessed-in-its-own-system`, `cap-forgets-classes`, `chain-depth-cap`, `cut-answer-order`,
 `cycle-charge`, `cycle-close-binders`, `dispatched-arg-writes`,
 `escape-own-read`, `held-list-splice`, `list-any-positions`,
 `list-context-builtins`, `list-of-top`, `magic-increment`, `memo-spelling`,
 `no-arity-case-terms`, `one-rest-per-map`, `open-into-binder`,
 `open-stored-rest`, `recursion-normal-form`,
 `reference-gate`, `returned-argument`, `scalar-entry-one-value`,
-`shared-print`, `slurpy-parameter`, `tests-keep-nothing`, `write-spelling`
+`shared-print`, `slurpy-parameter`, `tests-keep-nothing`, `waited-callee`, `write-spelling`
 
 ### C/C++ macros
 

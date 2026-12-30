@@ -322,8 +322,8 @@ impl Says<'_> {
         self.ty(base);
         std::mem::discriminant(op).hash(&mut self.h);
         match op {
-            StoredOp::Extend { hops, value, replaces } => {
-                self.plain(&(hops, replaces));
+            StoredOp::Extend { hops, value, how } => {
+                self.plain(&(hops, how));
                 self.opt(value);
             }
             StoredOp::Relay { writes } => writes.iter().for_each(|(hops, v)| {
@@ -362,6 +362,17 @@ impl Says<'_> {
             StoredOp::Blessed(made) => {
                 self.plain(&(&made.home, made.space));
                 self.ty(&made.inside);
+                self.opt(&made.taken.as_ref().map(|t| t.held.clone()));
+                for (name, said) in made.taken.iter().flat_map(|t| &t.said) {
+                    self.plain(name);
+                    match said {
+                        engine::SaidOfSlot::Replaced => self.plain(&None::<bool>),
+                        engine::SaidOfSlot::Stands { also, settable } => {
+                            self.plain(&Some(settable));
+                            self.opt(also);
+                        }
+                    }
+                }
             }
         }
     }

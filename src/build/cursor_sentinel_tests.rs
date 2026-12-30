@@ -227,8 +227,11 @@ fn an_unclosed_bracket_before_the_cursor_is_closed_once_in_php() {
         ("connect(host: pick(|\n$x = 2;", ")"),
         ("connect([1, 2], |", ")"),
         ("$z = [connect(|", ")"),
-        ("connect([1, |", "]"),
-        ("connect(host: (|", ")"),
+        // Closed alone, the bracket is all that parses of what holds it, so
+        // the statement is ended with it.
+        ("connect([1, |", "];"),
+        ("$c = new Cart(1, |\n$x = 2;", ");"),
+        ("connect(host: (|", ");"),
         ("connect(ho|, retry: true);", ""),
         ("connect(pick(|, retry: true);", ""),
         ("if (connect(|\n) {\n}", ""),
