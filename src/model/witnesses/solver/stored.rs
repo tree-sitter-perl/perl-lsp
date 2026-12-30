@@ -11,6 +11,7 @@
 //! read. Each refusal says which (`Unstorable`), so the reader decodes that
 //! key and the count says what a richer form would buy.
 
+use crate::model::witnesses::Lands;
 use super::engine::{self, AskCall, Aux, AuxOp, Question};
 use crate::model::file_analysis::{InferredType, WriteKey};
 use crate::model::file_analysis::ObjectOf;
@@ -37,7 +38,7 @@ pub struct StoredEq {
 /// its callee, places and demand, never the bag or site it was met at.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum StoredOp {
-    Extend { hops: Vec<WriteKey>, value: Option<InferredType>, replaces: bool },
+    Extend { hops: Vec<WriteKey>, value: Option<InferredType>, how: Lands },
     /// A slot's writes laid over its base until they add nothing.
     Relay { writes: Vec<(Vec<WriteKey>, Option<InferredType>)> },
     /// `AuxOp::Opened`.
@@ -274,8 +275,8 @@ pub(super) fn equation(k: u32, to_local: &dyn Fn(&InferredType) -> Result<Inferr
         Ok(StoredArgs { values, ..args_of(a) })
     };
     let op = match op {
-        AuxOp::Extend { hops, value, replaces } => {
-            StoredOp::Extend { hops, value: value.as_ref().map(to_local).transpose()?, replaces }
+        AuxOp::Extend { hops, value, how } => {
+            StoredOp::Extend { hops, value: value.as_ref().map(to_local).transpose()?, how }
         }
         AuxOp::Relay { writes } => StoredOp::Relay {
             writes: writes
@@ -371,8 +372,8 @@ pub fn load(s: &StoredSystem) -> Option<InferredType> {
                 engine::defer_frame(*name, read(&eq.base));
                 continue;
             }
-            StoredOp::Extend { hops, value, replaces } => {
-                AuxOp::Extend { hops: hops.clone(), value: value.as_ref().map(read), replaces: *replaces }
+            StoredOp::Extend { hops, value, how } => {
+                AuxOp::Extend { hops: hops.clone(), value: value.as_ref().map(read), how: *how }
             }
             StoredOp::Relay { writes } => AuxOp::Relay { writes: writes.iter().map(|(hops, v)| (hops.clone(), v.as_ref().map(read))).collect() },
             StoredOp::Opened { by } => AuxOp::Opened { by: by.clone() },

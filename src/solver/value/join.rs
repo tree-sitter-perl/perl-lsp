@@ -1771,9 +1771,11 @@ impl<K: Kinds> Value<K> {
 
     /// Whether a read of a part goes by which part it names: of a container
     /// that says what it holds, an object, or a value still being solved. Of
-    /// a bare reference, a string or an untyped value every part reads alike.
+    /// a bare reference, a string or an untyped value every part reads alike,
+    /// and so it does of a hash that names no key and may hold any.
     pub fn is_read_by_key(&self) -> bool {
         match self {
+            Value::HashWithKeys { keys, rest: Some(rest), .. } if keys.is_empty() => *rest.key.open() != Value::Unknown,
             Value::HashRef | Value::ArrayRef | Value::Unknown | Value::Undef | Value::Never | Value::String | Value::Text(_) | Value::Numeric => false,
             Value::Optional(t) | Value::Hopefully(t) | Value::Open(t) => t.is_read_by_key(),
             Value::Union(arms) => arms.iter().any(|a| a.is_read_by_key()),

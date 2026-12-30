@@ -139,7 +139,7 @@ fn an_escape_leaves_the_right_side_it_opens_untyped() {
     let asked = |hops: &[WriteKey]| {
         spelling_opens();
         let (mut t, mut asked) = (holding(lazy(1)), 0);
-        super::mutation_extension::extend_in_place_typing(&mut t, hops, None, false, &Unordered, Some(&mut |_| {
+        super::mutation_extension::extend_in_place_typing(&mut t, hops, None, crate::model::witnesses::Lands::by_reference(false), &Unordered, Some(&mut |_| {
             asked += 1;
             holding(InferredType::Numeric)
         }));

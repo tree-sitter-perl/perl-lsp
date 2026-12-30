@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use tree_sitter::Point;
 
 use super::reducers::{Part, ReadPoint};
-use super::types::{JoinRole, UseNeeds, Witness, WitnessAttachment, WitnessPayload};
+use super::types::{JoinRole, KeyExtension, Lands, UseNeeds, Witness, WitnessAttachment, WitnessPayload};
 use super::{reaches, SpanOrder, WitnessBag};
 use crate::model::file_analysis::{Span, WriteKey};
 
@@ -877,6 +877,7 @@ impl WitnessBag {
             }
         };
         let WitnessPayload::Extend(x) = &ws[i].payload else { return None };
+        let form = x.how.form;
         let at = if weak { read.at } else { site(i) };
         let mut hops = x.hops[..=depth.min(x.hops.len() - 1)].to_vec();
         // One that goes further down the part says no more of this level
@@ -892,7 +893,7 @@ impl WitnessBag {
         // A use that makes the container writes no key of it.
         let replaces = !matches!(hops.last(), Some(WriteKey::Admits(_)));
         let witness = Witness {
-            payload: WitnessPayload::Extend(super::types::KeyExtension { hops, value: None, replaces, weak, written_by: None }),
+            payload: WitnessPayload::Extend(KeyExtension { hops, value: None, how: Lands { replaces, form }, weak, written_by: None }),
             span: Span { start: at, end: at },
             ..ws[i].clone()
         };
@@ -923,10 +924,11 @@ impl WitnessBag {
             }
         };
         let i = through[k];
+        let WitnessPayload::Extend(KeyExtension { how: Lands { form, .. }, .. }) = ws[i].payload else { return None };
         let sure = site(i) <= read.at && landed.settled[node].last_from(k + 1, Until::At(read.at)) == Some(k);
         let at = if sure { site(i) } else { read.at };
         let witness = Witness {
-            payload: WitnessPayload::Extend(super::types::KeyExtension { hops: keys[..keys.len() - 1].to_vec(), value: None, replaces: true, weak: !sure, written_by: None }),
+            payload: WitnessPayload::Extend(KeyExtension { hops: keys[..keys.len() - 1].to_vec(), value: None, how: Lands { replaces: true, form }, weak: !sure, written_by: None }),
             span: Span { start: at, end: at },
             ..ws[i].clone()
         };

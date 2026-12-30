@@ -11,6 +11,7 @@ use super::*;
 use crate::solver::shared::NodeMark;
 use crate::model::file_analysis::{Held, KeyRest, KeyWrite, ListForm, Seq, WriteKey};
 
+
 /// Push one `Extend` delta per `KeyWrite`, on the writes beside the place
 /// it goes through (`PlaceWrites`): the hops it goes through and the value
 /// it writes. A write made in a scope nested inside its binding's holds only
@@ -25,13 +26,15 @@ use crate::model::file_analysis::{Held, KeyRest, KeyWrite, ListForm, Seq, WriteK
 /// method shares; the read of `Member{class, s, Holds}` takes it when the
 /// place turns out to be a `class`.
 ///
-/// `bindings[i]` is `key_writes[i]`'s variable binding and its home scope.
+/// `bindings[i]` is `key_writes[i]`'s variable binding and its home scope;
+/// `form` says how a variable of a name holds a container.
 pub(crate) fn emit_mutation_extension_witnesses(
     bag: &mut WitnessBag,
     values: crate::model::file_analysis::NamespaceId,
     scopes: &[crate::model::file_analysis::Scope],
     key_writes: &[KeyWrite],
     bindings: &[(crate::model::file_analysis::Binding, ScopeId)],
+    form: impl Fn(&str) -> ListForm,
     weak: bool,
 ) {
     debug_assert_eq!(bindings.len(), key_writes.len());
@@ -49,7 +52,7 @@ pub(crate) fn emit_mutation_extension_witnesses(
         // before the escape and reads narrower; land it with its own census.
         let span = Span { start: w.span.start, end: w.span.start };
         if let (WriteKey::Hash(slot), false) = (&w.key, w.path.is_empty()) {
-            let ext = KeyExtension { hops: w.path.clone(), value: value.clone(), replaces: w.replaces, weak, written_by: w.written_by.clone().map(Box::new) };
+            let ext = KeyExtension { hops: w.path.clone(), value: value.clone(), how: Lands::by_reference(w.replaces), weak, written_by: w.written_by.clone().map(Box::new) };
             bag.push(Witness {
                 attachment: WitnessAttachment::SlotWrites { space: values, name: slot.clone() },
                 source: source.clone(),
@@ -77,7 +80,7 @@ pub(crate) fn emit_mutation_extension_witnesses(
         bag.push(Witness {
             attachment: WitnessAttachment::PlaceWrites(Box::new(place)),
             source,
-            payload: WitnessPayload::Extend(KeyExtension { hops, value, replaces: w.replaces, weak, written_by: w.written_by.clone().map(Box::new) }),
+            payload: WitnessPayload::Extend(KeyExtension { hops, value, how: Lands { replaces: w.replaces, form: form(&w.var_text) }, weak, written_by: w.written_by.clone().map(Box::new) }),
             span: held,
         });
     }
@@ -207,7 +210,7 @@ pub(super) fn opened(mut t: InferredType, order: &dyn crate::model::file_analysi
         match t {
             InferredType::Optional(inner) | InferredType::Hopefully(inner) => open(inner, order),
             t => {
-                extend_in_place(t, &[WriteKey::Unknown], None, false, order);
+                extend_in_place(t, &[WriteKey::Unknown], None, Lands::default(), order);
             }
         }
     }
@@ -225,14 +228,14 @@ pub(super) fn opened(mut t: InferredType, order: &dyn crate::model::file_analysi
 /// join past the construct holding it folds the paths. The solver's write
 /// lays it (`engine::write_closed`), or holds it as a term where a value it
 /// has not solved is part of it.
-pub(crate) fn extend_in_place(shape: &mut InferredType, hops: &[WriteKey], vtype: Option<&InferredType>, replaces: bool, order: &dyn crate::model::file_analysis::TypeOrder) -> bool {
-    extend_in_place_typing(shape, hops, vtype, replaces, order, None)
+pub(crate) fn extend_in_place(shape: &mut InferredType, hops: &[WriteKey], vtype: Option<&InferredType>, how: Lands, order: &dyn crate::model::file_analysis::TypeOrder) -> bool {
+    extend_in_place_typing(shape, hops, vtype, how, order, None)
 }
 
 /// `extend_in_place`, typing with `type_lazy` the right sides put off that
 /// the write looks into, so the write lands on their values (the others
 /// stay put off).
-pub(crate) fn extend_in_place_typing(shape: &mut InferredType, hops: &[WriteKey], vtype: Option<&InferredType>, replaces: bool, order: &dyn crate::model::file_analysis::TypeOrder, mut type_lazy: Option<super::solver::engine::TypeLazy<'_>>) -> bool {
+pub(crate) fn extend_in_place_typing(shape: &mut InferredType, hops: &[WriteKey], vtype: Option<&InferredType>, how: Lands, order: &dyn crate::model::file_analysis::TypeOrder, mut type_lazy: Option<super::solver::engine::TypeLazy<'_>>) -> bool {
     use super::solver::engine::{lazy_named, mint_aux, write_closed, AuxOp, Closed};
     if hops.is_empty() {
         return false;
@@ -253,10 +256,10 @@ pub(crate) fn extend_in_place_typing(shape: &mut InferredType, hops: &[WriteKey]
         // the first to name one.
         if base.names_a_pass() || value.as_deref().is_some_and(InferredType::names_a_pass) {
             let (base, value) = (base.into_owned(), value.map(std::borrow::Cow::into_owned));
-            *shape = mint_aux(base, AuxOp::Extend { hops: hops.to_vec(), value, replaces });
+            *shape = mint_aux(base, AuxOp::Extend { hops: hops.to_vec(), value, how });
             return true;
         }
-        let names = match write_closed(&base, hops, value.as_deref(), replaces, order) {
+        let names = match write_closed(&base, hops, value.as_deref(), how, order) {
             Closed::Laid(t) => break Some(t),
             Closed::Declined => break None,
             Closed::Lazy(names) => names,
@@ -411,7 +414,7 @@ pub(crate) fn vivify(hops: &[WriteKey], vtype: Option<&InferredType>, open: bool
             // solved value's to say: the push is a term of its system.
             if v.holds_solver_name() {
                 let none = InferredType::Sequence(Seq::tuple(Vec::<InferredType>::new().into(), ListForm::Ref));
-                let push = super::solver::engine::AuxOp::Extend { hops: vec![WriteKey::Append], value: Some(v), replaces: false };
+                let push = super::solver::engine::AuxOp::Extend { hops: vec![WriteKey::Append], value: Some(v), how: Lands::default() };
                 return Some(super::solver::engine::mint_aux(none, push));
             }
             Some(InferredType::listed(vec![v.entry()], ListForm::Ref, &crate::model::file_analysis::Unordered))

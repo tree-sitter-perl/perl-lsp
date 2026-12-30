@@ -107,3 +107,29 @@ fn a_join_of_more_lengths_than_a_union_holds_is_asked_whole() {
     assert_eq!(sizes, [[1, 2, 3, 4, 5], [20, 30, 40, 50, 60]]);
     assert_eq!(told, Some(InferredType::ArrayRef));
 }
+
+/// Typing the key of `$h{$k}` can read many files (`$k` a slot of an object
+/// they all write), so a hash whose parts all read alike never asks it.
+#[test]
+fn a_key_is_asked_for_only_where_it_picks_the_part() {
+    use InferredType as T;
+    let hash = |named: &[&str], key: T, value: T| T::HashWithKeys {
+        keys: SharedKeys::in_order(named.iter().map(|k| ((*k).into(), Some(Held::new(T::String)))).collect()),
+        rest: Some(KeyRest { key: Held::new(key), value: Held::new(value) }),
+        form: ListForm::Values,
+    };
+    for (held, asked) in [
+        (hash(&[], T::Unknown, T::Unknown), 0),
+        (hash(&[], T::Unknown, T::Numeric), 0),
+        (T::Open(Box::new(hash(&[], T::Unknown, T::Unknown))), 0),
+        (hash(&["a"], T::Unknown, T::Unknown), 1),
+        (hash(&[], T::Numeric, T::Unknown), 1),
+    ] {
+        let mut asks = 0;
+        let _ = held.clone().at_key(|| {
+            asks += 1;
+            None
+        });
+        assert_eq!(asks, asked, "{held:?}");
+    }
+}

@@ -322,8 +322,8 @@ impl Says<'_> {
         self.ty(base);
         std::mem::discriminant(op).hash(&mut self.h);
         match op {
-            StoredOp::Extend { hops, value, replaces } => {
-                self.plain(&(hops, replaces));
+            StoredOp::Extend { hops, value, how } => {
+                self.plain(&(hops, how));
                 self.opt(value);
             }
             StoredOp::Relay { writes } => writes.iter().for_each(|(hops, v)| {

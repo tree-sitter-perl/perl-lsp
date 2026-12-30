@@ -8,6 +8,7 @@
 //! operators.
 
 pub use crate::solver::graph::LangRules;
+use crate::model::witnesses::Lands;
 use crate::solver::solve::Refusal;
 use crate::solver::graph::N;
 use crate::model::file_analysis::{DefName, InferredType, KTerm, Keyer, Lower, TypeOrder, Unlowered};
@@ -103,7 +104,7 @@ impl AuxOp {
     fn once_is_enough(&self) -> bool {
         use crate::model::file_analysis::WriteKey;
         match self {
-            AuxOp::Extend { hops, value: None, replaces: false } => hops.iter().all(|h| matches!(h, WriteKey::Unknown | WriteKey::AnyKey | WriteKey::AnyIndex)),
+            AuxOp::Extend { hops, value: None, how: Lands { replaces: false, .. } } => hops.iter().all(|h| matches!(h, WriteKey::Unknown | WriteKey::AnyKey | WriteKey::AnyIndex)),
             AuxOp::Project(step) => matches!(step, crate::model::witnesses::ProjectionStep::Admits(_)),
             AuxOp::Extend { .. } | AuxOp::Member(_) | AuxOp::Blessed(_) | AuxOp::Send(_) | AuxOp::Reference { .. } | AuxOp::Ask(_) | AuxOp::Relay { .. } | AuxOp::Opened { .. } | AuxOp::When { .. } => false,
         }
@@ -112,8 +113,8 @@ impl AuxOp {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum AuxOp {
-    /// `extend_in_place(base, hops, value, replaces)`.
-    Extend { hops: Vec<crate::model::file_analysis::WriteKey>, value: Option<InferredType>, replaces: bool },
+    /// `extend_in_place(base, hops, value, how)`.
+    Extend { hops: Vec<crate::model::file_analysis::WriteKey>, value: Option<InferredType>, how: Lands },
     /// A `Projected` step read out of the base.
     Project(crate::model::witnesses::ProjectionStep),
     /// A part read that a class answers through its members
@@ -1777,7 +1778,7 @@ fn front(t: &InferredType, most: usize) -> Vec<InferredType> {
                 found.extend(slots(entries).into_iter().zip(gives).take_while(|(_, g)| g.is_one()).map(|(t, _)| t));
                 None
             }
-            (AuxOp::Extend { hops, value: Some(InferredType::Sequence(added)), replaces: false }, base) if hops[..] == [WriteKey::Prepend] && added.is_exact() && !added.slots().is_empty() => {
+            (AuxOp::Extend { hops, value: Some(InferredType::Sequence(added)), how: how @ Lands { replaces: false, .. } }, base) if hops[..] == [WriteKey::Prepend] && added.is_exact() && !added.slots().is_empty() => {
                 found.extend(slots(added));
                 Some(base.clone())
             }
@@ -1806,12 +1807,12 @@ fn past_first(t: &InferredType) -> Option<InferredType> {
                     let rest = entries.slots().iter().zip(gives).skip(1).map(|(h, g)| (h.open().into_owned(), g)).collect();
                     Some(T::listed(rest, form, &Unordered))
                 }
-                (AuxOp::Extend { hops, value: Some(T::Sequence(added)), replaces: false }, base) if hops[..] == [WriteKey::Prepend] && added.is_exact() => match added.slots().len() {
+                (AuxOp::Extend { hops, value: Some(T::Sequence(added)), how: how @ Lands { replaces: false, .. } }, base) if hops[..] == [WriteKey::Prepend] && added.is_exact() => match added.slots().len() {
                     0 => None,
                     1 => Some(base),
                     _ => {
                         let left: Vec<_> = added.slots().iter().skip(1).cloned().collect();
-                        Some(mint_aux(base, AuxOp::Extend { hops, value: Some(T::Sequence(Seq::tuple(left.into(), ListForm::Values))), replaces: false }))
+                        Some(mint_aux(base, AuxOp::Extend { hops, value: Some(T::Sequence(Seq::tuple(left.into(), ListForm::Values))), how }))
                     }
                 },
                 _ => None,
@@ -3228,20 +3229,23 @@ impl From<Unlowered> for Unspelled {
     }
 }
 
-/// An engine write's hops as the solver lays them (`replaces` closing the
+/// An engine write's hops as the solver lays them (how it lands closing the
 /// path, as `lay_closed` reads one).
-fn write_path(hops: &[crate::model::file_analysis::WriteKey], replaces: bool) -> Vec<crate::solver::graph::Step> {
+fn write_path(hops: &[crate::model::file_analysis::WriteKey], how: Lands) -> Vec<crate::solver::graph::Step> {
     let mut path = Vec::with_capacity(hops.len() + 1);
     path.extend(hops.iter().map(|h| crate::solver::graph::Step::W(crate::model::file_analysis::solver_write_hop(h))));
-    if replaces {
+    if how.replaces {
         path.push(crate::solver::graph::Step::W(crate::solver::graph::Hop::Replaces));
+    }
+    if how.form == crate::model::file_analysis::ListForm::Values {
+        path.push(crate::solver::graph::Step::W(crate::solver::graph::Hop::ByValue));
     }
     path
 }
 
 /// The escapes `by` as the solver lays them.
 fn escape_paths(by: &Escapes) -> Vec<Vec<crate::solver::graph::Step>> {
-    crate::solver::graph::one_write_each(by.ways().iter().map(|(hops, replaces)| write_path(hops, *replaces)).collect())
+    crate::solver::graph::one_write_each(by.ways().iter().map(|(hops, replaces)| write_path(hops, Lands::by_reference(*replaces))).collect())
 }
 
 /// A write of a slot: where it goes, and what it lays there.
@@ -3326,8 +3330,8 @@ fn lay_writes_here(k: &mut Keyer, me: &KTerm, writes: Vec<SlotWrite>, open: bool
                 });
                 listed[i].1.push((below, value));
             }
-            (_, None) => edits.push(write_path(hops, false)),
-            (_, Some(value)) => place(write_path(hops, false), value),
+            (_, None) => edits.push(write_path(hops, Lands::default())),
+            (_, Some(value)) => place(write_path(hops, Lands::default()), value),
         }
     }
     for (hop, below) in listed {
@@ -3335,12 +3339,12 @@ fn lay_writes_here(k: &mut Keyer, me: &KTerm, writes: Vec<SlotWrite>, open: bool
         if below.iter().all(|(hops, _)| *hops == below[0].0) {
             for (hops, value) in below {
                 let path = [std::slice::from_ref(hop), hops].concat();
-                place(write_path(&path, false), value.unwrap_or(KTerm::Const(C::NoValue)));
+                place(write_path(&path, Lands::default()), value.unwrap_or(KTerm::Const(C::NoValue)));
             }
             continue;
         }
         let made = one(lay_writes(k, me, below, false));
-        place(write_path(std::slice::from_ref(hop), false), made);
+        place(write_path(std::slice::from_ref(hop), Lands::default()), made);
     }
     let edits = crate::solver::graph::one_write_each(edits).into_iter().map(|path| (path, KTerm::Const(C::NoValue)));
     let laid = placed.into_iter().map(|(path, values)| (path, one(values))).chain(edits);
@@ -3364,7 +3368,7 @@ fn lay_writes_here(k: &mut Keyer, me: &KTerm, writes: Vec<SlotWrite>, open: bool
                     continue;
                 }
                 // what it holds is the write's own value, on nothing
-                held.push(KTerm::Extend(Box::new(KTerm::Const(C::Hope)), write_path(hops, false), Box::new(value.clone().unwrap_or(KTerm::Const(C::NoValue)))));
+                held.push(KTerm::Extend(Box::new(KTerm::Const(C::Hope)), write_path(hops, Lands::default()), Box::new(value.clone().unwrap_or(KTerm::Const(C::NoValue)))));
                 // a computed key makes a hash, which other writes may fill
                 if let Some(WriteKey::AnyKey) = hops.first() {
                     held.push(KTerm::Hash { form: u8::from(ListForm::Ref), keys: Vec::new(), rest: Some(Box::new((any(), any()))) });
@@ -3403,8 +3407,8 @@ impl SysKey {
                     let base = k.term(&a.base)?;
                     let itself = InferredType::pending(e.name);
                     let term = match &a.op {
-                        AuxOp::Extend { hops, value, replaces } => {
-                            let path = write_path(hops, *replaces);
+                        AuxOp::Extend { hops, value, how } => {
+                            let path = write_path(hops, *how);
                             let value = match value {
                                 Some(v) => stored(k.term(v)?),
                                 None => KTerm::Const(C::NoValue),
@@ -3584,7 +3588,7 @@ pub fn write_closed(
     base: &InferredType,
     hops: &[crate::model::file_analysis::WriteKey],
     value: Option<&InferredType>,
-    replaces: bool,
+    how: Lands,
     order: &dyn crate::model::file_analysis::TypeOrder,
 ) -> Closed {
     if !base.passes_named().is_empty() || value.is_some_and(|v| !v.passes_named().is_empty()) {
@@ -3595,7 +3599,7 @@ pub fn write_closed(
     // a value written once is written again at every read that lays it: the
     // solve memo keeps the answer by the inputs themselves, so a write laid
     // before costs a hash of them, never the wire.
-    lay_closed(base, value, hops, replaces, rules)
+    lay_closed(base, value, hops, how, rules)
 }
 
 /// What `step` reads off `base`, by the solver's read (`graph.rs`
@@ -3703,8 +3707,8 @@ pub fn opened_closed(base: &InferredType, by: &Escapes, order: &dyn crate::model
 }
 
 /// `write_closed`'s write, laid by the solver.
-fn lay_closed(base: &InferredType, value: Option<&InferredType>, hops: &[crate::model::file_analysis::WriteKey], replaces: bool, rules: LangRules) -> Closed {
-    let path = write_path(hops, replaces);
+fn lay_closed(base: &InferredType, value: Option<&InferredType>, hops: &[crate::model::file_analysis::WriteKey], how: Lands, rules: LangRules) -> Closed {
+    let path = write_path(hops, how);
     // The write widens nothing: the joins its answer meets do.
     use crate::model::file_analysis::printed_size;
     use crate::solver::value::store::{charge, ValueStores, Written};
@@ -4095,10 +4099,10 @@ mod tests {
         let rest = InferredType::pending(7);
         let after = |c: &str| {
             let added = InferredType::tuple_of(vec![class(c)], None, ListForm::Values);
-            mint_aux(rest.clone(), AuxOp::Extend { hops: vec![WriteKey::Prepend], value: Some(added), replaces: false })
+            mint_aux(rest.clone(), AuxOp::Extend { hops: vec![WriteKey::Prepend], value: Some(added), how: Lands::default() })
         };
         let first = || AuxOp::Project(ProjectionStep::ArrayIndex(0));
-        let shift = || AuxOp::Extend { hops: vec![WriteKey::Shift], value: None, replaces: false };
+        let shift = || AuxOp::Extend { hops: vec![WriteKey::Shift], value: None, how: Lands::default() };
         assert_eq!(mint_aux(after("A"), first()), class("A"));
         assert_eq!(mint_aux(after("A"), shift()), rest);
         let either = crate::model::file_analysis::join_all(&[after("A"), after("B")], &crate::model::file_analysis::Unordered).unwrap();
