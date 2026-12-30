@@ -91,7 +91,7 @@ $cart = new Cart();     // accepting "Cart" adds no `use App\Models\Cart;` today
 
 1. Accepting a class name whose module the file does not load adds the line
    that loads it. **Landed for Perl** (`ImportFact::Load`,
-   `CachedModule::loader_of`, the one placement `use_insertion_position`;
+   `loader_of` in `src/index/resolve/completion.rs`, the one placement `use_insertion_position`;
    PR #1319). PHP and Python are left: the line and its place are the
    language's to state (`use App\Models\Cart;`, `from shop.cart import Cart`).
 2. The last part of a name finds the class: `Lega` offers `Shop::Legacy`. In
