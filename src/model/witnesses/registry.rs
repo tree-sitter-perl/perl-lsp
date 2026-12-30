@@ -6533,7 +6533,7 @@ impl ReducerRegistry {
     ///   by `Evidence::read_proven`;
     /// - a slot reads as its declaration, whatever its writes put there;
     /// - a local reads the value its facts from the declaration on fold to,
-    ///   by `Evidence::read_written`;
+    ///   by `Evidence::held_under`;
     /// - no value, or an `Unknown` one, reads as the bound, unless the
     ///   bound is set aside while a pass settles (`with_bounds_unfilled`).
     #[inline(never)]
@@ -6594,25 +6594,32 @@ impl ReducerRegistry {
             ReducedValue::Effects(_) => return value,
         };
         let order = class_order(q);
-        let mut fit = |state: &mut QueryState| match resolve(state) {
-            Some(b) => crate::model::file_analysis::fit(&t, &b, order),
-            None => crate::model::file_analysis::Fit::Undecided,
-        };
-        let read = match proven {
-            true => evidence.read_proven(|| fit(state)),
-            false => evidence.read_written(|| fit(state)),
-        };
-        let Some(b) = (match read {
-            BoundRead::Value => None,
-            BoundRead::Bound | BoundRead::Both => resolve(state),
-        }) else {
-            return ReducedValue::Type(t);
-        };
-        match read {
-            BoundRead::Value => ReducedValue::Type(t),
-            BoundRead::Bound => ReducedValue::Type(b),
-            BoundRead::Both => ReducedValue::Type(t.both(&b, order).unwrap_or_else(|| crate::model::file_analysis::join(&t, &b, order))),
+        if proven {
+            let read = evidence.read_proven(|| match resolve(state) {
+                Some(b) => crate::model::file_analysis::fit(&t, &b, order),
+                None => crate::model::file_analysis::Fit::Undecided,
+            });
+            let b = match read {
+                BoundRead::Value => None,
+                BoundRead::Bound | BoundRead::Both => resolve(state),
+            };
+            return ReducedValue::Type(match (read, b) {
+                (BoundRead::Bound, Some(b)) => b,
+                (BoundRead::Both, Some(b)) => t.both(&b, order).unwrap_or_else(|| crate::model::file_analysis::join(&t, &b, order)),
+                _ => t,
+            });
         }
+        // What a reader of the row fills in may turn out unknown, or not to
+        // fit: the reader reads it under the bound once it knows.
+        if evidence.asks_the_value() && super::solver::engine::is_left_to_reader(&t) && q.context.is_some_and(|c| c.index.holds_exits()) {
+            if let Some(b) = resolve(state) {
+                let under = ReturnExpr::Under { of: Box::new(ReturnExpr::Arg(0)), bound: Box::new(ReturnExpr::Arg(1)), evidence };
+                let args = super::reducers::PassedArgs::new(vec![t, b]);
+                let question = super::solver::engine::Question::Stated(Box::new(under));
+                return ReducedValue::Type(hold_exit(q, question, None, args, ArgCount::Exactly(2), super::reducers::Handed::NONE, None));
+            }
+        }
+        ReducedValue::Type(evidence.held_under(t, || resolve(state), order))
     }
 
     /// `re`, each part only the registry can read ([`super::Seen`]) read.

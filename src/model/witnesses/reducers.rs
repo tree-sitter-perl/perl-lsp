@@ -2500,7 +2500,7 @@ fn projects_free_value(re: &ReturnExpr, q: &ReducerQuery) -> bool {
     };
     let projects = match re {
         ReturnExpr::Operator(ParametricOp::ParamOf { of, .. }) | ReturnExpr::New(of) | ReturnExpr::Read(_, of) | ReturnExpr::As { of, .. } | ReturnExpr::Run(of) | ReturnExpr::When { of, .. } => free(of),
-        ReturnExpr::AnyOf(_) | ReturnExpr::AllOf(_) | ReturnExpr::Refined { .. } | ReturnExpr::Filled { .. } | ReturnExpr::Picked { .. } => re.parts().into_iter().any(free),
+        ReturnExpr::AnyOf(_) | ReturnExpr::AllOf(_) | ReturnExpr::Refined { .. } | ReturnExpr::Filled { .. } | ReturnExpr::Picked { .. } | ReturnExpr::Under { .. } => re.parts().into_iter().any(free),
         _ => false,
     };
     projects || re.parts().into_iter().any(|p| projects_free_value(p, q))
@@ -2550,6 +2550,13 @@ pub(super) fn eval_return_expr(re: &ReturnExpr, q: &ReducerQuery) -> Option<Infe
             (Some(s), Some(u)) => Some(crate::model::file_analysis::refined(&s, &u, class_order(q))),
             (s, u) => u.or(s),
         },
+        ReturnExpr::Under { of, bound, evidence } => {
+            let bound = eval_return_expr(bound, q).filter(InferredType::is_known);
+            match eval_return_expr(of, q).filter(InferredType::is_known) {
+                Some(t) => Some(evidence.held_under(t, || bound, class_order(q))),
+                None => bound,
+            }
+        }
         ReturnExpr::Given { takes, default } => match q.args().given(takes) {
             Given::Value(t) => Some(t),
             Given::Nothing => default.as_ref().map(|d| or_any(d, q)),

@@ -2071,6 +2071,12 @@ pub fn is_free(name: u32) -> bool {
     (FREE_BASE..AUX_BASE).contains(&name)
 }
 
+/// Whether `t` is a value the row's reader fills in: what it was passed, or
+/// what another file answers.
+pub fn is_left_to_reader(t: &InferredType) -> bool {
+    matches!(t, InferredType::Pending { pass } if is_free(*pass) || with_aux(*pass, |a| matches!(a.op, AuxOp::Ask(_))) == Some(true))
+}
+
 /// The value to put in for a name, where there is one.
 pub type Bind<'a> = &'a dyn Fn(u32) -> Option<InferredType>;
 

@@ -54,7 +54,7 @@ at the subject's first rebind. That is what makes a region a proof; the
 shape of its span says nothing.
 
 Consumers ask the bound and the proof, never the language or the source:
-`Evidence::read_written` / `read_proven` (the rule below),
+`Evidence::held_under` / `read_proven` (the rule below),
 `Enforcement::of_binding` (a binding through a pointer or reference
 converts nothing).
 
@@ -87,7 +87,7 @@ the reducer loop. The reducers fold the value as if no bound were there
      language, with no visibility table; whole-program analysis closes the
      type once every write is known;
    - a local → what the facts from its declaration on fold to (its
-     initializer and the writes after it), read by `read_written`. A fact
+     initializer and the writes after it), read by `held_under`. A fact
      made before the declaration is another binding's, and a proof and its
      region count only where a point is asked: at no point a guard holds
      nowhere, so a whole-life read never takes its refinement.
@@ -141,6 +141,14 @@ instanceof Logger) … }`), so the read is `Countable&Logger`
 (`docs/adr/both-classes.md`): `count` and `info` both resolve. Where no value
 is both, or one side names no class (`?string` and a proven `null`), it is
 their join.
+
+**A value the reader fills in.** What a file's stored row says of `function
+f(Dog $x) { return $x; }` is asked before anyone has passed `$x`, or before
+another file has answered. The rule needs the value, so the row holds the rule
+over it (`ReturnExpr::Under`, a stated contract) and the reader applies it with
+what it passes: `f(unknown())` reads `Dog` from any file, `f(new Pup)` reads
+`Pup`. A converting bound needs no value and is answered at once. A value the
+file itself is still solving stands as it is.
 
 One driver step rather than a clamp in each reducer that would need one:
 the reducers stay ignorant of declarations, and a new attachment kind is

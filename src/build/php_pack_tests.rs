@@ -8865,3 +8865,39 @@ $it = $l->get();
     let (dog, cat) = ("App\\Dog", "App\\Cat");
     assert_eq!(ws.held("Use.php"), [dog, cat, dog, cat, dog, dog]);
 }
+
+/// What a parameter declares holds inside the function whichever file calls
+/// it: a value nobody knows reads as the declared type, and a known one that
+/// fits as itself.
+#[cfg(feature = "php")]
+#[test]
+fn a_declared_parameter_holds_for_a_call_from_another_file() {
+    const LIB: &str = r#"<?php
+class Cat {}
+class Dog { function bark(): Cat { return new Cat; } }
+class Pup extends Dog {}
+class Reads {
+  /** @param Dog $x */
+  function said($x) { return $x; }
+  function native(Dog $x) { return $x; }
+  function bark(Dog $x) { return $x->bark(); }
+  function maybe(?Dog $x) { return $x; }
+  /** @param list<Dog> $all */
+  function first(array $all) { return $all[0]; }
+  function noted($x) { /** @var Dog $d */ $d = $x->owner(); return $d; }
+}
+"#;
+    const USE: &str = r#"<?php
+$r = new Reads;
+$it = $r->said(load());
+$it = $r->native(load());
+$it = $r->native(new Pup);
+$it = $r->native('text');
+$it = $r->bark(load());
+$it = $r->maybe(load());
+$it = $r->first(load());
+$it = $r->noted(load());
+"#;
+    let ws = Workspace::new(&[("/w/Lib.php", LIB), ("/w/Use.php", USE)]);
+    assert_eq!(ws.held("Use.php"), ["Dog", "Dog", "Pup", "Dog", "Cat", "Dog|null", "Hopefully<Dog>", "Dog"]);
+}

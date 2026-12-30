@@ -1055,7 +1055,7 @@ impl ReturnExpr {
             ReturnExpr::UnionOnArgs { branches } => branches.iter().map(|(_, r)| r).collect(),
             ReturnExpr::New(of) | ReturnExpr::Called(of) | ReturnExpr::StoredDefault(of) | ReturnExpr::Constrained(of) | ReturnExpr::Read(_, of) | ReturnExpr::As { of, .. } | ReturnExpr::Run(of) => vec![of],
             ReturnExpr::AnyOf(arms) | ReturnExpr::AllOf(arms) => arms.iter().collect(),
-            ReturnExpr::Refined { says, under } | ReturnExpr::Filled { says, body: under } => vec![says, under],
+            ReturnExpr::Refined { says, under } | ReturnExpr::Filled { says, body: under } | ReturnExpr::Under { of: says, bound: under, .. } => vec![says, under],
             ReturnExpr::Given { default, .. } => default.as_deref().into_iter().collect(),
             ReturnExpr::Picked { picks, otherwise } => picks.iter().chain([&**otherwise]).collect(),
             ReturnExpr::When { of, then, otherwise, is: _ } => vec![of, then, otherwise],
@@ -1093,7 +1093,7 @@ impl ReturnExpr {
             }
             ReturnExpr::AnyOf(arms) | ReturnExpr::AllOf(arms) => arms.iter_mut().for_each(|a| a.for_each_attachment_mut(f)),
             ReturnExpr::Passed { known, .. } => known.iter_mut().for_each(|t| t.handed_on_mut().for_each_attachment_mut(f)),
-            ReturnExpr::Refined { says, under } | ReturnExpr::Filled { says, body: under } => {
+            ReturnExpr::Refined { says, under } | ReturnExpr::Filled { says, body: under } | ReturnExpr::Under { of: says, bound: under, .. } => {
                 says.for_each_attachment_mut(f);
                 under.for_each_attachment_mut(f);
             }
@@ -1912,22 +1912,25 @@ impl Evidence {
         }
     }
 
-    /// How a known value written under the bound reads, given how it fits
-    /// (asked only when the rule reads it). Nothing enforces an advisory
-    /// declaration, so the value stands. A checked one rejects a value that
-    /// does not fit, so a value there that the order cannot place did fit,
-    /// and one that decidedly does not is the bound. A converting binding
-    /// holds the declared type whatever it was given.
-    pub fn read_written(&self, fit: impl FnOnce() -> crate::model::file_analysis::Fit) -> BoundRead {
-        use crate::model::file_analysis::Fit;
+    /// What the known value `t`, written under the bound, reads as. Nothing
+    /// enforces an advisory declaration, so the value stands. A checked one
+    /// rejects a value that does not fit, so a value there that the order
+    /// cannot place did fit, and one that decidedly does not is the bound. A
+    /// converting binding holds the declared type whatever it was given.
+    /// `bound` is asked only where the rule reads it.
+    pub fn held_under(&self, t: InferredType, bound: impl FnOnce() -> Option<InferredType>, order: &dyn crate::model::file_analysis::TypeOrder) -> InferredType {
+        use crate::model::file_analysis::{fit, Fit};
         match self {
-            Evidence::Declared(Enforcement::Advisory) | Evidence::Assumed => BoundRead::Value,
-            Evidence::Declared(Enforcement::Converted) => BoundRead::Bound,
-            Evidence::Declared(Enforcement::Checked) => match fit() {
-                Fit::Yes | Fit::Undecided => BoundRead::Value,
-                Fit::No => BoundRead::Bound,
-            },
+            Evidence::Declared(Enforcement::Advisory) | Evidence::Assumed => t,
+            Evidence::Declared(Enforcement::Converted) => bound().unwrap_or(t),
+            Evidence::Declared(Enforcement::Checked) => bound().filter(|b| fit(&t, b, order) == Fit::No).unwrap_or(t),
         }
+    }
+
+    /// Whether what a place reads as turns on what was put there: a
+    /// converting binding holds the declared type whatever that is.
+    pub fn asks_the_value(&self) -> bool {
+        !matches!(self, Evidence::Declared(Enforcement::Converted))
     }
 
     /// How a guard's proof reads under the bound. A guard tests the value at
@@ -2899,6 +2902,9 @@ pub enum ReturnExpr {
     /// What calling the callable the value is gives, whatever it is passed.
     /// The registry resolves it before a reducer sees it.
     Run(Box<ReturnExpr>),
+    /// What a place declared `bound` reads as, once `of`, what was put there,
+    /// is known (`Evidence::held_under`): the bound where it stays unknown.
+    Under { of: Box<ReturnExpr>, bound: Box<ReturnExpr>, evidence: Evidence },
 }
 
 /// What [`ReturnExpr::Read`] reads off a value.
@@ -3051,6 +3057,7 @@ impl ReturnExpr {
             ReturnExpr::Called(of) => ReturnExpr::Called(Box::new(f(of))),
             ReturnExpr::As { class, of } => ReturnExpr::As { class: class.clone(), of: Box::new(f(of)) },
             ReturnExpr::Run(of) => ReturnExpr::Run(Box::new(f(of))),
+            ReturnExpr::Under { of, bound, evidence } => ReturnExpr::Under { of: Box::new(f(of)), bound: Box::new(f(bound)), evidence: *evidence },
         }
     }
 
