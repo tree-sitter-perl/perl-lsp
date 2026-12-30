@@ -2774,7 +2774,9 @@ impl QueryState {
         match home {
             FoldHome::Run => longest_first(laid, |slot| {
                 let key = (fk.clone(), slot);
-                self.write_folds.get(&key).or_else(|| self.earlier_write_folds.get(&key)).cloned()
+                let kept = self.write_folds.get(&key).or_else(|| self.earlier_write_folds.get(&key))?;
+                // A shape that names what has a value since is laid afresh.
+                (!kept.0.values().any(|t| t.passes_named().iter().any(|n| self.settled.contains_key(n)))).then(|| kept.clone())
             }),
             FoldHome::Memo(stamp) => with_current_memo(stamp, |memo| {
                 longest_first(laid, |slot| match memo.get(&MemoKey::WriteFold(fk.clone(), slot)) {
@@ -2787,6 +2789,11 @@ impl QueryState {
     }
 
     fn keep_write_fold(&mut self, home: &FoldHome, fk: WriteFoldKey, fold: WriteFold, effect: &std::sync::Arc<ChaseTrace>, paid: Paid) {
+        // An unknown is of this run alone, and the memo outlives it.
+        if matches!(home, FoldHome::Memo(_)) && fold.values().any(|t| !t.passes_named().is_empty()) {
+            crate::util::ghost_stats::count("write_fold.names_an_unknown");
+            return;
+        }
         crate::util::ghost_stats::count("write_fold.stored");
         let slot = write_fold_slot(fold.laid.len);
         let fold = std::sync::Arc::new(fold);
